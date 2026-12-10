@@ -284,7 +284,14 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] GDB for WE programs (ADR-0180 addendum "GDB for WE programs, the plan"): a stub target for `X86_64_SSE` (generic over the register sets and address widths, or a second target type), the session loop's address width, `i386:x86-64` as the target description, `we_program` set before the stub starts; `lx-link`'s debug companion as ELF64 (`EM_X86_64`) with `R_X86_64_64` / `32` applied in the DWARF sections. `--gdb` says it is not available meanwhile.
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
-- [ ] **IPv6** (own design, an ADR first): OS/2 TCP/IP 4.0 is IPv4-only, so 32-bit programs keep `AF_INET` alone (`check_socket_kind` refuses `AF_INET6`). WE's sockets could add RFC 3493's interface — `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop` — on the host's own IPv6 sockets, with rxSock and `PING.EXE` / `HOST.EXE` following; IPv6-only hosts are unreachable until then.
+- [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
+  - [ ] The shared core: both sockaddr layouts (BSD 4.3 and Open Watcom's 4.4; a program built with Open Watcom's own TCP/IP headers is refused today), `AF_INET6` = 24 translated, `sockaddr.rs`; the resolver over IPv6 (IPv6 nameservers, `T_AAAA`, IPv6 hosts entries, every address).
+  - [ ] A full `hostent` (every IPv4 address, the aliases).
+  - [ ] Socket options: `IPPROTO_IP`, `IPPROTO_IPV6`, `SO_SNDTIMEO` / `SO_RCVTIMEO` with `timeval` converted.
+  - [ ] The interface list: `SIOCGIFCONF` and the other `SIOCGIF*` from `getifaddrs`.
+  - [ ] `AF_INET6` and `getaddrinfo` / `getnameinfo` / `inet_pton` / `inet_ntop` for 32-bit programs (own TCP32DLL ordinals), `samples/c_socket6_test`.
+  - [ ] TCPIP64 for WE programs (`tcpip64.rs`, the SDK's `__x86_64__` declarations, SO32DLL / TCP32DLL out of `WE_CALLS`), `samples/we_socket_test`.
+  - [ ] `HOST.EXE` with IPv6 addresses, `PING.EXE -6` (ICMPv6 ping socket); rxSock stays IPv4.
 
 ## Development toolchain
 
