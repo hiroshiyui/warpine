@@ -3475,7 +3475,16 @@ fn we_programs_get_the_cpu_level_they_declare() {
                           vpsubd %%ymm1, %%ymm0, %%ymm0\\n vmovd %%xmm0, %0\\n vzeroupper\" : \"=r\"(x) :: \"xmm0\", \"xmm1\"); \
         say(x == 1 ? \"ok avx2\\n\" : \"FAIL avx2\\n\"); DosExit(1, 0); }";
     let v3 = build_we_program_with(dir.path(), "avx2", body, &["--cpu-level", "3"]);
-    let (out, code) = run_sample_args(v3.to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+    // The refusal is Warpine's message on standard error: both streams.
+    let run_both = |exe: &std::path::Path| {
+        let out = Command::new("timeout").arg("15").arg(warpine()).arg(exe)
+            .env("WARPINE_HEADLESS", "1").env("WARPINE_CRASH_DIALOG", "off")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        (String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr), out.status.code().unwrap_or(-1))
+    };
+    let (out, code) = run_both(&v3);
     let host_v3 = ["avx2", "bmi1", "bmi2", "fma", "f16c", "lzcnt", "movbe"].iter()
         .all(|f| std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().split_whitespace().any(|w| w == *f));
     if out.contains("ok avx2") {
@@ -3487,7 +3496,7 @@ fn we_programs_get_the_cpu_level_they_declare() {
     let avx512 = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().contains(" avx512f");
     if !avx512 {
         let v4 = build_we_program_with(dir.path(), "v4", "void _start(void) { say(\"FAIL ran\\n\"); DosExit(1, 0); }", &["--cpu-level", "4"]);
-        let (out, code) = run_sample_args(v4.to_str().unwrap(), &[], 15, &[]);
+        let (out, code) = run_both(&v4);
         assert!(!out.contains("FAIL ran") && out.contains("needs x86-64-v4") && code != 0, "{out}");
     }
 }
