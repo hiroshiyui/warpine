@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A text screen one column wide or one row high no longer ends Warpine** (code review): a wide UTF-8 character written by `VioWrtTTY` on a screen one column wide wrote past the screen and panicked; a line feed on a screen one row high underflowed in the scroll.
 - **The service manager stops only its own services** (ADR-0186 addendum, code review): `Stop` signals a service through a pidfd, never a pid reused after it ended; two services of one name are refused, as is a `.SVC` file named like a `RUN=` line; a `--start` while the old manager ends is no longer lost.
 - **Asynchronous I/O cannot exhaust memory or stall** (ADR-0185 addendum, code review): a process holds at most 128 MB of submitted write data (`ERROR_NOT_ENOUGH_MEMORY` past it); pipe, FIFO and device I/O never blocks a worker, so a close or the process's end stops it; offset reads and writes honour file locks; a wait on a queue another thread closes returns `ERROR_INVALID_HANDLE`.
 - **A host's `SIGTERM` ends a WE program at once, through its exit list** (ADR-0180 addendum, part 9): signals for a WE program waited for 32-bit code, so `XCPT_SIGNAL_KILLPROC` (`SIGTERM`, `DosKillProcess`) ended it only by the grace kill about 5 s later, without its exit list.

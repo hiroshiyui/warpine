@@ -573,7 +573,7 @@ impl VioManager {
         if top > bottom || bottom >= self.rows || lines == 0 { return; }
         let cols = self.cols as usize;
         let lines = lines.min(bottom - top + 1);
-        for row in top..(bottom - lines + 1) {
+        for row in top..(bottom + 1 - lines) {
             let dst = row as usize * cols;
             let src = (row + lines) as usize * cols;
             for c in 0..cols {
@@ -583,7 +583,7 @@ impl VioManager {
                 }
             }
         }
-        for row in (bottom - lines + 1)..=bottom {
+        for row in (bottom + 1 - lines)..=bottom {
             let base = row as usize * cols;
             for c in 0..cols {
                 if base + c < self.buffer.len() {

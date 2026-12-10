@@ -160,7 +160,11 @@ impl VioManager {
 
     /// Put `ch` into the cell at `idx` (and its tail into the next one when
     /// `wide`), in `attr` or keeping the cells' attributes.
+    /// A wide character at the screen's last cell has no room for its tail:
+    /// it is put alone.
     fn set_utf8_cell(&mut self, idx: usize, ch: char, wide: bool, attr: Option<u8>) {
+        if idx >= self.buffer.len() { return; }
+        let wide = wide && idx + 1 < self.buffer.len();
         let a = attr.unwrap_or(self.buffer[idx].1);
         self.buffer[idx] = (ch, a);
         self.raw_bytes[idx] = lead_byte(ch);
@@ -301,7 +305,10 @@ impl VioManager {
         self.cursor_col = self.cursor_col.min(self.cols - 1);
         let mut wide = char_cells(ch) == 2;
         if wide && self.cursor_col + 1 >= self.cols {
-            if self.wrap {
+            // A screen one column wide has no row a wide character fits:
+            // it is shown alone, as with wrapping off (code review
+            // 2026-12-11: the wrap wrote its tail past the screen).
+            if self.wrap && self.cols >= 2 {
                 let idx = self.cursor_row as usize * self.cols as usize + self.cursor_col as usize;
                 self.set_utf8_cell(idx, ' ', false, Some(attr));
                 self.mend_wide(idx, idx + 1);
@@ -473,5 +480,26 @@ mod tests {
         assert_eq!(v.raw_bytes[0], 0x82, "é in codepage 850");
         assert_eq!(v.raw_bytes[1], b'?');
         assert_eq!(v.buffer[2].0, ' ', "the tail is a blank");
+    }
+
+    /// A wide character on a screen one column wide is shown alone, on
+    /// every row, the last one too, and the host does not panic.
+    #[test]
+    fn a_wide_character_on_a_one_column_screen() {
+        for rows in [1u16, 3] {
+            let mut v = screen(rows, 1);
+            v.write_tty("日".as_bytes(), CP_UTF8);
+            // (One row: its wrap scrolls it away at once.)
+            if rows > 1 { assert_eq!(v.buffer[0].0, '日', "{rows} rows: shown alone"); }
+            // On to the last row and past it (scrolling): no tail anywhere.
+            for _ in 0..rows + 2 { v.write_tty("日".as_bytes(), CP_UTF8); }
+            assert!(v.buffer.iter().all(|c| c.0 == '日' || c.0 == ' '), "{rows} rows");
+        }
+        // A line feed on a screen one row high scrolls it, in any codepage
+        // (it underflowed in `shift_up`).
+        let mut v = screen(1, 4);
+        v.codepage = 437;
+        v.write_tty(b"ab\r\ncd\r\n", 437);
+        assert!(v.buffer.iter().all(|c| c.0 == ' '));
     }
 }
