@@ -151,6 +151,7 @@ pub mod rexx_sock;
 pub mod inet_names;
 pub mod tcpip_util;
 pub mod sockaddr;
+pub mod netdb_records;
 pub mod resolver;
 pub mod npipe;
 mod npipe_dir;

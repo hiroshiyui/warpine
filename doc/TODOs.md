@@ -285,7 +285,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
-  - [ ] A full `hostent` (every IPv4 address, the aliases).
   - [ ] Socket options: `IPPROTO_IP`, `IPPROTO_IPV6`, `SO_SNDTIMEO` / `SO_RCVTIMEO` with `timeval` converted.
   - [ ] The interface list: `SIOCGIFCONF` and the other `SIOCGIF*` from `getifaddrs`.
   - [ ] `AF_INET6` and `getaddrinfo` / `getnameinfo` / `inet_pton` / `inet_ntop` for 32-bit programs (own TCP32DLL ordinals), `samples/c_socket6_test`.

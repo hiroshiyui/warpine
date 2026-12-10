@@ -5,8 +5,10 @@
  *
  * The integration test writes C:\MPTN\ETC\HOSTS, NETWORKS, SERVICES and PROTOCOL
  * with names no host knows, and CONFIG.SYS's SET ETC=C:\MPTN\ETC. Then:
- * gethostbyname finds a name and an alias there, in any case;
- * gethostbyaddr names its address; gethostent walks that file;
+ * gethostbyname finds a name and an alias there, in any case, with
+ * every address of the name's entries and their other names as aliases
+ * (ADR-0181); gethostbyaddr names its address with its aliases;
+ * gethostent walks that file;
  * getnetbyname and getnetent read NETWORKS; getservbyname (by name or
  * alias, with and without a protocol), getservbyport and getservent read
  * SERVICES; getprotobyname (by name or alias), getprotobynumber and
@@ -107,13 +109,23 @@ static void host_checks(void)
 
     check("gethostbyname: a name in %ETC%\\HOSTS", is_testbox(gethostbyname("testbox.warpine.example")));
     check("gethostbyname: an alias, any case", is_testbox(gethostbyname("TBOX")));
-    check("gethostbyaddr: an address in %ETC%\\HOSTS", is_testbox(gethostbyaddr("\300\0\2\7", 4, AF_INET)));
+    h = gethostbyname("tbox");
+    check("gethostbyname: every address of the name's entries",
+          is_testbox(h) && h->h_addr_list[1] != NULL && (unsigned char)h->h_addr_list[1][3] == 9
+          && h->h_addr_list[2] == NULL);
+    check("gethostbyname: the entries' other names as aliases",
+          h != NULL && h->h_aliases[0] != NULL && strcmp(h->h_aliases[0], "tbox") == 0
+          && h->h_aliases[1] != NULL && strcmp(h->h_aliases[1], "www") == 0 && h->h_aliases[2] == NULL);
+    h = gethostbyaddr("\300\0\2\7", 4, AF_INET);
+    check("gethostbyaddr: an address in %ETC%\\HOSTS", is_testbox(h));
+    check("gethostbyaddr: with its aliases", h != NULL && h->h_aliases[0] != NULL
+          && strcmp(h->h_aliases[0], "tbox") == 0 && h->h_aliases[1] == NULL);
     h = gethostbyname("localhost");
     check("gethostbyname: other names reach the host's resolver",
           h != NULL && h->h_addr_list[0] != NULL && (unsigned char)h->h_addr_list[0][0] == 127);
     sethostent(0);
     for (i = 0; i < 16 && (h = gethostent()) != NULL; i++) seen += is_testbox(h);
-    check("gethostent: walks %ETC%\\HOSTS (its two entries)", i == 2 && seen == 1);
+    check("gethostent: walks %ETC%\\HOSTS (its three entries)", i == 3 && seen == 1);
 }
 
 static void network_checks(void)

@@ -125,6 +125,33 @@ pub fn hosts_by_name(text: &[u8], name: &str) -> Option<(String, [u8; 4])> {
         .map(|(mut names, ip)| (names.swap_remove(0), ip))
 }
 
+/// A `hostent` from a hosts file for `name` (by a name or an alias, any
+/// case): the first IPv4 entry's official name, the other names of every
+/// IPv4 entry naming it as aliases, and their addresses, each once;
+/// None when no IPv4 entry names it.
+pub fn hosts_entry_v4(text: &[u8], name: &str) -> Option<(String, Vec<String>, Vec<[u8; 4]>)> {
+    let name = name.trim_end_matches('.');
+    let mut official: Option<String> = None;
+    let (mut aliases, mut addrs) = (Vec::<String>::new(), Vec::new());
+    for (names, ip) in parse_hosts_names(text) {
+        if !names.iter().any(|n| n.trim_end_matches('.').eq_ignore_ascii_case(name)) { continue; }
+        let first = official.get_or_insert_with(|| names[0].clone()).clone();
+        for n in names {
+            if !n.eq_ignore_ascii_case(&first) && !aliases.iter().any(|a| a.eq_ignore_ascii_case(&n)) { aliases.push(n); }
+        }
+        if !addrs.contains(&ip) { addrs.push(ip); }
+    }
+    official.map(|o| (o, aliases, addrs))
+}
+
+/// The hosts file's first entry for address `ip`: its official name and aliases.
+pub fn hosts_names_by_addr(text: &[u8], ip: [u8; 4]) -> Option<(String, Vec<String>)> {
+    parse_hosts_names(text).into_iter().find(|(_, a)| *a == ip).map(|(mut names, _)| {
+        let official = names.remove(0);
+        (official, names)
+    })
+}
+
 /// The official name of the hosts file's first entry for address `ip`.
 pub fn hosts_by_addr(text: &[u8], ip: [u8; 4]) -> Option<String> {
     parse_hosts_names(text).into_iter().find(|(_, a)| *a == ip).map(|(mut names, _)| names.swap_remove(0))
@@ -468,6 +495,19 @@ mod tests {
         assert_eq!(s, [("ftp".to_string(), vec![], i32::from(21u16.to_be()), "tcp".to_string()),
                        ("www".to_string(), vec!["http".to_string(), "web".to_string()], i32::from(80u16.to_be()),
                         "tcp".to_string())]);
+    }
+
+    /// A full hostent from a hosts file: every IPv4 address of the name's
+    /// entries, the other names as aliases (ADR-0181).
+    #[test]
+    fn hosts_files_give_full_hostents() {
+        let text = b"10.0.0.1 box.example box mail\n2001:db8::1 box six\n10.0.0.2 box www\n10.0.0.1 box\n";
+        let (official, aliases, addrs) = hosts_entry_v4(text, "BOX").unwrap();
+        assert_eq!(official, "box.example");
+        assert_eq!(aliases, ["box", "mail", "www"]);
+        assert_eq!(addrs, [[10, 0, 0, 1], [10, 0, 0, 2]]);
+        assert_eq!(hosts_entry_v4(text, "six"), None, "only an IPv6 entry");
+        assert_eq!(hosts_names_by_addr(text, [10, 0, 0, 2]), Some(("box".to_string(), vec!["www".to_string()])));
     }
 
     /// IPv6 name servers are kept (ADR-0181) and asked over IPv6; a zoned

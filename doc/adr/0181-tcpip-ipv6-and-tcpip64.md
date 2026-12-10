@@ -1,6 +1,6 @@
 # ADR-0181: TCP/IP with IPv6: TCP/IP 4.0 extended for 32-bit programs, and TCPIP64 for WE programs
 
-- **Status:** Accepted (2026-12-10); being built: step 1, the shared core (both layouts, `AF_INET6`, the resolver over IPv6), done; the rest in `doc/TODOs.md`
+- **Status:** Accepted (2026-12-10); being built: step 1, the shared core (both layouts, `AF_INET6`, the resolver over IPv6), and the full `hostent` done; the rest in `doc/TODOs.md`
 - **Date:** 2026-12-10
 - **Amends:** ADR-0123 / ADR-0173 (TCP32DLL's own ordinals), ADR-0152 (ICMP), ADR-0180 (the calls WE programs make)
 - **Sources:**

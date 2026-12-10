@@ -350,14 +350,14 @@ impl super::Loader {
     /// `/etc/hosts`, and start at its first entry.
     pub fn net_sethostent(&self) -> u32 {
         let text = self.etc_file(ETC_HOSTS).unwrap_or_else(|| super::resolver::read_bounded("/etc/hosts"));
-        let hosts = super::resolver::parse_hosts(&text);
+        let hosts = super::resolver::parse_hosts_names(&text);
         let mut sockets = self.shared.socket_mgr.lock_or_recover();
         sockets.hosts = Some(hosts);
         sockets.host_cursor = 0;
         0
     }
 
-    /// gethostent: the next host, or 0 at the end.
+    /// gethostent: the next host with its aliases, or 0 at the end.
     pub fn net_gethostent(&self) -> u32 {
         if self.shared.socket_mgr.lock_or_recover().hosts.is_none() { self.net_sethostent(); }
         let next = {
@@ -367,7 +367,7 @@ impl super::Loader {
             if entry.is_some() { sockets.host_cursor += 1; }
             entry
         };
-        next.map_or(0, |(name, ip)| self.write_hostent_to_scratch(&name, ip))
+        next.map_or(0, |(names, ip)| self.write_hostent(&names[0], &names[1..], &[ip]))
     }
 
     /// endhostent: forget the database and its place.

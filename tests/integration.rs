@@ -1503,7 +1503,7 @@ fn tcpip_database_files_in_etc() {
     let etc = drive_c.join("MPTN").join("ETC");
     std::fs::create_dir_all(&etc).expect("mkdir");
     std::fs::write(drive_c.join("CONFIG.SYS"), "SET ETC=C:\\MPTN\\ETC\r\n").expect("config.sys");
-    std::fs::write(etc.join("HOSTS"), "# test\r\n192.0.2.7 testbox.warpine.example tbox\r\n192.0.2.8 other\r\n")
+    std::fs::write(etc.join("HOSTS"), "# test\r\n192.0.2.7 testbox.warpine.example tbox\r\n192.0.2.8 other\r\n192.0.2.9 tbox www\r\n")
         .expect("HOSTS");
     std::fs::write(etc.join("NETWORKS"), "warpine-net 198.51.100\r\n").expect("NETWORKS");
     std::fs::write(etc.join("SERVICES"), "warpinesvc 4711/tcp wsvc\r\n").expect("SERVICES");
@@ -1513,7 +1513,7 @@ fn tcpip_database_files_in_etc() {
                                      &[("XDG_DATA_HOME", data_home.as_str())]);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("etc_files_test: 18 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
+    assert!(out.contains("etc_files_test: 21 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
 }
 
 /// socket44_test: a program built with Open Watcom's own OS/2 TCP/IP

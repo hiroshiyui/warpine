@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A full `hostent`** (ADR-0181): `gethostbyname` gives every IPv4 address of a name (up to 16) and its aliases, from `%ETC%\HOSTS` (every entry naming it) or from the host (the canonical name, the name asked for as an alias); `gethostbyaddr` and `gethostent` give a hosts entry's aliases. They were one address and no aliases.
 - **IPv6 sockets for 32-bit programs, and the resolver over IPv6** (ADR-0181, the shared core): `AF_INET6` (24) sockets and `sockaddr_in6` addresses in SO32DLL's calls, translated to the host's; IPv6 name servers used, a hosts file's IPv6 entries kept, every address of a name asked of the host; `T_AAAA` in `<resolv.h>`. One module, `sockaddr.rs`, converts every address, fuzzed through the `resolver` target.
 - `warpine --gdb` with a WE program says that no debugger is available for 64-bit programs yet, where it was ignored; ADR-0180's addendum plans the stub's x86-64 target and `lx-link`'s ELF64 debug companion.
 - **Exit lists for WE programs** (ADR-0180 addendum): `DosExitList` adds a WE program's routines, and its `DosExit(EXIT_PROCESS)` runs them on thread 1 as for a 32-bit program, each called with the termination code in RDI.

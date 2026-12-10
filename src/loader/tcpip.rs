@@ -226,12 +226,14 @@ fn select_ready(p: &libc::pollfd) -> bool {
 /// The database records' scratch buffer: a region each for the hostent,
 /// servent and netent last returned (as OS/2's static records are), so one
 /// call does not overwrite another's record, and every name is cut to its
-/// region.
+/// region. The hostent's is larger: it holds every address and the
+/// aliases (ADR-0181).
 const SCRATCH_REGION: u32 = 0x100;
+const SCRATCH_HOSTENT_SIZE: u32 = 0x400;
 const SCRATCH_HOSTENT: u32 = 0;
-const SCRATCH_SERVENT: u32 = SCRATCH_REGION;
-const SCRATCH_NETENT: u32 = 2 * SCRATCH_REGION;
-const SCRATCH_SIZE: u32 = 3 * SCRATCH_REGION;
+const SCRATCH_SERVENT: u32 = SCRATCH_HOSTENT_SIZE;
+const SCRATCH_NETENT: u32 = SCRATCH_SERVENT + SCRATCH_REGION;
+const SCRATCH_SIZE: u32 = SCRATCH_NETENT + SCRATCH_REGION;
 
 /// Tracks live OS/2 socket handles → Linux fd mappings and per-process state.
 pub struct SocketManager {
@@ -262,7 +264,7 @@ pub struct SocketManager {
     pub serv_cursor: usize,
     /// The host and network databases `sethostent` / `setnetent` read,
     /// and the places of `gethostent` / `getnetent` in them.
-    pub hosts: Option<Vec<(String, [u8; 4])>>,
+    pub hosts: Option<Vec<(Vec<String>, [u8; 4])>>,
     pub host_cursor: usize,
     pub networks: Option<Vec<(String, u32)>>,
     pub net_cursor: usize,
@@ -393,6 +395,55 @@ pub fn reverse_name(ip: [u8; 4]) -> Option<String> {
     // SAFETY: getnameinfo wrote a NUL-terminated name into `host`.
     let name = unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) };
     Some(name.to_string_lossy().into_owned())
+}
+
+/// What the host's resolver gives `name` (`getaddrinfo`: /etc/hosts, then
+/// DNS) in host family `family` (`AF_INET`, `AF_INET6` or `AF_UNSPEC`):
+/// its canonical name when asked for (`AI_CANONNAME`) and every address,
+/// each once, in the resolver's order (at most `MAX_DB_ENTRIES`); `Err`
+/// holds the resolver's `EAI_*` code.
+pub fn host_lookup(name: &str, family: i32, canonical: bool) -> Result<(Option<String>, Vec<std::net::IpAddr>), i32> {
+    let Ok(cname) = std::ffi::CString::new(name) else { return Err(libc::EAI_NONAME) };
+    // SAFETY: an all-zero addrinfo is a valid set of hints.
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = family;
+    hints.ai_socktype = libc::SOCK_STREAM; // one entry per address
+    if canonical { hints.ai_flags = libc::AI_CANONNAME; }
+    let mut list: *mut libc::addrinfo = std::ptr::null_mut();
+    // SAFETY: `cname` and `hints` are live for the call; `list` receives a
+    // list freed below.
+    let rc = unsafe { libc::getaddrinfo(cname.as_ptr(), std::ptr::null(), &hints, &mut list) };
+    if rc != 0 { return Err(rc); }
+    let mut canon = None;
+    let mut addrs: Vec<std::net::IpAddr> = Vec::new();
+    let mut p = list;
+    let mut seen = 0;
+    while !p.is_null() && seen < super::resolver::MAX_DB_ENTRIES {
+        // SAFETY: `p` is an entry of the list getaddrinfo returned, not yet freed.
+        let ai = unsafe { &*p };
+        if canon.is_none() && !ai.ai_canonname.is_null() {
+            // SAFETY: a NUL-terminated string getaddrinfo allocated.
+            canon = Some(unsafe { std::ffi::CStr::from_ptr(ai.ai_canonname) }.to_string_lossy().into_owned());
+        }
+        if !ai.ai_addr.is_null() {
+            let len = (ai.ai_addrlen as usize).min(std::mem::size_of::<libc::sockaddr_storage>());
+            // SAFETY: `ai_addr` points to `ai_addrlen` bytes of the entry.
+            let bytes = unsafe { std::slice::from_raw_parts(ai.ai_addr as *const u8, len) };
+            if let Some(a) = super::sockaddr::to_socket_addr(bytes) && !addrs.contains(&a.ip()) {
+                addrs.push(a.ip());
+            }
+        }
+        p = ai.ai_next;
+        seen += 1;
+    }
+    // SAFETY: the list getaddrinfo returned, freed once.
+    unsafe { libc::freeaddrinfo(list) };
+    Ok((canon, addrs))
+}
+
+/// The IPv4 addresses among `addrs`.
+pub fn ipv4_only(addrs: &[std::net::IpAddr]) -> Vec<[u8; 4]> {
+    addrs.iter().filter_map(|a| match a { std::net::IpAddr::V4(v4) => Some(v4.octets()), _ => None }).collect()
 }
 
 pub use super::sockaddr::{GUEST_AF_INET as AF_INET, SOCKADDR_IN_LEN};
@@ -1588,16 +1639,13 @@ impl super::Loader {
     //
     //   Guest layout (simplified, addresses are 32-bit flat):
     //     +0x00  h_name      u32  ptr to host name string
-    //     +0x04  h_aliases   u32  ptr to null-terminated alias list (just null ptr)
+    //     +0x04  h_aliases   u32  ptr to null-terminated alias list
     //     +0x08  h_addrtype  i32  AF_INET = 2
     //     +0x0C  h_length    i32  4 (IPv4)
     //     +0x10  h_addr_list u32  ptr to null-terminated addr list
-    //     -- followed by:
-    //     alias_list[0..4]    (null ptr)
-    //     addr_list[0..4]     (ptr to ipv4 addr)
-    //     addr_list[4..8]     (null ptr)
-    //     ipv4 addr [4 bytes]
-    //     name string (null-terminated)
+    //     -- followed by the lists, the addresses and the strings
+    //     (`netdb_records::hostent_image`): every IPv4 address and the
+    //     aliases (ADR-0181).
 
     pub fn so_gethostbyname(&self, name_ptr: u32) -> u32 {
         let hostname = self.read_guest_string(name_ptr);
@@ -1605,24 +1653,25 @@ impl super::Loader {
 
         // The program's own %ETC%\HOSTS first, as OS/2 TCP/IP reads it.
         if let Some(text) = self.etc_file(super::tcpip_util::ETC_HOSTS)
-            && let Some((name, ip)) = super::resolver::hosts_by_name(&text, &hostname) {
-            return self.write_hostent_to_scratch(&name, ip);
+            && let Some((name, aliases, addrs)) = super::resolver::hosts_entry_v4(&text, &hostname) {
+            return self.write_hostent(&name, &aliases, &addrs);
         }
 
-        // The host's resolver (getaddrinfo), which a signal interrupts.
+        // The host's resolver (getaddrinfo), which a signal interrupts:
+        // every IPv4 address, the canonical name, and the name asked for
+        // as an alias when it differs (ADR-0181).
         let name = hostname.clone();
         let stop = || self.interrupted() || self.shutting_down();
-        let ip = match super::resolver::interruptible(move || super::resolver::host_address(&name), &stop).flatten() {
-            Some(ip) => ip,
-            None => {
-                let mut sockets = self.shared.socket_mgr.lock_or_recover();
-                sockets.set_errno(SOCE_HOSTUNREACH);
-                sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
-                return 0;
-            }
+        let found = super::resolver::interruptible(move || host_lookup(&name, libc::AF_INET, true).ok(), &stop).flatten();
+        let Some((canon, addrs)) = found.filter(|(_, a)| !a.is_empty()) else {
+            let mut sockets = self.shared.socket_mgr.lock_or_recover();
+            sockets.set_errno(SOCE_HOSTUNREACH);
+            sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+            return 0;
         };
-
-        self.write_hostent_to_scratch(&hostname, ip)
+        let official = canon.filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
+        let aliases: Vec<String> = if official.eq_ignore_ascii_case(&hostname) { Vec::new() } else { vec![hostname] };
+        self.write_hostent(&official, &aliases, &ipv4_only(&addrs))
     }
 
     // ── gethostbyaddr (ordinal 41) ────────────────────────────────────────────
@@ -1648,10 +1697,11 @@ impl super::Loader {
         // DNS); an address nothing names is not found, as BSD's
         // gethostbyaddr says.
         let own = self.etc_file(super::tcpip_util::ETC_HOSTS)
-            .and_then(|text| super::resolver::hosts_by_addr(&text, ip));
+            .and_then(|text| super::resolver::hosts_names_by_addr(&text, ip));
         let stop = || self.interrupted() || self.shutting_down();
-        match own.or_else(|| super::resolver::interruptible(move || reverse_name(ip), &stop).flatten()) {
-            Some(hostname) => self.write_hostent_to_scratch(&hostname, ip),
+        let host = || super::resolver::interruptible(move || reverse_name(ip), &stop).flatten().map(|n| (n, Vec::new()));
+        match own.or_else(host) {
+            Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
             None => {
                 let mut sockets = self.shared.socket_mgr.lock_or_recover();
                 sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
@@ -1759,53 +1809,25 @@ impl super::Loader {
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    /// Write a resolved hostent into the scratch buffer and return its guest address.
-    ///
-    /// Layout within 256-byte scratch area:
-    ///   +0x00  hostent struct (24 bytes)
-    ///   +0x18  alias_list: [null u32]           (4 bytes)
-    ///   +0x1C  addr_list:  [ptr u32, null u32]  (8 bytes)
-    ///   +0x24  ipv4 addr                         (4 bytes)
-    ///   +0x28  name string (null-terminated)
-    pub(crate) fn write_hostent_to_scratch(&self, hostname: &str, ip: [u8; 4]) -> u32 {
+    /// Write a hostent for `name`, its `aliases` and IPv4 `addrs` into the
+    /// scratch buffer's hostent region (`netdb_records::hostent_image`:
+    /// every address up to 16, the name cut and aliases left out to fit)
+    /// and return its guest address; 0 with `SOCENOBUFS` without memory.
+    pub(crate) fn write_hostent(&self, name: &str, aliases: &[String], addrs: &[[u8; 4]]) -> u32 {
         let scratch = self.ensure_hostent_scratch();
-        if scratch == 0 {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
-            return 0;
+        let base = scratch.wrapping_add(SCRATCH_HOSTENT);
+        let image = super::netdb_records::hostent_image(base, name, aliases, addrs, SCRATCH_HOSTENT_SIZE as usize);
+        match image {
+            Some(img) if scratch != 0 && self.guest_write_bytes(base, &img).is_some() => {
+                self.shared.socket_mgr.lock_or_recover().clear_errno();
+                debug!("  → hostent at 0x{:X}: {} address(es), {} alias(es)", base, addrs.len(), aliases.len());
+                base
+            }
+            _ => {
+                self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+                0
+            }
         }
-
-        let hostent_base  = scratch + SCRATCH_HOSTENT;
-        let alias_base    = hostent_base + 0x18;
-        let addrlist_base = hostent_base + 0x1C;
-        let ip_base       = hostent_base + 0x24;
-        let name_base     = hostent_base + 0x28;
-
-        // Write name string, cut to its region: a guest's name may be any
-        // length, and the regions after this one hold the other records.
-        let room = (SCRATCH_REGION - 0x28 - 1) as usize;
-        let name_bytes: Vec<u8> = hostname.bytes().take(room).chain(std::iter::once(0)).collect();
-        self.guest_write_bytes(name_base, &name_bytes);
-
-        // Write IPv4 address bytes.
-        self.guest_write_bytes(ip_base, &ip);
-
-        // Write alias list: [null].
-        let _ = self.guest_write::<u32>(alias_base, 0);
-
-        // Write addr list: [&ip, null].
-        let _ = self.guest_write::<u32>(addrlist_base,     ip_base);
-        let _ = self.guest_write::<u32>(addrlist_base.wrapping_add(4), 0);
-
-        // Write hostent struct.
-        let _ = self.guest_write::<u32>(hostent_base,        name_base);    // h_name
-        let _ = self.guest_write::<u32>(hostent_base.wrapping_add(0x04), alias_base);   // h_aliases
-        let _ = self.guest_write::<i32>(hostent_base.wrapping_add(0x08), libc::AF_INET);// h_addrtype
-        let _ = self.guest_write::<i32>(hostent_base.wrapping_add(0x0C), 4);            // h_length
-        let _ = self.guest_write::<u32>(hostent_base.wrapping_add(0x10), addrlist_base);// h_addr_list
-
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
-        debug!("  → hostent at 0x{:X}, ip={}.{}.{}.{}", hostent_base, ip[0], ip[1], ip[2], ip[3]);
-        hostent_base
     }
 
     /// Write a resolved servent into the scratch buffer and return its guest address.
@@ -1958,11 +1980,11 @@ mod tests {
         let l = Loader::new_mock();
         let se = l.write_servent_to_scratch("ssh", 22, "tcp");
         let ne = l.write_netent_to_scratch("loopback", 127);
-        let he = l.write_hostent_to_scratch(&"h".repeat(1000), [127, 0, 0, 1]);
+        let he = l.write_hostent(&"h".repeat(5000), &["alias".to_string()], &[[127, 0, 0, 1]]);
         assert_eq!((se - he, ne - he), (SCRATCH_SERVENT, SCRATCH_NETENT));
         let name = l.guest_read::<u32>(he).unwrap();
         let stored = l.read_guest_string(name);
-        assert_eq!(stored.len(), (SCRATCH_REGION - 0x28 - 1) as usize, "cut to the region");
+        assert_eq!(stored.len(), SCRATCH_HOSTENT_SIZE as usize - (0x14 + 8 + 4 + 4 + 1), "cut to the region");
         assert_eq!(l.read_guest_string(l.guest_read::<u32>(se).unwrap()), "ssh", "the servent is intact");
         assert_eq!(l.read_guest_string(l.guest_read::<u32>(ne).unwrap()), "loopback");
         assert_eq!(l.guest_read::<u32>(ne.wrapping_add(0x0C)), Some(127), "n_net");
