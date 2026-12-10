@@ -63,6 +63,13 @@ pub mod context {
 }
 /// The psABI's red zone below RSP, left alone.
 const RED_ZONE: u64 = 128;
+/// The x87 control and status words (FCW, FSW) and MXCSR in the XSAVE
+/// area's legacy region: what a handler of a floating-point exception
+/// changes to clear or mask it.
+const FPU_CONTROLS: [std::ops::Range<usize>; 2] = [0..4, 24..28];
+/// The x87 floating-point error (#MF) and the SIMD floating-point
+/// exception (#XM).
+const FP_VECTORS: [u32; 2] = [16, 19];
 /// Bytes a handler call takes below RSP at most: the red zone, both
 /// records, the alignment and the return address.
 pub const FRAME_BYTES: u32 = RED_ZONE as u32 + report::SIZE + context::SIZE + 16 + 8;
@@ -114,6 +121,11 @@ pub struct Dispatch {
     /// later exception above it means the handler never returned.
     ret_slot: u64,
     fpu: Vec<u8>,
+    /// A floating-point exception's: a continue keeps the handler's control
+    /// and status words (`FPU_CONTROLS`), so it may clear or mask what
+    /// faulted (code review 2026-12-11: put back, the exception was still
+    /// pending and unmasked, and the instruction faulted again for good).
+    fp_controls: bool,
     kind: Kind,
     /// The termination code exit-list routines get when no handler takes
     /// it: `TC_TRAP` for the CPU's exceptions, `TC_EXCEPTION` for a raised
@@ -143,6 +155,18 @@ impl super::Loader {
         let tid = super::threads::tid_of_vcpu(vcpu_id);
         let tib = self.shared.threads.table.lock_or_recover().tib_of(tid)?;
         tib.checked_add(super::we_exec::WE_TIB_OFFSET)
+    }
+
+    /// Forget thread `vcpu_id`'s handlers (code review 2026-12-11): its
+    /// chain emptied (`END_OF_CHAIN`) and its handler calls in progress
+    /// dropped, when its stack is reset for an exit-list routine and when
+    /// it ends, so neither a routine's own frames, written over the old
+    /// records, nor the next thread on this vCPU meet them.
+    pub(crate) fn we_reset_handlers(&self, vcpu_id: u32) {
+        if let Some(head_at) = self.we_chain_head_at(vcpu_id) {
+            let _ = self.guest_write::<u64>(head_at, u64::MAX);
+        }
+        self.shared.we_xcpt.lock_or_recover().remove(&vcpu_id);
     }
 
     fn we_chain_head(&self, vcpu_id: u32) -> Option<u64> {
@@ -211,6 +235,12 @@ impl super::Loader {
         let area = u64::from(report::SIZE + context::SIZE);
         let Some(recs) = rsp.checked_sub(RED_ZONE + area).map(|a| a & !0xF) else { return false };
         let Some(ret_slot) = recs.checked_sub(8) else { return false };
+        // Not below the thread's stack (code review 2026-12-11: an overflow
+        // past it wrote the records over what lies beneath): the 64-bit
+        // TIB's `tib_pstack` is its lowest address.
+        let bottom = self.we_chain_head_at(vcpu_id)
+            .and_then(|at| self.guest_read::<u64>(at + super::we_exec::we_tib::PSTACK - super::we_exec::we_tib::PEXCHAIN));
+        if bottom.is_some_and(|b| b != 0 && ret_slot < b) { return false; }
         let (Ok(report_at), Ok(context_at)) = (u32::try_from(recs), u32::try_from(recs + u64::from(report::SIZE))) else { return false };
         let flags = flags | if nested.is_some() { EH_NESTED_CALL } else { 0 };
         if !self.we_write_report(report_at, num, flags, nested.map_or(0, u64::from), address, params)
@@ -218,7 +248,7 @@ impl super::Loader {
             return false;
         }
         let fpu = vcpu.save_fpu_state().unwrap_or_default();
-        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, kind, tc };
+        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, fp_controls: false, kind, tc };
         if !self.we_call_handler(vcpu, &d) { return false; }
         debug!("[VCPU {vcpu_id}] WE exception {num:#x} to handler record {head:#x}");
         self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
@@ -315,8 +345,12 @@ impl super::Loader {
         let answer = vcpu.get_regs().map_or(XCPT_CONTINUE_SEARCH, |r| r.rax as u32);
         let prev = self.we_record(d.record).and_then(|at| self.guest_read::<u64>(at + XREG_PREV as u32)).unwrap_or(0);
         let resume = |l: &Self, vcpu: &mut dyn VcpuBackend, d: &Dispatch| {
+            let mut fpu = d.fpu.clone();
+            if d.fp_controls && let Ok(now) = vcpu.save_fpu_state() && now.len() == fpu.len() {
+                for r in FPU_CONTROLS { fpu[r.clone()].copy_from_slice(&now[r]); }
+            }
             match l.we_read_context(d.context) {
-                Some(ctx) if l.we_resume_context(vcpu, &ctx, &d.fpu) => Returned::Running,
+                Some(ctx) if l.we_resume_context(vcpu, &ctx, &fpu) => Returned::Running,
                 _ => Returned::Unhandled { tc: d.tc },
             }
         };
@@ -342,6 +376,12 @@ impl super::Loader {
                 if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, prev); }
                 if prev == target || chain_end(prev) {
                     if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
+                    // Handler calls whose records were unwound (a handler
+                    // left by longjmp) are over (code review 2026-12-11:
+                    // they stayed, flagging later calls as nested).
+                    let calls = self.shared.we_xcpt.lock_or_recover().remove(&vcpu_id).unwrap_or_default();
+                    let calls: Vec<Dispatch> = calls.into_iter().filter(|c| self.we_chain_holds(vcpu_id, c.record)).collect();
+                    if !calls.is_empty() { self.shared.we_xcpt.lock_or_recover().insert(vcpu_id, calls); }
                     return resume(self, vcpu, &d);
                 }
                 d.record = prev;
@@ -437,7 +477,12 @@ impl super::Loader {
         } else {
             Vec::new()
         };
-        self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception, TC_TRAP)
+        if !self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception, TC_TRAP) { return false; }
+        if FP_VECTORS.contains(&vector)
+            && let Some(d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(|s| s.last_mut()) {
+            d.fp_controls = true;
+        }
+        true
     }
 
     /// A WE program's own INT 3 at `rip` (`len` bytes) to its handlers as
@@ -600,5 +645,46 @@ mod tests {
         regs.rax = u64::from(XCPT_CONTINUE_SEARCH);
         vcpu.set_regs(&regs).unwrap();
         assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_KILLPROCESS });
+    }
+
+    /// A thread's handlers are forgotten when its stack is reset for an
+    /// exit-list routine (the chain emptied, its calls in progress
+    /// dropped); an unwind drops the calls whose records it unwound (a
+    /// handler left by longjmp); records never go below the thread's
+    /// stack (code review 2026-12-11).
+    #[test]
+    fn handler_calls_end_with_their_records() {
+        let l = we_loader();
+        let mut vcpu = MockVcpu::new();
+        let rec = 0x0002_0000u64;
+        l.guest_write::<u64>(rec as u32 + XREG_HANDLER as u32, 0x0001_5000).unwrap();
+        assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
+        let frame = [0, 0, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert_eq!(l.shared.we_xcpt.lock_or_recover()[&0].len(), 1);
+        // The handler longjmps: DosUnwindException(END_OF_CHAIN) from its
+        // frame, its return address at the stack pointer.
+        let mut regs = vcpu.get_regs().unwrap();
+        regs.rsp -= 0x40;
+        l.guest_write::<u64>(regs.rsp as u32, 0x0001_2000).unwrap();
+        vcpu.set_regs(&regs).unwrap();
+        assert_eq!(l.we_unwind_exception(&mut vcpu, 0, u64::MAX, 0, 0), None);
+        assert_eq!(l.shared.we_xcpt.lock_or_recover()[&0].len(), 2, "the unwind's call too");
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
+        assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_2000, "back in longjmp");
+        assert!(!l.shared.we_xcpt.lock_or_recover().contains_key(&0), "the unwound handler's call is over");
+        // An exit routine's reset: the chain is empty, nothing in progress.
+        assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        l.we_reset_handlers(0);
+        assert_eq!(l.we_chain_head(0), Some(u64::MAX));
+        assert!(!l.shared.we_xcpt.lock_or_recover().contains_key(&0));
+        // A stack whose bottom is above where the records would go.
+        assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
+        let pstack = l.we_chain_head_at(0).unwrap() + super::super::we_exec::we_tib::PSTACK;
+        l.guest_write::<u64>(pstack, STACK_TOP - 0x110).unwrap();
+        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame), "no room below the stack pointer");
+        l.guest_write::<u64>(pstack, STACK_TOP - 0x1000).unwrap();
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
     }
 }

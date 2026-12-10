@@ -58,7 +58,7 @@ const FRAME_WORDS: usize = 7;
 /// alignment), as the SDK's own `TIB` and `PIB` lay out for x86-64.
 pub const WE_TIB_OFFSET: u32 = 0x80;
 pub const WE_PIB_OFFSET: u32 = 0x40;
-mod we_tib {
+pub(crate) mod we_tib {
     pub const PEXCHAIN: u32 = 0x00;
     pub const PSTACK: u32 = 0x08;
     pub const PSTACKLIMIT: u32 = 0x10;

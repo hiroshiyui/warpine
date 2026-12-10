@@ -322,8 +322,11 @@ impl VcpuBackend for KvmVcpu {
             *w = u32::from_le_bytes(*b);
         }
         // SAFETY: `x` is a whole legacy `kvm_xsave` (4096 bytes) as
-        // `get_xsave` gave it for this vCPU; KVM_CAP_XSAVE2 is not enabled,
-        // so the kernel reads no more than this structure.
+        // `get_xsave` gave it for this vCPU. KVM_SET_XSAVE copies the
+        // vCPU's `uabi_size` bytes, which stays at sizeof(kvm_xsave): no
+        // dynamic state component (AMX) is ever permitted (no
+        // ARCH_REQ_XCOMP_GUEST_PERM; WE's CPUID leaf 0xD lists components
+        // 0–7 at most), so the kernel reads no more than this structure.
         unsafe { self.fd.set_xsave(&x) }.map_err(|e| format!("set_xsave: {e}"))
     }
 

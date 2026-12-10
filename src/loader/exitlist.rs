@@ -330,7 +330,8 @@ impl super::Loader {
     /// A WE program's exit-list routine (ADR-0180 addendum): called as a
     /// 64-bit function, RSP 8 below a 16-byte boundary under the initial
     /// stack, the exit trap its return address, the termination code in
-    /// RDI. WE keeps no handler chain to empty.
+    /// RDI. As for 32-bit code, the thread's handler chain is emptied: its
+    /// records were on the stack just reset (`we_reset_handlers`).
     fn call_we_exit_routine(&self, vcpu: &mut dyn VcpuBackend, pfn: u32, run: ExitRun) -> bool {
         const RETURN_ADDRESS: u32 = 8;
         let Some(sp) = (run.initial_esp & !0xF).checked_sub(RETURN_ADDRESS) else { return false };
@@ -338,6 +339,7 @@ impl super::Loader {
         if self.guest_write::<u64>(sp, u64::from(EXIT_TRAP_ADDR)).is_none() {
             return false;
         }
+        self.we_reset_handlers(run.vcpu_id);
         debug!("  calling WE exit-list routine {:#x}(tc={})", pfn, run.tc);
         regs.rip = u64::from(pfn);
         regs.rsp = u64::from(sp);

@@ -276,3 +276,12 @@ Part 7's "Not yet", built as the 32-bit path does it (Warpine's own layouts, unv
 
 **Tests:** `a_signal_reaches_a_we_handler_and_a_continue_acknowledges_it`; `we_exception_handlers_from_gcc_and_clang` (`we_xcpt_test`: `longjmp` out of a handler, two signals to a handler, an unhandled raise's exit list); `a_we_program_ends_on_sigterm_through_its_exit_list`.
 
+## Addendum (2026-12-11): robustness, part 10: the pre-release review's fixes
+
+- **Handlers end with their records:** an exit-list routine's call empties the thread's 64-bit chain (`END_OF_CHAIN`) and drops its handler calls in progress, as the 32-bit path empties `tib_pexchain` (the records were on the stack just reset); a thread's calls in progress go when it ends; a completed unwind drops the calls whose records it unwound (a handler left by `longjmp`), which before stayed and flagged later calls `EH_NESTED_CALL`, and after eight made every dispatch fail.
+- **Floating-point exceptions:** a continue after #MF or #XM keeps the handler's x87 control and status words and MXCSR (the XSAVE legacy region's bytes 0–3 and 24–27) over the state saved at the exception, so a handler can clear or mask what faulted; before, the pending unmasked state was put back and the instruction faulted again for good (Warpine's own, unverified).
+- **Not below the stack:** a dispatch whose records would go below the 64-bit TIB's `tib_pstack` is refused, and the fault ends as a trap (the 32-bit path uses a Warpine allocation instead).
+- **Left (in `doc/TODOs.md`):** `XCPT_GUARD_PAGE_VIOLATION` is settled before WE handlers see it, unlike the 32-bit path (ADR-0114); no `XCPT_PRIVILEGED_INSTRUCTION` for a privileged opcode at ring 3, and `XCPT_FATAL_EXCEPTION` not flagged `EH_NONCONTINUABLE`.
+
+Test: `handler_calls_end_with_their_records`.
+

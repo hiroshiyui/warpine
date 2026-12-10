@@ -271,6 +271,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] WE programs in a VIO window (they run on the console they were started from).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` (ADR-0109 addendum); the OS/2-style handler API is built (`we_xcpt.rs`, signals and `longjmp` too).
+  - [ ] WE handlers and guard pages: `XCPT_GUARD_PAGE_VIOLATION` to the handlers before Warpine's default (as ADR-0114's 32-bit path), `XCPT_PRIVILEGED_INSTRUCTION` for a privileged opcode at ring 3, `XCPT_FATAL_EXCEPTION` flagged `EH_NONCONTINUABLE` (`seh.rs`'s rules; ADR-0180 addendum, part 10).
   - [ ] A WE program's `stack_reserve` / `stack_commit` (its extension header's): honoured as the main stack's size and committed part, with `lx-link --we --stack SIZE` (ADR-0180 addendum, part 2: the stack object gives the stack for now).
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.

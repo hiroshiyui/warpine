@@ -358,6 +358,8 @@ impl super::Loader {
         // Its stacking changes go in the Report after each call (ADR-0108).
         super::pm_types::set_api_thread(true);
         let end = self.vcpu_loop(&mut *vcpu, vcpu_id, initial_esp, false);
+        // A WE thread's handler calls in progress end with it.
+        if self.is_we() { self.shared.we_xcpt.lock_or_recover().remove(&vcpu_id); }
         self.end_thread(vcpu, vcpu_id, end, initial_esp);
     }
 
