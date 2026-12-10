@@ -3291,6 +3291,35 @@ static void say(const char *s) {{ ULONG n = 0, w; while (s[n]) n++; DosWrite(1, 
     exe
 }
 
+/// A WE program's faults end it as OS/2 ends a 32-bit program's: its exit
+/// list runs with `TC_TRAP` after a fault on thread 1, on another thread
+/// (thread 1 runs it), and after its stack ran out; a routine that faults
+/// itself ends, and the next one runs.
+#[test]
+fn we_faults_run_the_exit_list() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let common = "ULONG DosExitList(ULONG op, void (*fn)(ULONG)); \
+        ULONG DosCreateThread(ULONG *tid, void (*fn)(unsigned long), unsigned long param, ULONG flags, ULONG cb); \
+        ULONG DosSleep(ULONG ms); \
+        static void r1(ULONG tc) { say(tc == 2 ? \"r1 trap\\n\" : \"r1 other\\n\"); *(volatile int *)16 = 1; say(\"FAIL r1\\n\"); DosExitList(3, 0); } \
+        static void r2(ULONG tc) { say(tc == 2 ? \"r2 trap\\n\" : \"r2 other\\n\"); DosExitList(3, 0); } \
+        static void worker(unsigned long p) { (void)p; *(volatile int *)16 = 1; } \
+        static int deep(int n) { volatile char big[4096]; big[0] = (char)n; return deep(n + 1) + big[0]; }";
+    let cases = [
+        ("main", "DosExitList(1 | (1 << 8), r1); DosExitList(1 | (2 << 8), r2); *(volatile int *)16 = 1;", "r1 trap"),
+        ("thread", "ULONG tid; DosExitList(1 | (2 << 8), r2); DosCreateThread(&tid, worker, 0, 0, 65536); DosSleep(10000);", ""),
+        ("overflow", "DosExitList(1 | (2 << 8), r2); deep(0);", ""),
+    ];
+    for (name, body, also) in cases {
+        let exe = build_we_program(dir.path(), name, &format!("{common} void _start(void) {{ {body} say(\"FAIL after\\n\"); DosExit(1, 0); }}"));
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(out.contains("r2 trap") && !out.contains("FAIL"), "{name}: the exit list after the fault:\n{out}");
+        assert!(also.is_empty() || out.contains(also), "{name}:\n{out}");
+        assert_ne!(code, 0, "{name}:\n{out}");
+    }
+}
+
 /// A WE program declares the x86-64 psABI level it needs (`lx-link
 /// --cpu-level`): one needing x86-64-v3 runs AVX2 code where the host
 /// gives it (WE vCPUs get XSAVE and AVX state), and is refused before it

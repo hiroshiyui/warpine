@@ -231,3 +231,9 @@ An audit of WE's execution (2026-12-10) found three ways a WE program got behavi
 
 **Tests:** `a_program_needs_entry_and_stack_objects` (offsets refused), `we_programs_get_the_cpu_level_they_declare` (AVX2 code at v3; a v4 program refused on a host without AVX-512).
 
+## Addendum (2026-12-10): robustness, part 3: exit lists after faults
+
+A WE program's exit list did not run after a fault: thread 1's restart state was kept only for 32-bit code (`cs.db`), so `end_by_fault` could not put it back; and thread 1 took a termination asked for by another thread (a fault there, `DosExit(EXIT_PROCESS)` from a thread, a kill) without the list for the same reason (`signal_action`). Both now accept long mode (`cs.l`): after a fault on any thread the exit list runs with `TC_TRAP`, and a routine that faults ends while the next one runs, as for 32-bit programs. A stack that ran out ends the same way.
+
+**Tests:** `we_faults_run_the_exit_list` (a fault on thread 1 with a routine that faults itself, a fault on thread 2, a stack overflow).
+

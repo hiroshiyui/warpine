@@ -827,7 +827,10 @@ impl super::Loader {
         // A termination asked for from outside comes before signals.
         let termination = threads.signals.lock_or_recover().take_termination();
         if let Some((rc, tc)) = termination {
-            let exit_list = vcpu.get_sregs().is_ok_and(|s| s.cs.db != 0 && s.ss.db != 0);
+            // 32-bit code, or a WE program's long mode (ADR-0180 addendum,
+            // robustness part 3: a WE program's exit list was skipped for a
+            // termination from another thread, a fault there included).
+            let exit_list = vcpu.get_sregs().is_ok_and(|s| (s.cs.db != 0 && s.ss.db != 0) || s.cs.l != 0);
             debug!("  [VCPU {}] the process is to end (rc={}, tc={})", vcpu_id, rc, tc);
             return SignalAction::Terminate { rc, tc, exit_list };
         }

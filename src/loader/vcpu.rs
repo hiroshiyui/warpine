@@ -532,7 +532,7 @@ impl super::Loader {
     ///   termination from outside); the faulting thread waits for the end
     ///   (at most `KILL_GRACE`) and is not used again;
     /// - on thread 1, when `restart` holds the segment state it started
-    ///   with (32-bit code), which is put back; a vCPU that fails again
+    ///   with (32-bit or WE code), which is put back; a vCPU that fails again
     ///   in a routine ends the process;
     /// - in an exit-list routine, the routine has ended (the next one runs
     ///   when the vCPU can run again).
@@ -576,8 +576,10 @@ impl super::Loader {
     fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
         let tid = tid_of_vcpu(vcpu_id);
         // The segment state an exit-list routine can run with after a fault
-        // (32-bit threads only; see `end_by_fault`).
-        let restart_sregs = vcpu.get_sregs().ok().filter(|s| s.cs.db != 0 && s.ss.db != 0);
+        // (`end_by_fault`): a 32-bit thread's, or a WE thread's long mode
+        // (64-bit code: L set, D clear; ADR-0180 addendum, robustness
+        // part 3). 16-bit threads have none.
+        let restart_sregs = vcpu.get_sregs().ok().filter(|s| (s.cs.db != 0 && s.ss.db != 0) || s.cs.l != 0);
 
         vcpu.enable_software_breakpoints().unwrap();
 
