@@ -49,6 +49,10 @@ const STARTED_MARK: &str = "services.started";
 const LOG_NAME: &str = "services.log";
 /// How long the manager stays with nothing to do.
 const IDLE_EXIT: Duration = Duration::from_secs(10);
+/// How often, and how far apart, a `--start` that no manager answered
+/// tries the lock again (an ending manager lets it go within a tick).
+const LOCK_TRIES: u32 = 30;
+const LOCK_RETRY: Duration = Duration::from_millis(100);
 /// How often its loop looks around when nothing happens.
 const TICK: Duration = Duration::from_millis(500);
 /// The most service files read.
@@ -109,6 +113,19 @@ pub fn load_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dy
     }).collect();
     let config = crate::loader::config_sys::load(drives);
     services.extend(svc::run_services(&config.run));
+    one_per_name(services, log)
+}
+
+/// One service a name (code review 2026-12-11): a host that tells case
+/// apart lets `web.svc` and `WEB.SVC` both be; the first is kept, the
+/// others logged and left out.
+fn one_per_name(mut services: Vec<Service>, log: &mut dyn FnMut(&str)) -> Vec<Service> {
+    let mut seen = std::collections::HashSet::new();
+    services.retain(|s| {
+        let fresh = seen.insert(s.name.to_ascii_uppercase());
+        if !fresh { log(&format!("{}: a second service of that name, left out", s.name)); }
+        fresh
+    });
     services
 }
 
@@ -143,6 +160,9 @@ struct Unit {
     svc: Service,
     state: State,
     pid: Option<u32>,
+    /// The running program, by pidfd: a stop reaches it, never a process
+    /// that reused its pid after it ended (code review 2026-12-11).
+    process: Option<crate::loader::host_signal::ProcessHandle>,
     /// Bumped at each start, so a late end of an earlier run is told apart.
     generation: u64,
     started_at: Option<Instant>,
@@ -167,9 +187,20 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
         log::warn!("[services] no services directory: {e}");
         return 1;
     }
-    let Some(_lock) = take_lock(dir) else {
-        // Another manager runs: it is asked.
-        return match start { Some(name) => ask_to_start(dir, name), None => 0 };
+    // Another manager runs: it is asked. One that does not answer may be
+    // ending after its idle time, its lock not yet let go: the lock is
+    // tried again for a while (code review 2026-12-11: such a start was
+    // lost).
+    let mut tries = 0;
+    let _lock = loop {
+        if let Some(lock) = take_lock(dir) { break lock; }
+        let Some(name) = start else { return 0 };
+        if let Some(d) = ask(dir, "Start", name) {
+            return if d.kind == Kind::Reply && d.args.body == [1] { 0 } else { 1 };
+        }
+        tries += 1;
+        if tries >= LOCK_TRIES { return 1; }
+        std::thread::sleep(LOCK_RETRY);
     };
     let mut log = Log::open();
     let mut drives = drive_c();
@@ -177,7 +208,7 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let (tx, rx) = mpsc::channel();
     let mut m = Manager {
-        units: services.into_iter().map(|svc| Unit { svc, state: State::Stopped, pid: None, generation: 0, started_at: None,
+        units: services.into_iter().map(|svc| Unit { svc, state: State::Stopped, pid: None, process: None, generation: 0, started_at: None,
                                                       starts: Starts::default(), restart_at: None, stopping: false }).collect(),
         drives, exe, session: session.to_path_buf(), tx: tx.clone(), log, link: None,
     };
@@ -293,6 +324,8 @@ impl Manager {
             Ok(mut child) => {
                 unit.state = State::Running;
                 unit.pid = Some(child.id());
+                // Taken before the reaper may reap it, so the pid is its.
+                unit.process = crate::loader::host_signal::ProcessHandle::open(child.id());
                 unit.started_at = Some(now);
                 let (tx, generation) = (self.tx.clone(), unit.generation);
                 let reaper = std::thread::Builder::new().name("services-reaper".into()).spawn(move || {
@@ -319,6 +352,7 @@ impl Manager {
         let Some(unit) = self.units.get_mut(i) else { return };
         if unit.generation != generation || unit.state != State::Running { return; }
         unit.pid = None;
+        unit.process = None;
         let ran = unit.started_at.map_or(Duration::ZERO, |t| now.duration_since(t));
         let code = match how { Ended::Code(c) => c, Ended::Killed => u32::MAX };
         let name = unit.svc.name.clone();
@@ -380,11 +414,10 @@ impl Manager {
                     }
                     "Stop" => {
                         let unit = &mut self.units[i];
-                        let stopped = match unit.pid {
-                            Some(pid) if unit.state == State::Running => {
+                        let stopped = match &unit.process {
+                            Some(process) if unit.state == State::Running => {
                                 unit.stopping = true;
-                                // SAFETY: kill with a pid this manager started and still waits for.
-                                unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+                                process.send(libc::SIGTERM)
                             }
                             _ => {
                                 if unit.state == State::Restarting { unit.state = State::Stopped; unit.restart_at = None; }
@@ -461,14 +494,6 @@ fn strings_value(v: &[String]) -> Args {
     w.u32(v.len() as u32);
     for s in v { w.string(s.as_bytes()); }
     Args { signature, body: w.bytes }
-}
-
-/// Ask the running manager to start `name`; the exit code (0: it runs).
-fn ask_to_start(dir: &Path, name: &str) -> i32 {
-    match ask(dir, "Start", name) {
-        Some(d) if d.kind == Kind::Reply && d.args.body == [1] => 0,
-        _ => 1,
-    }
 }
 
 /// `warpine --services DIR --status NAME`: print the state the running
@@ -587,6 +612,21 @@ mod tests {
     }
 
     /// A manager runs its services: a session service started, one that
+    /// Two services of one name (case aside): the first is kept; a file
+    /// cannot take a `RUN=` line's name.
+    #[test]
+    fn a_name_is_one_service() {
+        let a = svc::parse("WEB", "[service]\nprogram = 'C:\\A.EXE'\n").unwrap();
+        let b = svc::parse("web", "[service]\nprogram = 'C:\\B.EXE'\n").unwrap();
+        let mut logged = Vec::new();
+        let kept = one_per_name(vec![a, b], &mut |m| logged.push(m.to_string()));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].program, "C:\\A.EXE");
+        assert_eq!(logged.len(), 1);
+        assert!(svc::parse("RUN-1", "[service]\nprogram = 'C:\\A.EXE'\n").is_err());
+        assert!(svc::parse("run-x", "[service]\nprogram = 'C:\\A.EXE'\n").is_err());
+    }
+
     /// fails restarted by its policy until its limit, a stop asked for.
     #[test]
     fn a_failing_service_is_restarted_until_its_limit() {
@@ -594,7 +634,7 @@ mod tests {
         let mut svc = svc::parse("FLAKY", "[service]\nprogram = 'C:\\F.EXE'\nrestart = \"on-failure\"\nrestart-limit = \"2\"\n").unwrap();
         svc.start = Start::Session;
         let mut m = Manager {
-            units: vec![Unit { svc, state: State::Running, pid: None, generation: 1, started_at: Some(Instant::now()),
+            units: vec![Unit { svc, state: State::Running, pid: None, process: None, generation: 1, started_at: Some(Instant::now()),
                                starts: Starts::default(), restart_at: None, stopping: false }],
             drives: crate::loader::vfs::DriveManager::with_drive_c(PathBuf::from("/nonexistent")),
             exe: PathBuf::from("/nonexistent"), session: PathBuf::from("/nonexistent"), tx, log: Log { file: None }, link: None,

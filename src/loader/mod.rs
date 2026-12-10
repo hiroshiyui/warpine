@@ -185,7 +185,7 @@ pub mod rexx;
 pub mod rexx_vfs;
 pub mod rexxapi;
 pub mod threads;
-mod host_signal;
+pub(crate) mod host_signal;
 pub(crate) mod signals;
 mod interrupt;
 mod exitlist;

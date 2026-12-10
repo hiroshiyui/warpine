@@ -86,9 +86,17 @@ pub fn is_program_path(p: &str) -> bool {
 
 /// Parse the service file of service `name` (its file name without
 /// `.SVC`); the name is upper-cased. An error names its line.
+/// The names of CONFIG.SYS's `RUN=` services begin so.
+pub const RUN_PREFIX: &str = "RUN-";
+
 pub fn parse(name: &str, text: &str) -> Result<Service, String> {
     let fail = |line: usize, m: String| Err(if line == 0 { m } else { format!("line {line}: {m}") });
     if !is_service_name(name) { return fail(0, format!("not a service name: {name:?}")); }
+    // CONFIG.SYS's RUN= lines are RUN-1, RUN-2 …: a file takes none of
+    // their names (code review 2026-12-11).
+    if name.len() >= RUN_PREFIX.len() && name[..RUN_PREFIX.len()].eq_ignore_ascii_case(RUN_PREFIX) {
+        return fail(0, format!("{name}: RUN-… names are CONFIG.SYS's"));
+    }
     let doc = manifest::parse_document(text).map_err(|e| e.to_string())?;
     for (table, keys) in &doc {
         if table != TABLE {
@@ -165,7 +173,7 @@ pub fn run_services(lines: &[String]) -> Vec<Service> {
         let (program, arguments) = line.split_once([' ', '\t']).map_or((line, ""), |(p, a)| (p, a.trim()));
         Some((program.to_string(), arguments.to_string())).filter(|(p, a)| is_program_path(p) && a.len() <= MAX_ARGUMENTS)
     }).enumerate().map(|(i, (program, arguments))| Service {
-        name: format!("RUN-{}", i + 1),
+        name: format!("{RUN_PREFIX}{}", i + 1),
         program, arguments,
         start: Start::Session,
         restart: Restart::No,

@@ -36,3 +36,12 @@ OS/2 starts background programs with `RUN=` lines at boot and nothing restarts t
 - `src/services/plan.rs`: the start order (depth first over `after`, a cycle refused); the restart policy (`Starts`).
 - `src/services/manager.rs`: `warpine --services DIR [--start NAME | --status NAME]`. Like the bus launcher it has no confinement of its own (no seccomp role either, a change from the plan's): what it starts needs `/dev/kvm` and the drives and confines itself; it reads services and programs from drive C only. A session's first program from outside Warpine starts it before confining itself, when the session has session services and no `services.started` mark yet; a second manager asks the first over the bus. `after` orders starts, not readiness. A service's state lives while a manager runs (a new one knows only what it started). Packages may not call `org.warpine.Services`.
 - Decision 5 is not built: services of packages need the package's confinement for a process the manager starts and install / remove hooks.
+
+## Addendum (2026-12-11): the pre-release review's fixes
+
+- **A stop reaches only its service:** the manager holds each running service by a pidfd taken before its reaper can reap it (`ProcessHandle`), and `Stop` signals through it. Before, a stop queued ahead of the service's end could `kill` a pid the host had given to another process of the user.
+- **One service a name:** a second service of the same name, case aside (a host that tells case apart allows `web.svc` and `WEB.SVC`), is logged and left out; a `.SVC` file may not take a `RUN-…` name, which are CONFIG.SYS's.
+- **A start is not lost:** `warpine --services DIR --start NAME` that no manager answers while the lock is held (a manager ending after its idle time) tries the lock again for 3 s, then runs as the manager.
+
+Tests: `a_name_is_one_service`.
+
