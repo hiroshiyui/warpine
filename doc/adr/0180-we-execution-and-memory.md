@@ -245,3 +245,9 @@ A WE program's exit list did not run after a fault: thread 1's restart state was
 
 **Tests:** `we_values_are_passed_whole_or_refused`; `a_fault_above_4_gb_is_reported_whole`.
 
+## Addendum (2026-12-10): robustness, part 6: WE programs in packages
+
+`warpine NAME.WAP` refused a package whose program is a WE program. It now parses it as WE (`parse_we`) and runs it through `run_lx_program`, as a direct start does, with everything a package's program gets: the mount and data folder, the namespaces and Landlock rules, the network filter and the bus link. `wap build` takes WE programs (`wap::imports` reads the `WE` signature, whose import tables are LX's). `--gdb` says it is not available for WE, as for a direct start, until GDB serves WE programs.
+
+**Test:** `a_we_program_runs_from_its_package` (`network = "none"`, its output and exit code).
+

@@ -3351,6 +3351,40 @@ fn we_values_are_passed_whole_or_refused() {
     assert!(!out.contains("FAIL") && code == 0, "{out}");
 }
 
+/// A WE program runs from a package (ADR-0180 addendum, robustness part
+/// 6): `wap build` takes it (its tables are LX's), and `warpine NAME.WAP`
+/// runs it in place, in the package's confinement, its exit code passing
+/// out.
+#[test]
+fn a_we_program_runs_from_its_package() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = build_we_program(dir.path(), "pkgwe",
+        "void _start(void) { say(\"hello from a WE package\\n\"); DosExit(1, 5); }");
+    let (home, state, run) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"));
+    let drive_c = home.join("warpine/drive_c");
+    for d in [drive_c.clone(), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(&exe, pkg.join("WEPROG.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.we\"\nname = \"WE\"\nversion = \"1\"\n\
+        program = \"WEPROG.EXE\"\n[permissions]\nnetwork = \"none\"\n").unwrap();
+    let wap = drive_c.join("WE.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("hello from a WE package"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(5), "its exit code:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// A WE program declares the x86-64 psABI level it needs (`lx-link
 /// --cpu-level`): one needing x86-64-v3 runs AVX2 code where the host
 /// gives it (WE vCPUs get XSAVE and AVX state), and is refused before it

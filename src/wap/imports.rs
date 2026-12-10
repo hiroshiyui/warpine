@@ -40,16 +40,17 @@ pub fn module_key(name: &str) -> String {
     upper.strip_suffix(".DLL").map(str::to_string).unwrap_or(upper)
 }
 
-/// Whether `data` is an LX or NE executable or DLL.
+/// Whether `data` is an LX, WE or NE executable or DLL.
 pub fn is_executable(data: &[u8]) -> bool {
     new_header(data).is_some()
 }
 
-/// Where the LX or NE header starts, and which it is (`true` for LX).
+/// Where the LX or NE header starts, and which it is (`true` for LX, and
+/// for WE, Warpine's 64-bit format, whose tables are LX's: ADR-0179).
 fn new_header(data: &[u8]) -> Option<(usize, bool)> {
     let at = if data.get(..2)? == b"MZ" { u32_at(data, E_LFANEW)? as usize } else { 0 };
     match data.get(at..at.checked_add(2)?)? {
-        b"LX" => Some((at, true)),
+        b"LX" | b"WE" => Some((at, true)),
         b"NE" => Some((at, false)),
         _ => None,
     }
@@ -108,6 +109,11 @@ mod tests {
     #[test]
     fn imports_are_read_from_lx_and_ne() {
         assert_eq!(imported_modules(&lx(&["DOSCALLS", "mylib.dll"])), Some(vec!["DOSCALLS".into(), "MYLIB".into()]));
+        // A WE program's tables are LX's (ADR-0179).
+        let mut we = lx(&["DOSCALLS", "TCPIP64"]);
+        we[0x80..0x82].copy_from_slice(b"WE");
+        assert!(is_executable(&we));
+        assert_eq!(imported_modules(&we), Some(vec!["DOSCALLS".into(), "TCPIP64".into()]));
         let mut ne = vec![0u8; 0x100];
         ne[..2].copy_from_slice(b"NE");
         ne[NE_MODREF_COUNT..NE_MODREF_COUNT + 2].copy_from_slice(&2u16.to_le_bytes());

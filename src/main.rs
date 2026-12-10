@@ -1200,7 +1200,16 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 .unwrap_or_else(|e| fail(format!("{program}: {e}")));
             run_lx_program(loader, lx_file, module, gdb, args);
         }
-        ExeFormat::WE => fail(format!("{program}: a WE (Warpine Executable) program; WE programs do not run inside packages yet (ADR-0180)")),
+        // A WE program (ADR-0180) runs from its package as a 32-bit one
+        // does: the same mount, data folder, confinement and bus link.
+        ExeFormat::WE => {
+            let lx_file = lx::LxFile::parse_we(std::io::Cursor::new(image))
+                .unwrap_or_else(|e| fail(format!("{program}: {e}")));
+            if gdb.is_some() {
+                eprintln!("warpine: --gdb is not available for WE (64-bit) programs yet; running without a debugger");
+            }
+            run_lx_program(loader, lx_file, module, None, args);
+        }
         // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
         ExeFormat::NE => {
             let ne_file = ne::NeFile::parse(std::io::Cursor::new(image))
