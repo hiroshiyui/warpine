@@ -11,6 +11,11 @@
 extern "C" {
 #endif
 
+#if defined(__x86_64__)
+/* WE: RFC 3493's text forms from TCPIP64 (ADR-0181). */
+int APIENTRY inet_pton(int af, const char *src, void *dst) OS2_IMPORT(tcpip64_inet_pton);
+const char * APIENTRY inet_ntop(int af, const void *src, char *dst, socklen_t size) OS2_IMPORT(tcpip64_inet_ntop);
+#else
 u_long APIENTRY inet_addr(char *cp);
 u_long APIENTRY inet_network(char *cp);
 char * APIENTRY inet_ntoa(struct in_addr in);
@@ -21,6 +26,7 @@ u_long APIENTRY inet_netof(struct in_addr in);
  * af is AF_INET or AF_INET6; inet_ntop writes RFC 5952's form. */
 int APIENTRY inet_pton(int af, const char *src, void *dst);
 const char * APIENTRY inet_ntop(int af, const void *src, char *dst, socklen_t size);
+#endif
 
 /* inet_makeaddr returns its in_addr in EAX, as OS/2's _System returns a
  * 4-byte structure; GCC's i386 code returns structures in memory, so the

@@ -12,6 +12,9 @@
 extern "C" {
 #endif
 
+#if !defined(__x86_64__)
+/* TCP/IP 4.0's records hold 32-bit pointers: not for WE programs, which
+ * use getaddrinfo (ADR-0181). */
 struct hostent {
     char  *h_name;
     char **h_aliases;
@@ -65,6 +68,7 @@ struct netent * APIENTRY getnetbyaddr(unsigned long net, int type);
 
 /* The resolver's last error. */
 int APIENTRY tcp_h_errno(void);
+#endif
 
 /* RFC 3493 §6.1-6.4: Warpine's extension, TCP32DLL's own ordinals; the
  * AI_*, NI_* and EAI_* values are BSD's (ADR-0181). The addresses are
@@ -107,11 +111,19 @@ struct addrinfo {
 #define EAI_SYSTEM     11
 #define EAI_OVERFLOW   14
 
+#if defined(__x86_64__)
+/* WE: TCPIP64's (ADR-0181); the records' pointers are 8 bytes. */
+int APIENTRY getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) OS2_IMPORT(tcpip64_getaddrinfo);
+void APIENTRY freeaddrinfo(struct addrinfo *ai) OS2_IMPORT(tcpip64_freeaddrinfo);
+int APIENTRY getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen, char *serv, socklen_t servlen, int flags) OS2_IMPORT(tcpip64_getnameinfo);
+const char * APIENTRY gai_strerror(int ecode) OS2_IMPORT(tcpip64_gai_strerror);
+#else
 int APIENTRY getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
 void APIENTRY freeaddrinfo(struct addrinfo *ai);
 int APIENTRY getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
                          char *serv, socklen_t servlen, int flags);
 const char * APIENTRY gai_strerror(int ecode);
+#endif
 #define h_errno (tcp_h_errno())
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2

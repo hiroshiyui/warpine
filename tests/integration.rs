@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3191,6 +3191,38 @@ fn test_c_socket_headers_from_gcc_and_clang() {
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
         assert!(out.contains("c_socket_test: done 24/24"), "{compiler}:\n{out}");
+        assert_eq!(code, 0, "{compiler}:\n{out}");
+    }
+}
+
+/// ADR-0181: samples/we_socket_test, a WE program built by GCC and clang,
+/// networks through TCPIP64: getaddrinfo's 64-bit records, a TCP exchange
+/// over 127.0.0.1 (and ::1 where the host has it) with poll, a 64-bit
+/// timeval for SO_RCVTIMEO and select, sock_errno's E* numbers.
+#[test]
+fn we_sockets_through_tcpip64_from_gcc_and_clang() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping we_socket_test with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_socket_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make -C samples/we_socket_test ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let (out, code) = run_sample(dir.path().join("we_socket_test.exe").to_str().unwrap(), 30);
+        assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
+        let done = out.lines().find_map(|l| l.strip_prefix("we_socket_test: done ")).unwrap_or("");
+        let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
+        assert!(total.parse::<u32>().is_ok_and(|t| t >= 17) && passed == total, "{compiler}: done {done}\n{out}");
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            assert!(out.contains("PASS  IPv6: accept, send, recv (ssize_t)"), "{compiler}: the host has ::1\n{out}");
+        }
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

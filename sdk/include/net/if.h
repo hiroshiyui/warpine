@@ -25,6 +25,15 @@ extern "C" {
 #define IFF_ALLMULTI    0x200
 #define IFF_MULTICAST   0x800
 
+/* RFC 3493 §4: an interface's name and index. */
+#define IF_NAMESIZE 16
+
+#if defined(__x86_64__)
+/* WE: TCPIP64's (ADR-0181). The interface list's records are 32-bit
+ * programs' only. */
+unsigned int APIENTRY if_nametoindex(const char *name) OS2_IMPORT(tcpip64_if_nametoindex);
+char * APIENTRY if_indextoname(unsigned int index, char *name) OS2_IMPORT(tcpip64_if_indextoname);
+#else
 #pragma pack(push, 1)
 struct ifreq {
     char ifr_name[IFNAMSIZ];
@@ -48,6 +57,7 @@ struct ifconf {
 #define ifc_buf ifc_ifcu.ifcu_buf
 #define ifc_req ifc_ifcu.ifcu_req
 #pragma pack(pop)
+#endif
 
 #ifdef __cplusplus
 }

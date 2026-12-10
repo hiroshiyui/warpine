@@ -1187,3 +1187,33 @@ PMWP.286    WinOpenObject
 PMWP.287    WinMoveObject
 PMWP.288    WinCopyObject
 PMWP.289    WinCreateShadow
+
+# TCPIP64: WE programs' socket module, the POSIX / RFC 3493 interface (ADR-0181).
+TCPIP64.1    tcpip64_socket   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.2    tcpip64_bind   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.3    tcpip64_connect   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.4    tcpip64_listen   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.5    tcpip64_accept   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.6    tcpip64_send   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.7    tcpip64_recv   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.8    tcpip64_sendto   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.9    tcpip64_recvfrom   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.10   tcpip64_shutdown   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.11   tcpip64_close   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.12   tcpip64_getsockname   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.13   tcpip64_getpeername   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.14   tcpip64_getsockopt   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.15   tcpip64_setsockopt   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.16   tcpip64_poll   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.17   tcpip64_select   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.18   tcpip64_ioctl   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.19   tcpip64_getaddrinfo   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.20   tcpip64_freeaddrinfo   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.21   tcpip64_getnameinfo   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.22   tcpip64_gai_strerror   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.23   tcpip64_inet_pton   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.24   tcpip64_inet_ntop   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.25   tcpip64_gethostname   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.26   tcpip64_if_nametoindex   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.27   tcpip64_if_indextoname   # NOTE: Warpine's own ordinal (ADR-0181)
+TCPIP64.28   tcpip64_sock_errno   # NOTE: Warpine's own ordinal (ADR-0181)

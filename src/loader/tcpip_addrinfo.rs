@@ -265,6 +265,12 @@ impl Loader {
     /// getaddrinfo(node, service, hints, res) (TCP32DLL 104): 0 with the
     /// chain at `*res`, or an `EAI_*` code.
     pub fn net_getaddrinfo(&self, node: u32, service: u32, hints: u32, res: u32) -> u32 {
+        self.getaddrinfo_with(node, service, hints, res, PtrWidth::Bits32)
+    }
+
+    /// getaddrinfo for a program of pointer width `width`: the hints' first
+    /// four `int`s are where they are in both; `*res` is 4 or 8 bytes.
+    pub(crate) fn getaddrinfo_with(&self, node: u32, service: u32, hints: u32, res: u32, width: PtrWidth) -> u32 {
         let mut q = Question { node: self.ai_string(node), service: self.ai_string(service), ..Default::default() };
         if (node != 0 && q.node.is_none()) || (service != 0 && q.service.is_none()) { return EAI_NONAME; }
         if hints != 0 {
@@ -273,7 +279,7 @@ impl Loader {
             (q.flags, q.family, q.socktype, q.protocol) = (f, fam, st, pr);
         }
         debug!("getaddrinfo({:?}, {:?}, flags 0x{:X}, family {})", q.node, q.service, q.flags, q.family);
-        self.write_addrinfo_chain(&q, res, PtrWidth::Bits32)
+        self.write_addrinfo_chain(&q, res, width)
     }
 
     /// Resolve `q` and write its chain, in `width`'s layout, with its guest

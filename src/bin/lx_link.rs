@@ -59,6 +59,7 @@ const SOM_BASE: u32 = 22528;
 const REXX_BASE: u32 = SOM_BASE + 4096;
 const REXXAPI_BASE: u32 = REXX_BASE + 1024;
 const PMWP_BASE: u32 = REXXAPI_BASE + 1024;
+const TCPIP64_BASE: u32 = PMWP_BASE + 1024;
 
 /// Base virtual address of the code (text) object: the start of Warpine's
 /// program area (`EXE_AREA_START`, ADR-0094). The data object follows on
@@ -1928,6 +1929,7 @@ fn resolve_import(module: &str, ordinal: u32) -> Option<u32> {
         "REXX"     => REXX_BASE,
         "REXXAPI"  => REXXAPI_BASE,
         "PMWP"     => PMWP_BASE,
+        "TCPIP64"  => TCPIP64_BASE,
         _ => return None,
     };
     Some(MAGIC_API_BASE + base + ordinal)

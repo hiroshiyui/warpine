@@ -108,7 +108,7 @@ const GROUPS: &[(&str, Rows)] = &[
     ("REXX", Rows::Modules(&["REXX", "REXXAPI"])),
     ("Unicode (UCONV)", Rows::Modules(&["UCONV"])),
     ("Multimedia (MMPM/2)", Rows::Modules(&["MDM"])),
-    ("TCP/IP sockets", Rows::Modules(&["SO32DLL", "TCP32DLL"])),
+    ("TCP/IP sockets", Rows::Modules(&["SO32DLL", "TCP32DLL", "TCPIP64"])),
     ("16-bit Control Program", Rows::Ne(&["DOSCALLS", "QUECALLS", "SESMGR", "NLS", "BDCALLS"])),
     ("16-bit video, kbd, mouse", Rows::Ne(&["VIOCALLS", "KBDCALLS", "MOUCALLS"])),
     ("16-bit shell (PMSHAPI)", Rows::Ne(&["PMSHAPI"])),

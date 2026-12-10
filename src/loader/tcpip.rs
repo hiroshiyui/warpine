@@ -1570,7 +1570,14 @@ impl super::Loader {
                      efds_ptr: u32, timeout_ptr: u32) -> u32 {
         debug!("select(nfds={}, rfds=0x{:X}, wfds=0x{:X}, efds=0x{:X}, timeout=0x{:X})",
                nfds, rfds_ptr, wfds_ptr, efds_ptr, timeout_ptr);
-        let result = self.select_sockets([rfds_ptr, wfds_ptr, efds_ptr], timeout_ptr);
+        let result = self.select_sockets([rfds_ptr, wfds_ptr, efds_ptr], timeout_ptr, TimevalWidth::Bits32);
+        self.so_select_result(result)
+    }
+
+    /// `select` with the caller's `timeval` width (TCPIP64 passes 16; the
+    /// `fd_set` is the same in both).
+    pub(crate) fn select_with(&self, set_ptrs: [u32; 3], timeout_ptr: u32, width: TimevalWidth) -> u32 {
+        let result = self.select_sockets(set_ptrs, timeout_ptr, width);
         self.so_select_result(result)
     }
 
@@ -1590,7 +1597,7 @@ impl super::Loader {
     }
 
     /// The body of `select`: the ready count, or a `SOCE*` error.
-    fn select_sockets(&self, set_ptrs: [u32; 3], timeout_ptr: u32) -> Result<u32, i32> {
+    fn select_sockets(&self, set_ptrs: [u32; 3], timeout_ptr: u32, width: TimevalWidth) -> Result<u32, i32> {
         // The three lists (read, write, exception); `None` for a null set.
         let mut lists: [Option<Vec<u32>>; 3] = [None, None, None];
         for (list, &ptr) in lists.iter_mut().zip(&set_ptrs) {
@@ -1602,12 +1609,9 @@ impl super::Loader {
         let timeout = if timeout_ptr == 0 {
             None
         } else {
-            let sec = self.guest_read::<i32>(timeout_ptr).ok_or(SOCE_FAULT)?;
-            let usec = self.guest_read::<i32>(timeout_ptr.wrapping_add(4)).ok_or(SOCE_FAULT)?;
-            if sec < 0 || !(0..1_000_000).contains(&usec) {
-                return Err(SOCE_INVAL);
-            }
-            Some(std::time::Duration::from_secs(sec as u64) + std::time::Duration::from_micros(usec as u64))
+            let bytes = self.guest_read_bytes(timeout_ptr, width as usize).ok_or(SOCE_FAULT)?;
+            let tv = timeval_from_guest(&bytes, width).ok_or(SOCE_INVAL)?;
+            Some(std::time::Duration::from_secs(tv.tv_sec as u64) + std::time::Duration::from_micros(tv.tv_usec as u64))
         };
 
         let kinds: [&[u32]; 3] = [
@@ -1709,6 +1713,14 @@ impl super::Loader {
             }
         }
 
+        self.poll_in_slices(&mut polls, timeout)?;
+        Ok(polls.iter().map(select_ready).collect())
+    }
+
+    /// Poll host descriptors `polls` until one is ready, `timeout` passes
+    /// (every `revents` then 0) or the process ends; in slices, so a
+    /// signal (`SOCEINTR`) or `so_cancel` on one of them ends the wait.
+    pub(crate) fn poll_in_slices(&self, polls: &mut [libc::pollfd], timeout: Option<std::time::Duration>) -> Result<(), i32> {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         loop {
             // A socket so_cancel was called for ends the wait (TCP/IP
@@ -1740,11 +1752,11 @@ impl super::Loader {
             }
             if self.shutting_down() || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                 // Timed out (or the process ends): nothing is ready.
-                for p in &mut polls { p.revents = 0; }
+                for p in polls.iter_mut() { p.revents = 0; }
                 break;
             }
         }
-        Ok(polls.iter().map(select_ready).collect())
+        Ok(())
     }
 
     // ── gethostid (ordinal 4) ─────────────────────────────────────────────────

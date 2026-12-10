@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// TCPIP64: WE programs' socket module (ADR-0181), the POSIX / RFC 3493
+// interface at Warpine's own ordinals (`TCPIP64_BASE`). The SDK binds the
+// source names (`socket`, `getaddrinfo` …) to the import names
+// `tcpip64_<name>` by asm labels, under `__x86_64__`.
+//
+// The calls share SO32DLL's socket table, `sockaddr.rs` and the resolver;
+// what differs for 64-bit code is here: the `timeval` of the timeouts and
+// `select` (two 8-byte fields), `getaddrinfo`'s chain (8-byte pointers),
+// `ioctl` without the interface list (its records hold pointers),
+// `poll`, `if_nametoindex` / `if_indextoname`, and the errors: -1, with
+// `sock_errno()` giving the BSD number `errno.h` names (`EWOULDBLOCK` 35
+// …), not TCP/IP 4.0's `SOCBASEERR` + n.
+//
+// `we_exec.rs` reads a call's System V arguments with `CALLS`' pointer
+// masks (each pointer below 4 GB) and returns a pointer zero-extended,
+// anything else sign-extended (`int`, `ssize_t`). A 32-bit program reaches
+// none of them (-1).
+//
+// Warpine's own (unverified): the ordinals, the import names, the errno
+// scheme, the calls left out (no `hostent`-era calls, no `sendmsg`).
+
+use super::mutex_ext::MutexExt;
+use super::netdb_records::PtrWidth;
+use super::tcpip::{TimevalWidth, SOCE_FAULT, SOCE_INVAL, SOCE_NXIO};
+use super::Loader;
+
+/// How a call's result goes back in RAX.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ret {
+    /// `int` / `ssize_t`: sign-extended.
+    Int,
+    /// A pointer (below 4 GB): zero-extended.
+    Ptr,
+}
+
+/// One TCPIP64 call: its ordinal, name (the import is `tcpip64_<name>`),
+/// argument count, pointer arguments (bit per argument) and result.
+#[derive(Debug)]
+pub struct Call {
+    pub ordinal: u32,
+    pub name: &'static str,
+    pub args: u8,
+    pub pointers: u16,
+    pub ret: Ret,
+}
+
+const fn c(ordinal: u32, name: &'static str, args: u8, pointers: u16, ret: Ret) -> Call {
+    Call { ordinal, name, args, pointers, ret }
+}
+
+/// The calls, by ordinal.
+pub static CALLS: &[Call] = &[
+    c(1, "socket", 3, 0, Ret::Int),
+    c(2, "bind", 3, 0b010, Ret::Int),
+    c(3, "connect", 3, 0b010, Ret::Int),
+    c(4, "listen", 2, 0, Ret::Int),
+    c(5, "accept", 3, 0b110, Ret::Int),
+    c(6, "send", 4, 0b0010, Ret::Int),
+    c(7, "recv", 4, 0b0010, Ret::Int),
+    c(8, "sendto", 6, 0b01_0010, Ret::Int),
+    c(9, "recvfrom", 6, 0b11_0010, Ret::Int),
+    c(10, "shutdown", 2, 0, Ret::Int),
+    c(11, "close", 1, 0, Ret::Int),
+    c(12, "getsockname", 3, 0b110, Ret::Int),
+    c(13, "getpeername", 3, 0b110, Ret::Int),
+    c(14, "getsockopt", 5, 0b1_1000, Ret::Int),
+    c(15, "setsockopt", 5, 0b0_1000, Ret::Int),
+    c(16, "poll", 3, 0b001, Ret::Int),
+    c(17, "select", 5, 0b1_1110, Ret::Int),
+    c(18, "ioctl", 3, 0b100, Ret::Int),
+    c(19, "getaddrinfo", 4, 0b1111, Ret::Int),
+    c(20, "freeaddrinfo", 1, 0b1, Ret::Int),
+    c(21, "getnameinfo", 7, 0b001_0101, Ret::Int),
+    c(22, "gai_strerror", 1, 0, Ret::Ptr),
+    c(23, "inet_pton", 3, 0b110, Ret::Int),
+    c(24, "inet_ntop", 4, 0b0110, Ret::Ptr),
+    c(25, "gethostname", 2, 0b01, Ret::Int),
+    c(26, "if_nametoindex", 1, 0b1, Ret::Int),
+    c(27, "if_indextoname", 2, 0b10, Ret::Ptr),
+    c(28, "sock_errno", 0, 0, Ret::Int),
+];
+
+/// The call at module ordinal `ordinal`.
+pub fn call(ordinal: u32) -> Option<&'static Call> {
+    CALLS.iter().find(|c| c.ordinal == ordinal)
+}
+
+// `poll`'s events (POSIX; the values Linux and BSD share).
+pub const POLLIN: i16 = 0x1;
+pub const POLLPRI: i16 = 0x2;
+pub const POLLOUT: i16 = 0x4;
+pub const POLLERR: i16 = 0x8;
+pub const POLLHUP: i16 = 0x10;
+pub const POLLNVAL: i16 = 0x20;
+/// `sizeof(struct pollfd)`: an `int` and two `short`s.
+const POLLFD_LEN: u32 = 8;
+/// Most descriptors one `poll` takes.
+pub const MAX_POLL: u32 = 2048;
+/// `IF_NAMESIZE`.
+pub const IF_NAMESIZE: usize = 16;
+/// The error a 32-bit caller gets (TCPIP64 is WE programs' module).
+const NOT_FOR_32_BIT: u32 = u32::MAX;
+
+impl Loader {
+    /// TCPIP64 call `ordinal` (a module ordinal) with its arguments, as
+    /// `we_exec.rs` read them (pointers checked below 4 GB): the result's
+    /// 32 bits (`Ret` says how they widen).
+    pub(crate) fn tcpip64_call(&self, ordinal: u32, a: [u32; 10]) -> u32 {
+        if !self.is_we() { return NOT_FOR_32_BIT; }
+        match ordinal {
+            1 => self.so_socket(a[0], a[1], a[2]),
+            2 => self.so_bind(a[0], a[1], a[2]),
+            3 => self.so_connect(a[0], a[1], a[2]),
+            4 => self.so_listen(a[0], a[1]),
+            5 => self.so_accept(a[0], a[1], a[2]),
+            6 => self.so_send(a[0], a[1], a[2], a[3]),
+            7 => self.so_recv(a[0], a[1], a[2], a[3]),
+            8 => self.so_sendto(a[0], a[1], a[2], a[3], a[4], a[5]),
+            9 => self.so_recvfrom(a[0], a[1], a[2], a[3], a[4], a[5]),
+            10 => self.so_shutdown(a[0], a[1]),
+            11 => self.so_close(a[0]),
+            12 => self.so_getsockname(a[0], a[1], a[2]),
+            13 => self.so_getpeername(a[0], a[1], a[2]),
+            14 => self.get_socket_option(a[0], a[1], a[2], a[3], a[4], TimevalWidth::Bits64),
+            15 => self.set_socket_option(a[0], a[1], a[2], a[3], a[4], TimevalWidth::Bits64),
+            16 => self.t64_poll(a[0], a[1], a[2] as i32),
+            17 => self.select_with([a[1], a[2], a[3]], a[4], TimevalWidth::Bits64),
+            18 => self.t64_ioctl(a[0], a[1], a[2]),
+            19 => self.t64_getaddrinfo(a[0], a[1], a[2], a[3]),
+            20 => self.net_freeaddrinfo(a[0]),
+            21 => self.net_getnameinfo(&a),
+            22 => self.net_gai_strerror(a[0]),
+            23 => self.net_inet_pton(a[0], a[1], a[2]),
+            24 => self.net_inet_ntop(a[0], a[1], a[2], a[3]),
+            25 => self.so_gethostname(a[0], a[1]),
+            26 => self.t64_if_nametoindex(a[0]),
+            27 => self.t64_if_indextoname(a[0], a[1]),
+            28 => self.shared.socket_mgr.lock_or_recover().last_sock_errno.load(std::sync::atomic::Ordering::Relaxed) as u32,
+            _ => NOT_FOR_32_BIT,
+        }
+    }
+
+    /// poll(fds, nfds, timeout): `struct pollfd`s (`fd`, `events`,
+    /// `revents`) of socket handles; `POLLNVAL` for one that is none. The
+    /// ready count, 0 after `timeout` ms (-1: none), or -1.
+    fn t64_poll(&self, fds: u32, nfds: u32, timeout: i32) -> u32 {
+        if nfds > MAX_POLL { return self.socket_failure(SOCE_INVAL); }
+        let Some(bytes) = self.guest_read_buffer(fds, (nfds * POLLFD_LEN) as usize) else { return self.socket_failure(SOCE_FAULT) };
+        let entries: Vec<(u32, i16)> = bytes.chunks(POLLFD_LEN as usize)
+            .map(|e| (u32::from_le_bytes([e[0], e[1], e[2], e[3]]), i16::from_le_bytes([e[4], e[5]])))
+            .collect();
+        // Each entry's host descriptor, held open while it is polled.
+        let held: Vec<Option<std::sync::Arc<std::os::fd::OwnedFd>>> = entries.iter().map(|&(s, _)| self.socket_fd(s)).collect();
+        let mut polls: Vec<libc::pollfd> = Vec::new();
+        for (&(_, events), sock) in entries.iter().zip(&held) {
+            if let Some(sock) = sock {
+                let host = events & (POLLIN | POLLPRI | POLLOUT);
+                polls.push(libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&**sock), events: host, revents: 0 });
+            }
+        }
+        let invalid = held.iter().any(Option::is_none);
+        let wait = if invalid { Some(std::time::Duration::ZERO) }
+                   else if timeout < 0 { None }
+                   else { Some(std::time::Duration::from_millis(timeout as u64)) };
+        if let Err(e) = self.poll_in_slices(&mut polls, wait) { return self.socket_failure(e); }
+        let mut ready = 0u32;
+        let mut host = polls.iter();
+        for (i, sock) in held.iter().enumerate() {
+            let revents = match sock {
+                None => POLLNVAL,
+                Some(_) => host.next().map_or(0, |p| p.revents & (POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL)),
+            };
+            if revents != 0 { ready += 1; }
+            if self.guest_write::<i16>(fds.wrapping_add(i as u32 * POLLFD_LEN + 6), revents).is_none() {
+                return self.socket_failure(SOCE_FAULT);
+            }
+        }
+        self.socket_result(0);
+        ready
+    }
+
+    /// ioctl(s, request, argp): `FIONBIO`, `FIONREAD`, `SIOCATMARK`; the
+    /// interface list's requests hold 32-bit records, so not here.
+    fn t64_ioctl(&self, s: u32, request: u32, argp: u32) -> u32 {
+        if super::netif::interface_ioctl(request).is_some() { return self.socket_failure(SOCE_INVAL); }
+        self.net_ioctl(s, request, argp)
+    }
+
+    /// getaddrinfo with 64-bit records: `hints`' first four `int`s are laid
+    /// out as in 32-bit code, `*res` is an 8-byte place.
+    fn t64_getaddrinfo(&self, node: u32, service: u32, hints: u32, res: u32) -> u32 {
+        self.getaddrinfo_with(node, service, hints, res, PtrWidth::Bits64)
+    }
+
+    /// if_nametoindex(name): the host interface's index, 0 for none.
+    fn t64_if_nametoindex(&self, name: u32) -> u32 {
+        let Some(bytes) = self.guest_read_buffer(name, IF_NAMESIZE) else { return 0 };
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        super::netif::host_interface_indexes().into_iter()
+            .find(|(n, _)| n.as_bytes() == &bytes[..end]).map_or(0, |(_, i)| i)
+    }
+
+    /// if_indextoname(index, buf): the name into `buf` (`IF_NAMESIZE`
+    /// bytes) and `buf`, or NULL with `ENXIO`.
+    fn t64_if_indextoname(&self, index: u32, buf: u32) -> u32 {
+        let Some(name) = super::netif::host_interface_indexes().into_iter().find(|&(_, i)| i == index).map(|(n, _)| n) else {
+            self.socket_failure(SOCE_NXIO);
+            return 0;
+        };
+        let mut b: Vec<u8> = name.into_bytes();
+        b.truncate(IF_NAMESIZE - 1);
+        b.push(0);
+        if self.guest_write_bytes(buf, &b).is_none() { self.socket_failure(SOCE_FAULT); return 0; }
+        buf
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_calls_are_numbered_once_and_fit() {
+        for (i, c) in CALLS.iter().enumerate() {
+            assert_eq!(c.ordinal, i as u32 + 1, "{} in order", c.name);
+            assert!(usize::from(c.args) <= 7 && c.pointers >> c.args == 0, "{}: pointers within its arguments", c.name);
+        }
+        assert_eq!(call(19).map(|c| c.name), Some("getaddrinfo"));
+        assert!(call(0).is_none() && call(29).is_none());
+    }
+
+    /// The registry has an entry for each call, by its import name.
+    #[test]
+    fn the_registry_names_each_call() {
+        for c in CALLS {
+            let e = crate::loader::api_registry::find(crate::loader::constants::TCPIP64_BASE + c.ordinal).expect(c.name);
+            assert_eq!((e.module, e.name, e.argc), ("TCPIP64", format!("tcpip64_{}", c.name).leak() as &str, c.args));
+        }
+    }
+
+    /// A 32-bit program reaches none of them.
+    #[test]
+    fn not_for_32_bit_programs() {
+        let l = Loader::new_mock();
+        assert_eq!(l.tcpip64_call(1, [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]), NOT_FOR_32_BIT);
+    }
+
+    /// poll on a socket pair: the readable one, a bad handle's POLLNVAL, and
+    /// a timeout of 0 with nothing ready.
+    #[test]
+    fn poll_reports_ready_sockets() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let u = l.so_socket(2, 2, 0);
+        l.guest_write_bytes(0x9000, &[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(l.so_bind(u, 0x9000, 16), 0);
+        l.guest_write::<u32>(0x9100, 16).unwrap();
+        assert_eq!(l.so_getsockname(u, 0x9000, 0x9100), 0);
+        let mut fds = Vec::new();
+        for (s, ev) in [(u, POLLIN), (0xDEAD, POLLIN)] {
+            fds.extend_from_slice(&s.to_le_bytes());
+            fds.extend_from_slice(&ev.to_le_bytes());
+            fds.extend_from_slice(&0i16.to_le_bytes());
+        }
+        l.guest_write_bytes(0x9200, &fds).unwrap();
+        assert_eq!(l.tcpip64_call(16, [0x9200, 1, 0, 0, 0, 0, 0, 0, 0, 0]), 0, "nothing to read yet");
+        let w = l.so_socket(2, 2, 0);
+        l.guest_write_bytes(0x9300, b"hi").unwrap();
+        assert_eq!(l.so_sendto(w, 0x9300, 2, 0, 0x9000, 16), 2);
+        assert_eq!(l.tcpip64_call(16, [0x9200, 2, 1000, 0, 0, 0, 0, 0, 0, 0]), 2);
+        assert_eq!(l.guest_read::<i16>(0x9206), Some(POLLIN));
+        assert_eq!(l.guest_read::<i16>(0x920E), Some(POLLNVAL));
+        l.so_close(u);
+        l.so_close(w);
+    }
+
+    /// sock_errno gives BSD's number, not SOCBASEERR + n; the loopback
+    /// interface has an index both ways.
+    #[test]
+    fn errors_and_interface_names() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(l.tcpip64_call(11, [0xBEEF, 0, 0, 0, 0, 0, 0, 0, 0, 0]), u32::MAX);
+        assert_eq!(l.tcpip64_call(28, [0; 10]), 9, "EBADF");
+        let (name, index) = crate::loader::netif::host_interface_indexes().into_iter().next().expect("an interface");
+        l.guest_write_bytes(0x9000, format!("{name}\0").as_bytes()).unwrap();
+        assert_eq!(l.tcpip64_call(26, [0x9000, 0, 0, 0, 0, 0, 0, 0, 0, 0]), index);
+        assert_eq!(l.tcpip64_call(27, [index, 0x9100, 0, 0, 0, 0, 0, 0, 0, 0]), 0x9100);
+        assert_eq!(l.read_guest_string(0x9100), name);
+        assert_eq!(l.tcpip64_call(27, [0x7FFF_FFF0, 0x9100, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+    }
+}

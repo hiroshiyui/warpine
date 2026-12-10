@@ -153,6 +153,36 @@ pub fn host_interfaces() -> Vec<Interface> {
     out
 }
 
+/// The host's interfaces' names and indexes (`getifaddrs`' link-layer
+/// entries), for TCPIP64's `if_nametoindex` / `if_indextoname`; at most
+/// `MAX_INTERFACES`.
+pub fn host_interface_indexes() -> Vec<(String, u32)> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `list` receives a list freed below.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 { return Vec::new(); }
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut p = list;
+    while !p.is_null() && out.len() < MAX_INTERFACES {
+        // SAFETY: an entry of the list getifaddrs returned, not yet freed.
+        let ifa = unsafe { &*p };
+        // SAFETY: a non-null sockaddr of the list, read as sockaddr_ll only
+        // when its family says it is one; the name is NUL-terminated.
+        unsafe {
+            if !ifa.ifa_addr.is_null() && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_PACKET && !ifa.ifa_name.is_null() {
+                let index = (*(ifa.ifa_addr as *const libc::sockaddr_ll)).sll_ifindex;
+                let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned();
+                if let Ok(index) = u32::try_from(index) && !out.iter().any(|(n, _)| *n == name) {
+                    out.push((name, index));
+                }
+            }
+        }
+        p = ifa.ifa_next;
+    }
+    // SAFETY: the list getifaddrs returned, freed once.
+    unsafe { libc::freeifaddrs(list) };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

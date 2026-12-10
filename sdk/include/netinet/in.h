@@ -42,8 +42,17 @@ extern "C" {
 #define INADDR_LOOPBACK   0x7f000001UL
 #define INADDR_NONE       0xffffffffUL
 
+/* An IPv4 address: 32 bits in both program kinds (u_long is 64-bit in a
+ * WE program's LP64). */
+#if defined(__x86_64__)
+typedef unsigned int in_addr_t;
+#else
+typedef u_long in_addr_t;
+#endif
+typedef u_short in_port_t;
+
 struct in_addr {
-    u_long s_addr;
+    in_addr_t s_addr;
 };
 
 struct sockaddr_in {
@@ -106,12 +115,20 @@ struct ip_mreq {
     struct in_addr imr_interface;
 };
 
+#if defined(__x86_64__)
+/* WE: byte order inline (TCP32DLL is not WE programs' module). */
+static __inline__ in_addr_t htonl(in_addr_t x) { return __builtin_bswap32(x); }
+static __inline__ in_port_t htons(in_port_t x) { return __builtin_bswap16(x); }
+static __inline__ in_addr_t ntohl(in_addr_t x) { return __builtin_bswap32(x); }
+static __inline__ in_port_t ntohs(in_port_t x) { return __builtin_bswap16(x); }
+#else
 u_long APIENTRY htonl(u_long x);
 u_short APIENTRY htons(u_short x);
 u_long APIENTRY ntohl(u_long x);
 u_short APIENTRY ntohs(u_short x);
 u_short APIENTRY bswap(u_short x);
 u_long APIENTRY lswap(u_long x);
+#endif
 
 #ifdef __cplusplus
 }

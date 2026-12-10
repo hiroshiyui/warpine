@@ -285,7 +285,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
-  - [ ] TCPIP64 for WE programs (`tcpip64.rs`, the SDK's `__x86_64__` declarations, SO32DLL / TCP32DLL out of `WE_CALLS`), `samples/we_socket_test`.
+  - [ ] Sockets for Rust WE programs: a `net` module in `crates/` over TCPIP64 (the C SDK has it).
   - [ ] `HOST.EXE` with IPv6 addresses, `PING.EXE -6` (ICMPv6 ping socket); rxSock stays IPv4.
 
 ## Development toolchain

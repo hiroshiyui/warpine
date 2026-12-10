@@ -841,7 +841,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
         },
 
         // ── PMWP (the Workplace Shell; pm_winutil.rs) ───────────────────
-        o if (PMWP_BASE..STUB_AREA_SIZE).contains(&o) => match o - PMWP_BASE {
+        o if (PMWP_BASE..TCPIP64_BASE).contains(&o) => match o - PMWP_BASE {
             200 => "WinRegisterObjectClass",
             201 => "WinDeregisterObjectClass",
             205 => "WinEnumObjectClasses",
@@ -856,6 +856,39 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             287 => "WinMoveObject",
             288 => "WinCopyObject",
             289 => "WinCreateShadow",
+            _ => "?",
+        },
+
+        // ── TCPIP64 (WE programs' sockets; tcpip64.rs) ───────────────────
+        o if (TCPIP64_BASE..STUB_AREA_SIZE).contains(&o) => match o - TCPIP64_BASE {
+            1 => "tcpip64_socket",
+            2 => "tcpip64_bind",
+            3 => "tcpip64_connect",
+            4 => "tcpip64_listen",
+            5 => "tcpip64_accept",
+            6 => "tcpip64_send",
+            7 => "tcpip64_recv",
+            8 => "tcpip64_sendto",
+            9 => "tcpip64_recvfrom",
+            10 => "tcpip64_shutdown",
+            11 => "tcpip64_close",
+            12 => "tcpip64_getsockname",
+            13 => "tcpip64_getpeername",
+            14 => "tcpip64_getsockopt",
+            15 => "tcpip64_setsockopt",
+            16 => "tcpip64_poll",
+            17 => "tcpip64_select",
+            18 => "tcpip64_ioctl",
+            19 => "tcpip64_getaddrinfo",
+            20 => "tcpip64_freeaddrinfo",
+            21 => "tcpip64_getnameinfo",
+            22 => "tcpip64_gai_strerror",
+            23 => "tcpip64_inet_pton",
+            24 => "tcpip64_inet_ntop",
+            25 => "tcpip64_gethostname",
+            26 => "tcpip64_if_nametoindex",
+            27 => "tcpip64_if_indextoname",
+            28 => "tcpip64_sock_errno",
             _ => "?",
         },
 
@@ -890,7 +923,8 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < REXX_BASE    { "SOM" }       // 22528–26623 (SOM_ORDINALS wide)
     else if ordinal < REXXAPI_BASE { "REXX" }      // 26624–27647
     else if ordinal < PMWP_BASE    { "REXXAPI" }   // 27648–28671
-    else if ordinal < STUB_AREA_SIZE { "PMWP" }    // 28672–29695
+    else if ordinal < TCPIP64_BASE { "PMWP" }      // 28672–29695
+    else if ordinal < STUB_AREA_SIZE { "TCPIP64" } // 29696–30719
     else                            { "?" }
 }
 
@@ -1594,7 +1628,8 @@ mod tests {
         assert_eq!(module_for_ordinal(REXX_BASE - 1),      "SOM");
         assert_eq!(module_for_ordinal(REXX_BASE),          "REXX");
         assert_eq!(module_for_ordinal(PMWP_BASE - 1),      "REXXAPI");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "PMWP");
+        assert_eq!(module_for_ordinal(TCPIP64_BASE - 1), "PMWP");
+        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "TCPIP64");
         assert_eq!(module_for_ordinal(STUB_AREA_SIZE),     "?");
     }
 

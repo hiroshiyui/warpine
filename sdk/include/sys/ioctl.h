@@ -22,7 +22,13 @@ extern "C" {
 #define SIOCGIFCONF    0xc0086924UL
 #define SIOCGIFNETMASK 0xc0206925UL
 
+#if defined(__x86_64__)
+/* WE: FIONBIO, FIONREAD and SIOCATMARK (TCPIP64, ADR-0181); not the
+ * interface list, whose records hold 32-bit pointers. */
+int APIENTRY ioctl(int s, unsigned long request, void *argp) OS2_IMPORT(tcpip64_ioctl);
+#else
 int APIENTRY ioctl(int s, int cmd, char *data, int lendata);
+#endif
 
 #ifdef __cplusplus
 }

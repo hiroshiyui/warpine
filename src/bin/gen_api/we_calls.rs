@@ -54,6 +54,11 @@ pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "Dos
 /// (`api_dispatch.rs`): not for WE programs yet.
 pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI", "VIOCALLS", "KBDCALLS", "MOUCALLS"];
 
+/// TCP/IP's modules (ADR-0181): SO32DLL and TCP32DLL hand back 32-bit
+/// records (`hostent`, `addrinfo` …), so WE programs use TCPIP64, whose
+/// calls `tcpip64.rs` reads itself (its own pointer masks and results).
+pub const SOCKET_MODULES: &[&str] = &["SO32DLL", "TCP32DLL", "TCPIP64"];
+
 /// What a C type is, as far as a WE caller is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {

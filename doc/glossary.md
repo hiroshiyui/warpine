@@ -45,6 +45,7 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Shared arena** — the 32 MB of guest memory at the same address in every process of a session, holding shared memory blocks (ADR-0049).
 - **SOM** — System Object Model: IBM's language-neutral object system, on which the Workplace Shell is built (ADR-0122).
 - **Tiling** — OS/2's fixed mapping between 16-bit selectors and flat addresses: selector `(i << 3) | 7` covers the 64 KB tile at `i << 16`, so 16-bit and 32-bit code can convert addresses by arithmetic (ADR-0134).
+- **TCPIP64** — WE programs' socket module: Warpine's own, with the POSIX / RFC 3493 interface and IPv6, in place of OS/2 TCP/IP's SO32DLL and TCP32DLL, whose records hold 32-bit pointers (ADR-0181).
 - **Thread-local memory (TLM)** — the per-thread words that `DosAllocThreadLocalMemory` hands out, at the same address in every thread (ADR-0088).
 - **TSS** — task state segment: the processor structure giving each thread its ring-0 stack (ADR-0113).
 - **Unverified** — a behaviour Warpine chose where public documentation is silent; each is listed in `doc/unverified.md`.

@@ -1,0 +1,129 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * we_socket_test.c - a WE program's sockets (Warpine's 64-bit format)
+ * through TCPIP64, the POSIX / RFC 3493 interface (ADR-0181): inet_pton /
+ * inet_ntop, getaddrinfo with 64-bit records, getnameinfo, an IPv4 TCP
+ * echo over loopback waited for with poll, select with a 64-bit timeval,
+ * SO_RCVTIMEO, sock_errno's E* numbers, if_nametoindex; then (where the
+ * host has ::1) the same over IPv6.
+ *
+ * Prints "PASS  <name>" / "FAIL  <name>", then
+ * "we_socket_test: done <passed>/<total>".
+ */
+
+#include <os2.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <unistd.h>
+#include <net/if.h>
+
+static int passed, total;
+
+static void check(const char *name, int ok)
+{
+    total++;
+    if (ok) passed++;
+    printf("%s  %s\n", ok ? "PASS" : "FAIL", name);
+}
+
+/* A TCP exchange over the loopback of `family`, its listening address from
+ * getaddrinfo; 0 when the host lacks it. */
+static int echo(int family, const char *node, const char *label)
+{
+    struct addrinfo hints, *res = NULL;
+    struct sockaddr_storage at;
+    struct pollfd p;
+    socklen_t len = sizeof(at);
+    char host[NI_MAXHOST], buf[16], what[80];
+    int srv, cli, conn, rc;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = family;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST;
+    if (getaddrinfo(node, "0", &hints, &res) != 0) return 0;
+    srv = socket(res->ai_family, res->ai_socktype, 0);
+    if (srv < 0 || bind(srv, res->ai_addr, res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        if (srv >= 0) close(srv);
+        return 0;
+    }
+    snprintf(what, sizeof(what), "%s: getaddrinfo's 64-bit record (ai_addrlen %u)", label, (unsigned)res->ai_addrlen);
+    check(what, res->ai_next == NULL && res->ai_addrlen == (family == AF_INET ? 16u : 28u));
+    freeaddrinfo(res);
+    rc = getsockname(srv, (struct sockaddr *)&at, &len) == 0 && listen(srv, 1) == 0;
+    snprintf(what, sizeof(what), "%s: bind, getsockname, listen", label);
+    check(what, rc);
+    cli = socket(family, SOCK_STREAM, 0);
+    snprintf(what, sizeof(what), "%s: connect", label);
+    check(what, connect(cli, (struct sockaddr *)&at, len) == 0);
+    conn = accept(srv, NULL, NULL);
+    send(cli, "ping", 4, 0);
+    p.fd = conn;
+    p.events = POLLIN;
+    p.revents = 0;
+    snprintf(what, sizeof(what), "%s: poll sees the data", label);
+    check(what, poll(&p, 1, 2000) == 1 && (p.revents & POLLIN));
+    memset(buf, 0, sizeof(buf));
+    snprintf(what, sizeof(what), "%s: accept, send, recv (ssize_t)", label);
+    check(what, conn >= 0 && recv(conn, buf, sizeof(buf), 0) == 4 && memcmp(buf, "ping", 4) == 0);
+    rc = getnameinfo((struct sockaddr *)&at, len, host, sizeof(host), NULL, 0, NI_NUMERICHOST);
+    snprintf(what, sizeof(what), "%s: getnameinfo gives %s", label, rc == 0 ? host : "?");
+    check(what, rc == 0 && strcmp(host, node) == 0);
+    close(conn);
+    close(cli);
+    close(srv);
+    return 1;
+}
+
+int main(void)
+{
+    struct in6_addr a6;
+    struct timeval tv;
+    fd_set rd;
+    char text[INET6_ADDRSTRLEN], name[IF_NAMESIZE], buf[4];
+    socklen_t len;
+    int u, rc;
+
+    check("the records are LP64's", sizeof(void *) == 8 && sizeof(struct addrinfo) == 48
+          && sizeof(struct in_addr) == 4 && sizeof(struct timeval) == 16);
+    check("inet_pton / inet_ntop", inet_pton(AF_INET6, "2001:DB8::1", &a6) == 1
+          && inet_ntop(AF_INET6, &a6, text, sizeof(text)) == text && strcmp(text, "2001:db8::1") == 0);
+    check("inet_ntop's short buffer: NULL", inet_ntop(AF_INET6, &a6, text, 4) == NULL);
+    check("gai_strerror", strlen(gai_strerror(EAI_NONAME)) > 0);
+
+    check("IPv4 over loopback", echo(AF_INET, "127.0.0.1", "IPv4"));
+    if (!echo(AF_INET6, "::1", "IPv6")) printf("skipped: no IPv6 loopback\n");
+
+    /* A receive timeout of a 64-bit timeval, then select with one. */
+    u = socket(AF_INET, SOCK_DGRAM, 0);
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    rc = setsockopt(u, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    memset(&tv, 0, sizeof(tv));
+    len = sizeof(tv);
+    check("SO_RCVTIMEO as a 16-byte timeval", rc == 0
+          && getsockopt(u, SOL_SOCKET, SO_RCVTIMEO, &tv, &len) == 0 && len == 16 && tv.tv_sec == 1);
+    check("recv times out: -1 and EWOULDBLOCK", recv(u, buf, sizeof(buf), 0) == -1 && sock_errno() == EWOULDBLOCK);
+    FD_ZERO(&rd);
+    FD_SET(u, &rd);
+    tv.tv_sec = 0;
+    tv.tv_usec = 100000;
+    check("select with a 64-bit timeval: nothing ready", select(0, &rd, NULL, NULL, &tv) == 0);
+    close(u);
+    check("close of no socket: -1 and EBADF", close(0x7777) == -1 && sock_errno() == EBADF);
+
+    check("if_nametoindex / if_indextoname", if_indextoname(if_nametoindex("lo"), name) != NULL
+          && strcmp(name, "lo") == 0);
+    check("gethostname", gethostname(text, sizeof(text)) == 0 && text[0] != 0);
+
+    printf("we_socket_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}

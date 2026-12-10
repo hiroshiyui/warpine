@@ -57,8 +57,9 @@ const MODULES: &[(&str, u32)] = &[
     ("REXX",     26624),
     ("REXXAPI",  27648),
     ("PMWP",     28672),
+    ("TCPIP64",  29696),
 ];
-const STUB_AREA_SIZE: u32 = 29696; // PMWP_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const STUB_AREA_SIZE: u32 = 30720; // TCPIP64_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -88,6 +89,7 @@ fn base_const(module: &str) -> &'static str {
         "REXX"     => "REXX_BASE",
         "REXXAPI"  => "REXXAPI_BASE",
         "PMWP"     => "PMWP_BASE",
+        "TCPIP64"  => "TCPIP64_BASE",
         _          => "?",
     }
 }
@@ -118,7 +120,8 @@ fn upper_const(module: &str) -> &'static str {
         "SOM"      => "REXX_BASE",
         "REXX"     => "REXXAPI_BASE",
         "REXXAPI"  => "PMWP_BASE",
-        "PMWP"     => "STUB_AREA_SIZE",
+        "PMWP"     => "TCPIP64_BASE",
+        "TCPIP64"  => "STUB_AREA_SIZE",
         _          => "?",
     }
 }
@@ -321,7 +324,8 @@ fn resolve_const(name: &str) -> u32 {
         "REXX_BASE"     => 26624,
         "REXXAPI_BASE"  => 27648,
         "PMWP_BASE"     => 28672,
-        "STUB_AREA_SIZE"=> 29696,
+        "TCPIP64_BASE"  => 29696,
+        "STUB_AREA_SIZE"=> 30720,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -429,7 +433,7 @@ fn cmd_check(entries: &[OrdEntry], trace_path: &Path) -> bool {
     // Excludes PMWIN, PMGPI, SESMGR which return "?" and use sub-dispatchers.
     let trace_covered_modules = [
         "DOSCALLS", "QUECALLS", "KBDCALLS", "VIOCALLS", "NLS", "MSG", "MDM", "UCONV",
-        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP",
+        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64",
     ];
     let def_in_trace: Vec<&OrdEntry> = entries
         .iter()
@@ -1088,7 +1092,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
     for text in &texts {
         for spec in we_calls::classify(text, &types) {
             let Some(entry) = by_name.get(spec.name.as_str()) else { continue };
-            if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str())
+            if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::SOCKET_MODULES.contains(&entry.module.as_str())
+                || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str())
                 || we_calls::LX_MODULE_CALLS.contains(&spec.name.as_str()) {
                 continue;
             }
@@ -1368,7 +1373,8 @@ mod tests {
         assert_eq!(module_upper("SOM"),       26624); // REXX_BASE
         assert_eq!(module_upper("REXX"),      27648); // REXXAPI_BASE
         assert_eq!(module_upper("REXXAPI"),   28672); // PMWP_BASE
-        assert_eq!(module_upper("PMWP"),      STUB_AREA_SIZE);
+        assert_eq!(module_upper("PMWP"),      29696);
+        assert_eq!(module_upper("TCPIP64"),   STUB_AREA_SIZE);
     }
 
     #[test]
@@ -1452,7 +1458,8 @@ mod tests {
         assert_eq!(base_const("REXXAPI"),    "REXXAPI_BASE");
         assert_eq!(upper_const("REXXAPI"),   "PMWP_BASE");
         assert_eq!(base_const("PMWP"),       "PMWP_BASE");
-        assert_eq!(upper_const("PMWP"),      "STUB_AREA_SIZE");
+        assert_eq!(upper_const("PMWP"),      "TCPIP64_BASE");
+        assert_eq!(upper_const("TCPIP64"),   "STUB_AREA_SIZE");
     }
 
     #[test]
@@ -1478,7 +1485,8 @@ mod tests {
         assert_eq!(resolve_const("REXX_BASE"),      26624);
         assert_eq!(resolve_const("REXXAPI_BASE"),   27648);
         assert_eq!(resolve_const("PMWP_BASE"),      28672);
-        assert_eq!(resolve_const("STUB_AREA_SIZE"), 29696);
+        assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
+        assert_eq!(resolve_const("STUB_AREA_SIZE"), 30720);
     }
 
     #[test]

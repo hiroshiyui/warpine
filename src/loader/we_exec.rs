@@ -423,6 +423,28 @@ impl super::Loader {
         let exit_list = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosExitList");
         let table_call = api_registry::find(ordinal)
             .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
+        // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
+        // its sign, a pointer without.
+        if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call) {
+            let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+            let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+                .and_then(|at| self.guest_read::<u64>(at));
+            let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
+                Ok(args) => {
+                    debug!("[VCPU {vcpu_id}] WE tcpip64_{}({:?})", call.name, &args[..usize::from(call.args)]);
+                    self.tcpip64_call(call.ordinal, args)
+                }
+                Err(e) => {
+                    warn!("[VCPU {vcpu_id}] WE tcpip64_{}: {e:?}", call.name);
+                    match call.ret { super::tcpip64::Ret::Int => self.socket_failure(super::tcpip::SOCE_FAULT), super::tcpip64::Ret::Ptr => 0 }
+                }
+            };
+            let rax = match call.ret {
+                super::tcpip64::Ret::Int => rc as i32 as i64 as u64,
+                super::tcpip64::Ret::Ptr => u64::from(rc),
+            };
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+        }
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None if exit_list => {
@@ -526,23 +548,26 @@ impl super::Loader {
         result
     }
 
+    /// A WE call's return with RAX `rax`, past its 8-byte return address.
+    fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
+        let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
+        let Some(ret) = u32::try_from(regs.rsp).ok().and_then(|at| self.guest_read::<u64>(at)) else {
+            warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
+            self.end_process(TC_TRAP);
+            return WeCallEnd::End(ThreadEnd::Process);
+        };
+        regs.rax = rax;
+        regs.rip = ret;
+        regs.rsp += RETURN_ADDRESS_BYTES;
+        if vcpu.set_regs(&regs).is_err() { return WeCallEnd::End(ThreadEnd::Process); }
+        WeCallEnd::Continue
+    }
+
     /// The end of a WE call with `result`: its return, or the thread's or
     /// process's end.
     fn we_return(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, result: ApiResult) -> WeCallEnd {
         match result {
-            ApiResult::Normal(rc) => {
-                let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
-                let Some(ret) = u32::try_from(regs.rsp).ok().and_then(|at| self.guest_read::<u64>(at)) else {
-                    warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
-                    self.end_process(TC_TRAP);
-                    return WeCallEnd::End(ThreadEnd::Process);
-                };
-                regs.rax = u64::from(rc);
-                regs.rip = ret;
-                regs.rsp += RETURN_ADDRESS_BYTES;
-                if vcpu.set_regs(&regs).is_err() { return WeCallEnd::End(ThreadEnd::Process); }
-                WeCallEnd::Continue
-            }
+            ApiResult::Normal(rc) => self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc)),
             ApiResult::ExitThread(rc) => WeCallEnd::End(ThreadEnd::Thread(rc)),
             ApiResult::ExitProcess(rc) => WeCallEnd::ExitProcess(rc),
             ApiResult::ExitListNext => WeCallEnd::ExitListNext,
