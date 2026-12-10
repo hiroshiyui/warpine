@@ -14,6 +14,7 @@ pub mod namespace;
 // The `.WAP` format (ADR-0165), shared with the `wap` utility; what only
 // `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
+pub mod services;
 
 use std::env;
 use std::sync::Arc;
@@ -319,6 +320,33 @@ fn main() {
         std::process::exit(bus::launcher::run(&session, conn));
     }
 
+    // `warpine --services <services dir> [--start NAME]`: the session's
+    // service manager (ADR-0186), or a request to the one that runs.
+    // Unconfined, as the launcher: what it starts confines itself.
+    if args[1] == services::manager::SERVICES_SWITCH {
+        let Some(dir) = args.get(2).map(std::path::PathBuf::from) else {
+            eprintln!("{} needs the services directory", services::manager::SERVICES_SWITCH);
+            std::process::exit(1);
+        };
+        let Some(session) = loader::npipe::session_of_services_dir(&dir) else {
+            eprintln!("{} needs a services directory", services::manager::SERVICES_SWITCH);
+            std::process::exit(1);
+        };
+        if let (Some(flag), Some(name)) = (args.get(3), args.get(4)) && flag == services::manager::STATUS_SWITCH {
+            std::process::exit(services::manager::print_status(&dir, name));
+        }
+        let start = match (args.get(3), args.get(4)) {
+            (Some(flag), Some(name)) if flag == services::manager::START_SWITCH => Some(name.as_str()),
+            (None, _) => None,
+            _ => {
+                eprintln!("usage: warpine {} DIR [{} NAME | {} NAME]", services::manager::SERVICES_SWITCH,
+                          services::manager::START_SWITCH, services::manager::STATUS_SWITCH);
+                std::process::exit(1);
+            }
+        };
+        std::process::exit(services::manager::run(&dir, &session, start));
+    }
+
     // One notification on the host's desktop (ADR-0171), confined as the
     // desktop server that will send them: `warpine --host-notification
     // SUMMARY [BODY]`.
@@ -525,12 +553,33 @@ fn main() {
 /// session, the system's files and `program`'s directory, before any guest
 /// code runs.
 fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
+    start_session_services(loader);
     let mut granted: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
     };
     granted.extend(session_dirs(loader));
     sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
+}
+
+/// The session's services (ADR-0186): a program started from outside
+/// Warpine (no parent's, no package's) starts the service manager, before
+/// it confines itself, when the session has services to start with it
+/// and none were started yet (`WARPINE_SERVICES=off`: never).
+fn start_session_services(loader: &loader::Loader) {
+    use services::manager;
+    if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() { return; }
+    if std::env::var_os(manager::SERVICES_ENV).is_some_and(|v| v == "off") { return; }
+    // The services directory's path only: nothing is made unless the
+    // manager starts (it makes the directory itself).
+    let Some(session) = loader.shared.npipes.lock_or_recover().dir.path().cloned() else { return };
+    let dir = loader::npipe::services_dir(&session);
+    if manager::session_started(&dir) { return; }
+    let wanted = {
+        let mut dm = loader.shared.drive_mgr.lock_or_recover();
+        manager::has_session_services(&manager::load_services(&mut dm, &mut |m| log::warn!("[services] {m}")))
+    };
+    if wanted { manager::spawn_manager(&dir); }
 }
 
 /// The session's directory and its services directory (ADR-0163, ADR-0167

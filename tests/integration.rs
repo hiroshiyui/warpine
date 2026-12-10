@@ -5773,6 +5773,65 @@ fn asynchronous_io_completes_through_a_queue() {
     }
 }
 
+/// The service manager (ADR-0186): a program started in a session with
+/// services starts the manager, which starts the session services — DB
+/// before WEB, which names it in `after`, and CONFIG.SYS's `RUN=` line —
+/// restarts FLAKY (exit code 3, `on-failure`) once and gives it up at its
+/// limit of 2, and leaves LATER (`demand`) until `--start LATER` asks over
+/// the bus; `--status` answers over the bus.
+#[test]
+fn the_service_manager_starts_orders_and_restarts_services() {
+    const SAMPLE: &str = "samples/svc_test/svc_test.exe";
+    const HELLO: &str = "samples/hello/hello.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) || !sample_exists(HELLO) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (run, state) = (dir.path().join("run"), dir.path().join("state"));
+    let drive_c = dir.path().join("warpine/drive_c");
+    let services = drive_c.join("WARPINE/SERVICES");
+    for d in [services.clone(), run.clone(), state.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(sample_path(SAMPLE), drive_c.join("SVC.EXE")).unwrap();
+    let svc = |name: &str, body: &str| std::fs::write(services.join(format!("{name}.SVC")),
+        format!("[service]\nprogram = 'C:\\SVC.EXE'\n{body}")).unwrap();
+    svc("DB", "arguments = \"DB 0\"\nstart = \"session\"\n");
+    svc("WEB", "arguments = \"WEB 0\"\nstart = \"session\"\nafter = [\"DB\"]\n");
+    svc("FLAKY", "arguments = \"FLAKY 3\"\nstart = \"session\"\nrestart = \"on-failure\"\nrestart-limit = \"2\"\n");
+    svc("LATER", "arguments = \"LATER 0\"\n");
+    std::fs::write(drive_c.join("CONFIG.SYS"), "RUN=C:\\SVC.EXE RUN 0\r\n").unwrap();
+    let warpine_cmd = |args: &[&str]| {
+        let mut cmd = Command::new("timeout");
+        cmd.arg("30").arg(warpine()).args(args)
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
+            .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER").stdin(Stdio::null());
+        cmd.output().expect("run warpine")
+    };
+    let hello = sample_path(HELLO);
+    assert!(warpine_cmd(&[hello.as_str()]).status.success());
+    let log_path = state.join("warpine/services.log");
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !log().contains("FLAKY: ended (exit code 3); failed") {
+        assert!(std::time::Instant::now() < deadline, "FLAKY was not given up:\n{}", log());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let text = log();
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what:?} in:\n{text}"));
+    assert!(at("DB: started") < at("WEB: started"), "DB starts before WEB:\n{text}");
+    assert!(text.contains("RUN-1: started"), "{text}");
+    assert_eq!(text.matches("FLAKY: started").count(), 2, "started once, restarted once:\n{text}");
+    assert!(!text.contains("LATER"), "a demand service waits:\n{text}");
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let services_dir = run.join(format!("warpine-pipes-{uid}-services"));
+    let sd = services_dir.to_str().unwrap();
+    let status = warpine_cmd(&["--services", sd, "--status", "FLAKY"]);
+    assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), "FLAKY: failed", "{}", String::from_utf8_lossy(&status.stderr));
+    assert!(warpine_cmd(&["--services", sd, "--start", "LATER"]).status.success());
+    assert!(log().contains("LATER: started"), "{}", log());
+    assert!(!warpine_cmd(&["--services", sd, "--status", "NOSUCH"]).status.success());
+}
+
 /// som_bus_test (ADR-0166, step 3): an IDL interface over the bus through
 /// the proxies and skeleton `somidl -s bus` writes, from GCC and clang: a
 /// service object in a second process, a long, a struct with a string

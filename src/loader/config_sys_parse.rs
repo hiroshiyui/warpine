@@ -27,6 +27,8 @@ pub const DEFAULT_MAXWAIT: u32 = 3;
 pub const THREADS_ENV: &str = "WARPINE_THREADS";
 /// Most bytes of CONFIG.SYS read (the rest is ignored).
 pub const MAX_CONFIG_SYS: usize = 256 * 1024;
+/// Most `RUN=` statements kept (Warpine's; the rest are ignored).
+pub const MAX_RUN: usize = 32;
 /// Most digits of a value looked at (more saturate).
 const MAX_DIGITS: usize = 12;
 /// Most `LIBPATH` directories kept (unverified; the rest are ignored).
@@ -55,6 +57,9 @@ pub struct ConfigSys {
     /// The last keyboard `DEVINFO=KBD,layout,file` statement's value
     /// (ADR-0139: the starting keyboard layout; `kbd_layout.rs` reads it).
     pub devinfo_kbd: Option<String>,
+    /// The `RUN=` statements in order: a program and its arguments, which
+    /// the service manager starts as session services (ADR-0186).
+    pub run: Vec<String>,
 }
 
 impl ConfigSys {
@@ -80,6 +85,9 @@ impl ConfigSys {
                 if let Some(n) = parse_number(value) { cfg.maxwait = Some(n); }
             } else if key.eq_ignore_ascii_case(b"LIBPATH") {
                 cfg.libpath = Some(split_path_list(value));
+            } else if key.eq_ignore_ascii_case(b"RUN") {
+                let value = String::from_utf8_lossy(value.trim_ascii()).into_owned();
+                if !value.is_empty() && cfg.run.len() < MAX_RUN { cfg.run.push(value); }
             } else if key.eq_ignore_ascii_case(b"DEVINFO") {
                 let value = String::from_utf8_lossy(value.trim_ascii());
                 let device = value.split(',').next().unwrap_or("").trim();

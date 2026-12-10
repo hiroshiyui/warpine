@@ -10,6 +10,8 @@
 //                              a notification on the desktop
 //   org.warpine.Shell          the Workplace Shell (/org/warpine/Shell):
 //                              open an object or a file
+//   org.warpine.Services       the service manager (/org/warpine/Services,
+//                              ADR-0186): start, stop and look at services
 //
 // Each service owns the bus name of its interface. Every package may call
 // them (and hear Settings) without naming them in its [bus] talk; the
@@ -90,6 +92,35 @@ module org {
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith;
                 functionprefix = wrpshl_;
+            };
+#endif
+        };
+
+        interface Services : SOMObject
+        {
+            exception Unknown { string why; };
+
+            boolean Start(in string name) raises(Unknown);
+            // Start the service of that name (its .SVC file's name, or
+            // RUN-<n> for CONFIG.SYS's RUN= lines) and those it names in
+            // `after`; TRUE when it runs. Packages may not call it.
+            boolean Stop(in string name) raises(Unknown);
+            // End the service (SIGTERM: its program's exit list runs); it is
+            // not started again. TRUE when it was running.
+            string Status(in string name) raises(Unknown);
+            // "running", "stopped", "restarting" or "failed", as this run of
+            // the manager knows it.
+            sequence<string> List();
+            // The services' names.
+            oneway void Started(in string name);
+            // A service started (a signal).
+            oneway void Stopped(in string name, in unsigned long code);
+            // A service ended, with its exit code (0xFFFFFFFF: killed).
+
+#ifdef __SOMIDL__
+            implementation {
+                releaseorder: Start, Stop, Status, List, Started, Stopped;
+                functionprefix = wrpsvcs_;
             };
 #endif
         };

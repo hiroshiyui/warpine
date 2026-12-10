@@ -1,6 +1,6 @@
 # ADR-0186: A service manager in place of CONFIG.SYS's RUN= lines
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Accepted (2026-12-10); decisions 1–4 implemented (2026-12-10, `src/services/`), decision 5 (packages' services) open in `doc/TODOs.md`
 - **Date:** 2026-12-10
 - **Sources:** IBM's *OS/2 Command Reference* (`CONFIG.SYS`'s `RUN=`: a program started at boot, detached); own design for the rest, after systemd's units (their public documentation for the model only).
 
@@ -29,3 +29,10 @@ OS/2 starts background programs with `RUN=` lines at boot and nothing restarts t
 - Background programs and Warpine's own services start, stop and restart one way.
 - A new manifest format and a new session process; the bus gains a service.
 - **Warpine's own (unverified):** all of it beyond `RUN=`'s meaning.
+
+## Implementation notes (2026-12-10)
+
+- `src/services/svc.rs` parses `.SVC` files on the manifests' TOML subset (strings only, so `restart-limit = "4"`; `start` defaults to `"demand"`, `restart` to `"no"`), fuzzed as `svc_file`; `RUN=` lines (CONFIG.SYS's new `run`, at most 32) become `RUN-<n>`.
+- `src/services/plan.rs`: the start order (depth first over `after`, a cycle refused); the restart policy (`Starts`).
+- `src/services/manager.rs`: `warpine --services DIR [--start NAME | --status NAME]`. Like the bus launcher it has no confinement of its own (no seccomp role either, a change from the plan's): what it starts needs `/dev/kvm` and the drives and confines itself; it reads services and programs from drive C only. A session's first program from outside Warpine starts it before confining itself, when the session has session services and no `services.started` mark yet; a second manager asks the first over the bus. `after` orders starts, not readiness. A service's state lives while a manager runs (a new one knows only what it started). Packages may not call `org.warpine.Services`.
+- Decision 5 is not built: services of packages need the package's confinement for a process the manager starts and install / remove hooks.

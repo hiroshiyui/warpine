@@ -43,6 +43,10 @@ id = "buslaunch"
 label = "Bus launcher process (one per session, unconfined, ADR-0167)"
 
 [[zone]]
+id = "services"
+label = "Service manager process (one per session, unconfined, ADR-0186)"
+
+[[zone]]
 id = "os"
 label = "Host system"
 rank = "max"
@@ -260,6 +264,12 @@ id = "buslauncher"
 zone = "buslaunch"
 label = "Bus launcher: starts the Workplace Shell or the installed package that provides a name, for the broker alone (ADR-0167 step 2)"
 modules = ["bus/launcher.rs"]
+
+[[layer]]
+id = "servicemgr"
+zone = "services"
+label = "Service manager: .SVC files and RUN= lines, start order, restarts, org.warpine.Services (ADR-0186)"
+modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/manager.rs"]
 
 [[layer]]
 id = "hostbus"
@@ -509,6 +519,21 @@ label = "Start a provider, over their private socket pair"
 from = "buslauncher"
 to = "children"
 label = "the Workplace Shell or a package, as if opened by the user"
+
+[[flow]]
+from = "buslauncher"
+to = "servicemgr"
+label = "warpine --services, for org.warpine.Services or a name a service provides"
+
+[[flow]]
+from = "servicemgr"
+to = "children"
+label = "the session's services, restarted by their policy"
+
+[[flow]]
+from = "servicemgr"
+to = "busbroker"
+label = "org.warpine.Services calls and signals"
 
 [[flow]]
 from = "deskserver"

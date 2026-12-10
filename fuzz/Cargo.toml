@@ -204,6 +204,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "svc_file"
+path = "fuzz_targets/svc_file.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wap_imports"
 path = "fuzz_targets/wap_imports.rs"
 test = false

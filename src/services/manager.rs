@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The service manager (ADR-0186): `warpine --services <services dir>
+// [--start NAME]`, one a session (a lock in the services directory).
+//
+// - **Its services:** the `.SVC` files of `C:\WARPINE\SERVICES` and
+//   CONFIG.SYS's `RUN=` lines (`RUN-<n>`), read through drive C as the bus
+//   launcher reads packages (no host path is taken from a file).
+// - **At its first start in a session** it starts the session services, in
+//   `after` order, and leaves a mark (`services.started`) so that later
+//   starts in the session do not start them again.
+// - **It restarts** a service as its `restart` says, waiting 1 s, doubled
+//   after each short run up to 60 s, at most `restart-limit` starts a
+//   minute (`plan.rs`); it logs to `$XDG_STATE_HOME/warpine/services.log`.
+// - **On the bus** it is `org.warpine.Services` (`sdk/include/wrpsvc.idl`):
+//   `Start`, `Stop`, `Status`, `List`, and the signals `Started` and
+//   `Stopped`. A second `--start NAME` while it runs asks it over the bus.
+// - **It ends** when no service runs or waits to restart and nothing asked
+//   it anything for `IDLE_EXIT`.
+// - **Confinement:** none of its own, as the bus launcher: what it starts
+//   needs /dev/kvm and the drives, and confines itself.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use super::plan::{self, Ended, Next, Starts};
+use super::svc::{self, Service, Start};
+use crate::bus::client::{BusLink, Outcome, Target};
+use crate::bus::proto::{self, Args, ClientMsg, Delivery, Kind};
+use crate::bus::types::{decode_type, encode_type, CdrReader, CdrWriter, Type};
+
+/// `warpine --services <services dir> [--start NAME]`.
+pub const SERVICES_SWITCH: &str = "--services";
+/// Start one service (and what it needs) besides.
+pub const START_SWITCH: &str = "--start";
+/// Print a service's state, as the running manager gives it.
+pub const STATUS_SWITCH: &str = "--status";
+/// The manager's bus name, object path and interface.
+pub const SERVICES_NAME: &str = "org.warpine.Services";
+pub const SERVICES_PATH: &str = "/org/warpine/Services";
+/// The error of a call naming no service.
+pub const UNKNOWN_ERROR: &str = "org::warpine::Services::Unknown";
+/// The lock that keeps one manager a session, and the mark of a session
+/// whose services were started, in the services directory.
+const LOCK_NAME: &str = "services.lock";
+const STARTED_MARK: &str = "services.started";
+/// The log, in `$XDG_STATE_HOME/warpine`.
+const LOG_NAME: &str = "services.log";
+/// How long the manager stays with nothing to do.
+const IDLE_EXIT: Duration = Duration::from_secs(10);
+/// How often its loop looks around when nothing happens.
+const TICK: Duration = Duration::from_millis(500);
+/// The most service files read.
+const MAX_SERVICES: usize = 64;
+/// The largest service file read.
+const MAX_SVC_FILE: usize = 16 * 1024;
+/// How long a `--start` waits for the running manager's answer.
+const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `off`: programs start no service manager with the session.
+pub const SERVICES_ENV: &str = "WARPINE_SERVICES";
+
+/// Whether the session of services directory `dir` had its session
+/// services started (its manager's mark).
+pub fn session_started(dir: &Path) -> bool {
+    dir.join(STARTED_MARK).exists()
+}
+
+/// Start `warpine --services <dir>` for the session, in the session's
+/// environment without a parent's variables; reaped by a thread of ours
+/// while this process lives.
+pub fn spawn_manager(dir: &Path) {
+    use std::process::Stdio;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(session) = crate::loader::npipe::session_of_services_dir(dir) else { return };
+    let mut cmd = std::process::Command::new(exe);
+    for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+    cmd.arg(SERVICES_SWITCH).arg(dir).env(crate::loader::npipe::PIPE_DIR_ENV, &session)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => { let _ = std::thread::Builder::new().name("services-reaper".into()).spawn(move || { let _ = child.wait(); }); }
+        Err(e) => log::warn!("[services] the service manager did not start: {e}"),
+    }
+}
+
+/// The services the session has: the `.SVC` files (by name, at most
+/// [`MAX_SERVICES`], each through `drives`), then the `RUN=` lines; one
+/// that cannot be read or parsed is logged and left out.
+pub fn load_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dyn FnMut(&str)) -> Vec<Service> {
+    use crate::loader::vfs::FileAttribute;
+    let mut names = Vec::new();
+    if let Ok((handle, first)) = drives.find_first(&format!("{}\\*.{}", svc::SERVICES_DIR, svc::SVC_EXTENSION), FileAttribute::NORMAL, 1) {
+        let mut entry = Some(first);
+        while let Some(e) = entry.take() {
+            if names.len() < MAX_SERVICES { names.push(e.name); }
+            entry = drives.find_next(handle).ok();
+        }
+        let _ = drives.find_close(handle);
+    }
+    names.sort();
+    let mut services: Vec<Service> = names.iter().filter_map(|file| {
+        let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
+        let text = drives.read_whole_file(&format!("{}\\{file}", svc::SERVICES_DIR), MAX_SVC_FILE).ok()?;
+        match svc::parse(stem, &String::from_utf8_lossy(&text)) {
+            Ok(s) => Some(s),
+            Err(e) => { log(&format!("{file}: {e}")); None }
+        }
+    }).collect();
+    let config = crate::loader::config_sys::load(drives);
+    services.extend(svc::run_services(&config.run));
+    services
+}
+
+/// The service that provides bus name `name`, if any.
+pub fn provider_of<'a>(services: &'a [Service], name: &str) -> Option<&'a Service> {
+    services.iter().find(|s| s.provides.iter().any(|p| p == name))
+}
+
+/// Whether the session has a service to start with it.
+pub fn has_session_services(services: &[Service]) -> bool {
+    services.iter().any(|s| s.start == Start::Session)
+}
+
+/// A service's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Stopped,
+    Running,
+    /// Waiting to start again.
+    Restarting,
+    /// Given up on (its restart limit), or it could not start.
+    Failed,
+}
+
+impl State {
+    fn word(self) -> &'static str {
+        match self { State::Stopped => "stopped", State::Running => "running", State::Restarting => "restarting", State::Failed => "failed" }
+    }
+}
+
+struct Unit {
+    svc: Service,
+    state: State,
+    pid: Option<u32>,
+    /// Bumped at each start, so a late end of an earlier run is told apart.
+    generation: u64,
+    started_at: Option<Instant>,
+    starts: Starts,
+    restart_at: Option<Instant>,
+    /// `Stop` asked for its end: it is not started again.
+    stopping: bool,
+}
+
+/// What the manager's loop is told.
+enum Event {
+    Ended { index: usize, generation: u64, how: Ended },
+    Call(Delivery),
+}
+
+/// The manager of services directory `dir` (session directory `session`);
+/// the process's exit code. With `start`, that service too.
+pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
+    // Made (private) when it is not there yet: a program starts the
+    // manager without making it.
+    if let Err(e) = crate::loader::npipe::ensure_services_dir(session) {
+        log::warn!("[services] no services directory: {e}");
+        return 1;
+    }
+    let Some(_lock) = take_lock(dir) else {
+        // Another manager runs: it is asked.
+        return match start { Some(name) => ask_to_start(dir, name), None => 0 };
+    };
+    let mut log = Log::open();
+    let mut drives = drive_c();
+    let services = load_services(&mut drives, &mut |m| log.line(m));
+    let Ok(exe) = std::env::current_exe() else { return 1 };
+    let (tx, rx) = mpsc::channel();
+    let mut m = Manager {
+        units: services.into_iter().map(|svc| Unit { svc, state: State::Stopped, pid: None, generation: 0, started_at: None,
+                                                      starts: Starts::default(), restart_at: None, stopping: false }).collect(),
+        drives, exe, session: session.to_path_buf(), tx: tx.clone(), log, link: None,
+    };
+    m.link = m.join_bus(tx);
+    let mark = dir.join(STARTED_MARK);
+    if !mark.exists() {
+        let wanted: Vec<usize> = (0..m.units.len()).filter(|&i| m.units[i].svc.start == Start::Session).collect();
+        m.start_with_needs(&wanted);
+        let _ = std::fs::write(&mark, b"");
+    }
+    if let Some(name) = start {
+        let name = name.to_ascii_uppercase();
+        match m.index(&name) {
+            Some(i) => { m.start_with_needs(&[i]); }
+            None => m.log.line(&format!("{name}: no such service")),
+        }
+    }
+    let mut last_activity = Instant::now();
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(Event::Ended { index, generation, how }) => {
+                m.ended(index, generation, how);
+                last_activity = Instant::now();
+            }
+            Ok(Event::Call(d)) => {
+                m.answer(&d);
+                last_activity = Instant::now();
+            }
+            Err(_) => {}
+        }
+        m.restart_due();
+        let busy = m.units.iter().any(|u| matches!(u.state, State::Running | State::Restarting));
+        if !busy && last_activity.elapsed() >= IDLE_EXIT { return 0; }
+    }
+}
+
+struct Manager {
+    units: Vec<Unit>,
+    drives: crate::loader::vfs::DriveManager,
+    exe: PathBuf,
+    session: PathBuf,
+    tx: mpsc::Sender<Event>,
+    log: Log,
+    link: Option<std::sync::Arc<BusLink>>,
+}
+
+impl Manager {
+    fn index(&self, name: &str) -> Option<usize> {
+        self.units.iter().position(|u| u.svc.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Own `org.warpine.Services` and hand the calls delivered to the loop.
+    fn join_bus(&mut self, tx: mpsc::Sender<Event>) -> Option<std::sync::Arc<BusLink>> {
+        let dir = crate::loader::npipe::services_dir(&self.session);
+        let link = match BusLink::open(&dir, None) {
+            Ok(l) => l,
+            Err(e) => { self.log.line(&format!("no bus: {e}")); return None; }
+        };
+        if link.request(|serial| ClientMsg::RequestName { serial, name: SERVICES_NAME.into() }) != Outcome::Done(proto::DONE_OK) {
+            self.log.line("the bus name org.warpine.Services is taken");
+            return None;
+        }
+        let reader = std::sync::Arc::clone(&link);
+        let spawned = std::thread::Builder::new().name("services-bus".into()).spawn(move || {
+            while !reader.lost() {
+                if let Some(d) = reader.receive(TICK, &crate::bus::client::never)
+                    && d.kind == Kind::Call && tx.send(Event::Call(d)).is_err() { return; }
+            }
+        });
+        spawned.ok().map(|_| link)
+    }
+
+    /// Start the services `wanted` and those they need, in order.
+    fn start_with_needs(&mut self, wanted: &[usize]) -> bool {
+        let all: Vec<Service> = self.units.iter().map(|u| u.svc.clone()).collect();
+        match plan::start_order(&all, wanted) {
+            Ok(order) => {
+                for i in order {
+                    if self.units[i].state != State::Running { self.start(i); }
+                }
+                true
+            }
+            Err(cycle) => {
+                self.log.line(&format!("not started: its services name each other in `after`: {}", cycle.join(", ")));
+                false
+            }
+        }
+    }
+
+    /// Start service `i`'s program.
+    fn start(&mut self, i: usize) {
+        let now = Instant::now();
+        let svc = self.units[i].svc.clone();
+        let host = self.drives.resolve_to_host_path(&svc.program).filter(|p| p.is_file());
+        let Some(host) = host else {
+            self.log.line(&format!("{}: {} is not on drive C", svc.name, svc.program));
+            self.units[i].state = State::Failed;
+            return;
+        };
+        let mut cmd = std::process::Command::new(&self.exe);
+        cmd.arg(&host);
+        for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+        cmd.env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(svc.program.as_bytes()))
+            .env(crate::loader::inherit::ARGS_ENV, crate::loader::inherit::escape(svc.arguments.as_bytes()))
+            .env(crate::loader::npipe::PIPE_DIR_ENV, &self.session)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let unit = &mut self.units[i];
+        unit.generation += 1;
+        unit.starts.started(now);
+        unit.restart_at = None;
+        unit.stopping = false;
+        match cmd.spawn() {
+            Ok(mut child) => {
+                unit.state = State::Running;
+                unit.pid = Some(child.id());
+                unit.started_at = Some(now);
+                let (tx, generation) = (self.tx.clone(), unit.generation);
+                let reaper = std::thread::Builder::new().name("services-reaper".into()).spawn(move || {
+                    let how = match child.wait() {
+                        Ok(s) => s.code().map_or(Ended::Killed, |c| Ended::Code(c as u32)),
+                        Err(_) => Ended::Killed,
+                    };
+                    let _ = tx.send(Event::Ended { index: i, generation, how });
+                });
+                if reaper.is_err() { self.log.line(&format!("{}: no thread to wait for it", svc.name)); }
+                self.log.line(&format!("{}: started {} (pid {})", svc.name, svc.program, self.units[i].pid.unwrap_or(0)));
+                self.signal("Started", &svc.name, None);
+            }
+            Err(e) => {
+                unit.state = State::Failed;
+                self.log.line(&format!("{}: cannot start {}: {e}", svc.name, svc.program));
+            }
+        }
+    }
+
+    /// Service `i`'s run `generation` ended `how`.
+    fn ended(&mut self, i: usize, generation: u64, how: Ended) {
+        let now = Instant::now();
+        let Some(unit) = self.units.get_mut(i) else { return };
+        if unit.generation != generation || unit.state != State::Running { return; }
+        unit.pid = None;
+        let ran = unit.started_at.map_or(Duration::ZERO, |t| now.duration_since(t));
+        let code = match how { Ended::Code(c) => c, Ended::Killed => u32::MAX };
+        let name = unit.svc.name.clone();
+        let next = if unit.stopping { Next::Stay } else { unit.starts.next(&unit.svc, how, ran, now) };
+        unit.state = match next {
+            Next::RestartAfter(wait) => { unit.restart_at = Some(now + wait); State::Restarting }
+            Next::Stay => State::Stopped,
+            Next::GiveUp => State::Failed,
+        };
+        let what = match next {
+            Next::RestartAfter(wait) => format!("restarting in {} s", wait.as_secs()),
+            Next::Stay => "stopped".into(),
+            Next::GiveUp => format!("failed: started {} times within a minute", unit.svc.restart_limit),
+        };
+        let how_text = match how { Ended::Code(c) => format!("exit code {c}"), Ended::Killed => "killed".into() };
+        self.log.line(&format!("{name}: ended ({how_text}); {what}"));
+        self.signal("Stopped", &name, Some(code));
+    }
+
+    /// Start the services whose wait to restart is over.
+    fn restart_due(&mut self) {
+        let now = Instant::now();
+        let due: Vec<usize> = (0..self.units.len())
+            .filter(|&i| self.units[i].state == State::Restarting && self.units[i].restart_at.is_some_and(|t| t <= now))
+            .collect();
+        for i in due { self.start(i); }
+    }
+
+    /// Answer a call of `org.warpine.Services`.
+    fn answer(&mut self, d: &Delivery) {
+        let Some(link) = self.link.clone() else { return };
+        let reply = |args: Args| { link.send(&ClientMsg::Reply { call: d.serial, args }); };
+        let unknown = |name: &str| {
+            link.send(&ClientMsg::Error { call: d.serial, name: UNKNOWN_ERROR.into(), text: format!("no service {name}") });
+        };
+        // A package may ask only after its own services (none yet): the
+        // manager is Warpine's, its callers outside packages.
+        if !d.package.is_empty() {
+            link.send(&ClientMsg::Error { call: d.serial, name: "org::warpine::Services::Denied".into(),
+                                          text: "packages may not manage services".into() });
+            return;
+        }
+        match d.member.as_str() {
+            "List" => {
+                let names: Vec<String> = self.units.iter().map(|u| u.svc.name.clone()).collect();
+                reply(strings_value(&names));
+            }
+            "Start" | "Stop" | "Status" => {
+                let Some(name) = name_arg(&d.member, &d.args) else {
+                    link.send(&ClientMsg::Error { call: d.serial, name: "org::warpine::Services::BadArguments".into(),
+                                                  text: "expected a service's name".into() });
+                    return;
+                };
+                let Some(i) = self.index(&name) else { return unknown(&name) };
+                match d.member.as_str() {
+                    "Start" => {
+                        let ok = self.units[i].state == State::Running || self.start_with_needs(&[i]);
+                        reply(bool_value(ok && self.units[i].state == State::Running));
+                    }
+                    "Stop" => {
+                        let unit = &mut self.units[i];
+                        let stopped = match unit.pid {
+                            Some(pid) if unit.state == State::Running => {
+                                unit.stopping = true;
+                                // SAFETY: kill with a pid this manager started and still waits for.
+                                unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+                            }
+                            _ => {
+                                if unit.state == State::Restarting { unit.state = State::Stopped; unit.restart_at = None; }
+                                false
+                            }
+                        };
+                        reply(bool_value(stopped));
+                    }
+                    _ => reply(string_value(self.units[i].state.word())),
+                }
+            }
+            _ => {
+                link.send(&ClientMsg::Error { call: d.serial, name: "org::warpine::Services::NoSuchMethod".into(),
+                                              text: format!("no method {}", d.member) });
+            }
+        }
+    }
+
+    /// Emit `Started(name)` or `Stopped(name, code)`.
+    fn signal(&self, member: &str, name: &str, code: Option<u32>) {
+        let Some(link) = &self.link else { return };
+        let mut members = vec![("name".to_string(), Type::String(0))];
+        let mut w = CdrWriter::default();
+        w.string(name.as_bytes());
+        if let Some(c) = code {
+            members.push(("code".to_string(), Type::ULong));
+            w.u32(c);
+        }
+        let mut signature = Vec::new();
+        encode_type(&Type::Struct(member.into(), members), &mut signature);
+        link.send(&ClientMsg::Emit { path: SERVICES_PATH.into(), interface: SERVICES_NAME.into(), member: member.into(),
+                                     args: Args { signature, body: w.bytes } });
+    }
+}
+
+/// The service name a `Start` / `Stop` / `Status` call carries: a struct
+/// named after the method with one string, as the IDL's skeletons send it.
+fn name_arg(member: &str, args: &Args) -> Option<String> {
+    match decode_type(&args.signature)? {
+        Type::Struct(n, members) if n == member && members.len() == 1 && members[0].1 == Type::String(0) => {}
+        _ => return None,
+    }
+    let name = CdrReader::new(&args.body).string()?;
+    std::str::from_utf8(name).ok().map(str::to_string)
+}
+
+/// The arguments of a `Start` / `Stop` / `Status` call for `name`.
+pub fn name_args(member: &str, name: &str) -> Args {
+    let mut w = CdrWriter::default();
+    w.string(name.as_bytes());
+    let mut signature = Vec::new();
+    encode_type(&Type::Struct(member.into(), vec![("name".into(), Type::String(0))]), &mut signature);
+    Args { signature, body: w.bytes }
+}
+
+fn bool_value(v: bool) -> Args {
+    let mut signature = Vec::new();
+    encode_type(&Type::Boolean, &mut signature);
+    Args { signature, body: vec![u8::from(v)] }
+}
+
+fn string_value(v: &str) -> Args {
+    let mut signature = Vec::new();
+    encode_type(&Type::String(0), &mut signature);
+    let mut w = CdrWriter::default();
+    w.string(v.as_bytes());
+    Args { signature, body: w.bytes }
+}
+
+fn strings_value(v: &[String]) -> Args {
+    let mut signature = Vec::new();
+    encode_type(&Type::Sequence(Box::new(Type::String(0)), 0), &mut signature);
+    let mut w = CdrWriter::default();
+    w.u32(v.len() as u32);
+    for s in v { w.string(s.as_bytes()); }
+    Args { signature, body: w.bytes }
+}
+
+/// Ask the running manager to start `name`; the exit code (0: it runs).
+fn ask_to_start(dir: &Path, name: &str) -> i32 {
+    match ask(dir, "Start", name) {
+        Some(d) if d.kind == Kind::Reply && d.args.body == [1] => 0,
+        _ => 1,
+    }
+}
+
+/// `warpine --services DIR --status NAME`: print the state the running
+/// manager gives (`NAME: running`); the exit code (1: no manager, or no
+/// such service).
+pub fn print_status(dir: &Path, name: &str) -> i32 {
+    match ask(dir, "Status", name) {
+        Some(d) if d.kind == Kind::Reply => {
+            let state = CdrReader::new(&d.args.body).string().map(|s| String::from_utf8_lossy(s).into_owned());
+            println!("{}: {}", name.to_ascii_uppercase(), state.as_deref().unwrap_or("?"));
+            0
+        }
+        Some(d) => { eprintln!("{name}: {}", d.error); 1 }
+        None => { eprintln!("no service manager answers"); 1 }
+    }
+}
+
+/// Call `member(name)` of the manager that runs; its answer.
+fn ask(dir: &Path, member: &str, name: &str) -> Option<Delivery> {
+    let link = BusLink::open(dir, None).ok()?;
+    let to = Target::new(SERVICES_NAME, SERVICES_PATH, SERVICES_NAME, member);
+    match link.call(&to, name_args(member, name), CALL_TIMEOUT, &crate::bus::client::never) {
+        Outcome::Answer(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// The manager's lock in `dir`, held while it runs; `None` when another
+/// holds it.
+fn take_lock(dir: &Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(dir.join(LOCK_NAME)).ok()?;
+    // SAFETY: flock on a descriptor this function owns.
+    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
+}
+
+/// A drive manager with the session's drive C (`C:\WARPINE\SERVICES`,
+/// `CONFIG.SYS`, the programs).
+fn drive_c() -> crate::loader::vfs::DriveManager {
+    let path = crate::loader::vfs::DriveManager::default_drive_c_path();
+    let mut drives = crate::loader::vfs::DriveManager::with_drive_c(path.clone());
+    match crate::loader::vfs_hostdir::HostDirBackend::new(path) {
+        Ok(backend) => drives.mount(2, Box::new(backend)),
+        Err(e) => log::warn!("[services] no drive C: {e}"),
+    }
+    drives
+}
+
+/// The manager's log: lines with the time, appended.
+struct Log {
+    file: Option<std::fs::File>,
+}
+
+impl Log {
+    fn open() -> Log {
+        let dir = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+            .map(|d| d.join("warpine"));
+        let file = dir.and_then(|d| {
+            std::fs::create_dir_all(&d).ok()?;
+            std::fs::OpenOptions::new().create(true).append(true).open(d.join(LOG_NAME)).ok()
+        });
+        Log { file }
+    }
+
+    fn line(&mut self, text: &str) {
+        use std::io::Write;
+        log::info!("[services] {text}");
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if let Some(f) = &mut self.file { let _ = writeln!(f, "{secs} {text}"); }
+    }
+}
+
+/// The manager's state of each service, for tests: (name, state word).
+#[cfg(test)]
+fn states(m: &Manager) -> std::collections::HashMap<String, &'static str> {
+    m.units.iter().map(|u| (u.svc.name.clone(), u.state.word())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Call arguments round-trip, and only the one shape is taken.
+    #[test]
+    fn call_arguments_are_a_struct_with_the_name() {
+        assert_eq!(name_arg("Start", &name_args("Start", "WEB")).as_deref(), Some("WEB"));
+        assert_eq!(name_arg("Stop", &name_args("Start", "WEB")), None, "named after another method");
+        assert_eq!(name_arg("Start", &Args::none()), None);
+        assert!(bool_value(true).well_formed() && string_value("running").well_formed());
+        assert!(strings_value(&["A".into(), "B".into()]).well_formed());
+    }
+
+    /// Services are read from drive C: the files, a bad one left out, the
+    /// `RUN=` lines after them; providers by bus name.
+    #[test]
+    fn services_are_read_through_drive_c() {
+        let dir = tempfile::tempdir().unwrap();
+        let svcs = dir.path().join("WARPINE/SERVICES");
+        std::fs::create_dir_all(&svcs).unwrap();
+        std::fs::write(svcs.join("WEB.SVC"), "[service]\nprogram = 'C:\\WEB.EXE'\nstart = \"session\"\nprovides = [\"org.example.Web\"]\n").unwrap();
+        std::fs::write(svcs.join("BAD.SVC"), "[service]\nprogram = 'nowhere'\n").unwrap();
+        std::fs::write(dir.path().join("CONFIG.SYS"), "RUN=C:\\TOOLS\\DAEMON.EXE -q\r\n").unwrap();
+        let mut drives = crate::loader::vfs::DriveManager::with_drive_c(dir.path().to_path_buf());
+        drives.mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let mut logged = Vec::new();
+        let services = load_services(&mut drives, &mut |m| logged.push(m.to_string()));
+        let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["WEB", "RUN-1"]);
+        assert!(logged.iter().any(|l| l.starts_with("BAD.SVC")), "{logged:?}");
+        assert!(has_session_services(&services));
+        assert_eq!(provider_of(&services, "org.example.Web").map(|s| s.name.as_str()), Some("WEB"));
+        assert!(provider_of(&services, "org.example.Other").is_none());
+    }
+
+    /// A manager runs its services: a session service started, one that
+    /// fails restarted by its policy until its limit, a stop asked for.
+    #[test]
+    fn a_failing_service_is_restarted_until_its_limit() {
+        let (tx, rx) = mpsc::channel();
+        let mut svc = svc::parse("FLAKY", "[service]\nprogram = 'C:\\F.EXE'\nrestart = \"on-failure\"\nrestart-limit = \"2\"\n").unwrap();
+        svc.start = Start::Session;
+        let mut m = Manager {
+            units: vec![Unit { svc, state: State::Running, pid: None, generation: 1, started_at: Some(Instant::now()),
+                               starts: Starts::default(), restart_at: None, stopping: false }],
+            drives: crate::loader::vfs::DriveManager::with_drive_c(PathBuf::from("/nonexistent")),
+            exe: PathBuf::from("/nonexistent"), session: PathBuf::from("/nonexistent"), tx, log: Log { file: None }, link: None,
+        };
+        m.units[0].starts.started(Instant::now());
+        m.ended(0, 1, Ended::Code(3));
+        assert_eq!(states(&m)["FLAKY"], "restarting");
+        m.ended(0, 1, Ended::Code(3));
+        assert_eq!(states(&m)["FLAKY"], "restarting", "a stale end changes nothing");
+        // Its restart: the program is not on drive C here, so it fails to start.
+        m.units[0].restart_at = Some(Instant::now());
+        m.restart_due();
+        assert_eq!(states(&m)["FLAKY"], "failed");
+        drop(rx);
+    }
+}

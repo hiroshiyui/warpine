@@ -174,7 +174,14 @@ fn launch(name: &str, drives: &mut crate::loader::vfs::DriveManager, exe: &Path,
           limits: &mut Limits, broker: Option<&Arc<Conn>>) -> u32 {
     if !proto::valid_bus_name(name) { return proto::LAUNCH_NONE; }
     let files = if SHELL_SERVICES.contains(&name) { Vec::new() } else { package_files(drives) };
-    let Some(program) = provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), name) else { return proto::LAUNCH_NONE };
+    let Some(program) = provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), name) else {
+        // The service manager, or a service of C:\WARPINE\SERVICES that
+        // provides the name, started by it (ADR-0186).
+        return match service_provider(name, drives) {
+            Some(service) => launch_manager(name, service, exe, session, limits, broker),
+            None => proto::LAUNCH_NONE,
+        };
+    };
     let Some(host) = drives.resolve_to_host_path(&program).filter(|p| p.is_file()) else { return proto::LAUNCH_NONE };
     let now = Instant::now();
     match limits.admit(&program, now) {
@@ -198,17 +205,70 @@ fn launch(name: &str, drives: &mut crate::loader::vfs::DriveManager, exe: &Path,
     }
 }
 
+/// Whether the service manager provides `name` (ADR-0186): `Some(None)`
+/// for its own name, `Some(Some(service))` for the service whose file's
+/// `provides` lists it.
+fn service_provider(name: &str, drives: &mut crate::loader::vfs::DriveManager) -> Option<Option<String>> {
+    use crate::services::manager;
+    if name == manager::SERVICES_NAME { return Some(None); }
+    let services = manager::load_services(drives, &mut |m| log::warn!("[bus] {m}"));
+    manager::provider_of(&services, name).map(|s| Some(s.name.clone()))
+}
+
+/// Start the service manager for `name` (with `--start service` when a
+/// service provides it); the answer's code.
+fn launch_manager(name: &str, service: Option<String>, exe: &Path, session: &Path, limits: &mut Limits,
+                  broker: Option<&Arc<Conn>>) -> u32 {
+    use crate::services::manager::{SERVICES_SWITCH, START_SWITCH};
+    let key = format!("{SERVICES_SWITCH} {}", service.as_deref().unwrap_or(""));
+    let now = Instant::now();
+    match limits.admit(&key, now) {
+        Admit::Running => return proto::LAUNCH_STARTED,
+        Admit::Refused => return proto::LAUNCH_LIMIT,
+        Admit::Start => {}
+    }
+    let (to, ended) = (broker.cloned(), name.to_string());
+    let on_end = move || if let Some(c) = to { let _ = c.send(&LaunchMsg::Result { name: ended, code: proto::LAUNCH_ENDED }.encode(), None); };
+    let mut args = vec![SERVICES_SWITCH.to_string(), crate::loader::npipe::services_dir(session).display().to_string()];
+    if let Some(s) = service { args.extend([START_SWITCH.to_string(), s]); }
+    match spawn(exe, &args, session, on_end) {
+        Some(alive) => {
+            limits.started(&key, now, alive);
+            proto::LAUNCH_STARTED
+        }
+        None => proto::LAUNCH_FAILED,
+    }
+}
+
 /// Start `warpine <host>` as the session's program `os2`; a flag that
 /// turns false when it ends, and then `on_end` runs.
 fn start(exe: &Path, host: &PathBuf, os2: &str, session: &Path, on_end: impl FnOnce() + Send + 'static) -> Option<Arc<AtomicBool>> {
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(exe);
-    cmd.arg(host);
+    let mut cmd = session_command(exe, session);
+    cmd.arg(host).env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(os2.as_bytes()));
+    reaped(cmd, os2, on_end)
+}
+
+/// Start `warpine <args>` (the service manager); as [`start`].
+fn spawn(exe: &Path, args: &[String], session: &Path, on_end: impl FnOnce() + Send + 'static) -> Option<Arc<AtomicBool>> {
+    let mut cmd = session_command(exe, session);
+    cmd.args(args);
+    reaped(cmd, &args.join(" "), on_end)
+}
+
+/// `warpine` in the session's environment, without the variables a
+/// parent passes its child, its standard handles the null device.
+fn session_command(exe: &Path, session: &Path) -> std::process::Command {
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(exe);
     for var in PROCESS_ENV { cmd.env_remove(var); }
-    cmd.env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(os2.as_bytes()))
-        .env(crate::loader::npipe::PIPE_DIR_ENV, session)
+    cmd.env(crate::loader::npipe::PIPE_DIR_ENV, session)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| log::warn!("[bus] cannot start {os2}: {e}")).ok()?;
+    cmd
+}
+
+/// Run `cmd`; a flag that turns false when it ends, and then `on_end` runs.
+fn reaped(mut cmd: std::process::Command, what: &str, on_end: impl FnOnce() + Send + 'static) -> Option<Arc<AtomicBool>> {
+    let mut child = cmd.spawn().map_err(|e| log::warn!("[bus] cannot start {what}: {e}")).ok()?;
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
     std::thread::Builder::new().name("launch-reaper".into())

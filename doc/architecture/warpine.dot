@@ -46,6 +46,10 @@ digraph warpine {
     label="Bus launcher process (one per session, unconfined, ADR-0167)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     buslauncher [label=<<B>Bus launcher: starts the Workplace<BR/>Shell or the installed package that<BR/>provides a name, for the broker<BR/>alone (ADR-0167 step 2)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bus/launcher.rs</FONT>>, fillcolor="#e0e0e0"];
   }
+  subgraph cluster_services {
+    label="Service manager process (one per session, unconfined, ADR-0186)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
+    servicemgr [label=<<B>Service manager: .SVC files and RUN=<BR/>lines, start order, restarts,<BR/>org.warpine.Services (ADR-0186)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/mod.rs, services/svc.rs, services/plan.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/manager.rs</FONT>>, fillcolor="#e0e0e0"];
+  }
   subgraph cluster_os {
     label="Host system"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     kvm [label="Linux KVM (/dev/kvm)", shape=component, fillcolor="#ffffff"];
@@ -107,6 +111,9 @@ digraph warpine {
   buslink -> busbroker [label="calls, replies, signals at the bus's abstract address"];
   busbroker -> buslauncher [label="Start a provider, over their private socket pair"];
   buslauncher -> children [label="the Workplace Shell or a package, as if opened by the user"];
+  buslauncher -> servicemgr [label="warpine --services, for org.warpine.Services or a name a service provides"];
+  servicemgr -> children [label="the session's services, restarted by their policy"];
+  servicemgr -> busbroker [label="org.warpine.Services calls and signals"];
   deskserver -> busbroker [label="org.warpine.Settings signals (ADR-0166 step 4)"];
   deskserver -> hostbus [label="HostNotify, shown on a worker thread (ADR-0171 step 2)"];
   hostbus -> hostdbus [label="Notify, from the desktop server's confinement (ADR-0171)"];
