@@ -537,6 +537,25 @@ fn gui_vio_dbcs_screen() {
     assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
 }
 
+/// kbd_relay_test (ADR-0014 addendum): a VIO program in a window starts
+/// CMD.EXE with EXEC_SYNC — a child process — which gets the window's keys
+/// while it runs: the typed `echo relayed> C:\RELAY.TXT` writes the file
+/// and `exit` ends it; then the program reads `z` itself and paints the
+/// bottom row green (red on any failure). The picture was looked at.
+#[test]
+fn gui_a_child_gets_its_parents_window_keys() {
+    let sample = "samples/kbd_relay_test/kbd_relay_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+        format!("2500 text echo relayed> C:\\RELAY.TXT\n4000 key enter\n5000 text exit\n5600 key enter\n\
+                 8000 text z\n10000 dump {}\n10100 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
+    const CGA_GREEN: [u8; 3] = [0x00, 0xAA, 0x00];
+    assert_eq!(pel(2, h - 2), CGA_GREEN, "the bottom row is green: the child got the keys, the parent the last one");
+}
+
 /// vio_utf8_test (ADR-0184 step 2): with `WARPINE_CODEPAGE=1208` VIO writes
 /// split UTF-8 into characters, a wide one over two cells (VioCheckCharType
 /// 2 / 3), and reads give the characters back in UTF-8; on a terminal the

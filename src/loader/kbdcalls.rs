@@ -127,7 +127,7 @@ impl super::Loader {
             let mut queue = self.shared.kbd_queue.lock().unwrap();
             let ki = loop {
                 if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
-                if let Some(ki) = queue.pop_front() { break ki; }
+                if let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
                 if wait == 1 {
                     // IO_NOWAIT: return immediately with status 0 (no char)
                     if p_key_info != 0 {
@@ -276,7 +276,7 @@ impl super::Loader {
             return NO_ERROR;
         }
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
-            let next = self.shared.kbd_queue.lock().unwrap().front().cloned();
+            let next = super::key_relay::peek_key(&self.shared, &self.shared.kbd_queue.lock().unwrap());
             match next {
                 Some(ki) => self.write_key_info(p_key_info, ki.ch, ki.scan, if ki.ch == 0 { 0x02 } else { 0x40 }, ki.state),
                 None => self.write_key_info(p_key_info, 0, 0, 0, 0),
@@ -516,7 +516,7 @@ impl super::Loader {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();
             return self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
-                let next = self.shared.kbd_queue.lock().unwrap().pop_front();
+                let next = super::key_relay::take_key(&self.shared, &mut self.shared.kbd_queue.lock().unwrap());
                 match next {
                     Some(ki) => super::kbd_line::sdl_key(ki.ch, ki.scan, binary).unwrap_or(KeyIn::Empty),
                     None => KeyIn::Empty,

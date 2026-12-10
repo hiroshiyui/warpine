@@ -326,6 +326,12 @@ impl CmdShell {
         cmd.stdout(std::process::Stdio::piped())
            .stderr(self.child_stderr());
 
+        // Feeding the next command: it reads this program's output while
+        // this one runs (ADR-0082).
+        let feeds_next = self.feeds_next.get();
+        // The keys of the shell's window, while it waits for the program
+        // (ADR-0014 addendum).
+        let mut relay = None;
         // The bytes of a pipe or `< file` go to the program's standard
         // input, which then ends; they are used up either way. The output
         // of a program before it in the pipeline is its input directly.
@@ -338,11 +344,20 @@ impl CmdShell {
                 cmd.stdin(std::process::Stdio::from(pipe));
                 None
             }
-            InputSource::Kbd => None,
+            InputSource::Kbd => {
+                use crate::loader::key_relay::{self, KBD_RELAY_ENV, KBD_RELAY_STDIN};
+                if !feeds_next && key_relay::wanted(&self.shared) {
+                    if let Some((read, r)) = key_relay::start(&self.shared) {
+                        cmd.stdin(std::process::Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                        relay = Some(r);
+                    }
+                } else if self.shared.console_mgr.lock_or_recover().key_relay {
+                    // The shell's own key records are its program's too.
+                    cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                }
+                None
+            }
         };
-        // Feeding the next command: it reads this program's output while
-        // this one runs (ADR-0082).
-        let feeds_next = self.feeds_next.get();
 
         let to_vio = matches!(&*self.output_sink.borrow(), OutputSink::Vio);
 
@@ -413,6 +428,8 @@ impl CmdShell {
                     status
                 };
                 if let Some(t) = feeder { let _ = t.join(); }
+                // The window's keys are the shell's again.
+                drop(relay);
                 status.unwrap_or(RC_PROGRAM_KILLED)
             }
         }

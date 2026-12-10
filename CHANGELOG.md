@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A child gets its parent's window keys** (ADR-0014 addendum): a VIO program in a window (or the built-in CMD.EXE in its window) that waits for a child whose input is the console gives it the window's keys, as records on a pipe (`WARPINE_KBD_RELAY`, `key_relay.rs`) that its `KbdCharIn`, `KbdStringIn` and console reads take with their scan codes and shift state; the parent's own reads wait meanwhile. Before, such a child read the host's standard input and got none of the window's keys. Sample `kbd_relay_test`.
 - **UTF-8 as a process codepage, step 1** (ADR-0184): `WARPINE_CODEPAGE=1208` opts a run in to codepage 1208, UTF-8, which the API boundary then passes through as it is; `DosSetProcessCp(1208)` is accepted for such a program only. VIO, the keyboard, the linker flag and PM follow.
 - **UTF-8 as a process codepage, step 2: VIO** (ADR-0184): an opted-in program's VIO writes (`VioWrtTTY`, also split across calls, `VioWrtCharStrAtt`, `VioWrtCharStr`, `VioWrtCellStr`) are split into characters, one a cell, a wide (East Asian Wide or Fullwidth) one over two cells as a DBCS character is, drawn with GNU Unifont's 16 × 16 glyph and shown on a terminal as one wide character; `VioReadCellStr` / `VioReadCharStr` give the characters back in UTF-8 (a cell's text up to 4 bytes), `VioCheckCharType` reports a wide character's cells as 2 and 3; overwriting half of a wide character blanks the other half. Sample `vio_utf8_test` (`WARPINE_CODEPAGE=1208`), its screen compared with `tests/golden/vio_utf8_screen.sig`.
 - **UTF-8 as a process codepage, step 3: the keyboard** (ADR-0184): an opted-in program reads a typed character as its UTF-8 bytes, one `KbdCharIn` key packet each (SDL and VIO windows, and a terminal); `KbdStringIn` edits a UTF-8 line by character (Backspace takes a whole character back, the template is copied a character at a time, a character that does not fit is dropped whole). `vio_utf8_test keys`.
@@ -17,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **`DosExecPgm` of CMD.EXE with `EXEC_SYNC` starts a child process** (ADR-0014 addendum), as the other flags do, rather than running the built-in shell in the caller's process: it gets the caller's window keys (below), its own process id and its own exit.
 - `WinStartApp`'s children start in a host process group of their own, so a screen group and signal focus of their own, apart from the program that started them (ADR-0093 addendum).
 
 ### Fixed

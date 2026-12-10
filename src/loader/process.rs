@@ -108,12 +108,29 @@ impl super::Loader {
     /// Set up the child's standard handles: input and error output are
     /// inherited from the host unless redirected; output is piped back for
     /// relaying into the parent's console unless redirected.
-    fn set_child_stdio(&self, cmd: &mut Command) {
+    ///
+    /// With `give_keys` (a child waited for) and this process reading its
+    /// keys from an SDL window, a child whose input is the console gets the
+    /// window's keys as records on a pipe while it runs (ADR-0014
+    /// addendum): the relay returned, dropped once the child ended. A child
+    /// of a process that gets such records itself shares them.
+    fn set_child_stdio(&self, cmd: &mut Command, give_keys: bool) -> Option<super::key_relay::Relay> {
         use std::process::Stdio;
+        use super::key_relay::{KBD_RELAY_ENV, KBD_RELAY_STDIN};
+        let mut relay = None;
+        cmd.env_remove(KBD_RELAY_ENV);
         match self.child_stdio(0) {
             ChildStdio::Host(s) => { cmd.stdin(s); }
             ChildStdio::Closed => { cmd.stdin(Stdio::null()); }
-            ChildStdio::Console => {}
+            ChildStdio::Console if give_keys && super::key_relay::wanted(&self.shared) => {
+                if let Some((read, r)) = super::key_relay::start(&self.shared) {
+                    cmd.stdin(Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    relay = Some(r);
+                }
+            }
+            ChildStdio::Console => {
+                if self.shared.console_mgr.lock_or_recover().key_relay { cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN); }
+            }
         }
         match self.child_stdio(STDOUT_HANDLE) {
             ChildStdio::Host(s) => { cmd.stdout(s); }
@@ -125,6 +142,7 @@ impl super::Loader {
             ChildStdio::Closed => { cmd.stderr(Stdio::null()); }
             ChildStdio::Console => { cmd.stderr(Stdio::inherit()); }
         }
+        relay
     }
 
     /// DosExecPgm (ordinal 283): execute a program.
@@ -140,19 +158,13 @@ impl super::Loader {
         let prog_name = self.read_guest_string(p_name);
         debug!("  DosExecPgm(prog='{}', execFlag={})", prog_name, exec_flag);
 
-        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell. Run
-        // synchronously, it runs in this process, on the caller's thread,
-        // where it reads this process's keyboard (a child would not reach
-        // the parent's window); run asynchronously, it is a child process
-        // as any other (`warpine CMD.EXE`), with its own process id for
-        // DosWaitChild and DosKillProcess (code review 2026-12-08: every
-        // start ran in-process and synchronously, ignoring the flags and
-        // `pEnv`, and returned no process id).
+        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell: a child
+        // process as any other (`warpine CMD.EXE`), with its own process id
+        // for DosWaitChild and DosKillProcess (code review 2026-12-08). Run
+        // synchronously from a program in a window it gets the window's
+        // keys (`key_relay.rs`, ADR-0014 addendum), so it no longer runs in
+        // this process.
         let builtin_shell = is_builtin_shell(&prog_name);
-        if builtin_shell && exec_flag == EXEC_SYNC {
-            debug!("  DosExecPgm: CMD.EXE → builtin shell in this process");
-            return self.run_builtin_cmd(p_arg, p_env, p_res);
-        }
 
         let prog_path = if builtin_shell {
             // `warpine CMD.EXE` runs the built-in shell (main.rs); its
@@ -216,7 +228,7 @@ impl super::Loader {
                 // headless mode automatically — no env var required.
                 // Standard handles the parent redirected go to the same file
                 // or pipe instead.
-                self.set_child_stdio(&mut cmd);
+                let relay = self.set_child_stdio(&mut cmd, true);
 
                 let spawned = cmd.spawn();
                 drop(child_handles);
@@ -233,6 +245,8 @@ impl super::Loader {
 
                         let host = child.id();
                         let status = child.wait();
+                        // The window's keys are this process's again.
+                        drop(relay);
 
                         match status {
                             Ok(status) => {
@@ -271,7 +285,8 @@ impl super::Loader {
                 // parent's VioManager so the output appears in the same SDL
                 // text window as the parent (e.g. 4OS2). Redirected standard
                 // handles go to their file or pipe instead.
-                self.set_child_stdio(&mut cmd);
+                // Not waited for: it does not take the window's keys.
+                self.set_child_stdio(&mut cmd, false);
                 // A detached process is in no screen group: it never takes
                 // the terminal's signal focus (signals.rs).
                 if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
@@ -555,30 +570,6 @@ impl super::Loader {
         let cwd = super::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
         cmd.env(super::inherit::CWD_ENV, escape(&cwd));
     }
-
-    /// Parse a double-null-terminated string from guest memory.
-    /// Returns a vector of strings (typically: program name, then arguments).
-    pub(crate) fn parse_double_null_string(&self, ptr: u32) -> Vec<String> {
-        let mut strings = Vec::new();
-        let mut current = String::new();
-        let mut offset = 0u32;
-        let max = 4096u32; // safety limit
-
-        while offset < max {
-            let byte = ptr.checked_add(offset).and_then(|a| self.guest_read::<u8>(a)).unwrap_or(0);
-            if byte == 0 {
-                if current.is_empty() {
-                    break; // double null — done
-                }
-                strings.push(current.clone());
-                current.clear();
-            } else {
-                current.push(byte as char);
-            }
-            offset += 1;
-        }
-        strings
-    }
 }
 
 /// Read from `pipe` in a loop and write every chunk to the parent's
@@ -657,14 +648,6 @@ mod tests {
         assert_eq!(l.dos_wait_child(1, 1, 0x3000, 0x3010, 0), ERROR_WAIT_NO_CHILDREN, "NOWAIT, no children");
         assert_eq!(l.dos_wait_child(1, 0, 0x3000, 0x3010, 0), ERROR_WAIT_NO_CHILDREN, "WAIT, no children");
         assert_eq!(l.dos_wait_child(0, 1, 0x3000, 0x3010, 4242), ERROR_INVALID_PROCID);
-    }
-
-    /// An argument string at the top of the address space stops there
-    /// instead of overflowing the address.
-    #[test]
-    fn test_double_null_string_at_the_top_of_memory() {
-        let loader = Loader::new_mock();
-        assert!(loader.parse_double_null_string(u32::MAX - 1).is_empty());
     }
 
     /// DosQueryAppType resolves paths through the DriveManager VFS and
@@ -951,7 +934,7 @@ mod tests {
         // The child writes into the file through the inherited descriptor.
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "printf child"]);
-        loader.set_child_stdio(&mut cmd);
+        loader.set_child_stdio(&mut cmd, false);
         assert!(cmd.status().unwrap().success());
         loader.shared.drive_mgr.lock_or_recover().close_file(hf).unwrap();
         assert_eq!(std::fs::read(dir.path().join("child.txt")).unwrap(), b"child");

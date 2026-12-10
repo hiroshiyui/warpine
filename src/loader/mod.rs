@@ -118,6 +118,7 @@ mod vio_lvb;
 mod vio_fullscreen;
 mod vio_font;
 pub mod kbd_line;
+pub mod key_relay;
 pub(crate) mod kbd_layout;
 mod ne_proc16;
 mod ne_thread16;
@@ -229,7 +230,7 @@ use crate::gui::surface::{DrawOp, Mix};
 /// - `ch`    — `chChar`: ASCII character code (0 for extended keys)
 /// - `scan`  — `chScan`: OS/2 scan code
 /// - `state` — `fsState`: shift-state flags (Shift/Ctrl/Alt bitmask)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KbdKeyInfo {
     pub ch: u8,
     pub scan: u8,
@@ -606,6 +607,9 @@ pub struct SharedState {
     pub kbd_queue: Mutex<VecDeque<KbdKeyInfo>>,
     /// Condvar paired with `kbd_queue` to wake `KbdCharIn` when a key arrives.
     pub kbd_cond: Condvar,
+    /// Children getting the window's keys now (`key_relay.rs`, ADR-0014
+    /// addendum): while above 0 this process's own keyboard reads wait.
+    pub kbd_relays: AtomicU32,
     /// When `true`, `KbdCharIn` reads from `kbd_queue` instead of termios stdin.
     /// Set before spawning the VCPU for SDL text-mode CLI apps.
     pub use_sdl_text: AtomicBool,
@@ -714,6 +718,8 @@ impl Loader {
         let locale = locale::Os2Locale::from_host();
         let mut console_mgr = console::VioManager::new();
         console_mgr.codepage = locale.codepage as u16;
+        // A parent's window gives this process its keys (ADR-0014 addendum).
+        console_mgr.key_relay = key_relay::from_env();
         crate::gui::font::set_active_codepage(locale.codepage);
 
         // The command line, environment and process id a parent passed.
@@ -807,6 +813,7 @@ impl Loader {
             locale,
             kbd_queue: Mutex::new(VecDeque::new()),
             kbd_cond: Condvar::new(),
+            kbd_relays: AtomicU32::new(0),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
@@ -954,6 +961,7 @@ impl Loader {
             active_codepage: AtomicU32::new(locale::DEFAULT_COUNTRY_CP.1),
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),
+            kbd_relays:   AtomicU32::new(0),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),

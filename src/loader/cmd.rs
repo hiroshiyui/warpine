@@ -51,7 +51,6 @@ const MAX_CAPTURED_OUTPUT: usize = 16 * 1024 * 1024;
 
 use super::{SharedState, KbdKeyInfo};
 use super::mutex_ext::MutexExt;
-use super::constants::*;
 use env::{env_block, env_set, expand_vars, parse_env, EnvError};
 use parse::first_word;
 use parse::{parse_command, parse_shell_flags, split_chain, tokenize, Chain, ParsedCommand};
@@ -657,33 +656,34 @@ pub(crate) fn run_shell_command(shared: Arc<SharedState>, env: Vec<(String, Stri
 }
 
 impl super::Loader {
-    /// Entry point called by `dos_exec_pgm` when the target is CMD.EXE / OS2SHELL.EXE.
-    ///
-    /// `p_arg` — double-null-terminated argument string (guest address, may be 0)
-    /// `p_res` — RESULTCODES pointer (guest address, may be 0)
+    /// The built-in shell in this process with the arguments at `p_arg` (a
+    /// double-null-terminated string, 0 none) and the environment at
+    /// `p_env` (0: the program's own), its exit code in `p_res`: the unit
+    /// tests' harness (`DosExecPgm` starts CMD.EXE as a child, ADR-0014
+    /// addendum).
+    #[cfg(test)]
     pub fn run_builtin_cmd(&self, p_arg: u32, p_env: u32, p_res: u32) -> u32 {
-        let args = if p_arg != 0 {
-            self.parse_double_null_string(p_arg)
-        } else {
-            Vec::new()
-        };
-        debug!("run_builtin_cmd: args={:?}", args);
-
-        // The environment DosExecPgm was given (`pEnv`), else the calling
-        // program's own ("the child process will inherit the environment
-        // of its parent", CP Reference).
-        let env_ptr = if p_env != 0 { p_env } else { self.guest_read::<u32>(PIB_BASE + 0x10).unwrap_or(0) };
+        let mut args = Vec::new();
+        if p_arg != 0 {
+            let mut current = Vec::new();
+            for offset in 0..4096u32 {
+                let byte = p_arg.checked_add(offset).and_then(|a| self.guest_read::<u8>(a)).unwrap_or(0);
+                if byte != 0 { current.push(byte); continue; }
+                if current.is_empty() { break; }
+                args.push(String::from_utf8_lossy(&std::mem::take(&mut current)).into_owned());
+            }
+        }
+        let env_ptr = if p_env != 0 { p_env } else { self.guest_read::<u32>(super::constants::PIB_BASE + 0x10).unwrap_or(0) };
         let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let strings: Vec<String> = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() }
             .iter().map(|s| super::codepage::cp_decode(s, codepage)).collect();
         let mut shell = CmdShell::new(Arc::clone(&self.shared), parse_env(&strings));
         let exit_code = shell.run(&args);
-
         if p_res != 0 {
             self.guest_write::<u32>(p_res, 0);
             self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
         }
-        NO_ERROR
+        super::constants::NO_ERROR
     }
 
     /// Entry point for the **terminal path**: `warpine CMD.EXE [args]` with
@@ -740,6 +740,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::constants::NO_ERROR;
     use super::builtins::ver_line;
 
     // ── Integration: run shell, queue keystrokes, check output ───────────────

@@ -146,7 +146,7 @@ id = "textmode"
 zone = "host"
 label = "Text mode: VIOCALLS, KBDCALLS, MOUCALLS, ANSI console"
 modules = [
-  "loader/console.rs", "loader/ansi.rs", "loader/viocalls.rs", "loader/vio_text.rs", "loader/vio_utf8.rs", "loader/vio_lvb.rs", "loader/vio_fullscreen.rs", "loader/vio_font.rs", "loader/kbd_line.rs", "loader/kbd_layout.rs", "loader/term_keys.rs", "loader/kbdcalls.rs",
+  "loader/console.rs", "loader/ansi.rs", "loader/viocalls.rs", "loader/vio_text.rs", "loader/vio_utf8.rs", "loader/vio_lvb.rs", "loader/vio_fullscreen.rs", "loader/vio_font.rs", "loader/kbd_line.rs", "loader/key_relay.rs", "loader/kbd_layout.rs", "loader/term_keys.rs", "loader/kbdcalls.rs",
   "loader/moucalls.rs", "loader/vio_frame.rs",
 ]
 

@@ -22,6 +22,9 @@ const ANSI_DSR_CURSOR: u16 = 6;
 /// Most bytes of cursor reports waiting to be read; further reports are
 /// dropped, so a program that never reads them cannot grow the queue.
 pub const MAX_ANSI_REPLY: usize = 256;
+/// How long a read of key records waits for one before saying "no key yet",
+/// as a terminal in raw mode does (its `VTIME`, 100 ms).
+const KEY_RELAY_WAIT_MS: i32 = 100;
 /// Glyph shown on a terminal for an ESC written as a character (CP437 0x1B).
 const ESC_GLYPH: char = '\u{2190}';
 
@@ -132,6 +135,9 @@ pub struct VioManager {
     /// TTY output in UTF-8: a character's bytes received so far, as a
     /// write may end inside one (`vio_utf8.rs`).
     tty_utf8: super::vio_utf8::Utf8Assembler,
+    /// Standard input carries key records from a parent's window
+    /// (`WARPINE_KBD_RELAY`, `key_relay.rs`, ADR-0014 addendum).
+    pub key_relay: bool,
 }
 
 impl Default for VioManager {
@@ -175,6 +181,7 @@ impl VioManager {
             font: None,
             tty_lead: None,
             tty_utf8: Default::default(),
+            key_relay: false,
         }
     }
 
@@ -854,7 +861,12 @@ impl VioManager {
             return KeyInput::Key(super::term_keys::char_key(b));
         }
         let mut pushed = None;
-        let key = next_key(&mut || self.read_host_byte(), &mut pushed);
+        let key = if self.key_relay {
+            // A parent's window's keys, scan codes and shift state kept.
+            super::key_relay::read_record(KEY_RELAY_WAIT_MS)
+        } else {
+            next_key(&mut || self.read_host_byte(), &mut pushed)
+        };
         if let Some(b) = pushed { self.key_pending.borrow_mut().push_front(b); }
         let KeyInput::Key(key) = key else { return key };
         let assigned = if key.is_ext() { super::ansi::AnsiKey::Ext(key.scan) } else { super::ansi::AnsiKey::Char(key.ch) };
@@ -865,8 +877,16 @@ impl VioManager {
         KeyInput::Key(key)
     }
 
-    /// One byte of the host's standard input, as it comes.
+    /// One byte of the host's standard input, as it comes; with key
+    /// records on it, a character key's character (extended keys have none).
     fn read_host_byte(&self) -> HostInput {
+        if self.key_relay {
+            return match super::key_relay::read_record(KEY_RELAY_WAIT_MS) {
+                KeyInput::Key(k) if !k.is_ext() => HostInput::Byte(k.ch),
+                KeyInput::Key(_) | KeyInput::Empty => HostInput::Empty,
+                KeyInput::End => HostInput::EndOfInput,
+            };
+        }
         let mut buf = [0u8; 1];
         // SAFETY: reads at most one byte into a one-byte local buffer.
         let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };

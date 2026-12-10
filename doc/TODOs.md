@@ -66,7 +66,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 - [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum 2026-12-10): everything reads and writes drive files through descriptors opened beneath the root, but a `.WAP` named from outside its package, whose checked host path the child opens again (`program_in_package`: a swap between that check and the child's open is not caught; passing the child the descriptor itself, `/proc/self/fd/N`, needs the package's namespace and Landlock rules to follow it).
 - [ ] **Processes** (ADR-0090)
-  - [ ] A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input (only output is relayed); that is why `EXEC_SYNC` CMD.EXE stays in the parent's process (ADR-0014 addendum). ADR-0014 addendum (accepted 2026-12-10): a key-record pipe, `WARPINE_KBD_RELAY`.
+  - [ ] An asynchronous `DosExecPgm` child of a program in a window, and the first programs of a CMD.EXE pipeline, still read the host's standard input, not the window's keys (ADR-0014 addendum: only a child waited for gets them).
 - [ ] **Queues between processes** (ADR-0172 addendum)
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Signals** (ADR-0035, 0093)

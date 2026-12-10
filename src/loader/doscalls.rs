@@ -422,7 +422,7 @@ impl super::Loader {
                     let mut queue = self.shared.kbd_queue.lock().unwrap();
                     loop {
                         if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
-                        if let Some(ki) = queue.pop_front() { break ki; }
+                        if let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
                         let (new_q, _) = self.shared.kbd_cond
                             .wait_timeout(queue, super::kbdcalls::KEY_WAIT_SAFETY)
                             .unwrap();

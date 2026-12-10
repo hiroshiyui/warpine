@@ -21,7 +21,7 @@ impl CmdShell {
                 if self.shared.exit_requested.load(Ordering::Relaxed) {
                     return None;
                 }
-                if let Some(ki) = queue.pop_front() {
+                if let Some(ki) = crate::loader::key_relay::take_key(&self.shared, &mut queue) {
                     return Some(ki);
                 }
                 // A key (the window's input) and the process's end
@@ -32,6 +32,20 @@ impl CmdShell {
                     .wait_timeout(queue, KEY_WAIT_SAFETY)
                     .unwrap();
                 queue = q;
+            }
+        } else if self.shared.console_mgr.lock_or_recover().key_relay {
+            // A parent's window's keys, as records (ADR-0014 addendum): whole
+            // keys with their scan codes; the end of the pipe ends the shell.
+            loop {
+                if self.shared.exit_requested.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let key = self.shared.console_mgr.lock_or_recover().read_key();
+                match key {
+                    crate::loader::console::KeyInput::Key(k) => return Some(KbdKeyInfo { ch: k.ch, scan: k.scan, state: k.state }),
+                    crate::loader::console::KeyInput::Empty => {}
+                    crate::loader::console::KeyInput::End => return None,
+                }
             }
         } else {
             // Termios path: enable raw mode and read a byte.
