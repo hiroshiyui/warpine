@@ -15,6 +15,9 @@
  *   - DosAllocMem: its address in the program's 8-byte place;
  *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
+ * Run with "child" (by we_exec_lx.exe, ADR-0180 addendum), it starts
+ * we_exec_lx.exe beside it, a 32-bit LX program, as its grandchild and
+ * ends with 9 when that ended with 11.
  * Open Watcom builds no 64-bit code, so only GCC and clang build it. */
 #define INCL_DOS
 #include <os2.h>
@@ -72,8 +75,29 @@ static int file_round_trip(void)
     return ok;
 }
 
+/* Child mode: a WE program starting a 32-bit one beside it. */
+static int run_child(void)
+{
+    PTIB tib;
+    PPIB pib;
+    char path[CCHMAXPATH], block[CCHMAXPATH + 16], fail[64];
+    RESULTCODES res;
+    if (DosGetInfoBlocks(&tib, &pib) != NO_ERROR
+        || DosQueryModuleName(pib->pib_hmte, sizeof path, path) != NO_ERROR) return 1;
+    char *slash = strrchr(path, '\\');
+    if (!slash) return 1;
+    strcpy(slash + 1, "WE_EXEC_LX.EXE");
+    memset(block, 0, sizeof block);
+    strcpy(block, path);
+    strcpy(block + strlen(path) + 1, "grandchild");
+    if (DosExecPgm(fail, sizeof fail, EXEC_SYNC, block, NULL, &res, path) != NO_ERROR) return 2;
+    printf("we_hello: child, its LX grandchild ended with %lu\n", (unsigned long)res.codeResult);
+    return res.codeResult == 11 ? 9 : 3;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && same(argv[1], "child")) return run_child();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");
     check("ULONG is 32-bit", sizeof(ULONG) == 4);
     check("pointers and ULONG_PTR are 64-bit", sizeof(PVOID) == 8 && sizeof(ULONG_PTR) == 8);
@@ -112,6 +136,11 @@ int main(int argc, char **argv)
     free(heap);
     free(small);
     check("malloc and free, 16-byte aligned", heaped);
+    /* 32 KB on the stack: its pages are committed as they are touched, the
+       guard page moving down (ADR-0114, for WE programs too). */
+    volatile char deep[32 * 1024];
+    for (unsigned i = 0; i < sizeof deep; i += 512) deep[i] = (char)i;
+    check("the stack grows", deep[sizeof deep - 512] == (char)(sizeof deep - 512));
     printf("we_hello: printf works too (%d arguments)\n", argc);
     check("DosWrite wrote every byte", written_total > 0);
     out("we_hello: done\r\n");

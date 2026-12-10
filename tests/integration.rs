@@ -2997,7 +2997,9 @@ fn test_c_hello_from_gcc_and_clang() {
 /// (each when installed) through its Makefile and the SDK: x86-64 objects,
 /// the SDK's C runtime built as x86-64 code (`make -C sdk we`), linked by
 /// `lx-link --we`; run in long mode with two arguments: every check ok,
-/// printf's output flushed at exit, its exit code 7.
+/// printf's output flushed at exit, its exit code 7. Then LX and WE side
+/// by side: we_exec_lx.exe (32-bit) sees WRP_FAPPTYP_WE, starts we_hello,
+/// which starts it back.
 #[test]
 fn test_we_hello_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -3017,10 +3019,22 @@ fn test_we_hello_from_gcc_and_clang() {
         let exe = dir.path().join("we_hello.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 16, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 17, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
                 && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
+        // Side by side (ADR-0180 addendum): an LX program starts the WE one,
+        // which starts the LX one back; both on drive C.
+        let drive_c = dir.path().join("home/warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        std::fs::copy(&exe, drive_c.join("WE_HELLO.EXE")).expect("we_hello.exe built");
+        std::fs::copy(dir.path().join("we_exec_lx.exe"), drive_c.join("WE_EXEC_LX.EXE")).expect("we_exec_lx.exe built");
+        let home = dir.path().join("home");
+        let (out, code) = run_sample_env(drive_c.join("WE_EXEC_LX.EXE").to_str().unwrap(), 30,
+                                         &[("XDG_DATA_HOME", home.to_str().unwrap())]);
+        assert!(!out.contains("FAIL") && out.contains("we_exec_lx: done 5/5"), "{compiler}:\n{out}");
+        assert!(out.contains("we_hello: child, its LX grandchild ended with 11"), "{compiler}:\n{out}");
+        assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }
 

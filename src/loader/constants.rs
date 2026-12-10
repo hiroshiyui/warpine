@@ -2325,6 +2325,11 @@ pub const PIB_PCHENV_OFFSET: u32 = 0x10;
 /// The module handle Warpine gives the executable (its initial stack and
 /// resources use 0): `DosQueryModuleName(0)` names the executable.
 pub const EXE_MODULE_HANDLE: u32 = 0;
+/// `DosQueryAppType`: a WE program (ADR-0180 addendum), besides its type;
+/// Warpine's own bit, above the `FAPPTYP_*` IBM documents (os2/warpine.h).
+pub const WRP_FAPPTYP_WE: u32 = 0x0001_0000;
+/// `DosQueryAppType`'s `FAPPTYP_NOTWINDOWCOMPAT`: a text-mode program.
+pub const FAPPTYP_NOTWINDOWCOMPAT: u32 = 0x0001;
 pub const SEARCH_PATH: u32 = 0;
 pub const SEARCH_CUR_DIRECTORY: u32 = 1;
 pub const SEARCH_ENVIRONMENT: u32 = 2;

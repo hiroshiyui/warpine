@@ -86,6 +86,18 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): LX and WE side by side
+
+Point 7 is built for `DosExecPgm`, and its first real use found a gap:
+
+- **`DosQueryAppType`** reports a WE file as a text-mode program (`FAPPTYP_NOTWINDOWCOMPAT`) with `WRP_FAPPTYP_WE` (0x00010000, `os2/warpine.h`), Warpine's own bit above those IBM documents; LX and NE files are reported as before.
+- **`DosExecPgm`** starts a WE program as any other: a new `warpine` process on the file, whose format `main.rs` tells. A WE program's `DosExecPgm` (a generated call) starts LX programs and WE ones alike. Result codes come back either way.
+- **The stack growing (found here):** a WE program's page faults were all ending it, so its stack could not grow past its first pages: the WE child of the test faulted on its first deeper call. Page faults are now settled as for a 32-bit program without a handler (ADR-0114). A stale TLB entry, a guard page (the stack growing, its guard moving down) or memory another thread just allocated is settled, and the program resumes where it faulted: its RIP, RSP and RFLAGS from the frame, its ring-3 64-bit code and stack segments back. Any other exception ends it as before.
+
+**Warpine's own (unverified):** `WRP_FAPPTYP_WE`'s value; WE page faults settled as a handlerless 32-bit program's are.
+
+**Tests:** `we_exec.rs`'s `a_settled_fault_resumes_where_it_happened`; `samples/we_hello` checks a 32 KB stack array (17 checks); in `test_we_hello_from_gcc_and_clang`, `samples/we_hello/we_exec_lx.c` (32-bit) finds `WRP_FAPPTYP_WE` on `WE_HELLO.EXE` (and not on itself), starts it in its child mode, which starts `WE_EXEC_LX.EXE` back as a grandchild ending with 11; the child ends with 9 (both on drive C).
+
 ## Addendum (2026-12-10): a C runtime and an allocator for WE
 
 - **Pointers to pointers:** a parameter pointing to a data pointer (`PPVOID`, `PULONG *`) is a "pointer out" in the generated table (`pointer_outs`). Its address is checked below 4 GB, and before the handler runs Warpine clears the upper half of the 8-byte place it points to. The handler writes the low half; an input value there keeps its low half. `DosAllocMem`, `DosSubAllocMem`, `DosGetNamedSharedMem` and `DosAllocThreadLocalMemory` work so. A pointer to a function pointer stays NULL-only.

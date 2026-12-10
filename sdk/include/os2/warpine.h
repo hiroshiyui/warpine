@@ -18,6 +18,11 @@ APIRET APIENTRY WrpRegisterUnwindTables(PVOID pBegin);
 APIRET APIENTRY WrpDeregisterUnwindTables(PVOID pBegin);
 APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
 
+/* DosQueryAppType: the file is a WE program (Warpine's 64-bit format,
+ * ADR-0179 / ADR-0180), besides its type (FAPPTYP_NOTWINDOWCOMPAT).
+ * Warpine's own bit, above those IBM documents. */
+#define WRP_FAPPTYP_WE  0x00010000
+
 /* The calling thread's runtime block: WRP_RUNTIME_BLOCK_SIZE bytes, zero
  * when the thread starts, that every module of the process shares on
  * that thread (the same address on every thread). Words 0 and 1 belong to

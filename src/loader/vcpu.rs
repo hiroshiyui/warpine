@@ -847,7 +847,13 @@ impl super::Loader {
                         // A WE program's exception (ADR-0180 addendum): no
                         // handlers for WE programs yet, so it ends as a trap
                         // with its report.
-                        let context = self.we_exception(&*vcpu).unwrap_or(CrashContext::UnhandledVmexit {
+                        let frame = self.we_exception_frame(&*vcpu);
+                        // The stack growing, a stale TLB entry: settled,
+                        // and the program goes on.
+                        if let Some(frame) = frame && self.we_fault_settled(&*vcpu, frame) && self.we_resume(&mut *vcpu, frame) {
+                            continue;
+                        }
+                        let context = frame.map(super::we_exec::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
                             description: "a WE program's exception whose frame cannot be read".into(),
                         });
                         let report = self.collect_crash_report(&*vcpu, vcpu_id, context);

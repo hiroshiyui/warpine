@@ -429,6 +429,9 @@ impl super::Loader {
                     && f.read_exact(&mut sig).is_ok()
                 {
                     match &sig {
+                        // A WE program (ADR-0180 addendum): a text-mode one,
+                        // marked as Warpine's 64-bit format.
+                        b"WE" => FAPPTYP_NOTWINDOWCOMPAT | WRP_FAPPTYP_WE,
                         b"LX" => 1, // FAPPTYP_NOTWINDOWCOMPAT — OS/2 32-bit LX
                         b"NE" => 1, // OS/2 16-bit NE
                         b"PE" => 0, // PE — not an OS/2 app

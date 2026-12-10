@@ -90,6 +90,21 @@ pub fn long_mode_gate(handler: u64, selector: u16) -> [u64; 2] {
     [low, handler >> 32]
 }
 
+/// A WE thread's code and data segments at ring 3 (from `template`, a
+/// segment state to fill): 64-bit code, flat data.
+fn user_segments(template: &super::vm_backend::GuestSegment) -> (super::vm_backend::GuestSegment, super::vm_backend::GuestSegment) {
+    use super::ring::{user_selector, USER_RING};
+    const CODE_TYPE: u8 = 11; // execute/read, accessed
+    const DATA_TYPE: u8 = 3; // read/write, accessed
+    let mut cs = template.clone();
+    cs.base = 0; cs.limit = 0xFFFF_FFFF; cs.g = 1; cs.present = 1; cs.s = 1; cs.type_ = CODE_TYPE;
+    cs.l = 1; cs.db = 0; // 64-bit code
+    cs.selector = user_selector(0x08); cs.dpl = USER_RING;
+    let mut ds = cs.clone();
+    ds.type_ = DATA_TYPE; ds.l = 0; ds.db = 1; ds.selector = user_selector(0x10);
+    (cs, ds)
+}
+
 /// A WE exception's frame (`FRAME_WORDS`), as the crash report shows it:
 /// the vector, error code, RIP, CS and RFLAGS (below 4 GB, so 32-bit).
 pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashContext {
@@ -183,7 +198,7 @@ impl super::Loader {
     /// The code selector's descriptor is 64-bit in a WE process
     /// (`setup_we_descriptors`); the IDT holds 16-byte gates.
     pub(crate) fn setup_vcpu_segments_64bit(&self, vcpu: &mut dyn VcpuBackend, tib_base: u64, cr3: u32) {
-        use super::ring::{user_selector, USER_RING};
+        use super::ring::user_selector;
         const EFER_LME: u64 = 1 << 8;
         const EFER_LMA: u64 = 1 << 10;
         const CR0_PE: u64 = 1 << 0;
@@ -192,15 +207,8 @@ impl super::Loader {
         const CR0_TS: u64 = 1 << 3;
         const CR4_OSFXSR: u64 = 1 << 9;
         const CR4_OSXMMEXCPT: u64 = 1 << 10;
-        const CODE_TYPE: u8 = 11; // execute/read, accessed
-        const DATA_TYPE: u8 = 3; // read/write, accessed
         let mut sregs = vcpu.get_sregs().expect("WE: the vCPU's special registers");
-        let mut cs = sregs.cs.clone();
-        cs.base = 0; cs.limit = 0xFFFF_FFFF; cs.g = 1; cs.present = 1; cs.s = 1; cs.type_ = CODE_TYPE;
-        cs.l = 1; cs.db = 0; // 64-bit code
-        cs.selector = user_selector(0x08); cs.dpl = USER_RING;
-        let mut ds = cs.clone();
-        ds.type_ = DATA_TYPE; ds.l = 0; ds.db = 1; ds.selector = user_selector(0x10);
+        let (cs, ds) = user_segments(&sregs.cs);
         sregs.cs = cs;
         sregs.ds = ds.clone(); sregs.es = ds.clone(); sregs.gs = ds.clone(); sregs.ss = ds.clone();
         // The thread's 64-bit TIB through the FS window, as 32-bit threads
@@ -282,9 +290,9 @@ impl super::Loader {
     }
 
     /// A CPU exception in a WE program, at its stub (ring 0): the frame the
-    /// CPU left on the thread's ring-0 stack, as a crash report's context;
-    /// None when it cannot be read.
-    pub(crate) fn we_exception(&self, vcpu: &dyn VcpuBackend) -> Option<super::crash_dump::CrashContext> {
+    /// CPU left on the thread's ring-0 stack (`FRAME_WORDS`); None when it
+    /// cannot be read.
+    pub(crate) fn we_exception_frame(&self, vcpu: &dyn VcpuBackend) -> Option<[u64; FRAME_WORDS]> {
         let rsp = u32::try_from(vcpu.get_regs().ok()?.rsp).ok()?;
         let offset = rsp.checked_sub(RING0_WINDOW).filter(|&o| o as usize + 8 * FRAME_WORDS <= PAGE_SIZE as usize)?;
         let ring0_page = super::paging::ring0_page_of_tlm(super::guest_mem::thread_tlm_backing())?;
@@ -292,7 +300,41 @@ impl super::Loader {
         for (i, word) in frame.iter_mut().enumerate() {
             *word = self.system_read::<u64>(ring0_page + offset + 8 * i as u32)?;
         }
-        Some(exception_context(frame))
+        Some(frame)
+    }
+
+    /// Whether a WE program's exception (`frame`) is one Warpine settles
+    /// itself and the program goes on, as for 32-bit programs without a
+    /// handler (ADR-0114): a page fault in memory a TLB held older entries
+    /// for, on a guard page (the stack growing: its guard moves down), or
+    /// in memory another thread allocated just now.
+    pub(crate) fn we_fault_settled(&self, vcpu: &dyn VcpuBackend, frame: [u64; FRAME_WORDS]) -> bool {
+        let [vector, error_code, ..] = frame;
+        if vector != u64::from(PAGE_FAULT_VECTOR) { return false; }
+        let Ok(sregs) = vcpu.get_sregs() else { return false };
+        let Ok(addr) = u32::try_from(sregs.cr2) else { return false };
+        let error = error_code as u32;
+        let (write, fetch) = (error & PF_ERROR_WRITE != 0, error & PF_ERROR_FETCH != 0);
+        match self.page_fault_kind(addr, write, fetch) {
+            Some(super::vmem::FaultKind::Retry | super::vmem::FaultKind::Guard) => true,
+            None => error & PF_ERROR_PRESENT == 0 && self.allocated_and_present(addr),
+            _ => false,
+        }
+    }
+
+    /// Go on where a WE program's exception (`frame`) happened: its RIP,
+    /// RSP and RFLAGS, its ring-3 code and stack segments; the other
+    /// registers are as the exception left them.
+    pub(crate) fn we_resume(&self, vcpu: &mut dyn VcpuBackend, frame: [u64; FRAME_WORDS]) -> bool {
+        let [_vector, _error, rip, _cs, rflags, rsp, _ss] = frame;
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        regs.rip = rip;
+        regs.rsp = rsp;
+        regs.rflags = super::ring::guest_eflags(rflags as u32);
+        let (cs, ds) = user_segments(&sregs.cs);
+        sregs.cs = cs;
+        sregs.ss = ds;
+        vcpu.set_regs(&regs).is_ok() && vcpu.set_sregs(&sregs).is_ok()
     }
 
     /// Thread 1 of a WE program, at `entry` with its stack top `stack_top`
@@ -503,6 +545,23 @@ mod tests {
         assert_eq!(l.we_get_info_blocks(1 << 32, 0), ERROR_INVALID_PARAMETER);
         // The 64-bit blocks fit before what follows the 32-bit ones.
         const { assert!(WE_TIB_OFFSET + we_tib::ORDINAL + 4 <= 0x100 && WE_PIB_OFFSET >= 0x1C) };
+    }
+
+    /// Resuming after a settled fault: RIP, RSP and RFLAGS from the frame
+    /// (RFLAGS limited to what a program may set), the ring-3 64-bit code
+    /// and stack segments back.
+    #[test]
+    fn a_settled_fault_resumes_where_it_happened() {
+        use crate::loader::vm_backend::mock::MockVcpu;
+        let l = crate::loader::Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        assert!(l.we_resume(&mut vcpu, [14, 6, 0x0001_1CCD, 0x0B, 0x0001_0246, 0x0003_EFF8, 0x13]));
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!((regs.rip, regs.rsp), (0x0001_1CCD, 0x0003_EFF8));
+        assert_eq!(regs.rflags, crate::loader::ring::guest_eflags(0x0001_0246));
+        let sregs = vcpu.get_sregs().unwrap();
+        assert_eq!((sregs.cs.l, sregs.cs.db, sregs.cs.dpl), (1, 0, crate::loader::ring::USER_RING));
+        assert_eq!(sregs.ss.selector & 3, 3, "the ring-3 stack");
     }
 
     /// The frame's words become the report's vector, error code and RIP.
