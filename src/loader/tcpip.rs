@@ -2377,13 +2377,25 @@ mod tests {
         drop(mgr.remove(2));
         assert_eq!(mgr.alloc(test_fd()), Some(2), "the closed number again");
         assert_eq!(mgr.alloc(test_fd()), Some(4));
+        // The rest of the numbers in use, all on one descriptor (thousands
+        // of real ones would starve the tests running beside this one).
+        let filler: Arc<OwnedFd> = Arc::new(std::fs::File::open("/dev/null").unwrap().into());
         for h in 5..MAXSOCKETS {
-            mgr.sockets.insert(h, Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
+            mgr.sockets.insert(h, filler.clone());
         }
-        let fd = test_fd();
-        assert_eq!(mgr.alloc(fd), None, "all MAXSOCKETS in use");
-        // SAFETY: fcntl(F_GETFD) only asks whether `fd` is open.
-        assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0, "the descriptor was closed");
+        // A pipe's write end: when alloc closes it, the read end sees the
+        // end of the stream (no race with descriptor numbers reused by
+        // other test threads).
+        let mut ends = [0; 2];
+        // SAFETY: pipe2 fills `ends` with two new descriptors.
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: the read end is a new descriptor nothing else owns.
+        let read_end = unsafe { OwnedFd::from_raw_fd(ends[0]) };
+        assert_eq!(mgr.alloc(ends[1]), None, "all MAXSOCKETS in use");
+        let mut byte = [0u8; 1];
+        // SAFETY: reads at most one byte into `byte`.
+        let n = unsafe { libc::read(read_end.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+        assert_eq!(n, 0, "the write end was closed");
     }
 
     #[test]
