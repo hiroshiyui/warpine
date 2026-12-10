@@ -1,0 +1,65 @@
+# ADR-0182: TCPIP32.DLL, TCP/IP 4.21's socket module, served from SO32DLL / TCP32DLL's code
+
+- **Status:** Accepted (2026-12-10)
+- **Date:** 2026-12-10
+- **Amends:** ADR-0173 (TCP/IP's public ordinals), ADR-0181 (the sockaddr layouts), ADR-0175 (what LIBCx needs)
+- **Sources:**
+  - Open Watcom's `lib386/os2/tcpip32.lib` (vendored, ADR-0066): every TCPIP32 import by name and ordinal, read from its OMF import records (for example `accept` 1, `os2_select` 12, `socket` 16, `sock_errno` 20, `select` 32, `set_errno` 35, `__TCPFDIsSet` 201, `inet_aton` 246).
+  - bitwiseworks libc, [`src/emx/src/libsocket/socket.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libsocket/socket.imp) ("tcpip32.imp", made by `emximp` from `tcpip32.lib`): the same list, agreeing with Open Watcom's on every number checked, but for the name of 32 (below).
+  - Open Watcom's OS/2 TCP/IP headers (`h/os2/sys/socket.h`, `netinet/in.h`, `types.h`, `tcpustd.h`): the BSD 4.4 structures, and `fd_set` as a count and an array (`u_short fd_count; int fd_array[64]`, `FD_ISSET` through `__TCPFDIsSet`).
+  - IBM's *TCP/IP 4.0 Programming Reference* (the calls' behaviour, as SO32DLL / TCP32DLL serve them, ADR-0041 / 0173).
+
+## Context
+
+- **Open Watcom programs link sockets against TCPIP32, not SO32DLL.** `tcpip32.lib` is Open Watcom's only OS/2 socket import library, and its imports name TCPIP32.DLL, TCP/IP 4.21's module. Warpine serves only TCP/IP 4.0's SO32DLL and TCP32DLL, so an Open Watcom program linked the usual way does not load. Today, `samples/socket44_test` has to reach SO32DLL through `DosLoadModule` and `DosQueryProcAddr`.
+- **LIBCx needs it.** LIBCX0.DLL (pinned, ADR-0175) imports 13 calls from TCPIP32: `getsockopt` 7, `socket` 16, `soclose` 17, `sock_errno` 20, `set_errno` 35, `inet_ntoa` 110, `gethostbyname` 111, `gethostbyaddr` 112, `getservbyport` 123, `getservbyname` 124, `gethostname` 144, `tcp_h_errno1` 151, `inet_aton` 246.
+- **TCPIP32's numbers follow TCP/IP 4.0's.** Socket calls 1–35 take SO32DLL's numbers. Utility routines take TCP32DLL's plus 100. Then there are TCP/IP 4.21's additions:
+  - from 200: `os2_ioctl` 200, `__TCPFDIsSet` 201, `htonl` 203 … `ntohs` 206, `herror` 208, `hstrerror` 209;
+  - BIND 4.9's routines from 245: `gethostbyname2`, `inet_aton`, `inet_neta`, `inet_net_ntop` / `pton`, `inet_pton` 250, `inet_ntop` 251, `inet_nsap_*`;
+  - `socketpair` 254, `sock_strerror` 255, `accept_and_recv` 256, `send_file` 257.
+- **Its structures are BSD 4.4's.** Since ADR-0181, `sockaddr.rs` reads that layout, which was the part missing.
+- **Ordinal 32 is named two ways.** Open Watcom's library calls TCPIP32.32 `select`, and its headers give `select` the count-and-array `fd_set`. libc's list calls 32 `bsdselect`, and libc passes it a BSD bit mask. Neither source says which layout TCP/IP 4.21's ordinal 32 reads.
+
+## Decision
+
+1. **A module TCPIP32** at `TCPIP32_BASE` = `TCPIP64_BASE + 1024` (30720).
+   - `STUB_AREA_SIZE` grows to 31744. That stays within 16 bits, and `MAGIC_API_BASE + STUB_AREA_SIZE` stays below `DYNAMIC_ALLOC_BASE`; both are checked by the constants' assertions.
+   - Its ordinals are the public ones (ADR-0123): Open Watcom's `tcpip32.lib`, checked against libc's list.
+2. **Shared handlers, by a table.** Each TCPIP32 ordinal names the SO32DLL or TCP32DLL handler that serves the same call:
+   - 1–35 map to SO32DLL's same numbers;
+   - 100 + n maps to TCP32DLL n;
+   - the 200s and 245–257 go to the handlers that already exist for them (`htonl` …, `inet_pton` / `inet_ntop` at TCP32DLL 102–103 / 108–109, `os2_ioctl`, `sock_strerror`, `accept_and_recv`, `send_file`), or to new ones where none exists (`__TCPFDIsSet`, `set_errno`, `tcp_h_errno1`, `inet_aton`, `gethostbyname2`, `herror`, `hstrerror`).
+   - The table is a `gen_api` input (`targets/os2api.def` `TCPIP32.n` rows naming their handler), so the registry, the API trace and `--compat` stay generated.
+   - Socket numbers, the socket table, `sock_errno`, the resolver and the package network filters are the same as SO32DLL's: a socket made through one module works through the other.
+3. **BSD 4.4 out.** Addresses that calls through TCPIP32 write back (`accept`, `getsockname`, `getpeername`, `recvfrom`, `getnameinfo`'s input aside) are always in BSD 4.4's layout, whatever the process used first. ADR-0181's per-process memory stays for SO32DLL's calls.
+4. **`select` (32) reads the count-and-array `fd_set`**, as the headers Open Watcom programs are compiled with lay it out (the test oracle, CLAUDE.md), through SO32DLL's `select`.
+   - libc's bit-mask callers are not served by 32. They get it only after ADR-0183 makes a bit mask able to hold Warpine's socket numbers, and then only if the two layouts can be told apart. Open: whether IBM's TCP/IP 4.21 documentation (Toolkit 4.5's TCP/IP reference) settles 32's layout; checked at step 2, and an addendum records it if it differs.
+5. **Not served:**
+   - SOCKS's `Raccept` … `Rgethostbyname` (156–161);
+   - `kernchkacc`, `convert16to32bitaddr`, `socketmain` (300–302);
+   - `sysctl` (207);
+   - `addsockettolist` / `removesocketfromlist`'s internals beyond what SO32DLL does;
+   - `getinetversion`, `soabort`.
+
+   They have no public description (ADR-0173's blocked list), and their imports resolve to the unknown-import trap as today.
+6. **`socketpair` (254)** makes a local pair (`AF_UNIX` inside Warpine, never a host path; `AF_INET` refused as on BSD). Both ends get socket numbers.
+7. **WE programs do not reach TCPIP32:** it is 32-bit, so it stays out of `WE_CALLS` with SO32DLL / TCP32DLL (ADR-0181).
+8. **Steps:**
+   1. The module, its base, the table, and LIBCx's 13 imports, with `ported_libcn_tools_load` (or a LIBCx test) showing LIBCX0.DLL loading with TCPIP32 resolved.
+   2. The rest of the socket calls and utilities, `samples/socket44_test` linked with `tcpip32.lib` (no more `DosLoadModule`), and a second Open Watcom sample for `select` with `FD_SET` / `FD_ISSET`.
+   3. BIND 4.9's routines and `socketpair`.
+
+## Consequences
+
+- Open Watcom programs using sockets link and run the usual way. LIBCx loads, and so do the LIBCn tools that need it.
+- One socket implementation serves three modules, so TCPIP32 adds a table, not a second stack.
+- **Warpine's own (unverified):**
+  - TCPIP32.32 as the count-and-array `select`;
+  - always writing BSD 4.4 through TCPIP32;
+  - `socketpair`'s local pairs;
+  - the handlers chosen for the 200s.
+- **Tests:**
+  - the ordinal table against `tcpip32.lib`'s import records (a unit test reading the vendored library);
+  - `socket44_test` linked statically;
+  - a `select` sample;
+  - LIBCx loading.

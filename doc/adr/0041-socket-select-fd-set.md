@@ -1,6 +1,6 @@
 # ADR-0041: Read select()'s fd_set as OS/2 TCP/IP's count-and-array layout; wait with poll(2)
 
-- **Status:** Accepted; its ordinals superseded by ADR-0173 (2026-12-09)
+- **Status:** Accepted; its ordinals superseded by ADR-0173 (2026-12-09); its numbering superseded by ADR-0183 (2026-12-10)
 - **Date:** 2026-11-18
 - **Sources:** `src/loader/tcpip.rs` (`so_select`, `read_fd_list`, `write_fd_list`); `samples/socket_test`; Open Watcom `h/os2/types.h` (`fd_set`, `FD_SET`, `FD_SETSIZE` 64, `MAXSOCKETS` 32768) and `h/os2/tcpustd.h` (`select`, `os2_select`); bitwiseworks libc `doc/ReleaseNotes.os2` and `src/emx/include/sys/select.h` (the emx/BSD bit mask, `bsdselect`, and the statement that OS/2 TCP/IP v5.0 uses another layout)
 
