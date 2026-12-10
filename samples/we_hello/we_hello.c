@@ -22,6 +22,8 @@
  *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
  *     with tables of strings;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
+ * Run with "startapp" (by we_exec_lx.exe through WinStartApp), it writes
+ * C:\\WESTART.TXT and ends.
  * Run with "child" (by we_exec_lx.exe, ADR-0180 addendum), it starts
  * we_exec_lx.exe beside it, a 32-bit LX program, as its grandchild and
  * ends with 9 when that ended with 11.
@@ -134,9 +136,23 @@ static int run_child(void)
     return res.codeResult == 11 ? 9 : 3;
 }
 
+/* WinStartApp mode: leave a mark the starter waits for. */
+static int run_startapp(void)
+{
+    static const char text[] = "started by WinStartApp";
+    HFILE hf;
+    ULONG action, n;
+    if (DosOpen("C:\\WESTART.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR) return 1;
+    DosWrite(hf, (PVOID)text, sizeof text - 1, &n);
+    DosClose(hf);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && same(argv[1], "child")) return run_child();
+    if (argc >= 2 && same(argv[1], "startapp")) return run_startapp();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");
     check("ULONG is 32-bit", sizeof(ULONG) == 4);
     check("pointers and ULONG_PTR are 64-bit", sizeof(PVOID) == 8 && sizeof(ULONG_PTR) == 8);

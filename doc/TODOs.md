@@ -278,7 +278,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 - [ ] **Then**
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now).
   - [ ] A WE program's exit list after a fault (`end_by_fault` has no 64-bit state to restart from); the 64-bit layouts of the structures that hold pointers, so their calls take more than NULL (ADR-0180 addendum); WE programs in a VIO window and in packages; `--gdb`.
-  - [ ] `WinStartApp` starting a WE program (it goes through the same `warpine` start as `DosExecPgm`, which works both ways, ADR-0180 addendum; untested) and WE programs in a VIO window.
+  - [ ] WE programs in a VIO window (they run on the console they were started from).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` with an OS/2-style handler API (ADR-0109 addendum).
   - [ ] GDB's x86-64 description in the stub.

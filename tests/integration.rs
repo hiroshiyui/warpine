@@ -3036,7 +3036,7 @@ fn test_we_hello_from_gcc_and_clang() {
         let home = dir.path().join("home");
         let (out, code) = run_sample_env(drive_c.join("WE_EXEC_LX.EXE").to_str().unwrap(), 30,
                                          &[("XDG_DATA_HOME", home.to_str().unwrap())]);
-        assert!(!out.contains("FAIL") && out.contains("we_exec_lx: done 5/5"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_exec_lx: done 6/6"), "{compiler}:\n{out}");
         assert!(out.contains("we_hello: child, its LX grandchild ended with 11"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }

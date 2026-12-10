@@ -5,6 +5,8 @@
  * DosQueryAppType (WRP_FAPPTYP_WE), starts it with DosExecPgm in its
  * "child" mode, and the WE child starts this program back as its
  * grandchild, which ends with 11; the child ends with 9 when it saw 11.
+ * Then WinStartApp starts it in its "startapp" mode, which writes
+ * C:\WESTART.TXT; this program waits for that file.
  * ok / FAIL lines, then "we_exec_lx: done N/M". */
 #include <os2.h>
 #include <stdio.h>
@@ -51,6 +53,30 @@ int main(int argc, char **argv)
     APIRET rc = DosExecPgm(fail, sizeof fail, EXEC_SYNC, block, NULL, &res, we);
     check(rc == NO_ERROR && res.codeTerminate == 0, "DosExecPgm starts the WE program");
     check(res.codeResult == 9, "the WE child started an LX grandchild, which ended with 11");
+    /* WinStartApp: the same start, through PM's call; no notify window, so
+       the WE program's mark is what is waited for. */
+    PROGDETAILS pd;
+    memset(&pd, 0, sizeof pd);
+    pd.Length = sizeof pd;
+    pd.progt.progc = PROG_DEFAULT;
+    pd.pszExecutable = we;
+    pd.pszStartupDir = "C:\\";
+    DosDelete("C:\\WESTART.TXT");
+    HAPP happ = WinStartApp(NULLHANDLE, &pd, "startapp", NULL, 0);
+    char mark[64] = {0};
+    for (int tries = 0; happ && tries < 100 && !mark[0]; tries++) {
+        HFILE hf;
+        ULONG action, n = 0;
+        DosSleep(100);
+        if (DosOpen("C:\\WESTART.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW,
+                    OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR) {
+            DosRead(hf, mark, sizeof mark - 1, &n);
+            DosClose(hf);
+            if (n < sizeof mark) mark[n] = 0;
+        }
+    }
+    check(happ != NULLHANDLE && strcmp(mark, "started by WinStartApp") == 0, "WinStartApp starts the WE program");
+    DosDelete("C:\\WESTART.TXT");
     printf("we_exec_lx: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }
