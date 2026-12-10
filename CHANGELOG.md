@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A child that reads no keys no longer hangs its parent** (ADR-0014 addendum, code review): the window's key relay waited in a blocking write once the child's pipe was full, and the parent's `DosExecPgm` or CMD hung after the child ended; the relay now writes without blocking and stops when asked.
 - **A FIFO or device on a drive no longer holds a program for good** (code review): `DosOpen` replacing a FIFO opened it blocking, waiting for a reader under the drive manager's lock, so every file call of the process stalled; programs, CMD's `TYPE`, `COPY` and redirections opened FIFOs blocking too, and now take only regular files; a copy between drives no longer copies a device until the disk is full.
 - **A text screen one column wide or one row high no longer ends Warpine** (code review): a wide UTF-8 character written by `VioWrtTTY` on a screen one column wide wrote past the screen and panicked; a line feed on a screen one row high underflowed in the scroll.
 - **The service manager stops only its own services** (ADR-0186 addendum, code review): `Stop` signals a service through a pidfd, never a pid reused after it ended; two services of one name are refused, as is a `.SVC` file named like a `RUN=` line; a `--start` while the old manager ends is no longer lost.

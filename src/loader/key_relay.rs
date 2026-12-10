@@ -103,6 +103,12 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 { return None; }
     // SAFETY: both descriptors were just made and are owned here only.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // The relay's end does not block (code review 2026-12-11): a child
+    // that reads no keys filled the pipe, the relay waited in its write for
+    // good, and the parent's wait for the relay after the child's end hung.
+    // The child's end, its standard input, still blocks.
+    // SAFETY: F_SETFL on a descriptor just made and owned here.
+    if unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&write), libc::F_SETFL, libc::O_NONBLOCK) } != 0 { return None; }
     let mut pipe = std::fs::File::from(write);
     let stop = Arc::new(AtomicBool::new(false));
     shared.kbd_relays.fetch_add(1, Ordering::Relaxed);
@@ -121,8 +127,9 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
                 queue.drain(..).collect()
             };
             for ki in &keys {
-                // The child closed its input (or ended): stop.
-                if pipe.write_all(&encode(ki)).is_err() { return; }
+                // The child closed its input (or ended), or the relay is
+                // to stop: stop.
+                if !write_record(&mut pipe, &encode(ki), &thread_stop) { return; }
             }
         }
     });
@@ -138,6 +145,27 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
 
 /// Whether this process was started with key records on its standard
 /// input.
+/// Write one record (smaller than `PIPE_BUF`: all of it or nothing) to the
+/// relay's non-blocking end, waiting for room in slices that look at
+/// `stop`; false when the pipe is gone or the relay stops.
+fn write_record(pipe: &mut std::fs::File, rec: &[u8; RECORD_SIZE], stop: &AtomicBool) -> bool {
+    use std::os::fd::AsRawFd;
+    loop {
+        match pipe.write(rec) {
+            Ok(n) if n == rec.len() => return true,
+            Ok(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if stop.load(Ordering::Relaxed) { return false; }
+                let mut p = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                // SAFETY: one valid pollfd for the duration of the call.
+                unsafe { libc::poll(&mut p, 1, RELAY_WAIT.as_millis() as i32) };
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 pub fn from_env() -> bool {
     std::env::var(KBD_RELAY_ENV).is_ok_and(|v| v == KBD_RELAY_STDIN)
 }
@@ -211,5 +239,28 @@ mod tests {
         let mut q = shared.kbd_queue.lock_or_recover();
         q.push_back(KbdKeyInfo { ch: b'y', scan: 0x15, state: 0 });
         assert_eq!(take_key(&shared, &mut q).map(|k| k.ch), Some(b'y'), "the parent's again");
+    }
+
+    /// A child that reads no keys does not hold the relay (code review
+    /// 2026-12-11): with its pipe full, the relay still ends when asked,
+    /// and the child's end still blocks.
+    #[test]
+    fn a_relay_ends_with_its_pipe_full() {
+        let loader = super::super::Loader::new_mock();
+        let shared = Arc::clone(&loader.shared);
+        let (read, relay) = start(&shared).expect("relay");
+        {
+            // More records than a pipe holds (64 KB).
+            let mut q = shared.kbd_queue.lock_or_recover();
+            for _ in 0..20_000 { q.push_back(KbdKeyInfo { ch: b'k', scan: 0x25, state: 0 }); }
+        }
+        shared.kbd_cond.notify_all();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        drop(relay);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "the relay ended");
+        // SAFETY: F_GETFL only reports the flags of a descriptor owned here.
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&read), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, 0, "the child's end blocks");
     }
 }
