@@ -281,20 +281,16 @@ impl CmdShell {
             return;
         };
 
-        let host_path = {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            dm.resolve_to_host_path(path_arg)
-        };
-
-        // In pieces, not read whole (code review 2026-12-04: a file of
+        // Opened beneath its drive's root (ADR-0009 addendum 2026-12-10),
+        // and read in pieces, not whole (code review 2026-12-04: a file of
         // several GB on a drive was read into memory at once).
-        let Some(p) = host_path else {
-            self.error("The system cannot find the file specified.");
-            return;
-        };
-        let mut file = match std::fs::File::open(&p) {
+        let opened = self.shared.drive_mgr.lock_or_recover().open_host_file(path_arg, super::super::vfs::HostOpen::Read);
+        let mut file = match opened {
             Ok(f) => f,
-            Err(e) => { self.error(&format!("Error reading file: {e}")); return; }
+            Err(_) => {
+                self.error("The system cannot find the file specified.");
+                return;
+            }
         };
         let mut chunk = vec![0u8; TYPE_CHUNK];
         loop {

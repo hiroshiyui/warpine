@@ -1105,6 +1105,23 @@ impl VfsBackend for HostDirBackend {
         self.files.lock().unwrap().get(&handle.0)?.file.try_clone().ok()
     }
 
+    fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<File> {
+        let (host, flags) = match how {
+            super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, libc::O_RDONLY),
+            super::vfs::HostOpen::Write { append } => {
+                let host = self.resolve_ci(rel).map_or_else(|| self.resolve_for_create(rel), Ok)?;
+                (host, libc::O_WRONLY | libc::O_CREAT | if append { libc::O_APPEND } else { libc::O_TRUNC })
+            }
+        };
+        self.enforce_sandbox(&host)?;
+        let open_path = self.sandboxed_path(&host)?;
+        let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| Self::map_io_error(&e))?;
+        if flags & libc::O_CREAT != 0 && let Some(parent) = host.parent() {
+            self.dir_cache.invalidate(parent);
+        }
+        Ok(file)
+    }
+
     fn stream_file(&self, handle: VfsFileHandle) -> Option<File> {
         let entry = self.open_file(handle).ok()?;
         if entry.stream { entry.file.try_clone().ok() } else { None }

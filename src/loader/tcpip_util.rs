@@ -48,13 +48,13 @@ pub const ETC_PROTOCOL: &str = "PROTOCOL";
 /// The resolver's file (name servers, domain), as OS/2 TCP/IP 4.x reads it.
 pub const ETC_RESOLV2: &str = "RESOLV2";
 /// File `name` in the directory `etc` (an `ETC` variable's value, an OS/2
-/// path) on the session's drives, its first `MAX_DB_FILE` bytes; None
-/// when it is not there.
+/// path) on the session's drives, read through its drive's backend
+/// beneath the drive's root (ADR-0009 addendum 2026-12-10); None when it is
+/// not there or larger than `MAX_DB_FILE`.
 pub fn read_etc_file(shared: &super::SharedState, etc: &str, name: &str) -> Option<Vec<u8>> {
     let etc = etc.trim().trim_end_matches(['\\', '/']);
     if etc.is_empty() { return None; }
-    let host = shared.drive_mgr.lock_or_recover().resolve_to_host_path(&format!("{etc}\\{name}"))?;
-    std::fs::metadata(&host).ok()?.is_file().then(|| super::resolver::read_bounded(host))
+    super::vfs::read_whole_file_unlocked(&shared.drive_mgr, &format!("{etc}\\{name}"), super::resolver::MAX_DB_FILE).ok()
 }
 
 /// The most services `getservent` lists.

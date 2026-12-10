@@ -129,21 +129,24 @@ impl CmdShell {
             self.error("The target is one of the files to join.");
             return false;
         }
-        let (sources, target) = {
+        // Each file opened beneath its drive's root (ADR-0009 addendum
+        // 2026-12-10).
+        let opened = {
+            use super::super::vfs::HostOpen;
             let dm = self.shared.drive_mgr.lock_or_recover();
-            let sources: Option<Vec<_>> = files.iter().map(|f| dm.resolve_to_host_path(f)).collect();
-            (sources, dm.check_guest_change(dest).ok().and_then(|()| dm.resolve_new_host_path(dest)))
+            let sources: Option<Vec<std::fs::File>> = files.iter().map(|f| dm.open_host_file(f, HostOpen::Read).ok()).collect();
+            sources.and_then(|s| dm.open_host_file(dest, HostOpen::Write { append: false }).ok().map(|t| (s, t)))
         };
-        let (Some(sources), Some(target)) = (sources, target) else {
+        let Some((mut sources, mut out)) = opened else {
             self.error(&format!("Cannot create {dest}."));
             return false;
         };
-        let result = std::fs::File::create(&target).and_then(|mut out| {
-            for source in &sources {
-                std::io::copy(&mut std::fs::File::open(source)?, &mut out)?;
+        let result = (|| -> std::io::Result<()> {
+            for source in &mut sources {
+                std::io::copy(source, &mut out)?;
             }
             Ok(())
-        });
+        })();
         for file in files { self.writeln(file); }
         if let Err(e) = result { self.error(&format!("Cannot create {dest}: {e}")); }
         true

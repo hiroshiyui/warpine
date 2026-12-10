@@ -484,6 +484,15 @@ pub trait VfsBackend: Send + Sync {
     /// program, so the caller waits in steps a signal can end. `None` for a
     /// regular file, or a backend without host files.
     fn stream_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
+
+    /// A host file of the drive opened beneath its root for `how`, for a
+    /// caller that reads or writes it with host I/O (CMD's `TYPE`,
+    /// redirection and joins): a link swapped in after the path's check
+    /// cannot lead it outside the drive (ADR-0009 addendum 2026-12-10).
+    /// `ACCESS_DENIED` for a backend without host files.
+    fn open_host_file(&self, _rel: &str, _how: HostOpen) -> VfsResult<std::fs::File> {
+        Err(Os2Error::ACCESS_DENIED)
+    }
 }
 
 /// Make folder `path` (relative, `/` between its parts) of `backend` and
@@ -518,6 +527,15 @@ struct FileEntry {
     /// This handle number's I/O in flight: each [`IoTarget`] holds a clone
     /// (ADR-0168), so a number closed meanwhile stays reserved.
     busy: std::sync::Arc<()>,
+}
+
+/// How [`VfsBackend::open_host_file`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOpen {
+    /// An existing file, for reading.
+    Read,
+    /// For writing, made when missing: added to (`append`) or emptied.
+    Write { append: bool },
 }
 
 /// An open file's I/O, made without the drive manager's lock (ADR-0168):
@@ -565,19 +583,56 @@ pub struct CopyPlan {
     dst: std::sync::Arc<dyn VfsBackend>,
     rel_src: String,
     rel_dst: String,
-    /// Between drives: the host files, from and to.
-    across: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Between drives: the data streamed from one backend to the other,
+    /// each file opened beneath its drive's root (ADR-0009 addendum
+    /// 2026-12-10), not copied by host path.
+    across: bool,
+}
+
+/// Bytes one step of a copy between drives moves.
+const COPY_STEP: usize = 64 * 1024;
+
+/// Copy `rel_src` of `src` to `rel_dst` of `dst` (made or replaced), in
+/// steps, through the backends' own opens.
+fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str) -> VfsResult<()> {
+    let (from, _) = src.open(rel_src, OpenMode::ReadOnly, SharingMode::DenyWrite,
+        OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
+    let to = match dst.open(rel_dst, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
+        OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create }, FileAttribute::NORMAL) {
+        Ok((h, _)) => h,
+        Err(e) => { let _ = src.close(from); return Err(e); }
+    };
+    let mut buf = vec![0u8; COPY_STEP];
+    let mut step = || -> VfsResult<bool> {
+        let n = src.read(from, &mut buf)?;
+        let mut done = 0;
+        while done < n {
+            match dst.write(to, &buf[done..n])? {
+                0 => return Err(Os2Error::DISK_FULL),
+                w => done += w,
+            }
+        }
+        Ok(n > 0)
+    };
+    let result = loop {
+        match step() {
+            Ok(true) => continue,
+            Ok(false) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = src.close(from);
+    let _ = dst.close(to);
+    result
 }
 
 impl CopyPlan {
     pub fn run(self) -> VfsResult<()> {
         let CopyPlan { src, dst, rel_src, rel_dst, across } = self;
-        match across {
-            None => src.copy(&rel_src, &rel_dst)?,
-            Some((from, to)) => {
-                if !from.is_file() { return Err(Os2Error::ACCESS_DENIED); }
-                std::fs::copy(&from, &to).map_err(|_| Os2Error::ACCESS_DENIED)?;
-            }
+        if across {
+            copy_between(&*src, &rel_src, &*dst, &rel_dst)?;
+        } else {
+            src.copy(&rel_src, &rel_dst)?;
         }
         // The EAs and attributes go with the data (ADR-0091): the
         // attributes without read-only first (the host copied the write
@@ -947,6 +1002,15 @@ impl DriveManager {
     ///
     /// Returns `None` if the drive is not mounted, the path does not exist,
     /// or the backend does not expose host paths.
+    /// The file `os2_path` names, opened beneath its drive's root for `how`
+    /// ([`VfsBackend::open_host_file`]). A write is refused where the
+    /// guest may not change the drive (`check_guest_change`).
+    pub fn open_host_file(&self, os2_path: &str, how: HostOpen) -> VfsResult<std::fs::File> {
+        if matches!(how, HostOpen::Write { .. }) { self.check_guest_change(os2_path)?; }
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        self.backend(drive)?.open_host_file(&rel, how)
+    }
+
     pub fn resolve_to_host_path(&self, os2_path: &str) -> Option<std::path::PathBuf> {
         let (drive, rel) = self.resolve_path(os2_path).ok()?;
         let backend = self.drives[drive as usize].as_ref()?;
@@ -1538,12 +1602,7 @@ impl DriveManager {
         if let (Some(a), Some(b)) = (&src_host, &dst_host) && a == b {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        let across = if drive_src == drive_dst { None } else {
-            let src_host = src_host.ok_or(Os2Error::FILE_NOT_FOUND)?;
-            let dst_host = dst.to_host_path_for_create(&rel_dst).ok_or(Os2Error::PATH_NOT_FOUND)?;
-            Some((src_host, dst_host))
-        };
-        Ok(CopyPlan { src, dst, rel_src, rel_dst, across })
+        Ok(CopyPlan { src, dst, rel_src, rel_dst, across: drive_src != drive_dst })
     }
 
     // ── Metadata ──
@@ -2053,6 +2112,32 @@ mod tests {
         assert!(dm.copy_file(r"C:\A.TXT", r"D:\LINK.TXT").is_err(), "not through a dangling link");
         assert!(dm.copy_file(r"C:\NONE.TXT", r"D:\N.TXT").is_err());
         assert!(!outside.path().join("x.txt").exists());
+    }
+
+    /// open_host_file (ADR-0009 addendum 2026-12-10): a drive's file read
+    /// and written through a descriptor opened beneath its root; a link
+    /// leading outside the drive is refused, for reading and for writing.
+    #[test]
+    fn host_files_open_beneath_the_drive_only() {
+        use std::io::{Read, Write};
+        let (c, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(c.path().join("in.txt"), b"inside").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), c.path().join("out.txt")).unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        let mut text = String::new();
+        dm.open_host_file(r"C:\IN.TXT", HostOpen::Read).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "inside");
+        assert!(dm.open_host_file(r"C:\OUT.TXT", HostOpen::Read).is_err(), "not read through a link out");
+        assert!(dm.open_host_file(r"C:\OUT.TXT", HostOpen::Write { append: false }).is_err(), "nor written");
+        assert_eq!(std::fs::read(outside.path().join("secret.txt")).unwrap(), b"secret");
+        dm.open_host_file(r"C:\NEW.TXT", HostOpen::Write { append: false }).unwrap().write_all(b"one").unwrap();
+        dm.open_host_file(r"C:\new.txt", HostOpen::Write { append: true }).unwrap().write_all(b"+two").unwrap();
+        assert_eq!(std::fs::read(c.path().join("NEW.TXT")).unwrap(), b"one+two", "made, then added to");
+        dm.open_host_file(r"C:\NEW.TXT", HostOpen::Write { append: false }).unwrap().write_all(b"3").unwrap();
+        assert_eq!(std::fs::read(c.path().join("NEW.TXT")).unwrap(), b"3", "emptied first");
+        assert!(dm.open_host_file(r"C:\NONE.TXT", HostOpen::Read).is_err());
     }
 
     /// A copy carries the EAs and the attributes (read-only included),

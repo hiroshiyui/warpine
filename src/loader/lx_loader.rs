@@ -27,6 +27,12 @@ impl<T: Read + Seek> ModuleReader for T {}
 pub(crate) enum ModuleFile {
     Host(String),
     Drive(String),
+    /// A file of a drive's host folder, by its OS/2 path, read whole
+    /// through the drive's backend beneath its root (ADR-0009 addendum
+    /// 2026-12-10: a link swapped in after the search cannot lead the
+    /// read outside the drive); `host` names it for the debugger's library
+    /// list only, never opened by Warpine.
+    OnDrive { os2: String, host: String },
     /// A file inside a package's host file, by its path there (`/`
     /// between its parts): a program of a package named from outside it
     /// (ADR-0170 addendum).
@@ -36,7 +42,10 @@ pub(crate) enum ModuleFile {
 impl ModuleFile {
     /// The host path, for a host file.
     pub(crate) fn host(&self) -> Option<&str> {
-        match self { ModuleFile::Host(p) => Some(p), ModuleFile::Drive(_) | ModuleFile::InPackage { .. } => None }
+        match self {
+            ModuleFile::Host(p) | ModuleFile::OnDrive { host: p, .. } => Some(p),
+            ModuleFile::Drive(_) | ModuleFile::InPackage { .. } => None,
+        }
     }
 
     /// Open the file: a host file directly, a drive's file read whole
@@ -44,7 +53,7 @@ impl ModuleFile {
     pub(crate) fn open(&self, shared: &super::SharedState) -> io::Result<Box<dyn ModuleReader>> {
         match self {
             ModuleFile::Host(p) => Ok(Box::new(File::open(p)?)),
-            ModuleFile::Drive(p) => {
+            ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } => {
                 let data = crate::loader::vfs::read_whole_file_unlocked(&shared.drive_mgr, p, MAX_DRIVE_MODULE)
                     .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{p}: {e}")))?;
                 Ok(Box::new(io::Cursor::new(data)))
@@ -60,7 +69,9 @@ impl ModuleFile {
 impl std::fmt::Display for ModuleFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ModuleFile::Host(p) | ModuleFile::Drive(p) => f.write_str(p),
+            // A drive's file by its host path, as before it was read
+            // through the drive (messages and logs name it so).
+            ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::OnDrive { host: p, .. } => f.write_str(p),
             ModuleFile::InPackage { package, path } => write!(f, "{package}/{path}"),
         }
     }
@@ -310,7 +321,8 @@ impl super::Loader {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, object_extent(o))).collect();
             let name = match path {
-                ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::InPackage { path: p, .. } => p.rsplit(['/', '\\']).next().unwrap_or(p),
+                ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } | ModuleFile::InPackage { path: p, .. } =>
+                    p.rsplit(['/', '\\']).next().unwrap_or(p),
             };
             dlls.exe_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
         }
@@ -555,7 +567,7 @@ impl super::Loader {
         // 7. Register in dll_mgr, with its OS/2 path (DosQueryModuleName).
         let os2_path = match dll_path {
             ModuleFile::Host(host) => self.dll_os2_path(&dll_name_upper, host),
-            ModuleFile::Drive(path) => path.clone(),
+            ModuleFile::Drive(path) | ModuleFile::OnDrive { os2: path, .. } => path.clone(),
             // Programs only are named through a package (ADR-0170 addendum).
             ModuleFile::InPackage { .. } => dll_path.to_string(),
         };
@@ -614,7 +626,9 @@ impl super::Loader {
         let file = {
             let dm = self.shared.drive_mgr.lock_or_recover();
             match dm.resolve_to_host_path(name) {
-                Some(host) => host.is_file().then(|| ModuleFile::Host(host.to_string_lossy().into_owned()))?,
+                Some(host) => host.is_file().then(|| Some(ModuleFile::OnDrive {
+                    os2: dm.qualified_name(name).ok()?, host: host.to_string_lossy().into_owned(),
+                })).flatten()?,
                 // A file only the drive serves (a package's).
                 None if dm.is_file_path(name) => ModuleFile::Drive(dm.qualified_name(name).ok()?),
                 None => return None,
@@ -688,7 +702,9 @@ impl super::Loader {
                 let sep = if d.ends_with(['\\', '/', ':']) { "" } else { "\\" };
                 let path = format!("{d}{sep}{file}");
                 match dm.resolve_to_host_path(&path) {
-                    Some(host) => host.is_file().then(|| ModuleFile::Host(host.to_string_lossy().into_owned())),
+                    Some(host) => host.is_file().then(|| Some(ModuleFile::OnDrive {
+                        os2: dm.qualified_name(&path).ok()?, host: host.to_string_lossy().into_owned(),
+                    })).flatten(),
                     None if dm.is_file_path(&path) => dm.qualified_name(&path).ok().map(ModuleFile::Drive),
                     None => None,
                 }
@@ -1154,7 +1170,11 @@ mod tests {
         };
         let packaged_dll = "C:\\WARPINE\\PACKAGES\\org.example.noinit\\LIB\\X\\NoInit.dll";
         let on_libpath = c.path().join("OS2/DLL/NOINIT.DLL").to_string_lossy().into_owned();
-        assert_eq!(l.find_dll_path("NOINIT"), Some(ModuleFile::Host(on_libpath)), "not a package's program: LIBPATH");
+        // A drive's file: read through its backend, its host path for the
+        // debugger only (ADR-0009 addendum 2026-12-10).
+        let found = l.find_dll_path("NOINIT");
+        assert!(matches!(&found, Some(ModuleFile::OnDrive { os2, host }) if os2.eq_ignore_ascii_case("C:\\OS2\\DLL\\NOINIT.DLL") && *host == on_libpath),
+                "not a package's program: LIBPATH, {found:?}");
         *l.shared.exe_name.lock_or_recover() = "/somewhere/app.wap".to_string();
         *l.shared.exe_drive_path.lock_or_recover() = Some(package.program.clone());
         *l.shared.package_dlls.lock_or_recover() = package.dlls;

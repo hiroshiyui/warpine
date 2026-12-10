@@ -794,6 +794,9 @@ impl VfsBackend for MountedBackend {
         let (w, i) = self.untag(h.0).ok()?;
         if w == 0 { self.base.clone_host_file(VfsFileHandle(i)) } else { None }
     }
+    fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<std::fs::File> {
+        match self.route(rel) { (0, _) => self.base.open_host_file(rel, how), _ => Err(Os2Error::ACCESS_DENIED) }
+    }
     fn stream_file(&self, h: VfsFileHandle) -> Option<std::fs::File> {
         let (w, i) = self.untag(h.0).ok()?;
         if w == 0 { self.base.stream_file(VfsFileHandle(i)) } else { None }

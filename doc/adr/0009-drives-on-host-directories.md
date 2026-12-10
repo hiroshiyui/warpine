@@ -45,3 +45,23 @@ What the first addendum left to follow is done.
 **Warpine's choices (unverified):** the caps; `ERROR_DISK_FULL` past the EA cap; no sidecar for a drive's root.
 
 **Tests:** `vfs_beneath.rs` (every test with both walks, `both_walks`; `a_status_is_changed_through_the_descriptor`, `small_files_are_regular_capped_and_reached_beneath`, `names_that_are_not_utf8_are_listed`, `a_link_swapped_in_never_leads_out_of_the_drive`), `vfs_hostdir.rs` (`drive_helper_files_are_written_beneath_the_root`, `a_status_is_never_changed_through_a_link_out`, `a_link_inside_the_drive_is_copied_from_and_onto`, `a_drive_works_without_openat2`), `file_attrs.rs` `a_sidecar_is_never_written_through_a_link`; `samples/link_copy_test` (9 checks) and `test_links_in_a_drive_are_copied_and_links_out_refused`.
+
+## Addendum (2026-12-10): drive files read and written by descriptor
+
+`to_host_path` gave other modules a host path that was checked, which they then opened by name. A link swapped in after the check could lead such an open outside the drive (code review 2026-12-08). These modules now read and write a drive's files through descriptors opened beneath its root (`vfs_beneath.rs`):
+
+- **DLLs and programs on a drive:** `ModuleFile::OnDrive` is read whole through the drive's backend (`read_whole_file`); its host path only names it for the debugger's library list and in messages.
+- **The `%ETC%` files:** read through the backend (`read_whole_file`, at most `MAX_DB_FILE`; a larger file is refused, where it was cut).
+- **A copy between drives:** streamed from one backend's open file to the other's (`copy_between`), so a package's file can be copied to another drive too. A copy within a drive was already the backend's.
+- **CMD's `TYPE`, redirection and `COPY a+b`:** `VfsBackend::open_host_file` (`HostOpen::Read` / `Write { append }`), which opens the checked path beneath the root with its last name not followed.
+
+Help and message files and the profiles already read through the backends.
+
+**Still by host path, by design:**
+- the program a child process runs (its argv; the child opens it again through its own drives);
+- Landlock's rules for a package's grants;
+- path comparisons (`same_entry`, the guarded and hidden folders);
+- a `.WAP` named from outside its package (`program_in_package`, passed on to the child as a path);
+- the bus launcher's scan of `C:\WARPINE\APPS` (a process of its own, with its own drive manager).
+
+`doc/TODOs.md` keeps the last two.

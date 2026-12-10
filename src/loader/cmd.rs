@@ -346,17 +346,9 @@ impl CmdShell {
             Some("CON") => return Ok(OutputSink::Vio),
             _ => {}
         }
-        let host_path = {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            dm.check_guest_change(path).map_err(|e| format!("Cannot open '{path}': {e}"))?;
-            dm.resolve_new_host_path(path).ok_or_else(|| format!("Cannot open '{path}': not on a drive"))?
-        };
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .append(append)
-            .truncate(!append)
-            .open(&host_path)
+        // Opened beneath its drive's root (ADR-0009 addendum 2026-12-10).
+        self.shared.drive_mgr.lock_or_recover()
+            .open_host_file(path, super::vfs::HostOpen::Write { append })
             .map(OutputSink::File)
             .map_err(|e| format!("Cannot open '{path}': {e}"))
     }

@@ -64,7 +64,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum): `VfsBackend::to_host_path` / `to_host_path_for_create` give checked host paths to other modules (DLL loading, `read_whole_file` users, help and message files, the profiles), which then open them by name; a link swapped in between could still lead those reads out of the drive. Give them a descriptor (or a `RootDir` read) instead (code review 2026-12-08).
+- [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum 2026-12-10): DLL and program loading, the `%ETC%` files, copies between drives and CMD's `TYPE`, redirection and joins now go through descriptors opened beneath the drive's root. Left: a `.WAP` named from outside its package (`program_in_package` canonicalizes its host path and passes it on) and the bus launcher's scan of `C:\WARPINE\APPS` (`provider_in`, its own process and drive manager), which still open by name.
 - [ ] **Processes** (ADR-0090)
   - [ ] A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input (only output is relayed); that is why `EXEC_SYNC` CMD.EXE stays in the parent's process (ADR-0014 addendum).
 - [ ] **Queues between processes** (ADR-0172 addendum)

@@ -230,7 +230,7 @@ impl super::Loader {
         let bases: Vec<u32> = module.segments.iter().map(|s| s.0).collect();
         let os2_path = match &path {
             ModuleFile::Host(host) => self.dll_os2_path(&stem, host),
-            ModuleFile::Drive(p) => p.clone(),
+            ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } => p.clone(),
             // Programs only are named through a package (ADR-0170 addendum).
             ModuleFile::InPackage { .. } => path.to_string(),
         };
