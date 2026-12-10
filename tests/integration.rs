@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
