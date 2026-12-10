@@ -1,6 +1,6 @@
 # ADR-0184: UTF-8 (codepage 1208) as a process codepage for new programs, by opt-in
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Accepted (2026-12-10); step 1 implemented (2026-12-10): `CP_UTF8` in `cp_decode` / `cp_encode` / `cp_decode_strict`, `WARPINE_CODEPAGE=1208` opting a run in (`opt_in_utf8`), `DosSetProcessCp(1208)` accepted only then. Steps 2–5 (VIO, keyboard, the linker flag and manifest key, PM) in `doc/TODOs.md`
 - **Date:** 2026-12-10
 - **Amends:** ADR-0008 (Unicode inside)
 - **Sources:** IBM's *Control Program Programming Reference* (`DosSetProcessCp`, `DosQueryCp`: process codepages are the system's prepared ones); UCONV's codepage 1208 (Warpine's `uconv.rs`, `CP_UTF8_NUMBER`); [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629) (UTF-8).

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **UTF-8 as a process codepage, step 1** (ADR-0184): `WARPINE_CODEPAGE=1208` opts a run in to codepage 1208, UTF-8, which the API boundary then passes through as it is; `DosSetProcessCp(1208)` is accepted for such a program only. VIO, the keyboard, the linker flag and PM follow.
 - **`DosWaitChild(DCWA_PROCESSTREE)` waits for the child's descendants** (ADR-0090 addendum): each Warpine process records its running `DosExecPgm` children when it ends, and a tree wait follows them, so it returns once the whole tree has ended, not with the named child alone. `samples/proc_test` checks a child whose own child naps.
 
 ### Changed

@@ -41,6 +41,8 @@ pub fn resolve_country(lang: &str, territory: &str,
     }
     if let Some(v) = codepage_var {
         match v.trim().parse::<u32>() {
+            // 1208 opts the run in to UTF-8 (ADR-0184).
+            Ok(super::codepage::CP_UTF8) => { super::codepage::opt_in_utf8(); cp = super::codepage::CP_UTF8; }
             Ok(c) if super::stubs::is_supported_codepage(c) => cp = c,
             _ => log::warn!("{CODEPAGE_VAR}={v:?} is not a supported codepage; using {cp}"),
         }

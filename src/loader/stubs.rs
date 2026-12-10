@@ -17,6 +17,8 @@ pub(crate) const SUPPORTED_CODEPAGES: &[u32] =
 /// Whether `cp` is a codepage the guest may select.
 pub(crate) fn is_supported_codepage(cp: u32) -> bool {
     SUPPORTED_CODEPAGES.contains(&cp)
+        // UTF-8 for a program that opted in only (ADR-0184).
+        || (cp == super::codepage::CP_UTF8 && super::codepage::utf8_opted_in())
 }
 
 /// Make `cp` the process codepage (`DosSetProcessCp`, CMD's `CHCP`); false

@@ -158,6 +158,19 @@ const CP852_UPPER: [char; 128] = [
 /// differing rows only). TODO(unverified): another listing says 1004 also
 /// lacks Windows-1252's ƒ (0x83); that is not reflected here.
 pub const CP1004: u32 = 1004;
+/// UTF-8 as a process codepage (ADR-0184), for programs that opt in
+/// ([`utf8_opted_in`]); UCONV's number for it.
+pub const CP_UTF8: u32 = 1208;
+
+/// Whether this process opted in to UTF-8 as its codepage (ADR-0184):
+/// set once at start, before any guest code runs.
+static UTF8_OPT_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process takes codepage 1208 as a process codepage.
+pub fn opt_in_utf8() { UTF8_OPT_IN.store(true, std::sync::atomic::Ordering::Relaxed); }
+
+/// Whether this process opted in to codepage 1208.
+pub fn utf8_opted_in() -> bool { UTF8_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) }
 const CP1004_C0: [(u8, char); 7] = [
     (0x04, '\u{02C9}'), // ˉ MODIFIER LETTER MACRON
     (0x05, '\u{02D8}'), // ˘ BREVE
@@ -280,6 +293,8 @@ fn map_case_sbcs(byte: u8, upper: &[char; 128]) -> u8 {
 /// - If `cp` is unrecognised, falls back to Latin-1 promotion (`byte as char`).
 pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
     match cp {
+        // UTF-8 as it is, a byte that is no UTF-8 as U+FFFD (ADR-0184).
+        CP_UTF8 => String::from_utf8_lossy(bytes).into_owned(),
         437 => decode_single_byte(bytes, &CP437_UPPER),
         850 => decode_single_byte(bytes, &CP850_UPPER),
         852 => decode_single_byte(bytes, &CP852_UPPER),
@@ -305,6 +320,7 @@ pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
 /// rely on it.
 pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
     match cp {
+        CP_UTF8 => s.as_bytes().to_vec(),
         437 => encode_single_byte(s, &CP437_UPPER),
         850 => encode_single_byte(s, &CP850_UPPER),
         852 => encode_single_byte(s, &CP852_UPPER),
@@ -330,6 +346,7 @@ pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
 /// one Warpine's own CP950 decoder replaces, is invalid.
 pub fn cp_decode_strict(bytes: &[u8], cp: u32) -> Option<String> {
     match cp {
+        CP_UTF8 => std::str::from_utf8(bytes).ok().map(str::to_string),
         437 | 850 | 852 | CP1004 => Some(cp_decode(bytes, cp)),
         950 => Some(decode_cp950(bytes)).filter(|s| !s.contains('\u{FFFD}')),
         _ => match cp_to_encoding(cp) {
@@ -861,6 +878,20 @@ mod tests {
     }
 
     // Invalid pair for SBCS codepage → U+FFFD
+    /// Codepage 1208 (ADR-0184): UTF-8 through as it is, a byte that is no
+    /// UTF-8 replaced (strictly: refused); a process codepage only after
+    /// the process opted in.
+    #[test]
+    fn utf8_passes_through_for_programs_that_opt_in() {
+        assert_eq!(cp_decode("café 日本".as_bytes(), CP_UTF8), "café 日本");
+        assert_eq!(cp_encode("café 日本", CP_UTF8), "café 日本".as_bytes());
+        assert_eq!(cp_decode(b"a\xFFb", CP_UTF8), "a\u{FFFD}b");
+        assert_eq!(cp_decode_strict(b"a\xFFb", CP_UTF8), None);
+        assert_eq!(cp_decode_strict("é".as_bytes(), CP_UTF8).as_deref(), Some("é"));
+        opt_in_utf8();
+        assert!(utf8_opted_in() && crate::loader::stubs::is_supported_codepage(CP_UTF8));
+    }
+
     #[test]
     fn test_decode_dbcs_sbcs_codepage_returns_replacement() {
         // CP437 is SBCS; treating bytes as DBCS pair makes no sense — must not panic
