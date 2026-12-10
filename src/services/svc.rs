@@ -66,6 +66,10 @@ pub struct Service {
     pub restart_limit: u32,
     pub after: Vec<String>,
     pub provides: Vec<String>,
+    /// A package's service (ADR-0186 decision 5): the `.WAP`'s OS/2 path;
+    /// `program` is then a path inside it, and the service runs as the
+    /// package, under its grants.
+    pub package: Option<String>,
 }
 
 /// Whether `name` is a service's name.
@@ -160,7 +164,29 @@ pub fn parse(name: &str, text: &str) -> Result<Service, String> {
     if let Some(bad) = provides.iter().find(|p| !manifest::is_bus_name(p, false)) {
         return fail(line, format!("provides: not a bus name: {bad:?}"));
     }
-    Ok(Service { name, program, arguments, start, restart, restart_limit, after, provides })
+    Ok(Service { name, program, arguments, start, restart, restart_limit, after, provides, package: None })
+}
+
+/// The separator of a package's service's name: `<ID>:<NAME>` (no file's
+/// name has it, so it is never a `.SVC` file's or a `RUN=` line's).
+pub const PACKAGE_SEPARATOR: char = ':';
+
+/// Service `decl` of the package with ID `id` installed at `wap` (an OS/2
+/// path; ADR-0186 decision 5), as checked by its manifest: named
+/// `<ID>:<NAME>`, its `after` its package's services by those names.
+pub fn from_package(wap: &str, id: &str, decl: &manifest::ServiceDecl) -> Service {
+    let full = |n: &str| format!("{id}{PACKAGE_SEPARATOR}{n}");
+    Service {
+        name: full(&decl.name),
+        program: decl.program.clone(),
+        arguments: decl.arguments.clone(),
+        start: if decl.start == "session" { Start::Session } else { Start::Demand },
+        restart: match decl.restart.as_str() { "on-failure" => Restart::OnFailure, "always" => Restart::Always, _ => Restart::No },
+        restart_limit: decl.restart_limit,
+        after: decl.after.iter().map(|a| full(a)).collect(),
+        provides: decl.provides.clone(),
+        package: Some(wap.to_string()),
+    }
 }
 
 /// `CONFIG.SYS`'s `RUN=` lines (each a program and its arguments, in
@@ -180,6 +206,7 @@ pub fn run_services(lines: &[String]) -> Vec<Service> {
         restart_limit: DEFAULT_RESTART_LIMIT,
         after: Vec::new(),
         provides: Vec::new(),
+        package: None,
     }).collect()
 }
 

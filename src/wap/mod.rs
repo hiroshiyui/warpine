@@ -44,6 +44,19 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
             Err(e) => problems.push(e),
         },
     }
+    // Each service's program (format 3, ADR-0186 decision 5): an
+    // executable of the package too.
+    for service in &m.services {
+        let path = manifest::package_path(&service.program);
+        match find(&path) {
+            None => problems.push(format!("service {}'s program {path} is not in the package", service.name)),
+            Some(name) => match read(&name) {
+                Ok(data) if imports::is_executable(&data) => {}
+                Ok(_) => problems.push(format!("service {}'s program {name} is not an executable", service.name)),
+                Err(e) => problems.push(e),
+            },
+        }
+    }
     match &m.icon {
         Some(manifest::Icon::File(path)) if find(&manifest::package_path(path)).is_none() =>
             problems.push(format!("the icon file {path} is not in the package")),

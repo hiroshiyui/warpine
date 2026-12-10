@@ -71,7 +71,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Signals** (ADR-0035, 0093)
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
-- [ ] **Services a package declares** (ADR-0186, decision 5): a manifest's `[services]` table (format `"3"`) whose services run as the package, under its grants, installed and removed with the `.WAP`; the service manager itself, `.SVC` files and `RUN=` are built (`src/services/`).
 - [ ] **Profiles**
   - [ ] 🚧 Binary OS/2 INI files.
   - [ ] The 1.x program-list calls are stubs (an empty list: 🚧 no public description of the list). Now that `WPProgram` objects exist (stored in the user profile, ADR-0129 addendum), the calls could become a layer over them (needs the profile's records read on the host side).

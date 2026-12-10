@@ -395,5 +395,13 @@ mod tests {
         no_icon.icon = Some(manifest::Icon::File("P.ICO".into()));
         assert!(check(vec![("BIN/P.EXE", lx(&[]))], &no_icon).is_err());
         assert!(check(vec![("BIN/P.EXE", lx(&[])), ("p.ico", vec![])], &no_icon).is_ok());
+        // A service's program (format 3) is an executable of the package.
+        let with_service = manifest::parse("[package]\nformat = \"3\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = 'BIN\\P.EXE'\n\
+            [service-sync]\nprogram = 'BIN\\SYNC.EXE'\n").unwrap();
+        assert_eq!(check(vec![("BIN/P.EXE", lx(&[])), ("BIN/SYNC.EXE", lx(&["DOSCALLS"]))], &with_service), Ok(()));
+        let e = check(vec![("BIN/P.EXE", lx(&[]))], &with_service).unwrap_err();
+        assert!(e.len() == 1 && e[0].contains("service SYNC's program"), "{e:?}");
+        let e = check(vec![("BIN/P.EXE", lx(&[])), ("BIN/SYNC.EXE", b"text".to_vec())], &with_service).unwrap_err();
+        assert!(e[0].contains("not an executable"), "{e:?}");
     }
 }

@@ -45,6 +45,15 @@
 //! talk = ["org.example.calendar"]    # the names it may call and hear
 //! allow = ["org.example.*"]          # the packages that may call it
 //! provides = ["org.example.notes"]   # names the bus may start it for
+//!
+//! [service-sync]                  # format "3": a service (ADR-0186, decision 5)
+//! program = "BIN\\SYNC.EXE"        # required: a file in the package
+//! arguments = "--quiet"           # optional
+//! start = "session"               # "session" or "demand" (the default)
+//! restart = "on-failure"          # "no" (the default), "on-failure", "always"
+//! restart-limit = "4"             # starts a minute, "1" to "60"
+//! after = ["index"]               # its package's services started first
+//! provides = ["org.example.notes.sync"]   # bus names, under its ID
 //! ```
 //!
 //! **The format** (ADR-0165 addendum, 2026-12-06): `format` numbers this
@@ -68,8 +77,14 @@ pub const MAX_STRING: usize = 1024;
 /// An array's most strings.
 pub const MAX_ARRAY: usize = 256;
 /// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
-/// `[bus]`, ADR-0166).
-pub const FORMAT: u32 = 2;
+/// `[bus]`, ADR-0166; 3 adds `[service-NAME]`, ADR-0186 decision 5).
+pub const FORMAT: u32 = 3;
+/// The start of a service's table name (format 3): `[service-NAME]`.
+pub const SERVICE_TABLE_PREFIX: &str = "service-";
+/// A package's most services.
+pub const MAX_SERVICES: usize = 8;
+/// A package service's name's longest length.
+pub const MAX_SERVICE_NAME: usize = 32;
 /// The format of a manifest without `format`: packages built before the
 /// key existed (Warpine 0.0.28).
 pub const DEFAULT_FORMAT: u32 = 1;
@@ -190,6 +205,30 @@ pub struct Manifest {
     /// `codepage = "utf-8"` (format 2, ADR-0184 step 4): the package's
     /// programs opt in to codepage 1208 (UTF-8) as their process codepage.
     pub utf8: bool,
+    /// Its services (format 3's `[service-NAME]` tables, ADR-0186
+    /// decision 5), by name.
+    pub services: Vec<ServiceDecl>,
+}
+
+/// A service a package declares (format 3), checked: what the service
+/// manager runs as the package, under its grants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceDecl {
+    /// Its name, upper case (letters, digits, `-`, `_`).
+    pub name: String,
+    /// A program of the package (a path inside it).
+    pub program: String,
+    pub arguments: String,
+    /// `"session"` or `"demand"`.
+    pub start: String,
+    /// `"no"`, `"on-failure"` or `"always"`.
+    pub restart: String,
+    /// Starts a minute, 1 to 60.
+    pub restart_limit: u32,
+    /// The package's services started first, by name (upper case).
+    pub after: Vec<String>,
+    /// Bus names it answers, under the package's ID.
+    pub provides: Vec<String>,
 }
 
 /// Parse the TOML subset.
@@ -344,12 +383,31 @@ const FORMAT_2: Schema = &[
     ("bus", &["own", "talk", "allow", "provides"]),
 ];
 
+/// Format 3's: format 2's and the services' tables, `service-*` standing
+/// for every `[service-NAME]` (ADR-0186 decision 5).
+const FORMAT_3: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file", "codepage"]),
+    ("file-types", &["extensions", "types"]),
+    ("permissions", &["read", "write", "network", "devices"]),
+    ("bus", &["own", "talk", "allow", "provides"]),
+    ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
+];
+
 /// Each format's whitelist, format 1 first (ADR-0165 addendum): a
 /// manifest may use only what its own format names, so a key a later
 /// format brings is refused in a manifest that claims an earlier one.
 /// A new format adds its own entry here, listing every table and key it
 /// allows, never sharing one by reference with a later format.
-const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2];
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3];
+
+/// Whether schema table `pattern` names `table` (`service-*`: a service's
+/// table with a name after the prefix).
+fn table_matches(pattern: &str, table: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => table.len() > prefix.len() && table.starts_with(prefix),
+        None => pattern == table,
+    }
+}
 
 /// The whitelist of `format` (1 to [`FORMAT`]).
 fn schema(format: u32) -> Schema {
@@ -365,7 +423,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         Some((_, line)) => return err(*line, "format must be a string, such as \"1\""),
     };
     for (table, keys) in &doc {
-        let Some((_, known)) = schema(format).iter().find(|(t, _)| t == table) else {
+        let Some((_, known)) = schema(format).iter().find(|(t, _)| table_matches(t, table)) else {
             let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
             return err(line, format!("unknown table [{table}] in format {format}"));
         };
@@ -460,7 +518,76 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         Some((cp, _)) if cp == "utf-8" => true,
         Some((cp, line)) => return err(line, format!("codepage must be \"utf-8\" (the only one a package chooses), not {cp:?}")),
     };
-    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8 })
+    let services = parse_services(&doc, &id)?;
+    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8, services })
+}
+
+/// The `[service-NAME]` tables of `doc` (format 3; the schema let them in
+/// only there), checked as `.SVC` files' `[service]` (ADR-0186) but that
+/// `program` is a file of the package, `after` names its own services and
+/// `provides` names under its ID.
+fn parse_services(doc: &Document, id: &str) -> Result<Vec<ServiceDecl>, ManifestError> {
+    let mut services = Vec::new();
+    for (table, keys) in doc {
+        let Some(name) = table.strip_prefix(SERVICE_TABLE_PREFIX) else { continue };
+        let first = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
+        if services.len() >= MAX_SERVICES { return err(first, format!("more than {MAX_SERVICES} services")); }
+        if name.len() > MAX_SERVICE_NAME || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return err(first, format!("[{table}]: a service's name is at most {MAX_SERVICE_NAME} letters, digits, - or _"));
+        }
+        let string = |key: &str| -> Result<Option<(String, usize)>, ManifestError> {
+            match keys.get(key) {
+                None => Ok(None),
+                Some((Value::Str(s), line)) => Ok(Some((s.clone(), *line))),
+                Some((_, line)) => err(*line, format!("[{table}] {key} must be a string")),
+            }
+        };
+        let array = |key: &str| -> Result<(Vec<String>, usize), ManifestError> {
+            match keys.get(key) {
+                None => Ok((Vec::new(), first)),
+                Some((Value::Array(a), line)) if a.len() <= MAX_SERVICES * 4 => Ok((a.clone(), *line)),
+                Some((_, line)) => err(*line, format!("[{table}] {key} must be a short array of strings")),
+            }
+        };
+        let Some((program, line)) = string("program")? else { return err(first, format!("[{table}] needs program")) };
+        check_package_path(&program).or_else(|m| err(line, format!("[{table}] program: {m}")))?;
+        let arguments = match string("arguments")? {
+            Some((a, line)) if a.chars().any(char::is_control) => return err(line, format!("[{table}] arguments: visible characters only")),
+            Some((a, _)) => a,
+            None => String::new(),
+        };
+        let pick = |key: &str, allowed: &[&str], default: &str| -> Result<String, ManifestError> {
+            match string(key)? {
+                None => Ok(default.to_string()),
+                Some((v, _)) if allowed.contains(&v.as_str()) => Ok(v),
+                Some((v, line)) => err(line, format!("[{table}] {key} must be one of {}, not {v:?}", allowed.join(", "))),
+            }
+        };
+        let start = pick("start", &["session", "demand"], "demand")?;
+        let restart = pick("restart", &["no", "on-failure", "always"], "no")?;
+        let restart_limit = match string("restart-limit")? {
+            None => 4,
+            Some((s, line)) => match s.parse::<u32>() {
+                Ok(n) if (1..=60).contains(&n) => n,
+                _ => return err(line, format!("[{table}] restart-limit must be \"1\" to \"60\", not {s:?}")),
+            },
+        };
+        let (after, line) = array("after")?;
+        let name = name.to_ascii_uppercase();
+        let after: Vec<String> = after.into_iter().map(|a| a.to_ascii_uppercase()).collect();
+        for a in &after {
+            let own = doc.keys().any(|t| t.strip_prefix(SERVICE_TABLE_PREFIX).is_some_and(|n| n.eq_ignore_ascii_case(a)));
+            if !own || *a == name { return err(line, format!("[{table}] after: not another of the package's services: {a:?}")); }
+        }
+        let (provides, line) = array("provides")?;
+        for p in &provides {
+            if !is_bus_name(p, false) || !(p == id || p.starts_with(&format!("{id}."))) {
+                return err(line, format!("[{table}] provides: {p:?} is not a bus name under the package's ID {id}"));
+            }
+        }
+        services.push(ServiceDecl { name, program, arguments, start, restart, restart_limit, after, provides });
+    }
+    Ok(services)
 }
 
 /// An ID: reverse-DNS, at least two parts, each a lower-case letter then
@@ -665,6 +792,40 @@ devices = ["sound"]
         assert_eq!(parse(&base("2", "")).unwrap().bus, BusGrants::default());
     }
 
+    /// Format 3's services (ADR-0186 decision 5): `[service-NAME]` tables
+    /// with a `.SVC` file's keys, the program a file of the package, `after`
+    /// its own services, `provides` under its ID; refused in format 2.
+    #[test]
+    fn format_3_declares_services() {
+        let base = |format: &str, rest: &str| format!(
+            "[package]\nformat = \"{format}\"\nid = \"org.example.app\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n{rest}");
+        let m = parse(&base("3", "[service-sync]\nprogram = 'BIN\\SYNC.EXE'\nstart = \"session\"\nrestart = \"on-failure\"\n\
+            restart-limit = \"2\"\nafter = [\"index\"]\nprovides = [\"org.example.app.sync\"]\n[service-index]\nprogram = \"IDX.EXE\"\n")).unwrap();
+        assert_eq!(m.services.len(), 2);
+        let sync = m.services.iter().find(|s| s.name == "SYNC").unwrap();
+        assert_eq!((sync.program.as_str(), sync.start.as_str(), sync.restart.as_str(), sync.restart_limit), ("BIN\\SYNC.EXE", "session", "on-failure", 2));
+        assert_eq!((sync.after.clone(), sync.provides.clone()), (vec!["INDEX".to_string()], vec!["org.example.app.sync".to_string()]));
+        let index = m.services.iter().find(|s| s.name == "INDEX").unwrap();
+        assert_eq!((index.start.as_str(), index.restart.as_str(), index.restart_limit), ("demand", "no", 4), "the defaults");
+        assert!(parse(&base("2", "[service-x]\nprogram = \"X.EXE\"\n")).unwrap_err().message.contains("unknown table [service-x] in format 2"));
+        for (rest, why) in [
+            ("[service-x]\nstart = \"session\"\n", "needs program"),
+            ("[service-x]\nprogram = 'C:\\X.EXE'\n", "program"),
+            ("[service-x]\nprogram = \"X.EXE\"\nafter = [\"other\"]\n", "not another of the package's services"),
+            ("[service-x]\nprogram = \"X.EXE\"\nafter = [\"x\"]\n", "not another of the package's services"),
+            ("[service-x]\nprogram = \"X.EXE\"\nprovides = [\"org.other.x\"]\n", "under the package's ID"),
+            ("[service-x]\nprogram = \"X.EXE\"\nstart = \"boot\"\n", "start must be"),
+            ("[service-x]\nprogram = \"X.EXE\"\nrestart-limit = \"0\"\n", "restart-limit"),
+            ("[service-x]\nprogram = \"X.EXE\"\nuser = \"root\"\n", "unknown key"),
+            ("[service-]\nprogram = \"X.EXE\"\n", "unknown table"),
+        ] {
+            let e = parse(&base("3", rest)).unwrap_err();
+            assert!(e.message.contains(why), "{rest}: {}", e.message);
+        }
+        let nine: String = (0..9).map(|i| format!("[service-s{i}]\nprogram = \"X.EXE\"\n")).collect();
+        assert!(parse(&base("3", &nine)).unwrap_err().message.contains("more than 8 services"));
+    }
+
     /// The format (ADR-0165 addendum): absent means 1; a later one is
     /// refused as needing a newer Warpine, before its unknown keys and
     /// tables are; a malformed one with its line.
@@ -673,7 +834,7 @@ devices = ["sound"]
         let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
         assert_eq!(parse(base).unwrap().format, DEFAULT_FORMAT, "absent");
         assert_eq!(parse(&format!("{base}format = \"1\"\n")).unwrap().format, 1);
-        let later = parse(&format!("{base}format = \"3\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
+        let later = parse(&format!("{base}format = \"4\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
         assert_eq!(later.line, 6);
         assert!(later.message.contains("needs a newer Warpine"), "{}", later.message);
         for bad in ["\"0\"", "\"01\"", "\"1.0\"", "\"\"", "\"x\"", "\"9999999999\""] {

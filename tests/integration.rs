@@ -5507,7 +5507,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
         // A package of a later format (ADR-0165 addendum), which `wap build`
         // refuses: written by hand, to be refused when opened.
-        let newer = "[package]\nformat = \"3\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
+        let newer = "[package]\nformat = \"4\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
         let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
         std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
                        stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();
@@ -6159,6 +6159,52 @@ fn the_service_manager_starts_orders_and_restarts_services() {
     assert!(warpine_cmd(&["--services", sd, "--start", "LATER"]).status.success());
     assert!(log().contains("LATER: started"), "{}", log());
     assert!(!warpine_cmd(&["--services", sd, "--status", "NOSUCH"]).status.success());
+}
+
+/// A package's services (ADR-0186 decision 5, manifest format 3): a
+/// `.WAP` in C:\WARPINE\APPS declaring a session service brings it; the
+/// session's first program starts the manager, which runs it as the
+/// package — in its data folder, under its grants: without a write grant
+/// it cannot add to C:\SVCLOG.TXT, which a `.SVC` file's service, outside
+/// packages, writes.
+#[test]
+fn a_package_s_service_runs_as_the_package() {
+    const SAMPLE: &str = "samples/svc_test/svc_test.exe";
+    const HELLO: &str = "samples/hello/hello.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) || !sample_exists(HELLO) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (run, state) = (dir.path().join("run"), dir.path().join("state"));
+    let drive_c = dir.path().join("warpine/drive_c");
+    let (services, apps, pkg) = (drive_c.join("WARPINE/SERVICES"), drive_c.join("WARPINE/APPS"), dir.path().join("pkg"));
+    for d in [services.clone(), apps.clone(), pkg.clone(), run.clone(), state.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(sample_path(SAMPLE), drive_c.join("SVC.EXE")).unwrap();
+    std::fs::write(services.join("FILE.SVC"), "[service]\nprogram = 'C:\\SVC.EXE'\narguments = \"FILE 0\"\nstart = \"session\"\n").unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("SVC.EXE")).unwrap();
+    std::fs::copy(sample_path(HELLO), pkg.join("HELLO.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"3\"\nid = \"org.warpine.tests.svc\"\nname = \"Svc\"\nversion = \"1\"\n\
+        program = \"HELLO.EXE\"\n[permissions]\nnetwork = \"none\"\n\
+        [service-mark]\nprogram = \"SVC.EXE\"\narguments = \"PKG 0\"\nstart = \"session\"\n").unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("SVCPKG.WAP")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(sample_path(HELLO))
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
+        .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER").stdin(Stdio::null())
+        .output().expect("run warpine");
+    assert!(out.status.success());
+    let log_path = state.join("warpine/services.log");
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(log().contains("org.warpine.tests.svc:MARK: ended") && log().contains("FILE: ended")) {
+        assert!(std::time::Instant::now() < deadline, "the services did not run:\n{}", log());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(log().contains("org.warpine.tests.svc:MARK: started SVC.EXE (pid"), "its program, from its package:\n{}", log());
+    let written = std::fs::read_to_string(drive_c.join("SVCLOG.TXT")).unwrap_or_default();
+    assert!(written.contains("FILE"), "the service outside packages wrote: {written:?}\n{}", log());
+    assert!(!written.contains("PKG"), "the package's service has no write grant there: {written:?}");
+    assert!(drive_c.join("WARPINE/DATA/org.warpine.tests.svc").is_dir(), "it ran as the package, in its data folder");
 }
 
 /// som_bus_test (ADR-0166, step 3): an IDL interface over the bus through

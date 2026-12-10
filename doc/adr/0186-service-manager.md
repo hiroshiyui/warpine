@@ -1,6 +1,6 @@
 # ADR-0186: A service manager in place of CONFIG.SYS's RUN= lines
 
-- **Status:** Accepted (2026-12-10); decisions 1–4 implemented (2026-12-10, `src/services/`), decision 5 (packages' services) open in `doc/TODOs.md`
+- **Status:** Accepted (2026-12-10); decisions 1–4 implemented (2026-12-10, `src/services/`), decision 5 (packages' services) implemented 2026-12-11
 - **Date:** 2026-12-10
 - **Sources:** IBM's *OS/2 Command Reference* (`CONFIG.SYS`'s `RUN=`: a program started at boot, detached); own design for the rest, after systemd's units (their public documentation for the model only).
 
@@ -44,4 +44,13 @@ OS/2 starts background programs with `RUN=` lines at boot and nothing restarts t
 - **A start is not lost:** `warpine --services DIR --start NAME` that no manager answers while the lock is held (a manager ending after its idle time) tries the lock again for 3 s, then runs as the manager.
 
 Tests: `a_name_is_one_service`.
+
+## Addendum (2026-12-11): decision 5, packages' services
+
+- **The manifest:** format `"3"` (`src/wap/manifest.rs`) adds `[service-NAME]` tables (a bare name after `service-`, at most 32 characters; at most 8 a package) with a `.SVC` file's keys, checked in the manifest itself so `wap build` and the fuzz targets check them too: `program` a path inside the package (`wap build` refuses one that is not an executable of it), `after` only the package's own services, `provides` only names under its ID (as `[bus] provides`). A format-2 manifest refuses them.
+- **The manager:** `load_services` also reads every `.WAP` in `C:\WARPINE\APPS` through the drive (`launcher::package_files`), each declared service becoming `<ID>:<NAME>` (a `:` no file name has, so no `.SVC` file's or `RUN=` line's), its `after` mapped alike, `Service::package` the `.WAP`'s OS/2 path; a file that is not a package is logged. Installing the `.WAP` installs its services, removing it removes them (read at each load: no hook).
+- **Running as the package:** the manager starts `warpine <the .WAP's host file>` with `WARPINE_PACKAGE_PROGRAM` naming the program (as a package's other programs are started, ADR-0170 addendum), so the package's whole confinement applies: its namespaces, Landlock and seccomp, its grants, its data folder, its bus policy; signing rules as for any start from outside packages.
+- **Warpine's own (unverified):** the table form, the `<ID>:<NAME>` names, that `start = "session"` lets an installed package's service start with the session.
+
+Tests: `format_3_declares_services`, `contents_are_checked` (a service's program), `installed_packages_bring_their_services`; `a_package_s_service_runs_as_the_package` (a session service of a package runs in its data folder and cannot write C:\ without a grant, beside a `.SVC` file's that can).
 

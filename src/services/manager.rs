@@ -113,7 +113,26 @@ pub fn load_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dy
     }).collect();
     let config = crate::loader::config_sys::load(drives);
     services.extend(svc::run_services(&config.run));
+    services.extend(package_services(drives, log));
     one_per_name(services, log)
+}
+
+/// The services the packages installed in `C:\WARPINE\APPS` declare
+/// (ADR-0186 decision 5): installed with their `.WAP`, gone with it, each
+/// read through the drive.
+fn package_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dyn FnMut(&str)) -> Vec<Service> {
+    let max = crate::wap::zip::MAX_TOTAL_SIZE as usize;
+    let mut out = Vec::new();
+    for file in crate::bus::launcher::package_files(drives) {
+        let path = format!("{}\\{file}", crate::bus::launcher::APPS_DIR);
+        let Ok(data) = drives.read_whole_file(&path, max) else { continue };
+        match crate::loader::vfs_package::PackageBackend::new(data).map(|p| p.manifest()) {
+            Ok(Ok(m)) => out.extend(m.services.iter().map(|d| svc::from_package(&path, &m.id, d))),
+            Ok(Err(e)) => log(&format!("{file}: {e}")),
+            Err(e) => log(&format!("{file}: not a package: {e}")),
+        }
+    }
+    out
 }
 
 /// One service a name (code review 2026-12-11): a host that tells case
@@ -302,16 +321,21 @@ impl Manager {
     fn start(&mut self, i: usize) {
         let now = Instant::now();
         let svc = self.units[i].svc.clone();
-        let host = self.drives.resolve_to_host_path(&svc.program).filter(|p| p.is_file());
+        // A package's service runs its package (`warpine X.WAP`, its program
+        // named in the environment), so it is confined as the package is
+        // (ADR-0186 decision 5).
+        let file = svc.package.as_deref().unwrap_or(&svc.program);
+        let host = self.drives.resolve_to_host_path(file).filter(|p| p.is_file());
         let Some(host) = host else {
-            self.log.line(&format!("{}: {} is not on drive C", svc.name, svc.program));
+            self.log.line(&format!("{}: {file} is not on drive C", svc.name));
             self.units[i].state = State::Failed;
             return;
         };
         let mut cmd = std::process::Command::new(&self.exe);
         cmd.arg(&host);
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
-        cmd.env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(svc.program.as_bytes()))
+        if svc.package.is_some() { cmd.env(crate::loader::inherit::PACKAGE_PROGRAM_ENV, &svc.program); }
+        cmd.env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(file.as_bytes()))
             .env(crate::loader::inherit::ARGS_ENV, crate::loader::inherit::escape(svc.arguments.as_bytes()))
             .env(crate::loader::npipe::PIPE_DIR_ENV, &self.session)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -578,6 +602,37 @@ fn states(m: &Manager) -> std::collections::HashMap<String, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A package installed in C:\\WARPINE\\APPS brings the services its
+    /// manifest declares (format 3, ADR-0186 decision 5): named under its
+    /// ID, run from its `.WAP`, their `after` its own; a package that is not
+    /// one is logged and skipped; gone with the file.
+    #[test]
+    fn installed_packages_bring_their_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("WARPINE/APPS");
+        std::fs::create_dir_all(&apps).unwrap();
+        let manifest = "[package]\nformat = \"3\"\nid = \"org.example.app\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n\
+            [service-sync]\nprogram = 'BIN\\SYNC.EXE'\nstart = \"session\"\nafter = [\"index\"]\n\
+            [service-index]\nprogram = \"IDX.EXE\"\n";
+        let files = vec![("WAP.TOML".to_string(), manifest.as_bytes().to_vec()), ("P.EXE".to_string(), b"LX".to_vec())];
+        std::fs::write(apps.join("APP.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        std::fs::write(apps.join("BAD.WAP"), b"not a package").unwrap();
+        let mut drives = crate::loader::vfs::DriveManager::with_drive_c(dir.path().to_path_buf());
+        drives.mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let mut logged = Vec::new();
+        let services = load_services(&mut drives, &mut |m| logged.push(m.to_string()));
+        let sync = services.iter().find(|s| s.name == "org.example.app:SYNC").expect("SYNC");
+        assert_eq!((sync.package.as_deref(), sync.program.as_str(), sync.start), (Some("C:\\WARPINE\\APPS\\APP.WAP"), "BIN\\SYNC.EXE", Start::Session));
+        assert_eq!(sync.after, ["org.example.app:INDEX"]);
+        assert!(has_session_services(&services));
+        let index = services.iter().position(|s| s.name == "org.example.app:INDEX").expect("INDEX");
+        let sync_at = services.iter().position(|s| s.name == "org.example.app:SYNC").unwrap();
+        assert_eq!(plan::start_order(&services, &[sync_at]).unwrap(), [index, sync_at], "its own `after` first");
+        assert!(logged.iter().any(|l| l.starts_with("BAD.WAP")), "{logged:?}");
+        std::fs::remove_file(apps.join("APP.WAP")).unwrap();
+        assert!(load_services(&mut drives, &mut |_| {}).iter().all(|s| s.package.is_none()), "gone with its file");
+    }
 
     /// Call arguments round-trip, and only the one shape is taken.
     #[test]

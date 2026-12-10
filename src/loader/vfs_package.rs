@@ -1018,7 +1018,7 @@ mod tests {
         assert!(mount_package(&mut dm, b"not a zip".to_vec(), None).unwrap_err().starts_with("not a package"));
         // A later format, or a key its own format does not name (ADR-0165
         // addendum): refused, so the program never runs.
-        let later = manifest.replace("format = \"1\"", "format = \"3\"");
+        let later = manifest.replace("format = \"1\"", "format = \"4\"");
         let later = pack(&[("WAP.TOML", later.as_bytes()), ("BIN/HELLO.EXE", b"MZ")]);
         assert!(mount_package(&mut dm, later, None).unwrap_err().contains("needs a newer Warpine"));
         let extra = manifest.replace("format = \"1\"", "format = \"1\"\nsandbox = \"off\"");
