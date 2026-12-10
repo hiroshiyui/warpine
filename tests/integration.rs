@@ -550,6 +550,17 @@ fn test_vio_in_utf8() {
     assert!(out.contains("漢字 UTF-8") && out.contains("→ é"), "the UTF-8 screen not shown:\n{out}");
 }
 
+/// vio_utf8_test keys (ADR-0184 step 3): typed UTF-8 reaches KbdCharIn as
+/// a key packet a byte — अ's lead byte 0xE0 not taken for an extended
+/// key's — and KbdStringIn's Backspace takes é back whole.
+#[test]
+fn test_kbd_in_utf8() {
+    let sample = "samples/vio_utf8_test/vio_utf8_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_with_input(sample, &["keys"], 20, &[("WARPINE_CODEPAGE", "1208")], "अ日é\x7fx\r".as_bytes());
+    assert!(out.contains("Passed: 3") && out.contains("Failed: 0"), "vio_utf8_test keys (exit {code}):\n{out}");
+}
+
 /// vio_utf8_test full-screen: 漢字 in Unifont's 16 × 16 glyphs over two
 /// cells each, then " UTF-8", in white on row 0; → é on row 1 — compared
 /// with `tests/golden/vio_utf8_screen.sig` (looked at).

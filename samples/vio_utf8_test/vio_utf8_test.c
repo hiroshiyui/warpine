@@ -14,11 +14,18 @@
  *  5. A screen (the picture the integration test checks): 漢字 UTF-8 by
  *     VioWrtCharStrAtt on row 0, → é by VioWrtTTY with a character's bytes
  *     split over two calls on row 1
+ *
+ * With the argument "keys" it reads the keyboard instead (ADR-0184 step 3),
+ * the test typing अ, then 日é, Backspace, x and Enter:
+ *  6. KbdCharIn gives अ's three bytes (E0 A4 85) as three key packets, the
+ *     first not taken for an extended key's 0xE0
+ *  7. KbdStringIn edits by character: Backspace takes é back whole
  */
 
 #define INCL_DOS
 #define INCL_DOSNLS
 #define INCL_VIO
+#define INCL_KBD
 #include <os2.h>
 #include <string.h>
 
@@ -51,7 +58,37 @@ static void check(const char *label, int pass, int *passed, int *failed) {
     else       { print(" FAILED\r\n"); (*failed)++; }
 }
 
-int main(void) {
+static int keys_test(void) {
+    int passed = 0, failed = 0;
+    static const BYTE a_dev[] = { 0xE0, 0xA4, 0x85 };
+    static const char ri_x[] = { (char)0xE6, (char)0x97, (char)0xA5, 'x' };
+    KBDKEYINFO key;
+    STRINGINBUF len;
+    char line[32];
+    int i, ok = 1;
+
+    print("=== UTF-8 keys ===\r\n");
+    print("Test 6: KbdCharIn\r\n");
+    for (i = 0; i < 3; i++) {
+        memset(&key, 0, sizeof(key));
+        if (KbdCharIn(&key, IO_WAIT, 0) != 0 || key.chChar != a_dev[i] || (key.fbStatus & 0x02) != 0) ok = 0;
+    }
+    check("a character's UTF-8 bytes come as key packets", ok, &passed, &failed);
+
+    print("Test 7: KbdStringIn\r\n");
+    memset(line, 0, sizeof(line));
+    len.cb = sizeof(line);
+    len.cchIn = 0;
+    check("KbdStringIn returns 0", KbdStringIn((PCH)line, &len, IO_WAIT, 0) == 0, &passed, &failed);
+    check("Backspace takes a whole character back",
+          len.cchIn == sizeof(ri_x) && memcmp(line, ri_x, sizeof(ri_x)) == 0, &passed, &failed);
+
+    print("\r\nPassed: "); print_num(passed); print("\r\n");
+    print("Failed: "); print_num(failed); print("\r\n");
+    return failed;
+}
+
+int main(int argc, char **argv) {
     int passed = 0, failed = 0;
     APIRET rc;
     ULONG cpList[4];
@@ -68,6 +105,10 @@ int main(void) {
     USHORT cb_cells;
     APIRET wrt_rc, read_rc, cell_wrt_rc, cell_read_rc;
     int col;
+
+    if (argc > 1 && strcmp(argv[1], "keys") == 0) {
+        DosExit(EXIT_PROCESS, keys_test() > 0 ? 1 : 0);
+    }
 
     /* Do the screen work first: DosWrite to the screen scrolls it. */
     VioScrollUp(0, 0, 0xFFFF, 0xFFFF, 0xFFFF, blank, 0);

@@ -1326,7 +1326,7 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
     if ctrl  { state |= KBDSTF_CONTROL; }
     if alt   { state |= KBDSTF_ALT; }
     // A key reassigned by `ESC[…p` types its string instead.
-    let key = if ch == 0 || ch == 0xE0 { AnsiKey::Ext(scan) } else { AnsiKey::Char(ch) };
+    let key = if crate::loader::kbd_line::is_extended(ch, scan) { AnsiKey::Ext(scan) } else { AnsiKey::Char(ch) };
     let string = shared.console_mgr.lock_or_recover().key_map.get(&key).cloned();
     {
         let mut queue = shared.kbd_queue.lock_or_recover();

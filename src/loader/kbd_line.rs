@@ -57,12 +57,17 @@ const SCAN_INS: u8 = 0x52;
 const SCAN_DEL: u8 = 0x53;
 const ESC: u8 = 0x1B;
 
+/// Whether a key's character and scan code are an extended key: 0x00, or
+/// 0xE0 with a scan code. 0xE0 with scan code 0 is a character byte — a
+/// UTF-8 or DBCS lead byte typed as text, or CP437's α typed by its code.
+pub fn is_extended(ch: u8, scan: u8) -> bool { ch == 0 || (ch == 0xE0 && scan != 0) }
+
 /// An SDL window's key (`KbdKeyInfo`'s character and scan code) as
 /// `KbdStringIn` reads it: in ASCII mode the editing keys, other extended
 /// keys dropped (`None`); in binary mode every key, extended ones as their
 /// two bytes.
 pub fn sdl_key(ch: u8, scan: u8, binary: bool) -> Option<KeyIn> {
-    let extended = ch == 0 || ch == 0xE0;
+    let extended = is_extended(ch, scan);
     if binary {
         return Some(if extended { KeyIn::Ext(ch, scan) } else { KeyIn::Byte(ch) });
     }
@@ -77,7 +82,26 @@ pub fn sdl_key(ch: u8, scan: u8, binary: bool) -> Option<KeyIn> {
     }
 }
 
+/// The bytes of a UTF-8 sequence its first byte `b` starts (1 for ASCII
+/// and for a byte that starts none).
+fn utf8_len(b: u8) -> usize {
+    match b {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    }
+}
+
+fn is_continuation(b: u8) -> bool { (0x80..=0xBF).contains(&b) }
+
 /// A line being typed in ASCII mode.
+///
+/// In UTF-8 (codepage 1208, ADR-0184) it works by character: a character's
+/// bytes go in whole or not at all (one that does not fit is dropped),
+/// Backspace takes a whole character back and the template is copied and
+/// skipped a character at a time; echoes rub out as many cells as the
+/// character took.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineEditor {
     pub line: Vec<u8>,
@@ -87,63 +111,132 @@ pub struct LineEditor {
     max: usize,
     /// Ins: typed characters are inserted before the template's next one.
     inserting: bool,
-    /// Per byte of `line`: whether it moved the template position.
-    advanced: Vec<bool>,
+    /// Per byte of `line`: how far it moved the template position.
+    advanced: Vec<usize>,
+    /// Characters are UTF-8.
+    utf8: bool,
+    /// UTF-8: continuation bytes still to drop of a character that did not fit.
+    dropping: usize,
 }
 
 impl LineEditor {
     pub fn new(template: Vec<u8>, max: usize) -> Self {
-        LineEditor { line: Vec::new(), template, pos: 0, max, inserting: false, advanced: Vec::new() }
+        LineEditor { line: Vec::new(), template, pos: 0, max, inserting: false, advanced: Vec::new(), utf8: false, dropping: 0 }
+    }
+
+    /// Characters in UTF-8 (`on`) instead of a byte each.
+    pub fn utf8(mut self, on: bool) -> Self {
+        self.utf8 = on;
+        self
     }
 
     pub fn full(&self) -> bool { self.line.len() >= self.max }
 
-    /// Appends `b`; `advance`: the template position moves with it.
-    fn push(&mut self, b: u8, advance: bool, echo: &mut Vec<u8>) {
+    /// The bytes of the template's character at `pos`.
+    fn template_char_len(&self) -> usize {
+        let Some(&b) = self.template.get(self.pos) else { return 0 };
+        if !self.utf8 { return 1; }
+        let n = utf8_len(b);
+        let whole = self.template[self.pos..].iter().take(n).skip(1).take_while(|&&c| is_continuation(c)).count() + 1;
+        whole.min(n)
+    }
+
+    /// Appends `b`, moving the template position by `advance`.
+    fn push(&mut self, b: u8, advance: usize, echo: &mut Vec<u8>) {
         if self.full() { return; }
         self.line.push(b);
         self.advanced.push(advance);
-        if advance { self.pos += 1; }
+        self.pos += advance;
         echo.push(b);
     }
 
     /// A character typed; what to echo.
     pub fn char(&mut self, b: u8) -> Vec<u8> {
         let mut echo = Vec::new();
-        self.push(b, !self.inserting, &mut echo);
+        if self.utf8 {
+            if is_continuation(b) {
+                if self.dropping > 0 {
+                    self.dropping -= 1;
+                } else {
+                    self.push(b, 0, &mut echo);
+                }
+                return echo;
+            }
+            self.dropping = 0;
+            let n = utf8_len(b);
+            if self.line.len() + n > self.max {
+                self.dropping = n - 1;
+                return echo;
+            }
+        }
+        let advance = if self.inserting { 0 } else { self.template_char_len().max(1) };
+        self.push(b, advance, &mut echo);
+        echo
+    }
+
+    /// The cells the last character of the line takes on the screen.
+    fn last_char_cells(&self, bytes: &[u8]) -> usize {
+        if !self.utf8 { return 1; }
+        std::str::from_utf8(bytes).ok().and_then(|s| s.chars().next())
+            .map_or(1, super::vio_utf8::char_cells)
+    }
+
+    /// Echo that rubs out `cells` cells.
+    fn rub_out(cells: usize) -> Vec<u8> {
+        let mut echo = Vec::new();
+        echo.extend(std::iter::repeat_n(0x08, cells));
+        echo.extend(std::iter::repeat_n(b' ', cells));
+        echo.extend(std::iter::repeat_n(0x08, cells));
         echo
     }
 
     /// Backspace; what to echo.
     pub fn backspace(&mut self) -> Vec<u8> {
-        if self.line.pop().is_none() { return Vec::new(); }
-        if self.advanced.pop().unwrap_or(true) { self.pos = self.pos.saturating_sub(1); }
-        b"\x08 \x08".to_vec()
+        if self.line.is_empty() { return Vec::new(); }
+        let mut n = 1;
+        if self.utf8 {
+            while n < self.line.len() && n < 4 && is_continuation(self.line[self.line.len() - n]) { n += 1; }
+        }
+        let start = self.line.len() - n;
+        let cells = self.last_char_cells(&self.line[start..]);
+        self.line.truncate(start);
+        let back: usize = self.advanced.drain(start..).sum();
+        self.pos = self.pos.saturating_sub(back);
+        Self::rub_out(cells)
+    }
+
+    /// Copy the template's next character; false at its end or when the
+    /// character does not fit.
+    fn copy_one(&mut self, echo: &mut Vec<u8>) -> bool {
+        let n = self.template_char_len();
+        if n == 0 || self.line.len() + n > self.max { return false; }
+        let bytes = self.template[self.pos..self.pos + n].to_vec();
+        for (i, b) in bytes.into_iter().enumerate() {
+            self.push(b, if i == 0 { n } else { 0 }, echo);
+        }
+        true
     }
 
     /// An editing key; what to echo.
     pub fn edit(&mut self, key: EditKey) -> Vec<u8> {
         let mut echo = Vec::new();
         match key {
-            EditKey::CopyOne => {
-                if let Some(&b) = self.template.get(self.pos) { self.push(b, true, &mut echo); }
-            }
-            EditKey::CopyRest => {
-                while let Some(&b) = self.template.get(self.pos) {
-                    if self.full() { break; }
-                    self.push(b, true, &mut echo);
-                }
-            }
-            EditKey::Skip => {
-                if self.pos < self.template.len() { self.pos += 1; }
-            }
+            EditKey::CopyOne => { self.copy_one(&mut echo); }
+            EditKey::CopyRest => while self.copy_one(&mut echo) {},
+            EditKey::Skip => self.pos += self.template_char_len(),
             EditKey::Insert => self.inserting = !self.inserting,
             EditKey::Cancel => {
-                for _ in 0..self.line.len() { echo.extend_from_slice(b"\x08 \x08"); }
+                let cells = if self.utf8 {
+                    String::from_utf8_lossy(&self.line).chars().map(super::vio_utf8::char_cells).sum()
+                } else {
+                    self.line.len()
+                };
+                for _ in 0..cells { echo.extend_from_slice(b"\x08 \x08"); }
                 self.line.clear();
                 self.advanced.clear();
                 self.pos = 0;
                 self.inserting = false;
+                self.dropping = 0;
             }
         }
         echo
@@ -197,6 +290,36 @@ mod tests {
         e.edit(EditKey::CopyRest);
         assert_eq!(e.line, b"abcd");
         assert!(e.full());
+    }
+
+    #[test]
+    fn utf8_lines_are_edited_by_character() {
+        let mut e = LineEditor::new("é日x".as_bytes().to_vec(), 40).utf8(true);
+        assert_eq!(e.edit(EditKey::CopyOne), "é".as_bytes(), "a whole character");
+        for &b in "本".as_bytes() { e.char(b); }
+        assert_eq!(e.line, "é本".as_bytes());
+        assert_eq!(e.edit(EditKey::CopyOne), b"x", "typing 本 took 日's place");
+        assert_eq!(e.backspace(), b"\x08 \x08");
+        assert_eq!(e.backspace(), b"\x08\x08  \x08\x08", "a wide character rubs out two cells");
+        assert_eq!(e.line, "é".as_bytes());
+        assert_eq!(e.edit(EditKey::CopyRest), "日x".as_bytes(), "the template position went back with it");
+        assert_eq!(e.edit(EditKey::Cancel).len(), 4 * 3, "é, 日 (two cells) and x");
+        // A character that does not fit is dropped whole.
+        let mut e = LineEditor::new(Vec::new(), 3).utf8(true);
+        e.char(b'a');
+        for &b in "日".as_bytes() { e.char(b); }
+        assert_eq!(e.line, b"a");
+        for &b in "é".as_bytes() { e.char(b); }
+        assert_eq!(e.line, "aé".as_bytes());
+        assert!(e.full());
+    }
+
+    #[test]
+    fn e0_is_an_extended_key_only_with_a_scan_code() {
+        assert!(is_extended(0xE0, SCAN_RIGHT) && is_extended(0, 0));
+        assert!(!is_extended(0xE0, 0), "a UTF-8 or DBCS lead byte, or CP437's α");
+        assert_eq!(sdl_key(0xE0, 0, false), Some(KeyIn::Byte(0xE0)));
+        assert_eq!(sdl_key(0xE0, 0, true), Some(KeyIn::Byte(0xE0)));
     }
 
     #[test]

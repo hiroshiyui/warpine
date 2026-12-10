@@ -59,8 +59,9 @@ pub struct Key {
 }
 
 impl Key {
-    /// An extended key (character 0x00 or 0xE0).
-    pub fn is_ext(&self) -> bool { self.ch == 0 || self.ch == 0xE0 }
+    /// An extended key (character 0x00, or 0xE0 with a scan code:
+    /// `kbd_line::is_extended`).
+    pub fn is_ext(&self) -> bool { super::kbd_line::is_extended(self.ch, self.scan) }
 }
 
 /// The scan code of a character key (the US layout's make code).

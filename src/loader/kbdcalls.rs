@@ -579,7 +579,8 @@ impl super::Loader {
         let template = if binary || template_len == 0 { Vec::new() } else {
             self.guest_read_bytes(p_buf, template_len).unwrap_or_default()
         };
-        let mut line = LineEditor::new(template, max_len);
+        let utf8 = self.shared.active_codepage.load(Ordering::Relaxed) == super::codepage::CP_UTF8;
+        let mut line = LineEditor::new(template, max_len).utf8(utf8);
         let show = |bytes: &[u8]| {
             if echo && !bytes.is_empty() {
                 let cp = self.shared.active_codepage.load(Ordering::Relaxed);
@@ -729,6 +730,38 @@ mod tests {
         assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
         assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
         assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"dir!");
+    }
+
+    /// In UTF-8 (ADR-0184 step 3) an SDL window's composed text comes as
+    /// its UTF-8 bytes, a key packet each, 0xE0 with scan code 0 a
+    /// character byte; KbdStringIn takes a whole character back with
+    /// Backspace.
+    #[test]
+    fn utf8_text_comes_as_key_packets_and_lines_edit_by_character() {
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        loader.shared.active_codepage.store(super::super::codepage::CP_UTF8, Ordering::Relaxed);
+        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
+        crate::gui::text_renderer::kbd_text_input(&loader.shared, "अ");
+        let key = 0x0020_2000u32;
+        for b in [0xE0u8, 0xA4, 0x85] {
+            assert_eq!(loader.kbd_char_in(key, 0, 0), 0);
+            assert_eq!(loader.guest_read::<u8>(key), Some(b));
+            assert_eq!(loader.guest_read::<u8>(key.wrapping_add(2)), Some(0x40), "a character, not an extended key");
+        }
+        let (buf, sib) = (0x0020_0000u32, 0x0020_1000u32);
+        loader.guest_write::<u16>(sib, 40).unwrap();
+        loader.guest_write::<u16>(sib.wrapping_add(2), 0).unwrap();
+        crate::gui::text_renderer::kbd_text_input(&loader.shared, "日é");
+        {
+            let mut q = loader.shared.kbd_queue.lock().unwrap();
+            q.push_back(KbdKeyInfo { ch: 0x08, scan: 0x0E, state: 0 });
+            q.push_back(KbdKeyInfo { ch: b'x', scan: 0x2D, state: 0 });
+            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0 });
+        }
+        assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
+        assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
+        assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), "日x".as_bytes());
     }
 
     /// A thread waiting in KbdCharIn returns as soon as the process ends:
