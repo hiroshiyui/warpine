@@ -8,12 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Programs built with Open Watcom's own TCP/IP headers can use sockets** (ADR-0181): those headers are BSD 4.4's, a `sin_len` byte before an 8-bit `sin_family`, and Warpine read `{16, 2}` as family 0x0210 and refused every address. Both layouts are read now, and addresses come back in the program's own (`samples/socket44_test`).
+
 - The registry's argument counts of `DosSetFileMode`, `DosOpen` and `DosAllocMem` were one short, so the API trace dropped their last argument; found when WE programs began taking their argument counts from the prototypes, and held to the headers by a test since.
 - The full-screen console (`WARPINE_VIO=fullscreen`) is drawn in IBM Plex Mono at the display's size, as ADR-0178 meant: on a real display its fill scale was read from SDL's render output, which is the whole-multiple presentation's rectangle, so it stayed in Unifont at 2× (ADR-0178 addendum).
 - An idle full-screen console no longer takes 19% of a CPU: it drew and presented its whole screen about 125 times a second. It now looks at the screen on the VIO window's beat and draws only what changed (6 ms of CPU a second in Plex Mono; ADR-0052 addendum, measured on a real display with the idle VIO window and PM program).
 
 ### Added
 
+- **IPv6 sockets for 32-bit programs, and the resolver over IPv6** (ADR-0181, the shared core): `AF_INET6` (24) sockets and `sockaddr_in6` addresses in SO32DLL's calls, translated to the host's; IPv6 name servers used, a hosts file's IPv6 entries kept, every address of a name asked of the host; `T_AAAA` in `<resolv.h>`. One module, `sockaddr.rs`, converts every address, fuzzed through the `resolver` target.
 - `warpine --gdb` with a WE program says that no debugger is available for 64-bit programs yet, where it was ignored; ADR-0180's addendum plans the stub's x86-64 target and `lx-link`'s ELF64 debug companion.
 - **Exit lists for WE programs** (ADR-0180 addendum): `DosExitList` adds a WE program's routines, and its `DosExit(EXIT_PROCESS)` runs them on thread 1 as for a 32-bit program, each called with the termination code in RDI.
 - **Threads for WE programs** (ADR-0180 addendum): `DosCreateThread` starts a WE thread in long mode, with its own paging block, 64-bit TIB and growing stack, and its parameter in RDI. `samples/we_hello` runs one and waits for it.

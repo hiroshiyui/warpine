@@ -687,7 +687,7 @@ impl super::Loader {
             data.extend_from_slice(&part);
         }
         let addr = if w(MSGHDR_NAME) != 0 && w(MSGHDR_NAMELEN) > 0 {
-            match self.sockaddr_in_for(w(MSGHDR_NAME), w(MSGHDR_NAMELEN)) {
+            match self.sockaddr_for(w(MSGHDR_NAME), w(MSGHDR_NAMELEN)) {
                 Ok(a) => Some(a),
                 Err(e) => return self.socket_failure(e),
             }

@@ -8,7 +8,9 @@
 //! the header checked), 1 a hosts file (with all its names, looked up), 2 a
 //! networks file, 3 `resolv.conf`, 4 a name or address string (packed and
 //! expanded back, parsed and printed back), 5 a services file, 6 a protocols
-//! file (`%ETC%\PROTOCOL`), 7 a resolver file (`%ETC%\RESOLV2`).
+//! file (`%ETC%\PROTOCOL`), 7 a resolver file (`%ETC%\RESOLV2`), 8 a
+//! guest's socket address (src/loader/sockaddr.rs, ADR-0181: the length
+//! the program gave in the next byte).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -21,6 +23,8 @@ mod loader {
     pub mod inet_names;
     #[allow(dead_code)]
     pub mod resolver;
+    #[allow(dead_code)]
+    pub mod sockaddr;
 }
 
 use loader::inet_names::*;
@@ -103,6 +107,17 @@ fuzz_target!(|data: &[u8]| {
         7 => {
             let (servers, search) = resolver_of(rest);
             assert!(servers.len() <= 3 && search.len() <= 6 && servers.iter().all(|s| s.port() == 53));
+        }
+        8 if !rest.is_empty() => {
+            use loader::sockaddr::*;
+            let len = u32::from(rest[0]);
+            let bytes = &rest[1..rest.len().min(1 + read_len(len))];
+            if let Ok((host, layout)) = from_guest(bytes, len) {
+                assert!(host.len() == SOCKADDR_IN_LEN || host.len() == SOCKADDR_IN6_LEN);
+                let back = to_guest(&host, layout);
+                assert_eq!(from_guest(&back, back.len() as u32), Ok((host.clone(), layout)), "round trip");
+                assert_eq!(to_socket_addr(&host).map(|a| from_socket_addr(&a)), Some(host));
+            }
         }
         _ => {}
     }

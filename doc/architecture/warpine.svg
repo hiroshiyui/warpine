@@ -265,18 +265,18 @@
 <!-- net_mm -->
 <g id="node12" class="node">
 <title>net_mm</title>
-<path fill="#bbdefb" stroke="black" d="M1728.8,-308.29C1728.8,-308.29 1527.2,-308.29 1527.2,-308.29 1521.2,-308.29 1515.2,-302.29 1515.2,-296.29 1515.2,-296.29 1515.2,-262.77 1515.2,-262.77 1515.2,-256.77 1521.2,-250.77 1527.2,-250.77 1527.2,-250.77 1728.8,-250.77 1728.8,-250.77 1734.8,-250.77 1740.8,-256.77 1740.8,-262.77 1740.8,-262.77 1740.8,-296.29 1740.8,-296.29 1740.8,-302.29 1734.8,-308.29 1728.8,-308.29"/>
-<text xml:space="preserve" text-anchor="start" x="1534.25" y="-293.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Sockets and multimedia: SO32DLL /</text>
-<text xml:space="preserve" text-anchor="start" x="1575.12" y="-282.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">TCP32DLL, MMPM/2</text>
-<text xml:space="preserve" text-anchor="start" x="1530.5" y="-273.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/tcpip.rs, loader/tcpip_icmp.rs, loader/tcpip_util.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1526" y="-265.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/inet_names.rs, loader/resolver.rs, loader/mmpm.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1558.62" y="-257.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/mmpm_errtext.rs, loader/wav.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1729.17,-308.29C1729.17,-308.29 1520.83,-308.29 1520.83,-308.29 1514.83,-308.29 1508.83,-302.29 1508.83,-296.29 1508.83,-296.29 1508.83,-262.77 1508.83,-262.77 1508.83,-256.77 1514.83,-250.77 1520.83,-250.77 1520.83,-250.77 1729.17,-250.77 1729.17,-250.77 1735.17,-250.77 1741.17,-256.77 1741.17,-262.77 1741.17,-262.77 1741.17,-296.29 1741.17,-296.29 1741.17,-302.29 1735.17,-308.29 1729.17,-308.29"/>
+<text xml:space="preserve" text-anchor="start" x="1531.25" y="-293.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Sockets and multimedia: SO32DLL /</text>
+<text xml:space="preserve" text-anchor="start" x="1572.12" y="-282.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">TCP32DLL, MMPM/2</text>
+<text xml:space="preserve" text-anchor="start" x="1527.5" y="-273.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/tcpip.rs, loader/tcpip_icmp.rs, loader/tcpip_util.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1519.62" y="-265.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/sockaddr.rs, loader/inet_names.rs, loader/resolver.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1524.12" y="-257.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/mmpm.rs, loader/mmpm_errtext.rs, loader/wav.rs</text>
 </g>
 <!-- dispatch&#45;&gt;net_mm -->
 <g id="edge15" class="edge">
 <title>dispatch&#45;&gt;net_mm</title>
-<path fill="none" stroke="#455a64" d="M1551.57,-1871.41C1703.59,-1860.91 1942.79,-1839.69 1970,-1808.74 1983,-1793.95 1983.2,-1468.83 1970,-1454.22 1943.5,-1424.88 1819.91,-1465.18 1793,-1436.22 1738.89,-1377.99 1788,-1336.93 1788,-1257.44 1788,-1257.44 1788,-1257.44 1788,-476.82 1788,-407.99 1728.16,-349.93 1681.67,-315.21"/>
-<polygon fill="#455a64" stroke="#455a64" points="1683.94,-312.54 1673.79,-309.48 1679.81,-318.19 1683.94,-312.54"/>
+<path fill="none" stroke="#455a64" d="M1551.57,-1871.41C1703.59,-1860.91 1942.79,-1839.69 1970,-1808.74 1983,-1793.95 1983.2,-1468.83 1970,-1454.22 1943.5,-1424.88 1819.91,-1465.18 1793,-1436.22 1738.89,-1377.99 1788,-1336.93 1788,-1257.44 1788,-1257.44 1788,-1257.44 1788,-476.82 1788,-407.68 1727.4,-349.87 1680.1,-315.29"/>
+<polygon fill="#455a64" stroke="#455a64" points="1682.24,-312.52 1672.07,-309.57 1678.18,-318.22 1682.24,-312.52"/>
 </g>
 <!-- textmode -->
 <g id="node13" class="node">
@@ -475,7 +475,7 @@
 <!-- net_mm&#45;&gt;sdl -->
 <g id="edge26" class="edge">
 <title>net_mm&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M1716.93,-250.36C1729.34,-246.67 1741.96,-243.04 1754,-239.77 1807.32,-225.31 1828.38,-240.92 1875,-211.27 1907.88,-190.36 1933.81,-152.99 1949.01,-127.09"/>
+<path fill="none" stroke="#455a64" d="M1716.42,-250.32C1729.01,-246.65 1741.8,-243.04 1754,-239.77 1807.37,-225.48 1828.38,-240.92 1875,-211.27 1907.88,-190.36 1933.81,-152.99 1949.01,-127.09"/>
 <polygon fill="#455a64" stroke="#455a64" points="1952.03,-128.85 1953.92,-118.42 1945.94,-125.39 1952.03,-128.85"/>
 <text xml:space="preserve" text-anchor="middle" x="1870.85" y="-221.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">audio</text>
 </g>
@@ -490,8 +490,8 @@
 <!-- net_mm&#45;&gt;network -->
 <g id="edge25" class="edge">
 <title>net_mm&#45;&gt;network</title>
-<path fill="none" stroke="#455a64" d="M1654.11,-250.32C1665.02,-238.38 1677.75,-224.26 1689,-211.27 1714.22,-182.14 1742.29,-147.92 1760.93,-124.94"/>
-<polygon fill="#455a64" stroke="#455a64" points="1763.54,-127.27 1767.11,-117.3 1758.1,-122.87 1763.54,-127.27"/>
+<path fill="none" stroke="#455a64" d="M1652.54,-250.47C1664.01,-238.56 1677.34,-224.41 1689,-211.27 1714.57,-182.44 1742.57,-148.17 1761.1,-125.09"/>
+<polygon fill="#455a64" stroke="#455a64" points="1763.73,-127.41 1767.24,-117.41 1758.26,-123.03 1763.73,-127.41"/>
 </g>
 <!-- textdisplay -->
 <g id="node21" class="node">
@@ -627,8 +627,8 @@
 <!-- desktop&#45;&gt;sdl -->
 <g id="edge33" class="edge">
 <title>desktop&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M1196.02,-840.81C1194.4,-817.41 1193,-790.11 1193,-765.36 1193,-765.36 1193,-765.36 1193,-278.53 1193,-209.1 1433.92,-246.73 1503,-239.77 1523.62,-237.69 1856.7,-221.01 1875,-211.27 1909.74,-192.78 1935.51,-154.25 1950.14,-127.46"/>
-<polygon fill="#455a64" stroke="#455a64" points="1953.12,-129.31 1954.67,-118.83 1946.92,-126.06 1953.12,-129.31"/>
+<path fill="none" stroke="#455a64" d="M1196.02,-840.81C1194.4,-817.41 1193,-790.11 1193,-765.36 1193,-765.36 1193,-765.36 1193,-278.53 1193,-210.65 1428.46,-246.62 1496,-239.77 1517.01,-237.64 1856.35,-221.18 1875,-211.27 1909.76,-192.81 1935.52,-154.27 1950.14,-127.47"/>
+<polygon fill="#455a64" stroke="#455a64" points="1953.13,-129.32 1954.67,-118.84 1946.93,-126.07 1953.13,-129.32"/>
 </g>
 <!-- deskserver -->
 <g id="node24" class="node">

@@ -14,9 +14,10 @@
 // collide with `HandleManager` (which starts at PIPE_HANDLE_BASE = 0x1000).
 //
 // # sockaddr layout
-// OS/2's `sockaddr_in` is binary-identical to Linux's (both follow POSIX):
-//   `sa_family(u16) + sin_port(u16, network order) + sin_addr(u32) + sin_zero(8)`
-// We read the raw bytes from guest memory and pass them directly to the host.
+// Guest addresses (`sockaddr_in`, and `sockaddr_in6` with `AF_INET6` = 24)
+// come in BSD 4.3's layout (a 16-bit family) or BSD 4.4's (`sa_len`, an
+// 8-bit family, Open Watcom's headers); `sockaddr.rs` converts them to the
+// host's and back in the process's layout (ADR-0181).
 //
 // # select() fd_set translation
 // The OS/2 TCP/IP `fd_set` is a count and an array of socket numbers (Open
@@ -268,6 +269,9 @@ pub struct SocketManager {
     /// Handles whose raw ICMP socket is a Linux ping socket
     /// (`tcpip_icmp.rs`, ADR-0152).
     pub ping: HashMap<u32, super::tcpip_icmp::PingSocket>,
+    /// The layout of the process's socket addresses, from its first
+    /// sockaddr (`sockaddr.rs`, ADR-0181); BSD 4.3 until one comes.
+    pub layout: Option<super::sockaddr::Layout>,
     /// Descriptors `so_cancel` was called for: the next wait on one (a
     /// blocked call, or `select` / `os2_select` holding it) ends with
     /// `SOCEINTR` and clears it.
@@ -299,6 +303,7 @@ impl SocketManager {
             networks: None,
             net_cursor: 0,
             ping: HashMap::new(),
+            layout: None,
             cancelled: std::collections::HashSet::new(),
             unlisted: std::collections::HashSet::new(),
         }
@@ -390,41 +395,25 @@ pub fn reverse_name(ip: [u8; 4]) -> Option<String> {
     Some(name.to_string_lossy().into_owned())
 }
 
-/// Convert a Linux `errno` value to the corresponding OS/2 SOCE* code.
-///
-/// Many low values (≤ 34) are identical between Linux and OS/2.  The BSD
-/// `AF_INET`, the only address family guests get, and the size of its
-/// `sockaddr_in` (OS/2's is laid out as Linux's: family, port, address,
-/// eight bytes of zero).
-pub const AF_INET: u32 = 2;
-pub const SOCKADDR_IN_LEN: usize = 16;
+pub use super::sockaddr::{GUEST_AF_INET as AF_INET, SOCKADDR_IN_LEN};
 
-/// Whether a guest may open a socket of `domain` and `sock_type`: only
-/// Internet sockets (`AF_INET`) of type stream, datagram or raw, without
-/// Linux's flag bits. Unix-domain sockets would reach the host's own
-/// (D-Bus, X11, Warpine's desktop and pipe sockets) and create files
-/// outside the drives; netlink and the rest are the host's business.
-pub fn check_socket_kind(domain: u32, sock_type: u32) -> Result<(), i32> {
-    if domain != AF_INET { return Err(SOCE_AFNOSUPPORT); }
+/// Whether a guest may open a socket of `domain` and `sock_type`, and the
+/// host's domain: only Internet sockets (`AF_INET`, `AF_INET6` = 24, ADR-0181)
+/// of type stream, datagram or raw, without Linux's flag bits. Unix-domain
+/// sockets would reach the host's own (D-Bus, X11, Warpine's desktop and
+/// pipe sockets) and create files outside the drives; netlink and the rest
+/// are the host's business.
+pub fn check_socket_kind(domain: u32, sock_type: u32) -> Result<i32, i32> {
+    let host = super::sockaddr::host_family(domain).ok_or(SOCE_AFNOSUPPORT)?;
     match sock_type {
-        1..=3 => Ok(()), // SOCK_STREAM, SOCK_DGRAM, SOCK_RAW
+        1..=3 => Ok(host), // SOCK_STREAM, SOCK_DGRAM, SOCK_RAW
         _ => Err(SOCE_SOCKTNOSUPPORT),
     }
 }
 
-/// Whether `bytes` (a `sockaddr_in`) names an `AF_INET` address.
-pub fn check_sockaddr_in(bytes: &[u8]) -> Result<(), i32> {
-    let family = bytes.get(..2).map_or(0, |f| u16::from_le_bytes([f[0], f[1]]));
-    if bytes.len() != SOCKADDR_IN_LEN || u32::from(family) != AF_INET { return Err(SOCE_AFNOSUPPORT); }
-    Ok(())
-}
-
-/// The port a `sockaddr_in` names (`sin_port`, network byte order at
-/// offset 2), 0 for any.
-pub fn bound_port(bytes: &[u8]) -> u16 {
-    bytes.get(2..4).map_or(0, |p| u16::from_be_bytes([p[0], p[1]]))
-}
-
+/// Convert a Linux `errno` value to the corresponding OS/2 SOCE* code.
+///
+/// Many low values (≤ 34) are identical between Linux and OS/2.  The BSD
 /// extension codes (EWOULDBLOCK and above) diverge and must be remapped.
 pub fn errno_to_soce(errno: i32) -> i32 {
     match errno {
@@ -486,6 +475,14 @@ pub(crate) fn close_socket(fd: Arc<OwnedFd>) -> Result<(), i32> {
 }
 
 /// Read the last Linux errno (after a failed syscall).
+/// The first `len` bytes of a host `sockaddr_storage` the kernel filled.
+fn storage_bytes(storage: &libc::sockaddr_storage, len: libc::socklen_t) -> &[u8] {
+    let len = (len as usize).min(std::mem::size_of::<libc::sockaddr_storage>());
+    // SAFETY: `storage` is a live, initialised sockaddr_storage of at least
+    // `len` bytes (bounded above).
+    unsafe { std::slice::from_raw_parts(storage as *const _ as *const u8, len) }
+}
+
 fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(SOCE_INVAL)
 }
@@ -569,18 +566,22 @@ impl super::Loader {
         // Internet sockets only: a guest must not reach the host's Unix
         // sockets (D-Bus, X11, Warpine's own desktop and pipe sockets) or
         // netlink, nor pass Linux socket flags.
-        if let Err(e) = check_socket_kind(domain, sock_type) {
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
-            return SOCK_ERROR;
-        }
+        let host_domain = match check_socket_kind(domain, sock_type) {
+            Ok(d) => d,
+            Err(e) => {
+                self.shared.socket_mgr.lock_or_recover().set_errno(e);
+                return SOCK_ERROR;
+            }
+        };
         // SAFETY: domain/type/protocol are valid i32 values passed from guest args.
         // Close-on-exec: a child process (DosExecPgm) must not keep the
         // socket open.
-        let fd = unsafe { libc::socket(domain as i32, sock_type as i32 | libc::SOCK_CLOEXEC, protocol as i32) };
+        let fd = unsafe { libc::socket(host_domain, sock_type as i32 | libc::SOCK_CLOEXEC, protocol as i32) };
         // A raw ICMP socket the kernel refuses (no CAP_NET_RAW): a ping
         // socket stands for it (tcpip_icmp.rs, ADR-0152).
         let refused = fd < 0 && matches!(last_errno(), libc::EPERM | libc::EACCES);
-        if refused && sock_type == libc::SOCK_RAW as u32 && protocol == super::tcpip_icmp::IPPROTO_ICMP
+        if refused && host_domain == libc::AF_INET && sock_type == libc::SOCK_RAW as u32
+            && protocol == super::tcpip_icmp::IPPROTO_ICMP
             && let Ok(fd) = super::tcpip_icmp::open_ping_socket() {
             let mut mgr = self.shared.socket_mgr.lock_or_recover();
             mgr.clear_errno();
@@ -663,20 +664,43 @@ impl super::Loader {
         self.shared.socket_mgr.lock_or_recover().set_listed(s, remove) as u32
     }
 
-    /// [`Self::read_sockaddr_in`] for `tcpip_util.rs` (`sendmsg`).
-    pub(crate) fn sockaddr_in_for(&self, ptr: u32, len: u32) -> Result<Vec<u8>, i32> {
-        self.read_sockaddr_in(ptr, len)
+    /// [`Self::read_sockaddr`] for `tcpip_util.rs` (`sendmsg`).
+    pub(crate) fn sockaddr_for(&self, ptr: u32, len: u32) -> Result<Vec<u8>, i32> {
+        self.read_sockaddr(ptr, len)
     }
 
-    /// Read a `sockaddr_in` of `len` bytes at guest `ptr` for `bind`,
-    /// `connect` or `sendto`: exactly `SOCKADDR_IN_LEN` bytes of an
-    /// `AF_INET` address (see [`check_sockaddr_in`]).
-    fn read_sockaddr_in(&self, ptr: u32, len: u32) -> Result<Vec<u8>, i32> {
-        if (len as usize) < SOCKADDR_IN_LEN { return Err(SOCE_INVAL); }
-        let bytes = self.read_guest_bytes(ptr, SOCKADDR_IN_LEN);
-        if bytes.len() < SOCKADDR_IN_LEN { return Err(SOCE_FAULT); }
-        check_sockaddr_in(&bytes)?;
-        Ok(bytes)
+    /// Read a guest sockaddr of `len` bytes at `ptr` for `bind`, `connect`
+    /// or `sendto` as the host's (`sockaddr.rs`: `AF_INET` or `AF_INET6`,
+    /// in either layout); the process's first one sets the layout its
+    /// addresses are written back in (ADR-0181).
+    fn read_sockaddr(&self, ptr: u32, len: u32) -> Result<Vec<u8>, i32> {
+        let want = super::sockaddr::read_len(len);
+        let bytes = self.read_guest_bytes(ptr, want);
+        if bytes.len() < want { return Err(SOCE_FAULT); }
+        let (host, layout) = super::sockaddr::from_guest(&bytes, len)?;
+        self.shared.socket_mgr.lock_or_recover().layout.get_or_insert(layout);
+        Ok(host)
+    }
+
+    /// The layout this process's socket addresses are written in: its first
+    /// sockaddr's, else BSD 4.3 (Warpine's SDK).
+    pub(crate) fn sockaddr_layout(&self) -> super::sockaddr::Layout {
+        self.shared.socket_mgr.lock_or_recover().layout.unwrap_or_default()
+    }
+
+    /// A host sockaddr as the guest's, in the process's layout.
+    pub(crate) fn guest_sockaddr(&self, host: &[u8]) -> Vec<u8> {
+        super::sockaddr::to_guest(host, self.sockaddr_layout())
+    }
+
+    /// Write host sockaddr `host` to the guest's `name_ptr` as the guest's,
+    /// cut to the length at `namelen_ptr`, which then holds the whole
+    /// length (`accept`, `recvfrom`, `getsockname`, `getpeername`).
+    fn write_sockaddr(&self, host: &[u8], name_ptr: u32, namelen_ptr: u32) {
+        let guest = self.guest_sockaddr(host);
+        let room = self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize;
+        self.guest_write_bytes(name_ptr, &guest[..guest.len().min(room)]);
+        let _ = self.guest_write::<u32>(namelen_ptr, guest.len() as u32);
     }
 
     // ── bind (ordinal 2) ─────────────────────────────────────────────────────
@@ -691,7 +715,7 @@ impl super::Loader {
         debug!("bind(s=0x{:X}, name=0x{:X}, namelen={})", s, name_ptr, namelen);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
-        let addr_bytes = match self.read_sockaddr_in(name_ptr, namelen) {
+        let addr_bytes = match self.read_sockaddr(name_ptr, namelen) {
             Ok(a) => a,
             Err(e) => {
                 self.shared.socket_mgr.lock_or_recover().set_errno(e);
@@ -701,12 +725,11 @@ impl super::Loader {
         // A package granted only a client's network (and what it started)
         // binds no port of its choosing: it would take what others send
         // there, as a server (code review 2026-12-06).
-        if super::inherit::client_network_only() && bound_port(&addr_bytes) != 0 {
+        if super::inherit::client_network_only() && super::sockaddr::port(&addr_bytes) != 0 {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_ACCES);
             return SOCK_ERROR;
         }
-        // SAFETY: addr_bytes is a host buffer of SOCKADDR_IN_LEN bytes, its
-        // own length passed.
+        // SAFETY: addr_bytes is a host buffer, its own length passed.
         let rc = unsafe {
             libc::bind(fd,
                 addr_bytes.as_ptr() as *const libc::sockaddr,
@@ -723,7 +746,7 @@ impl super::Loader {
         debug!("connect(s=0x{:X}, name=0x{:X}, namelen={})", s, name_ptr, namelen);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
-        let addr_bytes = match self.read_sockaddr_in(name_ptr, namelen) {
+        let addr_bytes = match self.read_sockaddr(name_ptr, namelen) {
             Ok(a) => a,
             Err(e) => {
                 self.shared.socket_mgr.lock_or_recover().set_errno(e);
@@ -869,7 +892,7 @@ impl super::Loader {
     }
 
     /// `sendmsg`'s send (`tcpip_util.rs`): host bytes `data` on socket `s`
-    /// with `flags`, to `addr` (a checked `sockaddr_in`) or the connected
+    /// with `flags`, to `addr` (a host sockaddr, `read_sockaddr`) or the connected
     /// peer, waiting only on a blocking socket; the bytes sent, or -1.
     pub(crate) fn socket_send_to(&self, s: u32, data: &[u8], flags: u32, addr: Option<&[u8]>) -> u32 {
         let flags = guest_msg_flags(flags);
@@ -892,7 +915,7 @@ impl super::Loader {
     }
 
     /// `recv` / `recvmsg` of up to `len` bytes on socket `s` with `flags`
-    /// into a host buffer: the bytes and the sender's address as a
+    /// into a host buffer: the bytes and the sender's address as the guest's
     /// `sockaddr` (empty when the host gives none); a ping socket's datagram
     /// with its IP header. `Err` holds the call's result.
     pub(crate) fn socket_recv_from(&self, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Vec<u8>), u32> {
@@ -902,10 +925,7 @@ impl super::Loader {
         if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return Err(self.so_fail(e)); }
         if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
             let (data, from) = self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), flags)?;
-            let mut addr = vec![0u8; SOCKADDR_IN_LEN];
-            addr[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
-            addr[4..8].copy_from_slice(&from);
-            return Ok((data, addr));
+            return Ok((data, super::sockaddr::guest_sockaddr_in(from, self.sockaddr_layout())));
         }
         let mut buf = vec![0u8; len.min(MAX_SOCKET_BUF)];
         // SAFETY: zeroed plain-old-data storage.
@@ -922,8 +942,8 @@ impl super::Loader {
         buf.truncate(n as usize);
         let from_len = (from_len as usize).min(std::mem::size_of::<libc::sockaddr_storage>());
         // SAFETY: `storage` is a live local of at least `from_len` bytes.
-        let addr = unsafe { std::slice::from_raw_parts(&storage as *const _ as *const u8, from_len) }.to_vec();
-        Ok((buf, addr))
+        let addr = unsafe { std::slice::from_raw_parts(&storage as *const _ as *const u8, from_len) };
+        Ok((buf, if addr.is_empty() { Vec::new() } else { self.guest_sockaddr(addr) }))
     }
 
     pub fn so_accept(&self, s: u32, addr_ptr: u32, addrlen_ptr: u32) -> u32 {
@@ -947,14 +967,7 @@ impl super::Loader {
 
         // Write back address if caller provided a buffer.
         if addr_ptr != 0 && addrlen_ptr != 0 {
-            let guest_len = self.guest_read::<u32>(addrlen_ptr).unwrap_or(0) as usize;
-            let copy_len = (len as usize).min(guest_len);
-            // SAFETY: storage is valid stack memory; copy_len is bounded by min(len, guest_len).
-            let addr_bytes = unsafe {
-                std::slice::from_raw_parts(&storage as *const _ as *const u8, copy_len)
-            };
-            self.guest_write_bytes(addr_ptr, addr_bytes);
-            let _ = self.guest_write::<u32>(addrlen_ptr, len as u32);
+            self.write_sockaddr(storage_bytes(&storage, len), addr_ptr, addrlen_ptr);
         }
 
         let new_h = {
@@ -1048,7 +1061,7 @@ impl super::Loader {
         if data.len() < (len as usize).min(MAX_SOCKET_BUF) { return self.so_fail(SOCE_FAULT); }
         self.note_ping_ident(s, &data);
         let sent = if to_ptr != 0 && tolen > 0 {
-            let addr = match self.read_sockaddr_in(to_ptr, tolen) {
+            let addr = match self.read_sockaddr(to_ptr, tolen) {
                 Ok(a) => a,
                 Err(e) => {
                     self.shared.socket_mgr.lock_or_recover().set_errno(e);
@@ -1160,14 +1173,7 @@ impl super::Loader {
         }
         if !self.so_recv_deliver(buf_ptr, &buf[..received as usize]) { return SOCK_ERROR; }
         if from_ptr != 0 && fromlen_ptr != 0 {
-            let guest_len = self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize;
-            let copy_len = (from_len as usize).min(guest_len);
-            // SAFETY: storage is valid stack memory; copy_len is bounded by min(len, guest_len).
-            let addr_bytes = unsafe {
-                std::slice::from_raw_parts(&storage as *const _ as *const u8, copy_len)
-            };
-            self.guest_write_bytes(from_ptr, addr_bytes);
-            let _ = self.guest_write::<u32>(fromlen_ptr, from_len as u32);
+            self.write_sockaddr(storage_bytes(&storage, from_len), from_ptr, fromlen_ptr);
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         received as u32
@@ -1193,12 +1199,10 @@ impl super::Loader {
         };
         if !self.so_recv_deliver(buf_ptr, &datagram) { return SOCK_ERROR; }
         if from_ptr != 0 && fromlen_ptr != 0 {
-            let mut addr = [0u8; SOCKADDR_IN_LEN];
-            addr[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
-            addr[4..8].copy_from_slice(&from);
-            let guest_len = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(SOCKADDR_IN_LEN);
-            self.guest_write_bytes(from_ptr, &addr[..guest_len]);
-            let _ = self.guest_write::<u32>(fromlen_ptr, SOCKADDR_IN_LEN as u32);
+            let addr = super::sockaddr::guest_sockaddr_in(from, self.sockaddr_layout());
+            let room = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(addr.len());
+            self.guest_write_bytes(from_ptr, &addr[..room]);
+            let _ = self.guest_write::<u32>(fromlen_ptr, addr.len() as u32);
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         datagram.len() as u32
@@ -1255,14 +1259,7 @@ impl super::Loader {
             self.shared.socket_mgr.lock_or_recover().set_errno(e);
             return SOCK_ERROR;
         }
-        let guest_len = self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize;
-        let copy_len = (len as usize).min(guest_len);
-        // SAFETY: storage is valid stack memory; copy_len is bounded by min(len, guest_len).
-        let addr_bytes = unsafe {
-            std::slice::from_raw_parts(&storage as *const _ as *const u8, copy_len)
-        };
-        self.guest_write_bytes(name_ptr, addr_bytes);
-        let _ = self.guest_write::<u32>(namelen_ptr, len as u32);
+        self.write_sockaddr(storage_bytes(&storage, len), name_ptr, namelen_ptr);
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
@@ -1285,14 +1282,7 @@ impl super::Loader {
             self.shared.socket_mgr.lock_or_recover().set_errno(e);
             return SOCK_ERROR;
         }
-        let guest_len = self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize;
-        let copy_len = (len as usize).min(guest_len);
-        // SAFETY: storage is valid stack memory; copy_len is bounded by min(len, guest_len).
-        let addr_bytes = unsafe {
-            std::slice::from_raw_parts(&storage as *const _ as *const u8, copy_len)
-        };
-        self.guest_write_bytes(name_ptr, addr_bytes);
-        let _ = self.guest_write::<u32>(namelen_ptr, len as u32);
+        self.write_sockaddr(storage_bytes(&storage, len), name_ptr, namelen_ptr);
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
@@ -2244,6 +2234,62 @@ mod tests {
         loader.so_close(h);
     }
 
+    /// A program built with Open Watcom's BSD 4.4 headers passes `{16, 2}`
+    /// (`sa_len`, an 8-bit family): it binds, and its addresses come back in
+    /// that layout (ADR-0181).
+    #[test]
+    fn bsd44_sockaddrs_bind_and_come_back_in_their_layout() {
+        let loader = Loader::new_mock();
+        let s = loader.so_socket(2, 2, 0);
+        assert_ne!(s, SOCK_ERROR);
+        loader.guest_write_bytes(0x9000, &[16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(loader.so_bind(s, 0x9000, 16), 0);
+        loader.guest_write::<u32>(0x9100, 16).unwrap();
+        assert_eq!(loader.so_getsockname(s, 0x9020, 0x9100), 0);
+        let mut name = [0u8; 16];
+        name.copy_from_slice(&loader.read_guest_bytes(0x9020, 16));
+        assert_eq!(&name[..2], &[16, 2], "BSD 4.4");
+        assert_ne!(u16::from_be_bytes([name[2], name[3]]), 0, "a port chosen");
+        assert_eq!(&name[4..8], &[127, 0, 0, 1]);
+        loader.so_close(s);
+    }
+
+    /// Whether this host has an IPv6 loopback (some CI containers do not).
+    pub(crate) fn have_ipv6_loopback() -> bool {
+        std::net::UdpSocket::bind("[::1]:0").is_ok()
+    }
+
+    /// `AF_INET6` (24) datagrams over `::1`: `sockaddr_in6` in, the
+    /// sender's back in BSD 4.3's layout (Warpine's SDK), 28 bytes.
+    #[test]
+    fn ipv6_datagrams_over_loopback() {
+        if !have_ipv6_loopback() { eprintln!("skipped: no IPv6 loopback"); return; }
+        let loader = Loader::new_mock();
+        let a = loader.so_socket(24, 2, 0);
+        let b = loader.so_socket(24, 2, 0);
+        assert!(a != SOCK_ERROR && b != SOCK_ERROR);
+        let mut sin6 = vec![0u8; 28];
+        sin6[0] = 24;
+        sin6[23] = 1; // ::1
+        loader.guest_write_bytes(0x9000, &sin6).unwrap();
+        assert_eq!(loader.so_bind(a, 0x9000, 28), 0);
+        loader.guest_write::<u32>(0x9100, 28).unwrap();
+        assert_eq!(loader.so_getsockname(a, 0x9040, 0x9100), 0);
+        assert_eq!(loader.guest_read::<u32>(0x9100), Some(28));
+        let to = loader.read_guest_bytes(0x9040, 28);
+        assert_eq!(&to[..2], &[24, 0]);
+        loader.guest_write_bytes(0x9200, b"six").unwrap();
+        assert_eq!(loader.so_sendto(b, 0x9200, 3, 0, 0x9040, 28), 3);
+        loader.guest_write::<u32>(0x9104, 28).unwrap();
+        assert_eq!(loader.so_recvfrom(a, 0x9300, 16, 0, 0x9080, 0x9104), 3);
+        assert_eq!(loader.read_guest_bytes(0x9300, 3), b"six");
+        let from = loader.read_guest_bytes(0x9080, 28);
+        assert_eq!(&from[..2], &[24, 0], "AF_INET6, BSD 4.3");
+        assert_eq!(from[23], 1, "from ::1");
+        loader.so_close(a);
+        loader.so_close(b);
+    }
+
     #[test]
     fn test_so_send_recv_loopback() {
         use std::net::{TcpListener, TcpStream};
@@ -2591,18 +2637,13 @@ mod tests {
 
     #[test]
     fn only_internet_sockets_and_addresses_are_allowed() {
-        assert_eq!(check_socket_kind(2, 1), Ok(()));
-        assert_eq!(check_socket_kind(2, 2), Ok(()));
+        assert_eq!(check_socket_kind(2, 1), Ok(libc::AF_INET));
+        assert_eq!(check_socket_kind(2, 2), Ok(libc::AF_INET));
+        assert_eq!(check_socket_kind(24, 1), Ok(libc::AF_INET6), "AF_INET6 (ADR-0181)");
         assert_eq!(check_socket_kind(1, 1), Err(SOCE_AFNOSUPPORT), "AF_UNIX");
         assert_eq!(check_socket_kind(16, 3), Err(SOCE_AFNOSUPPORT), "AF_NETLINK");
-        assert_eq!(check_socket_kind(10, 1), Err(SOCE_AFNOSUPPORT), "AF_INET6 is not offered");
+        assert_eq!(check_socket_kind(10, 1), Err(SOCE_AFNOSUPPORT), "Linux's AF_INET6 number is not the guest's");
         assert_eq!(check_socket_kind(2, 1 | 0x800), Err(SOCE_SOCKTNOSUPPORT), "Linux flag bits");
-        let mut sin = [0u8; 16];
-        sin[0] = 2;
-        assert_eq!(check_sockaddr_in(&sin), Ok(()));
-        sin[0] = 1;
-        assert_eq!(check_sockaddr_in(&sin), Err(SOCE_AFNOSUPPORT), "a sockaddr_un");
-        assert_eq!(check_sockaddr_in(&[2, 0]), Err(SOCE_AFNOSUPPORT), "too short");
     }
 
     #[test]
@@ -2621,7 +2662,8 @@ mod tests {
         assert_eq!(loader.so_connect(s, 0x9000, sun.len() as u32), SOCK_ERROR);
         assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32);
         assert_eq!(loader.so_bind(s, 0x9000, sun.len() as u32), SOCK_ERROR);
-        assert_eq!(loader.so_connect(s, 0x9000, 8), SOCK_ERROR, "shorter than a sockaddr_in");
+        loader.guest_write_bytes(0x9400, &[2, 0, 0, 80, 127, 0, 0, 1]).unwrap();
+        assert_eq!(loader.so_connect(s, 0x9400, 8), SOCK_ERROR, "shorter than a sockaddr_in");
         assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_INVAL as u32);
         loader.so_close(s);
     }

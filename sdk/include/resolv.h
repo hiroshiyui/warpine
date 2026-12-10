@@ -19,7 +19,7 @@ void APIENTRY putshort(u_short s, u_char *msgp);
 void APIENTRY putlong(u_long l, u_char *msgp);
 
 /* Queries (RFC 1035): QUERY is res_mkquery's only op; C_IN the Internet
- * class; T_A, T_NS, T_CNAME, T_PTR, T_MX the common types. The results
+ * class; T_A, T_NS, T_CNAME, T_PTR, T_MX, T_AAAA the common types. The results
  * are lengths, or -1 with h_errno set. */
 #define QUERY   0
 #define C_IN    1
@@ -28,6 +28,7 @@ void APIENTRY putlong(u_long l, u_char *msgp);
 #define T_CNAME 5
 #define T_PTR   12
 #define T_MX    15
+#define T_AAAA  28  /* RFC 3596: an IPv6 address */
 #define PACKETSZ 512
 struct rrec;
 int APIENTRY res_init(void);

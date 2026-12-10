@@ -285,7 +285,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
-  - [ ] The shared core: both sockaddr layouts (BSD 4.3 and Open Watcom's 4.4; a program built with Open Watcom's own TCP/IP headers is refused today), `AF_INET6` = 24 translated, `sockaddr.rs`; the resolver over IPv6 (IPv6 nameservers, `T_AAAA`, IPv6 hosts entries, every address).
   - [ ] A full `hostent` (every IPv4 address, the aliases).
   - [ ] Socket options: `IPPROTO_IP`, `IPPROTO_IPV6`, `SO_SNDTIMEO` / `SO_RCVTIMEO` with `timeval` converted.
   - [ ] The interface list: `SIOCGIFCONF` and the other `SIOCGIF*` from `getifaddrs`.

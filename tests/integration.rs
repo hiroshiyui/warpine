@@ -50,7 +50,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
     const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello",
-                                  "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
+                                  "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
     let lower = rest.to_ascii_lowercase();
@@ -1514,6 +1514,21 @@ fn tcpip_database_files_in_etc() {
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
     assert!(out.contains("etc_files_test: 18 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
+}
+
+/// socket44_test: a program built with Open Watcom's own OS/2 TCP/IP
+/// headers (BSD 4.4: `sin_len`, an 8-bit family) binds, connects and gets
+/// its addresses back in that layout; `AF_INET6` is 24 (ADR-0181).
+#[test]
+fn bsd44_sockaddrs_from_open_watcoms_headers() {
+    if !kvm_available() || !sample_exists("samples/socket44_test/socket44_test.exe") { return; }
+    let (out, code) = run_sample("samples/socket44_test/socket44_test.exe", 20);
+    assert!(!out.contains("FAIL"), "exit {code}:\n{out}");
+    for line in ["ok bind(127.0.0.1:0) with sin_len and an 8-bit family", "ok getsockname gives BSD 4.4's layout back",
+                 "ok accept gives the peer in BSD 4.4's layout", "ok data goes through", "ok an AF_UNIX address is refused"] {
+        assert!(out.contains(line), "missing {line:?}:\n{out}");
+    }
+    assert!(out.contains(" passed, 0 failed"), "{out}");
 }
 
 /// socket_test: SO32DLL and TCP32DLL loaded at run time and their calls

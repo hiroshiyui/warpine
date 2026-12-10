@@ -11,10 +11,13 @@
 //!   `HOSTS` / `NETWORKS` file, as OS/2 TCP/IP keeps them there; then that
 //!   file is read instead (`%ETC%\SERVICES` likewise for the services).
 //!   `gethostbyname` / `gethostbyaddr` look in `%ETC%\HOSTS` first, then
-//!   ask the host's resolver. IPv4 only.
+//!   ask the host's resolver. Hosts files keep their IPv6 entries, and the
+//!   host's resolver gives every address (ADR-0181); `hostent`'s callers
+//!   take the IPv4 ones.
 //! - `res_mkquery` builds a standard query (RFC 1035 §4.1); `res_send`
 //!   sends a message over UDP to the host's name servers (`/etc/resolv.conf`,
-//!   port 53, two rounds, five seconds each) and returns the answer; an
+//!   IPv4 or IPv6, each in its own family, port 53, two rounds, five
+//!   seconds each) and returns the answer; an
 //!   answer cut short (TC, RFC 1035 §4.1.1) is asked again over TCP
 //!   (§4.2.2), up to 65535 bytes;
 //!   `res_query`, `res_search` (the search list for a name without a dot)
@@ -26,7 +29,7 @@
 //! untrusted.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 use super::inet_names::{pack_name, parse_inet_network};
@@ -74,22 +77,43 @@ fn name_of(field: &[u8]) -> Option<String> {
         .then(|| String::from_utf8_lossy(field).into_owned())
 }
 
-/// `/etc/hosts`: the IPv4 entries, each its address and first name.
-pub fn parse_hosts(text: &[u8]) -> Vec<(String, [u8; 4])> {
+/// A hosts file's entries, IPv4 and IPv6 (ADR-0181), with all their
+/// names: the official name first, then the aliases.
+pub fn parse_hosts_entries(text: &[u8]) -> Vec<(Vec<String>, IpAddr)> {
     fields(text).filter_map(|f| {
-        let ip: Ipv4Addr = std::str::from_utf8(f[0]).ok()?.parse().ok()?;
-        Some((name_of(f.get(1)?)?, ip.octets()))
+        let ip: IpAddr = std::str::from_utf8(f[0]).ok()?.parse().ok()?;
+        let names: Vec<String> = f[1..].iter().filter_map(|n| name_of(n)).collect();
+        (!names.is_empty()).then_some((names, ip))
     }).take(MAX_DB_ENTRIES).collect()
 }
 
-/// A hosts file's IPv4 entries with all their names: the official name
-/// first, then the aliases.
+/// `/etc/hosts`'s IPv4 entries (`gethostent`), each its address and first name.
+pub fn parse_hosts(text: &[u8]) -> Vec<(String, [u8; 4])> {
+    parse_hosts_names(text).into_iter().map(|(mut names, ip)| (names.swap_remove(0), ip)).collect()
+}
+
+/// A hosts file's IPv4 entries with all their names.
 pub fn parse_hosts_names(text: &[u8]) -> Vec<(Vec<String>, [u8; 4])> {
-    fields(text).filter_map(|f| {
-        let ip: Ipv4Addr = std::str::from_utf8(f[0]).ok()?.parse().ok()?;
-        let names: Vec<String> = f[1..].iter().filter_map(|n| name_of(n)).collect();
-        (!names.is_empty()).then(|| (names, ip.octets()))
-    }).take(MAX_DB_ENTRIES).collect()
+    parse_hosts_entries(text).into_iter().filter_map(|(names, ip)| match ip {
+        IpAddr::V4(v4) => Some((names, v4.octets())),
+        IpAddr::V6(_) => None,
+    }).collect()
+}
+
+/// Every address a hosts file gives `name` (by its name or an alias, any
+/// case), IPv4 and IPv6, in file order, with the first matching entry's
+/// official name; None when no entry names it.
+pub fn hosts_addresses(text: &[u8], name: &str) -> Option<(String, Vec<IpAddr>)> {
+    let name = name.trim_end_matches('.');
+    let mut official = None;
+    let mut addrs = Vec::new();
+    for (names, ip) in parse_hosts_entries(text) {
+        if names.iter().any(|n| n.trim_end_matches('.').eq_ignore_ascii_case(name)) {
+            official.get_or_insert_with(|| names[0].clone());
+            if !addrs.contains(&ip) { addrs.push(ip); }
+        }
+    }
+    official.map(|o| (o, addrs))
 }
 
 /// The hosts file entry naming `name` (by its name or an alias, any case):
@@ -146,9 +170,10 @@ pub fn parse_networks(text: &[u8]) -> Vec<(String, u32)> {
     }).take(MAX_DB_ENTRIES).collect()
 }
 
-/// `/etc/resolv.conf`: the IPv4 name servers and the search list
-/// (`search`, else `domain`).
-pub fn parse_resolv_conf(text: &[u8]) -> (Vec<Ipv4Addr>, Vec<String>) {
+/// `/etc/resolv.conf`: the name servers, IPv4 and IPv6 (ADR-0181; an IPv6
+/// one with a `%zone` is left out), and the search list (`search`, else
+/// `domain`).
+pub fn parse_resolv_conf(text: &[u8]) -> (Vec<IpAddr>, Vec<String>) {
     let (mut servers, mut search, mut domain) = (Vec::new(), None, None);
     for f in fields(text) {
         match f[0] {
@@ -302,12 +327,22 @@ pub fn interruptible<T: Send + 'static>(lookup: impl FnOnce() -> T + Send + 'sta
     }
 }
 
-/// The first IPv4 address the host's resolver gives `name` (/etc/hosts,
-/// then DNS, as `getaddrinfo` reads them).
-pub fn host_address(name: &str) -> Option<[u8; 4]> {
+/// Every address the host's resolver gives `name` (/etc/hosts, then DNS,
+/// as `getaddrinfo` reads them), IPv4 and IPv6, each once, in its order.
+pub fn host_addresses(name: &str) -> Vec<IpAddr> {
     use std::net::ToSocketAddrs;
-    format!("{name}:0").to_socket_addrs().ok()?
-        .find_map(|a| match a { SocketAddr::V4(v4) => Some(v4.ip().octets()), _ => None })
+    let mut out: Vec<IpAddr> = Vec::new();
+    // An IPv6 literal needs its brackets to take a port.
+    let query = if name.contains(':') { format!("[{name}]:0") } else { format!("{name}:0") };
+    for a in query.to_socket_addrs().into_iter().flatten().take(MAX_DB_ENTRIES) {
+        if !out.contains(&a.ip()) { out.push(a.ip()); }
+    }
+    out
+}
+
+/// The first IPv4 address the host's resolver gives `name`.
+pub fn host_address(name: &str) -> Option<[u8; 4]> {
+    host_addresses(name).into_iter().find_map(|a| match a { IpAddr::V4(v4) => Some(v4.octets()), IpAddr::V6(_) => None })
 }
 
 /// Send `msg` to each of `servers` in turn, `ROUNDS` times over, and
@@ -322,7 +357,9 @@ pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration, stop: &dyn F
     for _ in 0..ROUNDS {
         for server in servers {
             if stop() { return None; }
-            let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { continue };
+            // Each exchange in its server's family (ADR-0181).
+            let any: IpAddr = if server.is_ipv6() { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
+            let Ok(sock) = UdpSocket::bind((any, 0)) else { continue };
             if sock.send_to(msg, server).is_err() { continue; }
             let deadline = std::time::Instant::now() + wait;
             let mut buf = [0u8; MAX_UDP_MESSAGE];
@@ -385,8 +422,12 @@ mod tests {
 
     #[test]
     fn hosts_and_networks_are_parsed_and_bounded() {
-        let hosts = parse_hosts(b"# c\n127.0.0.1 localhost lh\n::1 ip6-localhost\n10.0.0.2\tbox # x\nbad line\n");
+        let text = b"# c\n127.0.0.1 localhost lh\n::1 ip6-localhost\n10.0.0.2\tbox # x\nbad line\n";
+        let hosts = parse_hosts(text);
         assert_eq!(hosts, [("localhost".to_string(), [127, 0, 0, 1]), ("box".to_string(), [10, 0, 0, 2])]);
+        let all = parse_hosts_entries(text);
+        assert_eq!(all.len(), 3, "the IPv6 entry kept");
+        assert_eq!(all[1], (vec!["ip6-localhost".to_string()], "::1".parse().unwrap()));
         let nets = parse_networks(b"loopback 127\nlink-local 169.254.0.0\nbad\n");
         assert_eq!(nets, [("loopback".to_string(), 127), ("link-local".to_string(), 0xA9FE_0000)]);
         let many = "1.2.3.4 h\n".repeat(MAX_DB_ENTRIES + 10);
@@ -427,6 +468,42 @@ mod tests {
         assert_eq!(s, [("ftp".to_string(), vec![], i32::from(21u16.to_be()), "tcp".to_string()),
                        ("www".to_string(), vec!["http".to_string(), "web".to_string()], i32::from(80u16.to_be()),
                         "tcp".to_string())]);
+    }
+
+    /// IPv6 name servers are kept (ADR-0181) and asked over IPv6; a zoned
+    /// one is left out.
+    #[test]
+    fn ipv6_name_servers_are_kept_and_used() {
+        let (s, _) = resolver_of(b"nameserver 2001:db8::53\nnameserver fe80::1%eth0\nnameserver 192.0.2.1\n");
+        assert_eq!(s, ["[2001:db8::53]:53".parse::<SocketAddr>().unwrap(), "192.0.2.1:53".parse().unwrap()]);
+        if UdpSocket::bind("[::1]:0").is_err() { eprintln!("skipped: no IPv6 loopback"); return; }
+        let server = UdpSocket::bind("[::1]:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (n, from) = server.recv_from(&mut buf).unwrap();
+            let mut reply = buf[..n].to_vec();
+            reply[2] |= 0x80;
+            server.send_to(&reply, from).unwrap();
+        });
+        let q = make_query(0x6666, b"six.test", 1, 28).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2), &|| false).expect("an answer over IPv6");
+        t.join().unwrap();
+        assert_eq!(answer_status(&a, 0x6666), Some((0, 0)));
+    }
+
+    /// A hosts file gives every address of a name, IPv4 and IPv6, from
+    /// every entry naming it, with the first one's official name.
+    #[test]
+    fn hosts_files_give_every_address() {
+        let text = b"10.0.0.1 box.example box\n2001:db8::1 box\n10.0.0.2 Box\n10.0.0.1 box\n";
+        let (official, addrs) = hosts_addresses(text, "BOX").unwrap();
+        assert_eq!(official, "box.example");
+        let want: Vec<IpAddr> = ["10.0.0.1", "2001:db8::1", "10.0.0.2"].iter().map(|a| a.parse().unwrap()).collect();
+        assert_eq!(addrs, want);
+        assert_eq!(hosts_addresses(text, "nobody"), None);
+        assert!(host_addresses("::1").contains(&"::1".parse().unwrap()), "an IPv6 literal");
+        assert_eq!(host_address("127.0.0.1"), Some([127, 0, 0, 1]));
     }
 
     /// A UDP answer with TC set is asked for again over TCP from the same
@@ -513,7 +590,8 @@ mod tests {
     #[test]
     fn resolv_conf_gives_servers_and_the_search_list() {
         let (s, d) = parse_resolv_conf(b"nameserver 10.0.0.1\nnameserver ::1\nnameserver 10.0.0.2\nsearch a.example b.example\n");
-        assert_eq!(s, [Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2)]);
+        let want: Vec<IpAddr> = ["10.0.0.1", "::1", "10.0.0.2"].iter().map(|a| a.parse().unwrap()).collect();
+        assert_eq!(s, want, "the IPv6 one kept (ADR-0181)");
         assert_eq!(d, ["a.example", "b.example"]);
         let (_, d) = parse_resolv_conf(b"domain c.example\n");
         assert_eq!(d, ["c.example"]);
