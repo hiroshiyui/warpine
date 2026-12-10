@@ -270,7 +270,7 @@ pub fn linux_sockopt(level: u32, optname: u32) -> Option<(i32, i32)> {
 // The OS/2 TCP/IP `fd_set` of Open Watcom's `h/os2/types.h` (the TCP/IP 5.0
 // layout): `u_short fd_count` (2 bytes of padding follow, `#pragma pack(4)`)
 // and `int fd_array[FD_SETSIZE]` with FD_SETSIZE 64 — a count and the socket
-// numbers themselves, so any socket number fits (Warpine's start at 0xA000).
+// numbers themselves, so any socket number fits (Warpine's start at 1, ADR-0183).
 
 /// `FD_SETSIZE`: socket numbers one `fd_set` holds.
 pub const OS2_FD_SETSIZE: usize = 64;
@@ -752,7 +752,7 @@ impl super::Loader {
     //   args[1] = type      (SOCK_STREAM=1, SOCK_DGRAM=2, SOCK_RAW=3)
     //   args[2] = protocol  (0 = auto, IPPROTO_TCP=6, IPPROTO_UDP=17, …)
     //
-    //   Returns the OS/2 socket handle (≥ 0xA000) on success, SOCK_ERROR on failure.
+    //   Returns the OS/2 socket number (≥ 1, ADR-0183) on success, SOCK_ERROR on failure.
 
     pub fn so_socket(&self, domain: u32, sock_type: u32, protocol: u32) -> u32 {
         debug!("socket(domain={}, type={}, protocol={})", domain, sock_type, protocol);

@@ -792,7 +792,7 @@ DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryC
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
 
-### Sockets (SO32DLL 29, TCP32DLL 47 APIs)
+### Sockets (SO32DLL 30, TCP32DLL 53 APIs)
 
 BSD socket calls on Linux sockets. `sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035). C programs built with the SDK declare the calls through its TCP/IP headers (`<sys/socket.h>` …; TCP/IP 4.0 layouts). Socket options use OS/2's BSD numbering (`SOL_SOCKET` 0xFFFF, `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_LINGER`, `SO_SNDBUF` / `SO_RCVBUF`, `SO_ERROR`, `SO_TYPE`, …, and `TCP_NODELAY`) and are translated, as are `SO_SNDTIMEO` / `SO_RCVTIMEO` (0x1005 / 0x1006, a `struct timeval` of two `long`s, converted to the host's; a negative or short one is `SOCEINVAL`), `IPPROTO_IP`'s options as Open Watcom's `netinet/in.h` numbers them (`IP_MULTICAST_IF` 2, `IP_MULTICAST_TTL` 3, `IP_MULTICAST_LOOP` 4, `IP_ADD_MEMBERSHIP` / `IP_DROP_MEMBERSHIP` 5 / 6 with `struct ip_mreq`, `IP_TOS` 8, `IP_TTL` 9) and `IPPROTO_IPV6` (41)'s, Warpine's own numbers, BSD's (`IPV6_UNICAST_HOPS` 4, `IPV6_MULTICAST_IF` 9, `IPV6_MULTICAST_HOPS` 10, `IPV6_MULTICAST_LOOP` 11, `IPV6_JOIN_GROUP` / `IPV6_LEAVE_GROUP` 12 / 13, `IPV6_V6ONLY` 27; ADR-0181); other options fail with `SOCENOPROTOOPT`.
 

@@ -1,6 +1,6 @@
 # ADR-0173: SO32DLL and TCP32DLL at TCP/IP 4.0's public ordinals; `os2_select`
 
-- **Status:** Accepted, implemented 2026-12-09
+- **Status:** Accepted, implemented 2026-12-09; `bsdselect` and small socket numbers by ADR-0183, TCPIP32 by ADR-0182 (2026-12-10)
 - **Date:** 2026-12-09
 - **Supersedes:** the ordinals of ADR-0041 (SO32DLL / TCP32DLL 1–45) and those ADR-0123 gave these two modules (SO32DLL 50–52, TCP32DLL 50–89)
 - **Sources:**
