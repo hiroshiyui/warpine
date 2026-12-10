@@ -86,6 +86,19 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): exit lists for WE programs
+
+`DosExitList` works for WE programs, as `exitlist.rs` runs it for 32-bit ones:
+
+- **Adding a routine:** `we_exec.rs` answers `DosExitList` (left out of the generated table for its function pointer), the routine's address checked below 4 GB.
+- **The end:** a WE program's `DosExit(EXIT_PROCESS)` goes back to the run loop (`WeCallEnd::ExitProcess`), which starts the exit list on thread 1 as for a 32-bit program; `DosExitList(EXLST_EXIT)` from a routine asks for the next one (`WeCallEnd::ExitListNext`).
+- **Calling a routine:** as a 64-bit function, RSP 8 below a 16-byte boundary under the thread's initial stack, the exit trap its return address (a routine that returns goes on to the next, as in 32-bit), the termination code in RDI.
+- A fault does not run a WE program's exit list yet: `end_by_fault` has no 64-bit state to restart from.
+
+**Warpine's own (unverified):** the routine's entry stack and the termination code in RDI.
+
+**Tests:** `exitlist.rs`'s `a_we_exit_routine_is_called_with_the_code_in_rdi`; `samples/we_hello` adds a routine that prints its termination code (0) after `main` returns, and the program still ends with 7 (22 checks).
+
 ## Addendum (2026-12-10): threads for WE programs
 
 `DosCreateThread` starts WE threads: the first call into WE code that Warpine makes.

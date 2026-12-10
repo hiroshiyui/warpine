@@ -3020,9 +3020,12 @@ fn test_we_hello_from_gcc_and_clang() {
         let exe = dir.path().join("we_hello.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 21, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 22, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
                 && out.contains("we_hello: done"), "{compiler}:\n{out}");
+        // Its exit routine ran at the end, with TC_EXIT (0), after main.
+        let done = out.find("we_hello: done").unwrap_or(usize::MAX);
+        assert!(out.find("we_hello: exit routine, termination code 0").is_some_and(|i| i > done), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.

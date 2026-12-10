@@ -210,6 +210,11 @@ pub(crate) enum WeCallEnd {
     Continue,
     /// The thread (or the process) ends.
     End(ThreadEnd),
+    /// `DosExit(EXIT_PROCESS)` with this result code: the run loop starts
+    /// the exit list, as for a 32-bit program.
+    ExitProcess(u32),
+    /// `DosExitList(EXLST_EXIT)` from an exit-list routine: the next one.
+    ExitListNext,
 }
 
 impl super::Loader {
@@ -413,10 +418,23 @@ impl super::Loader {
         // thread (ADR-0180 addendum); the generated table leaves it out for
         // its function pointer.
         let create_thread = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosCreateThread");
+        // DosExitList(ULONG ordercode, PFNEXITLIST pfn): its routine is WE
+        // code, called as a 64-bit function at the program's end.
+        let exit_list = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosExitList");
         let table_call = api_registry::find(ordinal)
             .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
+            None if exit_list => {
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                match we_args(2, 0b10, 0, registers, |_| None) {
+                    Ok(a) => self.dos_exit_list(vcpu_id, a[0], a[1]),
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE DosExitList: {e:?}");
+                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                    }
+                }
+            }
             None if create_thread => {
                 const CREATE_THREAD_ARGS: usize = 5;
                 const CREATE_THREAD_POINTERS: u16 = 0b00011; // the TID's place, the function
@@ -526,13 +544,8 @@ impl super::Loader {
                 WeCallEnd::Continue
             }
             ApiResult::ExitThread(rc) => WeCallEnd::End(ThreadEnd::Thread(rc)),
-            ApiResult::ExitProcess(rc) => {
-                // No exit lists for WE programs yet.
-                if !self.exit_on_thread_1(vcpu_id, rc) {
-                    self.end_process(rc);
-                }
-                WeCallEnd::End(ThreadEnd::Process)
-            }
+            ApiResult::ExitProcess(rc) => WeCallEnd::ExitProcess(rc),
+            ApiResult::ExitListNext => WeCallEnd::ExitListNext,
             _ => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} asked for a 32-bit callback: not for WE programs yet");
                 self.end_process(TC_TRAP);

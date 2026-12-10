@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Exit lists for WE programs** (ADR-0180 addendum): `DosExitList` adds a WE program's routines, and its `DosExit(EXIT_PROCESS)` runs them on thread 1 as for a 32-bit program, each called with the termination code in RDI.
 - **Threads for WE programs** (ADR-0180 addendum): `DosCreateThread` starts a WE thread in long mode, with its own paging block, 64-bit TIB and growing stack, and its parameter in RDI. `samples/we_hello` runs one and waits for it.
 - **`setjmp`, `longjmp` and messages for WE programs** (ADR-0180 addendum): x86-64 versions of `setjmp` / `longjmp` (a 64-byte `jmp_buf`) and of the `DosGetMessage` stub are in the WE C runtime. `DosInsertMessage` and `DosGetMessage` take a WE program's table of 8-byte string pointers; Warpine copies it into 4-byte entries for the handler. `samples/we_hello` reads a message from its bound message file.
 - **LX and WE programs side by side** (ADR-0180 addendum): `DosQueryAppType` marks a WE file with `WRP_FAPPTYP_WE` (`os2/warpine.h`). `DosExecPgm` starts WE programs from LX ones and LX programs from WE ones, with their result codes. A WE program's stack now grows as a 32-bit program's does: its page faults on guard pages, stale TLB entries and memory allocated meanwhile are settled and the program resumes. `samples/we_hello/we_exec_lx.c` runs an LX → WE → LX chain.

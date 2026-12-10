@@ -1527,6 +1527,24 @@ impl super::Loader {
                             match end {
                                 super::we_exec::WeCallEnd::Continue => continue,
                                 super::we_exec::WeCallEnd::End(end) => return end,
+                                // As for a 32-bit program: thread 1 runs
+                                // the exit list (exitlist.rs).
+                                super::we_exec::WeCallEnd::ExitProcess(rc) => {
+                                    if self.exit_on_thread_1(vcpu_id, rc) {
+                                        return ThreadEnd::Process;
+                                    }
+                                    match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, TC_EXIT, initial_esp, &mut callback_stack) {
+                                        ExitListStart::Running => continue,
+                                        ExitListStart::Finished => return ThreadEnd::Process,
+                                        ExitListStart::NotStarted => {}
+                                    }
+                                    self.end_process(rc);
+                                    return ThreadEnd::Process;
+                                }
+                                super::we_exec::WeCallEnd::ExitListNext => {
+                                    if self.next_exit_routine(&mut *vcpu) { continue; }
+                                    return ThreadEnd::Process;
+                                }
                             }
                         }
                         // A call a registered 16-bit subsystem replaces goes

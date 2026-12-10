@@ -304,6 +304,9 @@ impl super::Loader {
 
     /// Set `vcpu` up to run routine `pfn(tc)` from the initial stack.
     fn call_exit_routine(&self, vcpu: &mut dyn VcpuBackend, pfn: u32, run: ExitRun) -> bool {
+        if self.is_we() {
+            return self.call_we_exit_routine(vcpu, pfn, run);
+        }
         let Some(sp) = run.initial_esp.checked_sub(ROUTINE_FRAME) else { return false };
         let (Ok(mut regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let framed = self.guest_write::<u32>(sp, EXIT_TRAP_ADDR).is_some()
@@ -323,6 +326,27 @@ impl super::Loader {
     }
 }
 
+impl super::Loader {
+    /// A WE program's exit-list routine (ADR-0180 addendum): called as a
+    /// 64-bit function, RSP 8 below a 16-byte boundary under the initial
+    /// stack, the exit trap its return address, the termination code in
+    /// RDI. WE keeps no handler chain to empty.
+    fn call_we_exit_routine(&self, vcpu: &mut dyn VcpuBackend, pfn: u32, run: ExitRun) -> bool {
+        const RETURN_ADDRESS: u32 = 8;
+        let Some(sp) = (run.initial_esp & !0xF).checked_sub(RETURN_ADDRESS) else { return false };
+        let Ok(mut regs) = vcpu.get_regs() else { return false };
+        if self.guest_write::<u64>(sp, u64::from(EXIT_TRAP_ADDR)).is_none() {
+            return false;
+        }
+        debug!("  calling WE exit-list routine {:#x}(tc={})", pfn, run.tc);
+        regs.rip = u64::from(pfn);
+        regs.rsp = u64::from(sp);
+        regs.rdi = u64::from(run.tc);
+        regs.rflags = ROUTINE_RFLAGS;
+        vcpu.set_regs(&regs).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +356,23 @@ mod tests {
     }
 
     fn order_code(action: u32, order: u32) -> u32 { action | order << ORDER_SHIFT }
+
+    /// A WE program's exit routine is called as a 64-bit function: RSP 8
+    /// below a 16-byte boundary under the initial stack, the exit trap its
+    /// 8-byte return address, the termination code in RDI.
+    #[test]
+    fn a_we_exit_routine_is_called_with_the_code_in_rdi() {
+        use crate::loader::vm_backend::mock::MockVcpu;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        let mut vcpu = MockVcpu::new();
+        let run = ExitRun { initial_esp: 0x8_0FF8, ..run_on(0) };
+        assert!(l.call_exit_routine(&mut vcpu, 0x1_2340, run));
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!((regs.rip, regs.rdi), (0x1_2340, u64::from(TC_EXIT)));
+        assert_eq!(regs.rsp, 0x8_0FF0 - 8, "8 below a 16-byte boundary");
+        assert_eq!(l.guest_read::<u64>(regs.rsp as u32), Some(u64::from(EXIT_TRAP_ADDR)));
+    }
 
     #[test]
     fn order_codes_parse_as_documented() {

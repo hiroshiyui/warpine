@@ -15,6 +15,8 @@
  *   - DosAllocMem: its address in the program's 8-byte place;
  *   - DosCreateThread: a second WE thread (its parameter in RDI, its own
  *     TIB, its stack growing), DosWaitThread;
+ *   - DosExitList: an exit routine, called with the termination code when
+ *     the program ends, which prints a line and goes on (EXLST_EXIT);
  *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free,
  *     setjmp / longjmp;
  *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
@@ -95,6 +97,16 @@ static void APIENTRY worker(ULONG arg)
     thread_result = arg * 2 + (room[sizeof room - 512] == (char)(sizeof room - 512) ? 0 : 1);
 }
 
+/* The exit routine: its line, then the next routine (or the end). */
+static void APIENTRY at_exit(ULONG termination)
+{
+    char line[64];
+    ULONG n;
+    int len = snprintf(line, sizeof line, "we_hello: exit routine, termination code %lu\r\n", (unsigned long)termination);
+    DosWrite(1, line, (ULONG)len, &n);
+    DosExitList(EXLST_EXIT, NULL);
+}
+
 static jmp_buf jump_buf;
 
 static void jump_back(void)
@@ -167,6 +179,7 @@ int main(int argc, char **argv)
     APIRET trc = DosCreateThread(&tid, worker, 21, 0, 65536);
     if (trc == NO_ERROR) trc = DosWaitThread(&tid, DCWW_WAIT);
     check("DosCreateThread runs a WE thread", trc == NO_ERROR && tid > 1 && thread_result == 42 && thread_id == tid);
+    check("DosExitList adds an exit routine", DosExitList(EXLST_ADD, at_exit) == NO_ERROR);
     volatile int jumped = 0;
     int got = setjmp(jump_buf);
     if (got == 0) {
