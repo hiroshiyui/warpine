@@ -33,3 +33,4 @@ test.txt
 
 # Third-party reference documents (copyrighted; kept local, cited only)
 doc/references/
+samples/rust_we_socket/target/

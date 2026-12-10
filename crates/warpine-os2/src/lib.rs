@@ -206,3 +206,422 @@ pub mod kbd {
         info
     }
 }
+
+// ── Sockets for WE programs (TCPIP64, ADR-0181 addendum) ─────────────────────
+
+/// TCP and UDP sockets for WE programs, over TCPIP64, shaped after
+/// `std::net`: `TcpListener`, `TcpStream`, `UdpSocket` and `lookup_host`,
+/// with `core::net`'s addresses. Each socket closes when dropped. Warpine's
+/// own API (ADR-0181 addendum, unverified).
+#[cfg(target_arch = "x86_64")]
+pub mod net {
+    use super::sys;
+    use core::mem::size_of;
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+    use core::time::Duration;
+
+    /// A failed socket call: `sock_errno()`'s number (`errno.h`'s), or for
+    /// `lookup_host` an `EAI_*` code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum NetError {
+        /// A socket call's error, as `errno.h` numbers it.
+        Os(i32),
+        /// `getaddrinfo`'s `EAI_*` code.
+        Lookup(i32),
+        /// A name with a NUL byte or longer than the call takes.
+        InvalidInput,
+    }
+
+    /// The common errors by kind.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ErrorKind {
+        WouldBlock,
+        Interrupted,
+        AddrInUse,
+        ConnectionRefused,
+        ConnectionReset,
+        TimedOut,
+        InvalidInput,
+        NotFound,
+        Other,
+    }
+
+    impl NetError {
+        /// The kind of error, for the common ones.
+        pub fn kind(self) -> ErrorKind {
+            match self {
+                NetError::Os(35) => ErrorKind::WouldBlock,
+                NetError::Os(4) => ErrorKind::Interrupted,
+                NetError::Os(48) => ErrorKind::AddrInUse,
+                NetError::Os(61) => ErrorKind::ConnectionRefused,
+                NetError::Os(54) => ErrorKind::ConnectionReset,
+                NetError::Os(60) => ErrorKind::TimedOut,
+                NetError::Os(22) | NetError::InvalidInput => ErrorKind::InvalidInput,
+                NetError::Lookup(_) => ErrorKind::NotFound,
+                NetError::Os(_) => ErrorKind::Other,
+            }
+        }
+    }
+
+    /// The result of a socket call.
+    pub type Result<T> = core::result::Result<T, NetError>;
+
+    fn last_error() -> NetError {
+        NetError::Os(unsafe { sys::tcpip64_sock_errno() })
+    }
+
+    fn check(rc: i32) -> Result<i32> {
+        if rc < 0 { Err(last_error()) } else { Ok(rc) }
+    }
+
+    fn check_len(n: isize) -> Result<usize> {
+        if n < 0 { Err(last_error()) } else { Ok(n as usize) }
+    }
+
+    /// A socket address as the guest lays it out: room for either family.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawAddr {
+        bytes: [u8; size_of::<sys::sockaddr_in6>()],
+    }
+
+    impl RawAddr {
+        fn empty() -> Self {
+            RawAddr { bytes: [0; size_of::<sys::sockaddr_in6>()] }
+        }
+
+        fn from(addr: &SocketAddr) -> (Self, sys::socklen_t) {
+            let mut raw = Self::empty();
+            let len = match addr {
+                SocketAddr::V4(a) => {
+                    let sin = sys::sockaddr_in {
+                        sin_family: sys::AF_INET as u16,
+                        sin_port: a.port().to_be(),
+                        sin_addr: u32::from_ne_bytes(a.ip().octets()),
+                        sin_zero: [0; 8],
+                    };
+                    // SAFETY: `sockaddr_in` is plain data no larger than `bytes`.
+                    unsafe { core::ptr::write_unaligned(raw.bytes.as_mut_ptr().cast(), sin) };
+                    size_of::<sys::sockaddr_in>()
+                }
+                SocketAddr::V6(a) => {
+                    let sin6 = sys::sockaddr_in6 {
+                        sin6_family: sys::AF_INET6 as u16,
+                        sin6_port: a.port().to_be(),
+                        sin6_flowinfo: a.flowinfo().to_be(),
+                        sin6_addr: a.ip().octets(),
+                        sin6_scope_id: a.scope_id(),
+                    };
+                    // SAFETY: `sockaddr_in6` is plain data the size of `bytes`.
+                    unsafe { core::ptr::write_unaligned(raw.bytes.as_mut_ptr().cast(), sin6) };
+                    size_of::<sys::sockaddr_in6>()
+                }
+            };
+            (raw, len as sys::socklen_t)
+        }
+
+        fn to_addr(&self) -> Result<SocketAddr> {
+            let b = &self.bytes;
+            let family = i32::from(u16::from_ne_bytes([b[0], b[1]]));
+            let port = u16::from_be_bytes([b[2], b[3]]);
+            match family {
+                sys::AF_INET => Ok(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port))),
+                sys::AF_INET6 => {
+                    let mut ip = [0u8; 16];
+                    ip.copy_from_slice(&b[8..24]);
+                    let flow = u32::from_be_bytes([b[4], b[5], b[6], b[7]]);
+                    let scope = u32::from_ne_bytes([b[24], b[25], b[26], b[27]]);
+                    Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(ip), port, flow, scope)))
+                }
+                _ => Err(NetError::InvalidInput),
+            }
+        }
+    }
+
+    fn family_of(addr: &SocketAddr) -> i32 {
+        if addr.is_ipv4() { sys::AF_INET } else { sys::AF_INET6 }
+    }
+
+    /// An open socket, closed on drop.
+    struct Socket(i32);
+
+    impl Socket {
+        fn new(addr: &SocketAddr, kind: i32) -> Result<Self> {
+            check(unsafe { sys::tcpip64_socket(family_of(addr), kind, 0) }).map(Socket)
+        }
+
+        fn bind(&self, addr: &SocketAddr) -> Result<()> {
+            let (raw, len) = RawAddr::from(addr);
+            check(unsafe { sys::tcpip64_bind(self.0, raw.bytes.as_ptr(), len) }).map(drop)
+        }
+
+        fn connect(&self, addr: &SocketAddr) -> Result<()> {
+            let (raw, len) = RawAddr::from(addr);
+            check(unsafe { sys::tcpip64_connect(self.0, raw.bytes.as_ptr(), len) }).map(drop)
+        }
+
+        fn name(&self, peer: bool) -> Result<SocketAddr> {
+            let mut raw = RawAddr::empty();
+            let mut len = raw.bytes.len() as sys::socklen_t;
+            let rc = unsafe {
+                if peer {
+                    sys::tcpip64_getpeername(self.0, raw.bytes.as_mut_ptr(), &mut len)
+                } else {
+                    sys::tcpip64_getsockname(self.0, raw.bytes.as_mut_ptr(), &mut len)
+                }
+            };
+            check(rc)?;
+            raw.to_addr()
+        }
+
+        fn set_option<T>(&self, level: i32, name: i32, value: &T) -> Result<()> {
+            let rc = unsafe {
+                sys::tcpip64_setsockopt(self.0, level, name, (value as *const T).cast(), size_of::<T>() as sys::socklen_t)
+            };
+            check(rc).map(drop)
+        }
+
+        fn set_timeout(&self, name: i32, timeout: Option<Duration>) -> Result<()> {
+            let tv = match timeout {
+                Some(d) if d.is_zero() => return Err(NetError::InvalidInput),
+                Some(d) => sys::timeval { tv_sec: d.as_secs() as i64, tv_usec: i64::from(d.subsec_micros()) },
+                None => sys::timeval::default(),
+            };
+            self.set_option(sys::SOL_SOCKET, name, &tv)
+        }
+
+        fn read(&self, buf: &mut [u8]) -> Result<usize> {
+            check_len(unsafe { sys::tcpip64_recv(self.0, buf.as_mut_ptr(), buf.len(), 0) })
+        }
+
+        fn write(&self, buf: &[u8]) -> Result<usize> {
+            check_len(unsafe { sys::tcpip64_send(self.0, buf.as_ptr(), buf.len(), 0) })
+        }
+    }
+
+    impl Drop for Socket {
+        fn drop(&mut self) {
+            unsafe { sys::tcpip64_close(self.0) };
+        }
+    }
+
+    /// A TCP server socket.
+    pub struct TcpListener(Socket);
+
+    impl TcpListener {
+        /// A socket bound to `addr` (port 0: one the host picks) and
+        /// listening, with `SO_REUSEADDR`.
+        pub fn bind(addr: SocketAddr) -> Result<Self> {
+            let s = Socket::new(&addr, sys::SOCK_STREAM)?;
+            s.set_option(sys::SOL_SOCKET, sys::SO_REUSEADDR, &1i32)?;
+            s.bind(&addr)?;
+            check(unsafe { sys::tcpip64_listen(s.0, 128) })?;
+            Ok(TcpListener(s))
+        }
+
+        /// The address it listens on.
+        pub fn local_addr(&self) -> Result<SocketAddr> {
+            self.0.name(false)
+        }
+
+        /// The next connection and its peer's address.
+        pub fn accept(&self) -> Result<(TcpStream, SocketAddr)> {
+            let mut raw = RawAddr::empty();
+            let mut len = raw.bytes.len() as sys::socklen_t;
+            let s = check(unsafe { sys::tcpip64_accept(self.0.0, raw.bytes.as_mut_ptr(), &mut len) })?;
+            let stream = TcpStream(Socket(s));
+            Ok((stream, raw.to_addr()?))
+        }
+    }
+
+    /// A TCP connection.
+    pub struct TcpStream(Socket);
+
+    impl TcpStream {
+        /// A connection to `addr`.
+        pub fn connect(addr: SocketAddr) -> Result<Self> {
+            let s = Socket::new(&addr, sys::SOCK_STREAM)?;
+            s.connect(&addr)?;
+            Ok(TcpStream(s))
+        }
+
+        /// Bytes read into `buf`; 0 at the end of the stream.
+        pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
+            self.0.read(buf)
+        }
+
+        /// Bytes written from `buf`.
+        pub fn write(&self, buf: &[u8]) -> Result<usize> {
+            self.0.write(buf)
+        }
+
+        /// The whole of `buf` written.
+        pub fn write_all(&self, mut buf: &[u8]) -> Result<()> {
+            while !buf.is_empty() {
+                let n = self.write(buf)?;
+                buf = &buf[n..];
+            }
+            Ok(())
+        }
+
+        /// Shuts down reading (0), writing (1) or both (2), as `shutdown`'s `how`.
+        pub fn shutdown(&self, how: i32) -> Result<()> {
+            check(unsafe { sys::tcpip64_shutdown(self.0.0, how) }).map(drop)
+        }
+
+        /// `TCP_NODELAY`.
+        pub fn set_nodelay(&self, on: bool) -> Result<()> {
+            self.0.set_option(sys::IPPROTO_TCP, sys::TCP_NODELAY, &i32::from(on))
+        }
+
+        /// `SO_RCVTIMEO`; `None` waits for ever. A zero duration is refused, as `std`'s is.
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+            self.0.set_timeout(sys::SO_RCVTIMEO, timeout)
+        }
+
+        /// `SO_SNDTIMEO`; `None` waits for ever.
+        pub fn set_write_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+            self.0.set_timeout(sys::SO_SNDTIMEO, timeout)
+        }
+
+        /// This end's address.
+        pub fn local_addr(&self) -> Result<SocketAddr> {
+            self.0.name(false)
+        }
+
+        /// The other end's address.
+        pub fn peer_addr(&self) -> Result<SocketAddr> {
+            self.0.name(true)
+        }
+    }
+
+    /// A UDP socket.
+    pub struct UdpSocket(Socket);
+
+    impl UdpSocket {
+        /// A socket bound to `addr`.
+        pub fn bind(addr: SocketAddr) -> Result<Self> {
+            let s = Socket::new(&addr, sys::SOCK_DGRAM)?;
+            s.bind(&addr)?;
+            Ok(UdpSocket(s))
+        }
+
+        /// Its address.
+        pub fn local_addr(&self) -> Result<SocketAddr> {
+            self.0.name(false)
+        }
+
+        /// A datagram sent to `addr`.
+        pub fn send_to(&self, buf: &[u8], addr: SocketAddr) -> Result<usize> {
+            let (raw, len) = RawAddr::from(&addr);
+            check_len(unsafe { sys::tcpip64_sendto(self.0.0, buf.as_ptr(), buf.len(), 0, raw.bytes.as_ptr(), len) })
+        }
+
+        /// A datagram received, its length and sender.
+        pub fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
+            let mut raw = RawAddr::empty();
+            let mut len = raw.bytes.len() as sys::socklen_t;
+            let n = check_len(unsafe {
+                sys::tcpip64_recvfrom(self.0.0, buf.as_mut_ptr(), buf.len(), 0, raw.bytes.as_mut_ptr(), &mut len)
+            })?;
+            Ok((n, raw.to_addr()?))
+        }
+
+        /// Sends and receives with `addr` only.
+        pub fn connect(&self, addr: SocketAddr) -> Result<()> {
+            self.0.connect(&addr)
+        }
+
+        /// A datagram sent to the connected address.
+        pub fn send(&self, buf: &[u8]) -> Result<usize> {
+            self.0.write(buf)
+        }
+
+        /// A datagram received from the connected address.
+        pub fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+            self.0.read(buf)
+        }
+
+        /// `SO_RCVTIMEO`; `None` waits for ever.
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+            self.0.set_timeout(sys::SO_RCVTIMEO, timeout)
+        }
+    }
+
+    /// Most addresses `lookup_host` gives.
+    pub const MAX_ADDRS: usize = 16;
+
+    /// The addresses of a name, at most `MAX_ADDRS`.
+    pub struct Addrs {
+        addrs: [Option<SocketAddr>; MAX_ADDRS],
+        next: usize,
+    }
+
+    impl Iterator for Addrs {
+        type Item = SocketAddr;
+        fn next(&mut self) -> Option<SocketAddr> {
+            let a = *self.addrs.get(self.next)?;
+            self.next += 1;
+            a
+        }
+    }
+
+    /// The addresses of `host` (a name or a numeric address) with `port`,
+    /// from `getaddrinfo` (TCP's, so each address once).
+    pub fn lookup_host(host: &str, port: u16) -> Result<Addrs> {
+        const MAX_NAME: usize = 255;
+        let mut name = [0u8; MAX_NAME + 1];
+        if host.len() > MAX_NAME || host.as_bytes().contains(&0) {
+            return Err(NetError::InvalidInput);
+        }
+        name[..host.len()].copy_from_slice(host.as_bytes());
+        let hints = sys::addrinfo {
+            ai_flags: 0,
+            ai_family: 0,
+            ai_socktype: sys::SOCK_STREAM,
+            ai_protocol: 0,
+            ai_addrlen: 0,
+            ai_canonname: core::ptr::null_mut(),
+            ai_addr: core::ptr::null_mut(),
+            ai_next: core::ptr::null_mut(),
+        };
+        let mut res: *mut sys::addrinfo = core::ptr::null_mut();
+        let rc = unsafe { sys::tcpip64_getaddrinfo(name.as_ptr(), core::ptr::null(), &hints, &mut res) };
+        if rc != 0 {
+            return Err(NetError::Lookup(rc));
+        }
+        let mut out = Addrs { addrs: [None; MAX_ADDRS], next: 0 };
+        let mut count = 0;
+        let mut ai = res;
+        while !ai.is_null() && count < MAX_ADDRS {
+            // SAFETY: `ai` is a node of the chain `getaddrinfo` gave, freed below.
+            let node = unsafe { &*ai };
+            let len = (node.ai_addrlen as usize).min(size_of::<RawAddr>());
+            if !node.ai_addr.is_null() {
+                let mut raw = RawAddr::empty();
+                // SAFETY: `ai_addr` holds `ai_addrlen` bytes; at most `RawAddr`'s are copied.
+                unsafe { core::ptr::copy_nonoverlapping(node.ai_addr, raw.bytes.as_mut_ptr(), len) };
+                if let Ok(mut a) = raw.to_addr() {
+                    a.set_port(port);
+                    out.addrs[count] = Some(a);
+                    count += 1;
+                }
+            }
+            ai = node.ai_next;
+        }
+        unsafe { sys::tcpip64_freeaddrinfo(res) };
+        Ok(out)
+    }
+
+    /// This host's name, in `buf`; the bytes before its NUL.
+    pub fn hostname(buf: &mut [u8]) -> Result<&[u8]> {
+        check(unsafe { sys::tcpip64_gethostname(buf.as_mut_ptr(), buf.len()) })?;
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Ok(&buf[..end])
+    }
+
+    /// Whether `addr` is one this host can bind (its family present).
+    pub fn can_bind(addr: IpAddr) -> bool {
+        UdpSocket::bind(SocketAddr::new(addr, 0)).is_ok()
+    }
+}

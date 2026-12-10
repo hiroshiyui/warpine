@@ -285,7 +285,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6, what ADR-0181 left** (built 2026-12-10; rxSock stays IPv4 by decision):
-  - [ ] Sockets for Rust WE programs: a `net` module in `crates/` over TCPIP64 (the C SDK has it; the design in ADR-0181's addendum, accepted 2026-12-10).
   - [ ] `SIOCGIFMTU` and the interface list for WE programs (its records hold pointers; Open Watcom's `sys/sockio.h` gives `SIOCGIFMTU` no number).
 
 ## Development toolchain

@@ -2923,18 +2923,16 @@ fn test_rust_hello() {
     );
 }
 
-/// WE in Rust (ADR-0179 / ADR-0180): samples/rust_we_hello built with the
-/// pinned nightly for targets/x86_64-warpine-we.json (lx-link --we as its
-/// linker), run in long mode: every check ok, exit code 7.
-#[test]
-fn test_rust_we_hello() {
-    if !kvm_available() { return; }
+/// A Rust WE sample (`samples/<name>`) built with the pinned nightly for
+/// targets/x86_64-warpine-we.json (lx-link --we as its linker): its
+/// program's path, or `None` (a message) without that toolchain.
+fn build_rust_we_sample(name: &str) -> Option<String> {
     const TOOLCHAIN: &str = "nightly-2026-11-15";
     let installed = Command::new("rustup").args(["toolchain", "list"]).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains(TOOLCHAIN)).unwrap_or(false);
     if !installed {
-        eprintln!("skipping rust_we_hello: toolchain {TOOLCHAIN} not installed");
-        return;
+        eprintln!("skipping {name}: toolchain {TOOLCHAIN} not installed");
+        return None;
     }
     let workspace_root = env!("CARGO_MANIFEST_DIR");
     // The target spec names the linker `lx-link`: this build's, first on PATH.
@@ -2950,19 +2948,48 @@ fn test_rust_we_hello() {
             "-Z", "json-target-spec",
             "--target", &target_json,
         ])
-        .current_dir(format!("{workspace_root}/samples/rust_we_hello"))
+        .current_dir(format!("{workspace_root}/samples/{name}"))
         .env("PATH", &path)
         .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .expect("run cargo");
-    assert!(out.status.success(), "rust_we_hello did not build:\n{}", String::from_utf8_lossy(&out.stderr));
-    let exe = "samples/rust_we_hello/target/x86_64-warpine-we/debug/rust_we_hello.exe";
-    let (out, code) = run_sample(exe, 15);
+    assert!(out.status.success(), "{name} did not build:\n{}", String::from_utf8_lossy(&out.stderr));
+    Some(format!("samples/{name}/target/x86_64-warpine-we/debug/{name}.exe"))
+}
+
+/// WE in Rust (ADR-0179 / ADR-0180): samples/rust_we_hello built with the
+/// pinned nightly, run in long mode: every check ok, exit code 7.
+#[test]
+fn test_rust_we_hello() {
+    if !kvm_available() { return; }
+    let Some(exe) = build_rust_we_sample("rust_we_hello") else { return };
+    let (out, code) = run_sample(&exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(out.matches("ok   ").count(), 4, "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");
+}
+
+/// Sockets in Rust WE programs (ADR-0181 addendum): samples/rust_we_socket,
+/// `warpine_os2::net` over TCPIP64: TCP over 127.0.0.1 and ::1 (where the
+/// host has it), UDP, a read timeout, `lookup_host`, a refused connection.
+#[test]
+fn rust_we_sockets_over_tcpip64() {
+    if !kvm_available() { return; }
+    let Some(exe) = build_rust_we_sample("rust_we_socket") else { return };
+    let (out, code) = run_sample(&exe, 30);
+    assert!(!out.contains("FAIL"), "{out}");
+    for line in ["ok   TCP over 127.0.0.1", "ok   UDP send_to and recv_from", "ok   a read timeout",
+                 "ok   lookup_host(localhost)", "ok   lookup_host of a numeric address",
+                 "ok   lookup_host of an unknown name fails", "ok   a refused connection", "ok   hostname"] {
+        assert!(out.contains(line), "missing {line:?}:\n{out}");
+    }
+    if have_ipv6_loopback() {
+        assert!(out.contains("ok   TCP over ::1"), "the host has ::1\n{out}");
+    }
+    assert!(out.contains("rust_we_socket: all passed"), "{out}");
+    assert_eq!(code, 0, "{out}");
 }
 
 /// The flags samples/c_hello builds with (`compiler` "gcc" or "clang").

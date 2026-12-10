@@ -2487,6 +2487,8 @@ CLI samples should print output and exit with code 0. PM samples should open a w
 
 ### Automated integration tests
 
+The Rust WE samples are built by `build_rust_we_sample` with the pinned nightly (`test_rust_we_hello`, `rust_we_sockets_over_tcpip64`). `warpine-os2-sys` declares TCPIP64's imports (`tcpip64_<name>`) and LP64 records under `cfg(target_arch = "x86_64")`; `warpine-os2`'s `net` module wraps them after `std::net` without `alloc` (`RawAddr` the guest's BSD 4.3 sockaddr, `Addrs` at most 16 addresses).
+
 WE programs (ADR-0179 / ADR-0180) have no Open Watcom build: `test_we_hello_from_gcc_and_clang` builds `samples/we_hello` through its Makefile with GCC and with clang (`-m64 -fno-pic -mcmodel=small`, the SDK's headers, the SDK's C runtime built as x86-64 code by `make -C sdk we`), links it with `lx-link --we` and runs the result; `test_we_refuses_high_pointers_and_ends_on_a_fault` builds a small program of its own; `test_rust_we_hello` builds `samples/rust_we_hello` for `targets/x86_64-warpine-we.json` with the pinned nightly.
 
 `tests/integration.rs` contains end-to-end tests that run real OS/2 sample binaries under KVM: CLI samples (hello, alloc_test, nls_test, thread_test, pipe_test, mutex_test, queue_test, thunk_test, ne_hello, rust_hello, …) with headless output checks, and PM samples driven by GUI scripts on SDL's `dummy` driver — the self-checking samples (`pm_dialog_test`, `pm_list_test`, `pm_msgbox_test`, `pm_typeahead_test`, `pm_codepage_test`, `pm_pointer_test`, `pm_audio_test`, `pm_menu_dlg_test`, …) must report every check as passed, and desktop dumps are compared with golden tile signatures (see "GUI regression tests" below). Each test skips itself when `/dev/kvm` or its sample binary is missing.

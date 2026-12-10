@@ -1,6 +1,6 @@
 # ADR-0181: TCP/IP with IPv6: TCP/IP 4.0 extended for 32-bit programs, and TCPIP64 for WE programs
 
-- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (without `SIOCGIFMTU`, which Open Watcom's `sys/sockio.h` does not number), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Left (`doc/TODOs.md`): Rust WE programs' sockets (addendum accepted 2026-12-10), `SIOCGIFMTU`.
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (without `SIOCGIFMTU`, which Open Watcom's `sys/sockio.h` does not number), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Rust WE programs' sockets (the addendum, `warpine_os2::net`, `samples/rust_we_socket`). Left (`doc/TODOs.md`): `SIOCGIFMTU`.
 - **Date:** 2026-12-10
 - **Amends:** ADR-0123 / ADR-0173 (TCP32DLL's own ordinals), ADR-0152 (ICMP), ADR-0180 (the calls WE programs make)
 - **Sources:**
@@ -74,7 +74,7 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
 - `samples/c_socket6_test` (32-bit IPv6) and `samples/we_socket_test` (TCPIP64), over loopback;
 - `HOST.EXE` and `PING.EXE -6`.
 
-## Addendum (2026-12-10, accepted): sockets for Rust WE programs
+## Addendum (2026-12-10, accepted; implemented 2026-12-10): sockets for Rust WE programs
 
 - **Context:** the C SDK reaches TCPIP64 through its headers' asm labels. The guest crates (`crates/`) have no sockets, so a Rust WE program cannot network.
 - **Decision:**
