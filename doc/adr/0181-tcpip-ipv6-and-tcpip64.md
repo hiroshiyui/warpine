@@ -1,6 +1,6 @@
 # ADR-0181: TCP/IP with IPv6: TCP/IP 4.0 extended for 32-bit programs, and TCPIP64 for WE programs
 
-- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (without `SIOCGIFMTU`, which Open Watcom's `sys/sockio.h` does not number), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Left (`doc/TODOs.md`): Rust WE programs' sockets, `SIOCGIFMTU`.
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (without `SIOCGIFMTU`, which Open Watcom's `sys/sockio.h` does not number), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Left (`doc/TODOs.md`): Rust WE programs' sockets (addendum accepted 2026-12-10), `SIOCGIFMTU`.
 - **Date:** 2026-12-10
 - **Amends:** ADR-0123 / ADR-0173 (TCP32DLL's own ordinals), ADR-0152 (ICMP), ADR-0180 (the calls WE programs make)
 - **Sources:**
@@ -73,3 +73,19 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
 - an Open Watcom sample built with its own BSD 4.4 headers;
 - `samples/c_socket6_test` (32-bit IPv6) and `samples/we_socket_test` (TCPIP64), over loopback;
 - `HOST.EXE` and `PING.EXE -6`.
+
+## Addendum (2026-12-10, accepted): sockets for Rust WE programs
+
+- **Context:** the C SDK reaches TCPIP64 through its headers' asm labels. The guest crates (`crates/`) have no sockets, so a Rust WE program cannot network.
+- **Decision:**
+  - `warpine-os2-sys` declares TCPIP64's imports under `cfg(target_arch = "x86_64")`, as `extern "C"` functions linked by their import names (`tcpip64_socket` …), with the LP64 records (`sockaddr_in`, `sockaddr_in6`, `addrinfo`, `pollfd`, `timeval`) as `#[repr(C)]` types.
+  - `warpine-os2` adds a `net` module shaped after `std::net`, on `core` / `alloc` only:
+    - `TcpListener` (`bind`, `accept`, `local_addr`);
+    - `TcpStream` (`connect`, `read`, `write`, `shutdown`, `set_nodelay`, `set_read_timeout` / `set_write_timeout`);
+    - `UdpSocket` (`bind`, `send_to`, `recv_from`, `connect`);
+    - `lookup_host` over `getaddrinfo`.
+
+    Addresses are `core::net`'s `SocketAddr` / `IpAddr`. Errors are a `NetError` carrying `sock_errno()`'s number, with `kind()` naming the common ones. Each socket closes on drop.
+  - It is not `std`: the crates stay `no_std`. A `std` port for WE is its own decision.
+- **Tests:** `samples/rust_we_socket`, a TCP echo over 127.0.0.1 and `::1` (skipping without `::1`, as the C samples do), and a UDP exchange; built in the integration test as `rust_we_hello` is.
+- **Unverified (own design):** the module's API.
