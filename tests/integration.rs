@@ -3020,7 +3020,7 @@ fn test_we_hello_from_gcc_and_clang() {
         let exe = dir.path().join("we_hello.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 20, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 21, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
                 && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
@@ -3040,8 +3040,9 @@ fn test_we_hello_from_gcc_and_clang() {
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
-/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (one taking
-/// a function pointer) returns ERROR_INVALID_FUNCTION, and a fault ends the
+/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (PMWIN's,
+/// whose handlers read the stack) returns ERROR_INVALID_FUNCTION, and a
+/// fault ends the
 /// program as a trap, its report naming the page fault
 /// (ADR-0180 addendum): built from a small source here.
 #[test]
@@ -3053,13 +3054,12 @@ fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
 typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
-ULONG DosCreateThread(ULONG *tid, void (*fn)(ULONG), ULONG arg, ULONG flags, ULONG stack);
+ULONG WinInitialize(ULONG options);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x100000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    ULONG tid;
-    say(DosCreateThread(&tid, 0, 0, 0, 8192) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
+    say(WinInitialize(0) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;
     say("FAIL after the fault\n");

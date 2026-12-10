@@ -86,6 +86,18 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): threads for WE programs
+
+`DosCreateThread` starts WE threads: the first call into WE code that Warpine makes.
+
+- **The thread:** a paging block in WE's slots (`alloc_paging_block_we`: past slot 2047, `ERROR_MAX_THRDS_REACHED`), long-mode segments with FS at its 64-bit TIB (written beside its 32-bit one), its stack sparse as a 32-bit thread's, growing through settled page faults.
+- **The call:** RIP at the thread function, RSP 8 below a 16-byte boundary (as after a call, the psABI), the exit trap as its return address (a return ends the thread with RAX), the parameter in RDI. The parameter is the `ULONG` `PFNTHREAD` takes, 32-bit as in the prototype.
+- **The call to `DosCreateThread`:** the generated table leaves it out for its function pointer; `we_exec.rs` answers it, checking the TID's place and the function below 4 GB, and calls the 32-bit path's `dos_create_thread`, which branches on the process's kind. `DosWaitThread`, `DosKillThread` and the rest were generated calls already.
+
+**Warpine's own (unverified):** the parameter in RDI as a 32-bit value; the entry stack's alignment.
+
+**Tests:** `samples/we_hello` starts a thread that reads its thread ID from its TIB, touches 8 KB of its stack and doubles its parameter, and waits for it (21 checks).
+
 ## Addendum (2026-12-10): setjmp, longjmp and messages in WE's runtime
 
 The C runtime's last i386-only parts have x86-64 versions, so `$(OS2_WE_LIBC)` leaves out only i386's 64-bit division helpers:
@@ -157,7 +169,7 @@ WE now has its own descriptors and IDT, so a CPU exception reaches Warpine inste
 - **a pointer to data laid out alike** in 32- and 64-bit code (bytes, scalars, structures of them without pointers, `long` or 64-bit members): checked below 4 GB;
 - **a pointer to data laid out otherwise** (a structure holding pointers, a pointer to a pointer, `long` or 64-bit members): only NULL is taken (`ERROR_INVALID_PARAMETER` otherwise) until that structure's 64-bit layout is defined. `DosOpen` works with no EA buffer; `DosAllocMem`'s `PPVOID` waits for its own step (since taken: the addendum "a C runtime and an allocator for WE").
 
-Left out: calls with function pointers (no callbacks into WE code yet), 64-bit or structure values (one register for WE, two stack slots for LX), variable arguments or types the headers do not define; the modules served by sub-dispatchers that read the stack directly (PMWIN, PMGPI, VIO, KBD, MOU); the seven registry handlers that read the vCPU themselves. That makes 377 calls.
+Left out: calls with function pointers (no callbacks into WE code yet; `DosCreateThread` is answered by `we_exec.rs` since, addendum "threads for WE programs"), 64-bit or structure values (one register for WE, two stack slots for LX), variable arguments or types the headers do not define; the modules served by sub-dispatchers that read the stack directly (PMWIN, PMGPI, VIO, KBD, MOU); the seven registry handlers that read the vCPU themselves. That makes 377 calls.
 
 **Warpine's own (unverified):** the classification rules; NULL-only parameters.
 

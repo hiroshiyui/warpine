@@ -1463,11 +1463,15 @@ impl super::Loader {
     pub fn dos_create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u32, flags: u32, cb_stack: u32) -> u32 {
         use super::threads::ThreadMemory;
         let stack_size = if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack };
-        // Return address + parameter, below the top of the stack.
+        // A WE program's thread runs in long mode (ADR-0180 addendum).
+        let we = self.is_we();
+        // Return address + parameter, below the top of the stack; a WE
+        // thread's: the 8-byte return address below a 16-byte aligned top.
         const INITIAL_FRAME: u32 = 12;
+        const INITIAL_FRAME_WE: u32 = 24;
         // EFLAGS bit 1 is reserved and always set.
         const INITIAL_RFLAGS: u64 = 2;
-        if stack_size < INITIAL_FRAME { return ERROR_INVALID_PARAMETER; }
+        if stack_size < if we { INITIAL_FRAME_WE } else { INITIAL_FRAME } { return ERROR_INVALID_PARAMETER; }
         let (stack_base, tib_addr) = {
             let mut mem_mgr = self.shared.mem_mgr.lock_or_recover();
             let Some(stack_base) = mem_mgr.alloc(stack_size) else { return ERROR_NOT_ENOUGH_MEMORY };
@@ -1480,7 +1484,9 @@ impl super::Loader {
         // The thread's page tables, thread-local page and TSS (paging.rs):
         // every thread runs paged at ring 3 (ADR-0113). The arena's blocks
         // are the process's thread limit (ADR-0115).
-        let Some(paging) = self.alloc_paging_block(tib_addr) else {
+        // A WE thread's block lies in WE's slots (ADR-0180 addendum).
+        let paging = if we { self.alloc_paging_block_we(tib_addr) } else { self.alloc_paging_block(tib_addr) };
+        let Some(paging) = paging else {
             let mut mem_mgr = self.shared.mem_mgr.lock_or_recover();
             mem_mgr.free(stack_base);
             mem_mgr.free(tib_addr);
@@ -1528,9 +1534,17 @@ impl super::Loader {
             && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PIB_OFFSET), PIB_BASE).is_some()
             && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_TID_OFFSET), tid).is_some()
             && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_PRI_OFFSET), 0).is_some();
-        let sp_addr = stack_top - INITIAL_FRAME;
-        let stack_ok = self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
-            && self.guest_write::<u32>(sp_addr.wrapping_add(4), param).is_some();
+        // A WE thread: RSP 8 below a 16-byte boundary at entry, as after a
+        // call (the psABI), the exit trap its return address, the
+        // parameter in RDI; its 64-bit TIB beside the 32-bit one.
+        let sp_addr = if we { (stack_top & !0xF) - 8 } else { stack_top - INITIAL_FRAME };
+        let stack_ok = if we {
+            self.guest_write::<u64>(sp_addr, u64::from(EXIT_TRAP_ADDR)).is_some()
+                && self.write_we_info_blocks(tib_addr).is_some()
+        } else {
+            self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
+                && self.guest_write::<u32>(sp_addr.wrapping_add(4), param).is_some()
+        };
         if !tib_ok || !stack_ok {
             self.shared.threads.table.lock_or_recover().put_vcpu(vcpu);
             free_memory();
@@ -1543,10 +1557,15 @@ impl super::Loader {
         if flags & STACK_COMMITTED == 0 {
             self.sparse_thread_stack(stack_base, stack_size);
         }
-        self.setup_vcpu_segments_32bit(&mut *new_vcpu, tib_addr as u64, paging);
+        if we {
+            self.setup_vcpu_segments_64bit(&mut *new_vcpu, tib_addr as u64, paging);
+        } else {
+            self.setup_vcpu_segments_32bit(&mut *new_vcpu, tib_addr as u64, paging);
+        }
         // Fresh registers: a reused vCPU must not carry the old thread's.
         let new_regs = super::vm_backend::GuestRegs {
             rip: pfn as u64, rsp: sp_addr as u64, rax: param as u64,
+            rdi: if we { u64::from(param) } else { 0 },
             rflags: INITIAL_RFLAGS, ..Default::default()
         };
         if new_vcpu.set_regs(&new_regs).is_err() {

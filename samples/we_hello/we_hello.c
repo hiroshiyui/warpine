@@ -13,6 +13,8 @@
  *   - DosGetInfoBlocks: the 64-bit TIB and PIB (thread 1, the process's
  *     id, its command line, the stack around a local);
  *   - DosAllocMem: its address in the program's 8-byte place;
+ *   - DosCreateThread: a second WE thread (its parameter in RDI, its own
+ *     TIB, its stack growing), DosWaitThread;
  *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free,
  *     setjmp / longjmp;
  *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
@@ -77,6 +79,20 @@ static int file_round_trip(void)
     ok &= DosClose(hf) == NO_ERROR;
     ok &= DosDelete(name) == NO_ERROR;
     return ok;
+}
+
+static volatile ULONG thread_result, thread_id;
+
+/* A second thread: its parameter doubled, its thread ID from its TIB, 8 KB
+   of its stack touched. */
+static void APIENTRY worker(ULONG arg)
+{
+    PTIB tib;
+    PPIB pib;
+    volatile char room[8192];
+    for (unsigned i = 0; i < sizeof room; i += 512) room[i] = (char)i;
+    if (DosGetInfoBlocks(&tib, &pib) == NO_ERROR) thread_id = tib->tib_ptib2->tib2_ultid;
+    thread_result = arg * 2 + (room[sizeof room - 512] == (char)(sizeof room - 512) ? 0 : 1);
 }
 
 static jmp_buf jump_buf;
@@ -147,6 +163,10 @@ int main(int argc, char **argv)
     free(heap);
     free(small);
     check("malloc and free, 16-byte aligned", heaped);
+    TID tid = 0;
+    APIRET trc = DosCreateThread(&tid, worker, 21, 0, 65536);
+    if (trc == NO_ERROR) trc = DosWaitThread(&tid, DCWW_WAIT);
+    check("DosCreateThread runs a WE thread", trc == NO_ERROR && tid > 1 && thread_result == 42 && thread_id == tid);
     volatile int jumped = 0;
     int got = setjmp(jump_buf);
     if (got == 0) {

@@ -408,10 +408,27 @@ impl super::Loader {
         // DosGetInfoBlocks reads the caller's thread itself, and gives WE
         // programs their 64-bit blocks.
         let get_info_blocks = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosGetInfoBlocks");
+        // DosCreateThread(PTID, PFNTHREAD, ULONG param, ULONG flags, ULONG
+        // cbStack): the function is WE code, run in long mode by a WE
+        // thread (ADR-0180 addendum); the generated table leaves it out for
+        // its function pointer.
+        let create_thread = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosCreateThread");
         let table_call = api_registry::find(ordinal)
             .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
+            None if create_thread => {
+                const CREATE_THREAD_ARGS: usize = 5;
+                const CREATE_THREAD_POINTERS: u16 = 0b00011; // the TID's place, the function
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None) {
+                    Ok(a) => ApiResult::Normal(self.dos_create_thread(vcpu_id, a[0], a[1], a[2], a[3], a[4])),
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE DosCreateThread: {e:?}");
+                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                    }
+                }
+            }
             _ if table_call.is_some() => {
                 let (entry, call) = table_call.expect("a table call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
