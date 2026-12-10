@@ -427,10 +427,17 @@ impl super::Loader {
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call) {
             let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-            let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+            let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
                 .and_then(|at| self.guest_read::<u64>(at));
             let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
-                Ok(args) => {
+                Ok(mut args) => {
+                    // A `size_t` above 4 GB is no smaller length: it saturates
+                    // (code review 2026-12-10), so the call moves what it can.
+                    for (i, arg) in args.iter_mut().enumerate().take(super::tcpip64::REGISTER_ARGS) {
+                        if super::tcpip64::size_args(call.name) & (1 << i) != 0 && registers[i] > u64::from(u32::MAX) {
+                            *arg = u32::MAX;
+                        }
+                    }
                     debug!("[VCPU {vcpu_id}] WE tcpip64_{}({:?})", call.name, &args[..usize::from(call.args)]);
                     self.tcpip64_call(call.ordinal, args)
                 }
@@ -472,7 +479,7 @@ impl super::Loader {
             _ if table_call.is_some() => {
                 let (entry, call) = table_call.expect("a table call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
                     .and_then(|at| self.guest_read::<u64>(at));
                 match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
                     Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
@@ -489,7 +496,7 @@ impl super::Loader {
             }
             Some((entry, call)) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
                     .and_then(|at| self.guest_read::<u64>(at));
                 let argc = usize::from(call.args);
                 match we_args(argc, call.pointers, call.null_only, registers, stack) {

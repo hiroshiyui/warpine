@@ -1676,6 +1676,10 @@ impl super::Loader {
             return r;
         }
         if self.shared.mem_mgr.lock_or_recover().block_size(pb).is_none() { return ERROR_INVALID_ADDRESS; }
+        // A getaddrinfo chain the program frees itself is no chain any more:
+        // a later freeaddrinfo of the address must not free what Warpine
+        // is given there next (code review 2026-12-10).
+        self.shared.socket_mgr.lock_or_recover().addrinfo_chains.remove(&pb);
         // Its page states go first, while the block is still allocated: once
         // freed, another thread may be given the same address, and writing
         // these pages "not present" then would unmap its new block.

@@ -184,13 +184,17 @@ pub fn resolve(q: &Question, hosts: Option<&[u8]>, layout: Layout) -> Result<(Ve
     let (answers, canon) = match own {
         Some((official, addrs)) => {
             let mut all = Vec::new();
+            // The first error, when no address resolves: an unknown service
+            // is EAI_SERVICE, not EAI_NONAME (code review 2026-12-10).
+            let mut first_error = None;
             for a in addrs {
-                if let Ok((mut e, _)) = host_getaddrinfo(Some(&a.to_string()), q.service.as_deref(),
+                match host_getaddrinfo(Some(&a.to_string()), q.service.as_deref(),
                         (flags & !libc::AI_CANONNAME) | libc::AI_NUMERICHOST, family, q.socktype as i32, q.protocol as i32) {
-                    all.append(&mut e);
+                    Ok((mut e, _)) => all.append(&mut e),
+                    Err(rc) => { first_error.get_or_insert(rc); }
                 }
             }
-            if all.is_empty() { return Err(EAI_NONAME); }
+            if all.is_empty() { return Err(first_error.map_or(EAI_NONAME, guest_eai)); }
             (all, (q.flags & AI_CANONNAME != 0).then_some(official))
         }
         None => host_getaddrinfo(q.node.as_deref(), q.service.as_deref(), flags, family, q.socktype as i32, q.protocol as i32)
@@ -331,12 +335,17 @@ impl Loader {
         buf
     }
 
+    /// The `gai_strerror` buffer, made at the first call. The socket and
+    /// memory locks are never held together (as `ensure_hostent_scratch`);
+    /// a buffer two threads made at once keeps the first, the other freed.
     fn ai_buffer(&self) -> Option<u32> {
-        let mut sockets = self.shared.socket_mgr.lock_or_recover();
-        if let Some(a) = sockets.gai_text_addr { return Some(a); }
+        if let Some(a) = self.shared.socket_mgr.lock_or_recover().gai_text_addr { return Some(a); }
         let a = self.shared.mem_mgr.lock_or_recover().alloc(GAI_TEXT_BUF)?;
-        sockets.gai_text_addr = Some(a);
-        Some(a)
+        let kept = *self.shared.socket_mgr.lock_or_recover().gai_text_addr.get_or_insert(a);
+        if kept != a {
+            self.shared.mem_mgr.lock_or_recover().free(a);
+        }
+        Some(kept)
     }
 
     /// getnameinfo(sa, salen, host, hostlen, serv, servlen, flags)
@@ -439,6 +448,10 @@ mod tests {
         assert_eq!(canon.as_deref(), Some("box.example"));
         assert_eq!(e.iter().map(|a| a.family).collect::<Vec<_>>(), [2, 24]);
         assert_eq!(resolve(&q("box", 2, 0), Some(hosts), Layout::Bsd43).unwrap().0.len(), 1, "AF_INET only");
+        // A HOSTS name with a service nobody knows: EAI_SERVICE, not
+        // EAI_NONAME (code review 2026-12-10).
+        let unknown = Question { service: Some("no-such-service-here".into()), ..q("box", 0, 0) };
+        assert_eq!(resolve(&unknown, Some(hosts), Layout::Bsd43), Err(EAI_SERVICE));
         assert_eq!(resolve(&Question::default(), None, Layout::Bsd43), Err(EAI_NONAME));
         assert_eq!(resolve(&q("::1", 7, 0), None, Layout::Bsd43), Err(EAI_FAMILY));
         assert_eq!(resolve(&q("::1", 0, 0x4000_0000), None, Layout::Bsd43), Err(EAI_BADFLAGS));
@@ -469,6 +482,12 @@ mod tests {
         assert_eq!(l.net_freeaddrinfo(ai), 0);
         assert!(!l.shared.socket_mgr.lock_or_recover().addrinfo_chains.contains(&ai));
         assert_eq!(l.net_freeaddrinfo(0x9000), 0, "not a chain: left alone");
+        // A chain the program frees with DosFreeMem is no chain any more
+        // (code review 2026-12-10).
+        assert_eq!(l.net_getaddrinfo(0x9000, 0x9020, 0x9040, 0x9100), 0);
+        let ai = l.guest_read::<u32>(0x9100).unwrap();
+        assert_eq!(l.dos_free_mem(ai), 0);
+        assert!(!l.shared.socket_mgr.lock_or_recover().addrinfo_chains.contains(&ai));
         l.guest_write_bytes(0x9400, &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).unwrap();
         assert_eq!(l.net_inet_ntop(24, 0x9400, 0x9500, 46), 0x9500);
         assert_eq!(l.read_guest_string(0x9500), "2001:db8::1");

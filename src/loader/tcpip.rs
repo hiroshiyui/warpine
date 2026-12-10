@@ -1823,7 +1823,9 @@ impl super::Loader {
     /// (every `revents` then 0) or the process ends; in slices, so a
     /// signal (`SOCEINTR`) or `so_cancel` on one of them ends the wait.
     pub(crate) fn poll_in_slices(&self, polls: &mut [libc::pollfd], timeout: Option<std::time::Duration>) -> Result<(), i32> {
-        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        // A timeout past what an `Instant` holds (a WE program's 64-bit
+        // `tv_sec`) waits as for ever: no panic (code review 2026-12-10).
+        let deadline = timeout.and_then(|t| std::time::Instant::now().checked_add(t));
         loop {
             // A socket so_cancel was called for ends the wait (TCP/IP
             // Programming Reference: also select on a non-blocking one).

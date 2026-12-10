@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Fixes from the pre-release review** (2026-12-10):
+  - A WE program's `select` with a `timeval` beyond what the host's clock holds ended its process with a panic; it now waits as with no timeout.
+  - TCPIP64's `poll` ignores an entry whose descriptor is negative, as POSIX says, where it reported `POLLNVAL` and stopped the wait at once.
+  - A `size_t` length above 4 GB passed to TCPIP64's `send`, `recv`, `sendto`, `recvfrom` or `gethostname` lost its upper half; it now saturates.
+  - `getaddrinfo` of a `%ETC%\HOSTS` name with an unknown service gives `EAI_SERVICE`, not `EAI_NONAME`.
+  - `freeaddrinfo` of a chain the program had already freed with `DosFreeMem` could free memory Warpine had since reused there.
+  - `if_nametoindex` finds a short name stored just before memory the program cannot read.
+  - A WE call's stack arguments are read without an overflow from a stack pointer near the top of the address space.
 - **Programs built with Open Watcom's own TCP/IP headers can use sockets** (ADR-0181): those headers are BSD 4.4's, a `sin_len` byte before an 8-bit `sin_family`, and Warpine read `{16, 2}` as family 0x0210 and refused every address. Both layouts are read now, and addresses come back in the program's own (`samples/socket44_test`).
 
 - The registry's argument counts of `DosSetFileMode`, `DosOpen` and `DosAllocMem` were one short, so the API trace dropped their last argument; found when WE programs began taking their argument counts from the prototypes, and held to the headers by a test since.

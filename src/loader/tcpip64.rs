@@ -82,6 +82,20 @@ pub static CALLS: &[Call] = &[
     c(28, "sock_errno", 0, 0, Ret::Int),
 ];
 
+/// Arguments passed in registers (System V: RDI … R9).
+pub const REGISTER_ARGS: usize = 6;
+
+/// The `size_t` arguments of a call (bit per argument): a value above
+/// 4 GB saturates instead of losing its upper half (`we_exec.rs`). All are
+/// in registers.
+pub fn size_args(name: &str) -> u16 {
+    match name {
+        "send" | "recv" | "sendto" | "recvfrom" => 0b0100,
+        "gethostname" => 0b10,
+        _ => 0,
+    }
+}
+
 /// The call at module ordinal `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
     CALLS.iter().find(|c| c.ordinal == ordinal)
@@ -151,7 +165,10 @@ impl Loader {
         let entries: Vec<(u32, i16)> = bytes.chunks(POLLFD_LEN as usize)
             .map(|e| (u32::from_le_bytes([e[0], e[1], e[2], e[3]]), i16::from_le_bytes([e[4], e[5]])))
             .collect();
-        // Each entry's host descriptor, held open while it is polled.
+        // Each entry's host descriptor, held open while it is polled. A
+        // negative descriptor is ignored, its `revents` 0 (POSIX; event
+        // loops switch entries off with -1, code review 2026-12-10).
+        let ignored = |s: u32| (s as i32) < 0;
         let held: Vec<Option<std::sync::Arc<std::os::fd::OwnedFd>>> = entries.iter().map(|&(s, _)| self.socket_fd(s)).collect();
         let mut polls: Vec<libc::pollfd> = Vec::new();
         for (&(_, events), sock) in entries.iter().zip(&held) {
@@ -160,15 +177,16 @@ impl Loader {
                 polls.push(libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&**sock), events: host, revents: 0 });
             }
         }
-        let invalid = held.iter().any(Option::is_none);
+        let invalid = entries.iter().zip(&held).any(|(&(s, _), h)| h.is_none() && !ignored(s));
         let wait = if invalid { Some(std::time::Duration::ZERO) }
                    else if timeout < 0 { None }
                    else { Some(std::time::Duration::from_millis(timeout as u64)) };
         if let Err(e) = self.poll_in_slices(&mut polls, wait) { return self.socket_failure(e); }
         let mut ready = 0u32;
         let mut host = polls.iter();
-        for (i, sock) in held.iter().enumerate() {
+        for (i, (sock, &(s, _))) in held.iter().zip(&entries).enumerate() {
             let revents = match sock {
+                None if ignored(s) => 0,
                 None => POLLNVAL,
                 Some(_) => host.next().map_or(0, |p| p.revents & (POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL)),
             };
@@ -196,10 +214,18 @@ impl Loader {
 
     /// if_nametoindex(name): the host interface's index, 0 for none.
     fn t64_if_nametoindex(&self, name: u32) -> u32 {
-        let Some(bytes) = self.guest_read_buffer(name, IF_NAMESIZE) else { return 0 };
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        // Byte by byte up to its NUL, so a short name just before memory
+        // the program cannot read is found (code review 2026-12-10).
+        let mut bytes = Vec::with_capacity(IF_NAMESIZE);
+        for i in 0..IF_NAMESIZE as u32 {
+            match self.guest_read::<u8>(name.wrapping_add(i)) {
+                Some(0) => break,
+                Some(b) => bytes.push(b),
+                None => return 0,
+            }
+        }
         super::netif::host_interface_indexes().into_iter()
-            .find(|(n, _)| n.as_bytes() == &bytes[..end]).map_or(0, |(_, i)| i)
+            .find(|(n, _)| n.as_bytes() == bytes.as_slice()).map_or(0, |(_, i)| i)
     }
 
     /// if_indextoname(index, buf): the name into `buf` (`IF_NAMESIZE`
@@ -272,8 +298,31 @@ mod tests {
         assert_eq!(l.tcpip64_call(16, [0x9200, 2, 1000, 0, 0, 0, 0, 0, 0, 0]), 2);
         assert_eq!(l.guest_read::<i16>(0x9206), Some(POLLIN));
         assert_eq!(l.guest_read::<i16>(0x920E), Some(POLLNVAL));
+        // An entry with fd -1 is ignored: revents 0, the wait not cut
+        // short (POSIX; code review 2026-12-10).
+        l.guest_write::<i32>(0x9208, -1).unwrap();
+        assert_eq!(l.tcpip64_call(16, [0x9200, 2, 1000, 0, 0, 0, 0, 0, 0, 0]), 1);
+        assert_eq!((l.guest_read::<i16>(0x9206), l.guest_read::<i16>(0x920E)), (Some(POLLIN), Some(0)));
+        // A 64-bit timeval past what an Instant holds waits, no panic.
+        l.guest_write_bytes(0x9400, &crate::loader::tcpip::write_fd_list(&[u])).unwrap();
+        l.guest_write::<i64>(0x9500, i64::MAX).unwrap();
+        l.guest_write::<i64>(0x9508, 0).unwrap();
+        assert_eq!(l.tcpip64_call(17, [0, 0x9400, 0, 0, 0x9500, 0, 0, 0, 0, 0]), 1, "ready at once");
         l.so_close(u);
         l.so_close(w);
+    }
+
+    /// `size_t` arguments, which saturate above 4 GB (`we_exec.rs`).
+    #[test]
+    fn size_arguments_are_named() {
+        assert_eq!(size_args("send"), 0b100);
+        assert_eq!(size_args("recvfrom"), 0b100);
+        assert_eq!(size_args("gethostname"), 0b10);
+        assert_eq!(size_args("connect"), 0);
+        for c in CALLS {
+            assert!(size_args(c.name) & c.pointers == 0, "{}: a size is no pointer", c.name);
+            assert!(size_args(c.name) >> REGISTER_ARGS == 0, "{}: in registers", c.name);
+        }
     }
 
     /// sock_errno gives BSD's number, not SOCBASEERR + n; the loopback
