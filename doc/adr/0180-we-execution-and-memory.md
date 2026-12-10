@@ -285,3 +285,14 @@ Part 7's "Not yet", built as the 32-bit path does it (Warpine's own layouts, unv
 
 Test: `handler_calls_end_with_their_records`.
 
+## Addendum (2026-12-11): robustness, part 11: structures laid out for 64-bit code
+
+The generated table (`we_calls.rs`) allows a pointer to a structure laid out otherwise in 64-bit code only NULL. `we_exec.rs`'s `STRUCT_CALLS` now converts the first of them, as `TABLE_CALLS` converts a table of pointers:
+
+- **Layouts** (Warpine's own, unverified; the SDK headers' structures as GCC lays them out under `__x86_64__`): a `Layout` lists a structure's members by their offsets in both models, a pointer (8 bytes below 4 GB, becoming 4) or bytes laid out alike; every byte of the 32-bit layout is covered once (`struct_layouts_cover_their_bytes`), and `we_layouts_match_the_sdk_headers` compiles the headers with GCC for x86-64 and holds the table to them (the 32-bit side is `tests/sdk_layout`'s, Open Watcom's).
+- **Structures:** `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`; the EA lists it points at are laid out alike), and a buffer that is an `EAOP2` at one information level (`DosQueryPathInfo` / `DosQueryFileInfo` at `FIL_QUERYEASFROMLIST` / `…L`, `DosSetPathInfo` / `DosSetFileInfo` at `FIL_QUERYEASIZE`; there a 64-bit `EAOP2` was misread); `FILELOCKL` (`DosSetFileLocksL`, `DosProtectSetFileLocksL`, `DosCancelLockRequestL`: two `LONGLONG`s, alike, marked only for its 64-bit members); `PRFPROFILE` (packed in the SDK: `PrfQueryProfile`, `PrfReset`); arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, their count an argument, at most 1024).
+- **Conversion:** each structure is narrowed into a copy in a Warpine allocation, its pointers checked below 4 GB (else `ERROR_INVALID_PARAMETER`); the handler reads the copy; what the call writes (a count, `oError`, `Actual` / `RetCode`) is copied back over the program's structure, its pointers left; the copy is freed. These calls end at once (no callback).
+- **Left (in `doc/TODOs.md`):** the PM and shell structures (`PROGDETAILS`, the help and file dialogs, drag, `WinStartApp`'s), the bus calls' records, and `DosFindFirst`'s buffer at `FIL_QUERYEASFROMLIST` (an `EAOP2` before the find records).
+
+Tests: `struct_layouts_cover_their_bytes`, `structures_narrow_and_widen`, `we_layouts_match_the_sdk_headers`; `we_structures_from_gcc_and_clang` (`samples/we_struct_test`). Writing it found that `DosCreateDir` dropped its `EAOP2`'s EAs for every program (fixed on its own).
+

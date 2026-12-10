@@ -109,6 +109,143 @@ pub(crate) fn user_segments(template: &super::vm_backend::GuestSegment) -> (supe
     (cs, ds)
 }
 
+/// A member of a structure a WE call converts (`STRUCT_CALLS`): its
+/// offsets in the 64-bit layout (`at64`) and the 32-bit one the handlers
+/// read (`at32`).
+#[derive(Debug, Clone, Copy)]
+enum Member {
+    /// A pointer: 8 bytes, below 4 GB, becoming 4.
+    Pointer { at64: u32, at32: u32 },
+    /// Bytes laid out alike: copied as they are, both ways.
+    Bytes { at64: u32, at32: u32, len: u32 },
+}
+
+/// A structure laid out otherwise in 64-bit code (ADR-0180 addendum,
+/// robustness part 11; Warpine's own, from the SDK's headers as GCC lays
+/// them out under `__x86_64__`, held to them by
+/// `we_layouts_match_the_sdk_headers`): its sizes and members, every byte
+/// of the 32-bit layout covered.
+#[derive(Debug)]
+pub struct Layout {
+    size64: u32,
+    size32: u32,
+    members: &'static [Member],
+}
+
+/// `EAOP2`: two list pointers and the error offset (the lists themselves
+/// are laid out alike).
+static EAOP2: Layout = Layout { size64: 24, size32: 12, members: &[
+    Member::Pointer { at64: 0, at32: 0 }, Member::Pointer { at64: 8, at32: 4 },
+    Member::Bytes { at64: 16, at32: 8, len: 4 },
+] };
+/// `FILELOCKL`: two `LONGLONG`s, alike in both (marked only for its 64-bit
+/// members).
+static FILELOCKL: Layout = Layout { size64: 16, size32: 16, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 16 },
+] };
+/// `PRFPROFILE` (packed in the SDK): two counts and two string pointers.
+static PRFPROFILE: Layout = Layout { size64: 24, size32: 16, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 4 }, Member::Pointer { at64: 4, at32: 4 },
+    Member::Bytes { at64: 12, at32: 8, len: 4 }, Member::Pointer { at64: 16, at32: 12 },
+] };
+/// `LISTIO` (packed): the handle, command and offset, the buffer pointer,
+/// then the counts, results and reserved words.
+static LISTIO: Layout = Layout { size64: 56, size32: 52, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
+    Member::Bytes { at64: 20, at32: 16, len: 36 },
+] };
+/// `LISTIOL` (packed): as `LISTIO` with a `LONGLONG` offset.
+static LISTIOL: Layout = Layout { size64: 60, size32: 56, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 16 }, Member::Pointer { at64: 16, at32: 16 },
+    Member::Bytes { at64: 24, at32: 20, len: 36 },
+] };
+
+/// The structures this table converts, by name, for the layout test.
+#[cfg(test)]
+static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
+                                       ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL)];
+
+/// A structure argument of a call: argument `arg` points at one (or, with
+/// `count`, as many as that argument says) laid out as `layout`; `back`:
+/// the call writes into it, so its members but the pointers are copied
+/// back after; `levels`: only when argument `.0` (an information level)
+/// is one of `.1` (a buffer that is an `EAOP2` at those levels alone).
+#[derive(Debug)]
+struct StructArg {
+    arg: usize,
+    layout: &'static Layout,
+    count: Option<usize>,
+    back: bool,
+    levels: Option<(usize, &'static [u32])>,
+}
+
+/// The calls whose structures WE programs pass laid out for 64-bit code
+/// (ADR-0180 addendum, robustness part 11): converted into a 32-bit copy
+/// in a Warpine allocation for the handler, as `TABLE_CALLS` converts a
+/// table, where the generated table allowed them only NULL.
+static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
+    ("DOSCALLS", "DosOpen", &[StructArg { arg: 7, layout: &EAOP2, count: None, back: true, levels: None }]),
+    ("DOSCALLS", "DosProtectOpen", &[StructArg { arg: 7, layout: &EAOP2, count: None, back: true, levels: None }]),
+    ("DOSCALLS", "DosCreateDir", &[StructArg { arg: 1, layout: &EAOP2, count: None, back: true, levels: None }]),
+    ("DOSCALLS", "DosSetFileLocksL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None },
+                                       StructArg { arg: 2, layout: &FILELOCKL, count: None, back: false, levels: None }]),
+    ("DOSCALLS", "DosProtectSetFileLocksL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None },
+                                              StructArg { arg: 2, layout: &FILELOCKL, count: None, back: false, levels: None }]),
+    ("DOSCALLS", "DosCancelLockRequestL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None }]),
+    ("DOSCALLS", "DosListIO", &[StructArg { arg: 2, layout: &LISTIO, count: Some(1), back: true, levels: None }]),
+    ("DOSCALLS", "DosListIOL", &[StructArg { arg: 2, layout: &LISTIOL, count: Some(1), back: true, levels: None }]),
+    ("PMSHAPI", "PrfQueryProfile", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: true, levels: None }]),
+    ("PMSHAPI", "PrfReset", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: false, levels: None }]),
+    // The information calls whose buffer is an EAOP2 at one level (else
+    // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
+    // (level 2) to set.
+    ("DOSCALLS", "DosQueryPathInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL])) }]),
+    ("DOSCALLS", "DosQueryFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL])) }]),
+    ("DOSCALLS", "DosSetPathInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
+    ("DOSCALLS", "DosSetFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
+];
+
+/// Structures one argument converts, at most (`DosListIO`'s entries).
+const MAX_STRUCTS: u32 = 1024;
+
+/// The structure arguments of call `module.name`, if it has any.
+fn struct_args(module: &str, name: &str) -> &'static [StructArg] {
+    STRUCT_CALLS.iter().find(|(m, n, _)| *m == module && *n == name).map_or(&[], |(_, _, a)| a)
+}
+
+/// `n` structures of `layout` at `at` (64-bit) as the 32-bit layout's
+/// bytes; `None` for one that cannot be read or a pointer above 4 GB.
+fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, layout: &Layout, at: u32, n: u32) -> Option<Vec<u8>> {
+    let all = read(at, (layout.size64 as usize).checked_mul(n as usize)?)?;
+    let mut out = vec![0u8; layout.size32 as usize * n as usize];
+    for (from, to) in all.chunks_exact(layout.size64 as usize).zip(out.chunks_exact_mut(layout.size32 as usize)) {
+        for m in layout.members {
+            match *m {
+                Member::Pointer { at64, at32 } => {
+                    let p = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
+                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&u32::try_from(p).ok()?.to_le_bytes());
+                }
+                Member::Bytes { at64, at32, len } => {
+                    to[at32 as usize..(at32 + len) as usize].copy_from_slice(&from[at64 as usize..(at64 + len) as usize]);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The 32-bit structures `narrow32` copied back over the 64-bit ones
+/// `wide`: their members but the pointers.
+fn widen_back(layout: &Layout, wide: &mut [u8], narrow32: &[u8]) {
+    for (to, from) in wide.chunks_exact_mut(layout.size64 as usize).zip(narrow32.chunks_exact(layout.size32 as usize)) {
+        for m in layout.members {
+            if let Member::Bytes { at64, at32, len } = *m {
+                to[at64 as usize..(at64 + len) as usize].copy_from_slice(&from[at32 as usize..(at32 + len) as usize]);
+            }
+        }
+    }
+}
+
 /// The calls whose 8-byte places (`pointer_outs`) are read as well as
 /// written, by argument mask: UCONV's conversions take the buffers' places
 /// and the counts left in and give them back moved on. Their upper halves
@@ -571,7 +708,11 @@ impl super::Loader {
                 let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
                     .and_then(|at| self.guest_read::<u64>(at));
                 let argc = usize::from(call.args);
-                match we_args(argc, call.pointers, call.null_only, registers, stack) {
+                // Structures converted (`STRUCT_CALLS`): pointers checked
+                // whole, no longer NULL only.
+                let structs = struct_args(entry.module, entry.name);
+                let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+                match we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack) {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
                         // A place the call reads as well (`INOUT_PLACES`)
@@ -591,7 +732,11 @@ impl super::Loader {
                                 return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
                             }
                         }
-                        (entry.handler)(self, vcpu, vcpu_id, args)
+                        if structs.is_empty() {
+                            (entry.handler)(self, vcpu, vcpu_id, args)
+                        } else {
+                            self.we_struct_call(vcpu, vcpu_id, entry, structs, args)
+                        }
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
@@ -634,6 +779,54 @@ impl super::Loader {
             ApiResult::Normal(ERROR_INVALID_PARAMETER)
         };
         self.shared.mem_mgr.lock_or_recover().free_block(copy);
+        result
+    }
+
+    /// A call with structures laid out for 64-bit code (`STRUCT_CALLS`):
+    /// each converted into a 32-bit copy in a Warpine allocation the
+    /// handler reads, and what the call wrote copied back, the copies
+    /// freed after the call (these calls end at once: no callback).
+    fn we_struct_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry,
+                      structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> ApiResult {
+        let read = |at: u32, len: usize| self.guest_read_bytes(at, len);
+        let mut copies: Vec<(&StructArg, u32, u32, u32)> = Vec::new(); // (arg, the program's, the copy, count)
+        let free = |copies: &[(&StructArg, u32, u32, u32)]| {
+            let mut mm = self.shared.mem_mgr.lock_or_recover();
+            for &(_, _, copy, _) in copies { mm.free_block(copy); }
+        };
+        for s in structs {
+            let at = args[s.arg];
+            if at == 0 { continue; }
+            if s.levels.is_some_and(|(l, levels)| !levels.contains(&args[l])) { continue; }
+            let n = s.count.map_or(1, |c| args[c]);
+            // None (a list of none) leaves it to the handler; too many is
+            // refused.
+            if n == 0 { continue; }
+            if n > MAX_STRUCTS { free(&copies); return ApiResult::Normal(ERROR_INVALID_PARAMETER); }
+            let Some(bytes) = narrow(&read, s.layout, at, n) else {
+                free(&copies);
+                return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+            };
+            let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc(bytes.len() as u32) else {
+                free(&copies);
+                return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
+            };
+            copies.push((s, at, copy, n));
+            if self.guest_write_bytes(copy, &bytes).is_none() {
+                free(&copies);
+                return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+            }
+            args[s.arg] = copy;
+        }
+        let result = (entry.handler)(self, vcpu, vcpu_id, args);
+        for &(s, at, copy, n) in &copies {
+            if !s.back { continue; }
+            let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, (s.layout.size32 * n) as usize),
+                                                    self.guest_read_bytes(at, (s.layout.size64 * n) as usize)) else { continue };
+            widen_back(s.layout, &mut wide, &narrow32);
+            let _ = self.guest_write_bytes(at, &wide);
+        }
+        free(&copies);
         result
     }
 
@@ -862,5 +1055,120 @@ mod tests {
             found += 1;
         }
         assert!(found >= 7, "the handlers that read the vCPU are found ({found})");
+    }
+
+    /// Each converted structure's 32-bit layout is covered exactly once,
+    /// its 64-bit members inside it; every structure argument is one the
+    /// generated table allows only NULL (else the entry is stale).
+    #[test]
+    fn struct_layouts_cover_their_bytes() {
+        for (name, l) in LAYOUTS {
+            let mut covered = vec![false; l.size32 as usize];
+            for m in l.members {
+                let (at64, at32, len64, len32) = match *m {
+                    Member::Pointer { at64, at32 } => (at64, at32, 8, 4),
+                    Member::Bytes { at64, at32, len } => (at64, at32, len, len),
+                };
+                assert!(at64 + len64 <= l.size64, "{name}: a member past its 64-bit size");
+                for b in at32..at32 + len32 {
+                    assert!(!covered[b as usize], "{name}: byte {b} twice");
+                    covered[b as usize] = true;
+                }
+            }
+            assert!(covered.iter().all(|&c| c), "{name}: a byte not covered");
+        }
+        for (module, name, structs) in STRUCT_CALLS {
+            let call = WE_CALLS.iter().find(|c| c.module == *module && c.name == *name).unwrap_or_else(|| panic!("{name}"));
+            for s in structs.iter() {
+                // A buffer of data at other levels is a pointer; any other
+                // structure argument is one the generated table allows
+                // only NULL.
+                let bits = if s.levels.is_some() { call.pointers } else { call.null_only };
+                assert!(bits & (1 << s.arg) != 0, "{name}: argument {} is not as the table says", s.arg);
+                assert!(s.count.is_none_or(|c| c < usize::from(call.args)), "{name}");
+            }
+        }
+    }
+
+    /// A structure converts to its 32-bit layout and back (its members but
+    /// the pointers); a pointer above 4 GB is refused.
+    #[test]
+    fn structures_narrow_and_widen() {
+        let mut wide = vec![0u8; 2 * LISTIO.size64 as usize];
+        for (i, e) in wide.chunks_exact_mut(LISTIO.size64 as usize).enumerate() {
+            e[0..4].copy_from_slice(&(7 + i as u32).to_le_bytes()); // hFile
+            e[12..20].copy_from_slice(&(0x2_0000u64 + i as u64).to_le_bytes()); // pBuffer
+            e[20..24].copy_from_slice(&64u32.to_le_bytes()); // NumBytes
+        }
+        let read = |_: u32, len: usize| Some(wide[..len].to_vec());
+        let narrow32 = narrow(&read, &LISTIO, 0, 2).expect("narrowed");
+        assert_eq!(narrow32.len(), 2 * 52);
+        assert_eq!(&narrow32[52..56], &8u32.to_le_bytes());
+        assert_eq!(&narrow32[52 + 12..52 + 16], &0x2_0001u32.to_le_bytes());
+        assert_eq!(&narrow32[52 + 16..52 + 20], &64u32.to_le_bytes());
+        // The call writes Actual and RetCode; they come back, the pointer stays.
+        let mut written = narrow32.clone();
+        written[52 + 20..52 + 24].copy_from_slice(&64u32.to_le_bytes());
+        written[52 + 24..52 + 28].copy_from_slice(&5u32.to_le_bytes());
+        let mut back = wide.clone();
+        widen_back(&LISTIO, &mut back, &written);
+        assert_eq!(&back[56 + 24..56 + 28], &64u32.to_le_bytes());
+        assert_eq!(&back[56 + 28..56 + 32], &5u32.to_le_bytes());
+        assert_eq!(&back[56 + 12..56 + 20], &0x2_0001u64.to_le_bytes());
+        let mut high = wide.clone();
+        high[12..20].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        let read = |_: u32, len: usize| Some(high[..len].to_vec());
+        assert!(narrow(&read, &LISTIO, 0, 1).is_none(), "a pointer above 4 GB");
+    }
+
+    /// The 64-bit layouts are the SDK headers' as GCC lays them out for
+    /// x86-64 (skipped without GCC).
+    #[test]
+    fn we_layouts_match_the_sdk_headers() {
+        let has_gcc = std::process::Command::new("gcc").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !has_gcc { return; }
+        let members: &[(&str, &[&str])] = &[
+            ("EAOP2", &["fpGEA2List", "fpFEA2List", "oError"]),
+            ("FILELOCKL", &["lOffset", "lRange"]),
+            ("PRFPROFILE", &["cchUserName", "pszUserName", "cchSysName", "pszSysName"]),
+            ("LISTIO", &["hFile", "CmdFlag", "Offset", "pBuffer", "NumBytes", "Actual", "RetCode", "Reserved", "Reserved2", "Reserved3"]),
+            ("LISTIOL", &["hFile", "CmdFlag", "Offset", "pBuffer", "NumBytes", "Actual", "RetCode", "Reserved", "Reserved2", "Reserved3"]),
+        ];
+        let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
+        for (s, fields) in members {
+            c += &format!("printf(\"{s} %zu\\n\", sizeof({s}));\n");
+            for f in *fields {
+                c += &format!("printf(\"{s}.{f} %zu %zu\\n\", offsetof({s}, {f}), sizeof((({s} *)0)->{f}));\n");
+            }
+        }
+        c += "return 0; }\n";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("l.c"), c).unwrap();
+        let sdk = concat!(env!("CARGO_MANIFEST_DIR"), "/sdk/include");
+        let out = std::process::Command::new("gcc").args(["-m64", "-I", sdk, "-o"]).arg(dir.path().join("l"))
+            .arg(dir.path().join("l.c")).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(std::process::Command::new(dir.path().join("l")).output().unwrap().stdout).unwrap();
+        let get = |key: &str| -> Vec<u32> {
+            text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(' ')))
+                .unwrap_or_else(|| panic!("{key}")).split(' ').map(|v| v.parse().unwrap()).collect()
+        };
+        for (name, l) in LAYOUTS {
+            assert_eq!(get(name), [l.size64], "{name}'s size");
+            // Every member's 64-bit extent falls inside one of the table's,
+            // and a pointer member is the table's pointer there.
+            let fields = members.iter().find(|(n, _)| n == name).unwrap().1;
+            for f in fields {
+                let v = get(&format!("{name}.{f}"));
+                let (at, len) = (v[0], v[1]);
+                // The headers' pointers must be the table's pointers.
+                let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer");
+                let inside = l.members.iter().any(|m| match *m {
+                    Member::Pointer { at64, .. } => at == at64 && len == 8,
+                    Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
+                });
+                assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
+            }
+        }
     }
 }

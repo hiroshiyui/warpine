@@ -267,7 +267,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 
 - [ ] **Then**
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now).
-  - [ ] The 64-bit layouts of the structures that hold pointers, so their calls take more than NULL (ADR-0180 addendum).
+  - [ ] The 64-bit layouts of the structures that hold pointers, so their calls take more than NULL: `EAOP2`, `FILELOCKL`, `PRFPROFILE`, `LISTIO` / `LISTIOL` are converted (ADR-0180 addendum, part 11); left: `PROGDETAILS` (`PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`, `PrfQueryProgramTitles`, `WinStartApp`), the help, font and file dialogs' and drag structures (with PM for WE), the bus calls' records (`WrpBusCall` …), and `DosFindFirst`'s buffer at `FIL_QUERYEASFROMLIST`.
   - [ ] WE programs in a VIO window (they run on the console they were started from).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` (ADR-0109 addendum); the OS/2-style handler API is built (`we_xcpt.rs`, signals and `longjmp` too).

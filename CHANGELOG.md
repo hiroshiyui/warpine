@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **WE programs pass structures laid out for 64-bit code** (ADR-0180 addendum, part 11): `EAOP2` (`DosOpen`, `DosCreateDir`, and the EA levels of `DosQueryPathInfo` / `DosSetPathInfo` / `…FileInfo`), `FILELOCKL`, `PRFPROFILE` and `LISTIO` / `LISTIOL` arrays are converted for the handlers and back, where they took only NULL (or, at the EA levels, were misread); a pointer above 4 GB in one is refused. Their layouts are held to the SDK headers as GCC lays them out. Sample `we_struct_test`.
+
 ### Fixed
 
 - **`DosCreateDir` sets the extended attributes of its `EAOP2`**: they were dropped for 32-bit and WE programs alike (the 16-bit `DosMkDir2` set them); they are set as `DosSetPathInfo(FIL_QUERYEASIZE)` sets them.
