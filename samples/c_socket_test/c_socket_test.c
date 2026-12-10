@@ -17,9 +17,12 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/ioctl.h>
+#include <net/if.h>
 #include <sys/uio.h>
 #include <resolv.h>
 #include <nerrno.h>
+
+static int has_loopback(int s);
 
 static int passed, total;
 
@@ -94,10 +97,32 @@ static void socket_checks(void)
     check("readv", readv(conn, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0);
     check("send / recv", send(conn, "pong", 4, 0) == 4 && recv(cli, buf, sizeof(buf), 0) == 4 && memcmp(buf, "pong", 4) == 0);
     check("ioctl FIONBIO", ioctl(cli, FIONBIO, (char *)&on, sizeof(on)) == 0);
+    check("ioctl SIOCGIFCONF lists the loopback", has_loopback(cli));
     check("a non-blocking recv: SOCEWOULDBLOCK", recv(cli, buf, sizeof(buf), 0) == -1 && sock_errno() == SOCEWOULDBLOCK);
     check("soclose", soclose(conn) == 0 && soclose(cli) == 0 && soclose(srv) == 0);
     check("a closed socket: SOCENOTSOCK or SOCEBADF", soclose(srv) == -1
           && (sock_errno() == SOCENOTSOCK || sock_errno() == SOCEBADF));
+}
+
+/* The interface list (<net/if.h>, ADR-0181): an ifreq for 127.0.0.1, and
+ * SIOCGIFFLAGS by its name says IFF_LOOPBACK. */
+static int has_loopback(int s)
+{
+    struct ifreq reqs[32], one;
+    struct ifconf conf;
+    int i, n;
+    conf.ifc_len = sizeof(reqs);
+    conf.ifc_buf = (char *)reqs;
+    if (ioctl(s, SIOCGIFCONF, (char *)&conf, sizeof(conf)) != 0) return 0;
+    n = conf.ifc_len / (int)sizeof(struct ifreq);
+    for (i = 0; i < n; i++) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)&reqs[i].ifr_addr;
+        if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+            one = reqs[i];
+            return ioctl(s, SIOCGIFFLAGS, (char *)&one, sizeof(one)) == 0 && (one.ifr_flags & IFF_LOOPBACK);
+        }
+    }
+    return 0;
 }
 
 int main(void)

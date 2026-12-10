@@ -588,12 +588,16 @@ impl super::Loader {
         0
     }
 
-    /// ioctl (SO32DLL): `FIONBIO`, `FIONREAD` and `SIOCATMARK` on a socket;
-    /// other requests fail with `SOCEINVAL`.
+    /// ioctl (SO32DLL): `FIONBIO`, `FIONREAD` and `SIOCATMARK` on a socket,
+    /// and the interface list (`netif.rs`, ADR-0181); other requests fail
+    /// with `SOCEINVAL`.
     pub fn net_ioctl(&self, s: u32, cmd: u32, data: u32) -> u32 {
         use super::tcpip::{SOCE_FAULT, SOCE_INVAL};
         debug!("ioctl(s=0x{s:X}, cmd=0x{cmd:08X})");
         let Some(sock) = self.socket_fd(s) else { return u32::MAX };
+        if let Some((req, old)) = super::netif::interface_ioctl(cmd) {
+            return self.net_interface_ioctl(req, old, data);
+        }
         let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
         let Some(req) = socket_ioctl(cmd) else { return self.socket_failure(SOCE_INVAL) };
         let result = match req {
@@ -613,6 +617,37 @@ impl super::Loader {
             }
         };
         self.socket_result(result)
+    }
+
+    /// An interface request (`netif.rs`): `SIOCGIFCONF` fills the
+    /// `ifconf`'s buffer with whole `ifreq`s and sets `ifc_len` to the bytes
+    /// written; the others answer for the `ifreq`'s named interface
+    /// (`SOCENXIO` for none, `SOCEADDRNOTAVAIL` for a broadcast address it
+    /// has not). Sockaddrs in the process's layout, BSD 4.3's for an
+    /// `OSIOCGIF*` request.
+    fn net_interface_ioctl(&self, req: super::netif::IfRequest, old: bool, data: u32) -> u32 {
+        use super::netif::{self as netif, IfRequest, IFNAMSIZ};
+        use super::tcpip::{SOCE_ADDRNOTAVAIL, SOCE_FAULT, SOCE_INVAL, SOCE_NXIO};
+        let layout = if old { super::sockaddr::Layout::Bsd43 } else { self.sockaddr_layout() };
+        let ifaces = netif::host_interfaces();
+        if req == IfRequest::Conf {
+            let (Some(len), Some(buf)) = (self.guest_read::<i32>(data), self.guest_read::<u32>(data.wrapping_add(4))) else {
+                return self.socket_failure(SOCE_FAULT);
+            };
+            let Ok(room) = usize::try_from(len) else { return self.socket_failure(SOCE_INVAL) };
+            let entries = netif::ifconf_entries(&ifaces, layout, room);
+            if (!entries.is_empty() && self.guest_write_bytes(buf, &entries).is_none())
+                || self.guest_write::<i32>(data, entries.len() as i32).is_none() {
+                return self.socket_failure(SOCE_FAULT);
+            }
+            return self.socket_result(0);
+        }
+        let name = self.guest_read_buffer(data, IFNAMSIZ).unwrap_or_default();
+        if name.len() < IFNAMSIZ { return self.socket_failure(SOCE_FAULT); }
+        let Some(iface) = netif::find(&ifaces, &name) else { return self.socket_failure(SOCE_NXIO) };
+        let Some(value) = netif::ifreq_value(iface, req, layout) else { return self.socket_failure(SOCE_ADDRNOTAVAIL) };
+        if self.guest_write_bytes(data.wrapping_add(IFNAMSIZ as u32), &value).is_none() { return self.socket_failure(SOCE_FAULT); }
+        self.socket_result(0)
     }
 
     /// The guest `iovec`s at `iov`: (base, len) each, at most `MAX_IOVEC`
@@ -758,6 +793,36 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interface list through ioctl (ADR-0181): SIOCGIFCONF lists the
+    /// loopback's ifreq, SIOCGIFFLAGS and SIOCGIFNETMASK answer for it by
+    /// name, an unknown name is SOCENXIO.
+    #[test]
+    fn ioctl_gives_the_interface_list() {
+        let l = super::super::Loader::new_mock();
+        let s = l.so_socket(2, 2, 0);
+        let (conf, buf, req) = (0x9000u32, 0x9100u32, 0x9800u32);
+        l.guest_write::<i32>(conf, 32 * 64).unwrap();
+        l.guest_write::<u32>(conf + 4, buf).unwrap();
+        assert_eq!(l.net_ioctl(s, 0xC008_6924, conf), 0, "SIOCGIFCONF");
+        let len = l.guest_read::<i32>(conf).unwrap() as u32;
+        assert!(len > 0 && len.is_multiple_of(32), "{len}");
+        let entries = l.guest_read_buffer(buf, len as usize).unwrap();
+        let lo = entries.chunks(32).find(|e| e[20..24] == [127, 0, 0, 1]).expect("the loopback");
+        assert_eq!(&lo[16..18], &[2, 0], "AF_INET, BSD 4.3");
+        l.guest_write_bytes(req, &lo[..16]).unwrap();
+        assert_eq!(l.net_ioctl(s, 0xC020_6911, req), 0, "SIOCGIFFLAGS");
+        assert_ne!(l.guest_read::<u32>(req + 16).unwrap() & super::super::netif::IFF_LOOPBACK, 0);
+        assert_eq!(l.net_ioctl(s, 0xC020_6925, req), 0, "SIOCGIFNETMASK");
+        assert_eq!(l.guest_read_buffer(req + 20, 1).unwrap(), [255]);
+        l.guest_write_bytes(req, b"nosuchif0\0").unwrap();
+        assert_eq!(l.net_ioctl(s, 0xC020_6921, req), u32::MAX);
+        assert_eq!(l.so_sock_errno(), super::super::tcpip::SOCBASEERR + 6);
+        l.guest_write::<i32>(conf, 31).unwrap();
+        assert_eq!(l.net_ioctl(s, 0xC008_6924, conf), 0);
+        assert_eq!(l.guest_read::<i32>(conf), Some(0), "no whole entry fits");
+        l.so_close(s);
+    }
 
     /// sendmsg / recvmsg on TCP/IP 4.0's msghdr (TCP/IP Programming
     /// Reference): gathered and scattered over the iovecs, which move past

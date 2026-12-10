@@ -285,7 +285,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
-  - [ ] The interface list: `SIOCGIFCONF` and the other `SIOCGIF*` from `getifaddrs`.
   - [ ] `AF_INET6` and `getaddrinfo` / `getnameinfo` / `inet_pton` / `inet_ntop` for 32-bit programs (own TCP32DLL ordinals), `samples/c_socket6_test`.
   - [ ] TCPIP64 for WE programs (`tcpip64.rs`, the SDK's `__x86_64__` declarations, SO32DLL / TCP32DLL out of `WE_CALLS`), `samples/we_socket_test`.
   - [ ] `HOST.EXE` with IPv6 addresses, `PING.EXE -6` (ICMPv6 ping socket); rxSock stays IPv4.

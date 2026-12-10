@@ -1527,7 +1527,7 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
     for line in ["ok bind(127.0.0.1:0) with sin_len and an 8-bit family", "ok getsockname gives BSD 4.4's layout back",
                  "ok accept gives the peer in BSD 4.4's layout", "ok data goes through", "ok an AF_UNIX address is refused",
                  "ok IP_TTL set and read back", "ok SO_RCVTIMEO set and read back as a timeval",
-                 "ok ... a recv with nothing to read times out"] {
+                 "ok ... a recv with nothing to read times out", "ok SIOCGIFCONF lists the loopback in BSD 4.4's layout"] {
         assert!(out.contains(line), "missing {line:?}:\n{out}");
     }
     assert!(out.contains(" passed, 0 failed"), "{out}");
@@ -3190,7 +3190,7 @@ fn test_c_socket_headers_from_gcc_and_clang() {
         let (out, code) = run_sample(exe.to_str().unwrap(), 30);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-        assert!(out.contains("c_socket_test: done 23/23"), "{compiler}:\n{out}");
+        assert!(out.contains("c_socket_test: done 24/24"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

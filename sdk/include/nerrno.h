@@ -6,6 +6,7 @@
 
 #define SOCBASEERR          10000
 #define SOCEINTR            (SOCBASEERR+4)
+#define SOCENXIO            (SOCBASEERR+6)
 #define SOCEBADF            (SOCBASEERR+9)
 #define SOCEACCES           (SOCBASEERR+13)
 #define SOCEFAULT           (SOCBASEERR+14)

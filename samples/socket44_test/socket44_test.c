@@ -25,6 +25,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/time.h>
+#include <net/if.h>
+#include <sys/sockio.h>
 #include <nerrno.h>
 
 /* 127.0.0.1 in network order (x86 is little-endian; the headers declare
@@ -40,6 +42,7 @@ typedef int (_System *PFN_io)(int, char *, int, int);
 typedef int (_System *PFN_void)(void);
 typedef int (_System *PFN_setopt)(int, int, int, const void *, int);
 typedef int (_System *PFN_getopt)(int, int, int, void *, int *);
+typedef int (_System *PFN_ioctl)(int, int, char *, int);
 
 static int passed = 0, failed = 0;
 
@@ -62,6 +65,10 @@ int main( void )
     PFN_void p_sock_errno;
     PFN_setopt p_setsockopt;
     PFN_getopt p_getsockopt;
+    PFN_ioctl p_ioctl;
+    struct ifreq reqs[16];
+    struct ifconf conf;
+    int i, found = 0;
     struct timeval tv;
     int ttl, u;
     struct sockaddr_in sin, name, peer;
@@ -84,6 +91,7 @@ int main( void )
     DosQueryProcAddr( so, 20, NULL, (PFN *)&p_sock_errno );
     DosQueryProcAddr( so, 15, NULL, (PFN *)&p_setsockopt );
     DosQueryProcAddr( so, 7, NULL, (PFN *)&p_getsockopt );
+    DosQueryProcAddr( so, 8, NULL, (PFN *)&p_ioctl );
 
     check( "the headers' sockaddr_in is BSD 4.4's", sizeof( sin ) == 16
            && offsetof( struct sockaddr_in, sin_family ) == 1 );
@@ -143,6 +151,17 @@ int main( void )
     rc = p_recv( u, buf, sizeof( buf ), 0 );
     check( "... a recv with nothing to read times out", rc == -1 && p_sock_errno() == SOCEWOULDBLOCK );
     p_soclose( u );
+
+    /* The interface list, by sys/sockio.h's SIOCGIFCONF: the loopback's
+     * ifreq, its sockaddr in this program's layout. */
+    conf.ifc_len = sizeof( reqs );
+    conf.ifc_buf = (caddr_t)reqs;
+    rc = p_ioctl( c, SIOCGIFCONF, (char *)&conf, sizeof( conf ) );
+    for( i = 0; rc == 0 && i < conf.ifc_len / (int)sizeof( struct ifreq ); i++ ) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)&reqs[i].ifr_addr;
+        if( a->sin_len == 16 && a->sin_family == AF_INET && a->sin_addr.s_addr == LOOPBACK ) found = 1;
+    }
+    check( "SIOCGIFCONF lists the loopback in BSD 4.4's layout", found );
 
     /* AF_INET6 is 24 here; a host without IPv6 refuses it. */
     rc = p_socket( AF_INET6, SOCK_DGRAM, 0 );

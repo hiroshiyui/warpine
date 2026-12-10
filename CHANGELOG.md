@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The interface list** (ADR-0181): SO32DLL's `ioctl` answers `SIOCGIFCONF`, `SIOCGIFADDR`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR` and `SIOCGIFFLAGS` (by Open Watcom's `sys/sockio.h` numbers, the older `OSIOCGIF*` too) from the host's IPv4 interfaces; the SDK has `<net/if.h>` and the numbers in `<sys/ioctl.h>`.
 - **More socket options** (ADR-0181): `SO_SNDTIMEO` / `SO_RCVTIMEO` with their `timeval` converted, `IPPROTO_IP`'s options by Open Watcom's numbers (`IP_TTL`, `IP_TOS`, the multicast ones with `struct ip_mreq`) and `IPPROTO_IPV6`'s (`IPV6_V6ONLY`, hops, multicast, Warpine's own numbers); the SDK's `netinet/in.h` declares them. They failed with `SOCENOPROTOOPT`.
 - **A full `hostent`** (ADR-0181): `gethostbyname` gives every IPv4 address of a name (up to 16) and its aliases, from `%ETC%\HOSTS` (every entry naming it) or from the host (the canonical name, the name asked for as an alias); `gethostbyaddr` and `gethostent` give a hosts entry's aliases. They were one address and no aliases.
 - **IPv6 sockets for 32-bit programs, and the resolver over IPv6** (ADR-0181, the shared core): `AF_INET6` (24) sockets and `sockaddr_in6` addresses in SO32DLL's calls, translated to the host's; IPv6 name servers used, a hosts file's IPv6 entries kept, every address of a name asked of the host; `T_AAAA` in `<resolv.h>`. One module, `sockaddr.rs`, converts every address, fuzzed through the `resolver` target.

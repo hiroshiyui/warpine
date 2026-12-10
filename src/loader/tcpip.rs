@@ -52,6 +52,7 @@ use super::MutexExt;
 /// for the stack's own kernel code).
 pub const SOCBASEERR: u32 = 10000;
 pub const SOCE_INTR:           i32 = 4;
+pub const SOCE_NXIO:           i32 = 6;
 pub const SOCE_BADF:           i32 = 9;
 pub const SOCE_ACCES:          i32 = 13;
 pub const SOCE_FAULT:          i32 = 14;
