@@ -37,12 +37,17 @@ const MAX_TREE: usize = 4096;
 struct ProcessTree {
     /// The members still to end, and whether their children were read.
     members: Vec<(super::session_threads::Identity, bool)>,
+    /// The named child's start time, kept from when it was seen running:
+    /// once it is reaped its pid may be another process's (code review
+    /// 2026-12-11), whose recorded children are not this tree's.
+    root_start: Option<u64>,
 }
 
 impl ProcessTree {
     /// Follow the tree: the ended members' recorded children join it.
     /// `root`: the named child's pid and, while it runs, its start time.
     fn grow(&mut self, shared: &super::SharedState, root: (u32, Option<u64>)) {
+        if self.root_start.is_none() { self.root_start = root.1; }
         let slots = shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         let mut ended: Vec<(u32, Option<u64>)> = Vec::new();
@@ -52,7 +57,7 @@ impl ProcessTree {
         if root.1.is_none() && !self.members.iter().any(|(m, _)| m.pid == root.0 && m.start == u64::MAX) {
             // The named child ended: its children once.
             self.members.push((super::session_threads::Identity { pid: root.0, start: u64::MAX }, true));
-            ended.push(root);
+            ended.push((root.0, self.root_start));
         }
         for (pid, start) in ended {
             for kid in t.tree_children(pid, start) {
