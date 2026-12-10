@@ -862,6 +862,11 @@ impl super::Loader {
                         if let Some(frame) = frame && self.we_fault_settled(&*vcpu, frame) && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
+                        // Its exception handlers (ADR-0180 addendum,
+                        // robustness part 7), when it has any.
+                        if let Some(frame) = frame && self.we_fault_to_handlers(&mut *vcpu, vcpu_id, frame) {
+                            continue;
+                        }
                         let context = frame.map(super::we_exec::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
                             description: "a WE program's exception whose frame cannot be read".into(),
                         });
@@ -1278,6 +1283,24 @@ impl super::Loader {
                                 return ThreadEnd::Process;
                             }
                             return ThreadEnd::Thread(rc);
+                        }
+                        // A WE program's exception handler returned
+                        // (`we_xcpt.rs`): resume, the next handler, or a trap.
+                        if rip == XCPT_RET_TRAP as u64 && self.is_we() {
+                            match self.we_handler_returned(&mut *vcpu, vcpu_id) {
+                                super::we_xcpt::Returned::Running => continue,
+                                super::we_xcpt::Returned::Unhandled => {
+                                    let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
+                                        description: "a WE program's exception that no handler took".into(),
+                                    });
+                                    self.dump_crash_report(&report);
+                                    match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                                            &mut callback_stack, TC_TRAP) {
+                                        Some(end) => return end,
+                                        None => continue,
+                                    }
+                                }
+                            }
                         }
                         if rip == CALLBACK_RET_TRAP as u64 || rip == XCPT_RET_TRAP as u64 {
                             // Exception and unwind handler calls the guest left
@@ -1869,6 +1892,15 @@ impl super::Loader {
                         }
                     }
                     else {
+                        // A WE program's own INT 3: `XCPT_BREAKPOINT` to
+                        // its handlers first (ADR-0180 addendum).
+                        if self.is_we() {
+                            let len = u32::try_from(flat_rip).ok().and_then(|at| self.guest_read_bytes(at, 2))
+                                .and_then(|code| super::seh::breakpoint_length(&code));
+                            if let Some(len) = len && self.we_breakpoint_to_handlers(&mut *vcpu, vcpu_id, flat_rip, u64::from(len)) {
+                                continue;
+                            }
+                        }
                         let sregs_dbg = vcpu.get_sregs().unwrap();
                         warn!("[VCPU {}] Unexpected breakpoint: raw_rip=0x{:08X} flat_rip=0x{:08X} cs.sel=0x{:04X} cs.base=0x{:08X} cs.db={}",
                             vcpu_id, rip, flat_rip, sregs_dbg.cs.selector, sregs_dbg.cs.base, sregs_dbg.cs.db);
@@ -1876,9 +1908,9 @@ impl super::Loader {
                             &*vcpu, vcpu_id, CrashContext::UnexpectedBreakpoint,
                         );
                         self.dump_crash_report(&report);
-                        // A WE program's own INT 3 (or a jump into a tile it
-                        // has not): a trap, as any exception of it, with its
-                        // exit list and a failing exit code.
+                        // Not handled: a trap, as any exception of a WE
+                        // program, with its exit list and a failing exit
+                        // code.
                         if self.is_we() {
                             match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
                                                     &mut callback_stack, TC_TRAP) {

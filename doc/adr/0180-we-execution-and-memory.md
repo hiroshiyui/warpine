@@ -251,3 +251,15 @@ A WE program's exit list did not run after a fault: thread 1's restart state was
 
 **Test:** `a_we_program_runs_from_its_package` (`network = "none"`, its output and exit code).
 
+## Addendum (2026-12-10): robustness, part 7: exception handlers for WE programs
+
+OS/2's handler chain, carried to WE's model (Warpine's own, unverified; `src/loader/we_xcpt.rs`, the SDK's `os2/dos.h` under `__x86_64__`):
+
+- **Layouts:** a registration record is { prev, handler }, 8 bytes each; the head is the 64-bit TIB's `tib_pexchain`, NULL or -1 meaning empty. The report record keeps OS/2's members with pointers and `ExceptionInfo` 8 bytes (64 bytes in all). The context record is ContextFlags, the 16 general registers, RIP, RFLAGS and six selectors (176 bytes); it holds no floating-point state.
+- **Calls:** `DosSetExceptionHandler` / `DosUnsetExceptionHandler` / `DosRaiseException` / `DosUnwindException` are taken before the generated table (which, reading the 32-bit layouts, allowed them only NULL).
+- **Dispatch:** the records are written on the faulting stack below its 128-byte red zone, the return address `XCPT_RET_TRAP` below them, and the handler is called at ring 3 with the System V arguments (report, registration, context, 0). The x87 / SSE / AVX state is saved first (`KVM_GET_XSAVE`) and put back when the thread resumes, so a handler's floating-point work does not change the faulting code's registers. `XCPT_CONTINUE_EXECUTION` resumes the context as the handler left it (canonical RIP and RSP, status flags only, Warpine's selectors, R8–R15 too); any other answer passes to the next record; past the last, or with a record or handler Warpine cannot reach, the program ends as a trap (its exit list run). Handler calls nest at most 8 deep; one a handler left without returning (a jump out) is dropped when a later exception comes above its stack. As for 32-bit programs, `EH_NONCONTINUABLE` is reported but a continue is honoured.
+- **Sources:** CPU exceptions Warpine does not settle itself, a WE program's own INT 3 (`XCPT_BREAKPOINT`, resumed after the instruction), `DosRaiseException`; `DosUnwindException` calls the handlers above its target with `EH_UNWINDING`, unlinking each, then goes on at `pTargetIP` or returns.
+- **Not yet:** signals (`XCPT_SIGNAL`) to WE handlers; `longjmp` in WE's runtime unwinding them; a `DosRaiseException` nobody handles ends the program without its exit list.
+
+**Tests:** `we_xcpt.rs`'s `records_link_into_the_64_bit_chain`, `a_fault_calls_the_handler_and_a_continue_resumes_its_context`, `a_search_goes_down_the_chain_then_ends`; `we_exception_handlers_from_gcc_and_clang` (`samples/we_xcpt_test`).
+

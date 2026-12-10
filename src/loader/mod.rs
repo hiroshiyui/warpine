@@ -138,6 +138,7 @@ mod ne_shell16;
 pub mod vio_text;
 pub mod vio_utf8;
 pub mod wrp_io;
+pub mod we_xcpt;
 pub(crate) mod process;
 pub mod locale;
 pub mod codepage;
@@ -614,6 +615,9 @@ pub struct SharedState {
     /// Asynchronous I/O: completion queues and their workers (`wrp_io.rs`,
     /// ADR-0185).
     pub io_pool: wrp_io::IoPool,
+    /// WE programs' exception handler calls in progress, by vCPU
+    /// (`we_xcpt.rs`, ADR-0180 addendum).
+    pub we_xcpt: Mutex<we_xcpt::Dispatches>,
     /// When `true`, `KbdCharIn` reads from `kbd_queue` instead of termios stdin.
     /// Set before spawning the VCPU for SDL text-mode CLI apps.
     pub use_sdl_text: AtomicBool,
@@ -819,6 +823,7 @@ impl Loader {
             kbd_cond: Condvar::new(),
             kbd_relays: AtomicU32::new(0),
             io_pool: Default::default(),
+            we_xcpt: Default::default(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
@@ -968,6 +973,7 @@ impl Loader {
             kbd_cond:     Condvar::new(),
             kbd_relays:   AtomicU32::new(0),
             io_pool:      Default::default(),
+            we_xcpt:      Default::default(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),

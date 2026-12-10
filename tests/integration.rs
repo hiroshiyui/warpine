@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_hello", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_hello", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3383,6 +3383,31 @@ fn a_we_program_runs_from_its_package() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("hello from a WE package"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(5), "its exit code:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// we_xcpt_test (ADR-0180 addendum, robustness part 7): a WE program's
+/// exception handlers through the SDK's 64-bit layouts — a handler fixing
+/// a write to a NULL page and continuing (the SSE state kept across it), a
+/// breakpoint passed on by an inner handler, DosRaiseException with
+/// parameters, DosUnwindException — then a fault with no handler left
+/// ending it as a trap. GCC and clang.
+#[test]
+fn we_exception_handlers_from_gcc_and_clang() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_xcpt_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_xcpt_test.exe");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 10/10"), "{compiler}:\n{out}");
+        assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
+    }
 }
 
 /// A WE program declares the x86-64 psABI level it needs (`lx-link

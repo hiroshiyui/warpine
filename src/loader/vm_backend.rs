@@ -201,6 +201,20 @@ pub trait VcpuBackend: Send {
 
     /// Set XCR0, after CR4.OSXSAVE (`enable_we_cpu`'s value).
     fn set_xcr0(&mut self, _value: u64) -> Result<(), String> { Ok(()) }
+
+    /// Set R8–R15 (a WE program's context put back after its exception
+    /// handler, ADR-0180 addendum). A backend without them ignores it.
+    fn set_upper_regs(&mut self, _upper: &[u64; 8]) -> Result<(), String> { Ok(()) }
+
+    /// The vCPU's x87, SSE and AVX state, opaque (KVM's XSAVE area), to put
+    /// back with [`restore_fpu_state`](Self::restore_fpu_state): a WE
+    /// program's exception handler may change it before the faulting code
+    /// goes on. Empty from a backend without it.
+    fn save_fpu_state(&self) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+
+    /// Put back what [`save_fpu_state`](Self::save_fpu_state) gave (an
+    /// empty state: nothing).
+    fn restore_fpu_state(&mut self, _state: &[u8]) -> Result<(), String> { Ok(()) }
 }
 
 // ── VM trait ─────────────────────────────────────────────────────────────────

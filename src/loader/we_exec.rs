@@ -96,7 +96,7 @@ pub fn long_mode_gate(handler: u64, selector: u16) -> [u64; 2] {
 
 /// A WE thread's code and data segments at ring 3 (from `template`, a
 /// segment state to fill): 64-bit code, flat data.
-fn user_segments(template: &super::vm_backend::GuestSegment) -> (super::vm_backend::GuestSegment, super::vm_backend::GuestSegment) {
+pub(crate) fn user_segments(template: &super::vm_backend::GuestSegment) -> (super::vm_backend::GuestSegment, super::vm_backend::GuestSegment) {
     use super::ring::{user_selector, USER_RING};
     const CODE_TYPE: u8 = 11; // execute/read, accessed
     const DATA_TYPE: u8 = 3; // read/write, accessed
@@ -488,6 +488,38 @@ impl super::Loader {
                 super::tcpip64::Ret::Ptr => u64::from(rc),
             };
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+        }
+        // Exception handlers (ADR-0180 addendum, robustness part 7): their
+        // records are WE's own 64-bit ones (`we_xcpt.rs`), which the
+        // generated table, reading the 32-bit layouts, allows only NULL.
+        let xcpt = api_registry::find(ordinal).filter(|e| e.module == "DOSCALLS").map(|e| e.name);
+        match xcpt {
+            Some("DosSetExceptionHandler") => {
+                let rc = self.we_set_exception_handler(vcpu_id, regs.rdi);
+                return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
+            }
+            Some("DosUnsetExceptionHandler") => {
+                let rc = self.we_unset_exception_handler(vcpu_id, regs.rdi);
+                return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
+            }
+            Some("DosRaiseException") => return match self.we_raise_exception(vcpu, vcpu_id, regs.rdi) {
+                Some(Some(rc)) => self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc)),
+                Some(None) => WeCallEnd::Continue,
+                None => {
+                    // Nothing handled it: the program ends with it.
+                    let report = self.collect_crash_report(&*vcpu, vcpu_id, super::crash_dump::CrashContext::UnhandledVmexit {
+                        description: "a WE program's DosRaiseException that no handler took".into(),
+                    });
+                    self.dump_crash_report(&report);
+                    self.end_process(TC_TRAP);
+                    WeCallEnd::End(ThreadEnd::Process)
+                }
+            },
+            Some("DosUnwindException") => return match self.we_unwind_exception(vcpu, vcpu_id, regs.rdi, regs.rsi, regs.rdx) {
+                Some(rc) => self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc)),
+                None => WeCallEnd::Continue,
+            },
+            _ => {}
         }
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),

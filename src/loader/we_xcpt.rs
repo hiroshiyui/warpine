@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Exception handlers for WE programs (ADR-0180 addendum, robustness part 7;
+// Warpine's own layouts, unverified): OS/2's handler chain carried to WE's
+// 64-bit model, every pointer and pointer-sized value 8 bytes.
+//
+// - The chain's head is the 64-bit TIB's `tib_pexchain` (0 or -1: empty);
+//   a registration record is { prev, handler }, 16 bytes.
+// - `DosSetExceptionHandler` / `DosUnsetExceptionHandler` link and unlink
+//   records; `DosRaiseException` and the CPU's exceptions call the
+//   handlers; `DosUnwindException` calls those above a target with
+//   `EH_UNWINDING`, then goes on at a target address or returns.
+// - A handler is called as a System V function: RDI the report record, RSI
+//   its registration record, RDX the context record, RCX 0; its return
+//   address is `XCPT_RET_TRAP`. Both records are written on the faulting
+//   stack below its red zone.
+// - `XCPT_CONTINUE_EXECUTION` resumes with the context as the handler left
+//   it (its RIP and RSP canonical; segments and privileged flags Warpine's);
+//   any other answer asks the next handler; past the last, the program ends
+//   as a trap. The x87, SSE and AVX state is kept across the handler.
+
+use std::collections::HashMap;
+
+use tracing::{debug, warn};
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+use super::vm_backend::VcpuBackend;
+
+/// A registration record: `prev` and `handler`, 8 bytes each.
+pub const XREG_PREV: u64 = 0;
+pub const XREG_HANDLER: u64 = 8;
+pub const XREG_SIZE: u64 = 16;
+/// The report record: ExceptionNum, fHandlerFlags, the nested record, the
+/// address, cParameters, and four 8-byte `ExceptionInfo` values.
+pub mod report {
+    pub const NUM: u32 = 0;
+    pub const FLAGS: u32 = 4;
+    pub const NESTED: u32 = 8;
+    pub const ADDRESS: u32 = 16;
+    pub const CPARAMS: u32 = 24;
+    pub const INFO: u32 = 32;
+    pub const MAX_PARAMS: usize = 4;
+    pub const SIZE: u32 = INFO + 8 * MAX_PARAMS as u32;
+}
+/// The context record: ContextFlags, the 16 general registers (RAX, RBX,
+/// RCX, RDX, RSI, RDI, RBP, RSP, R8–R15), RIP, RFLAGS, then the six
+/// segment selectors as ULONGs.
+pub mod context {
+    pub const FLAGS: u32 = 0;
+    pub const GPR: u32 = 8;
+    pub const RIP: u32 = GPR + 16 * 8;
+    pub const RFLAGS: u32 = RIP + 8;
+    pub const SEGMENTS: u32 = RFLAGS + 8;
+    pub const SIZE: u32 = SEGMENTS + 6 * 4;
+    /// CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS: what the
+    /// record holds (no CONTEXT_FLOATING_POINT: that state stays the CPU's).
+    pub const HELD: u32 = 0x1 | 0x2 | 0x4;
+}
+/// The psABI's red zone below RSP, left alone.
+const RED_ZONE: u64 = 128;
+/// Handlers called one inside another (a fault in a handler), at most.
+pub const MAX_NESTING: usize = 8;
+/// Records a chain walk visits, at most (a damaged chain loops).
+const MAX_CHAIN: usize = 1024;
+/// The flags a handler may set in RFLAGS: CF, PF, AF, ZF, SF, DF, OF.
+const STATUS_FLAGS: u64 = 0x0CD5;
+
+/// A thread's registers as a context record holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ctx {
+    pub gpr: [u64; 16],
+    pub rip: u64,
+    pub rflags: u64,
+    pub segments: [u32; 6],
+}
+
+impl Ctx {
+    const RSP: usize = 7;
+    const RAX: usize = 0;
+
+    fn of(regs: &super::vm_backend::GuestRegs, upper: &[u64; 8], sregs: &super::vm_backend::GuestSregs) -> Ctx {
+        let mut gpr = [regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp, regs.rsp, 0, 0, 0, 0, 0, 0, 0, 0];
+        gpr[8..].copy_from_slice(upper);
+        let sel = |s: &super::vm_backend::GuestSegment| u32::from(s.selector);
+        Ctx { gpr, rip: regs.rip, rflags: regs.rflags,
+              segments: [sel(&sregs.cs), sel(&sregs.ss), sel(&sregs.ds), sel(&sregs.es), sel(&sregs.fs), sel(&sregs.gs)] }
+    }
+}
+
+/// What a handler call is part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An exception: its handlers until one continues execution.
+    Exception,
+    /// `DosUnwindException`: the handlers above `target`, then on.
+    Unwind { target: u64 },
+}
+
+/// A handler call in progress on a thread.
+#[derive(Debug)]
+pub struct Dispatch {
+    report: u32,
+    context: u32,
+    record: u64,
+    /// The stack the handler was called on (its return address's slot): a
+    /// later exception above it means the handler never returned.
+    ret_slot: u64,
+    fpu: Vec<u8>,
+    kind: Kind,
+}
+
+/// The handler calls in progress, by vCPU.
+pub type Dispatches = HashMap<u32, Vec<Dispatch>>;
+
+/// Whether `v` ends a chain: NULL or `END_OF_CHAIN` (-1).
+fn chain_end(v: u64) -> bool { v == 0 || v == u64::MAX }
+
+/// What a handler's return came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Returned {
+    /// The thread goes on (resumed, or in the next handler).
+    Running,
+    /// No handler took the exception: the program ends as a trap.
+    Unhandled,
+}
+
+impl super::Loader {
+    /// Where thread `vcpu_id`'s 64-bit `tib_pexchain` is.
+    fn we_chain_head_at(&self, vcpu_id: u32) -> Option<u32> {
+        let tid = super::threads::tid_of_vcpu(vcpu_id);
+        let tib = self.shared.threads.table.lock_or_recover().tib_of(tid)?;
+        tib.checked_add(super::we_exec::WE_TIB_OFFSET)
+    }
+
+    fn we_chain_head(&self, vcpu_id: u32) -> Option<u64> {
+        self.guest_read::<u64>(self.we_chain_head_at(vcpu_id)?)
+    }
+
+    /// A record's address as Warpine reaches it: below 4 GB, 16 bytes there.
+    fn we_record(&self, rec: u64) -> Option<u32> {
+        let at = u32::try_from(rec).ok()?;
+        self.guest_read_bytes(at, XREG_SIZE as usize).map(|_| at)
+    }
+
+    /// DosSetExceptionHandler for a WE thread: `rec` becomes the chain's head.
+    pub(crate) fn we_set_exception_handler(&self, vcpu_id: u32, rec: u64) -> u32 {
+        let (Some(at), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
+        let head = self.guest_read::<u64>(head_at).unwrap_or(0);
+        if self.guest_write::<u64>(at + XREG_PREV as u32, head).is_none() || self.guest_write::<u64>(head_at, rec).is_none() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        NO_ERROR
+    }
+
+    /// DosUnsetExceptionHandler for a WE thread: the head becomes `rec`'s
+    /// previous record, as for 32-bit programs.
+    pub(crate) fn we_unset_exception_handler(&self, vcpu_id: u32, rec: u64) -> u32 {
+        let (Some(at), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
+        let Some(prev) = self.guest_read::<u64>(at + XREG_PREV as u32) else { return ERROR_INVALID_PARAMETER };
+        if self.guest_write::<u64>(head_at, prev).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
+    /// Whether `target` is in thread `vcpu_id`'s chain (or ends it).
+    fn we_chain_holds(&self, vcpu_id: u32, target: u64) -> bool {
+        if chain_end(target) { return true; }
+        let mut rec = self.we_chain_head(vcpu_id).unwrap_or(0);
+        for _ in 0..MAX_CHAIN {
+            if rec == target { return true; }
+            if chain_end(rec) { return false; }
+            let Some(at) = self.we_record(rec) else { return false };
+            rec = self.guest_read::<u64>(at + XREG_PREV as u32).unwrap_or(0);
+        }
+        false
+    }
+
+    /// Call the handlers of thread `vcpu_id` for exception `num` (flags,
+    /// address, parameters) raised in state `ctx`, starting at the chain's
+    /// head; false when there is none (or they cannot be called), and the
+    /// thread is as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn we_dispatch(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ctx: Ctx, num: u32, flags: u32,
+                              address: u64, params: &[u64], kind: Kind) -> bool {
+        let Some(head) = self.we_chain_head(vcpu_id) else { return false };
+        if chain_end(head) { return false; }
+        let rsp = ctx.gpr[Ctx::RSP];
+        let nested = {
+            let mut all = self.shared.we_xcpt.lock_or_recover();
+            let stack = all.entry(vcpu_id).or_default();
+            // Handlers left without returning (a longjmp out): their calls
+            // were made below this stack.
+            stack.retain(|d| d.ret_slot > rsp);
+            if stack.len() >= MAX_NESTING { return false; }
+            stack.last().map(|d| d.report)
+        };
+        // The records below the red zone, 16-byte aligned, the return
+        // address below them.
+        let area = u64::from(report::SIZE + context::SIZE);
+        let Some(recs) = rsp.checked_sub(RED_ZONE + area).map(|a| a & !0xF) else { return false };
+        let Some(ret_slot) = recs.checked_sub(8) else { return false };
+        let (Ok(report_at), Ok(context_at)) = (u32::try_from(recs), u32::try_from(recs + u64::from(report::SIZE))) else { return false };
+        let flags = flags | if nested.is_some() { EH_NESTED_CALL } else { 0 };
+        if !self.we_write_report(report_at, num, flags, nested.map_or(0, u64::from), address, params)
+            || !self.we_write_context(context_at, &ctx) {
+            return false;
+        }
+        let fpu = vcpu.save_fpu_state().unwrap_or_default();
+        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, kind };
+        if !self.we_call_handler(vcpu, &d) { return false; }
+        debug!("[VCPU {vcpu_id}] WE exception {num:#x} to handler record {head:#x}");
+        self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
+        true
+    }
+
+    fn we_write_report(&self, at: u32, num: u32, flags: u32, nested: u64, address: u64, params: &[u64]) -> bool {
+        let params = &params[..params.len().min(report::MAX_PARAMS)];
+        let mut b = vec![0u8; report::SIZE as usize];
+        let mut put = |off: u32, v: &[u8]| b[off as usize..off as usize + v.len()].copy_from_slice(v);
+        put(report::NUM, &num.to_le_bytes());
+        put(report::FLAGS, &flags.to_le_bytes());
+        put(report::NESTED, &nested.to_le_bytes());
+        put(report::ADDRESS, &address.to_le_bytes());
+        put(report::CPARAMS, &(params.len() as u32).to_le_bytes());
+        for (i, p) in params.iter().enumerate() { put(report::INFO + 8 * i as u32, &p.to_le_bytes()); }
+        self.guest_write_bytes(at, &b).is_some()
+    }
+
+    fn we_write_context(&self, at: u32, ctx: &Ctx) -> bool {
+        let mut b = vec![0u8; context::SIZE as usize];
+        let mut put = |off: u32, v: &[u8]| b[off as usize..off as usize + v.len()].copy_from_slice(v);
+        put(context::FLAGS, &context::HELD.to_le_bytes());
+        for (i, r) in ctx.gpr.iter().enumerate() { put(context::GPR + 8 * i as u32, &r.to_le_bytes()); }
+        put(context::RIP, &ctx.rip.to_le_bytes());
+        put(context::RFLAGS, &ctx.rflags.to_le_bytes());
+        for (i, s) in ctx.segments.iter().enumerate() { put(context::SEGMENTS + 4 * i as u32, &s.to_le_bytes()); }
+        self.guest_write_bytes(at, &b).is_some()
+    }
+
+    fn we_read_context(&self, at: u32) -> Option<Ctx> {
+        let b = self.guest_read_bytes(at, context::SIZE as usize)?;
+        let u64_at = |off: u32| u64::from_le_bytes(b[off as usize..off as usize + 8].try_into().expect("8 bytes"));
+        let mut gpr = [0u64; 16];
+        for (i, r) in gpr.iter_mut().enumerate() { *r = u64_at(context::GPR + 8 * i as u32); }
+        Some(Ctx { gpr, rip: u64_at(context::RIP), rflags: u64_at(context::RFLAGS), segments: [0; 6] })
+    }
+
+    /// Call `d`'s record's handler on its records, at ring 3.
+    fn we_call_handler(&self, vcpu: &mut dyn VcpuBackend, d: &Dispatch) -> bool {
+        let Some(at) = self.we_record(d.record) else { return false };
+        let Some(handler) = self.guest_read::<u64>(at + XREG_HANDLER as u32) else { return false };
+        if handler == 0 || u32::try_from(handler).is_err() { return false; }
+        let Ok(slot) = u32::try_from(d.ret_slot) else { return false };
+        if self.guest_write::<u64>(slot, u64::from(XCPT_RET_TRAP)).is_none() { return false; }
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        let flags = match d.kind { Kind::Unwind { .. } => EH_UNWINDING, Kind::Exception => 0 };
+        if flags != 0 {
+            let old = self.guest_read::<u32>(d.report + report::FLAGS).unwrap_or(0);
+            let _ = self.guest_write::<u32>(d.report + report::FLAGS, old | flags);
+        }
+        regs.rip = handler;
+        regs.rsp = d.ret_slot;
+        regs.rdi = u64::from(d.report);
+        regs.rsi = d.record;
+        regs.rdx = u64::from(d.context);
+        regs.rcx = 0;
+        regs.rax = 0;
+        regs.rflags = super::ring::guest_eflags(0x202);
+        // From an exception stub (ring 0) back to the program's ring.
+        let (cs, ds) = super::we_exec::user_segments(&sregs.cs);
+        sregs.cs = cs;
+        sregs.ss = ds;
+        vcpu.clear_pending_events().is_ok() && vcpu.set_sregs(&sregs).is_ok() && vcpu.set_regs(&regs).is_ok()
+    }
+
+    /// Put thread state `ctx` back (a handler's context record, checked):
+    /// its RIP and RSP canonical, RFLAGS' status flags only, Warpine's
+    /// segments, and the x87 / SSE / AVX state `fpu`.
+    fn we_resume_context(&self, vcpu: &mut dyn VcpuBackend, ctx: &Ctx, fpu: &[u8]) -> bool {
+        if !super::we_exec::is_canonical(ctx.rip) || !super::we_exec::is_canonical(ctx.gpr[Ctx::RSP]) { return false; }
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        let g = &ctx.gpr;
+        regs.rax = g[0]; regs.rbx = g[1]; regs.rcx = g[2]; regs.rdx = g[3];
+        regs.rsi = g[4]; regs.rdi = g[5]; regs.rbp = g[6]; regs.rsp = g[7];
+        regs.rip = ctx.rip;
+        regs.rflags = super::ring::guest_eflags(((ctx.rflags & STATUS_FLAGS) | 0x202) as u32);
+        let mut upper = [0u64; 8];
+        upper.copy_from_slice(&g[8..]);
+        let (cs, ds) = super::we_exec::user_segments(&sregs.cs);
+        sregs.cs = cs;
+        sregs.ss = ds;
+        if let Err(e) = vcpu.restore_fpu_state(fpu) { warn!("a WE handler's FPU state was not put back: {e}"); }
+        vcpu.set_sregs(&sregs).is_ok() && vcpu.set_regs(&regs).is_ok() && vcpu.set_upper_regs(&upper).is_ok()
+    }
+
+    /// A WE handler returned (the thread reached `XCPT_RET_TRAP`): resume,
+    /// ask the next handler, or go on with an unwind.
+    pub(crate) fn we_handler_returned(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32) -> Returned {
+        let Some(mut d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(Vec::pop) else {
+            return Returned::Unhandled;
+        };
+        let answer = vcpu.get_regs().map_or(XCPT_CONTINUE_SEARCH, |r| r.rax as u32);
+        let prev = self.we_record(d.record).and_then(|at| self.guest_read::<u64>(at + XREG_PREV as u32)).unwrap_or(0);
+        let resume = |l: &Self, vcpu: &mut dyn VcpuBackend, d: &Dispatch| {
+            match l.we_read_context(d.context) {
+                Some(ctx) if l.we_resume_context(vcpu, &ctx, &d.fpu) => Returned::Running,
+                _ => Returned::Unhandled,
+            }
+        };
+        match d.kind {
+            Kind::Exception if answer == XCPT_CONTINUE_EXECUTION => resume(self, vcpu, &d),
+            Kind::Exception => {
+                if chain_end(prev) { return Returned::Unhandled; }
+                d.record = prev;
+                if !self.we_call_handler(vcpu, &d) { return Returned::Unhandled; }
+                self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
+                Returned::Running
+            }
+            Kind::Unwind { target } => {
+                // The handler is unwound: its record leaves the chain.
+                if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, prev); }
+                if prev == target || chain_end(prev) {
+                    if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
+                    return resume(self, vcpu, &d);
+                }
+                d.record = prev;
+                if !self.we_call_handler(vcpu, &d) { return Returned::Unhandled; }
+                self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
+                Returned::Running
+            }
+        }
+    }
+
+    /// The caller of a WE call as a context: where the call returns to,
+    /// its stack past the return address, RAX `rax`.
+    fn we_caller_context(&self, vcpu: &dyn VcpuBackend, rax: u64) -> Option<Ctx> {
+        let (regs, upper, sregs) = (vcpu.get_regs().ok()?, vcpu.get_upper_regs().ok()?, vcpu.get_sregs().ok()?);
+        let ret = self.guest_read::<u64>(u32::try_from(regs.rsp).ok()?)?;
+        let mut ctx = Ctx::of(&regs, &upper, &sregs);
+        ctx.rip = ret;
+        ctx.gpr[Ctx::RSP] = regs.rsp + 8;
+        ctx.gpr[Ctx::RAX] = rax;
+        Some(ctx)
+    }
+
+    /// DosRaiseException for a WE thread, `p_report` a 64-bit report:
+    /// its handlers are called as for a CPU exception; one continuing
+    /// execution returns from the call with `NO_ERROR`. `None`: nothing
+    /// handled it (the program ends as a trap); `Some(rc)`: the call
+    /// returns `rc` now (a report that cannot be read).
+    pub(crate) fn we_raise_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, p_report: u64) -> Option<Option<u32>> {
+        let Ok(at) = u32::try_from(p_report) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
+        let Some(b) = self.guest_read_bytes(at, report::SIZE as usize) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
+        let u32_at = |o: u32| u32::from_le_bytes(b[o as usize..o as usize + 4].try_into().expect("4 bytes"));
+        let u64_at = |o: u32| u64::from_le_bytes(b[o as usize..o as usize + 8].try_into().expect("8 bytes"));
+        let count = (u32_at(report::CPARAMS) as usize).min(report::MAX_PARAMS);
+        let params: Vec<u64> = (0..count).map(|i| u64_at(report::INFO + 8 * i as u32)).collect();
+        let Some(ctx) = self.we_caller_context(vcpu, u64::from(NO_ERROR)) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
+        let address = if u64_at(report::ADDRESS) != 0 { u64_at(report::ADDRESS) } else { ctx.rip };
+        if self.we_dispatch(vcpu, vcpu_id, ctx, u32_at(report::NUM), u32_at(report::FLAGS) & !EH_UNWINDING, address, &params, Kind::Exception) {
+            Some(None)
+        } else {
+            None
+        }
+    }
+
+    /// DosUnwindException for a WE thread: the handlers above `target`
+    /// (`END_OF_CHAIN` or 0: all) are called with `EH_UNWINDING` and leave
+    /// the chain; then the thread goes on at `target_ip` (0: returns from
+    /// the call). `Some(rc)`: the call returns `rc` now.
+    pub(crate) fn we_unwind_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, target: u64, target_ip: u64, p_report: u64) -> Option<u32> {
+        if !self.we_chain_holds(vcpu_id, target) { return Some(ERROR_INVALID_PARAMETER); }
+        let Some(mut ctx) = self.we_caller_context(vcpu, u64::from(NO_ERROR)) else { return Some(ERROR_INVALID_PARAMETER) };
+        if target_ip != 0 {
+            if !super::we_exec::is_canonical(target_ip) { return Some(ERROR_INVALID_PARAMETER); }
+            ctx.rip = target_ip;
+        }
+        let head = self.we_chain_head(vcpu_id).unwrap_or(0);
+        if head == target || chain_end(head) {
+            // Nothing above the target: on at once.
+            if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
+            return if self.we_resume_context(vcpu, &ctx, &[]) { None } else { Some(ERROR_INVALID_PARAMETER) };
+        }
+        let (num, params) = match u32::try_from(p_report).ok().filter(|_| p_report != 0)
+            .and_then(|at| self.guest_read::<u32>(at + report::NUM)) {
+            Some(num) => (num, Vec::new()),
+            None => (XCPT_UNWIND, Vec::new()),
+        };
+        if self.we_dispatch(vcpu, vcpu_id, ctx, num, EH_UNWINDING, ctx.rip, &params, Kind::Unwind { target }) {
+            None
+        } else {
+            Some(ERROR_INVALID_PARAMETER)
+        }
+    }
+
+    /// A WE program's CPU exception `frame` (vector, error code, RIP, CS,
+    /// RFLAGS, RSP, SS) to its handlers; false when none takes it.
+    pub(crate) fn we_fault_to_handlers(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, frame: [u64; 7]) -> bool {
+        let [vector, error, rip, cs, rflags, rsp, ss] = frame;
+        let (Ok(regs), Ok(upper), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_upper_regs(), vcpu.get_sregs()) else { return false };
+        let mut ctx = Ctx::of(&regs, &upper, &sregs);
+        ctx.rip = rip;
+        ctx.rflags = rflags;
+        ctx.gpr[Ctx::RSP] = rsp;
+        ctx.segments[0] = cs as u32;
+        ctx.segments[1] = ss as u32;
+        let (vector, error) = (vector as u32, error as u32);
+        let num = super::seh::xcpt_code_for_vector(vector, error);
+        let flags = if num == XCPT_ACCESS_VIOLATION { EH_NONCONTINUABLE } else { 0 };
+        const PAGE_FAULT: u32 = 14;
+        let params: Vec<u64> = if vector == PAGE_FAULT {
+            let access = if error & PF_ERROR_FETCH != 0 { XCPT_EXECUTE_ACCESS }
+                         else if error & PF_ERROR_WRITE != 0 { XCPT_WRITE_ACCESS } else { XCPT_READ_ACCESS };
+            vec![u64::from(access), sregs.cr2]
+        } else {
+            Vec::new()
+        };
+        self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception)
+    }
+
+    /// A WE program's own INT 3 at `rip` (`len` bytes) to its handlers as
+    /// `XCPT_BREAKPOINT`, continuing after the instruction.
+    pub(crate) fn we_breakpoint_to_handlers(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, rip: u64, len: u64) -> bool {
+        let (Ok(regs), Ok(upper), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_upper_regs(), vcpu.get_sregs()) else { return false };
+        let mut ctx = Ctx::of(&regs, &upper, &sregs);
+        ctx.rip = rip + len;
+        self.we_dispatch(vcpu, vcpu_id, ctx, XCPT_BREAKPOINT, 0, rip, &[], Kind::Exception)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::Loader;
+    use super::super::vm_backend::mock::MockVcpu;
+
+    const STACK_TOP: u64 = 0x0003_0000;
+
+    fn we_loader() -> Loader {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Thread 1 (vCPU 0) has its TIB at TIB_BASE; its 64-bit chain head
+        // starts NULL.
+        l
+    }
+
+    /// Records link and unlink through the 64-bit TIB; a chain walk finds
+    /// a record and stops at a loop.
+    #[test]
+    fn records_link_into_the_64_bit_chain() {
+        let l = we_loader();
+        let (a, b) = (0x0002_0000u64, 0x0002_0100u64);
+        assert_eq!(l.we_set_exception_handler(0, a), NO_ERROR);
+        assert_eq!(l.we_set_exception_handler(0, b), NO_ERROR);
+        assert_eq!(l.we_chain_head(0), Some(b));
+        assert_eq!(l.guest_read::<u64>(b as u32), Some(a), "b's prev is a");
+        assert!(l.we_chain_holds(0, a) && l.we_chain_holds(0, u64::MAX) && !l.we_chain_holds(0, 0x0002_0200));
+        assert_eq!(l.we_unset_exception_handler(0, b), NO_ERROR);
+        assert_eq!(l.we_chain_head(0), Some(a));
+        assert_eq!(l.we_set_exception_handler(0, 0x1_0000_0000), ERROR_INVALID_PARAMETER, "above 4 GB");
+        // A loop: a's prev is a. The walk ends.
+        l.guest_write::<u64>(a as u32, a).unwrap();
+        assert!(!l.we_chain_holds(0, 0x0002_0200));
+    }
+
+    /// A fault goes to the head's handler, at ring 3 with System V
+    /// arguments; its records below the red zone; a continue resumes with
+    /// the context the handler changed, its RIP checked.
+    #[test]
+    fn a_fault_calls_the_handler_and_a_continue_resumes_its_context() {
+        let l = we_loader();
+        let rec = 0x0002_0000u64;
+        l.guest_write::<u64>(rec as u32 + XREG_HANDLER as u32, 0x0001_5000).unwrap();
+        assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
+        let mut vcpu = MockVcpu::new();
+        let frame = [14, 6, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!(r.rip, 0x0001_5000);
+        assert_eq!(r.rsi, rec);
+        assert!(r.rdi < STACK_TOP - 0x100 - RED_ZONE && (r.rsp + 8).is_multiple_of(16), "below the red zone, aligned for a call");
+        assert_eq!(l.guest_read::<u64>(r.rsp as u32), Some(u64::from(XCPT_RET_TRAP)));
+        assert_eq!(l.guest_read::<u32>(r.rdi as u32 + report::NUM), Some(XCPT_ACCESS_VIOLATION));
+        assert_eq!(l.guest_read::<u64>(r.rdi as u32 + report::ADDRESS), Some(0x0001_1000));
+        assert_eq!(l.guest_read::<u64>(r.rdx as u32 + context::RIP), Some(0x0001_1000));
+        // The handler moves RIP on and answers XCPT_CONTINUE_EXECUTION.
+        l.guest_write::<u64>(r.rdx as u32 + context::RIP, 0x0001_1004).unwrap();
+        let mut regs = r;
+        regs.rax = u64::from(XCPT_CONTINUE_EXECUTION);
+        vcpu.set_regs(&regs).unwrap();
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rsp), (0x0001_1004, STACK_TOP - 0x100));
+        // A non-canonical RIP is not resumed.
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        let r = vcpu.get_regs().unwrap();
+        l.guest_write::<u64>(r.rdx as u32 + context::RIP, 0x8000_0000_0000_0000).unwrap();
+        let mut regs = r;
+        regs.rax = u64::from(XCPT_CONTINUE_EXECUTION);
+        vcpu.set_regs(&regs).unwrap();
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled);
+    }
+
+    /// A handler searching on passes to the next record; past the last
+    /// one, the exception is unhandled; with no chain there is no call.
+    #[test]
+    fn a_search_goes_down_the_chain_then_ends() {
+        let l = we_loader();
+        let mut vcpu = MockVcpu::new();
+        let frame = [0, 0, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
+        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame), "no handler");
+        let (a, b) = (0x0002_0000u64, 0x0002_0100u64);
+        l.guest_write::<u64>(a as u32 + 8, 0x0001_5000).unwrap();
+        l.guest_write::<u64>(b as u32 + 8, 0x0001_6000).unwrap();
+        l.we_set_exception_handler(0, a);
+        l.we_set_exception_handler(0, b);
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_6000, "the head first");
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
+        assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_5000, "then the next");
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled);
+    }
+}

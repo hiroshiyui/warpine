@@ -303,6 +303,30 @@ impl VcpuBackend for KvmVcpu {
         Ok(self.we_cpu.xcr0)
     }
 
+    fn set_upper_regs(&mut self, u: &[u64; 8]) -> Result<(), String> {
+        let mut r = self.fd.get_regs().map_err(|e| e.to_string())?;
+        [r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15] = *u;
+        self.fd.set_regs(&r).map_err(|e| e.to_string())
+    }
+
+    fn save_fpu_state(&self) -> Result<Vec<u8>, String> {
+        let x = self.fd.get_xsave().map_err(|e| format!("get_xsave: {e}"))?;
+        Ok(x.region.iter().flat_map(|w| w.to_le_bytes()).collect())
+    }
+
+    fn restore_fpu_state(&mut self, state: &[u8]) -> Result<(), String> {
+        if state.is_empty() { return Ok(()); }
+        let mut x = kvm_bindings::kvm_xsave::default();
+        if state.len() != x.region.len() * 4 { return Err("an XSAVE area of another size".into()); }
+        for (w, b) in x.region.iter_mut().zip(state.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*b);
+        }
+        // SAFETY: `x` is a whole legacy `kvm_xsave` (4096 bytes) as
+        // `get_xsave` gave it for this vCPU; KVM_CAP_XSAVE2 is not enabled,
+        // so the kernel reads no more than this structure.
+        unsafe { self.fd.set_xsave(&x) }.map_err(|e| format!("set_xsave: {e}"))
+    }
+
     fn set_xcr0(&mut self, value: u64) -> Result<(), String> {
         let mut xcrs = kvm_bindings::kvm_xcrs { nr_xcrs: 1, ..Default::default() };
         xcrs.xcrs[0].xcr = 0;

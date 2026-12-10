@@ -628,8 +628,14 @@ APIRET APIENTRY DosErrClass(ULONG code, PULONG pClass, PULONG pAction, PULONG pL
 /* ── Exceptions and signals ─────────────────────────────────────────── */
 #define XCPT_CONTINUE_SEARCH       0x00000000UL
 #define XCPT_CONTINUE_EXECUTION    0xFFFFFFFFUL
+#if defined(__x86_64__)
+/* WE (ADR-0180 addendum): the chain ends at -1 (or NULL). */
+#define XCPT_CHAIN_END             ((PEXCEPTIONREGISTRATIONRECORD)-1)
+#define END_OF_CHAIN               ((PEXCEPTIONREGISTRATIONRECORD)-1)
+#else
 #define XCPT_CHAIN_END             ((PEXCEPTIONREGISTRATIONRECORD)0xFFFFFFFFUL)
 #define END_OF_CHAIN               ((PEXCEPTIONREGISTRATIONRECORD)0xFFFFFFFFUL)
+#endif
 /* DosUnwindException's phandler for the whole chain. */
 #define UNWIND_ALL                 0
 
@@ -679,7 +685,12 @@ typedef struct _EXCEPTIONREPORTRECORD {
     struct _EXCEPTIONREPORTRECORD *NestedExceptionReportRecord;
     PVOID  ExceptionAddress;
     ULONG  cParameters;
+#if defined(__x86_64__)
+    /* WE: pointer-sized, an address in [1] whole (ADR-0180 addendum). */
+    ULONG_PTR ExceptionInfo[EXCEPTION_MAXIMUM_PARAMETERS];
+#else
     ULONG  ExceptionInfo[EXCEPTION_MAXIMUM_PARAMETERS];
+#endif
 } EXCEPTIONREPORTRECORD, *PEXCEPTIONREPORTRECORD;
 
 #define CONTEXT_CONTROL   0x00000001UL
@@ -697,6 +708,22 @@ typedef struct _FPREG {
 } FPREG, *PFPREG;
 #pragma pack(pop)
 
+#if defined(__x86_64__)
+/* A WE program's processor state at an exception (ADR-0180 addendum,
+ * Warpine's own layout): the 16 general registers, RIP, RFLAGS and the
+ * selectors. A handler may change the registers, RIP and the status flags
+ * before XCPT_CONTINUE_EXECUTION; the x87 / SSE / AVX state is not in it
+ * and is kept as it was at the exception. */
+typedef struct _CONTEXT {
+    ULONG ContextFlags;
+    ULONG ctx_pad;
+    ULONG_PTR ctx_RegRax, ctx_RegRbx, ctx_RegRcx, ctx_RegRdx, ctx_RegRsi, ctx_RegRdi, ctx_RegRbp, ctx_RegRsp;
+    ULONG_PTR ctx_RegR8, ctx_RegR9, ctx_RegR10, ctx_RegR11, ctx_RegR12, ctx_RegR13, ctx_RegR14, ctx_RegR15;
+    ULONG_PTR ctx_RegRip;
+    ULONG_PTR ctx_RFlags;
+    ULONG ctx_SegCs, ctx_SegSs, ctx_SegDs, ctx_SegEs, ctx_SegFs, ctx_SegGs;
+} CONTEXTRECORD, *PCONTEXTRECORD;
+#else
 /* The processor state at an exception. Warpine leaves the floating-point
  * environment and registers zero. */
 typedef struct _CONTEXT {
@@ -720,6 +747,7 @@ typedef struct _CONTEXT {
     ULONG ctx_RegEsp;
     ULONG ctx_SegSs;
 } CONTEXTRECORD, *PCONTEXTRECORD;
+#endif
 
 struct _EXCEPTIONREGISTRATIONRECORD;
 /* An exception handler: _ERR is its function type and ERR a pointer to
