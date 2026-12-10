@@ -269,7 +269,12 @@ unsafe extern "C" {
 // To reproduce this layout with stdcall (right-to-left push) we reverse the
 // argument list in the declaration: declare(hvio, cb, pch) causes the compiler
 // to push pch first (deepest), then cb, then hvio (shallowest = ESP+4). ✓
+//
+// 32-bit (LX) programs only: x86-64 has no stdcall, and WE programs
+// (ADR-0180) call every module with the System V convention, VIO and KBD
+// not among their calls yet.
 
+#[cfg(target_arch = "x86")]
 unsafe extern "stdcall" {
     /// Write a byte string to the VIO screen at the current cursor position.
     ///
@@ -293,6 +298,7 @@ unsafe extern "stdcall" {
 
 // ── KBDCALLS — extern "stdcall" (callee-cleanup), reversed arg order ─────────
 
+#[cfg(target_arch = "x86")]
 unsafe extern "stdcall" {
     /// Read one keystroke from the keyboard.
     ///

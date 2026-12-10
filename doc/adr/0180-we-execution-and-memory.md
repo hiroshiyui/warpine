@@ -1,6 +1,6 @@
 # ADR-0180: WE's execution and memory: long mode at ring 3, memory below 4 GB first, System V calls into Warpine
 
-- **Status:** Accepted (2026-12-10); not yet implemented (`doc/TODOs.md`, "WE")
+- **Status:** Accepted (2026-12-10); implemented for the first milestone (addendum 2026-12-10; the rest in `doc/TODOs.md`, "WE")
 - **Date:** 2026-12-10
 - **Amends:** ADR-0109 (where WE's programs run, the red zone), ADR-0113 (rings: a 64-bit variant), ADR-0131 (paging: a fourth level)
 - **Sources:**
@@ -84,7 +84,7 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 - **No 64-bit descriptors, TSS or IDT yet:** CS's hidden state is 64-bit with the 32-bit code selector, as nothing reloads it. A fault meets the 32-bit IDT, which long mode cannot use, so it ends as a triple fault: a crash report and `TC_TRAP`, as any trap ends.
 - **Not yet:** the 64-bit TIB and PIB (FS still points at the 32-bit TIB, which WE programs should not read); exit lists; callbacks into WE code; VIO (WE programs run on the console they were started from); WE programs in packages; `--gdb`.
 
-**Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`.
+**Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
 **Tests (when implemented):**
 - the PML4 tables: only Warpine's pages present, supervisor-only and no-execute as in 32-bit;

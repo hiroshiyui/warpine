@@ -1,6 +1,7 @@
 /target
 crates/*/target/
 samples/rust_hello/target/
+samples/rust_we_hello/target/
 /vendor/watcom/
 # Ported OS/2 software, fetched by vendor/setup_ported.sh (ADR-0175)
 /vendor/ported/

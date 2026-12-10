@@ -273,12 +273,13 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 A platform for new native programs (Warpine's own apps first), never called a 64-bit OS/2: the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), long mode at ring 3 with memory below 4 GB first (ADR-0180), the System V AMD64 psABI with LP64 (ADR-0109 and its addendum).
 
-- [ ] **First milestone: `we_hello`** (`DosWrite`, `DosExit`) built by GCC, clang and Rust, with integration tests.
+The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and clang and `samples/rust_we_hello` from Rust run in long mode, with integration tests (ADR-0180 addendum).
+
+- [ ] **Then**
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `DosQueryAppType` / `DosExecPgm` recognising WE files.
   - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.
   - [ ] WE's 64-bit descriptors, TSS and IDT, so a fault reaches Warpine as an exception instead of a triple fault (ADR-0180 addendum); exit lists; `WE_CALLS` generated from the SDK headers through `gen_api`, and more calls; WE programs in a VIO window and in packages; `--gdb`.
-  - [ ] Rust: `targets/x86_64-warpine-we.json` and the guest crates made width-agnostic (`target_pointer_width`; no `stdcall` on x86-64), `we_hello` in Rust; a C runtime (`$(OS2_LIBC)`) for WE (C: done, `samples/we_hello` with `we_crt0.c`, ADR-0180).
-- [ ] **Then**
+  - [ ] A C runtime (`$(OS2_LIBC)`) and the crates' allocator for WE (`DosAllocMem` among `WE_CALLS`): C and Rust programs use the API alone today.
   - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` with an OS/2-style handler API (ADR-0109 addendum).

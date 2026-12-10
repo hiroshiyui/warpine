@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello", "rust_we_hello",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -2894,6 +2894,48 @@ fn test_rust_hello() {
         out.contains("Hello from Rust on Warpine!"),
         "unexpected output:\n{out}"
     );
+}
+
+/// WE in Rust (ADR-0179 / ADR-0180): samples/rust_we_hello built with the
+/// pinned nightly for targets/x86_64-warpine-we.json (lx-link --we as its
+/// linker), run in long mode: every check ok, exit code 7.
+#[test]
+fn test_rust_we_hello() {
+    if !kvm_available() { return; }
+    const TOOLCHAIN: &str = "nightly-2026-11-15";
+    let installed = Command::new("rustup").args(["toolchain", "list"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(TOOLCHAIN)).unwrap_or(false);
+    if !installed {
+        eprintln!("skipping rust_we_hello: toolchain {TOOLCHAIN} not installed");
+        return;
+    }
+    let workspace_root = env!("CARGO_MANIFEST_DIR");
+    // The target spec names the linker `lx-link`: this build's, first on PATH.
+    let bin = tempfile::tempdir().expect("tempdir");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_lx_link"), bin.path().join("lx-link")).unwrap();
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+    let target_json = format!("{workspace_root}/targets/x86_64-warpine-we.json");
+    let out = Command::new("cargo")
+        .args([
+            &format!("+{TOOLCHAIN}"), "build",
+            "-Z", "build-std=core,alloc",
+            "-Z", "build-std-features=compiler-builtins-mem",
+            "-Z", "json-target-spec",
+            "--target", &target_json,
+        ])
+        .current_dir(format!("{workspace_root}/samples/rust_we_hello"))
+        .env("PATH", &path)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("run cargo");
+    assert!(out.status.success(), "rust_we_hello did not build:\n{}", String::from_utf8_lossy(&out.stderr));
+    let exe = "samples/rust_we_hello/target/x86_64-warpine-we/debug/rust_we_hello.exe";
+    let (out, code) = run_sample(exe, 15);
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(out.matches("ok   ").count(), 3, "{out}");
+    assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
+    assert_eq!(code, 7, "{out}");
 }
 
 /// The flags samples/c_hello builds with (`compiler` "gcc" or "clang").

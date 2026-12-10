@@ -1,6 +1,6 @@
 # ADR-0179: WE's container: the LX layout carried to 64-bit, as PE32+ carries PE
 
-- **Status:** Accepted (2026-12-10); not yet implemented (`doc/TODOs.md`, "WE")
+- **Status:** Accepted (2026-12-10); implemented for the first milestone (addendum 2026-12-10; the rest in `doc/TODOs.md`, "WE")
 - **Date:** 2026-12-10
 - **Amends:** ADR-0109 (its open question on the container)
 - **Sources:**

@@ -158,6 +158,8 @@ pub mod thread {
 
 // ── VIO (Video I/O) ──────────────────────────────────────────────────────────
 
+/// 32-bit (LX) programs only (the calls are stdcall, see `warpine-os2-sys`).
+#[cfg(target_arch = "x86")]
 pub mod vio {
     use super::sys;
 
@@ -188,6 +190,8 @@ pub mod vio {
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────
 
+/// 32-bit (LX) programs only (the calls are stdcall, see `warpine-os2-sys`).
+#[cfg(target_arch = "x86")]
 pub mod kbd {
     use super::sys;
 

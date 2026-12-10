@@ -1,6 +1,6 @@
 # ADR-0109: WE's ABI: the System V AMD64 psABI with LP64, and the Itanium C++ ABI
 
-- **Status:** Accepted (2026-12-10, with the addendum of that date; not yet implemented: `doc/TODOs.md`, "WE (Warpine Executable), a 64-bit platform with an OS/2-style API")
+- **Status:** Accepted (2026-12-10, with the addendum of that date); its first milestone runs (ADR-0179, ADR-0180 addenda; the rest in `doc/TODOs.md`, "WE (Warpine Executable), a 64-bit platform with an OS/2-style API")
 - **Date:** 2026-11-21
 - **Sources:**
   - *System V Application Binary Interface, AMD64 Architecture Processor Supplement* (the x86-64 psABI), maintained publicly by the x86-64 ABI group: calling convention, data layout, the microarchitecture levels `x86-64-v1`–`v4`, TLS, `.eh_frame` unwind tables.

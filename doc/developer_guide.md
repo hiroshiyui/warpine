@@ -2473,7 +2473,7 @@ CLI samples should print output and exit with code 0. PM samples should open a w
 
 ### Automated integration tests
 
-WE programs (ADR-0179 / ADR-0180) have no Open Watcom build: `test_we_hello_from_gcc_and_clang` compiles `samples/we_hello` and `sdk/libc/we_crt0.c` with GCC and clang (`-m64 -fno-pic -mcmodel=small`, the SDK's headers), links them with `lx-link --we` and runs the result; `test_we_refuses_high_pointers_and_ends_on_a_fault` builds a small program of its own.
+WE programs (ADR-0179 / ADR-0180) have no Open Watcom build: `test_we_hello_from_gcc_and_clang` compiles `samples/we_hello` and `sdk/libc/we_crt0.c` with GCC and clang (`-m64 -fno-pic -mcmodel=small`, the SDK's headers), links them with `lx-link --we` and runs the result; `test_we_refuses_high_pointers_and_ends_on_a_fault` builds a small program of its own; `test_rust_we_hello` builds `samples/rust_we_hello` for `targets/x86_64-warpine-we.json` with the pinned nightly.
 
 `tests/integration.rs` contains end-to-end tests that run real OS/2 sample binaries under KVM: CLI samples (hello, alloc_test, nls_test, thread_test, pipe_test, mutex_test, queue_test, thunk_test, ne_hello, rust_hello, …) with headless output checks, and PM samples driven by GUI scripts on SDL's `dummy` driver — the self-checking samples (`pm_dialog_test`, `pm_list_test`, `pm_msgbox_test`, `pm_typeahead_test`, `pm_codepage_test`, `pm_pointer_test`, `pm_audio_test`, `pm_menu_dlg_test`, …) must report every check as passed, and desktop dumps are compared with golden tile signatures (see "GUI regression tests" below). Each test skips itself when `/dev/kvm` or its sample binary is missing.
 
@@ -2699,7 +2699,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3339 unit tests (3169 warpine + 23 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 379 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3339 unit tests (3169 warpine + 23 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 380 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
