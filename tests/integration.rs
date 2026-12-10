@@ -3320,6 +3320,37 @@ fn we_faults_run_the_exit_list() {
     }
 }
 
+/// A WE program's 64-bit values are passed whole or refused, never cut:
+/// a thread's parameter above 4 GB reaches the thread in RDI whole, and a
+/// UCONV conversion whose in/out count holds more than 32 bits is refused
+/// (`ERROR_INVALID_PARAMETER`) while the same call with a proper count
+/// converts.
+#[test]
+fn we_values_are_passed_whole_or_refused() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let body = "ULONG DosCreateThread(ULONG *tid, void (*fn)(unsigned long), unsigned long param, ULONG flags, ULONG cb); \
+        ULONG DosWaitThread(ULONG *tid, ULONG option); \
+        typedef unsigned short UniChar; typedef void *UconvObject; typedef unsigned long size_t; \
+        int UniCreateUconvObject(UniChar *name, UconvObject *obj); \
+        int UniUconvToUcs(UconvObject obj, void **in, size_t *inleft, UniChar **out, size_t *outleft, size_t *subst); \
+        static void worker(unsigned long p) { say(p == 0x123456789aUL ? \"ok param\\n\" : \"FAIL param\\n\"); } \
+        void _start(void) { \
+            ULONG tid; UniChar name[1] = {0}; UconvObject obj; char text[4] = \"abc\"; UniChar buf[8]; \
+            DosCreateThread(&tid, worker, 0x123456789aUL, 0, 65536); DosWaitThread(&tid, 0); \
+            if (UniCreateUconvObject(name, &obj) != 0) { say(\"FAIL object\\n\"); DosExit(1, 1); } \
+            void *in = text; UniChar *out = buf; size_t inleft = 0x100000003UL, outleft = 8, subst = 0; \
+            say(UniUconvToUcs(obj, &in, &inleft, &out, &outleft, &subst) == 87 ? \"ok refused\\n\" : \"FAIL refused\\n\"); \
+            inleft = 3; \
+            say(UniUconvToUcs(obj, &in, &inleft, &out, &outleft, &subst) == 0 && inleft == 0 && outleft == 5 && buf[0] == 'a' \
+                ? \"ok converted\\n\" : \"FAIL converted\\n\"); \
+            DosExit(1, 0); }";
+    let exe = build_we_program(dir.path(), "values", body);
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[]);
+    for line in ["ok param", "ok refused", "ok converted"] { assert!(out.contains(line), "missing {line}:\n{out}"); }
+    assert!(!out.contains("FAIL") && code == 0, "{out}");
+}
+
 /// A WE program declares the x86-64 psABI level it needs (`lx-link
 /// --cpu-level`): one needing x86-64-v3 runs AVX2 code where the host
 /// gives it (WE vCPUs get XSAVE and AVX state), and is refused before it

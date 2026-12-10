@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A WE program's 64-bit values are no longer cut to 32 bits** (ADR-0180 addendum): a thread's parameter reaches its RDI whole; UCONV's conversions refuse an in/out place (a buffer's place, a count) holding more than 32 bits rather than using its low half; a fault above 4 GB is reported with its 64-bit address.
 - **A WE program's exit list runs after a fault** (ADR-0180 addendum): after a fault on thread 1 (its long-mode state was not kept to restart from), and after a termination from another thread — a fault there, `DosExit(EXIT_PROCESS)` from a thread, a kill — which skipped the list for WE; a routine that faults itself ends and the next one runs.
 - **A program whose entry point or stack top lies outside its object is refused** when it loads, rather than ending Warpine with a panic at its first stack write (both LX and WE); a stack object the program may not write ends the start with a message, not a panic.
 - **WE programs get the CPU they declare** (ADR-0180 addendum): a WE vCPU's CPUID now reports the host's instruction sets of the x86-64 psABI levels (SSE4.2, AVX2, BMI, AVX-512 … as KVM gives them), with XSAVE and the AVX state in XCR0, so AVX code runs (it trapped with #UD); `lx-link --we --cpu-level N` records the level a program needs, and a program needing more than the host gives is refused before it runs ("needs x86-64-vN"). The fixup fuzz target now takes WE files, seeded with one.

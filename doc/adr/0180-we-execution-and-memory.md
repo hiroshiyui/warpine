@@ -237,3 +237,11 @@ A WE program's exit list did not run after a fault: thread 1's restart state was
 
 **Tests:** `we_faults_run_the_exit_list` (a fault on thread 1 with a routine that faults itself, a fault on thread 2, a stack overflow).
 
+## Addendum (2026-12-10): robustness, part 4: values passed whole or refused
+
+- **A thread's parameter** (`DosCreateThread`'s `param`, a `ULONG_PTR` in WE's ABI) reaches the thread's RDI whole (`create_thread`), where it was cut to 32 bits.
+- **Places read and written:** the 8-byte places a call writes (`pointer_outs`) have their upper half cleared before the call, which is right for a place only written. UCONV's conversions also read theirs (the buffers' places and the counts left, `INOUT_PLACES`): there a value above 32 bits is refused (`ERROR_INVALID_PARAMETER`) rather than cut.
+- **Reports:** a fault above 4 GB is reported with its 64-bit RIP, RSP and RFLAGS.
+
+**Tests:** `we_values_are_passed_whole_or_refused`; `a_fault_above_4_gb_is_reported_whole`.
+

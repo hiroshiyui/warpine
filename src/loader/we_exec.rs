@@ -4,11 +4,14 @@
 // long mode at ring 3, its memory below 4 GB, calling Warpine through the
 // same INT 3 thunks as 32-bit programs with System V arguments.
 //
-// What it does so far: thread 1 of a console program, the calls in
-// `WE_CALLS`; a CPU exception reaches Warpine through WE's 64-bit IDT and
-// ends the program as a trap with its report. Not yet (`doc/TODOs.md`,
-// "WE"): exception handlers for WE programs; the 64-bit TIB and PIB; more
-// threads; callbacks.
+// What it does: console programs with threads (DosCreateThread, the
+// parameter in RDI), the 64-bit TIB and PIB, exit lists, the calls in
+// `WE_CALLS` (a pointer refused above 4 GB, a read-and-written place
+// refused with a high half); the CPU a program declares (its extension's
+// psABI level, `kvm_backend::WeCpu`), execute protection; a CPU exception
+// reaches Warpine through WE's 64-bit IDT and ends the program as a trap,
+// its exit list run. Not yet (`doc/TODOs.md`, "WE"): exception handlers
+// for WE programs; callbacks; PM, VIO and KBD.
 
 use std::sync::atomic::Ordering;
 
@@ -106,10 +109,23 @@ fn user_segments(template: &super::vm_backend::GuestSegment) -> (super::vm_backe
     (cs, ds)
 }
 
+/// The calls whose 8-byte places (`pointer_outs`) are read as well as
+/// written, by argument mask: UCONV's conversions take the buffers' places
+/// and the counts left in and give them back moved on. Their upper halves
+/// must be 0 (WE's memory and counts lie below 4 GB); the other calls'
+/// places are only written, so whatever they held is cleared.
+const INOUT_PLACES: &[(&str, u16)] = &[("UniUconvToUcs", 0b11_1110), ("UniUconvFromUcs", 0b11_1110)];
+
 /// A WE exception's frame (`FRAME_WORDS`), as the crash report shows it:
 /// the vector, error code, RIP, CS and RFLAGS (below 4 GB, so 32-bit).
 pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashContext {
-    let [vector, error_code, rip, cs, rflags, _rsp, _ss] = frame;
+    let [vector, error_code, rip, cs, rflags, rsp, _ss] = frame;
+    // A fault above 4 GB (a jump there): the 64-bit values, not cut.
+    if rip > u64::from(u32::MAX) {
+        return super::crash_dump::CrashContext::UnhandledVmexit {
+            description: format!("CPU exception #{vector} at RIP {rip:#018x} (RSP {rsp:#018x}, RFLAGS {rflags:#x}, error code {error_code:#x})"),
+        };
+    }
     super::crash_dump::CrashContext::GuestException {
         vector: vector as u32, error_code: error_code as u32, fault_eip: rip as u32,
         fault_cs: cs as u32, fault_eflags: rflags as u32,
@@ -490,7 +506,8 @@ impl super::Loader {
                 const CREATE_THREAD_POINTERS: u16 = 0b00011; // the TID's place, the function
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None) {
-                    Ok(a) => ApiResult::Normal(self.dos_create_thread(vcpu_id, a[0], a[1], a[2], a[3], a[4])),
+                    // The parameter whole: a pointer or value of 64 bits.
+                    Ok(a) => ApiResult::Normal(self.create_thread(vcpu_id, a[0], a[1], registers[2], a[3], a[4])),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE DosCreateThread: {e:?}");
                         ApiResult::Normal(ERROR_INVALID_PARAMETER)
@@ -523,6 +540,16 @@ impl super::Loader {
                 match we_args(argc, call.pointers, call.null_only, registers, stack) {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
+                        // A place the call reads as well (`INOUT_PLACES`)
+                        // holding a value above 32 bits is refused, not cut
+                        // to its low half (ADR-0180 addendum, robustness
+                        // part 4).
+                        let inout = INOUT_PLACES.iter().find(|(n, _)| *n == entry.name).map_or(0, |&(_, m)| m);
+                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
+                            if inout & (1 << i) != 0 && place != 0 && self.guest_read::<u32>(place.wrapping_add(4)) != Some(0) {
+                                return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
+                            }
+                        }
                         // A pointer's place is 8 bytes: its upper half
                         // cleared, the handler writes the low one.
                         for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
@@ -626,6 +653,16 @@ mod tests {
 
     /// Registers in order, then the stack; pointers whole, values
     /// truncated (their upper halves are undefined in the psABI).
+    /// A fault above 4 GB keeps its 64-bit address in the report.
+    #[test]
+    fn a_fault_above_4_gb_is_reported_whole() {
+        use super::super::crash_dump::CrashContext;
+        let high = exception_context([14, 0x10, 0x1_2345_6789, 0x0B, 0x202, 0x7_0000, 0x13]);
+        assert!(matches!(high, CrashContext::UnhandledVmexit { ref description } if description.contains("0x0000000123456789")), "{high:?}");
+        assert!(matches!(exception_context([14, 4, 0x1_0000, 0x0B, 0x202, 0x7_0000, 0x13]), CrashContext::GuestException { fault_eip: 0x1_0000, .. }));
+        assert!(is_canonical(0x7FFF_FFFF_FFFF) && is_canonical(0xFFFF_8000_0000_0000) && !is_canonical(0x8000_0000_0000_0000));
+    }
+
     #[test]
     fn arguments_come_from_registers_then_the_stack() {
         let regs = [0xDEAD_0000_0000_0001, 0x0000_0000_0040_1000, 3, 4, 5, 6];

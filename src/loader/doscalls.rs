@@ -1506,6 +1506,13 @@ impl super::Loader {
     /// committed as it grows, `XCPT_UNABLE_TO_GROW_STACK` near its bottom;
     /// `STACK_COMMITTED` commits it whole. Other flag bits are ignored.
     pub fn dos_create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u32, flags: u32, cb_stack: u32) -> u32 {
+        self.create_thread(vcpu_id, ptid_ptr, pfn, u64::from(param), flags, cb_stack)
+    }
+
+    /// [`dos_create_thread`](Self::dos_create_thread) with a parameter of
+    /// 64 bits: a WE program's (in its thread's RDI, whole; ADR-0180
+    /// addendum, robustness part 4), a 32-bit program's widened.
+    pub(crate) fn create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u64, flags: u32, cb_stack: u32) -> u32 {
         use super::threads::ThreadMemory;
         let stack_size = if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack };
         // A WE program's thread runs in long mode (ADR-0180 addendum).
@@ -1588,7 +1595,7 @@ impl super::Loader {
                 && self.write_we_info_blocks(tib_addr).is_some()
         } else {
             self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
-                && self.guest_write::<u32>(sp_addr.wrapping_add(4), param).is_some()
+                && self.guest_write::<u32>(sp_addr.wrapping_add(4), param as u32).is_some()
         };
         if !tib_ok || !stack_ok {
             self.shared.threads.table.lock_or_recover().put_vcpu(vcpu);
@@ -1609,8 +1616,8 @@ impl super::Loader {
         }
         // Fresh registers: a reused vCPU must not carry the old thread's.
         let new_regs = super::vm_backend::GuestRegs {
-            rip: pfn as u64, rsp: sp_addr as u64, rax: param as u64,
-            rdi: if we { u64::from(param) } else { 0 },
+            rip: pfn as u64, rsp: sp_addr as u64, rax: if we { param } else { u64::from(param as u32) },
+            rdi: if we { param } else { 0 },
             rflags: INITIAL_RFLAGS, ..Default::default()
         };
         if new_vcpu.set_regs(&new_regs).is_err() {
