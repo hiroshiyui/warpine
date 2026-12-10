@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **More socket options** (ADR-0181): `SO_SNDTIMEO` / `SO_RCVTIMEO` with their `timeval` converted, `IPPROTO_IP`'s options by Open Watcom's numbers (`IP_TTL`, `IP_TOS`, the multicast ones with `struct ip_mreq`) and `IPPROTO_IPV6`'s (`IPV6_V6ONLY`, hops, multicast, Warpine's own numbers); the SDK's `netinet/in.h` declares them. They failed with `SOCENOPROTOOPT`.
 - **A full `hostent`** (ADR-0181): `gethostbyname` gives every IPv4 address of a name (up to 16) and its aliases, from `%ETC%\HOSTS` (every entry naming it) or from the host (the canonical name, the name asked for as an alias); `gethostbyaddr` and `gethostent` give a hosts entry's aliases. They were one address and no aliases.
 - **IPv6 sockets for 32-bit programs, and the resolver over IPv6** (ADR-0181, the shared core): `AF_INET6` (24) sockets and `sockaddr_in6` addresses in SO32DLL's calls, translated to the host's; IPv6 name servers used, a hosts file's IPv6 entries kept, every address of a name asked of the host; `T_AAAA` in `<resolv.h>`. One module, `sockaddr.rs`, converts every address, fuzzed through the `resolver` target.
 - `warpine --gdb` with a WE program says that no debugger is available for 64-bit programs yet, where it was ignored; ADR-0180's addendum plans the stub's x86-64 target and `lx-link`'s ELF64 debug companion.

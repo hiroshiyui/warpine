@@ -1525,7 +1525,9 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
     let (out, code) = run_sample("samples/socket44_test/socket44_test.exe", 20);
     assert!(!out.contains("FAIL"), "exit {code}:\n{out}");
     for line in ["ok bind(127.0.0.1:0) with sin_len and an 8-bit family", "ok getsockname gives BSD 4.4's layout back",
-                 "ok accept gives the peer in BSD 4.4's layout", "ok data goes through", "ok an AF_UNIX address is refused"] {
+                 "ok accept gives the peer in BSD 4.4's layout", "ok data goes through", "ok an AF_UNIX address is refused",
+                 "ok IP_TTL set and read back", "ok SO_RCVTIMEO set and read back as a timeval",
+                 "ok ... a recv with nothing to read times out"] {
         assert!(out.contains(line), "missing {line:?}:\n{out}");
     }
     assert!(out.contains(" passed, 0 failed"), "{out}");

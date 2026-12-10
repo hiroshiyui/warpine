@@ -5,7 +5,8 @@
  * stack's BSD 4.4 structures, a `sin_len` byte before an 8-bit
  * `sin_family`. Warpine reads them as well as TCP/IP 4.0's BSD 4.3 ones,
  * and gives this program its addresses back in its own layout (ADR-0181).
- * AF_INET6 is 24, as the headers define it.
+ * AF_INET6 is 24, as the headers define it. IP_TTL and SO_RCVTIMEO (a
+ * struct timeval of two longs) are the headers' numbers too.
  *
  * The calls come from SO32DLL by TCP/IP 4.0's ordinals (DosLoadModule /
  * DosQueryProcAddr, as socket_test does): Open Watcom's tcpip32.lib names
@@ -23,6 +24,7 @@
 #include <types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <sys/time.h>
 #include <nerrno.h>
 
 /* 127.0.0.1 in network order (x86 is little-endian; the headers declare
@@ -36,6 +38,8 @@ typedef int (_System *PFN_addrp)(int, struct sockaddr *, int *);
 typedef int (_System *PFN_listen)(int, int);
 typedef int (_System *PFN_io)(int, char *, int, int);
 typedef int (_System *PFN_void)(void);
+typedef int (_System *PFN_setopt)(int, int, int, const void *, int);
+typedef int (_System *PFN_getopt)(int, int, int, void *, int *);
 
 static int passed = 0, failed = 0;
 
@@ -56,6 +60,10 @@ int main( void )
     PFN_listen p_listen;
     PFN_io p_send, p_recv;
     PFN_void p_sock_errno;
+    PFN_setopt p_setsockopt;
+    PFN_getopt p_getsockopt;
+    struct timeval tv;
+    int ttl, u;
     struct sockaddr_in sin, name, peer;
     int s, c, a, len, rc;
     char buf[8];
@@ -74,6 +82,8 @@ int main( void )
     DosQueryProcAddr( so, 13, NULL, (PFN *)&p_send );
     DosQueryProcAddr( so, 10, NULL, (PFN *)&p_recv );
     DosQueryProcAddr( so, 20, NULL, (PFN *)&p_sock_errno );
+    DosQueryProcAddr( so, 15, NULL, (PFN *)&p_setsockopt );
+    DosQueryProcAddr( so, 7, NULL, (PFN *)&p_getsockopt );
 
     check( "the headers' sockaddr_in is BSD 4.4's", sizeof( sin ) == 16
            && offsetof( struct sockaddr_in, sin_family ) == 1 );
@@ -111,6 +121,28 @@ int main( void )
     sin.sin_family = AF_UNIX;
     rc = p_bind( c, (struct sockaddr *)&sin, sizeof( sin ) );
     check( "an AF_UNIX address is refused", rc == -1 && p_sock_errno() == SOCEAFNOSUPPORT );
+
+    /* Options by the headers' numbers. */
+    ttl = 33;
+    rc = p_setsockopt( c, IPPROTO_IP, IP_TTL, &ttl, sizeof( ttl ) );
+    ttl = 0;
+    len = sizeof( ttl );
+    check( "IP_TTL set and read back", rc == 0
+           && p_getsockopt( c, IPPROTO_IP, IP_TTL, &ttl, &len ) == 0 && ttl == 33 );
+    u = p_socket( AF_INET, SOCK_DGRAM, 0 );
+    sin.sin_family = AF_INET;
+    sin.sin_port = 0;
+    p_bind( u, (struct sockaddr *)&sin, sizeof( sin ) );
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    rc = p_setsockopt( u, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof( tv ) );
+    memset( &tv, 0, sizeof( tv ) );
+    len = sizeof( tv );
+    check( "SO_RCVTIMEO set and read back as a timeval", rc == 0
+           && p_getsockopt( u, SOL_SOCKET, SO_RCVTIMEO, &tv, &len ) == 0 && tv.tv_sec == 1 && len == 8 );
+    rc = p_recv( u, buf, sizeof( buf ), 0 );
+    check( "... a recv with nothing to read times out", rc == -1 && p_sock_errno() == SOCEWOULDBLOCK );
+    p_soclose( u );
 
     /* AF_INET6 is 24 here; a host without IPv6 refuses it. */
     rc = p_socket( AF_INET6, SOCK_DGRAM, 0 );

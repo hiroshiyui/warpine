@@ -351,7 +351,7 @@ Graphics Primitive Interface, 145 ordinals (see the reference manual for the lis
 
 ### Sockets (SO32DLL / TCP32DLL)
 
-`tcpip.rs` maps the BSD socket calls onto Linux sockets. OS/2's TCP/IP uses BSD numbering for socket options (toolkit `<sys/socket.h>`: `SOL_SOCKET` 0xFFFF, `SO_REUSEADDR` 4, `SO_TYPE` 0x1008, …), which `linux_sockopt` translates; only options whose value has the same layout on both sides (an `int`, `struct linger`) are mapped, others (`SO_SNDTIMEO` / `SO_RCVTIMEO`, a 32-bit `timeval` on OS/2) fail with `SOCENOPROTOOPT`. Every call passes Linux the length of the host buffer Warpine actually copied, never the guest's claimed length (`setsockopt` values are at most `MAX_SOCKOPT_LEN`). `select` reads the OS/2 TCP/IP count-and-array `fd_set` (Open Watcom `<types.h>`), so sockets numbered from 0xA000 fit; see "Socket select (ADR-0041)".
+`tcpip.rs` maps the BSD socket calls onto Linux sockets. OS/2's TCP/IP uses BSD numbering for socket options (toolkit `<sys/socket.h>`: `SOL_SOCKET` 0xFFFF, `SO_REUSEADDR` 4, `SO_TYPE` 0x1008, …), which `linux_sockopt` translates; options whose value has the same layout on both sides (an `int`, `struct linger`, `in_addr`, `ip_mreq`, `ipv6_mreq`: `SOL_SOCKET`'s, `IPPROTO_IP`'s, `IPPROTO_IPV6`'s) pass as they are, and `linux_sockopt_value` marks the timeouts, whose `timeval` `timeval_from_guest` / `timeval_to_guest` convert (`TimevalWidth`: 8 bytes for a 32-bit program, 16 for a WE one; `set_socket_option` / `get_socket_option` take it); others fail with `SOCENOPROTOOPT` (ADR-0181). Every call passes Linux the length of the host buffer Warpine actually copied, never the guest's claimed length (`setsockopt` values are at most `MAX_SOCKOPT_LEN`). `select` reads the OS/2 TCP/IP count-and-array `fd_set` (Open Watcom `<types.h>`), so sockets numbered from 0xA000 fit; see "Socket select (ADR-0041)".
 
 `sockaddr.rs` (ADR-0181) converts every socket address between the guest's and the host's: `from_guest` reads either layout (BSD 4.3's 16-bit family, or BSD 4.4's `sa_len` and 8-bit family, told apart by the second byte), `AF_INET` (16 bytes) or `AF_INET6` (24 for the guest, 28 bytes, 24 without the scope), into the host's `sockaddr_in` / `sockaddr_in6`; `to_guest` writes a host address back in a layout. `Loader::read_sockaddr` (bind, connect, sendto, sendmsg) records the process's first layout in `SocketManager::layout`, and `write_sockaddr` / `guest_sockaddr` (accept, recvfrom, recvmsg, getsockname, getpeername, the ping socket's sender) use it. `check_socket_kind` gives the host's family. It is self-contained (libc only), so the `resolver` fuzz target includes it (kind 8: a length byte, then the address; a round trip through both directions). Tests: the module's own, `bsd44_sockaddrs_bind_and_come_back_in_their_layout`, `ipv6_datagrams_over_loopback` (skipped without `::1`), and `samples/socket44_test` (built with Open Watcom's own headers; `bsd44_sockaddrs_from_open_watcoms_headers`).
 
@@ -2333,7 +2333,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3365: 3191 warpine + 27 `gen_api` + 50 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3368: 3194 warpine + 27 `gen_api` + 50 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2703,7 +2703,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3365 unit tests (3191 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 381 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3368 unit tests (3194 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 381 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

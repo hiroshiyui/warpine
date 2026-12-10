@@ -113,17 +113,122 @@ pub const OS2_SO_SNDLOWAT:    u32 = 0x1003;
 pub const OS2_SO_RCVLOWAT:    u32 = 0x1004;
 pub const OS2_SO_ERROR:       u32 = 0x1007;
 pub const OS2_SO_TYPE:        u32 = 0x1008;
+pub const OS2_SO_SNDTIMEO:     u32 = 0x1005;
+pub const OS2_SO_RCVTIMEO:     u32 = 0x1006;
+
+// `IPPROTO_IP`'s options, as Open Watcom's `h/os2/netinet/in.h` numbers
+// them (ADR-0181): an `int`, a `u_char` (the multicast TTL and loop), an
+// `in_addr` (the multicast interface) or an `ip_mreq` (two `in_addr`s),
+// each laid out as Linux's.
+pub const IPPROTO_IP:          u32 = 0;
+pub const IP_MULTICAST_IF:     u32 = 2;
+pub const IP_MULTICAST_TTL:    u32 = 3;
+pub const IP_MULTICAST_LOOP:   u32 = 4;
+pub const IP_ADD_MEMBERSHIP:   u32 = 5;
+pub const IP_DROP_MEMBERSHIP:  u32 = 6;
+pub const IP_TOS:              u32 = 8;
+pub const IP_TTL:              u32 = 9;
+
+// `IPPROTO_IPV6`'s options (RFC 3493 §5.2, RFC 3542): Warpine's own
+// numbers, BSD's (ADR-0181, unverified), as no OS/2 header has them. An
+// `int` or `u_int`, or an `ipv6_mreq` (an `in6_addr` and a `u_int`).
+pub const IPPROTO_IPV6:        u32 = 41;
+pub const IPV6_UNICAST_HOPS:   u32 = 4;
+pub const IPV6_MULTICAST_IF:   u32 = 9;
+pub const IPV6_MULTICAST_HOPS: u32 = 10;
+pub const IPV6_MULTICAST_LOOP: u32 = 11;
+pub const IPV6_JOIN_GROUP:     u32 = 12;
+pub const IPV6_LEAVE_GROUP:    u32 = 13;
+pub const IPV6_V6ONLY:         u32 = 27;
+
 /// Longest option value passed through `setsockopt` (the largest supported
-/// option, `struct linger`, is 8 bytes).
+/// option, `ipv6_mreq`, is 20 bytes).
 const MAX_SOCKOPT_LEN: u32 = 64;
 
-/// The Linux `(level, optname)` of an OS/2 socket option, or `None` when
-/// Warpine does not support it. Only options whose value has the same
-/// layout on both sides (an `int`, or `struct linger` = two `int`s) are
-/// mapped; `SO_SNDTIMEO` / `SO_RCVTIMEO` (a 32-bit `struct timeval` on
-/// OS/2, 64-bit on Linux) and IP-level options are not.
+/// How an option's value is laid out: as the host's, or a `timeval`
+/// (`SO_SNDTIMEO` / `SO_RCVTIMEO`) converted between the guest's and the
+/// host's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SockoptValue { Same, Timeval }
+
+/// A guest's `struct timeval`: two `long`s, 4 bytes each in a 32-bit
+/// program, 8 in a WE one (ADR-0181).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimevalWidth { Bits32 = 8, Bits64 = 16 }
+
+/// A guest `timeval` (`bytes`, at least `width` of them) as the host's;
+/// None when it is short or negative.
+pub fn timeval_from_guest(bytes: &[u8], width: TimevalWidth) -> Option<libc::timeval> {
+    let (sec, usec) = match width {
+        TimevalWidth::Bits32 => {
+            let b = bytes.get(..8)?;
+            (i64::from(i32::from_le_bytes(b[..4].try_into().ok()?)), i64::from(i32::from_le_bytes(b[4..].try_into().ok()?)))
+        }
+        TimevalWidth::Bits64 => {
+            let b = bytes.get(..16)?;
+            (i64::from_le_bytes(b[..8].try_into().ok()?), i64::from_le_bytes(b[8..].try_into().ok()?))
+        }
+    };
+    if sec < 0 || !(0..1_000_000).contains(&usec) { return None; }
+    Some(libc::timeval { tv_sec: sec as libc::time_t, tv_usec: usec as libc::suseconds_t })
+}
+
+/// A host `timeval` as the guest's (a 32-bit one's seconds saturated).
+pub fn timeval_to_guest(tv: &libc::timeval, width: TimevalWidth) -> Vec<u8> {
+    match width {
+        TimevalWidth::Bits32 => {
+            let sec = i32::try_from(tv.tv_sec).unwrap_or(i32::MAX);
+            [sec.to_le_bytes(), (tv.tv_usec as i32).to_le_bytes()].concat()
+        }
+        TimevalWidth::Bits64 => [tv.tv_sec.to_le_bytes(), tv.tv_usec.to_le_bytes()].concat(),
+    }
+}
+
+/// [`linux_sockopt`] with how its value is laid out.
+pub fn linux_sockopt_value(level: u32, optname: u32) -> Option<(i32, i32, SockoptValue)> {
+    if level == OS2_SOL_SOCKET {
+        let name = match optname {
+            OS2_SO_SNDTIMEO => libc::SO_SNDTIMEO,
+            OS2_SO_RCVTIMEO => libc::SO_RCVTIMEO,
+            _ => return linux_sockopt(level, optname).map(|(l, n)| (l, n, SockoptValue::Same)),
+        };
+        return Some((libc::SOL_SOCKET, name, SockoptValue::Timeval));
+    }
+    linux_sockopt(level, optname).map(|(l, n)| (l, n, SockoptValue::Same))
+}
+
+/// The Linux `(level, optname)` of an OS/2 socket option whose value is
+/// laid out as Linux's (an `int`, `struct linger`, `in_addr`, `ip_mreq`,
+/// `ipv6_mreq`), or `None` when Warpine does not support it; the
+/// timeouts are [`linux_sockopt_value`]'s.
 pub fn linux_sockopt(level: u32, optname: u32) -> Option<(i32, i32)> {
     match level {
+        IPPROTO_IP => {
+            let name = match optname {
+                IP_MULTICAST_IF => libc::IP_MULTICAST_IF,
+                IP_MULTICAST_TTL => libc::IP_MULTICAST_TTL,
+                IP_MULTICAST_LOOP => libc::IP_MULTICAST_LOOP,
+                IP_ADD_MEMBERSHIP => libc::IP_ADD_MEMBERSHIP,
+                IP_DROP_MEMBERSHIP => libc::IP_DROP_MEMBERSHIP,
+                IP_TOS => libc::IP_TOS,
+                IP_TTL => libc::IP_TTL,
+                _ => return None,
+            };
+            Some((libc::IPPROTO_IP, name))
+        }
+        IPPROTO_IPV6 => {
+            let name = match optname {
+                IPV6_UNICAST_HOPS => libc::IPV6_UNICAST_HOPS,
+                IPV6_MULTICAST_IF => libc::IPV6_MULTICAST_IF,
+                IPV6_MULTICAST_HOPS => libc::IPV6_MULTICAST_HOPS,
+                IPV6_MULTICAST_LOOP => libc::IPV6_MULTICAST_LOOP,
+                IPV6_JOIN_GROUP => libc::IPV6_ADD_MEMBERSHIP,
+                IPV6_LEAVE_GROUP => libc::IPV6_DROP_MEMBERSHIP,
+                IPV6_V6ONLY => libc::IPV6_V6ONLY,
+                _ => return None,
+            };
+            Some((libc::IPPROTO_IPV6, name))
+        }
         OS2_SOL_SOCKET => {
             let name = match optname {
                 OS2_SO_DEBUG => libc::SO_DEBUG,
@@ -1344,10 +1449,16 @@ impl super::Loader {
 
     pub fn so_setsockopt(&self, s: u32, level: u32, optname: u32,
                          optval_ptr: u32, optlen: u32) -> u32 {
+        self.set_socket_option(s, level, optname, optval_ptr, optlen, TimevalWidth::Bits32)
+    }
+
+    /// `setsockopt` with the caller's `timeval` width (TCPIP64 passes 16).
+    pub(crate) fn set_socket_option(&self, s: u32, level: u32, optname: u32,
+                                    optval_ptr: u32, optlen: u32, width: TimevalWidth) -> u32 {
         debug!("setsockopt(s=0x{:X}, level={}, optname={}, optlen={})", s, level, optname, optlen);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
-        let Some((level, optname)) = linux_sockopt(level, optname) else {
+        let Some((level, optname, kind)) = linux_sockopt_value(level, optname) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
         };
@@ -1355,7 +1466,13 @@ impl super::Loader {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL);
             return SOCK_ERROR;
         }
-        let optval = self.read_guest_bytes(optval_ptr, optlen as usize);
+        let mut optval = self.read_guest_bytes(optval_ptr, optlen as usize);
+        if optval.len() < optlen as usize { return self.so_fail(SOCE_FAULT); }
+        if kind == SockoptValue::Timeval {
+            let Some(tv) = timeval_from_guest(&optval, width) else { return self.so_fail(SOCE_INVAL) };
+            // SAFETY: a timeval is plain old data; its bytes are copied.
+            optval = unsafe { std::slice::from_raw_parts(&tv as *const _ as *const u8, std::mem::size_of::<libc::timeval>()) }.to_vec();
+        }
         // SAFETY: `optval` is a host buffer of exactly `optval.len()` bytes,
         // and that length (≤ MAX_SOCKOPT_LEN) is what is passed.
         let rc = unsafe {
@@ -1372,13 +1489,34 @@ impl super::Loader {
 
     pub fn so_getsockopt(&self, s: u32, level: u32, optname: u32,
                          optval_ptr: u32, optlen_ptr: u32) -> u32 {
+        self.get_socket_option(s, level, optname, optval_ptr, optlen_ptr, TimevalWidth::Bits32)
+    }
+
+    /// `getsockopt` with the caller's `timeval` width (TCPIP64 passes 16).
+    pub(crate) fn get_socket_option(&self, s: u32, level: u32, optname: u32,
+                                    optval_ptr: u32, optlen_ptr: u32, width: TimevalWidth) -> u32 {
         debug!("getsockopt(s=0x{:X}, level={}, optname={})", s, level, optname);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
-        let Some((level, optname)) = linux_sockopt(level, optname) else {
+        let Some((level, optname, kind)) = linux_sockopt_value(level, optname) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
         };
+        if kind == SockoptValue::Timeval {
+            let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+            let mut len = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
+            // SAFETY: `tv` and `len` are live locals of the sizes passed.
+            let rc = unsafe { libc::getsockopt(fd, level, optname, &mut tv as *mut _ as *mut libc::c_void, &mut len) };
+            if rc != 0 { return self.so_fail(errno_to_soce(last_errno())); }
+            let value = timeval_to_guest(&tv, width);
+            let room = (self.guest_read::<u32>(optlen_ptr).unwrap_or(0) as usize).min(value.len());
+            if self.guest_write_bytes(optval_ptr, &value[..room]).is_none()
+                || self.guest_write::<u32>(optlen_ptr, room as u32).is_none() {
+                return self.so_fail(SOCE_FAULT);
+            }
+            self.shared.socket_mgr.lock_or_recover().clear_errno();
+            return SOCK_SUCCESS;
+        }
         let buf_len = self.guest_read::<u32>(optlen_ptr).unwrap_or(0);
         let Some(mut buf) = self.guest_slice_mut(optval_ptr, buf_len as usize) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_FAULT);
@@ -2276,6 +2414,60 @@ mod tests {
         loader.so_close(s);
     }
 
+    /// `timeval`s of both widths convert to the host's and back; short or
+    /// negative ones fail (ADR-0181).
+    #[test]
+    fn timevals_convert_in_both_widths() {
+        let tv = timeval_from_guest(&[5, 0, 0, 0, 0x20, 0xA1, 0x07, 0], TimevalWidth::Bits32).unwrap();
+        assert_eq!((tv.tv_sec, tv.tv_usec), (5, 500_000));
+        assert_eq!(timeval_to_guest(&tv, TimevalWidth::Bits32), [5, 0, 0, 0, 0x20, 0xA1, 0x07, 0]);
+        let wide = timeval_to_guest(&tv, TimevalWidth::Bits64);
+        assert_eq!(wide.len(), 16);
+        assert_eq!(timeval_from_guest(&wide, TimevalWidth::Bits64).map(|t| (t.tv_sec, t.tv_usec)), Some((5, 500_000)));
+        assert_eq!(timeval_from_guest(&[1, 0, 0, 0], TimevalWidth::Bits32).map(|t| t.tv_sec), None, "short");
+        assert_eq!(timeval_from_guest(&[0xFF; 8], TimevalWidth::Bits32).map(|t| t.tv_sec), None, "negative");
+    }
+
+    /// Open Watcom's `IPPROTO_IP` numbers, Warpine's `IPPROTO_IPV6` ones and
+    /// the timeouts map to the host's.
+    #[test]
+    fn ip_level_options_and_timeouts_map() {
+        assert_eq!(linux_sockopt(0, 9), Some((libc::IPPROTO_IP, libc::IP_TTL)));
+        assert_eq!(linux_sockopt(0, 5), Some((libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP)));
+        assert_eq!(linux_sockopt(0, 1), None, "IP_OPTIONS is not offered");
+        assert_eq!(linux_sockopt(41, 27), Some((libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)));
+        assert_eq!(linux_sockopt(41, 12), Some((libc::IPPROTO_IPV6, libc::IPV6_ADD_MEMBERSHIP)));
+        assert_eq!(linux_sockopt_value(0xFFFF, 0x1006), Some((libc::SOL_SOCKET, libc::SO_RCVTIMEO, SockoptValue::Timeval)));
+        assert_eq!(linux_sockopt_value(0xFFFF, 0x1008), Some((libc::SOL_SOCKET, libc::SO_TYPE, SockoptValue::Same)));
+    }
+
+    /// Through the calls: a receive timeout set as a 32-bit `timeval` reads
+    /// back the same, `IP_TTL` holds, and an IPv6 socket takes `IPV6_V6ONLY`.
+    #[test]
+    fn socket_options_through_the_calls() {
+        let loader = Loader::new_mock();
+        let s = loader.so_socket(2, 2, 0);
+        loader.guest_write_bytes(0x9000, &[2, 0, 0, 0, 0, 0, 0, 0]).unwrap(); // 2 s (the kernel rounds µs to its ticks)
+        assert_eq!(loader.so_setsockopt(s, 0xFFFF, 0x1006, 0x9000, 8), 0);
+        loader.guest_write::<u32>(0x9100, 8).unwrap();
+        assert_eq!(loader.so_getsockopt(s, 0xFFFF, 0x1006, 0x9020, 0x9100), 0);
+        assert_eq!(loader.read_guest_bytes(0x9020, 8), [2, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(loader.guest_read::<u32>(0x9100), Some(8));
+        assert_eq!(loader.so_setsockopt(s, 0xFFFF, 0x1006, 0x9000, 4), SOCK_ERROR, "a short timeval");
+        loader.guest_write::<i32>(0x9040, 33).unwrap();
+        assert_eq!(loader.so_setsockopt(s, 0, 9, 0x9040, 4), 0);
+        loader.guest_write::<u32>(0x9100, 4).unwrap();
+        assert_eq!(loader.so_getsockopt(s, 0, 9, 0x9044, 0x9100), 0);
+        assert_eq!(loader.guest_read::<i32>(0x9044), Some(33), "IP_TTL");
+        loader.so_close(s);
+        let s6 = loader.so_socket(24, 2, 0);
+        if s6 != SOCK_ERROR {
+            loader.guest_write::<i32>(0x9048, 1).unwrap();
+            assert_eq!(loader.so_setsockopt(s6, 41, 27, 0x9048, 4), 0, "IPV6_V6ONLY");
+            loader.so_close(s6);
+        }
+    }
+
     /// Whether this host has an IPv6 loopback (some CI containers do not).
     pub(crate) fn have_ipv6_loopback() -> bool {
         std::net::UdpSocket::bind("[::1]:0").is_ok()
@@ -2558,7 +2750,7 @@ mod tests {
         assert_eq!(loader.so_getsockopt(s, super::OS2_SOL_SOCKET, super::OS2_SO_TYPE, val, len), SOCK_SUCCESS);
         assert_eq!(loader.guest_read::<u32>(val), Some(libc::SOCK_STREAM as u32));
         // An unsupported option and an oversized value fail without reaching the host.
-        assert_eq!(loader.so_setsockopt(s, super::OS2_SOL_SOCKET, 0x1005, val, 8), SOCK_ERROR);
+        assert_eq!(loader.so_setsockopt(s, super::OS2_SOL_SOCKET, 0x2000, val, 8), SOCK_ERROR);
         assert_eq!(loader.so_setsockopt(s, super::OS2_SOL_SOCKET, super::OS2_SO_REUSEADDR, val, 4096), SOCK_ERROR);
         loader.so_close(s);
     }
