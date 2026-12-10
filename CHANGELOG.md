@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A pinned UTF-8 character's messages are told apart** (ADR-0184, code review): when pending keys were pinned before a click, a character's byte messages all kept one sequence number, which `WinQueryQueueStatus` tells events apart by.
 - **A WE program's exception handlers end with their records** (ADR-0180 addendum, part 10, code review): an exit-list routine no longer meets handlers whose records were on the stack just reset; handler calls left by `longjmp` or a thread's end no longer stay to flag later calls as nested; a handler of a floating-point exception can clear or mask it; records never go below the thread's stack.
 - **`DCWA_PROCESSTREE` follows only its own child's tree** (code review): once the named child was reaped, its pid could be another process's, whose recorded children kept the wait going; the child's start time is now kept from when it was seen running.
 - **A package can no longer pass for a program outside packages in the queue table** (ADR-0172 addendum, code review): a line's package is taken from the guarded package record where there is one, and a `-` line whose owner is in another mount namespace counts as a package's, so a package's process cannot take a server's queue name first or be chosen before it.

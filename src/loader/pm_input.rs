@@ -403,9 +403,14 @@ impl WindowManager {
                 _ => match self.resolve_input(&queued) {
                     // A character of several UTF-8 bytes: each its message.
                     Head::Deliver { hmq, msg } if let Some(ch) = self.utf8_multibyte(&queued.ev, hmq) => {
-                        for (mp1, mp2) in utf8_char_messages(ch) {
+                        // Each byte's message its own sequence number, as
+                        // `split_utf8_char` gives them (code review
+                        // 2026-12-11: WinQueryQueueStatus tells events apart
+                        // by it).
+                        for (i, (mp1, mp2)) in utf8_char_messages(ch).into_iter().enumerate() {
                             let ev = InputEvent::Window { hwnd: msg.hwnd, msg: WM_CHAR, mp1, mp2 };
-                            self.input.push_back(QueuedInput { ev, skip: Vec::new(), ..queued.clone() });
+                            let seq = if i == 0 { queued.seq } else { self.input_seq += 1; self.input_seq };
+                            self.input.push_back(QueuedInput { ev, skip: Vec::new(), seq, ..queued.clone() });
                         }
                         continue;
                     }
@@ -968,6 +973,10 @@ mod tests {
         wm.focus_hwnd = entry;
         wm.post_input(InputEvent::Char('é'));
         wm.pin_pending_input();
+        // Each byte's message its own sequence number (code review
+        // 2026-12-11), as when split unpinned.
+        let seqs: Vec<u64> = wm.input.iter().map(|q| q.seq).collect();
+        assert!(seqs.len() == 2 && seqs[0] != seqs[1], "{seqs:?}");
         wm.focus_hwnd = 0;
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xC3)));
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xA9)), "pinned whole");
