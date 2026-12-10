@@ -106,7 +106,9 @@ Point 7 is built for `DosExecPgm`, and its first real use found a gap:
 - **The C runtime:** `make -C sdk we` builds the SDK's runtime as x86-64 code into `$(OS2_BUILD)/we`: `$(OS2_WE_CRT0)`, from the same `crt0.c` (argv with quotes, the environment, constructors, `exit` flushing stdio), and `$(OS2_WE_LIBC)`, every source but the i386-only ones (`setjmp.c` and `msgstub.c`, assembly; `divdi3.c`, i386's 64-bit division). `malloc`'s block header is aligned to 16 bytes, so 32 bytes in 64-bit code. `sdk/libc/we_crt0.c` is gone.
 - **Rust:** the runtime crate's allocator (`DosAllocMem`) works for WE programs: `samples/rust_we_hello` fills a `Vec`.
 
-**Warpine's own (unverified):** pointers to data pointers treated as outputs whose places' upper halves are cleared; the 32-bit DLL calls left out.
+**Correction (2026-12-10):** taking every pointer to a data pointer as an output was wrong for the tables of pointers some calls read (`DosInsertMessage`'s message table, `DrgDragFiles`' lists of names, `WinFreeFileDlgList`, `SplQmOpen`'s device data, `dn_comp`'s pointer arrays): their entries are 8 bytes in 64-bit code, and the handler would read them as 4-byte ones. Only the calls of `POINTER_OUT_CALLS`, whose references describe the pointer as one they write or update in place, have pointer outs now; any other pointer to a pointer is NULL only, as before.
+
+**Warpine's own (unverified):** the list of calls with pointer outs (`POINTER_OUT_CALLS`), whose places' upper halves are cleared; the 32-bit DLL calls left out.
 
 **Tests:** `we_exec.rs`'s `registry_argument_counts_match_the_prototypes`; `gen_api`'s `we_calls` tests (pointer outs, argument counts); `test_we_hello_from_gcc_and_clang` builds `samples/we_hello` through its Makefile and the SDK's WE runtime (16 checks: `printf`, `snprintf` with 64-bit values, `malloc` / `free` aligned, `DosAllocMem` filling an 8-byte place); `test_rust_we_hello` (a `Vec`).
 

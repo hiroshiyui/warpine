@@ -1733,6 +1733,8 @@ mod tests {
         assert!(source.contains("name: \"DosWrite\", args: 4, pointers: 0b1010, null_only: 0b0000, pointer_outs: 0b0000"), "DosWrite's pointers");
         assert!(source.contains("name: \"DosAllocMem\", args: 3, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0001"), "DosAllocMem's place");
         assert!(!source.contains("\"DosLoadModule\""), "no 32-bit DLLs in a WE process");
+        assert!(source.contains("name: \"DrgDragFiles\", args: 9, pointers: 0b0000, null_only: 0b1110, pointer_outs: 0b0000"),
+                "DrgDragFiles' tables of names are read: NULL only");
         assert!(!source.contains("\"DosGetInfoBlocks\""), "a handler reading the vCPU is left out");
     }
 

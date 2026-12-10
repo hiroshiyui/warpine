@@ -9,10 +9,14 @@
 //! - a pointer to data laid out alike in 32-bit and 64-bit code (bytes,
 //!   scalars, structures of scalars without `long` or 64-bit fields): the
 //!   address, checked whole (`pointers`);
-//! - a pointer to a pointer to data (`PPVOID`, `PULONG *`): the address,
-//!   checked whole; the place it points to is 8 bytes in 64-bit code, the
-//!   handler writing its low half, so Warpine clears the upper half first
-//!   (`pointer_outs`; its low half, an input there, is kept);
+//! - a pointer to a pointer the call writes (`DosAllocMem`'s `PPVOID`; the
+//!   calls of `POINTER_OUT_CALLS`, as their references describe them): the
+//!   address, checked whole; the place it points to is 8 bytes in 64-bit
+//!   code, the handler writing its low half, so Warpine clears the upper
+//!   half first (`pointer_outs`; its low half, an input there, is kept). A
+//!   pointer to pointers the call reads (a table of strings: an array of
+//!   8-byte entries in 64-bit code) is NULL only, as other pointers to
+//!   pointers are;
 //! - a pointer to data whose 64-bit layout differs (a structure holding
 //!   pointers, `long` or 64-bit fields; a pointer to a function pointer):
 //!   only NULL until those layouts are defined (`null_only`).
@@ -30,6 +34,18 @@ use std::collections::HashMap;
 /// handlers; a test in `we_exec.rs` keeps this list complete).
 pub const VCPU_HANDLERS: &[&str] = &["DosDumpProcess", "DosGetInfoBlocks", "DosRaiseException",
                                      "DosFlatToSel", "DosSelToFlat", "TypeCodeNew", "WrpSOMClass_somInitMIClass"];
+
+/// The calls whose pointer-to-pointer parameters are pointers they write
+/// (or update in place), as IBM's Control Program, Unicode and Warpine's
+/// references describe them; any other pointer to a pointer (an input
+/// table of pointers, such as `DosInsertMessage`'s or `DrgDragFiles`') is
+/// NULL only. Warpine's own reading (unverified).
+pub const POINTER_OUT_CALLS: &[&str] = &[
+    "DosAllocMem", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosSubAllocMem", "DosGetResource",
+    "DosAllocThreadLocalMemory", "DosScanEnv", "DosReadQueue", "DosPeekQueue",
+    "UniCreateUconvObject", "UniUconvToUcs", "UniUconvFromUcs",
+    "WrpQueryUnwindTables", "WrpQueryRuntimeBlock",
+];
 
 /// Calls that load or reach 32-bit DLLs, which a WE process cannot run.
 pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "DosQueryProcType"];
@@ -310,7 +326,8 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
             match pass(&ty) {
                 Some(1) => { spec.pointers |= 1 << i; true }
                 Some(2) => { spec.null_only |= 1 << i; true }
-                Some(3) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
+                Some(3) if POINTER_OUT_CALLS.contains(&name) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
+                Some(3) => { spec.null_only |= 1 << i; true }
                 Some(_) => true,
                 None => false,
             }
@@ -349,6 +366,7 @@ typedef void (APIENTRY *PFNX)(void);
 ULONG APIENTRY DosWrite(ULONG hf, PVOID buf, ULONG cb, PULONG written);
 ULONG APIENTRY DosOpen(PCSZ name, PEA eaop);
 ULONG APIENTRY DosAllocMem(PPVOID ppb, ULONG cb, ULONG flags);
+ULONG APIENTRY DosTable(PCSZ *table, ULONG count);
 ULONG APIENTRY DosGetDateTime(PDT pdt);
 ULONG APIENTRY DosWide(PWIDE p);
 ULONG APIENTRY DosThread(PFNTHREAD f);
@@ -393,6 +411,7 @@ ULONG APIENTRY DosArray(ULONG a[4]);
         assert_eq!((c["DosAllocMem"].pointers, c["DosAllocMem"].null_only, c["DosAllocMem"].pointer_outs), (0b1, 0, 0b1),
                    "a pointer to a pointer: checked, its place's upper half cleared");
         assert_eq!(c["DosWide"].null_only, 0b1, "a structure with a 64-bit member");
+        assert_eq!((c["DosTable"].null_only, c["DosTable"].pointer_outs), (0b01, 0), "a table of pointers the call reads");
     }
 
     /// Function pointers, 64-bit and long values, unknown types and
