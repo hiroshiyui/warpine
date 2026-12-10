@@ -140,7 +140,7 @@ impl super::Loader {
         let cells: Vec<Cell> = bytes.as_chunks::<2>().0.iter().map(|&[ch, attr]| (ch, attr)).collect();
         let cols = console.cols.max(1) as usize;
         let (row, col) = ((range.start / cols) as u16, (range.start % cols) as u16);
-        console.write_cell_str(row, col, &cells, cp);
+        console.write_byte_cells(row, col, &cells, cp);
         if let Some(lvb) = console.lvb.as_mut() {
             lvb.seen[range].copy_from_slice(&cells);
         }

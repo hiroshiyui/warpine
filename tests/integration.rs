@@ -537,6 +537,47 @@ fn gui_vio_dbcs_screen() {
     assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
 }
 
+/// vio_utf8_test (ADR-0184 step 2): with `WARPINE_CODEPAGE=1208` VIO writes
+/// split UTF-8 into characters, a wide one over two cells (VioCheckCharType
+/// 2 / 3), and reads give the characters back in UTF-8; on a terminal the
+/// cells show as their characters, the TTY write's split one once whole.
+#[test]
+fn test_vio_in_utf8() {
+    let sample = "samples/vio_utf8_test/vio_utf8_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let (out, code) = run_sample_env(sample, 15, &[("WARPINE_CODEPAGE", "1208")]);
+    assert!(out.contains("Passed: 13") && out.contains("Failed: 0"), "vio_utf8_test (exit {code}):\n{out}");
+    assert!(out.contains("漢字 UTF-8") && out.contains("→ é"), "the UTF-8 screen not shown:\n{out}");
+}
+
+/// vio_utf8_test full-screen: 漢字 in Unifont's 16 × 16 glyphs over two
+/// cells each, then " UTF-8", in white on row 0; → é on row 1 — compared
+/// with `tests/golden/vio_utf8_screen.sig` (looked at).
+#[test]
+fn gui_vio_utf8_screen() {
+    let sample = "samples/vio_utf8_test/vio_utf8_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script_env(sample, Some("fullscreen"), &[("WARPINE_CODEPAGE", "1208")], &["screen"], |d| {
+        format!("3000 dump {}\n3100 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    assert_eq!((w, h), (640, 400));
+    let white_in = |cols: std::ops::Range<usize>| (0..16).flat_map(|y| cols.clone().map(move |x| (x, y)))
+        .filter(|&(x, y)| { let i = 3 * (y * w + x); rgb[i..i + 3] == [0xFF; 3] }).count();
+    assert!(white_in(0..16) > 40 && white_in(16..32) > 40, "漢字 not drawn over two cells each");
+    assert!(white_in(40..48) > 10, "the U of UTF-8 not in cell 5");
+    let sig = tile_signature(w, h, &rgb);
+    let golden_path = Path::new("tests/golden/vio_utf8_screen.sig");
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, signature_to_text(w, h, &sig)).unwrap();
+        return;
+    }
+    let golden = std::fs::read_to_string(golden_path).expect("missing tests/golden/vio_utf8_screen.sig");
+    let (_, _, gsig) = signature_from_text(&golden);
+    let diff = differing_tiles(&sig, &gsig);
+    assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
+}
+
 /// vio_box_test (ADR-0178 and its addendum): code page 437's frames —
 /// double, single and both mixed kinds — and its blocks and shades,
 /// written with VioWrtCharStr and read back. In a window at 1× (GNU

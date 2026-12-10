@@ -145,6 +145,34 @@ pub fn annotate_dbcs(raw_bytes: &[u8], codepage: u32, cols: u16) -> Vec<CellKind
     kinds
 }
 
+/// Classify every cell as single, or the first or second of a character two
+/// cells wide: DBCS pairs by their bytes ([`annotate_dbcs`]), or in codepage
+/// 1208 (UTF-8, ADR-0184) a wide character followed by its tail cell
+/// (`WIDE_TAIL`, `loader/vio_utf8.rs`); an orphaned tail is single.
+pub fn annotate_cells(cells: &[(char, u8)], raw_bytes: &[u8], codepage: u32, cols: u16) -> Vec<CellKind> {
+    use crate::loader::vio_utf8::{char_cells, WIDE_TAIL};
+    if codepage != crate::loader::codepage::CP_UTF8 {
+        return annotate_dbcs(raw_bytes, codepage, cols);
+    }
+    let mut kinds = vec![CellKind::Sbcs; cells.len()];
+    let cols = cols as usize;
+    if cols == 0 { return kinds; }
+    let mut i = 0;
+    while i < cells.len() {
+        let ch = cells[i].0;
+        if ch != WIDE_TAIL && char_cells(ch) == 2 && i % cols + 1 < cols
+            && cells.get(i + 1).is_some_and(|c| c.0 == WIDE_TAIL)
+        {
+            kinds[i] = CellKind::DbcsLead;
+            kinds[i + 1] = CellKind::DbcsTail;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    kinds
+}
+
 // ── VgaTextBuffer snapshot ───────────────────────────────────────────────────
 
 /// Snapshot of the VioManager state for a single rendered frame. Compared
@@ -157,7 +185,7 @@ pub struct VgaTextBuffer {
     pub cells: Vec<(char, u8)>,
     /// Raw guest bytes parallel to `cells`, used by the DBCS annotation pass.
     pub raw_bytes: Vec<u8>,
-    /// Per-cell kind produced by `annotate_dbcs` at snapshot time.
+    /// Per-cell kind produced by `annotate_cells` at snapshot time.
     pub cell_kind: Vec<CellKind>,
     pub cursor_row: u16,
     pub cursor_col: u16,
@@ -167,6 +195,9 @@ pub struct VgaTextBuffer {
     /// The program's 8 × 16 font for single-byte cells, by byte
     /// (`VioSetFont`); `None`: Unifont's glyph of the cell's character.
     pub font: Option<std::sync::Arc<[u8]>>,
+    /// The font draws ASCII cells only: the screen is in UTF-8, where a
+    /// cell's byte is no character of its own above 0x7F.
+    pub font_ascii_only: bool,
     /// The 16 attribute colours, from the palette registers (`VioSetState`).
     pub palette: [u32; 16],
     /// Attribute bit 7 blinks the character instead of brightening the
@@ -189,12 +220,18 @@ impl VgaTextBuffer {
         let raw_bytes = vio.raw_bytes.clone();
         let codepage = vio.codepage as u32;
         let cols = vio.cols;
-        let cell_kind = annotate_dbcs(&raw_bytes, codepage, cols);
         let mut cells = vio.buffer.clone();
+        let cell_kind = annotate_cells(&cells, &raw_bytes, codepage, cols);
+        let utf8 = codepage == crate::loader::codepage::CP_UTF8;
         // Fix up DBCS lead cells: VioManager stored U+FFFD for each byte decoded
         // individually.  Now that we know which cells are DbcsLead, decode the
         // correct Unicode codepoint from the raw lead+trail byte pair.
         for (i, kind) in cell_kind.iter().enumerate() {
+            if utf8 {
+                // An orphaned wide character's tail shows as a blank.
+                if *kind == CellKind::Sbcs && cells[i].0 == crate::loader::vio_utf8::WIDE_TAIL { cells[i].0 = ' '; }
+                continue;
+            }
             if matches!(kind, CellKind::DbcsLead) && i + 1 < raw_bytes.len() {
                 let ch = decode_dbcs(raw_bytes[i], raw_bytes[i + 1], codepage);
                 cells[i].0 = ch;
@@ -212,6 +249,7 @@ impl VgaTextBuffer {
             cursor_start: vio.cursor_start,
             cursor_end: vio.cursor_end,
             font: vio.font.clone(),
+            font_ascii_only: utf8,
             palette: vio.vio_state.palette.map(ega_color),
             blink_mode: vio.vio_state.intensity == 0,
             border: border_color(vio.vio_state.overscan, &vio.vio_state.palette),
@@ -618,7 +656,7 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
                 cell_buf.clear();
                 cell_buf.resize(w * h, bg);
                 let bitmap = match (&buf.font, buf.raw_bytes.get(idx)) {
-                    (Some(f), Some(&b)) if kind == CellKind::Sbcs => f.get(b as usize * 16..b as usize * 16 + 16).map(|g| {
+                    (Some(f), Some(&b)) if kind == CellKind::Sbcs && (b < 0x80 || !buf.font_ascii_only) => f.get(b as usize * 16..b as usize * 16 + 16).map(|g| {
                         let mut rows16 = [0u8; 16];
                         rows16.copy_from_slice(g);
                         GlyphShape::Narrow(rows16)
@@ -731,7 +769,7 @@ pub fn render_rows_from(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32],
                 }
                 CellKind::Sbcs => {
                     let glyph = match (&buf.font, buf.raw_bytes.get(idx)) {
-                        (Some(font), Some(&b)) => {
+                        (Some(font), Some(&b)) if b < 0x80 || !buf.font_ascii_only => {
                             let mut g = [0u8; 16];
                             g.copy_from_slice(&font[b as usize * 16..][..16]);
                             g
@@ -1481,7 +1519,7 @@ mod tests {
     fn one_cell(ch: char, cursor: bool) -> VgaTextBuffer {
         VgaTextBuffer {
             rows: 1, cols: 1, cells: vec![(ch, 0x07)], raw_bytes: vec![ch as u8], cell_kind: vec![CellKind::Sbcs],
-            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None,
+            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None, font_ascii_only: false,
             palette: CGA_PALETTE, blink_mode: false, border: CGA_PALETTE[0],
         }
     }
@@ -2206,6 +2244,21 @@ mod tests {
         assert_eq!(kinds[0], CellKind::DbcsLead);
         assert_eq!(kinds[1], CellKind::DbcsTail);
         assert_eq!(kinds[2], CellKind::Sbcs);
+    }
+
+    #[test]
+    fn annotate_cells_pairs_wide_utf8_characters_with_their_tails() {
+        use crate::loader::vio_utf8::WIDE_TAIL;
+        let cells: Vec<(char, u8)> = ['日', WIDE_TAIL, 'a', WIDE_TAIL, '本', WIDE_TAIL, '字']
+            .iter().map(|&c| (c, 7)).collect();
+        let raw = vec![0u8; cells.len()];
+        let kinds = annotate_cells(&cells, &raw, crate::loader::codepage::CP_UTF8, 7);
+        assert_eq!(kinds, [CellKind::DbcsLead, CellKind::DbcsTail, CellKind::Sbcs, CellKind::Sbcs,
+                           CellKind::DbcsLead, CellKind::DbcsTail, CellKind::Sbcs],
+                   "an orphaned tail and a wide character without one are single");
+        // Pairs never cross a row's end.
+        let kinds = annotate_cells(&cells[..2], &raw[..2], crate::loader::codepage::CP_UTF8, 1);
+        assert_eq!(kinds, [CellKind::Sbcs, CellKind::Sbcs]);
     }
 
     #[test]

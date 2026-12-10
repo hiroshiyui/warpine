@@ -112,7 +112,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3401 unit tests and 384 integration tests (these need /dev/kvm)
+cargo test                                  # 3409 unit tests and 386 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -179,6 +179,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 - The [Universal Declaration of Human Rights](https://www.un.org/en/about-us/universal-declaration-of-human-rights) (United Nations) — the long text that `samples/pm_mle_scroll_test` scrolls through.
 - KDE's Breeze icons and cursors with their [SVG cursor format](https://github.com/KDE/breeze/blob/master/cursors/svg-cursor-format.md) (ADR-0147).
 - [ICU's conversion tables](https://github.com/unicode-org/icu-data/tree/main/charset/data/ucm) (Unicode License) — the DBCS lead-byte ranges of code pages 942, 943, 1381 and 1386.
+- [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629) (UTF-8) and Unicode's [UAX #11, East Asian Width](https://www.unicode.org/reports/tr11/) — codepage 1208 as an opted-in process codepage, and which characters take two VIO cells (ADR-0184).
 - [QWERTZ](https://en.wikipedia.org/wiki/QWERTZ), [AZERTY](https://en.wikipedia.org/wiki/AZERTY), [QWERTY](https://en.wikipedia.org/wiki/QWERTY), [British and American keyboards](https://en.wikipedia.org/wiki/British_and_American_keyboards) (Wikipedia) — the key assignments of Warpine's keyboard layouts (ADR-0139).
 - [Keyboard Scan Codes](https://www.stanislavs.org/helppc/scan_codes.html) (HelpPC) and [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) — a terminal's keys as PC key codes.
 - [ArcaOS kernel errata](https://www.arcanoae.com/wiki/arcaos/kernel-errata/) (Arca Noae) — `THREADS=`'s range.

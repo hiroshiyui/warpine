@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Added
 
 - **UTF-8 as a process codepage, step 1** (ADR-0184): `WARPINE_CODEPAGE=1208` opts a run in to codepage 1208, UTF-8, which the API boundary then passes through as it is; `DosSetProcessCp(1208)` is accepted for such a program only. VIO, the keyboard, the linker flag and PM follow.
+- **UTF-8 as a process codepage, step 2: VIO** (ADR-0184): an opted-in program's VIO writes (`VioWrtTTY`, also split across calls, `VioWrtCharStrAtt`, `VioWrtCharStr`, `VioWrtCellStr`) are split into characters, one a cell, a wide (East Asian Wide or Fullwidth) one over two cells as a DBCS character is, drawn with GNU Unifont's 16 × 16 glyph and shown on a terminal as one wide character; `VioReadCellStr` / `VioReadCharStr` give the characters back in UTF-8 (a cell's text up to 4 bytes), `VioCheckCharType` reports a wide character's cells as 2 and 3; overwriting half of a wide character blanks the other half. Sample `vio_utf8_test` (`WARPINE_CODEPAGE=1208`), its screen compared with `tests/golden/vio_utf8_screen.sig`.
 - **`DosWaitChild(DCWA_PROCESSTREE)` waits for the child's descendants** (ADR-0090 addendum): each Warpine process records its running `DosExecPgm` children when it ends, and a tree wait follows them, so it returns once the whole tree has ended, not with the named child alone. `samples/proc_test` checks a child whose own child naps.
 
 ### Changed

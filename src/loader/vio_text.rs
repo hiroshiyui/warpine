@@ -158,6 +158,11 @@ impl VioManager {
     /// (`VioWrtCharStr`, `VioWrtNChar`). `cp` decodes the bytes.
     pub fn write_chars(&mut self, row: u16, col: u16, bytes: &[u8], cp: u32) {
         let Some(start) = self.cell_index(row, col) else { return };
+        if cp == super::codepage::CP_UTF8 {
+            let span = self.write_utf8_chars(start, bytes);
+            self.repaint_cells(span.start, span.end);
+            return;
+        }
         let end = (start + bytes.len()).min(self.buffer.len());
         for (idx, &raw) in (start..end).zip(bytes) {
             self.buffer[idx].0 = Self::decode_vio_byte(raw, cp);
@@ -171,6 +176,9 @@ impl VioManager {
     /// (`VioReadCharStr`).
     pub fn read_chars(&self, row: u16, col: u16, max: usize) -> Vec<u8> {
         let Some(start) = self.cell_index(row, col) else { return Vec::new() };
+        if u32::from(self.codepage) == super::codepage::CP_UTF8 {
+            return self.read_utf8(start, max).into_iter().map(|(b, _)| b).collect();
+        }
         let end = (start + max).min(self.raw_bytes.len());
         self.raw_bytes[start..end].to_vec()
     }
@@ -251,8 +259,14 @@ impl VioManager {
         let mut out = String::new();
         let mut attr = None;
         let end = end.min(self.buffer.len());
+        let mut placed = false;
         for (idx, &(ch, a)) in self.buffer.iter().enumerate().take(end).skip(start) {
-            if idx == start || idx % cols == 0 {
+            // A wide character's tail: the terminal gave the character both
+            // columns (an orphaned one is a blank).
+            if self.is_tail(idx) { continue; }
+            let ch = if ch == super::vio_utf8::WIDE_TAIL { ' ' } else { ch };
+            if !placed || idx % cols == 0 {
+                placed = true;
                 out.push_str(&format!("\x1b[{};{}H", idx / cols + 1, idx % cols + 1));
             }
             if attr != Some(a) {

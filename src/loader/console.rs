@@ -129,6 +129,9 @@ pub struct VioManager {
     /// not yet shown — the terminal shows it with its trail byte, as one
     /// character over both cells (`put_tty_char`).
     tty_lead: Option<(u16, u16)>,
+    /// TTY output in UTF-8: a character's bytes received so far, as a
+    /// write may end inside one (`vio_utf8.rs`).
+    tty_utf8: super::vio_utf8::Utf8Assembler,
 }
 
 impl Default for VioManager {
@@ -171,6 +174,7 @@ impl VioManager {
             fs_waits: Default::default(),
             font: None,
             tty_lead: None,
+            tty_utf8: Default::default(),
         }
     }
 
@@ -335,6 +339,7 @@ impl VioManager {
                 }
                 Feed::Sequence(csi) => {
                     self.show_tty_lead(out);
+                    self.flush_tty_utf8(out);
                     self.apply_csi(&csi, out);
                 }
             }
@@ -363,7 +368,10 @@ impl VioManager {
 
     /// One TTY byte that is not part of an escape sequence.
     fn tty_byte(&mut self, ch: u8, cp: u32, out: &mut TtyOut) {
-        if matches!(ch, b'\n' | b'\r' | 0x08 | 0x07 | b'\t') { self.show_tty_lead(out); }
+        if matches!(ch, b'\n' | b'\r' | 0x08 | 0x07 | b'\t') {
+            self.show_tty_lead(out);
+            self.flush_tty_utf8(out);
+        }
         match ch {
             b'\n' => {
                 self.cursor_col = 0;
@@ -395,6 +403,14 @@ impl VioManager {
     fn put_tty_char(&mut self, ch: u8, cp: u32, out: &mut TtyOut) {
         if self.rows == 0 || self.cols == 0 { return; }
         let attr = self.tty_attr();
+        if cp == super::codepage::CP_UTF8 {
+            let step = self.tty_utf8.feed(ch);
+            if step.broken { self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr, out); }
+            if let Some(c) = step.ch {
+                self.put_tty_utf8(if c == '\x1b' { ESC_GLYPH } else { c }, attr, out);
+            }
+            return;
+        }
         let decoded = Self::decode_vio_byte(ch, cp);
         self.cursor_row = self.cursor_row.min(self.rows - 1);
         self.cursor_col = self.cursor_col.min(self.cols - 1);
@@ -433,8 +449,19 @@ impl VioManager {
         }
     }
 
+    /// Show a UTF-8 sequence that a control character or an escape
+    /// sequence cut short as U+FFFD.
+    fn flush_tty_utf8(&mut self, out: &mut TtyOut) {
+        if self.tty_utf8.flush() {
+            let attr = self.tty_attr();
+            self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr, out);
+        }
+    }
+
     /// Move the cursor down a row, scrolling the screen at the bottom. The
     /// terminal scrolls by itself when the newline or wrapped text reaches it.
+    pub(super) fn tty_line_feed(&mut self) { self.line_feed() }
+
     fn line_feed(&mut self) {
         if self.cursor_row + 1 < self.rows {
             self.cursor_row += 1;
@@ -575,6 +602,12 @@ impl VioManager {
     /// Write an attributed string at a specific position.
     /// `cp` is the active OS/2 codepage used to decode non-ASCII bytes.
     pub fn write_char_str_att(&mut self, row: u16, col: u16, text: &[u8], attr: u8, cp: u32) {
+        if cp == super::codepage::CP_UTF8 {
+            let start = self.cells_from(row, col, 0).start;
+            let span = self.write_utf8_att(start, text, attr);
+            self.echo_cells(span);
+            return;
+        }
         let span = self.cells_from(row, col, text.len());
         for (idx, &ch) in span.clone().zip(text) {
             self.buffer[idx] = (Self::decode_vio_byte(ch, cp), attr);
@@ -608,11 +641,12 @@ impl VioManager {
     /// `cell.0` is already a decoded Unicode char (caller decodes via active codepage).
     /// `raw_byte` is the original guest byte, stored for the DBCS annotation pass.
     pub fn write_n_cell(&mut self, row: u16, col: u16, raw_byte: u8, cell: (char, u8), count: u16) {
-        let span = self.cells_from(row, col, usize::from(count));
+        let mut span = self.cells_from(row, col, usize::from(count));
         for idx in span.clone() {
             self.buffer[idx] = cell;
             self.raw_bytes[idx] = raw_byte;
         }
+        if u32::from(self.codepage) == super::codepage::CP_UTF8 { span = self.mend_utf8(span); }
         self.echo_cells(span);
     }
 
@@ -620,7 +654,22 @@ impl VioManager {
     /// start of the next row and stopping at the end of the screen
     /// (`VioWrtCellStr`). Bytes are decoded in codepage `cp`; the raw bytes are
     /// kept for DBCS annotation.
+    /// In UTF-8 a character's bytes are spread over several cells' bytes
+    /// and fill one cell (two for a wide character, `vio_utf8.rs`).
     pub fn write_cell_str(&mut self, row: u16, col: u16, cells: &[(u8, u8)], cp: u32) {
+        if cp == super::codepage::CP_UTF8 {
+            let start = self.cells_from(row, col, 0).start;
+            let span = self.write_utf8_cells(start, cells);
+            self.echo_cells(span);
+            return;
+        }
+        self.write_byte_cells(row, col, cells, cp);
+    }
+
+    /// `write_cell_str` a byte a cell, also in UTF-8 (a byte that is no
+    /// character there shows as U+FFFD): the logical video buffer's cells
+    /// (`VioShowBuf`), whose places are the screen's.
+    pub fn write_byte_cells(&mut self, row: u16, col: u16, cells: &[(u8, u8)], cp: u32) {
         let span = self.cells_from(row, col, cells.len());
         for (idx, &(raw, attr)) in span.clone().zip(cells) {
             self.buffer[idx] = (Self::decode_vio_byte(raw, cp), attr);
@@ -635,6 +684,16 @@ impl VioManager {
     /// are shown again (on an ASCII screen none).
     pub fn set_codepage(&mut self, cp: u16) {
         if cp == self.codepage { return; }
+        let utf8 = super::codepage::CP_UTF8;
+        if u32::from(self.codepage) == utf8 || u32::from(cp) == utf8 {
+            // A UTF-8 screen's cells have no byte to decode again: they keep
+            // their characters (`vio_utf8.rs`).
+            self.codepage = cp;
+            self.recode_utf8(u32::from(cp));
+            let len = self.buffer.len();
+            self.echo_cells(0..len);
+            return;
+        }
         self.codepage = cp;
         let cols = self.cols.max(1) as usize;
         let mut changed_rows = Vec::new();
@@ -664,14 +723,14 @@ impl VioManager {
 
     /// What `echo_span` writes.
     fn span_bytes(&self, row: u16, from: u16, to: u16) -> Vec<u8> {
-        use crate::gui::text_renderer::{annotate_dbcs, CellKind};
+        use crate::gui::text_renderer::{annotate_cells, CellKind};
         let cols = self.cols as usize;
         let base = row as usize * cols;
         let (Some(raw), Some(cells)) = (self.raw_bytes.get(base..base + cols), self.buffer.get(base..base + cols)) else {
             return Vec::new();
         };
         let cp = u32::from(self.codepage);
-        let kinds = annotate_dbcs(raw, cp, self.cols);
+        let kinds = annotate_cells(cells, raw, cp, self.cols);
         let (mut from, mut to) = ((from as usize).min(cols), (to as usize).min(cols));
         if from >= to { return Vec::new(); }
         if kinds[from] == CellKind::DbcsTail { from -= 1; }
@@ -686,9 +745,10 @@ impl VioManager {
                 attr = Some(a);
             }
             let width = if kinds[c] == CellKind::DbcsLead {
-                ch = super::codepage::decode_dbcs(raw[c], raw[c + 1], cp);
+                if cp != super::codepage::CP_UTF8 { ch = super::codepage::decode_dbcs(raw[c], raw[c + 1], cp); }
                 2
             } else { 1 };
+            if ch == super::vio_utf8::WIDE_TAIL { ch = ' '; }
             let mut buf = [0u8; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
             c += width;
@@ -710,8 +770,13 @@ impl VioManager {
     /// its codepage byte (a DBCS character's lead and trail bytes in their
     /// two cells) and its attribute, continuing on the next line and
     /// stopping at the end of the screen (`VioReadCellStr`).
+    /// In UTF-8 each cell gives its character's bytes, a wide character's
+    /// tail cell none, up to `n` (byte, attribute) pairs.
     pub fn read_raw_cells(&self, row: u16, col: u16, n: usize) -> Vec<(u8, u8)> {
         if row >= self.rows || col >= self.cols { return Vec::new(); }
+        if u32::from(self.codepage) == super::codepage::CP_UTF8 {
+            return self.read_utf8(self.cells_from(row, col, 0).start, n);
+        }
         self.cells_from(row, col, n).map(|idx| (self.raw_bytes[idx], self.buffer[idx].1)).collect()
     }
 
@@ -862,7 +927,7 @@ fn classify_read(n: isize, byte: u8, stdin_is_terminal: bool) -> HostInput {
 
 /// Host-terminal echo of `write_tty` (terminal mode); does nothing in SDL
 /// mode, where the renderer reads the buffer.
-struct TtyOut {
+pub(super) struct TtyOut {
     bytes: Option<Vec<u8>>,
     /// The attribute last set on the terminal, if any.
     attr: Option<u8>,
@@ -892,7 +957,7 @@ impl TtyOut {
         if self.attr.take().is_some() { self.raw(b"\x1b[0m"); }
     }
 
-    fn text(&mut self, ch: char, attr: u8) {
+    pub(super) fn text(&mut self, ch: char, attr: u8) {
         if self.bytes.is_none() { return; }
         self.set_attr(attr);
         let mut buf = [0u8; 4];
@@ -905,7 +970,7 @@ impl TtyOut {
         self.raw(b"\n");
     }
 
-    fn cursor(&mut self, row: u16, col: u16) {
+    pub(super) fn cursor(&mut self, row: u16, col: u16) {
         if self.bytes.is_some() {
             let s = format!("\x1b[{};{}H", row as u32 + 1, col as u32 + 1);
             self.raw(s.as_bytes());

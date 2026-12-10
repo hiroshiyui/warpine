@@ -135,6 +135,7 @@ mod ne_misc16;
 mod ne_que16;
 mod ne_shell16;
 pub mod vio_text;
+pub mod vio_utf8;
 pub(crate) mod process;
 pub mod locale;
 pub mod codepage;

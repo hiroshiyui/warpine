@@ -420,13 +420,13 @@ impl super::Loader {
 
     /// VioCheckCharType (ordinal 75): classify a screen cell as SBCS, DBCS lead, or DBCS trail.
     ///
-    /// Scans from column 0 of the queried row left-to-right using `annotate_dbcs()` so
+    /// Scans from column 0 of the queried row left-to-right using `annotate_cells()` so
     /// mid-row queries correctly reflect the DBCS pairing state.  Writes:
     ///   0 → SBCS cell
     ///   2 → DBCS lead cell
     ///   3 → DBCS trail cell
     fn vio_check_char_type(&self, p_type: u32, row: u32, col: u32, _hvio: u32) -> u32 {
-        use crate::gui::text_renderer::{annotate_dbcs, CellKind};
+        use crate::gui::text_renderer::{annotate_cells, CellKind};
         debug!("  VioCheckCharType(p_type=0x{:08X}, row={}, col={})", p_type, row, col);
         let console = self.shared.console_mgr.lock_or_recover();
         let rows = console.rows as u32;
@@ -436,7 +436,8 @@ impl super::Loader {
         let cp = console.codepage as u32;
         let row_start = (row * cols) as usize;
         let row_bytes = &console.raw_bytes[row_start..row_start + cols as usize];
-        let kinds = annotate_dbcs(row_bytes, cp, cols as u16);
+        let row_cells = &console.buffer[row_start..row_start + cols as usize];
+        let kinds = annotate_cells(row_cells, row_bytes, cp, cols as u16);
         if p_type != 0 {
             let type_val: u16 = match kinds[col as usize] {
                 CellKind::Sbcs     => 0,
