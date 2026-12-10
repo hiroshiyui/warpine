@@ -14,6 +14,48 @@
 #include <os2.h>
 #include <setjmp.h>
 
+#if defined(__x86_64__)
+/* WE programs (ADR-0180 addendum): jmp_buf holds RBX, RBP, R12-R15 (the
+ * System V AMD64 psABI's callee-saved registers), RSP after setjmp returns
+ * and its return address. WE keeps no exception-handler chain (ADR-0109
+ * addendum), so longjmp unwinds nothing. */
+__asm__(
+    ".text\n"
+    ".globl setjmp\n"
+    ".type setjmp, @function\n"
+    "setjmp:\n"
+    "    movq %rbx, 0(%rdi)\n"
+    "    movq %rbp, 8(%rdi)\n"
+    "    movq %r12, 16(%rdi)\n"
+    "    movq %r13, 24(%rdi)\n"
+    "    movq %r14, 32(%rdi)\n"
+    "    movq %r15, 40(%rdi)\n"
+    "    leaq 8(%rsp), %rdx\n"
+    "    movq %rdx, 48(%rdi)\n"
+    "    movq (%rsp), %rdx\n"
+    "    movq %rdx, 56(%rdi)\n"
+    "    xorl %eax, %eax\n"
+    "    ret\n"
+    ".size setjmp, . - setjmp\n"
+
+    ".globl longjmp\n"
+    ".type longjmp, @function\n"
+    "longjmp:\n"
+    "    movl %esi, %eax\n"
+    "    testl %eax, %eax\n"
+    "    jnz 1f\n"
+    "    incl %eax\n"                   /* longjmp( env, 0 ) returns 1 */
+    "1:  movq 0(%rdi), %rbx\n"
+    "    movq 8(%rdi), %rbp\n"
+    "    movq 16(%rdi), %r12\n"
+    "    movq 24(%rdi), %r13\n"
+    "    movq 32(%rdi), %r14\n"
+    "    movq 40(%rdi), %r15\n"
+    "    movq 48(%rdi), %rsp\n"
+    "    jmp *56(%rdi)\n"
+    ".size longjmp, . - longjmp\n"
+);
+#else
 __asm__(
     ".text\n"
     ".globl setjmp\n"
@@ -62,3 +104,4 @@ __asm__(
     "    jmp *20(%edx)\n"
     ".size longjmp, . - longjmp\n"
 );
+#endif

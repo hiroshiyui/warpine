@@ -3012,14 +3012,15 @@ fn test_we_hello_from_gcc_and_clang() {
         let dir = tempfile::tempdir().expect("tempdir");
         let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg"))];
         let out = Command::new("make").args(["-s", "-C", "samples/we_hello"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make -C samples/we_hello ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_hello.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 17, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 20, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
                 && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");

@@ -10,9 +10,9 @@ include ../../sdk/os2.mk
 
 BUILD ?= .
 
-ifeq ($(wildcard $(LX_LINK)),)
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(OS2_MSG))),)
 all:
-	@echo "we_hello: skipped, $(LX_LINK) not built (cargo build --bin lx_link)"
+	@echo "we_hello: skipped, lx-link or os2msg not built (cargo build --bin lx_link --bin os2msg)"
 else
 all: $(BUILD)/we_hello.exe $(BUILD)/we_exec_lx.exe
 endif
@@ -20,9 +20,13 @@ endif
 $(BUILD)/we_hello.o: we_hello.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -c $< -o $@
 
+# Its message file, bound into the program (ADR-0105).
+$(BUILD)/we_hello.msg: we_hello.txt
+	$(OS2_MSG) $< -o $@
+
 # The SDK's C runtime built as x86-64 code (ADR-0180).
-$(BUILD)/we_hello.exe: $(BUILD)/we_hello.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
-	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBC) -o $@
+$(BUILD)/we_hello.exe: $(BUILD)/we_hello.o $(BUILD)/we_hello.msg $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(BUILD)/we_hello.msg $(OS2_WE_LIBC) -o $@
 
 # A 32-bit LX program that starts we_hello and is started back by it
 # (ADR-0180 addendum: LX and WE side by side).
@@ -33,6 +37,6 @@ $(BUILD)/we_exec_lx.exe: $(BUILD)/we_exec_lx.o $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(OS2_LIBC) -o $@
 
 clean:
-	rm -f *.o *.exe *.dbg
+	rm -f *.o *.exe *.dbg *.msg
 
 .PHONY: all clean

@@ -27,11 +27,11 @@ LIBC_CFLAGS += -fno-tree-loop-distribute-patterns
 endif
 
 # WE programs (ADR-0180): the same runtime as x86-64 code, built by
-# `make we` into $(OS2_BUILD)/we, but for the i386-only parts (setjmp's and
-# DosGetMessage's assembly, the 64-bit division helpers); its crt0 from the
-# same source.
+# `make we` into $(OS2_BUILD)/we (setjmp.c and msgstub.c have x86-64
+# versions), but for i386's 64-bit division helpers; its crt0 from the same
+# source.
 WE_BUILD       = $(OS2_BUILD)/we
-WE_LIBC_SRCS   = $(filter-out setjmp.c msgstub.c divdi3.c,$(LIBC_SRCS))
+WE_LIBC_SRCS   = $(filter-out divdi3.c,$(LIBC_SRCS))
 WE_LIBC_OBJS   = $(WE_LIBC_SRCS:%.c=$(WE_BUILD)/%.o)
 WE_LIBC_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror
 ifeq ($(findstring clang,$(notdir $(CC))),)

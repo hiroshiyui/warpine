@@ -1,0 +1,4 @@
+; we_hello.txt - the message bound into we_hello.exe (ADR-0105), read by
+; DosGetMessage in a WE program (ADR-0180 addendum). os2msg compiles it.
+WEH
+WEH0001E: %1 meets %2.

@@ -86,6 +86,18 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): setjmp, longjmp and messages in WE's runtime
+
+The C runtime's last i386-only parts have x86-64 versions, so `$(OS2_WE_LIBC)` leaves out only i386's 64-bit division helpers:
+
+- **`setjmp` / `longjmp`:** `jmp_buf` holds RBX, RBP and R12–R15 (the psABI's callee-saved registers), RSP after `setjmp` returns and its return address: 8 quadwords (`setjmp.h`). WE keeps no exception-handler chain, so `longjmp` unwinds nothing.
+- **`DosGetMessage`:** the stub (`msgstub.c`) is plain C in 64-bit code. With one calling convention it calls the import (MSG.6) with the bound message segment, or 0, before the documented arguments.
+- **Tables of strings:** `DosInsertMessage` and `DosGetMessage` read a table of string pointers, whose entries are 8 bytes in a WE program. For them (`TABLE_CALLS`) Warpine checks each entry below 4 GB, copies the table into 4-byte entries for the handler, and frees the copy after the call. A table of more than nine entries goes to the handler unread, which refuses it (`ERROR_MR_INV_IVCOUNT`).
+
+**Warpine's own (unverified):** `jmp_buf`'s layout for WE; the tables copied for the handler.
+
+**Tests:** `we_exec.rs`'s `table_calls_match_the_registry`; `samples/we_hello` checks `setjmp` / `longjmp`, `DosInsertMessage` with a table and `DosGetMessage` from its bound `we_hello.msg` (20 checks).
+
 ## Addendum (2026-12-10): LX and WE side by side
 
 Point 7 is built for `DosExecPgm`, and its first real use found a gap:
@@ -103,7 +115,7 @@ Point 7 is built for `DosExecPgm`, and its first real use found a gap:
 - **Pointers to pointers:** a parameter pointing to a data pointer (`PPVOID`, `PULONG *`) is a "pointer out" in the generated table (`pointer_outs`). Its address is checked below 4 GB, and before the handler runs Warpine clears the upper half of the 8-byte place it points to. The handler writes the low half; an input value there keeps its low half. `DosAllocMem`, `DosSubAllocMem`, `DosGetNamedSharedMem` and `DosAllocThreadLocalMemory` work so. A pointer to a function pointer stays NULL-only.
 - **No 32-bit DLLs:** `DosLoadModule`, `DosQueryProcAddr` and `DosQueryProcType` are left out of the table (`LX_MODULE_CALLS`): a WE process cannot run a 32-bit DLL's code.
 - **Argument counts from the prototypes:** a WE call takes as many arguments as its header prototype names. The registry's `argc` serves the trace only, and three entries had it wrong (`DosSetFileMode`, `DosOpen`, `DosAllocMem`: so `DosAllocMem`'s flags arrived as 0). They are corrected, and `registry_argument_counts_match_the_prototypes` holds the registry to the prototypes for every WE call.
-- **The C runtime:** `make -C sdk we` builds the SDK's runtime as x86-64 code into `$(OS2_BUILD)/we`: `$(OS2_WE_CRT0)`, from the same `crt0.c` (argv with quotes, the environment, constructors, `exit` flushing stdio), and `$(OS2_WE_LIBC)`, every source but the i386-only ones (`setjmp.c` and `msgstub.c`, assembly; `divdi3.c`, i386's 64-bit division). `malloc`'s block header is aligned to 16 bytes, so 32 bytes in 64-bit code. `sdk/libc/we_crt0.c` is gone.
+- **The C runtime:** `make -C sdk we` builds the SDK's runtime as x86-64 code into `$(OS2_BUILD)/we`: `$(OS2_WE_CRT0)`, from the same `crt0.c` (argv with quotes, the environment, constructors, `exit` flushing stdio), and `$(OS2_WE_LIBC)`, every source but the i386-only ones (`setjmp.c` and `msgstub.c`, assembly; `divdi3.c`, i386's 64-bit division; the first two have x86-64 versions since, addendum "setjmp, longjmp and messages"). `malloc`'s block header is aligned to 16 bytes, so 32 bytes in 64-bit code. `sdk/libc/we_crt0.c` is gone.
 - **Rust:** the runtime crate's allocator (`DosAllocMem`) works for WE programs: `samples/rust_we_hello` fills a `Vec`.
 
 **Correction (2026-12-10):** taking every pointer to a data pointer as an output was wrong for the tables of pointers some calls read (`DosInsertMessage`'s message table, `DrgDragFiles`' lists of names, `WinFreeFileDlgList`, `SplQmOpen`'s device data, `dn_comp`'s pointer arrays): their entries are 8 bytes in 64-bit code, and the handler would read them as 4-byte ones. Only the calls of `POINTER_OUT_CALLS`, whose references describe the pointer as one they write or update in place, have pointer outs now; any other pointer to a pointer is NULL only, as before.

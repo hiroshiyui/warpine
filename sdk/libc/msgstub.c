@@ -7,6 +7,23 @@
  * files (.msg, from os2msg) are among its inputs; without them the weak
  * reference is 0 and DosGetMessage reads the files from the drives. The
  * caller's seven arguments are all the caller removes. */
+#if defined(__x86_64__)
+/* WE programs (ADR-0180 addendum): one convention, so a C call does it,
+ * the segment (or 0) first and the seven arguments after it. */
+#include <os2.h>
+
+extern char __warpine_message_segment[] __attribute__((weak));
+APIRET APIENTRY __warpine_MsgGetMessage(PVOID segment, PCHAR *pTable, ULONG cTable, PCHAR pBuf, ULONG cbBuf,
+                                        ULONG msgnumber, PCSZ pszFile, PULONG pcbMsg) __asm__("DosGetMessage");
+
+APIRET APIENTRY __warpine_DosGetMessage(PCHAR *pTable, ULONG cTable, PCHAR pBuf, ULONG cbBuf, ULONG msgnumber,
+                                        PCSZ pszFile, PULONG pcbMsg) __asm__("__warpine_DosGetMessage");
+APIRET APIENTRY __warpine_DosGetMessage(PCHAR *pTable, ULONG cTable, PCHAR pBuf, ULONG cbBuf, ULONG msgnumber,
+                                        PCSZ pszFile, PULONG pcbMsg)
+{
+    return __warpine_MsgGetMessage(__warpine_message_segment, pTable, cTable, pBuf, cbBuf, msgnumber, pszFile, pcbMsg);
+}
+#else
 __asm__(
     ".text\n"
     ".weak __warpine_message_segment\n"
@@ -17,3 +34,4 @@ __asm__(
     "    pushl %ecx\n"
     "    jmp   DosGetMessage\n"
 );
+#endif

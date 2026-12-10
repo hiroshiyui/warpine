@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use tracing::{debug, warn};
 
 use super::api_registry;
+use super::mutex_ext::MutexExt;
 use super::constants::*;
 use super::threads::ThreadEnd;
 use super::vm_backend::VcpuBackend;
@@ -136,6 +137,30 @@ pub(crate) struct WeCall {
 
 use super::we_calls::WE_CALLS;
 
+/// A message call whose first arguments are a table of string pointers and
+/// its count (ADR-0180 addendum): in a WE program the table's entries are 8
+/// bytes, so Warpine checks each below 4 GB and hands the handler a 4-byte
+/// copy. Their other pointers as `WeCall`'s (bit per argument).
+struct TableCall {
+    module: &'static str,
+    name: &'static str,
+    args: u8,
+    pointers: u16,
+    table: usize,
+    count: usize,
+}
+
+static TABLE_CALLS: &[TableCall] = &[
+    // DosInsertMessage(PCHAR *pTable, ULONG cTable, PCSZ pszMsg, ULONG cbMsg,
+    //                  PCHAR pBuf, ULONG cbBuf, PULONG pcbMsg)
+    TableCall { module: "MSG", name: "DosInsertMessage", args: 7, pointers: 0b101_0101, table: 0, count: 1 },
+    // DosGetMessage as its import takes it (MSG.6, the SDK's msgstub.c): the
+    // bound message segment first, then PCHAR *pTable, ULONG cTable, PCHAR
+    // pBuf, ULONG cbBuf, ULONG msgnumber, PCSZ pszFile, PULONG pcbMsg.
+    TableCall { module: "MSG", name: "DosGetMessage", args: 8, pointers: 0b1100_1011, table: 1, count: 2 },
+];
+/// The most entries a message table holds (`%1` … `%9`).
+const MAX_TABLE_ENTRIES: u32 = 9;
 /// Why a WE call's arguments were refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArgError {
@@ -383,8 +408,23 @@ impl super::Loader {
         // DosGetInfoBlocks reads the caller's thread itself, and gives WE
         // programs their 64-bit blocks.
         let get_info_blocks = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosGetInfoBlocks");
+        let table_call = api_registry::find(ordinal)
+            .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
+            _ if table_call.is_some() => {
+                let (entry, call) = table_call.expect("a table call");
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+                    .and_then(|at| self.guest_read::<u64>(at));
+                match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
+                    Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
+                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                    }
+                }
+            }
             None => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} ({}) is not available to 64-bit programs yet",
                       super::api_trace::ordinal_to_name(ordinal));
@@ -415,6 +455,40 @@ impl super::Loader {
             }
         };
         self.we_return(vcpu, vcpu_id, ordinal, result)
+    }
+
+    /// A message call with a table of string pointers (`TABLE_CALLS`): the
+    /// table's 8-byte entries, each below 4 GB, copied into a 4-byte table
+    /// the handler reads, freed after the call.
+    fn we_table_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry,
+                     call: &TableCall, mut args: [u32; MAX_ARGS]) -> ApiResult {
+        let count = args[call.count];
+        let table = args[call.table];
+        // No table, or more entries than a message takes: the handler
+        // answers (ERROR_MR_INV_IVCOUNT) without reading one.
+        if table == 0 || count == 0 || count > MAX_TABLE_ENTRIES {
+            return (entry.handler)(self, vcpu, vcpu_id, args);
+        }
+        let mut entries = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let Some(at) = table.checked_add(8 * i) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
+            match self.guest_read::<u64>(at).map(u32::try_from) {
+                Some(Ok(p)) => entries.push(p),
+                _ => return ApiResult::Normal(ERROR_INVALID_PARAMETER),
+            }
+        }
+        let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc(4 * count) else {
+            return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
+        };
+        let bytes: Vec<u8> = entries.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let result = if self.guest_write_bytes(copy, &bytes).is_some() {
+            args[call.table] = copy;
+            (entry.handler)(self, vcpu, vcpu_id, args)
+        } else {
+            ApiResult::Normal(ERROR_INVALID_PARAMETER)
+        };
+        self.shared.mem_mgr.lock_or_recover().free_block(copy);
+        result
     }
 
     /// The end of a WE call with `result`: its return, or the thread's or
@@ -592,6 +666,19 @@ mod tests {
                 + crate::loader::constants::module_base(c.module).expect("a module");
             let entry = api_registry::find(ordinal).expect("its entry");
             assert_eq!(entry.argc, c.args, "{}'s argc", c.name);
+        }
+    }
+
+    /// The message calls with string tables are the registry's, with the
+    /// argument counts the handlers take, their tables and counts inside.
+    #[test]
+    fn table_calls_match_the_registry() {
+        for t in TABLE_CALLS {
+            let ordinal = api_registry::find_by_module_and_name(t.module, t.name).expect("in the registry")
+                + crate::loader::constants::module_base(t.module).expect("a module");
+            assert_eq!(api_registry::find(ordinal).expect("its entry").argc, t.args, "{}", t.name);
+            assert!(t.table < usize::from(t.args) && t.count < usize::from(t.args));
+            assert!(t.pointers & (1 << t.table) != 0, "{}'s table is checked below 4 GB", t.name);
         }
     }
 

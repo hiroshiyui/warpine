@@ -13,7 +13,10 @@
  *   - DosGetInfoBlocks: the 64-bit TIB and PIB (thread 1, the process's
  *     id, its command line, the stack around a local);
  *   - DosAllocMem: its address in the program's 8-byte place;
- *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free;
+ *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free,
+ *     setjmp / longjmp;
+ *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
+ *     with tables of strings;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
  * Run with "child" (by we_exec_lx.exe, ADR-0180 addendum), it starts
  * we_exec_lx.exe beside it, a 32-bit LX program, as its grandchild and
@@ -24,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
 
 static ULONG written_total;
 
@@ -73,6 +77,13 @@ static int file_round_trip(void)
     ok &= DosClose(hf) == NO_ERROR;
     ok &= DosDelete(name) == NO_ERROR;
     return ok;
+}
+
+static jmp_buf jump_buf;
+
+static void jump_back(void)
+{
+    longjmp(jump_buf, 42);
 }
 
 /* Child mode: a WE program starting a 32-bit one beside it. */
@@ -136,6 +147,22 @@ int main(int argc, char **argv)
     free(heap);
     free(small);
     check("malloc and free, 16-byte aligned", heaped);
+    volatile int jumped = 0;
+    int got = setjmp(jump_buf);
+    if (got == 0) {
+        jumped = 1;
+        jump_back();
+    }
+    check("setjmp and longjmp", got == 42 && jumped == 1);
+    PCHAR table[2] = { "one", "two" };
+    char msg[80];
+    ULONG cb = 0;
+    check("DosInsertMessage with a table of strings",
+          DosInsertMessage(table, 2, "%1 and %2", 9, msg, sizeof msg, &cb) == NO_ERROR && cb == 11 && !memcmp(msg, "one and two", 11));
+    cb = 0;
+    APIRET mrc = DosGetMessage(table, 2, msg, sizeof msg - 1, 1, "WE_HELLO.MSG", &cb);
+    if (cb < sizeof msg) msg[cb] = 0;
+    check("DosGetMessage from the bound message file", mrc == NO_ERROR && same(msg, "WEH0001: one meets two.\r\n"));
     /* 32 KB on the stack: its pages are committed as they are touched, the
        guard page moving down (ADR-0114, for WE programs too). */
     volatile char deep[32 * 1024];
