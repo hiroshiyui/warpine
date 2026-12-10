@@ -8,8 +8,9 @@
 // to Linux file descriptors in `SocketManager`.
 //
 // # Handle semantics
-// `socket()` allocates a new OS/2 handle (starting at 0xA000) and stores the
-// mapping OS/2-handle → Linux-fd in `SocketManager`.  `soclose()` removes the
+// `socket()` allocates a new OS/2 socket number (the lowest free one from 1,
+// below `MAXSOCKETS`, ADR-0183) and stores the mapping number → Linux fd in
+// `SocketManager`.  `soclose()` removes the
 // mapping and calls `close(2)`.  Handles are private to this manager and do not
 // collide with `HandleManager` (which starts at PIPE_HANDLE_BASE = 0x1000).
 //
@@ -51,6 +52,13 @@ use super::MutexExt;
 /// What `sock_errno` adds to the BSD numbers below (<nerrno.h>; 0 only
 /// for the stack's own kernel code).
 pub const SOCBASEERR: u32 = 10000;
+/// The first socket number (ADR-0183; 0 is left unused, unverified).
+pub const FIRST_SOCKET: u32 = 1;
+/// `MAXSOCKETS` (Open Watcom's `types.h`): socket numbers stay below it.
+pub const MAXSOCKETS: u32 = 32768;
+/// `BSDMAXSOCKETS` (Open Watcom's `types.h`): the most bits a BSD
+/// `select` mask (`bsdselect`) holds.
+pub const BSDMAXSOCKETS: u32 = 2048;
 pub const SOCE_INTR:           i32 = 4;
 pub const SOCE_NOSPC:          i32 = 28;
 pub const SOCE_NXIO:           i32 = 6;
@@ -305,6 +313,26 @@ pub fn read_fd_list(bytes: &[u8]) -> Option<Vec<u32>> {
     }).collect()
 }
 
+/// Bytes of a BSD `select` mask of `nfds` bits: whole 32-bit words.
+pub fn bsd_mask_bytes(nfds: u32) -> usize {
+    nfds.div_ceil(32) as usize * 4
+}
+
+/// The socket numbers whose bits are set in a BSD mask, below `nfds`.
+pub fn read_bsd_mask(mask: &[u8], nfds: u32) -> Vec<u32> {
+    (0..nfds).filter(|&n| mask.get((n / 8) as usize).is_some_and(|b| b & (1 << (n % 8)) != 0)).collect()
+}
+
+/// A BSD mask of `nfds` bits with `sockets`' bits set (little-endian words:
+/// bit `n % 32` of word `n / 32` is bit `n % 8` of byte `n / 8`).
+pub fn write_bsd_mask(sockets: &[u32], nfds: u32) -> Vec<u8> {
+    let mut out = vec![0u8; bsd_mask_bytes(nfds)];
+    for &n in sockets.iter().filter(|&&n| n < nfds) {
+        out[(n / 8) as usize] |= 1 << (n % 8);
+    }
+    out
+}
+
 /// An `fd_set` holding `sockets` (at most `FD_SETSIZE`; more are dropped).
 pub fn write_fd_list(sockets: &[u32]) -> [u8; OS2_FD_SET_BYTES] {
     let mut out = [0u8; OS2_FD_SET_BYTES];
@@ -350,7 +378,6 @@ pub struct SocketManager {
     /// a number used after the lock was dropped could meanwhile name a
     /// descriptor opened elsewhere).
     sockets: HashMap<u32, Arc<OwnedFd>>,
-    next_handle: u32,
     /// Error code from the last failed socket call (returned by sock_errno).
     pub last_sock_errno: AtomicI32,
     /// Scratch guest memory address for gethostbyname/getservbyname results.
@@ -403,7 +430,6 @@ impl SocketManager {
     pub fn new() -> Self {
         Self {
             sockets: HashMap::new(),
-            next_handle: 0xA000,
             last_sock_errno: AtomicI32::new(0),
             scratch_addr: None,
             ntoa_addr: None,
@@ -425,14 +451,16 @@ impl SocketManager {
         }
     }
 
-    /// Allocate a new OS/2 socket handle owning `fd`, a descriptor nothing
-    /// else owns. Returns the handle.
-    pub fn alloc(&mut self, fd: i32) -> u32 {
-        let h = self.next_handle;
-        self.next_handle += 1;
+    /// Allocate a socket number owning `fd`, a descriptor nothing else
+    /// owns: the lowest free one from `FIRST_SOCKET`, as POSIX numbers
+    /// descriptors, so BSD bit masks hold them (ADR-0183). `None`, with
+    /// `fd` closed, when all `MAXSOCKETS` are in use.
+    pub fn alloc(&mut self, fd: i32) -> Option<u32> {
         // SAFETY: the caller hands over a new descriptor nothing else owns.
-        self.sockets.insert(h, Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }));
-        h
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let h = (FIRST_SOCKET..MAXSOCKETS).find(|h| !self.sockets.contains_key(h))?;
+        self.sockets.insert(h, Arc::new(owned));
+        Some(h)
     }
 
     /// The descriptor of an OS/2 socket handle; it stays open while the
@@ -751,8 +779,11 @@ impl super::Loader {
         if refused && sock_type == libc::SOCK_RAW as u32 && ping_kind
             && let Ok(fd) = if v6 { super::tcpip_icmp::open_ping_socket6() } else { super::tcpip_icmp::open_ping_socket() } {
             let mut mgr = self.shared.socket_mgr.lock_or_recover();
+            let Some(h) = mgr.alloc(fd) else {
+                mgr.set_errno(SOCE_MFILE);
+                return SOCK_ERROR;
+            };
             mgr.clear_errno();
-            let h = mgr.alloc(fd);
             mgr.ping.insert(h, super::tcpip_icmp::PingSocket { ident: None, v6 });
             debug!("  → handle 0x{:X} (fd {}, a ping socket for raw ICMP)", h, fd);
             return h;
@@ -763,12 +794,14 @@ impl super::Loader {
             debug!("  → error {}", e);
             return SOCK_ERROR;
         }
-        let h = {
-            let mut mgr = self.shared.socket_mgr.lock_or_recover();
-            mgr.clear_errno();
-            mgr.alloc(fd)
+        let mut mgr = self.shared.socket_mgr.lock_or_recover();
+        let Some(h) = mgr.alloc(fd) else {
+            mgr.set_errno(SOCE_MFILE);
+            debug!("  → no free socket number");
+            return SOCK_ERROR;
         };
-        debug!("  → handle 0x{:X} (fd {})", h, fd);
+        mgr.clear_errno();
+        debug!("  → socket {} (fd {})", h, fd);
         h
     }
 
@@ -1136,12 +1169,14 @@ impl super::Loader {
             self.write_sockaddr(storage_bytes(&storage, len), addr_ptr, addrlen_ptr);
         }
 
-        let new_h = {
-            let mut mgr = self.shared.socket_mgr.lock_or_recover();
-            mgr.clear_errno();
-            mgr.alloc(new_fd)
+        let mut mgr = self.shared.socket_mgr.lock_or_recover();
+        let Some(new_h) = mgr.alloc(new_fd) else {
+            mgr.set_errno(SOCE_MFILE);
+            debug!("  → no free socket number");
+            return SOCK_ERROR;
         };
-        debug!("  → new handle 0x{:X} (fd {})", new_h, new_fd);
+        mgr.clear_errno();
+        debug!("  → new socket {} (fd {})", new_h, new_fd);
         new_h
     }
 
@@ -1640,6 +1675,62 @@ impl super::Loader {
             let ready: Vec<u32> = list.iter().copied().filter(|_| flags.next() == Some(&true)).collect();
             ready_total += ready.len() as u32;
             self.guest_write_bytes(ptr, &write_fd_list(&ready)).ok_or(SOCE_FAULT)?;
+        }
+        Ok(ready_total)
+    }
+
+    // ── bsdselect (ordinal 32) ────────────────────────────────────────────────
+    //
+    // bsdselect(int nfds, fd_set *r, fd_set *w, fd_set *e, struct timeval *t)
+    //
+    //   TCP/IP 4.0's BSD `select` (bitwiseworks libc's): each set a bit mask
+    //   of `nfds` bits in 32-bit words, bit `n % 32` of word `n / 32` for
+    //   socket `n`. Sockets are numbered from 1 (ADR-0183), so a mask holds
+    //   them. On return each set keeps only its ready sockets' bits; the
+    //   result is their total. Warpine's own (unverified, ADR-0183): `nfds`
+    //   above `BSDMAXSOCKETS` (2048) or negative is `SOCEINVAL`; a set bit
+    //   naming no open socket is `SOCENOTSOCK`.
+    pub fn so_bsdselect(&self, nfds: u32, rfds_ptr: u32, wfds_ptr: u32,
+                        efds_ptr: u32, timeout_ptr: u32) -> u32 {
+        debug!("bsdselect(nfds={}, rfds=0x{:X}, wfds=0x{:X}, efds=0x{:X}, timeout=0x{:X})",
+               nfds as i32, rfds_ptr, wfds_ptr, efds_ptr, timeout_ptr);
+        let result = self.bsd_select_sockets(nfds, [rfds_ptr, wfds_ptr, efds_ptr], timeout_ptr);
+        self.so_select_result(result)
+    }
+
+    /// The body of `bsdselect`: the ready count, or a `SOCE*` error.
+    fn bsd_select_sockets(&self, nfds: u32, set_ptrs: [u32; 3], timeout_ptr: u32) -> Result<u32, i32> {
+        if nfds > BSDMAXSOCKETS {
+            return Err(SOCE_INVAL);
+        }
+        let bytes = bsd_mask_bytes(nfds);
+        let mut lists: [Option<Vec<u32>>; 3] = [None, None, None];
+        for (list, &ptr) in lists.iter_mut().zip(&set_ptrs) {
+            if ptr != 0 && bytes > 0 {
+                let mask = self.guest_read_bytes(ptr, bytes).ok_or(SOCE_FAULT)?;
+                *list = Some(read_bsd_mask(&mask, nfds));
+            }
+        }
+        let timeout = if timeout_ptr == 0 {
+            None
+        } else {
+            let raw = self.guest_read_bytes(timeout_ptr, TimevalWidth::Bits32 as usize).ok_or(SOCE_FAULT)?;
+            let tv = timeval_from_guest(&raw, TimevalWidth::Bits32).ok_or(SOCE_INVAL)?;
+            Some(std::time::Duration::from_secs(tv.tv_sec as u64) + std::time::Duration::from_micros(tv.tv_usec as u64))
+        };
+        let kinds: [&[u32]; 3] = [
+            lists[0].as_deref().unwrap_or(&[]),
+            lists[1].as_deref().unwrap_or(&[]),
+            lists[2].as_deref().unwrap_or(&[]),
+        ];
+        let ready = self.wait_for_sockets(kinds, timeout)?;
+        let mut ready_total = 0u32;
+        let mut flags = ready.iter();
+        for (list, &ptr) in lists.iter().zip(&set_ptrs) {
+            let Some(list) = list else { continue };
+            let ready: Vec<u32> = list.iter().copied().filter(|_| flags.next() == Some(&true)).collect();
+            ready_total += ready.len() as u32;
+            self.guest_write_bytes(ptr, &write_bsd_mask(&ready, nfds)).ok_or(SOCE_FAULT)?;
         }
         Ok(ready_total)
     }
@@ -2218,8 +2309,8 @@ mod tests {
     fn test_socket_manager_alloc_lookup_remove() {
         let mut mgr = SocketManager::new();
         let (f1, f2) = (test_fd(), test_fd());
-        let h1 = mgr.alloc(f1);
-        let h2 = mgr.alloc(f2);
+        let h1 = mgr.alloc(f1).unwrap();
+        let h2 = mgr.alloc(f2).unwrap();
         assert_eq!(mgr.lookup(h1).map(|f| f.as_raw_fd()), Some(f1));
         assert_eq!(mgr.lookup(h2).map(|f| f.as_raw_fd()), Some(f2));
         assert_eq!(mgr.remove(h1).map(|f| f.as_raw_fd()), Some(f1));
@@ -2234,7 +2325,7 @@ mod tests {
     fn a_socket_in_use_closes_when_its_last_user_is_done() {
         let mut mgr = SocketManager::new();
         let fd = test_fd();
-        let h = mgr.alloc(fd);
+        let h = mgr.alloc(fd).unwrap();
         let in_use = mgr.lookup(h).unwrap();
         let removed = mgr.remove(h).unwrap();
         assert_eq!(close_socket(removed), Ok(()));
@@ -2244,13 +2335,53 @@ mod tests {
         assert_eq!(close_socket(in_use), Ok(()), "closed by its last user");
     }
 
+    /// bsdselect (ADR-0183): a bit mask names a listening socket with a
+    /// connection waiting and an idle one; only the ready bit stays; a bit
+    /// of no socket and an `nfds` past 2048 are refused.
     #[test]
-    fn test_socket_manager_handle_starts_at_0xa000() {
+    fn bsdselect_reads_and_writes_bit_masks() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::io::IntoRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let idle = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let loader = Loader::new_mock();
+        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd()).unwrap();
+        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd()).unwrap();
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        let (rfds, tv) = (buf, buf + 32);
+        loader.guest_write::<i32>(tv, 2).unwrap();
+        loader.guest_write::<i32>(tv + 4, 0).unwrap();
+        loader.guest_write_bytes(rfds, &write_bsd_mask(&[srv, quiet], 64)).unwrap();
+        assert_eq!(loader.so_bsdselect(64, rfds, 0, 0, tv), 1);
+        let mask = loader.guest_read_bytes(rfds, 8).unwrap();
+        assert_eq!(read_bsd_mask(&mask, 64), vec![srv], "only the ready socket's bit");
+        loader.guest_write_bytes(rfds, &write_bsd_mask(&[40], 64)).unwrap();
+        assert_eq!(loader.so_bsdselect(64, rfds, 0, 0, tv), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_NOTSOCK as u32);
+        assert_eq!(loader.so_bsdselect(BSDMAXSOCKETS + 1, rfds, 0, 0, tv), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_INVAL as u32);
+        assert_eq!((bsd_mask_bytes(0), bsd_mask_bytes(1), bsd_mask_bytes(33)), (0, 4, 8));
+    }
+
+    /// ADR-0183: numbers from 1, the lowest free first, a closed one
+    /// reused; none past `MAXSOCKETS`.
+    #[test]
+    fn sockets_are_numbered_from_1_the_lowest_free_first() {
         let mut mgr = SocketManager::new();
-        let h = mgr.alloc(test_fd());
-        assert_eq!(h, 0xA000);
-        let h2 = mgr.alloc(test_fd());
-        assert_eq!(h2, 0xA001);
+        assert_eq!(mgr.alloc(test_fd()), Some(1));
+        assert_eq!(mgr.alloc(test_fd()), Some(2));
+        assert_eq!(mgr.alloc(test_fd()), Some(3));
+        drop(mgr.remove(2));
+        assert_eq!(mgr.alloc(test_fd()), Some(2), "the closed number again");
+        assert_eq!(mgr.alloc(test_fd()), Some(4));
+        for h in 5..MAXSOCKETS {
+            mgr.sockets.insert(h, Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
+        }
+        let fd = test_fd();
+        assert_eq!(mgr.alloc(fd), None, "all MAXSOCKETS in use");
+        // SAFETY: fcntl(F_GETFD) only asks whether `fd` is open.
+        assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0, "the descriptor was closed");
     }
 
     #[test]
@@ -2404,7 +2535,7 @@ mod tests {
         // Create a real TCP socket via libc and insert into SocketManager.
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         assert!(fd >= 0, "libc::socket failed");
-        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd);
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd).unwrap();
 
         // Prepare a sockaddr_in for 127.0.0.1:0.
         let sa_addr = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
@@ -2581,8 +2712,8 @@ mod tests {
         let server_fd = server.into_raw_fd();
 
         let loader = Loader::new_mock();
-        let cli_h  = loader.shared.socket_mgr.lock_or_recover().alloc(client_fd);
-        let srv_h  = loader.shared.socket_mgr.lock_or_recover().alloc(server_fd);
+        let cli_h  = loader.shared.socket_mgr.lock_or_recover().alloc(client_fd).unwrap();
+        let srv_h  = loader.shared.socket_mgr.lock_or_recover().alloc(server_fd).unwrap();
 
         // Write "hello" via so_send.
         let send_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
@@ -2613,7 +2744,7 @@ mod tests {
         use std::os::unix::io::IntoRawFd;
         let (mut peer, mine) = std::os::unix::net::UnixStream::pair().unwrap();
         let loader = Loader::new_mock();
-        let h = loader.shared.socket_mgr.lock_or_recover().alloc(mine.into_raw_fd());
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(mine.into_raw_fd()).unwrap();
         peer.write_all(&vec![7u8; MAX_SOCKET_BUF + 100]).unwrap();
         let gdt = crate::loader::constants::SYSTEM_AREA_BASE;
         assert_eq!(loader.so_recv(h, gdt, 16, 0), SOCK_ERROR, "protected memory");
@@ -2657,7 +2788,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let loader = Loader::new_mock();
-        let s = loader.shared.socket_mgr.lock_or_recover().alloc(client.into_raw_fd());
+        let s = loader.shared.socket_mgr.lock_or_recover().alloc(client.into_raw_fd()).unwrap();
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         assert_eq!(loader.so_cancel(s), 0);
         assert_eq!(loader.so_recv(s, buf, 4, 0), SOCK_ERROR, "the blocked recv ends");
@@ -2690,8 +2821,8 @@ mod tests {
         let idle = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let loader = Loader::new_mock();
-        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd());
-        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd());
+        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd()).unwrap();
+        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd()).unwrap();
         let s = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         let put = |v: &[u32]| for (i, &n) in v.iter().enumerate() { loader.guest_write::<u32>(s + 4 * i as u32, n).unwrap(); };
         let get = |n: u32| (0..n).map(|i| loader.guest_read::<i32>(s + 4 * i).unwrap()).collect::<Vec<_>>();
@@ -2739,7 +2870,7 @@ mod tests {
     }
 
     /// select() reports a listening socket with a waiting connection (it used
-    /// to read a bit mask, so no socket numbered from 0xA000 could be in it),
+    /// to read a bit mask, which no socket numbered from 0xA000 fitted),
     /// keeps only ready sockets, and rejects a number that is no socket.
     #[test]
     fn select_reports_ready_sockets_by_number() {
@@ -2750,9 +2881,9 @@ mod tests {
         let idle = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let loader = Loader::new_mock();
-        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd());
-        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd());
-        assert!(srv >= 0xA000);
+        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd()).unwrap();
+        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd()).unwrap();
+        assert_eq!((srv, quiet), (1, 2), "numbered from 1 (ADR-0183)");
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(2 * OS2_FD_SET_BYTES as u32 + 8).unwrap();
         let (rfds, tv) = (buf, buf + 2 * OS2_FD_SET_BYTES as u32);
         loader.guest_write::<i32>(tv, 2).unwrap();
@@ -2836,7 +2967,7 @@ mod tests {
         let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
         assert_eq!(unsafe { libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) }, 0);
         assert_eq!(unsafe { libc::listen(fd, 1) }, 0);
-        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd);
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd).unwrap();
         // A signal waits for thread 1, which is in a call.
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         loader.post_signal(XCPT_SIGNAL_INTR);
@@ -2867,7 +2998,7 @@ mod tests {
         let mut fds = [0i32; 2];
         // SAFETY: socketpair fills the two-element array.
         assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) }, 0);
-        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fds[0]);
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fds[0]).unwrap();
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         loader.post_signal(XCPT_SIGNAL_INTR);
         begin_call(MAIN_TID, true);
@@ -2893,7 +3024,7 @@ mod tests {
         assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) }, 0);
         // SAFETY: F_SETFL on the descriptor just made.
         unsafe { libc::fcntl(fds[0], libc::F_SETFL, libc::O_NONBLOCK) };
-        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fds[0]);
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fds[0]).unwrap();
         let chunk = vec![0u8; 64 * 1024];
         let start = std::time::Instant::now();
         let mut rc = 0;

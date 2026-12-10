@@ -851,7 +851,7 @@ mod tests {
         let b = listener.accept().unwrap().0;
         let (sa, sb) = {
             let mut m = l.shared.socket_mgr.lock_or_recover();
-            (m.alloc(a.into_raw_fd()), m.alloc(b.into_raw_fd()))
+            (m.alloc(a.into_raw_fd()).unwrap(), m.alloc(b.into_raw_fd()).unwrap())
         };
         let mem = l.shared.mem_mgr.lock_or_recover().alloc(0x400).unwrap();
         let (msg, iov, data) = (mem, mem + 0x40, mem + 0x100);
@@ -881,7 +881,7 @@ mod tests {
         let port = u2.local_addr().unwrap().port();
         let (s1, s2) = {
             let mut m = l.shared.socket_mgr.lock_or_recover();
-            (m.alloc(u1.into_raw_fd()), m.alloc(u2.into_raw_fd()))
+            (m.alloc(u1.into_raw_fd()).unwrap(), m.alloc(u2.into_raw_fd()).unwrap())
         };
         let name = mem + 0x300;
         let mut sin = [0u8; 16];

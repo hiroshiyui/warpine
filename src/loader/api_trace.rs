@@ -361,6 +361,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             27 => "addsockettolist",
             28 => "removesocketfromlist",
             30 => "psock_errno",
+            32 => "bsdselect",
             100 => "select",
             _ => "?",
         },

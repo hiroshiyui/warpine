@@ -110,6 +110,8 @@ typedef int   (_System *PFN_send)(SOCKET, const char *, int, int);
 typedef int   (_System *PFN_recv)(SOCKET, char *, int, int);
 typedef int   (_System *PFN_select)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
 typedef int   (_System *PFN_os2_select)(int *, int, int, int, long);
+/* bsdselect (32): BSD bit masks of nfds bits, in 32-bit words (ADR-0183). */
+typedef int   (_System *PFN_bsdselect)(int, u_long *, u_long *, u_long *, struct timeval *);
 typedef int   (_System *PFN_one)(SOCKET);
 
 /* so_cancel's thread: blocked in recv on `blocked_sock` until cancelled. */
@@ -179,6 +181,7 @@ int main(void)
     PFN_recv         p_recv;
     PFN_select       p_select;
     PFN_os2_select   p_os2_select;
+    PFN_bsdselect    p_bsdselect;
     PFN_one          p_so_cancel, p_addsock, p_removesock;
     PFN_getsockname  p_getsockname;
     PFN_setsockopt   p_setsockopt;
@@ -221,6 +224,7 @@ int main(void)
     RESOLVE(p_recv,          10);
     RESOLVE(p_select,       100);
     RESOLVE(p_os2_select,    12);
+    RESOLVE(p_bsdselect,     32);
     RESOLVE(p_so_cancel,     18);
     RESOLVE(p_addsock,       27);
     RESOLVE(p_removesock,    28);
@@ -412,6 +416,39 @@ int main(void)
         p_soclose(0xDEAD);  /* invalid handle */
         int err = p_sock_errno();
         check("sock_errno() after bad soclose", err != 0);
+    }
+
+    /* 16b. Socket numbers are small, the lowest free first, so a BSD bit
+     * mask holds them; bsdselect (32) reads and writes such masks
+     * (ADR-0183). */
+    {
+        SOCKET a = p_socket(AF_INET, SOCK_STREAM, 0);
+        SOCKET b;
+        u_long rmask[2];
+        struct timeval tv;
+        int n;
+        check("socket numbers are small", srv < 64 && cli < 64 && acc < 64 && a < 64);
+        p_soclose(a);
+        b = p_socket(AF_INET, SOCK_STREAM, 0);
+        check("a closed number is given again", b == a);
+        p_send(cli, "x", 1, 0);
+        rmask[0] = rmask[1] = 0;
+        rmask[acc / 32] |= 1UL << (acc % 32);
+        rmask[srv / 32] |= 1UL << (srv % 32);
+        tv.tv_sec = 2;
+        tv.tv_usec = 0;
+        n = p_bsdselect(64, rmask, NULL, NULL, &tv);
+        check("bsdselect: the socket with data is readable",
+              n == 1 && (rmask[acc / 32] & (1UL << (acc % 32))) && !(rmask[srv / 32] & (1UL << (srv % 32))));
+        {
+            char c;
+            p_recv(acc, &c, 1, 0);
+        }
+        p_soclose(b);
+        rmask[0] = rmask[1] = 0;
+        rmask[b / 32] |= 1UL << (b % 32);
+        check("bsdselect: a closed socket's bit fails",
+              p_bsdselect(64, rmask, NULL, NULL, &tv) == -1 && p_sock_errno() == 10038);
     }
 
     /* 17. Close all sockets */

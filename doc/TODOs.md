@@ -236,7 +236,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
-  - [ ] `bsdselect` (SO32DLL 32, ADR-0173): a BSD bit mask of `nfds` bits (libc's `sys/select.h`; at most `BSDMAXSOCKETS`, 2048, Open Watcom's `types.h`), which cannot hold Warpine's socket numbers from `0xA000`; it needs sockets numbered from a small number (as OS/2's are) first, an ADR (ADR-0041 chose `0xA000`).
   - [ ] TCPIP32 (ADR-0182; served since 2026-12-10), its step 3: `gethostbyname2`, `herror` / `hstrerror`, `socketpair` (a local pair), BIND 4.9's `inet_neta` / `inet_net_ntop` / `inet_net_pton` / `inet_nsap_*`, `sock_strerror`, `accept_and_recv`, `send_file`, `os2_ioctl`.
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**

@@ -1,6 +1,6 @@
 # ADR-0183: Socket numbers from 1, the lowest free first, so BSD bit masks can hold them; `bsdselect`
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10): `SocketManager::alloc` (the lowest free number from `FIRST_SOCKET`, `None` past `MAXSOCKETS` with `SOCEMFILE`), `bsdselect` at SO32DLL 32 (`so_bsdselect`, `read_bsd_mask` / `write_bsd_mask`), `samples/socket_test` (small numbers, reuse, `bsdselect`). TCPIP32.32 stays the count-and-array `select`, which IBM's 4.21 reference documents (ADR-0182 addendum)
 - **Date:** 2026-12-10
 - **Supersedes:** ADR-0041's numbering (sockets from `0xA000`); its `fd_set` reading stands.
 - **Sources:**

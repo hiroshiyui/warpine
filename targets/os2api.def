@@ -722,6 +722,7 @@ SO32DLL.26    sock_init
 SO32DLL.27    addsockettolist
 SO32DLL.28    removesocketfromlist
 SO32DLL.30    psock_errno
+SO32DLL.32    bsdselect
 SO32DLL.100   select   # NOTE: Warpine's own ordinal (ADR-0123)
 
 # ── TCP32DLL (TCP/IP 4.0 network utility routines; public ordinals, ADR-0173) ─

@@ -101,7 +101,10 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             // SAFETY: plain socket(2); close-on-exec, as guest sockets.
             let fd = unsafe { libc::socket(libc::AF_INET, ty | libc::SOCK_CLOEXEC, protocol) };
             if fd < 0 { return fail(errno()); }
-            ok(i64::from(shared.socket_mgr.lock_or_recover().alloc(fd)))
+            match shared.socket_mgr.lock_or_recover().alloc(fd) {
+                Some(h) => ok(i64::from(h)),
+                None => fail(libc::EMFILE as u32),
+            }
         }
         SockCall::Bind { s, addr } | SockCall::Connect { s, addr } => {
             let Some(sock) = fd_of(s) else { return fail(EBADF) };
@@ -154,7 +157,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
             let new = unsafe { libc::accept4(fd, &mut sa as *mut _ as *mut libc::sockaddr, &mut len, libc::SOCK_CLOEXEC) };
             if new < 0 { return fail(errno()); }
-            let h = shared.socket_mgr.lock_or_recover().alloc(new);
+            let Some(h) = shared.socket_mgr.lock_or_recover().alloc(new) else { return fail(libc::EMFILE as u32) };
             SockReply { rc: i64::from(h), addr: Some(from_sockaddr(&sa)), ..Default::default() }
         }
         SockCall::Send { s, data, flags } => {

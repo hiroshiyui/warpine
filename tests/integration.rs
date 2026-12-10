@@ -1563,7 +1563,9 @@ fn test_sockets_over_loopback() {
                  "PASS  removesocketfromlist()", "PASS  ... not twice",
                  "PASS  DosQueryProcAddr(\"SOCKET\") is socket",
                  "PASS  DosQueryProcAddr(\"SELECT\") is the OS/2-form select",
-                 "61 passed, 0 failed"] {
+                 "PASS  socket numbers are small", "PASS  a closed number is given again",
+                 "PASS  bsdselect: the socket with data is readable", "PASS  bsdselect: a closed socket's bit fails",
+                 "66 passed, 0 failed"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();

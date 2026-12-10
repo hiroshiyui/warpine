@@ -684,6 +684,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.so_set_listed(a[0], true)) },
     ApiEntry { ordinal: SO32DLL_BASE + 30, module: "SO32DLL", name: "psock_errno", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.so_psock_errno(a[0])) },
+    ApiEntry { ordinal: SO32DLL_BASE + 32, module: "SO32DLL", name: "bsdselect", argc: 5,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.so_bsdselect(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: SO32DLL_BASE + 100, module: "SO32DLL", name: "select", argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.so_select(a[0],a[1],a[2],a[3],a[4])) },
     // ── TCP32DLL — OS/2 TCP/IP 4.0 network utility routines (base TCP32DLL_BASE = 14336)

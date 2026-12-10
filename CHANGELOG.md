@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`bsdselect`** (SO32DLL 32, ADR-0183): BSD's `select` on bit masks, as bitwiseworks libc's programs call it, now that socket numbers fit in one (`samples/socket_test`).
 - **Sockets for Rust WE programs** (ADR-0181 addendum): `warpine_os2::net` wraps TCPIP64 after `std::net`, without `alloc`: `TcpListener`, `TcpStream` (`read`, `write_all`, `shutdown`, `set_nodelay`, timeouts), `UdpSocket`, `lookup_host` over `getaddrinfo`, `hostname`, with `core::net`'s addresses and a `NetError` naming `sock_errno()`'s number. `warpine-os2-sys` declares TCPIP64's imports and LP64 records. `samples/rust_we_socket` talks TCP over 127.0.0.1 and `::1`, and UDP.
 - **TCPIP32.DLL** (ADR-0182): Open Watcom programs linked with its own `tcpip32.lib` (its only OS/2 socket library) load and run, as does LIBCx's LIBCX0.DLL, which imports 13 calls from it. TCPIP32's 81 public ordinals are served by SO32DLL / TCP32DLL's calls, with BSD 4.4 addresses, the count-and-array `select` of Open Watcom's headers and IBM's TCP/IP 4.21 reference, and its own `set_errno`, `__TCPFDIsSet` (`FD_ISSET`) and `inet_aton`. `samples/socket44_test` now links with `tcpip32.lib`.
 - **`PING.EXE -6` and IPv6 in `HOST.EXE`** (ADR-0181): a raw ICMPv6 socket (`AF_INET6`, `IPPROTO_ICMPV6`) falls back to a Linux ICMPv6 ping socket as a raw ICMP one does, the echo identifier put back with the checksum updated (RFC 1624); `PING.EXE -6 host` pings over IPv6, and `HOST.EXE` prints a name's IPv6 addresses and names an IPv6 address. The SDK gains `<netinet/icmp6.h>` and `IPPROTO_ICMPV6`.
@@ -41,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- Sockets are numbered from 1, the lowest free number first, below 32768 (ADR-0183), where they were numbered from `0xA000` (40960) up: a BSD bit mask can hold them, and they look like OS/2's and POSIX's. A closed socket's number goes to the next socket.
 - CI fails where it used to skip the IPv6 tests: `ci/matrix.sh` sets `WARPINE_REQUIRE_IPV6=1`, and every test that needs `::1` (the IPv6 samples, `PING.EXE -6`, the resolver over IPv6) fails without it, so a green run shows the IPv6 paths ran.
 - WE (Warpine Executable), Warpine's 64-bit platform with an OS/2-style API, moves from a long-term vision to work in progress: its ABI is accepted with an addendum after 64-bit Windows (ADR-0109), its container is the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), and its programs run in long mode at ring 3 with memory below 4 GB first (ADR-0180). Nothing is implemented yet; the first milestone is `we_hello` (`doc/TODOs.md`).
 
