@@ -169,6 +169,10 @@ fn unpack_page(flags: u16, src: &[u8]) -> Result<Vec<u8>, String> {
     Ok(page)
 }
 
+/// The least stack top a program may start with: room for its start-up
+/// frame (five 32-bit words, or a WE program's return address, aligned).
+const MIN_ENTRY_STACK: u32 = 32;
+
 impl super::Loader {
     /// Load page `pm` of `lx_file` from `file` to `target`: as stored (at
     /// most a page), expanded, or not at all (zeros, or no data: the
@@ -311,6 +315,25 @@ impl super::Loader {
                 return Err(io::Error::new(io::ErrorKind::InvalidData,
                     format!("the program's {what} object {object} is not one of its {objects} objects")));
             }
+        }
+        // And the entry point and the stack's top inside them, with room
+        // for the start-up frame below the top (code review 2026-12-10: a
+        // stack top outside its object reached a write that panicked).
+        // A WE program needing a CPU the host cannot give (the extension's
+        // psABI level) is refused before it runs, not trapped at its first
+        // instruction of a later level (ADR-0180 addendum).
+        if let Some(we) = &lx_file.we && we.cpu_level > self.vm.we_cpu_level() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported,
+                format!("the program needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level())));
+        }
+        let extent = |n: u32| object_extent(&lx_file.object_table[n as usize - 1]);
+        if lx_file.header.eip >= extent(lx_file.header.eip_object) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,
+                format!("the program's entry point {:#x} lies past its entry object", lx_file.header.eip)));
+        }
+        if !(MIN_ENTRY_STACK..=extent(lx_file.header.esp_object)).contains(&lx_file.header.esp) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,
+                format!("the program's stack top {:#x} lies outside its stack object", lx_file.header.esp)));
         }
         // Every object inside the program area, none over another
         // (ADR-0094): Warpine's own structures and the allocator's memory
@@ -1002,6 +1025,16 @@ mod tests {
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
         }
         assert!(Loader::new_mock().load(&lx, &path.into()).is_ok());
+        // An entry point or a stack top outside its object (code review
+        // 2026-12-10: the stack top reached a write that panicked).
+        let extent = super::object_extent(&lx.object_table[lx.header.esp_object as usize - 1]);
+        for (eip, esp) in [(0xFFFF_FFF0, lx.header.esp), (lx.header.eip, extent + 4), (lx.header.eip, 8)] {
+            let mut bad = crate::lx::LxFile::open(path).unwrap();
+            bad.header.eip = eip;
+            bad.header.esp = esp;
+            let err = Loader::new_mock().load(&bad, &path.into()).expect_err("refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+        }
     }
 
     /// A stack object past the program area (ld.exe's 24 MB; ADR-0094

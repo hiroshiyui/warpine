@@ -27,6 +27,19 @@ while IFS= read -r -d '' f; do
             n=$((n + 1)) ;;
     esac
 done < <(find ../samples -type f \( -name '*.exe' -o -name '*.dll' \) -size -2048k -print0)
+# A WE program (ADR-0179) for lx_parse and lx_fixup: its extension and
+# 64-bit fixups, when GCC and this build's lx-link are there.
+LX_LINK=${LX_LINK:-../target/debug/lx_link}
+if command -v gcc >/dev/null && [ -x "$LX_LINK" ]; then
+    we=$(mktemp -d)
+    printf 'unsigned DosWrite(unsigned, const void *, unsigned, unsigned *);\nstatic const char *msg = "seed";\nstatic const char **p = &msg;\nvoid _start(void) { unsigned w; DosWrite(1, *p, 4, &w); }\n' > "$we/we.c"
+    if gcc -m64 -O1 -ffreestanding -fno-pic -mcmodel=small -fno-stack-protector -c "$we/we.c" -o "$we/we.o" 2>/dev/null \
+        && "$LX_LINK" --we "$we/we.o" -o "$we/we.exe" >/dev/null 2>&1; then
+        cp -- "$we/we.exe" corpus/lx_parse/we-seed
+        cp -- "$we/we.exe" corpus/lx_fixup/we-seed
+    fi
+    rm -rf -- "$we"
+fi
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/msgfile/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../target -type f -name '*.msg' -size -1024k -print0 2>/dev/null)

@@ -27,6 +27,8 @@ use super::vm_backend::{GuestRegs, GuestSegment, GuestSregs, VcpuBackend, VcpuKi
 pub struct KvmVmBackend {
     _kvm: Kvm,
     vm:   Arc<VmFd>,
+    /// A WE program's CPU, built once from what KVM supports.
+    we_cpu: Arc<WeCpu>,
 }
 
 impl KvmVmBackend {
@@ -42,7 +44,8 @@ impl KvmVmBackend {
         assert!(kvm.check_extension(Cap::ImmediateExit),
                 "KVM_CAP_IMMEDIATE_EXIT is missing: this kernel's KVM is too old for Warpine");
         host_signal::install_kick_handler();
-        KvmVmBackend { _kvm: kvm, vm }
+        let we_cpu = Arc::new(WeCpu::from_supported(&kvm));
+        KvmVmBackend { _kvm: kvm, vm, we_cpu }
     }
 }
 
@@ -70,7 +73,134 @@ impl VmBackend for KvmVmBackend {
             immediate_exit: Mutex::new(Some(ImmediateExit(immediate_exit))),
             host_tid: AtomicI32::new(0),
         });
-        Ok(Box::new(KvmVcpu { fd, kick }))
+        Ok(Box::new(KvmVcpu { fd, kick, we_cpu: Arc::clone(&self.we_cpu) }))
+    }
+
+    fn we_cpu_level(&self) -> u8 { self.we_cpu.level }
+}
+
+// ── A WE program's CPU ───────────────────────────────────────────────────────
+
+/// XCR0's state components: x87, SSE, AVX (YMM), and AVX-512's opmask,
+/// ZMM_Hi256 and Hi16_ZMM (Intel SDM Vol. 1, 13.1).
+const XCR0_X87_SSE: u64 = 0b11;
+const XCR0_AVX: u64 = 1 << 2;
+const XCR0_AVX512: u64 = 0b111 << 5;
+
+/// The CPUID table and XCR0 a WE program's vCPU gets (ADR-0180 addendum,
+/// robustness part 2): the host's instruction sets as KVM supports them,
+/// kept to those of the x86-64 psABI's microarchitecture levels (and a few
+/// a compiler may assume with them: AES, PCLMULQDQ, RDRAND, ERMS, ADX,
+/// SHA), with NX and long mode; every other feature, leaf and vendor
+/// detail left out, as for 32-bit programs (`nx_cpuid`).
+struct WeCpu {
+    entries: Vec<kvm_bindings::kvm_cpuid_entry2>,
+    /// The highest psABI level the table gives (1 to 4).
+    level: u8,
+    /// XCR0 for the table (0: no XSAVE given).
+    xcr0: u64,
+}
+
+/// What each leaf keeps, by register: (leaf, subleaf, EBX, ECX, EDX masks).
+mod we_bits {
+    // Leaf 1 ECX.
+    pub const SSE3: u32 = 1 << 0;
+    pub const PCLMULQDQ: u32 = 1 << 1;
+    pub const SSSE3: u32 = 1 << 9;
+    pub const FMA: u32 = 1 << 12;
+    pub const CX16: u32 = 1 << 13;
+    pub const SSE4_1: u32 = 1 << 19;
+    pub const SSE4_2: u32 = 1 << 20;
+    pub const MOVBE: u32 = 1 << 22;
+    pub const POPCNT: u32 = 1 << 23;
+    pub const AES: u32 = 1 << 25;
+    pub const XSAVE: u32 = 1 << 26;
+    pub const AVX: u32 = 1 << 28;
+    pub const F16C: u32 = 1 << 29;
+    pub const RDRAND: u32 = 1 << 30;
+    // Leaf 1 EDX: x87, TSC, CX8, CMOV, MMX, FXSR, SSE, SSE2.
+    pub const LEAF1_EDX: u32 = (1 << 0) | (1 << 4) | (1 << 8) | (1 << 15) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26);
+    // Leaf 7 EBX.
+    pub const BMI1: u32 = 1 << 3;
+    pub const AVX2: u32 = 1 << 5;
+    pub const BMI2: u32 = 1 << 8;
+    pub const ERMS: u32 = 1 << 9;
+    pub const AVX512F: u32 = 1 << 16;
+    pub const AVX512DQ: u32 = 1 << 17;
+    pub const ADX: u32 = 1 << 19;
+    pub const AVX512CD: u32 = 1 << 28;
+    pub const SHA: u32 = 1 << 29;
+    pub const AVX512BW: u32 = 1 << 30;
+    pub const AVX512VL: u32 = 1 << 31;
+    // Leaf 0x80000001 ECX / EDX.
+    pub const LAHF: u32 = 1 << 0;
+    pub const LZCNT: u32 = 1 << 5;
+    pub const NX: u32 = 1 << 20;
+    pub const LM: u32 = 1 << 29;
+    // What each level needs (System V psABI, "Micro-architecture levels").
+    pub const V2_ECX: u32 = CX16 | POPCNT | SSE3 | SSE4_1 | SSE4_2 | SSSE3;
+    pub const V3_ECX: u32 = AVX | F16C | FMA | MOVBE | XSAVE;
+    pub const V3_EBX7: u32 = AVX2 | BMI1 | BMI2;
+    pub const V4_EBX7: u32 = AVX512F | AVX512BW | AVX512CD | AVX512DQ | AVX512VL;
+}
+
+impl WeCpu {
+    /// The table from KVM's supported CPUID (only leaf 0x80000001's NX and
+    /// long mode, level 1, when KVM cannot give one).
+    fn from_supported(kvm: &Kvm) -> WeCpu {
+        let supported = kvm.get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES).ok();
+        let find = |f: u32, i: u32| supported.as_ref().and_then(|t| {
+            t.as_slice().iter().find(|e| e.function == f && e.index == i).copied()
+        }).unwrap_or_default();
+        Self::build(find)
+    }
+
+    /// The table, from `leaf(function, index)`: the host's (zeros where it
+    /// has none).
+    fn build(leaf: impl Fn(u32, u32) -> kvm_bindings::kvm_cpuid_entry2) -> WeCpu {
+        use we_bits::*;
+        const MAX_LEAF: u32 = 0xD;
+        const EXT_FEATURES: u32 = 0x8000_0001;
+        let (l1, l7, ext) = (leaf(1, 0), leaf(7, 0), leaf(EXT_FEATURES, 0));
+        let has = |reg: u32, bits: u32| reg & bits == bits;
+        let v2 = has(l1.ecx, V2_ECX) && has(ext.ecx, LAHF);
+        let v3 = v2 && has(l1.ecx, V3_ECX) && has(l7.ebx, V3_EBX7) && has(ext.ecx, LZCNT);
+        let v4 = v3 && has(l7.ebx, V4_EBX7);
+        let level = if v4 { 4 } else if v3 { 3 } else if v2 { 2 } else { 1 };
+        let mut ecx1 = l1.ecx & (AES | PCLMULQDQ | RDRAND);
+        if v2 { ecx1 |= l1.ecx & V2_ECX; }
+        if v3 { ecx1 |= l1.ecx & V3_ECX; }
+        let mut ebx7 = l7.ebx & (ERMS | ADX | SHA);
+        if v3 { ebx7 |= l7.ebx & V3_EBX7; }
+        if v4 { ebx7 |= l7.ebx & V4_EBX7; }
+        let mut ext_ecx = 0;
+        if v2 { ext_ecx |= LAHF; }
+        if v3 { ext_ecx |= LZCNT; }
+        let xcr0 = if v3 { XCR0_X87_SSE | XCR0_AVX | if v4 { XCR0_AVX512 } else { 0 } } else { 0 };
+        let entry = |function: u32, index: u32, flags: u32, eax: u32, ebx: u32, ecx: u32, edx: u32| {
+            kvm_bindings::kvm_cpuid_entry2 { function, index, flags, eax, ebx, ecx, edx, ..Default::default() }
+        };
+        let sub = kvm_bindings::KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
+        let l0 = leaf(0, 0);
+        let mut entries = vec![
+            entry(0, 0, 0, MAX_LEAF.min(l0.eax.max(1)), l0.ebx, l0.ecx, l0.edx),
+            entry(1, 0, 0, l1.eax, 0, ecx1, l1.edx & LEAF1_EDX),
+            entry(7, 0, sub, 0, ebx7, 0, 0),
+            entry(0x8000_0000, 0, 0, EXT_FEATURES, 0, 0, 0),
+            entry(EXT_FEATURES, 0, 0, 0, 0, ext_ecx, NX | LM),
+        ];
+        if xcr0 != 0 {
+            // XSAVE's sizes (leaf 0xD): the main leaf for the components
+            // given, and each component's own subleaf.
+            let d0 = leaf(0xD, 0);
+            entries.push(entry(0xD, 0, sub, xcr0 as u32, d0.ebx, d0.ecx, 0));
+            entries.push(entry(0xD, 1, sub, 0, 0, 0, 0));
+            for c in (2..8).filter(|c| xcr0 & (1 << c) != 0) {
+                let d = leaf(0xD, c);
+                entries.push(entry(0xD, c, sub, d.eax, d.ebx, d.ecx, d.edx));
+            }
+        }
+        WeCpu { entries, level, xcr0 }
     }
 }
 
@@ -146,6 +276,7 @@ impl VcpuKick for KvmKick {
 struct KvmVcpu {
     fd: VcpuFd,
     kick: Arc<KvmKick>,
+    we_cpu: Arc<WeCpu>,
 }
 
 impl Drop for KvmVcpu {
@@ -166,6 +297,19 @@ impl KvmVcpu {
 }
 
 impl VcpuBackend for KvmVcpu {
+    fn enable_we_cpu(&mut self) -> Result<u64, String> {
+        let table = kvm_bindings::CpuId::from_entries(&self.we_cpu.entries).map_err(|e| format!("CPUID table: {e:?}"))?;
+        self.fd.set_cpuid2(&table).map_err(|e| format!("set_cpuid2: {e}"))?;
+        Ok(self.we_cpu.xcr0)
+    }
+
+    fn set_xcr0(&mut self, value: u64) -> Result<(), String> {
+        let mut xcrs = kvm_bindings::kvm_xcrs { nr_xcrs: 1, ..Default::default() };
+        xcrs.xcrs[0].xcr = 0;
+        xcrs.xcrs[0].value = value;
+        self.fd.set_xcrs(&xcrs).map_err(|e| format!("set_xcrs: {e}"))
+    }
+
     fn run(&mut self) -> Result<VmExit, String> {
         use kvm_ioctls::VcpuExit;
         self.kick.host_tid.store(host_signal::current_tid(), Ordering::SeqCst);

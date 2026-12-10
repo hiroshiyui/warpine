@@ -209,3 +209,25 @@ Left out: calls with function pointers (no callbacks into WE code yet; `DosCreat
 - register arguments read and truncated by kind, pointers above 4 GB refused;
 - a 64-bit fault frame ending the process as a 32-bit trap does;
 - `we_hello` started from an LX program by `DosExecPgm` and back.
+
+## Addendum (2026-12-10): robustness, part 1: execute protection, no 16-bit door, traps
+
+An audit of WE's execution (2026-12-10) found three ways a WE program got behaviour this record does not intend:
+
+- **Execute protection was off for WE.** `main.rs` turned NX on for 32-bit programs only, so a WE program could execute any present page: free memory of the program area, up to the API thunks at `MAGIC_API_BASE` (code running into them made API calls). It is now always on for WE (`nx_for`); `WARPINE_NX=off` stays a 32-bit escape hatch only, as long mode has no segments to fall back on (ADR-0131, and the user's rule that NX is mandatory).
+- **The Far16 thunk tile** (ADR-0134 addendum) was set up for WE processes too, and an INT 3 there was dispatched to the 16-bit API handlers, which read a 16-bit stack and return to a selector the caller chose. A WE process now gets no tile, and the dispatch takes the tile path only outside WE processes.
+- **Traps:** a WE program's own INT 3 (outside the thunks) took the "unexpected breakpoint" path, which ended the process without its exit list and with exit code 0. It now ends as any exception of a WE program does, a trap (`end_by_fault`, `TC_TRAP`). A WE call returning to an address that is not canonical, which the VM entry would refuse, ends the same way (`is_canonical`).
+
+**Tests:** `we_traps_end_as_traps` (free memory executed, a jump into the tile's place, an INT 3, a non-canonical return: each a trap with a failing exit code).
+
+## Addendum (2026-12-10): robustness, part 2: well-formed files, the CPU a program declares
+
+- **Entry points:** a program whose entry point lies past its entry object, or whose stack top lies outside its stack object (or under 32 bytes), is refused when it loads (`load_placed`, for LX and WE alike); the entry stack's writes no longer `expect`, and a stack the program may not write ends the start with a message.
+- **The CPU:** a WE vCPU gets a CPUID table of its own (`kvm_backend::WeCpu`): from what KVM supports, only the instruction sets of the System V psABI's microarchitecture levels (x86-64-v2: CMPXCHG16B, LAHF, POPCNT, SSE3–4.2, SSSE3; v3: AVX, AVX2, BMI1/2, F16C, FMA, LZCNT, MOVBE, XSAVE; v4: AVX-512 F/BW/CD/DQ/VL) and AES, PCLMULQDQ, RDRAND, ERMS, ADX, SHA, with NX and long mode; vendor and family only, no other leaf. With v3 it gets CR4.OSXSAVE and XCR0 (x87, SSE, AVX, and AVX-512's three components with v4). 32-bit programs keep the NX-only table (ADR-0131). The extension's `cpu_level` is now honoured: a program needing a level above the host's is refused before it runs; `lx-link --we --cpu-level N` (1 to 4) writes it (1 by default).
+- **Fuzzing:** `lx_fixup` parses WE files too, so the 8-byte fixups (`SOURCE_OFFSET64`) are fuzzed; `fuzz/seed.sh` builds a WE seed when GCC and lx-link are there.
+- **Not done:** `stack_reserve` / `stack_commit` stay as written (the stack object gives the stack, as in LX).
+
+**Warpine's own (unverified):** the feature list beyond the psABI's levels; refusing rather than trapping a program above the host's level.
+
+**Tests:** `a_program_needs_entry_and_stack_objects` (offsets refused), `we_programs_get_the_cpu_level_they_declare` (AVX2 code at v3; a v4 program refused on a host without AVX-512).
+

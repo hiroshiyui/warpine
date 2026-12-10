@@ -217,6 +217,12 @@ pub(crate) enum WeCallEnd {
     ExitListNext,
 }
 
+/// Whether `addr` is canonical in 48-bit long mode: bits 63–47 all equal.
+pub(crate) fn is_canonical(addr: u64) -> bool {
+    let top = addr >> 47;
+    top == 0 || top == 0x1_FFFF
+}
+
 impl super::Loader {
     /// Whether this process runs a WE program (ADR-0180).
     pub(crate) fn is_we(&self) -> bool {
@@ -237,6 +243,14 @@ impl super::Loader {
         const CR0_TS: u64 = 1 << 3;
         const CR4_OSFXSR: u64 = 1 << 9;
         const CR4_OSXMMEXCPT: u64 = 1 << 10;
+        const CR4_OSXSAVE: u64 = 1 << 18;
+        // The instruction sets the host can give (AVX's state through
+        // XSAVE among them), before CR4 names XSAVE (ADR-0180 addendum,
+        // robustness part 2).
+        let xcr0 = vcpu.enable_we_cpu().unwrap_or_else(|e| {
+            warn!("a WE vCPU keeps the baseline CPU: {e}");
+            0
+        });
         let mut sregs = vcpu.get_sregs().expect("WE: the vCPU's special registers");
         let (cs, ds) = user_segments(&sregs.cs);
         sregs.cs = cs;
@@ -249,6 +263,7 @@ impl super::Loader {
         sregs.fs = fs;
         sregs.cr0 = ((sregs.cr0 | CR0_PE | CR0_NE) & !CR0_EM & !CR0_TS) | super::paging::CR0_PG | super::paging::CR0_WP;
         sregs.cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | super::paging::CR4_PAE;
+        if xcr0 != 0 { sregs.cr4 |= CR4_OSXSAVE; }
         sregs.cr3 = u64::from(cr3);
         sregs.efer |= EFER_LME | EFER_LMA | super::paging::EFER_NXE;
         sregs.tr = super::vcpu::task_register();
@@ -258,6 +273,9 @@ impl super::Loader {
         sregs.idt_base = u64::from(IDT_BASE);
         sregs.idt_limit = EXCEPTION_VECTORS * GATE_BYTES - 1;
         vcpu.set_sregs(&sregs).expect("WE: long mode refused by the hypervisor");
+        if xcr0 != 0 && let Err(e) = vcpu.set_xcr0(xcr0) {
+            warn!("a WE vCPU's XCR0 was refused: {e}");
+        }
     }
 
     /// WE's descriptors and IDT (ADR-0180 addendum), once a process: the
@@ -387,7 +405,10 @@ impl super::Loader {
         let env = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(ENV_ADDR);
         let cmdline = self.guest_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(ENV_ADDR);
         let rsp = (stack_top & !0xF) - RETURN_ADDRESS_BYTES;
-        self.guest_write::<u64>(rsp as u32, u64::from(EXIT_TRAP_ADDR)).expect("WE: the entry stack");
+        if self.guest_write::<u64>(rsp as u32, u64::from(EXIT_TRAP_ADDR)).is_none() {
+            tracing::error!("the program's stack cannot be written: the program cannot start");
+            std::process::exit(1);
+        }
         let mut regs = vcpu.get_regs().expect("WE: the vCPU's registers");
         regs.rip = entry;
         regs.rsp = rsp;
@@ -563,6 +584,18 @@ impl super::Loader {
             self.end_process(TC_TRAP);
             return WeCallEnd::End(ThreadEnd::Process);
         };
+        // A return address the CPU would refuse (not canonical) cannot be
+        // loaded into RIP: the VM entry would fail. It ends the program as
+        // the CPU's #GP would, a trap.
+        if !is_canonical(ret) {
+            warn!("[VCPU {vcpu_id}] WE call {ordinal}: return address {ret:#x} is not canonical");
+            let report = self.collect_crash_report(&*vcpu, vcpu_id, super::crash_dump::CrashContext::UnhandledVmexit {
+                description: format!("a WE call returned to a non-canonical address {ret:#x}"),
+            });
+            self.dump_crash_report(&report);
+            self.end_process(TC_TRAP);
+            return WeCallEnd::End(ThreadEnd::Process);
+        }
         regs.rax = rax;
         regs.rip = ret;
         regs.rsp += RETURN_ADDRESS_BYTES;

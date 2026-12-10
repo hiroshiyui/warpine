@@ -191,6 +191,16 @@ pub trait VcpuBackend: Send {
     /// A handle that makes this vCPU leave the guest (see [`VcpuKick`]),
     /// valid for as long as the vCPU exists.
     fn kicker(&self) -> std::sync::Arc<dyn VcpuKick>;
+
+    /// Give this vCPU a WE program's CPU (ADR-0180 addendum, robustness
+    /// part 2): a CPUID table reporting the instruction sets of the psABI
+    /// levels the host can give (`VmBackend::we_cpu_level`). Returns the
+    /// XCR0 to set once CR4.OSXSAVE is on, or 0 when XSAVE is not given (a
+    /// backend without it: x87 and SSE only, through FXSR).
+    fn enable_we_cpu(&mut self) -> Result<u64, String> { Ok(0) }
+
+    /// Set XCR0, after CR4.OSXSAVE (`enable_we_cpu`'s value).
+    fn set_xcr0(&mut self, _value: u64) -> Result<(), String> { Ok(()) }
 }
 
 // ── VM trait ─────────────────────────────────────────────────────────────────
@@ -216,6 +226,10 @@ pub trait VmBackend: Send + Sync {
     ///
     /// `id` must be unique within the VM for the lifetime of the vCPU.
     fn create_vcpu(&self, id: u64) -> Result<Box<dyn VcpuBackend>, String>;
+
+    /// The highest x86-64 psABI microarchitecture level (1 to 4) a WE
+    /// program's vCPU can be given here; 1 without a way to tell.
+    fn we_cpu_level(&self) -> u8 { 1 }
 }
 
 // ── Mock backend (test-only) ─────────────────────────────────────────────────

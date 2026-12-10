@@ -4,7 +4,8 @@
 //! loader writes (code review 2026-12-08: no target yet). The module is
 //! parsed as `lx_parse` does; its objects are placed where the file asks,
 //! or each in a 64 KB tile when the bytes say so; imports resolve to
-//! made-up thunks. Every write must lie in an object, past no end.
+//! made-up thunks. Every write must lie in an object, past no end. WE
+//! modules too (`parse_we`), whose 64-bit fixups write 8 bytes.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -61,7 +62,15 @@ impl FixupHost for Host {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(module) = lx::LxFile::parse(std::io::Cursor::new(data)) else { return };
+    // A WE file (ADR-0179) parses with its extension and 8-byte fixups;
+    // anything else as LX. Either way every write stays in an object.
+    let module = match lx::LxFile::parse_we(std::io::Cursor::new(data)) {
+        Ok(m) => m,
+        Err(_) => match lx::LxFile::parse(std::io::Cursor::new(data)) {
+            Ok(m) => m,
+            Err(_) => return,
+        },
+    };
     // The last byte picks the placement: where the file asks, or tiles.
     let tiled = data.last().is_some_and(|b| b & 1 == 1);
     let bases: Vec<u32> = module.object_table.iter().enumerate()

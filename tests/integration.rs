@@ -3264,6 +3264,91 @@ void _start(void) {
     assert!(err.contains("--gdb is not available for WE (64-bit) programs yet"), "{err}");
 }
 
+/// A freestanding WE program from `body` (C after the OS/2 declarations,
+/// with `_start`), compiled by GCC and linked by `lx-link --we` in `dir`.
+fn build_we_program(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    build_we_program_with(dir, name, body, &[])
+}
+
+/// [`build_we_program`] with more `lx-link` arguments.
+fn build_we_program_with(dir: &Path, name: &str, body: &str, link_args: &[&str]) -> std::path::PathBuf {
+    let src = dir.join(format!("{name}.c"));
+    std::fs::write(&src, format!(r#"
+typedef unsigned int ULONG;
+ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
+void DosExit(ULONG action, ULONG result);
+static void say(const char *s) {{ ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }}
+{body}
+"#)).expect("write the source");
+    let obj = dir.join(format!("{name}.o"));
+    let out = Command::new("gcc").args(["-m64", "-O1", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+        .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let exe = dir.join(format!("{name}.exe"));
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").args(link_args).arg(&obj).arg("-o").arg(&exe)
+        .output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    exe
+}
+
+/// A WE program declares the x86-64 psABI level it needs (`lx-link
+/// --cpu-level`): one needing x86-64-v3 runs AVX2 code where the host
+/// gives it (WE vCPUs get XSAVE and AVX state), and is refused before it
+/// runs where not; one needing v4 is refused on a host without AVX-512.
+#[test]
+fn we_programs_get_the_cpu_level_they_declare() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let body = "void _start(void) { int x; say(\"go\\n\"); \
+        __asm__ volatile(\"vpxor %%ymm0, %%ymm0, %%ymm0\\n vpcmpeqd %%ymm1, %%ymm1, %%ymm1\\n \
+                          vpsubd %%ymm1, %%ymm0, %%ymm0\\n vmovd %%xmm0, %0\\n vzeroupper\" : \"=r\"(x) :: \"xmm0\", \"xmm1\"); \
+        say(x == 1 ? \"ok avx2\\n\" : \"FAIL avx2\\n\"); DosExit(1, 0); }";
+    let v3 = build_we_program_with(dir.path(), "avx2", body, &["--cpu-level", "3"]);
+    let (out, code) = run_sample_args(v3.to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+    let host_v3 = ["avx2", "bmi1", "bmi2", "fma", "f16c", "lzcnt", "movbe"].iter()
+        .all(|f| std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().split_whitespace().any(|w| w == *f));
+    if out.contains("ok avx2") {
+        assert_eq!(code, 0, "{out}");
+    } else {
+        assert!(!host_v3, "the host has x86-64-v3, but the program did not run:\n{out}");
+        assert!(out.contains("needs x86-64-v3") && code != 0, "refused before it runs:\n{out}");
+    }
+    let avx512 = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().contains(" avx512f");
+    if !avx512 {
+        let v4 = build_we_program_with(dir.path(), "v4", "void _start(void) { say(\"FAIL ran\\n\"); DosExit(1, 0); }", &["--cpu-level", "4"]);
+        let (out, code) = run_sample_args(v4.to_str().unwrap(), &[], 15, &[]);
+        assert!(!out.contains("FAIL ran") && out.contains("needs x86-64-v4") && code != 0, "{out}");
+    }
+}
+
+/// A WE program runs with execute protection (free memory faults when
+/// executed), cannot reach the 16-bit API handlers through the Far16
+/// thunk tile (WE programs get no tile); its own INT 3 and a return to a
+/// non-canonical address end it as traps, with a failing exit code — never
+/// as a quiet exit 0.
+#[test]
+fn we_traps_end_as_traps() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cases = [
+        // Free memory in the program area is not executable (it ran: WE had
+        // no execute protection before 2026-12-10).
+        ("exec", "void _start(void) { say(\"go\\n\"); ((void (*)(void))0xE00010UL)(); say(\"FAIL after\\n\"); DosExit(1, 0); }"),
+        ("tile", "void _start(void) { say(\"go\\n\"); ((void (*)(void))0xF00010UL)(); say(\"FAIL after\\n\"); DosExit(1, 0); }"),
+        ("int3", "void _start(void) { say(\"go\\n\"); __asm__ volatile(\"int3\"); say(\"FAIL after\\n\"); DosExit(1, 0); }"),
+        ("noncanon", "void _start(void) { say(\"go\\n\"); void *f = (void *)DosWrite; \
+            __asm__ volatile(\"movabs $0x8000000000000000, %%rax\\n push %%rax\\n jmp *%0\" :: \"r\"(f) : \"rax\"); \
+            say(\"FAIL after\\n\"); DosExit(1, 0); }"),
+    ];
+    for (name, body) in cases {
+        let exe = build_we_program(dir.path(), name, body);
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(out.contains("go") && !out.contains("FAIL"), "{name}:\n{out}");
+        assert_ne!(code, 0, "{name}: a trap, not a clean exit:\n{out}");
+        assert!(!out.contains("Triple Fault"), "{name}:\n{out}");
+    }
+}
+
 /// lx-link refuses position-independent code with a message that says
 /// how to build instead, and writes no executable.
 #[test]

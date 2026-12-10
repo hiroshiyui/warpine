@@ -132,6 +132,9 @@ mod args {
         /// `--utf8`: the program opts in to codepage 1208 (UTF-8) as its
         /// process codepage (ADR-0184 step 4).
         pub utf8: bool,
+        /// `--cpu-level N`: the x86-64 psABI level a WE program needs
+        /// (1 to 4); Warpine refuses to run it on a CPU below.
+        pub cpu_level: Option<String>,
     }
 
     /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
@@ -161,6 +164,7 @@ mod args {
         let mut repack = None;
         let mut we = false;
         let mut utf8 = false;
+        let mut cpu_level = None;
         let mut i = 1usize;
         while i < raw.len() {
             let arg = &raw[i];
@@ -202,6 +206,10 @@ mod args {
                 we = true;
             } else if arg == "--utf8" {
                 utf8 = true;
+            } else if arg == "--cpu-level" {
+                i += 1;
+                let Some(v) = raw.get(i) else { break };
+                cpu_level = Some(v.clone());
             } else if arg == "--no-debug-file" {
                 no_debug_file = true;
             } else if arg == "--gc-sections" {
@@ -229,7 +237,7 @@ mod args {
         }
         let dll = dll || output.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
         Args { inputs, output, def_file, gc_sections, dll, module_name, exports, init_instance, term_instance,
-               debug_file, no_debug_file, exepack, repack, we, utf8 }
+               debug_file, no_debug_file, exepack, repack, we, utf8, cpu_level }
     }
 }
 
@@ -1290,6 +1298,8 @@ mod lx_writer {
         pub dll: Option<DllSpec>,
         /// A WE (Warpine Executable) program (ADR-0179), from x86-64 objects.
         pub we: bool,
+        /// The x86-64 psABI level a WE program needs (1 to 4; 0: 1).
+        pub cpu_level: u8,
         pub user_modules: std::collections::HashSet<String>,
     }
 
@@ -1503,7 +1513,7 @@ mod lx_writer {
         // A WE file's extension header follows the LX header (ADR-0179).
         let header_kind = HeaderKind::of(dll, state);
         let we_ext = spec.we.then(|| super::we::WeExtension {
-            cpu_level: WE_CPU_LEVEL,
+            cpu_level: if spec.cpu_level == 0 { WE_CPU_LEVEL } else { spec.cpu_level },
             image_base: u64::from(state.code_va),
             stack_reserve: u64::from(header_kind.stack_size),
             stack_commit: u64::from(header_kind.stack_size),
@@ -2106,6 +2116,13 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     // An LX program from i386 objects, a WE one (`--we`, ADR-0179) from
     // x86-64 ones: never a mix.
     spec.we = parsed.we;
+    if let Some(level) = &parsed.cpu_level {
+        if !parsed.we { return Err("--cpu-level is for WE programs (--we)".into()); }
+        spec.cpu_level = match level.parse::<u8>() {
+            Ok(n @ 1..=4) => n,
+            _ => return Err(format!("--cpu-level takes 1 to 4 (x86-64-v1 … v4), not {level:?}")),
+        };
+    }
     let wanted = if parsed.we { elf_reader::Machine::X86_64 } else { elf_reader::Machine::I386 };
     if let Some(o) = objects.iter().find(|o| o.machine != elf_reader::Machine::Any && o.machine != wanted) {
         return Err(if parsed.we {

@@ -530,9 +530,11 @@ fn main() {
         }
     };
 
-    // Execute protection (ADR-0131): on for 32-bit programs unless
-    // WARPINE_NX=off; 16-bit programs' code is guarded by its segments.
-    let nx = format == ExeFormat::LX && loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref());
+    // Execute protection (ADR-0131): on for 32-bit and WE programs; 16-bit
+    // programs' code is guarded by its segments. `WARPINE_NX=off` turns it
+    // off for 32-bit programs only: a WE program always has it (long mode
+    // has no segments to fall back on).
+    let nx = nx_for(&format);
     loader::paging::set_nx_enforced(nx);
     match format {
         ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
@@ -546,6 +548,18 @@ fn main() {
             }
             run_lx(file_path, None, &remaining_args[1..], true)
         }
+    }
+}
+
+/// Whether a program of `format` runs with execute protection (ADR-0131):
+/// a WE program always (a fix of 2026-12-10: it ran without, so every
+/// present page was executable), a 32-bit one unless `WARPINE_NX=off`, a
+/// 16-bit one never.
+fn nx_for(format: &ExeFormat) -> bool {
+    match format {
+        ExeFormat::WE => true,
+        ExeFormat::LX => loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()),
+        ExeFormat::NE => false,
     }
 }
 
@@ -994,8 +1008,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)
         .unwrap_or_else(|e| fail(format!("{program}: {e}")));
     let format = format_of(&image).unwrap_or_else(|e| fail(format!("{program}: {e}")));
-    // Execute protection as for a program outside a package: 32-bit only.
-    let nx = format == ExeFormat::LX && loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref());
+    // Execute protection as for a program outside a package.
+    let nx = nx_for(&format);
     loader::paging::set_nx_enforced(nx);
 
     join_thread_session(&loader);

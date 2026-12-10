@@ -149,8 +149,11 @@ impl super::Loader {
         self.setup_idt();
         // Far16 calls into 16-bit APIs land in the 16-bit thunk tile
         // (ADR-0134 addendum), unless the program's objects are there.
+        // A WE program runs no 16-bit code: it gets no tile, so no 64-bit
+        // code reaches the 16-bit API handlers (they read a 16-bit stack and
+        // return to a selector the caller chose).
         let objects: Vec<(u32, u32)> = lx_file.object_table.iter().map(|o| (o.base_address, o.size)).collect();
-        self.setup_far16_tile(&objects);
+        if lx_file.we.is_none() { self.setup_far16_tile(&objects); }
         // Other Warpine processes may send signal exceptions (signals.rs).
         self.listen_for_signals();
         (entry_eip, entry_esp, tib_base)
@@ -187,7 +190,11 @@ impl super::Loader {
         let env_addr = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(ENV_ADDR);
         let sp = regs.rsp as u32;
         for (slot, value) in exe_entry_stack(env_addr, cmdline_addr).into_iter().enumerate() {
-            self.guest_write::<u32>(sp.wrapping_add((slot as u32).wrapping_mul(4)), value).expect("create_initial_vcpu: stack write OOB");
+            if self.guest_write::<u32>(sp.wrapping_add((slot as u32).wrapping_mul(4)), value).is_none() {
+                // A stack object the program may not write (read-only).
+                tracing::error!("the program's stack cannot be written: the program cannot start");
+                std::process::exit(1);
+            }
         }
         // DLLs the program imports initialize first: the program starts in
         // WARPINE.6, which calls their _DLL_InitTerm and "returns" to the
@@ -1168,6 +1175,7 @@ impl super::Loader {
                     // code reaches the tile's thunks otherwise (a 32-bit DLL
                     // returning to 16-bit code, ADR-0138).
                     if flat_rip >= NE_THUNK_BASE as u64 && flat_rip < (NE_THUNK_BASE + TILE_SIZE) as u64
+                        && !self.is_we()
                         && !(self.shared.far16_tile_declined.load(Ordering::Relaxed)
                              && vcpu.get_sregs().is_ok_and(|s| s.cs.db != 0)) {
                         let ordinal = (flat_rip - NE_THUNK_BASE as u64) as u16;
@@ -1866,6 +1874,16 @@ impl super::Loader {
                             &*vcpu, vcpu_id, CrashContext::UnexpectedBreakpoint,
                         );
                         self.dump_crash_report(&report);
+                        // A WE program's own INT 3 (or a jump into a tile it
+                        // has not): a trap, as any exception of it, with its
+                        // exit list and a failing exit code.
+                        if self.is_we() {
+                            match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                                    &mut callback_stack, TC_TRAP) {
+                                Some(end) => return end,
+                                None => continue,
+                            }
+                        }
                         self.shared.exit_requested.store(true, Ordering::Relaxed);
                         return ThreadEnd::Process;
                     }
