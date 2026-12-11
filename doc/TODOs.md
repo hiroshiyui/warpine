@@ -124,7 +124,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
-  - [ ] `PMERR_CANNOT_SET_FOCUS`.
+  - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
   - [ ] `MSGF_TRACK` and `HK_INPUT` in modal loops.
   - [ ] Journal and other hook types (stored, never called); hooks across processes.
@@ -133,7 +133,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Windows and colours**
   - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
   - [ ] Direct messages to subclassed controls passing their subclass.
-  - [ ] `WM_SETFOCUS` sent, not posted.
+  - [ ] `WM_SETFOCUS` sent to another thread's windows (`WinSetFocus` sends it to the calling thread's, posts it to others'), and sent by focus changes Warpine makes itself (clicks, dialogs, Tab), which still post it.
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
   - [ ] Title and menu bars, and pop-up menus' rows, growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' and rows' heights).

@@ -61,6 +61,17 @@ pub struct OS2Message {
     pub wide: Option<[u64; 2]>,
 }
 
+/// A `WM_SETFOCUS` a focus change owes window `hwnd` (procedure `pfn`):
+/// `other` the window that gained or lost the focus, `gained` whether
+/// `hwnd` gained it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusNote {
+    pub hwnd: u32,
+    pub pfn: u32,
+    pub other: u32,
+    pub gained: bool,
+}
+
 #[allow(non_camel_case_types)]
 pub struct PM_MsgQueue {
     /// Posted messages: added through [`PM_MsgQueue::post`], which keeps
@@ -1879,25 +1890,35 @@ impl WindowManager {
     /// control that lost it and the one that gained it. Returns the
     /// previous focus window.
     pub fn set_focus(&mut self, hwnd: u32) -> u32 {
+        let (old, notes) = self.change_focus(hwnd);
+        for n in notes {
+            self.post_msg(n.hwnd, super::constants::WM_SETFOCUS, n.other, n.gained as u32);
+        }
+        old
+    }
+
+    /// [`Self::set_focus`] without telling the windows with a procedure of
+    /// their own: the `WM_SETFOCUS` each is owed (mp1 = the other window,
+    /// mp2 = gained), the loser first, for the caller to send or post.
+    /// Returns the previous focus window too.
+    pub fn change_focus(&mut self, hwnd: u32) -> (u32, Vec<FocusNote>) {
         let hwnd = self.focus_window_for(hwnd);
         let old = std::mem::replace(&mut self.focus_hwnd, hwnd);
         // A control taking the focus shows its caret at once.
         if let Some(w) = self.windows.get_mut(&hwnd) {
             w.caret_off = false;
         }
+        let mut notes = Vec::new();
         if old != hwnd {
             self.notify_focus(old, false);
             self.notify_focus(hwnd, true);
-            // Windows with a procedure of their own hear of it: WM_SETFOCUS
-            // (mp1 = the other window, mp2 = gained), the loser first.
-            // (PM sends it; Warpine posts it.)
             for (h, other, gained) in [(old, hwnd, false), (hwnd, old, true)] {
-                if self.windows.get(&h).is_some_and(|w| w.pfn_wp != 0) {
-                    self.post_msg(h, super::constants::WM_SETFOCUS, other, gained as u32);
+                if let Some(w) = self.windows.get(&h).filter(|w| w.pfn_wp != 0) {
+                    notes.push(FocusNote { hwnd: h, pfn: w.pfn_wp, other, gained });
                 }
             }
         }
-        old
+        (old, notes)
     }
 
     /// One step of the caret blink: post `WM_TIMER(TID_CURSOR)` to the focus

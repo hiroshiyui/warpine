@@ -1050,10 +1050,8 @@ impl super::Loader {
                 let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
                 let exists = hwnd == 0
                     || self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some();
-                if exists {
-                    self.set_focus_window(hwnd);
-                }
-                ApiResult::Normal(exists as u32)
+                if !exists { return ApiResult::Normal(0); }
+                self.set_focus_sending(vcpu_id, hwnd)
             }
             817 => {
                 // WinQueryFocus(HWND hwndDesktop) -> HWND
@@ -2698,6 +2696,7 @@ mod tests {
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::mutex_ext::MutexExt;
     use std::sync::atomic::Ordering;
+    use super::super::pm_hook::CallStep;
 
     /// WinFillRect on a memory presentation space fills the bitmap selected
     /// into it (it used to look for the PS's window and draw nothing).
@@ -4260,11 +4259,23 @@ mod tests {
         let mut vcpu = MockVcpu::new();
         let esp: u32 = 0x1000;
         vcpu.regs.rsp = esp as u64;
+        // WM_SETFOCUS sent to the calling thread's windows with a procedure
+        // of their own, as the chain's calls (PM sends it).
+        let sent = std::cell::RefCell::new(Vec::new());
         let mut call = |ordinal: u32, args: &[u32]| {
             write_stack(&loader, esp, args);
             match loader.handle_pmwin_call(&mut vcpu, 0, ordinal) {
                 ApiResult::Normal(v) => v,
-                _ => panic!("expected a plain return value"),
+                ApiResult::CallChain(c) => {
+                    for step in &c.steps {
+                        let CallStep::Guest { args, .. } = step else { panic!("{step:?}") };
+                        assert_eq!(args[1], super::super::constants::WM_SETFOCUS);
+                        sent.borrow_mut().push((args[0], args[2], args[3]));
+                    }
+                    assert_eq!(c.then, super::super::pm_hook::ChainThen::Return(1));
+                    1
+                }
+                _ => panic!("expected a plain return value or WM_SETFOCUS sends"),
             }
         };
         const HWND_DESKTOP: u32 = 1;
@@ -4274,9 +4285,13 @@ mod tests {
         assert_eq!(loader.shared.window_mgr.lock_or_recover().key_target(), entry);
         assert_eq!(call(860, &[HWND_DESKTOP, 0xDEAD]), 0, "unknown window");
         assert_eq!(call(817, &[HWND_DESKTOP]), entry, "focus unchanged");
+        sent.borrow_mut().clear();
         assert_eq!(call(860, &[HWND_DESKTOP, client]), 1);
+        assert_eq!(sent.borrow().as_slice(), &[(client, entry, 1)], "the client told it gained the focus from the entry field");
         assert_eq!(call(817, &[HWND_DESKTOP]), client);
+        sent.borrow_mut().clear();
         assert_eq!(call(860, &[HWND_DESKTOP, entry]), 1);
+        assert_eq!(sent.borrow().as_slice(), &[(client, entry, 0)], "and that it lost it");
         assert_eq!(call(860, &[HWND_DESKTOP, 0]), 1, "NULLHANDLE clears the focus");
         assert_eq!(call(817, &[HWND_DESKTOP]), client);
         // A desktop window as the new focus: no window gets it.

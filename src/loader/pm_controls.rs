@@ -460,6 +460,34 @@ impl Loader {
     /// Make `hwnd` the focus window (0 = none), notify the owners of the
     /// controls that lost and gained it and repaint them. Returns the
     /// previous focus window.
+    /// `WinSetFocus` on thread `tid`: the focus moves to `hwnd`, and
+    /// `WM_SETFOCUS` is sent (the loser first) to the windows of the
+    /// calling thread's queue with a procedure of their own, before the
+    /// call returns TRUE, as PM sends it; other threads' windows have it
+    /// posted (Warpine's: no send across threads here).
+    pub(crate) fn set_focus_sending(&self, tid: u32, hwnd: u32) -> ApiResult {
+        let (old, notes, own) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let (old, notes) = wm.change_focus(hwnd);
+            (old, notes, wm.thread_queue(tid))
+        };
+        if old != hwnd {
+            self.repaint_control(old);
+            self.repaint_control(hwnd);
+        }
+        let mut steps = Vec::new();
+        for n in notes {
+            let mine = own.is_some() && self.shared.window_mgr.lock_or_recover().find_hmq_for_hwnd(n.hwnd) == own;
+            if mine {
+                steps.push(super::pm_hook::CallStep::send(n.pfn, n.hwnd, WM_SETFOCUS, n.other, n.gained as u32));
+            } else {
+                self.shared.window_mgr.lock_or_recover().post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32);
+            }
+        }
+        if steps.is_empty() { return ApiResult::Normal(1); }
+        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(1)))
+    }
+
     pub(crate) fn set_focus_window(&self, hwnd: u32) -> u32 {
         let old = self.shared.window_mgr.lock_or_recover().set_focus(hwnd);
         if old != hwnd {
