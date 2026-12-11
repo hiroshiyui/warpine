@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.35] - 2026-12-12
+
 ### Added
 
 - **`ci/check_desktop.sh wps-taskbar`** (ADR-0192): the shell as the session's desktop on the real display, open and confined, with a program maximized under the Task Bar, Ctrl+Esc showing the bar's Window List, and Shut down from the bar's Warpine menu; it checks the desktop's dumps (the bar across the top, the maximized frame below it, the Window List over the bar) and keeps the menu's and the box's pictures. Passed on Wayland with PipeWire on 2026-12-12.
