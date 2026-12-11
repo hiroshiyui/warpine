@@ -72,7 +72,7 @@ The user chose that route, and chose to keep the name WE. "LX64" was considered 
 - **The stub:** 0x80 bytes, a DOS program printing "This program requires Warpine." and ending with code 1; so the WE header is at 0x80, where LX's is at 0x40.
 - **The extension** lies right after the 0xC4-byte header; the object table follows it.
 - **The LX header's CPU and OS types are 0** in a WE file: its CPU level is in the extension, and it is no OS/2 module.
-- **The unwind object:** `lx-link` still writes `.eh_frame` into the data object, between `__EH_FRAME_BEGIN__` and `__EH_FRAME_END__` as for 32-bit programs, and names no unwind object (0). The object of its own comes with WE's exceptions (ADR-0109 addendum).
+- **The unwind object:** `lx-link` still writes `.eh_frame` into the data object, between `__EH_FRAME_BEGIN__` and `__EH_FRAME_END__` as for 32-bit programs, and names no unwind object (0). The object of its own comes with WE's exceptions (ADR-0109 addendum). (Done since: the addendum of 2026-12-11 below.)
 - **The CPU level** `lx-link` writes is 1 (`x86-64-v1`, GCC's and clang's default).
 - **Images below 2 GB in practice:** `R_X86_64_32S` sign-extends, so the program area's 16 MB is well within it.
 
@@ -88,3 +88,12 @@ The user chose that route, and chose to keep the name WE. "LX64" was considered 
 - the WE header and extension parsed and refused when malformed (a fuzz target beside `lx_fixup`);
 - `lx-link --we`'s relocations;
 - `we_hello` built by GCC, clang and Rust.
+
+## Addendum (2026-12-11): the unwind object
+
+Decision 6's unwind object is built:
+
+- **`lx-link --we`** puts the pruned `.eh_frame` (with its zero terminator) in an object of its own, object 4 after the stack (resources move to 5), read-only and not executable, placed between the data object and the stack; the extension's `unwind_object` names it, and `__EH_FRAME_BEGIN__` / `__EH_FRAME_END__` bound it, so the SDK's unwinder finds the tables as for 32-bit programs. Its references to the code (PC-relative) and to the LSDAs in the data are fixups, as any other object's. A program without unwind tables has no such object (`unwind_object` 0). 32-bit LX programs keep `.eh_frame` in their data object.
+- **Warpine** refuses a WE file whose unwind object is writable or executable (`lx.rs`); the loader maps the object read-only and not executable as any object without those flags (ADR-0131), so the tables an unwinder trusts cannot be changed by the program.
+
+Tests: `a_we_programs_unwind_tables_are_an_object_of_their_own` (lx_link), `a_we_unwind_object_is_read_only` (`lx.rs`); every WE sample now carries one.

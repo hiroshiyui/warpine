@@ -1143,6 +1143,11 @@ mod linker_state {
         /// none): `STACK_SIZE` unless `--stack` names another
         /// (`with_stack`).
         pub stack_size: u32,
+        /// A WE program's unwind tables in an object of their own
+        /// (`UNWIND_OBJECT`, read-only; ADR-0179 decision 6), at
+        /// `unwind_va` between the data and the stack; empty otherwise.
+        pub unwind: Vec<u8>,
+        pub unwind_va: u32,
         /// Address of each linked section: `[object][section]`.
         pub section_va: Vec<Vec<Option<u32>>>,
         /// Global symbol → address.
@@ -1168,27 +1173,39 @@ mod linker_state {
         (ArrayKind::Fini, "__fini_array_start", "__fini_array_end"),
     ];
 
+    /// The object number of a WE program's unwind tables: after the stack,
+    /// before the resources.
+    pub const UNWIND_OBJECT: u8 = 4;
+
     impl LinkerState {
         /// Lay out the sections `live` marks (`[object][section]`; all of
         /// them with `None`).
         /// A program: the entry point is `_start` (or `main`) and must exist.
         pub fn build(objects: &[ElfObject], live: Option<&[Vec<bool>]>) -> Result<Self, Box<dyn super::Error>> {
-            Self::build_as(objects, live, false)
+            Self::build_as(objects, live, false, false)
+        }
+
+        /// A WE program (ADR-0179 decision 6): as `build`, its unwind
+        /// tables in a read-only object of their own (`unwind`).
+        pub fn build_we(objects: &[ElfObject], live: Option<&[Vec<bool>]>) -> Result<Self, Box<dyn super::Error>> {
+            Self::build_as(objects, live, false, true)
         }
 
         /// A DLL (ADR-0101): the entry point is `_DLL_InitTerm` when the
         /// objects define it; there is no stack object.
         pub fn build_dll(objects: &[ElfObject], live: Option<&[Vec<bool>]>) -> Result<Self, Box<dyn super::Error>> {
-            Self::build_as(objects, live, true)
+            Self::build_as(objects, live, true, false)
         }
 
-        fn build_as(objects: &[ElfObject], live: Option<&[Vec<bool>]>, dll: bool) -> Result<Self, Box<dyn super::Error>> {
+        fn build_as(objects: &[ElfObject], live: Option<&[Vec<bool>]>, dll: bool, own_unwind: bool) -> Result<Self, Box<dyn super::Error>> {
             let is_live = |oi: usize, si: usize| live.is_none_or(|l| l[oi][si]);
             // Offsets within their object first, addresses once sizes are known.
             let mut code_off: Vec<Vec<Option<u64>>> = objects.iter().map(|o| vec![None; o.sections.len()]).collect();
             let mut data_off = code_off.clone();
+            let mut unwind_off = code_off.clone();
             let mut code: Vec<u8> = Vec::new();
             let mut data: Vec<u8> = Vec::new();
+            let mut unwind: Vec<u8> = Vec::new();
             let place = |buf: &mut Vec<u8>, bytes: &[u8], align: u64| -> u64 {
                 let at = align_up(buf.len() as u64, align);
                 buf.resize(at as usize, 0);
@@ -1205,16 +1222,32 @@ mod linker_state {
                     if s.class == SecClass::Data && is_live(oi, si) { data_off[oi][si] = Some(place(&mut data, &s.data, s.align)); }
                 }
             }
-            // The unwind tables, together, then a zero terminator.
-            let eh_start = align_up(data.len() as u64, 4);
-            data.resize(eh_start as usize, 0);
-            for (oi, o) in objects.iter().enumerate() {
-                for (si, s) in o.sections.iter().enumerate() {
-                    if s.class == SecClass::EhFrame && is_live(oi, si) { data_off[oi][si] = Some(place(&mut data, &s.data, 4)); }
+            // The unwind tables, together, then a zero terminator: in the
+            // data object, or (a WE program) in an object of their own.
+            let has_eh = objects.iter().enumerate()
+                .any(|(oi, o)| o.sections.iter().enumerate().any(|(si, s)| s.class == SecClass::EhFrame && is_live(oi, si)));
+            let own_unwind = own_unwind && has_eh;
+            let (eh_start, eh_end) = if own_unwind {
+                for (oi, o) in objects.iter().enumerate() {
+                    for (si, s) in o.sections.iter().enumerate() {
+                        if s.class == SecClass::EhFrame && is_live(oi, si) { unwind_off[oi][si] = Some(place(&mut unwind, &s.data, 4)); }
+                    }
                 }
-            }
-            let eh_end = data.len() as u64;
-            if eh_end > eh_start { data.extend_from_slice(&[0; 4]); }
+                let end = unwind.len() as u64;
+                unwind.extend_from_slice(&[0; 4]);
+                (0, end)
+            } else {
+                let eh_start = align_up(data.len() as u64, 4);
+                data.resize(eh_start as usize, 0);
+                for (oi, o) in objects.iter().enumerate() {
+                    for (si, s) in o.sections.iter().enumerate() {
+                        if s.class == SecClass::EhFrame && is_live(oi, si) { data_off[oi][si] = Some(place(&mut data, &s.data, 4)); }
+                    }
+                }
+                let eh_end = data.len() as u64;
+                if eh_end > eh_start { data.extend_from_slice(&[0; 4]); }
+                (eh_start, eh_end)
+            };
             let mut array_bounds: Vec<(u64, u64)> = Vec::new();
             for (kind, _, _) in ARRAYS {
                 let start = align_up(data.len() as u64, 4);
@@ -1258,13 +1291,19 @@ mod linker_state {
             // The layout, inside the program area.
             let code_va = u64::from(CODE_OBJECT_BASE);
             let data_va = align_up(code_va + (code.len() as u64).max(1), u64::from(OBJECT_ALIGN));
-            let stack_va = align_up(data_va + bss_end.max(1), u64::from(OBJECT_ALIGN));
+            let after_data = align_up(data_va + bss_end.max(1), u64::from(OBJECT_ALIGN));
+            let (unwind_va, stack_va) = if own_unwind {
+                (after_data, align_up(after_data + unwind.len() as u64, u64::from(OBJECT_ALIGN)))
+            } else {
+                (0, after_data)
+            };
             if stack_va + u64::from(STACK_SIZE) > u64::from(PROGRAM_AREA_END) {
                 return Err(format!("the program ({} bytes of code, {bss_end} of data) does not fit below {PROGRAM_AREA_END:#x}",
                                    code.len()).into());
             }
-            let section_va: Vec<Vec<Option<u32>>> = code_off.iter().zip(&data_off).map(|(c, d)| {
-                c.iter().zip(d).map(|(c, d)| c.map(|o| (code_va + o) as u32).or(d.map(|o| (data_va + o) as u32))).collect()
+            let section_va: Vec<Vec<Option<u32>>> = code_off.iter().zip(&data_off).zip(&unwind_off).map(|((c, d), u)| {
+                c.iter().zip(d).zip(u).map(|((c, d), u)| c.map(|o| (code_va + o) as u32).or(d.map(|o| (data_va + o) as u32))
+                    .or(u.map(|o| (unwind_va + o) as u32))).collect()
             }).collect();
 
             // Global symbols: a strong definition wins over a weak one; two
@@ -1300,8 +1339,9 @@ mod linker_state {
                 symbol_table.entry(start_name.to_string()).or_insert((data_va + start) as u32);
                 symbol_table.entry(end_name.to_string()).or_insert((data_va + end) as u32);
             }
-            symbol_table.entry(EH_FRAME_BEGIN.to_string()).or_insert((data_va + eh_start) as u32);
-            symbol_table.entry(EH_FRAME_END.to_string()).or_insert((data_va + eh_end) as u32);
+            let eh_base = if own_unwind { unwind_va } else { data_va };
+            symbol_table.entry(EH_FRAME_BEGIN.to_string()).or_insert((eh_base + eh_start) as u32);
+            symbol_table.entry(EH_FRAME_END.to_string()).or_insert((eh_base + eh_end) as u32);
 
             let entry_va = if dll {
                 symbol_table.get(DLL_ENTRY).copied()
@@ -1315,6 +1355,7 @@ mod linker_state {
                 code, data, bss_size,
                 code_va: code_va as u32, data_va: data_va as u32, stack_va: stack_va as u32,
                 stack_size: if dll { 0 } else { STACK_SIZE },
+                unwind, unwind_va: unwind_va as u32,
                 section_va, symbol_table, entry_va,
             })
         }
@@ -1329,9 +1370,11 @@ mod linker_state {
             Ok(self)
         }
 
-        /// The object (1 code, 2 data, 3 stack) holding `va`, and its base.
+        /// The object (1 code, 2 data, 3 stack, `UNWIND_OBJECT` the unwind
+        /// tables) holding `va`, and its base.
         pub fn object_of(&self, va: u32) -> (u8, u32) {
             if va >= self.stack_va { (3, self.stack_va) }
+            else if !self.unwind.is_empty() && va >= self.unwind_va { (UNWIND_OBJECT, self.unwind_va) }
             else if va >= self.data_va { (2, self.data_va) }
             else { (1, self.code_va) }
         }
@@ -1348,7 +1391,7 @@ mod lx_writer {
     use std::collections::HashMap;
 
     use super::elf_reader::{ElfObject, RelocKind, RelocTarget};
-    use super::linker_state::{page_count, LinkerState};
+    use super::linker_state::{page_count, LinkerState, UNWIND_OBJECT};
     use super::res_reader::ResEntry;
     use super::{
         resolve_import, LX_HEADER_OFFSET, LX_HEADER_SIZE, WE_HEADER_OFFSET,
@@ -1464,27 +1507,30 @@ mod lx_writer {
         let dll = spec.dll.as_ref();
         let mut code_data = state.code.clone();
         let mut data_data = state.data.clone();
+        let mut unwind_data = state.unwind.clone();
+        let has_unwind = !unwind_data.is_empty();
+        let unwind_pages = page_count(unwind_data.len() as u64);
 
         let code_pages = page_count(code_data.len() as u64);
         let data_pages = page_count(data_data.len() as u64 + u64::from(state.bss_size));
         // A DLL runs on its caller's stack: no stack object.
         let stack_pages = if dll.is_some() { 0 } else { (state.stack_size / PAGE_SIZE) as usize };
-        let resource_object_num: u16 = if dll.is_some() { 3 } else { 4 };
+        let resource_object_num: u16 = if dll.is_some() { 3 } else if has_unwind { 5 } else { 4 };
         let (res_blob, res_table) = resource_object(resources, resource_object_num)?;
         let res_pages = page_count(res_blob.len() as u64);
-        let total_pages = code_pages + data_pages + stack_pages + res_pages;
+        let total_pages = code_pages + data_pages + stack_pages + unwind_pages + res_pages;
 
         let mut module_map: HashMap<String, u8> = HashMap::new();
         let mut imported_modules: Vec<String> = Vec::new();
         let mut code_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); code_pages];
         let mut data_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); data_pages];
+        let mut unwind_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); unwind_pages];
         let mut undefined: Vec<String> = Vec::new();
 
         for (obj_idx, obj) in objects.iter().enumerate() {
             for (sec_idx, sec) in obj.sections.iter().enumerate() {
                 let Some(section_va) = state.section_va[obj_idx][sec_idx] else { continue };
-                let (_, obj_base) = state.object_of(section_va);
-                let is_code = section_va < state.data_va;
+                let (section_object, obj_base) = state.object_of(section_va);
                 for reloc in &sec.relocs {
                     // A relocation's offset is the object file's: checked,
                     // never wrapped (code review 2026-12-03).
@@ -1510,7 +1556,7 @@ mod lx_writer {
                         RelocKind::Abs64 => u64::from(value).to_le_bytes().to_vec(),
                         _ => value.to_le_bytes().to_vec(),
                     };
-                    let buf = if is_code { &mut code_data } else { &mut data_data };
+                    let buf = match section_object { 1 => &mut code_data, UNWIND_OBJECT => &mut unwind_data, _ => &mut data_data };
                     let Some(slot) = buf_off.checked_add(bytes.len()).and_then(|end| buf.get_mut(buf_off..end)) else {
                         return Err(outside());
                     };
@@ -1543,7 +1589,7 @@ mod lx_writer {
                         (_, Resolved::Value(_)) => continue,
                     };
                     let page = (source_va - obj_base) / PAGE_SIZE;
-                    let fixups = if is_code { &mut code_fixups } else { &mut data_fixups };
+                    let fixups = match section_object { 1 => &mut code_fixups, UNWIND_OBJECT => &mut unwind_fixups, _ => &mut data_fixups };
                     if let Some(list) = fixups.get_mut(page as usize) {
                         list.push(LxFixup {
                             source_type,
@@ -1570,8 +1616,15 @@ mod lx_writer {
             fixup_page_table[code_pages + pi] = fixup_records.len() as u32;
             for fx in &data_fixups[pi] { encode_fixup(&mut fixup_records, fx); }
         }
-        for pi in 0..stack_pages + res_pages {
+        for pi in 0..stack_pages {
             fixup_page_table[code_pages + data_pages + pi] = fixup_records.len() as u32;
+        }
+        for pi in 0..unwind_pages {
+            fixup_page_table[code_pages + data_pages + stack_pages + pi] = fixup_records.len() as u32;
+            for fx in &unwind_fixups[pi] { encode_fixup(&mut fixup_records, fx); }
+        }
+        for pi in 0..res_pages {
+            fixup_page_table[code_pages + data_pages + stack_pages + unwind_pages + pi] = fixup_records.len() as u32;
         }
         fixup_page_table[total_pages] = fixup_records.len() as u32;
 
@@ -1589,7 +1642,7 @@ mod lx_writer {
         };
 
         // ── Compute table offsets (all relative to LX header start, 0x40) ─────
-        let num_objects: u32 = 2 + u32::from(dll.is_none()) + u32::from(!resources.is_empty());
+        let num_objects: u32 = 2 + u32::from(dll.is_none()) + u32::from(has_unwind) + u32::from(!resources.is_empty());
         // A WE file's extension header follows the LX header (ADR-0179).
         let header_kind = HeaderKind::of(dll, state);
         let we_ext = spec.we.then(|| super::we::WeExtension {
@@ -1597,9 +1650,9 @@ mod lx_writer {
             image_base: u64::from(state.code_va),
             stack_reserve: u64::from(header_kind.stack_size),
             stack_commit: u64::from(if spec.stack_commit == 0 { header_kind.stack_size } else { spec.stack_commit }),
-            // `.eh_frame` stays in the data object until WE's exceptions
-            // (ADR-0109 addendum) give it an object of its own.
-            unwind_object: 0,
+            // `.eh_frame` in a read-only object of its own (ADR-0179
+            // decision 6), when the program has any.
+            unwind_object: if has_unwind { u32::from(UNWIND_OBJECT) } else { 0 },
         });
         let header_offset = if spec.we { WE_HEADER_OFFSET } else { LX_HEADER_OFFSET };
         let obj_table_off: u32 = LX_HEADER_SIZE + if spec.we { super::we::WE_EXTENSION_SIZE } else { 0 };
@@ -1669,11 +1722,18 @@ mod lx_writer {
                 code_pages as u32 + data_pages as u32 + 1, state.stack_size / PAGE_SIZE,
             ));
         }
+        if has_unwind {
+            // Read-only, not executable: the unwind tables.
+            out.extend_from_slice(&encode_object_entry(
+                unwind_data.len() as u32, state.unwind_va, OBJ_READ | OBJ_BIG | OBJ_USE32,
+                (code_pages + data_pages + stack_pages) as u32 + 1, unwind_pages as u32,
+            ));
+        }
         if !resources.is_empty() {
             // The loader places resource objects itself: base 0.
             out.extend_from_slice(&encode_object_entry(
                 res_blob.len() as u32, 0, OBJ_READ | OBJ_RESOURCE,
-                (code_pages + data_pages + stack_pages) as u32 + 1, res_pages as u32,
+                (code_pages + data_pages + stack_pages + unwind_pages) as u32 + 1, res_pages as u32,
             ));
         }
 
@@ -1681,7 +1741,7 @@ mod lx_writer {
         // initialised bytes (zeros, the stack) have none.
         let mut file_off: u32 = 0;
         for (pages, len) in [(code_pages, code_data.len()), (data_pages, data_data.len()), (stack_pages, 0),
-                             (res_pages, res_blob.len())] {
+                             (unwind_pages, unwind_data.len()), (res_pages, res_blob.len())] {
             for pi in 0..pages {
                 let psize = len.saturating_sub(pi * PAGE_SIZE as usize).min(PAGE_SIZE as usize) as u16;
                 out.extend_from_slice(&file_off.to_le_bytes());
@@ -1708,6 +1768,7 @@ mod lx_writer {
         // 12. Data pages: the initialised bytes, page after page.
         out.extend_from_slice(&code_data);
         out.extend_from_slice(&data_data);
+        out.extend_from_slice(&unwind_data);
         out.extend_from_slice(&res_blob);
         Ok(out)
     }
@@ -2260,7 +2321,11 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     let built = if spec.dll.is_some() {
         linker_state::LinkerState::build_dll(&objects, live.as_deref())
     } else {
-        linker_state::LinkerState::build(&objects, live.as_deref())
+        if spec.we {
+            linker_state::LinkerState::build_we(&objects, live.as_deref())
+        } else {
+            linker_state::LinkerState::build(&objects, live.as_deref())
+        }
     };
     let mut state = built.map_err(|e| e.to_string())?;
     if let Some(size) = stack { state = state.with_stack(size)?; }
@@ -2590,6 +2655,7 @@ VIOCALLS.19   VioWrtTTY\n";
             code: lx[data_pages..data_pages + code_len].to_vec(),
             data: lx[data_pages + code_len..data_pages + code_len + state.data.len()].to_vec(),
             bss_size: state.bss_size, code_va: state.code_va, data_va: state.data_va, stack_va: state.stack_va, stack_size: state.stack_size,
+            unwind: state.unwind.clone(), unwind_va: state.unwind_va,
             section_va: state.section_va.clone(), symbol_table: state.symbol_table.clone(), entry_va: state.entry_va,
         }
     }
@@ -3018,6 +3084,42 @@ VIOCALLS.19   VioWrtTTY\n";
             symbols: vec![sym("_start", 0, 0), sym("unused", 1, 0)],
             ..Default::default()
         }
+    }
+
+    /// A WE program's unwind tables (ADR-0179 decision 6) are object 4,
+    /// read-only and not executable, between the data and the stack, named
+    /// by the extension's `unwind_object`; `__EH_FRAME_BEGIN__` points at
+    /// it, and its references to the code and the data are fixups.
+    #[test]
+    fn a_we_programs_unwind_tables_are_an_object_of_their_own() {
+        let mut o = eh_object();
+        o.machine = elf_reader::Machine::X86_64;
+        let objects = [o];
+        let state = LinkerState::build_we(&objects, None).unwrap();
+        assert!(!state.unwind.is_empty() && state.unwind_va > state.data_va && state.unwind_va < state.stack_va);
+        assert_eq!(state.symbol_table["__EH_FRAME_BEGIN__"], state.unwind_va);
+        assert_eq!(state.object_of(state.unwind_va), (4, state.unwind_va));
+        assert_eq!(state.object_of(state.data_va), (2, state.data_va));
+        let spec = lx_writer::Spec { we: true, ..Default::default() };
+        let lx = lx_writer::write_lx(&objects, &state, &HashMap::new(), &[], &spec).expect("write");
+        let hdr = WE_HEADER_OFFSET as usize;
+        let u32_at = |o: usize| u32::from_le_bytes(lx[o..o + 4].try_into().unwrap());
+        assert_eq!(u32_at(hdr + 0x44), 4, "code, data, stack, unwind");
+        let ext = we::WeExtension::read(&mut std::io::Cursor::new(&lx), (hdr as u32 + LX_HEADER_SIZE) as u64, 4).expect("valid");
+        assert_eq!(ext.unwind_object, 4);
+        let obj4 = hdr + u32_at(hdr + 0x40) as usize + 3 * 24;
+        assert_eq!(u32_at(obj4 + 4), state.unwind_va);
+        assert_eq!(u32_at(obj4 + 8) & 0x0006, 0, "neither writable nor executable");
+        // The FDE's references to .text.a (PC-relative) and to the LSDA
+        // (absolute): fixups on the unwind object's page.
+        let pages_before = (u32_at(obj4 + 12) - 1) as usize;
+        let fixup_pages = hdr + u32_at(hdr + 0x68) as usize;
+        let (from, to) = (u32_at(fixup_pages + 4 * pages_before), u32_at(fixup_pages + 4 * (pages_before + 1)));
+        assert!(to > from, "the unwind page has its fixups");
+        // A program without unwind tables has no such object.
+        let mut plain = start_object(vec![]);
+        plain.machine = elf_reader::Machine::X86_64;
+        assert!(LinkerState::build_we(&[plain], None).unwrap().unwind.is_empty());
     }
 
     /// A kept function's FDE keeps its LSDA alive; the FDE of a dropped

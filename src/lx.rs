@@ -151,6 +151,18 @@ impl LxFile {
             object_table.push(ObjectTableEntry::read(&mut reader)?);
         }
 
+        // A WE program's unwind object (ADR-0179 decision 6): read-only
+        // and not executable, so the tables an unwinder trusts cannot be
+        // changed and are never run.
+        if let Some(ext) = &we && ext.unwind_object != 0 {
+            const OBJECT_WRITE: u32 = 0x0002;
+            const OBJECT_EXECUTE: u32 = 0x0004;
+            let flags = object_table.get(ext.unwind_object as usize - 1).map_or(OBJECT_WRITE, |o| o.flags);
+            if flags & (OBJECT_WRITE | OBJECT_EXECUTE) != 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "a WE unwind object that is writable or executable"));
+            }
+        }
+
         // 5. Read Object Page Map
         let page_map_start = lx_offset + header.object_page_map_offset as u64;
         reader.seek(SeekFrom::Start(page_map_start))?;
@@ -471,6 +483,30 @@ mod tests {
         assert!(LxFile::parse_we(Cursor::new(file(b"LX", 0x200))).is_err(), "an LX file is not a WE one");
         assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0))).is_err(), "no extension");
         assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0x204))).is_err(), "a damaged extension");
+    }
+
+    /// A WE program's unwind object (ADR-0179 decision 6) must be read-only
+    /// and not executable: a writable or executable one is refused.
+    #[test]
+    fn a_we_unwind_object_is_read_only() {
+        use super::we::{WeExtension, WE_EXTENSION_FIELD};
+        let file = |flags: u32| {
+            let ext = WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0x10000, stack_commit: 0x1000, unwind_object: 1 };
+            let mut data = vec![0u8; 1024];
+            data[0] = b'M'; data[1] = b'Z';
+            data[0x3C] = 0x80;
+            data[0x80..0x82].copy_from_slice(b"WE");
+            data[0x80 + 0x40..0x80 + 0x44].copy_from_slice(&0xC4u32.to_le_bytes());
+            data[0x80 + 0x44..0x80 + 0x48].copy_from_slice(&1u32.to_le_bytes()); // one object
+            let field = 0x80 + WE_EXTENSION_FIELD as usize;
+            data[field..field + 4].copy_from_slice(&0x200u32.to_le_bytes());
+            data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
+            data[0x80 + 0xC4 + 8..0x80 + 0xC4 + 12].copy_from_slice(&flags.to_le_bytes());
+            data
+        };
+        assert!(LxFile::parse_we(Cursor::new(file(0x0001 | 0x2000))).is_ok(), "read-only");
+        assert!(LxFile::parse_we(Cursor::new(file(0x0001 | 0x0002))).is_err(), "writable");
+        assert!(LxFile::parse_we(Cursor::new(file(0x0001 | 0x0004))).is_err(), "executable");
     }
 
     /// ENTRY16 and CALLGATE bundles carry their object number, as ENTRY32
