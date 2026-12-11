@@ -1280,6 +1280,9 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| l.tc_call(i,3120,&a) },
     ApiEntry { ordinal: SOM_BASE + 3121, module: "SOM", name: "WrpTypeCodeNewV", argc: 1,
                handler: |l,_v,i,a| l.tc_call(i,3121,&a) },
+    // somLPrintf with a va_list, for the WE SDK's varargs somLPrintf (ADR-0189).
+    ApiEntry { ordinal: SOM_BASE + 3122, module: "SOM", name: "WrpSomVLPrintf", argc: 3,
+               handler: |l,_v,i,a| l.som_call(i,3122,&a) },
     ApiEntry { ordinal: SOM_BASE + 3198, module: "SOM", name: "WrpSomMethodNotImplemented", argc: 0,
                handler: |l,_v,i,a| l.som_call(i,3198,&a) },
     ApiEntry { ordinal: SOM_BASE + 3199, module: "SOM", name: "WrpSomMethodError", argc: 0,

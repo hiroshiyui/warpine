@@ -1056,6 +1056,7 @@ SOM.3118   TypeCode_setAlignment
 SOM.3119   TypeCode_size
 SOM.3120   WrpTypeCodeConstant
 SOM.3121   WrpTypeCodeNewV                 # NOTE: Warpine's own ordinal
+SOM.3122   WrpSomVLPrintf                  # NOTE: Warpine's own ordinal
 SOM.3198   WrpSomMethodNotImplemented
 SOM.3199   WrpSomMethodError
 SOM.3200   WrpSOMObject_somInit

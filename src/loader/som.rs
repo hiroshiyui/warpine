@@ -110,8 +110,6 @@ pub const SOM_WARN_LEVEL: u32 = 19;
 /// The first and last data exports.
 pub const SOM_FIRST_DATA: u32 = SOM_VAR_CALLOC;
 pub const SOM_LAST_DATA: u32 = SOM_WARN_LEVEL;
-/// The data exports, in the order of the data block.
-const DATA_EXPORTS: usize = (SOM_LAST_DATA - SOM_FIRST_DATA + 1) as usize;
 
 /// IBM's SOM 1.0 functions (osFree's numbers).
 pub const SOM_CLASS_MGR_NEW_CLASS: u32 = 20;
@@ -220,21 +218,25 @@ pub const SOM_VA_BUF_GET_VALIST: u32 = 3105;
 pub const SOM_VA_BUF_DESTROY: u32 = 3106;
 pub const SOM_VALIST_GET_TARGET: u32 = 3107;
 pub const SOM_VALIST_SET_TARGET: u32 = 3108;
+/// `WrpSomVLPrintf(level, fmt, ap)`: `somLPrintf` with a `va_list`, which
+/// the WE SDK's varargs `somLPrintf` calls (ADR-0189; Warpine's own).
+pub const SOM_VL_PRINTF: u32 = 3122;
 /// A `somMethodData`'s words: id, type, descriptor, token, method,
 /// shared data.
 const METHOD_DATA_WORDS: u32 = 6;
-/// An `Environment`'s words: `_major`, the exception's name, its value.
+/// An `Environment`'s words (indices): `_major`, the exception's name,
+/// its value.
 const ENV_MAJOR: u32 = 0;
-const ENV_EXCEPTION_NAME: u32 = 4;
-const ENV_EXCEPTION_PARAMS: u32 = 8;
+const ENV_EXCEPTION_NAME: u32 = 1;
+const ENV_EXCEPTION_PARAMS: u32 = 2;
 /// The most threads with their own somSetOutChar routine.
 const MAX_THREAD_ROUTINES: usize = 4096;
-/// The size of a `somInitInfo` entry: class, own `somDefaultInit`, own
+/// The words of a `somInitInfo` entry: class, own `somDefaultInit`, own
 /// `somDestruct`, the class's data offset in the instance.
-pub const SOM_INIT_INFO_SIZE: u32 = 16;
-/// The size of a `somInitCtrl` header: mask, info, info size, count;
+pub const SOM_INIT_INFO_WORDS: u32 = 4;
+/// The words of a `somInitCtrl` header: mask, info, info size, count;
 /// the mask's bytes follow it.
-pub const SOM_INIT_CTRL_SIZE: u32 = 16;
+pub const SOM_INIT_CTRL_WORDS: u32 = 4;
 /// What an unknown method token resolves to: a procedure returning 0.
 pub const SOM_METHOD_ERROR: u32 = 3199;
 /// The procedure of root methods Warpine does not implement yet: it
@@ -419,8 +421,9 @@ pub const SOM_KERNEL_FILE: &str = "som.dll";
 const MAX_ARGS: u32 = 1024;
 /// A SOM error code's last digit: its severity; 9 is fatal.
 const SOM_FATAL: u32 = 9;
-/// Bytes of an `Environment` (`_major`, exception id, its parameters).
-const ENVIRONMENT_SIZE: u32 = 16;
+/// Words of an `Environment` (`_major`, exception id, its parameters,
+/// a reserved word).
+const ENVIRONMENT_WORDS: u32 = 4;
 /// Size of the heap's arenas; larger blocks get pages of their own.
 const ARENA_SIZE: u32 = 64 << 10;
 const SMALL_MAX: u32 = ARENA_SIZE / 2;
@@ -548,6 +551,8 @@ pub struct DynamicMethod {
 #[derive(Debug, Default)]
 pub struct SomRuntime {
     pub initialized: bool,
+    /// Bytes of a SOM word in this process (ADR-0189), set by `som_init`.
+    pub word: u32,
     /// Classes by class object.
     pub classes: HashMap<u32, SomClass>,
     /// Ready classes by name.
@@ -739,6 +744,8 @@ impl SomRuntime {
     /// Lay out class `cls` with `parents` (all ready) and `size` bytes of
     /// instance data of its own: methods and data parts inherited.
     fn inherit(&mut self, cls: u32, parents: &[u32], size: u32) -> Option<()> {
+        // Instance data aligned to a word (ADR-0189).
+        let align = data_alignment(self.word.max(SOM_WORD_32));
         let first = self.classes.get(parents.first()?)?;
         let mut slots = first.slots.clone();
         let mut parts = first.parts.clone();
@@ -756,15 +763,15 @@ impl SomRuntime {
             }
             for &(pc, _) in &p.parts {
                 if parts.iter().any(|q| q.0 == pc) { continue; }
-                let at = end.checked_add(3)? & !3;
+                let at = end.checked_add(align - 1)? & !(align - 1);
                 parts.push((pc, at));
                 end = at.checked_add(self.classes.get(&pc)?.data_size)?;
             }
         }
         if slots.len() > MAX_METHODS { return None; }
-        let at = end.checked_add(3)? & !3;
+        let at = end.checked_add(align - 1)? & !(align - 1);
         parts.push((cls, at));
-        let instance_size = at.checked_add(size)?.checked_add(3)? & !3;
+        let instance_size = at.checked_add(size)?.checked_add(align - 1)? & !(align - 1);
         let c = self.classes.get_mut(&cls)?;
         (c.parents, c.slots, c.parts, c.own_methods, c.data_size, c.instance_size) =
             (parents.to_vec(), slots, parts, 0, size, instance_size);
@@ -864,30 +871,35 @@ fn som_prefix(level: u32) -> Vec<u8> {
     vec![b' '; (level * SOM_PREFIX_WIDTH) as usize]
 }
 
-/// Bytes of a `somMethodTabList` entry: a method table, then the next entry.
-const SOM_METHOD_TAB_LIST_SIZE: u32 = 8;
+/// Words of a `somMethodTabList` entry: a method table, then the next entry.
+const SOM_METHOD_TAB_LIST_WORDS: u32 = 2;
 
-/// Bytes of a `<Class>CClassData`: `parentMtab`, then the class's
+/// Words of a `<Class>CClassData`: `parentMtab`, then the class's
 /// instance-data token (`somapi.h`, ADR-0072); `SOMObjectCClassData`
 /// adds six `somDispatch*` procedures.
-const CCLASS_DATA_SIZE: u32 = 8;
-const SOMOBJECT_CCLASS_DATA_SIZE: u32 = CCLASS_DATA_SIZE + 6 * 4;
-/// Bytes of a `somParentMtabStruct` (`somapi.h`): the class's own method
+const CCLASS_DATA_WORDS: u32 = 2;
+const SOMOBJECT_CCLASS_DATA_WORDS: u32 = CCLASS_DATA_WORDS + 6;
+/// Words of a `somParentMtabStruct` (`somapi.h`): the class's own method
 /// table, then `next` (the parents' tables), the class object, the renew
 /// thunk, the instance size, the initializers, the resolved tokens, three
 /// four-word control blocks and three counts. Warpine fills the first
 /// five words and leaves the rest 0.
-const PARENT_MTAB_STRUCT_SIZE: u32 = 22 * 4;
-/// Bytes before the first entry of a `somMethodTab` (`somapi.h`):
+const PARENT_MTAB_STRUCT_WORDS: u32 = 22;
+/// Words before the first entry of a `somMethodTab` (`somapi.h`):
 /// `classObject`, `classInfo`, `className`, `instanceSize`,
 /// `dataAlignment`, `mtabSize`, `protectedDataOffset`,
 /// `protectedDataToken`, `embeddedObjs`.
-pub const MTAB_HEADER_SIZE: u32 = 9 * 4;
+pub const MTAB_HEADER_WORDS: u32 = 9;
+/// Bytes of a SOM word in a 32-bit program, and in a WE one (ADR-0189:
+/// SOM's structures carried to LP64, every field the headers declare a
+/// pointer, `long` or `unsigned long` a word of the pointer's width).
+pub const SOM_WORD_32: u32 = 4;
+pub const SOM_WORD_64: u32 = 8;
 /// The version of the root classes (`SOMObject_MajorVersion` … in the
 /// Toolkit's `somobj.h`, `somcls.h`; `somcm.idl`).
 const ROOT_VERSION: (u32, u32) = (1, 5);
-/// The alignment of instance data Warpine lays out.
-const DATA_ALIGNMENT: u32 = 4;
+/// The alignment of instance data Warpine lays out: a word (ADR-0189).
+fn data_alignment(w: u32) -> u32 { w }
 /// The SOM error codes the kernel raises (SOM Programming Guide, "SOM
 /// Kernel Error Codes": 20000 + 10 × number + severity).
 pub const SOMERROR_METHOD_NOT_FOUND: u32 = 20039;
@@ -907,50 +919,75 @@ pub const SOMERROR_NO_META_CLASS: u32 = 20229;
 /// `somTest`'s failure: `SOMERROR_FailedTest` with the given severity.
 const SOMERROR_FAILED_TEST_BASE: u32 = 20110;
 
-/// Bytes of data export `ord`: a root class's `ClassData` (class object,
+/// Words of data export `ord`: a root class's `ClassData` (class object,
 /// then a token per method of its own), a `CClassData`, else one word (a
 /// runtime variable, `SOMClassMgrObject`).
-fn data_export_size(ord: u32) -> u32 {
+fn data_export_words(ord: u32) -> u32 {
     match ord {
-        SOM_OBJECT_CLASS_DATA => 4 + 4 * SOMOBJECT_METHODS.len() as u32,
-        SOM_CLASS_CLASS_DATA => 4 + 4 * SOMCLASS_METHODS.len() as u32,
-        SOM_CLASS_MGR_CLASS_DATA => 4 + 4 * SOMCLASSMGR_METHODS.len() as u32,
-        SOM_OBJECT_CCLASS_DATA => SOMOBJECT_CCLASS_DATA_SIZE,
-        SOM_CLASS_CCLASS_DATA | SOM_CLASS_MGR_CCLASS_DATA => CCLASS_DATA_SIZE,
-        _ => 4,
+        SOM_OBJECT_CLASS_DATA => 1 + SOMOBJECT_METHODS.len() as u32,
+        SOM_CLASS_CLASS_DATA => 1 + SOMCLASS_METHODS.len() as u32,
+        SOM_CLASS_MGR_CLASS_DATA => 1 + SOMCLASSMGR_METHODS.len() as u32,
+        SOM_OBJECT_CCLASS_DATA => SOMOBJECT_CCLASS_DATA_WORDS,
+        SOM_CLASS_CCLASS_DATA | SOM_CLASS_MGR_CCLASS_DATA => CCLASS_DATA_WORDS,
+        _ => 1,
     }
 }
 
-/// The offsets in the exported data block of data exports
-/// `SOM_FIRST_DATA..=SOM_LAST_DATA`, in ordinal order.
-fn data_offsets() -> [u32; DATA_EXPORTS] {
-    let mut offs = [0u32; DATA_EXPORTS];
-    let mut at = 0;
-    for (i, o) in offs.iter_mut().enumerate() {
-        *o = at;
-        at += data_export_size(SOM_FIRST_DATA + i as u32);
-    }
-    offs
+/// Bytes of data export `ord` with words of `w` bytes.
+fn data_export_size(ord: u32, w: u32) -> u32 {
+    data_export_words(ord) * w
 }
 
-/// The offset of data export `ord` in the data block.
-fn data_offset(ord: u32) -> u32 {
-    data_offsets()[(ord - SOM_FIRST_DATA) as usize]
+/// The offset of data export `ord` in the data block, with words of `w`
+/// bytes (the exports in ordinal order, each after the one before).
+fn data_offset(ord: u32, w: u32) -> u32 {
+    (SOM_FIRST_DATA..ord).map(data_export_words).sum::<u32>() * w
 }
 
 /// Bytes of the exported data block.
-fn data_size() -> u32 {
-    data_offset(SOM_LAST_DATA) + data_export_size(SOM_LAST_DATA)
+fn data_size(w: u32) -> u32 {
+    data_offset(SOM_LAST_DATA, w) + data_export_size(SOM_LAST_DATA, w)
 }
 
-/// Format `fmt` as C's `printf` does, taking each argument word from
-/// `args` (doubles and `long long`s take two) and strings through
-/// `string_at`. Conversions `d i u o x X c s p f F e E g G %`, flags,
-/// width, precision and `h` / `l` / `ll` / `L` lengths; output at most
-/// [`MAX_PRINT`] bytes.
-pub fn c_format(fmt: &[u8], args: &mut dyn Iterator<Item = u32>, string_at: &dyn Fn(u32) -> Vec<u8>) -> Vec<u8> {
+/// The size of an integer `printf` argument: `int` (also `char`, `short`
+/// and pointers), `long` (`l`), `long long` (`ll`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntArg { Int, Long, LongLong }
+
+/// Where `c_format` takes its arguments from: a 32-bit program's stack
+/// words ([`Words`]), or a WE program's System V `va_list`
+/// (`som_dispatch::SysVArgs`, ADR-0189).
+pub trait FormatArgs {
+    /// The next integer argument of `size`, and its width in bits.
+    fn int(&mut self, size: IntArg) -> (u64, u32);
+    /// The next `double`.
+    fn double(&mut self) -> f64;
+}
+
+/// A 32-bit program's arguments: words, a `long long` or `double` two of
+/// them; missing ones 0.
+pub struct Words<'a>(pub &'a mut dyn Iterator<Item = u32>);
+
+impl FormatArgs for Words<'_> {
+    fn int(&mut self, size: IntArg) -> (u64, u32) {
+        let lo = u64::from(self.0.next().unwrap_or(0));
+        match size {
+            IntArg::LongLong => (lo | u64::from(self.0.next().unwrap_or(0)) << 32, 64),
+            _ => (lo, 32),
+        }
+    }
+    fn double(&mut self) -> f64 {
+        let lo = u64::from(self.0.next().unwrap_or(0));
+        f64::from_bits(lo | u64::from(self.0.next().unwrap_or(0)) << 32)
+    }
+}
+
+/// Format `fmt` as C's `printf` does, taking the arguments from `args`
+/// and strings through `string_at`. Conversions `d i u o x X c s p f F e
+/// E g G %`, flags, width, precision and `h` / `l` / `ll` / `L` lengths;
+/// output at most [`MAX_PRINT`] bytes.
+pub fn c_format(fmt: &[u8], args: &mut dyn FormatArgs, string_at: &dyn Fn(u64) -> Vec<u8>) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut next = || args.next().unwrap_or(0);
     let mut i = 0;
     while i < fmt.len() && out.len() < MAX_PRINT {
         let b = fmt[i];
@@ -968,8 +1005,8 @@ pub fn c_format(fmt: &[u8], args: &mut dyn Iterator<Item = u32>, string_at: &dyn
             }
             i += 1;
         }
-        let number = |i: &mut usize, next: &mut dyn FnMut() -> u32| -> Option<i64> {
-            if fmt.get(*i) == Some(&b'*') { *i += 1; return Some(next() as i32 as i64); }
+        let number = |i: &mut usize, args: &mut dyn FormatArgs| -> Option<i64> {
+            if fmt.get(*i) == Some(&b'*') { *i += 1; return Some(args.int(IntArg::Int).0 as i32 as i64); }
             let start = *i;
             let mut v = 0i64;
             while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
@@ -978,20 +1015,20 @@ pub fn c_format(fmt: &[u8], args: &mut dyn Iterator<Item = u32>, string_at: &dyn
             }
             (*i > start).then_some(v)
         };
-        let mut width = number(&mut i, &mut next).unwrap_or(0);
+        let mut width = number(&mut i, args).unwrap_or(0);
         if width < 0 { left = true; width = -width; }
         let width = width.min(4096) as usize;
         let precision = if fmt.get(i) == Some(&b'.') {
             i += 1;
-            let p = number(&mut i, &mut next).unwrap_or(0);
+            let p = number(&mut i, args).unwrap_or(0);
             (p >= 0).then_some(p.min(4096) as usize)
         } else { None };
-        let (mut half, mut long2) = (false, false);
+        let (mut half, mut long1, mut long2) = (false, false, false);
         while let Some(&l) = fmt.get(i) {
             match l {
                 b'h' => half = true,
                 b'l' if fmt.get(i + 1) == Some(&b'l') => { long2 = true; i += 1; }
-                b'l' => {}
+                b'l' => long1 = true,
                 b'L' => long2 = true,
                 _ => break,
             }
@@ -999,19 +1036,17 @@ pub fn c_format(fmt: &[u8], args: &mut dyn Iterator<Item = u32>, string_at: &dyn
         }
         let Some(&conv) = fmt.get(i) else { out.push(b'%'); break };
         i += 1;
-        let wide = |next: &mut dyn FnMut() -> u32| -> u64 {
-            if long2 { let lo = next() as u64; lo | (next() as u64) << 32 } else { next() as u64 }
-        };
+        let size = if long2 { IntArg::LongLong } else if long1 { IntArg::Long } else { IntArg::Int };
         let (prefix, body): (Vec<u8>, Vec<u8>) = match conv {
             b'd' | b'i' => {
-                let w = wide(&mut next);
-                let v = if long2 { w as i64 } else if half { w as i16 as i64 } else { w as i32 as i64 };
+                let (w, bits) = args.int(size);
+                let v = if half { w as i16 as i64 } else if bits == 64 { w as i64 } else { w as i32 as i64 };
                 let sign = if v < 0 { "-" } else if plus { "+" } else if space { " " } else { "" };
                 (sign.into(), digits(v.unsigned_abs().to_string(), precision))
             }
             b'u' | b'o' | b'x' | b'X' => {
-                let w = wide(&mut next);
-                let v = if long2 { w } else if half { w as u16 as u64 } else { w as u32 as u64 };
+                let (w, bits) = args.int(size);
+                let v = if half { w as u16 as u64 } else if bits == 64 { w } else { w as u32 as u64 };
                 let (s, pre) = match conv {
                     b'o' => (format!("{v:o}"), if alt { "0" } else { "" }),
                     b'x' => (format!("{v:x}"), if alt && v != 0 { "0x" } else { "" }),
@@ -1020,22 +1055,21 @@ pub fn c_format(fmt: &[u8], args: &mut dyn Iterator<Item = u32>, string_at: &dyn
                 };
                 (pre.into(), digits(s, precision))
             }
-            b'p' => (Vec::new(), format!("{:08X}", next()).into_bytes()),
-            b'c' => (Vec::new(), vec![next() as u8]),
+            b'p' => (Vec::new(), format!("{:08X}", args.int(IntArg::Long).0).into_bytes()),
+            b'c' => (Vec::new(), vec![args.int(IntArg::Int).0 as u8]),
             b's' => {
-                let p = next();
+                let p = args.int(IntArg::Long).0;
                 let mut s = if p == 0 { b"(null)".to_vec() } else { string_at(p) };
                 if let Some(n) = precision { s.truncate(n); }
                 (Vec::new(), s)
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => {
-                let lo = next() as u64;
-                let v = f64::from_bits(lo | (next() as u64) << 32);
+                let v = args.double();
                 let sign = if v.is_sign_negative() { "-" } else if plus { "+" } else if space { " " } else { "" };
                 (sign.into(), float(v.abs(), conv, precision.unwrap_or(6), alt).into_bytes())
             }
             b'%' => { out.push(b'%'); continue; }
-            b'n' => { next(); continue; }
+            b'n' => { args.int(IntArg::Long); continue; }
             other => { out.extend([b'%', other]); continue; }
         };
         let pad = width.saturating_sub(prefix.len() + body.len());
@@ -1102,6 +1136,39 @@ fn float(v: f64, conv: u8, precision: usize, alt: bool) -> String {
 }
 
 impl Loader {
+    /// Bytes of a SOM word in this process: a pointer's (ADR-0189), 8 in
+    /// a WE program, 4 in a 32-bit one.
+    pub(super) fn som_w(&self) -> u32 {
+        if self.is_we() { SOM_WORD_64 } else { SOM_WORD_32 }
+    }
+
+    /// The SOM word at `at` (a pointer, a token, a count). A WE program's
+    /// word past 32 bits is a pointer into the high-memory window, lowered
+    /// to the pool's address (ADR-0187), or else a sign-extended integer,
+    /// whose low half is kept.
+    pub(super) fn som_word(&self, at: u32) -> Option<u32> {
+        if !self.is_we() { return self.guest_read::<u32>(at); }
+        let v = self.guest_read::<u64>(at)?;
+        Some(u32::try_from(v).ok().or_else(|| self.we_lower(v)).unwrap_or(v as u32))
+    }
+
+    /// Write SOM word `v` at `at`: in a WE program 8 bytes, a pool address
+    /// raised to the window's.
+    pub(super) fn set_som_word(&self, at: u32, v: u32) -> Option<()> {
+        if !self.is_we() { return self.guest_write::<u32>(at, v); }
+        self.guest_write::<u64>(at, self.we_raise(v))
+    }
+
+    /// Word `i` of the structure at `base`.
+    pub(super) fn som_word_at(&self, base: u32, i: u32) -> Option<u32> {
+        self.som_word(base.checked_add(i.checked_mul(self.som_w())?)?)
+    }
+
+    /// Set word `i` of the structure at `base`.
+    pub(super) fn set_som_word_at(&self, base: u32, i: u32, v: u32) -> Option<()> {
+        self.set_som_word(base.checked_add(i.checked_mul(self.som_w())?)?, v)
+    }
+
     /// `SOMMalloc`: a zeroed block from the runtime's heap.
     pub(super) fn som_malloc(&self, size: u32) -> Option<u32> {
         let rounded = SomHeap::rounded(size)?;
@@ -1183,7 +1250,7 @@ impl Loader {
     /// The string of `somId` `id` (a pointer to the string's pointer).
     fn som_id_name(&self, id: u32) -> Option<String> {
         if id == 0 { return None; }
-        self.som_name(self.guest_read::<u32>(id)?)
+        self.som_name(self.som_word(id)?)
     }
 
     /// Write class `cls`'s method table into guest memory.
@@ -1195,13 +1262,14 @@ impl Loader {
             let c = rt.classes.get(&cls)?;
             (c.slots.iter().map(|s| s.proc).collect::<Vec<u32>>(), c.name_addr, c.instance_size)
         };
-        let size = MTAB_HEADER_SIZE.checked_add(4u32.checked_mul(procs.len() as u32)?)?;
+        let w = self.som_w();
+        let size = MTAB_HEADER_WORDS.checked_add(procs.len() as u32)?.checked_mul(w)?;
         let at = self.som_malloc(size)?;
-        for (i, v) in [cls, 0, name_addr, instance_size, DATA_ALIGNMENT, size].into_iter().enumerate() {
-            self.guest_write::<u32>(at.wrapping_add((i as u32).wrapping_mul(4)), v)?;
+        for (i, v) in [cls, 0, name_addr, instance_size, data_alignment(w), size].into_iter().enumerate() {
+            self.set_som_word_at(at, i as u32, v)?;
         }
         for (i, p) in procs.iter().enumerate() {
-            self.guest_write::<u32>(at.wrapping_add(MTAB_HEADER_SIZE).wrapping_add((i as u32).wrapping_mul(4)), *p)?;
+            self.set_som_word_at(at, MTAB_HEADER_WORDS + i as u32, *p)?;
         }
         let mut rt = self.shared.som.lock_or_recover();
         if let Some(c) = rt.classes.get_mut(&cls) { (c.mtab, c.ready) = (at, true); }
@@ -1218,10 +1286,11 @@ impl Loader {
             if rt.initialized { return; }
             rt.initialized = true;
         }
+        let w = self.som_w();
         let (Some(o), Some(c), Some(m), Some(mgr), Some(env), Some(data), Some(parent_list), Some(pmtabs)) = (
-            self.som_malloc(4), self.som_malloc(4), self.som_malloc(4),
-            self.som_malloc(4), self.som_malloc(ENVIRONMENT_SIZE), self.som_malloc(data_size()),
-            self.som_malloc(SOM_METHOD_TAB_LIST_SIZE), self.som_malloc(3 * PARENT_MTAB_STRUCT_SIZE),
+            self.som_malloc(w), self.som_malloc(w), self.som_malloc(w),
+            self.som_malloc(w), self.som_malloc(ENVIRONMENT_WORDS * w), self.som_malloc(data_size(w)),
+            self.som_malloc(SOM_METHOD_TAB_LIST_WORDS * w), self.som_malloc(3 * PARENT_MTAB_STRUCT_WORDS * w),
         ) else {
             log::warn!("SOM: no memory for the runtime");
             return;
@@ -1247,21 +1316,22 @@ impl Loader {
                 (m, "SOMClassMgr", names[2], vec![o], mgr_slots, SOMCLASSMGR_METHODS.len()),
             ] {
                 // SOMObject's "data" is the method-table word.
-                let parts = if obj == o { vec![(o, 0)] } else { vec![(o, 0), (obj, 4)] };
+                let parts = if obj == o { vec![(o, 0)] } else { vec![(o, 0), (obj, w)] };
                 rt.classes.insert(obj, SomClass {
                     name: name.to_string(), name_addr, parents, meta: c, slots, own_methods: own, parts,
-                    data_size: if obj == o { 4 } else { 0 }, instance_size: 4, mtab: 0, ready: false,
+                    data_size: if obj == o { w } else { 0 }, instance_size: w, mtab: 0, ready: false,
                     version: ROOT_VERSION, direct_init: Vec::new(), class_data: 0,
                 });
                 rt.by_name.insert(name.to_string(), obj);
             }
             (rt.som_object, rt.som_class, rt.som_class_mgr, rt.mgr, rt.env, rt.data) = (o, c, m, mgr, env, data);
+            rt.word = w;
         }
         let mtabs: Vec<Option<u32>> = [o, c, m].iter().map(|&k| self.som_write_mtab(k)).collect();
         let (Some(obj_mtab), Some(cls_mtab), Some(mgr_mtab)) = (mtabs[0], mtabs[1], mtabs[2]) else { return };
         // Class objects are instances of SOMClass; the manager of SOMClassMgr.
-        for k in [o, c, m] { let _ = self.guest_write::<u32>(k, cls_mtab); }
-        let _ = self.guest_write::<u32>(mgr, mgr_mtab);
+        for k in [o, c, m] { let _ = self.set_som_word(k, cls_mtab); }
+        let _ = self.set_som_word(mgr, mgr_mtab);
         self.shared.som.lock_or_recover().instances.extend([o, c, m, mgr]);
         // The exported data: ClassData and CClassData of the root
         // classes, the manager, the runtime variables.
@@ -1270,47 +1340,47 @@ impl Loader {
             (1..=rt.methods.len() as u32).filter(|&t| rt.methods[t as usize - 1].0 == cls).collect()
         };
         for (ord, cls) in [(SOM_OBJECT_CLASS_DATA, o), (SOM_CLASS_CLASS_DATA, c), (SOM_CLASS_MGR_CLASS_DATA, m)] {
-            let base = data + data_offset(ord);
-            let _ = self.guest_write::<u32>(base, cls);
+            let base = data + data_offset(ord, w);
+            let _ = self.set_som_word(base, cls);
             for (i, t) in tokens(cls).into_iter().enumerate() {
-                let _ = self.guest_write::<u32>(base.wrapping_add(4).wrapping_add((i as u32).wrapping_mul(4)), t);
+                let _ = self.set_som_word_at(base, 1 + i as u32, t);
             }
         }
         // Each root class's somParentMtabStruct: its own method table,
         // then the list of its parents' (SOMObject's for SOMClass and
         // SOMClassMgr, none for SOMObject), its class object and instance
         // size (ADR-0072).
-        let _ = self.guest_write::<u32>(parent_list, obj_mtab);
-        let _ = self.guest_write::<u32>(parent_list.wrapping_add(4), 0);
+        let _ = self.set_som_word_at(parent_list, 0, obj_mtab);
+        let _ = self.set_som_word_at(parent_list, 1, 0);
         for (i, (ord, own_mtab, parents, cls)) in [(SOM_OBJECT_CCLASS_DATA, obj_mtab, 0, o),
                                                   (SOM_CLASS_CCLASS_DATA, cls_mtab, parent_list, c),
                                                   (SOM_CLASS_MGR_CCLASS_DATA, mgr_mtab, parent_list, m)]
             .into_iter().enumerate()
         {
-            let pm = pmtabs.wrapping_add((i as u32).wrapping_mul(PARENT_MTAB_STRUCT_SIZE));
+            let pm = pmtabs.wrapping_add((i as u32).wrapping_mul(PARENT_MTAB_STRUCT_WORDS * w));
             let (token, size) = self.shared.som.lock_or_recover().classes.get(&cls).map_or((0, 0), |k| {
                 (if k.parts.iter().any(|&(p, _)| p == cls) { cls } else { 0 }, k.instance_size)
             });
             for (j, v) in [own_mtab, parents, cls, 0, size].into_iter().enumerate() {
-                let _ = self.guest_write::<u32>(pm.wrapping_add((j as u32).wrapping_mul(4)), v);
+                let _ = self.set_som_word_at(pm, j as u32, v);
             }
-            let base = data + data_offset(ord);
-            let _ = self.guest_write::<u32>(base, pm);
-            let _ = self.guest_write::<u32>(base.wrapping_add(4), token);
+            let base = data + data_offset(ord, w);
+            let _ = self.set_som_word_at(base, 0, pm);
+            let _ = self.set_som_word_at(base, 1, token);
         }
         // SOMObjectCClassData's somDispatch* procedures.
         for k in 0..6u32 {
-            let at = data.wrapping_add(data_offset(SOM_OBJECT_CCLASS_DATA)).wrapping_add(CCLASS_DATA_SIZE).wrapping_add(k.wrapping_mul(4));
-            let _ = self.guest_write::<u32>(at, thunk(SOM_METHOD_NOT_IMPLEMENTED));
+            let base = data.wrapping_add(data_offset(SOM_OBJECT_CCLASS_DATA, w));
+            let _ = self.set_som_word_at(base, CCLASS_DATA_WORDS + k, thunk(SOM_METHOD_NOT_IMPLEMENTED));
         }
-        let _ = self.guest_write::<u32>(data.wrapping_add(data_offset(SOM_CLASS_MGR_OBJECT)), mgr);
+        let _ = self.set_som_word(data.wrapping_add(data_offset(SOM_CLASS_MGR_OBJECT, w)), mgr);
         for (var, f) in [
             (SOM_VAR_MALLOC, SOM_MALLOC), (SOM_VAR_CALLOC, SOM_CALLOC), (SOM_VAR_REALLOC, SOM_REALLOC),
             (SOM_VAR_FREE, SOM_FREE_MEM), (SOM_VAR_OUT_CHAR, SOM_DEFAULT_OUT_CHAR),
             (SOM_VAR_LOAD_MODULE, SOM_DEFAULT_LOAD_MODULE), (SOM_VAR_DELETE_MODULE, SOM_DEFAULT_DELETE_MODULE),
             (SOM_VAR_ERROR, SOM_DEFAULT_ERROR), (SOM_VAR_CLASS_INIT_FUNC_NAME, SOM_DEFAULT_CLASS_INIT_FUNC_NAME),
         ] {
-            let _ = self.guest_write::<u32>(data.wrapping_add(data_offset(var)), thunk(f));
+            let _ = self.set_som_word(data.wrapping_add(data_offset(var, w)), thunk(f));
         }
     }
 
@@ -1318,13 +1388,13 @@ impl Loader {
     pub(crate) fn som_data_address(&self, ord: u32) -> Option<u32> {
         if !(SOM_FIRST_DATA..=SOM_LAST_DATA).contains(&ord) { return None; }
         self.som_init();
-        let data = self.shared.som.lock_or_recover().data;
-        (data != 0).then(|| data + data_offset(ord))
+        let (data, w) = { let rt = self.shared.som.lock_or_recover(); (rt.data, rt.word) };
+        (data != 0).then(|| data + data_offset(ord, w))
     }
 
     /// The class of object `obj` (from its method table).
     fn som_class_of(&self, obj: u32) -> Option<u32> {
-        let mtab = self.guest_read::<u32>(obj)?;
+        let mtab = self.som_word(obj)?;
         self.shared.som.lock_or_recover().mtabs.get(&mtab).copied()
     }
 
@@ -1369,10 +1439,10 @@ impl Loader {
             ]).collect()
         };
         let count = entries.len() as u32;
-        let table = self.som_malloc(count.checked_mul(SOM_INIT_INFO_SIZE)?)?;
+        let table = self.som_malloc(count.checked_mul(SOM_INIT_INFO_WORDS * self.som_w())?)?;
         for (i, e) in entries.iter().enumerate() {
             for (j, w) in e.iter().enumerate() {
-                let _ = self.guest_write::<u32>(table.wrapping_add((i as u32).wrapping_mul(SOM_INIT_INFO_SIZE)).wrapping_add((j as u32).wrapping_mul(4)), *w);
+                let _ = self.set_som_word_at(table, i as u32 * SOM_INIT_INFO_WORDS + j as u32, *w);
             }
         }
         // Another thread may have made it meanwhile: keep the first.
@@ -1391,10 +1461,11 @@ impl Loader {
     /// `cls`'s own (it is the one running). 0 for a class not ready.
     fn som_init_ctrl_new(&self, cls: u32) -> u32 {
         let Some((table, count)) = self.som_init_table(cls) else { return 0 };
-        let Some(ctrl) = self.som_malloc(SOM_INIT_CTRL_SIZE + count) else { return 0 };
-        let mask = ctrl.wrapping_add(SOM_INIT_CTRL_SIZE);
-        for (i, w) in [mask, table, SOM_INIT_INFO_SIZE, count].into_iter().enumerate() {
-            let _ = self.guest_write::<u32>(ctrl.wrapping_add((i as u32).wrapping_mul(4)), w);
+        let w = self.som_w();
+        let Some(ctrl) = self.som_malloc(SOM_INIT_CTRL_WORDS * w + count) else { return 0 };
+        let mask = ctrl.wrapping_add(SOM_INIT_CTRL_WORDS * w);
+        for (i, v) in [mask, table, SOM_INIT_INFO_WORDS * w, count].into_iter().enumerate() {
+            let _ = self.set_som_word_at(ctrl, i as u32, v);
         }
         let mut flags = vec![1u8; count as usize];
         if let Some(last) = flags.last_mut() { *last = 0; }
@@ -1408,17 +1479,17 @@ impl Loader {
         if ev == 0 { return; }
         self.som_exception_free(ev);
         for (field, v) in [(ENV_MAJOR, major), (ENV_EXCEPTION_NAME, name), (ENV_EXCEPTION_PARAMS, params)] {
-            let _ = self.guest_write::<u32>(ev.wrapping_add(field), v);
+            let _ = self.set_som_word_at(ev, field, v);
         }
     }
 
     /// Clear the exception in Environment `ev`: free its value (a block of
     /// SOMMalloc's; anything else is left alone) and reset `_major`.
     fn som_exception_free(&self, ev: u32) {
-        let params = self.guest_read::<u32>(ev.wrapping_add(ENV_EXCEPTION_PARAMS)).unwrap_or(0);
+        let params = self.som_word_at(ev, ENV_EXCEPTION_PARAMS).unwrap_or(0);
         if params != 0 { self.som_free_mem(params); }
         for field in [ENV_MAJOR, ENV_EXCEPTION_NAME, ENV_EXCEPTION_PARAMS] {
-            let _ = self.guest_write::<u32>(ev.wrapping_add(field), 0);
+            let _ = self.set_som_word_at(ev, field, 0);
         }
     }
 
@@ -1434,9 +1505,10 @@ impl Loader {
             if !rt.descends(fc, tc) { return; }
             rt.classes.get(&tc).map_or(0, |c| c.instance_size)
         };
-        let Some(len) = size.checked_sub(4).filter(|&n| n > 0 && n <= MAX_INSTANCE_DATA + 4) else { return };
-        if let Some(bytes) = self.guest_read_bytes(from.wrapping_add(4), len as usize) {
-            let _ = self.guest_write_bytes(to.wrapping_add(4), &bytes);
+        let w = self.som_w();
+        let Some(len) = size.checked_sub(w).filter(|&n| n > 0 && n <= MAX_INSTANCE_DATA + w) else { return };
+        if let Some(bytes) = self.guest_read_bytes(from.wrapping_add(w), len as usize) {
+            let _ = self.guest_write_bytes(to.wrapping_add(w), &bytes);
         }
     }
 
@@ -1448,7 +1520,7 @@ impl Loader {
         if n as usize > MAX_PARENTS { return 1; }
         let mut found = Vec::new();
         for i in 0..n {
-            let Some(id) = names.checked_add(4 * i).and_then(|at| self.guest_read::<u32>(at)) else { return 1 };
+            let Some(id) = self.som_word_at(names, i) else { return 1 };
             match self.som_class_named(id) {
                 Some(c) if c != cls && self.shared.som.lock_or_recover().descends(cls, c) => found.push(c),
                 _ => { log::warn!("SOM: directinitclasses: entry {i} is not an ancestor"); return 1; }
@@ -1475,15 +1547,15 @@ impl Loader {
     fn som_root_walk(&self, obj: u32, destruct: bool) -> Option<(Vec<CallStep>, u32)> {
         let cls = self.som_class_of(obj)?;
         let (table, count) = self.som_init_table(cls)?;
-        let (root, field) = if destruct { (thunk(3213), 8) } else { (thunk(3212), 4) };
+        let (root, field) = if destruct { (thunk(3213), 2) } else { (thunk(3212), 1) };
         let mut procs: Vec<u32> = (0..count)
-            .filter_map(|i| self.guest_read::<u32>(table.wrapping_add(i.wrapping_mul(SOM_INIT_INFO_SIZE)).wrapping_add(field)))
+            .filter_map(|i| self.som_word_at(table, i * SOM_INIT_INFO_WORDS + field))
             .filter(|&p| p != 0)
             .collect();
         if procs.iter().all(|&p| p == root) { return None; }
         let ctrl = self.som_init_ctrl_new(cls);
         if ctrl == 0 { return None; }
-        let _ = self.guest_write_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_SIZE), &vec![0u8; count as usize]);
+        let _ = self.guest_write_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_WORDS * self.som_w()), &vec![0u8; count as usize]);
         if destruct { procs.reverse(); }
         let steps = procs.into_iter().map(|p| match (p == root, destruct) {
             (true, false) => CallStep::hook(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], false),
@@ -1515,9 +1587,10 @@ impl Loader {
     fn som_id(&self, name: &str) -> u32 {
         if let Some(&id) = self.shared.som.lock_or_recover().ids.get(name) { return id; }
         if self.shared.som.lock_or_recover().ids.len() >= MAX_IDS { return 0; }
-        let Some(id) = self.som_malloc(4 + name.len() as u32 + 1) else { return 0 };
-        let _ = self.guest_write::<u32>(id, id + 4);
-        let _ = self.guest_write_bytes(id.wrapping_add(4), name.as_bytes());
+        let w = self.som_w();
+        let Some(id) = self.som_malloc(w + name.len() as u32 + 1) else { return 0 };
+        let _ = self.set_som_word(id, id + w);
+        let _ = self.guest_write_bytes(id.wrapping_add(w), name.as_bytes());
         self.shared.som.lock_or_recover().ids.insert(name.to_string(), id);
         id
     }
@@ -1531,8 +1604,9 @@ impl Loader {
     fn som_caller_id(&self, name: &str) -> u32 {
         let registered = self.som_id(name);
         if registered == 0 { return 0; }
-        let Some(id) = self.som_malloc(4) else { return 0 };
-        let _ = self.guest_write::<u32>(id, registered + 4);
+        let w = self.som_w();
+        let Some(id) = self.som_malloc(w) else { return 0 };
+        let _ = self.set_som_word(id, registered + w);
         id
     }
 
@@ -1546,7 +1620,7 @@ impl Loader {
             (c.instance_size, c.mtab, rt.descends(cls, rt.som_class))
         };
         let obj = self.som_malloc(size)?;
-        self.guest_write::<u32>(obj, mtab)?;
+        self.set_som_word(obj, mtab)?;
         let mut rt = self.shared.som.lock_or_recover();
         rt.instances.insert(obj);
         if is_class && rt.classes.len() < MAX_CLASSES {
@@ -1587,8 +1661,8 @@ impl Loader {
     fn som_add_method(&self, cls: u32, id: u32, method: u32, apply_info: u32) -> u32 {
         let token = self.som_add_method_only(cls, id, method);
         if token != 0 && apply_info != 0
-            && self.guest_read::<u32>(apply_info) == Some(super::som_dispatch::SOM_APPLY_INFO_MAGIC)
-            && let Some(stub) = self.guest_read::<u32>(apply_info.wrapping_add(4)).filter(|&s| s != 0)
+            && self.som_word_at(apply_info, 0) == Some(super::som_dispatch::SOM_APPLY_INFO_MAGIC)
+            && let Some(stub) = self.som_word_at(apply_info, 1).filter(|&s| s != 0)
         {
             let mut rt = self.shared.som.lock_or_recover();
             let introduced = rt.methods.get(token as usize - 1).is_some_and(|m| m.0 == cls);
@@ -1700,7 +1774,7 @@ impl Loader {
         };
         if obj == 0 { return None; }
         if zero { self.guest_write_bytes(obj, &vec![0u8; size as usize])?; }
-        self.guest_write::<u32>(obj, mtab)?;
+        self.set_som_word(obj, mtab)?;
         self.shared.som.lock_or_recover().instances.insert(obj);
         Some(obj)
     }
@@ -1720,7 +1794,7 @@ impl Loader {
         if md == 0 { return false; }
         let words = [self.som_id(&m.1), 0, 0, m.0, m.2, 0];
         const _: () = assert!(METHOD_DATA_WORDS == 6);
-        words.iter().enumerate().all(|(i, w)| self.guest_write::<u32>(md.wrapping_add((i as u32).wrapping_mul(4)), *w).is_some())
+        words.iter().enumerate().all(|(i, w)| self.set_som_word_at(md, i as u32, *w).is_some())
     }
 
     /// `somInitMIClass(self, inherit_vars, className, parentClasses (a
@@ -1731,7 +1805,7 @@ impl Loader {
         self.som_init();
         let n = a[4] as usize;
         if n == 0 || n > MAX_PARENTS { return 0; }
-        let parents: Option<Vec<u32>> = (0..n as u32).map(|i| self.guest_read::<u32>(a[5].checked_add(4 * i)?)).collect();
+        let parents: Option<Vec<u32>> = (0..n as u32).map(|i| self.som_word_at(a[5], i)).collect();
         let Some(parents) = parents else { return 0 };
         let r = self.som_init_class(a[0], a[2], &parents, a[6]);
         if let Some(c) = self.shared.som.lock_or_recover().classes.get_mut(&a[0]) { c.version = (a[9], minor); }
@@ -1822,15 +1896,15 @@ impl Loader {
         let Some(info) = self.som_read_sci(sci) else {
             return self.som_raise(vcpu, SOMERROR_BAD_ARGUMENT, 0, 0, 0);
         };
-        let existing = self.guest_read::<u32>(info.cds).unwrap_or(0);
+        let existing = self.som_word(info.cds).unwrap_or(0);
         if existing != 0 { return ok(existing); }
-        let Some(name_ptr) = self.guest_read::<u32>(info.class_id).filter(|&p| p != 0) else {
+        let Some(name_ptr) = self.som_word(info.class_id).filter(|&p| p != 0) else {
             return self.som_raise(vcpu, SOMERROR_BAD_ARGUMENT, 0, 0, 0);
         };
         // Parents and metaclass, by name.
         let mut parents = Vec::new();
         for i in 0..info.num_parents {
-            let id = info.parents.checked_add(4 * i).and_then(|at| self.guest_read::<u32>(at)).unwrap_or(0);
+            let id = self.som_word_at(info.parents, i).unwrap_or(0);
             match self.som_class_named(id) {
                 Some(p) => parents.push(p),
                 None => return self.som_raise(vcpu, SOMERROR_NO_PARENT_CLASS, 0, 0, 0),
@@ -1860,13 +1934,13 @@ impl Loader {
             c.instance_size
         };
         // ClassData.classObject, CClassData.parentMtab / instanceDataToken.
-        let _ = self.guest_write::<u32>(info.cds, cls);
+        let _ = self.set_som_word(info.cds, cls);
         if let Some(c) = self.shared.som.lock_or_recover().classes.get_mut(&cls) { c.class_data = info.cds; }
         if info.ccds != 0 {
             let pm = self.som_parent_mtab_struct(cls, &parents, size);
             let token = if info.instance_data_size > 0 { cls } else { 0 };
-            let _ = self.guest_write::<u32>(info.ccds, pm);
-            let _ = self.guest_write::<u32>(info.ccds.wrapping_add(4), token);
+            let _ = self.set_som_word_at(info.ccds, 0, pm);
+            let _ = self.set_som_word_at(info.ccds, 1, token);
         }
         // A metaclass's own somDefaultInit initializes the class object
         // (its instance data, M_WPObject's wpclsInitData; the root one,
@@ -1895,7 +1969,7 @@ impl Loader {
     /// read and bounded (`None`: unreadable, an unknown layout version or
     /// no `ClassData`).
     fn som_read_sci(&self, sci: u32) -> Option<SciInfo> {
-        let word = |i: u32| sci.checked_add(4 * i).and_then(|at| self.guest_read::<u32>(at));
+        let word = |i: u32| self.som_word_at(sci, i);
         let layout = word(SCI_LAYOUT_VERSION)?;
         if !(1..=SOM_SCI_LEVEL).contains(&layout) { return None; }
         let count = |i: u32, max: usize| word(i).map(|n| n.min(max as u32));
@@ -1933,17 +2007,17 @@ impl Loader {
     /// overrides, inherited implementations, non-internal data tokens,
     /// procedure and `va_list` entries.
     fn som_apply_sci(&self, cls: u32, info: &SciInfo, parents: &[u32]) {
-        let word = |at: u32| self.guest_read::<u32>(at).unwrap_or(0);
-        // Word `field` of entry `i` of a table of `size`-byte entries.
-        let entry = |table: u32, size: u32, i: u32, field: u32| {
-            i.checked_mul(size).and_then(|o| table.checked_add(o)?.checked_add(4 * field)).map_or(0, word)
+        let word = |at: u32| self.som_word(at).unwrap_or(0);
+        // Word `field` of entry `i` of a table of `words`-word entries.
+        let entry = |table: u32, words: u32, i: u32, field: u32| {
+            i.checked_mul(words).and_then(|o| o.checked_add(field)).and_then(|k| self.som_word_at(table, k)).unwrap_or(0)
         };
         // somStaticMethod_t: classData, methodId (somId *), descriptor,
         // method, redispatch stub, apply stub.
         for i in 0..info.num_static_methods {
-            let (slot, id_ptr, method) = (entry(info.smt, 24, i, 0), entry(info.smt, 24, i, 1), entry(info.smt, 24, i, 3));
-            let token = self.som_add_method(cls, word(id_ptr), method, entry(info.smt, 24, i, 5));
-            if slot != 0 && token != 0 { let _ = self.guest_write::<u32>(slot, token); }
+            let (slot, id_ptr, method) = (entry(info.smt, 6, i, 0), entry(info.smt, 6, i, 1), entry(info.smt, 6, i, 3));
+            let token = self.som_add_method(cls, word(id_ptr), method, entry(info.smt, 6, i, 5));
+            if slot != 0 && token != 0 { let _ = self.set_som_word(slot, token); }
         }
         // somMethods_t (layout 3): type, classData, methodId, descriptor,
         // method, stubs. Static and nonstatic methods get a slot and a
@@ -1951,18 +2025,18 @@ impl Loader {
         // Guide); a dynamic one is added as somAddDynamicMethod adds it,
         // without a token; an override by token replaces that method.
         for i in 0..info.num_methods {
-            let kind = entry(info.mt, 28, i, 0) & 0xFF;
-            let (slot, id_ptr, method) = (entry(info.mt, 28, i, 1), entry(info.mt, 28, i, 2), entry(info.mt, 28, i, 4));
+            let kind = entry(info.mt, 7, i, 0) & 0xFF;
+            let (slot, id_ptr, method) = (entry(info.mt, 7, i, 1), entry(info.mt, 7, i, 2), entry(info.mt, 7, i, 4));
             match kind {
                 SCI_MT_STATIC | SCI_MT_NONSTATIC => {
-                    let token = self.som_add_method(cls, word(id_ptr), method, entry(info.mt, 28, i, 6));
-                    if slot != 0 && token != 0 { let _ = self.guest_write::<u32>(slot, token); }
+                    let token = self.som_add_method(cls, word(id_ptr), method, entry(info.mt, 7, i, 6));
+                    if slot != 0 && token != 0 { let _ = self.set_som_word(slot, token); }
                     if kind == SCI_MT_NONSTATIC && token != 0 {
                         let mut rt = self.shared.som.lock_or_recover();
                         if rt.nonstatic.len() < MAX_TOKENS { rt.nonstatic.insert(token); }
                     }
                 }
-                SCI_MT_DYNAMIC => self.som_add_dynamic(cls, word(id_ptr), method, entry(info.mt, 28, i, 6)),
+                SCI_MT_DYNAMIC => self.som_add_dynamic(cls, word(id_ptr), method, entry(info.mt, 7, i, 6)),
                 SCI_MT_TOKEN_OVERRIDE => self.som_override_token(cls, word(id_ptr), method),
                 other => log::debug!("SOM: somBuildClass method action {other} not used"),
             }
@@ -1970,7 +2044,7 @@ impl Loader {
         // somOverrideMethod_t: methodId (somId *, maybe "Class::method"),
         // method.
         for i in 0..info.num_overrides {
-            let (id_ptr, method) = (entry(info.omt, 8, i, 0), entry(info.omt, 8, i, 1));
+            let (id_ptr, method) = (entry(info.omt, 2, i, 0), entry(info.omt, 2, i, 1));
             if let Some(name) = self.som_id_name(word(id_ptr)) {
                 let simple = name.rsplit("::").next().unwrap_or(&name).to_string();
                 self.som_override(cls, self.som_id(&simple), method);
@@ -1979,7 +2053,7 @@ impl Loader {
         // somInheritedMethod_t: methodId, parentNum (from 1), mToken —
         // that parent's implementation of the method.
         for i in 0..info.num_inherited_methods {
-            let (id_ptr, n) = (entry(info.imt, 12, i, 0), entry(info.imt, 12, i, 1));
+            let (id_ptr, n) = (entry(info.imt, 3, i, 0), entry(info.imt, 3, i, 1));
             let Some(&parent) = n.checked_sub(1).and_then(|k| parents.get(k as usize)) else { continue };
             let Some(name) = self.som_id_name(word(id_ptr)) else { continue };
             let mut rt = self.shared.som.lock_or_recover();
@@ -1992,17 +2066,17 @@ impl Loader {
         // somNonInternalData_t: classData (somDToken *), the field's
         // address in a model of the instance data (nitReferenceBase).
         for i in 0..info.num_non_internal_data {
-            let (slot, basis) = (entry(info.nit, 8, i, 0), entry(info.nit, 8, i, 1));
+            let (slot, basis) = (entry(info.nit, 2, i, 0), entry(info.nit, 2, i, 1));
             let Some(off) = basis.checked_sub(info.nit_reference_base).filter(|&o| o < info.instance_data_size.max(1)) else { continue };
             let token = self.som_data_token(cls, off);
-            if slot != 0 && token != 0 { let _ = self.guest_write::<u32>(slot, token); }
+            if slot != 0 && token != 0 { let _ = self.set_som_word(slot, token); }
         }
         // somProcMethods_t and somVarargsFuncs_t: an entry written into
         // the ClassData member they point to.
         for (table, n) in [(info.pmt, info.num_proc_methods), (info.vft, info.num_varargs_funcs)] {
             for i in 0..n {
-                let (slot, value) = (entry(table, 8, i, 0), entry(table, 8, i, 1));
-                if slot != 0 { let _ = self.guest_write::<u32>(slot, value); }
+                let (slot, value) = (entry(table, 2, i, 0), entry(table, 2, i, 1));
+                if slot != 0 { let _ = self.set_som_word(slot, value); }
             }
         }
     }
@@ -2023,9 +2097,9 @@ impl Loader {
     /// A data token for the field at `offset` in class `cls`'s part.
     fn som_data_token(&self, cls: u32, offset: u32) -> u32 {
         if self.shared.som.lock_or_recover().data_tokens.len() >= MAX_TOKENS { return 0; }
-        let Some(token) = self.som_malloc(8) else { return 0 };
-        let _ = self.guest_write::<u32>(token, cls);
-        let _ = self.guest_write::<u32>(token.wrapping_add(4), offset);
+        let Some(token) = self.som_malloc(2 * self.som_w()) else { return 0 };
+        let _ = self.set_som_word_at(token, 0, cls);
+        let _ = self.set_som_word_at(token, 1, offset);
         self.shared.som.lock_or_recover().data_tokens.insert(token, (cls, offset));
         token
     }
@@ -2039,17 +2113,18 @@ impl Loader {
             let parents = if parents.is_empty() { vec![rt.som_object] } else { parents.to_vec() };
             std::iter::once(cls).chain(parents).map(|c| rt.classes.get(&c).map_or(0, |k| k.mtab)).collect()
         };
-        let Some(pm) = self.som_malloc(PARENT_MTAB_STRUCT_SIZE) else { return 0 };
+        let w = self.som_w();
+        let Some(pm) = self.som_malloc(PARENT_MTAB_STRUCT_WORDS * w) else { return 0 };
         // The list after the class's own table, last entry first.
         let mut next = 0;
         for &m in mtabs[1..].iter().rev() {
-            let Some(node) = self.som_malloc(SOM_METHOD_TAB_LIST_SIZE) else { return 0 };
-            let _ = self.guest_write::<u32>(node, m);
-            let _ = self.guest_write::<u32>(node.wrapping_add(4), next);
+            let Some(node) = self.som_malloc(SOM_METHOD_TAB_LIST_WORDS * w) else { return 0 };
+            let _ = self.set_som_word_at(node, 0, m);
+            let _ = self.set_som_word_at(node, 1, next);
             next = node;
         }
         for (j, v) in [mtabs[0], next, cls, 0, size].into_iter().enumerate() {
-            let _ = self.guest_write::<u32>(pm.wrapping_add((j as u32).wrapping_mul(4)), v);
+            let _ = self.set_som_word_at(pm, j as u32, v);
         }
         pm
     }
@@ -2092,15 +2167,33 @@ impl Loader {
     /// argument words.
     fn som_printf(&self, vcpu: u32, a: &[u32; 10]) -> ApiResult {
         if a[0] == 0 { return ApiResult::Normal(0); }
-        let out = self.som_format(a[0], &mut a[1..].iter().copied());
+        let out = self.som_format(a[0], &mut Words(&mut a[1..].iter().copied()));
         self.som_output(vcpu, out)
+    }
+
+    /// The guest format string at `fmt` formatted with the arguments of
+    /// va_list `ap`: a 32-bit program's words from `ap` on, a WE program's
+    /// System V `va_list` (ADR-0189).
+    fn som_vformat(&self, fmt: u32, ap: u32) -> Vec<u8> {
+        if self.is_we() {
+            return match super::som_dispatch::SysVArgs::new(self, ap) {
+                Some(mut args) => self.som_format(fmt, &mut args),
+                None => Vec::new(),
+            };
+        }
+        let mut words = (0u32..).map_while(|i| {
+            ap.checked_add(i.checked_mul(4)?).and_then(|at| self.guest_read::<u32>(at))
+        });
+        self.som_format(fmt, &mut Words(&mut words))
     }
 
     /// The guest format string at `fmt` formatted with `args`; empty when
     /// it cannot be read.
-    fn som_format(&self, fmt: u32, args: &mut dyn Iterator<Item = u32>) -> Vec<u8> {
+    fn som_format(&self, fmt: u32, args: &mut dyn FormatArgs) -> Vec<u8> {
         let Some(fmt) = self.som_bytes(fmt, MAX_PRINT) else { return Vec::new() };
-        let string_at = |p: u32| self.som_bytes(p, MAX_PRINT).unwrap_or_default();
+        // A string's pointer: a WE program's in the high window lowered.
+        let string_at = |p: u64| u32::try_from(p).ok().or_else(|| self.we_lower(p))
+            .and_then(|p| self.som_bytes(p, MAX_PRINT)).unwrap_or_default();
         let mut out = c_format(&fmt, args, &string_at);
         out.truncate(MAX_PRINT);
         out
@@ -2156,9 +2249,9 @@ impl Loader {
         let mut node = parent_mtab;
         for _ in 0..n.min(MAX_PARENTS as u32 + 1) {
             if node == 0 { break; }
-            node = self.guest_read::<u32>(node.wrapping_add(4)).unwrap_or(0);
+            node = self.som_word_at(node, 1).unwrap_or(0);
         }
-        let mtab = if node == 0 || n == 0 || n > MAX_PARENTS as u32 { None } else { self.guest_read::<u32>(node) };
+        let mtab = if node == 0 || n == 0 || n > MAX_PARENTS as u32 { None } else { self.som_word(node) };
         let rt = self.shared.som.lock_or_recover();
         mtab.and_then(|m| rt.mtabs.get(&m).copied())
             .and_then(|cls| rt.class_method(cls, token))
@@ -2222,7 +2315,7 @@ impl Loader {
     /// Warpine's choice, ADR-0072). `argv` is not changed.
     fn som_check_args(&self, argc: u32, argv: u32) {
         for i in 0..argc.min(MAX_ARGS) {
-            let Some(arg) = argv.checked_add(4 * i).and_then(|at| self.guest_read::<u32>(at)) else { break };
+            let Some(arg) = self.som_word_at(argv, i) else { break };
             let Some(arg) = self.som_name(arg) else { continue };
             let (var, level) = match arg.as_str() {
                 "-somt" => (SOM_TRACE_LEVEL, 1),
@@ -2232,7 +2325,7 @@ impl Loader {
                 "-somw" => (SOM_WARN_LEVEL, 1),
                 _ => continue,
             };
-            if let Some(at) = self.som_data_address(var) { let _ = self.guest_write::<u32>(at, level); }
+            if let Some(at) = self.som_data_address(var) { let _ = self.set_som_word(at, level); }
         }
     }
 
@@ -2247,7 +2340,7 @@ impl Loader {
 
     /// The value of runtime variable `ord` (`SOMOutCharRoutine` …).
     fn som_var(&self, ord: u32) -> u32 {
-        self.som_data_address(ord).and_then(|at| self.guest_read::<u32>(at)).unwrap_or(0)
+        self.som_data_address(ord).and_then(|at| self.som_word(at)).unwrap_or(0)
     }
 
     /// Load `file` for class `class` as the default `SOMLoadModule` does:
@@ -2541,7 +2634,7 @@ impl Loader {
         // Neither the initialization function nor <Class>NewClass: the
         // load fails (the module stays loaded, Warpine's choice).
         if !entry { return super::constants::ERROR_PROC_NOT_FOUND; }
-        if phandle != 0 { let _ = self.guest_write::<u32>(phandle, hmod); }
+        if phandle != 0 { let _ = self.set_som_word(phandle, hmod); }
         0
     }
 
@@ -2568,7 +2661,7 @@ impl Loader {
     fn som_construct_class(&self, vcpu: u32, [init, parent, meta, cds]: [u32; 4]) -> ApiResult {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         if init == 0 || cds == 0 { return ApiResult::Normal(0); }
-        let built = |l: &Self| l.guest_read::<u32>(cds).unwrap_or(0) != 0;
+        let built = |l: &Self| l.som_word(cds).unwrap_or(0) != 0;
         let deadline = std::time::Instant::now() + CONSTRUCT_WAIT;
         let mut som = self.shared.som.lock_or_recover();
         loop {
@@ -2625,7 +2718,7 @@ impl Loader {
             SOM_DATA_RESOLVE_CHK => ok(self.som_data_resolve(a[0], a[1]).unwrap_or(0)),
             SOM_GET_GLOBAL_ENVIRONMENT => ok(self.shared.som.lock_or_recover().env),
             SOM_ID_FROM_STRING => ok(self.som_name(a[0]).map_or(0, |n| self.som_caller_id(&n))),
-            SOM_STRING_FROM_ID => ok(if a[0] == 0 { 0 } else { self.guest_read::<u32>(a[0]).unwrap_or(0) }),
+            SOM_STRING_FROM_ID => ok(if a[0] == 0 { 0 } else { self.som_word(a[0]).unwrap_or(0) }),
             SOM_COMPARE_IDS => ok((self.som_id_name(a[0]).is_some() && self.som_id_name(a[0]) == self.som_id_name(a[1])) as u32),
             SOM_IS_OBJ => ok(self.shared.som.lock_or_recover().instances.contains(&a[0]) as u32),
             SOM_PRINTF => self.som_printf(vcpu, a),
@@ -2742,16 +2835,18 @@ impl Loader {
             SOM_PREFIX_LEVEL => self.som_output(vcpu, som_prefix(a[0])),
             SOM_L_PRINTF => {
                 let mut out = som_prefix(a[0]);
-                out.extend(self.som_format(a[1], &mut a[2..].iter().copied()));
+                out.extend(self.som_format(a[1], &mut Words(&mut a[2..].iter().copied())));
                 self.som_output(vcpu, out)
             }
             SOM_VPRINTF => {
-                // The arguments are words in guest memory from `ap` on.
-                let ap = a[1];
-                let mut args = (0u32..).map_while(|i| {
-                    ap.checked_add(i.checked_mul(4)?).and_then(|at| self.guest_read::<u32>(at))
-                });
-                let out = self.som_format(a[0], &mut args);
+                let out = self.som_vformat(a[0], a[1]);
+                self.som_output(vcpu, out)
+            }
+            // WrpSomVLPrintf(level, fmt, ap): somLPrintf with a va_list
+            // (the WE SDK's somLPrintf, ADR-0189).
+            SOM_VL_PRINTF => {
+                let mut out = som_prefix(a[0]);
+                out.extend(self.som_vformat(a[1], a[2]));
                 self.som_output(vcpu, out)
             }
             SOM_DEFAULT_CLASS_INIT_FUNC_NAME => ok(self.som_init_func_name()),
@@ -2765,10 +2860,10 @@ impl Loader {
             // Environment's until somExceptionFree.
             SOM_SET_EXCEPTION => { self.som_set_exception(a[0], a[1], a[2], a[3]); ok(0) }
             SOM_EXCEPTION_ID | SOM_EXCEPTION_VALUE => {
-                let major = if a[0] == 0 { 0 } else { self.guest_read::<u32>((a[0]).wrapping_add(ENV_MAJOR)).unwrap_or(0) };
+                let major = if a[0] == 0 { 0 } else { self.som_word_at(a[0], ENV_MAJOR).unwrap_or(0) };
                 if major == 0 { return ok(0); }
                 let field = if ord == SOM_EXCEPTION_ID { ENV_EXCEPTION_NAME } else { ENV_EXCEPTION_PARAMS };
-                ok(self.guest_read::<u32>((a[0]).wrapping_add(field)).unwrap_or(0))
+                ok(self.som_word_at(a[0], field).unwrap_or(0))
             }
             SOM_EXCEPTION_FREE => { if a[0] != 0 { self.som_exception_free(a[0]); } ok(0) }
             SOM_MAIN_PROGRAM => ok(self.shared.som.lock_or_recover().mgr),
@@ -2889,13 +2984,13 @@ impl Loader {
                     rt.classes.get(&a[1]).filter(|c| c.ready).map(|c| c.mtab)
                 };
                 let Some(mtab) = mtab else { return ok(0) };
-                let original = self.guest_read::<u32>(a[0]).unwrap_or(0);
+                let original = self.som_word(a[0]).unwrap_or(0);
                 self.shared.som.lock_or_recover().casts.entry(a[0]).or_insert(original);
-                ok(self.guest_write::<u32>(a[0], mtab).is_some() as u32)
+                ok(self.set_som_word(a[0], mtab).is_some() as u32)
             }
             3223 => {
                 let original = self.shared.som.lock_or_recover().casts.remove(&a[0]);
-                if let Some(m) = original { let _ = self.guest_write::<u32>(a[0], m); }
+                if let Some(m) = original { let _ = self.set_som_word(a[0], m); }
                 ok(1)
             }
             // somDefault[Const][V]CopyInit(ctrl, fromObj) and
@@ -2942,7 +3037,7 @@ impl Loader {
             // somGetNthMethodInfo(n, descriptor *): the somId of the nth
             // method (no descriptor kept: 0 written).
             3334 => {
-                if a[2] != 0 { let _ = self.guest_write::<u32>(a[2], 0); }
+                if a[2] != 0 { let _ = self.set_som_word(a[2], 0); }
                 ok(self.som_nth_method(a[0], a[1]).map_or(0, |(_, name, _)| self.som_id(&name)))
             }
             // somGetMethodData(id, md *) / somGetNthMethodData(n, md *):
@@ -2998,8 +3093,8 @@ impl Loader {
             3318 => {
                 // somGetVersionNumbers(&major, &minor).
                 let v = self.shared.som.lock_or_recover().classes.get(&a[0]).map_or((0, 0), |c| c.version);
-                if a[1] != 0 { let _ = self.guest_write::<u32>(a[1], v.0); }
-                if a[2] != 0 { let _ = self.guest_write::<u32>(a[2], v.1); }
+                if a[1] != 0 { let _ = self.set_som_word(a[1], v.0); }
+                if a[2] != 0 { let _ = self.set_som_word(a[2], v.1); }
                 ok(0)
             }
             3319 => ok(info(a[0], &|c| c.mtab)),
@@ -3010,7 +3105,7 @@ impl Loader {
                 // Reference); not found: NULL, FALSE, and the Ok form raises
                 // SOMERROR_MethodNotFound.
                 let proc = self.som_find_method(a[0], a[1]);
-                if a[2] != 0 { let _ = self.guest_write::<u32>(a[2], proc.unwrap_or(0)); }
+                if a[2] != 0 { let _ = self.set_som_word(a[2], proc.unwrap_or(0)); }
                 match proc {
                     Some(_) => ok(self.som_find_static_method(a[0], a[1]).is_some() as u32),
                     None if ord == 3322 => self.som_raise(vcpu, SOMERROR_METHOD_NOT_FOUND, 0, 0, 0),
@@ -3078,8 +3173,8 @@ impl Loader {
                 };
                 let Some(mut group) = group else { return ok(0) };
                 group.push(0);
-                let Some(array) = self.som_malloc(group.len() as u32 * 4) else { return ok(0) };
-                for (i, c) in group.iter().enumerate() { let _ = self.guest_write::<u32>(array.wrapping_add((i as u32).wrapping_mul(4)), *c); }
+                let Some(array) = self.som_malloc(group.len() as u32 * self.som_w()) else { return ok(0) };
+                for (i, c) in group.iter().enumerate() { let _ = self.set_som_word_at(array, i as u32, *c); }
                 ok(array)
             }
             // somGetInitFunction: the name SOMClassInitFuncName gives.
@@ -3165,7 +3260,7 @@ impl Loader {
         rt.substitutes.insert(orig, new_cls);
         let class_data = rt.classes.get(&old_cls).map_or(0, |c| c.class_data);
         drop(rt);
-        if class_data != 0 { let _ = self.guest_write::<u32>(class_data, new_cls); }
+        if class_data != 0 { let _ = self.set_som_word(class_data, new_cls); }
         0
     }
 
@@ -3179,8 +3274,8 @@ impl Loader {
         let is_mgr = self.som_object_class(target).is_some_and(|c| self.shared.som.lock_or_recover().descends(c, mgr_class));
         if !is_mgr { return 0; }
         let Some(var) = self.som_data_address(SOM_CLASS_MGR_OBJECT) else { return 0 };
-        if self.guest_read::<u32>(var) == Some(receiver) {
-            let _ = self.guest_write::<u32>(var, target);
+        if self.som_word(var) == Some(receiver) {
+            let _ = self.set_som_word(var, target);
             self.shared.som.lock_or_recover().mgr = target;
         }
         0
@@ -3189,11 +3284,11 @@ impl Loader {
     fn som_write_sequence(&self, seq: u32, words: &[u32], per_item: usize) -> u32 {
         let n = (words.len() / per_item) as u32;
         let buffer = if words.is_empty() { 0 } else {
-            let Some(b) = self.som_malloc(words.len() as u32 * 4) else { return 0 };
-            for (i, w) in words.iter().enumerate() { let _ = self.guest_write::<u32>(b.wrapping_add((i as u32).wrapping_mul(4)), *w); }
+            let Some(b) = self.som_malloc(words.len() as u32 * self.som_w()) else { return 0 };
+            for (i, w) in words.iter().enumerate() { let _ = self.set_som_word_at(b, i as u32, *w); }
             b
         };
-        for (off, v) in [(0, n), (4, n), (8, buffer)] { let _ = self.guest_write::<u32>(seq.wrapping_add(off), v); }
+        for (i, v) in [n, n, buffer].into_iter().enumerate() { let _ = self.set_som_word_at(seq, i as u32, v); }
         seq
     }
 
@@ -3215,6 +3310,12 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 32-bit program's sizes of the structures the tests read.
+    const MTAB_HEADER_SIZE: u32 = MTAB_HEADER_WORDS * SOM_WORD_32;
+    const SOM_INIT_CTRL_SIZE: u32 = SOM_INIT_CTRL_WORDS * SOM_WORD_32;
+    const SOM_INIT_INFO_SIZE: u32 = SOM_INIT_INFO_WORDS * SOM_WORD_32;
+    const DATA_ALIGNMENT: u32 = SOM_WORD_32;
 
     fn ok(r: ApiResult) -> u32 {
         match r { ApiResult::Normal(v) => v, other => panic!("{other:?}") }
@@ -3239,6 +3340,73 @@ mod tests {
             ApiResult::Normal(v) => v,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A WE program's runtime (ADR-0189): every SOM structure in words of
+    /// 8 bytes — the data exports, method tables, class objects, somIds,
+    /// an Environment — and instance data aligned to 8.
+    #[test]
+    fn a_we_programs_som_structures_are_words_of_eight_bytes() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        l.som_init();
+        assert_eq!(l.som_w(), SOM_WORD_64);
+        let q = |at: u32| l.guest_read::<u64>(at).unwrap();
+        // SOMObjectClassData: the class object, then a token per method,
+        // each 8 bytes; the exports one after the other in words.
+        let obj_data = l.som_data_address(SOM_OBJECT_CLASS_DATA).unwrap();
+        let o = q(obj_data) as u32;
+        assert_eq!(l.som_data_address(SOM_CLASS_CLASS_DATA).unwrap() - l.som_data_address(SOM_CLASS_CCLASS_DATA).unwrap(),
+                   CCLASS_DATA_WORDS * 8);
+        assert_eq!(q(obj_data + 8), 1, "somInit's token, the first");
+        // The class object's method table: the header's words, then the
+        // entries.
+        let mtab = q(o) as u32;
+        let n = SOMCLASS_METHODS.len() as u64 + SOMOBJECT_METHODS.len() as u64;
+        assert_eq!((q(mtab), q(mtab + 3 * 8), q(mtab + 4 * 8)), (u64::from(l.shared.som.lock_or_recover().som_class), 8, 8),
+                   "classObject, instanceSize, dataAlignment");
+        assert_eq!(q(mtab + 5 * 8), (u64::from(MTAB_HEADER_WORDS) + n) * 8, "mtabSize");
+        assert_eq!(q(mtab + u64::from(MTAB_HEADER_WORDS) as u32 * 8), u64::from(thunk(3200)), "somInit's entry");
+        // A somId: the string's pointer, then the string.
+        let id = l.som_id("hello");
+        assert_eq!(q(id), u64::from(id + 8));
+        assert_eq!(l.som_id_name(id).as_deref(), Some("hello"));
+        // A class with 4 bytes of its own: after SOMObject's 8-byte word,
+        // its instance 16 bytes (8-aligned).
+        let som_class = l.shared.som.lock_or_recover().som_class;
+        let cls = l.som_new_instance(som_class).unwrap();
+        let name = put(&l, 0x3000, "Wide");
+        l.som_init_class(cls, name, &[o], 4);
+        l.som_class_ready(cls);
+        let k = l.shared.som.lock_or_recover().classes.get(&cls).cloned().unwrap();
+        assert_eq!((k.offset_of(cls), k.instance_size), (Some(8), 16));
+        // An Environment's exception: _major, the name, the value, words.
+        let ev = 0x3100;
+        l.som_set_exception(ev, 1, 0x3200, 0);
+        assert_eq!((q(ev), q(ev + 8)), (1, 0x3200));
+    }
+
+    /// A WE program's word past 32 bits: a pointer in the high window is
+    /// lowered to the pool's address, and written back raised; a
+    /// sign-extended -1 keeps its low half.
+    #[test]
+    fn som_words_past_32_bits_are_window_pointers_or_signed() {
+        use super::super::constants::{WE_HIGH_BASE, WE_POOL_BASE};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        l.shared.we_pool.store(true, std::sync::atomic::Ordering::Release);
+        l.guest_write::<u64>(0x3000, WE_HIGH_BASE + 0x40).unwrap();
+        assert_eq!(l.som_word(0x3000), Some(WE_POOL_BASE + 0x40));
+        l.guest_write::<u64>(0x3000, u64::MAX).unwrap();
+        assert_eq!(l.som_word(0x3000), Some(u32::MAX), "-1");
+        l.set_som_word(0x3000, WE_POOL_BASE + 0x40).unwrap();
+        assert_eq!(l.guest_read::<u64>(0x3000), Some(WE_HIGH_BASE + 0x40), "raised back");
+        l.set_som_word_at(0x3000, 1, 7).unwrap();
+        assert_eq!(l.guest_read::<u64>(0x3008), Some(7));
+        // A 32-bit program's words stay 4 bytes.
+        let l32 = Loader::new_mock();
+        l32.set_som_word_at(0x3000, 1, 9).unwrap();
+        assert_eq!(l32.guest_read::<u32>(0x3004), Some(9));
     }
 
     fn put(l: &Loader, at: u32, s: &str) -> u32 {
@@ -3388,7 +3556,7 @@ mod tests {
         assert_eq!(root(&l, SOM_VAR_FREE), thunk(SOM_FREE_MEM));
         assert_eq!(root(&l, SOM_TRACE_LEVEL), 0);
         let span = l.som_data_address(SOM_LAST_DATA).unwrap() + 4 - l.som_data_address(SOM_FIRST_DATA).unwrap();
-        assert_eq!(span, data_size());
+        assert_eq!(span, data_size(SOM_WORD_32));
     }
 
     /// A class built as a binding does: a new class object from SOMClass,
@@ -4136,8 +4304,8 @@ mod tests {
 
     #[test]
     fn c_format_follows_printf() {
-        let strs = |p: u32| -> Vec<u8> { if p == 1 { b"dog".to_vec() } else { b"cat".to_vec() } };
-        let f = |fmt: &str, args: &[u32]| String::from_utf8(c_format(fmt.as_bytes(), &mut args.iter().copied(), &strs)).unwrap();
+        let strs = |p: u64| -> Vec<u8> { if p == 1 { b"dog".to_vec() } else { b"cat".to_vec() } };
+        let f = |fmt: &str, args: &[u32]| String::from_utf8(c_format(fmt.as_bytes(), &mut Words(&mut args.iter().copied()), &strs)).unwrap();
         assert_eq!(f("\tThe %s says %d%%\n", &[1, 42]), "\tThe dog says 42%\n");
         assert_eq!(f("[%5d|%-5d|%05d|%+d|% d]", &[7, 7, 7, 7, 7]), "[    7|7    |00007|+7| 7]");
         assert_eq!(f("%d %u %x %X %#x %o %c", &[(-3i32) as u32, (-1i32) as u32, 255, 255, 255, 8, b'A' as u32]),
@@ -4152,7 +4320,7 @@ mod tests {
         assert_eq!(f("%g", &[big as u32, (big >> 32) as u32]), "1.5e+20");
         assert_eq!(f("%y|100%", &[]), "%y|100%", "unknown conversions are kept");
         assert_eq!(f("%d", &[]), "0", "missing arguments are 0");
-        assert!(c_format(b"%4096d%4096d", &mut std::iter::empty(), &strs).len() <= MAX_PRINT);
+        assert!(c_format(b"%4096d%4096d", &mut Words(&mut std::iter::empty()), &strs).len() <= MAX_PRINT);
     }
 
     #[test]
@@ -4449,9 +4617,9 @@ mod tests {
         let l = Loader::new_mock();
         l.som_init();
         let mgr = root(&l, SOM_CLASS_MGR_OBJECT);
-        assert_eq!(data_export_size(SOM_OBJECT_CLASS_DATA), 4 + 4 * 32);
-        assert_eq!(data_export_size(SOM_CLASS_CLASS_DATA), 4 + 4 * 76);
-        assert_eq!(data_export_size(SOM_CLASS_MGR_CLASS_DATA), 4 + 4 * 22);
+        assert_eq!(data_export_size(SOM_OBJECT_CLASS_DATA, SOM_WORD_32), 4 + 4 * 32);
+        assert_eq!(data_export_size(SOM_CLASS_CLASS_DATA, SOM_WORD_32), 4 + 4 * 76);
+        assert_eq!(data_export_size(SOM_CLASS_MGR_CLASS_DATA, SOM_WORD_32), 4 + 4 * 22);
         // IBM's SOMObject order: somInit, somUninit, somFree,
         // somDefaultVCopyInit, somGetClassName, somGetClass, …
         assert_eq!(SOMOBJECT_METHODS[4].1, "somGetClassName");

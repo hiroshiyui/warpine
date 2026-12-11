@@ -245,7 +245,7 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )
      * shows only those). */
     style = pi->usPageStyleFlags;
     if( !( style & ( BKA_MAJOR | BKA_MINOR ) ) ) style |= BKA_MAJOR;
-    if( !( id = (ULONG)WinSendMsg( nb, BKM_INSERTPAGE, MPFROMLONG( near ), MPFROM2SHORT( style, how ) ) ) ) return( 0 );
+    if( !( id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_INSERTPAGE, MPFROMLONG( near ), MPFROM2SHORT( style, how ) ) ) ) ) return( 0 );
     page = pi->hwndPage;
     if( !page && pi->dlgid ) page = WinLoadDlg( nb, nb, pi->pfnwp, (HMODULE)pi->resid, pi->dlgid, pi->pCreateParams );
     if( !page ) {
@@ -735,7 +735,7 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         BOOL  always;
         wrp_wps_folder_sort( (WPFolder *)obj, &index, &always );
         if( id == ID_SORT_LIST && code == LN_SELECT ) {
-            LONG sel = (LONG)WinSendDlgItemMsg( page, ID_SORT_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
+            LONG sel = LONGFROMMR( WinSendDlgItemMsg( page, ID_SORT_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
             if( sel < 0 || (ULONG)sel == index ) return;
             wrp_wps_set_folder_sort( (WPFolder *)obj, (ULONG)sel, always );
         } else if( id == ID_SORT_ALWAYS && code == BN_CLICKED ) {
@@ -749,7 +749,7 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
 
 static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    WrpPage *p = (WrpPage *)WinQueryWindowULong( hwnd, QW_PAGE_DATA );
+    WrpPage *p = (WrpPage *)WinQueryWindowPtr( hwnd, QW_PAGE_DATA );
     switch( msg ) {
     case WM_CONTROL:
         if( p ) page_control( hwnd, p, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ) );
@@ -811,7 +811,7 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
         SOMFree( p );
         return( 0 );
     }
-    WinSetWindowULong( page, QW_PAGE_DATA, (ULONG)p );
+    WinSetWindowPtr( page, QW_PAGE_DATA, p );
     build_page( page, p, cx, cy );
     memset( &pi, 0, sizeof( pi ) );
     pi.cb = sizeof( pi );
@@ -830,7 +830,7 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
 
 static MRESULT EXPENTRY view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    WPObject *obj = (WPObject *)WinQueryWindowULong( hwnd, QW_VIEW_OBJ );
+    WPObject *obj = (WPObject *)WinQueryWindowPtr( hwnd, QW_VIEW_OBJ );
     switch( msg ) {
     case WM_SIZE:
         WinSetWindowPos( WinWindowFromID( hwnd, WRP_SETTINGS_NOTEBOOK ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ),
@@ -875,7 +875,7 @@ HWND wrp_wps_open_settings( WPObject *obj )
     if( !( frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, VIEW_CLASS, "", 0, NULLHANDLE, 0, &client ) ) ) {
         return( NULLHANDLE );
     }
-    WinSetWindowULong( client, QW_VIEW_OBJ, (ULONG)obj );
+    WinSetWindowPtr( client, QW_VIEW_OBJ, obj );
     nb = WinCreateWindow( client, WC_NOTEBOOK, "", WS_VISIBLE | BKS_TABBEDDIALOG, 0, 0, MEASURE_CX, MEASURE_CY, client,
                           HWND_TOP, WRP_SETTINGS_NOTEBOOK, NULL, NULL );
     u = (PUSEITEM)_wpAllocMem( obj, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );

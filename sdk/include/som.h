@@ -359,6 +359,59 @@ typedef somTP_SOMClassMgr__get_somRegisteredClasses *somTD_SOMClassMgr__get_somR
 #define _somLoadClassFile( m, id, ma, mi, f ) \
     SOM_Resolve( m, SOMClassMgr, somLoadClassFile )( (SOMClassMgr *)(m), (id), (ma), (mi), (f) )
 
+/* The other root methods the kernel implements (SOM Programming
+ * Reference): their types and _method( obj, ... ) macros. */
+typedef void         SOMLINK somTP_SOMClassMgr_somRegisterClass( SOMClassMgr *, SOMClass * );
+typedef string       SOMLINK somTP_SOMClass_somAllocate( SOMClass *, long );
+typedef somMethodPtr SOMLINK somTP_SOMClass_somFindSMethod( SOMClass *, somId );
+typedef somMethodPtr SOMLINK somTP_SOMClass_somFindSMethodOk( SOMClass *, somId );
+typedef somMethodPtr SOMLINK somTP_SOMClass_somLookupMethod( SOMClass *, somId );
+typedef somMethodTab *SOMLINK somTP_SOMClass_somGetClassMtab( SOMClass * );
+typedef long         SOMLINK somTP_SOMClass_somGetInstanceOffset( SOMClass * );
+typedef long         SOMLINK somTP_SOMClass_somGetInstancePartSize( SOMClass * );
+typedef somId        SOMLINK somTP_SOMClass_somGetMethodDescriptor( SOMClass *, somId );
+typedef somMToken    SOMLINK somTP_SOMClass_somGetMethodToken( SOMClass *, somId );
+typedef long         SOMLINK somTP_SOMClass_somGetNumMethods( SOMClass * );
+typedef long         SOMLINK somTP_SOMClass_somGetNumStaticMethods( SOMClass * );
+typedef void         SOMLINK somTP_SOMClass_somGetVersionNumbers( SOMClass *, long *, long * );
+typedef boolean      SOMLINK somTP_SOMClass_somSupportsMethod( SOMClass *, somId );
+typedef somTP_SOMClassMgr_somRegisterClass    *somTD_SOMClassMgr_somRegisterClass;
+typedef somTP_SOMClass_somAllocate            *somTD_SOMClass_somAllocate;
+typedef somTP_SOMClass_somFindSMethod         *somTD_SOMClass_somFindSMethod;
+typedef somTP_SOMClass_somFindSMethodOk       *somTD_SOMClass_somFindSMethodOk;
+typedef somTP_SOMClass_somLookupMethod        *somTD_SOMClass_somLookupMethod;
+typedef somTP_SOMClass_somGetClassMtab        *somTD_SOMClass_somGetClassMtab;
+typedef somTP_SOMClass_somGetInstanceOffset   *somTD_SOMClass_somGetInstanceOffset;
+typedef somTP_SOMClass_somGetInstancePartSize *somTD_SOMClass_somGetInstancePartSize;
+typedef somTP_SOMClass_somGetMethodDescriptor *somTD_SOMClass_somGetMethodDescriptor;
+typedef somTP_SOMClass_somGetMethodToken      *somTD_SOMClass_somGetMethodToken;
+typedef somTP_SOMClass_somGetNumMethods       *somTD_SOMClass_somGetNumMethods;
+typedef somTP_SOMClass_somGetNumStaticMethods *somTD_SOMClass_somGetNumStaticMethods;
+typedef somTP_SOMClass_somGetVersionNumbers   *somTD_SOMClass_somGetVersionNumbers;
+typedef somTP_SOMClass_somSupportsMethod      *somTD_SOMClass_somSupportsMethod;
+#define _somRegisterClass( m, c )      SOM_Resolve( m, SOMClassMgr, somRegisterClass )( (SOMClassMgr *)(m), (SOMClass *)(c) )
+#define _somAllocate( c, n )           SOM_Resolve( c, SOMClass, somAllocate )( (SOMClass *)(c), (n) )
+#define _somFindSMethod( c, id )       SOM_Resolve( c, SOMClass, somFindSMethod )( (SOMClass *)(c), (id) )
+#define _somFindSMethodOk( c, id )     SOM_Resolve( c, SOMClass, somFindSMethodOk )( (SOMClass *)(c), (id) )
+#define _somLookupMethod( c, id )      SOM_Resolve( c, SOMClass, somLookupMethod )( (SOMClass *)(c), (id) )
+#define _somGetClassMtab( c )          SOM_Resolve( c, SOMClass, somGetClassMtab )( (SOMClass *)(c) )
+#define _somGetInstanceOffset( c )     SOM_Resolve( c, SOMClass, somGetInstanceOffset )( (SOMClass *)(c) )
+#define _somGetInstancePartSize( c )   SOM_Resolve( c, SOMClass, somGetInstancePartSize )( (SOMClass *)(c) )
+#define _somGetMethodDescriptor( c, id ) SOM_Resolve( c, SOMClass, somGetMethodDescriptor )( (SOMClass *)(c), (id) )
+#define _somGetMethodToken( c, id )    SOM_Resolve( c, SOMClass, somGetMethodToken )( (SOMClass *)(c), (id) )
+#define _somGetNumMethods( c )         SOM_Resolve( c, SOMClass, somGetNumMethods )( (SOMClass *)(c) )
+#define _somGetNumStaticMethods( c )   SOM_Resolve( c, SOMClass, somGetNumStaticMethods )( (SOMClass *)(c) )
+#define _somGetVersionNumbers( c, ma, mi ) SOM_Resolve( c, SOMClass, somGetVersionNumbers )( (SOMClass *)(c), (ma), (mi) )
+#define _somSupportsMethod( c, id )    SOM_Resolve( c, SOMClass, somSupportsMethod )( (SOMClass *)(c), (id) )
+/* The copy initializers and assignments that take a const or volatile
+ * source: as somDefaultCopyInit / somDefaultAssign. */
+typedef somTP_SOMObject_somDefaultCopyInit *somTD_SOMObject_somDefaultConstCopyInit;
+typedef somTP_SOMObject_somDefaultCopyInit *somTD_SOMObject_somDefaultVCopyInit;
+typedef somTP_SOMObject_somDefaultCopyInit *somTD_SOMObject_somDefaultConstVCopyInit;
+typedef somTP_SOMObject_somDefaultAssign   *somTD_SOMObject_somDefaultConstAssign;
+typedef somTP_SOMObject_somDefaultAssign   *somTD_SOMObject_somDefaultVAssign;
+typedef somTP_SOMObject_somDefaultAssign   *somTD_SOMObject_somDefaultConstVAssign;
+
 /* The binding macros and Warpine's initializer protocol, which uses the
  * method types above. */
 

@@ -48,7 +48,18 @@ $(BUILD)/main.o: main.c $(OS2_LIBSOMIR)
 $(BUILD)/som_ir_test.exe: $(BUILD)/main.o $(OS2_CRT0) $(OS2_LIBSOMIR) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/main.o $(OS2_LIBSOMIR) $(OS2_LIBC) -o $@
 
+# The same program as a WE program with the x86-64 Interface Repository
+# classes (ADR-0189).
+we: $(BUILD)/som_ir_test_we.exe $(BUILD)/zoo.ir $(BUILD)/som.ir
+
+$(BUILD)/we_main.o: main.c $(OS2_LIBSOMIR) $(OS2_WE_LIBSOMIR)
+	mkdir -p $(BUILD)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -c $< -o $@
+
+$(BUILD)/som_ir_test_we.exe: $(BUILD)/we_main.o $(OS2_WE_CRT0) $(OS2_WE_LIBSOMIR) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we_main.o $(OS2_WE_LIBSOMIR) $(OS2_WE_LIBC) -o $@
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all we clean

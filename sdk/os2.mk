@@ -108,7 +108,7 @@ OS2_WE_BASEFLAGS = -m64 -O2 -ffreestanding -fno-pic -mcmodel=small -fno-stack-pr
 ifneq ($(findstring clang,$(notdir $(CC))),)
 OS2_WE_BASEFLAGS += --target=x86_64-unknown-none
 endif
-OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include \
+OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include -isystem $(OS2_BUILD)/include \
                 -isystem $(shell $(CC) -m64 -print-file-name=include)
 OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
 OS2_WE_LIBC = $(OS2_BUILD)/we/libos2c.a
@@ -122,6 +122,12 @@ OS2_WE_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_WE_BASEFLAGS)) \
                   -isystem $(WARPINE_SDK)/include -isystem $(shell $(CC) -m64 -print-file-name=include) \
                   -std=gnu++17 -fexceptions -frtti
 OS2_WE_LIBCXX = $(OS2_BUILD)/we/libos2cxx.a
+# SOM's class libraries for WE programs (ADR-0189): the Workplace Shell
+# and Interface Repository classes as x86-64 code, from the same bindings
+# (`make -C $(WARPINE_SDK) we-wps we-somir`); link them before
+# $(OS2_WE_LIBC). Their DLL forms (WPSCLS.DLL, SOMIR.DLL) are 32-bit only.
+OS2_WE_LIBWPS = $(OS2_BUILD)/we/libwps.a
+OS2_WE_LIBSOMIR = $(OS2_BUILD)/we/libsomir.a
 
 ifndef WARPINE_SDK_BUILDING
 $(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX):
@@ -132,4 +138,8 @@ $(OS2_LIBWPS) $(OS2_WPS_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPIN
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps
 $(OS2_LIBSOMIR) $(OS2_SOM_IR) $(OS2_SOMIR_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) somir
+$(OS2_WE_LIBWPS): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
+	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) we-wps
+$(OS2_WE_LIBSOMIR): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
+	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) we-somir
 endif

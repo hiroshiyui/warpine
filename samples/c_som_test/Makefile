@@ -21,7 +21,17 @@ $(BUILD)/c_som_test.o: c_som_test.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARP
 $(BUILD)/c_som_test.exe: $(BUILD)/c_som_test.o $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/c_som_test.o $(OS2_LIBC) -o $@
 
+# The same program as a WE program (ADR-0189): SOM's structures at
+# x86-64's pointer width.
+we: $(BUILD)/c_som_test_we.exe
+
+$(BUILD)/c_som_test_we.o: c_som_test.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -c $< -o $@
+
+$(BUILD)/c_som_test_we.exe: $(BUILD)/c_som_test_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBC) -o $@
+
 clean:
 	rm -f *.o *.exe
 
-.PHONY: all clean
+.PHONY: all we clean

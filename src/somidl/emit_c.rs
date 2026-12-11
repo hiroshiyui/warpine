@@ -656,17 +656,18 @@ impl<'a> Emitter<'a> {
 
     /// The apply stub of method `m` (ADR-0126): it reads the method's
     /// arguments, widened as in a va_list, from `somArgs` (the target
-    /// object first), calls the method and stores its result at
-    /// `somRetVal` when that is not NULL; and the `somApplyInfo` that
-    /// registers it.
+    /// object first) with `SOM_APPLY_ARG` (a 32-bit program's va_list
+    /// words, a WE program's System V va_list; ADR-0189), calls the method
+    /// and stores its result at `somRetVal` when that is not NULL; and the
+    /// `somApplyInfo` that registers it.
     fn apply_stub(&self, c: &Class, m: &Operation, out: &mut String) -> Res<()> {
         let n = &c.name;
         let mut locals = vec![format!("    {n} *somSelf;")];
-        let mut reads = vec![format!("    somSelf = *({n} **)somArgs; somArgs += 4;")];
+        let mut reads = vec![format!("    somSelf = SOM_APPLY_ARG( somArgs, {n} * );")];
         let mut call = vec!["somSelf".to_string()];
         if !c.oidl {
             locals.push("    Environment *ev;".into());
-            reads.push("    ev = *(Environment **)somArgs; somArgs += 4;".into());
+            reads.push("    ev = SOM_APPLY_ARG( somArgs, Environment * );".into());
             call.push("ev".into());
         }
         for p in &m.params {
@@ -688,13 +689,13 @@ impl<'a> Emitter<'a> {
             // A cast only where the widened type differs (a structure
             // cannot be cast).
             let cast = if ty.trim_end() == widened.trim_end() { String::new() } else { format!("({ty})") };
-            reads.push(format!("    {v} = {cast}*({} *)somArgs; somArgs += SOM_VA_SIZE( {widened} );", widened.trim_end()));
+            reads.push(format!("    {v} = {cast}SOM_APPLY_ARG( somArgs, {} );", widened.trim_end()));
             call.push(v);
         }
         let ret = self.c_type(&m.ret)?;
         let void = m.ret == Type::Void;
         if !void { locals.push(format!("    {}somR;", spaced(&ret))); }
-        let _ = writeln!(out, "static void SOMLINK somAP_{n}_{0}( void *somRetVal, somMethodProc *somMethod, char *somArgs )\n{{", m.name);
+        let _ = writeln!(out, "static void SOMLINK somAP_{n}_{0}( void *somRetVal, somMethodProc *somMethod, somApplyArgs somArgs )\n{{", m.name);
         for l in &locals { let _ = writeln!(out, "{l}"); }
         for r in &reads { let _ = writeln!(out, "{r}"); }
         let invoke = format!("( (somTD_{n}_{}) somMethod )( {} )", m.name, call.join(", "));

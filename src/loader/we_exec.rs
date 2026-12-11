@@ -391,10 +391,31 @@ pub(crate) fn is_wide(v: u64) -> bool {
     v > u64::from(u32::MAX)
 }
 
-/// The PM calls whose result is a data pointer, raised to the window's
-/// address when it lies in the pool (ADR-0187): `WinQueryWindowPtr` gives
-/// back what `WinSetWindowPtr` kept, lowered.
-const POINTER_RESULTS: &[&str] = &["WinQueryWindowPtr"];
+/// The SOM calls WE programs make that the generated table cannot
+/// describe (ADR-0189): `somInitMIClass`, whose parents' sequence comes
+/// by value (on the stack in System V, the registry's three words), and
+/// the procedures of methods without an implementation, which take
+/// nothing.
+const SOM_SPECIAL_CALLS: &[&str] = &["WrpSOMClass_somInitMIClass", "WrpSomMethodError", "WrpSomMethodNotImplemented"];
+
+/// The registry's argument words of SOM call `name` (`SOM_SPECIAL_CALLS`)
+/// from a WE caller's `registers` and `stack` slots, its pointers lowered
+/// by `lower`; None for one that cannot be.
+fn som_special_args(name: &str, registers: [u64; REGISTER_ARGS], stack: impl Fn(usize) -> Option<u64>,
+                    lower: &dyn Fn(u64) -> Option<u32>) -> Option<[u32; MAX_ARGS]> {
+    let mut a = [0u32; MAX_ARGS];
+    if name != "WrpSOMClass_somInitMIClass" { return Some(a); }
+    // somInitMIClass(self, inheritVars, className, parents (a 24-byte
+    // sequence: the stack's first three slots), dataSize, dataAlignment,
+    // maxStaticMethods, majorVersion, minorVersion): the registry takes
+    // the sequence as three words after className.
+    let ptr = |v: u64| if v == 0 { Some(0) } else { lower(v) };
+    let [this, inherit, name, size, align, max_static] = registers;
+    let words = [ptr(this)?, inherit as u32, ptr(name)?, stack(0)? as u32, stack(1)? as u32, ptr(stack(2)?)?,
+                 size as u32, align as u32, max_static as u32, stack(3)? as u32, stack(4)? as u32];
+    a[..words.len()].copy_from_slice(&words);
+    Some(a)
+}
 
 /// Structures one argument converts, at most (`DosListIO`'s entries).
 const MAX_STRUCTS: u32 = 1024;
@@ -508,6 +529,33 @@ pub(crate) struct WeCall {
     /// Message parameters (`MPARAM`): never lowered; the PM handlers take
     /// them whole (`mparam`, ADR-0188 addendum 2).
     pub mparams: u16,
+    /// How the call's result reaches the program in RAX.
+    pub result: WeResult,
+}
+
+/// How a WE call's 32-bit result reaches the program's RAX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeResult {
+    /// Zero-extended: an `APIRET`, a handle, an unsigned value.
+    Plain,
+    /// Sign-extended: a signed `long`, `int` or `short` (ADR-0189: SOM's
+    /// `long` results are 64-bit in WE).
+    Signed,
+    /// A data pointer: raised to the high-memory window when it lies in
+    /// the pool (ADR-0187), as `WinQueryWindowPtr` gives back what
+    /// `WinSetWindowPtr` kept.
+    Pointer,
+}
+
+impl WeResult {
+    /// RAX for result `v`.
+    fn rax(self, loader: &super::Loader, v: u32) -> u64 {
+        match self {
+            WeResult::Plain => u64::from(v),
+            WeResult::Signed => v as i32 as i64 as u64,
+            WeResult::Pointer => loader.we_raise(v),
+        }
+    }
 }
 
 use super::we_calls::WE_CALLS;
@@ -982,7 +1030,27 @@ impl super::Loader {
         }
         let sub_call = we_subsystem(ordinal);
         let pm_call = we_pm(ordinal);
+        // How the result reaches RAX (a pointer raised, a long
+        // sign-extended), as the call's row says.
+        let result_kind = we_call(ordinal).map(|(_, c)| c.result)
+            .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
+            .unwrap_or(WeResult::Plain);
+        let som_special = api_registry::find(ordinal).filter(|e| e.module == "SOM").map(|e| e.name)
+            .filter(|n| SOM_SPECIAL_CALLS.contains(n));
         let result = match we_call(ordinal) {
+            None if som_special.is_some() => {
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
+                    .and_then(|at| self.guest_read::<u64>(at));
+                let entry = api_registry::find(ordinal).expect("a SOM call");
+                match som_special_args(som_special.expect("a SOM call"), registers, stack, &|v| self.we_lower(v)) {
+                    Some(args) => (entry.handler)(self, vcpu, vcpu_id, registry_args(args)),
+                    None => {
+                        warn!("[VCPU {vcpu_id}] WE {}: an argument that cannot be passed", entry.name);
+                        ApiResult::Normal(0)
+                    }
+                }
+            }
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None if exit_list => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1071,13 +1139,7 @@ impl super::Loader {
                             let _ = self.guest_write::<u64>(at + QMSG_MP1_64, mp1);
                             let _ = self.guest_write::<u64>(at + QMSG_MP1_64 + 8, mp2);
                         }
-                        // A pointer a call gives back (one WinSetWindowPtr
-                        // kept, lowered then) in the window's terms.
-                        match result {
-                            ApiResult::Normal(p) if POINTER_RESULTS.contains(&call.name) =>
-                                return self.we_return_raw(vcpu, vcpu_id, ordinal, self.we_raise(p)),
-                            r => r,
-                        }
+                        result
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
@@ -1177,7 +1239,10 @@ impl super::Loader {
                 }
             }
         };
-        self.we_return(vcpu, vcpu_id, ordinal, result)
+        match result {
+            ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
+            r => self.we_return(vcpu, vcpu_id, ordinal, r),
+        }
     }
 
     /// A message call with a table of string pointers (`TABLE_CALLS`): the
@@ -1431,7 +1496,8 @@ mod tests {
         assert_eq!(&wide[..4], &4u32.to_le_bytes());
         assert_eq!(&wide[4..12], &0x0001_2340u64.to_le_bytes(), "the window procedure zero-extended");
         assert_eq!(&wide[12..16], &8u32.to_le_bytes());
-        assert!(POINTER_RESULTS.contains(&"WinQueryWindowPtr"));
+        let pm = WE_CALLS.iter().find(|c| c.name == "WinQueryWindowPtr").expect("WinQueryWindowPtr");
+        assert_eq!(pm.result, WeResult::Pointer, "a pointer WinSetWindowPtr kept, raised");
     }
 
     /// Whole message parameters (ADR-0188 addendum 2) reach the PM
@@ -1451,6 +1517,19 @@ mod tests {
         WIDE_MPARAMS.with(|c| c.set(WideMparams::default()));
         assert_eq!(qmsg_mparams([1, 2]), [1, 2]);
         assert!(is_wide(1 << 32) && !is_wide(u64::from(u32::MAX)));
+    }
+
+    /// somInitMIClass (ADR-0189): the parents' sequence comes by value on
+    /// the stack, the integers after it in registers, then the stack; the
+    /// registry's words have the sequence after className.
+    #[test]
+    fn som_init_mi_class_takes_its_sequence_from_the_stack() {
+        let registers = [0x5000, 0, 0x6000, 4, 8, 0];
+        let stack = |i: usize| [2u64, 2, 0x7000, 1, 5].get(i).copied();
+        let a = som_special_args("WrpSOMClass_somInitMIClass", registers, stack, &|v| u32::try_from(v).ok()).unwrap();
+        assert_eq!(a[..11], [0x5000, 0, 0x6000, 2, 2, 0x7000, 4, 8, 0, 1, 5]);
+        assert_eq!(som_special_args("WrpSomMethodError", registers, stack, &|_| None), Some([0; MAX_ARGS]));
+        assert!(som_special_args("WrpSOMClass_somInitMIClass", registers, |_| None, &|v| u32::try_from(v).ok()).is_none());
     }
 
     /// The high-memory window (ADR-0187): without a pool only addresses

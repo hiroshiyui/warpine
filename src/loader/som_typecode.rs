@@ -18,14 +18,19 @@
 //!   taken, or given twice, is copied instead, and a constant is shared.
 //!   `TypeCode_free` frees a TypeCode with those it took; freeing one
 //!   another TypeCode holds, or a constant, does nothing.
-//! - **Sizes** are those of the C types of the SDK's compilers (i386):
-//!   `double` aligned to 4, `any` 8 bytes, a sequence 12, an enum 4.
+//! - **Sizes** are those of the C types of the SDK's compilers for the
+//!   calling program: i386's (`double` aligned to 4, `any` 8 bytes, a
+//!   sequence 12, an enum 4), or for a WE program x86-64's LP64 ones
+//!   (`long`, pointers and strings 8 bytes, `double` aligned to 8, `any`
+//!   16, a sequence 24; ADR-0189). A block's parameter words are a
+//!   pointer's width too.
 //! - **Bounds.** Records nest at most [`MAX_TC_DEPTH`] deep, a struct,
 //!   union or enum has at most [`MAX_TC_MEMBERS`] members, and a process
 //!   holds at most [`MAX_TYPECODES`] TypeCodes.
 
 use std::collections::HashMap;
 
+use super::som::SOM_WORD_64;
 use super::som_dispatch::tk;
 use super::{ApiResult, Loader, MutexExt};
 
@@ -202,13 +207,14 @@ fn round_up(v: u32, align: u32) -> Option<u32> {
 }
 
 /// The size and alignment of an instance of TypeCode `tc`'s type (the
-/// alignment `TypeCode_setAlignment` set, else its own); `None` for no
-/// TypeCode, or a size beyond 32 bits.
-pub fn layout(recs: &HashMap<u32, TypeCodeRec>, tc: u32, level: u32) -> Option<(u32, u32)> {
+/// alignment `TypeCode_setAlignment` set, else its own) in a program
+/// whose words (`long`, pointers) are `w` bytes; `None` for no TypeCode,
+/// or a size beyond 32 bits.
+pub fn layout(recs: &HashMap<u32, TypeCodeRec>, tc: u32, level: u32, w: u32) -> Option<(u32, u32)> {
     if level > MAX_TC_DEPTH { return None; }
     let rec = recs.get(&tc)?;
     let child = |i: usize| match rec.params.get(i) {
-        Some(TcParam::Tc(c)) => layout(recs, *c, level + 1),
+        Some(TcParam::Tc(c)) => layout(recs, *c, level + 1, w),
         _ => None,
     };
     let long = |i: usize| match rec.params.get(i) { Some(TcParam::Long(v)) => *v as u32, _ => 0 };
@@ -216,10 +222,14 @@ pub fn layout(recs: &HashMap<u32, TypeCodeRec>, tc: u32, level: u32) -> Option<(
         tk::NULL | tk::VOID => (0, 1),
         tk::SHORT | tk::USHORT => (2, 2),
         tk::BOOLEAN | tk::CHAR | tk::OCTET => (1, 1),
-        // double: 4-aligned, as the SDK's i386 compilers lay it out.
-        tk::DOUBLE => (8, 4),
-        tk::ANY => (8, 4),
-        tk::SEQUENCE => (12, 4),
+        // double: 4-aligned, as the SDK's i386 compilers lay it out; 8 in
+        // x86-64 code.
+        tk::DOUBLE => (8, w),
+        // {TypeCode, value pointer}; {_maximum, _length, _buffer}.
+        tk::ANY => (2 * w, w),
+        tk::SEQUENCE => (3 * w, w),
+        // An enum and a float stay 4 bytes in LP64.
+        tk::ENUM | tk::FLOAT => (4, 4),
         tk::ARRAY => {
             let (s, a) = child(0)?;
             (s.checked_mul(long(1))?, a)
@@ -246,24 +256,24 @@ pub fn layout(recs: &HashMap<u32, TypeCodeRec>, tc: u32, level: u32) -> Option<(
         }
         tk::FOREIGN => {
             let s = long(2);
-            (s, if s >= 4 { 4 } else if s >= 2 { 2 } else { 1 })
+            (s, if s >= w { w } else if s >= 4 { 4 } else if s >= 2 { 2 } else { 1 })
         }
-        // long, ulong, float, TypeCode, Principal, objref, enum, string,
-        // pointer, self: a word.
-        _ => (4, 4),
+        // long, ulong, TypeCode, Principal, objref, string, pointer, self:
+        // a word.
+        _ => (w, w),
     };
     Some((size, rec.alignment.unwrap_or(align)))
 }
 
 /// Whether TypeCodes `a` and `b` describe the same type with the same
 /// alignment.
-pub fn equal(recs: &HashMap<u32, TypeCodeRec>, a: u32, b: u32, level: u32) -> bool {
+pub fn equal(recs: &HashMap<u32, TypeCodeRec>, a: u32, b: u32, level: u32, w: u32) -> bool {
     if level > MAX_TC_DEPTH { return false; }
     let (Some(ra), Some(rb)) = (recs.get(&a), recs.get(&b)) else { return false };
     if ra.kind != rb.kind || ra.flags != rb.flags || ra.params.len() != rb.params.len() { return false; }
-    if layout(recs, a, level).map(|l| l.1) != layout(recs, b, level).map(|l| l.1) { return false; }
+    if layout(recs, a, level, w).map(|l| l.1) != layout(recs, b, level, w).map(|l| l.1) { return false; }
     ra.params.iter().zip(&rb.params).all(|(x, y)| match (x, y) {
-        (TcParam::Tc(x), TcParam::Tc(y)) => equal(recs, *x, *y, level + 1),
+        (TcParam::Tc(x), TcParam::Tc(y)) => equal(recs, *x, *y, level + 1, w),
         _ => x == y,
     })
 }
@@ -335,12 +345,13 @@ impl Loader {
         self.som_init();
         let ok = ApiResult::Normal;
         let tcs = || self.shared.som.lock_or_recover();
+        let w = self.som_w();
         match ord {
-            TC_ALIGNMENT => ok(layout(&tcs().typecodes.recs, a[0], 0).map_or(0, |l| l.1)),
-            TC_SIZE => ok(layout(&tcs().typecodes.recs, a[0], 0).map_or(0, |l| l.0)),
+            TC_ALIGNMENT => ok(layout(&tcs().typecodes.recs, a[0], 0, w).map_or(0, |l| l.1)),
+            TC_SIZE => ok(layout(&tcs().typecodes.recs, a[0], 0, w).map_or(0, |l| l.0)),
             TC_KIND => ok(tcs().typecodes.recs.get(&a[0]).map_or(tk::NULL, |r| r.kind)),
             TC_PARAM_COUNT => ok(tcs().typecodes.recs.get(&a[0]).map_or(0, |r| r.params.len() as u32)),
-            TC_EQUAL => ok(equal(&tcs().typecodes.recs, a[0], a[2], 0) as u32),
+            TC_EQUAL => ok(equal(&tcs().typecodes.recs, a[0], a[2], 0, w) as u32),
             TC_COPY => ok(self.tc_copy(a[0], 0).unwrap_or(0)),
             TC_FREE => { self.tc_free(a[0]); ok(0) }
             TC_SET_ALIGNMENT => {
@@ -367,15 +378,13 @@ impl Loader {
         }
     }
 
-    /// `TypeCodeNew(kind, …)`: its arguments are the stack words from
-    /// `args` (the first, `kind`, at `args`); 0 when they are not well
-    /// formed or name something that is no TypeCode.
+    /// `TypeCodeNew(kind, …)`: its arguments are the words from `args`
+    /// (the first, `kind`, at `args`; a 32-bit program's stack words, or
+    /// the array of a pointer's width `WrpTypeCodeNewV` takes); 0 when
+    /// they are not well formed or name something that is no TypeCode.
     pub(crate) fn tc_new(&self, args: u32) -> u32 {
         self.som_init();
-        let word = |i: u32| {
-            let at = args.checked_add(i.checked_mul(4)?)?;
-            self.guest_read_buffer(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
+        let word = |i: u32| self.som_word_at(args, i);
         let Some(kind) = word(0) else { return 0 };
         let Some((parsed, flags)) = parse_new(kind, &word) else { return 0 };
         // Strings copied, TypeCodes checked.
@@ -424,11 +433,14 @@ impl Loader {
     /// or a child was taken meanwhile.
     pub(crate) fn tc_store(&self, kind: u32, params: Vec<TcParam>, flags: Vec<u32>, alignment: Option<u32>, constant: bool) -> Option<u32> {
         let strings: u32 = params.iter().map(|p| match p { TcParam::Str(s) => s.len() as u32 + 1, _ => 0 }).sum();
-        let size = BLOCK_HEADER + 4 * params.len() as u32 + strings;
+        // A parameter word is a pointer's width (a string's address the
+        // program reads through TypeCode_parameter's any).
+        let w = self.som_w();
+        let size = BLOCK_HEADER + w * params.len() as u32 + strings;
         if self.shared.som.lock_or_recover().typecodes.recs.len() >= MAX_TYPECODES { return None; }
         let block = self.som_malloc(size)?;
         let values = block + BLOCK_HEADER;
-        let mut text_at = values + 4 * params.len() as u32;
+        let mut text_at = values + w * params.len() as u32;
         let mut bytes = Vec::with_capacity(size as usize);
         bytes.extend(kind.to_le_bytes());
         bytes.extend((params.len() as u32).to_le_bytes());
@@ -445,7 +457,13 @@ impl Loader {
                 TcParam::Tc(c) => *c,
                 TcParam::Long(v) => *v as u32,
             };
-            bytes.extend(word.to_le_bytes());
+            // A WE program's long and pointers: 8 bytes, a long
+            // sign-extended, an address raised into the high window.
+            match (w, p) {
+                (SOM_WORD_64, TcParam::Long(v)) => bytes.extend(i64::from(*v).to_le_bytes()),
+                (SOM_WORD_64, _) => bytes.extend(self.we_raise(word).to_le_bytes()),
+                _ => bytes.extend(word.to_le_bytes()),
+            }
         }
         bytes.extend(strings_out);
         let _ = self.guest_write_bytes(block, &bytes);
@@ -515,11 +533,12 @@ impl Loader {
     /// parameters, raises `TypeCode::Bounds` in `ev` and gives an empty
     /// `any`. `result` back.
     fn tc_parameter(&self, result: u32, tc: u32, ev: u32, index: u32) -> u32 {
+        let w = self.som_w();
         let found = {
             let rt = self.shared.som.lock_or_recover();
             rt.typecodes.recs.get(&tc).and_then(|r| {
                 let p = r.params.get(index as usize)?;
-                Some((p.kind(), r.values + 4 * index))
+                Some((p.kind(), r.values + w * index))
             })
         };
         let (ty, value) = match found {
@@ -531,8 +550,8 @@ impl Loader {
             }
         };
         if result != 0 {
-            let _ = self.guest_write::<u32>(result, ty);
-            let _ = self.guest_write::<u32>(result.wrapping_add(4), value);
+            let _ = self.set_som_word_at(result, 0, ty);
+            let _ = self.set_som_word_at(result, 1, value);
         }
         result
     }
@@ -647,6 +666,20 @@ mod tests {
     }
 
     /// Sizes and alignments follow the SDK's i386 C layout.
+    #[test]
+    fn sizes_and_alignments_follow_lp64_in_a_we_program() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut g = Guest::new(&l);
+        let k = |g: &mut Guest, kind| g.new_tc(&[kind]);
+        let size = |tc| (call(&l, TC_SIZE, &[tc]), call(&l, TC_ALIGNMENT, &[tc]));
+        for (kind, want) in [(tk::LONG, (8, 8)), (tk::DOUBLE, (8, 8)), (tk::ANY, (16, 8)),
+                             (tk::FLOAT, (4, 4)), (tk::TYPECODE, (8, 8)), (tk::SHORT, (2, 2))] {
+            let tc = k(&mut g, kind);
+            assert_eq!(size(tc), want, "{}", tk::NAMES[kind as usize]);
+        }
+    }
+
     #[test]
     fn sizes_and_alignments_follow_c() {
         let l = Loader::new_mock();

@@ -1242,7 +1242,8 @@ SOM_Scope BOOL SOMLINK wpobj_wpFormatDragItem( WPObject *somSelf, PDRAGITEM pdrg
 {
     ULONG style = _wpQueryStyle( somSelf );
     if( !pdrgItem ) return( FALSE );
-    pdrgItem->ulItemID = (ULONG)somSelf;
+    /* The object itself: in the SOM heap, below 4 GB in a WE program too. */
+    pdrgItem->ulItemID = (ULONG)(ULONG_PTR)somSelf;
     pdrgItem->hstrType = DrgAddStrHandle( (PSZ)drag_type_unknown );
     pdrgItem->hstrRMF = DrgAddStrHandle( "<DRM_OBJECT,DRF_OBJECT>" );
     pdrgItem->hstrContainerName = NULLHANDLE;
@@ -1295,7 +1296,7 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
     if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
         && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
         mine = ppib->pib_ulpid;
-        if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) return( (WPObject *)pdrgItem->ulItemID );
+        if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) return( (WPObject *)(ULONG_PTR)pdrgItem->ulItemID );
     }
     if( !DrgVerifyRMF( pdrgItem, "DRM_OS2FILE", NULL ) ) return( NULL );
     if( !DrgQueryStrName( pdrgItem->hstrContainerName, sizeof( dir ), dir ) ) return( NULL );
@@ -1629,7 +1630,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
         char  lib[CCHMAXPATH];
         HWND  help;
         return( _wpQueryDefaultHelp( somSelf, &panel, lib ) && ( help = help_instance( lib ) ) != NULLHANDLE
-                && (ULONG)WinSendMsg( help, HM_HELP_INDEX, 0, 0 ) == 0 );
+                && LONGFROMMR( WinSendMsg( help, HM_HELP_INDEX, 0, 0 ) ) == 0 );
     }
     default:              return( FALSE );
     }
@@ -1682,7 +1683,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpDisplayHelp( WPObject *somSelf, ULONG HelpPanelId
         HelpLibrary = lib;
     }
     if( !( help = help_instance( HelpLibrary ) ) ) return( FALSE );
-    return( (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMLONG( HelpPanelId ), MPFROMSHORT( HM_RESOURCEID ) ) == 0 );
+    return( LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMLONG( HelpPanelId ), MPFROMSHORT( HM_RESOURCEID ) ) ) == 0 );
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpQueryDefaultHelp( WPObject *somSelf, PULONG pHelpPanelId, PSZ HelpLibrary )

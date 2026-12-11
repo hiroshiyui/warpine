@@ -1,8 +1,8 @@
 # ADR-0189: SOM's 64-bit binary interface for WE programs
 
-- **Status:** Proposed (2026-12-11); not built.
+- **Status:** Accepted (2026-12-11, by the maintainer); implemented (2026-12-11).
 - **Deciders:** the maintainer, with Claude.
-- **Amends:** ADR-0109's "Still open: SOM's 64-bit interface", ADR-0122 (the SDK's SOM headers), ADR-0072 (class data).
+- **Amends:** ADR-0109's "Still open: SOM's 64-bit interface", ADR-0122 (the SDK's SOM headers), ADR-0072 (class data), ADR-0126 (apply stubs), ADR-0128 (TypeCodes), ADR-0166 (the bus's `any`).
 
 ## Context
 
@@ -14,37 +14,70 @@ SOM's binary interface is a set of structures Warpine's kernel builds in a progr
 - `somId`s;
 - the forms `somApply` / `somVaBuf` give arguments in.
 
-`som.rs`, `som_dispatch.rs` and `som_typecode.rs` lay them all out in 4-byte words. That means about 180 32-bit reads and writes, with strides of `4 * i`:
+`som.rs`, `som_dispatch.rs` and `som_typecode.rs` laid them all out in 4-byte words. That meant about 180 32-bit reads and writes, with strides of `4 * i`:
 
-- `MTAB_HEADER_SIZE` is nine words;
-- `PARENT_MTAB_STRUCT_SIZE` is 22;
+- `MTAB_HEADER_SIZE` was nine words;
+- `PARENT_MTAB_STRUCT_SIZE` was 22;
 - the `SCI_*` word indices.
 
 The method entries are the API thunks' addresses.
 
-No public document defines a 64-bit SOM (IBM's SOMobjects 3.0 for AIX 64-bit left no layouts Warpine may use), so WE's is Warpine's own definition (ADR-0004 addendum: an own design where no public source exists). The bus calls' `any` values wait on it (ADR-0166): an `any` is {TypeCode, value pointer}, built from SOM's TypeCodes.
+No public document defines a 64-bit SOM (IBM's SOMobjects 3.0 for AIX 64-bit left no layouts Warpine may use), so WE's is Warpine's own definition (ADR-0004 addendum: an own design where no public source exists). The bus calls' `any` values waited on it (ADR-0166): an `any` is {TypeCode, value pointer}, built from SOM's TypeCodes.
 
-## Decision (proposed)
+## Decision
 
-The 64-bit interface is the 32-bit one carried to LP64, as ADR-0109 carries OS/2's types:
+The 64-bit interface is the 32-bit one carried to LP64, as ADR-0109 carries OS/2's types, and it follows the SDK's headers as GCC and clang compile them under `__x86_64__`.
 
-1. **Every pointer, function pointer and pointer-sized field becomes 8 bytes.** That covers `somMethodTab`'s `classObject`, `classInfo` and `className`, its entries, `somParentMtabStruct`'s words that are pointers, `<Class>ClassData`'s `classObject` and its method tokens, `CClassData`'s `parentMtab`, the `somDispatch*` procedures, and `somStaticClassInfo`'s table pointers (`SCI_PARENTS`, `SCI_CDS` …). 32-bit integers (`instanceSize`, counts, `layoutVersion`) stay 4 bytes and are naturally aligned. Each structure's 64-bit offsets are tabulated beside the 32-bit ones, as `we_exec.rs`'s layouts are, and held to the SDK's headers under `__x86_64__` by a GCC layout test.
-2. **The kernel takes the width from the calling process** (`is_we`). `som.rs`'s readers and writers of these structures go through a `SomLayout { word: 4 | 8, offsets }` instead of `4 * i`; the 32-bit layout stays byte for byte what it is.
-3. **Calls:** method calls are System V calls, made through the same thunks.
-   - `somApply` / `somVaBuf` take the psABI's `va_list`, a structure with `gp_offset`, `fp_offset`, `overflow_arg_area` and `reg_save_area`;
-   - `somDispatchD` returns in XMM0;
-   - `somDispatchL` returns a 64-bit integer in RAX.
-4. **The SDK:** `som.h` / `somapi.h` declare the 64-bit structures under `__x86_64__`. `somidl -s h,ih` writes bindings that compile for both widths, because the structures come from the headers. `$(OS2_LIBWPS)` and `$(OS2_LIBSOMIR)` are also built as WE libraries where they need no 32-bit DLLs. The SOM calls join `WE_CALLS`, and `WrpSomDataExport` serves WE programs.
-5. **The bus calls' `any`** (`bus_api.rs`) is then laid out at pointer width too: {TypeCode, value}, strings and sequences with 8-byte pointers.
+1. **Every field the headers declare a pointer, `long` or `unsigned long` is a word of the pointer's width**, 8 bytes in a WE program. The SDK declares almost every kernel structure that way, so each is an array of words:
+   - `somMethodTab`'s nine header words and its entries;
+   - `ClassData` (the class object, then the tokens) and `CClassData`;
+   - `somParentMtabStruct` (22 words) and `somMethodTabList`;
+   - `somStaticClassInfo` and its tables (`somStaticMethod_t` six words, `somOverrideMethod_t` two, layout 3's `somMethods_t` seven);
+   - `somId` (the string's pointer, the string after it);
+   - `Environment`, `somInitInfo` / `somInitCtrl`, `somMethodData`, sequences, `somOffsets`, `any`, `somApplyInfo`.
+
+   An instance begins with its method table's word, and instance data is aligned to a word. The proposal had kept 32-bit integers at 4 bytes; the headers' `long`s, which IBM's documentation uses for these fields, made one stride the simpler rule.
+2. **The kernel takes the width from the process** (`is_we`), through `Loader::som_word` / `set_som_word` and their `_at(base, i)` forms (`som.rs`). A WE program's word past 32 bits is a pointer into the high-memory window, lowered to the pool's address (ADR-0187), or else a sign-extended integer, whose low half is kept; a pool address written is raised back. The 32-bit layout stays byte for byte what it was.
+3. **Calls:** method calls are System V calls through the same thunks.
+   - **The calls in `WE_CALLS`:** `gen_api` classifies SOM's calls: the kernel's functions (`SOMEXTERN`) and the root classes' methods by their `somTP_<Class>_<method>` types, named as the registry names their thunks (`Wrp<Class>_<method>`). It follows `somTD_` aliases and maps the runtime variables' procedures to their thunks (`SOMMalloc`'s `WrpSomMalloc` …). Every data pointer is a pointer, since the kernel reads SOM's structures itself, and procedures are code below 4 GB. A row also gives its result's kind (`WeResult`): a data pointer is raised, and a signed `long` / `int` sign-extended, so `somGetMethodIndex`'s -1 stays -1.
+   - **`somInitMIClass`'s parents' sequence** comes by value. In System V it lies on the stack while the integers after it still take registers, so `we_exec.rs` maps it apart (`som_special_args`), as it does the error procedures that take nothing.
+   - **`somApply`, `somDispatch` and the `somDispatch*` forms:** a WE program passes the psABI's `va_list`, a pointer to `gp_offset`, `fp_offset`, `overflow_arg_area` and `reg_save_area`. A WE apply stub gets that `va_list` itself and reads it with `va_arg`; the SDK's `somApplyArgs` / `SOM_APPLY_ARG` make somidl's stubs compile for both widths. The kernel reads a root method's arguments from it (`som_dispatch::SysVArgs`).
+   - **`somVaBuf`:** its `va_list` has every argument in the overflow area, in 8-byte slots (`widen64`).
+   - **`somvalist*Target`** reach the first integer argument, wherever it lies.
+   - **`somVprintf`** formats from it, a `long` 64 bits and a `double` from the vector part (`FormatArgs`).
+   - **`somDispatchD`** stays the SDK's guest code, so its `double` comes back in XMM0.
+4. **The SDK:**
+   - `SOMLINK` is empty under `__x86_64__`.
+   - `somPrintf`, `somLPrintf` and `TypeCodeNew` are guest code there, over `somVprintf`, `WrpSomVLPrintf` (SOM.3122, Warpine's own ordinal) and `WrpTypeCodeNewV`. A varargs call leaves its arguments in registers the kernel does not read.
+   - **TypeCodes** are sized as LP64 lays the C types out: `long`, pointers and strings 8 bytes, an `any` 16, a sequence 24, `double` 8-aligned. A block's parameter words are a pointer's width, so `TypeCode_parameter`'s `any` reads them.
+   - **somidl's bindings** compile for both widths unchanged, as their structures come from the headers.
+   - **`$(OS2_WE_LIBWPS)` and `$(OS2_WE_LIBSOMIR)`** (`make -C sdk we-wps we-somir`) are the Workplace Shell and Interface Repository classes as x86-64 code. Their DLL forms stay 32-bit.
+   - **The other root methods** the kernel implements got their types and macros in `som.h` (`somAllocate`, `somGetVersionNumbers`, `somSupportsMethod` …), for both widths.
+5. **The bus calls' `any`** (`bus_api.rs`) is laid out at pointer width too: {TypeCode, value} words, strings and sequences with 8-byte pointers. A `long`, 8 bytes in LP64, must fit CDR's 32 bits, and comes back sign-extended (an `unsigned long`, zero-extended).
 
 ## Consequences
 
-- WE programs get SOM, and with it the Workplace Shell classes and the bus calls' `any` values.
-- **Warpine's own (unverified):** the whole 64-bit layout.
-- **The work** (`doc/TODOs.md`):
-  - the layout table and its GCC test;
-  - `som.rs`, `som_dispatch.rs` and `som_typecode.rs` taking the width;
-  - the SDK's headers and `somidl`;
-  - the `va_list` forms;
-  - the bus's `any`;
-  - `samples/c_som_test` and `som_idl_test` built with `--we`.
+- WE programs get SOM, and with it the Workplace Shell classes, the Interface Repository and the bus calls' `any` values. `samples/c_som_test` (36 checks), `som_idl_test` (68: somidl's classes, apply stubs, `somDispatch` / `somApply` / `somVaBuf` / `somDispatchD`, dynamic methods, exceptions), `som_ir_test` (38) and `bus_test` (17) run as WE programs, as do `wps_object_test`'s `save` / `load` modes.
+- **Fixed on the way:**
+  - the SDK's Workplace Shell classes kept objects in `ULONG` window words and cast `MRESULT`s to integers; they now use `WinSetWindowPtr` / `WinQueryWindowPtr` and `LONGFROMMR`;
+  - the Interface Repository read its files' 32-bit words as `unsigned long`; they are now `IrWord`;
+  - `c_som_test`'s alignment check set 8, LP64's own alignment of its struct; it now sets 16.
+- **Warpine's own (unverified):** the whole 64-bit layout; integers past 32 bits in SOM's words taken as window pointers or signed values; the apply stubs' `va_list` form; `WrpSomVLPrintf` and its ordinal.
+- **Left (`doc/TODOs.md`):**
+  - WE class libraries as DLLs (WE programs load no DLLs; `SOMLoadModule` finds none);
+  - the Workplace Shell's views in a WE program: their containers' records, drag (`DRAGINFO`) and help (`HELPINIT`), which wait on PM's structures with pointers (ADR-0188);
+  - `somCheckArgs`, `somConstructClass` and the metrics calls, which the SDK never declared.
+
+## Tests
+
+- **Unit:**
+  - `a_we_programs_som_structures_are_words_of_eight_bytes`;
+  - `som_words_past_32_bits_are_window_pointers_or_signed`;
+  - `a_system_v_va_list_is_read_register_area_first`;
+  - `a_we_programs_va_buf_slots_are_eight_bytes`;
+  - `sizes_and_alignments_follow_lp64_in_a_we_program`;
+  - `som_init_mi_class_takes_its_sequence_from_the_stack`;
+  - `a_we_programs_values_have_lp64_layouts` (the bus);
+  - gen_api's `som_calls_are_classified_by_their_types`.
+- **Integration:** `som_in_we_programs_from_gcc_and_clang` covers `c_som_test`, `som_idl_test`, `som_ir_test`, `wps_object_test save` / `load` and `bus_test`, built with `--we` by GCC and clang.
+- **Unchanged for 32-bit programs:** every SOM, Workplace Shell, Interface Repository and bus test, somidl's tests with the stubs' new macro form.

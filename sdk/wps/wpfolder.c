@@ -407,7 +407,7 @@ static BOOL view_shows( HWND cnr, WPFolder *folder, WPObject *obj )
     HWND client = WinQueryWindow( cnr, QW_PARENT );
     char cls[32];
     if( !cnr || !WinQueryClassName( client, sizeof( cls ), cls ) || strcmp( cls, FOLDER_VIEW_CLASS ) != 0 ) return( FALSE );
-    if( (WPFolder *)WinQueryWindowULong( client, QW_FOLDER ) != folder ) return( FALSE );
+    if( (WPFolder *)WinQueryWindowPtr( client, QW_FOLDER ) != folder ) return( FALSE );
     return( WinQueryWindowULong( client, QW_VIEW ) != OPEN_TREE || _somIsA( obj, _WPFolder ) );
 }
 
@@ -521,7 +521,7 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
             _wpSetNextIconPos( folder, &at );
         }
         for( i = 0; i < n; i++ ) {
-            LONG rc = (LONG)_wpDrop( target, cnr, pdi, DrgQueryDragitemPtr( pdi, i ) );
+            LONG rc = LONGFROMMR( _wpDrop( target, cnr, pdi, DrgQueryDragitemPtr( pdi, i ) ) );
             if( rc == RC_DROP_DROPCOMPLETE || rc == RC_DROP_ERROR ) break;
         }
         if( target == (WPObject *)folder ) _wpSetNextIconPos( folder, NULL );
@@ -537,7 +537,7 @@ static BOOL selected_command( HWND frame, ULONG id );
 
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    WPFolder *folder = (WPFolder *)WinQueryWindowULong( hwnd, QW_FOLDER );
+    WPFolder *folder = (WPFolder *)WinQueryWindowPtr( hwnd, QW_FOLDER );
     switch( msg ) {
     case WM_SIZE:
         WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
@@ -566,14 +566,14 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
             POINTL          at;
             WinQueryPointerPos( HWND_DESKTOP, &at );
             WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
-            WinSetWindowULong( hwnd, QW_MENU_OBJ, (ULONG)obj );
+            WinSetWindowPtr( hwnd, QW_MENU_OBJ, obj );
             /* The view's background: the folder's open-view menu. */
             if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, rec ? MENU_OBJECTPOPUP : MENU_OPENVIEWPOPUP, 0 );
             return( 0 );
         }
         break;
     case WM_COMMAND: {
-        WPObject *obj = (WPObject *)WinQueryWindowULong( hwnd, QW_MENU_OBJ );
+        WPObject *obj = (WPObject *)WinQueryWindowPtr( hwnd, QW_MENU_OBJ );
         HWND      frame = WinQueryWindow( hwnd, QW_PARENT );
         ULONG     id = SHORT1FROMMP( mp1 );
         WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
@@ -1026,7 +1026,7 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
                       FOLDER_VIEW_WORDS );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FOLDER_VIEW_CLASS, "", 0, NULLHANDLE, 0, &client );
     if( !frame ) return( NULLHANDLE );
-    WinSetWindowULong( client, QW_FOLDER, (ULONG)somSelf );
+    WinSetWindowPtr( client, QW_FOLDER, somSelf );
     WinSetWindowULong( client, QW_VIEW, ulView );
     WinQueryWindowRect( client, &r );
     cnr = WinCreateWindow( client, WC_CONTAINER, "", WS_VISIBLE | CCS_MINIRECORDCORE | CCS_EXTENDSEL,
@@ -1151,8 +1151,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
     case WPMENUID_SELALL:
     case WPMENUID_DESELALL:
         if( !( cnr = menu_cnr( somSelf, hwndFrame ) ) ) return( FALSE );
-        if( ulMenuId == WPMENUID_ARRANGE ) return( (BOOL)WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) );
-        if( ulMenuId == WPMENUID_SORT ) return( (BOOL)WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_sort ), 0 ) );
+        if( ulMenuId == WPMENUID_ARRANGE ) return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) ) );
+        if( ulMenuId == WPMENUID_SORT ) return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_sort ), 0 ) ) );
         for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
              r && r != (PMINIRECORDCORE)-1;
              r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {

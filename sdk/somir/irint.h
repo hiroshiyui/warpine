@@ -22,13 +22,17 @@
 #define IR_CONSTANT  7
 #define IR_EXCEPTION 8
 
+/* A word of a SOMIR file: 32 bits, little-endian, in every program
+ * (unsigned long is 64 bits in a WE program's LP64, ADR-0189). */
+typedef unsigned int IrWord;
+
 /* One object of the repository, its strings in its file's table. */
 typedef struct IrRec {
     unsigned long kind;
     const char *name, *id, *defined_in;
     unsigned long nmods;
-    const unsigned long *mods;        /* (name, value) string offsets */
-    const unsigned long *data;        /* the kind's own words */
+    const IrWord *mods;               /* (name, value) string offsets */
+    const IrWord *data;               /* the kind's own words */
     unsigned long ndata;
     const char *strings;              /* its file's string table */
     unsigned long strings_len;

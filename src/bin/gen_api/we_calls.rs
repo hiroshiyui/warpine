@@ -59,6 +59,11 @@ pub const STACK_MODULES: &[&str] = &[];
 /// program's objects below 4 GB).
 pub const NARROW_VALUE_TYPES: &[&str] = &["PFNWP"];
 
+/// The structures the kernel lays out at the caller's width itself
+/// (ADR-0189), so a pointer to one is passed as any pointer: SOM's `any`
+/// (the bus calls' arguments and results).
+pub const KERNEL_LAID_OUT: &[&str] = &["any"];
+
 /// The parameter types that are message parameters (`MPARAM`, ADR-0188
 /// addendum 2): 64-bit values, pointers or integers, never lowered at the
 /// call boundary; the PM handlers take them whole.
@@ -90,6 +95,33 @@ pub enum Ty {
     Unknown(String),
 }
 
+/// How a call's result reaches a WE program in RAX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetKind {
+    /// Zero-extended (an `APIRET`, a handle, an unsigned value).
+    Plain,
+    /// Sign-extended: a signed `long`, `int` or `short` (a 64-bit `long`
+    /// that is -1 stays -1; ADR-0189).
+    Signed,
+    /// A data pointer, raised to the high-memory window when it lies in
+    /// the pool (ADR-0187).
+    Pointer,
+}
+
+/// The return types whose values are signed.
+const SIGNED_RESULTS: &[&str] = &["long", "int", "short", "integer4", "LONG", "SHORT", "INT"];
+
+/// How the result of a call returning `ret` (its type's words) reaches
+/// the program.
+pub fn ret_kind(ret: &str, types: &Types) -> RetKind {
+    match types.resolve(ret) {
+        Ty::Ptr(to) if !matches!(*to, Ty::Func) => RetKind::Pointer,
+        _ if ret.split_whitespace().any(|w| w == "unsigned") => RetKind::Plain,
+        _ if ret.split_whitespace().last().is_some_and(|w| SIGNED_RESULTS.contains(&w)) => RetKind::Signed,
+        _ => RetKind::Plain,
+    }
+}
+
 /// One classified call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeCallSpec {
@@ -111,6 +143,8 @@ pub struct WeCallSpec {
     pub mparams: u16,
     /// How many arguments the prototype takes.
     pub args: u8,
+    /// How its result reaches the program.
+    pub ret: RetKind,
 }
 
 /// The headers' types: typedef names and structure tags.
@@ -253,10 +287,11 @@ impl Types {
             }
             return;
         };
-        // A structure or union: `struct _X { … } X, *PX`.
+        // A structure or union: `struct _X { … } X, *PX`; an enum's
+        // names are integers.
         if let Some((head, body_rest)) = rest.split_once('{') {
             let Some((body, declarators)) = body_rest.rsplit_once('}') else { return };
-            let ty = self.record(body);
+            let ty = if head.trim_start().starts_with("enum") { Ty::Scalar } else { self.record(body) };
             if let Some(tag) = head.split_whitespace().nth(1) { self.tags.insert(tag.to_owned(), ty.clone()); }
             for d in declarators.split(',') { self.declare(d, ty.clone()); }
             return;
@@ -364,18 +399,108 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
         // An import under another C name links as OS2_IMPORT's.
         let name = stmt.split_once("OS2_IMPORT(").map_or(name, |(_, n)| ident(n.trim_start()));
         if name.is_empty() { continue; }
-        if let Some(spec) = spec_of(name, params, types) { out.push(spec); }
+        // The return type: the words before the calling convention.
+        let head = stmt.split_once("APIENTRY ").or_else(|| stmt.split_once("EXPENTRY ")).map_or("", |(h, _)| h);
+        let ret = head.split_whitespace().filter(|w| !matches!(*w, "extern" | "static" | "__inline__" | "inline")).collect::<Vec<_>>().join(" ");
+        if let Some(mut spec) = spec_of(name, params, types, false) {
+            spec.ret = ret_kind(&ret, types);
+            out.push(spec);
+        }
     }
     out
 }
 
+/// The SOM calls of the stripped header `text` (`somapi.h`, `som.h`) that
+/// WE programs may make (ADR-0189): the kernel's functions
+/// (`SOMEXTERN ret SOMLINK name( params )`) and the root classes' methods,
+/// thunks named `Wrp<Class>_<method>` in the registry, from their types
+/// (`typedef ret SOMLINK somTP_<Class>_<method>( params )`). Every data
+/// pointer is a pointer, since the kernel reads SOM's structures at the
+/// caller's width itself; procedures are code below 4 GB; varargs
+/// functions and a structure passed by value are left out.
+pub fn classify_som(text: &str, types: &Types) -> Vec<WeCallSpec> {
+    let mut out: Vec<WeCallSpec> = Vec::new();
+    // `typedef somTP_X *somTD_Class_method;` gives method Class_method X's
+    // type (somRenewNoInit takes somRenew's).
+    let mut aliases = Vec::new();
+    for stmt in statements(text) {
+        if let Some(rest) = stmt.strip_prefix("typedef somTP_")
+            && let Some((tp, td)) = rest.split_once('*')
+            && let Some(td) = td.trim().strip_prefix("somTD_") {
+            let (tp, td) = (ident(tp.trim()), ident(td));
+            if tp != td { aliases.push((format!("Wrp{tp}"), format!("Wrp{td}"))); }
+        }
+    }
+    for stmt in statements(text) {
+        // A statement may begin with the bodies of static functions
+        // before it: from its last declaration on.
+        let (decl, method) = match (stmt.rfind("SOMEXTERN "), stmt.rfind("typedef ")) {
+            (Some(i), t) if t.is_none_or(|t| t < i) => (&stmt[i + "SOMEXTERN ".len()..], false),
+            (_, Some(t)) if stmt[t..].contains("SOMLINK somTP_") || stmt[t..].contains("SOMLINK somTD_SOM") =>
+                (&stmt[t + "typedef ".len()..], true),
+            _ => continue,
+        };
+        let Some((ret, after)) = decl.split_once("SOMLINK ") else { continue };
+        let name = ident(after.trim_start());
+        let Some(params) = after.trim_start()[name.len()..].trim_start().strip_prefix('(') else { continue };
+        let Some(params) = params.rsplit_once(')').map(|(p, _)| p) else { continue };
+        let name = if method {
+            match (name.strip_prefix("somTP_"), name.strip_prefix("somTD_")) {
+                (Some(m), _) => format!("Wrp{m}"),
+                // A runtime variable's procedure (`SOMMalloc` …): the
+                // kernel's default, whose thunk the variable holds.
+                (_, Some(v)) => match SOM_VARIABLE_PROCS.iter().find(|(var, _)| *var == v) {
+                    Some((_, proc)) => (*proc).to_owned(),
+                    None => continue,
+                },
+                _ => continue,
+            }
+        } else { name.to_owned() };
+        if let Some(mut spec) = spec_of(&name, params, types, true) {
+            spec.ret = ret_kind(ret.trim(), types);
+            out.push(spec);
+        }
+    }
+    for (from, to) in aliases {
+        if let Some(spec) = out.iter().find(|s| s.name == from).cloned() {
+            out.push(WeCallSpec { name: to, ..spec });
+        }
+    }
+    out
+}
+
+/// The SOM runtime variables holding procedures (`somapi.h`'s
+/// `somTD_<variable>` types) and the kernel's default procedures, whose
+/// thunks they hold.
+const SOM_VARIABLE_PROCS: &[(&str, &str)] = &[
+    ("SOMMalloc", "WrpSomMalloc"), ("SOMCalloc", "WrpSomCalloc"), ("SOMRealloc", "WrpSomRealloc"),
+    ("SOMFree", "WrpSomFree"), ("SOMOutCharRoutine", "WrpSomOutChar"), ("SOMLoadModule", "WrpSomLoadModule"),
+    ("SOMDeleteModule", "WrpSomDeleteModule"), ("SOMError", "WrpSomError"),
+    ("SOMClassInitFuncName", "WrpSomClassInitFuncName"),
+];
+
+/// How a WE caller passes a SOM parameter of type `ty` (its words
+/// `words`): `Some(0)` a value (a `long` too: SOM's integers fit in 32
+/// bits), `Some(1)` a pointer, `Some(4)` code (below 4 GB, a narrow
+/// value); None leaves the call out (a structure by value, a 64-bit
+/// integer).
+fn pass_som(ty: &Ty, words: &str) -> Option<u8> {
+    if words.split_whitespace().any(|w| w == "va_list") { return Some(1); }
+    match ty {
+        Ty::Scalar | Ty::Long | Ty::Unknown(_) => Some(0),
+        Ty::Ptr(to) if matches!(to.as_ref(), Ty::Func) => Some(4),
+        Ty::Ptr(_) => Some(1),
+        _ => None,
+    }
+}
+
 /// The spec of call `name` whose parameter list (without its parentheses)
 /// is `params`; None when a parameter cannot be passed.
-fn spec_of(name: &str, params: &str, types: &Types) -> Option<WeCallSpec> {
+fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallSpec> {
     let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
     if params.len() > 12 || params.contains(&"...") { return None; }
-    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8 };
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain };
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -393,6 +518,21 @@ fn spec_of(name: &str, params: &str, types: &Types) -> Option<WeCallSpec> {
             return true;
         }
         let ty = if array { Ty::Ptr(Box::new(types.resolve(ty_words))) } else { types.resolve(ty_words) };
+        // A structure the kernel reads at the caller's width itself (the
+        // bus calls' `any`, ADR-0189): a pointer.
+        if !array && ty_words.contains('*') && ty_words.replace('*', " ").split_whitespace()
+            .any(|w| KERNEL_LAID_OUT.contains(&w)) {
+            spec.pointers |= 1 << i;
+            return true;
+        }
+        if som {
+            return match pass_som(&ty, ty_words) {
+                Some(1) => { spec.pointers |= 1 << i; true }
+                Some(4) => { spec.narrow_values |= 1 << i; true }
+                Some(_) => true,
+                None => false,
+            };
+        }
         match pass(&ty) {
             Some(1) => { spec.pointers |= 1 << i; true }
             Some(2) => { spec.null_only |= 1 << i; true }
@@ -434,7 +574,7 @@ pub fn classify_pascal(text: &str, types: &Types) -> Vec<WeCallSpec> {
         let [_, name, _, rparams, _] = args.as_slice() else { continue };
         let name = name.trim();
         let Some(inner) = rparams.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')) else { continue };
-        if let Some(spec) = spec_of(name, inner, types) { out.push(spec); }
+        if let Some(spec) = spec_of(name, inner, types, false) { out.push(spec); }
     }
     out
 }
@@ -544,6 +684,55 @@ OS2_PASCAL_API(USHORT, KbdGet, (PKEY p, USHORT h), (ULONG h, PKEY p), (h, p))
         assert_eq!((c["VioWrtTTY"].args, c["VioWrtTTY"].pointers, c["VioWrtTTY"].null_only), (3, 0b100, 0), "pch is the last");
         assert_eq!((c["KbdGet"].args, c["KbdGet"].pointers), (2, 0b10), "KEY learned after an invocation");
         assert!(classify(&text, &types).is_empty(), "no APIENTRY prototypes");
+    }
+
+    /// SOM's calls (ADR-0189): the kernel's functions and the root
+    /// classes' methods by their types, named as the registry names their
+    /// thunks; every data pointer a pointer (the kernel reads SOM's
+    /// structures itself), procedures narrowed, a long a value, varargs and
+    /// a structure by value left out; the result's kind; an alias typedef
+    /// and a runtime variable's procedure.
+    #[test]
+    fn som_calls_are_classified_by_their_types() {
+        const SOM: &str = r#"
+typedef long integer4;
+typedef unsigned long somMToken;
+typedef char **somId;
+typedef char *zString;
+typedef void somMethodProc( void );
+typedef struct SOMAny_struct { void *mtab; } SOMAny;
+typedef SOMAny SOMObject;
+typedef SOMAny SOMClass;
+typedef struct { unsigned long _maximum; unsigned long _length; SOMClass **_buffer; } SOMClassSequence;
+typedef enum TCKind { tk_null, tk_void } TCKind;
+SOMEXTERN somMethodProc * SOMLINK somResolve( SOMObject *obj, somMToken method );
+SOMEXTERN int SOMLINK somVprintf( zString fmt, va_list ap );
+SOMEXTERN int SOMLINK somPrintf( zString fmt, ... );
+SOMEXTERN void * SOMLINK WrpTypeCodeConstant( TCKind kind );
+typedef SOMObject *SOMLINK somTP_SOMClass_somNew( SOMClass * );
+typedef long SOMLINK somTP_SOMClass_somGetMethodIndex( SOMClass *, somId );
+typedef void SOMLINK somTP_SOMClass_somOverrideSMethod( SOMClass *, somId, somMethodProc * );
+typedef void SOMLINK somTP_SOMClass_somInitMIClass( SOMClass *, long, zString, SOMClassSequence, long );
+typedef SOMObject *SOMLINK somTP_SOMClass_somRenew( SOMClass *, void * );
+typedef somTP_SOMClass_somRenew *somTD_SOMClass_somRenewNoInit;
+typedef void * SOMLINK somTD_SOMMalloc( unsigned long size );
+"#;
+        let text = strip(SOM);
+        let mut types = Types::default();
+        for stmt in statements(&text) { types.learn(&stmt); }
+        let c: HashMap<String, WeCallSpec> = classify_som(&text, &types).into_iter().map(|s| (s.name.clone(), s)).collect();
+        assert_eq!((c["somResolve"].pointers, c["somResolve"].ret), (0b01, RetKind::Plain), "a procedure: code");
+        assert_eq!(c["somVprintf"].pointers, 0b11, "a va_list is a pointer");
+        assert!(!c.contains_key("somPrintf"), "varargs");
+        assert_eq!((c["WrpTypeCodeConstant"].pointers, c["WrpTypeCodeConstant"].ret), (0, RetKind::Pointer), "an enum is a value");
+        assert_eq!((c["WrpSOMClass_somNew"].pointers, c["WrpSOMClass_somNew"].ret), (0b1, RetKind::Pointer));
+        assert_eq!((c["WrpSOMClass_somGetMethodIndex"].pointers, c["WrpSOMClass_somGetMethodIndex"].ret), (0b11, RetKind::Signed));
+        assert_eq!((c["WrpSOMClass_somOverrideSMethod"].pointers, c["WrpSOMClass_somOverrideSMethod"].narrow_values), (0b011, 0b100));
+        assert!(!c.contains_key("WrpSOMClass_somInitMIClass"), "a structure by value");
+        assert_eq!(c["WrpSOMClass_somRenewNoInit"].pointers, 0b11, "somRenew's type");
+        assert_eq!((c["WrpSomMalloc"].args, c["WrpSomMalloc"].ret), (1, RetKind::Pointer), "SOMMalloc's procedure");
+        assert_eq!(ret_kind("unsigned long", &types), RetKind::Plain);
+        assert_eq!(ret_kind("integer4", &types), RetKind::Signed);
     }
 
     /// A window procedure and message parameters are 64-bit values that

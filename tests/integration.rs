@@ -4598,6 +4598,72 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
     }
 }
 
+/// SOM in WE programs (ADR-0189): c_som_test and som_idl_test built as
+/// x86-64 code, SOM's structures at the pointer's width — the data
+/// exports, the initializer protocol, TypeCodes sized as LP64 lays them
+/// out, somidl's bindings, apply stubs reading a System V va_list,
+/// somDispatch / somApply / somVaBuf, somDispatchD, exceptions. GCC and
+/// clang.
+#[test]
+fn som_in_we_programs_from_gcc_and_clang() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 36/36"),
+                                    ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 68/68")] {
+            let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).output().expect("run make");
+            assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
+                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let (out, code) = run_sample_args(dir.path().join(exe).to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+            assert!(!out.contains("FAIL") && out.contains(done), "{sample} ({compiler}):\n{out}");
+            assert_eq!(code, 0, "{sample} ({compiler}):\n{out}");
+        }
+        // The SDK's class libraries as x86-64 code: the Interface
+        // Repository reading SOMIR files, and the Workplace Shell's objects
+        // stored by one process and found by the next.
+        for sample in ["som_ir_test", "wps_object_test", "bus_test"] {
+            let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars)
+                .arg(format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))).output().expect("run make");
+            assert!(out.status.success(), "make {sample} we ({compiler}):\n{}{}",
+                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        let drive_c = dir.path().join("warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        std::fs::copy(dir.path().join("som.ir"), drive_c.join("SOM.IR")).unwrap();
+        std::fs::copy(dir.path().join("zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
+        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
+        // And the message bus's any values at the pointer's width: a long, a
+        // struct with a string and a sequence, errors, a signal.
+        let runs: [(&str, &[&str], &str); 4] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
+                                                 ("wps_object_test_we.exe", &["save"], "wps_object_test: done 2/2"),
+                                                 ("wps_object_test_we.exe", &["load"], "wps_object_test: done 4/4"),
+                                                 ("bus_test_we.exe", &[], "bus_test: done 17/17")];
+        for (exe, args, done) in runs {
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(exe)).args(args)
+                .env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", dir.path())
+                .env("XDG_STATE_HOME", dir.path())
+                .env("XDG_RUNTIME_DIR", dir.path())
+                .envs(PINNED_ENV.iter().copied())
+                .env("RUST_LOG", "error")
+                .env("WARPINE_DESKTOP", "local")
+                .env("SDL_VIDEODRIVER", "dummy")
+                .env("SDL_AUDIODRIVER", "dummy")
+                .stdin(Stdio::null())
+                .output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains(done), "{exe} {args:?} ({compiler}):\n{text}\n{}",
+                    String::from_utf8_lossy(&out.stderr));
+            assert_eq!(out.status.code(), Some(0), "{exe} {args:?} ({compiler}):\n{text}");
+        }
+    }
+}
+
 /// c_som_test (ADR-0122): SOM from GCC and clang with the SDK's som.h —
 /// the data exports through WrpSomDataExport, and Warpine's initializer
 /// protocol over a diamond, a class that inherits its initializer and a

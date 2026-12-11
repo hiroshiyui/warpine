@@ -175,10 +175,37 @@ $(OS2_SOM_IR): $(SOMIR_IDLS) $(SOMIDL)
 	rm -f $@
 	for f in somobj somcls somcm $(SOMIR_CLASSES); do SOMIR=$@ $(SOMIDL) -I include -s ir include/$$f.idl > /dev/null || exit 1; done
 
+# The same class libraries for WE programs (ADR-0189): x86-64 objects
+# from the same sources and bindings, in $(WE_BUILD).
+WE_WPS_CFLAGS   = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -I$(OS2_BUILD)/wps
+WE_SOMIR_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -I$(OS2_BUILD)/somir
+we-wps: $(OS2_WE_LIBWPS)
+we-somir: $(OS2_WE_LIBSOMIR)
+
+$(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o): $(WE_BUILD)/wps/%.o: wps/%.c $(OS2_BUILD)/wps/%.ih $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
+	@mkdir -p $(WE_BUILD)/wps
+	$(CC) $(WE_WPS_CFLAGS) -c $< -o $@
+$(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o): $(WE_BUILD)/wps/%.o: wps/%.c $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
+	@mkdir -p $(WE_BUILD)/wps
+	$(CC) $(WE_WPS_CFLAGS) -c $< -o $@
+$(OS2_WE_LIBWPS): $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o): $(WE_BUILD)/somir/%.o: somir/%.c $(OS2_BUILD)/somir/%.ih $(SOMIR_HEADERS) somir/irint.h $(HEADERS)
+	@mkdir -p $(WE_BUILD)/somir
+	$(CC) $(WE_SOMIR_CFLAGS) -c $< -o $@
+$(WE_BUILD)/somir/irstore.o: somir/irstore.c $(SOMIR_HEADERS) somir/irint.h $(HEADERS)
+	@mkdir -p $(WE_BUILD)/somir
+	$(CC) $(WE_SOMIR_CFLAGS) -c $< -o $@
+$(OS2_WE_LIBSOMIR): $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o
+	rm -f $@
+	$(AR) rcs $@ $^
+
 $(OS2_BUILD):
 	mkdir -p $@
 
 clean:
 	rm -rf build
 
-.PHONY: all clean wps somir
+.PHONY: all clean wps somir we-wps we-somir

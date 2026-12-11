@@ -124,9 +124,9 @@ static void typecode_checks( void )
      * outlives it. */
     copy = TypeCode_copy( node, ev );
     check( "TypeCode_copy / _equal", copy && copy != node && TypeCode_equal( copy, ev, node ) );
-    TypeCode_setAlignment( copy, ev, 8 );
+    TypeCode_setAlignment( copy, ev, 16 );
     check( "TypeCode_setAlignment: the alignment counts in _equal",
-           TypeCode_alignment( copy, ev ) == 8 && !TypeCode_equal( copy, ev, node ) );
+           TypeCode_alignment( copy, ev ) == 16 && !TypeCode_equal( copy, ev, node ) );
     TypeCode_free( node, ev );
     check( "TypeCode_free: the copy lives on", TypeCode_size( copy, ev ) == (long)sizeof( struct node ) );
 

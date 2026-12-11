@@ -20,8 +20,13 @@
 #include <stdarg.h>
 
 /* SOM functions and methods use the system calling convention: the
- * caller pops the arguments, as for APIENTRY. */
+ * caller pops the arguments, as for APIENTRY; in a WE program (x86-64,
+ * ADR-0189) the System V one, which needs no attribute. */
+#ifdef __x86_64__
+#define SOMLINK
+#else
 #define SOMLINK   __attribute__((__cdecl__))
+#endif
 #define SOMDLINK
 #ifdef __cplusplus
 #define SOMEXTERN extern "C"
@@ -240,9 +245,11 @@ SOMEXTERN unsigned long   SOMLINK somTotalRegIds( void );
 SOMEXTERN void            SOMLINK somSetExpectedIds( unsigned long numIds );
 SOMEXTERN void            SOMLINK somBeginPersistentIds( void );
 SOMEXTERN void            SOMLINK somEndPersistentIds( void );
-SOMEXTERN int             SOMLINK somPrintf( zString fmt, ... );
 SOMEXTERN int             SOMLINK somVprintf( zString fmt, void *ap );
+#ifndef __x86_64__
+SOMEXTERN int             SOMLINK somPrintf( zString fmt, ... );
 SOMEXTERN int             SOMLINK somLPrintf( int level, zString fmt, ... );
+#endif
 SOMEXTERN void            SOMLINK somPrefixLevel( long level );
 SOMEXTERN SOMObject     * SOMLINK somTestCls( SOMObject *obj, SOMClass *cls, zString fileName, int lineNum );
 SOMEXTERN void            SOMLINK somTest( int condition, int severity, zString fileName, int lineNum, zString msg );
@@ -358,7 +365,9 @@ typedef enum TCKind {
 #define TCREGULAR_CASE 1
 #define TCDEFAULT_CASE 2
 #define ex_TypeCode_Bounds "::TypeCode::Bounds"
+#ifndef __x86_64__
 SOMEXTERN TypeCode SOMLINK TypeCodeNew( TCKind tag, ... );
+#endif
 SOMEXTERN short    SOMLINK TypeCode_alignment( TypeCode tc, Environment *ev );
 SOMEXTERN TypeCode SOMLINK TypeCode_copy( TypeCode tc, Environment *ev );
 SOMEXTERN boolean  SOMLINK TypeCode_equal( TypeCode tc, Environment *ev, TypeCode tc2 );
@@ -403,20 +412,38 @@ SOMEXTERN TypeCode SOMLINK WrpTypeCodeConstant( TCKind kind );
 /* A buffer of arguments for a va_list (opaque). */
 typedef void *somVaBuf;
 
+/* The bytes a value of type t takes in a va_list (widened). */
+#ifdef __x86_64__
+#define SOM_VA_SIZE( t ) ( ( sizeof( t ) + 7 ) & ~7 )
+#else
+#define SOM_VA_SIZE( t ) ( ( sizeof( t ) + 3 ) & ~3 )
+#endif
+
+/* An apply stub's arguments, and the next one of type t (widened): a
+ * 32-bit program's are the words of a va_list, which the stub steps
+ * through; a WE program's stub gets the caller's System V va_list itself
+ * and reads it with va_arg (ADR-0189). somidl's stubs use these. */
+#ifdef __x86_64__
+typedef va_list somApplyArgs;
+#define SOM_APPLY_ARG( ap, t ) va_arg( ap, t )
+#else
+typedef char *somApplyArgs;
+#define SOM_APPLY_ARG( ap, t ) ( (ap) += SOM_VA_SIZE( t ), *(t *)( (ap) - SOM_VA_SIZE( t ) ) )
+#endif
+
 /* Warpine's apply stubs: somidl writes one for each method of a class;
  * it reads the method's arguments (widened, as in a va_list) from args,
  * calls method with them and stores the result at retVal (when not NULL).
  * A class registers it with somAddStaticMethod's applyStub argument as a
  * somApplyInfo; anything else there is not used, and somApply of such a
  * method returns FALSE. */
-typedef void SOMLINK somApplyStub( void *retVal, somMethodProc *method, char *args );
+typedef void SOMLINK somApplyStub( void *retVal, somMethodProc *method, somApplyArgs args );
 #define SOM_APPLY_INFO_MAGIC 0x53504157UL   /* "WAPS" */
 typedef struct somApplyInfo {
     unsigned long magic;
     somApplyStub *stub;
 } somApplyInfo;
-/* The bytes a value of type t takes in a va_list (widened). */
-#define SOM_VA_SIZE( t ) ( ( sizeof( t ) + 3 ) & ~3 )
+
 
 /* somApply: calls the method mdPtr describes on objPtr with the arguments
  * of args (objPtr first), its result to retVal; FALSE when the method has
@@ -428,5 +455,103 @@ SOMEXTERN void          SOMLINK somVaBuf_get_valist( somVaBuf vb, va_list *ap );
 SOMEXTERN void          SOMLINK somVaBuf_destroy( somVaBuf vb );
 SOMEXTERN unsigned long SOMLINK somvalistGetTarget( va_list ap );
 SOMEXTERN void          SOMLINK somvalistSetTarget( va_list ap, unsigned long val );
+
+/* ---- WE programs' varargs functions (ADR-0189) ----
+ * The kernel takes a WE program's arguments in registers, which a varargs
+ * call leaves to the callee: somPrintf, somLPrintf and TypeCodeNew are
+ * guest code over the kernel's va_list and array forms. */
+#ifdef __x86_64__
+#ifdef __GNUC__
+#define WRP_SOMAPI_UNUSED __attribute__((__unused__))
+#else
+#define WRP_SOMAPI_UNUSED
+#endif
+SOMEXTERN int SOMLINK WrpSomVLPrintf( int level, zString fmt, va_list ap );
+
+static WRP_SOMAPI_UNUSED int somPrintf( zString fmt, ... )
+{
+    int r;
+    va_list ap;
+    va_start( ap, fmt );
+    r = somVprintf( fmt, ap );
+    va_end( ap );
+    return( r );
+}
+
+static WRP_SOMAPI_UNUSED int somLPrintf( int level, zString fmt, ... )
+{
+    int r;
+    va_list ap;
+    va_start( ap, fmt );
+    r = WrpSomVLPrintf( level, fmt, ap );
+    va_end( ap );
+    return( r );
+}
+
+/* The words TypeCodeNew( tag, ... ) takes after its kind: counts and
+ * labels as long (an int passed for one is taken as its value), strings
+ * and TypeCodes as pointers; n words, or with fill, written there too. */
+static WRP_SOMAPI_UNUSED long WrpTypeCodeWords( TCKind tag, va_list ap, unsigned long *fill )
+{
+    long n = 0;
+#define WRP_TC_WORD( v ) do { unsigned long w_ = (unsigned long)(v); if( fill ) fill[n] = w_; n++; } while( 0 )
+#define WRP_TC_PTR()  WRP_TC_WORD( va_arg( ap, void * ) )
+#define WRP_TC_LONG() WRP_TC_WORD( (long)(int)va_arg( ap, long ) )
+    switch( tag ) {
+    case tk_objref: case tk_self: case tk_pointer: WRP_TC_PTR(); break;
+    case tk_string: WRP_TC_LONG(); break;
+    case tk_sequence: case tk_array: WRP_TC_PTR(); WRP_TC_LONG(); break;
+    case tk_foreign: WRP_TC_PTR(); WRP_TC_PTR(); WRP_TC_LONG(); break;
+    case tk_struct:
+        WRP_TC_PTR();
+        for( ;; ) {
+            void *name = va_arg( ap, void * );
+            WRP_TC_WORD( name );
+            if( !name ) break;
+            WRP_TC_PTR();
+        }
+        break;
+    case tk_union:
+        WRP_TC_PTR(); WRP_TC_PTR();
+        for( ;; ) {
+            long flag = (long)(int)va_arg( ap, long );
+            WRP_TC_WORD( flag );
+            if( !flag ) break;
+            WRP_TC_LONG(); WRP_TC_PTR(); WRP_TC_PTR();
+        }
+        break;
+    case tk_enum:
+        WRP_TC_PTR();
+        for( ;; ) {
+            void *name = va_arg( ap, void * );
+            WRP_TC_WORD( name );
+            if( !name ) break;
+        }
+        break;
+    default: break;
+    }
+#undef WRP_TC_WORD
+#undef WRP_TC_PTR
+#undef WRP_TC_LONG
+    return( n );
+}
+
+static WRP_SOMAPI_UNUSED TypeCode TypeCodeNew( TCKind tag, ... )
+{
+    va_list ap, again;
+    long n;
+    va_start( ap, tag );
+    va_copy( again, ap );
+    n = WrpTypeCodeWords( tag, ap, 0 );
+    va_end( ap );
+    {
+        unsigned long words[n + 1];
+        words[0] = (unsigned long)tag;
+        WrpTypeCodeWords( tag, again, words + 1 );
+        va_end( again );
+        return( WrpTypeCodeNewV( words ) );
+    }
+}
+#endif
 
 #endif

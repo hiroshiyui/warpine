@@ -240,7 +240,7 @@ static unsigned long le32( const unsigned char *p )
 static void add_file( unsigned char *bytes, unsigned long len )
 {
     unsigned long count, at_strings, nstrings, nwords, at, i;
-    const unsigned long *words;
+    const IrWord *words;
     const char *strings;
     IrRec *grown;
     if( len < IR_HEADER_WORDS * 4 || memcmp( bytes, IR_MAGIC, IR_MAGIC_LEN ) != 0
@@ -250,7 +250,7 @@ static void add_file( unsigned char *bytes, unsigned long len )
     nstrings = le32( bytes + 20 );
     if( at_strings < IR_HEADER_WORDS * 4 || at_strings % 4 != 0 || at_strings > len
         || nstrings != len - at_strings || nstrings == 0 || bytes[len - 1] != 0 ) goto bad;
-    words = (const unsigned long *)( bytes + IR_HEADER_WORDS * 4 );
+    words = (const IrWord *)( bytes + IR_HEADER_WORDS * 4 );
     nwords = ( at_strings - IR_HEADER_WORDS * 4 ) / 4;
     strings = (const char *)bytes + at_strings;
     if( count > nwords ) goto bad;

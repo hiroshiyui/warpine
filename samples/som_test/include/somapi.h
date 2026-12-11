@@ -99,12 +99,17 @@ SOMEXTERN long          SOMLINK WrpSomSetDirectInitClasses( SOMClass *cls, long 
 
 /* Apply stubs (ADR-0126): the record somidl's bindings register with
  * each method, so the kernel can call it by name (somDispatch). */
-typedef void SOMLINK somApplyStub( void *retVal, somMethodProc *method, char *args );
+#define SOM_VA_SIZE( t ) ( ( sizeof( t ) + 3 ) & ~3 )
+/* An apply stub's arguments and the next one of type t (widened): the
+ * words of a va_list, which the stub steps through (the SDK's somapi.h has
+ * a WE program's System V form too, ADR-0189). */
+typedef char *somApplyArgs;
+#define SOM_APPLY_ARG( ap, t ) ( (ap) += SOM_VA_SIZE( t ), *(t *)( (ap) - SOM_VA_SIZE( t ) ) )
+typedef void SOMLINK somApplyStub( void *retVal, somMethodProc *method, somApplyArgs args );
 #define SOM_APPLY_INFO_MAGIC 0x53504157UL   /* "WAPS" */
 typedef struct somApplyInfo {
     unsigned long magic;
     somApplyStub *stub;
 } somApplyInfo;
-#define SOM_VA_SIZE( t ) ( ( sizeof( t ) + 3 ) & ~3 )
 
 #endif

@@ -21,7 +21,17 @@ $(BUILD)/bus_test.o: bus_test.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_
 $(BUILD)/bus_test.exe: $(BUILD)/bus_test.o $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/bus_test.o $(OS2_LIBC) -o $@
 
+# The same program as a WE program (ADR-0189): its any values at x86-64's
+# pointer width.
+we: $(BUILD)/bus_test_we.exe
+
+$(BUILD)/bus_test_we.o: bus_test.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -c $< -o $@
+
+$(BUILD)/bus_test_we.exe: $(BUILD)/bus_test_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBC) -o $@
+
 clean:
 	rm -f *.o *.exe
 
-.PHONY: all clean
+.PHONY: all we clean

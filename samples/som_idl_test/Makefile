@@ -65,7 +65,18 @@ $(BUILD)/ow_hellocpp.exe: $(BUILD)/ow_hellocpp_impl.o $(BUILD)/ow_hellocpp_main.
 $(BUILD)/ow_%.exe: $(BUILD)/ow_%_impl.o $(BUILD)/ow_%_main.o $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/ow_$*_impl.o $(BUILD)/ow_$*_main.o $(OS2_LIBC) -o $@
 
+# The same classes and program as a WE program (ADR-0189): the bindings
+# compile for both widths, their apply stubs reading a System V va_list.
+we: $(BUILD)/som_idl_test_we.exe
+
+$(BUILD)/we_counter.o: counter.c $(BUILD)/counter.ih $(wildcard $(WARPINE_SDK)/include/*.h)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD) -c $< -o $@
+$(BUILD)/we_main.o: main.c $(BUILD)/counter.h $(wildcard $(WARPINE_SDK)/include/*.h)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD) -c $< -o $@
+$(BUILD)/som_idl_test_we.exe: $(BUILD)/we_counter.o $(BUILD)/we_main.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we_counter.o $(BUILD)/we_main.o $(OS2_WE_LIBC) -o $@
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all we clean

@@ -21,6 +21,12 @@
 //!   a pointer to the arguments; Open Watcom: a pointer to that pointer),
 //!   so the kernel takes whichever form leads to the target object (or to
 //!   a `somVaBuf`'s buffer).
+//! - **WE programs** (ADR-0189) pass a System V `va_list` (a pointer to
+//!   `gp_offset`, `fp_offset`, `overflow_arg_area`, `reg_save_area`):
+//!   their apply stubs take it as it is and read it with `va_arg`, the
+//!   kernel reads a root method's arguments from it ([`SysVArgs`]), and a
+//!   `somVaBuf`'s `va_list` has every argument in its overflow area, in
+//!   8-byte slots.
 //! - **somDispatchD** returns a `double` in the FPU, which a host call
 //!   cannot give: its method-table entry stays not implemented, and the
 //!   SDK's `SOMObject_somDispatchD` / `_somDispatchD` (`som.h`) are guest
@@ -116,6 +122,98 @@ pub fn widen(kind: u32, raw: &[u8; 8]) -> Option<Vec<u8>> {
     })
 }
 
+/// The end of the general registers' part of a System V register save
+/// area (six 8-byte registers), and of its vector part (eight 16-byte
+/// ones): a `va_list`'s `gp_offset` / `fp_offset` at these has none left.
+pub const VA_GP_END: u32 = 48;
+pub const VA_FP_END: u32 = 176;
+/// Bytes of a System V `va_list` (`__va_list_tag`).
+pub const VA_LIST_SIZE: u32 = 24;
+
+/// A WE program's `va_list` (the System V AMD64 psABI's `__va_list_tag`),
+/// read without changing the program's own (ADR-0189): integer and
+/// pointer arguments from the general registers' save area, then the
+/// overflow area; `double`s from the vector registers' part.
+pub struct SysVArgs<'a> {
+    l: &'a Loader,
+    gp: u32,
+    fp: u32,
+    overflow: u32,
+    save: u32,
+}
+
+impl<'a> SysVArgs<'a> {
+    /// The `va_list` at `ap`; None when it cannot be read or points
+    /// outside the program's memory.
+    pub fn new(l: &'a Loader, ap: u32) -> Option<Self> {
+        if ap == 0 { return None; }
+        let gp = l.guest_read::<u32>(ap)?;
+        let fp = l.guest_read::<u32>(ap.checked_add(4)?)?;
+        let overflow = l.we_lower(l.guest_read::<u64>(ap.checked_add(8)?)?)?;
+        let save = l.we_lower(l.guest_read::<u64>(ap.checked_add(16)?)?)?;
+        Some(SysVArgs { l, gp, fp, overflow, save })
+    }
+
+    /// Where the next integer or pointer argument lies.
+    pub fn gp_place(&self) -> u32 {
+        if self.gp < VA_GP_END && self.save != 0 { self.save.wrapping_add(self.gp) } else { self.overflow }
+    }
+
+    /// The next integer or pointer argument (0 when it cannot be read).
+    pub fn next_gp(&mut self) -> u64 {
+        let at = self.gp_place();
+        if self.gp < VA_GP_END && self.save != 0 { self.gp += 8 } else { self.overflow = self.overflow.wrapping_add(8) }
+        self.l.guest_read::<u64>(at).unwrap_or(0)
+    }
+
+    /// The next argument as a guest address or 32-bit value: a pointer in
+    /// the high window lowered, else its low half.
+    pub fn next_word(&mut self) -> u32 {
+        let v = self.next_gp();
+        u32::try_from(v).ok().or_else(|| self.l.we_lower(v)).unwrap_or(v as u32)
+    }
+
+    /// The next `double`.
+    pub fn next_fp(&mut self) -> f64 {
+        let at = if self.fp < VA_FP_END && self.save != 0 {
+            let at = self.save.wrapping_add(self.fp);
+            self.fp += 16;
+            at
+        } else {
+            let at = self.overflow;
+            self.overflow = self.overflow.wrapping_add(8);
+            at
+        };
+        f64::from_bits(self.l.guest_read::<u64>(at).unwrap_or(0))
+    }
+}
+
+impl super::som::FormatArgs for SysVArgs<'_> {
+    fn int(&mut self, size: super::som::IntArg) -> (u64, u32) {
+        let v = self.next_gp();
+        (v, if size == super::som::IntArg::Int { 32 } else { 64 })
+    }
+    fn double(&mut self) -> f64 { self.next_fp() }
+}
+
+/// The widened 8-byte slot a WE program's `somVaBuf_add` appends for an
+/// argument of `kind` whose bytes start with `raw` (ADR-0189: LP64's
+/// `long` and pointers 8 bytes, as `va_arg` reads them from the overflow
+/// area); None for a kind it does not take.
+pub fn widen64(kind: u32, raw: &[u8; 8]) -> Option<Vec<u8>> {
+    let slot = |v: u64| v.to_le_bytes().to_vec();
+    Some(match kind {
+        tk::SHORT => slot(i16::from_le_bytes([raw[0], raw[1]]) as i64 as u64),
+        tk::USHORT => slot(u64::from(u16::from_le_bytes([raw[0], raw[1]]))),
+        tk::CHAR => slot(raw[0] as i8 as i64 as u64),
+        tk::BOOLEAN | tk::OCTET => slot(u64::from(raw[0])),
+        tk::ENUM => slot(u64::from(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))),
+        tk::LONG | tk::ULONG | tk::STRING | tk::POINTER | tk::TYPECODE | tk::DOUBLE => raw.to_vec(),
+        tk::FLOAT => f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])).to_le_bytes().to_vec(),
+        _ => return None,
+    })
+}
+
 /// Of a va_list's two possible forms — `ap` pointing at the arguments, or
 /// at a pointer to them — the one whose first argument `ok` accepts.
 pub fn va_args(ap: u32, read: &dyn Fn(u32) -> Option<u32>, ok: &dyn Fn(u32, u32) -> bool) -> Option<u32> {
@@ -129,6 +227,12 @@ impl Loader {
     /// The arguments a va_list `ap` leads to, the first being a SOM object
     /// (`target`, when given, that one), or a `somVaBuf`'s buffer.
     fn som_va_args(&self, ap: u32, target: Option<u32>) -> Option<u32> {
+        // A WE program's System V va_list: its first argument, the target.
+        if self.is_we() {
+            let first = SysVArgs::new(self, ap)?.next_word();
+            let ok = match target { Some(t) => first == t, None => self.som_object_class(first).is_some() };
+            return ok.then_some(ap);
+        }
         let read = |at: u32| self.guest_word(at);
         let ok = |args: u32, first: u32| {
             if self.shared.som.lock_or_recover().va_buffers.contains_key(&args) { return true; }
@@ -159,8 +263,14 @@ impl Loader {
         let entry = super::api_registry::find(SOM_BASE + ord)?;
         let argc = entry.argc as u32;
         if argc > MAX_ROOT_ARGS { return None; }
-        let bytes = self.guest_read_buffer(args, 4 * argc as usize)?;
-        let words = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        // A WE program's arguments from its System V va_list (ADR-0189).
+        let words = if self.is_we() {
+            let mut va = SysVArgs::new(self, args)?;
+            (0..argc).map(|_| va.next_word()).collect()
+        } else {
+            let bytes = self.guest_read_buffer(args, 4 * argc as usize)?;
+            bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+        };
         let step = CallStep::hook(method, words, false);
         Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomStoreLast { at: ret })))
     }
@@ -179,8 +289,8 @@ impl Loader {
         let (obj, ret, md, ap) = (a[0], a[1], a[2], a[3]);
         let fail = ApiResult::Normal(0);
         if ret == 0 || md == 0 { return fail; }
-        let word = |o: u32| md.checked_add(o).and_then(|at| self.guest_word(at));
-        let (Some(token), Some(method)) = (word(12), word(16)) else { return fail };
+        // somMethodData: id, type, descriptor, token, method, shared.
+        let (Some(token), Some(method)) = (self.som_word_at(md, 3), self.som_word_at(md, 4)) else { return fail };
         let Some(args) = self.som_va_args(ap, Some(obj)) else { return fail };
         self.som_apply_chain(vcpu, ret, token, method, args).unwrap_or(fail)
     }
@@ -232,13 +342,13 @@ impl Loader {
 
     /// The end of a root method's apply: its result word to `at`; TRUE.
     pub(crate) fn som_store_last(&self, at: u32, last: u32) -> u32 {
-        if at != 0 { let _ = self.guest_write::<u32>(at, last); }
+        if at != 0 { let _ = self.set_som_word(at, last); }
         1
     }
 
     /// The end of `somDispatchL` / `A`: the word at `at`, which is freed.
     pub(crate) fn som_return_scratch(&self, at: u32) -> u32 {
-        let v = self.guest_read::<u32>(at).unwrap_or(0);
+        let v = self.som_word(at).unwrap_or(0);
         self.som_release(at);
         v
     }
@@ -293,8 +403,11 @@ impl Loader {
     /// or no room (unverified: the reference gives no codes).
     pub(crate) fn som_va_buf_add(&self, vb: u32, arg: u32, kind: u32) -> u32 {
         let Some([mut buf, mut cap, used, owned]) = self.som_va_buf(vb) else { return 0 };
+        let we = self.is_we();
         let bytes = match kind {
             tk::DOUBLE => self.guest_read_buffer(arg, 8),
+            // LP64: a long and a pointer 8 bytes (ADR-0189).
+            tk::LONG | tk::ULONG | tk::STRING | tk::POINTER | tk::TYPECODE if we => self.guest_read_buffer(arg, 8),
             tk::SHORT | tk::USHORT => self.guest_read_buffer(arg, 2),
             tk::CHAR | tk::BOOLEAN | tk::OCTET => self.guest_read_buffer(arg, 1),
             _ => self.guest_read_buffer(arg, 4),
@@ -302,7 +415,7 @@ impl Loader {
         let Some(bytes) = bytes else { return 0 };
         let mut raw = [0u8; 8];
         raw[..bytes.len()].copy_from_slice(&bytes);
-        let Some(value) = widen(kind, &raw) else { return 0 };
+        let Some(value) = (if we { widen64(kind, &raw) } else { widen(kind, &raw) }) else { return 0 };
         let need = used + value.len() as u32;
         if need > MAX_VA_BUF { return 0; }
         if need > cap {
@@ -328,7 +441,17 @@ impl Loader {
     /// `somVaBuf_get_valist(vb, ap)`: `*ap` leads to the arguments (a
     /// va_list of either form: its first word is the pointer).
     pub(crate) fn som_va_buf_get_valist(&self, vb: u32, ap: u32) -> u32 {
-        if let Some([buf, ..]) = self.som_va_buf(vb) { let _ = self.guest_write::<u32>(ap, buf); }
+        let Some([buf, ..]) = self.som_va_buf(vb) else { return 0 };
+        if self.is_we() {
+            // A System V va_list whose arguments all lie in the overflow
+            // area: no registers left (ADR-0189).
+            let _ = self.guest_write::<u32>(ap, VA_GP_END);
+            let _ = self.guest_write::<u32>(ap.wrapping_add(4), VA_FP_END);
+            let _ = self.guest_write::<u64>(ap.wrapping_add(8), self.we_raise(buf));
+            let _ = self.guest_write::<u64>(ap.wrapping_add(16), 0);
+        } else {
+            let _ = self.guest_write::<u32>(ap, buf);
+        }
         0
     }
 
@@ -347,6 +470,14 @@ impl Loader {
     /// word of the arguments.
     pub(crate) fn som_valist_target(&self, ap: u32, set: Option<u32>) -> u32 {
         let Some(args) = self.som_va_args(ap, None) else { return 0 };
+        // A WE program's: the first integer argument's slot, 8 bytes.
+        if self.is_we() {
+            let Some(at) = SysVArgs::new(self, args).map(|va| va.gp_place()) else { return 0 };
+            return match set {
+                Some(v) => { let _ = self.guest_write::<u64>(at, self.we_raise(v)); 0 }
+                None => self.guest_read::<u64>(at).map_or(0, |v| u32::try_from(v).ok().or_else(|| self.we_lower(v)).unwrap_or(v as u32)),
+            };
+        }
         match set {
             Some(v) => { let _ = self.guest_write::<u32>(args, v); 0 }
             None => self.guest_word(args).unwrap_or(0),
@@ -357,6 +488,50 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A WE program's System V va_list (ADR-0189): integers from the
+    /// general registers' save area, then the overflow area; doubles from
+    /// the vector part, then the overflow area; read without changing the
+    /// program's own; and the first argument's place.
+    #[test]
+    fn a_system_v_va_list_is_read_register_area_first() {
+        let l = Loader::new_mock();
+        let (ap, save, overflow) = (0x3000u32, 0x3100u32, 0x3400u32);
+        // One general register left (gp_offset 40) and one vector one
+        // (fp_offset 160).
+        l.guest_write::<u32>(ap, 40).unwrap();
+        l.guest_write::<u32>(ap + 4, 160).unwrap();
+        l.guest_write::<u64>(ap + 8, u64::from(overflow)).unwrap();
+        l.guest_write::<u64>(ap + 16, u64::from(save)).unwrap();
+        l.guest_write::<u64>(save + 40, 0x1234).unwrap();
+        l.guest_write::<u64>(save + 160, 2.5f64.to_bits()).unwrap();
+        l.guest_write::<u64>(overflow, u64::MAX).unwrap();
+        l.guest_write::<u64>(overflow + 8, 0.5f64.to_bits()).unwrap();
+        let mut va = SysVArgs::new(&l, ap).expect("a va_list");
+        assert_eq!(va.gp_place(), save + 40);
+        assert_eq!((va.next_gp(), va.next_fp()), (0x1234, 2.5));
+        assert_eq!(va.gp_place(), overflow, "the registers spent");
+        assert_eq!((va.next_word(), va.next_fp()), (u32::MAX, 0.5), "-1's low half, then a double");
+        assert_eq!(l.guest_read::<u32>(ap), Some(40), "the program's va_list unchanged");
+        // printf's arguments through it: a long is 64 bits.
+        let mut va = SysVArgs::new(&l, ap).unwrap();
+        let strs = |_: u64| Vec::new();
+        l.guest_write::<u64>(save + 40, (-5i64) as u64).unwrap();
+        assert_eq!(super::super::som::c_format(b"%ld %g", &mut va, &strs), b"-5 2.5");
+        assert!(SysVArgs::new(&l, 0).is_none());
+    }
+
+    /// A WE program's somVaBuf slots are 8 bytes: LP64's long and pointers
+    /// whole, smaller integers widened, a float as a double.
+    #[test]
+    fn a_we_programs_va_buf_slots_are_eight_bytes() {
+        let raw = |b: &[u8]| { let mut r = [0u8; 8]; r[..b.len()].copy_from_slice(b); r };
+        assert_eq!(widen64(tk::SHORT, &raw(&(-2i16).to_le_bytes())), Some((-2i64).to_le_bytes().to_vec()));
+        assert_eq!(widen64(tk::LONG, &raw(&(-3i64).to_le_bytes())), Some((-3i64).to_le_bytes().to_vec()));
+        assert_eq!(widen64(tk::POINTER, &raw(&0x1_0000_0040u64.to_le_bytes())), Some(0x1_0000_0040u64.to_le_bytes().to_vec()));
+        assert_eq!(widen64(tk::FLOAT, &raw(&1.5f32.to_le_bytes())), Some(1.5f64.to_le_bytes().to_vec()));
+        assert_eq!(widen64(tk::STRUCT, &raw(&[])), None);
+    }
 
     #[test]
     fn arguments_are_widened_as_in_a_va_list() {

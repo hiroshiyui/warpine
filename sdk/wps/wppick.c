@@ -94,7 +94,7 @@ static ULONG pickers_open;
 
 static void close_picker( HWND client )
 {
-    WPObject *obj = (WPObject *)WinQueryWindowULong( client, QW_PICK_OBJ );
+    WPObject *obj = (WPObject *)WinQueryWindowPtr( client, QW_PICK_OBJ );
     empty_tree( WinWindowFromID( client, ID_PICK_TREE ) );
     WinSetWindowULong( client, QW_PICK_OBJ, 0 );
     if( obj ) {
@@ -121,7 +121,7 @@ void wrp_wps_close_pickers( WPObject *obj )
         while( n < MAX_PICKERS_CLOSED && ( w = WinGetNextWindow( e ) ) != NULLHANDLE ) {
             HWND client = WinWindowFromID( w, FID_CLIENT );
             if( client && WinQueryClassName( client, sizeof( cls ), cls ) && strcmp( cls, WRP_WPS_PICKER_CLASS ) == 0
-                && (WPObject *)WinQueryWindowULong( client, QW_PICK_OBJ ) == obj ) {
+                && (WPObject *)WinQueryWindowPtr( client, QW_PICK_OBJ ) == obj ) {
                 clients[n++] = client;
             }
         }
@@ -141,7 +141,7 @@ static MRESULT EXPENTRY picker_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         break;
     case WM_COMMAND:
         if( SHORT1FROMMP( mp1 ) == DID_OK ) {
-            WPObject       *obj = (WPObject *)WinQueryWindowULong( hwnd, QW_PICK_OBJ );
+            WPObject       *obj = (WPObject *)WinQueryWindowPtr( hwnd, QW_PICK_OBJ );
             PMINIRECORDCORE rec = chosen( WinWindowFromID( hwnd, ID_PICK_TREE ) );
             WPObject       *to = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : NULL;
             char            name[WP_MAX_TITLE];
@@ -233,7 +233,7 @@ HWND wrp_wps_pick_folder( WPObject *obj, ULONG action )
     WinSendMsg( tree, CM_SETRECORDEMPHASIS, MPFROMP( rec ), MPFROM2SHORT( TRUE, CRA_SELECTED | CRA_CURSORED ) );
     _wpLockObject( obj );
     pickers_open++;
-    WinSetWindowULong( client, QW_PICK_OBJ, (ULONG)obj );
+    WinSetWindowPtr( client, QW_PICK_OBJ, obj );
     WinSetWindowULong( client, QW_PICK_ACTION, action );
     WinShowWindow( frame, TRUE );
     WinSetFocus( HWND_DESKTOP, tree );

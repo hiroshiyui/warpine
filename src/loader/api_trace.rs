@@ -716,6 +716,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             3119 => "TypeCode_size",
             3120 => "WrpTypeCodeConstant",
             3121 => "WrpTypeCodeNewV",
+            3122 => "WrpSomVLPrintf",
             3198 => "WrpSomMethodNotImplemented",
             3199 => "WrpSomMethodError",
             3200 => "WrpSOMObject_somInit",

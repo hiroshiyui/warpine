@@ -1094,15 +1094,16 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
     let by_name: HashMap<&str, &OrdEntry> = entries.iter().map(|e| (e.name.as_str(), e)).collect();
     let mut calls: Vec<(u32, String)> = Vec::new();
     for text in &texts {
-        for spec in we_calls::classify(text, &types).into_iter().chain(we_calls::classify_pascal(text, &types)) {
+        for spec in we_calls::classify(text, &types).into_iter().chain(we_calls::classify_pascal(text, &types))
+            .chain(we_calls::classify_som(text, &types)) {
             let Some(entry) = by_name.get(spec.name.as_str()) else { continue };
             if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::SOCKET_MODULES.contains(&entry.module.as_str())
                 || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str())
                 || we_calls::LX_MODULE_CALLS.contains(&spec.name.as_str()) {
                 continue;
             }
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b} }},",
-                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams);
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, result: WeResult::{:?} }},",
+                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.ret);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
     }
@@ -1118,10 +1119,12 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // otherwise in 64-bit code, NULL only until that layout is defined; of\n\
 // `narrow_values`, a 64-bit value that must fit in 32 bits (a window\n\
 // procedure; ADR-0188); of `mparams`, a message parameter, taken whole\n\
-// (ADR-0188 addendum 2); the rest are 32-bit values\n\
+// (ADR-0188 addendum 2); the rest are 32-bit values; `result`: how the\n\
+// result reaches the program (zero- or sign-extended, or a pointer\n\
+// raised to the high-memory window)\n\
 // (`gen_api/we_calls.rs` says how they are told apart).\n\
 \n\
-use super::we_exec::WeCall;\n\
+use super::we_exec::{WeCall, WeResult};\n\
 \n\
 pub(super) static WE_CALLS: &[WeCall] = &[\n");
     for (_, line) in calls {

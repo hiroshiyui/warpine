@@ -326,8 +326,8 @@ static void forget_running( WPProgram *somSelf, PUSEITEM u )
 static MRESULT EXPENTRY notify_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_APPTERMINATENOTIFY ) {
-        WPProgram *obj = (WPProgram *)WinQueryWindowULong( hwnd, 0 );
-        PUSEITEM   u = obj ? running( obj, (HAPP)mp1 ) : NULL;
+        WPProgram *obj = (WPProgram *)WinQueryWindowPtr( hwnd, 0 );
+        PUSEITEM   u = obj ? running( obj, (HAPP)LONGFROMMP( mp1 ) ) : NULL;
         if( u ) forget_running( obj, u );
         return( 0 );
     }
@@ -374,7 +374,7 @@ static HAPP start_program( WPProgram *somSelf, PSZ params )
         WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), PGM_NOTIFY_CLASS, notify_proc, 0, sizeof( ULONG ) );
         _notify = WinCreateWindow( HWND_OBJECT, PGM_NOTIFY_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
         if( !_notify ) return( NULLHANDLE );
-        WinSetWindowULong( _notify, 0, (ULONG)somSelf );
+        WinSetWindowPtr( _notify, 0, somSelf );
     }
     memset( &pd, 0, sizeof( pd ) );
     pd.Length = sizeof( pd );

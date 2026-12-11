@@ -96,19 +96,23 @@ const ACTIVATION_POLL: Duration = Duration::from_millis(100);
 /// The most values one encoding or freeing walks (the broker's bound).
 fn steps_budget() -> usize { types::MAX_CHECK_STEPS }
 
-/// The C layout of `t` in the SDK's i386 compilers: size and alignment.
-fn c_layout(t: &Type) -> (u32, u32) {
+/// The C layout of `t` in the SDK's compilers for a program whose words
+/// (`long`, pointers) are `w` bytes: i386's, or a WE program's LP64
+/// (ADR-0189: `long` and pointers 8 bytes, a sequence 24, `double`
+/// 8-aligned): size and alignment.
+fn c_layout(t: &Type, w: u32) -> (u32, u32) {
     match t {
         Type::Void => (0, 1),
         Type::Boolean | Type::Char | Type::Octet => (1, 1),
         Type::Short | Type::UShort => (2, 2),
-        Type::Long | Type::ULong | Type::Float | Type::String(_) | Type::Enum(..) => (4, 4),
-        Type::Double => (8, 4),
-        Type::Sequence(..) => (12, 4),
+        Type::Float | Type::Enum(..) => (4, 4),
+        Type::Long | Type::ULong | Type::String(_) => (w, w),
+        Type::Double => (8, w),
+        Type::Sequence(..) => (3 * w, w),
         Type::Struct(_, members) => {
             let (mut at, mut align) = (0u32, 1u32);
             for (_, m) in members {
-                let (s, a) = c_layout(m);
+                let (s, a) = c_layout(m, w);
                 at = at.div_ceil(a) * a + s;
                 align = align.max(a);
             }
@@ -323,8 +327,10 @@ impl super::Loader {
     /// The `any` at `p` (NULL: no arguments) as bus arguments.
     fn bus_encode_any(&self, p: u32) -> Result<Args, u32> {
         if p == 0 { return Ok(Args::none()); }
-        let tc = self.guest_read::<u32>(p).ok_or(ERROR_INVALID_PARAMETER)?;
-        let value = self.guest_read::<u32>(p.wrapping_add(4)).ok_or(ERROR_INVALID_PARAMETER)?;
+        // An any: its TypeCode and value pointer, words of the program's
+        // width (ADR-0189).
+        let tc = self.som_word_at(p, 0).ok_or(ERROR_INVALID_PARAMETER)?;
+        let value = self.som_word_at(p, 1).ok_or(ERROR_INVALID_PARAMETER)?;
         let t = {
             let som = self.shared.som.lock_or_recover();
             type_of(&som.typecodes.recs, tc, 0).ok_or(ERROR_INVALID_PARAMETER)?
@@ -346,12 +352,23 @@ impl super::Loader {
         if level > types::MAX_DEPTH || w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
         *steps = steps.checked_sub(1).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let bad = ERROR_INVALID_PARAMETER;
+        let ww = self.som_w();
         match t {
             Type::Void => {}
             Type::Boolean => w.u8(u8::from(self.guest_read::<u8>(at).ok_or(bad)? != 0)),
             Type::Char | Type::Octet => w.u8(self.guest_read::<u8>(at).ok_or(bad)?),
             Type::Short | Type::UShort => w.u16(self.guest_read::<u16>(at).ok_or(bad)?),
-            Type::Long | Type::ULong | Type::Float => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            Type::Float => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            // A WE program's long is 64 bits: CDR's is 32, so the value
+            // must fit (ADR-0189).
+            Type::Long if ww == super::som::SOM_WORD_64 => {
+                let v = self.guest_read::<u64>(at).ok_or(bad)? as i64;
+                w.u32(i32::try_from(v).map_err(|_| bad)? as u32);
+            }
+            Type::ULong if ww == super::som::SOM_WORD_64 => {
+                w.u32(u32::try_from(self.guest_read::<u64>(at).ok_or(bad)?).map_err(|_| bad)?);
+            }
+            Type::Long | Type::ULong => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
             // SOM's C mapping numbers an enum's values from 1 (somidl's
             // bindings), CDR from 0.
             Type::Enum(_, members) => {
@@ -365,17 +382,17 @@ impl super::Loader {
                 w.u64(u64::from(lo) | u64::from(hi) << 32);
             }
             Type::String(bound) => {
-                let p = self.guest_read::<u32>(at).ok_or(bad)?;
+                let p = self.som_word(at).ok_or(bad)?;
                 let raw = self.guest_cstr(p, types::MAX_BODY).ok_or(bad)?;
                 let text = super::codepage::cp_decode(&raw, self.process_codepage());
                 if *bound != 0 && text.len() > *bound as usize { return Err(bad); }
                 w.string(text.as_bytes());
             }
             Type::Sequence(e, bound) => {
-                let len = self.guest_read::<u32>(at.wrapping_add(4)).ok_or(bad)?;
-                let buffer = self.guest_read::<u32>(at.wrapping_add(8)).ok_or(bad)?;
+                let len = self.som_word_at(at, 1).ok_or(bad)?;
+                let buffer = self.som_word_at(at, 2).ok_or(bad)?;
                 if (*bound != 0 && len > *bound) || len as usize > types::MAX_BODY { return Err(bad); }
-                let (size, _) = c_layout(e);
+                let (size, _) = c_layout(e, ww);
                 w.u32(len);
                 for i in 0..len {
                     self.bus_put(e, buffer.wrapping_add(i.wrapping_mul(size)), w, level + 1, steps)?;
@@ -385,7 +402,7 @@ impl super::Loader {
             Type::Struct(_, members) => {
                 let mut off = 0u32;
                 for (_, m) in members {
-                    let (s, a) = c_layout(m);
+                    let (s, a) = c_layout(m, ww);
                     off = off.div_ceil(a) * a;
                     self.bus_put(m, at.wrapping_add(off), w, level + 1, steps)?;
                     off += s;
@@ -425,11 +442,11 @@ impl super::Loader {
     /// Decode `args` into the `any` at `p`: a new TypeCode and a value in
     /// `SOMMalloc` blocks (freed with `WrpBusFreeAny`).
     fn bus_decode_any(&self, args: &Args, p: u32) -> Result<(), u32> {
-        if !self.guest_output_ok(p, 8) { return Err(ERROR_INVALID_PARAMETER); }
+        if !self.guest_output_ok(p, 2 * self.som_w() as usize) { return Err(ERROR_INVALID_PARAMETER); }
         let t = types::decode_type(&args.signature).ok_or(ERROR_INVALID_PARAMETER)?;
         let tc = self.bus_typecode(&t).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let value = if t == Type::Void { 0 } else {
-            let (size, _) = c_layout(&t);
+            let (size, _) = c_layout(&t, self.som_w());
             let at = self.som_malloc(size.max(1)).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
             let mut r = CdrReader::new(&args.body);
             if self.bus_take(&t, &mut r, at, 0).is_none() {
@@ -440,8 +457,8 @@ impl super::Loader {
             }
             at
         };
-        self.guest_write::<u32>(p, tc);
-        self.guest_write::<u32>(p.wrapping_add(4), value);
+        self.set_som_word_at(p, 0, tc);
+        self.set_som_word_at(p, 1, value);
         Ok(())
     }
 
@@ -449,13 +466,18 @@ impl super::Loader {
     /// so a failure leaves only pointers to free or NULL).
     fn bus_take(&self, t: &Type, r: &mut CdrReader, at: u32, level: u32) -> Option<()> {
         if level > types::MAX_DEPTH { return None; }
-        let (size, _) = c_layout(t);
+        let ww = self.som_w();
+        let (size, _) = c_layout(t, ww);
         self.guest_write_bytes(at, &vec![0u8; size as usize])?;
         match t {
             Type::Void => {}
             Type::Boolean | Type::Char | Type::Octet => { self.guest_write::<u8>(at, r.u8()?)?; }
             Type::Short | Type::UShort => { self.guest_write::<u16>(at, r.u16()?)?; }
-            Type::Long | Type::ULong | Type::Float => { self.guest_write::<u32>(at, r.u32()?)?; }
+            Type::Float => { self.guest_write::<u32>(at, r.u32()?)?; }
+            // A WE program's long: 64 bits, sign-extended (ADR-0189).
+            Type::Long if ww == super::som::SOM_WORD_64 => { self.guest_write::<u64>(at, r.u32()? as i32 as i64 as u64)?; }
+            Type::ULong if ww == super::som::SOM_WORD_64 => { self.guest_write::<u64>(at, u64::from(r.u32()?))?; }
+            Type::Long | Type::ULong => { self.guest_write::<u32>(at, r.u32()?)?; }
             // Checked below the member count already; from 1 in C.
             Type::Enum(..) => { self.guest_write::<u32>(at, r.u32()?.wrapping_add(1))?; }
             Type::Double => {
@@ -469,26 +491,26 @@ impl super::Loader {
                 bytes.push(0);
                 let p = self.som_malloc(bytes.len() as u32)?;
                 self.guest_write_bytes(p, &bytes)?;
-                self.guest_write::<u32>(at, p)?;
+                self.set_som_word(at, p)?;
             }
             Type::Sequence(e, _) => {
                 let len = r.u32()?;
-                let (esize, _) = c_layout(e);
+                let (esize, _) = c_layout(e, ww);
                 if len > 0 {
                     let total = len.checked_mul(esize.max(1))?;
                     let buffer = self.som_malloc(total)?;
-                    self.guest_write::<u32>(at.wrapping_add(8), buffer)?;
-                    self.guest_write::<u32>(at, len)?;
+                    self.set_som_word_at(at, 2, buffer)?;
+                    self.set_som_word_at(at, 0, len)?;
                     for i in 0..len {
                         self.bus_take(e, r, buffer.wrapping_add(i * esize), level + 1)?;
-                        self.guest_write::<u32>(at.wrapping_add(4), i + 1)?;
+                        self.set_som_word_at(at, 1, i + 1)?;
                     }
                 }
             }
             Type::Struct(_, members) => {
                 let mut off = 0u32;
                 for (_, m) in members {
-                    let (s, a) = c_layout(m);
+                    let (s, a) = c_layout(m, ww);
                     off = off.div_ceil(a) * a;
                     self.bus_take(m, r, at.wrapping_add(off), level + 1)?;
                     off += s;
@@ -506,14 +528,15 @@ impl super::Loader {
         if level > types::MAX_DEPTH { return; }
         let Some(left) = steps.checked_sub(1) else { return };
         *steps = left;
+        let ww = self.som_w();
         match t {
             Type::String(_) => {
-                if let Some(p) = self.guest_read::<u32>(at).filter(|&p| p != 0) { self.som_free_mem(p); }
+                if let Some(p) = self.som_word(at).filter(|&p| p != 0) { self.som_free_mem(p); }
             }
             Type::Sequence(e, _) => {
-                let (Some(len), Some(buffer)) = (self.guest_read::<u32>(at.wrapping_add(4)), self.guest_read::<u32>(at.wrapping_add(8))) else { return };
+                let (Some(len), Some(buffer)) = (self.som_word_at(at, 1), self.som_word_at(at, 2)) else { return };
                 if buffer == 0 { return; }
-                let (esize, _) = c_layout(e);
+                let (esize, _) = c_layout(e, ww);
                 for i in 0..len.min(types::MAX_BODY as u32) {
                     if *steps == 0 { break; }
                     self.bus_free_value(e, buffer.wrapping_add(i.wrapping_mul(esize)), level + 1, steps);
@@ -523,7 +546,7 @@ impl super::Loader {
             Type::Struct(_, members) => {
                 let mut off = 0u32;
                 for (_, m) in members {
-                    let (s, a) = c_layout(m);
+                    let (s, a) = c_layout(m, ww);
                     off = off.div_ceil(a) * a;
                     self.bus_free_value(m, at.wrapping_add(off), level + 1, steps);
                     off += s;
@@ -536,7 +559,7 @@ impl super::Loader {
     /// `WrpBusFreeAny(any *p)` (WARPINE.27): free an `any` the bus filled
     /// (its value's blocks and its TypeCode), and clear it.
     pub(crate) fn wrp_bus_free_any(&self, p: u32) -> u32 {
-        let (Some(tc), Some(value)) = (self.guest_read::<u32>(p), self.guest_read::<u32>(p.wrapping_add(4))) else {
+        let (Some(tc), Some(value)) = (self.som_word_at(p, 0), self.som_word_at(p, 1)) else {
             return ERROR_INVALID_PARAMETER;
         };
         let t = { let som = self.shared.som.lock_or_recover(); type_of(&som.typecodes.recs, tc, 0) };
@@ -546,8 +569,8 @@ impl super::Loader {
             self.som_free_mem(value);
         }
         self.tc_free(tc);
-        self.guest_write::<u32>(p, 0);
-        self.guest_write::<u32>(p.wrapping_add(4), 0);
+        self.set_som_word_at(p, 0, 0);
+        self.set_som_word_at(p, 1, 0);
         NO_ERROR
     }
 
@@ -629,7 +652,7 @@ impl super::Loader {
     /// `*pMsg`, its arguments in `*pArgs` (NULL: dropped).
     pub(crate) fn wrp_bus_receive(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
-        if p_msg == 0 || !self.guest_output_ok(p_msg, WRPBUSMSG_SIZE as usize) || (p_args != 0 && !self.guest_output_ok(p_args, 8)) {
+        if p_msg == 0 || !self.guest_output_ok(p_msg, WRPBUSMSG_SIZE as usize) || (p_args != 0 && !self.guest_output_ok(p_args, 2 * self.som_w() as usize)) {
             return ERROR_INVALID_PARAMETER;
         }
         let wait = if timeout == INDEFINITE { Duration::MAX } else { Duration::from_millis(u64::from(timeout)) };
@@ -739,6 +762,18 @@ mod tests {
     /// of shorts, encoded from guest memory, then decoded into new blocks
     /// and freed.
     #[test]
+    fn a_we_programs_values_have_lp64_layouts() {
+        // ADR-0189: long and strings a word, a sequence three, double
+        // aligned to 8; i386's as before.
+        let seq = Type::Sequence(Box::new(Type::Short), 0);
+        assert_eq!((c_layout(&Type::Long, 8), c_layout(&Type::String(0), 8), c_layout(&seq, 8), c_layout(&Type::Double, 8)),
+                   ((8, 8), (8, 8), (24, 8), (8, 8)));
+        assert_eq!((c_layout(&Type::Long, 4), c_layout(&seq, 4), c_layout(&Type::Double, 4)), ((4, 4), (12, 4), (8, 4)));
+        let s = Type::Struct("s".into(), vec![("a".into(), Type::Char), ("b".into(), Type::Long), ("c".into(), Type::Float)]);
+        assert_eq!((c_layout(&s, 8), c_layout(&s, 4)), ((24, 8), (12, 4)));
+    }
+
+    #[test]
     fn values_cross_as_cdr_and_come_back() {
         let l = Loader::new_mock();
         let t = Type::Struct("Point".into(), vec![("x".into(), Type::Long), ("name".into(), Type::String(0)),
@@ -807,7 +842,7 @@ mod tests {
         let t = Type::Sequence(Box::new(Type::Sequence(Box::new(Type::Struct("E".into(), vec![])), 0)), 0);
         let tc = l.bus_typecode(&t).expect("a TypeCode");
         let inner_count = 16384u32;
-        let (seq_size, _) = c_layout(&Type::Sequence(Box::new(Type::Octet), 0));
+        let (seq_size, _) = c_layout(&Type::Sequence(Box::new(Type::Octet), 0), 4);
         let buffer = l.alloc_zeroed(inner_count * seq_size).expect("guest memory");
         for i in 0..inner_count {
             let at = buffer + i * seq_size;
@@ -847,6 +882,6 @@ mod tests {
         assert_eq!(l.wrp_bus_name(WRPBUS_HANDLE, 0x5000, true), ERROR_INVALID_HANDLE);
         assert_eq!(l.wrp_bus_close(2), ERROR_INVALID_HANDLE);
         assert_eq!(l.wrp_bus_open(0), ERROR_INVALID_PARAMETER);
-        assert_eq!(c_layout(&Type::Struct("S".into(), vec![("c".into(), Type::Char), ("d".into(), Type::Double)])), (12, 4));
+        assert_eq!(c_layout(&Type::Struct("S".into(), vec![("c".into(), Type::Char), ("d".into(), Type::Double)]), 4), (12, 4));
     }
 }
