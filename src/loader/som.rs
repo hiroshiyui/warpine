@@ -586,6 +586,12 @@ pub struct SomRuntime {
     pub out_char: HashMap<u32, u32>,
     /// Objects somCastObj cast: their own method tables.
     pub casts: HashMap<u32, u32>,
+    /// Objects whose memory a `somDestruct(doFree)` is freeing: a second
+    /// free of one, on another thread, is refused (ADR-0191 rule 7).
+    pub freeing: HashSet<u32>,
+    /// Method tokens of unloaded classes that no class still has a slot
+    /// for, given to new methods first (ADR-0191 rule 7).
+    pub free_tokens: Vec<u32>,
     /// Classes made while the class manager loaded a module: its handle.
     pub modules: HashMap<u32, u32>,
     /// The class whose lookup loaded each module (the first of its
@@ -728,8 +734,41 @@ impl SomRuntime {
             .or_else(|| self.dynamic_method(cls, name).map(|m| m.proc))
     }
 
+    /// The tables of `classes`, which are going: derived metaclasses made
+    /// of or for them, their dynamic methods and data tokens, and the
+    /// tokens of the methods they introduced that no other class still
+    /// has a slot for (with their apply stubs and nonstatic marks), which
+    /// new methods then take (ADR-0191 rule 7: loading and unloading class
+    /// files no longer uses up `MAX_TOKENS`). Returns the data tokens'
+    /// blocks, to be freed.
+    fn forget_classes(&mut self, classes: &[u32]) -> Vec<u32> {
+        let gone = |c: &u32| classes.contains(c);
+        self.derived.retain(|&(a, b), d| !gone(&a) && !gone(&b) && !gone(d));
+        for c in classes { self.dynamic.remove(c); }
+        let mut blocks = Vec::new();
+        self.data_tokens.retain(|&t, &mut (c, _)| { let keep = !gone(&c); if !keep { blocks.push(t); } keep });
+        let still_slotted: HashSet<u32> = self.classes.iter()
+            .filter(|(c, _)| !gone(c))
+            .flat_map(|(_, k)| k.slots.iter().map(|s| s.token))
+            .collect();
+        for i in 0..self.methods.len() {
+            let token = i as u32 + 1;
+            if gone(&self.methods[i].0) && !still_slotted.contains(&token) {
+                self.methods[i] = (0, String::new());
+                self.apply.remove(&token);
+                self.nonstatic.remove(&token);
+                if !self.free_tokens.contains(&token) { self.free_tokens.push(token); }
+            }
+        }
+        blocks
+    }
+
     /// A new token for method `name` introduced by `cls`.
     fn new_token(&mut self, cls: u32, name: &str) -> Option<u32> {
+        if let Some(t) = self.free_tokens.pop() {
+            self.methods[t as usize - 1] = (cls, name.to_string());
+            return Some(t);
+        }
         if self.methods.len() >= MAX_TOKENS { return None; }
         self.methods.push((cls, name.to_string()));
         Some(self.methods.len() as u32)
@@ -1400,7 +1439,12 @@ impl Loader {
 
     /// The procedure of method `token` for object `obj`.
     fn som_resolve(&self, obj: u32, token: u32) -> u32 {
-        let found = self.som_class_of(obj).and_then(|c| self.shared.som.lock_or_recover().class_method(c, token));
+        // A freed object is no object, whatever its memory still holds
+        // (ADR-0191 rule 7).
+        let found = self.som_class_of(obj).and_then(|c| {
+            let rt = self.shared.som.lock_or_recover();
+            if rt.instances.contains(&obj) { rt.class_method(c, token) } else { None }
+        });
         found.unwrap_or_else(|| {
             log::warn!("SOM: no method {token} for object {obj:#x}");
             thunk(SOM_METHOD_ERROR)
@@ -1413,6 +1457,7 @@ impl Loader {
         let cls = self.som_class_of(obj);
         let off = cls.and_then(|c| {
             let rt = self.shared.som.lock_or_recover();
+            if !rt.instances.contains(&obj) { return None; }
             let k = rt.classes.get(&c)?;
             // A class (its whole part), or a field inside one (ADR-0073).
             match rt.data_tokens.get(&token) {
@@ -1836,6 +1881,7 @@ impl Loader {
                 if rt.mtabs.remove(&mtab).is_some() { blocks.push(mtab); }
                 rt.ready_order.retain(|&k| k != c);
             }
+            blocks.extend(rt.forget_classes(classes));
         }
         for b in blocks { self.som_free_mem(b); }
         for &c in classes { self.som_free_done(c); }
@@ -2910,12 +2956,18 @@ impl Loader {
                 // null control ("somFree calls somDestruct", SOM
                 // Programming Reference); the root's runs somUninit, then
                 // frees the memory, as an override's chain to it does.
-                if !self.shared.som.lock_or_recover().instances.contains(&a[0]) { return ok(0); }
+                {
+                    let rt = self.shared.som.lock_or_recover();
+                    if !rt.instances.contains(&a[0]) || rt.freeing.contains(&a[0]) { return ok(0); }
+                }
                 let destruct = self.som_resolve(a[0], TOKEN_SOM_DESTRUCT);
                 if destruct != thunk(3213) {
                     return self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(destruct, vec![a[0], 1, 0], false)],
                                                            false, ChainThen::Return(0)));
                 }
+                // Marked under the lock: a second somFree of it on another
+                // thread is refused, not a second free of its memory.
+                if !self.shared.som.lock_or_recover().freeing.insert(a[0]) { return ok(0); }
                 let uninit = self.som_resolve(a[0], TOKEN_SOM_UNINIT);
                 self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(uninit, vec![a[0]], false)], false,
                                                 ChainThen::SomFree { obj: a[0] }))
@@ -2967,9 +3019,15 @@ impl Loader {
             3213 => {
                 // somDestruct(doFree, ctrl): the object's somUninit, then
                 // its memory when doFree (an octet) is set.
-                if !self.shared.som.lock_or_recover().instances.contains(&a[0]) { return ok(0); }
+                let free = a[1] & 0xFF != 0;
+                {
+                    let mut rt = self.shared.som.lock_or_recover();
+                    if !rt.instances.contains(&a[0]) { return ok(0); }
+                    // One free per object, as somFree's.
+                    if free && !rt.freeing.insert(a[0]) { return ok(0); }
+                }
                 let uninit = self.som_resolve(a[0], TOKEN_SOM_UNINIT);
-                let then = if a[1] & 0xFF != 0 { ChainThen::SomFree { obj: a[0] } } else { ChainThen::Return(0) };
+                let then = if free { ChainThen::SomFree { obj: a[0] } } else { ChainThen::Return(0) };
                 self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(uninit, vec![a[0]], false)], false, then))
             }
             // somCastObj(cls): the object takes ancestor cls's method table
@@ -2989,7 +3047,11 @@ impl Loader {
                 ok(self.set_som_word(a[0], mtab).is_some() as u32)
             }
             3223 => {
-                let original = self.shared.som.lock_or_recover().casts.remove(&a[0]);
+                let original = {
+                    let mut rt = self.shared.som.lock_or_recover();
+                    if !rt.instances.contains(&a[0]) { return ok(1); }
+                    rt.casts.remove(&a[0])
+                };
                 if let Some(m) = original { let _ = self.set_som_word(a[0], m); }
                 ok(1)
             }
@@ -3303,6 +3365,9 @@ impl Loader {
     fn som_forget_object(&self, obj: u32) -> bool {
         let mut rt = self.shared.som.lock_or_recover();
         rt.classes.remove(&obj);
+        // A later object at the same address is not cast, nor being freed.
+        rt.casts.remove(&obj);
+        rt.freeing.remove(&obj);
         rt.instances.remove(&obj)
     }
 }
@@ -3593,9 +3658,18 @@ mod tests {
         assert_eq!(ok(call(&l, SOM_COMPARE_IDS, &[id, again])), 1, "for the same string");
         assert_eq!(ok(call(&l, 3208, &[obj, id])), 1, "somRespondsTo sayHello");
         assert_eq!(ok(call(&l, SOM_IS_OBJ, &[obj])), 1);
-        // somFree: somUninit, then the memory.
-        assert_eq!(finish(&l, call(&l, 3202, &[obj])), 0);
+        // somFree: somUninit, then the memory. A second somFree while the
+        // first runs (another thread's) is refused, not a second free.
+        let first = call(&l, 3202, &[obj]);
+        assert!(matches!(first, ApiResult::CallChain(_)));
+        assert_eq!(ok(call(&l, 3202, &[obj])), 0, "already being freed");
+        assert_eq!(ok(call(&l, 3213, &[obj, 1, 0])), 0, "nor through somDestruct");
+        assert_eq!(finish(&l, first), 0);
         assert_eq!(ok(call(&l, SOM_IS_OBJ, &[obj])), 0);
+        // Its memory may still hold its method table: no dispatch on it
+        // (ADR-0191 rule 7).
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[obj, tok])), thunk(SOM_METHOD_ERROR), "freed: no method");
+        assert!(l.shared.som.lock_or_recover().freeing.is_empty());
         // A ready class takes no more methods; the manager finds it.
         assert_eq!(ok(call(&l, 3311, &[cls, id, 0, 0x0060_2000, 0, 0])), 0);
         let mgr = ok(call(&l, SOM_ENVIRONMENT_NEW, &[]));
@@ -4206,6 +4280,13 @@ mod tests {
         assert!(!rt.classes.contains_key(&a) && !rt.classes.contains_key(&b2), "the group's class objects are freed");
         drop(rt);
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[obj, work])), thunk(SOM_METHOD_ERROR), "its code is gone");
+        // Its method's token is given to the next new method (ADR-0191:
+        // loading and unloading class files does not use tokens up).
+        assert!(l.shared.som.lock_or_recover().free_tokens.contains(&work));
+        let d = new_class(&l, som_class, "ModD", &[som_object], 0, &[("fresh", 0x0066_0000)]);
+        assert_eq!(token(&l, d, "fresh"), work, "the freed token, reused");
+        let o = finish(&l, call(&l, 3300, &[d]));
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[o, work])), 0x0066_0000);
         assert_eq!(ok(call(&l, 3400, &[mgr, ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3700, "ModA")])), 0, 0])), 0,
                    "looked for again (no file here)");
     }
