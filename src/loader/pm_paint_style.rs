@@ -9,10 +9,14 @@
 //!   `WS_*` styles of the same names; a window of a class registered with
 //!   them gets those window styles (the PM Reference, WinRegisterClass).
 //!   `WS_CLIPCHILDREN` keeps an invalidated window's children valid
-//!   (`pm_paint.rs`). `WS_CLIPSIBLINGS`, `WS_PARENTCLIP` and `WS_SAVEBITS`
-//!   are kept but change nothing: Warpine draws every window of a frame
-//!   into the frame's one surface without clipping a window to itself, its
-//!   siblings or its parent (ADR-0011), and composites frames itself, so
+//!   (`pm_paint.rs`). `WS_CLIPSIBLINGS` clips what a window draws to its
+//!   own rectangle less the visible siblings above it (later in its
+//!   parent's children), worked out at each drawing call, so a sibling
+//!   that moves is followed (`WindowManager::sibling_clip`). Without it a
+//!   window draws unclipped, as before (ADR-0011: every window of a frame
+//!   draws into the frame's one surface), which is also what
+//!   `WS_PARENTCLIP` asks for (drawing may reach into the parent).
+//!   `WS_SAVEBITS` changes nothing: Warpine composites frames itself, so
 //!   there is nothing to save under a window.
 //! * **`CS_SIZEREDRAW`**: a window whose class has it is invalidated as a
 //!   whole whenever its size changes; any other window only gets what the
@@ -57,6 +61,28 @@ pub const WM_ERASEBACKGROUND: u32 = 0x004f;
 // Kept in the window style; nothing to do in Warpine (see above).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const WS_CLIPSIBLINGS: u32 = 0x1000_0000;
+
+impl super::pm_types::WindowManager {
+    /// What drawing on window `hwnd` is clipped to for `WS_CLIPSIBLINGS`,
+    /// in its own coordinates: its rectangle less every visible sibling
+    /// above it (later in the parent's children) that overlaps it. `None`
+    /// for a window without the style, a top-level one, or one with no
+    /// such sibling (no clip needed beyond its own).
+    pub fn sibling_clip(&self, hwnd: u32) -> Option<crate::gui::region::Region> {
+        use crate::gui::region::{RRect, Region, SetOp};
+        let w = self.get_window(hwnd).filter(|w| w.style & WS_CLIPSIBLINGS != 0)?;
+        let parent = self.get_window(w.parent)?;
+        let at = parent.children.iter().position(|&c| c == hwnd)?;
+        let mut clip = Region::rect(RRect::new(0, 0, w.cx.max(0), w.cy.max(0)));
+        for &s in &parent.children[at + 1..] {
+            let Some(sib) = self.get_window(s).filter(|s| s.visible) else { continue };
+            let r = RRect::new(sib.x - w.x, sib.y - w.y, sib.x - w.x + sib.cx.max(0), sib.y - w.y + sib.cy.max(0));
+            if r.is_empty() { continue; }
+            clip = Region::combine(&clip, &Region::rect(r), SetOp::Diff)?;
+        }
+        Some(clip)
+    }
+}
 #[cfg_attr(not(test), allow(dead_code))]
 pub const WS_PARENTCLIP: u32 = 0x0800_0000;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -325,6 +351,28 @@ mod tests {
         assert_eq!(wm.class_window_style("Unknown"), 0);
         assert_eq!(CS_CLIPSIBLINGS, WS_CLIPSIBLINGS);
         assert_eq!((CS_PARENTCLIP, CS_SAVEBITS), (WS_PARENTCLIP, WS_SAVEBITS));
+        drop(wm);
+        // WS_CLIPSIBLINGS: a child is clipped to itself less the visible
+        // sibling above it.
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let parent = wm.create_window("App".into(), 1, 0);
+            let low = wm.create_window("App".into(), parent, 0);
+            let high = wm.create_window("App".into(), parent, 0);
+            for (h, x, y) in [(low, 0, 0), (high, 50, 50)] {
+                let w = wm.get_window_mut(h).unwrap();
+                (w.x, w.y, w.cx, w.cy, w.visible) = (x, y, 100, 100, true);
+            }
+            assert!(wm.sibling_clip(low).is_none(), "no WS_CLIPSIBLINGS: unclipped");
+            wm.get_window_mut(low).unwrap().style |= WS_CLIPSIBLINGS;
+            let clip = wm.sibling_clip(low).unwrap();
+            assert!(clip.contains(10, 10) && !clip.contains(60, 60), "the sibling's part left out");
+            assert!(!clip.contains(120, 10), "its own rectangle only");
+            wm.get_window_mut(high).unwrap().visible = false;
+            assert!(wm.sibling_clip(low).unwrap().contains(60, 60), "a hidden sibling clips nothing");
+            wm.get_window_mut(high).unwrap().style |= WS_CLIPSIBLINGS;
+            assert!(wm.sibling_clip(high).unwrap().contains(60, 60), "the top sibling: none above it");
+        }
     }
 
     #[test]

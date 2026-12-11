@@ -1011,7 +1011,12 @@ impl super::Loader {
             line_width_geom: ps.line_width_geom,
             line_end: ps.line_end,
             line_join: ps.line_join,
-            clip: ps.clip.clone(),
+            clip: match (wm.sibling_clip(ps.hwnd).filter(|_| ps.bitmap == 0), &ps.clip) {
+                (None, clip) => clip.clone(),
+                (Some(own), None) => Some(std::sync::Arc::new(own)),
+                (Some(own), Some(c)) => Some(crate::gui::region::Region::combine(c, &own, crate::gui::region::SetOp::And)
+                    .map(std::sync::Arc::new).unwrap_or_else(|| c.clone())),
+            },
             xform,
         })
     }
