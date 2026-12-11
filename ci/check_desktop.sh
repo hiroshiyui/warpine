@@ -44,7 +44,7 @@ STRACE=$(command -v strace || true)
 # windowed check's window is taken (its content drawn, before it quits).
 SHOT_TOOL=""
 [ -n "${CHECK_SHOTS:-}" ] && SHOT_TOOL=$(command -v spectacle || true)
-declare -A SHOT_AT=([pm-window]=3.5 [pkg-local]=3.5 [vio-window]=2)
+declare -A SHOT_AT=([pm-window]=3.5 [pkg-local]=3.5 [vio-window]=2 [wps-taskbar]=5.5)
 if [ -n "${CHECK_SHOTS:-}" ] && [ -z "$SHOT_TOOL" ]; then
     echo "check_desktop.sh: CHECK_SHOTS needs spectacle (KDE); no screenshots taken" >&2
 fi
@@ -73,6 +73,14 @@ WPS="$OUT/wps"
 # up to 30 s: choose an action (or close the notification) and the summary
 # shows what came back to the program ("event: ..."). Look at the icon and
 # the buttons too: the script cannot see them.
+#
+# wps-taskbar (ADR-0192): WPSHELL /DESKTOP on the display, its Task Bar
+# across the top and the LaunchPad, with pm_font_test started on its own.
+# The desktop server's script maximizes the program (Alt+F10), dumps the
+# desktop, presses Ctrl+Esc (the bar's Window List, from another program)
+# and dumps it again, then shuts the session down from the bar's Warpine
+# menu. The dumps must show the bar on top, the maximized frame below it
+# and the Window List over the bar.
 PKG="$OUT/pkg"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
@@ -81,6 +89,7 @@ CHECKS=(
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
     "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 16/16"
     "host-notify|$WPS/host_notify_test.exe|45000 quit|host_notify_test: done 6/6"
+    "wps-taskbar|$WPS/wpshell.exe||wpshell: stopped"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
 )
@@ -177,10 +186,88 @@ run_wps() {
     [ -n "$STRACE" ] && cat "$OUT/$name.$mode".*.strace > "$OUT/$name.$mode.strace" 2>/dev/null
 }
 
+# The wps-taskbar session: the shell installed as for wps-shell, as the
+# session's desktop with its Task Bar, and a program started on its own.
+# The script's dumps go to the crash-dump directory, which the desktop
+# server may write (XDG_STATE_HOME/warpine).
+run_taskbar() {
+    local name=$1 mode=$2
+    local log="$OUT/$name.$mode.log" home="$OUT/$name.$mode.home" i
+    local dumps="$home/state/warpine" script="$OUT/$name.$mode.script"
+    rm -rf "$home" "$OUT/$name.$mode".*strace*
+    rm -f "$OUT/$name.$mode".*.ppm
+    mkdir -m 700 -p "$home/pipes" "$dumps" "$home/warpine/drive_c/Desktop"
+    rm -f "$OUT/$name.$mode.server.log"
+    local shell_dir="$home/warpine/drive_c/WARPINE/SHELL"
+    mkdir -p "$shell_dir"
+    cp "$WPS/wpshell.exe" "$shell_dir/WPSHELL.EXE"
+    cp "$WPS/wpscls.dll" "$shell_dir/WPSCLS.DLL"
+    # Times from the desktop server's start. The Warpine menu's button is
+    # at the bar's left end; its last item, Shut down, by its mnemonic,
+    # then Yes (the default) in the box asking.
+    # The menu and the box asking are dumped too (menu.ppm, ask.ppm), to
+    # see where a shut-down that did not happen stopped.
+    printf '%s\n' "4000 key alt+f10" "5000 dump $dumps/max.ppm" "5500 key ctrl+esc" "6300 dump $dumps/list.ppm" \
+        "6500 key esc" "7000 click 50 14" "8000 dump $dumps/menu.ppm" "8300 text d" "9500 dump $dumps/ask.ppm" \
+        "9800 key enter" > "$script"
+    local -a env=(RUST_LOG=info NO_COLOR=1 XDG_DATA_HOME="$home" XDG_STATE_HOME="$home/state"
+                  WARPINE_PIPE_DIR="$home/pipes" WARPINE_DESKTOP_LOG="$OUT/$name.$mode.server.log")
+    [ "$mode" = open ] && env+=(WARPINE_SANDBOX=off)
+    tb() {  # tb <strace tag> <program> [argument...]
+        local -a cmd=("$WARPINE" "${@:2}")
+        [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.$1.strace" "${cmd[@]}")
+        env "${env[@]}" timeout -k 10 90 "${cmd[@]}" < /dev/null
+    }
+    local shot="$OUT/$name.$mode.png" shot_pid=""
+    rm -f "$shot"
+    if [ -n "$SHOT_TOOL" ]; then
+        ( sleep "${SHOT_AT[$name]}"; "$SHOT_TOOL" -b -n -a -o "$shot" > /dev/null 2>&1 ) &
+        shot_pid=$!
+    fi
+    WARPINE_GUI_SCRIPT="$script" tb shell "$shell_dir/WPSHELL.EXE" /DESKTOP /NOLAUNCHPAD > "$OUT/$name.$mode.shell.log" 2>&1 &
+    local shell=$!
+    for i in $(seq 300); do
+        grep -q 'wpshell: serving' "$OUT/$name.$mode.shell.log" && break
+        kill -0 "$shell" 2>/dev/null || break
+        sleep 0.1
+    done
+    tb program samples/pm_font_test/pm_font_test.exe > "$log" 2>&1
+    local rc=$?
+    wait "$shell"
+    local shell_rc=$?
+    cat "$OUT/$name.$mode.shell.log" >> "$log"
+    echo "$rc/$shell_rc" > "$OUT/$name.$mode.rc"
+    for i in max list menu ask; do cp "$dumps/$i.ppm" "$OUT/$name.$mode.$i.ppm" 2>/dev/null; done
+    [ -n "$shot_pid" ] && wait "$shot_pid"
+    [ -n "$STRACE" ] && cat "$OUT/$name.$mode".*.strace > "$OUT/$name.$mode.strace" 2>/dev/null
+}
+
+# What wps-taskbar's dumps show, as reasons it failed (none: it passed).
+taskbar_dumps() {
+    local mode=$1 max="$OUT/$name.$1.max.ppm" list="$OUT/$name.$1.list.ppm"
+    [ -f "$max" ] && [ -f "$list" ] || { echo "$mode: no dumps"; return; }
+    local w face top
+    w=$(magick identify -format %w "$max")
+    face=$(magick "$max" -format "%[pixel:p{$((w / 2 + 200)),14}]" info:)
+    # The bar's face is a grey; the maximized frame starts just below it.
+    [[ $face =~ ^(srgb|rgb)\(([0-9]+),([0-9]+),([0-9]+)\)$ ]] && [ "${BASH_REMATCH[2]}" = "${BASH_REMATCH[3]}" ] \
+        && [ "${BASH_REMATCH[3]}" = "${BASH_REMATCH[4]}" ] || echo "$mode: no Task Bar across the top ($face)"
+    top=$(magick "$max" -format "%[pixel:p{$((w / 2)),40}]" info:)
+    [ "$top" != "$face" ] || echo "$mode: no maximized frame below the bar"
+    # The Window List over the bar, by its Window List button.
+    local changed
+    magick "$max" -crop 180x28+100+0 +repage "$OUT/$name.$mode.a.png"
+    magick "$list" -crop 180x28+100+0 +repage "$OUT/$name.$mode.b.png"
+    changed=$(magick compare -metric AE "$OUT/$name.$mode.a.png" "$OUT/$name.$mode.b.png" null: 2>&1 | cut -d' ' -f1)
+    rm -f "$OUT/$name.$mode.a.png" "$OUT/$name.$mode.b.png"
+    [ "${changed%.*}" -gt 300 ] 2>/dev/null || echo "$mode: no Window List after Ctrl+Esc ($changed pels changed)"
+}
+
 # One run of a check: its log, and (with strace) its refused calls.
 run() {
     local name=$1 sample=$2 steps=$3 mode=$4
     [ "$name" = wps-shell ] && { run_wps "$name" "$mode"; return; }
+    [ "$name" = wps-taskbar ] && { run_taskbar "$name" "$mode"; return; }
     local log="$OUT/$name.$mode.log" script="$OUT/$name.script"
     printf '%s\n' "$steps" > "$script"
     # The desktop server (its own process, its own seccomp role) logs to
@@ -264,7 +351,7 @@ for check in "${CHECKS[@]}"; do
     IFS='|' read -r name sample steps marker <<< "$check"
     if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
     if [ ! -f "$sample" ]; then
-        if [ "$name" = wps-shell ] || [ "$name" = host-notify ]; then
+        if [ "$name" = wps-shell ] || [ "$name" = host-notify ] || [ "$name" = wps-taskbar ]; then
             echo "$name: SKIPPED (not built: needs gcc; see $OUT/wps-build.log)" | tee -a "$SUMMARY"
         else
             echo "$name: SKIPPED ($sample not built: make -C samples)" | tee -a "$SUMMARY"
@@ -300,6 +387,13 @@ for check in "${CHECKS[@]}"; do
     if [ "$name" = wps-shell ]; then
         for want in "open -> 1" "wpshell: stopped"; do
             grep -F -- "$want" "$OUT/$name.confined.log" > /dev/null || flag "no '$want' from the shell"
+        done
+    fi
+    if [ "$name" = wps-taskbar ]; then
+        grep -F "the desktop open" "$OUT/$name.confined.log" > /dev/null || flag "no desktop from the shell"
+        grep -F "no Task Bar" "$OUT/$name.confined.log" > /dev/null && flag "no Task Bar from the shell"
+        for mode in open confined; do
+            while read -r why; do [ -n "$why" ] && flag "$why"; done < <(taskbar_dumps "$mode")
         done
     fi
     # Warnings only the confined run had.
