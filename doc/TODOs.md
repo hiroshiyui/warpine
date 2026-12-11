@@ -286,7 +286,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
     - a sample throwing from a window procedure, a hook and a `WinSendMsg` reply, caught by the caller of `WinDispatchMsg`.
   - [ ] clang ignores `-fnon-call-exceptions` (ADR-0110), so its code has no cleanups for an instruction that traps; nothing Warpine can change: the SDK documents the workaround (the trapping call through a pointer, as `cxx_test` does).
   - [ ] A C++ standard library.
-- [ ] **Rust as a first-class SDK language**: complete the guest crates (`warpine-os2-sys` / `-rt` / `warpine-os2`) to the C SDK's coverage, PM included, for memory safety inside the guest.
+- [ ] **Rust as a first-class SDK language** (the raw bindings are generated from `os2.h` for both widths, PM included, ADR-0015 addendum 2026-12-11): safe wrappers in `warpine-os2` beyond files, memory, threads, VIO, KBD, sockets and a first `pm` module (dialogs, controls, menus, GPI, profiles); bindings for the headers outside `os2.h` (32-bit programs' sockets, REXX, SOM).
 - [ ] **A declarative UI layer** (guest-side library code over PM, like `libwps`, ADR-0129; Warpine's own names and API; needs an ADR)
   - [ ] A view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state.
   - [ ] A layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`.

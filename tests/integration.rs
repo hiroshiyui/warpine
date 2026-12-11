@@ -50,7 +50,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
     const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_hello", "rust_we_hello", "rust_we_socket",
-                                  "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
+                                  "rust_hello", "rust_pm_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
     let lower = rest.to_ascii_lowercase();
@@ -3047,6 +3047,13 @@ fn test_rust_hello() {
 /// targets/x86_64-warpine-we.json (lx-link --we as its linker): its
 /// program's path, or `None` (a message) without that toolchain.
 fn build_rust_we_sample(name: &str) -> Option<String> {
+    build_rust_sample(name, "x86_64-warpine-we")
+}
+
+/// Build Rust sample `name` for `target` (`i686-warpine-os2` or
+/// `x86_64-warpine-we`) with the pinned nightly and this build's `lx-link`:
+/// its program's path, or `None` (skipped) without the toolchain.
+fn build_rust_sample(name: &str, target: &str) -> Option<String> {
     const TOOLCHAIN: &str = "nightly-2026-11-15";
     let installed = Command::new("rustup").args(["toolchain", "list"]).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains(TOOLCHAIN)).unwrap_or(false);
@@ -3059,7 +3066,7 @@ fn build_rust_we_sample(name: &str) -> Option<String> {
     let bin = tempfile::tempdir().expect("tempdir");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_lx_link"), bin.path().join("lx-link")).unwrap();
     let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
-    let target_json = format!("{workspace_root}/targets/x86_64-warpine-we.json");
+    let target_json = format!("{workspace_root}/targets/{target}.json");
     let out = Command::new("cargo")
         .args([
             &format!("+{TOOLCHAIN}"), "build",
@@ -3075,7 +3082,24 @@ fn build_rust_we_sample(name: &str) -> Option<String> {
         .output()
         .expect("run cargo");
     assert!(out.status.success(), "{name} did not build:\n{}", String::from_utf8_lossy(&out.stderr));
-    Some(format!("samples/{name}/target/x86_64-warpine-we/debug/{name}.exe"))
+    Some(format!("samples/{name}/target/{target}/debug/{name}.exe"))
+}
+
+/// Presentation Manager from Rust (ADR-0015 addendum 2026-12-11): one
+/// source, samples/rust_pm_hello, built for 32-bit and for WE over the
+/// bindings generated from the C SDK's headers, opens a window, paints,
+/// reads its title back and ends itself with a timer.
+#[test]
+fn rust_pm_hello_runs_as_lx_and_we() {
+    if !kvm_available() { return; }
+    for target in ["i686-warpine-os2", "x86_64-warpine-we"] {
+        let Some(exe) = build_rust_sample("rust_pm_hello", target) else { return };
+        let (out, code) = run_sample(&exe, 30);
+        assert_eq!(code, 0, "{target}: rust_pm_hello exited with {code}\n{out}");
+        assert!(!out.contains("FAIL"), "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_hello: ok").count(), 11, "{target}:\n{out}");
+        assert!(out.contains("rust_pm_hello: done"), "{target}:\n{out}");
+    }
 }
 
 /// WE in Rust (ADR-0179 / ADR-0180): samples/rust_we_hello built with the

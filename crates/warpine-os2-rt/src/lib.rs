@@ -31,9 +31,10 @@ pub unsafe extern "C" fn _start() -> ! {
     // SAFETY: the binary crate defines `os2_main` with this signature; the
     // loader calls `_start` once, on thread 1.
     let code = unsafe { os2_main() };
-    // ulTermType = 1 → terminate entire process
-    // SAFETY: DosExit takes plain values and does not return.
-    unsafe { sys::DosExit(1, code) }
+    // SAFETY: DosExit takes plain values; EXIT_PROCESS ends the process,
+    // so it does not return.
+    unsafe { sys::DosExit(sys::EXIT_PROCESS, code) };
+    loop {}
 }
 
 // ── Panic handler ────────────────────────────────────────────────────────────
@@ -41,7 +42,9 @@ pub unsafe extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     // Exit with code 1 on panic; we cannot print without allocation.
-    unsafe { sys::DosExit(1, 1) }
+    // SAFETY: as in `_start`.
+    unsafe { sys::DosExit(sys::EXIT_PROCESS, 1) };
+    loop {}
 }
 
 // ── Global allocator ─────────────────────────────────────────────────────────
@@ -54,7 +57,7 @@ unsafe impl GlobalAlloc for Os2Allocator {
         // SAFETY: `ptr` is a valid place for the address DosAllocMem writes.
         let rc = unsafe {
             sys::DosAllocMem(
-                &mut ptr as *mut *mut u8 as *mut sys::PVOID,
+                (&raw mut ptr).cast(),
                 layout.size() as u32,
                 0x13, // PAG_READ | PAG_WRITE | PAG_COMMIT
             )
@@ -68,7 +71,7 @@ unsafe impl GlobalAlloc for Os2Allocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
         // SAFETY: `ptr` came from `alloc`, i.e. from DosAllocMem.
-        unsafe { sys::DosFreeMem(ptr) };
+        unsafe { sys::DosFreeMem(ptr.cast()) };
     }
 }
 

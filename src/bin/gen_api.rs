@@ -19,6 +19,13 @@
 /// The calls WE programs may make, from the SDK headers (ADR-0180).
 #[path = "gen_api/we_calls.rs"]
 mod we_calls;
+#[path = "gen_api/rust_sys.rs"]
+mod rust_sys;
+/// The generated Rust bindings compile for the host, which lays structures
+/// out as WE programs do: their `x86_64` layout assertions hold.
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "../../crates/warpine-os2-sys/src/api.rs"]
+mod generated_rust_api;
 
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
@@ -1326,6 +1333,36 @@ fn main() {
                 process::exit(1);
             } else {
                 println!("✓  {WE_CALLS_PATH} is current ({} calls)", source.matches("WeCall {").count());
+            }
+        }
+
+        // The Rust guest crates' bindings (ADR-0015 addendum 2026-12-11):
+        // write crates/warpine-os2-sys/src/api.rs, or check it is current.
+        "gen-rust-sys" | "check-rust-sys" => {
+            let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".to_owned());
+            let source = rust_sys::generate(&clang, &cfg.headers).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                process::exit(1);
+            });
+            let current = fs::read_to_string(rust_sys::OUTPUT).unwrap_or_default();
+            let summary = |s: &str| format!("{} calls, {} structures, {} constants",
+                                           s.matches("    pub fn ").count() + s.matches("\npub unsafe fn ").count(),
+                                           s.matches("\npub struct ").count() + s.matches("\npub union ").count(),
+                                           s.matches("\npub const ").count());
+            if cfg.command == "gen-rust-sys" {
+                if let Err(e) = fs::write(rust_sys::OUTPUT, &source) {
+                    eprintln!("error: cannot write {}: {e}", rust_sys::OUTPUT);
+                    process::exit(1);
+                }
+                println!("wrote {} ({})", rust_sys::OUTPUT, summary(&source));
+            } else if current != source {
+                // Another clang may print types otherwise: say so.
+                let (made, this) = (rust_sys::recorded_major(&current), rust_sys::clang_major(&clang));
+                if made != this { eprintln!("note: {} was made with clang {made:?}, this is clang {this:?}", rust_sys::OUTPUT); }
+                eprintln!("✗  {} is stale: cargo run --bin gen_api -- gen-rust-sys", rust_sys::OUTPUT);
+                process::exit(1);
+            } else {
+                println!("✓  {} is current ({})", rust_sys::OUTPUT, summary(&source));
             }
         }
 

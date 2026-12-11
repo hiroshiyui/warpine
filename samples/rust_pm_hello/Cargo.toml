@@ -1,0 +1,9 @@
+[package]
+name = "rust_pm_hello"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+[dependencies]
+warpine-os2 = { path = "../../crates/warpine-os2" }
+warpine-os2-rt = { path = "../../crates/warpine-os2-rt" }

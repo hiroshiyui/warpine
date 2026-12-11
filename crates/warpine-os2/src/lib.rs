@@ -5,7 +5,8 @@
 
 #![no_std]
 
-use warpine_os2_sys as sys;
+/// The raw bindings, for what these wrappers do not cover.
+pub use warpine_os2_sys as sys;
 
 // ── File / I/O ───────────────────────────────────────────────────────────────
 
@@ -32,7 +33,7 @@ pub mod file {
         let rc = unsafe {
             sys::DosWrite(
                 hfile,
-                buf.as_ptr(),
+                buf.as_ptr().cast(),
                 buf.len() as sys::ULONG,
                 &mut written,
             )
@@ -60,7 +61,7 @@ pub mod memory {
         let mut ptr: *mut u8 = core::ptr::null_mut();
         let rc = unsafe {
             sys::DosAllocMem(
-                &mut ptr as *mut *mut u8 as *mut sys::PVOID,
+                (&raw mut ptr).cast(),
                 size as sys::ULONG,
                 PAG_RWC,
             )
@@ -76,7 +77,7 @@ pub mod memory {
     ///
     /// Returns `Ok(())` or `Err(rc)` on failure.
     pub fn free(ptr: *mut u8) -> Result<(), u32> {
-        let rc = unsafe { sys::DosFreeMem(ptr) };
+        let rc = unsafe { sys::DosFreeMem(ptr.cast()) };
         if rc == 0 { Ok(()) } else { Err(rc) }
     }
 
@@ -86,7 +87,7 @@ pub mod memory {
     /// `0x04` PAG_EXECUTE, `0x08` PAG_GUARD, `0x10` PAG_COMMIT,
     /// `0x20` PAG_DECOMMIT, `0x400` PAG_DEFAULT.
     pub fn set_mem(ptr: *mut u8, size: usize, flag: u32) -> Result<(), u32> {
-        let rc = unsafe { sys::DosSetMem(ptr, size as sys::ULONG, flag) };
+        let rc = unsafe { sys::DosSetMem(ptr.cast(), size as sys::ULONG, flag) };
         if rc == 0 { Ok(()) } else { Err(rc) }
     }
 }
@@ -100,8 +101,9 @@ pub mod process {
     ///
     /// Never returns.
     pub fn exit(code: u32) -> ! {
-        // ulTermType = 1 → terminate entire process
-        unsafe { sys::DosExit(1, code) }
+        // EXIT_PROCESS: the whole process ends, so the call does not return.
+        unsafe { sys::DosExit(sys::EXIT_PROCESS, code) };
+        loop {}
     }
 }
 
@@ -130,7 +132,7 @@ pub mod thread {
         let rc = unsafe {
             sys::DosCreateThread(
                 &mut tid,
-                func,
+                Some(func),
                 param,
                 0, // DCWW_WAIT — run immediately
                 stack_size,
@@ -167,7 +169,7 @@ pub mod vio {
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn write_tty(s: &[u8]) -> u32 {
-        unsafe { sys::VioWrtTTY(0, s.len() as sys::ULONG, s.as_ptr()) }
+        u32::from(unsafe { sys::VioWrtTTY(s.as_ptr().cast(), s.len() as sys::USHORT, 0) })
     }
 
     /// Get the current cursor position.
@@ -176,15 +178,15 @@ pub mod vio {
     pub fn get_cur_pos() -> Result<(u16, u16), u32> {
         let mut row: sys::USHORT = 0;
         let mut col: sys::USHORT = 0;
-        let rc = unsafe { sys::VioGetCurPos(0, &mut col, &mut row) };
-        if rc == 0 { Ok((row, col)) } else { Err(rc) }
+        let rc = unsafe { sys::VioGetCurPos(&mut row, &mut col, 0) };
+        if rc == 0 { Ok((row, col)) } else { Err(u32::from(rc)) }
     }
 
     /// Set the cursor to position (`row`, `col`), both 0-based.
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn set_cur_pos(row: u16, col: u16) -> u32 {
-        unsafe { sys::VioSetCurPos(0, col, row) }
+        u32::from(unsafe { sys::VioSetCurPos(row, col, 0) })
     }
 }
 
@@ -201,7 +203,7 @@ pub mod kbd {
             fsState: 0, time: 0,
         };
         // IO_WAIT = 0
-        unsafe { sys::KbdCharIn(0, 0, &mut info) };
+        unsafe { sys::KbdCharIn(&mut info, 0, 0) };
         info
     }
 
@@ -212,8 +214,139 @@ pub mod kbd {
             cb: core::mem::size_of::<sys::KBDINFO>() as u16,
             fsMask: 0, chTurnAround: 0, fsInterim: 0, fsState: 0,
         };
-        let rc = unsafe { sys::KbdGetStatus(0, &mut info) };
-        if rc == 0 { Ok(info) } else { Err(rc) }
+        let rc = unsafe { sys::KbdGetStatus(&mut info, 0) };
+        if rc == 0 { Ok(info) } else { Err(u32::from(rc)) }
+    }
+}
+
+// ── Presentation Manager ─────────────────────────────────────────────────────
+
+/// A small safe layer over Presentation Manager, for 32-bit (LX) and WE
+/// programs alike: the thread's anchor block and message queue (each
+/// released when dropped), a window class with its procedure, a standard
+/// frame window, painting and the message loop. Anything else is reached
+/// through [`sys`](crate::sys), whose bindings are generated from the C
+/// SDK's headers.
+pub mod pm {
+    use super::sys;
+    use core::ffi::CStr;
+
+    /// A window procedure, as PM calls it.
+    pub type WindowProc = unsafe extern "C" fn(sys::HWND, sys::ULONG, sys::MPARAM, sys::MPARAM) -> sys::MRESULT;
+
+    /// The thread's anchor block (`WinInitialize`), ended by
+    /// `WinTerminate` when dropped.
+    pub struct Anchor(sys::HAB);
+
+    impl Anchor {
+        /// Initialize PM for this thread; `None` when it refuses.
+        pub fn new() -> Option<Self> {
+            // SAFETY: plain values.
+            let hab = unsafe { sys::WinInitialize(0) };
+            (hab != 0).then_some(Anchor(hab))
+        }
+
+        /// Its handle, for the calls of [`sys`](crate::sys).
+        pub fn handle(&self) -> sys::HAB {
+            self.0
+        }
+
+        /// Register a window class of this program, served by `proc`.
+        pub fn register_class(&self, name: &CStr, proc: WindowProc, style: u32) -> bool {
+            // SAFETY: `name` is NUL-terminated and outlives the call (PM
+            // copies it); `proc` is a window procedure.
+            unsafe { sys::WinRegisterClass(self.0, name.as_ptr().cast(), Some(proc), style, 0) != 0 }
+        }
+
+        /// Get and dispatch `queue`'s messages until `WM_QUIT`.
+        pub fn run(&self, queue: &Queue) {
+            let _ = queue;
+            let mut msg = sys::QMSG { hwnd: 0, msg: 0, mp1: core::ptr::null_mut(), mp2: core::ptr::null_mut(),
+                                      time: 0, ptl: sys::POINTL { x: 0, y: 0 }, reserved: 0 };
+            // SAFETY: `msg` is a QMSG the calls fill and read.
+            while unsafe { sys::WinGetMsg(self.0, &mut msg, 0, 0, 0) } != 0 {
+                unsafe { sys::WinDispatchMsg(self.0, &mut msg) };
+            }
+        }
+    }
+
+    impl Drop for Anchor {
+        fn drop(&mut self) {
+            // SAFETY: the anchor block this value holds.
+            unsafe { sys::WinTerminate(self.0) };
+        }
+    }
+
+    /// The thread's message queue (`WinCreateMsgQueue`), destroyed when
+    /// dropped.
+    pub struct Queue(sys::HMQ);
+
+    impl Queue {
+        /// Create the queue of `anchor`'s thread; `None` when PM refuses.
+        pub fn new(anchor: &Anchor) -> Option<Self> {
+            // SAFETY: plain values; 0 asks for the default size.
+            let hmq = unsafe { sys::WinCreateMsgQueue(anchor.0, 0) };
+            (hmq != 0).then_some(Queue(hmq))
+        }
+    }
+
+    impl Drop for Queue {
+        fn drop(&mut self) {
+            // SAFETY: the queue this value holds.
+            unsafe { sys::WinDestroyMsgQueue(self.0) };
+        }
+    }
+
+    /// A visible standard frame window (`frame_flags`: `FCF_*`) with a
+    /// client of `class`: its frame and client, or `None`.
+    pub fn create_std_window(class: &CStr, title: &CStr, frame_flags: u32) -> Option<(sys::HWND, sys::HWND)> {
+        let mut flags = frame_flags;
+        let mut client: sys::HWND = 0;
+        // SAFETY: the strings are NUL-terminated, `flags` and `client` are
+        // written by the call.
+        let frame = unsafe {
+            sys::WinCreateStdWindow(sys::HWND_DESKTOP, sys::WS_VISIBLE, &mut flags, class.as_ptr().cast(),
+                                    title.as_ptr().cast(), 0, 0, 0, &mut client)
+        };
+        (frame != 0).then_some((frame, client))
+    }
+
+    /// Paint `hwnd` (in its `WM_PAINT`): `draw` gets the presentation
+    /// space and the rectangle to paint.
+    pub fn paint(hwnd: sys::HWND, draw: impl FnOnce(sys::HPS, &sys::RECTL)) {
+        let mut rect = sys::RECTL { xLeft: 0, yBottom: 0, xRight: 0, yTop: 0 };
+        // SAFETY: `rect` is written by the call.
+        let hps = unsafe { sys::WinBeginPaint(hwnd, 0, &mut rect) };
+        if hps == 0 { return; }
+        draw(hps, &rect);
+        // SAFETY: the presentation space WinBeginPaint gave.
+        unsafe { sys::WinEndPaint(hps) };
+    }
+
+    /// Fill `rect` of `hps` with `color` (`CLR_*` / `SYSCLR_*`).
+    pub fn fill(hps: sys::HPS, rect: &sys::RECTL, color: sys::LONG) -> bool {
+        let mut r = *rect;
+        // SAFETY: `r` is a RECTL the call reads.
+        unsafe { sys::WinFillRect(hps, &mut r, color) != 0 }
+    }
+
+    /// Draw `text` with its baseline starting at (`x`, `y`).
+    pub fn text_at(hps: sys::HPS, x: i32, y: i32, text: &[u8]) -> bool {
+        let mut at = sys::POINTL { x, y };
+        // SAFETY: `text` holds the bytes the count names.
+        unsafe { sys::GpiCharStringAt(hps, &mut at, text.len() as sys::LONG, text.as_ptr().cast()) != 0 }
+    }
+
+    /// Post `msg` to `hwnd`'s queue.
+    pub fn post(hwnd: sys::HWND, msg: sys::ULONG) -> bool {
+        // SAFETY: plain values.
+        unsafe { sys::WinPostMsg(hwnd, msg, core::ptr::null_mut(), core::ptr::null_mut()) != 0 }
+    }
+
+    /// The default processing of a message (`WinDefWindowProc`).
+    pub fn default(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the message's own parameters, passed on.
+        unsafe { sys::WinDefWindowProc(hwnd, msg, mp1, mp2) }
     }
 }
 

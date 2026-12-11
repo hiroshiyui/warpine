@@ -38,6 +38,9 @@ resvg = { version = "=0.51.0", default-features = false }
 # step 7): Ed25519 over a SHA-256 digest of the entries.
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
 sha2 = { version = "=0.11.3", default-features = false }
+# gen_api's reading of clang's syntax tree, for the Rust guest crates'
+# bindings (gen-rust-sys); already in the tree through tracing-subscriber.
+serde_json = "=1.0.157"
 
 [dev-dependencies]
 tempfile = "3"

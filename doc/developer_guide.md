@@ -2352,7 +2352,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3489: 3305 warpine + 30 `gen_api` + 55 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3496: 3306 warpine + 36 `gen_api` + 55 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2724,7 +2724,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3489 unit tests (3305 warpine + 30 gen_api + 55 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 412 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3496 unit tests (3306 warpine + 36 gen_api + 55 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 413 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -2744,6 +2744,7 @@ Warpine provides a complete toolchain for writing OS/2 guest programs in Rust wi
 - `validate-doc` — cross-check `os2api.def` against `doc/os2_ordinals.md` (Open Watcom `lib386/os2/os2386.lib` snapshot); reports confirmed ordinals, 16-bit alias pairs auto-detected by uppercase+strip-"16" normalisation, entries only in def, name differences acknowledged by a `# NOTE:` on the def line (naming conventions the normaliser cannot detect, e.g. DOSCALLS 75 `DosQueryFileMode16` / `DOS16QFILEMODE`; listed with the note, not counted as mismatches), and the remaining name mismatches to investigate; it covers DOSCALLS, QUECALLS, KBDCALLS, VIOCALLS, PMGPI, PMWIN, SESMGR, NLS, MOUCALLS, PMSHAPI, HELPMGR, PMSPL and PMCTLS (the snapshot has no PMCTLS section: its def lines carry a `# NOTE:` naming `os2386.lib` as the source, and a def entry missing from the snapshot with a note is listed as acknowledged rather than as "only in os2api.def")
 
 - `check-headers` — check the C SDK's headers (`sdk/include/os2/*.h`, ADR-0096, ADR-0097): every call they declare is in `os2api.def`, the Pascal macro `OS2_PASCAL_API` is used exactly for VIOCALLS / KBDCALLS / MOUCALLS, and every integer constant they define equals Warpine's constant of that name; it also counts the def's entries for the covered modules that are not declared yet
+- `gen-rust-sys` / `check-rust-sys` — write (or check) `crates/warpine-os2-sys/src/api.rs`, the Rust guest crates' bindings, from the SDK headers with clang (`CLANG` names another; see `crates/warpine-os2-sys` below).
 - `gen-we-calls` / `check-we-calls` — write (or check) `src/loader/we_calls.rs`, the calls WE programs may make (ADR-0180 addendum), from the SDK headers (`src/bin/gen_api/we_calls.rs`). Every `APIENTRY` prototype's parameters are classified by the headers' typedefs and structures: a 32-bit value; a pointer to data laid out alike in 32- and 64-bit code (bytes, scalars, structures of them), checked below 4 GB; a pointer to a data pointer the call writes (the calls of `POINTER_OUT_CALLS`), checked and its 8-byte place's upper half cleared before the call (`pointer_outs`); any other pointer to a pointer (a table the call reads), NULL only; a pointer to data laid out otherwise (a structure holding pointers, `long` or 64-bit members, a pointer to a function pointer), NULL only — unless `we_exec.rs`'s `STRUCT_CALLS` converts it (ADR-0180 addendum, robustness part 11: `EAOP2`, `FILELOCKL`, `PRFPROFILE`, `LISTIO` / `LISTIOL`, `PROGDETAILS` / `PROGTITLE` (part 15, a `Member::Length` narrowed), a buffer that is an `EAOP2` at the EA information levels), each structure narrowed into a 32-bit copy in a Warpine allocation for the handler and what the call wrote copied back, its layout held to the SDK headers as GCC lays them out for x86-64 by `we_layouts_match_the_sdk_headers`. Each row carries its prototype's argument count, which WE calls use (`registry_argument_counts_match_the_prototypes` holds the registry's `argc` to it). A call with a function pointer, a 64-bit or structure value, `...` or an unknown type is left out, and the sub-dispatched modules are reached by each row's flat ordinal: VIO, KBD and MOU from `os2/sub.h`'s `OS2_PASCAL_API` invocations, classified by their reversed parameters (`classify_pascal`), through `viocalls_with` / `kbdcalls_with` / `moucalls_with` with WE's arguments as Pascal slots (`we_subsystem_call`); PMWIN and PMGPI through `pmwin_with` / `pmgpi_with`, `PFNWP` and `MPARAM` parameters as `narrow_values` that must fit in 32 bits (ADR-0188), the 32-bit DLL calls (`LX_MODULE_CALLS`) and the registry handlers that read the vCPU themselves (`VCPU_HANDLERS`; `we_exec.rs`'s `handlers_reading_the_vcpu_are_not_we_calls` keeps that list whole). `test_we_calls_are_current` fails when the file is stale.
 
 Run `cargo run --bin gen_api -- check` to verify consistency after any ordinal change. Run `cargo run --bin gen_api -- validate-doc` to cross-reference against the OS/2 ordinal reference.
@@ -2857,11 +2858,20 @@ The test `layer_map_matches_src_and_the_committed_diagram` runs the validation a
 
   A new declaration is a line in the right header plus, if the call is new, its def entry.
 
-**`crates/warpine-os2-sys`** — `#![no_std]` raw OS/2 API bindings. DOSCALLS use `extern "C"` (caller-cleanup). VIOCALLS and KBDCALLS use `extern "stdcall"` (callee-cleanup) with **reversed argument order** to compensate for the OS/2 Pascal calling convention (which pushes args left-to-right, placing the last arg at ESP+4). The reversed declaration causes Rust's right-to-left stdcall push to produce the same stack layout.
+**`crates/warpine-os2-sys`** — `#![no_std]` raw OS/2 API bindings for 32-bit and WE programs. `src/api.rs` is generated from the C SDK's `os2.h` by `gen_api gen-rust-sys` (ADR-0015 addendum 2026-12-11; `src/bin/gen_api/rust_sys.rs`):
+- clang reads the headers for each width (`-m32`, `-m64`): its JSON syntax tree for the declarations, `-fdump-record-layouts-complete` for every structure's size, alignment and field offsets, and an enumerator per object-like macro for each constant's value and type;
+- the declarations are followed to their header through the JSON text, since clang names a file only when it changes (`top_level_files`);
+- types are parsed from clang's printed form (`parse_type`) and spelled per width (`Names::rust`: C's `long` as 32 or 64 bits);
+- an item whose spelling differs between the widths is written twice under `cfg(target_arch)`;
+- every structure's layout is asserted at compile time; packing (`packed(N)`) and alignments of their own (`align(N)`) are read back from the layout;
+- bitfields are units of the structure's alignment with accessors;
+- the Pascal calls keep their reversed import, `_os2p_<Name>` (`stdcall` for LX, System V for WE), behind a wrapper in the documented order.
+
+`lib.rs` re-exports it and keeps TCPIP64's hand-written declarations, which `os2.h` does not include. `check-rust-sys` and `the_generated_rust_bindings_are_current` fail when it is stale (the test only with the clang major version the file records); `generated_rust_api`, a test module of `gen_api`, compiles it for the host, holding the x86_64 assertions; building a Rust sample for 32-bit holds the others.
 
 **`crates/warpine-os2-rt`** — Runtime shim providing `_start` (calls `os2_main() -> u32` then `DosExit`), a `#[panic_handler]` (calls `DosExit(1,1)`), and a `#[global_allocator]` backed by `DosAllocMem(PAG_READ|PAG_WRITE|PAG_COMMIT)` / `DosFreeMem`.
 
-**`crates/warpine-os2`** — Ergonomic safe wrappers: `mod file` (write_stdout/write_stderr), `mod memory` (alloc/free/set_mem), `mod process` (exit), `mod thread` (sleep/create/wait/kill), `mod vio` (write_tty/get_cur_pos/set_cur_pos).
+**`crates/warpine-os2`** — Ergonomic safe wrappers, re-exporting the raw bindings as `sys`: `mod file` (write_stdout/write_stderr), `mod memory` (alloc/free/set_mem), `mod process` (exit), `mod thread` (sleep/create/wait/kill), `mod vio` (write_tty/get_cur_pos/set_cur_pos), `mod kbd`, `mod pm` (`Anchor` and `Queue`, released when dropped; `register_class`, `create_std_window`, `paint`, `fill`, `text_at`, `post`, `default`, the message loop `Anchor::run`; `samples/rust_pm_hello`, built for both widths by `rust_pm_hello_runs_as_lx_and_we`), `mod net` (WE sockets).
 
 ### Build
 

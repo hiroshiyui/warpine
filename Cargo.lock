@@ -1104,6 +1104,7 @@ dependencies = [
  "resvg",
  "sdl3",
  "seccompiler",
+ "serde_json",
  "sha2",
  "skrifa",
  "tempfile",
