@@ -355,7 +355,7 @@ impl super::Loader {
         };
 
         // Allocate CONTEXTRECORD (using zeroed fault); pass caller's exc_rec directly.
-        let Some(ctx_record) = self.shared.mem_mgr.lock_or_recover().alloc(CONTEXT_RECORD_SIZE) else {
+        let Some(ctx_record) = self.alloc_for_warpine(CONTEXT_RECORD_SIZE) else {
             return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
         };
         self.write_context_record(ctx_record, &fault);
@@ -402,7 +402,7 @@ impl super::Loader {
             }
             p_report
         } else {
-            let Some(rec) = self.shared.mem_mgr.lock_or_recover().alloc(EXCEPTION_REPORT_SIZE) else {
+            let Some(rec) = self.alloc_for_warpine(EXCEPTION_REPORT_SIZE) else {
                 return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
             };
             allocs.push(rec);
@@ -410,7 +410,7 @@ impl super::Loader {
             self.write_exception_report(rec, XCPT_UNWIND, EH_UNWINDING, 0, &[]);
             rec
         };
-        let Some(ctx) = self.shared.mem_mgr.lock_or_recover().alloc(CONTEXT_RECORD_SIZE) else {
+        let Some(ctx) = self.alloc_for_warpine(CONTEXT_RECORD_SIZE) else {
             self.free_exception_records(allocs);
             return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
         };

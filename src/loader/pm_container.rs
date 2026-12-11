@@ -1833,7 +1833,7 @@ impl Loader {
         if !room { return 0; }
         if !fits {
             let bytes = (total as u32).max(CNR_ARENA_BYTES);
-            let Some(base) = self.shared.mem_mgr.lock_or_recover().alloc(bytes) else { return 0 };
+            let Some(base) = self.alloc_for_warpine(bytes) else { return 0 };
             if self.with_cnr(hwnd, |s, _| s.heap.add_arena(base, bytes)).is_none() {
                 self.shared.mem_mgr.lock_or_recover().free(base);
                 return 0;

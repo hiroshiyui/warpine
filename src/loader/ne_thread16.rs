@@ -52,6 +52,7 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         }
         let Some(tib) = self.shared.mem_mgr.lock_or_recover().alloc(THREAD_TIB_SIZE) else { return ERROR_NOT_ENOUGH_MEMORY };
+        self.shared.mem_mgr.lock_or_recover().keep_from_program(tib);
         let Some(paging) = self.alloc_paging_block(tib) else {
             self.shared.mem_mgr.lock_or_recover().free(tib);
             return ERROR_MAX_THRDS_REACHED;

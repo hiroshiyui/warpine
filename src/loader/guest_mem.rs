@@ -651,6 +651,16 @@ impl super::Loader {
         self.shared.guest_mem.slice_mut(offset, len)
     }
 
+    /// Allocate `size` bytes from the memory manager for Warpine's own use
+    /// (an exception record, a container's arena): marked so the program's
+    /// `DosFreeMem` refuses it (ADR-0193 rule 3), in one step.
+    pub(crate) fn alloc_for_warpine(&self, size: u32) -> Option<u32> {
+        let mut mm = self.shared.mem_mgr.lock_or_recover();
+        let addr = mm.alloc(size)?;
+        mm.keep_from_program(addr);
+        Some(addr)
+    }
+
     /// Allocate `size` bytes (whole pages) from the memory manager, all
     /// zero, as OS/2 commits memory: a reused block is cleared, so nothing
     /// an earlier allocation or module left shows through.

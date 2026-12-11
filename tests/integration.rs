@@ -420,6 +420,7 @@ fn test_alloc_test() {
     assert!(out.contains("Alloc succeeded"),        "missing 'Alloc succeeded':\n{out}");
     assert!(out.contains("Data in allocated memory"), "missing data check:\n{out}");
     assert!(out.contains("Free succeeded"),          "missing 'Free succeeded':\n{out}");
+    assert!(out.contains("TIB free refused: ok"),    "DosFreeMem of the TIB (ADR-0193 rule 3):\n{out}");
 }
 
 /// nls_test: DosQueryCp, DosQueryCtryInfo, DosGetDateTime, DosMapCase.

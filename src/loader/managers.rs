@@ -37,6 +37,11 @@ pub struct MemoryManager {
     /// Set while `pending` holds something; the vCPU loops look at it
     /// without the lock.
     pending_flag: Arc<std::sync::atomic::AtomicBool>,
+    /// Blocks Warpine allocated for itself in the program's memory (TIBs,
+    /// thread stacks, exception records, a module's objects, container
+    /// arenas), by address: the program's memory calls refuse them
+    /// (ADR-0193 rule 3).
+    warpine_owned: std::collections::HashSet<u32>,
 }
 
 impl MemoryManager {
@@ -49,7 +54,19 @@ impl MemoryManager {
             high_water: base,
             pending: Vec::new(),
             pending_flag: Arc::default(),
+            warpine_owned: std::collections::HashSet::new(),
         }
+    }
+
+    /// Mark the block at `addr` as Warpine's own: `DosFreeMem` refuses it
+    /// (ADR-0193 rule 3). Unmarked when it is freed.
+    pub fn keep_from_program(&mut self, addr: u32) {
+        if self.block_size(addr).is_some() { self.warpine_owned.insert(addr); }
+    }
+
+    /// Whether the block at `addr` is Warpine's own ([`Self::keep_from_program`]).
+    pub fn is_warpine_owned(&self, addr: u32) -> bool {
+        self.warpine_owned.contains(&addr)
     }
 
     /// The flag set while allocations or frees wait for the page tables.
@@ -172,6 +189,7 @@ impl MemoryManager {
     /// Free the block at `addr`; its size (rounded to pages) when it was one.
     pub fn free_block(&mut self, addr: u32) -> Option<u32> {
         if let Some(idx) = self.allocated.iter().position(|b| b.addr == addr) {
+            self.warpine_owned.remove(&addr);
             let block = self.allocated.remove(idx);
             let size = block._size;
             self.note(block.addr, size, false);

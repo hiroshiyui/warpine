@@ -1643,6 +1643,8 @@ impl super::Loader {
                 mem_mgr.free(stack_base);
                 return ERROR_NOT_ENOUGH_MEMORY;
             };
+            mem_mgr.keep_from_program(stack_base);
+            mem_mgr.keep_from_program(tib_addr);
             (stack_base, tib_addr)
         };
         // The thread's page tables, thread-local page and TSS (paging.rs):
@@ -1848,7 +1850,13 @@ impl super::Loader {
             pool.take_pending();
             return if freed.is_some() { NO_ERROR } else { ERROR_INVALID_ADDRESS };
         }
-        if self.shared.mem_mgr.lock_or_recover().block_size(pb).is_none() { return ERROR_INVALID_ADDRESS; }
+        // Not an allocation of the program's, nor one of Warpine's own blocks
+        // in its memory (a TIB, a stack, an exception record: ADR-0193 rule
+        // 3), which a later allocation would otherwise share.
+        {
+            let mm = self.shared.mem_mgr.lock_or_recover();
+            if mm.block_size(pb).is_none() || mm.is_warpine_owned(pb) { return ERROR_INVALID_ADDRESS; }
+        }
         // A getaddrinfo chain the program frees itself is no chain any more:
         // a later freeaddrinfo of the address must not free what Warpine
         // is given there next (code review 2026-12-10).
@@ -2825,6 +2833,36 @@ mod tests {
     fn test_dos_free_mem_invalid_address() {
         let loader = Loader::new_mock();
         assert_eq!(loader.dos_free_mem(0xDEAD), 487); // ERROR_INVALID_ADDRESS
+    }
+
+    /// ADR-0193 rule 3: a block Warpine allocated for itself in the
+    /// program's memory (a TIB, a stack, an exception record) is not the
+    /// program's to free; once Warpine frees it, its address is an
+    /// ordinary allocation again.
+    #[test]
+    fn dos_free_mem_refuses_warpines_own_blocks() {
+        let loader = Loader::new_mock();
+        let own = loader.alloc_for_warpine(4096).expect("a block");
+        assert_eq!(loader.dos_free_mem(own), ERROR_INVALID_ADDRESS);
+        assert!(loader.shared.mem_mgr.lock_or_recover().block_size(own).is_some(), "still allocated");
+        assert!(loader.shared.mem_mgr.lock_or_recover().free(own), "Warpine frees it itself");
+        let ppb = 0x2000u32;
+        assert_eq!(loader.dos_alloc_mem(ppb, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE), 0);
+        let again = loader.guest_read::<u32>(ppb).unwrap();
+        assert_eq!(loader.dos_free_mem(again), NO_ERROR, "the program's own block is freed");
+    }
+
+    /// A thread's TIB and stack are Warpine's (ADR-0193 rule 3).
+    #[test]
+    fn a_threads_tib_and_stack_are_kept_from_dos_free_mem() {
+        let mut mm = crate::loader::managers::MemoryManager::new(0x10_0000, 0x20_0000);
+        let tib = mm.alloc(4096).unwrap();
+        mm.keep_from_program(tib);
+        assert!(mm.is_warpine_owned(tib));
+        mm.keep_from_program(0x1234);
+        assert!(!mm.is_warpine_owned(0x1234), "only an allocated block is marked");
+        assert!(mm.free(tib));
+        assert!(!mm.is_warpine_owned(tib), "the mark goes with the block");
     }
 
     // ── DosQueryHType ────────────────────────────────────────────────────────

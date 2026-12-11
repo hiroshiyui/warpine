@@ -289,8 +289,12 @@ impl super::Loader {
             .is_some_and(|pm| pm.data_size > 0 && pm.flags != PAGE_ZEROED && pm.flags != PAGE_INVALID));
         if stored { return Ok(None); }
         let whole = bytes.checked_next_multiple_of(TILE_SIZE).ok_or("the stack object is too large")?;
-        let addr = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(whole)
-            .ok_or_else(|| format!("no memory for the {} MB stack object", whole >> 20))?;
+        let addr = {
+            let mut mm = self.shared.mem_mgr.lock_or_recover();
+            let addr = mm.alloc_tile_aligned(whole).ok_or_else(|| format!("no memory for the {} MB stack object", whole >> 20))?;
+            mm.keep_from_program(addr);
+            addr
+        };
         self.guest_slice_mut(addr, whole as usize).ok_or("the stack object lies outside guest memory")?.fill(0);
         info!("stack object {} ({} KB) placed at 0x{addr:08X}, past the program area's end", index + 1, bytes >> 10);
         lx_file.object_table[index].base_address = addr;
@@ -364,6 +368,8 @@ impl super::Loader {
                     format!("resource object {} is too large", i + 1)))?;
             let addr = self.alloc_zeroed(size).ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory,
                 format!("no memory for resource object {}", i + 1)))?;
+            // A module's objects are Warpine's to free (ADR-0193 rule 3).
+            self.shared.mem_mgr.lock_or_recover().keep_from_program(addr);
             object_bases.push(addr);
         }
         // The program's objects, for DosQueryModFromEIP.
@@ -551,6 +557,8 @@ impl super::Loader {
                 return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper));
             };
             object_bytes.push(size);
+            // Freed with the module only (ADR-0193 rule 3).
+            self.shared.mem_mgr.lock_or_recover().keep_from_program(addr);
             object_bases.push(addr);
             debug!("  DLL object: size=0x{:X} → guest 0x{:08X}", size, addr);
         }

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A program cannot free Warpine's own memory** (ADR-0193 rule 3): `DosFreeMem` freed any block of the allocator, a thread's TIB and stack, exception and context records, a module's objects and containers' arenas included, so a later allocation shared the address and the thread's end freed the program's new block. Those blocks are now marked as Warpine's and refused with `ERROR_INVALID_ADDRESS`. `DosSetMem` clears newly committed pages under the same lock as the change, so a block freed and given out again meanwhile is not cleared. `alloc_test` checks a second thread's TIB.
+
 ## [0.0.35] - 2026-12-12
 
 ### Added

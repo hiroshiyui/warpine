@@ -746,8 +746,12 @@ impl super::Loader {
     /// memory, the program's objects) is left as it is.
     pub fn dos_set_mem(&self, pb: u32, cb: u32, flag: u32) -> u32 {
         debug!("  DosSetMem(pb=0x{pb:08X}, cb=0x{cb:X}, flag=0x{flag:X})");
-        let outcome = self.shared.vmem.lock_or_recover().set(pb, cb, flag);
-        let outcome = match outcome {
+        // Newly committed pages are cleared under the same lock as the
+        // change: once it is let go, another thread may free the block and
+        // be given the address again (ADR-0193 rule 1). Guest writes take
+        // no SharedState lock.
+        let mut vmem = self.shared.vmem.lock_or_recover();
+        let outcome = match vmem.set(pb, cb, flag) {
             None => return NO_ERROR,
             Some(Err(e)) => return e,
             Some(Ok(o)) => o,
@@ -755,6 +759,7 @@ impl super::Loader {
         for &page in &outcome.committed {
             self.guest_write_bytes(page, &[0u8; PAGE_SIZE as usize]);
         }
+        drop(vmem);
         self.apply_page_changes(&outcome.changes);
         if outcome.downgrade {
             self.flush_tlbs();
