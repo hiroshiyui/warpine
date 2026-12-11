@@ -54,6 +54,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
   - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
+  - [ ] A manifest's `[service-sync]` and `[service-SYNC]` both pass and become two services named `SYNC`: refuse a name met twice after upper-casing (code review 2026-12-12).
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
   - [ ] CMD.EXE's `TYPE` and `COPY`, and the programs it starts by path, inside a package (scripts, REXX routines and `<` input are read through the drives).
@@ -121,9 +122,11 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The horizontal wheel.
   - [ ] `WM_HITTEST` for frame-chrome clicks: designed in ADR-0058's addendum of 2026-12-11 (Proposed; only subclassed frames wait, the press queued as `InputEvent::Chrome`, the answer within 1 s), not built yet.
 - [ ] **PM errors**
+  - [ ] Failing paths that return 0 without setting an error (ADR-0191, code review 2026-12-12): `WinSendMsg`, `WinDispatchMsg`, `WinDefWindowProc`, `WinDefDlgProc` and `WinSendDlgItemMsg` when a WE program's parameter past 32 bits is no pointer, and `WinBroadcastMsg` with one.
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
+  - [ ] `MSGF_TRACK`'s held message (`track_held`, by thread) is not dropped when the thread ends or its window is destroyed, so a reused thread id could replay a stale message (code review 2026-12-12).
   - [ ] `HK_JOURNALPLAYBACK` and the other hook types (stored, never called); hooks across processes (`HK_JOURNALRECORD` is called, within the process).
   - [ ] `WinSetMsgInterest` and `WinSetClassMsgInterest`: the PM Reference makes them work only while a message-control hook (`HK_MSGCONTROL`) is set, which Warpine stores and never calls, so they come with that hook type.
   - [ ] `BMSG_FRAMEONLY` reaching the client with the frame's handle.
@@ -266,6 +269,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] The 64-bit layouts of the structures that hold pointers, so their calls take more than NULL: `EAOP2`, `FILELOCKL`, `PRFPROFILE`, `LISTIO` / `LISTIOL` are converted (ADR-0180 addendum, part 11); `PROGDETAILS` / `PROGTITLE` (part 15); left: the help, font and file dialogs' and drag structures (with PM for WE) (`DosFindFirst`'s EA level: part 16; the bus calls' `any`: ADR-0189).
   - [ ] PM for WE past stage 1 (ADR-0188): `MPARAM`s past 32 bits through call chains (another thread's window, hooks, broadcasts) and to other programs (the desktop protocol at 64 bits; within the program they go whole, addendum 2); the structures messages point to that Warpine builds as 32-bit words with pointers in them (control notifications such as the containers' `CNRDRAWITEMINFO` / `CNREDITDATA` / `CNRDRAGINFO`, the containers' records); the PM calls whose structures hold pointers (`WNDPARAMS`, `HELPINIT`, `FILEDLG` / `FONTDLG`, `DRAGINFO`, `DEVOPENSTRUC` …, NULL only; `CLASSINFO` is converted, and `MENUITEM`, `OWNERITEM`, `SWCNTRL`, `FRAMECDATA` are laid out alike: ADR-0188 addendum); hooks and other callback types; the Rust crates' PM.
   - [ ] Memory above 4 GB: built through a window onto a 2 GB pool below 4 GB (ADR-0187, `DosAllocMem(OBJ_ANY)`); left: guest-physical memory past 4 GB, a larger pool or memory past the window (`u64` guest-physical addresses in the host) (`--gdb` reaches the window: ADR-0187 addendum).
+  - [ ] From the code review of 2026-12-12 (Low): an owner-draw or `WM_FORMATFRAME` call into a WE program builds its block and frame up to about 1300 bytes below RSP, past the 1056 `frame_fits` checks at the thunk (`MAX_HOST_FRAME_BYTES`; the writes are refused, not escaped); `INOUT_PLACES` writes each lowered pointer back before checking the next, so a failing call leaves a pool address in the program's place; `DosFindFirst`'s `EAOP2.fpGEA2List` from a WE program is narrowed with `u32::try_from` instead of `we_lower`, refusing a list above 4 GB.
   - [ ] SOM in WE programs past ADR-0189 (built: the kernel's structures at the pointer's width, the calls, `va_list`s, TypeCodes, the bus's `any`, `$(OS2_WE_LIBWPS)` / `$(OS2_WE_LIBSOMIR)`): class libraries as WE DLLs (WE programs load no DLLs, so `SOMLoadModule` finds none); the Workplace Shell's views in a WE program (containers' records, `DRAGINFO`, `HELPINIT`, with PM above); `somCheckArgs`, `somConstructClass` and the metrics calls, which the SDK never declared.
 
 ## Development toolchain
