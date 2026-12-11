@@ -2837,6 +2837,7 @@ The test `layer_map_matches_src_and_the_committed_diagram` runs the validation a
   - `dtoa.c`: the exact decimal digits of a double, from its mantissa and exponent with word-array arithmetic (no floating-point instructions);
   - `strtod.c`: the inverse, correctly rounded: the digits as a big integer, times or divided by a power of ten, rounded once (ADR-0100);
   - `math.c`: `<math.h>` on the x87 instructions; the rounding and exponent functions on the bits;
+  - `mathfl.c` (ADR-0100 addendum 2026-12-11): the `long double` functions on the x87 itself (`frndint` under a rounding mode set in the control word, `fxtract`, `fprem` / `fprem1`, `f2xm1` / `fyl2x` / `fyl2xp1`, `fsin` / `fcos` / `fptan` after reducing past 2^63), the `float` ones as their `double` ones rounded (`narrowf`: a result past `float`'s range is `ERANGE`), and C99's others (`copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, the inverse hyperbolics, `rint` / `nearbyint` / `lrint` / `lround` and their `long long` forms, `scalbn`, `remainder`, `logb` / `ilogb`) for the three types; `math.h` adds `fpclassify` and the comparison macros over the compilers' builtins;
   - `string.c`;
   - `divdi3.c`: 64-bit division.
 - **The C++ runtime** (`libcxx/`, ADR-0103):

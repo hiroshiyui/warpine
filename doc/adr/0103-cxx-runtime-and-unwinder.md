@@ -107,7 +107,7 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
 
 **What blocks it (to do first).**
 - **The C library libc++'s headers include**, as the C SDK provides it:
-  - `<cmath>`'s `float` and `long double` functions (`sqrtf`, `sqrtl` …; `doc/TODOs.md`, C SDK, "Float and long double math");
+  - `<cmath>`'s `float` and `long double` functions (`sqrtf`, `sqrtl` …): done 2026-12-11 (ADR-0100 addendum), but for `fma`, `nextafter`, `remquo`, `erf` and the gamma functions;
   - `<cstdlib>`'s `strtof` / `strtold` and `<cinttypes>`;
   - `<cwchar>` without wide characters;
   - `<cstdio>`'s `snprintf` for `std::to_string`.

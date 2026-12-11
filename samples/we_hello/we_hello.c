@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+#include <math.h>
 
 static ULONG written_total;
 
@@ -298,6 +299,11 @@ int main(int argc, char **argv)
     volatile char deep[32 * 1024];
     for (unsigned i = 0; i < sizeof deep; i += 512) deep[i] = (char)i;
     check("the stack grows", deep[sizeof deep - 512] == (char)(sizeof deep - 512));
+    /* <math.h> on the x87 in long mode too; long is 64-bit here. */
+    volatile double two = 2.0, past_32_bits = 6000000000.5;
+    check("float and long double math", sqrtf((float)two) == 1.41421356f && fabsl(powl(two, 0.5L) - 1.41421356237309504880L) < 1e-18L
+          && cbrtl(-27.0L) == -3.0L && copysign(3.0, -0.0) == -3.0);
+    check("lround returns a 64-bit long", lround(past_32_bits) == 6000000001L && sizeof(long) == 8);
     printf("we_hello: printf works too (%d arguments)\n", argc);
     check("DosWrite wrote every byte", written_total > 0);
     out("we_hello: done\r\n");

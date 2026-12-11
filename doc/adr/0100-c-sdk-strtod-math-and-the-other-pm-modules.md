@@ -1,6 +1,6 @@
 # ADR-0100: The C SDK's strtod and math.h, the other PM modules' headers, extended attributes
 
-- **Status:** Accepted; builds on ADR-0096–0099
+- **Status:** Accepted; builds on ADR-0096–0099; float and long double, and C99's other math functions (addendum 2026-12-11)
 - **Date:** 2026-11-21
 - **Sources:**
   - The C standard (C11 7.12 and 7.22.1.3): `<math.h>` and `strtod`. IEEE 754 binary64.
@@ -53,3 +53,32 @@ After ADR-0099 the SDK's TODO list held:
 - **PM programs** can use profiles, the switch list, the standard dialogs, drag and drop and help from C. `c_pm_test` asserts each structure's size and key offsets against Warpine's. At run time it writes and reads a profile, makes drag string handles and a `DRAGINFO`, finds its frame's switch entry (`FCF_TASKLIST`), and queries its help instance.
 - **Coverage:** of the def's entries for the covered modules, 38 are not declared yet (ADR-0098's 30, and the spooler's enumeration and query calls).
 - **Tests:** `c_sdk_test` has 64 checks and `c_pm_test` 54, each passing with GCC and with clang.
+
+## Addendum 2026-12-11: float and long double, and C99's other functions
+
+**Context.** `<math.h>` had the `double` functions only. Ported C code calls their `f` and `l` forms (`sqrtf`, `powl`), and C99's others (`copysign`, `fmin`, `lround`, `expm1` …). libc++'s `<cmath>`, which ADR-0103's addendum proposes, declares all of them.
+
+**Decision.** `sdk/libc/mathfl.c`, for 32-bit and WE programs (the x87 is there in long mode too):
+1. **`long double`** is the x87's 80-bit type, so its functions are the x87's own instructions:
+   - `frndint` under a rounding mode set in the control word (`truncl`, `floorl`, `ceill`, `rintl`);
+   - `fxtract` (`frexpl`, `logbl`);
+   - `fprem` / `fprem1` (`fmodl`, `remainderl`);
+   - `f2xm1`, `fyl2x` and `fyl2xp1` for the exponentials and logarithms, `expm1l` and `log1pl` keeping a small argument's bits;
+   - `fsin` / `fcos` / `fptan` / `fpatan`, reducing an argument past 2^63 as `math.c` does.
+
+   The edge cases are `math.c`'s, at `long double`'s range (`powl` reaches 10^4000).
+2. **`float`** functions are the `double` ones, rounded. A result past `float`'s range is a range error (`ERANGE`), as the `double` function's would be at `double`'s.
+3. **C99's other functions** for all three types: `copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, `asinh` / `acosh` / `atanh`, `rint` / `nearbyint` / `lrint` / `llrint` / `lround` / `llround`, `scalbn` / `scalbln`, `remainder`, `logb` / `ilogb`. Also `HUGE_VALF` / `HUGE_VALL`, `float_t` / `double_t`, `fpclassify`, `isnormal` and the comparison macros over the compilers' builtins.
+
+**Consequences.**
+- **`c_sdk_test`** has 77 checks:
+  - `float` results within an ulp of the correctly rounded value;
+  - `long double` ones to about 19 digits;
+  - the rounding functions, C99's others and the classification macros;
+  - `expf`'s overflow.
+- **`we_hello`** checks `float` and `long double` math and a 64-bit `lround` in a WE program.
+- **Not yet:** `fma`, `nextafter` / `nexttoward`, `remquo`, `erf` / `erfc`, `lgamma` / `tgamma`, `nan()`, `<fenv.h>`.
+- **Warpine's own (unverified):**
+  - a `float` function rounds its `double` result twice in rare cases;
+  - `FP_ILOGB0` and `FP_ILOGBNAN` are both `INT_MIN`, as glibc's are on x86;
+  - `lrint` / `lround` of a value past `long`'s range is what the conversion gives, with no `FE_INVALID`.

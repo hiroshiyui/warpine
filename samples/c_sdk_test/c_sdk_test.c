@@ -265,6 +265,83 @@ static void test_math(void)
           "sin, cos and tan past 2^63 reduced; of infinity a domain error");
 }
 
+/* ── C99's other <math.h> functions, float and long double ─────────── */
+
+static uint32_t bitsf(float x) { uint32_t b; memcpy(&b, &x, sizeof b); return b; }
+
+/* Within one unit in the last place of the correctly rounded float. */
+static int nearf(float got, uint32_t want)
+{
+    uint32_t g = bitsf(got);
+    return (g > want ? g - want : want - g) <= 1;
+}
+
+/* Within `tol` of `want`, relative to it. */
+static int near_l(long double got, long double want, long double tol)
+{
+    long double d = got - want;
+    if (d < 0) d = -d;
+    return d <= tol * (want < 0 ? -want : want);
+}
+
+static void test_math_c99(void)
+{
+    const struct { const char *what; float got; uint32_t want; } fcases[] = {
+        { "sqrtf(2.0f)", sqrtf(2.0f), 0x3FB504F3U },
+        { "expf(1.0f)", expf(1.0f), 0x402DF854U },
+        { "logf(10.0f)", logf(10.0f), 0x40135D8EU },
+        { "sinf(1.0f)", sinf(1.0f), 0x3F576AA4U },
+        { "cosf(1.0f)", cosf(1.0f), 0x3F0A5140U },
+        { "powf(2.0f, 0.5f)", powf(2.0f, 0.5f), 0x3FB504F3U },
+        { "atan2f(1.0f, 1.0f) * 4", atan2f(1.0f, 1.0f) * 4, 0x40490FDBU },
+        { "tanhf(0.5f)", tanhf(0.5f), 0x3EEC9A9FU },
+        { "log10f(2.0f)", log10f(2.0f), 0x3E9A209BU },
+        { "asinf(0.5f)", asinf(0.5f), 0x3F060A92U },
+    };
+    int good = 0, n = (int)(sizeof fcases / sizeof fcases[0]);
+    for (int i = 0; i < n; i++) {
+        if (nearf(fcases[i].got, fcases[i].want)) good++;
+        else printf("  %s: got %.9g\n", fcases[i].what, (double)fcases[i].got);
+    }
+    check(good == n, "float functions within an ulp of the correctly rounded value");
+    errno = 0;
+    float big = expf(100.0f);
+    check(isinf(big) && errno == ERANGE && floorf(-2.5f) == -3 && roundf(-2.5f) == -3 && fabsf(-1.5f) == 1.5f,
+          "expf overflows float with ERANGE; floorf, roundf, fabsf");
+
+    /* long double: the x87's 64-bit mantissa, about 19 digits. */
+    const long double tol = 1e-18L;
+    check(near_l(sqrtl(2.0L), 1.41421356237309504880168872L, tol) && near_l(expl(1.0L), 2.71828182845904523536028747L, tol)
+          && near_l(logl(10.0L), 2.30258509299404568401799145L, tol) && near_l(powl(2.0L, 0.5L), 1.41421356237309504880168872L, tol)
+          && near_l(sinl(1.0L), 0.84147098480789650665250232L, tol) && near_l(cosl(1.0L), 0.54030230586813971740093660L, tol)
+          && near_l(atan2l(1.0L, 1.0L) * 4, 3.14159265358979323846264338L, tol)
+          && near_l(log10l(2.0L), 0.30102999566398119521373889L, tol) && near_l(cbrtl(-27.0L), -3.0L, tol),
+          "long double functions to about 19 digits");
+    int e;
+    long double m = frexpl(48.0L, &e), ip;
+    long double fr = modfl(-3.25L, &ip);
+    check(floorl(-2.5L) == -3 && ceill(-2.5L) == -2 && truncl(-2.5L) == -2 && roundl(-2.5L) == -3 && rintl(-2.5L) == -2
+          && m == 0.75L && e == 6 && ldexpl(0.75L, 6) == 48 && fr == -0.25L && ip == -3
+          && fmodl(10.0L, 3.0L) == 1 && remainderl(11.0L, 3.0L) == -1,
+          "floorl, ceill, truncl, roundl, rintl, frexpl, ldexpl, modfl, fmodl, remainderl");
+    errno = 0;
+    long double huge = powl(10.0L, 4000.0L);
+    check(isfinite(huge) && huge > 1e3999L && errno == 0, "powl reaches long double's range (10^4000)");
+
+    /* The rest of C99's functions, double. */
+    check(copysign(3.0, -0.0) == -3 && fmin(NAN, 1.0) == 1 && fmax(2.0, NAN) == 2 && fdim(5.0, 3.0) == 2 && fdim(3.0, 5.0) == 0
+          && exp2(10.0) == 1024 && cbrt(27.0) == 3 && scalbn(1.0, 10) == 1024 && ilogb(1024.0) == 10 && logb(0.25) == -2
+          && lround(2.5) == 3 && lround(-2.5) == -3 && lrint(2.5) == 2 && llrint(-3.5) == -4 && remainder(10.0, 3.0) == 1,
+          "copysign, fmin, fmax, fdim, exp2, cbrt, scalbn, ilogb, logb, lround, lrint, llrint, remainder");
+    check(fabs(expm1(1e-10) - 1.00000000005e-10) < 1e-24 && fabs(log1p(1e-10) - 9.9999999995e-11) < 1e-24
+          && fabs(asinh(1.0) - 0.88137358701954302523) < 1e-15 && fabs(acosh(2.0) - 1.31695789692481670862) < 1e-15
+          && fabs(atanh(0.5) - 0.54930614433405484570) < 1e-15,
+          "expm1 and log1p keep small arguments' bits; asinh, acosh, atanh");
+    check(fpclassify(1e-310) == FP_SUBNORMAL && fpclassify(0.0) == FP_ZERO && fpclassify(INFINITY) == FP_INFINITE
+          && isnormal(1.0) && isgreater(2.0, 1.0) && isunordered(NAN, 1.0) && !isless(NAN, 1.0),
+          "fpclassify, isnormal and the comparison macros");
+}
+
 /* ── Numbers ────────────────────────────────────────────────────────── */
 static int compare_ints(const void *a, const void *b)
 {
@@ -534,6 +611,7 @@ int main(int argc, char **argv, char **envp)
     test_floats();
     test_strtod();
     test_math();
+    test_math_c99();
     test_numbers();
     test_heap();
     test_files();

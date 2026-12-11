@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* math.h - Warpine's small C runtime (ADR-0100): the double functions,
- * on the x87 instructions every i386 has; float and long double
- * variants are not provided yet. */
+/* math.h - Warpine's small C runtime (ADR-0100): the C99 functions for
+ * double, float and long double, on the x87 instructions every i386 has
+ * (math.c, mathfl.c). */
 #ifndef WARPINE_MATH_H
 #define WARPINE_MATH_H
 
@@ -54,6 +54,155 @@ double sinh(double x);
 double cosh(double x);
 double tanh(double x);
 double hypot(double x, double y);
+
+/* ── C99: classification, the other functions, float and long double
+ * (mathfl.c, ADR-0100 addendum 2026-12-11) ─────────────────────────── */
+
+#define HUGE_VALF  __builtin_huge_valf()
+#define HUGE_VALL  __builtin_huge_vall()
+
+/* The x87 evaluates in its own precision; the types are as stored. */
+typedef float  float_t;
+typedef double double_t;
+
+#define FP_NAN       0
+#define FP_INFINITE  1
+#define FP_ZERO      2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL    4
+#define fpclassify(x) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, x)
+#define isnormal(x)   __builtin_isnormal(x)
+#define isgreater(x, y)      __builtin_isgreater(x, y)
+#define isgreaterequal(x, y) __builtin_isgreaterequal(x, y)
+#define isless(x, y)         __builtin_isless(x, y)
+#define islessequal(x, y)    __builtin_islessequal(x, y)
+#define islessgreater(x, y)  __builtin_islessgreater(x, y)
+#define isunordered(x, y)    __builtin_isunordered(x, y)
+
+/* ilogb's results for 0 and NaN (Warpine's values, as glibc's on x86). */
+#define FP_ILOGB0   (-2147483647 - 1)
+#define FP_ILOGBNAN (-2147483647 - 1)
+
+double copysign(double x, double y);
+double rint(double x);
+double nearbyint(double x);
+long lrint(double x);
+long long llrint(double x);
+long lround(double x);
+long long llround(double x);
+double fmin(double x, double y);
+double fmax(double x, double y);
+double fdim(double x, double y);
+double scalbn(double x, int n);
+double scalbln(double x, long n);
+double remainder(double x, double y);
+double logb(double x);
+int ilogb(double x);
+double exp2(double x);
+double expm1(double x);
+double log1p(double x);
+double cbrt(double x);
+double asinh(double x);
+double acosh(double x);
+double atanh(double x);
+
+float fabsf(float x);
+float copysignf(float x, float y);
+float sqrtf(float x);
+float floorf(float x);
+float ceilf(float x);
+float truncf(float x);
+float roundf(float x);
+float rintf(float x);
+float nearbyintf(float x);
+long lrintf(float x);
+long long llrintf(float x);
+long lroundf(float x);
+long long llroundf(float x);
+float fmodf(float x, float y);
+float remainderf(float x, float y);
+float modff(float x, float *iptr);
+float frexpf(float x, int *exp);
+float ldexpf(float x, int exp);
+float scalbnf(float x, int n);
+float scalblnf(float x, long n);
+float logbf(float x);
+int ilogbf(float x);
+float expf(float x);
+float exp2f(float x);
+float expm1f(float x);
+float logf(float x);
+float log2f(float x);
+float log10f(float x);
+float log1pf(float x);
+float powf(float x, float y);
+float cbrtf(float x);
+float sinf(float x);
+float cosf(float x);
+float tanf(float x);
+float asinf(float x);
+float acosf(float x);
+float atanf(float x);
+float atan2f(float y, float x);
+float sinhf(float x);
+float coshf(float x);
+float tanhf(float x);
+float asinhf(float x);
+float acoshf(float x);
+float atanhf(float x);
+float hypotf(float x, float y);
+float fminf(float x, float y);
+float fmaxf(float x, float y);
+float fdimf(float x, float y);
+
+long double fabsl(long double x);
+long double copysignl(long double x, long double y);
+long double sqrtl(long double x);
+long double floorl(long double x);
+long double ceill(long double x);
+long double truncl(long double x);
+long double roundl(long double x);
+long double rintl(long double x);
+long double nearbyintl(long double x);
+long lrintl(long double x);
+long long llrintl(long double x);
+long lroundl(long double x);
+long long llroundl(long double x);
+long double fmodl(long double x, long double y);
+long double remainderl(long double x, long double y);
+long double modfl(long double x, long double *iptr);
+long double frexpl(long double x, int *exp);
+long double ldexpl(long double x, int exp);
+long double scalbnl(long double x, int n);
+long double scalblnl(long double x, long n);
+long double logbl(long double x);
+int ilogbl(long double x);
+long double expl(long double x);
+long double exp2l(long double x);
+long double expm1l(long double x);
+long double logl(long double x);
+long double log2l(long double x);
+long double log10l(long double x);
+long double log1pl(long double x);
+long double powl(long double x, long double y);
+long double cbrtl(long double x);
+long double sinl(long double x);
+long double cosl(long double x);
+long double tanl(long double x);
+long double asinl(long double x);
+long double acosl(long double x);
+long double atanl(long double x);
+long double atan2l(long double y, long double x);
+long double sinhl(long double x);
+long double coshl(long double x);
+long double tanhl(long double x);
+long double asinhl(long double x);
+long double acoshl(long double x);
+long double atanhl(long double x);
+long double hypotl(long double x, long double y);
+long double fminl(long double x, long double y);
+long double fmaxl(long double x, long double y);
+long double fdiml(long double x, long double y);
 
 #ifdef __cplusplus
 }
