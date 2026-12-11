@@ -77,3 +77,41 @@ M4's second part: C++ programs from g++ and clang++. Both compilers emit code fo
 - **Tests:**
   - `lx_link.rs`: `.eh_frame` pruning and placement, a malformed record;
   - `tests/integration.rs`: `test_cxx_from_gcc_and_clang`.
+
+## Addendum 2026-12-11: a standard library, LLVM's libc++ (Proposed)
+
+**Status:** Proposed. The SDK still has no standard template library; this records how one is to come and what blocks it.
+
+**Context.** C++ programs have the language runtime (this ADR) and a few headers, but no `<string>`, `<vector>`, `<map>` or `<algorithm>`, which most C++ code needs. The maintainer decided earlier that the library is LLVM's libc++, vendored and pinned, not one of Warpine's own.
+
+- **Licence:** libc++ is under Apache-2.0 WITH LLVM-exception, which is compatible with GPL-3.0-or-later.
+
+Looking into it (2026-12-11) showed it is larger than a vendoring step.
+
+**Decision (proposed).**
+1. **Pinned like any third-party input.** `vendor/setup_libcxx.sh` fetches one LLVM release's libc++ sources (a dated release, checked by SHA-256) into `vendor/libcxx`; nothing is committed but the script and the pin.
+2. **Configured for what the SDK has.** libc++'s own configuration (`__config_site`) turns off what the C runtime lacks. Each item comes back as its C part does:
+   - localization;
+   - wide characters;
+   - threads (OS/2 threads through `<__thread/support>` come later);
+   - the filesystem library;
+   - the random device;
+   - time zones.
+
+   The header-only parts come first: containers, `<string>`, `<algorithm>`, `<memory>`, `<functional>`, `<optional>`, `<variant>`. Then the few compiled parts they need (`verbose_abort`, `string`'s and `memory`'s), built into `libos2cxx.a`. 32-bit and WE builds are alike (`make -C sdk` and `make -C sdk we`).
+3. **One ABI layer: this ADR's runtime.** libc++ declares `std::exception`, `std::bad_alloc`, `std::type_info` and `<new>`'s functions in its own headers, which replace `sdk/include/c++/`'s `<new>`, `<exception>` and `<typeinfo>`.
+   - `typeinfo.cc`, `new.cc` and `stdexcept.cc` are to be built against libc++'s declarations.
+   - `cxa_exception.cc` and `unwind.c` stay as they are, since they implement the Itanium ABI libc++ expects of its ABI library.
+   - The Warpine-specific behaviour is kept: OS/2 handler registrations leaving the chain, and the per-thread block shared between modules (ADR-0107).
+4. **Tested** by a `cxx_test` mode using `std::string`, `std::vector`, `std::map`, `std::unique_ptr`, `std::sort` and exceptions out of them (`std::out_of_range` from `at`), for gcc and clang, 32-bit and WE.
+
+**What blocks it (to do first).**
+- **The C library libc++'s headers include**, as the C SDK provides it:
+  - `<cmath>`'s `float` and `long double` functions (`sqrtf`, `sqrtl` …; `doc/TODOs.md`, C SDK, "Float and long double math");
+  - `<cstdlib>`'s `strtof` / `strtold` and `<cinttypes>`;
+  - `<cwchar>` without wide characters;
+  - `<cstdio>`'s `snprintf` for `std::to_string`.
+- **Which libc++ configuration** builds with an ABI library that is neither libc++abi nor libsupc++. libc++'s build calls this `LIBCXX_CXX_ABI` (`none`, or a "system" ABI library providing the Itanium functions). That is to be settled against the pinned release's sources before step 3.
+- **Which LLVM release to pin:** a release at least as old as the pinned compilers (clang 19, g++ 14), so its headers build with both.
+
+**Consequences (when done).** C++ programs get the standard containers and algorithms. Without localization and threads, `<iostream>`, `<locale>`, `<thread>` and `<mutex>` stay out until their C parts exist.

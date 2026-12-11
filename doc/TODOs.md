@@ -285,7 +285,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
     - Warpine dropping the call chain the exception leaves, and undoing what that API had half done (a `WinDispatchMsg` or `WinSendMsg` in progress, a hook's state), the way `longjmp` out of a callback is handled now (ADR-0110), checked API by API;
     - a sample throwing from a window procedure, a hook and a `WinSendMsg` reply, caught by the caller of `WinDispatchMsg`.
   - [ ] clang ignores `-fnon-call-exceptions` (ADR-0110), so its code has no cleanups for an instruction that traps; nothing Warpine can change: the SDK documents the workaround (the trapping call through a pointer, as `cxx_test` does).
-  - [ ] A C++ standard library.
+  - [ ] A C++ standard library: LLVM's libc++, pinned and configured for the C runtime (ADR-0103 addendum 2026-12-11, Proposed). First: the C parts its headers include (`float` / `long double` math, `strtof` / `strtold`, `<cinttypes>`, `snprintf`), which LLVM release to pin, and how libc++ builds with this runtime as its ABI library (`LIBCXX_CXX_ABI`).
 - [ ] **Rust as a first-class SDK language** (the raw bindings are generated from `os2.h` for both widths, PM included, ADR-0015 addendum 2026-12-11): safe wrappers in `warpine-os2` beyond files, memory, threads, VIO, KBD, sockets and a first `pm` module (dialogs, controls, menus, GPI, profiles); bindings for the headers outside `os2.h` (32-bit programs' sockets, REXX, SOM).
 - [ ] **A declarative UI layer** (guest-side library code over PM, like `libwps`, ADR-0129; Warpine's own names and API; needs an ADR)
   - [ ] A view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state.
