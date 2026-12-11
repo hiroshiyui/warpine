@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Container records shared between containers** (ADR-0043 addendum): a record one container allocated may be inserted into others of the program too, the same record in each; it is freed (by its owner) only when the last container holding it removes it with `CMA_FREE`, and leaves the others when its owner is destroyed.
 - **Journal-record hooks** (PMWIN): `HK_JOURNALRECORD` hooks are called with each input message (pointer, buttons, keys) `WinGetMsg` and `WinPeekMsg(PM_REMOVE)` take, before the input hooks. Playback (`HK_JOURNALPLAYBACK`) and `HK_MSGCONTROL` stay open: the public pages leave their timing and effect unclear.
 - **`MSGF_TRACK`** (PMWIN): `WinTrackRect` passes each pointer and key message it takes to the queue's message-filter hooks with `MSGF_TRACK` before it uses it; a TRUE drops the message.
 - **`WS_CLIPSIBLINGS`** (PMWIN): a window with the style (or of a class with `CS_CLIPSIBLINGS`) draws only inside its own rectangle less the visible siblings above it, worked out at each drawing call, so overlapping child windows no longer paint over each other. `WS_PARENTCLIP` keeps drawing unclipped, which is what it asks for.

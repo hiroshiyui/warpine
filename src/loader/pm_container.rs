@@ -493,6 +493,10 @@ pub struct CnrState {
     pub heap: RecordHeap,
     pub records: Vec<(u32, u32)>,
     inserted: HashSet<u32>,
+    /// Records of another container's heap inserted here (ADR-0043
+    /// addendum 2026-12-11): the record to the container that allocated
+    /// it, which frees it once no container holds it.
+    pub shared_in: HashMap<u32, u32>,
     pub fields: Vec<u32>,
     pub info: CnrInfo,
     pub top: usize,
@@ -582,7 +586,7 @@ impl CnrState {
             top: 0, anchor: None, mini: style & CCS_MINIRECORDCORE != 0, sort: None, next_sort_id: 0, filter: None, edit: None, edit_text: None,
             hscroll: [0; 2], split_drag: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
             unavail: HashSet::new(), grid_dims: None,
-            target: None,
+            target: None, shared_in: HashMap::new(),
         }
     }
 
@@ -603,18 +607,28 @@ impl CnrState {
     /// Insert `recs` under `parent` (0 = top level) at `order`: `CMA_FIRST`,
     /// `CMA_END` or after an inserted sibling. Returns the record count.
     pub fn insert(&mut self, recs: &[u32], order: u32, parent: u32) -> Result<u32, CnrError> {
+        self.insert_shared(recs, order, parent, &HashMap::new())
+    }
+
+    /// [`Self::insert`], where `foreign` names records of other containers'
+    /// heaps (with their owners) that may be inserted here too.
+    pub fn insert_shared(&mut self, recs: &[u32], order: u32, parent: u32, foreign: &HashMap<u32, u32>)
+                         -> Result<u32, CnrError> {
         if recs.is_empty() || (parent != 0 && !self.is_inserted(parent)) {
             return Err(CnrError::Invalid);
         }
         let mut seen = HashSet::new();
         for &r in recs {
-            if !self.is_record(r) || !seen.insert(r) { return Err(CnrError::Invalid); }
+            if !(self.is_record(r) || foreign.contains_key(&r)) || !seen.insert(r) { return Err(CnrError::Invalid); }
             if self.is_inserted(r) { return Err(CnrError::Inserted); }
         }
         let at = self.position(order, parent).ok_or(CnrError::Invalid)?;
         self.records.splice(at..at, recs.iter().map(|&r| (r, parent)));
         self.inserted.extend(recs.iter().copied());
         self.zorder.extend(recs.iter().copied());
+        for &r in recs {
+            if let Some(&owner) = foreign.get(&r) { self.shared_in.insert(r, owner); }
+        }
         Ok(self.records.len() as u32)
     }
 
@@ -696,6 +710,7 @@ impl CnrState {
         self.inserted.retain(|r| !gone.contains(r));
         self.zorder.retain(|r| !gone.contains(r));
         self.erased.retain(|r| !gone.contains(r));
+        self.shared_in.retain(|r, _| !gone.contains(r));
         if self.anchor.is_some_and(|a| gone.contains(&a)) { self.anchor = None; }
     }
 
@@ -1844,6 +1859,19 @@ impl Loader {
         true
     }
 
+    /// The container whose heap allocated record `rec` (`None`: no
+    /// container's).
+    fn record_owner(&self, rec: u32) -> Option<u32> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        wm.windows_by_handle().find(|(_, w)| w.container.as_deref().is_some_and(|c| c.is_record(rec))).map(|(h, _)| h)
+    }
+
+    /// Whether a container other than `except` has record `rec` inserted.
+    fn inserted_elsewhere(&self, rec: u32, except: u32) -> bool {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        wm.windows_by_handle().any(|(h, w)| h != except && w.container.as_deref().is_some_and(|c| c.is_inserted(rec)))
+    }
+
     /// Give the arenas of destroyed containers back to the memory manager.
     pub(crate) fn free_pending_guest_blocks(&self) {
         let blocks = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().pending_guest_frees);
@@ -1938,7 +1966,8 @@ impl Loader {
             // mp1 = array of records, mp2 = count.
             CM_FREERECORD => {
                 let Some(recs) = self.read_ptr_array(mp1, lo) else { return Some(ok(false)) };
-                if self.with_cnr(hwnd, |s, _| recs.iter().any(|&r| s.is_inserted(r))) == Some(true) {
+                if self.with_cnr(hwnd, |s, _| recs.iter().any(|&r| s.is_inserted(r))) == Some(true)
+                    || recs.iter().any(|&r| self.inserted_elsewhere(r, hwnd)) {
                     fail(PMERR_RECORD_CURRENTLY_INSERTED);
                     return Some(ok(false));
                 }
@@ -1960,7 +1989,13 @@ impl Loader {
                 let zorder = rd(RI_ZORDER).unwrap_or(CMA_TOP);
                 let recs = if msg == CM_INSERTRECORD { self.read_chain(mp1, n, RC_NEXT) } else { self.read_ptr_array(mp1, n) };
                 let Some(recs) = recs.filter(|r| !r.is_empty()) else { return Some(ApiResult::Normal(0)) };
-                match self.with_cnr(hwnd, |s, _| s.insert(&recs, order, parent).map(|c| {
+                // Another container's records may be inserted here too:
+                // shared, the same memory (ADR-0043 addendum 2026-12-11).
+                let own: HashSet<u32> = self.with_cnr(hwnd, |s, _| recs.iter().copied().filter(|&r| s.is_record(r)).collect())
+                    .unwrap_or_default();
+                let foreign: HashMap<u32, u32> = recs.iter().filter(|r| !own.contains(r))
+                    .filter_map(|&r| self.record_owner(r).filter(|&o| o != hwnd).map(|o| (r, o))).collect();
+                match self.with_cnr(hwnd, |s, _| s.insert_shared(&recs, order, parent, &foreign).map(|c| {
                     // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
                     if zorder == CMA_BOTTOM { s.lower(&recs); }
                     (c, s.info.sort_record)
@@ -2002,7 +2037,16 @@ impl Loader {
                     let a = self.rec_attr(r);
                     self.set_rec_attr(r, a & !(CRA_SELECTED | CRA_CURSORED));
                 }
-                if hi & CMA_FREE != 0 { self.cnr_free(hwnd, &gone, ItemKind::Record); }
+                if hi & CMA_FREE != 0 {
+                    // A shared record is freed by the container that
+                    // allocated it, once no container holds it.
+                    let mut by_owner: HashMap<u32, Vec<u32>> = HashMap::new();
+                    for &r in &gone {
+                        if self.inserted_elsewhere(r, hwnd) { continue; }
+                        if let Some(owner) = self.record_owner(r) { by_owner.entry(owner).or_default().push(r); }
+                    }
+                    for (owner, recs) in by_owner { self.cnr_free(owner, &recs, ItemKind::Record); }
+                }
                 self.cnr_autoposition(hwnd);
                 self.cnr_clamp_top(hwnd);
                 self.repaint_control(hwnd);
@@ -3821,6 +3865,46 @@ mod tests {
         assert_eq!(picks, vec![(CN_PICKUP, f.cnr, r[0]), (CN_PICKUP, f.cnr, 0)]);
         f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_PICKED << 16);
         assert_eq!(f.send(CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_PICKED), r[0]);
+    }
+
+    /// A record of one container inserted into a second is the same
+    /// record (ADR-0043 addendum 2026-12-11): it cannot be freed while
+    /// either holds it, CMA_FREE frees it only at the last removal, and
+    /// it leaves the second when the first is destroyed.
+    #[test]
+    fn records_are_shared_between_containers() {
+        let f = fixture(0);
+        let second = {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let client = wm.get_window(f.cnr).unwrap().parent;
+            let h = wm.create_window(CLASS_CONTAINER.into(), client, f.hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy, w.visible) = (300, 200, true);
+            wm.build_container(h);
+            h
+        };
+        let send2 = |msg, mp1, mp2| match f.loader.dispatch_builtin_control(second, msg, mp1, mp2) {
+            ApiResult::Normal(v) => v,
+            other => panic!("{other:?}"),
+        };
+        let r = f.alloc(2, 0);
+        assert_eq!(f.insert(r[0], 2, CMA_END, 0), 2);
+        for (o, v) in [(0, 24), (RI_ORDER, CMA_END), (RI_PARENT, 0), (RI_INVALIDATE, 1), (16, 0), (RI_COUNT, 1)] {
+            f.wr(BUF + o, v);
+        }
+        assert_eq!(send2(CM_INSERTRECORD, r[1], BUF), 1, "the first container's record, inserted into the second");
+        assert_eq!(send2(CM_QUERYRECORD, 0, CMA_FIRST), r[1]);
+        // Removed from the first with CMA_FREE: still in the second, so kept.
+        assert_eq!(f.send(CM_REMOVERECORD, f.array(&[r[1]]), 1 | u32::from(CMA_FREE) << 16), 1);
+        assert_eq!(f.send(CM_FREERECORD, f.array(&[r[1]]), 1), 0, "inserted in the second: not freed");
+        // Removed from the second with CMA_FREE: the last holder, freed.
+        assert_eq!(send2(CM_REMOVERECORD, f.array(&[r[1]]), 1 | u32::from(CMA_FREE) << 16), 0);
+        assert!(f.loader.shared.window_mgr.lock_or_recover().get_window(f.cnr).unwrap()
+            .container.as_deref().unwrap().heap.item(r[1]).is_none(), "freed by its owner");
+        // The owner destroyed: its record leaves the second container.
+        assert_eq!(send2(CM_INSERTRECORD, r[0], BUF), 1);
+        assert!(f.loader.shared.window_mgr.lock_or_recover().destroy_window(f.cnr));
+        assert_eq!(send2(CM_QUERYRECORD, 0, CMA_FIRST), 0, "nothing left");
     }
 
     #[test]

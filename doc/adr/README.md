@@ -48,7 +48,7 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0040](0040-reserved-tiles-for-info-segments.md) | Keep the 16-bit information segments in reserved tiles, refreshed by a host thread | Accepted | 2026-11-18 |
 | [0041](0041-socket-select-fd-set.md) | Read select()'s fd_set as OS/2 TCP/IP's count-and-array layout; wait with poll(2) (ordinals superseded by ADR-0173) | Accepted | 2026-11-18 |
 | [0042](0042-embedded-dialogs.md) | Embed a dialog whose parent is a window into that window | Accepted | 2026-11-18 |
-| [0043](0043-container-record-memory.md) | Keep container records in guest memory, carved from per-container arenas | Accepted | 2026-11-18 |
+| [0043](0043-container-record-memory.md) | Keep container records in guest memory, carved from per-container arenas; addendum: records shared between containers | Accepted | 2026-11-18 |
 | [0044](0044-container-sort-call-chains.md) | Run a container sort as a resumable merge sort, one comparison per call chain | Accepted | 2026-11-18 |
 | [0045](0045-drag-and-drop-within-a-process.md) | Drag and drop within a process: a GUI-fed drag channel and DM_* messages as call chains | Accepted (extended to other programs by ADR-0057; drag images, container emphasis and value sets, 2026-11-23; lazy drag 2026-12-08, the container's `CN_PICKUP` / `CN_DROPNOTIFY` 2026-12-09) | 2026-11-18 |
 | [0046](0046-container-icon-view-filter-and-editing.md) | Container icon view, filtering and direct editing: one filter chain, edits written back through the owner's buffer | Accepted | 2026-11-18 |

@@ -1256,6 +1256,10 @@ impl WindowManager {
     pub fn windows(&self) -> impl Iterator<Item = &OS2Window> {
         self.windows.values()
     }
+    /// All windows with their handles, in no particular order.
+    pub fn windows_by_handle(&self) -> impl Iterator<Item = (u32, &OS2Window)> {
+        self.windows.iter().map(|(&h, w)| (h, w))
+    }
     pub fn get_ps_hwnd(&self, hps: u32) -> u32 {
         self.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0)
     }
@@ -2444,6 +2448,15 @@ impl WindowManager {
                 doomed.extend(w.children.iter().copied());
             }
             i += 1;
+        }
+        // A destroyed container's records shared with other containers
+        // leave them before its heap goes (ADR-0043 addendum 2026-12-11).
+        for (h, w) in self.windows.iter_mut() {
+            if doomed.contains(h) { continue; }
+            if let Some(c) = w.container.as_deref_mut() {
+                let gone: Vec<u32> = c.shared_in.iter().filter(|(_, o)| doomed.contains(o)).map(|(&r, _)| r).collect();
+                if !gone.is_empty() { c.remove(&gone); }
+            }
         }
         for &h in &doomed {
             if let Some(c) = self.windows.get_mut(&h).and_then(|w| w.container.as_deref_mut()) {

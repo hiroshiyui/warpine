@@ -36,3 +36,13 @@ The guest memory manager (`MemoryManager`) hands out page-sized blocks. A block 
 - An application that keeps allocating and freeing records leaves holes in partly used arenas until all of their records are freed. The cost is bounded by the live records times the arena size.
 - Records are owned by one container. PM (Warp 3 and later) lets a record be inserted into several containers ("shared records"), which Warpine does not support yet; inserting another container's record fails.
 - Unverified (no public source): whether `RECORDCORE.cb` counts the application's extra bytes (Warpine sets it to the core size); whether the container frees inserted records when it is destroyed (Warpine frees them).
+
+## Addendum (2026-12-11): records shared between containers
+
+- **Status:** Accepted (the PM / WPS plan, move L6).
+- **Decision.**
+  - **One record, several containers.** A record a container allocated (`CM_ALLOCRECORD`) may also be inserted into other containers of the program: the same memory, and so the same text and attributes, in each.
+  - **Owners.** The container that allocated it stays its owner, and each other container keeps it in `CnrState::shared_in`.
+  - **Freeing waits for the last holder.** `CM_FREERECORD` refuses a record any container still holds (`PMERR_RECORD_CURRENTLY_INSERTED`). `CM_REMOVERECORD` with `CMA_FREE` frees it, by its owner, only when no other container holds it.
+  - **A destroyed owner takes its records along.** Its shared records leave the other containers before its heap goes.
+- **Warpine's choices (unverified).** A record shared with a destroyed owner vanishes from the other containers instead of outliving it, and records are shared only within one program.
