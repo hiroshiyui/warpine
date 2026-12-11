@@ -1310,11 +1310,21 @@ static const char *open_desktop( BOOL launchpad )
     if( _wpclsQueryFolder( _WPFolder, "<WP_TRASH>", FALSE ) )
         WinCreateObject( "WPShadow", "Trash Bin", "SHADOWID=<WP_TRASH>;OBJECTID=<WARPINE_TRASH_DESKTOP>", "<WP_DESKTOP>",
                          CO_FAILIFEXISTS );
-    /* The LaunchPad (ADR-0192): made with a few buttons the first time,
-     * then opened with the desktop. */
+    /* The LaunchPad (ADR-0192): made with a few buttons the first time
+     * (the Drives folder made first, so that it has a handle), then opened
+     * with the desktop. */
+    _wpclsQueryFolder( _WPFolder, "<WP_DRIVES>", FALSE );
     WinCreateObject( "WPLaunchPad", "LaunchPad", "OBJECTS=<WARPINE_APP_TEXTEDIT>,<WP_DRIVES>,<WP_TRASH>;OBJECTID=<WP_LAUNCHPAD>",
                      "<WP_DESKTOP>", CO_FAILIFEXISTS );
-    if( launchpad ) WinOpenObject( WinQueryObject( "<WP_LAUNCHPAD>" ), OPEN_DEFAULT, TRUE );
+    if( launchpad ) {
+        /* Opened through the class library: in the shell's own process,
+         * WinOpenObject changes only the records. */
+        WPObject *lp = _wpclsQueryObject( _WPObject, WinQueryObject( "<WP_LAUNCHPAD>" ) );
+        if( lp ) {
+            _wpViewObject( lp, NULLHANDLE, OPEN_DEFAULT, 0 );
+            _wpUnlockObject( lp );
+        }
+    }
     return( _wpOpen( desk, NULLHANDLE, OPEN_DEFAULT, 0 ) ? "the desktop open" : "the desktop not opened" );
 }
 

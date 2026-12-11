@@ -287,6 +287,14 @@ SOM_Scope MRESULT SOMLINK wplp_wpDrop( WPLaunchPad *somSelf, HWND hwndCnr, PDRAG
     return( (MRESULT)( ok ? RC_DROP_DROPCOMPLETE : RC_DROP_ERROR ) );
 }
 
+/* Its default view is the bar (OPEN_CONTENTS), not the Settings notebook
+ * an abstract object opens by default. */
+SOM_Scope ULONG SOMLINK wplpM_wpclsQueryDefaultView( M_WPLaunchPad *somSelf )
+{
+    (void)somSelf;
+    return( OPEN_CONTENTS );
+}
+
 SOM_Scope HPOINTER SOMLINK wplpM_wpclsQueryIcon( M_WPLaunchPad *somSelf )
 {
     (void)somSelf;

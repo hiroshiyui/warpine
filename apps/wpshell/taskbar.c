@@ -258,7 +258,10 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_COMMAND: {
         ULONG id = SHORT1FROMMP( mp1 );
         if( id >= MID_OBJECT && id < MID_OBJECT + n_menu_objects ) {
-            WinOpenObject( menu_objects[id - MID_OBJECT], OPEN_DEFAULT, TRUE );
+            /* Through the class library: in the shell's own process,
+             * WinOpenObject changes only the records. */
+            WPObject *o = _wpclsQueryObject( _WPObject, menu_objects[id - MID_OBJECT] );
+            if( o ) { _wpViewObject( o, NULLHANDLE, OPEN_DEFAULT, 0 ); _wpUnlockObject( o ); }
         } else if( id == MID_SHUTDOWN ) {
             shut_down( hwnd );
         } else if( id >= MID_ENTRY && id < MID_ENTRY + n_entries ) {

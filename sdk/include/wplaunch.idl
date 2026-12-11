@@ -50,6 +50,7 @@ interface M_WPLaunchPad : M_WPAbstract
         callstyle = oidl;
         filestem = wplaunch;
         functionprefix = wplpM_;
+        wpclsQueryDefaultView: override;
         wpclsQueryIcon: override;
         wpclsQueryTitle: override;
     };
