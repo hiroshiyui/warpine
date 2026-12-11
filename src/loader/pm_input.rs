@@ -555,7 +555,7 @@ impl WindowManager {
             _ => (mp1, mp2),
         };
         let (x, y) = queued.pos;
-        Head::Deliver { hmq, msg: OS2Message { hwnd: target, msg, mp1, mp2, time: queued.time, x, y } }
+        Head::Deliver { hmq, msg: OS2Message { hwnd: target, msg, mp1, mp2, time: queued.time, x, y, wide: None } }
     }
 
     /// `ev` as a character of several UTF-8 bytes for queue `hmq` in
@@ -1027,7 +1027,7 @@ mod tests {
 
     fn post(wm: &WindowManager, hmq: u32, hwnd: u32, msg: u32) {
         wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
-            OS2Message { hwnd, msg, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+            OS2Message { hwnd, msg, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
     }
 
     fn next_msg(wm: &mut WindowManager, hmq: u32) -> Option<u32> {

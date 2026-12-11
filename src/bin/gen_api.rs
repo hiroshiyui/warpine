@@ -1101,8 +1101,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
                 || we_calls::LX_MODULE_CALLS.contains(&spec.name.as_str()) {
                 continue;
             }
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b} }},",
-                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values);
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b} }},",
+                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
     }
@@ -1117,7 +1117,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // is cleared before the call; of `null_only`, a pointer to data laid out\n\
 // otherwise in 64-bit code, NULL only until that layout is defined; of\n\
 // `narrow_values`, a 64-bit value that must fit in 32 bits (a window\n\
-// procedure, an MPARAM; ADR-0188); the rest are 32-bit values\n\
+// procedure; ADR-0188); of `mparams`, a message parameter, taken whole\n\
+// (ADR-0188 addendum 2); the rest are 32-bit values\n\
 // (`gen_api/we_calls.rs` says how they are told apart).\n\
 \n\
 use super::we_exec::WeCall;\n\

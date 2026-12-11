@@ -8,8 +8,12 @@
  * procedure (WM_INITDLG's creation parameters, list box items, LN_SELECT
  * through WM_CONTROL, an owner-drawn list box's WM_MEASUREITEM and
  * WM_DRAWITEM with its OWNERITEM, a timer, BM_CLICK's WM_COMMAND,
- * WinDismissDlg's result), then WM_CLOSE ending the loop. Each check
- * prints an ok / FAIL line through DosWrite, then "done N/M". */
+ * WinDismissDlg's result), then WM_CLOSE ending the loop. Message
+ * parameters of 64 bits (ADR-0188 addendum 2): sent and posted to the
+ * program's own window whole, an MRESULT past 32 bits, list box text
+ * above 4 GB lowered for the built-in control, WinDlgBox's creation
+ * parameters above 4 GB, and a broadcast refusing them. Each check prints
+ * an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_WIN
 #define INCL_GPI
 #define INCL_DOS
@@ -23,7 +27,15 @@
 static int passed, total;
 static int command_seen, initdlg_ok, select_seen, measured, drawn, draw_ok;
 static ULONG dlg_result;
-static char cookie[] = "creation parameters";
+/* Memory above 4 GB (DosAllocMem with OBJ_ANY): the dialog's creation
+ * parameters, list box text and a buffer. */
+static char *high;
+#define COOKIE (high + 256)
+#define HIGH_TEXT (high + 512)
+#define HIGH_BUF (high + 1024)
+#define WIDE_VALUE 0x123456789ABCDEF0ULL
+static int sent_wide_ok, high_text_ok;
+static MPARAM posted_mp1, posted_mp2;
 
 static void say(const char *s)
 {
@@ -46,11 +58,17 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
     case WM_INITDLG: {
         static const char *items[] = { "one", "two", "three" };
         int i;
-        initdlg_ok = PVOIDFROMMP(mp2) == cookie;
+        initdlg_ok = PVOIDFROMMP(mp2) == COOKIE;
         for (i = 0; i < 3; i++) {
             WinSendDlgItemMsg(hwnd, ID_LIST, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP(items[i]));
             WinSendDlgItemMsg(hwnd, ID_OWNER, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP(items[i]));
         }
+        /* Text above 4 GB, given to the built-in list box and read back
+         * into memory above 4 GB. */
+        strcpy(HIGH_TEXT, "above");
+        WinSendDlgItemMsg(hwnd, ID_LIST, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP(HIGH_TEXT));
+        high_text_ok = SHORT1FROMMR(WinSendDlgItemMsg(hwnd, ID_LIST, LM_QUERYITEMTEXT, MPFROM2SHORT(3, 16), MPFROMP(HIGH_BUF))) == 5
+                       && strcmp(HIGH_BUF, "above") == 0;
         WinSendDlgItemMsg(hwnd, ID_LIST, LM_SELECTITEM, MPFROMSHORT(1), MPFROMSHORT(TRUE));
         /* Dismissed once the owner-drawn items have been painted. */
         WinStartTimer(WinQueryAnchorBlock(hwnd), hwnd, TIMER_ID, 300);
@@ -107,9 +125,17 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         if (SHORT1FROMMP(mp1) == IDM_HELLO && SHORT1FROMMP(mp2) == CMDSRC_MENU) {
             command_seen++;
             /* A modal dialog run from inside a window procedure. */
-            dlg_result = WinDlgBox(HWND_DESKTOP, hwnd, dlg_proc, NULLHANDLE, ID_DLG, cookie);
+            dlg_result = WinDlgBox(HWND_DESKTOP, hwnd, dlg_proc, NULLHANDLE, ID_DLG, COOKIE);
             WinPostMsg(WinQueryWindow(hwnd, QW_PARENT), WM_CLOSE, 0, 0);
         }
+        return 0;
+    case WM_USER + 1:
+        /* Sent: a 64-bit integer and a pointer above 4 GB, whole. */
+        sent_wide_ok = (ULONG_PTR)mp1 == WIDE_VALUE && PVOIDFROMMP(mp2) == high;
+        return MRFROMP(high + 1);
+    case WM_USER + 2:
+        posted_mp1 = mp1;
+        posted_mp2 = mp2;
         return 0;
     case WM_PAINT: {
         RECTL r;
@@ -131,7 +157,7 @@ int main(void)
     CLASSINFO ci;
     MENUITEM mi;
     QMSG qmsg;
-    PVOID high = NULL;
+    PVOID mem = NULL;
 
     check("WinRegisterClass", WinRegisterClass(hab, "WeControls", client_proc, CS_SIZEREDRAW, sizeof(ULONG)));
     memset(&ci, 0xA5, sizeof ci);
@@ -147,20 +173,29 @@ int main(void)
           WinSendMsg(menu, MM_QUERYITEM, MPFROM2SHORT(IDM_HELLO, TRUE), MPFROMP(&mi)) && mi.id == IDM_HELLO
           && SHORT1FROMMR(WinSendMsg(menu, MM_QUERYITEMCOUNT, 0, 0)) == 1);
     check("DosAllocMem(OBJ_ANY) above 4 GB",
-          DosAllocMem(&high, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) == 0 && (ULONG_PTR)high > 0xFFFFFFFFUL);
+          DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) == 0 && (ULONG_PTR)mem > 0xFFFFFFFFUL);
+    high = mem;
     check("WinSetWindowPtr / WinQueryWindowPtr keep a pointer above 4 GB",
           WinSetWindowPtr(client, QWL_USER, high) && WinQueryWindowPtr(client, QWL_USER) == high);
+    check("WinSendMsg: MPARAMs and the MRESULT past 32 bits, whole",
+          WinSendMsg(client, WM_USER + 1, (MPARAM)WIDE_VALUE, MPFROMP(high)) == (MRESULT)(high + 1) && sent_wide_ok);
+    check("WinBroadcastMsg refuses an MPARAM past 32 bits",
+          !WinBroadcastMsg(HWND_DESKTOP, WM_USER + 3, (MPARAM)WIDE_VALUE, 0, BMSG_POST));
+    WinPostMsg(client, WM_USER + 2, (MPARAM)WIDE_VALUE, MPFROMP(high));
     /* As a menu choice posts it (pm_menubar.rs). */
     WinPostMsg(client, WM_COMMAND, MPFROMSHORT(IDM_HELLO), MPFROM2SHORT(CMDSRC_MENU, FALSE));
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
+    check("WinPostMsg: MPARAMs past 32 bits through the QMSG, whole",
+          (ULONG_PTR)posted_mp1 == WIDE_VALUE && PVOIDFROMMP(posted_mp2) == high);
     check("the menu command reaches the client", command_seen == 1);
-    check("WM_INITDLG carries WinDlgBox's creation parameters", initdlg_ok);
+    check("WM_INITDLG carries WinDlgBox's creation parameters above 4 GB", initdlg_ok);
+    check("list box text above 4 GB, in and out", high_text_ok);
     check("LN_SELECT through WM_CONTROL", select_seen >= 1);
     check("WM_MEASUREITEM for the owner-drawn list box", measured >= 1);
     check("WM_DRAWITEM with an OWNERITEM", drawn >= 1 && draw_ok == drawn);
     check("BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox", dlg_result == DLG_RESULT);
     check("WM_CLOSE ends the loop, WinDestroyWindow", WinDestroyWindow(frame));
-    DosFreeMem(high);
+    DosFreeMem(mem);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
     {

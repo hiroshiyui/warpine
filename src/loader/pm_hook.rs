@@ -578,7 +578,7 @@ impl Loader {
         let rd = |o: u32| self.guest_read::<u32>(pqmsg.wrapping_add(o)).unwrap_or(0);
         OS2Message {
             hwnd: rd(QMSG_HWND), msg: rd(QMSG_MSG), mp1: rd(QMSG_MP1), mp2: rd(QMSG_MP2),
-            time: rd(QMSG_TIME), x: rd(QMSG_PTL_X) as i32, y: rd(QMSG_PTL_Y) as i32,
+            time: rd(QMSG_TIME), x: rd(QMSG_PTL_X) as i32, y: rd(QMSG_PTL_Y) as i32, wide: None,
         }
     }
 

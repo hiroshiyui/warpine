@@ -421,7 +421,7 @@ fn post_pm_msg(
             // Release window_mgr before locking the inner MQ to respect lock order.
             drop(wm);
             let mut mq = mq_arc.lock_or_recover();
-            mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
+            mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None });
             mq.cond.notify_one();
     }
 }

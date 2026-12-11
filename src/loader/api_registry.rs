@@ -1041,7 +1041,7 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.drg_release_ps(a[0]) },
     ApiEntry { ordinal: PMDRAG_BASE + 54, module: "PMDRAG", name: "DrgSendTransferMsg",         argc: 4,
                handler: |l,_v,i,a| { l.drg_transfer_reset(a[1],a[2]);
-                   l.drg_transfer_to_other(i,&a,false).unwrap_or_else(|| l.win_send_msg(i,a[0],a[1],a[2],a[3])) } },
+                   l.drg_transfer_to_other(i,&a,false).unwrap_or_else(|| l.win_send_msg(i,a[0],a[1],a[2].into(),a[3].into())) } },
     ApiEntry { ordinal: PMDRAG_BASE + 55, module: "PMDRAG", name: "DrgSetDragPointer",          argc: 2,
                handler: |l,_v,i,a| l.drg_set_drag_pointer(i,a[0],a[1]) },
     ApiEntry { ordinal: PMDRAG_BASE + 56, module: "PMDRAG", name: "DrgSetDragImage",            argc: 4,

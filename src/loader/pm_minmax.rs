@@ -264,10 +264,19 @@ impl WindowManager {
     /// review 2026-12-03: another program could grow a busy program's
     /// queue without end).
     pub fn post_to_queue(&self, hmq: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> bool {
+        self.post_wide_to_queue(hmq, hwnd, msg, u64::from(mp1), u64::from(mp2))
+    }
+
+    /// Post to queue `hmq` with message parameters of 64 bits: a WE
+    /// program's to a window procedure of its own (ADR-0188 addendum 2),
+    /// kept whole (`OS2Message::wide`) when one is past 32 bits.
+    pub fn post_wide_to_queue(&self, hmq: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> bool {
+        let wide = (mp1 > u64::from(u32::MAX) || mp2 > u64::from(u32::MAX)).then_some([mp1, mp2]);
+        let (mp1, mp2) = (mp1 as u32, mp2 as u32);
         let Some(mq_arc) = self.get_mq(hmq) else { return false };
         let mut mq = mq_arc.lock_or_recover();
         if mq.messages.len() >= MAX_POSTED_MESSAGES { return false; }
-        mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
+        mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide });
         mq.cond.notify_one();
         true
     }

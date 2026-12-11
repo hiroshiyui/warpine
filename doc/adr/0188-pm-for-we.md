@@ -1,6 +1,6 @@
 # ADR-0188: PM for WE programs, stage 1
 
-- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls.
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
 
@@ -47,7 +47,7 @@ An `MPARAM` cannot be translated at the call boundary as ADR-0187 translates a p
 
 ## Tests
 
-- **Unit:** `a_we_window_procedure_gets_a_system_v_call` (`vcpu.rs`), `a_qmsg_carries_its_mparams_as_32_bits`, `window_procedures_and_mparams_are_narrowed_values` (gen_api), the layout tests (`QMSG`).
+- **Unit:** `a_we_window_procedure_gets_a_system_v_call` (`vcpu.rs`), `a_qmsg_carries_its_mparams_as_32_bits`, `window_procedures_are_narrowed_and_mparams_taken_whole` (gen_api), the layout tests (`QMSG`).
 - **Integration:** `we_pm_program_from_gcc_and_clang` (8 checks: `WM_CREATE` from `WinCreateStdWindow`, `WinSendMsg`'s `MPARAM`s and `MRESULT`, a posted message, `WM_PAINT` with GPI, the loop with the 64-bit `QMSG`, `WM_DESTROY`).
 - **Unchanged for 32-bit programs:** the whole integration suite, its PM golden pictures included, passes with the frames built by `set_up_guest_call`.
 
@@ -64,3 +64,17 @@ An `MPARAM` cannot be translated at the call boundary as ADR-0187 translates a p
 **Warpine's own (unverified):** an `MPARAM` or window procedure a call only writes is not checked on the way in.
 
 **Tests:** `a_structure_a_call_only_fills_is_not_refused_for_its_garbage`, the layout test (`CLASSINFO`), and `we_pm_controls_from_gcc_and_clang` (13 checks: the menu, `MM_QUERYITEM`, `WinQueryClassInfo`, a pointer above 4 GB through the window words, a menu command, `WinDlgBox`'s parameters and result, `LN_SELECT`, `WM_MEASUREITEM` / `WM_DRAWITEM` with an `OWNERITEM`, a timer, `BM_CLICK`).
+
+## Addendum 2 (2026-12-11): message parameters of 64 bits
+
+Stage 1 carried `MPARAM`s and `MRESULT`s as 32 bits, so a WE program could pass no pointer above 4 GB, and no wider integer, in a message. Most messages a WE program sends go to its own window procedures in its own process, where a value needs no translation at all; Warpine's own handling (built-in controls, frames, `WinDefWindowProc`) reads 32 bits. So:
+
+1. **`MPARAM` arguments are no longer narrowed** (`gen_api`: a new mask `mparams`; `narrow_values` keeps window procedures only). The WE call boundary keeps a PM call's message parameters whole in a thread-local (`WideMparams`) while its handler runs; the handlers take them through `we_exec::mparam` (the low half they read from their slot must match). A registry call (`DrgSendTransferMsg`, the standard dialogs' default procedures) still takes none past 32 bits.
+2. **To the program's own window procedures they go whole:** `WinSendMsg` and `WinSendDlgItemMsg` (`ApiResult::Callback`'s `mp1` / `mp2` are 64-bit, and `set_up_guest_call` takes 64-bit arguments), `WinPostMsg` / `WinPostQueueMsg` (`OS2Message::wide` keeps them in the queue beside their low halves), `WinGetMsg` / `WinPeekMsg` (the call boundary writes them into the 64-bit `QMSG`, `note_qmsg_mparams`), `WinDispatchMsg` (`qmsg_mparams`) and the modal dialog loop. A window procedure's `MRESULT` comes back to a WE caller of `WinSendMsg` whole (RAX).
+3. **To Warpine's own handling a value past 32 bits is a pointer**, lowered from the high-memory window to the pool (`Loader::builtin_mparam`, ADR-0187): no built-in message takes a wider integer, so this is not the ambiguity this record's context warns of (an integer that happens to lie in the window is never past 32 bits). One that is not in the window fails the call.
+4. **`WM_INITDLG`'s creation parameters** above 4 GB reach the dialog procedure as the program gave them to `WinDlgBox` / `WinLoadDlg` (raised back from the pool, `queue_dialog_start`).
+5. **Refused past 32 bits:** a send to another thread's window or through the send hooks (call chains carry 32-bit parameters), and `WinBroadcastMsg` (it reaches other programs). A WE program cannot set hooks, and another program's windows are reached through the desktop server's protocol, which stays at 32 bits (version 19): an address of one process means nothing in another.
+
+**Warpine's own (unverified):** the whole design; a value past 32 bits to a built-in window taken as a pointer; the refusals of point 5.
+
+**Tests:** `whole_mparams_reach_the_pm_handlers_of_the_call_that_passed_them`, `message_parameters_past_32_bits_reach_the_programs_own_window_whole`, `a_qmsg_carries_its_mparams_low_halves_to_the_handler`, gen_api's `window_procedures_are_narrowed_and_mparams_taken_whole`, and `we_pm_controls` (17 checks: `WinSendMsg` with a 64-bit integer and a pointer above 4 GB and an `MRESULT` above 4 GB, `WinPostMsg` through the loop, list box text above 4 GB in and out, `WinDlgBox`'s creation parameters above 4 GB, `WinBroadcastMsg` refusing them).

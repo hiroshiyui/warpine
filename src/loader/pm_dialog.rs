@@ -528,7 +528,7 @@ impl Loader {
             .clone();
         let target = wm.frame_to_client.get(&frame).copied().unwrap_or(frame);
         let (msg, mp1, mp2) = accel_message(&entry);
-        Some(OS2Message { hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0 })
+        Some(OS2Message { hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None })
     }
 
     /// Replace a keystroke in `msg` with the accelerator it stands for.
@@ -1727,10 +1727,10 @@ pub(super) mod tests {
 
         // Queued keystrokes become the command; other messages are left alone.
         let (m1, m2) = key(KC_VIRTUALKEY | KC_SCANCODE, 0, VK_F3, 0x3D);
-        let mut msg = OS2Message { hwnd: client, msg: WM_CHAR, mp1: m1, mp2: m2, time: 0, x: 0, y: 0 };
+        let mut msg = OS2Message { hwnd: client, msg: WM_CHAR, mp1: m1, mp2: m2, time: 0, x: 0, y: 0, wide: None };
         loader.translate_queued_accelerator(&mut msg);
         assert_eq!((msg.msg, msg.mp1), (WM_COMMAND, 300));
-        let mut paint = OS2Message { hwnd: client, msg: WM_PAINT, mp1: m1, mp2: m2, time: 0, x: 0, y: 0 };
+        let mut paint = OS2Message { hwnd: client, msg: WM_PAINT, mp1: m1, mp2: m2, time: 0, x: 0, y: 0, wide: None };
         loader.translate_queued_accelerator(&mut paint);
         assert_eq!(paint.msg, WM_PAINT);
     }

@@ -290,7 +290,7 @@ impl WindowManager {
         let Some(mq_arc) = self.find_hmq_for_hwnd(hwnd).and_then(|h| self.get_mq(h)) else { return };
         let mut mq = mq_arc.lock_or_recover();
         if !mq.messages.iter().any(|m| m.hwnd == hwnd && m.msg == WM_PAINT) {
-            mq.messages.push_back(OS2Message { hwnd, msg: WM_PAINT, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+            mq.messages.push_back(OS2Message { hwnd, msg: WM_PAINT, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
             mq.cond.notify_one();
         }
     }

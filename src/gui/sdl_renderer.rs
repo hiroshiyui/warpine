@@ -3771,7 +3771,7 @@ pub fn push_msg(shared: &SharedState, hwnd: u32, msg: u32, mp1: u32, mp2: u32) {
         && let Some(mq_arc) = wm.get_mq(hmq) {
             let mut mq = mq_arc.lock_or_recover();
             mq.messages.push_back(OS2Message {
-                hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0,
+                hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None,
             });
             mq.cond.notify_one();
     }

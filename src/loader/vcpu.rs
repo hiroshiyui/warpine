@@ -1320,10 +1320,11 @@ impl super::Loader {
                                 regs.rsp = frame.saved_rsp;
                                 match frame.kind {
                                     FrameKind::PmCallback => {
-                                        // Return the window-proc result as-is.
-                                        // _System is caller-cleanup; the guest caller
-                                        // will do `add esp, N` itself.
-                                        regs.rax = result as u64;
+                                        // Return the window-proc result as-is
+                                        // (a WE one's whole MRESULT, ADR-0188
+                                        // addendum 2). _System is caller-cleanup;
+                                        // the guest caller will do `add esp, N` itself.
+                                        if !self.is_we() { regs.rax = result as u64; }
                                     }
                                     FrameKind::WmCreate { h_frame } => {
                                         // WM_CREATE returned; pass the frame window handle
@@ -1685,7 +1686,7 @@ impl super::Loader {
                                     kind: FrameKind::PmCallback,
                                 });
                                 let top = regs.rsp;
-                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[hwnd, msg, mp1, mp2], CALLBACK_RET_TRAP);
+                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[u64::from(hwnd), u64::from(msg), mp1, mp2], CALLBACK_RET_TRAP);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -2072,18 +2073,21 @@ fn guest_data_below(loader: &super::Loader, top: u64, len: u64) -> u64 {
 /// System V call: below the red zone, the stack 16-byte aligned before an
 /// 8-byte return address, the arguments in RDI, RSI, RDX, RCX, R8 and R9
 /// (the vCPU's upper registers) and past six on the stack.
-fn set_up_guest_call(vcpu: &mut dyn VcpuBackend, loader: &super::Loader, regs: &mut super::vm_backend::GuestRegs,
-                     top: u64, target: u32, args: &[u32], trap: u32) {
+fn set_up_guest_call<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &super::Loader, regs: &mut super::vm_backend::GuestRegs,
+                     top: u64, target: u32, args: &[A], trap: u32) {
+    // A WE frame takes each argument whole (a message parameter past 32
+    // bits, ADR-0188 addendum 2); a 32-bit one its low half.
+    let args: Vec<u64> = args.iter().map(|&a| a.into()).collect();
     if loader.is_we() {
         let extra = args.len().saturating_sub(6) as u64;
         let sp = ((top - WE_RED_ZONE - 8 * extra) & !0xF) - 8;
         if let Some(at) = loader.we_lower(sp) {
             let _ = loader.guest_write::<u64>(at, u64::from(trap));
             for (i, a) in args.iter().skip(6).enumerate() {
-                let _ = loader.guest_write::<u64>(at + 8 * (1 + i as u32), u64::from(*a));
+                let _ = loader.guest_write::<u64>(at + 8 * (1 + i as u32), *a);
             }
         }
-        let arg = |i: usize| args.get(i).copied().map_or(0, u64::from);
+        let arg = |i: usize| args.get(i).copied().unwrap_or(0);
         (regs.rdi, regs.rsi, regs.rdx, regs.rcx) = (arg(0), arg(1), arg(2), arg(3));
         if args.len() > 4 && let Ok(mut upper) = vcpu.get_upper_regs() {
             (upper[0], upper[1]) = (arg(4), arg(5));
@@ -2094,7 +2098,7 @@ fn set_up_guest_call(vcpu: &mut dyn VcpuBackend, loader: &super::Loader, regs: &
         let sp = (top as u32).wrapping_sub(4 * (args.len() as u32 + 1));
         let _ = loader.guest_write::<u32>(sp, trap);
         for (i, a) in args.iter().enumerate() {
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(4 * (i as u32 + 1)), *a);
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(4 * (i as u32 + 1)), *a as u32);
         }
         regs.rsp = u64::from(sp);
     }
@@ -2469,7 +2473,7 @@ fn leave_dlg_loop_for_signal(
     });
     let mut regs = vcpu.get_regs().unwrap();
     let top = return_slot(loader, saved_rsp);
-    set_up_guest_call(vcpu, loader, &mut regs, top, CALLBACK_RET_TRAP, &[0; 4], CALLBACK_RET_TRAP);
+    set_up_guest_call(vcpu, loader, &mut regs, top, CALLBACK_RET_TRAP, &[0u32; 4], CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
 }
 
@@ -2532,7 +2536,8 @@ fn dispatch_dlg_message(
     // bytes for every message dispatched during the dialog.
     let mut regs = vcpu.get_regs().unwrap();
     let top = return_slot(loader, saved_rsp);
-    set_up_guest_call(vcpu, loader, &mut regs, top, wnd_proc, &[msg.hwnd, msg.msg, msg.mp1, msg.mp2], CALLBACK_RET_TRAP);
+    let [mp1, mp2] = msg.wide.unwrap_or([u64::from(msg.mp1), u64::from(msg.mp2)]);
+    set_up_guest_call(vcpu, loader, &mut regs, top, wnd_proc, &[u64::from(msg.hwnd), u64::from(msg.msg), mp1, mp2], CALLBACK_RET_TRAP);
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
@@ -2847,12 +2852,12 @@ mod we_frame_tests {
         let l = super::super::Loader::new_mock();
         let mut vcpu = MockVcpu::new();
         let mut regs = vcpu.get_regs().unwrap();
-        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1, 2, 3, 4], CALLBACK_RET_TRAP);
+        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1u32, 2, 3, 4], CALLBACK_RET_TRAP);
         assert_eq!((regs.rsp, regs.rip), (0x0003_0000 - 20, 0x0001_2340), "32-bit: [trap][4 arguments]");
         assert_eq!(l.guest_read::<u32>(0x0003_0000 - 20 + 16), Some(4));
         l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut regs = vcpu.get_regs().unwrap();
-        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1, 2, 3, 4], CALLBACK_RET_TRAP);
+        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1u32, 2, 3, 4], CALLBACK_RET_TRAP);
         assert!(regs.rsp + 8 <= 0x0003_0000 - WE_RED_ZONE && (regs.rsp + 8).is_multiple_of(16), "{:#x}", regs.rsp);
         assert_eq!(l.guest_read::<u64>(regs.rsp as u32), Some(u64::from(CALLBACK_RET_TRAP)));
         assert_eq!((regs.rdi, regs.rsi, regs.rdx, regs.rcx), (1, 2, 3, 4));
@@ -3196,7 +3201,7 @@ pub(super) mod tests {
             let mq = wm.get_mq(hmq).unwrap();
             for msg in [0x1000, 0x1001, 0x1002] {
                 mq.lock_or_recover().messages.push_back(
-                    OS2Message { hwnd: dlg, msg, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+                    OS2Message { hwnd: dlg, msg, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
             }
             (hmq, dlg)
         };
@@ -3231,7 +3236,7 @@ pub(super) mod tests {
             wm.register_class("Dlg".into(), 0x1234, 0);
             let dlg = wm.create_window("Dlg".into(), 0, hmq);
             wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
-                OS2Message { hwnd: dlg, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+                OS2Message { hwnd: dlg, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
             (hmq, dlg)
         };
         let mut vcpu = MockVcpu::new();
@@ -3250,7 +3255,7 @@ pub(super) mod tests {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let dlg2 = wm.create_window("Dlg".into(), 0, hmq);
             wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
-                OS2Message { hwnd: dlg2, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+                OS2Message { hwnd: dlg2, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
             dlg2
         };
         stack.clear();
@@ -3413,7 +3418,7 @@ pub(super) mod tests {
             let mq = wm.get_mq(hmq).unwrap();
             for msg in [0x1000, 0x1001] {
                 mq.lock_or_recover().messages.push_back(
-                    OS2Message { hwnd: dlg, msg, mp1: 7, mp2: 8, time: 0, x: 0, y: 0 });
+                    OS2Message { hwnd: dlg, msg, mp1: 7, mp2: 8, time: 0, x: 0, y: 0, wide: None });
             }
             (hmq, dlg)
         };
@@ -3453,7 +3458,7 @@ pub(super) mod tests {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             wm.get_window_mut(dlg).unwrap().message_box = true;
             wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
-                OS2Message { hwnd: dlg, msg: 0x1002, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+                OS2Message { hwnd: dlg, msg: 0x1002, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
         }
         assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp));
         let sp = vcpu.get_regs().unwrap().rsp as u32;

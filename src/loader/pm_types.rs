@@ -54,6 +54,11 @@ pub struct OS2Message {
     /// message was posted; stamped with `time`.
     pub x: i32,
     pub y: i32,
+    /// The whole message parameters a WE program posted to a window
+    /// procedure of its own, when one is past 32 bits (ADR-0188 addendum
+    /// 2); `mp1` / `mp2` then hold their low halves. None for every other
+    /// message.
+    pub wide: Option<[u64; 2]>,
 }
 
 #[allow(non_camel_case_types)]
@@ -1812,7 +1817,7 @@ impl WindowManager {
             let mut mq = mq_arc.lock_or_recover();
             mq.messages.push_back(OS2Message {
                 hwnd: target, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: data,
-                time: 0, x: 0, y: 0,
+                time: 0, x: 0, y: 0, wide: None,
             });
             mq.cond.notify_one();
         }
@@ -1911,7 +1916,7 @@ impl WindowManager {
             .any(|m| m.hwnd == hwnd && m.msg == WM_TIMER && m.mp1 == TID_CURSOR);
         if !pending {
             mq.messages.push_back(OS2Message {
-                hwnd, msg: WM_TIMER, mp1: TID_CURSOR, mp2: 0, time: 0, x: 0, y: 0,
+                hwnd, msg: WM_TIMER, mp1: TID_CURSOR, mp2: 0, time: 0, x: 0, y: 0, wide: None,
             });
             mq.cond.notify_one();
         }
@@ -1958,7 +1963,7 @@ impl WindowManager {
             .any(|m| m.hwnd == hwnd && m.msg == WM_TIMER && m.mp1 == TID_SCROLL);
         if !pending {
             mq.messages.push_back(OS2Message {
-                hwnd, msg: WM_TIMER, mp1: TID_SCROLL, mp2: 0, time: 0, x: 0, y: 0,
+                hwnd, msg: WM_TIMER, mp1: TID_SCROLL, mp2: 0, time: 0, x: 0, y: 0, wide: None,
             });
             mq.cond.notify_one();
         }

@@ -938,7 +938,7 @@ impl Loader {
             }
             // As F10: WM_SYSCOMMAND(SC_APPMENU) to the client.
             *msg = OS2Message { hwnd: client, msg: WM_SYSCOMMAND, mp1: SC_APPMENU,
-                                mp2: CMDSRC_ACCELERATOR, time: msg.time, x: 0, y: 0 };
+                                mp2: CMDSRC_ACCELERATOR, time: msg.time, x: 0, y: 0, wide: None };
             return true;
         }
         if !up {
@@ -1285,7 +1285,7 @@ mod tests {
         fn key(&self, vk: u32, up: bool) -> (u32, u32, u32) {
             let fs = KC_VIRTUALKEY | if up { KC_KEYUP } else { 0 };
             let mut m = OS2Message { hwnd: self.client, msg: WM_CHAR, mp1: fs, mp2: vk << WM_CHAR_VKEY_SHIFT,
-                                     time: 0, x: 0, y: 0 };
+                                     time: 0, x: 0, y: 0, wide: None };
             self.l.translate_queued_accelerator(&mut m);
             (m.hwnd, m.msg, m.mp1)
         }
@@ -1374,7 +1374,7 @@ mod tests {
         // MM_STARTMENUMODE with fShowSubmenu, then a click elsewhere leaves.
         f.l.dispatch_builtin_control(f.menu, MM_STARTMENUMODE, 1, 0);
         assert_eq!(f.mode(), Some(at(0, Some(0))));
-        let mut click = OS2Message { hwnd: f.client, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 };
+        let mut click = OS2Message { hwnd: f.client, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
         f.l.translate_queued_accelerator(&mut click);
         assert_eq!((click.msg, f.mode()), (WM_BUTTON1DOWN, None));
     }

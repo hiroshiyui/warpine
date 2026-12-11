@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(t.key_state(VK_NUMLOCK), KEY_STATE_TOGGLED);
         let ch = |vk: u32, up: bool| OS2Message {
             msg: WM_CHAR, mp1: KC_VIRTUALKEY | if up { KC_KEYUP } else { 0 },
-            mp2: vk << WM_CHAR_VKEY_SHIFT, hwnd: 0, time: 0, x: 0, y: 0,
+            mp2: vk << WM_CHAR_VKEY_SHIFT, hwnd: 0, time: 0, x: 0, y: 0, wide: None,
         };
         t.read_input(1, &ch(VK_SHIFT, false));
         t.read_input(2, &ch(VK_SHIFT, true));

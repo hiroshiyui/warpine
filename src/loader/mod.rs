@@ -366,8 +366,10 @@ pub(crate) enum ApiResult {
         wnd_proc: u32,
         hwnd: u32,
         msg: u32,
-        mp1: u32,
-        mp2: u32,
+        /// The message parameters, whole for a WE program's window
+        /// procedure (ADR-0188 addendum 2); a 32-bit one's take the low halves.
+        mp1: u64,
+        mp2: u64,
     },
     /// Dispatch WM_CREATE synchronously from WinCreateStdWindow.
     /// After the client window procedure returns, `h_frame` is placed in EAX
@@ -884,7 +886,7 @@ impl Loader {
             && let Some(mq_arc) = wm.get_mq(hmq) {
                 let mut mq = mq_arc.lock_or_recover();
                 mq.messages.push_back(OS2Message {
-                    hwnd, msg: WM_QUIT, mp1: 0, mp2: 0, time: 0, x: 0, y: 0,
+                    hwnd, msg: WM_QUIT, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None,
                 });
                 mq.cond.notify_one();
         }

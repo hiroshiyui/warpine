@@ -375,7 +375,7 @@ mod tests {
             let hwnd = wm.create_window("Trk".into(), 0, hmq);
             let mq = wm.get_mq(hmq).unwrap();
             for &(msg, mp1, mp2) in msgs {
-                mq.lock_or_recover().messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
+                mq.lock_or_recover().messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None });
             }
             hwnd
         };
@@ -475,7 +475,7 @@ mod tests {
             let wm = l.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq[&0];
             let (m, mp1, mp2) = key(VK_ESC);
-            wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(OS2Message { hwnd, msg: m, mp1, mp2, time: 0, x: 0, y: 0 });
+            wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(OS2Message { hwnd, msg: m, mp1, mp2, time: 0, x: 0, y: 0, wide: None });
         }
         assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 0);
         assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "ended");

@@ -404,10 +404,16 @@ impl super::Loader {
                     wm.get_window(hwnd).map(|w| w.pfn_wp).unwrap_or(0)
                 };
 
+                // A WE program's QMSG: its message parameters whole
+                // (ADR-0188 addendum 2).
+                let [wide1, wide2] = super::we_exec::qmsg_mparams([mp1, mp2]);
                 if pfn_wp != 0 {
                     debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
-                    return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1, mp2 };
+                    return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1: wide1, mp2: wide2 };
                 }
+                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(wide1), self.builtin_mparam(wide2)) else {
+                    return ApiResult::Normal(0);
+                };
                 // pfn_wp == 0: route to built-in control handler (WC_BUTTON, WC_STATIC, …)
                 // A queued WM_PAINT for a control (creation, focus change) is
                 // painted and presented; nothing else will present it.
@@ -420,28 +426,44 @@ impl super::Loader {
                 // WinPostMsg(hwnd, msg, mp1, mp2)
                 let hwnd = read_stack(4);
                 let msg = read_stack(8);
-                let mp1 = read_stack(12);
-                let mp2 = read_stack(16);
+                // A WE program's message parameters whole (ADR-0188 addendum 2).
+                let mp1 = super::we_exec::mparam(2, read_stack(12));
+                let mp2 = super::we_exec::mparam(3, read_stack(16));
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+                // A window of Warpine's own handling reads 32 bits: a
+                // pointer above 4 GB is lowered for it.
+                let builtin = hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.pfn_wp == 0);
+                let (mp1, mp2) = if builtin {
+                    let (Some(a), Some(b)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else { return ApiResult::Normal(0) };
+                    (u64::from(a), u64::from(b))
+                } else { (mp1, mp2) };
                 let wm = self.shared.window_mgr.lock_or_recover();
                 // NULLHANDLE posts to the calling thread's queue (PM
                 // Reference; code review 2026-12-03: it went to any queue).
                 let hmq = if hwnd == 0 { wm.thread_queue(vcpu_id) } else { wm.find_hmq_for_hwnd(hwnd) };
                 // FALSE when there is no queue to post to (e.g. destroyed)
                 // or it is full.
-                ApiResult::Normal(hmq.is_some_and(|hmq| wm.post_to_queue(hmq, hwnd, msg, mp1, mp2)) as u32)
+                ApiResult::Normal(hmq.is_some_and(|hmq| wm.post_wide_to_queue(hmq, hwnd, msg, mp1, mp2)) as u32)
             }
             920 => {
                 // WinSendMsg(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2):
                 // synchronous, after the send hooks (pm_message.rs).
-                self.win_send_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                let (mp1, mp2) = (super::we_exec::mparam(2, read_stack(12)), super::we_exec::mparam(3, read_stack(16)));
+                self.win_send_msg(vcpu_id, read_stack(4), read_stack(8), mp1, mp2)
             }
             902 => {
                 // WinPostQueueMsg(HMQ hmq, ULONG msg, MPARAM mp1, MPARAM mp2) -> BOOL
-                self.win_post_queue_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                self.win_post_queue_msg(vcpu_id, read_stack(4), read_stack(8), super::we_exec::mparam(2, read_stack(12)),
+                                        super::we_exec::mparam(3, read_stack(16)))
             }
             901 => {
                 // WinBroadcastMsg(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, ULONG rgf) -> BOOL
+                // Broadcasts reach other programs and run as call chains:
+                // no message parameter past 32 bits (ADR-0188 addendum 2).
+                if super::we_exec::is_wide(super::we_exec::mparam(2, read_stack(12)))
+                    || super::we_exec::is_wide(super::we_exec::mparam(3, read_stack(16))) {
+                    return ApiResult::Normal(0);
+                }
                 self.win_broadcast_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
                                        read_stack(16), read_stack(20))
             }
@@ -489,7 +511,13 @@ impl super::Loader {
             }
             911 => {
                 // WinDefWindowProc(hwnd, msg, mp1, mp2)
-                self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                // A WE program's parameter past 32 bits: a pointer, lowered
+                // (ADR-0188 addendum 2).
+                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
+                                              self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
+                    return ApiResult::Normal(0);
+                };
+                self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), mp1, mp2)
             }
             703 => {
                 // WinBeginPaint(HWND hwnd, HPS hps, PRECTL prclPaint) → HPS
@@ -756,7 +784,7 @@ impl super::Loader {
                                 if !waiting {
                                     mq.messages.push_back(OS2Message {
                                         hwnd, msg: WM_TIMER, mp1: id_timer, mp2: 0,
-                                        time: 0, x: 0, y: 0,
+                                        time: 0, x: 0, y: 0, wide: None,
                                     });
                                     mq.cond.notify_one();
                                 }
@@ -851,7 +879,11 @@ impl super::Loader {
             }
             910 => {
                 // WinDefDlgProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
-                self.def_dlg_proc(read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
+                                              self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
+                    return ApiResult::Normal(0);
+                };
+                self.def_dlg_proc(read_stack(4), read_stack(8), mp1, mp2)
             }
             729 => {
                 // WinDismissDlg(HWND hwndDlg, ULONG usResult)
@@ -1178,9 +1210,14 @@ impl super::Loader {
                 };
                 // No such item: as WinSendMsg(WinWindowFromID(...)) to NULLHANDLE.
                 if child_hwnd == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_HWND); }
+                // A WE program's message parameters whole (ADR-0188 addendum 2).
+                let (mp1, mp2) = (super::we_exec::mparam(3, mp1), super::we_exec::mparam(4, mp2));
                 if pfn_wp != 0 {
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
                 }
+                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else {
+                    return ApiResult::Normal(0);
+                };
                 self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2)
             }
             850 => {
@@ -2121,6 +2158,9 @@ impl super::Loader {
                     self.guest_write::<i32>(pqmsg.wrapping_add(20), msg.x);
                     self.guest_write::<i32>(pqmsg.wrapping_add(24), msg.y);
                     self.guest_write::<u32>(pqmsg.wrapping_add(28), 0);
+                    // Whole for the WE program that posted them (ADR-0188
+                    // addendum 2): the call boundary writes its 64-bit QMSG.
+                    if let Some(wide) = msg.wide { super::we_exec::note_qmsg_mparams(wide); }
                 }
                 Got::Message(msg.msg)
             }
@@ -2229,11 +2269,16 @@ impl super::Loader {
     /// = `p_create_params`), WM_PAINT, then the focus notification of the
     /// control given the focus (`EN_SETFOCUS`...) to its owner.
     pub(super) fn queue_dialog_start(&self, hwnd_dlg: u32, hmq: u32, focus: u32, p_create_params: u32) {
+        // A WE program's creation parameters above 4 GB were lowered at
+        // its call: its dialog procedure gets them as it gave them
+        // (ADR-0188 addendum 2).
+        let raised = self.we_raise(p_create_params);
+        let wide = super::we_exec::is_wide(raised).then_some([u64::from(focus), raised]);
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(mq_arc) = wm.get_mq(hmq) {
             let mut mq = mq_arc.lock_or_recover();
             mq.messages.push_back(OS2Message {
-                hwnd: hwnd_dlg, msg: WM_INITDLG, mp1: focus, mp2: p_create_params, time: 0, x: 0, y: 0,
+                hwnd: hwnd_dlg, msg: WM_INITDLG, mp1: focus, mp2: p_create_params, time: 0, x: 0, y: 0, wide,
             });
             mq.cond.notify_one();
         }
@@ -2477,7 +2522,7 @@ impl super::Loader {
                 wm.get_window(hwnd).map_or(0, |w| w.owner)
             };
             let ok = owner != 0 && owner != hwnd && self.shared.window_mgr.lock_or_recover().is_window(owner);
-            return if ok { self.win_send_msg(vcpu_id, owner, msg, mp1, mp2) } else { ApiResult::Normal(0) };
+            return if ok { self.win_send_msg(vcpu_id, owner, msg, mp1.into(), mp2.into()) } else { ApiResult::Normal(0) };
         }
         // Frame formatting messages of frame windows (pm_frame.rs).
         if let Some(r) = self.frame_default_message(hwnd, msg, mp1, mp2) {
@@ -2505,7 +2550,7 @@ impl super::Loader {
                     else { None }
                 };
                 if let Some(client) = client {
-                    return self.win_send_msg(vcpu_id, client, WM_CLOSE, mp1, mp2);
+                    return self.win_send_msg(vcpu_id, client, WM_CLOSE, mp1.into(), mp2.into());
                 }
                 self.post_wm_quit(hwnd);
             }

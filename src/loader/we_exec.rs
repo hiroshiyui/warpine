@@ -148,9 +148,10 @@ enum Member {
     Length { at64: u32, at32: u32 },
     /// The same as a `USHORT` (`VIOMODEINFO.cb`).
     Length16 { at64: u32, at32: u32 },
-    /// A 64-bit value carried as 32 bits (an `MPARAM`, ADR-0188): it must
-    /// fit, and comes back zero-extended.
-    Value64 { at64: u32, at32: u32 },
+    /// A message parameter (`MPARAM`, ADR-0188 addendum 2): the handler
+    /// gets its low half (and it whole through `qmsg_mparams`); it comes
+    /// back zero-extended, or whole as `note_qmsg_mparams` gives it.
+    Mparam { at64: u32, at32: u32 },
     /// A 64-bit value the call only writes (a window procedure
     /// `WinQueryClassInfo` gives, the `MPARAM`s `WinGetMsg` fills): not
     /// read, so whatever the program left there is never refused; it
@@ -166,7 +167,7 @@ impl Member {
             Member::Bytes { at64, at32, len } => (at64, at32, len, len),
             Member::Length { at64, at32 } => (at64, at32, 4, 4),
             Member::Length16 { at64, at32 } => (at64, at32, 2, 2),
-            Member::Value64 { at64, at32 } | Member::Out64 { at64, at32 } => (at64, at32, 8, 4),
+            Member::Mparam { at64, at32 } | Member::Out64 { at64, at32 } => (at64, at32, 8, 4),
         }
     }
 }
@@ -247,19 +248,14 @@ static VIOPHYSBUF: Layout = Layout { size64: 16, size32: 12, members: &[
 ] };
 
 /// `QMSG` (`os2/pm.h`): the window and message, `mp1` and `mp2` (64-bit
-/// `MPARAM`s carried as 32 bits, ADR-0188), the time, the pointer's
+/// `MPARAM`s, ADR-0188 and its addendum 2), the time, the pointer's
 /// position and a reserved word, laid out alike.
 static QMSG: Layout = Layout { size64: 40, size32: 32, members: &[
-    Member::Bytes { at64: 0, at32: 0, len: 8 }, Member::Value64 { at64: 8, at32: 8 }, Member::Value64 { at64: 16, at32: 12 },
+    Member::Bytes { at64: 0, at32: 0, len: 8 }, Member::Mparam { at64: 8, at32: 8 }, Member::Mparam { at64: 16, at32: 12 },
     Member::Bytes { at64: 24, at32: 16, len: 16 },
 ] };
-
-/// `QMSG` as `WinGetMsg` and `WinPeekMsg` fill it: the same, its
-/// `MPARAM`s only written (an uninitialized `QMSG` is never refused).
-static QMSG_OUT: Layout = Layout { size64: 40, size32: 32, members: &[
-    Member::Bytes { at64: 0, at32: 0, len: 8 }, Member::Out64 { at64: 8, at32: 8 }, Member::Out64 { at64: 16, at32: 12 },
-    Member::Bytes { at64: 24, at32: 16, len: 16 },
-] };
+/// Where a 64-bit `QMSG`'s `mp1` lies (`mp2` follows it).
+const QMSG_MP1_64: u32 = 8;
 
 /// `CLASSINFO` (`os2/pm.h`, 4-byte packed) as `WinQueryClassInfo` fills
 /// it: the class style, the window procedure (code, below 4 GB; written
@@ -273,7 +269,7 @@ static CLASSINFO: Layout = Layout { size64: 16, size32: 12, members: &[
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
                                        ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG),
-                                       ("QMSG", &QMSG_OUT), ("CLASSINFO", &CLASSINFO)];
+                                       ("CLASSINFO", &CLASSINFO)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -319,8 +315,8 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("VIOCALLS", "VioSetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: false, levels: None }]),
     ("VIOCALLS", "VioGetPhysBuf", &[StructArg { arg: 1, layout: &VIOPHYSBUF, count: None, back: true, levels: None }]),
     // PM's message queue (ADR-0188): QMSG with 64-bit MPARAMs.
-    ("PMWIN", "WinGetMsg", &[StructArg { arg: 1, layout: &QMSG_OUT, count: None, back: true, levels: None }]),
-    ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG_OUT, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinGetMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
     ("PMWIN", "WinDispatchMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: false, levels: None }]),
     ("PMWIN", "WinQueryClassInfo", &[StructArg { arg: 2, layout: &CLASSINFO, count: None, back: true, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
@@ -345,6 +341,54 @@ pub(crate) fn lower_address(pool: bool, va: u64) -> Option<u32> {
     if !pool { return None; }
     let gpa = va.checked_sub(WE_HIGH_BASE)?.checked_add(u64::from(WE_POOL_BASE))?;
     u32::try_from(gpa).ok().filter(|&g| g < WE_POOL_ALLOC_END)
+}
+
+/// The whole message parameters of the WE PM call this thread is making
+/// (ADR-0188 addendum 2). The PM handlers read their arguments as a
+/// 32-bit caller's stack slots; an `MPARAM` reaches them as its low half,
+/// and `mparam` gives it whole. Set only while the call's handler runs,
+/// which never runs guest code: a call into the program is an
+/// `ApiResult` the handler returns.
+#[derive(Clone, Copy, Default)]
+struct WideMparams {
+    /// Argument i whole, for the bits of `set`.
+    args: [u64; MAX_ARGS],
+    set: u16,
+    /// A `QMSG`'s `mp1` / `mp2` whole: the one `WinDispatchMsg` was given,
+    /// or the one `WinGetMsg` / `WinPeekMsg` wrote (`note_qmsg_mparams`).
+    qmsg: Option<[u64; 2]>,
+}
+
+thread_local! {
+    static WIDE_MPARAMS: std::cell::Cell<WideMparams> = std::cell::Cell::new(WideMparams::default());
+}
+
+/// Argument `k` of the PM call being made, a message parameter whose low
+/// half is `low`: whole when a WE program passed it, else `low`.
+pub(crate) fn mparam(k: usize, low: u32) -> u64 {
+    let w = WIDE_MPARAMS.with(|c| c.get());
+    if k < MAX_ARGS && w.set & (1 << k) != 0 && w.args[k] as u32 == low { w.args[k] } else { u64::from(low) }
+}
+
+/// The `QMSG` `WinDispatchMsg` was given, whose `mp1` / `mp2` read as
+/// `low`: its message parameters whole when a WE program gave it.
+pub(crate) fn qmsg_mparams(low: [u32; 2]) -> [u64; 2] {
+    match WIDE_MPARAMS.with(|c| c.get()).qmsg {
+        Some(w) if [w[0] as u32, w[1] as u32] == low => w,
+        _ => low.map(u64::from),
+    }
+}
+
+/// `WinGetMsg` / `WinPeekMsg` wrote a `QMSG` whose message parameters are
+/// `wide` whole (a message a WE program posted to itself): the call
+/// boundary writes them into the program's 64-bit `QMSG`.
+pub(crate) fn note_qmsg_mparams(wide: [u64; 2]) {
+    WIDE_MPARAMS.with(|c| c.set(WideMparams { qmsg: Some(wide), ..c.get() }));
+}
+
+/// Whether a message parameter is past 32 bits.
+pub(crate) fn is_wide(v: u64) -> bool {
+    v > u64::from(u32::MAX)
 }
 
 /// The PM calls whose result is a data pointer, raised to the window's
@@ -385,9 +429,8 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
                     let len32 = narrow_length(layout, u32::from(len64)) as u16;
                     to[at32 as usize..at32 as usize + 2].copy_from_slice(&len32.to_le_bytes());
                 }
-                Member::Value64 { at64, at32 } => {
-                    let v = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
-                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&u32::try_from(v).ok()?.to_le_bytes());
+                Member::Mparam { at64, at32 } => {
+                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&from[at64 as usize..at64 as usize + 4]);
                 }
                 Member::Out64 { .. } => {}
             }
@@ -405,7 +448,7 @@ fn widen_back(layout: &Layout, wide: &mut [u8], narrow32: &[u8]) {
                 Member::Bytes { at64, at32, len } => {
                     to[at64 as usize..(at64 + len) as usize].copy_from_slice(&from[at32 as usize..(at32 + len) as usize]);
                 }
-                Member::Value64 { at64, at32 } | Member::Out64 { at64, at32 } => {
+                Member::Mparam { at64, at32 } | Member::Out64 { at64, at32 } => {
                     let v = u32::from_le_bytes(from[at32 as usize..at32 as usize + 4].try_into().expect("4 bytes"));
                     to[at64 as usize..at64 as usize + 8].copy_from_slice(&u64::from(v).to_le_bytes());
                 }
@@ -460,8 +503,11 @@ pub(crate) struct WeCall {
     pub null_only: u16,
     pub pointer_outs: u16,
     /// 64-bit values that must fit in 32 bits, never lowered: window and
-    /// dialog procedures, message parameters (ADR-0188).
+    /// dialog procedures (ADR-0188).
     pub narrow_values: u16,
+    /// Message parameters (`MPARAM`): never lowered; the PM handlers take
+    /// them whole (`mparam`, ADR-0188 addendum 2).
+    pub mparams: u16,
 }
 
 use super::we_calls::WE_CALLS;
@@ -628,6 +674,15 @@ impl super::Loader {
     /// part) the pool's; None for any other.
     pub(crate) fn we_lower(&self, va: u64) -> Option<u32> {
         lower_address(self.shared.we_pool.load(Ordering::Acquire), va)
+    }
+
+    /// A message parameter for Warpine's own handling of a message (a
+    /// built-in control's, a frame's, `WinDefWindowProc`'s), which reads
+    /// 32 bits (ADR-0188 addendum 2): as it is when it fits; past 32 bits,
+    /// a pointer into the high-memory window, lowered (ADR-0187), as no
+    /// built-in message takes a wider integer; None for any other.
+    pub(crate) fn builtin_mparam(&self, v: u64) -> Option<u32> {
+        u32::try_from(v).ok().or_else(|| self.we_lower(v))
     }
 
     /// The other way: a pool address as the window's, any other as it is.
@@ -990,7 +1045,32 @@ impl super::Loader {
                             };
                             if module == "PMWIN" { self.pmwin_with(vcpu_id, relative, &slot) } else { self.pmgpi_with(vcpu_id, relative, &slot) }
                         };
+                        // Message parameters whole (ADR-0188 addendum 2):
+                        // the arguments, and a QMSG's that WinDispatchMsg
+                        // is given.
+                        let whole = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
+                        let mut wide = WideMparams::default();
+                        for k in 0..usize::from(call.args).min(MAX_ARGS) {
+                            if call.mparams & (1 << k) != 0 && let Some(v) = whole(k) {
+                                wide.args[k] = v;
+                                wide.set |= 1 << k;
+                            }
+                        }
+                        let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG))
+                            .and_then(|s| whole(s.arg)).filter(|&p| p != 0).and_then(|p| self.we_lower(p));
+                        if call.name == "WinDispatchMsg" && let Some(at) = qmsg_at {
+                            let mp = |off: u32| self.guest_read::<u64>(at + QMSG_MP1_64 + off).unwrap_or(0);
+                            wide.qmsg = Some([mp(0), mp(8)]);
+                        }
+                        WIDE_MPARAMS.with(|c| c.set(wide));
                         let result = if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) };
+                        // A QMSG written with whole message parameters (a
+                        // message the program posted itself past 32 bits).
+                        let written = WIDE_MPARAMS.with(|c| c.replace(WideMparams::default())).qmsg;
+                        if call.name != "WinDispatchMsg" && let (Some(at), Some([mp1, mp2])) = (qmsg_at, written) {
+                            let _ = self.guest_write::<u64>(at + QMSG_MP1_64, mp1);
+                            let _ = self.guest_write::<u64>(at + QMSG_MP1_64 + 8, mp2);
+                        }
                         // A pointer a call gives back (one WinSetWindowPtr
                         // kept, lowered then) in the window's terms.
                         match result {
@@ -1039,7 +1119,9 @@ impl super::Loader {
                 // whole, no longer NULL only.
                 let structs = struct_args(entry.module, entry.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                let args = narrow_values_fit(argc, call.narrow_values, registers, stack)
+                // A registry call takes no MPARAM whole (DrgSendTransferMsg):
+                // it must fit in 32 bits.
+                let args = narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack)
                     .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &|v| self.we_lower(v)));
                 match args {
                     Ok(args) => {
@@ -1302,10 +1384,11 @@ mod tests {
         assert_eq!((l.guest_read::<u16>(0x9000), l.guest_read::<u16>(0x9004)), (Some(5), Some(7)));
     }
 
-    /// `QMSG` (ADR-0188): its 64-bit `MPARAM`s carried as 32 bits, one
-    /// that does not fit refused, and given back zero-extended.
+    /// `QMSG` (ADR-0188 and its addendum 2): its 64-bit `MPARAM`s reach
+    /// the handler as their low halves (whole through `qmsg_mparams`), one
+    /// past 32 bits too, and come back zero-extended.
     #[test]
-    fn a_qmsg_carries_its_mparams_as_32_bits() {
+    fn a_qmsg_carries_its_mparams_low_halves_to_the_handler() {
         let mut wide = vec![0u8; 40];
         wide[..4].copy_from_slice(&0x8001u32.to_le_bytes());
         wide[4..8].copy_from_slice(&0x1001u32.to_le_bytes());
@@ -1323,21 +1406,20 @@ mod tests {
         let mut too_wide = wide.clone();
         too_wide[8..16].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
         let read = |_: u32, len: usize| Some(too_wide[..len].to_vec());
-        assert!(narrow(&read, &low, &QMSG, 0, 1).is_none(), "an MPARAM past 32 bits");
+        let low32 = narrow(&read, &low, &QMSG, 0, 1).expect("an MPARAM past 32 bits is not refused");
+        assert_eq!(&low32[8..12], &[0; 4], "its low half");
         assert!(narrow_values_fit(4, 0b1100, [1, 2, 3, 1 << 32, 0, 0], |_| None).is_err());
         assert!(narrow_values_fit(4, 0b1100, [1, 2, 3, 4, 0, 0], |_| None).is_ok());
     }
 
-    /// What a call only writes (`WinGetMsg`'s `QMSG`, `WinQueryClassInfo`'s
-    /// `CLASSINFO`) is never read: whatever the program left there is not
-    /// refused, and the call's values come back zero-extended.
+    /// What a call only writes (`WinQueryClassInfo`'s `CLASSINFO`) is never
+    /// read, nor is a `QMSG`'s `MPARAM` refused: whatever the program left
+    /// there is not refused, and the call's values come back zero-extended.
     #[test]
     fn a_structure_a_call_only_fills_is_not_refused_for_its_garbage() {
         let garbage = [0xA5u8; 40];
         let read = |_: u32, len: usize| Some(garbage[..len].to_vec());
-        assert!(narrow(&read, &low, &QMSG, 0, 1).is_none(), "an MPARAM read in must fit");
-        let in32 = narrow(&read, &low, &QMSG_OUT, 0, 1).expect("an MPARAM written only");
-        assert_eq!(&in32[8..16], &[0; 8], "not read: zero for the handler");
+        assert!(narrow(&read, &low, &QMSG, 0, 1).is_some(), "garbage MPARAMs are not refused");
         let class = narrow(&read, &low, &CLASSINFO, 0, 1).expect("CLASSINFO");
         assert_eq!(class.len(), 12);
         let mut filled = vec![0u8; 12];
@@ -1350,6 +1432,25 @@ mod tests {
         assert_eq!(&wide[4..12], &0x0001_2340u64.to_le_bytes(), "the window procedure zero-extended");
         assert_eq!(&wide[12..16], &8u32.to_le_bytes());
         assert!(POINTER_RESULTS.contains(&"WinQueryWindowPtr"));
+    }
+
+    /// Whole message parameters (ADR-0188 addendum 2) reach the PM
+    /// handlers only for the arguments the WE call passed them in, and
+    /// only while their low halves are the ones the handler read.
+    #[test]
+    fn whole_mparams_reach_the_pm_handlers_of_the_call_that_passed_them() {
+        assert_eq!(mparam(2, 5), 5, "none set: a 32-bit caller's");
+        let mut w = WideMparams { set: 0b100, qmsg: Some([0x1_0000_0001, 2]), ..WideMparams::default() };
+        w.args[2] = 0x1_0000_0005;
+        WIDE_MPARAMS.with(|c| c.set(w));
+        assert_eq!(mparam(2, 5), 0x1_0000_0005);
+        assert_eq!(mparam(2, 6), 6, "another low half: not this argument");
+        assert_eq!(mparam(3, 7), 7, "an argument not set");
+        assert_eq!(qmsg_mparams([1, 2]), [0x1_0000_0001, 2]);
+        assert_eq!(qmsg_mparams([9, 2]), [9, 2]);
+        WIDE_MPARAMS.with(|c| c.set(WideMparams::default()));
+        assert_eq!(qmsg_mparams([1, 2]), [1, 2]);
+        assert!(is_wide(1 << 32) && !is_wide(u64::from(u32::MAX)));
     }
 
     /// The high-memory window (ADR-0187): without a pool only addresses
@@ -1663,7 +1764,7 @@ mod tests {
                     Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
                     Member::Length { at64, .. } => !pointer && at == at64 && len == 4,
                     Member::Length16 { at64, .. } => !pointer && at == at64 && len == 2,
-                    Member::Value64 { at64, .. } | Member::Out64 { at64, .. } => !pointer && at == at64 && len == 8,
+                    Member::Mparam { at64, .. } | Member::Out64 { at64, .. } => !pointer && at == at64 && len == 8,
                 });
                 assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
             }

@@ -487,7 +487,7 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().get_window_mut(child).unwrap().owner = client;
         match loader.def_window_proc(0, child, WM_CHAR, KC_CHAR, u32::from(b'q')) {
             ApiResult::Callback { wnd_proc, hwnd, msg, mp2, .. } => {
-                assert_eq!((wnd_proc, hwnd, msg, mp2), (0x1234, client, WM_CHAR, u32::from(b'q')));
+                assert_eq!((wnd_proc, hwnd, msg, mp2), (0x1234, client, WM_CHAR, u64::from(b'q')));
             }
             other => panic!("{other:?}"),
         }
