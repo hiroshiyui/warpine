@@ -1558,11 +1558,27 @@ impl super::Loader {
                         interrupt::begin_call(tid, signals_ok);
                         // A WE program's call: System V arguments, its own
                         // return (ADR-0180).
-                        if self.is_we() {
+                        let we_result = if self.is_we() {
                             let end = self.we_api_call(&mut *vcpu, vcpu_id, ordinal);
                             interrupt::end_call();
                             match end {
-                                super::we_exec::WeCallEnd::Continue => continue,
+                                super::we_exec::WeCallEnd::Continue => {
+                                    // Owner drawing the call queued runs before
+                                    // its result reaches the program
+                                    // (pm_owner.rs, ADR-0188).
+                                    if let Some(hmq) = self.begin_owner_chain_for_thread(vcpu_id) {
+                                        let regs = vcpu.get_regs().unwrap();
+                                        let chain = Box::new(super::pm_owner::OwnerChain {
+                                            hmq, then: super::pm_owner::OwnerThen::Return(regs.rax as u32),
+                                        });
+                                        continue_owner_draw(&mut *vcpu, self, &mut callback_stack, chain, regs.rip, regs.rsp);
+                                    }
+                                    continue;
+                                }
+                                // The calls into the program a PM call makes:
+                                // as for a 32-bit program, below, with WE's
+                                // frames (ADR-0188).
+                                super::we_exec::WeCallEnd::Result(r) => Some(r),
                                 super::we_exec::WeCallEnd::End(end) => return end,
                                 // As for a 32-bit program: thread 1 runs
                                 // the exit list (exitlist.rs).
@@ -1592,25 +1608,30 @@ impl super::Loader {
                                     }
                                 }
                             }
-                        }
-                        // A call a registered 16-bit subsystem replaces goes
-                        // to its routine; the registration calls themselves
-                        // (ne_register16.rs, ADR-0137 addendum).
-                        if self.route32(&mut *vcpu, ordinal) {
-                            interrupt::end_call();
-                            continue;
-                        }
-                        let api_result = match self.register_call32(&*vcpu, ordinal) {
-                            Some(rc) => ApiResult::Normal(rc),
-                            None => self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal),
+                        } else {
+                            None
                         };
-                        if interrupt::end_call() && matches!(api_result, ApiResult::Normal(_)) {
-                            // Interrupted, to be made again: the guest stays at
-                            // the thunk with the call's stack; the top of the
-                            // loop delivers the signal (or ends the thread).
-                            debug!("  [VCPU {}] call {} interrupted; it is made again", vcpu_id, ordinal);
-                            continue;
-                        }
+                        let api_result = if let Some(r) = we_result { r } else {
+                            // A call a registered 16-bit subsystem replaces goes
+                            // to its routine; the registration calls themselves
+                            // (ne_register16.rs, ADR-0137 addendum).
+                            if self.route32(&mut *vcpu, ordinal) {
+                                interrupt::end_call();
+                                continue;
+                            }
+                            let api_result = match self.register_call32(&*vcpu, ordinal) {
+                                Some(rc) => ApiResult::Normal(rc),
+                                None => self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal),
+                            };
+                            if interrupt::end_call() && matches!(api_result, ApiResult::Normal(_)) {
+                                // Interrupted, to be made again: the guest stays at
+                                // the thunk with the call's stack; the top of the
+                                // loop delivers the signal (or ends the thread).
+                                debug!("  [VCPU {}] call {} interrupted; it is made again", vcpu_id, ordinal);
+                                continue;
+                            }
+                            api_result
+                        };
                         match api_result {
                             ApiResult::ExitThread(rc) => return ThreadEnd::Thread(rc),
                             ApiResult::ExitProcess(rc) => {
@@ -1655,24 +1676,16 @@ impl super::Loader {
                             }
                             ApiResult::Callback { wnd_proc, hwnd, msg, mp1, mp2 } => {
                                 let mut regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
                                 // Save current state; saved_rsp is past the return address.
                                 // The caller will clean up its own args (_System is caller-cleanup).
+                                let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(&mut callback_stack, CallbackFrame {
-                                    saved_rip: return_addr as u64,
-                                    saved_rsp: regs.rsp + 4,
+                                    saved_rip: return_addr,
+                                    saved_rsp,
                                     kind: FrameKind::PmCallback,
                                 });
-                                // Set up guest stack for callback: push ret addr + 4 args = 20 bytes
-                                regs.rsp -= 20;
-                                let sp = regs.rsp as u32;
-                                let _ = self.guest_write::<u32>(sp, CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hwnd);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), msg);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(12), mp1);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(16), mp2);
-                                regs.rip = wnd_proc as u64;
+                                let top = regs.rsp;
+                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[hwnd, msg, mp1, mp2], CALLBACK_RET_TRAP);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1680,25 +1693,20 @@ impl super::Loader {
                                 // Send WM_MINMAXFRAME (mp1 = PSWP) to the client;
                                 // FrameKind::MinMaxFrame finishes the change.
                                 let mut regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
+                                let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(&mut callback_stack, CallbackFrame {
-                                    saved_rip: return_addr as u64,
-                                    saved_rsp: regs.rsp + 4,
+                                    saved_rip: return_addr,
+                                    saved_rsp,
                                     kind: FrameKind::MinMaxFrame { frame, op, target, ret },
                                 });
                                 // The SWP lies just below the caller's stack, above
                                 // the callback's return address and arguments.
-                                regs.rsp -= 20 + pm_minmax::SWP_STRUCT_SIZE as u64;
-                                let sp = regs.rsp as u32;
-                                let pswp = sp + 20;
+                                let pswp = guest_data_below(self, regs.rsp, pm_minmax::SWP_STRUCT_SIZE as u64) as u32;
                                 for (i, v) in pm_minmax::minmax_swp(frame, op, target).into_iter().enumerate() {
                                     let _ = self.guest_write::<u32>(pswp.wrapping_add((i as u32).wrapping_mul(4)), v);
                                 }
-                                for (o, v) in [(0, CALLBACK_RET_TRAP), (4, client), (8, WM_MINMAXFRAME), (12, pswp), (16, 0)] {
-                                    let _ = self.guest_write::<u32>(sp.wrapping_add(o), v);
-                                }
-                                regs.rip = wnd_proc as u64;
+                                set_up_guest_call(&mut *vcpu, self, &mut regs, u64::from(pswp), wnd_proc,
+                                                  &[client, WM_MINMAXFRAME, pswp, 0], CALLBACK_RET_TRAP);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1707,30 +1715,22 @@ impl super::Loader {
                                 // returns CALLBACK_RET_TRAP, FrameKind::WmCreate writes
                                 // h_frame into EAX as WinCreateStdWindow's return value.
                                 let mut regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
+                                let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(&mut callback_stack, CallbackFrame {
-                                    saved_rip: return_addr as u64,
-                                    saved_rsp: regs.rsp + 4,
+                                    saved_rip: return_addr,
+                                    saved_rsp,
                                     kind: FrameKind::WmCreate { h_frame },
                                 });
-                                regs.rsp -= 20;
-                                let sp = regs.rsp as u32;
-                                let _ = self.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hwnd);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), WM_CREATE);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(12), 0); // mp1 (CREATESTRUCT*)
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(16), 0); // mp2 (CTLDATA*)
-                                regs.rip = wnd_proc as u64;
+                                // mp1 (CREATESTRUCT*) and mp2 (CTLDATA*) are NULL.
+                                let top = regs.rsp;
+                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[hwnd, WM_CREATE, 0, 0], CALLBACK_RET_TRAP);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
                             ApiResult::DlgRunLoop { dlg_proc, hwnd_dlg, hmq } => {
                                 let regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
-                                let saved_rip = return_addr as u64;
-                                let saved_rsp = regs.rsp + 4; // past return addr; caller cleans args
+                                // Past the return address; the caller cleans its arguments.
+                                let (saved_rip, saved_rsp) = caller_return(self, regs.rsp);
                                 // Restore regs so setup_dlg_dispatch sees a clean state.
                                 vcpu.set_regs(&regs).unwrap();
                                 // Too deep for the dialog procedure to be called:
@@ -1755,21 +1755,19 @@ impl super::Loader {
                             }
                             ApiResult::DestroyWindows { chain, hwnd, wnd_proc } => {
                                 let regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
+                                let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 continue_destroy(
                                     &mut *vcpu, self, &mut callback_stack,
                                     chain, Some((hwnd, wnd_proc)),
-                                    return_addr as u64, regs.rsp + 4,
+                                    return_addr, saved_rsp,
                                 );
                             }
                             ApiResult::CallChain(chain) => {
                                 let regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
+                                let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 continue_call_chain(
                                     &mut *vcpu, self, &mut callback_stack,
-                                    chain, return_addr as u64, regs.rsp + 4,
+                                    chain, return_addr, saved_rsp,
                                 );
                             }
                             ApiResult::ExceptionDispatch { .. } => {
@@ -2038,6 +2036,71 @@ fn skip_guest_call_unless(made: bool, regs: &mut super::vm_backend::GuestRegs, t
     }
 }
 
+/// The red zone below a WE program's stack pointer (System V AMD64 psABI):
+/// Warpine builds nothing there.
+const WE_RED_ZONE: u64 = 128;
+
+/// Where a call into Warpine at stack pointer `rsp` returns, and the
+/// caller's stack pointer after the return: a 32-bit caller's 4-byte return
+/// address, a WE caller's 8-byte one (ADR-0188).
+pub(crate) fn caller_return(loader: &super::Loader, rsp: u64) -> (u64, u64) {
+    if loader.is_we() {
+        let ret = loader.we_lower(rsp).and_then(|at| loader.guest_read::<u64>(at)).unwrap_or(0);
+        (ret, rsp + 8)
+    } else {
+        (u64::from(loader.guest_read::<u32>(rsp as u32).unwrap_or(0)), rsp + 4)
+    }
+}
+
+/// The top of the frames built for calls a call into Warpine makes before
+/// it returns (`saved_rsp` past its return address): its return
+/// address's slot, 4 bytes below for a 32-bit caller, 8 for a WE one.
+fn return_slot(loader: &super::Loader, saved_rsp: u64) -> u64 {
+    saved_rsp - if loader.is_we() { 8 } else { 4 }
+}
+
+/// The place for `len` bytes of data a guest call gets a pointer to, just
+/// below `top` (the stack the call must leave alone): there for a 32-bit
+/// program, below the red zone and 16-byte aligned for a WE one.
+fn guest_data_below(loader: &super::Loader, top: u64, len: u64) -> u64 {
+    if loader.is_we() { (top - WE_RED_ZONE - len) & !0xF } else { top - len }
+}
+
+/// Set up in `regs` a guest call of `target(args)` returning to `trap`,
+/// its frame just below `top`: for a 32-bit procedure (`_System`) the
+/// return address and the arguments there; for a WE one (ADR-0188) a
+/// System V call: below the red zone, the stack 16-byte aligned before an
+/// 8-byte return address, the arguments in RDI, RSI, RDX, RCX, R8 and R9
+/// (the vCPU's upper registers) and past six on the stack.
+fn set_up_guest_call(vcpu: &mut dyn VcpuBackend, loader: &super::Loader, regs: &mut super::vm_backend::GuestRegs,
+                     top: u64, target: u32, args: &[u32], trap: u32) {
+    if loader.is_we() {
+        let extra = args.len().saturating_sub(6) as u64;
+        let sp = ((top - WE_RED_ZONE - 8 * extra) & !0xF) - 8;
+        if let Some(at) = loader.we_lower(sp) {
+            let _ = loader.guest_write::<u64>(at, u64::from(trap));
+            for (i, a) in args.iter().skip(6).enumerate() {
+                let _ = loader.guest_write::<u64>(at + 8 * (1 + i as u32), u64::from(*a));
+            }
+        }
+        let arg = |i: usize| args.get(i).copied().map_or(0, u64::from);
+        (regs.rdi, regs.rsi, regs.rdx, regs.rcx) = (arg(0), arg(1), arg(2), arg(3));
+        if args.len() > 4 && let Ok(mut upper) = vcpu.get_upper_regs() {
+            (upper[0], upper[1]) = (arg(4), arg(5));
+            let _ = vcpu.set_upper_regs(&upper);
+        }
+        regs.rsp = sp;
+    } else {
+        let sp = (top as u32).wrapping_sub(4 * (args.len() as u32 + 1));
+        let _ = loader.guest_write::<u32>(sp, trap);
+        for (i, a) in args.iter().enumerate() {
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(4 * (i as u32 + 1)), *a);
+        }
+        regs.rsp = u64::from(sp);
+    }
+    regs.rip = u64::from(target);
+}
+
 /// A created thread's host thread, waiting for its vCPU
 /// (`Loader::spawn_guest_thread`).
 pub(crate) struct ThreadLaunch(std::sync::mpsc::SyncSender<Box<dyn VcpuBackend>>);
@@ -2206,7 +2269,9 @@ fn drop_abandoned_handler_frames(loader: &super::Loader, callback_stack: &mut Ve
 /// The function sets `*dispatched = false` when returning to caller, and
 /// `true` when dispatching a message.  Caller should `continue` iff `true`.
 /// Bytes of a window-procedure call frame on the guest stack: the return
-/// address and the four arguments (hwnd, msg, mp1, mp2).
+/// address and the four arguments (hwnd, msg, mp1, mp2); a 32-bit one's
+/// (`set_up_guest_call` builds it).
+#[cfg(test)]
 const DLG_CALL_FRAME_BYTES: u64 = 20;
 
 /// The lowest guest stack pointer below which the host builds frames: more
@@ -2403,9 +2468,8 @@ fn leave_dlg_loop_for_signal(
         kind: FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq },
     });
     let mut regs = vcpu.get_regs().unwrap();
-    regs.rsp = saved_rsp - 4 - DLG_CALL_FRAME_BYTES;
-    let _ = loader.guest_write::<u32>(regs.rsp as u32, CALLBACK_RET_TRAP);
-    regs.rip = CALLBACK_RET_TRAP as u64;
+    let top = return_slot(loader, saved_rsp);
+    set_up_guest_call(vcpu, loader, &mut regs, top, CALLBACK_RET_TRAP, &[0; 4], CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
 }
 
@@ -2467,14 +2531,8 @@ fn dispatch_dlg_message(
     // the next call from the current rsp would sink the stack by 16
     // bytes for every message dispatched during the dialog.
     let mut regs = vcpu.get_regs().unwrap();
-    regs.rsp = saved_rsp - 4 - DLG_CALL_FRAME_BYTES;
-    let sp = regs.rsp as u32;
-    let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-    let _ = loader.guest_write::<u32>(sp.wrapping_add(4), msg.hwnd);
-    let _ = loader.guest_write::<u32>(sp.wrapping_add(8), msg.msg);
-    let _ = loader.guest_write::<u32>(sp.wrapping_add(12), msg.mp1);
-    let _ = loader.guest_write::<u32>(sp.wrapping_add(16), msg.mp2);
-    regs.rip = wnd_proc as u64;
+    let top = return_slot(loader, saved_rsp);
+    set_up_guest_call(vcpu, loader, &mut regs, top, wnd_proc, &[msg.hwnd, msg.msg, msg.mp1, msg.mp2], CALLBACK_RET_TRAP);
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
@@ -2555,15 +2613,8 @@ fn continue_destroy(
                 saved_rsp,
                 kind: FrameKind::DestroyWindows { chain },
             });
-            // _System window procedure: return address + 4 arguments.
-            regs.rsp = saved_rsp - 20;
-            let sp = regs.rsp as u32;
-            let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(4), hwnd);
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(8), WM_DESTROY);
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(12), 0);
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(16), 0);
-            regs.rip = wnd_proc as u64;
+            // The window procedure: its return address and 4 arguments.
+            set_up_guest_call(vcpu, loader, &mut regs, saved_rsp, wnd_proc, &[hwnd, WM_DESTROY, 0, 0], CALLBACK_RET_TRAP);
             skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
         }
         None => {
@@ -2617,7 +2668,7 @@ fn continue_owner_draw(
                 // Room for the structure (more than the usual block for a
                 // WM_FORMATFRAME's SWP array), 16-byte aligned.
                 let room = (block.len() as u32 * 4).next_multiple_of(16).clamp(OWNER_BLOCK_BYTES, MAX_OWNER_BLOCK_BYTES);
-                let block_at = (saved_rsp - 4) as u32 - room;
+                let block_at = guest_data_below(loader, return_slot(loader, saved_rsp), u64::from(room)) as u32;
                 let block_len = block.len().min((room / 4) as usize) as u32;
                 for (i, w) in block.iter().take(block_len as usize).enumerate() {
                     let _ = loader.guest_write::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
@@ -2644,12 +2695,7 @@ fn continue_owner_draw(
                     kind: FrameKind::OwnerDraw { chain, call, hps, block_at, block_len },
                 });
                 let mut regs = vcpu.get_regs().unwrap();
-                regs.rsp = (block_at - 20) as u64;
-                let sp = regs.rsp as u32;
-                for (o, v) in [(0, CALLBACK_RET_TRAP), (4, owner), (8, msg), (12, mp1), (16, mp2)] {
-                    let _ = loader.guest_write::<u32>(sp.wrapping_add(o), v);
-                }
-                regs.rip = wnd_proc as u64;
+                set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), wnd_proc, &[owner, msg, mp1, mp2], CALLBACK_RET_TRAP);
                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
                 return;
@@ -2693,11 +2739,15 @@ fn continue_call_chain(
                 // rather than ending the process (security audit
                 // 2026-11-25; somDispatch can dispatch itself, each level
                 // a host frame).
-                let frame = (saved_rsp as u32).checked_sub(4 + CHAIN_BLOCK_BYTES).and_then(|block_at| {
-                    let sp = block_at.checked_sub(4 * (args.len() as u32 + 1))?;
-                    loader.guest_slice_mut(sp, (block_at + CHAIN_BLOCK_BYTES - sp) as usize).map(|_| (block_at, sp))
+                // A WE call's frame lies below the red zone (ADR-0188): the
+                // room checked reaches that far.
+                let below = if loader.is_we() { WE_RED_ZONE + 16 + 8 * args.len() as u64 } else { 4 * (args.len() as u64 + 1) };
+                let frame = return_slot(loader, saved_rsp).checked_sub(u64::from(CHAIN_BLOCK_BYTES)).and_then(|top| {
+                    let block_at = u32::try_from(guest_data_below(loader, top + u64::from(CHAIN_BLOCK_BYTES), u64::from(CHAIN_BLOCK_BYTES))).ok()?;
+                    let sp = u32::try_from(u64::from(block_at).checked_sub(below)?).ok()?;
+                    loader.guest_slice_mut(sp, (block_at + CHAIN_BLOCK_BYTES - sp) as usize).map(|_| block_at)
                 });
-                let Some((block_at, sp)) = frame.filter(|_| frames_allow_a_call(callback_stack)) else {
+                let Some(block_at) = frame.filter(|_| frames_allow_a_call(callback_stack)) else {
                     warn!("call chain: a call to {proc_addr:#x} skipped (nested {} deep, or no room for its frame below {saved_rsp:#x})",
                           callback_stack.len());
                     chain.returned(0, false);
@@ -2717,12 +2767,7 @@ fn continue_call_chain(
                     kind: FrameKind::CallChain { chain, stops: stop_on_true },
                 });
                 let mut regs = vcpu.get_regs().unwrap();
-                let _ = loader.guest_write::<u32>(sp, CALLBACK_RET_TRAP);
-                for (i, a) in args.iter().enumerate() {
-                    let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32 + 1).wrapping_mul(4)), *a);
-                }
-                regs.rsp = sp as u64;
-                regs.rip = proc_addr as u64;
+                set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), proc_addr, &args, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
                 return;
             }
@@ -2737,19 +2782,35 @@ fn continue_call_chain(
         }
         ChainEnd::Rerun(ordinal) => {
             // Back at the API thunk with the return address on top of the
-            // stack: the call is made again.
+            // stack: the call is made again. A WE caller's arguments were
+            // in registers, which the calls changed: they are put back
+            // (ADR-0188).
             regs.rip = MAGIC_API_BASE + (PMWIN_BASE + ordinal) as u64;
-            regs.rsp = saved_rsp - 4;
+            regs.rsp = return_slot(loader, saved_rsp);
+            if let Some(a) = chain.we_args {
+                (regs.rdi, regs.rsi, regs.rdx, regs.rcx) = (a[0], a[1], a[2], a[3]);
+                if let Ok(mut upper) = vcpu.get_upper_regs() {
+                    (upper[0], upper[1]) = (a[4], a[5]);
+                    let _ = vcpu.set_upper_regs(&upper);
+                }
+            }
         }
         ChainEnd::Exit(result) => {
             // Into DosExit(EXIT_PROCESS, result), as if the program had
             // called it from where the chain began.
-            let sp = saved_rsp as u32 - 12;
-            for (i, v) in [saved_rip as u32, super::threads::EXIT_PROCESS, result].into_iter().enumerate() {
-                let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
+            if loader.is_we() {
+                let sp = saved_rsp - 8;
+                if let Some(at) = loader.we_lower(sp) { let _ = loader.guest_write::<u64>(at, saved_rip); }
+                (regs.rdi, regs.rsi) = (u64::from(super::threads::EXIT_PROCESS), u64::from(result));
+                regs.rsp = sp;
+            } else {
+                let sp = saved_rsp as u32 - 12;
+                for (i, v) in [saved_rip as u32, super::threads::EXIT_PROCESS, result].into_iter().enumerate() {
+                    let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
+                }
+                regs.rsp = sp as u64;
             }
             regs.rip = MAGIC_API_BASE + super::pm_hook::ORD_DOS_EXIT as u64;
-            regs.rsp = sp as u64;
         }
         ChainEnd::Next(next) => {
             // One more round of calls (a container sort's next comparison).
@@ -2770,6 +2831,34 @@ fn continue_call_chain(
         }
     }
     vcpu.set_regs(&regs).unwrap();
+}
+
+#[cfg(test)]
+mod we_frame_tests {
+    use super::*;
+
+    /// A WE window procedure's call (ADR-0188): below the red zone, the
+    /// stack 16-byte aligned before an 8-byte return address, the four
+    /// arguments in RDI, RSI, RDX, RCX; a 32-bit one's `_System` frame
+    /// as before; a WE caller's 8-byte return address read whole.
+    #[test]
+    fn a_we_window_procedure_gets_a_system_v_call() {
+        use super::super::vm_backend::mock::MockVcpu;
+        let l = super::super::Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        let mut regs = vcpu.get_regs().unwrap();
+        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1, 2, 3, 4], CALLBACK_RET_TRAP);
+        assert_eq!((regs.rsp, regs.rip), (0x0003_0000 - 20, 0x0001_2340), "32-bit: [trap][4 arguments]");
+        assert_eq!(l.guest_read::<u32>(0x0003_0000 - 20 + 16), Some(4));
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut regs = vcpu.get_regs().unwrap();
+        set_up_guest_call(&mut vcpu, &l, &mut regs, 0x0003_0000, 0x0001_2340, &[1, 2, 3, 4], CALLBACK_RET_TRAP);
+        assert!(regs.rsp + 8 <= 0x0003_0000 - WE_RED_ZONE && (regs.rsp + 8).is_multiple_of(16), "{:#x}", regs.rsp);
+        assert_eq!(l.guest_read::<u64>(regs.rsp as u32), Some(u64::from(CALLBACK_RET_TRAP)));
+        assert_eq!((regs.rdi, regs.rsi, regs.rdx, regs.rcx), (1, 2, 3, 4));
+        l.guest_write::<u64>(0x0004_0000, 0x0001_5555).unwrap();
+        assert_eq!(caller_return(&l, 0x0004_0000), (0x0001_5555, 0x0004_0008));
+    }
 }
 
 #[cfg(test)]

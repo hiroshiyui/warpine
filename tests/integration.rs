@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_hello", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_hello", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3224,8 +3224,9 @@ fn test_we_hello_from_gcc_and_clang() {
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
-/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (PMWIN's,
-/// whose handlers read the stack) returns ERROR_INVALID_FUNCTION, and a
+/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (a hook's,
+/// with a callback other than a window procedure) returns
+/// ERROR_INVALID_FUNCTION, and a
 /// fault ends the
 /// program as a trap, its report naming the page fault
 /// (ADR-0180 addendum): built from a small source here.
@@ -3238,12 +3239,12 @@ fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
 typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
-ULONG WinInitialize(ULONG options);
+ULONG WinSetHook(ULONG hab, ULONG hmq, ULONG type, void *proc, ULONG hmod);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    say(WinInitialize(0) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
+    say(WinSetHook(0, 0, 0, 0, 0) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;
     say("FAIL after the fault\n");
@@ -3496,6 +3497,29 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
         let exe = dir.path().join("we_vio_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
         assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 09/09"), "{compiler}:\n{out}");
+        assert_eq!(code, 0, "{compiler}:\n{out}");
+    }
+}
+
+/// we_pm_test (ADR-0188): a WE PM program whose window procedure is 64-bit
+/// code called back with System V arguments: WM_CREATE, WinSendMsg's
+/// MPARAMs and MRESULT, a posted message, WM_PAINT with GPI, the message
+/// loop with the 64-bit QMSG, WM_DESTROY. GCC and clang.
+#[test]
+fn we_pm_program_from_gcc_and_clang() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_pm_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_pm_test.exe");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 08/08"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

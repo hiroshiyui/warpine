@@ -447,6 +447,9 @@ pub(crate) struct CallChain {
     /// (`WinInSendMsg`).
     pub inter_thread_send: bool,
     pub then: ChainThen,
+    /// A WE caller's argument registers (RDI, RSI, RDX, RCX, R8, R9), put
+    /// back when the API runs again (`ChainEnd::Rerun`, ADR-0188).
+    pub we_args: Option<[u64; 6]>,
 }
 
 /// How a finished [`CallChain`] goes on.
@@ -474,7 +477,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, results: Vec::new(), stopped: false, hooks, inter_thread_send: false, then }
+        CallChain { tid, steps: steps.into(), last: 0, results: Vec::new(), stopped: false, hooks, inter_thread_send: false, then, we_args: None }
     }
 
     /// A call returned `result`; `stops` = it was a `stop_on_true` call.

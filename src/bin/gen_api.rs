@@ -1101,8 +1101,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
                 || we_calls::LX_MODULE_CALLS.contains(&spec.name.as_str()) {
                 continue;
             }
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b} }},",
-                               entry.module, spec.name, spec.args, spec.pointers, spec.null_only, spec.pointer_outs);
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b} }},",
+                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
     }
@@ -1115,8 +1115,9 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // i of `pointers` marks argument i as a pointer, checked whole; of\n\
 // `pointer_outs`, a pointer to a pointer, whose 8-byte place's upper half\n\
 // is cleared before the call; of `null_only`, a pointer to data laid out\n\
-// otherwise in 64-bit code, NULL only until that layout is defined; the\n\
-// rest are 32-bit values\n\
+// otherwise in 64-bit code, NULL only until that layout is defined; of\n\
+// `narrow_values`, a 64-bit value that must fit in 32 bits (a window\n\
+// procedure, an MPARAM; ADR-0188); the rest are 32-bit values\n\
 // (`gen_api/we_calls.rs` says how they are told apart).\n\
 \n\
 use super::we_exec::WeCall;\n\
@@ -1745,10 +1746,11 @@ mod tests {
         let source = we_calls_source(&entries, Path::new("sdk/include")).expect("the headers");
         assert_eq!(fs::read_to_string(WE_CALLS_PATH).unwrap_or_default(), source,
                    "{WE_CALLS_PATH} is stale: cargo run --bin gen_api -- gen-we-calls");
-        assert!(source.contains("name: \"DosWrite\", args: 4, pointers: 0b1010, null_only: 0b0000, pointer_outs: 0b0000"), "DosWrite's pointers");
-        assert!(source.contains("name: \"DosAllocMem\", args: 3, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0001"), "DosAllocMem's place");
+        assert!(source.contains("name: \"DosWrite\", ordinal: 282, args: 4, pointers: 0b1010, null_only: 0b0000, pointer_outs: 0b0000"), "DosWrite's pointers");
+        assert!(source.contains("name: \"DosAllocMem\", ordinal: 299, args: 3, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0001"), "DosAllocMem's place");
+        assert!(source.contains("name: \"WinSendMsg\""), "PM's calls (ADR-0188)");
         assert!(!source.contains("\"DosLoadModule\""), "no 32-bit DLLs in a WE process");
-        assert!(source.contains("name: \"DrgDragFiles\", args: 9, pointers: 0b0000, null_only: 0b1110, pointer_outs: 0b0000"),
+        assert!(source.contains("args: 9, pointers: 0b0000, null_only: 0b1110, pointer_outs: 0b0000") && source.contains("\"DrgDragFiles\""),
                 "DrgDragFiles' tables of names are read: NULL only");
         assert!(!source.contains("\"DosGetInfoBlocks\""), "a handler reading the vCPU is left out");
     }

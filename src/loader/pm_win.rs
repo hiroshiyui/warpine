@@ -105,11 +105,16 @@ impl super::Loader {
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
+        self.pmwin_with(vcpu_id, ordinal, &read_stack)
+    }
+
+    /// PMWIN call `ordinal` with its arguments read by `read_stack(offset)`
+    /// as `_System` stack slots (the first argument at offset 4): from a
+    /// 32-bit caller's stack, or a WE caller's arguments (ADR-0188).
+    pub(crate) fn pmwin_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         // The five arguments after `hab` of the rectangle calls; ones a call
         // does not take are read without failing (and ignored).
-        let rect_args = || -> [u32; 5] {
-            std::array::from_fn(|i| self.guest_read::<u32>((esp + 8 + 4 * i as u64) as u32).unwrap_or(0))
-        };
+        let rect_args = || -> [u32; 5] { std::array::from_fn(|i| read_stack(8 + 4 * i as u64)) };
 
         // A call on another program's window goes through the desktop
         // server (pm_remote.rs).

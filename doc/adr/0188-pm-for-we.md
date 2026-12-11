@@ -1,0 +1,52 @@
+# ADR-0188: PM for WE programs, stage 1
+
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11).
+- **Deciders:** the maintainer, with Claude.
+- **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
+
+## Context
+
+WE programs reached the Control Program, VIO, KBD and MOU, but not PM. PM differs from those in three ways:
+
+- **Its handlers read a 32-bit caller's stack** (the PMWIN and PMGPI sub-dispatchers).
+- **It calls the program back.** Window and dialog procedures run as guest calls that Warpine builds as 32-bit frames: `Callback`, `WmCreateCallback`, `MinMaxFrame`, `DlgRunLoop`, `DestroyWindows`, call chains for hooks and broadcasts, owner drawing (`vcpu.rs`, `pm_hook.rs`, `pm_owner.rs`).
+- **Its message parameters (`MPARAM`) and results (`MRESULT`)** are pointer-sized in WE's headers (ADR-0109 addendum). The host keeps them as 32 bits in its messages (`OS2Message`), in its queues and in the desktop server's protocol.
+
+An `MPARAM` cannot be translated at the call boundary as ADR-0187 translates a pointer. It may be a pointer or an integer, and an integer that happens to lie in the pool's range would be misread.
+
+## Decision
+
+**Stage 1:** PM calls and window procedures for WE programs, with message parameters of 32 bits.
+
+1. **The calls:** `gen_api` adds the PMWIN and PMGPI prototypes to `WE_CALLS` (770 calls in all; each row now carries its flat ordinal, which the sub-dispatched modules are found by). Two parameter types become values that must fit in 32 bits and are never lowered (`narrow_values`):
+   - `PFNWP`, window and dialog procedures, which are code in the program's objects below 4 GB;
+   - `MPARAM`.
+
+   Other callback types (hooks, comparison functions) stay out. `we_exec.rs` routes a PM ordinal (`we_pm`) to the dispatchers' `pmwin_with` / `pmgpi_with`. These are the bodies of `handle_pmwin_call` / `handle_pmgpi_call`, which now take the argument reader as VIO's do. WE's arguments, lowered as for any WE call (ADR-0187), are their `_System` slots: argument *k* at offset `4·(k+1)`. Calls take up to 12 arguments (`MAX_ARGS`).
+2. **`QMSG`** (40 bytes in 64-bit code) is converted for `WinGetMsg`, `WinPeekMsg` and `WinDispatchMsg` (`Member::Value64`):
+   - `mp1` and `mp2` are narrowed to 32 bits, and refused when they do not fit;
+   - they come back zero-extended.
+3. **Calls into the program:** every frame Warpine builds for a guest call goes through `set_up_guest_call` (`vcpu.rs`):
+   - for a 32-bit program, the same `_System` frame as before;
+   - for a WE program, a System V call: below the 128-byte red zone, the stack 16-byte aligned before an 8-byte `CALLBACK_RET_TRAP`, the arguments in RDI, RSI, RDX, RCX, R8, R9, then on the stack.
+
+   `caller_return` reads a WE caller's 8-byte return address, and `return_slot` / `guest_data_below` place frames and the structures passed with them (an `SWP`, owner-drawing blocks, a chain's block). A WE call that asks for calls into the program hands its result to the same code as a 32-bit call (`WeCallEnd::Result`). A call chain that reruns its API restores the WE caller's argument registers (`CallChain::we_args`), and one that ends the process enters `DosExit` with System V arguments. Owner drawing a WE call queued runs before its result returns.
+4. **Results:** a window procedure's `MRESULT` is RAX's low 32 bits, and an API's `MRESULT` reaches the program zero-extended.
+5. **The SDK:** `pm.h`'s `MPFROM*` / `*FROMMP` / `MRFROM*` macros go through `ULONG_PTR`, so 64-bit code converts without casts between sizes (unchanged for 32-bit code). A WE program that imports PMWIN or PMGPI runs as a PM program (`main.rs`).
+
+## Consequences
+
+- A WE program can register window classes with its own window procedures, create frames, send and post messages, run its message loop, paint with GPI and destroy its windows. `samples/we_pm_test`, GCC and clang.
+- **Stage 1's limits (`doc/TODOs.md`):**
+  - `MPARAM`s and `MRESULT`s past 32 bits, so a pointer into high memory in a message; this needs `OS2Message` and the desktop protocol at 64 bits;
+  - the structures messages point to that Warpine builds as 32-bit words: `CREATESTRUCT` (`WM_CREATE` passes NULL, as for 32-bit programs), control notifications, owner-drawing blocks with pointers, the containers' records;
+  - PM calls whose structures hold pointers (NULL only until they get layouts): `CLASSINFO`, `FRAMECDATA`, menus' `MENUITEM`, `WNDPARAMS`, `SWCNTRL`, `HELPINIT`, `FILEDLG` / `FONTDLG`, `DRAGINFO`, `DEVOPENSTRUC` and others;
+  - hooks and the other callback types;
+  - the Rust crates' PM for WE.
+- **Warpine's own (unverified):** the narrowing rules (32-bit `MPARAM`s in stage 1, zero-extended results), and WE frames for the host's guest calls.
+
+## Tests
+
+- **Unit:** `a_we_window_procedure_gets_a_system_v_call` (`vcpu.rs`), `a_qmsg_carries_its_mparams_as_32_bits`, `window_procedures_and_mparams_are_narrowed_values` (gen_api), the layout tests (`QMSG`).
+- **Integration:** `we_pm_program_from_gcc_and_clang` (8 checks: `WM_CREATE` from `WinCreateStdWindow`, `WinSendMsg`'s `MPARAM`s and `MRESULT`, a posted message, `WM_PAINT` with GPI, the loop with the 64-bit `QMSG`, `WM_DESTROY`).
+- **Unchanged for 32-bit programs:** the whole integration suite, its PM golden pictures included, passes with the frames built by `set_up_guest_call`.

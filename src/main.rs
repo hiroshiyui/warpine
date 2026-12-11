@@ -1233,7 +1233,8 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     if we && !loader.enable_we_pool() {
         log::warn!("no high memory for this WE program: DosAllocMem(OBJ_ANY) allocates below 4 GB");
     }
-    let is_pm = !we && loader.is_pm_app(&lx_file);
+    // A WE program that imports PM is a PM program too (ADR-0188).
+    let is_pm = loader.is_pm_app(&lx_file);
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
     // A stack object past the program area, placed in the allocator

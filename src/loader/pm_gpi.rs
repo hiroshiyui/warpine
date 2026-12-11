@@ -164,6 +164,12 @@ impl super::Loader {
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
+        self.pmgpi_with(vcpu_id, ordinal, &read_stack)
+    }
+
+    /// PMGPI call `ordinal` with its arguments read by `read_stack(offset)`
+    /// as `_System` stack slots, as `Self::pmwin_with` (ADR-0188).
+    pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
 
         let arg = |off: u64| read_stack(off);
         if let Some(r) = self.handle_region_call(vcpu_id, ordinal, &arg)

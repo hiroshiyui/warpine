@@ -52,7 +52,12 @@ pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "Dos
 
 /// Modules whose calls go to sub-dispatchers that read the stack directly
 /// (`api_dispatch.rs`): not for WE programs yet.
-pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI"];
+pub const STACK_MODULES: &[&str] = &[];
+
+/// The parameter types that are 64-bit values narrowed to 32 bits rather
+/// than pointers (ADR-0188): window and dialog procedures (code, in the
+/// program's objects below 4 GB) and message parameters.
+pub const NARROW_VALUE_TYPES: &[&str] = &["PFNWP", "MPARAM"];
 
 /// TCP/IP's modules (ADR-0181): SO32DLL and TCP32DLL hand back 32-bit
 /// records (`hostent`, `addrinfo` …), so WE programs use TCPIP64, whose
@@ -92,6 +97,11 @@ pub struct WeCallSpec {
     /// Bit i: argument i points to a pointer: its place's upper half is
     /// cleared before the call.
     pub pointer_outs: u16,
+    /// Bit i: argument i is a value of 64 bits that must fit in 32 and is
+    /// never lowered: a window or dialog procedure (`PFNWP`, code below
+    /// 4 GB) or a message parameter (`MPARAM`, carried as 32 bits in the
+    /// host; ADR-0188).
+    pub narrow_values: u16,
     /// How many arguments the prototype takes.
     pub args: u8,
 }
@@ -357,8 +367,8 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
 fn spec_of(name: &str, params: &str, types: &Types) -> Option<WeCallSpec> {
     let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
-    if params.len() > 10 || params.contains(&"...") { return None; }
-    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, args: params.len() as u8 };
+    if params.len() > 12 || params.contains(&"...") { return None; }
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, args: params.len() as u8 };
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -367,6 +377,10 @@ fn spec_of(name: &str, params: &str, types: &Types) -> Option<WeCallSpec> {
             _ => p,
         };
         let array = p.len() != params[i].len();
+        if !array && NARROW_VALUE_TYPES.contains(&ty_words.trim()) {
+            spec.narrow_values |= 1 << i;
+            return true;
+        }
         let ty = if array { Ty::Ptr(Box::new(types.resolve(ty_words))) } else { types.resolve(ty_words) };
         match pass(&ty) {
             Some(1) => { spec.pointers |= 1 << i; true }
@@ -519,6 +533,26 @@ OS2_PASCAL_API(USHORT, KbdGet, (PKEY p, USHORT h), (ULONG h, PKEY p), (h, p))
         assert_eq!((c["VioWrtTTY"].args, c["VioWrtTTY"].pointers, c["VioWrtTTY"].null_only), (3, 0b100, 0), "pch is the last");
         assert_eq!((c["KbdGet"].args, c["KbdGet"].pointers), (2, 0b10), "KEY learned after an invocation");
         assert!(classify(&text, &types).is_empty(), "no APIENTRY prototypes");
+    }
+
+    /// A window procedure and message parameters are 64-bit values that
+    /// must fit in 32 bits (ADR-0188), not pointers.
+    #[test]
+    fn window_procedures_and_mparams_are_narrowed_values() {
+        const PM: &str = r#"
+typedef unsigned int ULONG;
+typedef void *MPARAM;
+typedef MPARAM MRESULT;
+typedef MRESULT (APIENTRY *PFNWP)(ULONG, ULONG, MPARAM, MPARAM);
+ULONG APIENTRY WinRegisterClass(ULONG hab, const char *name, PFNWP proc, ULONG style, ULONG extra);
+MRESULT APIENTRY WinSendMsg(ULONG hwnd, ULONG msg, MPARAM mp1, MPARAM mp2);
+"#;
+        let text = strip(PM);
+        let mut types = Types::default();
+        for stmt in statements(&text) { types.learn(&stmt); }
+        let c: HashMap<String, WeCallSpec> = classify(&text, &types).into_iter().map(|s| (s.name.clone(), s)).collect();
+        assert_eq!((c["WinRegisterClass"].pointers, c["WinRegisterClass"].narrow_values), (0b10, 0b100));
+        assert_eq!((c["WinSendMsg"].pointers, c["WinSendMsg"].narrow_values), (0, 0b1100));
     }
 
     #[test]
