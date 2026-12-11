@@ -108,7 +108,7 @@ impl super::Loader {
     /// Write cx / cy / cPlanes / cBitCount into a header of `len` bytes at
     /// `addr` (old or new layout), zeroing the rest of it.
     fn write_header(&self, addr: u32, len: u32, (cx, cy): (u32, u32), planes: u16, bits: u16) -> Option<()> {
-        self.guest_write_bytes(addr.checked_add(4)?, &vec![0; len as usize - 4])?;
+        self.guest_write_bytes(addr.checked_add(4)?, &vec![0; len.checked_sub(4)? as usize])?;
         if len == OLD_HEADER_LEN {
             self.guest_write::<u16>(addr.wrapping_add(4), cx as u16)?;
             self.guest_write::<u16>(addr.wrapping_add(6), cy as u16)?;

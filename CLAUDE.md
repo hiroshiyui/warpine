@@ -94,6 +94,7 @@ PIB: `pib_ulpid` `+0x00`, `ulppid` `+0x04`, `hmte` `+0x08`, `pchcmd` `+0x0C`, `p
 
 - **Priorities:** (1) safety and security — hypervisor-escape prevention, memory safety, guest isolation; (2) long-term readability; (3) validation that checks behaviour, not just that tests run.
 - **Code:** API emulation, loader logic and format parsing in their own modules; named constants, no magic numbers; clear stubs for unimplemented APIs; OS/2 error codes return in EAX.
+- **Overflow:** release builds check it too (ADR-0191); an intended wrap is `wrapping_*`, arithmetic on guest values `checked_*` / `saturating_*`, failing the call.
 - **Unsafe:** only for KVM and guest memory, with a safety comment; guest addresses and lengths bounded before use; `src/gui` and `mmpm.rs` are `#![forbid(unsafe_code)]`; `clippy.toml` forbids `std::env::set_var` / `remove_var`.
 - **Tests and samples:** every feature or fix comes with tests, and an Open Watcom sample in `samples/` (ok/FAIL lines, scripted where it needs input) with an integration test in `tests/integration.rs`.
 - **When in doubt** about scope or meaning, ask.

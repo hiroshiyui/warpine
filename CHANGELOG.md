@@ -39,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **WE programs open in a VIO window of their own** (ADR-0180 addendum, part 12): started on a terminal, a WE program gets a window as a 32-bit text program does, its `DosWrite` / `DosRead` of the console there (the VIO, KBD and MOU calls are not WE calls yet); before, it ran on the terminal.
 - **WE programs pass structures laid out for 64-bit code** (ADR-0180 addendum, part 11): `EAOP2` (`DosOpen`, `DosCreateDir`, and the EA levels of `DosQueryPathInfo` / `DosSetPathInfo` / `…FileInfo`), `FILELOCKL`, `PRFPROFILE` and `LISTIO` / `LISTIOL` arrays are converted for the handlers and back, where they took only NULL (or, at the EA levels, were misread); a pointer above 4 GB in one is refused. Their layouts are held to the SDK headers as GCC lays them out. Sample `we_struct_test`.
 
+### Changed
+
+- **Release builds check integer overflow** (ADR-0191), as debug builds always did, so the same guest input never behaves two ways; `samples/pm_bench` shows no cost beyond its noise. ADR-0191 sets the soundness rules the PM and SOM / Workplace Shell hardening follows.
+
 ### Fixed
 
 - **WE programs could not call `WinCreateWindow`**: calls of more than 12 arguments were left out of the WE call table (it has 13), so a WE program made no child window, and the failure came back looking like a handle. Up to 16 now (ADR-0188 addendum 3).
