@@ -8,9 +8,19 @@ use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
 use tracing::{debug, warn};
 
+/// The exit code of a process whose vCPU's registers could not be read.
+const HOST_FAILURE_EXIT_CODE: u32 = 1;
+
+/// A call whose vCPU failed on the host (its registers unreadable): the
+/// process ends, never the host (ADR-0191).
+pub(crate) fn host_failure() -> ApiResult {
+    tracing::error!("the vCPU's registers could not be read; ending the process");
+    ApiResult::ExitProcess(HOST_FAILURE_EXIT_CODE)
+}
+
 impl super::Loader {
     pub(crate) fn handle_api_call_ex(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
-        let regs = vcpu.get_regs().unwrap();
+        let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
         let esp = regs.rsp;
         let ret_addr = self.guest_read::<u32>(esp as u32).unwrap_or(0);
 

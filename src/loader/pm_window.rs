@@ -105,7 +105,7 @@ impl WindowManager {
             p.children.push(hwnd);
         }
         let visible = {
-            let w = self.get_window_mut(hwnd).expect("checked above");
+            let Some(w) = self.get_window_mut(hwnd) else { return false };
             w.parent = new_parent;
             w.visible
         };

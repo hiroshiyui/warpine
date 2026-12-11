@@ -341,10 +341,14 @@ impl SoftwareCompositor {
         let w = self.width as usize;
         for r in damaged {
             let r = r.intersect(&Rect::at(0, 0, self.width as i32, self.height as i32));
-            upload(&mut self.texture, (r.x0, r.y0), &self.buffer, w, r)
-                .expect("desktop texture update failed");
+            if let Err(e) = upload(&mut self.texture, (r.x0, r.y0), &self.buffer, w, r) {
+                log::warn!("desktop texture update failed: {e}");
+            }
         }
-        self.canvas.copy(&self.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
+        if let Err(e) = self.canvas.copy(&self.texture, None::<FRect>, None::<FRect>) {
+            log::warn!("canvas copy failed: {e}");
+            return;
+        }
         present(&mut self.canvas);
     }
 }
@@ -364,7 +368,11 @@ impl Compositor for SoftwareCompositor {
         self.width  = w;
         self.height = h;
         present_in_pels(&mut self.canvas, w, h);
-        self.texture = xrgb_texture(self.creator, w, h).expect("Failed to create desktop texture");
+        match xrgb_texture(self.creator, w, h) {
+            Ok(t) => self.texture = t,
+            // The old texture stays; uploads past it fail and are logged.
+            Err(e) => log::warn!("desktop texture of {w} x {h} not made: {e}"),
+        }
         self.buffer = vec![desktop_bg(); (w as usize).saturating_mul(h as usize)];
         self.host = HostDesk::new(self.creator, w, h);
     }
@@ -462,9 +470,14 @@ impl SoftwareCompositor {
         let Some(d) = self.host.as_mut() else { return };
         let dw = d.w as usize;
         for r in damaged {
-            upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r).expect("desktop texture update failed");
+            if let Err(e) = upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r) {
+                log::warn!("desktop texture update failed: {e}");
+            }
         }
-        self.canvas.copy(&d.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
+        if let Err(e) = self.canvas.copy(&d.texture, None::<FRect>, None::<FRect>) {
+            log::warn!("canvas copy failed: {e}");
+            return;
+        }
         present(&mut self.canvas);
     }
 }

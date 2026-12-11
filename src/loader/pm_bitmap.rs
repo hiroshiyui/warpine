@@ -222,7 +222,7 @@ impl super::Loader {
         };
         let Some(old_hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return GPI_ERROR };
         let old = wm.dcs.get(&old_hdc).copied();
-        let ps = wm.ps_map.get_mut(&hps).expect("checked above");
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { return GPI_ERROR };
         if matches!(old, Some(DeviceContext::Window(_))) { ps.hwnd = 0; }
         ps.bitmap = 0;
         ps.hdc = hdc;
@@ -283,7 +283,7 @@ impl super::Loader {
             if !wm.bitmaps.contains_key(&hbm) { return HBM_ERROR; }
             if wm.bitmap_owner(hbm).is_some_and(|o| o != hps) { return HBM_ERROR; }
         }
-        let ps = wm.ps_map.get_mut(&hps).expect("checked above");
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { return HBM_ERROR };
         std::mem::replace(&mut ps.bitmap, hbm)
     }
 

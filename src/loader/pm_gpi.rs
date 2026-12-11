@@ -159,7 +159,7 @@ fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
 
 impl super::Loader {
     pub(crate) fn handle_pmgpi_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
-        let regs = vcpu.get_regs().unwrap();
+        let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
         let esp = regs.rsp;
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).

@@ -533,7 +533,7 @@ impl Loader {
             if pold != 0 { self.guest_write::<u32>(pold, HRGN_ERROR); }
             return self.fail_with(tid, e);
         }
-        let ps = wm.ps_map.get_mut(&hps).expect("checked above");
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.fail_with(tid, PMERR_INV_HPS) };
         let old = std::mem::replace(&mut ps.clip_region, hrgn);
         let old = if old == hrgn { 0 } else { old };
         wm.refresh_clip(hps);

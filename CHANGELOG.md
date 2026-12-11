@@ -45,6 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **PM calls no longer panic Warpine when another thread changes what they checked** (ADR-0191): `GpiBeginArea` / `GpiEndArea` looked their presentation space up, let the window manager go and took it again, so a `GpiDestroyPS` on another thread in between ended the process with a host panic; they now fail with `PMERR_INV_HPS`. The file dialog fills its lists from its state before registering it. A poisoned queue-wait lock is recovered, a vCPU whose registers cannot be read ends its process instead of panicking, and the desktop compositor logs a failed texture upload or copy and loses that frame instead of ending the desktop server for every program.
 - **WE programs could not call `WinCreateWindow`**: calls of more than 12 arguments were left out of the WE call table (it has 13), so a WE program made no child window, and the failure came back looking like a handle. Up to 16 now (ADR-0188 addendum 3).
 - **16-bit programs took no signals from other processes**: the listener for `DosSendSignalException`, `DosKillProcess` and the like was started for 32-bit programs only, so `DosSendSignal` to a 16-bit process, or a host `SIGTERM`, did not reach its handlers or exit list.
 - **`DosQuerySysState` took its arguments one place off**: it was registered with 5 arguments, the thread ID read as the buffer; it has 6 (`EntityList, EntityLevel, pid, tid, pDataBuf, cbBuf`), as Open Watcom's `bsedos.h` declares it. `DosFSCtl`'s row counted 7 of its 10.

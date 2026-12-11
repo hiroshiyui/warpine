@@ -100,7 +100,7 @@ const MAX_MENU_TEMPLATE: u32 = 64 * 1024;
 const WINDOW_MAKING_CALLS: [u32; 9] = [778, 789, 907, 908, 909, 922, 923, 924, 1015];
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
-        let regs = vcpu.get_regs().unwrap();
+        let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
         let esp = regs.rsp;
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
@@ -2208,7 +2208,7 @@ impl super::Loader {
             if !wait { return None; }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
-            let _ = cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap();
+            drop(cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap_or_else(std::sync::PoisonError::into_inner));
         }
     }
 

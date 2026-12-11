@@ -558,7 +558,8 @@ impl Loader {
         let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         if options & !(BA_BOUNDARY | BA_WINDING | BA_EXCL) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let ps = wm.ps_map.get_mut(&hps).expect("ps_target found it");
+        // Gone since `ps_target` looked (another thread's GpiDestroyPS).
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
         let err = if ps.area.is_some() {
             PMERR_ALREADY_IN_AREA
         } else if matches!(ps.path, Some(PathState::Open(_))) {
@@ -575,7 +576,10 @@ impl Loader {
         let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         let area = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let ps = wm.ps_map.get_mut(&hps).expect("ps_target found it");
+            let Some(ps) = wm.ps_map.get_mut(&hps) else {
+                drop(wm);
+                return self.gpi_fail(tid, PMERR_INV_HPS);
+            };
             let Some(area) = ps.area.take() else {
                 drop(wm);
                 return self.gpi_fail(tid, PMERR_NOT_IN_AREA);

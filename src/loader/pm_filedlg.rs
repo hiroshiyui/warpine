@@ -641,17 +641,18 @@ impl Loader {
             pfiledlg: pfild, fl: fd.fl, cp, drive, dir, pattern, types, type_sel, drives,
             accepted: Vec::new(), committed: false, modeless, validating: None, confirm_box: 0,
         };
-        self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::File(Box::new(state)));
-
-        // Fill the controls.
+        // The controls' lists, from the state before it is registered (not
+        // read back from the table, which another thread may change).
         let (types_items, drive_items, sel_drive) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let s = wm.std_dialogs.file(hwnd).expect("just registered");
+            let s = &state;
             let mut t = vec![ALL_FILES.to_string()];
             t.extend(s.types.iter().cloned());
             let d: Vec<String> = s.drives.iter().map(|&d| format!("{}:", (b'A' + d) as char)).collect();
             (t, d, s.drives.iter().position(|&d| d == s.drive).unwrap_or(0))
         };
+        self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::File(Box::new(state)));
+
+        // Fill the controls.
         self.std_set_list(hwnd, DID_FILTER_CB, types_items);
         self.std_select_item(hwnd, DID_FILTER_CB, type_sel);
         self.std_set_list(hwnd, DID_DRIVE_CB, drive_items);

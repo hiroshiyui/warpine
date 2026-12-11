@@ -271,7 +271,7 @@ impl Loader {
         let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
         if ps.saved.len() >= MAX_SAVED_PS { drop(wm); return self.state_fail(tid, PMERR_INSUFFICIENT_MEMORY); }
         let clip_region = (ps.clip_region != 0).then(|| wm.regions.get(ps.clip_region).cloned()).flatten();
-        let ps = wm.ps_map.get_mut(&hps).expect("checked above");
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
         // Copy without the stack and the brackets.
         let saved = std::mem::take(&mut ps.saved);
         let (area, path) = (ps.area.take(), ps.path.take());
@@ -378,7 +378,7 @@ impl Loader {
             if let Err(e) = check_value(attr, value) { drop(wm); return self.state_fail(tid, e); }
             changes.push((attr, value));
         }
-        let ps = wm.ps_map.get_mut(&hps).expect("checked above");
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
         for (attr, value) in changes { apply_value(ps, attr, value); }
         1
     }

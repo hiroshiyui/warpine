@@ -32,7 +32,8 @@ pub(crate) const KEY_WAIT_SAFETY: Duration = Duration::from_secs(1);
 
 impl super::Loader {
     pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
-        let esp = vcpu.get_regs().unwrap().rsp;
+        let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
+        let esp = regs.rsp;
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
