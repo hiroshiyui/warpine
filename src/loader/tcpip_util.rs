@@ -660,8 +660,10 @@ impl super::Loader {
                 }
             };
             let Ok(room) = usize::try_from(len) else { return self.socket_failure(SOCE_INVAL) };
-            // A WE program's buffer above 4 GB is not reached.
-            let Ok(buf) = u32::try_from(buf) else { return self.socket_failure(SOCE_FAULT) };
+            // A WE program's buffer: below 4 GB or in its high-memory
+            // window (ADR-0187).
+            let buf = if wide { self.we_lower(buf) } else { u32::try_from(buf).ok() };
+            let Some(buf) = buf else { return self.socket_failure(SOCE_FAULT) };
             let entries = netif::ifconf_entries(&ifaces, layout, room);
             let written = entries.len() as i64;
             let len_ok = if wide { self.guest_write::<i64>(data, written) } else { self.guest_write::<i32>(data, written as i32) };

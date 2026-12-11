@@ -26,10 +26,11 @@ WE programs get memory above 4 GB through a **window onto a pool of guest-physic
    - the read-and-written 8-byte places (`INOUT_PLACES`);
    - exception records, stacks and fault addresses (`we_xcpt.rs`, `we_fault_kind`).
 
-   What a call writes into a pointer's 8-byte place is raised back to the window (`we_raise`).
+   What a call writes into a pointer's 8-byte place is raised back to the window (`we_raise`). So is a pointer a call returns (TCPIP64's `inet_ntop` and `if_indextoname` give their destination back). Code addresses are not lowered: a thread's function (`DosCreateThread`) and an exit routine (`DosExitList`) lie in the program's objects, below 4 GB, and one above is refused. UCONV's in-out places are lowered only where they hold pointers; the counts beside them must still fit in 32 bits.
 
    A pointer is refused (`ERROR_INVALID_PARAMETER`) when it lies past the window, past the pool's allocatable part, or at the pool's own addresses below 4 GB, which the program has no mapping of.
-5. **The host's reads** know where a region ends (`GuestMemory::region_end`): strings, `DosQueryMemState` and `DosSubSetMem` in the pool are bounded by the pool's end, not the low memory's.
+5. **The interface list** (`SIOCGIFCONF`'s 64-bit `ifconf`, ADR-0181 addendum) takes its buffer in the window too.
+6. **The host's reads** know where a region ends (`GuestMemory::region_end`): strings, `DosQueryMemState` and `DosSubSetMem` in the pool are bounded by the pool's end, not the low memory's.
 
 ## Consequences
 

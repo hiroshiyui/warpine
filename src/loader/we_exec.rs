@@ -586,7 +586,8 @@ impl super::Loader {
     /// 64-bit TIB and PIB, written afresh, their addresses in the 8-byte
     /// places the arguments point to (either may be NULL).
     fn we_get_info_blocks(&self, pptib: u64, pppib: u64) -> u32 {
-        let (Ok(pptib), Ok(pppib)) = (u32::try_from(pptib), u32::try_from(pppib)) else { return ERROR_INVALID_PARAMETER };
+        let lower = |p: u64| if p == 0 { Some(0) } else { self.we_lower(p) };
+        let (Some(pptib), Some(pppib)) = (lower(pptib), lower(pppib)) else { return ERROR_INVALID_PARAMETER };
         let tib = match super::guest_mem::thread_tib() { 0 => TIB_BASE, t => t };
         let Some((we_tib, we_pib)) = self.write_we_info_blocks(tib) else { return ERROR_INVALID_PARAMETER };
         for (place, value) in [(pptib, we_tib), (pppib, we_pib)] {
@@ -733,7 +734,9 @@ impl super::Loader {
             };
             let rax = match call.ret {
                 super::tcpip64::Ret::Int => rc as i32 as i64 as u64,
-                super::tcpip64::Ret::Ptr => u64::from(rc),
+                // A pointer it gives back (inet_ntop's, if_indextoname's
+                // destination) in the window's terms (ADR-0187).
+                super::tcpip64::Ret::Ptr => self.we_raise(rc),
             };
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
@@ -772,7 +775,9 @@ impl super::Loader {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None if exit_list => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                match we_args(2, 0b10, 0, registers, |_| None, &|v| self.we_lower(v)) {
+                // The routine is code: the program's, below 4 GB, never a
+                // window address lowered to the pool's (ADR-0187).
+                match we_args(2, 0b10, 0, registers, |_| None, &|v| u32::try_from(v).ok()) {
                     Ok(a) => self.dos_exit_list(vcpu_id, a[0], a[1]),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE DosExitList: {e:?}");
@@ -782,9 +787,12 @@ impl super::Loader {
             }
             None if create_thread => {
                 const CREATE_THREAD_ARGS: usize = 5;
-                const CREATE_THREAD_POINTERS: u16 = 0b00011; // the TID's place, the function
+                const CREATE_THREAD_POINTERS: u16 = 0b00001; // the TID's place
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None, &|v| self.we_lower(v)) {
+                // The function is code: the program's, below 4 GB (ADR-0187).
+                let function_ok = u32::try_from(registers[1]).is_ok();
+                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None, &|v| self.we_lower(v))
+                    .and_then(|a| if function_ok { Ok(a) } else { Err(ArgError::PointerAbove4Gb(1)) }) {
                     // The parameter whole: a pointer or value of 64 bits.
                     Ok(a) => ApiResult::Normal(self.create_thread(vcpu_id, a[0], a[1], registers[2], a[3], a[4])),
                     Err(e) => {
