@@ -214,7 +214,14 @@ impl super::Loader {
     fn track_loop(&self, vcpu: u32, ordinal: u32) -> ApiResult {
         use super::pm_remote::AfterSent;
         loop {
-            let taken = self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false);
+            // A message the filters let through comes first; a new one goes
+            // to them before it is used (MSGF_TRACK).
+            let held = self.shared.window_mgr.lock_or_recover().track_held.remove(&vcpu);
+            let filtered = held.is_some();
+            let taken = match held {
+                Some(m) => Some(Taken::Message(m)),
+                None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false),
+            };
             let Some(mut s) = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied() else {
                 return ApiResult::Normal(0);
             };
@@ -222,6 +229,11 @@ impl super::Loader {
                 s.resuming = true;
                 self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, *s);
             };
+            if let Some(Taken::Message(m)) = &taken && !filtered && m.msg != WM_QUIT
+                && let Some(chain) = self.track_filter_chain(vcpu, ordinal, m) {
+                resume(&mut s);
+                return chain;
+            }
             match taken {
                 Some(Taken::Sent(m)) => { resume(&mut s); return self.run_sent(vcpu, m, AfterSent::Rerun(ordinal)); }
                 Some(Taken::HitTest(a)) => { resume(&mut s); return self.hit_test_chain(vcpu, a, AfterSent::Rerun(ordinal)); }
@@ -279,6 +291,25 @@ impl super::Loader {
                 }
             }
         }
+    }
+
+    /// The message filters of the thread's queue for message `m` the
+    /// tracking loop took: a chain of `(hab, pqmsg, MSGF_TRACK)` calls,
+    /// the `QMSG` copied below the caller's stack, with the message held
+    /// for the resumed call (`ChainThen::TrackFilter`). `None` without
+    /// filters (or inside a hook), when the message is used at once.
+    fn track_filter_chain(&self, vcpu: u32, ordinal: u32, m: &super::pm_types::OS2Message) -> Option<ApiResult> {
+        use super::pm_hook::{CallChain, CallStep, ChainThen, HK_MSGFILTER, MSGF_TRACK};
+        let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(vcpu)?;
+        let procs = self.hooks_to_call(vcpu, hmq, HK_MSGFILTER);
+        if procs.is_empty() { return None; }
+        let qmsg = vec![m.hwnd, m.msg, m.mp1, m.mp2, m.time, m.x as u32, m.y as u32];
+        let steps = procs.into_iter().map(|p| CallStep::Guest {
+            proc_addr: p, args: vec![super::constants::MOCK_HAB, 0, MSGF_TRACK], block: qmsg.clone(),
+            block_arg: 1, stop_on_true: true, window: 0,
+        }).collect();
+        self.shared.window_mgr.lock_or_recover().track_held.insert(vcpu, m.clone());
+        Some(self.start_chain(CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal })))
     }
 
     /// End the tracking: remove the outline, give the capture back, write
@@ -390,6 +421,36 @@ mod tests {
 
     fn mouse(x: i32, y: i32) -> (u32, u32, u32) { (WM_MOUSEMOVE, (x as u32 & 0xFFFF) | ((y as u32) << 16), 0) }
     fn key(vk: u32) -> (u32, u32, u32) { (WM_CHAR, KC_VIRTUALKEY, vk << WM_CHAR_VKEY_SHIFT) }
+
+    /// The message filters see each message the loop takes, with
+    /// MSGF_TRACK: the call becomes their chain, the message waits, and a
+    /// filter's TRUE drops it before the call goes on.
+    #[test]
+    fn the_message_filters_see_tracking_messages() {
+        use super::super::pm_hook::{CallStep, ChainEnd, ChainThen, HK_MSGFILTER, MSGF_TRACK};
+        let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3), (WM_BUTTON1UP, 0, 0)]);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
+        }
+        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        assert_eq!(chain.then, ChainThen::TrackFilter { ordinal: 890 });
+        let CallStep::Guest { proc_addr, args, block, block_arg, .. } = chain.steps[0].clone() else { panic!() };
+        assert_eq!((proc_addr, args[2], block[1], block_arg), (0x7100, MSGF_TRACK, WM_MOUSEMOVE, 1));
+        // The filter swallows the move: it is dropped, the call goes on.
+        chain.steps.pop_front();
+        chain.returned(1, true);
+        assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
+        assert!(l.shared.window_mgr.lock_or_recover().track_held.is_empty(), "dropped");
+        // The release goes to the filter too; let through, it ends the call.
+        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        chain.steps.pop_front();
+        chain.returned(0, true);
+        assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1, "accepted by the release let through");
+        assert_eq!(rect(&l), [10, 10, 60, 40], "the swallowed move moved nothing");
+    }
 
     /// The pointer moves the rectangle; the release accepts it; the
     /// capture goes back; the session is gone.

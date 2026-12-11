@@ -768,6 +768,10 @@ pub struct WindowManager {
     pub capture_hwnd: u32,
     /// `WinTrackRect` sessions, by vCPU (`pm_track.rs`).
     pub tracks: HashMap<u32, super::pm_track::TrackSession>,
+    /// A message `WinTrackRect`'s loop took on a thread, held while the
+    /// message filters see it (`MSGF_TRACK`): used when the call resumes,
+    /// unless a filter swallowed it.
+    pub track_held: HashMap<u32, OS2Message>,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
     pub clipboard_text: String,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
@@ -1041,6 +1045,7 @@ impl WindowManager {
             user_datatypes: HashMap::new(),
             clipboard_open: false,
             capture_hwnd: 0,
+            track_held: HashMap::new(),
             tracks: HashMap::new(),
             clipboard_text: String::new(),
             accel_tables: HashMap::new(),

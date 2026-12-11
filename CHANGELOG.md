@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`MSGF_TRACK`** (PMWIN): `WinTrackRect` passes each pointer and key message it takes to the queue's message-filter hooks with `MSGF_TRACK` before it uses it; a TRUE drops the message.
 - **`WS_CLIPSIBLINGS`** (PMWIN): a window with the style (or of a class with `CS_CLIPSIBLINGS`) draws only inside its own rectangle less the visible siblings above it, worked out at each drawing call, so overlapping child windows no longer paint over each other. `WS_PARENTCLIP` keeps drawing unclipped, which is what it asks for.
 - **`WinReplaceObjectClass`** (PMWP.219): a Workplace class replaced by another, the SDK's or a registered one, is made in its place wherever the class library finds a class by name (stored objects awakened, `WinCreateObject`, a file's state), following up to four replacements; `fReplace` FALSE undoes it. The replacements are kept in the user profile (`WrpWPS:Replacements`). WE programs may make 943 calls.
 - **The palette manager** (PMGPI): `GpiCreatePalette`, `GpiSelectPalette` / `GpiQueryPalette`, `GpiSetPaletteEntries`, `GpiAnimatePalette`, `GpiResizePalette`, `GpiQueryPaletteInfo`, `GpiQueryNearestPaletteIndex`, `GpiDeletePalette` (refused while selected) and `WinRealizePalette` (nothing to realize on true-colour surfaces); with a palette selected, colour index *i* draws in its entry *i*. The SDK declares them with `HPAL` and the `PC_*` / `LCOL_*` constants; `pm_bitmap_test` checks them (39 checks). WE programs may make 942 calls.

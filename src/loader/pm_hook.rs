@@ -107,6 +107,8 @@ pub const KNOWN_HOOKS: [i32; 20] = [
 pub const MSGF_DIALOGBOX: u32 = 1;
 /// `msgf`: the modal loop of `WinMessageBox`.
 pub const MSGF_MESSAGEBOX: u32 = 2;
+/// `msgf`: the tracking loop of `WinTrackRect` (the Toolkit's `pmwin.h`).
+pub const MSGF_TRACK: u32 = 8;
 
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
 pub const HMQ_CURRENT: u32 = 1;
@@ -335,6 +337,10 @@ pub(crate) enum ChainThen {
     /// `WM_MATCHMNEMONIC` (`pm_dialog.rs`): the one that said TRUE takes
     /// the focus; returns whether one did.
     DialogMnemonic { dlg: u32 },
+    /// The message filters saw the message `WinTrackRect`'s loop took
+    /// (`MSGF_TRACK`, `pm_track.rs`): drop it when one returned TRUE, then
+    /// make PMWIN call `ordinal` again, which resumes the tracking.
+    TrackFilter { ordinal: u32 },
     /// An MLE's owner answered its overflow notification (`pm_controls.rs`):
     /// TRUE types the refused key `(mp1, mp2)` again.
     MleOverflow { hwnd: u32, mp1: u32, mp2: u32 },
@@ -537,6 +543,12 @@ impl Loader {
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
+            ChainThen::TrackFilter { ordinal } => {
+                if chain.stopped {
+                    self.shared.window_mgr.lock_or_recover().track_held.remove(&chain.tid);
+                }
+                ChainEnd::Rerun(ordinal)
+            }
             ChainThen::Drag => self.drag_chain_done(chain.last),
             ChainThen::LoadModule { hmod, phmod } => ChainEnd::Return(self.dll_inits_done(hmod, phmod, chain)),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),
