@@ -285,6 +285,10 @@ APIRET APIENTRY DosSearchPath(ULONG flag, PCSZ pszPathOrName, PCSZ pszFilename,
 APIRET APIENTRY DosDevIOCtl(HFILE hDevice, ULONG category, ULONG function,
                             PVOID pParams, ULONG cbParmLenMax, PULONG pcbParmLen,
                             PVOID pData, ULONG cbDataLenMax, PULONG pcbDataLen);
+/* A file system driver's own requests (`method`: by handle, by path or
+ * by the driver's name). */
+APIRET APIENTRY DosFSCtl(PVOID pData, ULONG cbDataLenMax, PULONG pcbDataLen, PVOID pParms, ULONG cbParmLenMax,
+                         PULONG pcbParmLen, ULONG function, PCSZ pszRoute, HFILE hFile, ULONG method);
 
 /* DosSearchPath flags. */
 #define SEARCH_PATH            0x0000
@@ -493,6 +497,10 @@ APIRET APIENTRY DosExecPgm(PCHAR pObjname, LONG cbObjname, ULONG execFlag, PCSZ 
                            PCSZ pEnv, PRESULTCODES pRes, PCSZ pName);
 APIRET APIENTRY DosWaitChild(ULONG action, ULONG option, PRESULTCODES pres, PPID ppid, PID pid);
 APIRET APIENTRY DosKillProcess(ULONG action, PID pid);
+/* The system's state (processes, threads, modules, semaphores) as one
+ * record, and debugging another process through its control buffer. */
+APIRET APIENTRY DosQuerySysState(ULONG EntityList, ULONG EntityLevel, PID pid, TID tid, PVOID pDataBuf, ULONG cbBuf);
+APIRET APIENTRY DosDebug(PVOID pdbgbuf);
 APIRET APIENTRY DosVerifyPidTid(PID pid, TID tid);
 APIRET APIENTRY DosGetInfoBlocks(PTIB *pptib, PPIB *pppib);
 APIRET APIENTRY DosSetPriority(ULONG scope, ULONG ulClass, LONG delta, ULONG PorTid);

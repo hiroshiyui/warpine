@@ -424,6 +424,16 @@ impl<'a> Parser<'a> {
                     self.push(RT_POINTER, DEFAULTICON_POINTER_NAME, DEFAULT_FLAGS, data);
                 }
                 "RESOURCE" => {
+                    // A type given as a name ("MYTYPE", or an identifier no
+                    // #define gives a value): Open Watcom's wrc writes it as
+                    // a string, but an LX program's resources have numeric
+                    // types and ids only (its resource table, DosGetResource),
+                    // so nothing could load it.
+                    if let Some(t) = self.peek() && let Kind::Str(_) | Kind::Ident(_) = &t.kind {
+                        return err(loc, format!("RESOURCE type {} is a name: an OS/2 program's resources have numeric \
+                                                 types and ids only (DosGetResource), so give it a number with #define",
+                                                t.text));
+                    }
                     let type_id = self.word("a resource type")?;
                     self.eat(",");
                     let name = self.word("a resource id")?;
@@ -1149,6 +1159,19 @@ mod tests {
         let got: Vec<(u16, u16, u16, &[u8])> = r.iter().map(|x| (x.type_id, x.name, x.flags, x.data.as_slice())).collect();
         assert_eq!(got, [(RT_DEFAULTICON, DEFAULTICON_NAME, DEFAULT_FLAGS, &b"PT"[..]), (RT_POINTER, 1, DEFAULT_FLAGS, b"PT"),
                          (RT_BITMAP, 2, BITMAP_FLAGS, b"BM"), (300, 4, DEFAULT_FLAGS, b"raw")]);
+    }
+
+    /// A resource type given as a name, which wrc writes as a string, is
+    /// refused: an OS/2 program's resources are numbered (ADR-0099
+    /// addendum 2026-12-11); a #define'd one is a number.
+    #[test]
+    fn a_resource_type_given_as_a_name_is_refused() {
+        for script in ["RESOURCE MYTYPE 7 raw.bin\n", "RESOURCE \"MyType\" 7 raw.bin\n"] {
+            let e = compile_text(script, &[("raw.bin", b"raw")]).unwrap_err();
+            assert!(e.contains("test.rc:1") && e.contains("is a name") && e.contains("numeric"), "{e}");
+        }
+        let got = compile_text("#define MYTYPE 300\nRESOURCE MYTYPE 7 raw.bin\n", &[("raw.bin", b"raw")]).expect("compile");
+        assert_eq!((got[0].type_id, got[0].name), (300, 7));
     }
 
     #[test]

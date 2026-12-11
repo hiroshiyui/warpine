@@ -1,6 +1,6 @@
 # ADR-0099: os2rc, a resource compiler for the C SDK, and resources in lx-link
 
-- **Status:** Accepted; builds on ADR-0095–0098
+- **Status:** Accepted; builds on ADR-0095–0098; named resource types refused, ASSOCTABLE and FONTDIR blocked (addendum 2026-12-11)
 - **Date:** 2026-11-21
 - **Sources:**
   - IBM's *Presentation Manager Programming Reference* and the resource-script statements it documents (MENU, DLGTEMPLATE, ACCELTABLE, STRINGTABLE …); `<pmwin.h>`'s `MENUTEMPLATE`, `DLGTEMPLATE` / `DLGTITEM` and `ACCELTABLE` layouts.
@@ -80,3 +80,9 @@ These follow `wrc`; the IBM resource compiler may differ:
   - `os2rc.rs`, 8 unit tests;
   - `lx_link.rs`, 2: the resource object and table; `.res` parsing and its errors;
   - `tests/integration.rs`: `os2rc_matches_open_watcom_wrc`, and `gui_c_pm_from_gcc_and_clang` with resources.
+
+## Addendum 2026-12-11: named resource types, ASSOCTABLE and FONTDIR
+
+- **A type given as a name** (`RESOURCE MYTYPE 7 file`, or `"MyType"`) is refused, saying why. Open Watcom's `wrc -zm` accepts one and writes it as a NUL-terminated string in the `.res` header, keeping its case. But an LX program's resource table and `DosGetResource` take numeric types and ids only, so no program could load such a resource. A name `#define`d to a number is that number, as before.
+- **`ASSOCTABLE` and `FONTDIR`** stay an error, now as a blocked item. `wrc` knows the keywords but rejects even an empty statement of either in OS/2 mode, so the oracle cannot show their binary layout, and no public document found describes it.
+- **A resource id given as a name** is an error in `wrc` too (an undefined symbol), as in `os2rc`.

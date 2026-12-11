@@ -24,7 +24,7 @@ Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std
 
 **Decision.**
 1. **Generated, not written.** `cargo run --bin gen_api -- gen-rust-sys` writes `crates/warpine-os2-sys/src/api.rs` from `os2.h`, everything it declares:
-   - the calls (798: 711, plus VIO, KBD and MOU's 87 Pascal calls);
+   - the calls (801: 714, plus VIO, KBD and MOU's 87 Pascal calls);
    - the types (495 aliases), structures and unions (174), and constants (2,417).
 
    `check-rust-sys` and a test fail when it is stale.

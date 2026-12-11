@@ -415,6 +415,20 @@ static void test_heap(void)
     free(zeros);
 }
 
+/* ── Calls declared 2026-12-11 ──────────────────────────────────────── */
+/* DosQuerySysState takes six arguments (Open Watcom's bsedos.h): Warpine
+ * keeps no such record and says so, after reading them all; DosDebug
+ * without a buffer is refused. */
+static void test_system_calls(void)
+{
+    char buf[64];
+    ULONG cb = 0, cbp = 0;
+    check(DosQuerySysState(0x1, 0, 0, 0, buf, sizeof buf) == ERROR_INVALID_FUNCTION
+          && DosDebug(NULL) == ERROR_INVALID_PARAMETER
+          && DosFSCtl(buf, sizeof buf, &cb, NULL, 0, &cbp, 0x8000, "C:", (HFILE)-1, 2) == NO_ERROR,
+          "DosQuerySysState, DosDebug and DosFSCtl as declared");
+}
+
 /* ── Streams on OS/2 files ──────────────────────────────────────────── */
 static void test_files(void)
 {
@@ -612,6 +626,7 @@ int main(int argc, char **argv, char **envp)
     test_strtod();
     test_math();
     test_math_c99();
+    test_system_calls();
     test_numbers();
     test_heap();
     test_files();

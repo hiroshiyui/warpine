@@ -739,6 +739,10 @@ unsafe extern "C" {
     pub fn DosDevIOCtl(hDevice: HFILE, category: ULONG, function: ULONG, pParams: PVOID, cbParmLenMax: ULONG, pcbParmLen: PULONG, pData: PVOID, cbDataLenMax: ULONG, pcbDataLen: PULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn DosFSCtl(pData: PVOID, cbDataLenMax: ULONG, pcbDataLen: PULONG, pParms: PVOID, cbParmLenMax: ULONG, pcbParmLen: PULONG, function: ULONG, pszRoute: PCSZ, hFile: HFILE, method: ULONG) -> APIRET;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _FSALLOCATE {
@@ -1098,6 +1102,14 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn DosKillProcess(action: ULONG, pid: PID) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn DosQuerySysState(EntityList: ULONG, EntityLevel: ULONG, pid: PID, tid: TID, pDataBuf: PVOID, cbBuf: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn DosDebug(pdbgbuf: PVOID) -> APIRET;
 }
 
 unsafe extern "C" {

@@ -115,10 +115,12 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// DosQuerySysState (ordinal 368): query system state info.
-    /// Stub — returns ERROR_INVALID_FUNCTION since we don't have real system state.
-    pub fn dos_query_sys_state(&self, func: u32, arg1: u32, pid: u32, p_buf: u32, cb_buf: u32) -> u32 {
-        debug!("  DosQuerySysState(func={}, arg1={}, pid={}, pBuf=0x{:08X}, cbBuf={})", func, arg1, pid, p_buf, cb_buf);
+    /// DosQuerySysState (ordinal 368): `(EntityList, EntityLevel, pid, tid,
+    /// pDataBuf, cbBuf)`, as Open Watcom's `bsedos.h` declares it (it was
+    /// read with 5 arguments, the thread ID taken for the buffer). Stub:
+    /// ERROR_INVALID_FUNCTION, as Warpine keeps no such system state record.
+    pub fn dos_query_sys_state(&self, entity_list: u32, level: u32, pid: u32, tid: u32, p_buf: u32, cb_buf: u32) -> u32 {
+        debug!("  DosQuerySysState(entities=0x{entity_list:X}, level={level}, pid={pid}, tid={tid}, pBuf=0x{p_buf:08X}, cbBuf={cb_buf})");
         ERROR_INVALID_FUNCTION
     }
 

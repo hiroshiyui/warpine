@@ -276,8 +276,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 Open Watcom stays the ABI baseline; a modern toolchain enters only through stable formats (i386 ELF in, LX out, `lx-link` the bridge).
 
 - [ ] **C SDK** (ADR-0095–0100)
-  - [ ] `os2rc`: ASSOCTABLE, FONTDIR, string resource names.
-  - [ ] Undeclared entries (`gen_api -- check-headers`).
+  - [ ] 🚧 `os2rc`: `ASSOCTABLE` and `FONTDIR` (ADR-0099 addendum 2026-12-11): Open Watcom's `wrc` has no OS/2 grammar for them, so there is no oracle for their binary layout, and no public document describes it.
   - [ ] C99 math still missing: `fma`, `nextafter` / `nexttoward`, `remquo`, `erf` / `erfc`, `lgamma` / `tgamma`, `nan()`, and `<fenv.h>`.
 - [ ] **CI and C++** (ADR-0101–0110)
   - [ ] C++ exceptions through Warpine's callbacks (ADR-0103: the unwinder ends at a window procedure's return; looked into 2026-12-09, needs an ADR first). What it takes:
