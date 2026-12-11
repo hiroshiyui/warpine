@@ -10053,6 +10053,10 @@ unsafe extern "C" {
     pub fn WrpQueryPipeClient(hpipe: HPIPE, pszProgram: PSZ, cb: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpSetTaskbarWindow(hwndFrame: HWND, edge: ULONG, cThickness: ULONG) -> APIRET;
+}
+
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
 pub struct _DLGTEMPLATE { _private: [u8; 0] }
@@ -13353,6 +13357,10 @@ pub const WRPIO_RECV: ULONG = 3;
 pub const WRPIO_SEND: ULONG = 4;
 pub const WRPIO_POSITION: LONG = -1;
 pub const WRPIO_MAX_DEPTH: ULONG = 1024;
+pub const WRP_EDGE_TOP: ULONG = 0;
+pub const WRP_EDGE_BOTTOM: ULONG = 1;
+pub const WRP_EDGE_LEFT: ULONG = 2;
+pub const WRP_EDGE_RIGHT: ULONG = 3;
 pub const MLM_WRPSETUNDOLEVELS: ULONG = 0xfb2;
 pub const MLM_WRPQUERYUNDOLEVELS: ULONG = 0xfb3;
 pub const MLM_WRPREDO: ULONG = 0xfb4;

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A frame kept on top of every other, for the Workplace Shell's Task Bar** (ADR-0192): `WrpSetTaskbarWindow` (WARPINE.39, the installed shell's alone) names a frame that stays above every other frame of the session, in the program and on the desktop server (desktop protocol 21), with the screen strip it holds; ADR-0192 sets out the Trash Bin, LaunchPad and Task Bar to come. WE programs may make 945 calls.
 - **In-use emphasis and view titles** (containers, Workplace Shell): a record with `CRA_INUSE` (its object open) shows a diagonal hatch behind its icon in every view, and an open view's title ("Title - View") follows `wpSetTitle`.
 - **Container records shared between containers** (ADR-0043 addendum): a record one container allocated may be inserted into others of the program too, the same record in each; it is freed (by its owner) only when the last container holding it removes it with `CMA_FREE`, and leaves the others when its owner is destroyed.
 - **Journal-record hooks** (PMWIN): `HK_JOURNALRECORD` hooks are called with each input message (pointer, buttons, keys) `WinGetMsg` and `WinPeekMsg(PM_REMOVE)` take, before the input hooks. Playback (`HK_JOURNALPLAYBACK`) and `HK_MSGCONTROL` stay open: the public pages leave their timing and effect unclear.

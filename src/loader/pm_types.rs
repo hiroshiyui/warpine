@@ -871,6 +871,12 @@ pub struct WindowManager {
     /// ADR-0190; 0: none): kept below every other frame, also when it is
     /// activated or raised, and named in each update to the desktop
     /// server, which keeps it below every program's frames.
+    /// The Task Bar's frame (`WrpSetTaskbarWindow`, ADR-0192; 0: none):
+    /// kept on top of every other frame, as the desktop frame is kept below.
+    pub taskbar_frame: u32,
+    /// The strip of the screen the Task Bar holds: its edge
+    /// (`WRP_EDGE_*`) and thickness in pels (ADR-0192).
+    pub taskbar_strip: Option<(u32, u32)>,
     pub desktop_frame: u32,
     /// Frames an API call raised or lowered (on a vCPU thread, or the link
     /// thread answering another program): sent in the `Report` that follows
@@ -1086,6 +1092,8 @@ impl WindowManager {
             input_seq: 0,
             input_tag: None,
             raised_frames: Vec::new(),
+            taskbar_frame: 0,
+            taskbar_strip: None,
             desktop_frame: 0,
             lowered_frames: Vec::new(),
             reported_raised: Vec::new(),
@@ -2364,6 +2372,8 @@ impl WindowManager {
             self.z_order.retain(|&h| h != frame_hwnd);
             self.z_order.push(frame_hwnd);
         }
+        // The Task Bar stays above it (ADR-0192).
+        self.keep_taskbar_on_top();
         // The desktop server raises it over other programs' frames too.
         self.lowered_frames.retain(|&h| h != frame_hwnd);
         self.reported_lowered.retain(|&h| h != frame_hwnd);
@@ -2531,7 +2541,7 @@ impl WindowManager {
             if gone(&w.modal_owner) { w.modal_owner = 0; }
         }
         self.frame_to_client.retain(|_, c| !gone(c));
-        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked] {
+        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame] {
             if gone(slot) { *slot = 0; }
         }
         if self.tracked_frame.is_some_and(|h| gone(&h)) { self.tracked_frame = None; }
@@ -2599,10 +2609,13 @@ impl WindowManager {
         if self.desktop_frame != 0 && self.z_order.contains(&self.desktop_frame) && self.z_order.first() != Some(&self.desktop_frame) {
             return Err(format!("the desktop frame {:#x} is not at the bottom", self.desktop_frame));
         }
+        if self.taskbar_frame != 0 && self.z_order.contains(&self.taskbar_frame) && self.z_order.last() != Some(&self.taskbar_frame) {
+            return Err(format!("the Task Bar {:#x} is not on top", self.taskbar_frame));
+        }
         for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture_hwnd),
                           ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
                           ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
-                          ("desktop frame", self.desktop_frame)] {
+                          ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame)] {
             if !self.names_a_live_window(h) { return Err(format!("{what} {h:#x} is gone")); }
         }
         for (&f, &c) in &self.frame_to_client {
@@ -2713,8 +2726,9 @@ impl WindowManager {
     pub fn z_push_bottom(&mut self, frame_hwnd: u32) {
         self.z_order.retain(|&h| h != frame_hwnd);
         self.z_order.insert(0, frame_hwnd);
-        // Above the desktop frame (ADR-0190).
+        // Above the desktop frame (ADR-0190), below the Task Bar (ADR-0192).
         self.keep_desktop_at_bottom();
+        self.keep_taskbar_on_top();
         // The desktop server puts it below other programs' frames too.
         self.raised_frames.retain(|&h| h != frame_hwnd);
         self.reported_raised.retain(|&h| h != frame_hwnd);
@@ -2733,6 +2747,7 @@ impl WindowManager {
             self.z_order.push(frame_hwnd);
         }
         self.keep_desktop_at_bottom();
+        self.keep_taskbar_on_top();
         self.mark_all_dirty();
     }
 
@@ -2742,6 +2757,24 @@ impl WindowManager {
     pub fn set_desktop_frame(&mut self, frame: u32) {
         self.desktop_frame = frame;
         if frame != 0 { self.z_push_bottom(frame); }
+    }
+
+    /// Make `frame` the Task Bar's frame (`WrpSetTaskbarWindow`,
+    /// ADR-0192): on top of the Z-order from now on, and above every other
+    /// program's frames on the desktop server. 0 clears it.
+    pub fn set_taskbar_frame(&mut self, frame: u32) {
+        self.taskbar_frame = frame;
+        if frame != 0 { self.z_push_top(frame); }
+    }
+
+    /// The Task Bar's frame back on top of the Z-order, after a frame was
+    /// raised above it.
+    fn keep_taskbar_on_top(&mut self) {
+        let t = self.taskbar_frame;
+        if t != 0 && self.z_order.last() != Some(&t) && self.z_order.contains(&t) {
+            self.z_order.retain(|&h| h != t);
+            self.z_order.push(t);
+        }
     }
 
     /// The desktop frame back at the bottom of the Z-order, after a frame

@@ -260,6 +260,19 @@ APIRET APIENTRY WrpSetDesktopWindow(HWND hwndFrame);
  * ERROR_BUFFER_OVERFLOW when it does not fit. */
 APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
 
+/* The Workplace Shell's Task Bar (ADR-0192): frame hwndFrame of the calling
+ * process stays above every other frame of the session; it holds the strip
+ * of the screen along edge (WRP_EDGE_*) cThickness pels thick, which the
+ * session's work area leaves free. 0 gives the place up. Only the installed
+ * shell may: ERROR_ACCESS_DENIED for any other program, ERROR_INVALID_HANDLE
+ * for a window that is not one of its frames, ERROR_INVALID_PARAMETER for an
+ * unknown edge or a strip over 256 pels. */
+#define WRP_EDGE_TOP    0
+#define WRP_EDGE_BOTTOM 1
+#define WRP_EDGE_LEFT   2
+#define WRP_EDGE_RIGHT  3
+APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness);
+
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,
  * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that

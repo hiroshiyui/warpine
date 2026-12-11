@@ -17,8 +17,9 @@
 /// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, actions and
 /// `HostNote`, ADR-0171 addenda; 18 `Hello` with the client's mount
 /// namespace and `Confine`, code review 2026-12-08; 19 …; 20 `Update::desktop`,
-/// the Workplace Shell's desktop frame, ADR-0190).
-pub const PROTOCOL_VERSION: u32 = 20;
+/// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
+/// Task Bar, ADR-0192).
+pub const PROTOCOL_VERSION: u32 = 21;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -140,6 +141,9 @@ pub struct Update {
     /// Its desktop frame (`WrpSetDesktopWindow`, ADR-0190; 0: none): kept
     /// below every client's frames.
     pub desktop: u32,
+    /// Its Task Bar's frame (`WrpSetTaskbarWindow`, ADR-0192; 0: none):
+    /// kept above every client's frames.
+    pub taskbar: u32,
 }
 
 /// The mouse pointer a client asks for.
@@ -917,6 +921,7 @@ impl ClientMsg {
                     Some(it) => { w.bool(true); w.item(it); }
                 }
                 w.u32(u.desktop);
+                w.u32(u.taskbar);
             }
             ClientMsg::Ack { token, active } => { w = Writer::new(tag::ACK); w.u64(*token); w.activation(active); }
             ClientMsg::Clipboard(s) => { w = Writer::new(tag::CLIPBOARD); w.text(s); }
@@ -967,7 +972,8 @@ impl ClientMsg {
                 let damage = (0..n).map(|_| Ok((r.u32()?, r.area()?))).collect::<Result<_, _>>()?;
                 let overlay = if r.bool()? { Some(r.item()?) } else { None };
                 let desktop = r.u32()?;
-                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, desktop })
+                let taskbar = r.u32()?;
+                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, desktop, taskbar })
             }
             tag::ACK => ClientMsg::Ack { token: r.u64()?, active: r.activation()? },
             tag::CLIPBOARD => ClientMsg::Clipboard(r.text()?),
@@ -1138,7 +1144,7 @@ mod tests {
             ClientMsg::DropPixmap { id: 7 },
             ClientMsg::Update(Update {
                 active: Activation { frame: 0x10_1000, seq: 7 }, raised: vec![0x10_1000], lowered: vec![0x10_1001], items: vec![item.clone()],
-                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), desktop: 0x10_1001,
+                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), desktop: 0x10_1001, taskbar: 0x10_1000,
             }),
             ClientMsg::Update(Update::default()),
             ClientMsg::Ack { token: u64::MAX, active: Activation { frame: 0, seq: u32::MAX } },
@@ -1349,7 +1355,7 @@ mod tests {
         let item = Item { frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
         let u = Update { active: Activation { frame: 1, seq: 1 }, raised: vec![1; MAX_RAISED], lowered: vec![1; MAX_RAISED],
                          items: vec![item.clone(); MAX_ITEMS],
-                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1 };
+                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1 };
         assert!(ClientMsg::Update(u).encode().len() <= MAX_MESSAGE);
         let p = ClientMsg::Pointer(Pointer::Image { width: MAX_POINTER_SIDE, height: MAX_POINTER_SIDE, hot_x: 0,
                                                      hot_y: 0, rgba: vec![0; (MAX_POINTER_SIDE * MAX_POINTER_SIDE * 4) as usize] });

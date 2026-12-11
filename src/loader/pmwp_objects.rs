@@ -113,6 +113,13 @@ fn shell_request(op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Vec<u8> {
     msg
 }
 
+/// `WrpSetTaskbarWindow`'s edges (`os2/warpine.h`): the bar along the top,
+/// bottom, left or right of the screen.
+pub const WRP_EDGE_TOP: u32 = 0;
+pub const WRP_EDGE_LAST: u32 = 3;
+/// The thickest strip a Task Bar may hold, in pels (Warpine's bound).
+pub const MAX_TASKBAR_THICKNESS: u32 = 256;
+
 /// `WinCreateObject`'s flags (Warpine's values: the Reference names them
 /// without values).
 pub const CO_FAILIFEXISTS: u32 = 0;
@@ -472,6 +479,26 @@ impl Loader {
     /// Only the installed shell may (`SHELL_PROGRAM`, as for its pipe):
     /// `ERROR_ACCESS_DENIED` for any other program; a window that is not
     /// one of the process's frames is `ERROR_INVALID_HANDLE`.
+    /// `WrpSetTaskbarWindow(hwndFrame, edge, thickness)` (WARPINE.39,
+    /// ADR-0192): the Workplace Shell names its Task Bar's frame, which
+    /// then stays above every other frame of the session; `edge` and
+    /// `thickness` say which strip of the screen it holds (`WRP_EDGE_TOP`
+    /// and its height in pels; the work area leaves it free). 0 gives the
+    /// place up. Only the installed shell may, as for the desktop window.
+    pub(crate) fn wrp_set_taskbar_window(&self, hwnd: u32, edge: u32, thickness: u32) -> u32 {
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, NO_ERROR};
+        if !self.os2_exe_path().eq_ignore_ascii_case(SHELL_PROGRAM) {
+            tracing::warn!("{} may not set the Task Bar: only {SHELL_PROGRAM} does", self.os2_exe_path());
+            return ERROR_ACCESS_DENIED;
+        }
+        if hwnd != 0 && (edge > WRP_EDGE_LAST || thickness > MAX_TASKBAR_THICKNESS) { return ERROR_INVALID_PARAMETER; }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if hwnd != 0 && !wm.is_frame(hwnd) { return ERROR_INVALID_HANDLE; }
+        wm.set_taskbar_frame(hwnd);
+        wm.taskbar_strip = if hwnd == 0 { None } else { Some((edge, thickness)) };
+        NO_ERROR
+    }
+
     pub(crate) fn wrp_set_desktop_window(&self, hwnd: u32) -> u32 {
         use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};
         if !self.os2_exe_path().eq_ignore_ascii_case(SHELL_PROGRAM) {
@@ -1060,6 +1087,53 @@ mod tests {
     /// WrpSetDesktopWindow (ADR-0190): only the installed shell sets its
     /// desktop frame, which goes to the bottom; a window that is no frame
     /// of the process is refused, and 0 gives the place up.
+    /// WrpSetTaskbarWindow (ADR-0192): only the installed shell names its
+    /// Task Bar frame, which stays on top whatever is raised; a bad edge
+    /// or strip is refused; 0 gives the place up.
+    #[test]
+    fn only_the_shell_sets_the_taskbar_and_it_stays_on_top() {
+        use super::super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, NO_ERROR};
+        let (l, tmp) = loader();
+        let (bar, other) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let mut mk = || {
+                let f = wm.create_window("Frame".to_string(), 0, 0);
+                let c = wm.create_window("Client".to_string(), f, 0);
+                wm.frame_to_client.insert(f, c);
+                wm.z_push_top(f);
+                f
+            };
+            let a = mk();
+            let b = mk();
+            (a, b)
+        };
+        let app = tmp.path().join("APP.EXE");
+        std::fs::write(&app, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = app.to_string_lossy().into_owned();
+        assert_eq!(l.wrp_set_taskbar_window(bar, WRP_EDGE_TOP, 24), ERROR_ACCESS_DENIED, "not the shell");
+        let shell = tmp.path().join("WARPINE/SHELL/WPSHELL.EXE");
+        std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        std::fs::write(&shell, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = shell.to_string_lossy().into_owned();
+        assert_eq!(l.wrp_set_taskbar_window(bar, WRP_EDGE_LAST + 1, 24), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_taskbar_window(bar, WRP_EDGE_TOP, MAX_TASKBAR_THICKNESS + 1), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_taskbar_window(bar, WRP_EDGE_TOP, 24), NO_ERROR);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.z_order, vec![other, bar]);
+        assert_eq!(wm.taskbar_strip, Some((WRP_EDGE_TOP, 24)));
+        wm.z_push_top(other);
+        assert_eq!(wm.z_order, vec![other, bar], "raised, another frame stays below the bar");
+        wm.z_push_bottom(bar);
+        assert_eq!(wm.z_order.last(), Some(&bar), "nor can the bar be lowered");
+        assert!(wm.check_invariants().is_ok());
+        drop(wm);
+        assert_eq!(l.wrp_set_taskbar_window(0, 0, 0), NO_ERROR);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.z_push_top(other);
+        assert_eq!(wm.z_order, vec![bar, other], "given up: an ordinary frame");
+        assert_eq!(wm.taskbar_strip, None);
+    }
+
     #[test]
     fn only_the_shell_sets_the_desktop_window() {
         use super::super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};

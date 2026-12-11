@@ -921,6 +921,7 @@ WARPINE.35    WrpIoCloseQueue           # NOTE: Warpine extension: close a compl
 WARPINE.36    WrpWpsReserveHandle       # NOTE: Warpine extension: a Workplace object handle reserved under the profile's lock (ADR-0130 addendum)
 WARPINE.37    WrpSetDesktopWindow       # NOTE: Warpine extension: the Workplace Shell's desktop frame, kept below every other (ADR-0190)
 WARPINE.38    WrpQueryPipeClient        # NOTE: Warpine extension: the program path of a named pipe's client (ADR-0162 addendum)
+WARPINE.39    WrpSetTaskbarWindow       # NOTE: Warpine extension: the Workplace Shell's Task Bar, kept above every other frame (ADR-0192)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo
