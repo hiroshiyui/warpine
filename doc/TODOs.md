@@ -272,7 +272,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] VIO, KBD and MOU calls for WE programs: they open in a VIO window and use it through `DosRead` / `DosWrite` (ADR-0180 addendum, part 12), but the subsystems' calls read their 32-bit stack frames directly (the sub-dispatchers), which WE's System V arguments must reach first (as PM for WE below).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` (ADR-0109 addendum); the OS/2-style handler API is built (`we_xcpt.rs`, signals and `longjmp` too).
-  - [ ] A WE program's `stack_reserve` / `stack_commit` (its extension header's): honoured as the main stack's size and committed part, with `lx-link --we --stack SIZE` (ADR-0180 addendum, part 2: the stack object gives the stack for now).
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6, what ADR-0181 left** (built 2026-12-10; rxSock stays IPv4 by decision):

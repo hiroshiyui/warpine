@@ -3198,6 +3198,11 @@ fn test_we_hello_from_gcc_and_clang() {
         let done = out.find("we_hello: done").unwrap_or(usize::MAX);
         assert!(out.find("we_hello: exit routine, termination code 0").is_some_and(|i| i > done), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
+        // Linked with --stack 1M --stack-commit 64K (ADR-0180 addendum
+        // part 14): the stack's size, its committed top, deep recursion.
+        let deep = dir.path().join("we_deep.exe");
+        let (out, _) = run_sample_args(deep.to_str().unwrap(), &["deep"], 15, &[]);
+        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.
         let drive_c = dir.path().join("home/warpine/drive_c");

@@ -22,6 +22,8 @@
  *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
  *     with tables of strings;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
+ * Run with "deep" (as we_deep.exe, linked with --stack 1M --stack-commit
+ * 64K), it checks its stack's size, its committed top and deep recursion.
  * Run with "startapp" (by we_exec_lx.exe through WinStartApp), it writes
  * C:\\WESTART.TXT and ends.
  * Run with "child" (by we_exec_lx.exe, ADR-0180 addendum), it starts
@@ -149,8 +151,38 @@ static int run_startapp(void)
     return 0;
 }
 
+/* Recursion through `depth` frames of 4 KB each, touching every one. */
+static int deep(int depth)
+{
+    volatile char frame[4096];
+    frame[0] = (char)depth;
+    frame[sizeof frame - 1] = (char)depth;
+    if (depth == 0) return frame[0];
+    return deep(depth - 1) + frame[sizeof frame - 1] - (char)depth;
+}
+
+/* Run with "deep" (we_deep.exe, linked with --stack 1M --stack-commit 64K;
+ * ADR-0180 addendum part 14): the TIB gives a 1 MB stack, the top 64 KB
+ * committed at the start, and 256 KB of recursion grows into the rest. */
+static int run_deep(void)
+{
+    PTIB tib = 0;
+    PPIB pib = 0;
+    ULONG cb = 4096, flags = 0;
+    DosGetInfoBlocks(&tib, &pib);
+    char *bottom = (char *)tib->tib_pstack, *top = (char *)tib->tib_pstacklimit;
+    check("the stack is 1 MB", top - bottom == 1024 * 1024);
+    check("its top 64 KB committed at the start",
+          DosQueryMem(top - 60 * 1024, &cb, &flags) == NO_ERROR && (flags & PAG_COMMIT) && !(flags & PAG_GUARD));
+    cb = 4096;
+    check("below them a reserved page", DosQueryMem(bottom + 64 * 1024, &cb, &flags) == NO_ERROR && !(flags & PAG_COMMIT));
+    check("256 KB of recursion", deep(64) == 0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && same(argv[1], "deep")) return run_deep();
     if (argc >= 2 && same(argv[1], "child")) return run_child();
     if (argc >= 2 && same(argv[1], "startapp")) return run_startapp();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");

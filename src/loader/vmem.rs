@@ -60,6 +60,10 @@ pub const LX_OBJECT_BIG: u32 = 0x2000;
 pub struct MainStack {
     pub bottom: u32,
     pub top: u32,
+    /// The bytes committed at the top when the program starts (a WE
+    /// program's `stack_commit`, ADR-0180 addendum part 14); 0: one page,
+    /// as for every other stack.
+    pub commit: u32,
 }
 
 impl MainStack {
@@ -73,13 +77,18 @@ impl MainStack {
         if stack_size == 0 || top <= object_base || u64::from(top) > object_end {
             return None;
         }
-        Some(Self { bottom: top.saturating_sub(stack_size).max(object_base), top })
+        Some(Self { bottom: top.saturating_sub(stack_size).max(object_base), top, commit: 0 })
     }
 
     /// The whole pages of the stack that can be sparse: from the first
     /// page above the bottom (a page shared with the object's data stays
     /// committed) through the page that holds the entry ESP. `(base,
     /// bytes)`; no bytes when there are none.
+    /// This stack with `commit` bytes committed at its top at the start.
+    pub fn committing(self, commit: u32) -> Self {
+        Self { commit, ..self }
+    }
+
     pub fn sparse_pages(&self) -> (u32, u32) {
         let up = |a: u32| a.div_ceil(PAGE_SIZE).saturating_mul(PAGE_SIZE);
         let base = up(self.bottom);
@@ -238,16 +247,25 @@ impl PageMap {
     /// rest reserved. A stack of fewer than [`MIN_SPARSE_STACK_PAGES`]
     /// pages is not recorded (committed whole). Every page's entry.
     pub fn allocate_stack(&mut self, base: u32, size: u32) -> Vec<Change> {
+        self.allocate_stack_committing(base, size, 1)
+    }
+
+    /// `allocate_stack` with its top `committed` pages committed (at least
+    /// one; the guard page and one page below it always stay reserved, so
+    /// the stack still grows and reaches its bottom as any other).
+    pub fn allocate_stack_committing(&mut self, base: u32, size: u32, committed: usize) -> Vec<Change> {
         let count = (size / PAGE_SIZE) as usize;
         if count < MIN_SPARSE_STACK_PAGES as usize {
             return Vec::new();
         }
+        let committed = committed.clamp(1, count - 2);
         let rw = PAG_READ | PAG_WRITE;
         let mut pages = vec![0; count];
-        pages[count - 1] = PAG_COMMIT | rw;
-        pages[count - 2] = PAG_COMMIT | rw | PAG_GUARD;
+        for page in &mut pages[count - committed..] { *page = PAG_COMMIT | rw; }
+        pages[count - committed - 1] = PAG_COMMIT | rw | PAG_GUARD;
         self.regions.insert(base, Region { pages, default: rw, stack: true, exhausted: false });
-        (0..count as u32).map(|i| (base + i * PAGE_SIZE, if i as usize == count - 1 { PageAccess::ReadWrite } else { PageAccess::None })).collect()
+        (0..count as u32).map(|i| (base + i * PAGE_SIZE,
+                                   if i as usize >= count - committed { PageAccess::ReadWrite } else { PageAccess::None })).collect()
     }
 
     /// Forget the allocation at `base`: its pages are not present any
@@ -681,8 +699,15 @@ impl super::Loader {
 
     /// Make the thread stack of `size` bytes at `base` sparse (ADR-0114).
     pub(crate) fn sparse_thread_stack(&self, base: u32, size: u32) {
+        self.sparse_stack_committing(base, size, 0);
+    }
+
+    /// `sparse_thread_stack` with `commit` bytes at its top committed (0:
+    /// one page).
+    fn sparse_stack_committing(&self, base: u32, size: u32, commit: u32) {
         let size = size.div_ceil(PAGE_SIZE) * PAGE_SIZE;
-        let changes = self.shared.vmem.lock_or_recover().allocate_stack(base, size);
+        let pages = commit.div_ceil(PAGE_SIZE).max(1) as usize;
+        let changes = self.shared.vmem.lock_or_recover().allocate_stack_committing(base, size, pages);
         self.apply_page_changes(&changes);
         // The pages may have been present and writable before (a stack of
         // an ended thread, say): a TLB may still hold them so.
@@ -699,7 +724,7 @@ impl super::Loader {
         self.guest_write::<u32>(TIB_BASE + TIB_PSTACKLIMIT_OFFSET, stack.top);
         let (base, bytes) = stack.sparse_pages();
         if bytes != 0 {
-            self.sparse_thread_stack(base, bytes);
+            self.sparse_stack_committing(base, bytes, stack.commit);
         }
     }
 
@@ -915,7 +940,7 @@ mod tests {
     fn the_main_stack_lies_below_the_entry_esp() {
         // Open Watcom: data and the stack in one object, ESP at its end.
         let watcom = MainStack::of(0x20000, 0x101F0, 0x301F0, 0x10000).expect("a stack");
-        assert_eq!(watcom, MainStack { bottom: 0x201F0, top: 0x301F0 });
+        assert_eq!(watcom, MainStack { bottom: 0x201F0, top: 0x301F0, commit: 0 });
         assert_eq!(watcom.sparse_pages(), (0x21000, 0x10000), "the page shared with data stays committed");
         // lx-link: a stack object of its own.
         let own = MainStack::of(0x30000, 0x10000, 0x40000, 0x10000).expect("a stack");
@@ -1192,6 +1217,25 @@ mod tests {
             });
         });
         assert_eq!(lost.load(std::sync::atomic::Ordering::Relaxed), 0, "a block given out lost its pages");
+    }
+
+    /// A stack with more than its top page committed at the start (a WE
+    /// program's `stack_commit`, ADR-0180 addendum part 14): those pages
+    /// present, the guard below them, the rest reserved; a commit as large
+    /// as the stack still leaves a guard page and one below it.
+    #[test]
+    fn a_stack_can_start_with_more_committed() {
+        let mut map = PageMap::default();
+        let changes = map.allocate_stack_committing(BASE, 8 * PAGE_SIZE, 3);
+        assert!(changes[5..].iter().all(|c| c.1 == PageAccess::ReadWrite) && changes[..5].iter().all(|c| c.1 == PageAccess::None));
+        let rw = PAG_READ | PAG_WRITE;
+        assert_eq!(map.query(BASE + 5 * PAGE_SIZE, 3 * PAGE_SIZE), Some((3 * PAGE_SIZE, rw | PAG_COMMIT)));
+        assert_eq!(map.query(BASE + 4 * PAGE_SIZE, PAGE_SIZE), Some((PAGE_SIZE, rw | PAG_COMMIT | PAG_GUARD)));
+        let mut map = PageMap::default();
+        let changes = map.allocate_stack_committing(BASE, 8 * PAGE_SIZE, 100);
+        assert_eq!(changes.iter().filter(|c| c.1 == PageAccess::ReadWrite).count(), 6, "two pages stay reserved");
+        assert_eq!(map.query(BASE + PAGE_SIZE, PAGE_SIZE), Some((PAGE_SIZE, rw | PAG_COMMIT | PAG_GUARD)));
+        assert_eq!(MainStack::of(0x30000, 0x10000, 0x40000, 0x10000).map(|s| s.committing(0x4000).commit), Some(0x4000));
     }
 
     #[test]

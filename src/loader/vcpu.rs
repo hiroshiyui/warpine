@@ -141,8 +141,15 @@ impl super::Loader {
         // Thread 1's stack: its bounds in the TIB, sparse (ADR-0114).
         let stack_object = &lx_file.object_table[lx_file.header.esp_object as usize - 1];
         let object_bytes = stack_object.size.max(stack_object.page_count.saturating_mul(PAGE_SIZE));
-        if let Some(stack) = super::vmem::MainStack::of(stack_object.base_address, object_bytes, entry_esp as u32, lx_file.header.stack_size) {
-            self.sparse_main_stack(stack);
+        // A WE program's extension gives its reserve and the part committed
+        // at the start (ADR-0180 addendum part 14); the stack object bounds
+        // both.
+        let (stack_size, commit) = match &lx_file.we {
+            Some(ext) if ext.stack_reserve != 0 => (u32::try_from(ext.stack_reserve).unwrap_or(u32::MAX), u32::try_from(ext.stack_commit).unwrap_or(0)),
+            _ => (lx_file.header.stack_size, 0),
+        };
+        if let Some(stack) = super::vmem::MainStack::of(stack_object.base_address, object_bytes, entry_esp as u32, stack_size) {
+            self.sparse_main_stack(stack.committing(commit));
         }
 
         self.setup_stubs();

@@ -14,7 +14,7 @@ ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(OS2_MSG))),)
 all:
 	@echo "we_hello: skipped, lx-link or os2msg not built (cargo build --bin lx_link --bin os2msg)"
 else
-all: $(BUILD)/we_hello.exe $(BUILD)/we_exec_lx.exe
+all: $(BUILD)/we_hello.exe $(BUILD)/we_deep.exe $(BUILD)/we_exec_lx.exe
 endif
 
 $(BUILD)/we_hello.o: we_hello.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
@@ -27,6 +27,11 @@ $(BUILD)/we_hello.msg: we_hello.txt
 # The SDK's C runtime built as x86-64 code (ADR-0180).
 $(BUILD)/we_hello.exe: $(BUILD)/we_hello.o $(BUILD)/we_hello.msg $(OS2_WE_CRT0) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(BUILD)/we_hello.msg $(OS2_WE_LIBC) -o $@
+
+# The same program with a 1 MB stack, its top 64 KB committed at the start
+# (ADR-0180 addendum part 14): `we_deep.exe deep`.
+$(BUILD)/we_deep.exe: $(BUILD)/we_hello.o $(BUILD)/we_hello.msg $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections --stack 1M --stack-commit 64K $(OS2_WE_CRT0) $< $(BUILD)/we_hello.msg $(OS2_WE_LIBC) -o $@
 
 # A 32-bit LX program that starts we_hello and is started back by it
 # (ADR-0180 addendum: LX and WE side by side).

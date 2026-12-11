@@ -9,6 +9,8 @@
 // Usage:
 //   lx-link file1.o file2.o ... [libname.rlib ...] -o output.exe [--def os2api.def]
 //   --utf8 marks the program as opting in to codepage 1208, UTF-8 (ADR-0184).
+//   --stack SIZE: the main thread's stack (default 64K; bytes, 0x…, K or M);
+//   --stack-commit SIZE (with --we): the part committed at the start.
 //
 // All unknown flags (--sysroot, -m, -static, --as-needed, etc.) are silently ignored.
 
@@ -135,6 +137,12 @@ mod args {
         /// `--cpu-level N`: the x86-64 psABI level a WE program needs
         /// (1 to 4); Warpine refuses to run it on a CPU below.
         pub cpu_level: Option<String>,
+        /// `--stack SIZE`: the main thread's stack (the stack object;
+        /// for a WE program its `stack_reserve`).
+        pub stack: Option<String>,
+        /// `--stack-commit SIZE` (WE): the part of the stack committed
+        /// when the program starts (`stack_commit`).
+        pub stack_commit: Option<String>,
     }
 
     /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
@@ -165,6 +173,8 @@ mod args {
         let mut we = false;
         let mut utf8 = false;
         let mut cpu_level = None;
+        let mut stack = None;
+        let mut stack_commit = None;
         let mut i = 1usize;
         while i < raw.len() {
             let arg = &raw[i];
@@ -206,10 +216,14 @@ mod args {
                 we = true;
             } else if arg == "--utf8" {
                 utf8 = true;
-            } else if arg == "--cpu-level" {
+            } else if arg == "--cpu-level" || arg == "--stack" || arg == "--stack-commit" {
                 i += 1;
                 let Some(v) = raw.get(i) else { break };
-                cpu_level = Some(v.clone());
+                match arg.as_str() {
+                    "--cpu-level" => cpu_level = Some(v.clone()),
+                    "--stack" => stack = Some(v.clone()),
+                    _ => stack_commit = Some(v.clone()),
+                }
             } else if arg == "--no-debug-file" {
                 no_debug_file = true;
             } else if arg == "--gc-sections" {
@@ -237,7 +251,7 @@ mod args {
         }
         let dll = dll || output.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
         Args { inputs, output, def_file, gc_sections, dll, module_name, exports, init_instance, term_instance,
-               debug_file, no_debug_file, exepack, repack, we, utf8, cpu_level }
+               debug_file, no_debug_file, exepack, repack, we, utf8, cpu_level, stack, stack_commit }
     }
 }
 
@@ -1125,6 +1139,10 @@ mod linker_state {
         pub code_va: u32,
         pub data_va: u32,
         pub stack_va: u32,
+        /// The stack object's size (`STACKSIZE`; 0 for a DLL, which has
+        /// none): `STACK_SIZE` unless `--stack` names another
+        /// (`with_stack`).
+        pub stack_size: u32,
         /// Address of each linked section: `[object][section]`.
         pub section_va: Vec<Vec<Option<u32>>>,
         /// Global symbol → address.
@@ -1296,8 +1314,19 @@ mod linker_state {
             Ok(LinkerState {
                 code, data, bss_size,
                 code_va: code_va as u32, data_va: data_va as u32, stack_va: stack_va as u32,
+                stack_size: if dll { 0 } else { STACK_SIZE },
                 section_va, symbol_table, entry_va,
             })
+        }
+
+        /// The program's stack `size` bytes (a multiple of the page size),
+        /// where it must still fit below the program area's end.
+        pub fn with_stack(mut self, size: u32) -> Result<Self, String> {
+            if u64::from(self.stack_va) + u64::from(size) > u64::from(PROGRAM_AREA_END) {
+                return Err(format!("a stack of {size:#x} bytes at {:#x} does not fit below {PROGRAM_AREA_END:#x}", self.stack_va));
+            }
+            self.stack_size = size;
+            Ok(self)
         }
 
         /// The object (1 code, 2 data, 3 stack) holding `va`, and its base.
@@ -1323,7 +1352,7 @@ mod lx_writer {
     use super::res_reader::ResEntry;
     use super::{
         resolve_import, LX_HEADER_OFFSET, LX_HEADER_SIZE, WE_HEADER_OFFSET,
-        OBJ_BIG, OBJ_EXEC, OBJ_READ, OBJ_RESOURCE, OBJ_USE32, OBJ_WRITE, PAGE_SIZE, STACK_SIZE,
+        OBJ_BIG, OBJ_EXEC, OBJ_READ, OBJ_RESOURCE, OBJ_USE32, OBJ_WRITE, PAGE_SIZE,
     };
 
     /// What makes a DLL (ADR-0101): its module name, exports and when its
@@ -1348,6 +1377,9 @@ mod lx_writer {
         pub we: bool,
         /// The x86-64 psABI level a WE program needs (1 to 4; 0: 1).
         pub cpu_level: u8,
+        /// A WE program's `stack_commit` (`--stack-commit`; 0: the whole
+        /// stack).
+        pub stack_commit: u32,
         pub user_modules: std::collections::HashSet<String>,
     }
 
@@ -1436,7 +1468,7 @@ mod lx_writer {
         let code_pages = page_count(code_data.len() as u64);
         let data_pages = page_count(data_data.len() as u64 + u64::from(state.bss_size));
         // A DLL runs on its caller's stack: no stack object.
-        let stack_pages = if dll.is_some() { 0 } else { (STACK_SIZE / PAGE_SIZE) as usize };
+        let stack_pages = if dll.is_some() { 0 } else { (state.stack_size / PAGE_SIZE) as usize };
         let resource_object_num: u16 = if dll.is_some() { 3 } else { 4 };
         let (res_blob, res_table) = resource_object(resources, resource_object_num)?;
         let res_pages = page_count(res_blob.len() as u64);
@@ -1564,7 +1596,7 @@ mod lx_writer {
             cpu_level: if spec.cpu_level == 0 { WE_CPU_LEVEL } else { spec.cpu_level },
             image_base: u64::from(state.code_va),
             stack_reserve: u64::from(header_kind.stack_size),
-            stack_commit: u64::from(header_kind.stack_size),
+            stack_commit: u64::from(if spec.stack_commit == 0 { header_kind.stack_size } else { spec.stack_commit }),
             // `.eh_frame` stays in the data object until WE's exceptions
             // (ADR-0109 addendum) give it an object of its own.
             unwind_object: 0,
@@ -1632,9 +1664,9 @@ mod lx_writer {
         ));
         if dll.is_none() {
             out.extend_from_slice(&encode_object_entry(
-                STACK_SIZE, state.stack_va,
+                state.stack_size, state.stack_va,
                 OBJ_READ | OBJ_WRITE | OBJ_BIG | OBJ_USE32,
-                code_pages as u32 + data_pages as u32 + 1, STACK_SIZE / PAGE_SIZE,
+                code_pages as u32 + data_pages as u32 + 1, state.stack_size / PAGE_SIZE,
             ));
         }
         if !resources.is_empty() {
@@ -1772,7 +1804,7 @@ mod lx_writer {
                 None => (0, 0),
             };
             match dll {
-                None => HeaderKind { module_flags: 0, eip_object, eip, esp_object: 3, esp: STACK_SIZE, stack_size: STACK_SIZE },
+                None => HeaderKind { module_flags: 0, eip_object, eip, esp_object: 3, esp: state.stack_size, stack_size: state.stack_size },
                 Some(d) => HeaderKind {
                     module_flags: MODULE_LIBRARY
                         | if d.init_instance { MODULE_INIT_INSTANCE } else { 0 }
@@ -2133,6 +2165,32 @@ fn program_flags(flags: u32) -> res_reader::ResEntry {
     res_reader::ResEntry { type_id: WRP_RT_FLAGS, name: WRP_FLAGS_ID, data }
 }
 
+/// The smallest and largest stack `--stack` takes: 8 KB (a guard page and a
+/// page in use), and the program area's size.
+const MIN_STACK: u32 = 0x2000;
+const MAX_STACK: u32 = PROGRAM_AREA_END;
+
+/// A stack size from `--stack` / `--stack-commit`: decimal or `0x` hex
+/// bytes, or with a `K` / `M` suffix; rounded up to whole pages, between
+/// `MIN_STACK` and `MAX_STACK`.
+fn parse_size(text: &str) -> Result<u32, String> {
+    let t = text.trim();
+    let (digits, scale) = match t.as_bytes().last() {
+        Some(b'k' | b'K') => (&t[..t.len() - 1], 1024u64),
+        Some(b'm' | b'M') => (&t[..t.len() - 1], 1024 * 1024),
+        _ => (t, 1),
+    };
+    let n = match digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => digits.parse::<u64>(),
+    }.map_err(|_| format!("not a size: {text:?} (bytes, 0x…, or with K / M)"))?;
+    let bytes = n.checked_mul(scale).map(|b| b.div_ceil(u64::from(PAGE_SIZE)) * u64::from(PAGE_SIZE));
+    match bytes {
+        Some(b) if (u64::from(MIN_STACK)..=u64::from(MAX_STACK)).contains(&b) => Ok(b as u32),
+        _ => Err(format!("a stack size of {text:?} is outside {MIN_STACK:#x} to {MAX_STACK:#x} bytes")),
+    }
+}
+
 /// Link `inputs` as `parsed` asks, with the API ordinals of `def_map`.
 fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (String, u32)>, mut inputs: Inputs) -> Result<Linked, String> {
     let mut resources = std::mem::take(&mut inputs.resources);
@@ -2174,6 +2232,14 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
             _ => return Err(format!("--cpu-level takes 1 to 4 (x86-64-v1 … v4), not {level:?}")),
         };
     }
+    let stack = parsed.stack.as_deref().map(parse_size).transpose()?;
+    if let Some(commit) = parsed.stack_commit.as_deref() {
+        if !parsed.we { return Err("--stack-commit is for WE programs (--we)".into()); }
+        let commit = parse_size(commit)?;
+        if commit > stack.unwrap_or(STACK_SIZE) { return Err("--stack-commit is larger than the stack".into()); }
+        spec.stack_commit = commit;
+    }
+    if stack.is_some() && parsed.dll { return Err("--stack is for programs: a DLL runs on its caller's stack".into()); }
     let wanted = if parsed.we { elf_reader::Machine::X86_64 } else { elf_reader::Machine::I386 };
     if let Some(o) = objects.iter().find(|o| o.machine != elf_reader::Machine::Any && o.machine != wanted) {
         return Err(if parsed.we {
@@ -2196,7 +2262,8 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     } else {
         linker_state::LinkerState::build(&objects, live.as_deref())
     };
-    let state = built.map_err(|e| e.to_string())?;
+    let mut state = built.map_err(|e| e.to_string())?;
+    if let Some(size) = stack { state = state.with_stack(size)?; }
     let lx = lx_writer::write_lx(&objects, &state, &def_map, &resources, &spec).map_err(|e| e.to_string())?;
     Ok(Linked { lx, objects, state, we: spec.we })
 }
@@ -2522,7 +2589,7 @@ VIOCALLS.19   VioWrtTTY\n";
         LinkerState {
             code: lx[data_pages..data_pages + code_len].to_vec(),
             data: lx[data_pages + code_len..data_pages + code_len + state.data.len()].to_vec(),
-            bss_size: state.bss_size, code_va: state.code_va, data_va: state.data_va, stack_va: state.stack_va,
+            bss_size: state.bss_size, code_va: state.code_va, data_va: state.data_va, stack_va: state.stack_va, stack_size: state.stack_size,
             section_va: state.section_va.clone(), symbol_table: state.symbol_table.clone(), entry_va: state.entry_va,
         }
     }
@@ -3064,6 +3131,40 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(lx[fx + 1] & 0x03, 0x01, "an import by ordinal");
         assert_eq!(u16::from_le_bytes([lx[fx + 2], lx[fx + 3]]), 1, "at the call's operand");
         assert_eq!((lx[fx + 4], u16::from_le_bytes([lx[fx + 5], lx[fx + 6]])), (1, 3), "module 1, ordinal 3");
+    }
+
+    /// `--stack` / `--stack-commit` sizes: bytes, hex, K and M, rounded up
+    /// to pages, refused outside 8 KB to the program area.
+    #[test]
+    fn stack_sizes_parse_and_round_to_pages() {
+        assert_eq!(super::parse_size("65536"), Ok(0x10000));
+        assert_eq!(super::parse_size("0x3000"), Ok(0x3000));
+        assert_eq!(super::parse_size("1M"), Ok(0x10_0000));
+        assert_eq!(super::parse_size("100k"), Ok(100 * 1024));
+        assert_eq!(super::parse_size("9000"), Ok(0x3000), "rounded up to a page");
+        for bad in ["4096", "0", "", "1G", "17M", "x", "-1"] {
+            assert!(super::parse_size(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// `--stack` sizes the stack object, `STACKSIZE` and the entry ESP; a
+    /// WE program's extension takes it as its reserve and `--stack-commit`
+    /// as its commit; a stack past the program area is refused.
+    #[test]
+    fn a_stack_size_is_written_to_the_object_header_and_extension() {
+        let mut o = start_object(vec![]);
+        o.machine = elf_reader::Machine::X86_64;
+        let objects = [o];
+        let state = LinkerState::build(&objects, None).expect("build").with_stack(0x10_0000).expect("fits");
+        let spec = lx_writer::Spec { we: true, stack_commit: 0x1_0000, ..Default::default() };
+        let lx = lx_writer::write_lx(&objects, &state, &HashMap::new(), &[], &spec).expect("write");
+        let hdr = WE_HEADER_OFFSET as usize;
+        let u32_at = |o: usize| u32::from_le_bytes(lx[o..o + 4].try_into().unwrap());
+        assert_eq!(u32_at(hdr + 0xAC), 0x10_0000, "STACKSIZE");
+        assert_eq!((u32_at(hdr + 0x20), u32_at(hdr + 0x24)), (3, 0x10_0000), "ESP at the stack object's top");
+        let ext = we::WeExtension::read(&mut std::io::Cursor::new(&lx), (hdr as u32 + LX_HEADER_SIZE) as u64, 3).expect("valid");
+        assert_eq!((ext.stack_reserve, ext.stack_commit), (0x10_0000, 0x1_0000));
+        assert!(LinkerState::build(&objects, None).unwrap().with_stack(super::PROGRAM_AREA_END).is_err(), "past the area");
     }
 
     /// A WE program (ADR-0179): the stub saying Warpine is needed, the

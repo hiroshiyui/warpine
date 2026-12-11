@@ -227,7 +227,7 @@ An audit of WE's execution (2026-12-10) found three ways a WE program got behavi
 - **Entry points:** a program whose entry point lies past its entry object, or whose stack top lies outside its stack object (or under 32 bytes), is refused when it loads (`load_placed`, for LX and WE alike); the entry stack's writes no longer `expect`, and a stack the program may not write ends the start with a message.
 - **The CPU:** a WE vCPU gets a CPUID table of its own (`kvm_backend::WeCpu`): from what KVM supports, only the instruction sets of the System V psABI's microarchitecture levels (x86-64-v2: CMPXCHG16B, LAHF, POPCNT, SSE3–4.2, SSSE3; v3: AVX, AVX2, BMI1/2, F16C, FMA, LZCNT, MOVBE, XSAVE; v4: AVX-512 F/BW/CD/DQ/VL) and AES, PCLMULQDQ, RDRAND, ERMS, ADX, SHA, with NX and long mode; vendor and family only, no other leaf. With v3 it gets CR4.OSXSAVE and XCR0 (x87, SSE, AVX, and AVX-512's three components with v4). 32-bit programs keep the NX-only table (ADR-0131). The extension's `cpu_level` is now honoured: a program needing a level above the host's is refused before it runs; `lx-link --we --cpu-level N` (1 to 4) writes it (1 by default).
 - **Fuzzing:** `lx_fixup` parses WE files too, so the 8-byte fixups (`SOURCE_OFFSET64`) are fuzzed; `fuzz/seed.sh` builds a WE seed when GCC and lx-link are there.
-- **Not done:** `stack_reserve` / `stack_commit` stay as written (the stack object gives the stack, as in LX).
+- **Not done (since: part 14):** `stack_reserve` / `stack_commit` stay as written (the stack object gives the stack, as in LX).
 
 **Warpine's own (unverified):** the feature list beyond the psABI's levels; refusing rather than trapping a program above the host's level.
 
@@ -311,3 +311,13 @@ Part 10 left three differences from the 32-bit path (`seh.rs`, ADR-0114) in WE h
 - **`EH_NONCONTINUABLE`** flags `XCPT_FATAL_EXCEPTION` as well as `XCPT_ACCESS_VIOLATION`; as for 32-bit programs, a handler may still continue them.
 
 Tests: `a_guard_page_reaches_the_handlers_and_goes_on_past_them`, `privileged_instructions_and_fatal_exceptions_are_told_apart`, `privileged_instructions_in_64_bit_code`; `samples/we_xcpt_test` (a guard page seen by a handler searching on, CLI skipped by its handler, an access violation's flag; 22 checks).
+
+## Addendum (2026-12-11): robustness, part 14: the stack a WE program asks for
+
+Part 2 left the extension's `stack_reserve` and `stack_commit` unread, and `lx-link` wrote both as its fixed 64 KB stack.
+
+- **`lx-link --stack SIZE`** (bytes, `0x…`, or `K` / `M`; rounded up to pages, 8 KB to the program area's 16 MB) sizes a program's stack object, its `STACKSIZE` and entry ESP, for LX and WE alike; for WE it is also `stack_reserve`. **`--stack-commit SIZE`** (WE only, at most the stack) is `stack_commit`. A stack that does not fit below the program area's end is refused at link time.
+- **The loader** takes a WE program's main stack from its extension: `stack_reserve` bytes below the entry RSP (bounded by the stack object, as `STACKSIZE` is), its top `stack_commit` bytes committed at the start (`MainStack::committing`, `allocate_stack_committing`), the guard page below them, the rest reserved and committed as touched (ADR-0114). A commit as large as the stack still leaves the guard page and one below it, so the stack's bottom is reached as for any other.
+- **Warpine's own (unverified):** the option names, the size forms and limits, and committing the top for `stack_commit` (OS/2's LX has no commit field; PE32+'s `SizeOfStackCommit` is the precedent).
+
+Tests: `stack_sizes_parse_and_round_to_pages`, `a_stack_size_is_written_to_the_object_header_and_extension` (lx_link), `a_stack_can_start_with_more_committed`; `samples/we_hello` linked again as `we_deep.exe` (`--stack 1M --stack-commit 64K`): a 1 MB stack in the TIB, its committed top, 256 KB of recursion.
