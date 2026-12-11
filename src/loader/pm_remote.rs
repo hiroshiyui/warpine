@@ -895,6 +895,7 @@ impl Responder for Loader {
             ServerMsg::Deactivate { frame, new_active, seq } => wm.deactivate_frame(frame, new_active, seq),
             ServerMsg::Active { frame } => wm.session_active = frame,
             ServerMsg::WorkArea { x, y, width, height } => wm.session_work_area = Some((x, y, width, height)),
+            ServerMsg::SwitchChanged => wm.switch_list_changed(),
             _ => return false,
         }
         true

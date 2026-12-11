@@ -89,12 +89,14 @@ pub struct Services {
     /// What each holder added and has not deleted: how often each name,
     /// and the name's text, to tell the handle still names it.
     held: HashMap<Holder, HashMap<NameKey, (u32, Vec<u8>)>>,
+    /// Changes to the switch list so far ([`Services::switch_generation`]).
+    switch_gen: u64,
 }
 
 impl Default for Services {
     fn default() -> Self {
         Services { switches: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, atoms: AtomTable::default(),
-                   strings: StrHandles::default(), confined: HashMap::new(), held: HashMap::new() }
+                   strings: StrHandles::default(), confined: HashMap::new(), held: HashMap::new(), switch_gen: 0 }
     }
 }
 
@@ -165,6 +167,10 @@ impl Services {
         true
     }
 
+    /// How many times the switch list changed (ADR-0192): the server tells
+    /// the clients when it moves.
+    pub fn switch_generation(&self) -> u64 { self.switch_gen }
+
     fn answer_open(&mut self, caller: ClientId, call: &WinCall) -> WinReply {
         let value = |r: Result<u32, u32>| r.map_or_else(WinReply::Error, WinReply::Value);
         match call {
@@ -173,13 +179,22 @@ impl Services {
             // stood in for that program's own in `WinQuerySwitchHandle`).
             WinCall::SwitchAdd { entry, .. } | WinCall::SwitchChange { entry } if !names_own_window(caller, entry) =>
                 WinReply::Error(PMERR_INVALID_SWITCH_HANDLE),
-            WinCall::SwitchAdd { entry, auto } => value(self.add(caller, entry.clone(), *auto)),
-            WinCall::SwitchChange { entry } => value(self.owned_mut(caller, entry.handle).map(|o| {
-                o.entry = SwitchEntry { handle: entry.handle, ..entry.clone() };
-                0
-            })),
+            WinCall::SwitchAdd { entry, auto } => {
+                let r = self.add(caller, entry.clone(), *auto);
+                if r.is_ok() { self.switch_gen += 1; }
+                value(r)
+            }
+            WinCall::SwitchChange { entry } => {
+                let r = self.owned_mut(caller, entry.handle).map(|o| {
+                    o.entry = SwitchEntry { handle: entry.handle, ..entry.clone() };
+                    0
+                });
+                if r.is_ok() { self.switch_gen += 1; }
+                value(r)
+            }
             WinCall::SwitchRemove { handle } => value(self.owned_mut(caller, *handle).map(|_| 0).inspect(|_| {
                 self.switches.remove(handle);
+                self.switch_gen += 1;
             })),
             WinCall::SwitchQuery { handle } => match self.switches.get(handle) {
                 Some(o) => WinReply::Switches(vec![o.entry.clone()]),
@@ -188,7 +203,9 @@ impl Services {
             WinCall::SwitchList => WinReply::Switches(self.switches.values().map(|o| o.entry.clone()).collect()),
             WinCall::SwitchHandle { hwnds, pid } => value(self.handle_for(hwnds, *pid).ok_or(PMERR_NO_HANDLE)),
             WinCall::SwitchForget { hwnds } => {
+                let before = self.switches.len();
                 self.switches.retain(|_, o| !(o.owner == caller && o.auto && hwnds.contains(&o.entry.hwnd)));
+                if self.switches.len() != before { self.switch_gen += 1; }
                 WinReply::Value(1)
             }
             WinCall::AtomAdd { name } => value(self.atoms.add(&AtomName::from_bytes(name.as_bytes()))),
@@ -216,7 +233,9 @@ impl Services {
     /// programs may have deleted those uses, and the handle may name
     /// another's since).
     pub fn client_gone(&mut self, c: ClientId) {
+        let before = self.switches.len();
         self.switches.retain(|_, o| o.owner != c);
+        if self.switches.len() != before { self.switch_gen += 1; }
         let Some(holder) = self.confined.remove(&c) else { return };
         if self.confined.values().any(|h| *h == holder) { return; }
         for ((kind, h), (n, text)) in self.held.remove(&holder).unwrap_or_default() {
@@ -294,7 +313,9 @@ mod tests {
     #[test]
     fn every_program_sees_the_entries_but_changes_only_its_own() {
         let mut s = Services::new();
+        let g0 = s.switch_generation();
         let a = handle(s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "Program A"), auto: false }));
+        assert_eq!(s.switch_generation(), g0 + 1, "a change is counted (ADR-0192)");
         let b = handle(s.answer(2, &WinCall::SwitchAdd { entry: entry(0x30_1000, 8, "Program B"), auto: true }));
         let WinReply::Switches(all) = s.answer(3, &WinCall::SwitchList) else { panic!() };
         assert_eq!(all.iter().map(|e| (e.handle, e.title.as_str())).collect::<Vec<_>>(),

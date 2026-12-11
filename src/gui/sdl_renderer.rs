@@ -2203,6 +2203,7 @@ impl SdlRenderer {
                 ServerMsg::WorkArea { x, y, width, height } => {
                     shared.window_mgr.lock_or_recover().session_work_area = Some((x, y, width, height));
                 }
+                ServerMsg::SwitchChanged => shared.window_mgr.lock_or_recover().switch_list_changed(),
                 // Another program changed the session's system colours
                 // (ADR-0154): this program's windows follow.
                 ServerMsg::SysColors { options, colors } => {

@@ -272,6 +272,9 @@ APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
 #define WRP_EDGE_LEFT   2
 #define WRP_EDGE_RIGHT  3
 APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness);
+/* Posted to the Task Bar's window when the session's switch list changed
+ * (an entry added, changed or removed): read it again. */
+#define WM_WRPSWITCHCHANGED 0x0FB2
 
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,

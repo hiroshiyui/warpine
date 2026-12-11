@@ -445,6 +445,9 @@ pub enum ServerMsg {
     /// strip, in desktop coordinates (top-left origin), where maximized
     /// frames go.
     WorkArea { x: i32, y: i32, width: u32, height: u32 },
+    /// The session's switch list changed (an entry added, changed or
+    /// removed; ADR-0192): a program with a Task Bar reads it again.
+    SwitchChanged,
     /// The session's system colours (ADR-0154): all [`SYS_COLORS`] of
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
@@ -845,6 +848,7 @@ mod tag {
     pub const S_SYS_COLORS: u16 = 110;
     pub const HOST_NOTE: u16 = 111;
     pub const WORK_AREA: u16 = 112;
+    pub const SWITCH_CHANGED: u16 = 113;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1069,6 +1073,7 @@ impl ServerMsg {
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
+            ServerMsg::SwitchChanged => { w = Writer::new(tag::SWITCH_CHANGED); }
             ServerMsg::WorkArea { x, y, width, height } => {
                 w = Writer::new(tag::WORK_AREA);
                 w.i32(*x);
@@ -1130,6 +1135,7 @@ impl ServerMsg {
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWERED => ServerMsg::Answered { id: r.u32()?, reply: r.reply()? },
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
+            tag::SWITCH_CHANGED => ServerMsg::SwitchChanged,
             tag::WORK_AREA => ServerMsg::WorkArea { x: r.coord()?, y: r.coord()?, width: r.u32()?.min(MAX_COORD as u32),
                                                     height: r.u32()?.min(MAX_COORD as u32) },
             tag::S_SYS_COLORS => {
@@ -1248,6 +1254,8 @@ mod tests {
             ServerMsg::Answered { id: 3, reply: WinReply::Info(Box::new(info())) },
             ServerMsg::Answered { id: 4, reply: WinReply::Value(0) },
             ServerMsg::Active { frame: 0x30_1000 },
+            ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456 },
+            ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },
         ]

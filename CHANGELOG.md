@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Switch-list notices** (ADR-0192): when the session's switch list changes (a program's entry added, changed or removed, or its program gone), the desktop server tells every program (`ServerMsg::SwitchChanged`), and the one with a Task Bar posts its bar `WM_WRPSWITCHCHANGED` (`os2/warpine.h`), so the bar need not poll.
 - **A session work area** (ADR-0192): with a Task Bar set, the desktop server tells every program the screen less the bar's strip (`ServerMsg::WorkArea`), and maximized frames fill that instead of the whole screen; with an in-process desktop the shell's own strip counts.
 - **A frame kept on top of every other, for the Workplace Shell's Task Bar** (ADR-0192): `WrpSetTaskbarWindow` (WARPINE.39, the installed shell's alone) names a frame that stays above every other frame of the session, in the program and on the desktop server (desktop protocol 21), with the screen strip it holds; ADR-0192 sets out the Trash Bin, LaunchPad and Task Bar to come. WE programs may make 945 calls.
 - **In-use emphasis and view titles** (containers, Workplace Shell): a record with `CRA_INUSE` (its object open) shows a diagonal hatch behind its icon in every view, and an open view's title ("Title - View") follows `wpSetTitle`.

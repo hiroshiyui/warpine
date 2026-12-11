@@ -890,7 +890,12 @@ impl Server {
                         let h = self.comp.size().1 as i32;
                         WinReply::Value(self.model.frame_at(x, h - 1 - y).unwrap_or(0))
                     }
-                    _ => self.services.answer(slot, &call),
+                    _ => {
+                        let switch_gen = self.services.switch_generation();
+                        let reply = self.services.answer(slot, &call);
+                        if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
+                        reply
+                    }
                 };
                 if let Some(c) = self.clients.get(&slot) {
                     c.send(&ServerMsg::Answered { id, reply });
@@ -1056,7 +1061,9 @@ impl Server {
         let fx = self.model.remove_client(slot);
         self.apply(fx);
         self.announce_work_area();
+        let switch_gen = self.services.switch_generation();
         self.services.client_gone(slot);
+        if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
         self.in_flight.forget(slot);

@@ -95,6 +95,9 @@ fn state_style(op: u32) -> u32 {
 /// The most messages one queue holds waiting (Warpine's limit, unverified:
 /// OS/2's default queue size is smaller, but Warpine posts some of its own).
 pub const MAX_POSTED_MESSAGES: usize = 4096;
+/// The session's switch list changed (`os2/warpine.h`, ADR-0192): posted to
+/// the Task Bar's window.
+pub const WM_WRPSWITCHCHANGED: u32 = 0x0FB2;
 
 impl WindowManager {
     /// Whether `frame` has minimize, maximize or hide buttons (`FID_MINMAX`),
@@ -300,6 +303,18 @@ impl WindowManager {
             .and_then(|w| self.get_class(&w.class_name))
             .is_some_and(|c| c.style & CS_MOVENOTIFY != 0);
         if wants { self.post_msg(h, WM_MOVE, 0, 0); }
+    }
+
+    /// The session's switch list changed (`ServerMsg::SwitchChanged`): the
+    /// Task Bar's window hears `WM_WRPSWITCHCHANGED`, posted, unless one is
+    /// waiting already (ADR-0192).
+    pub fn switch_list_changed(&mut self) {
+        if self.taskbar_frame == 0 { return; }
+        let target = self.frame_msg_target(self.taskbar_frame);
+        let waiting = self.find_hmq_for_hwnd(target).and_then(|q| self.get_mq(q)).is_some_and(|mq| {
+            mq.lock_or_recover().messages.iter().any(|m| m.hwnd == target && m.msg == WM_WRPSWITCHCHANGED)
+        });
+        if !waiting { self.post_msg(target, WM_WRPSWITCHCHANGED, 0, 0); }
     }
 
     /// The session's work area in OS/2 desktop coordinates (bottom-left
