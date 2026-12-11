@@ -82,3 +82,28 @@ After ADR-0099 the SDK's TODO list held:
   - a `float` function rounds its `double` result twice in rare cases;
   - `FP_ILOGB0` and `FP_ILOGBNAN` are both `INT_MIN`, as glibc's are on x86;
   - `lrint` / `lround` of a value past `long`'s range is what the conversion gives, with no `FE_INVALID`.
+
+## Addendum 2026-12-11 (2): strtof and strtold, inttypes.h, wchar.h
+
+**Context.** libc++ (ADR-0103's proposed addendum) includes C headers the SDK did not have, and ported C code calls `strtof` / `strtold` and prints `int64_t` with `PRId64`.
+
+**Decision.**
+1. **`strtof` and `strtold` are correctly rounded**, as `strtod` is, rather than rounding a `double` again (which ties to even wrongly when the `double` lands on a `float` half-way point).
+   - `strtod.c`'s rounding step takes a format: `float`, `double`, and the x87's 80-bit `long double` (a 64-bit mantissa with its integer bit, exponents to ±16383, subnormals).
+   - `long double`'s range needs bigger integers: 640 words, taken from the heap once per call so a thread's small stack holds them.
+   - Its 67 quotient bits are taken in two divisions.
+2. **`<inttypes.h>`** (C99 7.8): the `PRI*` / `SCN*` conversions, with `int64_t` as `long long` for 32-bit programs and `long` for WE ones; `imaxabs`, `imaxdiv`, `strtoimax`, `strtoumax`.
+3. **`<wchar.h>`**:
+   - `wint_t`, `mbstate_t`, `WEOF`;
+   - the string functions that need no locale (`wcslen`, `wcscmp`, `wcsncmp`, `wcschr`, `wmem*`).
+
+   `wchar_t` is the compiler's, 4 bytes by default. There are no wide streams or multibyte conversions yet.
+
+**Consequences.**
+- **`c_sdk_test`** has 84 checks:
+  - `strtof` on a value just past a `float` half-way point, which reading through `double` gets wrong;
+  - `strtold` against the compilers' `long double` constants;
+  - `PRId64`, `strtoimax`, the `wchar_t` functions.
+- **`we_hello`** checks `strtold` and `PRId64` in a WE program.
+- **Warpine's own (unverified):** `strtof` / `strtold` set `ENOMEM` and read nothing when the heap cannot give their 10 KB; `mbstate_t`'s layout.
+

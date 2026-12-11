@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* strtod.c - Warpine's small C runtime (ADR-0100): strtod, atof.
+/* strtod.c - Warpine's small C runtime (ADR-0100): strtod, strtof,
+ * strtold, atof.
  *
  * Correctly rounded, like dtoa.c in the other direction: the decimal
  * digits form a big integer D and the value is D * 10^E exactly. For
  * E >= 0 the product is computed; for E < 0 the quotient D / 10^-E is
  * taken with enough bits, and its remainder decides the rounding. The
- * result is rounded once, ties to even, and assembled from its bits.
- * Hexadecimal input (0x1.8p3), inf, infinity and nan are read too. */
+ * result is rounded once, ties to even, to the type's precision (float,
+ * double, or the x87's 80-bit long double: a 64-bit mantissa with its
+ * integer bit; ADR-0100 addendum 2026-12-11), and assembled from its
+ * bits. Hexadecimal input (0x1.8p3), inf, infinity and nan are read too. */
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -14,14 +17,23 @@
 #include <errno.h>
 
 /* Room for the largest numbers: 800 digits whose value is at least
- * 10^-330 put the divisor at 10^1130 (3754 bits) at most, and the
- * dividend is shifted to 56 bits more than that (code review 2026-12-03:
- * 96 words cut 600-digit inputs short). */
-#define WORDS 128
+ * long double's 10^-4955 put the divisor at 10^5755 (19118 bits) at most,
+ * and the dividend is shifted to 67 bits more than that (code review
+ * 2026-12-03: 96 words cut 600-digit inputs short; double needed 128). */
+#define WORDS 640
 #define MAX_DIGITS 800
-#define DBL_MANT_BITS 53
-#define DBL_MIN_EXP2 (-1022)
-#define DBL_MAX_EXP2 1023
+
+/* A binary floating-point format: its precision (the integer bit
+ * counted), its normal exponents, and the decimal exponents past which a
+ * value is surely infinite or zero. */
+typedef struct { int mant_bits, min_exp2, max_exp2, max10, min10; } fpfmt;
+static const fpfmt FLT_FMT  = { 24, -126, 127, 40, -47 };
+static const fpfmt DBL_FMT  = { 53, -1022, 1023, 310, -330 };
+static const fpfmt LDBL_FMT = { 64, -16382, 16383, 4934, -4955 };
+
+/* A rounded value: its mantissa (mant_bits wide when normal, else in
+ * units of the smallest subnormal) and the exponent of its leading bit. */
+typedef struct { int negative, inf, nan, normal; uint64_t mant; int e2; } fpval;
 
 typedef struct { uint32_t w[WORDS]; int n; } big;
 
@@ -87,53 +99,107 @@ static void big_sub(big *a, const big *b)
     while (a->n && !a->w[a->n - 1]) a->n--;
 }
 
-/* q = a / d (q fits 64 bits here), a becomes the remainder. */
-static uint64_t big_div(big *a, const big *d)
+/* q = a / d (q fits 64 bits here), a becomes the remainder; `t` is
+ * scratch room. */
+static uint64_t big_div(big *a, const big *d, big *t)
 {
     int shift = big_bits(a) - big_bits(d);
     uint64_t q = 0;
     if (shift < 0) return 0;
-    big t = *d;
-    big_shl(&t, shift);
+    *t = *d;
+    big_shl(t, shift);
     for (; shift >= 0; shift--) {
         q <<= 1;
-        if (big_cmp(a, &t) >= 0) { big_sub(a, &t); q |= 1; }
+        if (big_cmp(a, t) >= 0) { big_sub(a, t); q |= 1; }
         /* t >>= 1 */
-        for (int i = 0; i < t.n; i++) t.w[i] = (t.w[i] >> 1) | (i + 1 < t.n ? t.w[i + 1] << 31 : 0);
-        while (t.n && !t.w[t.n - 1]) t.n--;
+        for (int i = 0; i < t->n; i++) t->w[i] = (t->w[i] >> 1) | (i + 1 < t->n ? t->w[i + 1] << 31 : 0);
+        while (t->n && !t->w[t->n - 1]) t->n--;
     }
     return q;
 }
 
-static double from_bits(uint64_t b) { double d; memcpy(&d, &b, sizeof d); return d; }
-
-/* The double nearest to m * 2^k (m given as a big integer), ties to
- * even; `sticky`: the exact value is a little more than that. */
-static double make_double(const big *m, int k, int sticky, int negative)
+/* m * 2^k (m a big integer) rounded to format f, ties to even;
+ * `sticky`: the exact value is a little more than that. */
+static fpval round_to(const big *m, int k, int sticky, int negative, const fpfmt *f)
 {
-    uint64_t sign = negative ? 1ULL << 63 : 0;
+    fpval v = { negative, 0, 0, 0, 0, 0 };
     int len = big_bits(m);
-    if (len == 0) return from_bits(sign);
+    if (len == 0) return v;
     int e2 = len - 1 + k;                         /* exponent of the leading bit */
-    if (e2 > DBL_MAX_EXP2) { errno = ERANGE; return from_bits(sign | 0x7FF0000000000000ULL); }
-    int p = DBL_MANT_BITS;
-    if (e2 < DBL_MIN_EXP2) p -= DBL_MIN_EXP2 - e2;
-    if (p < 0) { errno = ERANGE; return from_bits(sign); }
+    if (e2 > f->max_exp2) { errno = ERANGE; v.inf = 1; return v; }
+    int p = f->mant_bits;
+    if (e2 < f->min_exp2) p -= f->min_exp2 - e2;
+    if (p < 0) { errno = ERANGE; return v; }
     uint64_t mant = 0;
     for (int i = 0; i < p; i++) mant = (mant << 1) | (uint64_t)big_bit(m, len - 1 - i);
     int half = big_bit(m, len - 1 - p);
     sticky |= big_any_below(m, len - 1 - p);
-    if (half && (sticky || (mant & 1))) mant++;
-    uint64_t bits;
-    if (e2 >= DBL_MIN_EXP2) {
-        if (mant >> DBL_MANT_BITS) { mant >>= 1; e2++; }
-        if (e2 > DBL_MAX_EXP2) { errno = ERANGE; return from_bits(sign | 0x7FF0000000000000ULL); }
-        bits = ((uint64_t)(e2 + 1023) << 52) | (mant & ((1ULL << 52) - 1));
-    } else {
-        bits = mant;                              /* a carry into 2^52 is the smallest normal */
-        if (mant == 0) errno = ERANGE;
+    int up = half && (sticky || (mant & 1));
+    if (e2 >= f->min_exp2) {
+        if (up) {
+            mant++;
+            /* A carry out of the mantissa (2^64 wraps to 0 for long double). */
+            if (f->mant_bits == 64 ? mant == 0 : (mant >> f->mant_bits) != 0) {
+                mant = 1ULL << (f->mant_bits - 1);
+                e2++;
+            }
+        }
+        if (e2 > f->max_exp2) { errno = ERANGE; v.inf = 1; return v; }
+        v.normal = 1;
+        v.mant = mant;
+        v.e2 = e2;
+        return v;
     }
-    return from_bits(sign | bits);
+    mant += (uint64_t)up;
+    if (mant >> (f->mant_bits - 1)) {             /* rounded up to the smallest normal */
+        v.normal = 1;
+        v.e2 = f->min_exp2;
+    } else if (mant == 0) {
+        errno = ERANGE;
+    }
+    v.mant = mant;
+    return v;
+}
+
+static double to_double(fpval v)
+{
+    uint64_t b = v.negative ? 1ULL << 63 : 0;
+    if (v.nan) return v.negative ? -__builtin_nan("") : __builtin_nan("");
+    if (v.inf) b |= 0x7FF0000000000000ULL;
+    else if (!v.normal) b |= v.mant;
+    else b |= ((uint64_t)(v.e2 + 1023) << 52) | (v.mant & ((1ULL << 52) - 1));
+    double d;
+    memcpy(&d, &b, sizeof d);
+    return d;
+}
+
+static float to_float(fpval v)
+{
+    uint32_t b = v.negative ? 1U << 31 : 0;
+    if (v.nan) return v.negative ? -__builtin_nanf("") : __builtin_nanf("");
+    if (v.inf) b |= 0x7F800000U;
+    else if (!v.normal) b |= (uint32_t)v.mant;
+    else b |= ((uint32_t)(v.e2 + 127) << 23) | ((uint32_t)v.mant & ((1U << 23) - 1));
+    float f;
+    memcpy(&f, &b, sizeof f);
+    return f;
+}
+
+/* The x87's 80-bit format: the mantissa with its integer bit, then the
+ * sign and a 15-bit exponent (0 for subnormals, 0x7FFF for infinity). */
+static long double to_long_double(fpval v)
+{
+    if (v.nan) return v.negative ? -__builtin_nanl("") : __builtin_nanl("");
+    uint64_t mant = v.inf ? 1ULL << 63 : v.mant;
+    uint16_t se = v.inf ? 0x7FFF : v.normal ? (uint16_t)(v.e2 + 16383) : 0;
+    if (v.negative) se |= 0x8000;
+    unsigned char bytes[sizeof(long double)];
+    memset(bytes, 0, sizeof bytes);
+    memcpy(bytes, &mant, 8);
+    memcpy(bytes + 8, &se, 2);
+    long double r;
+    memcpy(&r, bytes, sizeof r);
+    return r;
 }
 
 static int match_word(const char *s, const char *word)
@@ -151,26 +217,31 @@ static int hex_digit(int c)
     return -1;
 }
 
-double strtod(const char *s, char **end)
+/* Read a number in format f (strtod's syntax). */
+static fpval convert_in(const char *s, char **end, const fpfmt *f, big *work)
 {
+    big *m = &work[0], *d = &work[1], *qb = &work[2], *t = &work[3];
+    fpval special = { 0, 0, 0, 0, 0, 0 };
     const char *p = s;
     while (isspace((unsigned char)*p)) p++;
     int negative = 0;
     if (*p == '+' || *p == '-') negative = (*p++ == '-');
 
+    special.negative = negative;
     if (match_word(p, "infinity") || match_word(p, "inf")) {
         if (end) *end = (char *)p + (match_word(p, "infinity") ? 8 : 3);
-        return negative ? -__builtin_inf() : __builtin_inf();
+        special.inf = 1;
+        return special;
     }
     if (match_word(p, "nan")) {
         p += 3;
         if (*p == '(') { const char *q = p + 1; while (isalnum((unsigned char)*q) || *q == '_') q++; if (*q == ')') p = q + 1; }
         if (end) *end = (char *)p;
-        return negative ? -__builtin_nan("") : __builtin_nan("");
+        special.nan = 1;
+        return special;
     }
 
-    big m;
-    big_set(&m, 0);
+    big_set(m, 0);
     int sticky = 0, any = 0;
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && (hex_digit((unsigned char)p[2]) >= 0
         || (p[2] == '.' && hex_digit((unsigned char)p[3]) >= 0))) {
@@ -182,8 +253,8 @@ double strtod(const char *s, char **end)
             if (d < 0) break;
             any = 1;
             if (digits < (WORDS - 4) * 8) {
-                big_mul_add(&m, 16, (uint32_t)d);
-                if (m.n) digits++;
+                big_mul_add(m, 16, (uint32_t)d);
+                if (m->n) digits++;
                 if (seen_point) k -= 4;
             } else {
                 sticky |= d != 0;
@@ -202,7 +273,7 @@ double strtod(const char *s, char **end)
             }
         }
         if (end) *end = (char *)p;
-        return make_double(&m, k, sticky, negative);
+        return round_to(m, k, sticky, negative, f);
     }
 
     int digits = 0, exp10 = 0, seen_point = 0;
@@ -212,7 +283,7 @@ double strtod(const char *s, char **end)
         any = 1;
         int d = *p - '0';
         if (digits < MAX_DIGITS) {
-            if (d || m.n) { big_mul_add(&m, 10, (uint32_t)d); if (m.n) digits++; }
+            if (d || m->n) { big_mul_add(m, 10, (uint32_t)d); if (m->n) digits++; }
             if (seen_point) exp10--;
         } else {
             sticky |= d != 0;
@@ -221,7 +292,8 @@ double strtod(const char *s, char **end)
     }
     if (!any) {
         if (end) *end = (char *)s;
-        return 0.0;
+        special.negative = 0;
+        return special;
     }
     if (*p == 'e' || *p == 'E') {
         const char *q = p + 1;
@@ -235,31 +307,58 @@ double strtod(const char *s, char **end)
         }
     }
     if (end) *end = (char *)p;
-    if (m.n == 0) return negative ? -0.0 : 0.0;
+    if (m->n == 0) return special;                 /* a zero, its sign kept */
 
-    /* Far outside the double range: no arithmetic needed. */
-    if (digits + exp10 > 310) { errno = ERANGE; return negative ? -__builtin_inf() : __builtin_inf(); }
-    if (digits + exp10 < -330) { errno = ERANGE; return negative ? -0.0 : 0.0; }
+    /* Far outside the format's range: no arithmetic needed. */
+    if (digits + exp10 > f->max10) { errno = ERANGE; special.inf = 1; return special; }
+    if (digits + exp10 < f->min10) { errno = ERANGE; return special; }
 
     if (exp10 >= 0) {
-        for (int i = 0; i < exp10; i++) big_mul_add(&m, 10, 0);
-        return make_double(&m, 0, sticky, negative);
+        for (int i = 0; i < exp10; i++) big_mul_add(m, 10, 0);
+        return round_to(m, 0, sticky, negative, f);
     }
-    big d;
-    big_set(&d, 1);
-    for (int i = 0; i < -exp10; i++) big_mul_add(&d, 10, 0);
-    /* Shift so the quotient has 56 or 57 significant bits: the dividend
-     * up, or (when it is far longer) the divisor; value = q * 2^-s2. */
-    int s2 = DBL_MANT_BITS + 3 + big_bits(&d) - big_bits(&m);
-    if (s2 >= 0) big_shl(&m, s2);
-    else big_shl(&d, -s2);
-    uint64_t q = big_div(&m, &d);
-    sticky |= m.n != 0;
-    big qb;
-    big_set(&qb, (uint32_t)q);
-    qb.w[1] = (uint32_t)(q >> 32);
-    qb.n = qb.w[1] ? 2 : (qb.w[0] ? 1 : 0);
-    return make_double(&qb, -s2, sticky, negative);
+    big_set(d, 1);
+    for (int i = 0; i < -exp10; i++) big_mul_add(d, 10, 0);
+    /* The quotient with mant_bits + 3 or + 4 significant bits, value =
+     * q * 2^-s2: in two steps, as big_div gives at most 64 bits at a time
+     * (long double needs 67). First 8 bits fewer, shifting the dividend
+     * up or (when it is far longer) the divisor; then the remainder,
+     * shifted by 8, gives the last 8 bits. */
+    int s2 = f->mant_bits + 3 + big_bits(d) - big_bits(m);
+    int sa = s2 - 8;
+    if (sa >= 0) big_shl(m, sa);
+    else big_shl(d, -sa);
+    uint64_t q1 = big_div(m, d, t);
+    big_shl(m, 8);
+    uint64_t q2 = big_div(m, d, t);
+    sticky |= m->n != 0;
+    big_set(qb, (uint32_t)q1);
+    qb->w[1] = (uint32_t)(q1 >> 32);
+    qb->n = qb->w[1] ? 2 : (qb->w[0] ? 1 : 0);
+    big_shl(qb, 8);
+    if (qb->n == 0 && q2) qb->n = 1;
+    qb->w[0] |= (uint32_t)q2;
+    return round_to(qb, -s2, sticky, negative, f);
 }
+
+/* Read a number in format f: its big integers (2.5 KB each, for long
+ * double's range) on the heap, so a thread's small stack holds it. */
+static fpval convert(const char *s, char **end, const fpfmt *f)
+{
+    big *work = malloc(4 * sizeof(big));
+    if (!work) {
+        fpval zero = { 0, 0, 0, 0, 0, 0 };
+        errno = ENOMEM;
+        if (end) *end = (char *)s;
+        return zero;
+    }
+    fpval v = convert_in(s, end, f, work);
+    free(work);
+    return v;
+}
+
+double strtod(const char *s, char **end) { return to_double(convert(s, end, &DBL_FMT)); }
+float strtof(const char *s, char **end) { return to_float(convert(s, end, &FLT_FMT)); }
+long double strtold(const char *s, char **end) { return to_long_double(convert(s, end, &LDBL_FMT)); }
 
 double atof(const char *s) { return strtod(s, NULL); }

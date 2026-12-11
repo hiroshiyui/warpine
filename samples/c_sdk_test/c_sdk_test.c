@@ -13,6 +13,8 @@
 #include <limits.h>
 #include <stdint.h>
 #include <math.h>
+#include <inttypes.h>
+#include <wchar.h>
 
 static int passed, total;
 
@@ -415,6 +417,45 @@ static void test_heap(void)
     free(zeros);
 }
 
+/* ── strtof, strtold, <inttypes.h>, <wchar.h> ───────────────────────── */
+static void test_c99_conversions(void)
+{
+    char *end;
+    errno = 0;
+    float f1 = strtof("0.1", &end), fmax = strtof("3.4028234663852886e38", NULL), fmin = strtof("1.4e-45", NULL);
+    /* Just above the half-way point between 1 and the next float: read
+     * through double it lands on the half-way point and ties to even. */
+    float fdr = strtof("1.00000005960464477550", NULL);
+    check(bitsf(f1) == 0x3DCCCCCDU && *end == 0 && bitsf(fmax) == 0x7F7FFFFFU && bitsf(fmin) == 0x00000001U
+          && bitsf(fdr) == 0x3F800001U && errno == 0, "strtof correctly rounded (not through double)");
+    errno = 0;
+    float fbig = strtof("3.5e38", NULL);
+    int fbig_range = isinf(fbig) && errno == ERANGE;
+    errno = 0;
+    check(fbig_range && strtof("1e-46", NULL) == 0 && errno == ERANGE && strtof("0x1.8p3", NULL) == 12.0f,
+          "strtof's range errors and hexadecimal input");
+    errno = 0;
+    check(strtold("0.1", NULL) == 0.1L && strtold("1e4000", NULL) == 1e4000L
+          && strtold("1.18973149535723176502e+4932", NULL) == 1.18973149535723176502e+4932L
+          && strtold("3.64519953188247460253e-4951", NULL) == 3.64519953188247460253e-4951L
+          && strtold("123456789012345678901234567890", NULL) == 123456789012345678901234567890.0L && errno == 0,
+          "strtold to long double's precision and range");
+    errno = 0;
+    long double lbig = strtold("1e5000", NULL);
+    check(isinf(lbig) && errno == ERANGE && strtod("0.1", NULL) == 0.1, "strtold's overflow; strtod unchanged");
+    char buf[64];
+    int64_t big = -1234567890123LL;
+    snprintf(buf, sizeof buf, "%" PRId64 " %" PRIx32 " %" PRIuMAX, big, (uint32_t)0xBEEF, (uintmax_t)UINT64_MAX);
+    check(strcmp(buf, "-1234567890123 beef 18446744073709551615") == 0
+          && strtoimax("-9223372036854775808", NULL, 10) == INT64_MIN && imaxabs(-5) == 5 && imaxdiv(17, 5).rem == 2,
+          "<inttypes.h>: PRId64 and friends, strtoimax, imaxabs, imaxdiv");
+    const wchar_t *w = L"warp";
+    wchar_t copy[8];
+    wmemcpy(copy, w, 5);
+    check(wcslen(w) == 4 && wcscmp(copy, w) == 0 && wcschr(w, L'r') == w + 2 && wmemcmp(w, L"wars", 4) < 0,
+          "<wchar.h>: wcslen, wcscmp, wcschr, wmemcpy, wmemcmp");
+}
+
 /* ── Calls declared 2026-12-11 ──────────────────────────────────────── */
 /* DosQuerySysState takes six arguments (Open Watcom's bsedos.h): Warpine
  * keeps no such record and says so, after reading them all; DosDebug
@@ -626,6 +667,7 @@ int main(int argc, char **argv, char **envp)
     test_strtod();
     test_math();
     test_math_c99();
+    test_c99_conversions();
     test_system_calls();
     test_numbers();
     test_heap();

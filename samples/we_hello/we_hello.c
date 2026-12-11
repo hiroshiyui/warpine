@@ -39,6 +39,7 @@
 #include <string.h>
 #include <setjmp.h>
 #include <math.h>
+#include <inttypes.h>
 
 static ULONG written_total;
 
@@ -304,6 +305,10 @@ int main(int argc, char **argv)
     check("float and long double math", sqrtf((float)two) == 1.41421356f && fabsl(powl(two, 0.5L) - 1.41421356237309504880L) < 1e-18L
           && cbrtl(-27.0L) == -3.0L && copysign(3.0, -0.0) == -3.0);
     check("lround returns a 64-bit long", lround(past_32_bits) == 6000000001L && sizeof(long) == 8);
+    char conv[32];
+    snprintf(conv, sizeof conv, "%" PRId64, (int64_t)-1234567890123);
+    check("strtold and PRId64 (long is 64-bit)", strtold("0.1", NULL) == 0.1L && strtof("0.5", NULL) == 0.5f
+          && same(conv, "-1234567890123"));
     printf("we_hello: printf works too (%d arguments)\n", argc);
     check("DosWrite wrote every byte", written_total > 0);
     out("we_hello: done\r\n");

@@ -3220,7 +3220,7 @@ fn test_we_hello_from_gcc_and_clang() {
         let exe = dir.path().join("we_hello.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 24, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 25, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
                 && out.contains("we_hello: done"), "{compiler}:\n{out}");
         // Its exit routine ran at the end, with TC_EXIT (0), after main.

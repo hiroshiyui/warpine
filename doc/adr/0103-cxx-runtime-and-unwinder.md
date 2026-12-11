@@ -108,6 +108,7 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
 **What blocks it (to do first).**
 - **The C library libc++'s headers include**, as the C SDK provides it:
   - `<cmath>`'s `float` and `long double` functions (`sqrtf`, `sqrtl` …): done 2026-12-11 (ADR-0100 addendum), but for `fma`, `nextafter`, `remquo`, `erf` and the gamma functions;
+  - `strtof` / `strtold`, `<inttypes.h>` and a `<wchar.h>` of types and locale-free functions: done 2026-12-11 (ADR-0100's second addendum); `snprintf` was there;
   - `<cstdlib>`'s `strtof` / `strtold` and `<cinttypes>`;
   - `<cwchar>` without wide characters;
   - `<cstdio>`'s `snprintf` for `std::to_string`.
@@ -115,3 +116,12 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
 - **Which LLVM release to pin:** a release at least as old as the pinned compilers (clang 19, g++ 14), so its headers build with both.
 
 **Consequences (when done).** C++ programs get the standard containers and algorithms. Without localization and threads, `<iostream>`, `<locale>`, `<thread>` and `<mutex>` stay out until their C parts exist.
+
+**Update 2026-12-11 (later the same day).**
+- **The release is pinned:** libc++ 19.1.7 (`llvmorg-19.1.7`), the release of the pinned compilers' clang. `vendor/setup_libcxx.sh` fetches `libcxx-19.1.7.src.tar.xz` over HTTPS into `vendor/libcxx`, refused unless its SHA-256 matches (`b7361096…6a9052`, from the download of 2026-12-11, whose size matched GitHub's record). Nothing builds it yet.
+- **The ABI library:** libc++ 19.1.7's build takes `LIBCXX_CXX_ABI` as one of `none`, `libcxxabi`, `system-libcxxabi`, `libcxxrt`, `libstdc++`, `libsupc++` and `vcruntime` (`CMakeLists.txt`, `cmake/Modules/HandleLibCXXABI.cmake`).
+  - `none` defines `_LIBCPP_BUILDING_HAS_NO_ABI_LIBRARY`, which has libc++ define `operator new` / `delete` and the standard exception classes itself.
+  - That fits this runtime, which provides the `__cxa_*` functions and `type_info` (`cxa_exception.cc`, `typeinfo.cc`): its `new.cc` and `stdexcept.cc` would give way to libc++'s.
+  - To be confirmed against `src/support/runtime/` when the first build is tried. The SDK builds with its own Makefiles, not CMake, so the configuration is to be written as libc++'s `__config_site`.
+- **Still to do:** the `__config_site`, building the header-only parts against the SDK, then the compiled parts, and the `cxx_test` mode.
+

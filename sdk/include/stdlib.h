@@ -36,6 +36,8 @@ div_t  div(int num, int den);
 ldiv_t ldiv(long num, long den);
 double atof(const char *s);
 double strtod(const char *s, char **end);
+float  strtof(const char *s, char **end);
+long double strtold(const char *s, char **end);
 int    atoi(const char *s);
 long   atol(const char *s);
 long   strtol(const char *s, char **end, int base);
