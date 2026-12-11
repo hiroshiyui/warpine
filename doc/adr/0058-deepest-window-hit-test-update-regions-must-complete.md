@@ -103,3 +103,19 @@ Three gaps of the PM and kernel basics affected most programs:
   - `ERROR_INVALID_PROCID` for PM programs.
   - A GDB stop request kicking the vCPUs.
   - `WM_HITTEST` for clicks on frame chrome, which the GUI thread handles at once.
+
+## Addendum (2026-12-11): `WM_HITTEST` for clicks on frame chrome (Proposed)
+
+- **Status:** Proposed. Not built yet: it moves chrome clicks out of the GUI thread's immediate path (ADR-0191's hardening run left it open, as it is larger than a step).
+- **Sources:** the PM Reference's `WM_HITTEST` ("sent to the window under the pointer when the pointer moves or a button is pressed"); the frame's chrome is part of the frame window, so a subclassed frame procedure may answer for it. Own design otherwise (unverified).
+
+**Context.** The GUI thread handles a press on a frame's title bar, buttons or sizing border at once (activation, moving, sizing, the system menu); the frame's procedure is never asked. A program that subclasses its frame (`WinSubclassWindow`) to refuse or redirect such clicks, as some do for custom title bars, sees no `WM_HITTEST`.
+
+**Decision (proposed).**
+1. **Only subclassed frames wait.** A frame whose procedure is the built-in one keeps the immediate path: the default frame procedure answers `HT_NORMAL`, so asking it would change nothing but the latency.
+2. **The press is queued.** For a subclassed frame the GUI thread queues the chrome press as an input event of its own (`InputEvent::Chrome { frame, part, point }`) instead of acting, after pinning the pending keys' target as today (`pin_pending_input`).
+3. **The reading thread asks.** When the frame's thread reads the event, it asks `WM_HITTEST` of the frame through its procedure (the `HitAsk` path), mp1 the point in frame coordinates.
+4. **The answer decides.** `HT_NORMAL` sends the GUI thread a `ChromeAction` that carries out what the press would have done; `HT_TRANSPARENT`, `HT_DISCARD` and `HT_ERROR` drop it (`HT_ERROR` still activates the frame, as for a client).
+5. **A stalled program does not freeze its frame.** No answer within 1 s counts as `HT_NORMAL`, so a busy program's frame can still be moved and closed.
+
+**Consequences.** A subclassed frame's chrome click takes one round trip through its thread before it acts, and a drag started on its title bar begins from where the pointer was pressed, not where it is when the answer comes.

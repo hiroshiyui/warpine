@@ -121,7 +121,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
 - [ ] **Input**
   - [ ] The horizontal wheel.
-  - [ ] `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
+  - [ ] `WM_HITTEST` for frame-chrome clicks: designed in ADR-0058's addendum of 2026-12-11 (Proposed; only subclassed frames wait, the press queued as `InputEvent::Chrome`, the answer within 1 s), not built yet.
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
