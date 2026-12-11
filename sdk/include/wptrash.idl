@@ -20,6 +20,7 @@ interface WPTrashBin : WPFolder
         filestem = wptrash;
         functionprefix = wptr_;
         metaclass = M_WPTrashBin;
+        wpUnInitData: override;
         wpPopulate: override;
         wpDragOver: override;
         wpDrop: override;

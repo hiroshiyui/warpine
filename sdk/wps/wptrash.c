@@ -23,6 +23,7 @@
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <time.h>
 #include "wptrash.ih"
@@ -46,6 +47,32 @@ static BOOL in_trash_path( const char *path )
     size_t n = strlen( TRASH_DIR );
     return( path && path[0] && path[1] == ':' && path[2] == '\\' && strnicmp( path + 3, TRASH_DIR, n ) == 0
             && path[3 + n] == '\\' );
+}
+
+/* The Trash Bin object while it is awake: it lists other drives' trash
+ * too, so an object leaving one of those (moved, restored, freed) is
+ * taken out of its list as well (wrp_wps_trash_forget). */
+static WPTrashBin *the_bin;
+
+void wrp_wps_trash_forget( WPObject *obj )
+{
+    if( the_bin && obj && obj != (WPObject *)the_bin ) _wpDeleteFromContent( (WPFolder *)the_bin, obj );
+}
+
+/* Whether a stored origin "X:\..." is a path on drive `d`, with no "."
+ * or ".." parts (stored data is untrusted: ADR-0191). */
+static BOOL sound_origin( const char *path, char d )
+{
+    const char *q;
+    if( toupper( (unsigned char)path[0] ) != toupper( (unsigned char)d ) || path[1] != ':' || path[2] != '\\' || !path[3] )
+        return( FALSE );
+    for( q = path + 3; *q; ) {
+        size_t n = strcspn( q, "\\" );
+        if( n == 0 || ( n == 1 && q[0] == '.' ) || ( n == 2 && q[0] == '.' && q[1] == '.' ) ) return( FALSE );
+        q += n;
+        if( *q == '\\' && !*++q ) return( FALSE );
+    }
+    return( TRUE );
 }
 
 static BOOL exists( const char *path )
@@ -112,7 +139,10 @@ BOOL wrp_wps_in_trash( WPObject *obj )
     if( _somIsA( obj, _WPFileSystem ) )
         return( _wpQueryRealName( (WPFileSystem *)obj, path, &cb, TRUE ) && in_trash_path( path ) );
     handle_key( _wpQueryHandle( obj ), key );
-    return( PrfQueryProfileSize( HINI_USERPROFILE, TRASH_APP, key, &size ) && size > 0 );
+    /* A record and the Trash Bin as its folder: a record left behind by a
+     * move out of it (a drag, a program's call) does not count. */
+    return( PrfQueryProfileSize( HINI_USERPROFILE, TRASH_APP, key, &size ) && size > 0
+            && _wpQueryFolder( obj ) && _somIsA( (WPObject *)_wpQueryFolder( obj ), _WPTrashBin ) );
 }
 
 /* A file or directory into its drive's Trash Bin. */
@@ -136,7 +166,17 @@ static BOOL trash_file( WPFileSystem *obj )
         n += 1 + snprintf( origin + n + 1, sizeof( origin ) - (size_t)n - 1, "%lu", (unsigned long)time( NULL ) );
         wrp_wps_write_ea( path, ORIGIN_EA, origin, (ULONG)n + 1 );
     }
-    ok = ( strcmp( name, slash + 1 ) == 0 || _wpSetRealName( obj, name ) ) && _wpMoveObject( obj, trash );
+    {
+        BOOL renamed = strcmp( name, slash + 1 ) != 0;
+        if( renamed && !_wpSetRealName( obj, name ) ) ok = FALSE;
+        else if( !( ok = _wpMoveObject( obj, trash ) ) ) {
+            /* Left where it was, under its own name, with no origin. */
+            char here[CCHMAXPATH];
+            ULONG ch = sizeof( here );
+            if( renamed ) _wpSetRealName( obj, slash + 1 );
+            if( _wpQueryRealName( obj, here, &ch, TRUE ) ) wrp_wps_write_ea( here, ORIGIN_EA, 0, 0 );
+        }
+    }
     _wpUnlockObject( trash );
     return( ok );
 }
@@ -194,6 +234,8 @@ BOOL wrp_wps_restore_object( WPObject *obj )
         if( !( v = wrp_wps_read_ea( here, ORIGIN_EA, &len ) ) ) return( FALSE );
         snprintf( path, sizeof( path ), "%.*s", (int)strnlen( (char *)v, len ), (char *)v );
         SOMFree( v );
+        /* Back to where it came from on its own drive, and nowhere else. */
+        if( !sound_origin( path, here[0] ) ) return( FALSE );
         if( !( slash = strrchr( path, '\\' ) ) || slash < path + 2 ) return( FALSE );
         *slash = '\0';
         if( !make_dirs( path[2] == '\0' ? "" : path ) && path[2] != '\0' ) return( FALSE );
@@ -221,6 +263,8 @@ BOOL wrp_wps_restore_object( WPObject *obj )
         handle_key( _wpQueryHandle( obj ), key );
         if( !PrfQueryProfileData( HINI_USERPROFILE, TRASH_APP, key, rec, &size ) ) return( FALSE );
         if( rec[0] ) to = _wpclsQueryObject( _WPObject, rec[0] );
+        /* Only into a folder (the record may name another object now). */
+        if( to && ( !_somIsA( to, _WPFolder ) || _somIsA( to, _WPTrashBin ) ) ) { _wpUnlockObject( to ); to = NULL; }
         if( !to && ( to = wrp_wps_make_system_folder( "<WP_DESKTOP>" ) ) ) _wpLockObject( to );
         if( !to ) return( FALSE );
         ok = _wpMoveObject( obj, (WPFolder *)to );
@@ -245,11 +289,21 @@ static BOOL delete_for_good( WPObject *obj )
 BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
 {
     char text[WP_MAX_TITLE + 96];
+    /* The Trash Bin itself is not deleted from its menu. */
+    if( _somIsA( obj, _WPTrashBin ) ) return( FALSE );
     if( !wrp_wps_in_trash( obj ) ) {
-        /* Delete is a move into the Trash Bin (ADR-0192). What cannot go
-         * there (an object that is never stored, such as a transient one,
-         * or one whose style forbids moves) is deleted as before. */
+        /* Delete is a move into the Trash Bin (ADR-0192). An object with
+         * nothing stored (no handle, or in no folder, as a transient one)
+         * is deleted as before; anything else that cannot go there is
+         * deleted for good only when the user says so, and never without
+         * a window to ask on. */
         if( wrp_wps_trash_object( obj ) ) return( TRUE );
+        if( !_wpQueryHandle( obj ) || !_wpQueryFolder( obj ) ) return( _wpDelete( obj, 0 ) == OK_DELETE );
+        if( !owner ) return( FALSE );
+        snprintf( text, sizeof( text ), "\"%s\" cannot go to the Trash Bin. Delete it for good? It cannot be restored.",
+                  _wpQueryTitle( obj ) );
+        if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
+            return( FALSE );
         return( _wpDelete( obj, 0 ) == OK_DELETE );
     }
     snprintf( text, sizeof( text ), "Delete \"%s\" for good? It cannot be restored.", _wpQueryTitle( obj ) );
@@ -266,6 +320,7 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
     static char  keys[65536];
     char        *k;
     if( !WPTrashBin_parent_WPFolder_wpPopulate( somSelf, ulReserved, pszPath, fFoldersOnly ) ) return( FALSE );
+    the_bin = somSelf;
     if( fFoldersOnly ) return( TRUE );
     /* Every other drive's Trash Bin. */
     if( DosQueryCurrentDisk( &current, &map ) == NO_ERROR ) {
@@ -297,7 +352,13 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
         keys[n] = keys[n + 1] = '\0';
         for( k = keys; *k; k += strlen( k ) + 1 ) {
             WPObject *obj = _wpclsQueryObject( _WPObject, strtoul( k, NULL, 16 ) );
-            if( obj && !_wpAddToContent( somSelf, obj ) ) _wpUnlockObject( obj );
+            /* A record of an object no longer in it (moved out, gone): dropped. */
+            if( !obj || _wpQueryFolder( obj ) != (WPFolder *)somSelf ) {
+                if( obj ) _wpUnlockObject( obj );
+                PrfWriteProfileData( HINI_USERPROFILE, TRASH_APP, k, NULL, 0 );
+                continue;
+            }
+            if( !_wpAddToContent( somSelf, obj ) ) _wpUnlockObject( obj );
         }
     }
     return( TRUE );
@@ -349,13 +410,16 @@ ULONG wrp_wps_empty_trash( WPTrashBin *bin, HWND owner, BOOL ask )
     ULONG     n = 0, i, gone = 0;
     char      text[96];
     _wpPopulate( bin, 0, NULL, FALSE );
-    for( o = _wpQueryContent( bin, NULL, QC_FIRST ); o; o = _wpQueryContent( bin, o, QC_NEXT ) ) n++;
+    /* Only what lies in a Trash Bin now: never an object that left it. */
+    for( o = _wpQueryContent( bin, NULL, QC_FIRST ); o; o = _wpQueryContent( bin, o, QC_NEXT ) ) n += wrp_wps_in_trash( o );
     if( n == 0 ) return( 0 );
     snprintf( text, sizeof( text ), "Delete the %lu object%s in the Trash Bin for good?", (unsigned long)n, n == 1 ? "" : "s" );
     if( ask && WinMessageBox( HWND_DESKTOP, owner, text, "Empty Trash Bin", 0,
                               MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES ) return( 0 );
     if( !( all = (WPObject **)SOMMalloc( n * sizeof( *all ) ) ) ) return( 0 );
-    for( i = 0, o = _wpQueryContent( bin, NULL, QC_FIRST ); o && i < n; o = _wpQueryContent( bin, o, QC_NEXT ) ) all[i++] = o;
+    for( i = 0, o = _wpQueryContent( bin, NULL, QC_FIRST ); o && i < n; o = _wpQueryContent( bin, o, QC_NEXT ) )
+        if( wrp_wps_in_trash( o ) ) all[i++] = o;
+    n = i;
     for( i = 0; i < n; i++ ) gone += delete_for_good( all[i] );
     SOMFree( all );
     return( gone );
@@ -367,6 +431,12 @@ SOM_Scope BOOL SOMLINK wptr_wpMenuItemSelected( WPTrashBin *somSelf, HWND hwndFr
         return( WPTrashBin_parent_WPFolder_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
     wrp_wps_empty_trash( somSelf, hwndFrame, TRUE );
     return( TRUE );
+}
+
+SOM_Scope void SOMLINK wptr_wpUnInitData( WPTrashBin *somSelf )
+{
+    if( the_bin == somSelf ) the_bin = NULL;
+    WPTrashBin_parent_WPFolder_wpUnInitData( somSelf );
 }
 
 /* Full or empty. */

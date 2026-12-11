@@ -810,6 +810,7 @@ BOOL  wrp_wps_trash_object( WPObject *obj );
 BOOL  wrp_wps_restore_object( WPObject *obj );
 BOOL  wrp_wps_in_trash( WPObject *obj );
 ULONG wrp_wps_empty_trash( WPObject *bin, HWND owner, BOOL ask );
+BOOL  wrp_wps_delete_from_menu( WPObject *obj, HWND owner );
 
 static BOOL file_there( const char *path )
 {
@@ -838,6 +839,41 @@ static void trash_checks( void )
            card && wrp_wps_trash_object( card ) && wrp_wps_in_trash( card )
            && wrp_wps_restore_object( card ) && !wrp_wps_in_trash( card ) && _wpQueryFolder( card ) == home );
     bin = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
+    /* Code review 2026-12-12: an object moved out of the Trash Bin some
+     * other way than Restore (a drag) is no longer in it, and emptying it
+     * leaves the object alone. */
+    {
+        HOBJECT  hc = card ? _wpQueryHandle( card ) : NULLHANDLE;
+        WPObject *again;
+        check( "trash: an object dragged out is out of it, and Empty leaves it",
+               card && home && wrp_wps_trash_object( card ) && _wpMoveObject( card, home ) && !wrp_wps_in_trash( card )
+               && bin && ( wrp_wps_empty_trash( bin, NULLHANDLE, FALSE ), TRUE )
+               && ( again = _wpclsQueryObject( _WPObject, hc ) ) == card && _wpQueryFolder( card ) == home
+               && ( _wpUnlockObject( again ), TRUE ) );
+    }
+    /* A stored origin is untrusted: one leading elsewhere is refused. */
+    make_file( "WPSORIG.TXT", "x" );
+    {
+        WPObject *o = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSORIG.TXT" );
+        char      here[CCHMAXPATH];
+        ULONG     ch = sizeof( here );
+        static const char forged[] = "C:\\WPSTRASHF\\..\\..\\EVIL.TXT";
+        check( "trash: a forged origin is not restored to",
+               o && wrp_wps_trash_object( o ) && _wpQueryRealName( (WPFileSystem *)o, here, &ch, TRUE )
+               && wrp_wps_write_ea( here, "WARPINE.TRASHORIGIN", forged, sizeof( forged ) )
+               && !wrp_wps_restore_object( o ) && wrp_wps_in_trash( o ) );
+        if( o ) _wpUnlockObject( o );
+    }
+    /* Delete never deletes unasked what it cannot move: the Trash Bin
+     * itself, and an object whose style forbids moves when there is no
+     * window to ask on. */
+    check( "trash: the Trash Bin's own Delete does nothing", bin && !wrp_wps_delete_from_menu( bin, NULLHANDLE ) );
+    if( card ) {
+        _wpSetStyle( card, _wpQueryStyle( card ) | OBJSTYLE_NOMOVE );
+        check( "trash: what cannot go there is not deleted unasked", !wrp_wps_delete_from_menu( card, NULLHANDLE )
+               && _wpQueryFolder( card ) == home );
+        _wpSetStyle( card, _wpQueryStyle( card ) & ~OBJSTYLE_NOMOVE );
+    }
     check( "trash: emptied for good", bin && wrp_wps_trash_object( file ) && wrp_wps_empty_trash( bin, NULLHANDLE, FALSE ) >= 1
            && !file_there( "C:\\Trash Bin\\WPSTRASH.TXT" ) && !file_there( "WPSTRASH.TXT" ) );
     if( card ) _wpFree( card );

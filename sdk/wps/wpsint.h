@@ -195,6 +195,7 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 #define WRP_WPS_MENUID_EMPTYTRASH 0x4E02UL
 BOOL  wrp_wps_in_trash( WPObject *obj );
 BOOL  wrp_wps_trash_object( WPObject *obj );
+void  wrp_wps_trash_forget( WPObject *obj );
 BOOL  wrp_wps_restore_object( WPObject *obj );
 BOOL  wrp_wps_delete_from_menu( WPObject *obj, HWND owner );
 BOOL wrp_wps_folder_menu( HWND menu, ULONG type );

@@ -575,6 +575,8 @@ SOM_Scope void SOMLINK wpfs_wpUnInitData( WPFileSystem *somSelf )
         if( !_wpCnrRemoveObject( somSelf, ( (PRECORDITEM)( u + 1 ) )->hwndCnr ) ) _wpDeleteFromObjUseList( somSelf, u );
     }
     if( parent ) _wpDeleteFromContent( parent, somSelf );
+    /* Out of the Trash Bin's list of other drives' trash too (ADR-0192). */
+    wrp_wps_trash_forget( (WPObject *)somSelf );
     forget( somSelf );
     if( _realName ) SOMFree( _realName );
     free_retired( somThis );
@@ -912,6 +914,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     if( DosMove( old, dest ) != NO_ERROR ) return( FALSE );
     follow_move( old, dest );
     if( parent ) _wpDeleteFromContent( parent, (WPObject *)somSelf );
+    wrp_wps_trash_forget( (WPObject *)somSelf );
     _wpAddToContent( Folder, (WPObject *)somSelf );
     return( TRUE );
 }
