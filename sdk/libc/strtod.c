@@ -15,6 +15,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 
 /* Room for the largest numbers: 800 digits whose value is at least
  * long double's 10^-4955 put the divisor at 10^5755 (19118 bits) at most,
@@ -362,3 +363,172 @@ float strtof(const char *s, char **end) { return to_float(convert(s, end, &FLT_F
 long double strtold(const char *s, char **end) { return to_long_double(convert(s, end, &LDBL_FMT)); }
 
 double atof(const char *s) { return strtod(s, NULL); }
+
+/* ── fma: x * y + z rounded once (C99 7.12.13.1) ────────────────────── */
+
+/* A finite value as m * 2^e (m at most 64 bits), and its sign. */
+typedef struct { uint64_t m; int e; int negative; } parts;
+
+static parts parts_of_double(double x)
+{
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    parts p = { b & ((1ULL << 52) - 1), 0, (int)(b >> 63) };
+    int field = (int)((b >> 52) & 0x7FF);
+    if (field == 0) p.e = -1074;
+    else { p.m |= 1ULL << 52; p.e = field - 1075; }
+    return p;
+}
+
+static parts parts_of_float(float x)
+{
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    parts p = { b & 0x7FFFFFU, 0, (int)(b >> 31) };
+    int field = (int)((b >> 23) & 0xFF);
+    if (field == 0) p.e = -149;
+    else { p.m |= 1ULL << 23; p.e = field - 150; }
+    return p;
+}
+
+/* The x87's 80-bit format: the mantissa carries its integer bit. */
+static parts parts_of_long_double(long double x)
+{
+    unsigned char bytes[sizeof(long double)];
+    memcpy(bytes, &x, sizeof bytes);
+    uint64_t mant;
+    uint16_t se;
+    memcpy(&mant, bytes, 8);
+    memcpy(&se, bytes + 8, 2);
+    parts p = { mant, 0, se >> 15 };
+    int field = se & 0x7FFF;
+    p.e = (field == 0 ? 1 : field) - 16383 - 63;
+    return p;
+}
+
+static void big_trim(big *b) { while (b->n && !b->w[b->n - 1]) b->n--; }
+
+static void big_from_u64(big *b, uint64_t v)
+{
+    big_set(b, (uint32_t)v);
+    b->w[1] = (uint32_t)(v >> 32);
+    b->n = 2;
+    big_trim(b);
+}
+
+/* a += b. */
+static void big_add(big *a, const big *b)
+{
+    uint64_t carry = 0;
+    int n = a->n > b->n ? a->n : b->n;
+    for (int i = 0; i < n; i++) {
+        uint64_t t = (uint64_t)(i < a->n ? a->w[i] : 0) + (i < b->n ? b->w[i] : 0) + carry;
+        a->w[i] = (uint32_t)t;
+        carry = t >> 32;
+    }
+    a->n = n;
+    if (carry && a->n < WORDS) a->w[a->n++] = (uint32_t)carry;
+}
+
+/* r = a * v (`t` scratch). */
+static void big_mul_u64(big *r, const big *a, uint64_t v, big *t)
+{
+    *r = *a;
+    big_mul_add(r, (uint32_t)v, 0);
+    big_trim(r);
+    *t = *a;
+    big_mul_add(t, (uint32_t)(v >> 32), 0);
+    big_trim(t);
+    big_shl(t, 32);
+    big_add(r, t);
+}
+
+/* x * y + z, all finite and x * y nonzero, rounded once to format f;
+ * `z` NULL for a zero z. The product is exact (128 bits at most); z is
+ * aligned to it exactly, but for a z wholly below what can change the
+ * rounding (or a product wholly below z's), which becomes a sticky bit
+ * there: the same rounding, in a bounded number of bits. */
+static fpval fma_round(parts x, parts y, const parts *z, const fpfmt *f)
+{
+    fpval none = { 0, 0, 0, 0, 0, 0 };
+    big *w = malloc(5 * sizeof(big));
+    if (!w) { errno = ENOMEM; return none; }
+    big *p = &w[0], *c = &w[1], *a = &w[2], *t = &w[3];
+    big_from_u64(a, x.m);
+    big_mul_u64(p, a, y.m, t);
+    int pe = x.e + y.e, pneg = x.negative ^ y.negative;
+    fpval v;
+    if (!z) {
+        v = round_to(p, pe, 0, pneg, f);
+        free(w);
+        return v;
+    }
+    big_from_u64(c, z->m);
+    int ce = z->e;
+    int ptop = pe + big_bits(p), ctop = ce + big_bits(c);
+    int plow = ptop - (f->mant_bits + 3) < pe ? ptop - (f->mant_bits + 3) : pe;
+    int clow = ctop - (f->mant_bits + 3) < ce ? ctop - (f->mant_bits + 3) : ce;
+    if (ctop < plow - 1) { big_set(c, 1); ce = plow - 2; }
+    else if (ptop < clow - 1) { big_set(p, 1); pe = clow - 2; }
+    int e = pe < ce ? pe : ce;
+    big_shl(p, pe - e);
+    big_shl(c, ce - e);
+    int neg;
+    if (pneg == z->negative) {
+        big_add(p, c);
+        neg = pneg;
+    } else {
+        int cmp = big_cmp(p, c);
+        if (cmp == 0) { free(w); return none; }   /* an exact zero: +0 */
+        if (cmp > 0) { big_sub(p, c); neg = pneg; }
+        else { big_sub(c, p); *p = *c; neg = z->negative; }
+    }
+    v = round_to(p, e, 0, neg, f);
+    free(w);
+    return v;
+}
+
+double fma(double x, double y, double z)
+{
+    if (isnan(x) || isnan(y) || isnan(z)) return x + y + z;
+    if (isinf(x) || isinf(y)) {
+        if (x == 0 || y == 0) { errno = EDOM; return __builtin_nan(""); }
+        double p = (signbit(x) != signbit(y)) ? -__builtin_inf() : __builtin_inf();
+        if (isinf(z) && signbit(z) != signbit(p)) { errno = EDOM; return __builtin_nan(""); }
+        return p;
+    }
+    if (isinf(z)) return z;
+    if (x == 0 || y == 0) return x * y + z;    /* a zero product: exact */
+    parts pz = parts_of_double(z);
+    return to_double(fma_round(parts_of_double(x), parts_of_double(y), z == 0 ? NULL : &pz, &DBL_FMT));
+}
+
+float fmaf(float x, float y, float z)
+{
+    if (isnan(x) || isnan(y) || isnan(z)) return x + y + z;
+    if (isinf(x) || isinf(y)) {
+        if (x == 0 || y == 0) { errno = EDOM; return __builtin_nanf(""); }
+        float p = (signbit(x) != signbit(y)) ? -__builtin_inff() : __builtin_inff();
+        if (isinf(z) && signbit(z) != signbit(p)) { errno = EDOM; return __builtin_nanf(""); }
+        return p;
+    }
+    if (isinf(z)) return z;
+    if (x == 0 || y == 0) return x * y + z;
+    parts pz = parts_of_float(z);
+    return to_float(fma_round(parts_of_float(x), parts_of_float(y), z == 0 ? NULL : &pz, &FLT_FMT));
+}
+
+long double fmal(long double x, long double y, long double z)
+{
+    if (isnan(x) || isnan(y) || isnan(z)) return x + y + z;
+    if (isinf(x) || isinf(y)) {
+        if (x == 0 || y == 0) { errno = EDOM; return __builtin_nanl(""); }
+        long double p = (signbit(x) != signbit(y)) ? -__builtin_infl() : __builtin_infl();
+        if (isinf(z) && signbit(z) != signbit(p)) { errno = EDOM; return __builtin_nanl(""); }
+        return p;
+    }
+    if (isinf(z)) return z;
+    if (x == 0 || y == 0) return x * y + z;
+    parts pz = parts_of_long_double(z);
+    return to_long_double(fma_round(parts_of_long_double(x), parts_of_long_double(y), z == 0 ? NULL : &pz, &LDBL_FMT));
+}

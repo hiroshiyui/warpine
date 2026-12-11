@@ -15,6 +15,7 @@
 #include <math.h>
 #include <inttypes.h>
 #include <wchar.h>
+#include <fenv.h>
 
 static int passed, total;
 
@@ -417,6 +418,44 @@ static void test_heap(void)
     free(zeros);
 }
 
+/* ── fma, the neighbours, remquo, erf, gamma, <fenv.h> ──────────────── */
+static int rel_near(double got, double want, double tol) { return fabs(got - want) <= tol * fabs(want); }
+
+static void test_math_last(void)
+{
+    volatile double a = 1 + 0x1p-30, b = 1 - 0x1p-30;
+    check(fma(a, b, -1.0) == -0x1p-60 && fma(1.0, 1.0, 1e-300) == 1.0 && fma(2.0, 3.0, -6.0) == 0 && !signbit(fma(2.0, 3.0, -6.0))
+          && fmaf(1 + 0x1p-12f, 1 - 0x1p-12f, -1.0f) == -0x1p-24f && fmal(1 + 0x1p-40L, 1 - 0x1p-40L, -1.0L) == -0x1p-80L,
+          "fma, fmaf and fmal rounded once (the product's low bits kept)");
+    int q = 0;
+    double r = remquo(10.0, 3.0, &q);
+    check(nextafter(1.0, 2.0) == 1 + 0x1p-52 && nextafter(0.0, 1.0) == 0x1p-1074 && nextafter(1.0, 0.0) == 1 - 0x1p-53
+          && nextafterl(1.0L, 2.0L) == 1 + 0x1p-63L && nextafterf(1.0f, 2.0f) == 1 + 0x1p-23f && nexttoward(1.0, 2.0L) == 1 + 0x1p-52
+          && r == 1 && q == 3 && remquo(-10.0, 3.0, &q) == -1 && q == -3,
+          "nextafter, nexttoward and remquo exact");
+    check(rel_near(erf(1.0), 0.84270079294971486934, 1e-15) && rel_near(erfc(3.0), 2.2090496998585441373e-05, 1e-15)
+          && rel_near(erf(-0.5), -0.52049987781304653768, 1e-15) && tgamma(5.0) == 24 && tgamma(21.0) == 2432902008176640000.0
+          && rel_near(tgamma(0.5), 1.7724538509055160273, 1e-15) && rel_near(lgamma(10.0), 12.801827480081469611, 1e-15)
+          && lgamma(1.0) == 0 && rel_near(tgamma(-1.5), 2.3632718012073547031, 1e-15) && isnan(nan("")),
+          "erf, erfc, tgamma, lgamma and nan");
+    fesetround(FE_DOWNWARD);
+    volatile double two_and_half = 2.5;
+    int down = fegetround() == FE_DOWNWARD && rint(two_and_half) == 2 && rint(-two_and_half) == -3 && lrint(-two_and_half) == -3;
+    fesetround(FE_TONEAREST);
+    check(down && fegetround() == FE_TONEAREST && rint(two_and_half) == 2 && rint(3.5) == 4,
+          "fesetround reaches rint and lrint, and back to nearest");
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile double zero = 0.0, one = 1.0;
+    volatile double inf = one / zero;
+    int raised = fetestexcept(FE_DIVBYZERO) != 0 && isinf(inf);
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile double nb = nearbyint(two_and_half);
+    fenv_t env;
+    check(raised && fetestexcept(FE_ALL_EXCEPT) == 0 && nb == 2 && feholdexcept(&env) == 0 && feupdateenv(&env) == 0
+          && fesetenv(FE_DFL_ENV) == 0,
+          "<fenv.h>: a division by zero's flag, nearbyint without inexact, the environment saved and restored");
+}
+
 /* ── strtof, strtold, <inttypes.h>, <wchar.h> ───────────────────────── */
 static void test_c99_conversions(void)
 {
@@ -668,6 +707,7 @@ int main(int argc, char **argv, char **envp)
     test_math();
     test_math_c99();
     test_c99_conversions();
+    test_math_last();
     test_system_calls();
     test_numbers();
     test_heap();

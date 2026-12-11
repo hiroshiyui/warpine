@@ -40,6 +40,7 @@
 #include <setjmp.h>
 #include <math.h>
 #include <inttypes.h>
+#include <fenv.h>
 
 static ULONG written_total;
 
@@ -307,6 +308,17 @@ int main(int argc, char **argv)
     check("lround returns a 64-bit long", lround(past_32_bits) == 6000000001L && sizeof(long) == 8);
     char conv[32];
     snprintf(conv, sizeof conv, "%" PRId64, (int64_t)-1234567890123);
+    /* SSE does WE's double arithmetic: fesetround reaches its MXCSR. */
+    /* 1/10's nearest double lies above it, so rounding downward gives a
+       smaller one; each result stored at once, as the compilers do not
+       keep arithmetic on their side of fesetround. */
+    volatile double one = 1.0, ten = 10.0, fa = 1 + 0x1p-30, fb = 1 - 0x1p-30;
+    fesetround(FE_DOWNWARD);
+    volatile double tenth_down = one / ten;
+    fesetround(FE_TONEAREST);
+    volatile double tenth_near = one / ten;
+    check("fesetround reaches SSE; fma rounded once", tenth_down < tenth_near && fegetround() == FE_TONEAREST
+          && fma(fa, fb, -1.0) == -0x1p-60);
     check("strtold and PRId64 (long is 64-bit)", strtold("0.1", NULL) == 0.1L && strtof("0.5", NULL) == 0.5f
           && same(conv, "-1234567890123"));
     printf("we_hello: printf works too (%d arguments)\n", argc);

@@ -1,6 +1,6 @@
 # ADR-0100: The C SDK's strtod and math.h, the other PM modules' headers, extended attributes
 
-- **Status:** Accepted; builds on ADR-0096–0099; float and long double, and C99's other math functions (addendum 2026-12-11)
+- **Status:** Accepted; builds on ADR-0096–0099; float and long double, and C99's other math functions (addendum 2026-12-11); strtof / strtold, inttypes.h, wchar.h (addendum (2)); C99's last math functions and fenv.h (addendum (3))
 - **Date:** 2026-11-21
 - **Sources:**
   - The C standard (C11 7.12 and 7.22.1.3): `<math.h>` and `strtod`. IEEE 754 binary64.
@@ -106,4 +106,39 @@ After ADR-0099 the SDK's TODO list held:
   - `PRId64`, `strtoimax`, the `wchar_t` functions.
 - **`we_hello`** checks `strtold` and `PRId64` in a WE program.
 - **Warpine's own (unverified):** `strtof` / `strtold` set `ENOMEM` and read nothing when the heap cannot give their 10 KB; `mbstate_t`'s layout.
+
+## Addendum 2026-12-11 (3): C99's last math functions and <fenv.h>
+
+**Decision.**
+1. **`fma`, `fmaf`, `fmal` are rounded once**, as C99 asks, though the x87 has no fused operation.
+   - They live in `strtod.c` and use its big integers and its rounding step that takes a format.
+   - The product of the two mantissas is exact (128 bits at most), and the addend is aligned to it exactly.
+   - An addend wholly below what can change the rounding becomes a sticky bit there, and likewise a product below the addend: the same rounding, in a bounded number of bits.
+2. **`nextafter` / `nexttoward` are exact, on the bits.** `long double`'s explicit integer bit is carried across the exponent when a step passes all ones or the integer bit.
+3. **`remquo`:** the remainder as `remainder`, and the quotient's last three bits with its sign, taken from |x| mod 8|y| so a huge quotient needs no integer.
+4. **`erf` / `erfc`:** the Taylor series below 1, and erfc's continued fraction above (Lentz's method), in `long double`.
+5. **`tgamma` / `lgamma`**, in `long double`:
+   - Stirling's series from 10 up, and the recurrence Γ(x) = Γ(x+n) / (x … (x+n−1)) below;
+   - factorials exact for integers up to 27;
+   - the reflection formula below 1/2, with sin(πx) taken after x is reduced by its nearest integer, exactly;
+   - near 1 and 2, `lgamma` uses the series of log Γ(1+z), whose coefficients (−1)^k ζ(k)/k for k = 2…41 were computed to 30 digits with the Euler–Maclaurin sum.
+6. **`nan()`** returns a quiet NaN.
+7. **`<fenv.h>`**:
+   - over the x87's control and status words, and SSE's `MXCSR` in WE programs, whose `float` / `double` arithmetic is SSE's;
+   - the x87's encodings for the exception bits and rounding modes;
+   - `fenv_t` is `fnstenv`'s 28 bytes and then `MXCSR`.
+8. **`rint` / `lrint` follow the current rounding mode** (they forced round-to-nearest before), and `nearbyint` keeps the inexact flag as it was.
+
+**Consequences.**
+- Checked natively against glibc before going into the SDK:
+  - `fma`, `fmaf`, `fmal`: 2.3 million random cases, bit for bit;
+  - `nextafter` and `remquo`: a million each, exact;
+  - `erf` / `erfc` within 1 ulp and `tgamma` within 1 ulp over −6 to 14;
+  - `lgamma` within 4 ulps but next to its zeros on the negative axis (122 ulps at x ≈ −2.75, where it is 3e-5).
+- **`c_sdk_test`** has 89 checks, among them `fma(1+2⁻³⁰, 1−2⁻³⁰, −1) = −2⁻⁶⁰`, which unfused arithmetic loses. **`we_hello`** checks `fesetround` reaching SSE.
+- **Warpine's own (unverified):**
+  - `remquo`'s quotient 0 (glibc: −8) for a negative multiple of 8;
+  - `lgamma`'s accuracy right next to its negative zeros;
+  - `nan()` ignores its string;
+  - `feraiseexcept` sets the flags without trapping (the exceptions stay masked).
 

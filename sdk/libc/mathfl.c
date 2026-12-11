@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <fenv.h>
 
 /* ── The x87 ────────────────────────────────────────────────────────── */
 
@@ -111,8 +112,23 @@ long double sqrtl(long double x)
 long double truncl(long double x) { return isinf(x) ? x : round_mode(x, FPU_RC_ZERO); }
 long double floorl(long double x) { return isinf(x) ? x : round_mode(x, FPU_RC_DOWN); }
 long double ceill(long double x)  { return isinf(x) ? x : round_mode(x, FPU_RC_UP); }
-long double rintl(long double x)  { return isinf(x) ? x : round_mode(x, FPU_RC_NEAREST); }
-long double nearbyintl(long double x) { return rintl(x); }
+/* In the current rounding mode (fesetround), as C99 asks. */
+long double rintl(long double x)
+{
+    long double r;
+    if (isinf(x)) return x;
+    __asm__("frndint" : "=t"(r) : "0"(x));
+    return r;
+}
+
+/* rintl without the inexact exception it may raise. */
+long double nearbyintl(long double x)
+{
+    int had = fetestexcept(FE_INEXACT);
+    volatile long double r = rintl(x);
+    if (!had) feclearexcept(FE_INEXACT);
+    return r;
+}
 
 /* Halfway cases away from zero. */
 long double roundl(long double x)
@@ -392,7 +408,7 @@ long long llroundl(long double x) { return (long long)roundl(x); }
 
 double copysign(double x, double y) { return __builtin_copysign(x, y); }
 double rint(double x) { return (double)rintl(x); }
-double nearbyint(double x) { return (double)rintl(x); }
+double nearbyint(double x) { return (double)nearbyintl(x); }
 long lrint(double x) { return (long)rintl(x); }
 long long llrint(double x) { return (long long)rintl(x); }
 long lround(double x) { return (long)round(x); }
@@ -453,3 +469,329 @@ long lrintf(float x) { return lrint(x); }
 long long llrintf(float x) { return llrint(x); }
 long lroundf(float x) { return lround(x); }
 long long llroundf(float x) { return llround(x); }
+
+/* ── C99's last functions (ADR-0100 addendum 2026-12-11 (3)) ────────── */
+
+/* nextafter: the representable value next to x towards y, on the bits. */
+double nextafter(double x, double y)
+{
+    if (isnan(x) || isnan(y)) return x + y;
+    if (x == y) return y;
+    if (x == 0) return copysign(0x1p-1074, y);
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    if ((x < y) == (x > 0)) b++; else b--;
+    double r;
+    memcpy(&r, &b, sizeof r);
+    if (isinf(r) || r == 0 || !isnormal(r)) errno = ERANGE;
+    return r;
+}
+
+float nextafterf(float x, float y)
+{
+    if (isnan(x) || isnan(y)) return x + y;
+    if (x == y) return y;
+    if (x == 0) return copysignf(0x1p-149f, y);
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    if ((x < y) == (x > 0)) b++; else b--;
+    float r;
+    memcpy(&r, &b, sizeof r);
+    if (isinf(r) || r == 0 || !isnormal(r)) errno = ERANGE;
+    return r;
+}
+
+/* The x87's 80-bit format: a 64-bit mantissa with its integer bit, which
+ * a step past all ones or below the integer bit moves the exponent. */
+long double nextafterl(long double x, long double y)
+{
+    if (isnan(x) || isnan(y)) return x + y;
+    if (x == y) return y;
+    if (x == 0) return copysignl(0x1p-16445L, y);
+    unsigned char bytes[sizeof(long double)];
+    memcpy(bytes, &x, sizeof bytes);
+    uint64_t mant;
+    uint16_t se;
+    memcpy(&mant, bytes, 8);
+    memcpy(&se, bytes + 8, 2);
+    uint16_t sign = se & 0x8000, field = se & 0x7FFF;
+    if ((x < y) == (x > 0)) {                      /* away from zero */
+        if (mant == UINT64_MAX) { mant = 1ULL << 63; field++; }
+        else if (field == 0 && mant == (1ULL << 63) - 1) { mant = 1ULL << 63; field = 1; }
+        else mant++;
+    } else {                                       /* towards zero */
+        if (field > 1 && mant == 1ULL << 63) { mant = UINT64_MAX; field--; }
+        else if (field == 1 && mant == 1ULL << 63) { mant = (1ULL << 63) - 1; field = 0; }
+        else mant--;
+    }
+    if (field == 0x7FFF) mant = 1ULL << 63;        /* infinity */
+    se = (uint16_t)(sign | field);
+    memcpy(bytes, &mant, 8);
+    memcpy(bytes + 8, &se, 2);
+    long double r;
+    memcpy(&r, bytes, sizeof r);
+    if (isinf(r) || r == 0 || !isnormal(r)) errno = ERANGE;
+    return r;
+}
+
+double nexttoward(double x, long double y)
+{
+    if (isnan(x) || isnan(y)) return (double)(x + y);
+    if ((long double)x == y) return (double)y;
+    return nextafter(x, (long double)x < y ? __builtin_inf() : -__builtin_inf());
+}
+
+float nexttowardf(float x, long double y)
+{
+    if (isnan(x) || isnan(y)) return (float)(x + y);
+    if ((long double)x == y) return (float)y;
+    return nextafterf(x, (long double)x < y ? __builtin_inff() : -__builtin_inff());
+}
+
+long double nexttowardl(long double x, long double y) { return nextafterl(x, y); }
+
+/* remquo: the remainder of x / y (as remainder) and the quotient's last
+ * three bits with its sign: of the integer nearest x / y, taken from
+ * |x| mod 8|y| so a huge quotient needs no integer. */
+long double remquol(long double x, long double y, int *quo)
+{
+    *quo = 0;
+    long double r = remainderl(x, y);
+    if (isnan(r)) return r;
+    long double ax = fabsl(x), ay = fabsl(y);
+    long double eight = ay * 8;
+    long double t = isinf(eight) ? ax : fmodl(ax, eight);
+    /* t - r' = n' |y| with n' the quotient mod 8, r' the remainder of |x|. */
+    long double rr = signbit(x) ? -r : r;
+    int q = (int)rintl((t - rr) / ay) & 7;
+    *quo = (signbit(x) != signbit(y)) ? -q : q;
+    return r;
+}
+double remquo(double x, double y, int *quo) { return (double)remquol(x, y, quo); }
+float remquof(float x, float y, int *quo) { return (float)remquol(x, y, quo); }
+
+/* erf and erfc in long double: the Taylor series below 1, the
+ * continued fraction of erfc above (Lentz's method). */
+#define TWO_OVER_SQRT_PI 1.1283791670955125738961589031215452L
+#define ONE_OVER_SQRT_PI 0.5641895835477562869480794515607726L
+
+static long double erf_series(long double x)
+{
+    long double x2 = x * x, term = x, sum = x;
+    for (int n = 1; n < 200; n++) {
+        term *= -x2 / n;
+        long double add = term / (2 * n + 1);
+        sum += add;
+        if (fabsl(add) < fabsl(sum) * 1e-21L) break;
+    }
+    return sum * TWO_OVER_SQRT_PI;
+}
+
+/* erfc(x) for x >= 1: exp(-x^2)/sqrt(pi) / (x + (1/2)/(x + 1/(x + (3/2)/(x + ...)))). */
+static long double erfc_fraction(long double x)
+{
+    const long double tiny = 1e-4900L;
+    long double f = x, c = x, d = 0;
+    for (int n = 1; n < 5000; n++) {
+        long double a = n / 2.0L;
+        d = x + a * d;
+        if (d == 0) d = tiny;
+        c = x + a / c;
+        if (c == 0) c = tiny;
+        d = 1 / d;
+        long double delta = c * d;
+        f *= delta;
+        if (fabsl(delta - 1) < 1e-21L) break;
+    }
+    return expl(-x * x) * ONE_OVER_SQRT_PI / f;
+}
+
+long double erfl(long double x)
+{
+    if (isnan(x)) return x;
+    if (isinf(x)) return copysignl(1.0L, x);
+    long double a = fabsl(x);
+    if (a < 1) return erf_series(x);
+    if (a > 7) return copysignl(1.0L, x);
+    return copysignl(1 - erfc_fraction(a), x);
+}
+
+long double erfcl(long double x)
+{
+    if (isnan(x)) return x;
+    if (isinf(x)) return x > 0 ? 0.0L : 2.0L;
+    if (x < 1) return 1 - erfl(x);
+    if (x > 106.6L) { errno = ERANGE; return 0.0L; }
+    return erfc_fraction(x);
+}
+
+double erf(double x) { return (double)erfl(x); }
+float erff(float x) { return (float)erfl(x); }
+double erfc(double x)
+{
+    long double r = erfcl(x);
+    if (r != 0 && r < 0x1p-1074L) errno = ERANGE;
+    return (double)r;
+}
+float erfcf(float x)
+{
+    long double r = erfcl(x);
+    if (r != 0 && r < 0x1p-149L) errno = ERANGE;
+    return (float)r;
+}
+
+/* Gamma in long double: Stirling's series from 10 up, the recurrence
+ * Gamma(x) = Gamma(x + n) / (x (x+1) ... (x+n-1)) below it, factorials
+ * exact for integers, the reflection formula below 1/2. */
+#define PI_L 3.1415926535897932384626433832795029L
+#define LN_SQRT_2PI 0.9189385332046727417803297364056176L
+#define STIRLING_FROM 10.0L
+
+/* log Gamma(x) for x >= 10: Stirling's series to its eighth term (the
+ * Bernoulli numbers' B2k / (2k (2k-1)), below 1e-20 there). */
+static long double lgamma_stirling(long double x)
+{
+    long double z = 1 / x, z2 = z * z;
+    long double series = z * (1.0L / 12 - z2 * (1.0L / 360 - z2 * (1.0L / 1260 - z2 * (1.0L / 1680
+                         - z2 * (1.0L / 1188 - z2 * (691.0L / 360360 - z2 * (1.0L / 156 - z2 * (3617.0L / 122400))))))));
+    return (x - 0.5L) * logl(x) - x + LN_SQRT_2PI + series;
+}
+
+/* Gamma(x) for x > 0, finite. */
+static long double tgamma_pos(long double x)
+{
+    if (x >= STIRLING_FROM) return expl(lgamma_stirling(x));
+    long double prod = 1, y = x;
+    while (y < STIRLING_FROM) { prod *= y; y += 1; }
+    return expl(lgamma_stirling(y)) / prod;
+}
+
+/* log Gamma(x) for x > 0. */
+static long double lgamma_pos(long double x)
+{
+    if (x >= STIRLING_FROM) return lgamma_stirling(x);
+    return logl(tgamma_pos(x));
+}
+
+static int is_nonpositive_integer(long double x) { return x <= 0 && x == truncl(x); }
+
+/* log Gamma(1 + z) for |z| <= 1/4: -gamma z + sum (-1)^k zeta(k)/k z^k, its
+ * coefficients (-1)^k zeta(k)/k for k = 2 ... 41 (zeta from the
+ * Euler-Maclaurin sum, to 30 digits). Near Gamma's zeros at 1 and 2 a
+ * logarithm of Gamma would lose the result's relative precision. */
+#define EULER_GAMMA 0.5772156649015328606065120900824024L
+#define NEAR_ONE 0.25L
+static const long double LGAMMA1P[40] = {
+    8.224670334241132182362075833230e-1L,
+    -4.006856343865314284665793871705e-1L,
+    2.705808084277845478790009241353e-1L,
+    -2.073855510286739852662730972914e-1L,
+    1.695571769974081899524196549652e-1L,
+    -1.440498967688461181199710785500e-1L,
+    1.255096695247430424223356548136e-1L,
+    -1.113342658695646904908725299147e-1L,
+    1.000994575127818085337145958900e-1L,
+    -9.095401714582904223260929841150e-2L,
+    8.335384054610900402488649983731e-2L,
+    -7.693251641135219147282706434818e-2L,
+    7.143294629536133605923275322180e-2L,
+    -6.666870588242046803290344856738e-2L,
+    6.250095514121304074198328571798e-2L,
+    -5.882397865868458233895727060550e-2L,
+    5.555576762740361110221424786915e-2L,
+    -5.263167937961666073362766615567e-2L,
+    5.000004769810169363980565760193e-2L,
+    -4.761907033014222799078395793903e-2L,
+    4.545455629320466944240863652946e-2L,
+    -4.347826605304025936135100294734e-2L,
+    4.166666915034121046914498385168e-2L,
+    -4.000000119214014058609120744255e-2L,
+    3.846153903467518570634773979456e-2L,
+    -3.703703731298932554946035155485e-2L,
+    3.571428584733335802815918052926e-2L,
+    -3.448275868491930081079479332427e-2L,
+    3.333333336437758108065560609573e-2L,
+    -3.225806453115041633881865829997e-2L,
+    3.125000000727597448023907966250e-2L,
+    -3.030303030655804550687894538665e-2L,
+    2.941176470759434473173608849684e-2L,
+    -2.857142857226011001271345705341e-2L,
+    2.777777777818199783030672178433e-2L,
+    -2.702702702722367459013668867607e-2L,
+    2.631578947377994683019417503132e-2L,
+    -2.564102564107228178590530938327e-2L,
+    2.500000000002273736960065972321e-2L,
+    -2.439024390245011578971473696104e-2L
+};
+
+static long double lgamma1p(long double z)
+{
+    long double sum = 0, zk = z * z;
+    for (int k = 0; k < 40; k++) { sum += LGAMMA1P[k] * zk; zk *= z; }
+    return sum - EULER_GAMMA * z;
+}
+
+/* sin(pi x), x reduced by its nearest integer first (exactly), so an x
+ * near an integer keeps its result's precision. */
+static long double sin_pi(long double x)
+{
+    long double n = rintl(x), r = x - n;
+    long double s = sinl(PI_L * r);
+    return fmodl(n, 2.0L) != 0 ? -s : s;
+}
+
+long double lgammal(long double x)
+{
+    if (isnan(x)) return x;
+    if (isinf(x)) return __builtin_infl();
+    if (is_nonpositive_integer(x)) { errno = ERANGE; return __builtin_infl(); }
+    if (x == 1 || x == 2) return 0.0L;
+    if (fabsl(x - 1) <= NEAR_ONE) return lgamma1p(x - 1);
+    if (fabsl(x - 2) <= NEAR_ONE) return lgamma1p(x - 2) + log1pl(x - 2);
+    if (x < 0.5L) return logl(PI_L / fabsl(sin_pi(x))) - lgamma_pos(1 - x);
+    return lgamma_pos(x);
+}
+
+long double tgammal(long double x)
+{
+    if (isnan(x)) return x;
+    if (isinf(x)) { if (x < 0) { errno = EDOM; return __builtin_nanl(""); } return x; }
+    if (x == 0) { errno = ERANGE; return copysignl(__builtin_infl(), x); }
+    if (is_nonpositive_integer(x)) { errno = EDOM; return __builtin_nanl(""); }
+    if (x > 1755.5L) { errno = ERANGE; return __builtin_infl(); }
+    if (x == truncl(x) && x <= 27) {               /* (x-1)!, exact this far */
+        long double f = 1;
+        for (int i = 2; i < (int)x; i++) f *= i;
+        return f;
+    }
+    if (x < 0.5L) return PI_L / (sin_pi(x) * tgamma_pos(1 - x));
+    return tgamma_pos(x);
+}
+
+double lgamma(double x)
+{
+    long double r = lgammal(x);
+    if (isinf((double)r) && !isinf(r)) errno = ERANGE;
+    return (double)r;
+}
+float lgammaf(float x) { return (float)lgamma(x); }
+
+double tgamma(double x)
+{
+    if (x > 171.7) { errno = ERANGE; return __builtin_inf(); }
+    long double r = tgammal(x);
+    if (isinf((double)r) && !isinf(r)) errno = ERANGE;
+    return (double)r;
+}
+float tgammaf(float x)
+{
+    long double r = tgammal(x);
+    float f = (float)r;
+    if (isinf(f) && !isinf(r)) errno = ERANGE;
+    return f;
+}
+
+/* nan(): a quiet NaN (the string's payload is not kept). */
+double nan(const char *tag) { (void)tag; return __builtin_nan(""); }
+float nanf(const char *tag) { (void)tag; return __builtin_nanf(""); }
+long double nanl(const char *tag) { (void)tag; return __builtin_nanl(""); }

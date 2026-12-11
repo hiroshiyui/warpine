@@ -204,6 +204,37 @@ long double fminl(long double x, long double y);
 long double fmaxl(long double x, long double y);
 long double fdiml(long double x, long double y);
 
+/* C99's last ones (ADR-0100 addendum 2026-12-11 (3)): fma rounded once
+ * (strtod.c), the neighbours and remquo exact, erf / erfc and the gamma
+ * functions in long double. */
+double fma(double x, double y, double z);
+float fmaf(float x, float y, float z);
+long double fmal(long double x, long double y, long double z);
+double nextafter(double x, double y);
+float nextafterf(float x, float y);
+long double nextafterl(long double x, long double y);
+double nexttoward(double x, long double y);
+float nexttowardf(float x, long double y);
+long double nexttowardl(long double x, long double y);
+double remquo(double x, double y, int *quo);
+float remquof(float x, float y, int *quo);
+long double remquol(long double x, long double y, int *quo);
+double erf(double x);
+float erff(float x);
+long double erfl(long double x);
+double erfc(double x);
+float erfcf(float x);
+long double erfcl(long double x);
+double lgamma(double x);
+float lgammaf(float x);
+long double lgammal(long double x);
+double tgamma(double x);
+float tgammaf(float x);
+long double tgammal(long double x);
+double nan(const char *tag);
+float nanf(const char *tag);
+long double nanl(const char *tag);
+
 #ifdef __cplusplus
 }
 #endif
