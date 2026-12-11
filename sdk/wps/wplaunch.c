@@ -213,12 +213,18 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         /* With no title bar, the bar is closed from here. */
         mi.id = MID_CLOSE;
         WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Close" ) );
-        WinSetWindowULong( hwnd, sizeof( PVOID ), i );
+        /* The button's object, by handle: the buttons may change while the
+         * menu is open (code review 2026-12-12). */
+        WinSetWindowULong( hwnd, sizeof( PVOID ), i < d->count ? d->handles[i] : 0 );
         WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ), 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
         return( (MRESULT)TRUE );
     }
     case WM_COMMAND:
-        if( SHORT1FROMMP( mp1 ) == MID_REMOVE && lp ) _wpRemoveFromLaunchPad( lp, WinQueryWindowULong( hwnd, sizeof( PVOID ) ) );
+        if( SHORT1FROMMP( mp1 ) == MID_REMOVE && lp ) {
+            ULONG h = WinQueryWindowULong( hwnd, sizeof( PVOID ) ), i;
+            WPLaunchPadData *ld = WPLaunchPadGetData( lp );
+            for( i = 0; h && i < ld->count; i++ ) if( ld->handles[i] == h ) { _wpRemoveFromLaunchPad( lp, i ); break; }
+        }
         else if( SHORT1FROMMP( mp1 ) == MID_CLOSE ) WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
         return( 0 );
     case WM_TIMER:

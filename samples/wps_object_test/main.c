@@ -694,6 +694,28 @@ static void listing_lock_checks( void )
     _wpUnlockObject( (WPObject *)drives );
 }
 
+/* A pointer kept across a call (a pop-up menu's object, a drag item) is
+ * used only while it is still an awake object, and locked meanwhile
+ * (ADR-0191 rule 8; code review 2026-12-12). */
+BOOL wrp_wps_lock_if_awake( WPObject *obj );
+
+static void kept_pointer_checks( void )
+{
+    WPObject *card = _wpclsNew( _Card, "Kept", "TEXT=x", NULL, FALSE );
+    WPObject *gone;
+    make_file( "WPSKEPT.TXT", "kept" );
+    gone = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSKEPT.TXT" );
+    check( "kept pointers: an awake object is locked", card && wrp_wps_lock_if_awake( card ) && _wpUnlockObject( card ) );
+    check( "kept pointers: an awake file object too", gone && wrp_wps_lock_if_awake( gone ) && _wpUnlockObject( gone ) );
+    if( gone ) {
+        _wpUnlockObject( gone );
+        _wpDelete( gone, 0 );
+    }
+    /* Compared by address only: the freed object is never read. */
+    check( "kept pointers: a freed object's pointer is refused", gone && !wrp_wps_lock_if_awake( gone ) );
+    if( card ) _wpFree( card );
+}
+
 /* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder
  * recorded in the user profile, the object listed when its folder is
  * populated (awakened if dormant), the record following a move and gone
@@ -2642,6 +2664,7 @@ int main( int argc, char **argv )
     view_checks();
     copy_move_checks();
     listing_lock_checks();
+    kept_pointer_checks();
     location_checks();
     same_file_checks();
     corrupt_checks();

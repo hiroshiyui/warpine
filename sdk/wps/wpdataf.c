@@ -180,6 +180,12 @@ static ULONG associated_programs( WPDataFile *somSelf, WPObject **out )
     return( l.n );
 }
 
+/* The Open as submenu's programs, by handle, as it was built: the
+ * associations may change while the menu is open, so a choice is not
+ * looked up again by its place (code review 2026-12-12). */
+static HOBJECT openas_handles[WPMENUID_OPENAS_MAX];
+static ULONG   openas_count;
+
 /* The Open as submenu after Open: the associated programs by title. */
 SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
 {
@@ -189,6 +195,10 @@ SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMen
     MENUITEM  mi;
     if( !WPDataFile_parent_WPFileSystem_wpModifyPopupMenu( somSelf, hwndMenu, hwndCnr, iPosition ) ) return( FALSE );
     if( !( n = associated_programs( somSelf, progs ) ) || !( sub = WinCreateMenu( hwndMenu, NULL ) ) ) return( TRUE );
+    DosEnterCritSec();
+    for( i = 0; i < n; i++ ) openas_handles[i] = _wpQueryHandle( progs[i] );
+    openas_count = n;
+    DosExitCritSec();
     for( i = 0; i < n; i++ ) {
         memset( &mi, 0, sizeof( mi ) );
         mi.iPosition = MIT_END;
@@ -208,14 +218,20 @@ SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMen
 /* An Open as item: its program started with the file. */
 SOM_Scope BOOL SOMLINK wpdf_wpMenuItemSelected( WPDataFile *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
-    WPObject *progs[WPMENUID_OPENAS_MAX];
+    WPObject *prog;
     char      file[CCHMAXPATH];
-    ULONG     n;
+    HOBJECT   h = NULLHANDLE;
+    BOOL      ok;
     if( ulMenuId < WPMENUID_OPENAS_FIRST || ulMenuId >= WPMENUID_OPENAS_FIRST + WPMENUID_OPENAS_MAX )
         return( WPDataFile_parent_WPFileSystem_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
-    n = associated_programs( somSelf, progs );
-    if( ulMenuId - WPMENUID_OPENAS_FIRST >= n || !_wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) ) return( FALSE );
-    return( wrp_wps_start_with_file( progs[ulMenuId - WPMENUID_OPENAS_FIRST], file ) != NULLHANDLE );
+    DosEnterCritSec();
+    if( ulMenuId - WPMENUID_OPENAS_FIRST < openas_count ) h = openas_handles[ulMenuId - WPMENUID_OPENAS_FIRST];
+    DosExitCritSec();
+    /* The program the item was made for, locked while it starts. */
+    if( !h || !( prog = _wpclsQueryObject( _WPObject, h ) ) ) return( FALSE );
+    ok = _wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) && wrp_wps_start_with_file( prog, file ) != NULLHANDLE;
+    _wpUnlockObject( prog );
+    return( ok );
 }
 
 SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, ULONG ulView, PULONG pulHowMatched,

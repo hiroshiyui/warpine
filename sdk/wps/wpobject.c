@@ -739,6 +739,19 @@ static WPObject *lookup_locked( HOBJECT h )
     return( 0 );
 }
 
+BOOL wrp_wps_lock_if_awake( WPObject *obj )
+{
+    WrpWpAwake *a;
+    BOOL        found = FALSE;
+    if( !obj ) return( FALSE );
+    DosEnterCritSec();
+    for( a = awake; a && !found; a = a->next ) found = a->obj == obj;
+    if( !found ) found = wrp_wps_file_awake_locked( obj );
+    if( found ) WPObjectGetData( obj )->locks++;
+    DosExitCritSec();
+    return( found );
+}
+
 BOOL wrp_wps_register( HOBJECT h, WPObject *obj )
 {
     WrpWpAwake *a;
@@ -1373,7 +1386,14 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
     if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
         && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
         mine = ppib->pib_ulpid;
-        if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) return( (WPObject *)(ULONG_PTR)pdrgItem->ulItemID );
+        /* The item names an object by pointer: used only while it is still
+         * an awake object, and locked for the caller (ADR-0191 rule 8). */
+        if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) {
+            WPObject *obj = (WPObject *)(ULONG_PTR)pdrgItem->ulItemID;
+            if( !wrp_wps_lock_if_awake( obj ) ) return( NULL );
+            *awoken = TRUE;
+            return( obj );
+        }
     }
     if( !DrgVerifyRMF( pdrgItem, "DRM_OS2FILE", NULL ) ) return( NULL );
     if( !DrgQueryStrName( pdrgItem->hstrContainerName, sizeof( dir ), dir ) ) return( NULL );

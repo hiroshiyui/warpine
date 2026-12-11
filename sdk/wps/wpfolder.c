@@ -607,7 +607,14 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         HWND      frame = WinQueryWindow( hwnd, QW_PARENT );
         ULONG     id = SHORT1FROMMP( mp1 );
         WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
-        if( obj ) _wpMenuItemSelected( obj, frame, id );
+        /* The pop-up was modeless: its object may have gone since. Used
+         * only while still awake, locked meanwhile (ADR-0191 rule 8). */
+        if( obj ) {
+            if( wrp_wps_lock_if_awake( obj ) ) {
+                _wpMenuItemSelected( obj, frame, id );
+                _wpUnlockObject( obj );
+            }
+        }
         /* The menu bar's: the Selected pull-down's to the selected
          * objects, the others to the folder. */
         else if( id >= WRP_WPS_SELECTED_BASE && id < WRP_WPS_SELECTED_BASE + 0x100 ) selected_command( frame, id - WRP_WPS_SELECTED_BASE );

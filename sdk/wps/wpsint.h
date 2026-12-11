@@ -69,6 +69,12 @@ ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 /* The awake objects with a handle. */
 BOOL      wrp_wps_register( HOBJECT h, WPObject *obj );
 void      wrp_wps_unregister( WPObject *obj );
+/* Lock `obj` if it is still an awake object (registered by handle, or an
+ * awake file object): TRUE and locked, else FALSE. For a pointer kept
+ * across a call (a pop-up menu's object, a drag item), checked and locked
+ * in one critical-section step (ADR-0191 rule 8). */
+BOOL      wrp_wps_lock_if_awake( WPObject *obj );
+BOOL      wrp_wps_file_awake_locked( WPObject *obj );
 WPObject *wrp_wps_lookup( HOBJECT h );
 
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */
