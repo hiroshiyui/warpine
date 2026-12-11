@@ -2007,6 +2007,8 @@ impl super::Loader {
     /// and back to 0.
     pub fn dos_reset_event_sem(&self, hev: u32, pul_post_count: u32) -> u32 {
         if let Some(sems) = self.shared_handle(hev) {
+            // Checked before the reset: a failing call changes nothing.
+            if pul_post_count == 0 { return ERROR_INVALID_PARAMETER; }
             let (rc, count) = match sems.reset(hev) {
                 Err(e) => return e,
                 Ok(Ok(count)) => (NO_ERROR, count),
@@ -2042,9 +2044,16 @@ impl super::Loader {
                 Err(e) => e,
             };
         }
-        let Some(sem_arc) = self.shared.sem_mgr.lock_or_recover().get_event(hev) else { return ERROR_INVALID_HANDLE };
+        // The semaphore's own lock is taken before the table's is let go
+        // (the order DosCloseEventSem takes them in), so a close sees this
+        // thread among the waiters and refuses with ERROR_SEM_BUSY instead
+        // of leaving it on a deleted semaphore (ADR-0193 rule 1).
+        let mgr = self.shared.sem_mgr.lock_or_recover();
+        let Some(sem_arc) = mgr.get_event(hev) else { return ERROR_INVALID_HANDLE };
         let (lock, cvar) = &*sem_arc;
-        match self.wait_sem(cvar, lock.lock_or_recover(), msec, |s| s.posted()) {
+        let guard = lock.lock_or_recover();
+        drop(mgr);
+        match self.wait_sem(cvar, guard, msec, |s| s.posted()) {
             Ok(mut sem) => { sem.consume(); NO_ERROR }
             Err(e) => e,
         }
@@ -2095,9 +2104,14 @@ impl super::Loader {
                 Err(e) => e,
             };
         }
-        let Some(sem_arc) = self.shared.sem_mgr.lock_or_recover().get_mutex(hmtx) else { return ERROR_INVALID_HANDLE };
+        // As DosWaitEventSem: the semaphore locked before the table is let
+        // go, so a close sees the waiter (ADR-0193 rule 1).
+        let mgr = self.shared.sem_mgr.lock_or_recover();
+        let Some(sem_arc) = mgr.get_mutex(hmtx) else { return ERROR_INVALID_HANDLE };
         let (lock, cvar) = &*sem_arc;
-        match self.wait_sem(cvar, lock.lock_or_recover(), msec, |s| s.available_to(vcpu_id)) {
+        let guard = lock.lock_or_recover();
+        drop(mgr);
+        match self.wait_sem(cvar, guard, msec, |s| s.available_to(vcpu_id)) {
             Ok(mut sem) => match sem.acquire(vcpu_id) {
                 Ok(true) => ERROR_SEM_OWNER_DIED,
                 Ok(false) => NO_ERROR,
@@ -2384,16 +2398,14 @@ impl super::Loader {
     /// Write queue element `entry` out as DosReadQueue and DosPeekQueue
     /// return it: the writer's address and count, `REQUESTDATA` (the
     /// writer's process id, the event code) and the priority.
-    pub(crate) fn give_queue_element(&self, entry: &QueueEntry, preq: u32, pcb: u32, ppbuf: u32, pprio: u32) {
-        self.guest_write::<u32>(ppbuf, entry.addr);
-        self.guest_write::<u32>(pcb, entry.len);
-        if preq != 0 {
-            self.guest_write::<u32>(preq, entry.pid);
-            self.guest_write::<u32>(preq.wrapping_add(4), entry.event);
-        }
-        if pprio != 0 {
-            self.guest_write::<u8>(pprio, entry.priority as u8);
-        }
+    /// Whether every write went (an output pointer the program cannot
+    /// write fails the call: ADR-0193 rule 6).
+    pub(crate) fn give_queue_element(&self, entry: &QueueEntry, preq: u32, pcb: u32, ppbuf: u32, pprio: u32) -> bool {
+        self.guest_write::<u32>(ppbuf, entry.addr).is_some()
+            && self.guest_write::<u32>(pcb, entry.len).is_some()
+            && (preq == 0 || (self.guest_write::<u32>(preq, entry.pid).is_some()
+                              && self.guest_write::<u32>(preq.wrapping_add(4), entry.event).is_some()))
+            && (pprio == 0 || self.guest_write::<u8>(pprio, entry.priority as u8).is_some())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2417,6 +2429,11 @@ impl super::Loader {
 
         loop {
             if self.stop_or_restart() { return ERROR_INTERRUPT; }
+            // Closed while this thread waited (ADR-0193 rule 1): the handle
+            // no longer names this queue.
+            if !self.shared.queue_mgr.lock_or_recover().get(hq).is_some_and(|q| Arc::ptr_eq(&q, &q_arc)) {
+                return ERROR_QUE_INVALID_HANDLE;
+            }
             {
                 let mut q = q_arc.lock_or_recover();
                 let at = match elem {
@@ -2426,21 +2443,34 @@ impl super::Loader {
                         None => return ERROR_QUE_ELEMENT_NOT_EXIST,
                     },
                 };
-                if let Some(entry) = at.and_then(|p| q.items.remove(p)) {
-                    drop(q);
-                    self.give_queue_element(&entry, preq_ptr, pcb_ptr, ppbuf_ptr, pprio_ptr);
+                if let Some(p) = at.filter(|&p| p < q.items.len()) {
+                    // Written out first: an element is not taken off for a
+                    // program that cannot receive it (ADR-0193 rule 6).
+                    let entry = q.items[p].clone();
+                    if !self.give_queue_element(&entry, preq_ptr, pcb_ptr, ppbuf_ptr, pprio_ptr) {
+                        return ERROR_INVALID_PARAMETER;
+                    }
+                    q.items.remove(p);
                     return NO_ERROR;
                 }
             }
-            // DCWW_NOWAIT (1): no waiting.
-            if wait != super::dos_misc::DCWW_WAIT { return 342; }
+            if wait != super::dos_misc::DCWW_WAIT { return ERROR_QUE_EMPTY; }
             let guard = cond_lock.lock_or_recover();
             let _ = cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap();
         }
     }
 
     pub fn dos_close_queue(&self, hq: u32) -> u32 {
+        // Its readers are woken: they find the handle gone (ADR-0193 rule 1).
+        let woken = self.shared.queue_mgr.lock_or_recover().get(hq).map(|q| {
+            let q = q.lock_or_recover();
+            (Arc::clone(&q.cond), Arc::clone(&q.cond_lock))
+        });
         let closed = self.shared.queue_mgr.lock_or_recover().close(hq);
+        if let Some((cond, cond_lock)) = woken {
+            let _held = cond_lock.lock_or_recover();
+            cond.notify_all();
+        }
         match closed {
             // This process's own queue leaves the session's table.
             Some(name) if !name.is_empty() => { self.unregister_queue(&name); NO_ERROR }
@@ -3427,6 +3457,35 @@ mod tests {
         assert_eq!(loader.dos_close_event_sem(ev), NO_ERROR);
     }
 
+    /// ADR-0193 rule 1: a close racing a thread that is starting to wait
+    /// either sees the waiter (ERROR_SEM_BUSY) or happens first (the
+    /// waiter finds no semaphore); never a waiter left on a deleted one
+    /// until its timeout.
+    #[test]
+    fn a_close_racing_a_new_waiter_never_strands_it() {
+        let loader = Loader::new_mock();
+        for _ in 0..200 {
+            let ev = new_event(&loader, false);
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| loader.dos_wait_event_sem(ev, 2000));
+                let started = std::time::Instant::now();
+                match loader.dos_close_event_sem(ev) {
+                    ERROR_SEM_BUSY => {
+                        assert_eq!(loader.dos_post_event_sem(ev), NO_ERROR);
+                        assert_eq!(waiter.join().unwrap(), NO_ERROR);
+                        assert_eq!(loader.dos_close_event_sem(ev), NO_ERROR);
+                    }
+                    NO_ERROR => {
+                        let rc = waiter.join().unwrap();
+                        assert_eq!(rc, ERROR_INVALID_HANDLE, "the waiter found it gone");
+                        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "not stranded until its timeout");
+                    }
+                    other => panic!("close: {other}"),
+                }
+            });
+        }
+    }
+
     #[test]
     fn test_wait_all_mutexes_woken_by_release() {
         let loader = Loader::new_mock();
@@ -3473,6 +3532,44 @@ mod tests {
         assert_eq!(loader.dos_read_queue(hq, 0, pcb_len, ppbuf, 0, 1, 0, 0), 342, "DCWW_NOWAIT on an empty queue");
 
         assert_eq!(loader.dos_close_queue(hq), 0);
+    }
+
+    /// ADR-0193 rule 1: DosCloseQueue wakes a reader blocked on the queue,
+    /// which returns ERROR_QUE_INVALID_HANDLE at once.
+    #[test]
+    fn closing_a_queue_wakes_its_reader() {
+        let loader = Loader::new_mock();
+        let phq = 0x2000u32;
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\CLOSEWAKE\0");
+        assert_eq!(loader.dos_create_queue(phq, 0, 0x3000), NO_ERROR);
+        let hq = loader.guest_read::<u32>(phq).unwrap();
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| loader.dos_read_queue(hq, 0, 0x6000, 0x6004, 0, 0, 0, 0));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let closed = std::time::Instant::now();
+            assert_eq!(loader.dos_close_queue(hq), NO_ERROR);
+            assert_eq!(reader.join().unwrap(), ERROR_QUE_INVALID_HANDLE);
+            assert!(closed.elapsed() < std::time::Duration::from_secs(2));
+        });
+    }
+
+    /// ADR-0193 rule 6: an element is not taken off the queue for a reader
+    /// whose output pointer cannot be written.
+    #[test]
+    fn a_queue_element_stays_when_the_reader_cannot_receive_it() {
+        let loader = Loader::new_mock();
+        let phq = 0x2000u32;
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\KEEPIT\0");
+        assert_eq!(loader.dos_create_queue(phq, 0, 0x3000), NO_ERROR);
+        let hq = loader.guest_read::<u32>(phq).unwrap();
+        assert_eq!(loader.dos_write_queue(hq, 0, 3, 0x4000, 0), NO_ERROR);
+        // Past the end of guest memory: no write lands there.
+        let unwritable = 0xFFFF_FFF0;
+        assert_eq!(loader.dos_read_queue(hq, 0, unwritable, 0x6004, 0, 0, 0, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_query_queue(hq, 0x5000), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(0x5000), Some(1), "still there");
+        assert_eq!(loader.dos_read_queue(hq, 0, 0x6000, 0x6004, 0, 0, 0, 0), NO_ERROR);
+        assert_eq!(loader.dos_close_queue(hq), NO_ERROR);
     }
 
     /// A queue holds at most MAX_QUEUE_ITEMS elements (security audit

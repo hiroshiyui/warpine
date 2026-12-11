@@ -231,6 +231,10 @@ impl super::Loader {
         };
         loop {
             if self.stop_or_restart() { return ERROR_INTERRUPT; }
+            // Closed while this thread waited (ADR-0193 rule 1).
+            if !self.shared.queue_mgr.lock_or_recover().get(hq).is_some_and(|q| std::sync::Arc::ptr_eq(&q, &q_arc)) {
+                return ERROR_QUE_INVALID_HANDLE;
+            }
             let found = {
                 let q = q_arc.lock_or_recover();
                 let start = match after {
@@ -244,8 +248,10 @@ impl super::Loader {
             };
             if let Some(entry) = found {
                 // The writer's address, as DosReadQueue gives it.
-                self.give_queue_element(&entry, preq, pcb, ppbuf, pprio);
-                self.guest_write::<u32>(pelem, entry.id);
+                if !self.give_queue_element(&entry, preq, pcb, ppbuf, pprio)
+                    || self.guest_write::<u32>(pelem, entry.id).is_none() {
+                    return ERROR_INVALID_PARAMETER;
+                }
                 return NO_ERROR;
             }
             if wait != DCWW_WAIT { return ERROR_QUE_EMPTY; }

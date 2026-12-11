@@ -4,6 +4,19 @@
 #include <stdio.h>
 #include <string.h>
 
+/* A reader blocked on a queue another thread closes (ADR-0193 rule 1):
+ * it is woken and told the handle is gone, rather than waiting on. */
+static HQUEUE closing_q;
+static APIRET closed_rc = 1;
+static void _System blocked_reader(ULONG arg) {
+    REQUESTDATA req;
+    ULONG len;
+    PVOID ptr;
+    BYTE prio;
+    (void)arg;
+    closed_rc = DosReadQueue(closing_q, &req, &len, &ptr, 0, DCWW_WAIT, &prio, 0);
+}
+
 int main(void) {
     HQUEUE hq;
     APIRET rc;
@@ -43,6 +56,16 @@ int main(void) {
         printf("value passed: %s\n", rc == 0 && len == 0 && ptr == (PVOID)0x12345678 && req.ulData == 7 ? "yes" : "no");
 
         DosCloseQueue(hq);
+    }
+
+    if (DosCreateQueue(&closing_q, QUE_FIFO, "\\QUEUES\\CLOSEWAKE") == 0) {
+        TID tid;
+        if (DosCreateThread(&tid, blocked_reader, 0, 0, 16384) == 0) {
+            DosSleep(200);
+            DosCloseQueue(closing_q);
+            DosWaitThread(&tid, DCWW_WAIT);
+            printf("a closed queue's reader woken: %s\n", closed_rc == 337 ? "ok" : "FAIL");  /* ERROR_QUE_INVALID_HANDLE */
+        }
     }
 
     return 0;

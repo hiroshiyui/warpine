@@ -2740,6 +2740,7 @@ fn test_queue() {
     assert!(out.contains("same pointer: yes"), "the writer's pointer:\n{out}");
     assert!(out.contains("writer pid: yes"), "REQUESTDATA.pid:\n{out}");
     assert!(out.contains("value passed: yes"), "a count of 0:\n{out}");
+    assert!(out.contains("a closed queue's reader woken: ok"), "ADR-0193 rule 1:\n{out}");
 }
 
 /// ne_ring_test (ADR-0113): a 16-bit program runs at ring 3, its data and
