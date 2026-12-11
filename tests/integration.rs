@@ -1356,6 +1356,9 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 2", "beside its grant: not there\n{err}");
     // Its namespace registered with the bus as the package's (step 2).
     assert!(!err.contains("did not take the package's namespace") && !err.contains("namespace cannot be read"), "{err}");
+    // Its package record written once, by its anchor: inside, the guarded
+    // directory is read-only (found by ci/check_desktop.sh 2026-12-11).
+    assert!(!err.contains("package record cannot be written"), "{err}");
     assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
     assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");

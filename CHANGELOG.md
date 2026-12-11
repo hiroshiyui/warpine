@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 
 - A program that was not the session's first named itself process 42 in its switch-list entries (its id was claimed after the list took the default), so the Workplace Shell's Shut down took another program's window for its own.
+- A package's process inside its namespaces tried to write its package record again, which its anchor had already written, and warned that the read-only folder refused it (found by `ci/check_desktop.sh`'s `pkg-*` checks).
 - The SDK's Workplace Shell classes kept objects in `ULONG` window words and cast `MRESULT`s to integers, which a 64-bit build refuses: `WinSetWindowPtr` / `WinQueryWindowPtr` and `LONGFROMMR` now. The Interface Repository read its files' 32-bit words as `unsigned long`.
 
 - **`lx-link` starts an init / fini array at its first entry**: the start symbol was aligned to 4 bytes while 8-byte entries (a WE program's) were 8-aligned, so the start-up code could read padding as a constructor.

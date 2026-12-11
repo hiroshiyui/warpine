@@ -1170,7 +1170,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // socket's file be made, and before the network filter.
     let gdb = if format == ExeFormat::LX { gdb_port.as_ref().and_then(bind_gdb) } else { None };
     // Without namespaces: its own record, written before it is confined.
-    record_package(std::process::id());
+    // Inside them its anchor wrote it already (`started` above), and the
+    // guarded directory is mounted read-only here.
+    if !namespace::inside() {
+        record_package(std::process::id());
+    }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
     // Its network, narrowed after the debugger's socket is bound (ADR-0165

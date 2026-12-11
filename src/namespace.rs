@@ -38,9 +38,15 @@ const PUT_OLD: &[u8] = b"/tmp/.oldroot\0";
 /// The old root, seen from the new one.
 const OLD_ROOT: &str = "/.oldroot";
 
+/// Whether this process runs inside a package's namespaces, started there
+/// by its anchor.
+pub fn inside() -> bool {
+    std::env::var_os(INSIDE_ENV).is_some()
+}
+
 /// Whether this process should run its package in namespaces.
 pub fn wanted() -> bool {
-    wanted_by(std::env::var_os(INSIDE_ENV).is_some(), std::env::var_os(NAMESPACES_ENV).as_deref())
+    wanted_by(inside(), std::env::var_os(NAMESPACES_ENV).as_deref())
 }
 
 /// [`wanted`] for a process inside a package's namespaces already
