@@ -287,8 +287,10 @@ mod tests {
         let listener = Listener::bind_named(dir.path(), SOCKET_NAME).unwrap();
         let t = std::thread::spawn(move || {
             let c = listener.accept().unwrap();
-            c.send(b"WSEG\x01S", Some(memfd().as_fd())).unwrap();
-            c.send(TAG_ARENA, Some(memfd().as_fd())).unwrap();
+            // The client may refuse the first packet and close before the
+            // second goes (a broken pipe then): either way it is refused.
+            let _ = c.send(b"WSEG\x01S", Some(memfd().as_fd()));
+            let _ = c.send(TAG_ARENA, Some(memfd().as_fd()));
             std::thread::sleep(Duration::from_millis(100));
         });
         assert!(fetch(dir.path()).is_err(), "packets out of order");
