@@ -348,6 +348,147 @@ pub mod pm {
         // SAFETY: the message's own parameters, passed on.
         unsafe { sys::WinDefWindowProc(hwnd, msg, mp1, mp2) }
     }
+
+    // ── Message parameters (the C SDK's MPFROM… / …FROMMP macros) ────────
+
+    /// A message parameter holding `v`.
+    pub fn mp_from_long(v: u32) -> sys::MPARAM {
+        v as usize as sys::MPARAM
+    }
+
+    /// A message parameter holding `lo` in its low 16 bits and `hi` above.
+    pub fn mp_from_2short(lo: u16, hi: u16) -> sys::MPARAM {
+        mp_from_long(u32::from(lo) | (u32::from(hi) << 16))
+    }
+
+    /// A message parameter's low 32 bits.
+    pub fn long_from_mp(mp: sys::MPARAM) -> u32 {
+        mp as usize as u32
+    }
+
+    /// A message parameter's low 16 bits (`SHORT1FROMMP`).
+    pub fn short1_from_mp(mp: sys::MPARAM) -> u16 {
+        long_from_mp(mp) as u16
+    }
+
+    /// A message parameter's bits 16 to 31 (`SHORT2FROMMP`).
+    pub fn short2_from_mp(mp: sys::MPARAM) -> u16 {
+        (long_from_mp(mp) >> 16) as u16
+    }
+
+    // ── Windows and controls ─────────────────────────────────────────────
+
+    /// A window class: one of this program's, by name, or a control PM
+    /// has built in (`WC_BUTTON`, `WC_ENTRYFIELD`, `WC_STATIC` …).
+    #[derive(Clone, Copy)]
+    pub enum Class<'a> {
+        Named(&'a CStr),
+        BuiltIn(sys::PSZ),
+    }
+
+    impl Class<'_> {
+        fn as_ptr(&self) -> sys::PCSZ {
+            match self {
+                Class::Named(n) => n.as_ptr().cast(),
+                Class::BuiltIn(p) => p.cast_const().cast(),
+            }
+        }
+    }
+
+    /// Where a child window goes and how big it is, in its parent's
+    /// coordinates (origin at the bottom left).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Place {
+        pub x: i32,
+        pub y: i32,
+        pub cx: i32,
+        pub cy: i32,
+    }
+
+    /// A child window of `parent` (owned by it too) with `id`: a control
+    /// sends its notifications (`WM_COMMAND`, `WM_CONTROL`) to `parent`.
+    pub fn create_child(parent: sys::HWND, class: Class, text: &CStr, style: u32, at: Place, id: u32) -> Option<sys::HWND> {
+        // SAFETY: the strings are NUL-terminated (a built-in class is a
+        // WC_* value PM knows); no control data or presentation parameters.
+        let hwnd = unsafe {
+            sys::WinCreateWindow(parent, class.as_ptr(), text.as_ptr().cast(), style, at.x, at.y, at.cx, at.cy,
+                                 parent, sys::HWND_TOP as sys::HWND, id, core::ptr::null_mut(), core::ptr::null_mut())
+        };
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    /// The child of `parent` with `id`.
+    pub fn child(parent: sys::HWND, id: u32) -> Option<sys::HWND> {
+        // SAFETY: plain values.
+        let hwnd = unsafe { sys::WinWindowFromID(parent, id) };
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    /// Send `msg` to `hwnd` and wait for its result (`WinSendMsg`).
+    pub fn send(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: plain values; a message whose parameters are pointers is
+        // the caller's to get right, as in C.
+        unsafe { sys::WinSendMsg(hwnd, msg, mp1, mp2) }
+    }
+
+    /// Set `hwnd`'s text (a frame's title, a control's label or content).
+    pub fn set_text(hwnd: sys::HWND, text: &CStr) -> bool {
+        // SAFETY: the string is NUL-terminated; PM copies it.
+        unsafe { sys::WinSetWindowText(hwnd, text.as_ptr().cast()) != 0 }
+    }
+
+    /// `hwnd`'s text, into `buf`: the bytes written (no NUL).
+    pub fn text<'b>(hwnd: sys::HWND, buf: &'b mut [u8]) -> &'b [u8] {
+        let max = sys::LONG::try_from(buf.len()).unwrap_or(sys::LONG::MAX);
+        // SAFETY: `buf` holds the bytes the count names.
+        let n = unsafe { sys::WinQueryWindowText(hwnd, max, buf.as_mut_ptr().cast()) };
+        &buf[..usize::try_from(n).unwrap_or(0).min(buf.len())]
+    }
+
+    /// A message box owned by `owner` (`MB_*` style): the button chosen
+    /// (`MBID_*`).
+    pub fn message_box(owner: sys::HWND, text: &CStr, title: &CStr, style: u32) -> u32 {
+        // SAFETY: the strings are NUL-terminated.
+        unsafe { sys::WinMessageBox(sys::HWND_DESKTOP, owner, text.as_ptr().cast(), title.as_ptr().cast(), 0, style) }
+    }
+
+    // ── Drawing (GPI) ────────────────────────────────────────────────────
+
+    /// Drawing on a presentation space (inside [`paint`]): the current
+    /// colour and position, lines and boxes.
+    pub mod gpi {
+        use super::sys;
+
+        /// Set the colour of what is drawn next (`CLR_*`, as a `LONG`).
+        pub fn set_color(hps: sys::HPS, color: i32) -> bool {
+            // SAFETY: plain values.
+            unsafe { sys::GpiSetColor(hps, color) != 0 }
+        }
+
+        /// Move the current position to (`x`, `y`).
+        pub fn move_to(hps: sys::HPS, x: i32, y: i32) -> bool {
+            let mut at = sys::POINTL { x, y };
+            // SAFETY: `at` is a POINTL the call reads.
+            unsafe { sys::GpiMove(hps, &mut at) != 0 }
+        }
+
+        /// A line from the current position to (`x`, `y`), which becomes
+        /// the current position.
+        pub fn line_to(hps: sys::HPS, x: i32, y: i32) -> bool {
+            let mut at = sys::POINTL { x, y };
+            // SAFETY: as in `move_to`.
+            unsafe { sys::GpiLine(hps, &mut at) != sys::GPI_ERROR as sys::LONG }
+        }
+
+        /// A box from the current position to the corner (`x`, `y`):
+        /// outlined, or filled with the current colour.
+        pub fn box_to(hps: sys::HPS, x: i32, y: i32, filled: bool) -> bool {
+            let mut corner = sys::POINTL { x, y };
+            let control = if filled { sys::DRO_OUTLINEFILL } else { sys::DRO_OUTLINE };
+            // SAFETY: as in `move_to`.
+            unsafe { sys::GpiBox(hps, control as sys::LONG, &mut corner, 0, 0) != sys::GPI_ERROR as sys::LONG }
+        }
+    }
 }
 
 // ── Sockets for WE programs (TCPIP64, ADR-0181 addendum) ─────────────────────

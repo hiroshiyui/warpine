@@ -36,3 +36,4 @@ test.txt
 doc/references/
 samples/rust_we_socket/target/
 samples/rust_pm_hello/target/
+samples/rust_pm_controls/target/

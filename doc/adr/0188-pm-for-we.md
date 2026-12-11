@@ -1,6 +1,6 @@
 # ADR-0188: PM for WE programs, stage 1
 
-- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits.
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits; addendum 3 (2026-12-11): calls of up to 16 arguments.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
 
@@ -78,3 +78,12 @@ Stage 1 carried `MPARAM`s and `MRESULT`s as 32 bits, so a WE program could pass 
 **Warpine's own (unverified):** the whole design; a value past 32 bits to a built-in window taken as a pointer; the refusals of point 5.
 
 **Tests:** `whole_mparams_reach_the_pm_handlers_of_the_call_that_passed_them`, `message_parameters_past_32_bits_reach_the_programs_own_window_whole`, `a_qmsg_carries_its_mparams_low_halves_to_the_handler`, gen_api's `window_procedures_are_narrowed_and_mparams_taken_whole`, and `we_pm_controls` (17 checks: `WinSendMsg` with a 64-bit integer and a pointer above 4 GB and an `MRESULT` above 4 GB, `WinPostMsg` through the loop, list box text above 4 GB in and out, `WinDlgBox`'s creation parameters above 4 GB, `WinBroadcastMsg` refusing them).
+
+## Addendum 3 (2026-12-11): calls of up to 16 arguments
+
+`gen_api` left any call of more than 12 arguments out of `WE_CALLS`, and `we_exec.rs` passed at most 12 on (`MAX_ARGS`, the array the handlers' slots read). So `WinCreateWindow`, which has 13, was never served for WE programs: a WE program could not make a child window, and the call's failure came back looking like a window handle.
+
+The C samples build their controls from dialog templates and did not show it. `samples/rust_pm_controls` found it.
+
+Both limits are 16 now, as the rows' bit masks are `u16`. `WinCreateWindow` is the only call this adds (932 calls). `every_we_call_s_arguments_fit_and_win_create_window_is_one` holds it, and `rust_pm_controls_run_as_lx_and_we` makes a button, an entry field and a static text through it in a WE program.
+

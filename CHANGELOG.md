@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **More of PM in safe Rust** (`warpine-os2`'s `pm` module): child windows and the built-in controls (`create_child`, `child`), `WinSendMsg`, the message-parameter helpers, window text, `WinMessageBox`, and GPI lines, boxes and colours (`pm::gpi`); `samples/rust_pm_controls` uses them, built for 32-bit and WE.
 - **`ci/check_desktop.sh` can see a blank window** (`CHECK_SHOTS=1`, KDE): it takes a screenshot of each windowed check's window, open and confined, and flags a confined window with almost no colours. The blank `pkg-local` window of 2026-12-11 passed every check before, since the program's own view (frames drawn, presented, read back) saw nothing wrong.
 - **`strtof` and `strtold`, `<inttypes.h>` and `<wchar.h>` in the C SDK** (ADR-0100 addendum (2)): `strtof` and `strtold` correctly rounded to their own precision, as `strtod` is (not through `double`); the `PRI*` / `SCN*` conversions with `int64_t` as each width has it, `strtoimax` and the `imax*` functions; `wchar_t`'s types and locale-free string functions. And libc++ 19.1.7 pinned for the C++ standard library to come (`vendor/setup_libcxx.sh`, ADR-0103 addendum).
 - **`DosFlagProcess` reaches other processes** (16-bit programs, LIBCn's signals between processes): a child or any process of the session gets the flag and its argument, through a real-time signal queued with a value (`pidfd_send_signal`, `SI_QUEUE`); `ne_dos_test`'s "flagged" child shows it.
@@ -39,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **WE programs could not call `WinCreateWindow`**: calls of more than 12 arguments were left out of the WE call table (it has 13), so a WE program made no child window, and the failure came back looking like a handle. Up to 16 now (ADR-0188 addendum 3).
 - **16-bit programs took no signals from other processes**: the listener for `DosSendSignalException`, `DosKillProcess` and the like was started for 32-bit programs only, so `DosSendSignal` to a 16-bit process, or a host `SIGTERM`, did not reach its handlers or exit list.
 - **`DosQuerySysState` took its arguments one place off**: it was registered with 5 arguments, the thread ID read as the buffer; it has 6 (`EntityList, EntityLevel, pid, tid, pDataBuf, cbBuf`), as Open Watcom's `bsedos.h` declares it. `DosFSCtl`'s row counted 7 of its 10.
 - A program that was not the session's first named itself process 42 in its switch-list entries (its id was claimed after the list took the default), so the Workplace Shell's Shut down took another program's window for its own.

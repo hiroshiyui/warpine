@@ -47,8 +47,10 @@ pub enum WeFault {
 pub const REGISTER_ARGS: usize = 6;
 /// The return address a call pushes: 8 bytes.
 const RETURN_ADDRESS_BYTES: u64 = 8;
-/// The most arguments a Warpine call takes (`handle_api_call_ex`'s array).
-const MAX_ARGS: usize = 12;
+/// The most arguments a WE call passes on (the argument array the
+/// handlers' slots read; 16, as the rows' bit masks are `u16`). It was 12,
+/// which kept `WinCreateWindow` (13) from WE programs (2026-12-11).
+const MAX_ARGS: usize = 16;
 /// The arguments a registry handler takes (`api_registry::ApiEntry`).
 const REGISTRY_ARGS: usize = 10;
 
@@ -1690,6 +1692,20 @@ mod tests {
     /// No registry handler that reads the caller's registers or stack
     /// itself (`|l,v,…|`) serves WE programs: `gen_api`'s `VCPU_HANDLERS`
     /// leaves each out of the generated table.
+    /// Every row's arguments fit the array the handlers' slots read
+    /// (found writing samples/rust_pm_controls, 2026-12-11: at 12,
+    /// `WinCreateWindow`'s 13 kept it out of the table, and a WE program's
+    /// child windows were never made).
+    #[test]
+    fn every_we_call_s_arguments_fit_and_win_create_window_is_one() {
+        assert!(WE_CALLS.iter().all(|c| usize::from(c.args) <= MAX_ARGS && MAX_ARGS <= u16::BITS as usize));
+        let c = WE_CALLS.iter().find(|c| c.name == "WinCreateWindow").expect("WinCreateWindow");
+        assert_eq!(c.args, 13);
+        // Its class and text names, and its control data and presentation
+        // parameters, are pointers.
+        assert_eq!(c.pointers, 0b1_1000_0000_0110);
+    }
+
     #[test]
     fn handlers_reading_the_vcpu_are_not_we_calls() {
         let source = include_str!("api_registry.rs");

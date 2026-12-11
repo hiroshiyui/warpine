@@ -369,6 +369,7 @@ pub(super) static WE_CALLS: &[WeCall] = &[
     WeCall { module: "PMWIN", name: "WinCreateFrameControls", ordinal: 2954, args: 3, pointers: 0b0110, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWIN", name: "WinCreateMenu", ordinal: 2955, args: 2, pointers: 0b0010, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWIN", name: "WinCreateStdWindow", ordinal: 2956, args: 9, pointers: 0b100011100, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
+    WeCall { module: "PMWIN", name: "WinCreateWindow", ordinal: 2957, args: 13, pointers: 0b1100000000110, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWIN", name: "WinDefDlgProc", ordinal: 2958, args: 4, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b1100, result: WeResult::Pointer },
     WeCall { module: "PMWIN", name: "WinDefWindowProc", ordinal: 2959, args: 4, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b1100, result: WeResult::Pointer },
     WeCall { module: "PMWIN", name: "WinDispatchMsg", ordinal: 2960, args: 2, pointers: 0b0000, null_only: 0b0010, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Pointer },

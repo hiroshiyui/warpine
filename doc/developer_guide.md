@@ -2356,7 +2356,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3498: 3307 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3499: 3308 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2728,7 +2728,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3498 unit tests (3307 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 414 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3499 unit tests (3308 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 415 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -2877,7 +2877,7 @@ The test `layer_map_matches_src_and_the_committed_diagram` runs the validation a
 
 **`crates/warpine-os2-rt`** — Runtime shim providing `_start` (calls `os2_main() -> u32` then `DosExit`), a `#[panic_handler]` (calls `DosExit(1,1)`), and a `#[global_allocator]` backed by `DosAllocMem(PAG_READ|PAG_WRITE|PAG_COMMIT)` / `DosFreeMem`.
 
-**`crates/warpine-os2`** — Ergonomic safe wrappers, re-exporting the raw bindings as `sys`: `mod file` (write_stdout/write_stderr), `mod memory` (alloc/free/set_mem), `mod process` (exit), `mod thread` (sleep/create/wait/kill), `mod vio` (write_tty/get_cur_pos/set_cur_pos), `mod kbd`, `mod pm` (`Anchor` and `Queue`, released when dropped; `register_class`, `create_std_window`, `paint`, `fill`, `text_at`, `post`, `default`, the message loop `Anchor::run`; `samples/rust_pm_hello`, built for both widths by `rust_pm_hello_runs_as_lx_and_we`), `mod net` (WE sockets).
+**`crates/warpine-os2`** — Ergonomic safe wrappers, re-exporting the raw bindings as `sys`: `mod file` (write_stdout/write_stderr), `mod memory` (alloc/free/set_mem), `mod process` (exit), `mod thread` (sleep/create/wait/kill), `mod vio` (write_tty/get_cur_pos/set_cur_pos), `mod kbd`, `mod pm` (`Anchor` and `Queue`, released when dropped; `register_class`, `create_std_window`, `paint`, `fill`, `text_at`, `post`, `default`, the message loop `Anchor::run`; child windows and controls, `create_child` with a `Class` (a name or a `WC_*`) and a `Place`, `child`, `send`, `set_text` / `text`, `message_box`, the `mp_from_*` / `*_from_mp` helpers, and `pm::gpi`'s colour, lines and boxes; `samples/rust_pm_hello` and `samples/rust_pm_controls`, built for both widths by `rust_pm_hello_runs_as_lx_and_we` and `rust_pm_controls_run_as_lx_and_we`), `mod net` (WE sockets).
 
 ### Build
 

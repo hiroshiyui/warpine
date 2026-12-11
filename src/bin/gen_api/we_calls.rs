@@ -499,7 +499,9 @@ fn pass_som(ty: &Ty, words: &str) -> Option<u8> {
 fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallSpec> {
     let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
-    if params.len() > 12 || params.contains(&"...") { return None; }
+    // At most 16 arguments: the rows' masks are `u16`, as is `we_exec.rs`'s
+    // MAX_ARGS (it was 12, leaving `WinCreateWindow`'s 13 out).
+    if params.len() > 16 || params.contains(&"...") { return None; }
     let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain };
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).

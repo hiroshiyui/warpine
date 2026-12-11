@@ -50,7 +50,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
     const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_hello", "rust_we_hello", "rust_we_socket",
-                                  "rust_hello", "rust_pm_hello", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
+                                  "rust_hello", "rust_pm_hello", "rust_pm_controls", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
     let lower = rest.to_ascii_lowercase();
@@ -3083,6 +3083,24 @@ fn build_rust_sample(name: &str, target: &str) -> Option<String> {
         .expect("run cargo");
     assert!(out.status.success(), "{name} did not build:\n{}", String::from_utf8_lossy(&out.stderr));
     Some(format!("samples/{name}/target/{target}/debug/{name}.exe"))
+}
+
+/// PM controls and GPI from Rust: samples/rust_pm_controls, one source
+/// for 32-bit and WE, makes a push button, an entry field and a static
+/// text with `WinCreateWindow` (13 arguments, which WE programs could not
+/// pass before 2026-12-11), sets and reads the field's text, clicks the
+/// button by message and draws with GPI.
+#[test]
+fn rust_pm_controls_run_as_lx_and_we() {
+    if !kvm_available() { return; }
+    for target in ["i686-warpine-os2", "x86_64-warpine-we"] {
+        let Some(exe) = build_rust_sample("rust_pm_controls", target) else { return };
+        let (out, code) = run_sample(&exe, 30);
+        assert_eq!(code, 0, "{target}: rust_pm_controls exited with {code}\n{out}");
+        assert!(!out.contains("FAIL"), "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_controls: ok").count(), 10, "{target}:\n{out}");
+        assert!(out.contains("rust_pm_controls: done"), "{target}:\n{out}");
+    }
 }
 
 /// Presentation Manager from Rust (ADR-0015 addendum 2026-12-11): one
