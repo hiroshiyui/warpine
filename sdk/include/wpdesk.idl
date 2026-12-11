@@ -3,7 +3,9 @@
 // wpdesk.idl - WPDesktop, the desktop folder (ADR-0129 addendum): the
 // folder <WP_DESKTOP> names, C:\Desktop, made the first time it is asked
 // for. The methods are the Workplace Shell Programming Reference's; the
-// lockup and archive settings come later.
+// lockup and archive settings come later. In the Workplace Shell process
+// the session's desktop opens as the screen's background (ADR-0190,
+// WPFolder's wpOpen).
 #ifndef wpdesk_idl
 #define wpdesk_idl
 

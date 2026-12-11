@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Added
 
 - **PM for WE programs, stage 1** (ADR-0188): WE programs register window classes with 64-bit window procedures, which Warpine calls back with System V arguments (every call it makes into a program now goes through `set_up_guest_call`), create frames, send and post messages, run their message loop with the 64-bit `QMSG`, paint with GPI and destroy windows; PMWIN and PMGPI join `WE_CALLS` (770 calls), message parameters carried as 32 bits for now. `pm.h`'s `MPFROM*` macros go through `ULONG_PTR`. Sample `we_pm_test`.
+- **The Workplace Shell's desktop** (ADR-0190): `WPSHELL /DESKTOP` shows `C:\Desktop` as the screen's background, its icons on the desktop colour with no frame around them, and other programs' windows stay above it when it is clicked (`WrpSetDesktopWindow`, WARPINE.37, the installed shell's alone; desktop protocol 20). `make -C apps install` adds `WPSHELL.SVC`, which starts it with the session. Its pop-up menu's **Shut down…** closes the session's programs and ends the shell.
+
 - **Shared memory, semaphores and named queues across the whole login** (ADR-0163 addendum, ADR-0049 / ADR-0050 addenda): programs started on their own, with no Warpine parent, now share `DosAllocSharedMem` blocks, shared semaphores and named queues, as OS/2 programs of one system do. The thread directory is the login's (`warpine-threads-<uid>`; `WARPINE_SESSION=private` keeps one's own), and a new program gets the shared arena and semaphore segment from one that holds them (`segment_share.rs`). That is what drag and drop and DDE between the Workplace Shell and other programs need. Sample `login_share_test`.
 - **Only the installed Workplace Shell serves its pipe** (ADR-0162 addendum): `\PIPE\WARPINE\WPS` is refused to any program but `C:\WARPINE\SHELL\WPSHELL.EXE`, and no program may change that folder, so none can pose as the shell and receive the others' object calls.
 - **The user profile's lock, one Workplace handle allocator** (ADR-0130 addendum): every profile write holds a lock all processes of the user share, so two programs writing `OS2.INI` at once no longer lose each other's keys; `libwps` takes its object handles from `WrpWpsReserveHandle` (WARPINE.36), and its lists are safe on several threads.
@@ -31,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- A program that was not the session's first named itself process 42 in its switch-list entries (its id was claimed after the list took the default), so the Workplace Shell's Shut down took another program's window for its own.
 - The SDK's Workplace Shell classes kept objects in `ULONG` window words and cast `MRESULT`s to integers, which a 64-bit build refuses: `WinSetWindowPtr` / `WinQueryWindowPtr` and `LONGFROMMR` now. The Interface Repository read its files' 32-bit words as `unsigned long`.
 
 - **`lx-link` starts an init / fini array at its first entry**: the start symbol was aligned to 4 bytes while 8-byte entries (a WE program's) were 8-aligned, so the start-up code could read padding as a constructor.

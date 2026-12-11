@@ -37,6 +37,10 @@
 //!   A confined client takes the pointer (a capture, an overlay) only while
 //!   it is active or holds a button, and loses both once neither holds
 //!   (`revoke_confined`). Unconfined clients keep the rules above.
+//! - **Desktop frames** (ADR-0190). A frame a client names as its desktop
+//!   (the Workplace Shell's, `WrpSetDesktopWindow`) stays below every
+//!   other frame of the session, also while it is active; a confined
+//!   client names none.
 
 use std::collections::HashMap;
 
@@ -112,6 +116,9 @@ pub struct DesktopModel {
     /// Clients whose first report of an active frame may still count by
     /// itself, until when (`connected`).
     starting: HashMap<ClientId, std::time::Instant>,
+    /// Each client's desktop frame (`Update::desktop`, ADR-0190): below
+    /// every client's other frames, whatever raises it.
+    desktops: HashMap<ClientId, u32>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -198,7 +205,13 @@ impl DesktopModel {
             self.stack[*slot] = Stacked { client: c, frame: f };
         }
         self.items.insert(c, items);
+        if u.desktop != 0 && owns(u.desktop) && !self.confined.contains(&c) {
+            self.desktops.insert(c, u.desktop);
+        } else {
+            self.desktops.remove(&c);
+        }
         let mut fx = self.report_active(c, u.active, &owns);
+        self.settle_desktops();
         // An overlay takes all input, so it counts only while some of it
         // shows on the desktop (code review 2026-12-03: an invisible one
         // took every key typed in the session), and, from a confined
@@ -235,6 +248,7 @@ impl DesktopModel {
     pub fn acknowledged(&mut self, c: ClientId, active: Activation, owns: impl Fn(u32) -> bool) -> Effects {
         let before = self.drawn();
         let mut fx = self.report_active(c, active, &owns);
+        self.settle_desktops();
         fx.capture_lost |= self.revoke_pointer();
         fx.damage = changed_extents(&before, &self.drawn());
         fx
@@ -267,9 +281,20 @@ impl DesktopModel {
             }
         }
         let mut fx = self.report_active(c, active, &owns);
+        self.settle_desktops();
         fx.capture_lost |= self.revoke_pointer();
         fx.damage = changed_extents(&before, &self.drawn());
         fx
+    }
+
+    /// Desktop frames to the bottom of the stack, in the order they had,
+    /// the other frames above them in theirs.
+    fn settle_desktops(&mut self) {
+        if self.desktops.is_empty() { return; }
+        let is_desktop = |s: &Stacked| self.desktops.get(&s.client) == Some(&s.frame);
+        let (mut below, above): (Vec<Stacked>, Vec<Stacked>) = self.stack.iter().partition(|s| is_desktop(s));
+        below.extend(above);
+        self.stack = below;
     }
 
     fn report_active(&mut self, c: ClientId, active: Activation, owns: &impl Fn(u32) -> bool) -> Effects {
@@ -323,6 +348,7 @@ impl DesktopModel {
     pub fn remove_client(&mut self, c: ClientId) -> Effects {
         let before = self.drawn();
         self.stack.retain(|s| s.client != c);
+        self.desktops.remove(&c);
         self.items.remove(&c);
         self.reported.remove(&c);
         self.announced.retain(|&(ac, _)| ac != c);
@@ -512,7 +538,7 @@ mod tests {
     }
 
     fn upd_n(active: Activation, raised: &[u32], items: Vec<Item>) -> Update {
-        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None }
+        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0 }
     }
 
     fn act(frame: u32, seq: u32) -> Activation {
@@ -552,6 +578,41 @@ mod tests {
         // A frame that is gone leaves the stack.
         m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
         assert_eq!(order(&m), vec![A1, B1]);
+    }
+
+    /// A client's desktop frame (ADR-0190) stays below every client's
+    /// frames, also when it is activated, raised or reported raised; a
+    /// confined client's, or another client's frame, is no desktop.
+    #[test]
+    fn a_desktop_frame_stays_below_every_frame() {
+        let mut m = DesktopModel::new();
+        m.update(2, &upd(B1, &[], vec![item(B1, 20)]), owner(2));
+        let mut u = upd(A1, &[A1], vec![item(A1, 0), item(A2, 50)]);
+        u.desktop = A1;
+        m.update(1, &u, owner(1));
+        assert_eq!(order(&m), vec![A1, B1, A2], "the desktop under B1 though it is client 1's active frame");
+        assert_eq!(m.active(), Some((1, A1)), "it may still be active");
+        u.active = act(A1, 2);
+        u.raised = vec![A1];
+        m.update(1, &u, owner(1));
+        assert_eq!(order(&m), vec![A1, B1, A2]);
+        m.reported(1, act(A1, 3), &[A1], &[], owner(1));
+        assert_eq!(order(&m), vec![A1, B1, A2], "a report raising it");
+        m.update(2, &upd(B1, &[B1], vec![item(B1, 20)]), owner(2));
+        assert_eq!(order(&m), vec![A1, A2, B1]);
+        // Another client's frame is not client 1's to name.
+        let mut v = upd(B1, &[], vec![item(B1, 20)]);
+        v.desktop = A2;
+        m.update(2, &v, owner(2));
+        assert_eq!(order(&m)[0], A1);
+        // A confined client names none.
+        let mut c = DesktopModel::new();
+        c.confine(1);
+        c.update(2, &upd(B1, &[], vec![item(B1, 20)]), owner(2));
+        let mut w = upd(0, &[], vec![item(A1, 0)]);
+        w.desktop = A1;
+        c.update(1, &w, owner(1));
+        assert_eq!(order(&c), vec![B1, A1]);
     }
 
     #[test]

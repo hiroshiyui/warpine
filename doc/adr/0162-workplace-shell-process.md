@@ -93,3 +93,7 @@ The known limit above (whichever program creates `\PIPE\WARPINE\WPS` first is th
 - So the program that serves the pipe is the one the user installed. A host process of the user can still replace it, which no guest confinement covers.
 - **Warpine's own (unverified):** the rule and the folder kept.
 - **Tests:** `wps_shell_test pose` in `workplace_shell_process_carries_out_object_calls` (the pipe refused to another program, a write into the folder and a folder made inside it refused); every shell the tests start runs from `C:\WARPINE\SHELL`.
+
+## Addendum (2026-12-11): the desktop
+
+Decision 8's first point is decided by ADR-0190: `WPSHELL /DESKTOP` shows `C:\Desktop` as the screen's background, a frame the host keeps below every other (`WrpSetDesktopWindow`, WARPINE.37, the installed shell's alone), started with the session by `WPSHELL.SVC`; its pop-up menu's Shut down closes the session's programs and ends the shell.

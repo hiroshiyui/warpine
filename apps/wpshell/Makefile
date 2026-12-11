@@ -30,15 +30,19 @@ $(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
 
 # `make install` (ADR-0162): C:\WARPINE\SHELL on Warpine's drive C, with
-# WPSCLS.DLL beside it.
+# WPSCLS.DLL beside it, and WPSHELL.SVC in C:\WARPINE\SERVICES, which
+# starts it with the session showing the desktop (ADR-0190).
 XDG_DATA_HOME ?= $(HOME)/.local/share
 DRIVE_C       ?= $(XDG_DATA_HOME)/warpine/drive_c
 INSTALL_DIR    = $(DRIVE_C)/WARPINE/SHELL
+SERVICES_DIR   = $(DRIVE_C)/WARPINE/SERVICES
 
 install: $(BUILD)/wpshell.exe
 	mkdir -p "$(INSTALL_DIR)"
 	cp $(BUILD)/wpshell.exe "$(INSTALL_DIR)/WPSHELL.EXE"
 	cp $(OS2_WPS_DLL) "$(INSTALL_DIR)/WPSCLS.DLL"
+	mkdir -p "$(SERVICES_DIR)"
+	cp WPSHELL.SVC "$(SERVICES_DIR)/WPSHELL.SVC"
 
 clean:
 	rm -rf *.o *.exe gen

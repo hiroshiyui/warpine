@@ -142,6 +142,13 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
 ULONG wrp_wps_view_buttons( WPObject *obj );
 void  wrp_wps_view_frame( WPObject *obj, HWND frame );
+/* A folder's view (wpfolder.c); with `desktop`, the session desktop's
+ * icon view, the Workplace Shell's alone (ADR-0190). */
+HWND  wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop );
+/* The session's desktop view, once open (wpfolder.c; NULLHANDLE: none). */
+HWND  wrp_wps_desktop_view( void );
+/* Whether a file-system object is the session's desktop folder (wpdesk.c). */
+BOOL  wrp_wps_is_session_desktop( WPObject *obj );
 /* A folder's sort (wpfolder.c): the titles (and details-data offsets) of
  * the fields it can sort by, at most `max`; its sort field's index among
  * them and "always maintain"; a new sort, applied to its views and saved. */
@@ -178,6 +185,8 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
  * Selected pull-down's items are the selected objects' commands with
  * WRP_WPS_SELECTED_BASE added, so a view tells them from the folder's. */
 #define WRP_WPS_SELECTED_BASE 0x5000UL
+/* The session desktop's Shut down item (ADR-0190; Warpine's own id). */
+#define WRP_WPS_MENUID_SHUTDOWN 0x4E00UL
 BOOL wrp_wps_folder_menu( HWND menu, ULONG type );
 
 /* A stored object awakened from the user profile (wpabstract.c); NULL

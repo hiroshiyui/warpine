@@ -245,6 +245,14 @@ APIRET APIENTRY WrpIoCloseQueue(HIOQ hioq);
  * ERROR_NOT_ENOUGH_MEMORY when no handle is free. */
 APIRET APIENTRY WrpWpsReserveHandle(PCSZ pszClass, PULONG phobj);
 
+/* The Workplace Shell's desktop view (ADR-0190): frame hwndFrame of the
+ * calling process stays below every other frame of the session, also when
+ * it is activated; 0 gives the place up. Only the installed shell,
+ * C:\WARPINE\SHELL\WPSHELL.EXE, may: ERROR_ACCESS_DENIED for any other
+ * program; ERROR_INVALID_HANDLE for a window that is not one of its
+ * frames. */
+APIRET APIENTRY WrpSetDesktopWindow(HWND hwndFrame);
+
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,
  * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that

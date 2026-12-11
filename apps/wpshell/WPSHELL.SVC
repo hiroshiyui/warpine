@@ -1,0 +1,9 @@
+# WPSHELL.SVC - the Workplace Shell as the session's shell (ADR-0190).
+# `make -C apps install` puts it in C:\WARPINE\SERVICES, so the session's
+# service manager (ADR-0186) starts the shell with the session, showing the
+# desktop as the screen's background, and starts it again if it fails.
+[service]
+program = 'C:\WARPINE\SHELL\WPSHELL.EXE'
+arguments = "/DESKTOP"
+start = "session"
+restart = "on-failure"

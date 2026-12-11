@@ -26,13 +26,21 @@ static int same_name( const char *a, const char *b )
     return( *a == *b );
 }
 
-SOM_Scope BOOL SOMLINK wpdk_wpIsCurrentDesktop( WPDesktop *somSelf )
+/* Whether file-system object `obj` is the session's desktop folder,
+ * C:\Desktop, whatever its class: a directory there before the desktop
+ * was first asked for stays the folder it was (wrp_wps_make_system_folder). */
+BOOL wrp_wps_is_session_desktop( WPObject *obj )
 {
     char  path[CCHMAXPATH], want[CCHMAXPATH];
     ULONG cb = sizeof( path );
-    if( !_wpQueryRealName( somSelf, path, &cb, TRUE ) ) return( FALSE );
+    if( !_wpQueryRealName( (WPFileSystem *)obj, path, &cb, TRUE ) ) return( FALSE );
     if( DosQueryPathInfo( WRP_WPS_DESKTOP_PATH, FIL_QUERYFULLNAME, want, sizeof( want ) ) != NO_ERROR ) return( FALSE );
     return( same_name( path, want ) );
+}
+
+SOM_Scope BOOL SOMLINK wpdk_wpIsCurrentDesktop( WPDesktop *somSelf )
+{
+    return( wrp_wps_is_session_desktop( (WPObject *)somSelf ) );
 }
 
 SOM_Scope HPOINTER SOMLINK wpdkM_wpclsQueryIcon( M_WPDesktop *somSelf )

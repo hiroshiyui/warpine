@@ -453,6 +453,11 @@ impl super::SharedState {
                 }
             }
         }
+        // Its switch entries name the id it has now, not the one it had
+        // before claiming one (found with the desktop's Shut down, ADR-0190:
+        // a program started beside another named itself 42 there).
+        let id = self.process_id();
+        self.window_mgr.lock_or_recover().switch_list.own_process = id;
     }
 
     /// The parent's OS/2 id (`pib_ulppid`).

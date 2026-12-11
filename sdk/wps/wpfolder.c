@@ -534,13 +534,19 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
 /* The menu bar of a view (below, with the folder's menu methods). */
 static void attach_menu_bar( HWND frame );
 static BOOL selected_command( HWND frame, ULONG id );
+static HWND desktop_view;
 
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowPtr( hwnd, QW_FOLDER );
     switch( msg ) {
     case WM_SIZE:
-        WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
+        /* The desktop's container has no border to show. */
+        if( desktop_view && WinQueryWindow( hwnd, QW_PARENT ) == desktop_view )
+            WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, -1, -1, SHORT1FROMMP( mp2 ) + 2, SHORT2FROMMP( mp2 ) + 2,
+                             SWP_MOVE | SWP_SIZE );
+        else
+            WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
         return( 0 );
     case WM_CONTROL:
         if( SHORT2FROMMP( mp1 ) == CN_ENTER ) {
@@ -1019,26 +1025,68 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
 
 SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
 {
+    if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
+    if( ulView != OPEN_CONTENTS && ulView != OPEN_TREE && ulView != OPEN_DETAILS )
+        return( WPFolder_parent_WPFileSystem_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    /* The session's desktop opens as the screen's background (ADR-0190):
+     * its icon view without chrome over the whole screen, kept below every
+     * other frame; only the Workplace Shell may open it so, and anywhere
+     * else it opens as a folder. */
+    if( ulView == OPEN_CONTENTS && wrp_wps_is_session_desktop( (WPObject *)somSelf ) ) {
+        HWND frame = wrp_wps_open_folder_view( somSelf, OPEN_CONTENTS, TRUE );
+        if( frame ) return( frame );
+    }
+    return( wrp_wps_open_folder_view( somSelf, ulView, FALSE ) );
+}
+
+/* desktop_view: the session's desktop view, once open (ADR-0190), a
+ * frame without chrome over the whole screen, kept below every other
+ * frame. */
+
+/* Open folder view ulView (OPEN_CONTENTS, OPEN_TREE or OPEN_DETAILS) of
+ * `folder`: a standard frame, or with `desktop` the desktop's icon view,
+ * which only the Workplace Shell may open:
+ * NULLHANDLE when WrpSetDesktopWindow refuses it. */
+HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
+{
+    WPFolder *somSelf = (WPFolder *)folder;
     ULONG     fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MAXBUTTON | FCF_SHELLPOSITION | FCF_TASKLIST;
-    ULONG     attr;
+    ULONG     attr, bg = SYSCLR_BACKGROUND;
     HWND      frame, client, cnr;
     RECTL     r;
     CNRINFO   ci;
     PUSEITEM  u;
     PVIEWITEM v;
     PSZ       name;
-    if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
-    fl |= wrp_wps_view_buttons( somSelf );
+    if( desktop ) {
+        if( desktop_view && WinIsWindow( WinQueryAnchorBlock( HWND_DESKTOP ), desktop_view ) ) {
+            WinSetWindowPos( desktop_view, NULLHANDLE, 0, 0, 0, 0, SWP_SHOW | SWP_ACTIVATE );
+            return( desktop_view );
+        }
+        fl = 0;
+        ulView = OPEN_CONTENTS;
+    } else {
+        fl |= wrp_wps_view_buttons( somSelf );
+    }
     switch( ulView ) {
-    case OPEN_CONTENTS: attr = CV_ICON; name = "Icon View"; break;
+    case OPEN_CONTENTS: attr = CV_ICON; name = desktop ? "Desktop" : "Icon View"; break;
     case OPEN_TREE:     attr = CV_TREE | CV_ICON | CA_TREELINE; name = "Tree View"; break;
     case OPEN_DETAILS:  attr = CV_DETAIL | CA_DETAILSVIEWTITLES; name = "Details View"; break;
-    default:            return( WPFolder_parent_WPFileSystem_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    default:            return( NULLHANDLE );
     }
     WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), FOLDER_VIEW_CLASS, folder_view_proc, CS_SIZEREDRAW,
                       FOLDER_VIEW_WORDS );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FOLDER_VIEW_CLASS, "", 0, NULLHANDLE, 0, &client );
     if( !frame ) return( NULLHANDLE );
+    if( desktop ) {
+        if( WrpSetDesktopWindow( frame ) != NO_ERROR ) {
+            WinDestroyWindow( frame );
+            return( NULLHANDLE );
+        }
+        desktop_view = frame;
+        WinSetWindowPos( frame, HWND_BOTTOM, 0, 0, WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ),
+                         WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ), SWP_MOVE | SWP_SIZE | SWP_ZORDER );
+    }
     WinSetWindowPtr( client, QW_FOLDER, somSelf );
     WinSetWindowULong( client, QW_VIEW, ulView );
     WinQueryWindowRect( client, &r );
@@ -1054,6 +1102,11 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
     ci.cb = sizeof( ci );
     ci.flWindowAttr = attr;
     WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    /* The desktop's colour, past its border (folder_view_proc's WM_SIZE). */
+    if( desktop ) {
+        WinSetPresParam( cnr, PP_BACKGROUNDCOLORINDEX, sizeof( bg ), &bg );
+        WinSetWindowPos( cnr, HWND_TOP, -1, -1, r.xRight + 2, r.yTop + 2, SWP_MOVE | SWP_SIZE );
+    }
     if( ulView == OPEN_DETAILS ) details_columns( cnr );
     fill_view( somSelf, cnr, ulView );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
@@ -1063,9 +1116,9 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
     v->handle = frame;
     v->hwndCnr = cnr;
     _wpAddToObjUseList( somSelf, u );
-    if( _wpQueryMenuBarVisibility( somSelf ) == MENUBAR_ON ) attach_menu_bar( frame );
+    if( !desktop && _wpQueryMenuBarVisibility( somSelf ) == MENUBAR_ON ) attach_menu_bar( frame );
     _wpRegisterView( somSelf, frame, name );
-    wrp_wps_view_frame( somSelf, frame );
+    if( !desktop ) wrp_wps_view_frame( somSelf, frame );
     WinShowWindow( frame, TRUE );
     return( frame );
 }
@@ -1148,10 +1201,49 @@ static BOOL selected_command( HWND frame, ULONG id )
     return( any );
 }
 
+HWND wrp_wps_desktop_view( void )
+{
+    return( desktop_view );
+}
+
+/* The desktop's Shut down (ADR-0190, Warpine's own session shut-down; the
+ * host machine's power is not the shell's): once confirmed, every other
+ * program with a switch-list entry is asked to save its state and close
+ * (WM_SAVEAPPLICATION, WM_CLOSE to its frame: a program may still ask
+ * first, as at a close), then the shell ends, with
+ * code 0, so its service is not started again. */
+static BOOL shut_down( HWND frame )
+{
+    HAB      hab = WinQueryAnchorBlock( frame );
+    PID      me = 0;
+    TID      tid = 0;
+    ULONG    n, i, size;
+    PSWBLOCK sw;
+    if( WinMessageBox( HWND_DESKTOP, frame, "Close every program and end the session's desktop?", "Shut down", 0,
+                       MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES )
+        return( TRUE );
+    WinQueryWindowProcess( frame, &me, &tid );
+    n = WinQuerySwitchList( hab, NULL, 0 );
+    size = sizeof( SWBLOCK ) + n * sizeof( SWENTRY );
+    if( n && ( sw = (PSWBLOCK)malloc( size ) ) != NULL ) {
+        n = WinQuerySwitchList( hab, sw, size );
+        for( i = 0; i < n && i < sw->cswentry; i++ ) {
+            HWND h = sw->aswentry[i].swctl.hwnd;
+            if( !h || sw->aswentry[i].swctl.idProcess == me ) continue;
+            WinPostMsg( h, WM_SAVEAPPLICATION, 0, 0 );
+            WinPostMsg( h, WM_CLOSE, 0, 0 );
+        }
+        free( sw );
+    }
+    WinPostMsg( frame, WM_QUIT, 0, 0 );
+    return( TRUE );
+}
+
 SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
     HWND            cnr;
     PMINIRECORDCORE r;
+    if( ulMenuId == WRP_WPS_MENUID_SHUTDOWN && hwndFrame && hwndFrame == desktop_view ) return( shut_down( hwndFrame ) );
     switch( ulMenuId ) {
     case WPMENUID_ICON:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_CONTENTS, 0 ) != NULLHANDLE );
     case WPMENUID_TREE:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_TREE, 0 ) != NULLHANDLE );

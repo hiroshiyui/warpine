@@ -996,6 +996,8 @@ static REGISTRY: &[ApiEntry] = &[
     // profile's cross-process lock (ADR-0130 addendum).
     ApiEntry { ordinal: WARPINE_BASE + 36, module: "WARPINE", name: "WrpWpsReserveHandle", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_wps_reserve_handle(a[0], a[1])) },
+    ApiEntry { ordinal: WARPINE_BASE + 37, module: "WARPINE", name: "WrpSetDesktopWindow", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_desktop_window(a[0])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

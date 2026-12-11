@@ -227,6 +227,16 @@ mod tests {
         assert_eq!((min.start, min.restart, min.restart_limit), (Start::Demand, Restart::No, DEFAULT_RESTART_LIMIT));
     }
 
+    /// The Workplace Shell's service file (`apps/wpshell/WPSHELL.SVC`,
+    /// ADR-0190): started with the session, showing the desktop, again
+    /// after a failure.
+    #[test]
+    fn the_workplace_shells_service_file_reads() {
+        let s = parse("WPSHELL", include_str!("../../apps/wpshell/WPSHELL.SVC")).unwrap();
+        assert_eq!(s.program, crate::loader::pmwp_objects::SHELL_PROGRAM);
+        assert_eq!((s.arguments.as_str(), s.start, s.restart), ("/DESKTOP", Start::Session, Restart::OnFailure));
+    }
+
     #[test]
     fn mistakes_are_refused() {
         let base = "[service]\nprogram = 'C:\\A.EXE'\n";

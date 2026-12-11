@@ -21,6 +21,9 @@
  * <NAME>.EXE (ADR-0150), or a package NAME.WAP dropped there (ADR-0165).
  *
  *   WPSHELL          serve the session's objects until asked to stop
+ *   WPSHELL /DESKTOP the same, showing the session's desktop (<WP_DESKTOP>)
+ *                    as the screen's background (ADR-0190): how the
+ *                    session's service, WPSHELL.SVC, starts it
  *   WPSHELL /Q       ask the running shell to stop
  *
  * On the session's message bus (ADR-0166, step 4) it serves
@@ -1264,6 +1267,16 @@ static int stop_shell( void )
     return( rc == 0 && answer == 1 ? 0 : 1 );
 }
 
+/* WPSHELL /DESKTOP: the session's desktop, made when missing, opened as
+ * the screen's background (WPDesktop's wpOpen) and kept awake while the
+ * shell runs. */
+static const char *open_desktop( void )
+{
+    WPFolder *desk = _wpclsQueryFolder( _WPFolder, "<WP_DESKTOP>", TRUE );
+    if( !desk ) return( "no desktop" );
+    return( _wpOpen( desk, NULLHANDLE, OPEN_DEFAULT, 0 ) ? "the desktop open" : "the desktop not opened" );
+}
+
 int main( int argc, char **argv )
 {
     HAB  hab;
@@ -1271,8 +1284,10 @@ int main( int argc, char **argv )
     QMSG qmsg;
     TID  tid;
     ULONG made, apps, packages, removed;
-    const char *on_bus;
+    const char *on_bus, *shown = "no desktop asked for";
+    BOOL desktop;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
+    desktop = argc > 1 && ( strcmp( argv[1], "/DESKTOP" ) == 0 || strcmp( argv[1], "/desktop" ) == 0 );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
         printf( "wpshell: another Workplace Shell serves this session\n" );
@@ -1301,8 +1316,9 @@ int main( int argc, char **argv )
         return( 1 );
     }
     on_bus = join_bus();
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s\n", WPS_PIPE, made, apps,
-            packages, removed, on_bus );
+    if( desktop ) shown = open_desktop();
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s\n", WPS_PIPE, made, apps,
+            packages, removed, on_bus, shown );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

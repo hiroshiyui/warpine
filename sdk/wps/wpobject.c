@@ -1495,7 +1495,14 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
     } else if( type == MENU_OPENVIEWPOPUP ) {
         flags = CTXT_OPEN | CTXT_REFRESH | CTXT_ARRANGE | CTXT_SORT | CTXT_SELECT;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
+        /* The session's desktop view has no Close; it has Shut down
+         * (ADR-0190). */
+        if( hwndOwner && WinQueryWindow( hwndOwner, QW_PARENT ) == wrp_wps_desktop_view() ) flags &= ~CTXT_CLOSE;
         open_view_items( menu, _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE ) );
+        if( hwndOwner && WinQueryWindow( hwndOwner, QW_PARENT ) == wrp_wps_desktop_view() ) {
+            insert_item( menu, MIT_END, 0, MIS_SEPARATOR, NULLHANDLE, NULL );
+            insert_item( menu, MIT_END, WRP_WPS_MENUID_SHUTDOWN, MIS_TEXT, NULLHANDLE, "S~hut down..." );
+        }
     } else {
         flags = CTXT_OPEN | CTXT_SETTINGS | CTXT_HELP | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;

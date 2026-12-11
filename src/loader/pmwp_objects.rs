@@ -466,6 +466,23 @@ impl Loader {
         }
     }
 
+    /// `WrpSetDesktopWindow(hwndFrame)` (WARPINE.37, ADR-0190): the
+    /// Workplace Shell names its desktop view's frame, which then stays
+    /// below every other frame of the session (0 gives the place up).
+    /// Only the installed shell may (`SHELL_PROGRAM`, as for its pipe):
+    /// `ERROR_ACCESS_DENIED` for any other program; a window that is not
+    /// one of the process's frames is `ERROR_INVALID_HANDLE`.
+    pub(crate) fn wrp_set_desktop_window(&self, hwnd: u32) -> u32 {
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};
+        if !self.os2_exe_path().eq_ignore_ascii_case(SHELL_PROGRAM) {
+            tracing::warn!("{} may not set the desktop window: only {SHELL_PROGRAM} does", self.os2_exe_path());
+            return ERROR_ACCESS_DENIED;
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if hwnd != 0 && !wm.is_frame(hwnd) { return ERROR_INVALID_HANDLE; }
+        wm.set_desktop_frame(hwnd);
+        NO_ERROR
+    }
 
     /// This process's Workplace objects: its codepage, and a shell started
     /// as a session process with this program's environment.
@@ -1010,6 +1027,53 @@ mod tests {
         assert_eq!(get(&l, APP_OBJECTS, setup::handle_key(a).as_bytes()), setup::new_record(b"WPNote"));
         assert_eq!(l.wrp_wps_reserve_handle(0, 0x3100), super::super::constants::ERROR_INVALID_PARAMETER);
         assert_eq!(l.wrp_wps_reserve_handle(put(&l, 0x3200, ""), 0x3100), super::super::constants::ERROR_INVALID_PARAMETER);
+    }
+
+    /// WrpSetDesktopWindow (ADR-0190): only the installed shell sets its
+    /// desktop frame, which goes to the bottom; a window that is no frame
+    /// of the process is refused, and 0 gives the place up.
+    #[test]
+    fn only_the_shell_sets_the_desktop_window() {
+        use super::super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};
+        let (l, tmp) = loader();
+        let (frame, other) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let mk = |wm: &mut super::super::pm_types::WindowManager| {
+                let f = wm.create_window("Frame".to_string(), 0, 0);
+                let c = wm.create_window("Client".to_string(), f, 0);
+                wm.frame_to_client.insert(f, c);
+                wm.z_push_top(f);
+                (f, c)
+            };
+            let (f, _) = mk(&mut wm);
+            let (g, _) = mk(&mut wm);
+            (f, g)
+        };
+        let app = tmp.path().join("APP.EXE");
+        std::fs::write(&app, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = app.to_string_lossy().into_owned();
+        assert_eq!(l.wrp_set_desktop_window(frame), ERROR_ACCESS_DENIED, "not the shell");
+        let shell = tmp.path().join("WARPINE/SHELL/WPSHELL.EXE");
+        std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        std::fs::write(&shell, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = shell.to_string_lossy().into_owned();
+        assert_eq!(l.os2_exe_path(), SHELL_PROGRAM);
+        let client = l.shared.window_mgr.lock_or_recover().frame_to_client[&frame];
+        assert_eq!(l.wrp_set_desktop_window(client), ERROR_INVALID_HANDLE, "a client is no frame");
+        assert_eq!(l.wrp_set_desktop_window(frame), NO_ERROR);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.z_order, vec![frame, other]);
+        // Raised or activated, it stays at the bottom; others go above it.
+        wm.z_push_top(frame);
+        wm.z_push_bottom(other);
+        assert_eq!(wm.z_order, vec![frame, other]);
+        wm.z_insert_behind(other, frame);
+        assert_eq!(wm.z_order, vec![frame, other]);
+        drop(wm);
+        assert_eq!(l.wrp_set_desktop_window(0), NO_ERROR);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.z_push_top(frame);
+        assert_eq!(wm.z_order, vec![other, frame], "given up, it is a frame like any other");
     }
 
     fn read_chain(l: &Loader, at: u32) -> Vec<(String, String)> {

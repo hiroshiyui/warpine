@@ -2391,7 +2391,7 @@ impl SdlRenderer {
         let mut dirty_frames: HashSet<u32> = HashSet::new();
         let mut chrome_changed: HashSet<u32> = HashSet::new();
         let mut cursor_marks: HashMap<u32, CursorMark> = HashMap::new();
-        let (active, raised, lowered): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>);
+        let (active, raised, lowered, desktop): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>, u32);
         let snaps: Vec<Snap> = {
             let mut wm = shared.window_mgr.lock_or_recover();
             let tracked = self.tracked_frame();
@@ -2421,6 +2421,7 @@ impl SdlRenderer {
             active = wm.activation_report();
             raised = std::mem::take(&mut wm.raised_frames);
             lowered = std::mem::take(&mut wm.lowered_frames);
+            desktop = wm.desktop_frame;
             let title_colors = ChromeColors::of(&wm.sys_colors);
             // An open pop-up menu follows the system colours too, under its
             // menu window's presentation parameters.
@@ -2500,7 +2501,7 @@ impl SdlRenderer {
         let present = match &mut self.host {
             Host::Local(l) => l.desktop.compose(&scene),
             Host::Remote(r) => {
-                r.compose(&scene, active, raised, lowered);
+                r.compose(&scene, active, raised, lowered, desktop);
                 Duration::ZERO
             }
         };

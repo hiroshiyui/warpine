@@ -827,6 +827,11 @@ pub struct WindowManager {
     pub raised_frames: Vec<u32>,
     /// Frames sent to the bottom since the renderer last looked.
     pub lowered_frames: Vec<u32>,
+    /// The Workplace Shell's desktop frame (`WrpSetDesktopWindow`,
+    /// ADR-0190; 0: none): kept below every other frame, also when it is
+    /// activated or raised, and named in each update to the desktop
+    /// server, which keeps it below every program's frames.
+    pub desktop_frame: u32,
     /// Frames an API call raised or lowered (on a vCPU thread, or the link
     /// thread answering another program): sent in the `Report` that follows
     /// the call, not in the renderer's next update, so that the server has
@@ -1039,6 +1044,7 @@ impl WindowManager {
             input_seq: 0,
             input_tag: None,
             raised_frames: Vec::new(),
+            desktop_frame: 0,
             lowered_frames: Vec::new(),
             reported_raised: Vec::new(),
             reported_lowered: Vec::new(),
@@ -2291,6 +2297,13 @@ impl WindowManager {
     /// Only frame windows (present in `frame_to_client`) should be registered.
     /// Safe to call multiple times — duplicates are ignored.
     pub fn z_push_top(&mut self, frame_hwnd: u32) {
+        // The desktop frame stays at the bottom (ADR-0190).
+        if frame_hwnd != 0 && frame_hwnd == self.desktop_frame {
+            self.z_order.retain(|&h| h != frame_hwnd);
+            self.z_order.insert(0, frame_hwnd);
+            self.mark_all_dirty();
+            return;
+        }
         if !self.z_order.contains(&frame_hwnd) {
             self.z_order.push(frame_hwnd);
         } else {
@@ -2522,6 +2535,7 @@ impl WindowManager {
     /// Remove a frame window from the Z-order stack (called on WinDestroyWindow).
     pub fn z_remove(&mut self, frame_hwnd: u32) {
         self.z_order.retain(|&h| h != frame_hwnd);
+        if self.desktop_frame == frame_hwnd { self.desktop_frame = 0; }
         if self.focused_hwnd == frame_hwnd {
             // Focus falls to the new top-most window, if any.
             self.focused_hwnd = self.z_order.last().copied().unwrap_or(0);
@@ -2533,6 +2547,8 @@ impl WindowManager {
     pub fn z_push_bottom(&mut self, frame_hwnd: u32) {
         self.z_order.retain(|&h| h != frame_hwnd);
         self.z_order.insert(0, frame_hwnd);
+        // Above the desktop frame (ADR-0190).
+        self.keep_desktop_at_bottom();
         // The desktop server puts it below other programs' frames too.
         self.raised_frames.retain(|&h| h != frame_hwnd);
         self.reported_raised.retain(|&h| h != frame_hwnd);
@@ -2550,7 +2566,26 @@ impl WindowManager {
         } else {
             self.z_order.push(frame_hwnd);
         }
+        self.keep_desktop_at_bottom();
         self.mark_all_dirty();
+    }
+
+    /// Make `frame` the desktop frame (`WrpSetDesktopWindow`, ADR-0190):
+    /// at the bottom of the Z-order from now on, and below every other
+    /// program's frames on the desktop server. 0 clears it.
+    pub fn set_desktop_frame(&mut self, frame: u32) {
+        self.desktop_frame = frame;
+        if frame != 0 { self.z_push_bottom(frame); }
+    }
+
+    /// The desktop frame back at the bottom of the Z-order, after a frame
+    /// was put below it.
+    fn keep_desktop_at_bottom(&mut self) {
+        let d = self.desktop_frame;
+        if d != 0 && self.z_order.first() != Some(&d) && self.z_order.contains(&d) {
+            self.z_order.retain(|&h| h != d);
+            self.z_order.insert(0, d);
+        }
     }
 
     /// Hit-test desktop-absolute point `(px, py)` against the Z-order stack,

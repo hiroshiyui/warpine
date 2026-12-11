@@ -45,7 +45,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WinReplaceObjectClass`.
   - [ ] Several threads at once, what is left (ADR-0130 addendum 2026-12-11: the profile's lock, one handle allocator and the lists are done): the details views' field chains, statics linked at each `wpclsQueryDetailsInfo`; one file's object asked for by two threads at the same instant.
   - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
-  - [ ] `WPDesktop`'s lockup, archive and shut-down settings and menu items.
+  - [ ] `WPDesktop`'s lockup and archive settings and menu items (its Shut down is in, ADR-0190).
   - [ ] `WPProgram`'s Session and Association pages; the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.
   - [ ] The other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
@@ -210,7 +210,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Session restore**: reopening the last session's programs where their windows were (extends PMWP's window positions).
 - [ ] **A Warpine login session, level 1**: the PM desktop full screen (only VIO has `WARPINE_VIO=fullscreen` today) under the kiosk compositor cage, started from a `wayland-sessions/warpine.desktop` entry and a start script, so the login screen offers "Warpine"; cage keeps the display, input and seat, so the sandbox stays as it is.
 - [ ] **A Warpine login session, level 2** (first step done: one session directory per login, ADR-0163)
-  - [ ] The Workplace Shell as the session's shell.
+  - [ ] The Workplace Shell as the session's shell, what is left (ADR-0190: its desktop as the screen's background, started with the session by `WPSHELL.SVC`, its Shut down): the shell does not end when the session's desktop closes, as its threads do not leave their waits (`DosConnectNPipe`, the bus) for `XCPT_SIGNAL_KILLPROC`; the desktop view is not resized with the session's desktop.
   - [ ] Log out, restart and shut down through logind; a screen lock.
   - [ ] Display, audio and network settings in the configuration program.
   - [ ] A desktop server that restarts and recovers instead of ending the session.

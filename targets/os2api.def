@@ -909,6 +909,7 @@ WARPINE.33    WrpIoSubmit               # NOTE: Warpine extension: submit asynch
 WARPINE.34    WrpIoWait                 # NOTE: Warpine extension: collect completions (ADR-0185)
 WARPINE.35    WrpIoCloseQueue           # NOTE: Warpine extension: close a completion queue (ADR-0185)
 WARPINE.36    WrpWpsReserveHandle       # NOTE: Warpine extension: a Workplace object handle reserved under the profile's lock (ADR-0130 addendum)
+WARPINE.37    WrpSetDesktopWindow       # NOTE: Warpine extension: the Workplace Shell's desktop frame, kept below every other (ADR-0190)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

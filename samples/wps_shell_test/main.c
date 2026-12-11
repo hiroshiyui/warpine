@@ -22,6 +22,9 @@
  *                          for it and fails, the second fails at once,
  *                          and no second one is started
  *
+ *   wps_shell_test pose    not the installed shell: its pipe, its folder
+ *                          and the desktop window refused (ADR-0162
+ *                          addendum, ADR-0190)
  *   wps_shell_test buspkg  as a package (org.warpine.tests.shell, read
  *                          grant C:\DOCS): the Shell's bus services
  *                          refuse its objects and open its files only in
@@ -342,7 +345,8 @@ int main( int argc, char **argv )
         return( 0 );
     }
     /* ADR-0162 addendum: a program that is not the installed shell may
-     * not serve the shell's pipe, nor change the shell's folder. */
+     * not serve the shell's pipe, nor change the shell's folder, nor name
+     * the desktop window (ADR-0190). */
     if( argc > 1 && strcmp( argv[1], "pose" ) == 0 ) {
         HPIPE  hp;
         HFILE  hf;
@@ -356,6 +360,7 @@ int main( int argc, char **argv )
         if( rc == NO_ERROR ) DosClose( hf );
         check( "pose: the shell's folder kept from the program", rc == ERROR_ACCESS_DENIED );
         check( "pose: nor made by it", DosCreateDir( "C:\\warpine\\shell\\sub", NULL ) == ERROR_ACCESS_DENIED );
+        check( "pose: the desktop window is the shell's to name", WrpSetDesktopWindow( NULLHANDLE ) == ERROR_ACCESS_DENIED );
         printf( "wps_shell_test: done %d/%d\n", passed, total );
         return( passed == total ? 0 : 1 );
     }
