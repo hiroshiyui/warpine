@@ -206,8 +206,9 @@ impl WindowManager {
         }
         Some(match op {
             SWP_MAXIMIZE => {
-                let (dw, dh) = desktop_size();
-                WinRect { x: -border, y: -border, cx: dw as i32 + 2 * border, cy: dh as i32 + 2 * border }
+                // The work area (ADR-0192): the desktop less a Task Bar.
+                let (ax, ay, aw, ah) = self.work_area();
+                WinRect { x: ax - border, y: ay - border, cx: aw + 2 * border, cy: ah + 2 * border }
             }
             SWP_MINIMIZE => {
                 let remembered = match (self.word(frame, QWS_XMINIMIZE), self.word(frame, QWS_YMINIMIZE)) {
@@ -299,6 +300,30 @@ impl WindowManager {
             .and_then(|w| self.get_class(&w.class_name))
             .is_some_and(|c| c.style & CS_MOVENOTIFY != 0);
         if wants { self.post_msg(h, WM_MOVE, 0, 0); }
+    }
+
+    /// The session's work area in OS/2 desktop coordinates (bottom-left
+    /// origin): `(x, y, cx, cy)`. The desktop server's when it gave one,
+    /// else the desktop less this process's own Task Bar strip (an
+    /// in-process desktop), else the whole desktop (ADR-0192).
+    pub fn work_area(&self) -> (i32, i32, i32, i32) {
+        let (dw, dh) = desktop_size();
+        let (dw, dh) = (dw as i32, dh as i32);
+        let top_left = self.session_work_area.or_else(|| {
+            let (edge, t) = self.taskbar_strip?;
+            let t = t as i32;
+            Some(match edge {
+                0 => (0, t.min(dh), dw as u32, (dh - t).max(0) as u32),
+                1 => (0, 0, dw as u32, (dh - t).max(0) as u32),
+                2 => (t.min(dw), 0, (dw - t).max(0) as u32, dh as u32),
+                _ => (0, 0, (dw - t).max(0) as u32, dh as u32),
+            })
+        });
+        match top_left {
+            // Top-left origin to OS/2's bottom-left.
+            Some((x, y, w, h)) => (x, dh - y - h as i32, w as i32, h as i32),
+            None => (0, 0, dw, dh),
+        }
     }
 
     /// The window a frame's messages are delivered to: a standard frame's

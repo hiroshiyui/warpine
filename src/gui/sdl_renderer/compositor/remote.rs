@@ -98,7 +98,8 @@ impl RemoteDesktop {
     }
 
     /// Bring the pictures up to date with `scene` and tell the server.
-    pub fn compose(&mut self, scene: &Scene, active: Activation, raised: Vec<u32>, lowered: Vec<u32>, desktop: u32, taskbar: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(&mut self, scene: &Scene, active: Activation, raised: Vec<u32>, lowered: Vec<u32>, desktop: u32, taskbar: u32, taskbar_strip: u32) {
         let mut items = Vec::new();
         let mut damage = Vec::new();
         for f in &scene.frames {
@@ -121,7 +122,7 @@ impl RemoteDesktop {
             damage = items.iter().map(|it: &Item| (it.pixmap, whole(&it.parts))).take(MAX_DAMAGE).collect();
         }
         items.truncate(MAX_ITEMS);
-        let update = Update { active, raised, lowered, items, damage, overlay, desktop, taskbar };
+        let update = Update { active, raised, lowered, items, damage, overlay, desktop, taskbar, taskbar_strip };
         let unchanged = update.damage.is_empty() && update.raised.is_empty() && update.lowered.is_empty()
             && self.last.as_ref().is_some_and(|l| *l == update);
         if !unchanged {

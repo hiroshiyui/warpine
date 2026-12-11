@@ -122,6 +122,8 @@ pub struct DesktopModel {
     /// Each client's Task Bar frame (`Update::taskbar`, ADR-0192): above
     /// every other client's frames.
     taskbars: HashMap<ClientId, u32>,
+    /// Each client's Task Bar strip (`Update::taskbar_strip`).
+    strips: HashMap<ClientId, u32>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -215,8 +217,10 @@ impl DesktopModel {
         }
         if u.taskbar != 0 && owns(u.taskbar) && !self.confined.contains(&c) {
             self.taskbars.insert(c, u.taskbar);
+            self.strips.insert(c, u.taskbar_strip);
         } else {
             self.taskbars.remove(&c);
+            self.strips.remove(&c);
         }
         let mut fx = self.report_active(c, u.active, &owns);
         self.settle_desktops();
@@ -308,6 +312,24 @@ impl DesktopModel {
         self.stack = below;
     }
 
+    /// The session's work area (ADR-0192): the screen less the strip of
+    /// the Task Bar of the lowest-numbered client that has one, in desktop
+    /// coordinates (top-left origin): `(x, y, width, height)`. `None`
+    /// before the screen's size is known.
+    pub fn work_area(&self) -> Option<(i32, i32, u32, u32)> {
+        let (w, h) = self.screen?;
+        let strip = self.strips.iter().filter(|(_, s)| **s & 0xFFFF != 0).min_by_key(|(c, _)| **c).map(|(_, s)| *s);
+        let Some(strip) = strip else { return Some((0, 0, w as u32, h as u32)) };
+        let (edge, t) = (strip >> 16, (strip & 0xFFFF) as i32);
+        let (x, y, cw, ch) = match edge {
+            0 => (0, t.min(h), w, (h - t).max(0)),
+            1 => (0, 0, w, (h - t).max(0)),
+            2 => (t.min(w), 0, (w - t).max(0), h),
+            _ => (0, 0, (w - t).max(0), h),
+        };
+        Some((x, y, cw as u32, ch as u32))
+    }
+
     /// Task Bar frames to the top of the stack, in the order they had,
     /// the other frames below them in theirs (ADR-0192).
     fn settle_taskbars(&mut self) {
@@ -371,6 +393,7 @@ impl DesktopModel {
         self.stack.retain(|s| s.client != c);
         self.desktops.remove(&c);
         self.taskbars.remove(&c);
+        self.strips.remove(&c);
         self.items.remove(&c);
         self.reported.remove(&c);
         self.announced.retain(|&(ac, _)| ac != c);
@@ -560,7 +583,7 @@ mod tests {
     }
 
     fn upd_n(active: Activation, raised: &[u32], items: Vec<Item>) -> Update {
-        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0, taskbar: 0 }
+        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0 }
     }
 
     fn act(frame: u32, seq: u32) -> Activation {
@@ -605,6 +628,26 @@ mod tests {
     /// A client's desktop frame (ADR-0190) stays below every client's
     /// frames, also when it is activated, raised or reported raised; a
     /// confined client's, or another client's frame, is no desktop.
+    /// The work area is the screen less the Task Bar's strip, and the
+    /// whole screen again once the bar goes.
+    #[test]
+    fn the_work_area_leaves_the_taskbar_strip_free() {
+        let mut m = DesktopModel::new();
+        assert_eq!(m.work_area(), None, "no screen yet");
+        m.set_screen(640, 480);
+        assert_eq!(m.work_area(), Some((0, 0, 640, 480)));
+        let mut u = upd(A1, &[], vec![item(A1, 0)]);
+        u.taskbar = A1;
+        u.taskbar_strip = 24; // the top edge, 24 pels
+        m.update(1, &u, owner(1));
+        assert_eq!(m.work_area(), Some((0, 24, 640, 456)));
+        u.taskbar_strip = (1 << 16) | 30; // the bottom
+        m.update(1, &u, owner(1));
+        assert_eq!(m.work_area(), Some((0, 0, 640, 450)));
+        m.remove_client(1);
+        assert_eq!(m.work_area(), Some((0, 0, 640, 480)));
+    }
+
     /// A client's Task Bar frame (ADR-0192) stays above every client's
     /// frames, also when another client raises one; a confined client
     /// names none.

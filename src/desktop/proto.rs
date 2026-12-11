@@ -144,6 +144,9 @@ pub struct Update {
     /// Its Task Bar's frame (`WrpSetTaskbarWindow`, ADR-0192; 0: none):
     /// kept above every client's frames.
     pub taskbar: u32,
+    /// The strip of the screen the Task Bar holds: its edge (`WRP_EDGE_*`)
+    /// in the high 16 bits, its thickness in pels in the low (0: none).
+    pub taskbar_strip: u32,
 }
 
 /// The mouse pointer a client asks for.
@@ -438,6 +441,10 @@ pub enum ServerMsg {
     Answered { id: u32, reply: WinReply },
     /// The session's active frame is now `frame` (0: none).
     Active { frame: u32 },
+    /// The session's work area (ADR-0192): the desktop less the Task Bar's
+    /// strip, in desktop coordinates (top-left origin), where maximized
+    /// frames go.
+    WorkArea { x: i32, y: i32, width: u32, height: u32 },
     /// The session's system colours (ADR-0154): all [`SYS_COLORS`] of
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
@@ -837,6 +844,7 @@ mod tag {
     pub const ACTIVE: u16 = 109;
     pub const S_SYS_COLORS: u16 = 110;
     pub const HOST_NOTE: u16 = 111;
+    pub const WORK_AREA: u16 = 112;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -922,6 +930,7 @@ impl ClientMsg {
                 }
                 w.u32(u.desktop);
                 w.u32(u.taskbar);
+                w.u32(u.taskbar_strip);
             }
             ClientMsg::Ack { token, active } => { w = Writer::new(tag::ACK); w.u64(*token); w.activation(active); }
             ClientMsg::Clipboard(s) => { w = Writer::new(tag::CLIPBOARD); w.text(s); }
@@ -973,7 +982,8 @@ impl ClientMsg {
                 let overlay = if r.bool()? { Some(r.item()?) } else { None };
                 let desktop = r.u32()?;
                 let taskbar = r.u32()?;
-                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, desktop, taskbar })
+                let taskbar_strip = r.u32()?;
+                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, desktop, taskbar, taskbar_strip })
             }
             tag::ACK => ClientMsg::Ack { token: r.u64()?, active: r.activation()? },
             tag::CLIPBOARD => ClientMsg::Clipboard(r.text()?),
@@ -1059,6 +1069,13 @@ impl ServerMsg {
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
+            ServerMsg::WorkArea { x, y, width, height } => {
+                w = Writer::new(tag::WORK_AREA);
+                w.i32(*x);
+                w.i32(*y);
+                w.u32(*width);
+                w.u32(*height);
+            }
             ServerMsg::SysColors { options, colors } => {
                 w = Writer::new(tag::S_SYS_COLORS);
                 w.u32(*options);
@@ -1113,6 +1130,8 @@ impl ServerMsg {
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWERED => ServerMsg::Answered { id: r.u32()?, reply: r.reply()? },
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
+            tag::WORK_AREA => ServerMsg::WorkArea { x: r.coord()?, y: r.coord()?, width: r.u32()?.min(MAX_COORD as u32),
+                                                    height: r.u32()?.min(MAX_COORD as u32) },
             tag::S_SYS_COLORS => {
                 let options = r.u32()?;
                 if r.count(SYS_COLORS)? != SYS_COLORS { return Err(DecodeError::BadValue); }
@@ -1144,7 +1163,7 @@ mod tests {
             ClientMsg::DropPixmap { id: 7 },
             ClientMsg::Update(Update {
                 active: Activation { frame: 0x10_1000, seq: 7 }, raised: vec![0x10_1000], lowered: vec![0x10_1001], items: vec![item.clone()],
-                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), desktop: 0x10_1001, taskbar: 0x10_1000,
+                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), desktop: 0x10_1001, taskbar: 0x10_1000, taskbar_strip: 24,
             }),
             ClientMsg::Update(Update::default()),
             ClientMsg::Ack { token: u64::MAX, active: Activation { frame: 0, seq: u32::MAX } },
@@ -1355,7 +1374,7 @@ mod tests {
         let item = Item { frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
         let u = Update { active: Activation { frame: 1, seq: 1 }, raised: vec![1; MAX_RAISED], lowered: vec![1; MAX_RAISED],
                          items: vec![item.clone(); MAX_ITEMS],
-                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1 };
+                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1, taskbar_strip: 1 };
         assert!(ClientMsg::Update(u).encode().len() <= MAX_MESSAGE);
         let p = ClientMsg::Pointer(Pointer::Image { width: MAX_POINTER_SIDE, height: MAX_POINTER_SIDE, hot_x: 0,
                                                      hot_y: 0, rgba: vec![0; (MAX_POINTER_SIDE * MAX_POINTER_SIDE * 4) as usize] });

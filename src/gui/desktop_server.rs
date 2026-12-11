@@ -321,6 +321,8 @@ struct Server {
     services: Services,
     /// The active frame last announced to the clients.
     announced_active: u32,
+    /// The work area last told the clients (ADR-0192).
+    work_area: Option<(i32, i32, u32, u32)>,
     queue: VecDeque<Input>,
     /// Where the pointer last was (desktop coordinates): host files are
     /// dropped there (SDL's drop events carry no position here).
@@ -452,7 +454,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0, work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
@@ -552,6 +554,7 @@ impl Server {
                     self.model.set_screen(w, h);
                     self.full = true;
                     self.broadcast(&ServerMsg::Resized { width: w, height: h });
+                    self.announce_work_area();
                 }
                 WindowEvent::Exposed => self.full = true,
                 WindowEvent::FocusGained => self.sync_clipboard(),
@@ -704,6 +707,7 @@ impl Server {
                     c.send(&ServerMsg::Resized { width: w, height: h });
                 }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
+                if let Some((x, y, width, height)) = self.work_area { c.send(&ServerMsg::WorkArea { x, y, width, height }); }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
                 // Its first window may become active as it starts.
                 self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION);
@@ -785,6 +789,7 @@ impl Server {
                 }
                 let fx = self.model.update(slot, &u, owns);
                 self.apply(fx);
+                self.announce_work_area();
             }
             ClientMsg::Ack { token, active } => {
                 if let Some(c) = self.clients.get_mut(&slot) { c.unresponsive = false; }
@@ -1050,6 +1055,7 @@ impl Server {
         if self.model.capture() == Some(slot) { self.mouse.capture(false); }
         let fx = self.model.remove_client(slot);
         self.apply(fx);
+        self.announce_work_area();
         self.services.client_gone(slot);
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
@@ -1059,6 +1065,16 @@ impl Server {
         }
         if self.clients.is_empty() {
             self.last_gone = Some(Instant::now());
+        }
+    }
+
+    /// Tell every client the session's work area when it changed (a Task
+    /// Bar came, went or moved, or the desktop was resized; ADR-0192).
+    fn announce_work_area(&mut self) {
+        let now = self.model.work_area();
+        if now != self.work_area {
+            self.work_area = now;
+            if let Some((x, y, width, height)) = now { self.broadcast(&ServerMsg::WorkArea { x, y, width, height }); }
         }
     }
 
@@ -1455,7 +1471,7 @@ mod tests {
         use crate::desktop::proto::{Activation, Area, Item, Update};
         let frame = |c: u32| c << 20 | 1;
         let update = |c: u32, x: i32, active: u32| Update {
-            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0,
+            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0,
             items: vec![Item { frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
         };
         let mut model = DesktopModel::new();

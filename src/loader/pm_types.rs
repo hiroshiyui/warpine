@@ -877,6 +877,9 @@ pub struct WindowManager {
     /// The strip of the screen the Task Bar holds: its edge
     /// (`WRP_EDGE_*`) and thickness in pels (ADR-0192).
     pub taskbar_strip: Option<(u32, u32)>,
+    /// The session's work area as the desktop server last gave it
+    /// (`ServerMsg::WorkArea`, desktop coordinates, top-left origin).
+    pub session_work_area: Option<(i32, i32, u32, u32)>,
     pub desktop_frame: u32,
     /// Frames an API call raised or lowered (on a vCPU thread, or the link
     /// thread answering another program): sent in the `Report` that follows
@@ -1094,6 +1097,7 @@ impl WindowManager {
             raised_frames: Vec::new(),
             taskbar_frame: 0,
             taskbar_strip: None,
+            session_work_area: None,
             desktop_frame: 0,
             lowered_frames: Vec::new(),
             reported_raised: Vec::new(),

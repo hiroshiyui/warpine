@@ -2199,6 +2199,10 @@ impl SdlRenderer {
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
+                // The session's work area (ADR-0192): where frames maximize.
+                ServerMsg::WorkArea { x, y, width, height } => {
+                    shared.window_mgr.lock_or_recover().session_work_area = Some((x, y, width, height));
+                }
                 // Another program changed the session's system colours
                 // (ADR-0154): this program's windows follow.
                 ServerMsg::SysColors { options, colors } => {
@@ -2391,7 +2395,7 @@ impl SdlRenderer {
         let mut dirty_frames: HashSet<u32> = HashSet::new();
         let mut chrome_changed: HashSet<u32> = HashSet::new();
         let mut cursor_marks: HashMap<u32, CursorMark> = HashMap::new();
-        let (active, raised, lowered, desktop, taskbar): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>, u32, u32);
+        let (active, raised, lowered, desktop, taskbar, taskbar_strip): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>, u32, u32, u32);
         let snaps: Vec<Snap> = {
             let mut wm = shared.window_mgr.lock_or_recover();
             let tracked = self.tracked_frame();
@@ -2423,6 +2427,7 @@ impl SdlRenderer {
             lowered = std::mem::take(&mut wm.lowered_frames);
             desktop = wm.desktop_frame;
             taskbar = wm.taskbar_frame;
+            taskbar_strip = wm.taskbar_strip.map_or(0, |(edge, t)| (edge << 16) | t.min(0xFFFF));
             let title_colors = ChromeColors::of(&wm.sys_colors);
             // An open pop-up menu follows the system colours too, under its
             // menu window's presentation parameters.
@@ -2502,7 +2507,7 @@ impl SdlRenderer {
         let present = match &mut self.host {
             Host::Local(l) => l.desktop.compose(&scene),
             Host::Remote(r) => {
-                r.compose(&scene, active, raised, lowered, desktop, taskbar);
+                r.compose(&scene, active, raised, lowered, desktop, taskbar, taskbar_strip);
                 Duration::ZERO
             }
         };

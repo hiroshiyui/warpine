@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A session work area** (ADR-0192): with a Task Bar set, the desktop server tells every program the screen less the bar's strip (`ServerMsg::WorkArea`), and maximized frames fill that instead of the whole screen; with an in-process desktop the shell's own strip counts.
 - **A frame kept on top of every other, for the Workplace Shell's Task Bar** (ADR-0192): `WrpSetTaskbarWindow` (WARPINE.39, the installed shell's alone) names a frame that stays above every other frame of the session, in the program and on the desktop server (desktop protocol 21), with the screen strip it holds; ADR-0192 sets out the Trash Bin, LaunchPad and Task Bar to come. WE programs may make 945 calls.
 - **In-use emphasis and view titles** (containers, Workplace Shell): a record with `CRA_INUSE` (its object open) shows a diagonal hatch behind its icon in every view, and an open view's title ("Title - View") follows `wpSetTitle`.
 - **Container records shared between containers** (ADR-0043 addendum): a record one container allocated may be inserted into others of the program too, the same record in each; it is freed (by its owner) only when the last container holding it removes it with `CMA_FREE`, and leaves the others when its owner is destroyed.
