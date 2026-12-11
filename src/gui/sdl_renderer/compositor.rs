@@ -215,6 +215,21 @@ pub(super) fn create(video: &sdl3::VideoSubsystem, w: u32, h: u32, kind: Composi
     compositor
 }
 
+/// Whether a frame failed to reach the display, logged once a process.
+static PRESENT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Show `canvas`'s frame, logging the first failure with SDL's reason, once
+/// a process (it was ignored). A driver that cannot reach its device may
+/// still report success here and show nothing: NVIDIA's own without its
+/// device files did (`ci/check_desktop.sh`'s `pkg-local`, 2026-12-11), and
+/// neither this nor reading the renderer's pixels back caught it.
+fn present(canvas: &mut Canvas<Window>) {
+    if !canvas.present() && !PRESENT_FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        warn!("[GUI] a frame did not reach the display (SDL renderer '{}'): {}",
+              canvas.renderer_name, sdl3::get_error());
+    }
+}
+
 /// A streaming texture of `w` × `h` pixels (XRGB, no blending).
 fn xrgb_texture(creator: &'static TextureCreator<WindowContext>, w: u32, h: u32)
                 -> Result<Texture<'static>, String> {
@@ -330,7 +345,7 @@ impl SoftwareCompositor {
                 .expect("desktop texture update failed");
         }
         self.canvas.copy(&self.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
-        self.canvas.present();
+        present(&mut self.canvas);
     }
 }
 
@@ -450,7 +465,7 @@ impl SoftwareCompositor {
             upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r).expect("desktop texture update failed");
         }
         self.canvas.copy(&d.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
-        self.canvas.present();
+        present(&mut self.canvas);
     }
 }
 
@@ -1156,7 +1171,7 @@ impl Compositor for LayeredCompositor {
         self.update_overlay(scene.overlay.as_ref(), scene.full);
         let started = Instant::now();
         self.draw();
-        self.canvas.present();
+        present(&mut self.canvas);
         started.elapsed()
     }
 
@@ -1391,7 +1406,7 @@ impl TextureCompositor {
         }
         self.drawn = drawn;
         self.draw();
-        self.canvas.present();
+        present(&mut self.canvas);
         let sizes: Vec<(PixmapKey, u64, u64)> = self.textures.iter()
             .map(|(k, t)| (*k, u64::from(t.size.0) * u64::from(t.size.1) * 4, t.drawn)).collect();
         for k in over_budget(&sizes, self.frame, texture_budget(self.width, self.height)) {
