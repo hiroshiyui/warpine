@@ -1250,7 +1250,15 @@ mod linker_state {
             };
             let mut array_bounds: Vec<(u64, u64)> = Vec::new();
             for (kind, _, _) in ARRAYS {
-                let start = align_up(data.len() as u64, 4);
+                // The start symbol at the first entry: aligned as the most
+                // aligned of its sections (8 for a WE program's pointers;
+                // a start aligned to 4 left padding before them, which the
+                // runtime read as an entry).
+                let align = objects.iter().enumerate()
+                    .flat_map(|(oi, o)| o.sections.iter().enumerate().map(move |(si, s)| (oi, si, s)))
+                    .filter(|&(oi, si, s)| s.class == SecClass::Array(kind) && is_live(oi, si))
+                    .map(|(_, _, s)| s.align).max().unwrap_or(4).max(4);
+                let start = align_up(data.len() as u64, align);
                 data.resize(start as usize, 0);
                 for (oi, o) in objects.iter().enumerate() {
                     for (si, s) in o.sections.iter().enumerate() {
@@ -2784,6 +2792,24 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(t["__preinit_array_end"], t["__preinit_array_start"]);
         assert_eq!(word(&state, t["__init_array_start"]), 1);
         assert_eq!(word(&state, t["__fini_array_start"]), 3);
+    }
+
+    /// An array of 8-byte entries (a WE program's) after data ending on a
+    /// 4-byte boundary: its start symbol is its first entry, 8-aligned, not
+    /// the padding before it (clang's cxx_test_we read the padding as a
+    /// constructor and faulted).
+    #[test]
+    fn an_array_starts_at_its_first_entry() {
+        let mut a = start_object(vec![]);
+        a.sections.push(section(".data.x", SecClass::Data, vec![9; 4], vec![]));
+        let mut init = section(".init_array", SecClass::Array(ArrayKind::Init), vec![1, 0, 0, 0, 0, 0, 0, 0], vec![]);
+        init.align = 8;
+        a.sections.push(init);
+        let state = LinkerState::build(&[a], None).unwrap();
+        let t = &state.symbol_table;
+        assert!(t["__init_array_start"].is_multiple_of(8), "{:#x}", t["__init_array_start"]);
+        assert_eq!(t["__init_array_end"] - t["__init_array_start"], 8);
+        assert_eq!(word(&state, t["__init_array_start"]), 1);
     }
 
     /// `--gc-sections`: only sections reached from `_start` and the arrays
