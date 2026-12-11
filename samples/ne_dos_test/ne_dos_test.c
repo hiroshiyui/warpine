@@ -35,6 +35,10 @@
 #include <string.h>
 
 #define SYS_SEM             "\\SEM\\NEDOSTEST"
+/* Cleared by the "flagged" child once its flag handler is set. */
+#define FLAG_SEM            "\\SEM\\NEDOSFLG"
+/* The flag's argument the parent sends, which the child exits with. */
+#define FLAG_ARG            77
 
 /* Not in Open Watcom's 1.x headers: the values of the 32-bit ones. */
 #define ERRCLASS_NOTFOUND   8
@@ -163,6 +167,19 @@ int main( int argc, char **argv )
         HSEM hs;
         if( DosOpenSem( &hs, SYS_SEM ) != 0 ) return 2;
         return DosSemClear( hs ) == 0 ? 0 : 3;
+    }
+    if( argc >= 2 && strcmp( argv[1], "flagged" ) == 0 ) {
+        /* Set a handler of flag B, say so, and exit with the argument the
+           parent's DosFlagProcess brings (another process's flag). */
+        PFNSIGHANDLER prev;
+        USHORT        prev_action;
+        HSEM          ready;
+        int           i;
+        if( DosSetSigHandler( flag_handler, &prev, &prev_action, SIGA_ACCEPT, SIG_PFLG_B ) != 0 ) return 2;
+        if( DosOpenSem( &ready, FLAG_SEM ) != 0 ) return 3;
+        DosSemClear( ready );
+        for( i = 0; i < 500 && !flag_num; i++ ) DosSleep( 10L );
+        return flag_num == SIG_PFLG_B ? flag_arg : 4;
     }
     if( argc >= 2 && strcmp( argv[1], "wait" ) == 0 ) {
         DosSleep( 10000L );
@@ -488,6 +505,22 @@ int main( int argc, char **argv )
         check( "-> its title", strcmp( swc.szSwtitle, "NE DOS test" ), 0 );
         check( "WinQuerySwitchList (the count)", WinQuerySwitchList( 0, NULL, 0 ) >= 1, 1 );
         check( "WinRemoveSwitchEntry", WinRemoveSwitchEntry( hsw ), 0 );
+    }
+
+    {
+        /* DosFlagProcess to another process (through the host). */
+        HSEM ready;
+        check( "DosCreateSem (the flagged child's)", DosCreateSem( CSEM_PUBLIC, &ready, FLAG_SEM ), 0 );
+        DosSemSet( ready );
+        exec_args( args, argv[0], "flagged" );
+        check( "DosExecPgm (a child to flag)", DosExecPgm( fail, sizeof( fail ), EXEC_ASYNCRESULT, args, NULL, &res, argv[0] ), 0 );
+        child = res.codeTerminate;
+        check( "-> it set its flag handler", DosSemWait( ready, 10000L ), 0 );
+        check( "DosFlagProcess (another process)", DosFlagProcess( child, FLGP_PID, PFLG_B, FLAG_ARG ), 0 );
+        check( "-> DosCwait", DosCwait( DCWA_PROCESS, DCWW_WAIT, &res, &got, child ), 0 );
+        check( "-> its handler had the flag's argument", res.codeResult, FLAG_ARG );
+        DosCloseSem( ready );
+        check( "DosFlagProcess (no such process)", DosFlagProcess( 30000, FLGP_PID, PFLG_A, 1 ), ERROR_INVALID_PROCID );
     }
 
     exec_args( args, argv[0], "child 7" );

@@ -129,6 +129,19 @@ impl super::Loader {
         what
     }
 
+    /// Process flag `flag` raised by another process (the listener thread):
+    /// posted to thread 1 with its argument, as this process's own
+    /// `DosFlagProcess` posts it. A 32-bit program has no process flags,
+    /// so it ignores one.
+    pub(crate) fn host_flag16(&self, flag: u32) {
+        let Some(arg) = super::host_signal::take_flag_arg(flag) else { return };
+        if !self.shared.ne_program.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        let Ok(f) = u16::try_from(flag) else { return };
+        if f > 2 { return; }
+        self.shared.sig16.lock_or_recover().flag_args[usize::from(f)] = arg;
+        self.post_signal(u32::from(SIG_PFLG_A + f));
+    }
+
     /// Push `words` (lowest address first) below SS:SP and jump to `to`.
     pub(crate) fn call16(&self, vcpu: &mut dyn VcpuBackend, to: Far, words: &[u16]) -> bool {
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
@@ -256,11 +269,13 @@ impl super::Loader {
                 1 | 4 => self.dos_send_signal_exception(u32::from(a.w(2)), u32::from(a.w(0))),
                 _ => ERROR_INVALID_SIGNAL_NUMBER,
             },
-            // DosFlagProcess(PID, USHORT action, USHORT flagnum, USHORT arg)
+            // DosFlagProcess(PID, USHORT action, USHORT flagnum, USHORT arg):
+            // this process, or another one through the host (the flag's
+            // signal, with its value).
             15 => {
                 let (arg, flag, pid) = (a.w(0), a.w(2), u32::from(a.w(6)));
                 if flag > 2 { return Some(ERROR_INVALID_SIGNAL_NUMBER); }
-                if pid != self.shared.process_id() { return Some(ERROR_INVALID_PROCID); }
+                if pid != self.shared.process_id() { return Some(self.flag_process(pid, u32::from(flag), arg)); }
                 self.shared.sig16.lock_or_recover().flag_args[usize::from(flag)] = arg;
                 self.post_signal(u32::from(SIG_PFLG_A + flag));
                 NO_ERROR

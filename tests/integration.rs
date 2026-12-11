@@ -2857,7 +2857,7 @@ fn a_16_bit_program_runs_children_and_reads_the_time() {
     const SAMPLE: &str = "samples/ne_dos_test/ne_dos_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample(SAMPLE, 30);
-    assert!(out.contains("ne_dos_test: done 159/159"), "{out}");
+    assert!(out.contains("ne_dos_test: done 166/166"), "{out}");
     // The exit list runs after main returns (ne_signal16.rs).
     assert!(out.contains("exit routine 1 (TC_EXIT): ok") && out.contains("exit routine 2 (returns): ok"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");

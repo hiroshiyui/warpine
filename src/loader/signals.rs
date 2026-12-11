@@ -768,6 +768,29 @@ impl super::Loader {
         true
     }
 
+    /// Raise process flag `flag` with `arg` in OS/2 process `pid`, another
+    /// than this one (`DosFlagProcess`), found as
+    /// [`dos_send_signal_exception`](Self::dos_send_signal_exception)
+    /// finds it: a child through a pidfd, another process of the session by
+    /// its record. `ERROR_INVALID_PROCID` when it is not there (or the
+    /// host has no pidfds, which carry the flag's value).
+    pub(crate) fn flag_process(&self, pid: u32, flag: u32, arg: u16) -> u32 {
+        let child = {
+            let mut procs = self.shared.process_mgr.lock_or_recover();
+            procs.children.get_mut(&pid).map(|child| match child.try_wait() {
+                Ok(None) => ProcessHandle::open(child.id()),
+                _ => None,
+            })
+        };
+        let sent = match child {
+            Some(handle) => handle.is_some_and(|h| h.flag(flag, arg)),
+            None => self.shared.thread_slots.lock_or_recover().session()
+                .and_then(|s| s.tables().ok().and_then(|t| t.host_of(pid).ok().flatten()))
+                .is_some_and(|w| super::host_signal::flag_identity(w.pid, w.start, flag, arg)),
+        };
+        if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
+    }
+
     /// Start taking signal exceptions and kill requests from other Warpine
     /// processes and from the host.
     pub(crate) fn listen_for_signals(&self) {
@@ -784,6 +807,7 @@ impl super::Loader {
                     loader.kill_children();
                     end_session(&shared);
                 }
+                HostRequest::Flag(flag) => loader.host_flag16(flag),
             }
         });
     }

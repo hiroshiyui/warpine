@@ -1191,6 +1191,8 @@ The TIB is the calling thread's own: `Loader::exception_chain_addr(vcpu_id)` loo
 
 ### Signal exceptions (`signals.rs`, `host_signal.rs`)
 
+- **Process flags between processes** (2026-12-11): `DosFlagProcess` to another process (`ne_signal16.rs`, `Loader::flag_process`) finds it as `DosSendSignalException` does and raises the flag through `ProcessHandle::flag`: `host_signal.rs`'s flag signal (`SIGRTMIN + 7`) sent with `pidfd_send_signal` and a `siginfo_t` of code `SI_QUEUE` whose value is the flag and its argument (`QueuedInfo`, x86-64 Linux's layout, its size asserted). The receiver's `SA_SIGINFO` handler (`on_flag`) keeps the argument per flag (`FLAG_ARGS`) and wakes the listener, which hands `HostRequest::Flag` to `host_flag16`; that posts `SIG_PFLG_A + flag` to thread 1 with the argument, in a 16-bit program only (`shared.ne_program`). 16-bit programs start the listener too (`ne_exec.rs`; before, only 32-bit ones did). Tests: `a_flag_and_its_argument_travel_as_the_signal_s_value`, `ne_dos_test`'s "flagged" child.
+
 `XCPT_SIGNAL` goes only to thread 1, through its exception chain (Control Program Guide, "Signal Exceptions"). `Threads::signals` (`SignalState`: focus count, pending and held signal bits) + `signal_pending` fast flag.
 
 - `DosSetSignalExceptionFocus(flag, pulTimes)` (378) counts `SIG_SETFOCUS` up (`ERROR_NESTING_TOO_DEEP` above `MAX_SIGNAL_FOCUS` 65535) and `SIG_UNSETFOCUS` down (`ERROR_ALREADY_RESET` at 0) and writes the count; a bad `pulTimes` changes nothing.
@@ -2352,7 +2354,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3497: 3306 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3498: 3307 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2724,7 +2726,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3497 unit tests (3306 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 413 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3498 unit tests (3307 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 413 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

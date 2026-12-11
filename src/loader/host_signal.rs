@@ -21,6 +21,10 @@
 //!   an atomic and writes one byte to a pipe (both async-signal-safe); a
 //!   listener thread reads the pipe and hands the request to the process
 //!   (`signals.rs`).
+//! - **Process flags** (`DosFlagProcess`, 16-bit programs): a flag and its
+//!   16-bit argument travel as one more real-time signal, queued with a
+//!   value (`SI_QUEUE`, `pidfd_send_signal`); its `SA_SIGINFO` handler
+//!   keeps the argument per flag and wakes the listener as above.
 //! - **Child processes by pidfd** (`ProcessHandle`): `DosKillProcess`
 //!   signals a child through a pidfd taken while the child is known not to
 //!   have been reaped, so the signal (and the `SIGKILL` after the grace
@@ -45,6 +49,10 @@ const INTR_OFFSET: i32 = 3;
 const BREAK_OFFSET: i32 = 4;
 const KILLPROC_OFFSET: i32 = 5;
 const KILL_TREE_OFFSET: i32 = 6;
+const FLAG_OFFSET: i32 = 7;
+
+/// The process flags of `DosFlagProcess` (`PFLG_A` … `PFLG_C`).
+pub const PROCESS_FLAGS: u32 = 3;
 
 /// What another process (or the host) asks of this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +67,22 @@ pub enum HostRequest {
     /// `DosKillProcess(DKP_PROCESSTREE)`: end this process and its
     /// descendants.
     KillTree,
+    /// `DosFlagProcess`: process flag 0 … 2 was raised; its argument is
+    /// [`take_flag_arg`]'s.
+    Flag(u32),
 }
 
 /// Every request, in the order the listener hands them on.
-const REQUESTS: [HostRequest; 6] = [
+const REQUESTS: [HostRequest; 9] = [
     HostRequest::Signal(XCPT_SIGNAL_INTR),
     HostRequest::Signal(XCPT_SIGNAL_KILLPROC),
     HostRequest::Signal(XCPT_SIGNAL_BREAK),
     HostRequest::KillTree,
     HostRequest::Terminal(XCPT_SIGNAL_INTR),
     HostRequest::Terminal(XCPT_SIGNAL_BREAK),
+    HostRequest::Flag(0),
+    HostRequest::Flag(1),
+    HostRequest::Flag(2),
 ];
 
 /// Bit of `request` in the pending set (signal numbers are 1 … 4).
@@ -77,6 +91,7 @@ const fn request_bit(request: HostRequest) -> u32 {
         HostRequest::Signal(s) => 1 << (s & 0xF),
         HostRequest::Terminal(s) => 1 << (8 + (s & 0xF)),
         HostRequest::KillTree => 1 << 16,
+        HostRequest::Flag(f) => 1 << (20 + (f & 0x3)),
     }
 }
 
@@ -92,9 +107,24 @@ pub fn request_signal(request: HostRequest) -> Option<i32> {
         HostRequest::Signal(XCPT_SIGNAL_BREAK) => BREAK_OFFSET,
         HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => KILLPROC_OFFSET,
         HostRequest::KillTree => KILL_TREE_OFFSET,
-        HostRequest::Signal(_) | HostRequest::Terminal(_) => return None,
+        // A flag has a signal of its own, with a value ([`flag_signal`]).
+        HostRequest::Signal(_) | HostRequest::Terminal(_) | HostRequest::Flag(_) => return None,
     };
     Some(libc::SIGRTMIN() + offset)
+}
+
+/// The real-time signal that carries a process flag, with its value.
+pub fn flag_signal() -> i32 {
+    libc::SIGRTMIN() + FLAG_OFFSET
+}
+
+/// A flag and its argument as a signal's value, and back.
+fn flag_value(flag: u32, arg: u16) -> usize {
+    ((flag as usize) << 16) | usize::from(arg)
+}
+fn flag_of_value(v: usize) -> Option<(u32, u16)> {
+    let flag = u32::try_from(v >> 16).ok().filter(|&f| f < PROCESS_FLAGS)?;
+    Some((flag, (v & 0xFFFF) as u16))
 }
 
 /// The host signal that carries OS/2 signal exception `os2_signal` to
@@ -118,6 +148,18 @@ pub fn request_for(host_signal: i32) -> Option<HostRequest> {
 
 /// No-op handler of the kick signal: its only purpose is to be delivered.
 extern "C" fn on_kick(_sig: libc::c_int) {}
+
+/// Install `handler` for `sig` with `SA_SIGINFO` and `SA_RESTART`.
+fn install_siginfo(sig: i32, handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)) -> bool {
+    // SAFETY: as in `install`; the handler takes SA_SIGINFO's arguments.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler as *const () as libc::sighandler_t;
+    action.sa_flags = libc::SA_RESTART | libc::SA_SIGINFO;
+    // SAFETY: `sa_mask` is a field of `action`, valid to write.
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    // SAFETY: `action` is a fully initialised `sigaction`.
+    unsafe { libc::sigaction(sig, &action, std::ptr::null_mut()) == 0 }
+}
 
 /// Install `handler` for `sig` with `SA_RESTART`.
 fn install(sig: i32, handler: extern "C" fn(libc::c_int)) -> bool {
@@ -195,6 +237,30 @@ pub fn send_to_identity(pid: u32, start: u64, os2_signal: u32) -> bool {
     handle.send(sig)
 }
 
+/// Raise process flag `flag` with `arg` in the host process `pid` started
+/// at `start` (a session record), as [`send_to_identity`] sends a signal.
+pub fn flag_identity(pid: u32, start: u64, flag: u32, arg: u16) -> bool {
+    let Some(handle) = ProcessHandle::open(pid) else { return false };
+    if super::session_threads::proc_start_time(pid) != Some(start) { return false; }
+    handle.flag(flag, arg)
+}
+
+/// A queued signal's `siginfo_t` as the kernel reads it on x86-64 Linux:
+/// `si_signo`, `si_errno`, `si_code`, then the union at 16, whose `_rt`
+/// member is `si_pid`, `si_uid` and the value (`sigval`) at 24.
+#[repr(C)]
+struct QueuedInfo {
+    signo: i32,
+    errno: i32,
+    code: i32,
+    _pad: i32,
+    pid: i32,
+    uid: u32,
+    value: usize,
+    _rest: [u8; 128 - 32],
+}
+const _: () = assert!(std::mem::size_of::<QueuedInfo>() == std::mem::size_of::<libc::siginfo_t>());
+
 /// A child process held by a pidfd (Linux 5.3+): what is sent through it
 /// reaches exactly that process, never one that reused its pid.
 #[derive(Debug)]
@@ -220,6 +286,25 @@ impl ProcessHandle {
         unsafe {
             libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), sig,
                           std::ptr::null::<libc::siginfo_t>(), 0) == 0
+        }
+    }
+
+    /// Raise process flag `flag` (0 … 2) with `arg` in the process: the
+    /// flag signal queued with its value. False once it has ended.
+    pub fn flag(&self, flag: u32, arg: u16) -> bool {
+        if flag >= PROCESS_FLAGS { return false; }
+        let info = QueuedInfo {
+            signo: flag_signal(), errno: 0, code: libc::SI_QUEUE, _pad: 0,
+            // SAFETY: plain calls without arguments.
+            pid: unsafe { libc::getpid() }, uid: unsafe { libc::getuid() },
+            value: flag_value(flag, arg), _rest: [0; 128 - 32],
+        };
+        // SAFETY: plain values; the pidfd is open; `info` is a whole
+        // siginfo_t-sized record living for the call, which the kernel
+        // only reads.
+        unsafe {
+            libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), flag_signal(),
+                          (&info as *const QueuedInfo).cast::<libc::siginfo_t>(), 0) == 0
         }
     }
 
@@ -254,6 +339,30 @@ extern "C" fn on_request(sig: libc::c_int) {
         RECEIVED.fetch_or(request_bit(r), Ordering::SeqCst);
         wake_listener(WAKE_FD.load(Ordering::SeqCst));
     }
+}
+
+/// Each process flag's argument, once raised and not yet taken: bit 16
+/// set, the argument below.
+static FLAG_ARGS: [AtomicU32; PROCESS_FLAGS as usize] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+const FLAG_RAISED: u32 = 1 << 16;
+
+/// Handler of the flag signal (`SA_SIGINFO`): async-signal-safe only.
+extern "C" fn on_flag(_sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    if info.is_null() { return; }
+    // SAFETY: the kernel passes a valid siginfo_t for an SA_SIGINFO
+    // handler; reading its value is plain memory.
+    let value = unsafe { (*info).si_value().sival_ptr } as usize;
+    let Some((flag, arg)) = flag_of_value(value) else { return };
+    FLAG_ARGS[flag as usize].store(FLAG_RAISED | u32::from(arg), Ordering::SeqCst);
+    RECEIVED.fetch_or(request_bit(HostRequest::Flag(flag)), Ordering::SeqCst);
+    wake_listener(WAKE_FD.load(Ordering::SeqCst));
+}
+
+/// The argument process flag `flag` was raised with, once: `None` when it
+/// was not raised since it was last taken.
+pub fn take_flag_arg(flag: u32) -> Option<u16> {
+    let v = FLAG_ARGS.get(flag as usize)?.swap(0, Ordering::SeqCst);
+    (v & FLAG_RAISED != 0).then_some((v & 0xFFFF) as u16)
 }
 
 /// Write the listener's wake-up byte to `fd` (none when negative), from a
@@ -316,6 +425,9 @@ pub fn listen(deliver: impl Fn(HostRequest) + Send + 'static) {
                 log::warn!("cannot install the handler of signal {}", sig);
             }
         }
+        if !install_siginfo(flag_signal(), on_flag) {
+            log::warn!("cannot install the handler of the process flags' signal");
+        }
     });
 }
 
@@ -346,11 +458,14 @@ mod tests {
         let kick = kick_signal();
         let mut sigs: Vec<i32> = REQUESTS.into_iter().filter_map(request_signal).collect();
         sigs.push(kick);
+        sigs.push(flag_signal());
         for (i, a) in sigs.iter().enumerate() {
             assert!(*a >= libc::SIGRTMIN() && *a <= libc::SIGRTMAX());
             assert!(sigs[i + 1..].iter().all(|b| b != a), "{sigs:?}");
         }
-        for r in REQUESTS.into_iter().filter(|r| !matches!(r, HostRequest::Terminal(_))) {
+        // A flag comes on its own signal, with a value: no request of its own.
+        assert_eq!(request_for(flag_signal()), None);
+        for r in REQUESTS.into_iter().filter(|r| !matches!(r, HostRequest::Terminal(_) | HostRequest::Flag(_))) {
             assert_eq!(request_for(request_signal(r).unwrap()), Some(r));
         }
         assert_eq!(request_for(kick), None);
@@ -381,6 +496,27 @@ mod tests {
         assert!(sleeper.join().unwrap() >= std::time::Duration::from_millis(50));
         assert_eq!(current_tid(), current_tid());
         kick_thread(0); // ignored
+    }
+
+    /// A process flag travels as the flag signal's queued value and comes
+    /// back as its flag and argument, once (DosFlagProcess to another
+    /// process); a value naming no flag is dropped.
+    #[test]
+    fn a_flag_and_its_argument_travel_as_the_signal_s_value() {
+        assert_eq!(flag_of_value(flag_value(2, 0xBEEF)), Some((2, 0xBEEF)));
+        assert_eq!(flag_of_value(flag_value(PROCESS_FLAGS, 1)), None, "flags 0 to 2 only");
+        assert!(install_siginfo(flag_signal(), on_flag));
+        let me = ProcessHandle::open(std::process::id()).expect("pidfd_open (Linux 5.3+)");
+        assert!(me.flag(1, 1234), "pidfd_send_signal with a queued value");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while got.is_none() && std::time::Instant::now() < deadline {
+            got = take_flag_arg(1);
+            std::thread::yield_now();
+        }
+        assert_eq!(got, Some(1234));
+        assert_eq!(take_flag_arg(1), None, "taken once");
+        assert!(!me.flag(PROCESS_FLAGS, 1), "no such flag");
     }
 
     #[test]

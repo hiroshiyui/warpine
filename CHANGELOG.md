@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`DosFlagProcess` reaches other processes** (16-bit programs, LIBCn's signals between processes): a child or any process of the session gets the flag and its argument, through a real-time signal queued with a value (`pidfd_send_signal`, `SI_QUEUE`); `ne_dos_test`'s "flagged" child shows it.
 - **The C SDK declares `DosFSCtl`, `DosQuerySysState` and `DosDebug`**, as Open Watcom's `bsedos.h` does; with them WE programs may make 931 calls and the Rust crates bind 801. `os2rc` refuses a `RESOURCE` type given as a name, saying why: an OS/2 program's resources are numbered (ADR-0099 addendum).
 - **`float` and `long double` math in the C SDK** (ADR-0100 addendum): every `<math.h>` function in its `f` and `l` forms (`sqrtf`, `powl` …), the `long double` ones on the x87's own 80-bit precision, and C99's other functions for all three types (`copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, `asinh` / `acosh` / `atanh`, `rint` / `lrint` / `lround` / `llround`, `scalbn`, `remainder`, `logb` / `ilogb`) with `fpclassify` and the comparison macros, for 32-bit and WE programs.
 - **The Rust guest crates bind the whole of `os2.h`, PM included, for 32-bit and WE programs** (ADR-0015 addendum): `warpine-os2-sys`'s bindings are generated from the C SDK's headers by `gen_api gen-rust-sys` (801 calls, 174 structures with their layouts asserted for each width at compile time, 495 types, 2,417 constants evaluated by clang), in place of about 30 written by hand; `warpine-os2` gains a `pm` module, and `samples/rust_pm_hello`, one source, opens a PM window built for both widths. The VIO and KBD calls now take their documented argument order.
@@ -36,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **16-bit programs took no signals from other processes**: the listener for `DosSendSignalException`, `DosKillProcess` and the like was started for 32-bit programs only, so `DosSendSignal` to a 16-bit process, or a host `SIGTERM`, did not reach its handlers or exit list.
 - **`DosQuerySysState` took its arguments one place off**: it was registered with 5 arguments, the thread ID read as the buffer; it has 6 (`EntityList, EntityLevel, pid, tid, pDataBuf, cbBuf`), as Open Watcom's `bsedos.h` declares it. `DosFSCtl`'s row counted 7 of its 10.
 - A program that was not the session's first named itself process 42 in its switch-list entries (its id was claimed after the list took the default), so the Workplace Shell's Shut down took another program's window for its own.
 - A package's process inside its namespaces tried to write its package record again, which its anchor had already written, and warned that the read-only folder refused it (found by `ci/check_desktop.sh`'s `pkg-*` checks).
