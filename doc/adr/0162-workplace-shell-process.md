@@ -79,3 +79,7 @@ A code review noted that the shell is whichever process creates `\PIPE\WARPINE\W
 ## Addendum (2026-12-05): one shell per login (ADR-0163)
 
 The shell's pipe is in the login session's directory by default, so programs started independently (from different terminals) share one Workplace Shell. The known limit above (any program of the session can create the pipe first) now spans the user's login.
+
+## Addendum (2026-12-11): the remaining race (decision 5)
+
+The race decision 5 left to programs that make objects with their own `libwps` is closed by ADR-0130's addendum of the same day: the user profile's writes hold a lock every process shares, and `WPAbstract` takes its handles from the host's allocator (`WrpWpsReserveHandle`).

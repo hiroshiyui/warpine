@@ -443,6 +443,28 @@ impl Loader {
         None
     }
 
+    /// `WrpWpsReserveHandle(pszClass, phobj)` (WARPINE.36, ADR-0130
+    /// addendum): a new abstract object handle with the record of class
+    /// `pszClass` (no saved values yet), both under the user profile's
+    /// cross-process lock, so libwps in any process or thread of the login
+    /// never gives out a handle another has.
+    pub(crate) fn wrp_wps_reserve_handle(&self, psz_class: u32, phobj: u32) -> u32 {
+        use super::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, NO_ERROR};
+        if psz_class == 0 || phobj == 0 { return ERROR_INVALID_PARAMETER; }
+        let Some(class) = self.guest_cstr(psz_class, MAX_STRING) else { return ERROR_INVALID_PARAMETER };
+        let Some(record) = setup::new_record(&class) else { return ERROR_INVALID_PARAMETER };
+        let h = self.workplace().with_store(|s| {
+            let h = s.new_handle()?;
+            s.put(APP_OBJECTS, setup::handle_key(h).as_bytes(), Some(&record)).then_some(h)
+        });
+        match h {
+            Some(h) if self.guest_write::<u32>(phobj, h).is_some() => NO_ERROR,
+            Some(h) => { self.workplace().with_store(|s| s.destroy(h)); ERROR_INVALID_PARAMETER }
+            None => ERROR_NOT_ENOUGH_MEMORY,
+        }
+    }
+
+
     /// This process's Workplace objects: its codepage, and a shell started
     /// as a session process with this program's environment.
     pub(crate) fn workplace(&self) -> Workplace<'_, impl ShellStarter + '_> {
@@ -575,10 +597,14 @@ impl Loader {
 
 impl<S: ShellStarter> Workplace<'_, S> {
     /// Run `f` over the user profile, locked (profiles before drives).
+    /// The user profile's cross-process lock is held for the whole of `f`
+    /// (ADR-0130 addendum), so a handle allocated and its record are one
+    /// step for every process of the login.
     fn with_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
         let profiles = self.shared.profiles.lock_or_recover();
         let dm = self.shared.drive_mgr.lock_or_recover();
-        f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() })
+        let user = profiles.user_path().to_string();
+        profiles.with_lock(&dm, &user, || f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() }))
     }
 
     /// Whether the process is ending (its calls stop waiting).
@@ -967,6 +993,23 @@ mod tests {
 
     /// The `OBJCLASS` chain `WinEnumObjectClasses` wrote at `at`: each
     /// class with its module.
+    /// WrpWpsReserveHandle (ADR-0130 addendum): a new handle each time,
+    /// its class's record written with it under the profile's lock (so a
+    /// probe sees it at once), the counter moved on; a bad class refused.
+    #[test]
+    fn a_reserved_handle_is_recorded_at_once() {
+        let (l, _tmp) = loader();
+        let class = put(&l, 0x3000, "WPNote");
+        assert_eq!(l.wrp_wps_reserve_handle(class, 0x3100), super::super::constants::NO_ERROR);
+        let a = l.guest_read::<u32>(0x3100).unwrap();
+        assert_eq!(l.wrp_wps_reserve_handle(class, 0x3100), super::super::constants::NO_ERROR);
+        let b = l.guest_read::<u32>(0x3100).unwrap();
+        assert!(a >> 16 == FIRST_HANDLE >> 16 && b != a, "{a:#x} {b:#x}");
+        assert_eq!(get(&l, APP_OBJECTS, setup::handle_key(a).as_bytes()), setup::new_record(b"WPNote"));
+        assert_eq!(l.wrp_wps_reserve_handle(0, 0x3100), super::super::constants::ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_wps_reserve_handle(put(&l, 0x3200, ""), 0x3100), super::super::constants::ERROR_INVALID_PARAMETER);
+    }
+
     fn read_chain(l: &Loader, at: u32) -> Vec<(String, String)> {
         let s = |p: u32| {
             let mut out = Vec::new();

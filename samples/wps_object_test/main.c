@@ -947,6 +947,47 @@ static int save_mode( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* "race <tag>": 30 Cards made while another process makes its own (the
+ * test runs two at once), each with an object ID of its own; "racecheck"
+ * then finds all 60 under 60 handles (ADR-0130 addendum: handles are given
+ * out under the user profile's cross-process lock). */
+#define RACE_CARDS 30
+static int race_mode( const char *tag )
+{
+    int  i, made = 0;
+    char setup[64];
+    for( i = 0; i < RACE_CARDS; i++ ) {
+        Card *card;
+        sprintf( setup, "OBJECTID=<RACE_%s_%d>;TEXT=raced", tag, i );
+        card = (Card *)_wpclsNew( _Card, "Raced", setup, NULL, FALSE );
+        if( card && _wpQueryHandle( card ) ) made++;
+    }
+    check( "race: every object stored", made == RACE_CARDS );
+    printf( "wps_object_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
+static int race_check_mode( void )
+{
+    HOBJECT seen[2 * RACE_CARDS];
+    int     n = 0, i, j, distinct = 1;
+    char    id[32];
+    const char *tags[2] = { "A", "B" };
+    for( j = 0; j < 2; j++ ) {
+        for( i = 0; i < RACE_CARDS; i++ ) {
+            sprintf( id, "<RACE_%s_%d>", tags[j], i );
+            seen[n++] = WinQueryObject( id );
+        }
+    }
+    for( i = 0; i < n; i++ ) {
+        if( !seen[i] ) distinct = 0;
+        for( j = i + 1; j < n; j++ ) if( seen[i] == seen[j] ) distinct = 0;
+    }
+    check( "racecheck: both processes' objects, each under a handle of its own", distinct );
+    printf( "wps_object_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 /* "load": the Card another process stored. */
 static int load_mode( void )
 {
@@ -2301,6 +2342,8 @@ int main( int argc, char **argv )
     WPDataFileNewClass( WPDataFile_MajorVersion, WPDataFile_MinorVersion );
     WPTransientNewClass( WPTransient_MajorVersion, WPTransient_MinorVersion );
     if( argc > 1 && strcmp( argv[1], "save" ) == 0 ) return( save_mode() );
+    if( argc > 2 && strcmp( argv[1], "race" ) == 0 ) return( race_mode( argv[2] ) );
+    if( argc > 1 && strcmp( argv[1], "racecheck" ) == 0 ) return( race_check_mode() );
     if( argc > 1 && strcmp( argv[1], "dragview" ) == 0 ) return( dragview_mode() );
     if( argc > 1 && strcmp( argv[1], "load" ) == 0 ) return( load_mode() );
     check( "wpclsNew: no object of WPObject itself",

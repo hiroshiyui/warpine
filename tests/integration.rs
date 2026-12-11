@@ -5800,6 +5800,31 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             assert!(!text.contains("FAIL") && text.contains(want), "{compiler} {mode}:\n{text}");
             assert_eq!(out.status.code(), Some(0), "{compiler} {mode}:\n{text}");
         }
+        // Two independent programs making objects at once (ADR-0130
+        // addendum): every object under a handle of its own, every record
+        // kept, as the user profile's lock serializes their writes.
+        let racer = |args: &[&str]| Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).args(args)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn().expect("run warpine");
+        let (a, b) = (racer(&["race", "A"]), racer(&["race", "B"]));
+        for (tag, child) in [("A", a), ("B", b)] {
+            let out = child.wait_with_output().expect("a racer");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} race {tag}:\n{text}");
+        }
+        let out = racer(&["racecheck"]).wait_with_output().expect("the check");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} racecheck:\n{text}");
     }
 }
 

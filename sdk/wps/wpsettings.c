@@ -141,16 +141,23 @@ ULONG wrp_wps_view_buttons( WPObject *obj )
  * setting when the command comes). */
 static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    WrpViewFrame **link = &view_frames, *f;
+    WrpViewFrame **link, *f;
     PFNWP          old;
+    WPObject      *obj;
+    /* The list is shared by the process's threads: read and changed in a
+     * critical section. */
+    DosEnterCritSec();
+    link = &view_frames;
     while( *link && ( *link )->frame != hwnd ) link = &( *link )->next;
-    if( !( f = *link ) ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+    f = *link;
+    if( f && msg == WM_DESTROY ) *link = f->next;
+    DosExitCritSec();
+    if( !f ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
     old = f->old;
-    if( msg == WM_SYSCOMMAND && SHORT1FROMMP( mp1 ) == SC_MINIMIZE && _wpQueryMinWindow( f->obj ) == MINWIN_HIDDEN ) {
+    obj = f->obj;
+    if( msg == WM_DESTROY ) SOMFree( f );
+    else if( msg == WM_SYSCOMMAND && SHORT1FROMMP( mp1 ) == SC_MINIMIZE && _wpQueryMinWindow( obj ) == MINWIN_HIDDEN ) {
         mp1 = MPFROMSHORT( SC_HIDE );
-    } else if( msg == WM_DESTROY ) {
-        *link = f->next;
-        SOMFree( f );
     }
     return( old( hwnd, msg, mp1, mp2 ) );
 }
@@ -165,8 +172,10 @@ void wrp_wps_view_frame( WPObject *obj, HWND frame )
         SOMFree( f );
         return;
     }
+    DosEnterCritSec();
     f->next = view_frames;
     view_frames = f;
+    DosExitCritSec();
 }
 
 /* ---- Pages: Help ---- */
@@ -197,19 +206,21 @@ static void page_help( WrpPageHelp *p )
 
 static MRESULT EXPENTRY page_help_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    WrpPageHelp **link = &page_helps, *p;
+    WrpPageHelp **link, *p;
     PFNWP         old;
+    DosEnterCritSec();
+    link = &page_helps;
     while( *link && ( *link )->page != hwnd ) link = &( *link )->next;
-    if( !( p = *link ) ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+    p = *link;
+    if( p && msg == WM_DESTROY ) *link = p->next;
+    DosExitCritSec();
+    if( !p ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
     old = p->old;
     if( msg == WM_COMMAND && SHORT1FROMMP( mp1 ) == WPSETTINGS_HELP ) {
         page_help( p );
         return( 0 );
     }
-    if( msg == WM_DESTROY ) {
-        *link = p->next;
-        SOMFree( p );
-    }
+    if( msg == WM_DESTROY ) SOMFree( p );
     return( old( hwnd, msg, mp1, mp2 ) );
 }
 
@@ -226,8 +237,10 @@ static void remember_help( WPObject *obj, HWND page, ULONG panel, PSZ library )
         SOMFree( p );
         return;
     }
+    DosEnterCritSec();
     p->next = page_helps;
     page_helps = p;
+    DosExitCritSec();
 }
 
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )

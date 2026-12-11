@@ -236,6 +236,15 @@ APIRET APIENTRY WrpIoSubmit(HIOQ hioq, PWRPIOREQ pReq, ULONG cReq, PULONG pcSubm
 APIRET APIENTRY WrpIoWait(HIOQ hioq, PWRPIOCOMPLETION pComp, ULONG cMax, PULONG pcGot, ULONG msTimeout);
 APIRET APIENTRY WrpIoCloseQueue(HIOQ hioq);
 
+/* A Workplace object handle for an object of class pszClass (WARPINE.36,
+ * ADR-0130 addendum): given out and recorded (the class, no saved values
+ * yet) under the user profile's lock, so no other process or thread of
+ * the login gives it out too. libwps's WPAbstract takes its handles here;
+ * the record is the caller's to complete or destroy. NO_ERROR, or
+ * ERROR_INVALID_PARAMETER for a class name that is not one, or
+ * ERROR_NOT_ENOUGH_MEMORY when no handle is free. */
+APIRET APIENTRY WrpWpsReserveHandle(PCSZ pszClass, PULONG phobj);
+
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,
  * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that

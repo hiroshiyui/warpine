@@ -80,6 +80,84 @@ fn locate<'a>(dm: &'a DriveManager, os2_path: &str) -> Result<(&'a dyn VfsBacken
     Ok((backend, rel))
 }
 
+/// The folder holding the profiles' lock files (ADR-0130 addendum):
+/// Warpine's own, so none is left beside a program's profile.
+const LOCK_FOLDER: &str = "C:\\OS2\\LOCKS";
+/// How long a writer waits for another process's lock before it writes
+/// without one (a process that hangs holding it must not stop the others).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often it tries again meanwhile.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// A profile's lock, held through an open-file-description lock on the
+/// first byte of its lock file (`set_file_locks`): released when the
+/// handle closes, also when the process dies.
+#[derive(Debug)]
+pub struct ProfileLock {
+    drive: u8,
+    handle: super::vfs::VfsFileHandle,
+}
+
+/// The lock file of the profile at `os2_path`: in [`LOCK_FOLDER`], named
+/// by an FNV-1a hash of the file's drive and lower-case path, so every
+/// process names the same one.
+fn lock_file(dm: &DriveManager, os2_path: &str) -> Option<String> {
+    let (drive, rel) = dm.resolve_path(os2_path).ok()?;
+    let id = format!("{}:{}", (b'A' + drive) as char, rel.to_ascii_lowercase());
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    Some(format!("{LOCK_FOLDER}\\{hash:016X}.LCK"))
+}
+
+/// Take the lock of the profile at OS/2 path `os2_path`, waiting for
+/// another process's for at most [`LOCK_WAIT`]; `None` when there is no
+/// lock folder yet (nothing written: `make_parent` makes it first) or the
+/// wait ran out.
+pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
+    let (drive, rel) = dm.resolve_path(&lock_file(dm, os2_path)?).ok()?;
+    let backend = dm.backend(drive).ok()?;
+    let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+    let (handle, _) = backend.open(&rel, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute::NORMAL).ok()?;
+    let first = [super::vfs::FileLockRange { offset: 0, length: 1 }];
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        if backend.set_file_locks(handle, &[], &first, false).is_ok() {
+            return Some(ProfileLock { drive, handle });
+        }
+        if std::time::Instant::now() >= deadline {
+            log::warn!("profile {os2_path}: another process holds its lock; writing without it");
+            let _ = backend.close(handle);
+            return None;
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
+/// Before a write: make the folder of the profile at `os2_path` when it
+/// is one of Warpine's own (`own`: a first write of `C:\OS2\OS2.INI`)
+/// and the lock folder, so the lock can be taken and the first writers
+/// are kept apart too.
+pub fn make_parent(dm: &DriveManager, os2_path: &str, own: bool) {
+    let make = |path: &str| {
+        if let Ok((backend, rel)) = locate(dm, path)
+            && let Some(pos) = rel.rfind('/')
+            && backend.query_path_info(&rel[..pos], 1).is_err()
+        {
+            let _ = backend.create_dir(&rel[..pos]);
+        }
+    };
+    if own { make(os2_path); }
+    if let Some(lock) = lock_file(dm, os2_path) {
+        // C:\OS2 first, then its LOCKS.
+        make(LOCK_FOLDER);
+        make(&lock);
+    }
+}
+
+/// Release `lock` (its handle closed).
+pub fn unlock(dm: &DriveManager, lock: ProfileLock) {
+    if let Ok(backend) = dm.backend(lock.drive) { let _ = backend.close(lock.handle); }
+}
+
 /// Load the profile at OS/2 path `os2_path`; a missing file is an empty
 /// profile.
 pub fn load(dm: &DriveManager, os2_path: &str) -> Result<Profile, StoreError> {

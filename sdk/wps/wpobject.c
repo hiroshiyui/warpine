@@ -684,8 +684,8 @@ SOM_Scope HOBJECT SOMLINK wpobj_wpQueryHandle( WPObject *somSelf )
 }
 
 /* ---- The awake objects with a handle ----
- * A list per process (Warpine's Workplace classes are not used from
- * several threads at once yet). */
+ * A list per process, changed and read in a critical section so the
+ * classes can be used from several threads at once. */
 
 typedef struct WrpWpAwake {
     struct WrpWpAwake *next;
@@ -695,37 +695,63 @@ typedef struct WrpWpAwake {
 
 static WrpWpAwake *awake;
 
+/* The awake object of handle `h`; the caller is in the critical section. */
+static WPObject *lookup_locked( HOBJECT h )
+{
+    WrpWpAwake *a;
+    for( a = awake; a; a = a->next ) if( a->handle == h ) return( a->obj );
+    return( 0 );
+}
+
 BOOL wrp_wps_register( HOBJECT h, WPObject *obj )
 {
     WrpWpAwake *a;
-    if( !h || wrp_wps_lookup( h ) ) return( FALSE );
+    BOOL        ok = FALSE;
+    if( !h ) return( FALSE );
     if( !( a = (WrpWpAwake *)SOMMalloc( sizeof( *a ) ) ) ) return( FALSE );
     a->handle = h;
     a->obj = obj;
-    a->next = awake;
-    awake = a;
-    return( TRUE );
+    DosEnterCritSec();
+    if( !lookup_locked( h ) ) {
+        a->next = awake;
+        awake = a;
+        ok = TRUE;
+    }
+    DosExitCritSec();
+    if( !ok ) SOMFree( a );
+    return( ok );
 }
 
 void wrp_wps_unregister( WPObject *obj )
 {
-    WrpWpAwake **link = &awake;
+    WrpWpAwake **link, *gone = 0;
+    DosEnterCritSec();
+    link = &awake;
     while( *link ) {
         if( ( *link )->obj == obj ) {
             WrpWpAwake *a = *link;
             *link = a->next;
-            SOMFree( a );
+            a->next = gone;
+            gone = a;
         } else {
             link = &( *link )->next;
         }
+    }
+    DosExitCritSec();
+    while( gone ) {
+        WrpWpAwake *next = gone->next;
+        SOMFree( gone );
+        gone = next;
     }
 }
 
 WPObject *wrp_wps_lookup( HOBJECT h )
 {
-    WrpWpAwake *a;
-    for( a = awake; a; a = a->next ) if( a->handle == h ) return( a->obj );
-    return( 0 );
+    WPObject *obj;
+    DosEnterCritSec();
+    obj = lookup_locked( h );
+    DosExitCritSec();
+    return( obj );
 }
 
 SOM_Scope void SOMLINK wpobj_somDefaultInit( WPObject *somSelf, somInitCtrl *ctrl )
@@ -1651,26 +1677,49 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemHelpSelected( WPObject *somSelf, ULONG Me
 #define HELP_INSTANCES_MAX 8
 static struct { char library[CCHMAXPATH]; HWND hwnd; } help_instances[HELP_INSTANCES_MAX];
 
+/* The help instance recorded for `library`, a slot for a new one in
+ * *slot (-1: none free); the caller is in the critical section. */
+static HWND help_recorded( HAB hab, const char *library, int *slot )
+{
+    int i;
+    *slot = -1;
+    for( i = 0; i < HELP_INSTANCES_MAX; i++ ) {
+        if( help_instances[i].hwnd && !WinIsWindow( hab, help_instances[i].hwnd ) ) help_instances[i].hwnd = NULLHANDLE;
+        if( help_instances[i].hwnd && stricmp( help_instances[i].library, library ) == 0 ) return( help_instances[i].hwnd );
+        if( !help_instances[i].hwnd && *slot < 0 ) *slot = i;
+    }
+    return( NULLHANDLE );
+}
+
 /* The help instance for `library`, made on first use; NULLHANDLE when none
- * can be made. */
+ * can be made. The table is read and changed in a critical section, the
+ * instance made outside it; one another thread made meanwhile wins. */
 static HWND help_instance( const char *library )
 {
     HAB      hab = WinQueryAnchorBlock( HWND_DESKTOP );
     HELPINIT hi;
-    int      i, slot = -1;
-    for( i = 0; i < HELP_INSTANCES_MAX; i++ ) {
-        if( help_instances[i].hwnd && !WinIsWindow( hab, help_instances[i].hwnd ) ) help_instances[i].hwnd = NULLHANDLE;
-        if( help_instances[i].hwnd && stricmp( help_instances[i].library, library ) == 0 ) return( help_instances[i].hwnd );
-        if( !help_instances[i].hwnd && slot < 0 ) slot = i;
-    }
-    if( slot < 0 || strlen( library ) >= CCHMAXPATH ) return( NULLHANDLE );
+    HWND     found, made;
+    int      slot;
+    if( strlen( library ) >= CCHMAXPATH ) return( NULLHANDLE );
+    DosEnterCritSec();
+    found = help_recorded( hab, library, &slot );
+    DosExitCritSec();
+    if( found ) return( found );
+    if( slot < 0 ) return( NULLHANDLE );
     memset( &hi, 0, sizeof( hi ) );
     hi.cb = sizeof( hi );
     hi.pszHelpWindowTitle = (PSZ)"Help";
     hi.pszHelpLibraryName = (PSZ)library;
-    help_instances[slot].hwnd = WinCreateHelpInstance( hab, &hi );
-    strcpy( help_instances[slot].library, library );
-    return( help_instances[slot].hwnd );
+    if( !( made = WinCreateHelpInstance( hab, &hi ) ) ) return( NULLHANDLE );
+    DosEnterCritSec();
+    found = help_recorded( hab, library, &slot );
+    if( !found && slot >= 0 ) {
+        help_instances[slot].hwnd = made;
+        strcpy( help_instances[slot].library, library );
+    }
+    DosExitCritSec();
+    if( found ) { WinDestroyHelpInstance( made ); return( found ); }
+    return( made );
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpDisplayHelp( WPObject *somSelf, ULONG HelpPanelId, PSZ HelpLibrary )

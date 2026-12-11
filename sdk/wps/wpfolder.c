@@ -690,17 +690,30 @@ static BOOL  sort_known;
 static void know_sort_fields( void )
 {
     PCLASSFIELDINFO head, cf;
-    ULONG           offsets[MAX_DETAILS], n, k;
+    ULONG           offsets[MAX_DETAILS], n, k, count = 0;
+    struct { PSZ title; ULONG offset; ULONG type; } found[WRP_WPS_SORT_FIELDS_MAX];
     if( sort_known ) return;
+    /* Worked out here, then published once in a critical section (several
+     * threads may ask first). */
     n = details_fields( &head, offsets, MAX_DETAILS );
-    for( k = 0, cf = head; k < n && cf && sort_count < WRP_WPS_SORT_FIELDS_MAX; k++, cf = cf->pNextFieldInfo ) {
+    for( k = 0, cf = head; k < n && cf && count < WRP_WPS_SORT_FIELDS_MAX; k++, cf = cf->pNextFieldInfo ) {
         if( !( cf->flData & SORTABLE ) || ( cf->flData & CFA_BITMAPORICON ) ) continue;
-        sort_table[sort_count].title = (PSZ)cf->pTitleData;
-        sort_table[sort_count].offset = offsets[k];
-        sort_table[sort_count].type = cf->flData & SORTABLE;
-        sort_count++;
+        found[count].title = (PSZ)cf->pTitleData;
+        found[count].offset = offsets[k];
+        found[count].type = cf->flData & SORTABLE;
+        count++;
     }
-    sort_known = TRUE;
+    DosEnterCritSec();
+    if( !sort_known ) {
+        for( k = 0; k < count; k++ ) {
+            sort_table[k].title = found[k].title;
+            sort_table[k].offset = found[k].offset;
+            sort_table[k].type = found[k].type;
+        }
+        sort_count = count;
+        sort_known = TRUE;
+    }
+    DosExitCritSec();
 }
 
 ULONG wrp_wps_sort_fields( PSZ *titles, PULONG offsets, ULONG max )

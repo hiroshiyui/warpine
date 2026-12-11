@@ -99,7 +99,9 @@ static void close_picker( HWND client )
     WinSetWindowULong( client, QW_PICK_OBJ, 0 );
     if( obj ) {
         _wpUnlockObject( obj );
+        DosEnterCritSec();
         pickers_open--;
+        DosExitCritSec();
     }
     WinDestroyWindow( WinQueryWindow( client, QW_PARENT ) );
 }
@@ -232,7 +234,9 @@ HWND wrp_wps_pick_folder( WPObject *obj, ULONG action )
     wrp_wps_tree_children( tree, rec );
     WinSendMsg( tree, CM_SETRECORDEMPHASIS, MPFROMP( rec ), MPFROM2SHORT( TRUE, CRA_SELECTED | CRA_CURSORED ) );
     _wpLockObject( obj );
+    DosEnterCritSec();
     pickers_open++;
+    DosExitCritSec();
     WinSetWindowPtr( client, QW_PICK_OBJ, obj );
     WinSetWindowULong( client, QW_PICK_ACTION, action );
     WinShowWindow( frame, TRUE );

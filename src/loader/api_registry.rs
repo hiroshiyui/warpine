@@ -992,6 +992,10 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_wait(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: WARPINE_BASE + 35, module: "WARPINE", name: "WrpIoCloseQueue", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_close_queue(a[0])) },
+    // A Workplace object handle for libwps, reserved under the user
+    // profile's cross-process lock (ADR-0130 addendum).
+    ApiEntry { ordinal: WARPINE_BASE + 36, module: "WARPINE", name: "WrpWpsReserveHandle", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_wps_reserve_handle(a[0], a[1])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

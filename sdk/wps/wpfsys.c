@@ -61,23 +61,32 @@ static int same_path( const char *a, const char *b )
     }
 }
 
+/* The awake file objects are read and changed in a critical section, so
+ * the classes can be used from several threads at once. */
 static WPFileSystem *awake_for( const char *path )
 {
-    WrpFsAwake *a;
-    for( a = awake_files; a; a = a->next ) {
+    WrpFsAwake   *a;
+    WPFileSystem *found = 0;
+    DosEnterCritSec();
+    for( a = awake_files; a && !found; a = a->next ) {
         PSZ name = WPFileSystemGetData( a->obj )->realName;
-        if( name && same_path( name, path ) ) return( a->obj );
+        if( name && same_path( name, path ) ) found = a->obj;
     }
-    return( 0 );
+    DosExitCritSec();
+    return( found );
 }
 
 static void forget( WPFileSystem *obj )
 {
-    WrpFsAwake **link = &awake_files;
+    WrpFsAwake **link, *gone = 0;
+    DosEnterCritSec();
+    link = &awake_files;
     while( *link ) {
-        if( ( *link )->obj == obj ) { WrpFsAwake *a = *link; *link = a->next; SOMFree( a ); }
+        if( ( *link )->obj == obj ) { WrpFsAwake *a = *link; *link = a->next; a->next = gone; gone = a; }
         else link = &( *link )->next;
     }
+    DosExitCritSec();
+    while( gone ) { WrpFsAwake *next = gone->next; SOMFree( gone ); gone = next; }
 }
 
 static void follow_move( const char *old_name, const char *new_ );
@@ -575,8 +584,10 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path )
         return( 0 );
     }
     a->obj = obj;
+    DosEnterCritSec();
     a->next = awake_files;
     awake_files = a;
+    DosExitCritSec();
     return( obj );
 }
 
@@ -716,10 +727,17 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
  * file handles already). */
 static void follow_move( const char *old_name, const char *new_ )
 {
-    char        old[MAX_PATH];
-    WrpFsAwake *a;
+    char           old[MAX_PATH];
+    WrpFsAwake    *a;
+    WPFileSystem **moved = 0;
+    ULONG          n_moved = 0, max = 0, i;
     strncpy( old, old_name, sizeof( old ) - 1 );
     old[sizeof( old ) - 1] = '\0';
+    /* The names change in the critical section; the records, which are
+     * PM's, are refreshed after it. */
+    DosEnterCritSec();
+    for( a = awake_files; a; a = a->next ) max++;
+    if( max ) moved = (WPFileSystem **)SOMMalloc( max * sizeof( *moved ) );
     for( a = awake_files; a; a = a->next ) {
         WPFileSystemData *d = WPFileSystemGetData( a->obj );
         if( d->realName && ( same_path( d->realName, old ) || under( d->realName, old ) ) ) {
@@ -730,10 +748,13 @@ static void follow_move( const char *old_name, const char *new_ )
             memcpy( name + n, d->realName + strlen( old ), rest + 1 );
             SOMFree( d->realName );
             d->realName = name;
-            /* Its records show the name, which moved. */
-            _wpCnrRefreshDetails( a->obj );
+            if( moved && n_moved < max ) moved[n_moved++] = a->obj;
         }
     }
+    DosExitCritSec();
+    /* Their records show the name, which moved. */
+    for( i = 0; i < n_moved; i++ ) _wpCnrRefreshDetails( moved[i] );
+    if( moved ) SOMFree( moved );
 }
 
 
@@ -899,8 +920,11 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         { CFA_DATE, "Last write date", offsetof( WrpFileDetails, date ), sizeof( CDATE ) },
         { CFA_TIME, "Last write time", offsetof( WrpFileDetails, time ), sizeof( CTIME ) },
     };
+    static int filled;
     int i;
-    for( i = 0; i < 4; i++ ) {
+    /* Filled once, in the critical section (several threads may ask). */
+    DosEnterCritSec();
+    for( i = 0; !filled && i < 4; i++ ) {
         memset( &file_fields[i], 0, sizeof( file_fields[i] ) );
         file_fields[i].cb = sizeof( CLASSFIELDINFO );
         file_fields[i].flData = cols[i].fl | CFA_HORZSEPARATOR | CFA_SEPARATOR;
@@ -910,6 +934,8 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         file_fields[i].ulLenFieldData = cols[i].len;
         file_fields[i].pNextFieldInfo = i < 3 ? &file_fields[i + 1] : NULL;
     }
+    filled = 1;
+    DosExitCritSec();
     wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[3] );
     if( pSize ) *pSize += sizeof( WrpFileDetails );
     return( n + 4 );

@@ -50,7 +50,7 @@ _Screenshots captured from commit `7468ba1f` on 2026-12-09, every image retaken 
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1149 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1150 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
 - **Control Program:** memory (with `PAG_*` page states and shared memory between a session's processes), threads, semaphores, pipes, queues, exceptions, processes (`DosExecPgm`, `WinStartApp`, `CONFIG.SYS` statements), NLS and dates past 2038 (a session clock; 64-bit `WrpTime64` calls); Warpine's own additions: UTF-8 as an opted-in process codepage (ADR-0184), asynchronous I/O through completion queues (ADR-0185) and a service manager for `.SVC` files, `RUN=` lines and packages' services (ADR-0186).
 - **Presentation Manager:** windows and messages, GPI (paths, regions, transforms, bitmaps, raster operations), the built-in controls (entry fields, MLEs, list boxes, combination boxes, spin buttons, sliders, value sets, containers, notebooks), menus with cascades, dialogs, the standard file and font dialogs, drag and drop, presentation parameters, hooks, the clipboard and DDE. Every PM program of a session shares one desktop, run by a desktop server, with Warp 4-style controls in OS/2 Warp 3's colours, KDE's Breeze icons and pointers and IBM Plex text.
 - **Text mode:** VIO, KBD and MOU, in a window on the PM desktop, full screen or in the host terminal; a built-in `CMD.EXE` with OS/2's syntax, batch files and REXX scripts (Warpine's own REXX interpreter, embeddable through `RexxStart`).
@@ -112,7 +112,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3481 unit tests and 410 integration tests (these need /dev/kvm)
+cargo test                                  # 3483 unit tests and 410 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

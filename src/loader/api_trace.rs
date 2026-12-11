@@ -568,6 +568,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             33 => "WrpIoSubmit",
             34 => "WrpIoWait",
             35 => "WrpIoCloseQueue",
+            36 => "WrpWpsReserveHandle",
             _ => "?",
         },
 

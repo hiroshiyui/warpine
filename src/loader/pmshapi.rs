@@ -51,11 +51,16 @@ pub struct ProfileTable {
     /// Workplace Shell loads), and the session's user profile is neither
     /// followed nor chosen.
     confined: bool,
+    /// The profiles whose cross-process lock this process holds, by
+    /// upper-case path, with how deep (ADR-0130 addendum): the lock is
+    /// taken once and kept until the outermost holder is done.
+    held: std::cell::RefCell<Vec<(String, Option<profile::ProfileLock>, u32)>>,
 }
 
 impl Default for ProfileTable {
     fn default() -> Self {
-        ProfileTable { open: HashMap::new(), next: FIRST_PROFILE_HANDLE, user: USER_PROFILE_PATH.into(), confined: false }
+        ProfileTable { open: HashMap::new(), next: FIRST_PROFILE_HANDLE, user: USER_PROFILE_PATH.into(), confined: false,
+                       held: Default::default() }
     }
 }
 
@@ -204,12 +209,55 @@ impl ProfileTable {
         Ok(profile::name_list(names))
     }
 
+    /// Run `f` holding the cross-process lock of the profile at `path`
+    /// (ADR-0130 addendum): every writer of the file takes it for its whole
+    /// read, change and save, so two processes never lose each other's
+    /// keys. Re-entrant in this process (the profile table's mutex keeps
+    /// its threads apart).
+    pub fn with_lock<T>(&self, dm: &DriveManager, path: &str, f: impl FnOnce() -> T) -> T {
+        let key = path.to_ascii_uppercase();
+        let nested = {
+            let mut held = self.held.borrow_mut();
+            match held.iter_mut().find(|(p, _, _)| *p == key) {
+                Some(h) => { h.2 += 1; true }
+                None => false,
+            }
+        };
+        if !nested {
+            let lock = profile::lock(dm, path);
+            self.held.borrow_mut().push((key.clone(), lock, 1));
+        }
+        let r = f();
+        let released = {
+            let mut held = self.held.borrow_mut();
+            let i = held.iter().position(|(p, _, _)| *p == key).expect("held");
+            held[i].2 -= 1;
+            (held[i].2 == 0).then(|| held.remove(i).1).flatten()
+        };
+        if let Some(lock) = released { profile::unlock(dm, lock); }
+        r
+    }
+
+    /// The user profile's path (the file `HINI_USERPROFILE` writes).
+    pub fn user_path(&self) -> &str { &self.user }
+
     /// Write (`Some` value) or delete (`None`) `key` of `app`; without a
     /// key, delete the whole application.
     pub fn write(&self, dm: &DriveManager, hini: u32, app: &[u8], key: Option<&[u8]>,
                  value: Option<&[u8]>) -> PrfResult<()>
     {
         let path = self.write_path(hini)?;
+        // Warpine's own profiles' folder is made before the lock is taken,
+        // so the first writers are kept apart too.
+        profile::make_parent(dm, &path, hini == HINI_PROFILE || hini == HINI_USERPROFILE || hini == HINI_SYSTEMPROFILE);
+        self.with_lock(dm, &path, || self.write_locked(dm, hini, &path, app, key, value))
+    }
+
+    /// `write`, its profile's lock held.
+    fn write_locked(&self, dm: &DriveManager, hini: u32, path: &str, app: &[u8], key: Option<&[u8]>,
+                    value: Option<&[u8]>) -> PrfResult<()>
+    {
+        let path = path.to_string();
         let mut p = profile::load(dm, &path).map_err(store_error)?;
         let changed = match (key, value) {
             (None, _) => p.delete_app(app),
@@ -598,6 +646,46 @@ mod tests {
             dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
         }
         (loader, tmp)
+    }
+
+    /// Two processes writing the user profile at once (two loaders on one
+    /// drive C: two drive managers, two profile tables) lose none of each
+    /// other's keys: every write holds the profile's cross-process lock
+    /// for its read, change and save (ADR-0130 addendum).
+    #[test]
+    fn concurrent_writers_of_one_profile_lose_no_keys() {
+        let (a, tmp) = loader();
+        let b = Loader::new_mock();
+        {
+            let mut dm = b.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        }
+        const N: usize = 40;
+        std::thread::scope(|s| {
+            for (l, tag) in [(&a, "A"), (&b, "B")] {
+                s.spawn(move || {
+                    for i in 0..N {
+                        let profiles = l.shared.profiles.lock_or_recover();
+                        let dm = l.shared.drive_mgr.lock_or_recover();
+                        profiles.write(&dm, HINI_USERPROFILE, b"Race", Some(format!("{tag}{i}").as_bytes()), Some(b"v")).unwrap_or_else(|e| panic!("write {tag}{i}: {e:#x}"));
+                    }
+                });
+            }
+        });
+        let profiles = a.shared.profiles.lock_or_recover();
+        let dm = a.shared.drive_mgr.lock_or_recover();
+        for tag in ["A", "B"] {
+            for i in 0..N {
+                assert!(profiles.query_value(&dm, HINI_USERPROFILE, b"Race", format!("{tag}{i}").as_bytes()).is_ok(), "{tag}{i} lost");
+            }
+        }
+        // The lock is held across nested writes of one holder.
+        let user = profiles.user_path().to_string();
+        profiles.with_lock(&dm, &user, || {
+            profiles.write(&dm, HINI_USERPROFILE, b"Race", Some(b"inner"), Some(b"1")).unwrap();
+        });
+        assert!(profiles.query_value(&dm, HINI_USERPROFILE, b"Race", b"inner").is_ok());
     }
 
     fn put(l: &Loader, at: u32, s: &[u8]) -> u32 {
