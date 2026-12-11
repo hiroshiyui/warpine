@@ -199,7 +199,9 @@ run() {
 # In a package's namespaces (ADR-0169), NVIDIA's driver finds its device
 # files owned by a root the user namespace does not map, and tries to
 # fix their modes (chmod) and load its module (nvidia-modprobe), which it
-# needs not: the devices are there and drawing goes on.
+# needs not: the devices are there (granted with a display of its own,
+# `sandbox::nvidia_display_devices`) and drawing goes on. A run passing
+# here can still draw nothing: look at pkg-local's window.
 EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe) '
 
 # A run's log and its desktop server's.

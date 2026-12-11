@@ -63,8 +63,25 @@ pub const PACKAGE_DEVICES: &[&str] = &["/dev/kvm", "/dev/null", "/dev/zero", "/d
 /// servers' clients use.
 const SOUND_DEVICES: &[&str] = &["/dev/snd", "/dev/shm"];
 /// For a display of its own (`WARPINE_DESKTOP=local`): the GPU and shared
-/// memory.
+/// memory; NVIDIA's own driver's device files are added by
+/// [`nvidia_display_devices`].
 const DISPLAY_DEVICES: &[&str] = &["/dev/dri", "/dev/shm"];
+
+/// NVIDIA's own driver draws through device files of its own beside
+/// `/dev/dri`: its control file, its mode-setting file and one per GPU
+/// (`nvidia0` …). Without them its GL fails inside a package's namespaces
+/// and the window stays blank (found by `ci/check_desktop.sh`'s
+/// `pkg-local`, 2026-12-11). Its compute files (`nvidia-uvm*`) are left
+/// out: drawing does not use them.
+fn nvidia_display_devices(names: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = names.into_iter()
+        .filter(|n| n == "nvidiactl" || n == "nvidia-modeset"
+            || n.strip_prefix("nvidia").is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())))
+        .map(|n| Path::new("/dev").join(n))
+        .collect();
+    found.sort_unstable();
+    found
+}
 /// Library directories, from which the dynamic loader maps and runs code
 /// (the interpreter of Warpine's own binary when it starts its children).
 const LIBRARIES: &[&str] = &["/lib", "/lib32", "/lib64", "/libx32", "/usr/lib", "/usr/lib32", "/usr/lib64",
@@ -201,6 +218,11 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
         more.sort_unstable();
         more.dedup();
         p.read_write.extend(more.into_iter().map(PathBuf::from));
+        if display {
+            let names = std::fs::read_dir("/dev").into_iter().flatten().flatten()
+                .filter_map(|e| e.file_name().into_string().ok());
+            p.read_write.extend(nvidia_display_devices(names));
+        }
     } else {
         p.read_write.push(PathBuf::from("/dev"));
     }
@@ -462,6 +484,16 @@ mod tests {
         let other = policy(&[], Some(Program::Exe(Path::new("/x/p.exe"))), &no_sound);
         assert!(other.read_write.contains(&PathBuf::from("/dev")) && other.read.contains(&PathBuf::from("/run")));
         assert!(other.read.contains(&PathBuf::from("/home/u/.config/pulse")) && other.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
+    }
+
+    #[test]
+    fn a_display_of_its_own_gets_nvidia_s_drawing_devices_only() {
+        let names = ["nvidiactl", "nvidia-modeset", "nvidia0", "nvidia1", "nvidia-uvm", "nvidia-uvm-tools",
+                     "nvidia", "nvidiax", "null", "dri"].map(String::from);
+        let got = nvidia_display_devices(names);
+        let want: Vec<PathBuf> = ["/dev/nvidia-modeset", "/dev/nvidia0", "/dev/nvidia1", "/dev/nvidiactl"]
+            .iter().map(PathBuf::from).collect();
+        assert_eq!(got, want);
     }
 
     /// The test aids' files open their directories, but never the root
