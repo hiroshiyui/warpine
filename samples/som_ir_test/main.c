@@ -68,6 +68,25 @@ static void write_modules( const char *path, const unsigned long (*mods)[3], uns
     fclose( f );
 }
 
+/* A file's bytes, read back (at most cap). */
+static unsigned long read_all( const char *path, unsigned char *buf, unsigned long cap )
+{
+    unsigned long n = 0;
+    FILE *f = fopen( path, "rb" );
+    if( f == NULL ) return( 0 );
+    n = (unsigned long)fread( buf, 1, cap, f );
+    fclose( f );
+    return( n );
+}
+
+static void write_bytes( const char *path, const unsigned char *buf, unsigned long len )
+{
+    FILE *f = fopen( path, "wb" );
+    if( f == NULL ) return;
+    fwrite( buf, 1, len, f );
+    fclose( f );
+}
+
 /* Code review 2026-12-04: malformed files whose modules contain each
  * other (C:\LOOP.IR) or themselves (C:\SELF.IR) made lookup_name recurse
  * without end. CONFIG.SYS lists both; the program writes them first. */
@@ -83,6 +102,21 @@ static int loops_mode( void )
     _IDL_SEQUENCE_Contained seq;
     write_modules( "C:\\LOOP.IR", loop, 2, loop_strings, sizeof( loop_strings ) );
     write_modules( "C:\\SELF.IR", self, 1, self_strings, sizeof( self_strings ) );
+    /* Stored data is untrusted input (ADR-0191 rule 9): a well-formed
+     * file of module C cut short, and one of module D whose record count
+     * runs past its end. */
+    {
+        static const char c_strings[] = "\0C\0::C", d_strings[] = "\0D\0::D";
+        static const unsigned long one[1][3] = { { 1, 3, 0 } };
+        unsigned char buf[256];
+        unsigned long len;
+        write_modules( "C:\\CUT.IR", one, 1, c_strings, sizeof( c_strings ) );
+        len = read_all( "C:\\CUT.IR", buf, sizeof( buf ) );
+        if( len > 3 ) write_bytes( "C:\\CUT.IR", buf, len - 3 );
+        write_modules( "C:\\JUNK.IR", one, 1, d_strings, sizeof( d_strings ) );
+        len = read_all( "C:\\JUNK.IR", buf, sizeof( buf ) );
+        if( len > 16 ) { buf[12] = buf[13] = buf[14] = 0xFF; buf[15] = 0x7F; write_bytes( "C:\\JUNK.IR", buf, len ); }
+    }
     repo = RepositoryNew();
     a = (SOMObject *)Repository_lookup_id( repo, ev, "::A" );
     check( is_named( a, "ModuleDef", "A", ev ), "loops: module A of a file whose modules hold each other" );
@@ -96,6 +130,8 @@ static int loops_mode( void )
         SOMObject_somFree( a );
     }
     check( Repository_lookup_id( repo, ev, "::S" ) == NULL, "loops: a file with a module holding itself refused" );
+    check( Repository_lookup_id( repo, ev, "::C" ) == NULL, "loops: a file cut short refused" );
+    check( Repository_lookup_id( repo, ev, "::D" ) == NULL, "loops: a file whose record count runs past its end refused" );
     printf( "som_ir_test: loops done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );
 }

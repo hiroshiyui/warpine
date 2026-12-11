@@ -742,6 +742,66 @@ static void same_file_checks( void )
     check( "wpclsQueryObjectFromPath: one file, one object, asked by two threads at once", same == 20 );
 }
 
+/* Stored data is untrusted input (ADR-0191 rule 9): broken object
+ * records in the user profile and broken state and type EAs on a file are
+ * refused or ignored, never followed. The record's head as libwps writes
+ * it (wpsint.h, Warpine's own format), and its EA writer. */
+#define RECORD_MAGIC   0x4F505757UL
+#define RECORD_VERSION 1UL
+BOOL wrp_wps_write_ea( PSZ path, const char *name, const void *value, ULONG len );
+
+static BOOL stored_record( HOBJECT h, const void *rec, ULONG len )
+{
+    char key[9];
+    sprintf( key, "%08lX", (unsigned long)h );
+    return( PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Objects", key, (PVOID)rec, len ) );
+}
+
+static void corrupt_checks( void )
+{
+    static const HOBJECT base = 0x0002FF00UL;
+    unsigned char rec[64];
+    ULONG         head[3], words[2];
+    int           refused = 0, i;
+    WPObject     *obj;
+    char          key[9];
+    /* 1: too short; 2: a name longer than the record; 3: a class that is
+     * none; 4: a known class whose saved part claims three entries and has
+     * none; 5: a wrong version. */
+    stored_record( base + 1, "\1\2\3\4\5", 5 );
+    head[0] = RECORD_MAGIC; head[1] = RECORD_VERSION; head[2] = 200;
+    memcpy( rec, head, 12 ); memcpy( rec + 12, "Card", 4 );
+    stored_record( base + 2, rec, 16 );
+    head[2] = 11;
+    memcpy( rec, head, 12 ); memcpy( rec + 12, "NoSuchClass", 11 ); memset( rec + 23, 0, 4 );
+    stored_record( base + 3, rec, 27 );
+    head[2] = 4;
+    words[0] = 3; words[1] = 0x7FFFFFFF;
+    memcpy( rec, head, 12 ); memcpy( rec + 12, "Card", 4 ); memcpy( rec + 16, words, 8 );
+    stored_record( base + 4, rec, 24 );
+    head[1] = 99;
+    memcpy( rec, head, 12 ); memcpy( rec + 12, "Card", 4 ); memset( rec + 16, 0, 4 );
+    stored_record( base + 5, rec, 20 );
+    for( i = 1; i <= 5; i++ ) {
+        obj = _wpclsQueryObject( _WPObject, base + i );
+        if( !obj ) refused++;
+        else _wpUnlockObject( obj );
+        sprintf( key, "%08lX", (unsigned long)( base + i ) );
+        PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Objects", key, NULL, 0 );
+    }
+    check( "wpclsQueryObject: five broken records refused", refused == 5 );
+    /* A file whose state EA is junk and whose .TYPE is cut short: a plain
+     * data file, its type read as far as it holds. */
+    make_file( "WPSJUNK.TXT", "junk" );
+    wrp_wps_write_ea( "WPSJUNK.TXT", "WARPINE.WPSTATE", "\x57\x57\x50\x4F\1\0\0\0\xFF\xFF\xFF\x7F", 12 );
+    wrp_wps_write_ea( "WPSJUNK.TXT", ".TYPE", "\xDF\xFF\0\0\x09\0", 6 );
+    obj = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSJUNK.TXT" );
+    check( "wpclsQueryObjectFromPath: junk state and type EAs give a plain data file",
+           obj && _somIsA( obj, _WPDataFile ) && strlen( _wpQueryType( (WPFileSystem *)obj ) ) < 256 );
+    if( obj ) { _wpUnlockObject( obj ); _wpDelete( obj, 0 ); }
+    else DosDelete( "WPSJUNK.TXT" );
+}
+
 /* A program's own DosMove: the file handles follow the file, and a
  * directory's the files in it (the host keeps the map). */
 static void dos_move_checks( void )
@@ -2466,6 +2526,7 @@ int main( int argc, char **argv )
     copy_move_checks();
     location_checks();
     same_file_checks();
+    corrupt_checks();
     drag_checks();
     dos_move_checks();
     picker_checks();

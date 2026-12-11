@@ -5822,7 +5822,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 350/350"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 352/352"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -6336,8 +6336,9 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
         assert!(!text.contains("FAIL") && text.contains("som_ir_dyn: done 5/5"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // Malformed files (the program writes them): modules holding each
-        // other, or themselves (code review 2026-12-04).
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\LOOP.IR;C:\\SELF.IR\r\n").unwrap();
+        // other, or themselves (code review 2026-12-04); a file cut short
+        // and one whose record count runs past its end (ADR-0191).
+        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\LOOP.IR;C:\\SELF.IR;C:\\CUT.IR;C:\\JUNK.IR\r\n").unwrap();
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe")).arg("loops")
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
@@ -6348,7 +6349,7 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 4/4"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 6/6"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }
