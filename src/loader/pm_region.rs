@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(gpi(&l, DESTROY, &[hps, r]), 0);
         assert_eq!(last_error(&l), PMERR_REGION_IS_CLIP_REGION);
         // Another PS cannot select it.
-        let hps2 = l.shared.window_mgr.lock().unwrap().create_ps(hwnd);
+        let hps2 = crate::loader::MutexExt::lock_or_recover(&l.shared.window_mgr).create_ps(hwnd);
         assert_eq!(gpi(&l, SET_CLIP, &[hps2, r, OUT]), RGN_ERROR);
         assert_eq!(last_error(&l), PMERR_HRGN_BUSY);
         assert_eq!(l.guest_read::<u32>(OUT), Some(HRGN_ERROR));

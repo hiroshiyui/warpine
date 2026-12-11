@@ -39,7 +39,7 @@ Release builds also wrapped integer overflow silently, while debug builds panick
 4. **Handles do not alias soon.** Window handles are handed out in sequence within a slot's range (`following_hwnd`), so a freed handle comes back only after the whole range, about a million windows, has gone by. By then, under rule 3, nothing in the window manager names it; a handle a program kept that long may reach the newer window, as on OS/2.
 5. **Invariants are checked.**
    - `WindowManager::check_invariants` covers the tree, the Z-order, focus, capture, owners, presentation spaces and the queues' caps.
-   - It runs after each PMWIN / PMGPI call in debug builds, and is fuzzed by sequences of window operations (`pm_window_ops`).
+   - It runs after each PMWIN / PMGPI call in debug builds, and against seeded random sequences of window operations (`random_window_operations_keep_the_invariants`). Region rasterisation and the desktop server's model are fuzzed (`gpi_region`, `desktop_model`).
    - Lock order is checked in debug builds by `OrderedMutex`, which keeps the levels of `loader/mod.rs`'s list.
 6. **Every failing PM call sets its error**, from the PM Reference's list for that call, through `pm_error.rs`'s helpers.
 7. **SOM dispatch refuses dead objects.**

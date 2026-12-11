@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Debug builds check the window manager** (ADR-0191): its invariants (the window tree, the Z-order, every handle it keeps naming a live window) after every PMWIN / PMGPI call, and the lock order of the window manager and the pointers, so a second lock on the same thread or a desktop call under the window manager panics at once, naming both, instead of deadlocking; 200 seeded random sequences of window operations run against the invariants. New fuzz targets: `gpi_region` (region rasterisation and set operations against a pel-by-pel oracle) and `desktop_model` (the desktop server's stacking under hostile updates).
 - **Release builds check integer overflow** (ADR-0191), as debug builds always did, so the same guest input never behaves two ways; `samples/pm_bench` shows no cost beyond its noise. ADR-0191 sets the soundness rules the PM and SOM / Workplace Shell hardening follows.
 
 ### Fixed

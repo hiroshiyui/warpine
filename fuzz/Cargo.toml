@@ -232,3 +232,15 @@ name = "hostbus_message"
 path = "fuzz_targets/hostbus_message.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "desktop_model"
+path = "fuzz_targets/desktop_model.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "gpi_region"
+path = "fuzz_targets/gpi_region.rs"
+test = false
+doc = false

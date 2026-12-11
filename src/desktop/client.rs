@@ -436,6 +436,8 @@ impl DesktopLink {
     /// could not be sent. `wake` is called when the answer arrives or the
     /// link is lost.
     pub fn begin_call(&self, hwnd: u32, call: WinCall, wake: Option<CallWaker>) -> Option<u32> {
+        debug_assert!(!crate::loader::mutex_ext::holds_level(crate::loader::LOCK_LEVEL_WINDOW_MGR),
+                      "a desktop call under the window manager's lock (ADR-0191)");
         if self.confined.load(Ordering::Acquire) && !call_allowed_when_confined(&call) { return None; }
         let id = {
             let mut c = self.calls.0.lock_or_recover();
@@ -460,6 +462,8 @@ impl DesktopLink {
 
     /// [`Self::poll_call`] after waiting at most `timeout` for the answer.
     pub fn wait_call(&self, id: u32, timeout: Duration) -> CallState {
+        debug_assert!(!crate::loader::mutex_ext::holds_level(crate::loader::LOCK_LEVEL_WINDOW_MGR),
+                      "a wait for the desktop under the window manager's lock (ADR-0191)");
         let (lock, cond) = &*self.calls;
         let mut c = lock.lock_or_recover();
         let state = self.call_state(&mut c, id);

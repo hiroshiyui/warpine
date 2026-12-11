@@ -456,6 +456,12 @@ pub(crate) enum ApiResult {
     },
 }
 
+/// Level of `SharedState::pointers` in the lock order (after level 4's
+/// `sem_mgr`, before `window_mgr`).
+pub const LOCK_LEVEL_POINTERS: u8 = 45;
+/// Level of `SharedState::window_mgr` in the lock order (level 5).
+pub const LOCK_LEVEL_WINDOW_MGR: u8 = 50;
+
 /// Shared state for all vCPU threads, the GUI event loop, and timer threads.
 ///
 /// # Lock ordering (acquire in this order to prevent deadlocks)
@@ -479,6 +485,12 @@ pub(crate) enum ApiResult {
 ///   waiters block on `SemSignal` holding nothing else.
 /// - `pipe_sems` is taken alone (no other `SharedState` lock held or taken
 ///   inside it); its watcher threads lock `sem_mgr` only after releasing it.
+/// - `pointers` is taken before `window_mgr`, and the desktop link is never
+///   called holding `window_mgr`.
+///
+/// `pointers` and `window_mgr` are [`mutex_ext::Ordered`]: debug builds
+/// check their order, a second `window_mgr` on the same thread, and a
+/// desktop-link call under it (ADR-0191 rule 5).
 pub struct SharedState {
     pub mem_mgr: Mutex<MemoryManager>,
     pub handle_mgr: Mutex<HandleManager>,
@@ -501,11 +513,11 @@ pub struct SharedState {
     pub process_mgr: Mutex<ProcessManager>,
     pub sem_mgr: Mutex<SemaphoreManager>,
     pub queue_mgr: Mutex<QueueManager>,
-    pub window_mgr: Mutex<WindowManager>,
+    pub window_mgr: mutex_ext::Ordered<WindowManager>,
     /// Last PM error (`WinGetLastError`) of every thread.
     pub pm_errors: pm_error::PmErrorStore,
     /// PM pointers and the one shown (taken before `window_mgr`).
-    pub pointers: Mutex<pm_pointer::PointerManager>,
+    pub pointers: mutex_ext::Ordered<pm_pointer::PointerManager>,
     /// Pointer input for a drag, from the GUI thread to `DrgDrag`
     /// (`pm_drag.rs`; its lock is taken alone).
     pub drag_channel: pm_drag::DragChannel,
@@ -777,10 +789,10 @@ impl Loader {
             process_mgr: Mutex::new(process_mgr),
             sem_mgr: Mutex::new(sem_mgr),
             queue_mgr: Mutex::new(queue_mgr),
-            window_mgr: Mutex::new(window_mgr),
+            window_mgr: mutex_ext::Ordered::new(window_mgr, LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
             pm_errors: Default::default(),
             profiles: Mutex::new(profiles),
-            pointers: Default::default(),
+            pointers: mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
             drive_mgr: Mutex::new(drive_mgr),
             console_mgr: Mutex::new(console_mgr),
             mmpm_mgr: Mutex::new(mmpm::MmpmManager::new()),
@@ -926,10 +938,10 @@ impl Loader {
             process_mgr:  Mutex::new(ProcessManager::new()),
             sem_mgr:      Mutex::new(SemaphoreManager::new()),
             queue_mgr:    Mutex::new(QueueManager::new()),
-            window_mgr:   Mutex::new(WindowManager::new()),
+            window_mgr:   mutex_ext::Ordered::new(WindowManager::new(), LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
             pm_errors:    Default::default(),
             profiles:     Default::default(),
-            pointers:     Default::default(),
+            pointers:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
             // Never the user's own drive C (`$XDG_DATA_HOME/warpine/drive_c`):
             // a test drive under the build directory, shared by the tests.
             drive_mgr:    Mutex::new(DriveManager::with_drive_c(

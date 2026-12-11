@@ -2485,6 +2485,78 @@ impl WindowManager {
         self.owner_drawing.retain(|h| !gone(h));
     }
 
+    /// Whether `h` may be named by the window manager's state: none (0),
+    /// a pseudo-handle (the desktop and object windows up to
+    /// `HWND_THREADCAPTURE`), another program's window, or one of this
+    /// program's that exists.
+    fn names_a_live_window(&self, h: u32) -> bool {
+        h <= super::constants::HWND_THREADCAPTURE || self.is_foreign(h) || self.windows.contains_key(&h)
+    }
+
+    /// The window manager's invariants (ADR-0191 rule 5), checked after
+    /// each PMWIN / PMGPI call in debug builds and by the randomized
+    /// window-operation test: the window tree's links agree both ways and
+    /// have no cycle; the Z-order holds frames that exist, each once, the
+    /// desktop frame at the bottom; every handle the state keeps (focus,
+    /// capture, owners, a frame's client, a presentation space's window,
+    /// timers) names a live window. The first broken one is described.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        for (&h, w) in &self.windows {
+            let parent_ok = match self.windows.get(&w.parent) {
+                Some(p) => p.children.contains(&h),
+                None => self.names_a_live_window(w.parent),
+            };
+            if !parent_ok { return Err(format!("window {h:#x}: parent {:#x} does not list it", w.parent)); }
+            let mut seen = HashSet::new();
+            for &c in &w.children {
+                if !seen.insert(c) { return Err(format!("window {h:#x}: child {c:#x} listed twice")); }
+                match self.windows.get(&c) {
+                    Some(cw) if cw.parent == h => {}
+                    _ => return Err(format!("window {h:#x}: child {c:#x} is gone or has another parent")),
+                }
+            }
+            // Up the parents: at most every window once.
+            let mut up = w.parent;
+            for _ in 0..=self.windows.len() {
+                match self.windows.get(&up) {
+                    Some(_) if up == h => return Err(format!("window {h:#x} is its own ancestor")),
+                    Some(p) => up = p.parent,
+                    None => break,
+                }
+            }
+            if self.windows.contains_key(&up) { return Err(format!("window {h:#x}: its parents form a cycle")); }
+            for (what, o) in [("owner", w.owner), ("modal owner", w.modal_owner)] {
+                if !self.names_a_live_window(o) { return Err(format!("window {h:#x}: {what} {o:#x} is gone")); }
+            }
+        }
+        let mut seen = HashSet::new();
+        for &h in &self.z_order {
+            if !seen.insert(h) { return Err(format!("Z-order: {h:#x} twice")); }
+            if !self.windows.contains_key(&h) { return Err(format!("Z-order: {h:#x} is gone")); }
+        }
+        if self.desktop_frame != 0 && self.z_order.contains(&self.desktop_frame) && self.z_order.first() != Some(&self.desktop_frame) {
+            return Err(format!("the desktop frame {:#x} is not at the bottom", self.desktop_frame));
+        }
+        for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture_hwnd),
+                          ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
+                          ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
+                          ("desktop frame", self.desktop_frame)] {
+            if !self.names_a_live_window(h) { return Err(format!("{what} {h:#x} is gone")); }
+        }
+        for (&f, &c) in &self.frame_to_client {
+            if !self.windows.contains_key(&f) || !self.windows.contains_key(&c) {
+                return Err(format!("frame {f:#x} → client {c:#x}: one is gone"));
+            }
+        }
+        for ps in self.ps_map.values() {
+            if !self.names_a_live_window(ps.hwnd) { return Err(format!("presentation space {:#x}: window {:#x} is gone", ps.hps, ps.hwnd)); }
+        }
+        for &(h, id) in self.timers.keys() {
+            if !self.names_a_live_window(h) { return Err(format!("timer {id} of window {h:#x}, which is gone")); }
+        }
+        Ok(())
+    }
+
     /// Start the modal loop of `dialog`: its owner's frame is disabled while
     /// it runs (if it was enabled), and `destroy` says whether the dialog
     /// goes away when the loop ends.
@@ -2846,6 +2918,44 @@ mod tests {
         assert_eq!(wm.query_window(first, QW_TOP), 0, "no children");
         assert_eq!(wm.query_window(middle, 99), 0, "unknown code");
         assert_eq!(wm.query_window(0xDEAD, QW_PARENT), 0, "unknown window");
+    }
+
+    /// Random sequences of window operations (create, destroy, re-parent,
+    /// owners, Z-order, focus, capture, clipboard, frames' clients) keep
+    /// the window manager's invariants after every step (ADR-0191 rule 5).
+    /// A fixed generator, so a failure repeats with its seed.
+    #[test]
+    fn random_window_operations_keep_the_invariants() {
+        for seed in 1..=200u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move |n: usize| -> usize {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x % n.max(1) as u64) as usize
+            };
+            let mut wm = WindowManager::new();
+            for step in 0..300 {
+                let live: Vec<u32> = wm.windows.keys().copied().collect();
+                let any = |i: usize| live.get(i).copied().unwrap_or(HWND_DESKTOP);
+                let (a, b) = (any(next(live.len() + 1)), any(next(live.len() + 1)));
+                let op = next(10);
+                match op {
+                    0 | 1 => { let _ = wm.create_window("App".into(), if next(4) == 0 { HWND_DESKTOP } else { a }, 0); }
+                    2 => { let _ = wm.destroy_window(a); }
+                    3 => { let _ = wm.set_parent(a, b); }
+                    4 => if let Some(w) = wm.get_window_mut(a) { w.owner = b; },
+                    5 => if wm.is_window(a) && wm.get_window(a).is_some_and(|w| w.parent == HWND_DESKTOP) { wm.z_push_top(a); },
+                    6 => if wm.is_window(a) { (wm.focus_hwnd, wm.focused_hwnd) = (a, if wm.is_window(b) { b } else { 0 }); },
+                    7 => if wm.is_window(a) { (wm.capture_hwnd, wm.pressed_control) = (a, a); },
+                    8 => if wm.is_window(a) { (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (a, a, a); },
+                    _ => if wm.is_window(a) && wm.is_window(b) && a != b { wm.frame_to_client.insert(a, b); },
+                }
+                if let Err(e) = wm.check_invariants() {
+                    panic!("seed {seed}, step {step}, operation {op} on {a:#x} / {b:#x}: {e}");
+                }
+            }
+        }
     }
 
     #[test]

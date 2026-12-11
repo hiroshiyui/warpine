@@ -1233,7 +1233,7 @@ pub(super) mod tests {
     }
 
     impl Dlg {
-        fn wm(&self) -> std::sync::MutexGuard<'_, WindowManager> { self.loader.shared.window_mgr.lock_or_recover() }
+        fn wm(&self) -> crate::loader::mutex_ext::OrderedGuard<'_, WindowManager> { self.loader.shared.window_mgr.lock_or_recover() }
         fn focus(&self) -> u32 { self.wm().focus_hwnd }
         fn take_messages(&self) -> Vec<OS2Message> {
             let mq = self.wm().get_mq(self.hmq).unwrap();

@@ -164,7 +164,9 @@ impl super::Loader {
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
-        self.pmgpi_with(vcpu_id, ordinal, &read_stack)
+        let result = self.pmgpi_with(vcpu_id, ordinal, &read_stack);
+        self.check_window_invariants("PMGPI", ordinal);
+        result
     }
 
     /// PMGPI call `ordinal` with its arguments read by `read_stack(offset)`

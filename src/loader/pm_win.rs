@@ -105,7 +105,17 @@ impl super::Loader {
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
-        self.pmwin_with(vcpu_id, ordinal, &read_stack)
+        let result = self.pmwin_with(vcpu_id, ordinal, &read_stack);
+        self.check_window_invariants("PMWIN", ordinal);
+        result
+    }
+
+    /// In debug builds, the window manager's invariants after a call
+    /// (ADR-0191 rule 5): a broken one panics, naming the call.
+    pub(crate) fn check_window_invariants(&self, module: &str, ordinal: u32) {
+        if cfg!(debug_assertions) && let Err(e) = self.shared.window_mgr.lock_or_recover().check_invariants() {
+            panic!("{module}.{ordinal} left the window manager inconsistent: {e}");
+        }
     }
 
     /// PMWIN call `ordinal` with its arguments read by `read_stack(offset)`
