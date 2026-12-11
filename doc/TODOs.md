@@ -271,7 +271,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] The Rust crates' VIO / KBD modules for WE (`cfg(target_arch = "x86")` today: Rust has no `stdcall` on x86-64, so they need declarations in WE's reversed order, as `os2/sub.h` has).
   - [ ] PM for WE past stage 1 (ADR-0188): `MPARAM` / `MRESULT` past 32 bits (`OS2Message` and the desktop protocol at 64 bits); the structures messages point to that Warpine builds as 32-bit words (`CREATESTRUCT`, control notifications, owner-drawing blocks with pointers, containers' records); the PM calls whose structures hold pointers (`CLASSINFO`, `FRAMECDATA`, `MENUITEM`, `WNDPARAMS`, `SWCNTRL`, `HELPINIT`, `FILEDLG` / `FONTDLG`, `DRAGINFO`, `DEVOPENSTRUC` …, NULL only); hooks and other callback types; the Rust crates' PM.
   - [ ] Memory above 4 GB: built through a window onto a 2 GB pool below 4 GB (ADR-0187, `DosAllocMem(OBJ_ANY)`); left: guest-physical memory past 4 GB, a larger pool or memory past the window (`u64` guest-physical addresses in the host), and `--gdb` reading memory above 4 GB.
-  - [ ] SOM's 64-bit binary interface, and with it the bus calls' 64-bit `any` values (`bus_api.rs`'s C layouts at pointer width).
+  - [ ] SOM's 64-bit binary interface (ADR-0189, proposed: the 32-bit structures carried to LP64, `som.rs` / `som_dispatch.rs` / `som_typecode.rs` taking the width, `somApply`'s System V `va_list`, the SDK's headers and `somidl`, `c_som_test` / `som_idl_test` with `--we`), and with it the bus calls' 64-bit `any` values (`bus_api.rs`'s C layouts at pointer width).
 
 ## Development toolchain
 
