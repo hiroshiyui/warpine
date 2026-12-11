@@ -441,11 +441,17 @@ pub const WARPINE_FOLDER: &str = "C:\\WARPINE";
 
 /// The folders a package's guest may not change, for
 /// `inherit::protect_from_guest`: `C:\OS2` and `C:\WARPINE`, but for its
-/// own data folder; other packages' data folders not even read.
+/// own data folder; other packages' data folders not even read, nor the
+/// profiles' lock files (code review 2026-12-12: a package holding one
+/// made every profile writer of the session wait).
 pub fn kept_from_package(id: &str) -> String {
     use super::inherit::{GUEST_HIDDEN_MARK, GUEST_WRITABLE_MARK};
-    format!("{SYSTEM_FOLDER};{WARPINE_FOLDER};{GUEST_HIDDEN_MARK}C:\\{DATA_FOLDER};{GUEST_WRITABLE_MARK}C:\\{DATA_FOLDER}\\{id}")
+    format!("{SYSTEM_FOLDER};{GUEST_HIDDEN_MARK}{SYSTEM_FOLDER}\\{LOCK_FOLDER_NAME};{WARPINE_FOLDER};\
+             {GUEST_HIDDEN_MARK}C:\\{DATA_FOLDER};{GUEST_WRITABLE_MARK}C:\\{DATA_FOLDER}\\{id}")
 }
+
+/// The profiles' lock folder in [`SYSTEM_FOLDER`] (`profile::lock`).
+pub const LOCK_FOLDER_NAME: &str = "LOCKS";
 
 /// What package `id` may do with file `path` that the Workplace Shell is
 /// asked to open for it (ADR-0167 step 3, `WrpBusQueryCallerAccess`):

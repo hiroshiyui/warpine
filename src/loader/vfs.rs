@@ -1103,8 +1103,9 @@ impl DriveManager {
     }
 
     /// `resolve_path` without the folders hidden from the guest: for
-    /// Warpine's own set-up of them.
-    fn resolve_path_unchecked(&self, os2_path: &str) -> VfsResult<(u8, String)> {
+    /// Warpine's own set-up of them, and its own files there (the
+    /// profiles' lock files, `profile::lock`).
+    pub(crate) fn resolve_path_unchecked(&self, os2_path: &str) -> VfsResult<(u8, String)> {
         // Reject UNC paths (\\server\share)
         if os2_path.starts_with("\\\\") || os2_path.starts_with("//") {
             return Err(Os2Error::PATH_NOT_FOUND);

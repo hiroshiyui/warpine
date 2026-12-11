@@ -113,7 +113,9 @@ fn lock_file(dm: &DriveManager, os2_path: &str) -> Option<String> {
 /// lock folder yet (nothing written: `make_parent` makes it first) or the
 /// wait ran out.
 pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
-    let (drive, rel) = dm.resolve_path(&lock_file(dm, os2_path)?).ok()?;
+    // Warpine's own file, in a folder a package's guest may not reach
+    // (`vfs_package::kept_from_package`): resolved past that.
+    let (drive, rel) = dm.resolve_path_unchecked(&lock_file(dm, os2_path)?).ok()?;
     let backend = dm.backend(drive).ok()?;
     let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
     let deadline = std::time::Instant::now() + LOCK_WAIT;
@@ -217,6 +219,29 @@ mod tests {
                                              read_only: false });
         dm.mount(2, Box::new(HostDirBackend::new(dir.to_path_buf()).unwrap()));
         dm
+    }
+
+    /// Code review 2026-12-12: a package's guest cannot reach the lock
+    /// files (it could hold one and stall every writer of the session),
+    /// while Warpine's own lock taking there still works.
+    #[test]
+    fn a_package_cannot_reach_the_lock_files_but_warpine_still_locks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut dm = drive(tmp.path());
+        save(&dm, "C:\\OS2\\OS2.INI", &sample(), true).unwrap();
+        std::fs::create_dir_all(tmp.path().join("OS2/LOCKS")).unwrap();
+        let lock_path = lock_file(&dm, "C:\\OS2\\OS2.INI").unwrap();
+        assert_eq!(lock_path.rsplit_once('\\').unwrap().0,
+                   format!("{}\\{}", super::super::vfs_package::SYSTEM_FOLDER, super::super::vfs_package::LOCK_FOLDER_NAME));
+        // The folders a package's guest is kept out of (applied directly:
+        // `inherit::protect_from_guest` also sets the process's own).
+        for hidden in crate::loader::vfs_package::kept_from_package("org.x").split(';')
+            .filter_map(|f| f.strip_prefix(crate::loader::inherit::GUEST_HIDDEN_MARK)) {
+            dm.hide_from_guest(hidden).unwrap();
+        }
+        assert!(dm.resolve_path(&lock_path).is_err(), "the guest is kept from it");
+        let held = lock(&dm, "C:\\OS2\\OS2.INI").expect("Warpine still takes the lock");
+        unlock(&dm, held);
     }
 
     #[test]

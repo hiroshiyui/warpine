@@ -72,6 +72,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Signals** (ADR-0035, 0093)
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Profiles**
+  - [ ] `profile::lock` waits for another process's lock (up to 5 s) holding the `drive_mgr` guard its callers pass, so the waiting process's file I/O stops meanwhile (code review 2026-12-12; ADR-0168 wants the table lock released first). Packages can no longer hold one (`C:\OS2\LOCKS` hidden from them), so only Warpine's own writers contend.
   - [ ] 🚧 Binary OS/2 INI files.
   - [ ] The 1.x program-list calls are stubs (an empty list: 🚧 no public description of the list). Now that `WPProgram` objects exist (stored in the user profile, ADR-0129 addendum), the calls could become a layer over them (needs the profile's records read on the host side).
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
