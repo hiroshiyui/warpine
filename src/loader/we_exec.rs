@@ -151,6 +151,11 @@ enum Member {
     /// A 64-bit value carried as 32 bits (an `MPARAM`, ADR-0188): it must
     /// fit, and comes back zero-extended.
     Value64 { at64: u32, at32: u32 },
+    /// A 64-bit value the call only writes (a window procedure
+    /// `WinQueryClassInfo` gives, the `MPARAM`s `WinGetMsg` fills): not
+    /// read, so whatever the program left there is never refused; it
+    /// comes back zero-extended.
+    Out64 { at64: u32, at32: u32 },
 }
 
 impl Member {
@@ -161,7 +166,7 @@ impl Member {
             Member::Bytes { at64, at32, len } => (at64, at32, len, len),
             Member::Length { at64, at32 } => (at64, at32, 4, 4),
             Member::Length16 { at64, at32 } => (at64, at32, 2, 2),
-            Member::Value64 { at64, at32 } => (at64, at32, 8, 4),
+            Member::Value64 { at64, at32 } | Member::Out64 { at64, at32 } => (at64, at32, 8, 4),
         }
     }
 }
@@ -249,11 +254,26 @@ static QMSG: Layout = Layout { size64: 40, size32: 32, members: &[
     Member::Bytes { at64: 24, at32: 16, len: 16 },
 ] };
 
+/// `QMSG` as `WinGetMsg` and `WinPeekMsg` fill it: the same, its
+/// `MPARAM`s only written (an uninitialized `QMSG` is never refused).
+static QMSG_OUT: Layout = Layout { size64: 40, size32: 32, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 8 }, Member::Out64 { at64: 8, at32: 8 }, Member::Out64 { at64: 16, at32: 12 },
+    Member::Bytes { at64: 24, at32: 16, len: 16 },
+] };
+
+/// `CLASSINFO` (`os2/pm.h`, 4-byte packed) as `WinQueryClassInfo` fills
+/// it: the class style, the window procedure (code, below 4 GB; written
+/// back zero-extended) and the window words' size.
+static CLASSINFO: Layout = Layout { size64: 16, size32: 12, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 4 }, Member::Out64 { at64: 4, at32: 4 }, Member::Bytes { at64: 12, at32: 8, len: 4 },
+] };
+
 /// The structures this table converts, by name, for the layout test.
 #[cfg(test)]
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
-                                       ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG)];
+                                       ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG),
+                                       ("QMSG", &QMSG_OUT), ("CLASSINFO", &CLASSINFO)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -299,9 +319,10 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("VIOCALLS", "VioSetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: false, levels: None }]),
     ("VIOCALLS", "VioGetPhysBuf", &[StructArg { arg: 1, layout: &VIOPHYSBUF, count: None, back: true, levels: None }]),
     // PM's message queue (ADR-0188): QMSG with 64-bit MPARAMs.
-    ("PMWIN", "WinGetMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
-    ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinGetMsg", &[StructArg { arg: 1, layout: &QMSG_OUT, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG_OUT, count: None, back: true, levels: None }]),
     ("PMWIN", "WinDispatchMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: false, levels: None }]),
+    ("PMWIN", "WinQueryClassInfo", &[StructArg { arg: 2, layout: &CLASSINFO, count: None, back: true, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
@@ -310,6 +331,11 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("DOSCALLS", "DosSetPathInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
     ("DOSCALLS", "DosSetFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
 ];
+
+/// The PM calls whose result is a data pointer, raised to the window's
+/// address when it lies in the pool (ADR-0187): `WinQueryWindowPtr` gives
+/// back what `WinSetWindowPtr` kept, lowered.
+const POINTER_RESULTS: &[&str] = &["WinQueryWindowPtr"];
 
 /// Structures one argument converts, at most (`DosListIO`'s entries).
 const MAX_STRUCTS: u32 = 1024;
@@ -348,6 +374,7 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
                     let v = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
                     to[at32 as usize..at32 as usize + 4].copy_from_slice(&u32::try_from(v).ok()?.to_le_bytes());
                 }
+                Member::Out64 { .. } => {}
             }
         }
     }
@@ -363,7 +390,7 @@ fn widen_back(layout: &Layout, wide: &mut [u8], narrow32: &[u8]) {
                 Member::Bytes { at64, at32, len } => {
                     to[at64 as usize..(at64 + len) as usize].copy_from_slice(&from[at32 as usize..(at32 + len) as usize]);
                 }
-                Member::Value64 { at64, at32 } => {
+                Member::Value64 { at64, at32 } | Member::Out64 { at64, at32 } => {
                     let v = u32::from_le_bytes(from[at32 as usize..at32 as usize + 4].try_into().expect("4 bytes"));
                     to[at64 as usize..at64 as usize + 8].copy_from_slice(&u64::from(v).to_le_bytes());
                 }
@@ -959,7 +986,14 @@ impl super::Loader {
                             };
                             if module == "PMWIN" { self.pmwin_with(vcpu_id, relative, &slot) } else { self.pmgpi_with(vcpu_id, relative, &slot) }
                         };
-                        if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) }
+                        let result = if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) };
+                        // A pointer a call gives back (one WinSetWindowPtr
+                        // kept, lowered then) in the window's terms.
+                        match result {
+                            ApiResult::Normal(p) if POINTER_RESULTS.contains(&call.name) =>
+                                return self.we_return_raw(vcpu, vcpu_id, ordinal, self.we_raise(p)),
+                            r => r,
+                        }
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
@@ -1290,6 +1324,30 @@ mod tests {
         assert!(narrow_values_fit(4, 0b1100, [1, 2, 3, 4, 0, 0], |_| None).is_ok());
     }
 
+    /// What a call only writes (`WinGetMsg`'s `QMSG`, `WinQueryClassInfo`'s
+    /// `CLASSINFO`) is never read: whatever the program left there is not
+    /// refused, and the call's values come back zero-extended.
+    #[test]
+    fn a_structure_a_call_only_fills_is_not_refused_for_its_garbage() {
+        let garbage = [0xA5u8; 40];
+        let read = |_: u32, len: usize| Some(garbage[..len].to_vec());
+        assert!(narrow(&read, &low, &QMSG, 0, 1).is_none(), "an MPARAM read in must fit");
+        let in32 = narrow(&read, &low, &QMSG_OUT, 0, 1).expect("an MPARAM written only");
+        assert_eq!(&in32[8..16], &[0; 8], "not read: zero for the handler");
+        let class = narrow(&read, &low, &CLASSINFO, 0, 1).expect("CLASSINFO");
+        assert_eq!(class.len(), 12);
+        let mut filled = vec![0u8; 12];
+        filled[..4].copy_from_slice(&4u32.to_le_bytes());
+        filled[4..8].copy_from_slice(&0x0001_2340u32.to_le_bytes());
+        filled[8..].copy_from_slice(&8u32.to_le_bytes());
+        let mut wide = vec![0xA5u8; 16];
+        widen_back(&CLASSINFO, &mut wide, &filled);
+        assert_eq!(&wide[..4], &4u32.to_le_bytes());
+        assert_eq!(&wide[4..12], &0x0001_2340u64.to_le_bytes(), "the window procedure zero-extended");
+        assert_eq!(&wide[12..16], &8u32.to_le_bytes());
+        assert!(POINTER_RESULTS.contains(&"WinQueryWindowPtr"));
+    }
+
     /// The high-memory window (ADR-0187): without a pool only addresses
     /// below 4 GB are reached; with it, the window's are the pool's, the
     /// pool's own addresses and anything past the window are refused, and
@@ -1564,6 +1622,7 @@ mod tests {
                               "full_length", "partial_length", "ext_data_addr"]),
             ("VIOPHYSBUF", &["pBuf", "cb", "asel"]),
             ("QMSG", &["hwnd", "msg", "mp1", "mp2", "time", "ptl", "reserved"]),
+            ("CLASSINFO", &["flClassStyle", "pfnWindowProc", "cbWindowData"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {
@@ -1600,7 +1659,7 @@ mod tests {
                     Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
                     Member::Length { at64, .. } => !pointer && at == at64 && len == 4,
                     Member::Length16 { at64, .. } => !pointer && at == at64 && len == 2,
-                    Member::Value64 { at64, .. } => !pointer && at == at64 && len == 8,
+                    Member::Value64 { at64, .. } | Member::Out64 { at64, .. } => !pointer && at == at64 && len == 8,
                 });
                 assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
             }

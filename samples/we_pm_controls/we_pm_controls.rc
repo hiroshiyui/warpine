@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* we_pm_controls.rc - the frame's menu and a dialog with a list box, an
+ * owner-drawn list box and a push button, for a WE PM program. */
+#define INCL_WIN
+#include <os2.h>
+#include "we_pm_controls.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~Hello", IDM_HELLO
+        MENUITEM SEPARATOR
+        MENUITEM "E~xit", IDM_EXIT
+    END
+END
+
+DLGTEMPLATE ID_DLG
+BEGIN
+    DIALOG "WE controls", ID_DLG, 20, 20, 200, 110, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LISTBOX       ID_LIST,  8, 30, 80, 70
+        LISTBOX       ID_OWNER, 100, 30, 80, 70, LS_OWNERDRAW
+        DEFPUSHBUTTON "OK", DID_OK, 8, 4, 40, 14
+    END
+END

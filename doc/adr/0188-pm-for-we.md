@@ -1,6 +1,6 @@
 # ADR-0188: PM for WE programs, stage 1
 
-- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11).
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
 
@@ -50,3 +50,17 @@ An `MPARAM` cannot be translated at the call boundary as ADR-0187 translates a p
 - **Unit:** `a_we_window_procedure_gets_a_system_v_call` (`vcpu.rs`), `a_qmsg_carries_its_mparams_as_32_bits`, `window_procedures_and_mparams_are_narrowed_values` (gen_api), the layout tests (`QMSG`).
 - **Integration:** `we_pm_program_from_gcc_and_clang` (8 checks: `WM_CREATE` from `WinCreateStdWindow`, `WinSendMsg`'s `MPARAM`s and `MRESULT`, a posted message, `WM_PAINT` with GPI, the loop with the 64-bit `QMSG`, `WM_DESTROY`).
 - **Unchanged for 32-bit programs:** the whole integration suite, its PM golden pictures included, passes with the frames built by `set_up_guest_call`.
+
+## Addendum (2026-12-11): dialogs, menus and controls
+
+`samples/we_pm_controls` drives the paths stage 1 had not tested: dialogs run by `WinDlgBox` (its run loop, entered from inside a window procedure), menus from the program's resources, controls' notifications, owner drawing and timers, all into 64-bit procedures. They needed no change to the frames; three things did:
+
+1. **Structures a call only writes are not read.** A new member kind, `Member::Out64`, is a 64-bit value the call fills: zero for the handler, written back zero-extended. `WinGetMsg` and `WinPeekMsg` take their `QMSG` as `QMSG_OUT`, so an uninitialized `QMSG` (its `MPARAM`s' upper halves garbage) is no longer refused.
+2. **`CLASSINFO`** (16 bytes in 64-bit code, the SDK packing it to 4) is converted for `WinQueryClassInfo`, its window procedure an `Out64`.
+3. **A pointer a PM call gives back** is raised to the window's address (`POINTER_RESULTS`): `WinQueryWindowPtr` returns what `WinSetWindowPtr` kept, lowered (ADR-0187).
+
+`MENUITEM`, `OWNERITEM`, `SWCNTRL` and `FRAMECDATA` hold no pointers in WE's headers (`HWND`, `HPS` and `hItem` are `ULONG`s), so they are laid out alike and their calls and messages pass them as they are. Stage 1's list had named them among the NULL-only structures.
+
+**Warpine's own (unverified):** an `MPARAM` or window procedure a call only writes is not checked on the way in.
+
+**Tests:** `a_structure_a_call_only_fills_is_not_refused_for_its_garbage`, the layout test (`CLASSINFO`), and `we_pm_controls_from_gcc_and_clang` (13 checks: the menu, `MM_QUERYITEM`, `WinQueryClassInfo`, a pointer above 4 GB through the window words, a menu command, `WinDlgBox`'s parameters and result, `LN_SELECT`, `WM_MEASUREITEM` / `WM_DRAWITEM` with an `OWNERITEM`, a timer, `BM_CLICK`).
