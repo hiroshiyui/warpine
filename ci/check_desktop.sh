@@ -114,8 +114,10 @@ run_wps() {
     local -a env=(RUST_LOG=info NO_COLOR=1 XDG_DATA_HOME="$home" XDG_STATE_HOME="$home"
                   WARPINE_PIPE_DIR="$home/pipes" WARPINE_DESKTOP_LOG="$OUT/$name.$mode.server.log")
     [ "$mode" = open ] && env+=(WARPINE_SANDBOX=off)
-    wps() {  # wps <strace tag> <program> [argument]
-        local -a cmd=("$WARPINE" "$WPS/$2" "${@:3}")
+    wps() {  # wps <strace tag> <program, in $WPS or a full path> [argument]
+        local program=$2
+        [ "${program#/}" = "$program" ] && program="$WPS/$program"
+        local -a cmd=("$WARPINE" "$program" "${@:3}")
         [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.$1.strace" "${cmd[@]}")
         env "${env[@]}" timeout -k 10 90 "${cmd[@]}" < /dev/null
     }
@@ -134,7 +136,14 @@ run_wps() {
         > "$home/shellpkg/WAP.TOML"
     "$ROOT/target/debug/wap" build "$home/shellpkg" -o "$home/warpine/drive_c/WARPINE/APPS/Shell.wap" > /dev/null \
         || echo "check_desktop.sh: packing the wps-shell package failed" >&2
-    wps shell wpshell.exe > "$OUT/$name.$mode.shell.log" 2>&1 &
+    # The shell installed in C:\WARPINE\SHELL: only the program there may
+    # serve its pipe (ADR-0162 addendum).
+    local shell_dir="$home/warpine/drive_c/WARPINE/SHELL"
+    mkdir -p "$shell_dir"
+    cp "$WPS/wpshell.exe" "$shell_dir/WPSHELL.EXE"
+    cp "$WPS/wpscls.dll" "$shell_dir/WPSCLS.DLL"
+    [ -f "$WPS/wpsmemo.dll" ] && cp "$WPS/wpsmemo.dll" "$shell_dir/WPSMEMO.DLL"
+    wps shell "$shell_dir/WPSHELL.EXE" > "$OUT/$name.$mode.shell.log" 2>&1 &
     local shell=$!
     for i in $(seq 300); do
         grep -q 'wpshell: serving' "$OUT/$name.$mode.shell.log" && break
@@ -144,7 +153,7 @@ run_wps() {
     wps program wps_shell_test.exe >> "$log" 2>&1
     local rc=$?
     sleep 3   # the Settings view the shell opened, on the display
-    wps stop wpshell.exe /Q >> "$log" 2>&1
+    wps stop "$shell_dir/WPSHELL.EXE" /Q >> "$log" 2>&1
     wait "$shell"
     local shell_rc=$?
     cat "$OUT/$name.$mode.shell.log" >> "$log"

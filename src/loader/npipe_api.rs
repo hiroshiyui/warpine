@@ -242,6 +242,14 @@ impl super::Loader {
         };
         let mode = EndMode { nowait: pipe_mode & NP_NOWAIT != 0, read_message: read_bits == 1 };
         let shell = spec.name.eq_ignore_ascii_case(super::pmwp_objects::WPS_PIPE);
+        // Only the Workplace Shell installed in C:\WARPINE\SHELL, which no
+        // guest may change, serves its pipe (ADR-0162 addendum): no other
+        // program can pose as the shell and receive the others' object
+        // calls. A package's process is kept from Warpine's pipes already.
+        if shell && !self.os2_exe_path().eq_ignore_ascii_case(super::pmwp_objects::SHELL_PROGRAM) {
+            tracing::warn!("{} may not serve the Workplace Shell's pipe: only {} does", self.os2_exe_path(), super::pmwp_objects::SHELL_PROGRAM);
+            return ERROR_ACCESS_DENIED;
+        }
         let inst = match self.shared.npipes.lock_or_recover().create(spec, mode) {
             Ok(i) => i,
             Err(e) => return e,

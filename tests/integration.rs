@@ -5962,16 +5962,31 @@ fn workplace_shell_process_carries_out_object_calls() {
     // A directory whose program's path cannot fit CCHMAXPATH: skipped, not
     // written past the shell's buffer (code review 2026-12-05).
     std::fs::create_dir(home.join("warpine/drive_c/WARPINE/APPS").join("L".repeat(255))).unwrap();
+    // The shell, installed in C:\WARPINE\SHELL with its class DLLs: only
+    // the program there may serve its pipe (ADR-0162 addendum).
+    let install_shell = |drive_c: &std::path::Path| -> std::path::PathBuf {
+        let shell_dir = drive_c.join("WARPINE/SHELL");
+        std::fs::create_dir_all(&shell_dir).unwrap();
+        for (from, to) in [("wpshell.exe", "WPSHELL.EXE"), ("wpscls.dll", "WPSCLS.DLL"), ("wpsmemo.dll", "WPSMEMO.DLL")] {
+            std::fs::copy(dir.path().join(from), shell_dir.join(to)).unwrap();
+        }
+        shell_dir.join("WPSHELL.EXE")
+    };
+    let shell_exe = install_shell(&home.join("warpine/drive_c"));
+    // Another program may not pose as the shell, nor change its folder.
+    let out = run("wps_shell_test.exe", Some("pose")).output().expect("run pose");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 3/3"), "pose:\n{text}");
     // The shell, stopped whatever happens.
     struct Stop(std::process::Child);
     impl Drop for Stop { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-    let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell"));
+    let mut shell = Stop(run_at(&shell_exe, None).stdout(Stdio::piped()).spawn().expect("start the shell"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
     assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 2 packages")
             && first.contains("on the bus"), "{first}");
-    let out = run("wpshell.exe", None).output().expect("a second shell");
+    let out = run_at(&shell_exe, None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
@@ -6012,7 +6027,7 @@ fn workplace_shell_process_carries_out_object_calls() {
         false
     });
     assert!(noted, "the chosen package's program was not started with its file");
-    let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
     std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
@@ -6080,12 +6095,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     std::fs::remove_dir_all(&app).unwrap();
     std::fs::remove_file(apps.join("Shell.wap")).unwrap();
     std::fs::remove_file(apps.join("Shell2.wap")).unwrap();
-    let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
+    let mut shell = Stop(run_at(&shell_exe, None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
     assert!(first.contains("0 applications, 0 packages, 5 removed"), "{first}");
-    let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
     let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
@@ -6104,7 +6119,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     // The shell it starts, stopped whatever happens.
     struct StopShell<'a>(&'a dyn Fn() -> std::process::Output);
     impl Drop for StopShell<'_> { fn drop(&mut self) { let _ = (self.0)(); } }
-    let stop = || run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    let stop = || run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
     let _stop = StopShell(&stop);
     let out = run("wps_shell_test.exe", Some("ondemand")).output().expect("run ondemand");
     let text = String::from_utf8_lossy(&out.stdout);
@@ -6188,9 +6203,11 @@ fn workplace_shell_process_carries_out_object_calls() {
     let home3 = dir.path().join("home3");
     std::fs::create_dir(&home3).unwrap();
     std::fs::set_permissions(&home3, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let login_shell = install_shell(&home3.join("warpine/drive_c"));
     let login = |exe: &str, arg: Option<&str>, private: bool| {
+        let program = if exe == "wpshell.exe" { login_shell.clone() } else { dir.path().join(exe) };
         let mut c = Command::new("timeout");
-        c.arg("30").arg(warpine()).arg(dir.path().join(exe)).args(arg)
+        c.arg("30").arg(warpine()).arg(program).args(arg)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", &home3).env("XDG_STATE_HOME", &home3).env("XDG_RUNTIME_DIR", &home3)
             .env_remove("WARPINE_PIPE_DIR")

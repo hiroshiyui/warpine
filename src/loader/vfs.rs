@@ -827,6 +827,21 @@ impl DriveManager {
         Ok(())
     }
 
+    /// Keep the guest from changing folder `os2_path` or anything beneath
+    /// it, as `protect_from_guest` does, without making it: it need not
+    /// exist (the Workplace Shell's `C:\WARPINE\SHELL`, ADR-0162
+    /// addendum, which a guest must not make and fill either). Folded and
+    /// canonicalized as far as it exists, as the check compares.
+    pub fn keep_from_guest(&mut self, os2_path: &str) -> VfsResult<()> {
+        let (drive, rel) = self.resolve_path_unchecked(os2_path)?;
+        // From the drive's root: the folder and those above it need not
+        // exist.
+        let root = self.drive_config(drive).ok_or(Os2Error::INVALID_DRIVE)?.host_path.clone();
+        if rel.split('/').any(|part| part == ".." ) { return Err(Os2Error::PATH_NOT_FOUND); }
+        self.guest_read_only.push(canonical_as_far_as_exists(&root.join(&rel)));
+        Ok(())
+    }
+
     /// Let the guest change `os2_path` and what is below it although a
     /// folder `protect_from_guest` named holds it (a package's own data
     /// folder in `C:\WARPINE`, ADR-0165 addendum); made when missing.

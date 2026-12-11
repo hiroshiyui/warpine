@@ -83,3 +83,13 @@ The shell's pipe is in the login session's directory by default, so programs sta
 ## Addendum (2026-12-11): the remaining race (decision 5)
 
 The race decision 5 left to programs that make objects with their own `libwps` is closed by ADR-0130's addendum of the same day: the user profile's writes hold a lock every process shares, and `WPAbstract` takes its handles from the host's allocator (`WrpWpsReserveHandle`).
+
+## Addendum (2026-12-11): only the installed shell serves the pipe
+
+The known limit above (whichever program creates `\PIPE\WARPINE\WPS` first is the shell) is closed.
+
+- `DosCreateNPipe` of the shell's pipe is refused (`ERROR_ACCESS_DENIED`) unless the program is `C:\WARPINE\SHELL\WPSHELL.EXE` (`os2_exe_path`, compared without case; a package's program has another path, and is kept from Warpine's pipes besides).
+- No guest may change `C:\WARPINE\SHELL` or what is beneath it, whatever the drive or case it names it by (`DriveManager::keep_from_guest`, the check `protect_from_guest` uses, without making the folder, which need not exist: a guest cannot make it either). Warpine's installers write it from the host (`make -C apps install`, the tests, `ci/check_desktop.sh`).
+- So the program that serves the pipe is the one the user installed. A host process of the user can still replace it, which no guest confinement covers.
+- **Warpine's own (unverified):** the rule and the folder kept.
+- **Tests:** `wps_shell_test pose` in `workplace_shell_process_carries_out_object_calls` (the pipe refused to another program, a write into the folder and a folder made inside it refused); every shell the tests start runs from `C:\WARPINE\SHELL`.

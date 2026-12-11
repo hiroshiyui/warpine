@@ -64,6 +64,8 @@ const SHELL_SHADOW: u32 = 8;
 /// The Workplace Shell program a call that needs a shell starts when none
 /// runs (ADR-0162 addendum; where `make -C apps install` puts it).
 pub const SHELL_PROGRAM: &str = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
+/// Its folder, which no guest may change (ADR-0162 addendum).
+pub const SHELL_FOLDER: &str = "C:\\WARPINE\\SHELL";
 /// How long a call waits for a shell it started to serve its pipe
 /// (TODO(unverified): Warpine's bound; starting a PM program and making the
 /// recorded objects takes longer than answering one request).

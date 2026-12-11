@@ -341,6 +341,24 @@ int main( int argc, char **argv )
         make_file( note, argv[1] );
         return( 0 );
     }
+    /* ADR-0162 addendum: a program that is not the installed shell may
+     * not serve the shell's pipe, nor change the shell's folder. */
+    if( argc > 1 && strcmp( argv[1], "pose" ) == 0 ) {
+        HPIPE  hp;
+        HFILE  hf;
+        ULONG  action;
+        APIRET rc = DosCreateNPipe( "\\PIPE\\WARPINE\\WPS", &hp, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
+                                    4096, 4096, 0 );
+        if( rc == NO_ERROR ) DosClose( hp );
+        check( "pose: the shell's pipe refused to another program", rc == ERROR_ACCESS_DENIED );
+        rc = DosOpen( "C:\\WARPINE\\SHELL\\WPSHELL.EXE", &hf, &action, 0, FILE_NORMAL,
+                      OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+        if( rc == NO_ERROR ) DosClose( hf );
+        check( "pose: the shell's folder kept from the program", rc == ERROR_ACCESS_DENIED );
+        check( "pose: nor made by it", DosCreateDir( "C:\\warpine\\shell\\sub", NULL ) == ERROR_ACCESS_DENIED );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );

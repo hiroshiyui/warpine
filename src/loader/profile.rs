@@ -116,9 +116,18 @@ pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
     let (drive, rel) = dm.resolve_path(&lock_file(dm, os2_path)?).ok()?;
     let backend = dm.backend(drive).ok()?;
     let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
-    let (handle, _) = backend.open(&rel, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute::NORMAL).ok()?;
-    let first = [super::vfs::FileLockRange { offset: 0, length: 1 }];
     let deadline = std::time::Instant::now() + LOCK_WAIT;
+    // Two writers may make the lock file at once, and one open then fail:
+    // tried again until the deadline. No lock folder at all: none.
+    if backend.query_path_info(rel.rsplit_once('/').map_or("", |(d, _)| d), 1).is_err() { return None; }
+    let handle = loop {
+        match backend.open(&rel, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute::NORMAL) {
+            Ok((h, _)) => break h,
+            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
+            Err(_) => return None,
+        }
+    };
+    let first = [super::vfs::FileLockRange { offset: 0, length: 1 }];
     loop {
         if backend.set_file_locks(handle, &[], &first, false).is_ok() {
             return Some(ProfileLock { drive, handle });

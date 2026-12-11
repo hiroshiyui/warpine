@@ -744,6 +744,9 @@ impl Loader {
         // The folders a package's process kept from its guest (ADR-0165
         // addendum): every process it started keeps them too.
         inherit::apply_guest_read_only(&mut drive_mgr);
+        // The Workplace Shell's folder: only the program installed there
+        // may serve its pipe (ADR-0162 addendum), so no guest may change it.
+        let _ = drive_mgr.keep_from_guest(pmwp_objects::SHELL_FOLDER);
         let mut named_pipes = npipe::NamedPipes::new(npipe::PipeDir::from_env());
         // A process a package's started keeps out of Warpine's own pipes
         // too (ADR-0165 addendum).
