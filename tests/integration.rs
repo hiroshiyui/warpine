@@ -10797,6 +10797,86 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
     assert_matches_golden("wps_desktop_below_programs", w, h, &rgb, true);
 }
 
+/// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a
+/// bar across the top of the screen, above the desktop and a program's
+/// frame, shows the Warpine menu, the Window List button, a button for the
+/// running program, and the clock.
+#[test]
+fn gui_the_shells_task_bar_lists_the_programs() {
+    const PM: &str = "samples/pm_font_test/pm_font_test.exe";
+    if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let drive_c = home.join("warpine/drive_c");
+    // Enough files for the icons' first row to run past the program's
+    // frame, so the picture shows the desktop's view.
+    for i in 0..12 {
+        std::fs::write(drive_c.join(format!("Desktop/NOTE{i:02}.TXT")), "on the desktop\n").unwrap();
+    }
+    // The desktop server runs the script, so the shell, which starts it,
+    // is given it. The dump goes into the runtime directory, which the
+    // server may write (its Landlock rules).
+    let dump = home.join("desktop.ppm");
+    let script = dir.path().join("session.script");
+    // A click on an empty place of the desktop, far from the program's
+    // frame, activates the desktop's frame.
+    // Then its pop-up menu's Shut down, by its mnemonic, confirmed: the
+    // program and the shell end.
+    std::fs::write(&script, format!("5000 click 1000 740\n6500 dump {}\n7000 rclick 1000 740\n7600 text h\n8600 key enter\n",
+                                    dump.display())).unwrap();
+    let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
+        let mut c = Command::new(warpine());
+        c.arg(program).args(args)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        // A group of its own, ended whole below.
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let shell_exe = shell_dir.join("WPSHELL.EXE");
+    let mut shell = start(&shell_exe, &["/DESKTOP", "/NOLAUNCHPAD"], true).spawn().expect("start the shell");
+    // Its first line once its desktop is open, the desktop server (with
+    // the script) started.
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    let mut program = start(std::path::Path::new(&sample_path(PM)), &[], false).stdout(Stdio::null())
+        .spawn().expect("start the program");
+    // The rest of its output read, so a full pipe never blocks it.
+    let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
+    // Both end by the desktop's Shut down, else they are ended here.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let (mut shell_end, mut program_end) = (None, None);
+    while (shell_end.is_none() || program_end.is_none()) && std::time::Instant::now() < deadline {
+        if shell_end.is_none() { shell_end = shell.try_wait().unwrap(); }
+        if program_end.is_none() { program_end = program.try_wait().unwrap(); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made (its other
+        // members: the desktop server, the bus).
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = (shell.wait(), program.wait());
+    let rest = rest.join().unwrap_or_default();
+    assert!(first.contains("the desktop open") && !first.contains("no Task Bar"), "the shell's first line: {first}");
+    assert!(program_end.is_some(), "the program did not end by the desktop's Shut down");
+    assert_eq!(shell_end.and_then(|s| s.code()), Some(0), "the shell did not end by Shut down: {rest:?}");
+    assert!(rest.iter().any(|l| l.contains("wpshell: stopped")), "{rest:?}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the desktop's dump"));
+    // The bar across the top (its face, not the desktop's colour), the
+    // desktop below it on the right (no golden: the clock changes).
+    let pel = |x: usize, y: usize| { let i = (y * w + x) * 3; (rgb[i], rgb[i + 1], rgb[i + 2]) };
+    let face = pel(w / 2 + 200, 14);
+    assert!(face.0 == face.1 && face.1 == face.2, "the bar's grey face across the top: {face:?}");
+    let below = pel(w - 8, 60);
+    assert_ne!(below, face, "the desktop below the bar");
+    assert!(h > 60);
+}
+
 /// login_share_test: two programs started on their own, with no Warpine
 /// parent passing them anything, share a named block, shared event
 /// semaphores and a named queue through the login session (ADR-0049 /

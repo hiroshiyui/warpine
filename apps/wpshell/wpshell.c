@@ -1298,6 +1298,9 @@ static int stop_shell( void )
 /* WPSHELL /DESKTOP: the session's desktop, made when missing, opened as
  * the screen's background (WPDesktop's wpOpen) and kept awake while the
  * shell runs. */
+/* The Task Bar (taskbar.c, ADR-0192). */
+HWND taskbar_open( HAB hab );
+
 static const char *open_desktop( BOOL launchpad )
 {
     WPFolder *desk = _wpclsQueryFolder( _WPFolder, "<WP_DESKTOP>", TRUE );
@@ -1361,6 +1364,9 @@ int main( int argc, char **argv )
         /* /NOLAUNCHPAD: the LaunchPad stays closed (the tests' desktops). */
         for( i = 2; i < argc; i++ ) if( stricmp( argv[i], "/NOLAUNCHPAD" ) == 0 ) launchpad = 0;
         shown = open_desktop( launchpad );
+        /* /NOTASKBAR: no Task Bar (the tests' desktops). */
+        for( i = 2; i < argc; i++ ) if( stricmp( argv[i], "/NOTASKBAR" ) == 0 ) launchpad = -1;
+        if( launchpad != -1 && !taskbar_open( hab ) ) shown = "the desktop open, no Task Bar";
     }
     printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s\n", WPS_PIPE, made, apps,
             packages, removed, on_bus, shown );

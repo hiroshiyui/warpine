@@ -26,8 +26,12 @@ $(GEN)/wrpsvc.h $(GEN)/wrpsvc.ih $(GEN)/wrpsvc_bus.h &: $(WARPINE_SDK)/include/w
 $(BUILD)/wpshell.o: wpshell.c $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
-	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+# The Task Bar (ADR-0192).
+$(BUILD)/taskbar.o: taskbar.c $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
 
 # `make install` (ADR-0162): C:\WARPINE\SHELL on Warpine's drive C, with
 # WPSCLS.DLL beside it, and WPSHELL.SVC in C:\WARPINE\SERVICES, which
