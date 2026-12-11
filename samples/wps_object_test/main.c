@@ -62,6 +62,7 @@
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wpdesk.h>
+#include <wplaunch.h>
 #include <wpdrives.h>
 #include "note.h"
 #include "note_res.h"
@@ -840,6 +841,25 @@ static void trash_checks( void )
     check( "trash: emptied for good", bin && wrp_wps_trash_object( file ) && wrp_wps_empty_trash( bin, NULLHANDLE, FALSE ) >= 1
            && !file_there( "C:\\Trash Bin\\WPSTRASH.TXT" ) && !file_there( "WPSTRASH.TXT" ) );
     if( card ) _wpFree( card );
+}
+
+/* The LaunchPad (ADR-0192): buttons set up by OBJECTS=, added, not
+ * twice, removed. */
+static void launchpad_checks( void )
+{
+    WPLaunchPad *lp;
+    WPObject    *drives = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_DRIVES>", FALSE );
+    ULONG        h[4];
+    WPLaunchPadNewClass( WPLaunchPad_MajorVersion, WPLaunchPad_MinorVersion );
+    lp = (WPLaunchPad *)_wpclsNew( _WPLaunchPad, "Pad", "OBJECTS=<WP_TRASH>", NULL, FALSE );
+    if( !lp ) { check( "launchpad: made", FALSE ); return; }
+    check( "launchpad: OBJECTS= sets its buttons", _wpQueryLaunchPadObjects( lp, h, 4 ) == 1 && h[0] == WinQueryObject( "<WP_TRASH>" ) );
+    check( "launchpad: a button added at the end", drives && _wpAddToLaunchPad( lp, drives )
+           && _wpQueryLaunchPadObjects( lp, h, 4 ) == 2 && h[1] == _wpQueryHandle( drives ) );
+    check( "launchpad: not twice", !_wpAddToLaunchPad( lp, drives ) );
+    check( "launchpad: removed", _wpRemoveFromLaunchPad( lp, 0 ) && _wpQueryLaunchPadObjects( lp, h, 4 ) == 1
+           && h[0] == _wpQueryHandle( drives ) && !_wpRemoveFromLaunchPad( lp, 5 ) );
+    _wpFree( (WPObject *)lp );
 }
 
 /* A program's own DosMove: the file handles follow the file, and a
@@ -2572,6 +2592,7 @@ int main( int argc, char **argv )
     same_file_checks();
     corrupt_checks();
     trash_checks();
+    launchpad_checks();
     drag_checks();
     dos_move_checks();
     picker_checks();

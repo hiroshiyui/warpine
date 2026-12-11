@@ -29,9 +29,9 @@ use super::rexx::interp::{IfExists, WpsAnswer, WpsRequest};
 /// start in every process that links them: `WinEnumObjectClasses` lists
 /// them with [`BUILTIN_MODULE`], and they cannot be registered or
 /// deregistered (TODO(unverified): OS/2 lists its own classes from OS2.INI).
-const BUILTIN_CLASSES: [&str; 13] = ["WPObject", "WPAbstract", "WPTransient", "WPFileSystem", "WPDataFile",
+const BUILTIN_CLASSES: [&str; 14] = ["WPObject", "WPAbstract", "WPTransient", "WPFileSystem", "WPDataFile",
                                      "WPFolder", "WPDesktop", "WPProgram", "WPShadow", "WPRootFolder", "WPDisk",
-                                     "WPDrives", "WPTrashBin"];
+                                     "WPDrives", "WPTrashBin", "WPLaunchPad"];
 /// The module `WinEnumObjectClasses` names for the built-in classes, as
 /// OS/2 keeps them in PMWP.DLL.
 const BUILTIN_MODULE: &str = "PMWP";
@@ -1360,15 +1360,15 @@ mod tests {
         assert_eq!(l.win_enum_object_classes(0, size), 1);
         let needed = l.guest_read::<u32>(size).unwrap();
         let names: u32 = BUILTIN_CLASSES.iter().map(|c| c.len() as u32 + 6).sum::<u32>() + 6 + 9;
-        assert_eq!(needed, 14 * OBJCLASS_SIZE + names);
+        assert_eq!(needed, 15 * OBJCLASS_SIZE + names);
         l.guest_write::<u32>(size, needed - 1).unwrap();
         assert_eq!(l.win_enum_object_classes(buf, size), 0, "too small");
         assert_eq!(l.guest_read::<u32>(size), Some(needed), "the size needed");
         assert_eq!(l.win_enum_object_classes(buf, size), 1);
         let list = read_chain(&l, buf);
-        assert_eq!(list.len(), 14);
+        assert_eq!(list.len(), 15);
         assert_eq!(list[0], ("WPObject".into(), "PMWP".into()));
-        assert_eq!(list[13], ("Plain".into(), "WPSPLAIN".into()));
+        assert_eq!(list[14], ("Plain".into(), "WPSPLAIN".into()));
         assert_eq!(l.win_enum_object_classes(buf, 0), 0, "no size");
         // Registered again: the new module.
         let other = put(&l, 0x0030_0500, "OTHER");
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(l.win_deregister_object_class(class), 0);
         assert_eq!(l.win_deregister_object_class(builtin), 0, "the SDK's own stay");
         assert_eq!(l.win_enum_object_classes(buf, size), 1);
-        assert_eq!(read_chain(&l, buf).len(), 13);
+        assert_eq!(read_chain(&l, buf).len(), 14);
     }
 
     /// WinQueryObject reads the object-ID map WPAbstract writes, and gives

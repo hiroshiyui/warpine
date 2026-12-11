@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wplaunch.idl - WPLaunchPad, the LaunchPad (<WP_LAUNCHPAD>, ADR-0192): a
+// small floating bar of object buttons. A click opens the object, or
+// switches to a program that already runs (marked under its button); an
+// object dropped on the bar gets a button. The buttons are the objects'
+// handles, kept with the object's state (OBJECTS=<ID>,<ID>,… sets them up).
+// The class is Warpine's own.
+#ifndef wplaunch_idl
+#define wplaunch_idl
+
+#include <wpabstract.idl>
+
+interface M_WPLaunchPad;
+
+interface WPLaunchPad : WPAbstract
+{
+    BOOL wpAddToLaunchPad(in WPObject Object);
+    // A button for the object at the end of the bar (FALSE when it is
+    // there already, or the bar is full).
+    BOOL wpRemoveFromLaunchPad(in ULONG ulIndex);
+    // The button at ulIndex (0 the first) taken off.
+    ULONG wpQueryLaunchPadObjects(in PULONG pulHandles, in ULONG cMax);
+    // The buttons' object handles, in order (at most cMax); their count.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: wpAddToLaunchPad, wpRemoveFromLaunchPad, wpQueryLaunchPadObjects;
+        callstyle = oidl;
+        filestem = wplaunch;
+        functionprefix = wplp_;
+        metaclass = M_WPLaunchPad;
+        ULONG count;
+        ULONG handles[32];
+        HWND bar;
+        wpSetup: override;
+        wpSaveState: override;
+        wpRestoreState: override;
+        wpOpen: override;
+        wpDragOver: override;
+        wpDrop: override;
+    };
+#endif
+};
+
+interface M_WPLaunchPad : M_WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wplaunch;
+        functionprefix = wplpM_;
+        wpclsQueryIcon: override;
+        wpclsQueryTitle: override;
+    };
+#endif
+};
+
+#endif

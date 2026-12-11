@@ -5822,7 +5822,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 358/358"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 362/362"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -6856,6 +6856,13 @@ fn check_gui_golden_with(name: &str, sample: &str, steps: &str, env: &[(&str, &s
 /// A desktop dump against the golden `tests/golden/<name>.sig` (written
 /// instead under `WARPINE_UPDATE_GOLDEN` when `writes`).
 fn assert_matches_golden(name: &str, w: usize, h: usize, rgb: &[u8], writes: bool) {
+    // WARPINE_GOLDEN_DUMP_DIR keeps the picture (a PPM) to look at before
+    // a golden is trusted or regenerated.
+    if let Some(dir) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        ppm.extend_from_slice(rgb);
+        let _ = std::fs::write(Path::new(&dir).join(format!("{name}.ppm")), ppm);
+    }
     let sig = tile_signature(w, h, rgb);
     let golden_path = Path::new("tests/golden").join(format!("{name}.sig"));
 
@@ -10744,9 +10751,9 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
     // program and the shell end.
     std::fs::write(&script, format!("5000 click 1000 740\n6500 dump {}\n7000 rclick 1000 740\n7600 text h\n8600 key enter\n",
                                     dump.display())).unwrap();
-    let start = |program: &std::path::Path, arg: Option<&str>, scripted: bool| {
+    let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
         let mut c = Command::new(warpine());
-        c.arg(program).args(arg)
+        c.arg(program).args(args)
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
             .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
             .envs(PINNED_ENV.iter().copied())
@@ -10758,12 +10765,12 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
         c
     };
     let shell_exe = shell_dir.join("WPSHELL.EXE");
-    let mut shell = start(&shell_exe, Some("/DESKTOP"), true).spawn().expect("start the shell");
+    let mut shell = start(&shell_exe, &["/DESKTOP", "/NOLAUNCHPAD", "/NOTASKBAR"], true).spawn().expect("start the shell");
     // Its first line once its desktop is open, the desktop server (with
     // the script) started.
     let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
     let first = lines.next().and_then(Result::ok).unwrap_or_default();
-    let mut program = start(std::path::Path::new(&sample_path(PM)), None, false).stdout(Stdio::null())
+    let mut program = start(std::path::Path::new(&sample_path(PM)), &[], false).stdout(Stdio::null())
         .spawn().expect("start the program");
     // The rest of its output read, so a full pipe never blocks it.
     let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());

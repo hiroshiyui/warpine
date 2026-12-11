@@ -52,6 +52,7 @@
 #include <string.h>
 #include <wpdesk.h>
 #include <wptrash.h>
+#include <wplaunch.h>
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wptrans.h>
@@ -1297,7 +1298,7 @@ static int stop_shell( void )
 /* WPSHELL /DESKTOP: the session's desktop, made when missing, opened as
  * the screen's background (WPDesktop's wpOpen) and kept awake while the
  * shell runs. */
-static const char *open_desktop( void )
+static const char *open_desktop( BOOL launchpad )
 {
     WPFolder *desk = _wpclsQueryFolder( _WPFolder, "<WP_DESKTOP>", TRUE );
     if( !desk ) return( "no desktop" );
@@ -1306,6 +1307,11 @@ static const char *open_desktop( void )
     if( _wpclsQueryFolder( _WPFolder, "<WP_TRASH>", FALSE ) )
         WinCreateObject( "WPShadow", "Trash Bin", "SHADOWID=<WP_TRASH>;OBJECTID=<WARPINE_TRASH_DESKTOP>", "<WP_DESKTOP>",
                          CO_FAILIFEXISTS );
+    /* The LaunchPad (ADR-0192): made with a few buttons the first time,
+     * then opened with the desktop. */
+    WinCreateObject( "WPLaunchPad", "LaunchPad", "OBJECTS=<WARPINE_APP_TEXTEDIT>,<WP_DRIVES>,<WP_TRASH>;OBJECTID=<WP_LAUNCHPAD>",
+                     "<WP_DESKTOP>", CO_FAILIFEXISTS );
+    if( launchpad ) WinOpenObject( WinQueryObject( "<WP_LAUNCHPAD>" ), OPEN_DEFAULT, TRUE );
     return( _wpOpen( desk, NULLHANDLE, OPEN_DEFAULT, 0 ) ? "the desktop open" : "the desktop not opened" );
 }
 
@@ -1340,6 +1346,7 @@ int main( int argc, char **argv )
     WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
     WPTrashBinNewClass( WPTrashBin_MajorVersion, WPTrashBin_MinorVersion );
+    WPLaunchPadNewClass( WPLaunchPad_MajorVersion, WPLaunchPad_MinorVersion );
     made = awaken_all();
     removed = stale_app_objects();
     apps = app_objects();
@@ -1349,7 +1356,12 @@ int main( int argc, char **argv )
         return( 1 );
     }
     on_bus = join_bus();
-    if( desktop ) shown = open_desktop();
+    if( desktop ) {
+        int i, launchpad = 1;
+        /* /NOLAUNCHPAD: the LaunchPad stays closed (the tests' desktops). */
+        for( i = 2; i < argc; i++ ) if( stricmp( argv[i], "/NOLAUNCHPAD" ) == 0 ) launchpad = 0;
+        shown = open_desktop( launchpad );
+    }
     printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s\n", WPS_PIPE, made, apps,
             packages, removed, on_bus, shown );
     fflush( stdout );
