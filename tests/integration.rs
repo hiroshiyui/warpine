@@ -3613,6 +3613,67 @@ fn gdb_debugs_a_we_program() {
     assert!(program_out.contains("done"), "the program went on to its end:\n{program_out}\n{text}");
 }
 
+/// GDB reads and writes a WE program's memory above 4 GB (ADR-0187): the
+/// stub takes the high-memory window's addresses as calls do. The program
+/// fills an allocation made with `DosAllocMem(OBJ_ANY)`; at a breakpoint
+/// GDB prints the string there and the pointer's value, and changes a byte,
+/// which the program then sees.
+#[test]
+fn gdb_reaches_a_we_programs_memory_above_4_gb() {
+    let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has("gdb") || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("h.c");
+    std::fs::write(&src, "typedef unsigned int ULONG;\n\
+        ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);\n\
+        ULONG DosAllocMem(void **pp, ULONG cb, ULONG flags);\n\
+        void DosExit(ULONG action, ULONG result);\n\
+        static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }\n\
+        void look(char *p) {\n    p[15] = 0;\n}\n\
+        void _start(void) {\n    char *p = 0;\n    const char *t = \"high above 4 GB\";\n\
+            if (DosAllocMem((void **)&p, 4096, 0x1 | 0x2 | 0x10 | 0x400) || (unsigned long)p < 0x100000000UL) { say(\"no high memory\\n\"); DosExit(1, 1); }\n\
+            for (int i = 0; i < 15; i++) p[i] = t[i];\n    look(p);\n\
+            say(p[0] == 'H' ? \"changed by gdb\\n\" : \"unchanged\\n\");\n    DosExit(1, 0);\n}\n").unwrap();
+    let obj = dir.path().join("h.o");
+    let out = Command::new("gcc").args(["-m64", "-g", "-O0", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+        .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("h.exe");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe).output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let dbg = dir.path().join("h.dbg");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(warpine())
+        .args(["--gdb", &port.to_string()]).arg(&exe)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let gdb = Command::new("timeout")
+        .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
+        .args(["-ex", &format!("symbol-file {}", dbg.display())])
+        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", "break look", "-ex", "continue", "-ex", "printf \"at %#lx\\n\", (unsigned long)p",
+               "-ex", "x/s p", "-ex", "set var p[0] = 'H'", "-ex", "x/s p", "-ex", "continue"])
+        .output().expect("run gdb");
+    let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() { break; }
+        if std::time::Instant::now() >= deadline { let _ = child.kill(); panic!("warpine did not end after the gdb session:\n{text}"); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut program_out = String::new();
+    use std::io::Read;
+    child.stdout.take().unwrap().read_to_string(&mut program_out).ok();
+    assert!(text.contains("at 0x1"), "the allocation lies above 4 GB:\n{text}");
+    assert!(text.contains("\"high above 4 GB\""), "gdb read the string above 4 GB:\n{text}");
+    assert!(text.contains("\"High above 4 GB\""), "gdb wrote a byte above 4 GB:\n{text}");
+    assert!(program_out.contains("changed by gdb"), "the program saw gdb's write:\n{program_out}\n{text}");
+}
+
 /// A WE program declares the x86-64 psABI level it needs (`lx-link
 /// --cpu-level`): one needing x86-64-v3 runs AVX2 code where the host
 /// gives it (WE vCPUs get XSAVE and AVX state), and is refused before it

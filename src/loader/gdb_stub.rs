@@ -281,8 +281,13 @@ pub trait Mode: 'static + Send {
     type Arch: Arch<BreakpointKind = usize>;
     /// The target description.
     const XML: &'static str;
-    /// A client's address as a guest address (None: beyond the guest's).
+    /// A client's code address as a guest address (None: beyond the
+    /// guest's): breakpoints, whose code lies below 4 GB.
     fn addr(a: <Self::Arch as Arch>::Usize) -> Option<u32>;
+    /// A client's data address as a guest address, in a process with the
+    /// high-memory pool or without (`pool`): a WE program's window above
+    /// 4 GB is its pool's (ADR-0187), as for its calls.
+    fn data_addr(a: <Self::Arch as Arch>::Usize, pool: bool) -> Option<u32>;
     fn read(c: &Cached, regs: &mut <Self::Arch as Arch>::Registers);
     fn write(c: &mut Cached, regs: &<Self::Arch as Arch>::Registers);
 }
@@ -303,6 +308,7 @@ impl Mode for I386 {
     type Arch = X86_SSE;
     const XML: &'static str = TARGET_XML;
     fn addr(a: u32) -> Option<u32> { Some(a) }
+    fn data_addr(a: u32, _pool: bool) -> Option<u32> { Some(a) }
     fn read(c: &Cached, regs: &mut X86CoreRegs) {
         let r = &c.regs;
         regs.eax = r.rax as u32; regs.ecx = r.rcx as u32; regs.edx = r.rdx as u32; regs.ebx = r.rbx as u32;
@@ -328,6 +334,7 @@ impl Mode for X86_64 {
     type Arch = X86_64_SSE;
     const XML: &'static str = TARGET_XML_X86_64;
     fn addr(a: u64) -> Option<u32> { u32::try_from(a).ok() }
+    fn data_addr(a: u64, pool: bool) -> Option<u32> { super::we_exec::lower_address(pool, a) }
     fn read(c: &Cached, regs: &mut X86_64CoreRegs) {
         let r = &c.regs;
         let mut all = [r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -366,6 +373,12 @@ pub struct WarpineTarget<M: Mode> {
 impl<M: Mode> WarpineTarget<M> {
     pub fn new(gdb_state: Arc<GdbState>, shared: Arc<super::SharedState>) -> Self {
         WarpineTarget { gdb_state, shared, cached: Cached::default(), _mode: std::marker::PhantomData }
+    }
+
+    /// Whether the process has the high-memory pool (a WE program's,
+    /// ADR-0187).
+    fn pool(&self) -> bool {
+        self.shared.we_pool.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn update_cache(&mut self, info: &GdbStopInfo) {
@@ -527,13 +540,13 @@ impl<M: Mode> SingleThreadBase for WarpineTarget<M> {
     /// reaches Warpine's protected memory, which the client is not shown);
     /// an address beyond the guest's is an error.
     fn read_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &mut [u8]) -> TargetResult<usize, Self> {
-        let start = M::addr(start_addr).ok_or(TargetError::NonFatal)?;
+        let start = M::data_addr(start_addr, self.pool()).ok_or(TargetError::NonFatal)?;
         Ok(read_guest(&self.shared.guest_mem, start, data))
     }
 
     /// Write to guest memory.
     fn write_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &[u8]) -> TargetResult<(), Self> {
-        let start = M::addr(start_addr).ok_or(TargetError::NonFatal)?;
+        let start = M::data_addr(start_addr, self.pool()).ok_or(TargetError::NonFatal)?;
         for (i, &byte) in data.iter().enumerate() {
             if self.shared.guest_mem.write::<u8>(start.wrapping_add(i as u32), byte).is_none() {
                 return Err(TargetError::NonFatal);
@@ -892,6 +905,7 @@ where C: ConnectionExt<Error = std::io::Error> + 'static, M: Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::constants::{WE_HIGH_BASE, WE_POOL_ALLOC_END, WE_POOL_BASE};
 
     /// A WE program's registers as GDB's x86-64 set: R8–R15 from the
     /// upper registers, all 64 bits; a written non-canonical RIP is not
@@ -917,6 +931,14 @@ mod tests {
         assert_eq!(c.regs.rflags & 0x3001, 0x1, "CF taken, IOPL not");
         assert_eq!(X86_64::addr(0x1_0000_0000), None);
         assert_eq!(X86_64::addr(0x1_0000), Some(0x1_0000));
+        // Data above 4 GB: the high-memory window's (ADR-0187), only with
+        // the pool; never the pool's own addresses below 4 GB.
+        assert_eq!(X86_64::data_addr(WE_HIGH_BASE + 0x10, true), Some(WE_POOL_BASE + 0x10));
+        assert_eq!(X86_64::data_addr(WE_HIGH_BASE + 0x10, false), None);
+        assert_eq!(X86_64::data_addr(WE_HIGH_BASE + u64::from(WE_POOL_ALLOC_END - WE_POOL_BASE), true), None, "past the window");
+        assert_eq!(X86_64::data_addr(u64::from(WE_POOL_BASE), true), None, "the pool's own address");
+        assert_eq!(X86_64::data_addr(0x1_0000, true), Some(0x1_0000));
+        assert_eq!(I386::data_addr(0x1_0000, false), Some(0x1_0000));
     }
 
     #[test]

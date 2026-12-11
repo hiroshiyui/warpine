@@ -1,6 +1,6 @@
 # ADR-0187: Memory above 4 GB for WE programs
 
-- **Status:** Accepted (2026-12-11); implemented (2026-12-11).
+- **Status:** Accepted (2026-12-11); implemented (2026-12-11); addendum (2026-12-11): `--gdb` above 4 GB.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's memory below 4 GB first, point 3).
 
@@ -38,7 +38,6 @@ WE programs get memory above 4 GB through a **window onto a pool of guest-physic
 - **Unverified (Warpine's own):** the pool's place and size, the window's address, `OBJ_ANY` as the way to ask for it (OS/2's `OBJ_ANY` asks for memory anywhere in the address space, as here), and refusing the pool's own addresses.
 - **Not done (`doc/TODOs.md`):**
   - guest-physical memory beyond 4 GB, a pool larger than 2 GB, or memory past the window, all of which need `u64` guest-physical addresses in the host;
-  - `--gdb` reading or writing memory above 4 GB (the stub's addresses stay 32-bit);
   - PM for WE, when it comes, lowers its pointers at the same boundary.
 - **Security:** the pool belongs to its process alone, as the low memory does. The pool's page tables are protected memory as the process tables are, and no guest pointer reaches them: the window ends at the pool's allocatable part, and `protected()` refuses them. Freed pool pages are not present, and reused ones are cleared (`pool_alloc_zeroed`).
 
@@ -52,3 +51,11 @@ WE programs get memory above 4 GB through a **window onto a pool of guest-physic
   - `DosAllocMem(OBJ_ANY)` above 4 GB;
   - a file name, a write and a read through memory there;
   - `DosQueryMem`, a guard page reaching the program's handler, and `DosFreeMem`.
+
+## Addendum (2026-12-11): `--gdb` above 4 GB
+
+The GDB stub reads and writes a WE program's memory through the window as its calls do: a client's data address goes through `we_exec::lower_address`, the function `Loader::we_lower` now calls too, so the window's addresses reach the pool's and the pool's own addresses below 4 GB, or any past the window, are refused (`Mode::data_addr`). Breakpoints keep taking code addresses below 4 GB (`Mode::addr`), where a program's code lies.
+
+**Warpine's own (unverified):** a page of the window that is reserved but not committed reads as zeros to the client, as the pool's memory is, though the program would fault there.
+
+**Tests:** `gdb_stub.rs`'s address test (the window with and without the pool, past it, the pool's own addresses) and `gdb_reaches_a_we_programs_memory_above_4_gb` (GDB prints a string above 4 GB, writes a byte there, and the program sees it).

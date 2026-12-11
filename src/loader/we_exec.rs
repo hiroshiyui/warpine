@@ -332,6 +332,21 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("DOSCALLS", "DosSetFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
 ];
 
+/// A WE program's address `va` as the guest address Warpine reaches it at
+/// (ADR-0187), in a process with the pool or without (`pool`): below 4 GB
+/// as it is but the pool's own addresses; in the window, the pool's
+/// allocatable part, its pool address; None for any other. Calls lower
+/// their pointers through it (`Loader::we_lower`), and the GDB stub its
+/// client's addresses (`gdb_stub.rs`).
+pub(crate) fn lower_address(pool: bool, va: u64) -> Option<u32> {
+    if let Ok(low) = u32::try_from(va) {
+        return (!(pool && (WE_POOL_BASE..WE_POOL_END).contains(&low))).then_some(low);
+    }
+    if !pool { return None; }
+    let gpa = va.checked_sub(WE_HIGH_BASE)?.checked_add(u64::from(WE_POOL_BASE))?;
+    u32::try_from(gpa).ok().filter(|&g| g < WE_POOL_ALLOC_END)
+}
+
 /// The PM calls whose result is a data pointer, raised to the window's
 /// address when it lies in the pool (ADR-0187): `WinQueryWindowPtr` gives
 /// back what `WinSetWindowPtr` kept, lowered.
@@ -612,12 +627,7 @@ impl super::Loader {
     /// high-memory window (`WE_HIGH_BASE` and up, the pool's allocatable
     /// part) the pool's; None for any other.
     pub(crate) fn we_lower(&self, va: u64) -> Option<u32> {
-        if let Ok(low) = u32::try_from(va) {
-            return (!self.in_pool_own(low)).then_some(low);
-        }
-        if !self.shared.we_pool.load(Ordering::Acquire) { return None; }
-        let gpa = va.checked_sub(WE_HIGH_BASE)?.checked_add(u64::from(WE_POOL_BASE))?;
-        u32::try_from(gpa).ok().filter(|&g| g < WE_POOL_ALLOC_END)
+        lower_address(self.shared.we_pool.load(Ordering::Acquire), va)
     }
 
     /// The other way: a pool address as the window's, any other as it is.
@@ -627,12 +637,6 @@ impl super::Loader {
         } else {
             u64::from(gpa)
         }
-    }
-
-    /// Whether `addr` is one of the pool's own addresses in a process that
-    /// has the pool: never an address a WE program gives.
-    fn in_pool_own(&self, addr: u32) -> bool {
-        self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_END).contains(&addr)
     }
 
     pub(crate) fn is_we(&self) -> bool {
