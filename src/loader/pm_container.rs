@@ -1848,14 +1848,23 @@ impl Loader {
         addrs[0]
     }
 
-    /// Free `items` of the container (none may be inserted); FALSE when
-    /// one is not an item of `kind`.
+    /// Free `items` of the container (none may be inserted, here or in
+    /// another container that shares them); FALSE when one is not an item
+    /// of `kind` or is inserted. The check and the free are under one lock
+    /// (ADR-0191; code review 2026-12-12: another thread could insert a
+    /// record elsewhere between them).
     fn cnr_free(&self, hwnd: u32, items: &[u32], kind: ItemKind) -> bool {
-        let empty = self.with_cnr(hwnd, |s, _| {
-            if items.iter().any(|&a| s.heap.item(a).is_none_or(|i| i.kind != kind)) { return None; }
-            if items.iter().any(|&a| s.is_inserted(a) || s.fields.contains(&a)) { return None; }
-            Some(items.iter().filter_map(|&a| s.heap.free(a).flatten()).collect::<Vec<u32>>())
-        }).flatten();
+        let empty = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let elsewhere = wm.windows_by_handle().any(|(h, w)| h != hwnd
+                && w.container.as_deref().is_some_and(|c| items.iter().any(|&a| c.is_inserted(a))));
+            if elsewhere { return false; }
+            wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()).and_then(|s| {
+                if items.iter().any(|&a| s.heap.item(a).is_none_or(|i| i.kind != kind)) { return None; }
+                if items.iter().any(|&a| s.is_inserted(a) || s.fields.contains(&a)) { return None; }
+                Some(items.iter().filter_map(|&a| s.heap.free(a).flatten()).collect::<Vec<u32>>())
+            })
+        };
         let Some(empty) = empty else { return false };
         let mut mm = self.shared.mem_mgr.lock_or_recover();
         for base in empty { mm.free(base); }
@@ -1994,15 +2003,26 @@ impl Loader {
                 let Some(recs) = recs.filter(|r| !r.is_empty()) else { return Some(ApiResult::Normal(0)) };
                 // Another container's records may be inserted here too:
                 // shared, the same memory (ADR-0043 addendum 2026-12-11).
-                let own: HashSet<u32> = self.with_cnr(hwnd, |s, _| recs.iter().copied().filter(|&r| s.is_record(r)).collect())
-                    .unwrap_or_default();
-                let foreign: HashMap<u32, u32> = recs.iter().filter(|r| !own.contains(r))
-                    .filter_map(|&r| self.record_owner(r).filter(|&o| o != hwnd).map(|o| (r, o))).collect();
-                match self.with_cnr(hwnd, |s, _| s.insert_shared(&recs, order, parent, &foreign).map(|c| {
-                    // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
-                    if zorder == CMA_BOTTOM { s.lower(&recs); }
-                    (c, s.info.sort_record)
-                })) {
+                // Their owners found and the records inserted under one
+                // lock (ADR-0191; code review 2026-12-12: an owner destroyed
+                // in between left this container with freed records).
+                let inserted = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let own: HashSet<u32> = wm.get_window(hwnd).and_then(|w| w.container.as_deref())
+                        .map(|s| recs.iter().copied().filter(|&r| s.is_record(r)).collect()).unwrap_or_default();
+                    let foreign: HashMap<u32, u32> = recs.iter().filter(|r| !own.contains(r)).filter_map(|&r| {
+                        wm.windows_by_handle().find(|(h, w)| *h != hwnd && w.container.as_deref().is_some_and(|c| c.is_record(r)))
+                            .map(|(h, _)| (r, h))
+                    }).collect();
+                    wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()).map(|s| {
+                        s.insert_shared(&recs, order, parent, &foreign).map(|c| {
+                            // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
+                            if zorder == CMA_BOTTOM { s.lower(&recs); }
+                            (c, s.info.sort_record)
+                        })
+                    })
+                };
+                match inserted {
                     // With a sort function (CNRINFO.pSortRecord) the
                     // parent's children are sorted before the call returns.
                     Some(Ok((count, sort))) if sort != 0 => self.cnr_start_sort(hwnd, sort, 0, Some(parent), count, true),
