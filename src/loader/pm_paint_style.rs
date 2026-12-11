@@ -63,7 +63,8 @@ pub const WS_PARENTCLIP: u32 = 0x0800_0000;
 pub const WS_SAVEBITS: u32 = 0x0400_0000;
 pub const WS_SYNCPAINT: u32 = 0x0200_0000;
 
-/// Not a window style (`WM_MOVE` notification is not implemented).
+/// Not a window style: the class's windows are told of moves (`WM_MOVE`,
+/// `WindowManager::notify_moved`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const CS_MOVENOTIFY: u32 = 0x0000_0001;
 pub const CS_SIZEREDRAW: u32 = 0x0000_0004;

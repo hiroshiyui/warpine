@@ -844,6 +844,8 @@ impl Loader {
             .filter(|w| w.parent != HWND_DESKTOP && w.parent != 0 && (w.x, w.y) != (x, y))
             .map(|w| (w.parent, Rectl::new(w.x, w.y, w.x + w.cx, w.y + w.cy)));
 
+        // CS_MOVENOTIFY: told of a move (below).
+        let old_pos = wm.get_window(hwnd).map(|w| (w.x, w.y));
         // Update the OS2Window position/size state.
         if let Some(win) = wm.get_window_mut(hwnd) {
             if fl & SWP_MOVE != 0 {
@@ -905,6 +907,9 @@ impl Loader {
         }
         if fl & (SWP_SHOW | SWP_HIDE) != 0 {
             wm.frame_visibility_changed(hwnd);
+        }
+        if fl & SWP_MOVE != 0 && old_pos.is_some_and(|p| p != (x, y)) {
+            wm.notify_moved(hwnd);
         }
         // What a move uncovers repaints, as WinSetWindowPos does: the
         // parent (with its other children) where the window was, and the

@@ -287,6 +287,20 @@ impl WindowManager {
         self.invalidate_resized(hwnd, old, new);
     }
 
+    /// `hwnd` moved: `WM_MOVE` (mp1 = mp2 = 0) to it when its class has
+    /// `CS_MOVENOTIFY` and it has a procedure of its own (PM Reference,
+    /// `CS_MOVENOTIFY`). A standard frame's goes to its client, which moves
+    /// with it on the screen and whose procedure the frame's messages reach
+    /// in Warpine (as `WM_SIZE`). Warpine posts it, as `WM_SIZE`.
+    pub fn notify_moved(&mut self, hwnd: u32) {
+        use super::pm_paint_style::CS_MOVENOTIFY;
+        let h = self.frame_msg_target(hwnd);
+        let wants = self.get_window(h).filter(|w| w.pfn_wp != 0)
+            .and_then(|w| self.get_class(&w.class_name))
+            .is_some_and(|c| c.style & CS_MOVENOTIFY != 0);
+        if wants { self.post_msg(h, WM_MOVE, 0, 0); }
+    }
+
     /// The window a frame's messages are delivered to: a standard frame's
     /// client (the frame shares the client's window procedure in Warpine),
     /// otherwise the window itself (a dialog).

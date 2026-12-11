@@ -140,7 +140,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
-  - [ ] `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`.
+  - [ ] `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`.
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
 - [ ] **Applications, switch list**
   - [ ] `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent.

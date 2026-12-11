@@ -294,6 +294,8 @@ pub const WM_CREATE: u32 = 0x0001;
 /// Sent to a window being destroyed (`WinDestroyWindow`), after it has been
 /// hidden and before its children are destroyed.
 pub const WM_DESTROY: u32 = 0x0002;
+/// A window whose class has `CS_MOVENOTIFY` moved (pmwin.h: 0x0006).
+pub const WM_MOVE: u32 = 0x0006;
 pub const WM_SIZE: u32 = 0x0007;
 /// First message number free for applications.
 pub const WM_USER: u32 = 0x1000;

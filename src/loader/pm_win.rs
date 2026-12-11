@@ -4019,6 +4019,31 @@ mod tests {
         (frame, client)
     }
 
+    /// CS_MOVENOTIFY: a move posts WM_MOVE to the window, and a frame's
+    /// move to its client; a class without the style hears nothing, nor
+    /// does a window put where it already is.
+    #[test]
+    fn a_move_tells_cs_movenotify_windows() {
+        use super::super::constants::*;
+        use super::super::pm_paint_style::CS_MOVENOTIFY;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        drain_queue(&loader);
+        let mut vcpu = MockVcpu::new();
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 70, 80, 0, 0, SWP_MOVE]);
+        assert!(!drain_queue(&loader).iter().any(|m| m.1 == WM_MOVE), "no CS_MOVENOTIFY: no WM_MOVE");
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let (class, pfn) = wm.get_window(client).map(|w| (w.class_name.clone(), w.pfn_wp)).unwrap();
+            wm.register_class(class, pfn, CS_MOVENOTIFY);
+        }
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 90, 100, 0, 0, SWP_MOVE]);
+        assert_eq!(drain_queue(&loader).into_iter().filter(|m| m.1 == WM_MOVE).collect::<Vec<_>>(),
+                   vec![(client, WM_MOVE, 0, 0)], "the client of the moved frame");
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 90, 100, 0, 0, SWP_MOVE]);
+        assert!(!drain_queue(&loader).iter().any(|m| m.1 == WM_MOVE), "not moved: nothing");
+    }
+
     /// WinDefWindowProc carries out SC_MAXIMIZE / SC_MINIMIZE / SC_RESTORE
     /// for a frame with minimize / maximize buttons, asking the client with
     /// WM_MINMAXFRAME first; without the buttons nothing happens.
