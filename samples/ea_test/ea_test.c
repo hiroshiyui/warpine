@@ -6,7 +6,8 @@
    past the FEA2LIST's cbList; DosEnumAttribute lists them by handle
    (ENUMEA_REFTYPE_FHANDLE) and by path (ENUMEA_REFTYPE_PATH) as DENA2
    entries; DosOpen's EAOP2 sets the EAs of the file it creates, and
-   DosFindFirst's FIL_QUERYEASIZE reports a file's list size; a file moved
+   DosFindFirst's FIL_QUERYEASIZE reports a file's list size and
+   FIL_QUERYEASFROMLIST its EAs (ERROR_EAS_DIDNT_FIT when they do not fit); a file moved
    while open keeps its EAs reachable by handle. Writes "ea_test: <name>: ok" or "... FAIL got <v> want <v>",
    then "ea_test: done <p>/<t>". */
 #define INCL_DOS
@@ -193,6 +194,33 @@ int main(void)
           &count, FIL_QUERYEASIZE), NO_ERROR);
     check("-> cbList is its list's size", find.cbList > 4, 1);
     DosFindClose(hdir);
+    /* Level 3: the EAOP2 heads the buffer, then the entry's status, the
+       FEA2LIST of the names asked for, its name. */
+    {
+        PEAOP2 op = (PEAOP2)out;
+        PFEA2LIST list = (PFEA2LIST)(out + sizeof(EAOP2) + sizeof(ULONG) + sizeof(FILESTATUS3));
+        char *name;
+        memset(out, 0, sizeof out);
+        op->fpGEA2List = gea_list(gbuf, "WARPINE.AFTER", "WARPINE.NONE");
+        hdir = HDIR_CREATE;
+        count = 1;
+        check("DosFindFirst(FIL_QUERYEASFROMLIST)", DosFindFirst((PSZ)MOVED, &hdir, FILE_NORMAL, out, sizeof out,
+              &count, FIL_QUERYEASFROMLIST), NO_ERROR);
+        fea = list->list;
+        check("-> the EA asked for", fea->cbValue == 5 && memcmp(fea->szName + fea->cbName + 1, "moved", 5) == 0, 1);
+        fea = (PFEA2)((char *)fea + fea->oNextEntryOffset);
+        check("-> one it lacks, no value", fea->cbValue == 0 && strcmp(fea->szName, "WARPINE.NONE") == 0, 1);
+        name = (char *)list + list->cbList;
+        check("-> then its name", name[0] == (char)strlen(MOVED) && strcmp(name + 1, MOVED) == 0, 1);
+        DosFindClose(hdir);
+        /* Room for the entry at level 2 alone: ERROR_EAS_DIDNT_FIT. */
+        hdir = HDIR_CREATE;
+        count = 1;
+        check("DosFindFirst(level 3, the EAs do not fit)", DosFindFirst((PSZ)MOVED, &hdir, FILE_NORMAL, out,
+              sizeof(EAOP2) + sizeof(FILEFINDBUF4) - CCHMAXPATHCOMP + strlen(MOVED) + 1, &count, FIL_QUERYEASFROMLIST),
+              ERROR_EAS_DIDNT_FIT);
+        DosFindClose(hdir);
+    }
     check("DosDelete(the new file)", DosDelete((PSZ)MOVED), NO_ERROR);
     printf("ea_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

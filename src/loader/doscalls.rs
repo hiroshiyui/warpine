@@ -40,20 +40,25 @@ fn sem_deadline(msec: u32) -> std::time::Instant {
 
 /// The entries `DosFindFirst` / `DosFindNext` write at a level:
 /// `FIL_STANDARD` / `FIL_QUERYEASIZE` (`FILEFINDBUF3` / `4`) and their 64-bit
-/// forms `FIL_STANDARDL` / `FIL_QUERYEASIZEL` (`FILEFINDBUF3L` / `4L`).
+/// forms `FIL_STANDARDL` / `FIL_QUERYEASIZEL` (`FILEFINDBUF3L` / `4L`);
+/// `FIL_QUERYEASFROMLIST` (`…L`): an `EAOP2` heads the buffer, each entry
+/// a `FILEFINDBUF4` with the whole `FEA2LIST` in place of its `cbList`.
 #[derive(Clone, Copy)]
 struct FindLayout {
     ea_size: bool,
     large: bool,
+    ea_list: bool,
 }
 
 impl FindLayout {
     fn of(level: u32) -> Option<FindLayout> {
         match level {
-            FIL_STANDARD => Some(FindLayout { ea_size: false, large: false }),
-            FIL_QUERYEASIZE => Some(FindLayout { ea_size: true, large: false }),
-            FIL_STANDARDL => Some(FindLayout { ea_size: false, large: true }),
-            FIL_QUERYEASIZEL => Some(FindLayout { ea_size: true, large: true }),
+            FIL_STANDARD => Some(FindLayout { ea_size: false, large: false, ea_list: false }),
+            FIL_QUERYEASIZE => Some(FindLayout { ea_size: true, large: false, ea_list: false }),
+            FIL_STANDARDL => Some(FindLayout { ea_size: false, large: true, ea_list: false }),
+            FIL_QUERYEASIZEL => Some(FindLayout { ea_size: true, large: true, ea_list: false }),
+            FIL_QUERYEASFROMLIST => Some(FindLayout { ea_size: false, large: false, ea_list: true }),
+            FIL_QUERYEASFROMLISTL => Some(FindLayout { ea_size: false, large: true, ea_list: true }),
             _ => None,
         }
     }
@@ -1093,13 +1098,15 @@ impl super::Loader {
                        entries.first().map(|e| e.name.as_str()).unwrap_or("?"));
                 let (rc, written) = self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, level);
                 // A search that returns nothing is not left open (code
-                // review 2026-12-04: each one leaked a search handle).
-                if rc != NO_ERROR || self.guest_write::<u32>(phdir_ptr, hdir).is_none() {
+                // review 2026-12-04: each one leaked a search handle);
+                // ERROR_EAS_DIDNT_FIT returns its first entry and the handle.
+                let kept = rc == NO_ERROR || rc == ERROR_EAS_DIDNT_FIT;
+                if !kept || self.guest_write::<u32>(phdir_ptr, hdir).is_none() {
                     let _ = dm.find_close(hdir);
                     return if rc != NO_ERROR { rc } else { ERROR_INVALID_PARAMETER };
                 }
                 let _ = dm.find_unread(hdir, entries.len() - written);
-                NO_ERROR
+                rc
             }
             Err(e) => { debug!("  DosFindFirst -> error {}", e.0); e.0 },
         }
@@ -1333,6 +1340,9 @@ impl super::Loader {
         // Every entry lies inside the buffer, so its fields' addresses
         // cannot wrap (code review 2026-12-04).
         if buf_ptr.checked_add(buf_len).is_none() { return (ERROR_INVALID_PARAMETER, 0); }
+        if layout.ea_list {
+            return self.write_find_ea_entries(dm, hdir, entries, buf_ptr, buf_len, pc_found_ptr, layout.large);
+        }
         let mut offset = 0u32;
         let mut count = 0u32;
         let mut prev_offset_field: Option<u32> = None;
@@ -1378,6 +1388,96 @@ impl super::Loader {
         if pc_found_ptr != 0 {
             self.guest_write::<u32>(pc_found_ptr, count);
         }
+        (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
+    }
+
+    /// `DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST` (`…L` with
+    /// `large`), as the Control Program Reference lays it out: the buffer
+    /// starts with an `EAOP2` naming a `GEA2LIST` of the EAs wanted (24
+    /// bytes, 8-byte pointers, for a WE program); after it each entry is
+    /// `oNextEntryOffset`, the status, the entry's `FEA2LIST` (every EA
+    /// asked for, in order, one the entry lacks with no value), `cchName`
+    /// and the name with its NUL, doubleword-aligned. A first entry whose
+    /// list does not fit comes as at level 2 (its `cbList` the whole EA
+    /// set's size) with `ERROR_EAS_DIDNT_FIT`, alone; a `GEA2LIST` not well
+    /// formed is `ERROR_EA_LIST_INCONSISTENT`, `oError` naming the entry.
+    #[allow(clippy::too_many_arguments)]
+    fn write_find_ea_entries(&self, dm: &super::vfs::DriveManager, hdir: u32, entries: &[DirEntry],
+                             buf_ptr: u32, buf_len: u32, pc_found_ptr: u32, large: bool) -> (u32, usize) {
+        let we = self.is_we();
+        let (eaop_size, error_at) = if we { (24u32, 16u32) } else { (12, 8) };
+        if buf_len < eaop_size { return (ERROR_BUFFER_OVERFLOW, 0); }
+        let p_gea = if we {
+            match self.guest_read::<u64>(buf_ptr).map(u32::try_from) {
+                Some(Ok(p)) => p,
+                _ => return (ERROR_INVALID_PARAMETER, 0),
+            }
+        } else {
+            match self.guest_read::<u32>(buf_ptr) { Some(p) => p, None => return (ERROR_INVALID_PARAMETER, 0) }
+        };
+        if p_gea == 0 { return (ERROR_INVALID_PARAMETER, 0); }
+        let Some(cb_gea) = self.guest_read::<u32>(p_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
+        let cb_gea = (cb_gea as usize).clamp(4, super::ea_list::MAX_FEA2_LIST);
+        let Some(gea) = self.guest_read_buffer(p_gea, cb_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
+        let names = match super::ea_list::parse_gea2_list(&gea) {
+            Ok(n) => n,
+            Err(offset) => {
+                let _ = self.guest_write::<u32>(buf_ptr.wrapping_add(error_at), offset);
+                return (ERROR_EA_LIST_INCONSISTENT, 0);
+            }
+        };
+        let cp = self.shared.active_codepage.load(Ordering::Relaxed);
+        let status_size: u32 = if large { FILESTATUS3L_SIZE } else { FILESTATUS3_SIZE };
+        let mut offset = eaop_size;
+        let mut prev: Option<u32> = None;
+        let mut count = 0u32;
+        for entry in entries {
+            let target = dm.find_entry_path(hdir, &entry.name);
+            let have = self.eas_of_locked(dm, target.as_ref());
+            let wanted: Vec<_> = names.iter().map(|name| {
+                have.iter().find(|ea| ea.name.eq_ignore_ascii_case(name)).cloned()
+                    .unwrap_or(super::ea_list::Fea2 { flags: 0, name: name.clone(), value: Vec::new() })
+            }).collect();
+            let list = super::ea_list::build_fea2_list(&wanted);
+            let name_bytes = super::codepage::cp_encode(&entry.name, cp);
+            let name_len = name_bytes.len().min(255);
+            let base = 4 + status_size;
+            let size = base + list.len() as u32 + 1 + name_len as u32 + 1;
+            let entry_ptr = buf_ptr + offset;
+            let write_name = |at: u32| {
+                self.guest_write::<u8>(at, name_len as u8);
+                self.guest_write_bytes(at.wrapping_add(1), &name_bytes[..name_len]);
+                self.guest_write::<u8>(at.wrapping_add(1).wrapping_add(name_len as u32), 0);
+            };
+            let write_status = |at: u32| if large {
+                self.write_filestatus3l_from_vfs(&entry.status, at)
+            } else {
+                self.write_filestatus3_from_vfs(&entry.status, at)
+            };
+            if offset + size > buf_len {
+                // The first entry's EAs do not fit: it alone, as at level 2.
+                let level2 = base + 4 + 1 + name_len as u32 + 1;
+                if count == 0 && offset + level2 <= buf_len {
+                    self.guest_write::<u32>(entry_ptr, 0);
+                    write_status(entry_ptr + 4);
+                    self.guest_write::<u32>(entry_ptr + base, self.ea_list_size(dm, target.as_ref()));
+                    write_name(entry_ptr + base + 4);
+                    if pc_found_ptr != 0 { self.guest_write::<u32>(pc_found_ptr, 1); }
+                    return (ERROR_EAS_DIDNT_FIT, 1);
+                }
+                break;
+            }
+            self.guest_write::<u32>(entry_ptr, 0);
+            write_status(entry_ptr + 4);
+            self.guest_write_bytes(entry_ptr + base, &list);
+            write_name(entry_ptr + base + list.len() as u32);
+            if let Some(p) = prev { self.guest_write::<u32>(p, entry_ptr - p); }
+            prev = Some(entry_ptr);
+            offset += (size + 3) & !3;
+            count += 1;
+        }
+        if pc_found_ptr != 0 { self.guest_write::<u32>(pc_found_ptr, count); }
+        if count > 0 { let _ = self.guest_write::<u32>(buf_ptr.wrapping_add(error_at), 0); }
         (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
     }
 

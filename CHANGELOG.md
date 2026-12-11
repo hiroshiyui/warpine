@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST`**: each entry with the EAs a `GEA2LIST` asks for (`ERROR_EAS_DIDNT_FIT` when the first entry's do not fit); the level was refused. WE programs pass their 64-bit `EAOP2` there (ADR-0180 addendum, part 16).
 - **WE programs pass `PROGDETAILS`** (`WinStartApp`, the program list's calls) and `PROGTITLE`, converted from their 64-bit layouts, where they took only NULL (ADR-0180 addendum, part 15).
 - **`SIOCGIFMTU`** (an interface's MTU from the host, at Warpine's own number, as no usable header numbers OS/2's) and **the interface list for WE programs** (TCPIP64's `ioctl` with `<net/if.h>`'s 64-bit `ifreq` / `ifconf`; refused before) (ADR-0181 addendum).
 - **`lx-link --stack SIZE`** sizes a program's stack (LX and WE; 64 KB before, always), and **`--stack-commit SIZE`** the part of a WE program's stack committed at the start; Warpine now honours a WE program's `stack_reserve` / `stack_commit` (ADR-0180 addendum, part 14).

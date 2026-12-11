@@ -1676,6 +1676,79 @@ mod tests {
         assert_eq!(sizes.get("PLAIN.TXT"), Some(&4));
     }
 
+    /// DosFindFirst / DosFindNext at FIL_QUERYEASFROMLIST: the EAOP2 at the
+    /// buffer's start names the EAs; each entry is its status, an FEA2LIST
+    /// of those EAs (one it lacks empty) and its name, doubleword-aligned;
+    /// a first entry whose list does not fit comes alone at level 2 with
+    /// ERROR_EAS_DIDNT_FIT and the handle; a bad GEA2 list is refused.
+    #[test]
+    fn find_first_returns_the_eas_a_list_asks_for() {
+        use super::super::vfs::{DriveConfig, EaEntry};
+        use super::super::vfs_hostdir::HostDirBackend;
+        use super::super::ea_list::{build_fea2_list, Fea2};
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), b"").unwrap();
+        let l = Loader::new_mock();
+        {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+            dm.backend(2).unwrap().set_ea("a.txt", &EaEntry { name: "WANT".into(), value: b"yes".to_vec(), flags: 0 }).unwrap();
+        }
+        let (pdir, pcount, buf, gea) = (0x0030_0400u32, 0x0030_0404u32, 0x0032_0000u32, 0x0031_0000u32);
+        let spec = put(&l, 0x0030_0410, "C:\\*.TXT");
+        // A GEA2LIST of one name, WANT.
+        let mut g = vec![0u8; 4];
+        g.extend_from_slice(&[4]);
+        g.extend_from_slice(b"WANT\0");
+        g.resize(g.len().next_multiple_of(4), 0);
+        let mut gl = ((g.len() + 4) as u32).to_le_bytes().to_vec();
+        gl.extend(g);
+        l.guest_write_bytes(gea, &gl).unwrap();
+        let find = |room: u32| {
+            l.guest_write::<u32>(buf, gea).unwrap();
+            l.guest_write::<u32>(buf + 4, 0).unwrap();
+            l.guest_write::<u32>(buf + 8, 0xFFFF).unwrap();
+            l.guest_write::<u32>(pdir, 0xFFFF_FFFF).unwrap();
+            l.guest_write::<u32>(pcount, 10).unwrap();
+            l.dos_find_first(spec, pdir, 0, buf, room, pcount, FIL_QUERYEASFROMLIST)
+        };
+        assert_eq!(find(0x400), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(pcount), Some(2));
+        assert_eq!(l.guest_read::<u32>(buf + 8), Some(0), "oError cleared");
+        let mut got = std::collections::HashMap::new();
+        let mut at = buf + 12;
+        loop {
+            let cb = l.guest_read::<u32>(at + 28).unwrap();
+            let list = l.guest_read_bytes(at + 28, cb as usize).unwrap();
+            let name_at = at + 28 + cb;
+            let n = l.guest_read::<u8>(name_at).unwrap() as usize;
+            let name = String::from_utf8(l.guest_read_bytes(name_at + 1, n).unwrap()).unwrap().to_ascii_uppercase();
+            assert_eq!(l.guest_read::<u8>(name_at + 1 + n as u32), Some(0), "the name's NUL");
+            got.insert(name, list);
+            let next = l.guest_read::<u32>(at).unwrap();
+            if next == 0 { break; }
+            assert_eq!(next % 4, 0, "doubleword-aligned");
+            at += next;
+        }
+        assert_eq!(got.get("A.TXT"), Some(&build_fea2_list(&[Fea2 { flags: 0, name: b"WANT".to_vec(), value: b"yes".to_vec() }])));
+        assert_eq!(got.get("B.TXT"), Some(&build_fea2_list(&[Fea2 { flags: 0, name: b"WANT".to_vec(), value: Vec::new() }])), "empty for a lack");
+        // Room for one entry at level 2 but not its list: that entry alone.
+        let level2 = 12 + 4 + 24 + 4 + 1 + 6;
+        assert_eq!(find(level2), ERROR_EAS_DIDNT_FIT);
+        assert_eq!(l.guest_read::<u32>(pcount), Some(1));
+        let hdir = l.guest_read::<u32>(pdir).unwrap();
+        assert_ne!(hdir, 0xFFFF_FFFF, "the handle is kept");
+        l.guest_write::<u32>(pcount, 1).unwrap();
+        assert_eq!(l.dos_find_next(hdir, buf, 0x400, pcount), NO_ERROR, "the next entry with its list");
+        assert_eq!(l.dos_find_close(hdir), NO_ERROR);
+        // A GEA2 entry with an empty name: refused, oError naming it.
+        l.guest_write::<u8>(gea + 8, 0).unwrap();
+        assert_eq!(find(0x400), ERROR_EA_LIST_INCONSISTENT);
+        assert_eq!(l.guest_read::<u32>(buf + 8), Some(4));
+    }
+
     /// The large-file calls: a sparse file past 4 GB sized, sought and
     /// locked with 64-bit values; levels 11 / 12 report 64-bit sizes while
     /// the 32-bit levels saturate; DosFindFirst's FIL_STANDARDL entries.

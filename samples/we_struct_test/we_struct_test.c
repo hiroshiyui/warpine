@@ -142,6 +142,35 @@ int main(int argc, char **argv)
     }
     DosClose(hf);
 
+    /* DosFindFirst at FIL_QUERYEASFROMLIST: the 64-bit EAOP2 at the
+     * buffer's start, then the entry with its FEA2LIST (part 16). */
+    {
+        union { GEA2LIST l; char b[64]; } gea;
+        union { EAOP2 op; char b[512]; } find;
+        HDIR hdir = HDIR_CREATE;
+        ULONG count = 1;
+        APIRET rc;
+        gea.l.cbList = sizeof(gea.b);
+        gea.l.list[0].oNextEntryOffset = 0;
+        gea.l.list[0].cbName = 7;
+        memcpy(gea.l.list[0].szName, "WE.TEST", 8);
+        memset(&find, 0, sizeof(find));
+        find.op.fpGEA2List = &gea.l;
+        rc = DosFindFirst("C:\\WESTRUCT.DAT", &hdir, FILE_NORMAL, &find, sizeof(find), &count, FIL_QUERYEASFROMLIST);
+        {
+            /* After the EAOP2: oNextEntryOffset, FILESTATUS3 (24), the
+             * FEA2LIST, cchName, achName. */
+            char *entry = find.b + sizeof(EAOP2);
+            PFEA2LIST list = (PFEA2LIST)(entry + 4 + 24);
+            PFEA2 f = list->list;
+            char *name = (char *)list + list->cbList;
+            check("DosFindFirst at FIL_QUERYEASFROMLIST with a 64-bit EAOP2",
+                  rc == NO_ERROR && count == 1 && f->cbName == 7 && f->cbValue == 5
+                  && memcmp(f->szName + 8, "hello", 5) == 0 && name[0] == 12 && memcmp(name + 1, "WESTRUCT.DAT", 12) == 0);
+        }
+        DosFindClose(hdir);
+    }
+
     /* PRFPROFILE: the profiles' names and their lengths. */
     {
         char user[260], sys[260];

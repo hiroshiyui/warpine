@@ -331,3 +331,9 @@ Part 11 left `PROGDETAILS` NULL only. It is converted now, as the other structur
 - **Calls:** `WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition` (`PROGDETAILS`) and `PrfQueryProgramTitles` (`PROGTITLE`); the program list is empty (its calls fail as for 32-bit programs), so nothing comes back but the members laid out alike.
 
 Tests: `a_structure_length_is_narrowed_with_it`, the layout tests; `samples/we_struct_test` (16 checks: `WinStartApp` with a 64-bit `PROGDETAILS` starting the program again, `PrfAddProgram`).
+
+## Addendum (2026-12-11): robustness, part 16: `DosFindFirst`'s EA level
+
+Part 11 left `DosFindFirst`'s buffer at `FIL_QUERYEASFROMLIST`, an `EAOP2` before the find records. That level was refused for every program; it is built now (the Control Program Reference's layout, `write_find_ea_entries` in `doscalls.rs`), and for a WE caller (`is_we`) the handler reads the `EAOP2` as the 64-bit one (24 bytes, its `fpGEA2List` an 8-byte pointer below 4 GB, `oError` at 16) and writes the records after it, which are laid out alike. No conversion is needed, as the buffer was already a plain pointer in `WE_CALLS`.
+
+Tests: `find_first_returns_the_eas_a_list_asks_for`; `samples/ea_test` (45 checks) and `samples/we_struct_test` (17).
