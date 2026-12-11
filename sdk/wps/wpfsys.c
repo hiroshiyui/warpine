@@ -628,10 +628,12 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path, WPFileSystem 
     if( ( *other = awake_for_locked( path ) ) == 0 ) {
         a->next = awake_files;
         awake_files = a;
+    } else {
+        /* Locked while it cannot go (ADR-0191 rule 8). */
+        _wpLockObject( (WPObject *)*other );
     }
     DosExitCritSec();
     if( *other ) {
-        _wpLockObject( (WPObject *)*other );
         /* Never listed: freed as an object no one has seen. */
         SOMFree( a );
         _somFree( obj );
@@ -667,7 +669,13 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
     /* An object ID names a stored object. */
     if( pszFQPath[0] == '<' ) return( _wpclsQueryObject( somSelf, WinQueryObject( pszFQPath ) ) );
     if( DosQueryPathInfo( pszFQPath, FIL_QUERYFULLNAME, path, sizeof( path ) ) != NO_ERROR ) return( 0 );
-    if( ( obj = awake_for( path ) ) ) { _wpLockObject( obj ); return( obj ); }
+    /* Found and locked in one step: another thread may free it between
+     * the two otherwise (ADR-0191 rule 8). Locks nest in the critical
+     * section. */
+    DosEnterCritSec();
+    if( ( obj = awake_for_locked( path ) ) != 0 ) _wpLockObject( obj );
+    DosExitCritSec();
+    if( obj ) return( obj );
     if( !query_status( path, &st ) ) return( 0 );
     rec = wrp_wps_read_ea( path, STATE_EA, &size );
     named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );

@@ -339,7 +339,7 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
                 WPObject *obj;
                 if( strcmp( ff.achName, "." ) == 0 || strcmp( ff.achName, ".." ) == 0 ) continue;
                 snprintf( path, sizeof( path ), "%s\\%s", dir, ff.achName );
-                if( ( obj = _wpclsQueryObjectFromPath( _WPFileSystem, path ) ) && !_wpAddToContent( somSelf, obj ) )
+                if( ( obj = _wpclsQueryObjectFromPath( _WPFileSystem, path ) ) && !wrp_wps_add_content_locked( somSelf, obj ) )
                     _wpUnlockObject( obj );
             } while( ( found = 1, DosFindNext( h, &ff, sizeof( ff ), &found ) == NO_ERROR ) );
             DosFindClose( h );
@@ -358,7 +358,7 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
                 PrfWriteProfileData( HINI_USERPROFILE, TRASH_APP, k, NULL, 0 );
                 continue;
             }
-            if( !_wpAddToContent( somSelf, obj ) ) _wpUnlockObject( obj );
+            if( !wrp_wps_add_content_locked( somSelf, obj ) ) _wpUnlockObject( obj );
         }
     }
     return( TRUE );

@@ -189,10 +189,16 @@ void wrp_wps_add_located( WPFolder *folder )
                 continue;
             h = (HOBJECT)strtoul( k, &end, 16 );
             if( *end || !( obj = _wpclsQueryObject( _WPObject, h ) ) ) continue;
+            /* Out of the folder it was listed in before: that list would
+             * keep it after it is freed (code review 2026-12-12). */
+            {
+                WPFolder *was = _wpQueryFolder( obj );
+                if( was && was != folder ) _wpDeleteFromContent( was, obj );
+            }
             wrp_wps_set_folder( obj, folder );
             /* Listed once: one added stays locked while it is listed, one
              * already listed gives back the lock just taken. */
-            if( !_wpAddToContent( folder, obj ) ) _wpUnlockObject( obj );
+            if( !wrp_wps_add_content_locked( folder, obj ) ) _wpUnlockObject( obj );
         }
     }
     SOMFree( keys );

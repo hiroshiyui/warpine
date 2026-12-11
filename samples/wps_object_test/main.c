@@ -677,6 +677,23 @@ static BOOL holds( WPFolder *folder, WPObject *obj )
     return( FALSE );
 }
 
+/* A folder's listing holds one lock on each object it lists, given back
+ * when the object leaves the list (ADR-0191 rule 8; code review
+ * 2026-12-12: the Drives folder's, the Trash Bin's and the located
+ * abstract objects' locks leaked). */
+static void listing_lock_checks( void )
+{
+    WPFolder *drives = _wpclsQueryFolder( _WPObject, "<WP_DRIVES>", FALSE );
+    WPObject *disk;
+    if( !drives ) { check( "listing locks: the Drives folder", FALSE ); return; }
+    _wpPopulate( drives, 0, NULL, FALSE );
+    disk = _wpQueryContent( drives, NULL, QC_FIRST );
+    check( "listing locks: a listed disk is locked", disk && _wpIsLocked( disk ) );
+    check( "listing locks: taken out of the list, its lock goes back",
+           disk && _wpDeleteFromContent( drives, disk ) && !_wpIsLocked( disk ) );
+    _wpUnlockObject( (WPObject *)drives );
+}
+
 /* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder
  * recorded in the user profile, the object listed when its folder is
  * populated (awakened if dormant), the record following a move and gone
@@ -2624,6 +2641,7 @@ int main( int argc, char **argv )
     folder_checks();
     view_checks();
     copy_move_checks();
+    listing_lock_checks();
     location_checks();
     same_file_checks();
     corrupt_checks();

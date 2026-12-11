@@ -161,11 +161,13 @@ static void add_object( HWND menu, WPObject *obj )
 static void warpine_menu( HWND hwnd )
 {
     HWND      menu = WinCreateMenu( HWND_DESKTOP, NULL );
-    WPFolder *tools = _wpclsQueryFolder( _WPObject, "<WP_TOOLS>", TRUE );
+    WPFolder *tools;
     WPObject *o;
     const char *places[] = { "<WP_DRIVES>", "<WP_TRASH>", "<WP_LAUNCHPAD>" };
     ULONG     i;
     if( !menu ) return;
+    /* Taken after the menu, so a failure leaves no lock behind. */
+    tools = _wpclsQueryFolder( _WPObject, "<WP_TOOLS>", TRUE );
     n_menu_objects = 0;
     if( tools ) {
         _wpPopulate( tools, 0, NULL, FALSE );

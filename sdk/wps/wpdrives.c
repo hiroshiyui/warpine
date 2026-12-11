@@ -24,7 +24,7 @@ SOM_Scope BOOL SOMLINK wpdr_wpPopulate( WPDrives *somSelf, ULONG ulReserved, PSZ
         if( !( disk = wrp_wps_disk_object( d, (WPFolder *)somSelf ) ) ) continue;
         /* Listed once: a disk added stays locked while it is listed, one
          * already listed gives back the lock just taken. */
-        if( !_wpAddToContent( somSelf, disk ) ) _wpUnlockObject( disk );
+        if( !wrp_wps_add_content_locked( (WPFolder *)somSelf, disk ) ) _wpUnlockObject( disk );
     }
     return( TRUE );
 }

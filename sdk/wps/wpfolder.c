@@ -154,6 +154,17 @@ SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object 
     return( add_item( WPFolderGetData( somSelf ), Object, FALSE ) );
 }
 
+/* `obj`, locked by the caller, listed in `folder` holding that lock: it
+ * is given back when the object leaves the list (drop_item). FALSE when
+ * it was listed already (the caller then gives its lock back). The
+ * public wpAddToContent lists without a lock, as the move paths pass
+ * objects they did not lock (ADR-0191 rule 8; code review 2026-12-12:
+ * the internal callers' locks leaked). */
+BOOL wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj )
+{
+    return( add_item( WPFolderGetData( folder ), obj, TRUE ) );
+}
+
 SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Object )
 {
     WPFolderData  *somThis = WPFolderGetData( somSelf );
@@ -615,6 +626,8 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
                 break;
             }
         }
+        /* The desktop's view gone: no handle of it kept. */
+        if( frame == desktop_view ) desktop_view = NULLHANDLE;
         WinDestroyWindow( frame );
         return( 0 );
     }

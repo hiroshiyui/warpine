@@ -196,6 +196,7 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 BOOL  wrp_wps_in_trash( WPObject *obj );
 BOOL  wrp_wps_trash_object( WPObject *obj );
 void  wrp_wps_trash_forget( WPObject *obj );
+BOOL  wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj );
 BOOL  wrp_wps_restore_object( WPObject *obj );
 BOOL  wrp_wps_delete_from_menu( WPObject *obj, HWND owner );
 BOOL wrp_wps_folder_menu( HWND menu, ULONG type );
