@@ -10049,6 +10049,10 @@ unsafe extern "C" {
     pub fn WrpSetDesktopWindow(hwndFrame: HWND) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpQueryPipeClient(hpipe: HPIPE, pszProgram: PSZ, cb: ULONG) -> APIRET;
+}
+
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
 pub struct _DLGTEMPLATE { _private: [u8; 0] }

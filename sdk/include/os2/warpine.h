@@ -253,6 +253,13 @@ APIRET APIENTRY WrpWpsReserveHandle(PCSZ pszClass, PULONG phobj);
  * frames. */
 APIRET APIENTRY WrpSetDesktopWindow(HWND hwndFrame);
 
+/* The OS/2 program path of the client connected to server end hpipe of a
+ * named pipe, as Warpine names it (the client cannot choose it), NUL-ended
+ * in pszProgram (cb bytes). ERROR_BAD_PIPE for a handle that is no pipe's
+ * server end, ERROR_PIPE_NOT_CONNECTED without a client,
+ * ERROR_BUFFER_OVERFLOW when it does not fit. */
+APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
+
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,
  * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that

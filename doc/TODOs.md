@@ -43,7 +43,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WPDataFile`'s own methods.
   - [ ] `WPFolder`'s views: the details columns' owner drawing, comparison and sorting functions, abstract objects between processes (only files cross by their path), one sort per view and `wpQuery/SetFldrSortClass`.
   - [ ] Several threads at once, what is left (ADR-0130 addendum 2026-12-11: the profile's lock, one handle allocator and the lists are done; ADR-0191: lock counts, `wpclsQueryObject`'s find-and-lock and one file's object for two threads at once): the details views' field chains, statics linked at each `wpclsQueryDetailsInfo` (their walk is bounded, not per thread); a file's `realName` read without the critical section while another thread renames it (`follow_move` replaces it inside one).
-  - [ ] The shell's pipe: any program of the login may send `OP_QUIT` and stop the shell (`WPSHELL /Q` is such a program); the pipe tells the shell nothing of its client to check it by.
   - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
   - [ ] `WPDesktop`'s lockup and archive settings and menu items (its Shut down is in, ADR-0190).
   - [ ] `WPProgram`'s Session and Association pages; the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.

@@ -364,6 +364,18 @@ int main( int argc, char **argv )
         printf( "wps_shell_test: done %d/%d\n", passed, total );
         return( passed == total ? 0 : 1 );
     }
+    /* Any program but the shell asking it to stop (OP_QUIT, op 5, as
+     * WPSHELL /Q sends it): refused, the shell serves on (ADR-0162
+     * addendum 2026-12-11). */
+    if( argc > 1 && strcmp( argv[1], "quit" ) == 0 ) {
+        unsigned char msg[20] = { 5 };
+        ULONG         answer = 99, got = 0;
+        APIRET        rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", msg, sizeof( msg ), &answer, sizeof( answer ), &got, 5000 );
+        check( "quit: the shell answers another program", rc == NO_ERROR && got == 4 );
+        check( "quit: and refuses to stop for it", answer == 0 );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );

@@ -1048,6 +1048,15 @@ static void until_closed( void )
     DosDisConnectNPipe( pipe );
 }
 
+/* Whether the pipe's client is the installed shell (WPSHELL /Q), the only
+ * program that may stop this one. */
+static int from_a_shell( void )
+{
+    char program[CCHMAXPATH];
+    return( WrpQueryPipeClient( pipe, program, sizeof( program ) ) == NO_ERROR
+            && stricmp( program, "C:\\WARPINE\\SHELL\\WPSHELL.EXE" ) == 0 );
+}
+
 /* The pipe's thread: one request per connection, handed to the main
  * thread, until a stop request. */
 static VOID APIENTRY serve( ULONG unused )
@@ -1061,6 +1070,13 @@ static VOID APIENTRY serve( ULONG unused )
         ULONG got = 0, answer = 0, wrote;
         if( DosConnectNPipe( pipe ) ) break;
         if( !DosRead( pipe, msg, sizeof( msg ), &got ) && parse( msg, got, r ) ) {
+            if( r->op == OP_QUIT && !from_a_shell() ) {
+                /* Any other program asking the shell to stop: refused
+                 * (ADR-0162 addendum 2026-12-11). */
+                DosWrite( pipe, &answer, 4, &wrote );
+                until_closed();
+                continue;
+            }
             if( r->op == OP_QUIT ) {
                 answer = 1;
                 DosWrite( pipe, &answer, 4, &wrote );

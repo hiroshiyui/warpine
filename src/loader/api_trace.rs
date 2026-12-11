@@ -570,6 +570,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             35 => "WrpIoCloseQueue",
             36 => "WrpWpsReserveHandle",
             37 => "WrpSetDesktopWindow",
+            38 => "WrpQueryPipeClient",
             _ => "?",
         },
 

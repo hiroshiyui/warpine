@@ -716,7 +716,7 @@ impl<S: ShellStarter> Workplace<'_, S> {
         let deadline = std::time::Instant::now() + SHELL_TIMEOUT;
         let late = || std::time::Instant::now() >= deadline || self.stopping();
         let end = loop {
-            match super::npipe::open_client(&path, WPS_PIPE) {
+            match super::npipe::open_client(&path, WPS_PIPE, &self.shared.os2_exe_path()) {
                 Ok(c) => break c,
                 // Every instance busy: wait for one, up to the deadline.
                 Err(super::constants::ERROR_PIPE_BUSY) if !late() => std::thread::sleep(std::time::Duration::from_millis(10)),

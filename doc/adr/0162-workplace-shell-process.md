@@ -97,3 +97,13 @@ The known limit above (whichever program creates `\PIPE\WARPINE\WPS` first is th
 ## Addendum (2026-12-11): the desktop
 
 Decision 8's first point is decided by ADR-0190: `WPSHELL /DESKTOP` shows `C:\Desktop` as the screen's background, a frame the host keeps below every other (`WrpSetDesktopWindow`, WARPINE.37, the installed shell's alone), started with the session by `WPSHELL.SVC`; its pop-up menu's Shut down closes the session's programs and ends the shell.
+
+## Addendum (2026-12-11): only a shell stops the shell
+
+- **Status:** Accepted (the PM / WPS plan after ADR-0191, move L1).
+- **Context.** `WPSHELL /Q` stops the shell by sending `OP_QUIT` on its pipe, but any program of the login could send the same request and stop it, and the pipe told the shell nothing about its client.
+- **Decision.**
+  1. **The open request names the client's program.** A client's open request carries its OS/2 program path. Warpine's host code writes it (`Loader::os2_exe_path`), never the guest, and the server's Warpine keeps it with the connected instance (`InstState::client_program`).
+  2. **The server end can ask for it.** `WrpQueryPipeClient(hpipe, pszProgram, cb)` (WARPINE.38) returns it: `ERROR_BAD_PIPE` for a handle that is no server end, `ERROR_PIPE_NOT_CONNECTED` without a client, `ERROR_BUFFER_OVERFLOW` when it does not fit.
+  3. **Only the shell may stop the shell.** The shell honours `OP_QUIT` only from `C:\WARPINE\SHELL\WPSHELL.EXE`, the program `/Q` runs as; any other client gets 0, and the shell serves on.
+- **Consequences.** A host process of the same user that bypasses Warpine can still write any request (outside the threat model, as ADR-0066 has it). `samples/wps_shell_test`'s `quit` mode checks the refusal.

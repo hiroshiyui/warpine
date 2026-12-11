@@ -275,7 +275,7 @@ impl super::Loader {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let end = match npipe::open_client(&path, &name.replace('/', "\\")) {
+        let end = match npipe::open_client(&path, &name.replace('/', "\\"), &self.os2_exe_path()) {
             Ok(c) => c,
             Err(e) => return e,
         };
@@ -327,6 +327,23 @@ impl super::Loader {
         }
     }
 
+    /// `WrpQueryPipeClient(hpipe, pszProgram, cb)` (WARPINE.38, ADR-0162
+    /// addendum 2026-12-11): the OS/2 program path of the client connected
+    /// to server end `hpipe`, as the client's Warpine process named it when
+    /// it opened the pipe (a guest cannot choose it). `ERROR_BAD_PIPE` for
+    /// a handle that is no pipe's server end, `ERROR_PIPE_NOT_CONNECTED`
+    /// without a client, `ERROR_BUFFER_OVERFLOW` when it does not fit in
+    /// `cb` bytes with its NUL.
+    pub fn wrp_query_pipe_client(&self, h: u32, buf: u32, cb: u32) -> u32 {
+        let Some((NpEnd::Server(inst), _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
+        let Some(program) = inst.client_program() else { return ERROR_PIPE_NOT_CONNECTED };
+        let mut bytes = program.into_bytes();
+        bytes.push(0);
+        if bytes.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        if self.guest_write_bytes(buf, &bytes).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
     /// DosDisConnectNPipe (ordinal 242): end the client's connection (its
     /// unread data is lost, it sees errors from then on) and go back to the
     /// disconnected state.
@@ -336,6 +353,7 @@ impl super::Loader {
         if let Some(conn) = st.conn.take() {
             conn.disconnect();
         }
+        st.client_program = None;
         st.state = NP_STATE_DISCONNECTED;
         inst.cond.notify_all();
         NO_ERROR
@@ -504,7 +522,7 @@ impl super::Loader {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(msec as u64);
         let end = loop {
-            match npipe::open_client(&path, &name) {
+            match npipe::open_client(&path, &name, &self.os2_exe_path()) {
                 Ok(c) => break c,
                 Err(ERROR_PIPE_BUSY) if std::time::Instant::now() < deadline => {
                     if self.np_stop() { return ERROR_INTERRUPT; }

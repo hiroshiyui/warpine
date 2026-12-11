@@ -57,6 +57,9 @@ pub const DEFAULT_WAIT_MS: u32 = 50;
 pub const MAX_PIPE_NAME: usize = 260;
 /// The handshake's request kinds.
 const REQ_OPEN: u8 = b'O';
+/// The longest client program path an open request carries (an OS/2
+/// path, `CCHMAXPATH`).
+const MAX_CLIENT_PROGRAM: usize = 260;
 const REQ_WAIT: u8 = b'W';
 /// Handshake statuses.
 const REPLY_OK: u8 = 0;
@@ -838,6 +841,10 @@ pub struct InstState {
     pub state: u32,
     pub conn: Option<Arc<Conn>>,
     pub mode: EndMode,
+    /// The connected client's OS/2 program path, as its Warpine process
+    /// named it in the open request (not the guest: `WrpQueryPipeClient`,
+    /// ADR-0162 addendum 2026-12-11).
+    pub client_program: Option<String>,
 }
 
 /// One instance of a pipe: the server end (`DosCreateNPipe`).
@@ -864,6 +871,13 @@ impl ServerInstance {
     #[cfg(test)]
     pub(crate) fn listen(&self) {
         self.st.lock_or_recover().state = NP_STATE_LISTENING;
+    }
+
+    /// The connected client's program path (`None` when no client is
+    /// connected).
+    pub fn client_program(&self) -> Option<String> {
+        let st = self.st.lock_or_recover();
+        if st.state == NP_STATE_CONNECTED { st.client_program.clone() } else { None }
     }
 
     pub fn conn(&self) -> Option<Arc<Conn>> {
@@ -1020,7 +1034,7 @@ impl NamedPipes {
 fn new_instance(pipe: &Arc<ServerPipe>, mode: EndMode) -> Arc<ServerInstance> {
     Arc::new(ServerInstance {
         pipe: pipe.clone(),
-        st: Mutex::new(InstState { state: NP_STATE_DISCONNECTED, conn: None, mode }),
+        st: Mutex::new(InstState { state: NP_STATE_DISCONNECTED, conn: None, mode, client_program: None }),
         cond: Condvar::new(),
         blocked: AtomicU32::new(0),
     })
@@ -1058,6 +1072,14 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
     if len > MAX_PIPE_NAME { return; }
     let mut name = vec![0u8; len];
     if stream.read_exact(&mut name).is_err() { return; }
+    // The client's program path, which its Warpine process writes.
+    let mut plen = [0u8; 2];
+    if stream.read_exact(&mut plen).is_err() { return; }
+    let plen = u16::from_le_bytes(plen) as usize;
+    if plen > MAX_CLIENT_PROGRAM { return; }
+    let mut program = vec![0u8; plen];
+    if stream.read_exact(&mut program).is_err() { return; }
+    let program = String::from_utf8_lossy(&program).into_owned();
     if pipe_key(&String::from_utf8_lossy(&name)) != pipe_key(&pipe.spec.name) {
         let _ = stream.write_all(&[REPLY_NOT_FOUND]);
         return;
@@ -1085,6 +1107,7 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
             let mut st = inst.st.lock_or_recover();
             if st.state == NP_STATE_LISTENING {
                 st.conn = Some(Arc::new(conn));
+                st.client_program = Some(program);
                 st.state = NP_STATE_CONNECTED;
                 inst.cond.notify_all();
             }
@@ -1093,23 +1116,27 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
     }
 }
 
-/// Send a request for `name` to the pipe's socket.
-fn request(path: &PathBuf, op: u8, name: &str) -> Result<UnixStream, u32> {
+/// Send a request for `name` to the pipe's socket, from a client running
+/// OS/2 program `program`.
+fn request(path: &PathBuf, op: u8, name: &str, program: &str) -> Result<UnixStream, u32> {
     let mut stream = UnixStream::connect(path).map_err(|_| ERROR_FILE_NOT_FOUND)?;
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
     let bytes = name.as_bytes();
+    let program = &program.as_bytes()[..program.len().min(MAX_CLIENT_PROGRAM)];
     let mut req = vec![op];
     req.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
     req.extend_from_slice(bytes);
+    req.extend_from_slice(&(program.len() as u16).to_le_bytes());
+    req.extend_from_slice(program);
     stream.write_all(&req).map_err(|_| ERROR_FILE_NOT_FOUND)?;
     Ok(stream)
 }
 
 /// Connect to pipe `name` as a client (`DosOpen`): `ERROR_FILE_NOT_FOUND`
 /// when nobody serves it, `ERROR_PIPE_BUSY` when no instance listens.
-pub fn open_client(path: &PathBuf, name: &str) -> Result<ClientEnd, u32> {
-    let mut stream = request(path, REQ_OPEN, name)?;
+pub fn open_client(path: &PathBuf, name: &str, program: &str) -> Result<ClientEnd, u32> {
+    let mut stream = request(path, REQ_OPEN, name, program)?;
     let mut status = [0u8; 1];
     stream.read_exact(&mut status).map_err(|_| ERROR_PIPE_BUSY)?;
     match status[0] {
@@ -1135,7 +1162,7 @@ pub fn client_end(spec: PipeSpec, cur_inst: u32, conn: Conn) -> ClientEnd {
 /// Ask pipe `name` whether an instance listens (`DosWaitNPipe`); returns
 /// that and the pipe's default timeout.
 pub fn probe(path: &PathBuf, name: &str) -> Result<(bool, u32), u32> {
-    let mut stream = request(path, REQ_WAIT, name)?;
+    let mut stream = request(path, REQ_WAIT, name, "")?;
     let mut reply = [0u8; 5];
     match stream.read_exact(&mut reply[..1]) {
         Ok(()) if reply[0] == REPLY_NOT_FOUND => return Err(ERROR_FILE_NOT_FOUND),
@@ -1478,12 +1505,12 @@ mod tests {
         let path = np.socket_path("\\pipe\\unit\\one").unwrap();
         assert_eq!(inst.state(), NP_STATE_DISCONNECTED);
         // Not listening: busy.
-        assert_eq!(open_client(&path, "\\PIPE\\UNIT\\ONE").err(), Some(ERROR_PIPE_BUSY));
+        assert_eq!(open_client(&path, "\\PIPE\\UNIT\\ONE", "C:\\TEST.EXE").err(), Some(ERROR_PIPE_BUSY));
         assert_eq!(probe(&path, "\\PIPE\\UNIT\\ONE"), Ok((false, 50)));
         assert_eq!(wait_for_instance(&path, "\\PIPE\\UNIT\\ONE", 30, &no_stop), Err(ERROR_SEM_TIMEOUT));
         inst.st.lock().unwrap().state = NP_STATE_LISTENING;
         assert_eq!(wait_for_instance(&path, "\\PIPE\\UNIT\\ONE", 30, &no_stop), Ok(()));
-        let client = open_client(&path, "\\pipe\\unit\\one").unwrap();
+        let client = open_client(&path, "\\pipe\\unit\\one", "C:\\APPS\\CLIENT.EXE").unwrap();
         assert_eq!(client.spec.pipe_mode, NP_TYPE_MESSAGE | 1);
         assert_eq!(client.cur_inst, 1);
         // The accept thread connects the instance.
@@ -1492,6 +1519,7 @@ mod tests {
             assert!(Instant::now() < deadline, "not connected");
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert_eq!(inst.client_program().as_deref(), Some("C:\\APPS\\CLIENT.EXE"), "the client's program, as its Warpine named it");
         client.conn.write(b"ping", true, false, &no_stop, &|_| false).unwrap();
         let sconn = inst.conn().unwrap();
         assert_eq!(sconn.read(16, true, false, &no_stop).unwrap().data, b"ping");
@@ -1499,12 +1527,12 @@ mod tests {
         assert_eq!(inst.state(), NP_STATE_CLOSING);
         // Unknown names are not found.
         let other = np.socket_path("\\PIPE\\NONE").unwrap();
-        assert_eq!(open_client(&other, "\\PIPE\\NONE").err(), Some(ERROR_FILE_NOT_FOUND));
+        assert_eq!(open_client(&other, "\\PIPE\\NONE", "").err(), Some(ERROR_FILE_NOT_FOUND));
         // The last instance gone, the name goes away.
         drop(sconn);
         drop(inst);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while open_client(&path, "\\PIPE\\UNIT\\ONE").err() != Some(ERROR_FILE_NOT_FOUND) {
+        while open_client(&path, "\\PIPE\\UNIT\\ONE", "C:\\TEST.EXE").err() != Some(ERROR_FILE_NOT_FOUND) {
             assert!(Instant::now() < deadline, "the pipe stayed");
             std::thread::sleep(Duration::from_millis(20));
         }

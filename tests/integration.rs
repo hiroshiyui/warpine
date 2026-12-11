@@ -6033,6 +6033,10 @@ fn workplace_shell_process_carries_out_object_calls() {
             && first.contains("on the bus"), "{first}");
     let out = run_at(&shell_exe, None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
+    // Another program may not stop it (ADR-0162 addendum 2026-12-11).
+    let out = run("wps_shell_test.exe", Some("quit")).output().expect("run quit");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 2/2"), "quit:\n{text}");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 16/16"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));

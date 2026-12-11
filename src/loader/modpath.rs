@@ -111,22 +111,7 @@ impl super::Loader {
     /// drive it lies on (`C:\WARPINE\APPS\TEXTEDIT\TEXTEDIT.EXE`, ADR-0150),
     /// else `C:\NAME.EXE`.
     pub(crate) fn os2_exe_path(&self) -> String {
-        // A package's program: its path in the package's folder (ADR-0165).
-        if let Some(path) = self.shared.exe_drive_path.lock_or_recover().clone() {
-            return path;
-        }
-        let exe_name = self.shared.exe_name.lock_or_recover().clone();
-        if exe_name.is_empty() {
-            return String::from("C:\\APP.EXE");
-        }
-        let on_drive = self.shared.drive_mgr.lock_or_recover().host_to_os2_path(Path::new(&exe_name));
-        if let Some(path) = on_drive.filter(|p| !p.ends_with('\\')) {
-            return path;
-        }
-        let basename = Path::new(&exe_name).file_name()
-            .map(|f| f.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "APP.EXE".into());
-        format!("C:\\{basename}")
+        self.shared.os2_exe_path()
     }
 
     /// The OS/2 path a DLL loaded from host file `host_path` reports.
@@ -252,6 +237,28 @@ impl super::Loader {
             Some(()) => NO_ERROR,
             None => ERROR_INVALID_PARAMETER,
         }
+    }
+}
+
+impl super::SharedState {
+    /// The executable's OS/2 name ([`super::Loader::os2_exe_path`]).
+    pub(crate) fn os2_exe_path(&self) -> String {
+        // A package's program: its path in the package's folder (ADR-0165).
+        if let Some(path) = self.exe_drive_path.lock_or_recover().clone() {
+            return path;
+        }
+        let exe_name = self.exe_name.lock_or_recover().clone();
+        if exe_name.is_empty() {
+            return String::from("C:\\APP.EXE");
+        }
+        let on_drive = self.drive_mgr.lock_or_recover().host_to_os2_path(Path::new(&exe_name));
+        if let Some(path) = on_drive.filter(|p| !p.ends_with('\\')) {
+            return path;
+        }
+        let basename = Path::new(&exe_name).file_name()
+            .map(|f| f.to_string_lossy().to_uppercase())
+            .unwrap_or_else(|| "APP.EXE".into());
+        format!("C:\\{basename}")
     }
 }
 
