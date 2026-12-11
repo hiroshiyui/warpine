@@ -52,7 +52,7 @@ Nothing keeps a window on top of others or reserves a strip of the screen. Only 
 - The `WrpWPS:Trash` profile records.
 - No Shredder object.
 - Restore numbering a taken name.
-- The LaunchPad's default buttons, and a running program matched by its executable path.
+- The LaunchPad's default buttons, and a running program matched by its executable path; its frame without a title bar (a thin border, a grip to drag it by, its place kept), first centred near the bottom of the screen.
 - The Task Bar at the top, one row high, its menu's contents, and Ctrl+Esc going to it.
 - The work area's sharing by the desktop server.
 - Ctrl+Esc's `WM_WRPWINDOWLIST` (0x0FB6) and the bar made active to take the menu's keys; the desktop's view sized to leave the bar's strip, set before the desktop opens (`wrp_wps_set_desktop_inset`), so its icons are laid out below it.

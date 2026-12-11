@@ -8,7 +8,10 @@
  *   the running program a program object's button stands for: one whose
  *   switch-list title starts with the object's title (Warpine's own
  *   matching, unverified), marked by a bar under its icon. Button 2 offers
- *   Remove from LaunchPad.
+ *   Remove from LaunchPad and Close.
+ * - The bar has no title bar, as Warp's LaunchPad (Warpine's reading of
+ *   it, unverified): a thin border and a grip at its left end, by which
+ *   it is dragged; where it was left is kept with the object's state.
  * - An object dropped on the bar, or on the LaunchPad object, gets a
  *   button at the end; the buttons are kept with the object's state, and
  *   OBJECTS=<ID>,<ID>,… sets them up.
@@ -29,6 +32,7 @@
 
 #define LP_CLASS       "WPLaunchPad"
 #define LP_KEY_HANDLES 1
+#define LP_KEY_PLACE   2
 #define BAR_CLASS      "WrpLaunchPadBar"
 #define QW_BAR_OBJ     0
 #define BUTTON_CX      44
@@ -38,6 +42,15 @@
 #define REFRESH_MS     2000
 #define TID_REFRESH    1
 #define MID_REMOVE     0x4E10
+#define MID_CLOSE      0x4E11
+#define GRIP_CX        10
+#define NO_BUTTON      0xFFFFFFFFUL
+
+/* A drag of the bar by its grip: one at a time in a process, as the
+ * pointer is captured for it. */
+static HWND   dragged;
+static POINTL drag_from;
+static SWP    drag_start;
 
 /* The object of button `i` (locked), or NULL. */
 static WPObject *button_object( WPLaunchPadData *d, ULONG i )
@@ -69,8 +82,28 @@ static HSWITCH running_entry( WPObject *obj )
 
 static void bar_size( WPLaunchPadData *d, LONG *cx, LONG *cy )
 {
-    *cx = (LONG)( d->count ? d->count : 1 ) * BUTTON_CX;
+    *cx = GRIP_CX + (LONG)( d->count ? d->count : 1 ) * BUTTON_CX;
     *cy = BUTTON_CY;
+}
+
+/* The button under client x, or NO_BUTTON (the grip). */
+static ULONG button_at( LONG x )
+{
+    return( x < GRIP_CX ? NO_BUTTON : (ULONG)( x - GRIP_CX ) / BUTTON_CX );
+}
+
+/* A raised edge around r, the Warp look's light top-left, dark
+ * bottom-right. */
+static void raised( HPS hps, RECTL r )
+{
+    POINTL p;
+    GpiSetColor( hps, SYSCLR_BUTTONLIGHT );
+    p.x = r.xLeft; p.y = r.yBottom; GpiMove( hps, &p );
+    p.y = r.yTop - 1; GpiLine( hps, &p );
+    p.x = r.xRight - 1; GpiLine( hps, &p );
+    GpiSetColor( hps, SYSCLR_BUTTONDARK );
+    p.y = r.yBottom; GpiLine( hps, &p );
+    p.x = r.xLeft; GpiLine( hps, &p );
 }
 
 /* The frame fitted to its buttons. */
@@ -100,13 +133,22 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         ULONG i;
         WinQueryWindowRect( hwnd, &r );
         WinFillRect( hps, &r, SYSCLR_DIALOGBACKGROUND );
+        raised( hps, r );
+        {
+            /* The grip: two raised ridges. */
+            RECTL g = { 3, 4, 5, r.yTop - 4 };
+            raised( hps, g );
+            g.xLeft = 6; g.xRight = 8;
+            raised( hps, g );
+        }
         for( i = 0; d && i < d->count; i++ ) {
             WPObject *obj = button_object( d, i );
+            LONG      at = GRIP_CX + (LONG)i * BUTTON_CX;
             if( !obj ) continue;
-            WinDrawPointer( hps, (LONG)i * BUTTON_CX + ICON_AT, ICON_AT + 2, _wpQueryIcon( obj ), DP_NORMAL );
+            WinDrawPointer( hps, at + ICON_AT, ICON_AT + 2, _wpQueryIcon( obj ), DP_NORMAL );
             if( running_entry( obj ) ) {
                 /* Running: a bar under the icon. */
-                RECTL m = { (LONG)i * BUTTON_CX + ICON_AT + 8, 1, (LONG)i * BUTTON_CX + ICON_AT + 24, 4 };
+                RECTL m = { at + ICON_AT + 8, 1, at + ICON_AT + 24, 4 };
                 WinFillRect( hps, &m, SYSCLR_BUTTONDARK );
             }
             _wpUnlockObject( obj );
@@ -114,9 +156,40 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         WinEndPaint( hps );
         return( 0 );
     }
+    case WM_BUTTON1DOWN:
+        /* The grip: the bar follows the pointer until the button is let go. */
+        if( button_at( SHORT1FROMMP( mp1 ) ) == NO_BUTTON && WinSetCapture( HWND_DESKTOP, hwnd ) ) {
+            dragged = hwnd;
+            WinQueryPointerPos( HWND_DESKTOP, &drag_from );
+            WinQueryWindowPos( WinQueryWindow( hwnd, QW_PARENT ), &drag_start );
+            return( (MRESULT)TRUE );
+        }
+        break;
+    case WM_MOUSEMOVE:
+        if( dragged == hwnd ) {
+            POINTL p;
+            WinQueryPointerPos( HWND_DESKTOP, &p );
+            WinSetWindowPos( WinQueryWindow( hwnd, QW_PARENT ), NULLHANDLE, drag_start.x + p.x - drag_from.x,
+                             drag_start.y + p.y - drag_from.y, 0, 0, SWP_MOVE );
+        }
+        break;
     case WM_BUTTON1UP: {
-        ULONG     i = (ULONG)SHORT1FROMMP( mp1 ) / BUTTON_CX;
-        WPObject *obj = d ? button_object( d, i ) : NULL;
+        ULONG     i = button_at( SHORT1FROMMP( mp1 ) );
+        WPObject *obj;
+        if( dragged == hwnd ) {
+            SWP s;
+            dragged = NULLHANDLE;
+            WinSetCapture( HWND_DESKTOP, NULLHANDLE );
+            WinQueryWindowPos( WinQueryWindow( hwnd, QW_PARENT ), &s );
+            if( d ) {
+                d->barX = s.x;
+                d->barY = s.y;
+                d->placed = TRUE;
+                _wpSaveDeferred( lp );
+            }
+            return( (MRESULT)TRUE );
+        }
+        obj = d ? button_object( d, i ) : NULL;
         if( obj ) {
             HSWITCH sw = running_entry( obj );
             if( sw && !( WinGetKeyState( HWND_DESKTOP, VK_SHIFT ) & 0x8000 ) ) WinSwitchToProgram( sw );
@@ -128,18 +201,25 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_BUTTON2UP: {
         HWND     menu = WinCreateMenu( HWND_DESKTOP, NULL );
         MENUITEM mi;
+        ULONG    i = button_at( SHORT1FROMMP( mp1 ) );
         if( !menu || !d ) return( (MRESULT)TRUE );
         memset( &mi, 0, sizeof( mi ) );
         mi.iPosition = MIT_END;
         mi.afStyle = MIS_TEXT;
-        mi.id = MID_REMOVE;
-        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Remove from LaunchPad" ) );
-        WinSetWindowULong( hwnd, sizeof( PVOID ), (ULONG)SHORT1FROMMP( mp1 ) / BUTTON_CX );
+        if( i < d->count ) {
+            mi.id = MID_REMOVE;
+            WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Remove from LaunchPad" ) );
+        }
+        /* With no title bar, the bar is closed from here. */
+        mi.id = MID_CLOSE;
+        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Close" ) );
+        WinSetWindowULong( hwnd, sizeof( PVOID ), i );
         WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ), 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
         return( (MRESULT)TRUE );
     }
     case WM_COMMAND:
         if( SHORT1FROMMP( mp1 ) == MID_REMOVE && lp ) _wpRemoveFromLaunchPad( lp, WinQueryWindowULong( hwnd, sizeof( PVOID ) ) );
+        else if( SHORT1FROMMP( mp1 ) == MID_CLOSE ) WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
         return( 0 );
     case WM_TIMER:
         if( SHORT1FROMMP( mp1 ) == TID_REFRESH ) { WinInvalidateRect( hwnd, NULL, FALSE ); return( 0 ); }
@@ -156,6 +236,10 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         return( 0 );
     }
     case WM_DESTROY:
+        if( dragged == hwnd ) {
+            dragged = NULLHANDLE;
+            WinSetCapture( HWND_DESKTOP, NULLHANDLE );
+        }
         if( d ) d->bar = NULLHANDLE;
         break;
     }
@@ -166,7 +250,8 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 static HWND open_bar( WPLaunchPad *lp )
 {
     WPLaunchPadData *d = WPLaunchPadGetData( lp );
-    ULONG            fl = FCF_TITLEBAR | FCF_SYSMENU;
+    /* No title bar: a thin border (Warpine's reading of Warp's look). */
+    ULONG            fl = FCF_BORDER;
     HWND             client;
     if( d->bar ) {
         WinSetWindowPos( d->bar, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE );
@@ -176,8 +261,16 @@ static HWND open_bar( WPLaunchPad *lp )
     if( !( d->bar = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, BAR_CLASS, _wpQueryTitle( lp ), 0, NULLHANDLE, 0, &client ) ) )
         return( NULLHANDLE );
     WinSetWindowPtr( client, QW_BAR_OBJ, lp );
-    WinSetWindowPos( d->bar, HWND_TOP, 48, 560, 0, 0, SWP_MOVE );
     fit_bar( lp );
+    /* Where it was left, else centred near the bottom of the screen
+     * (Warpine's choice, unverified). */
+    if( d->placed ) {
+        WinSetWindowPos( d->bar, HWND_TOP, d->barX, d->barY, 0, 0, SWP_MOVE );
+    } else {
+        SWP s;
+        WinQueryWindowPos( d->bar, &s );
+        WinSetWindowPos( d->bar, HWND_TOP, ( WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ) - s.cx ) / 2, 8, 0, 0, SWP_MOVE );
+    }
     WinShowWindow( d->bar, TRUE );
     WinStartTimer( WinQueryAnchorBlock( HWND_DESKTOP ), client, TID_REFRESH, REFRESH_MS );
     return( d->bar );
@@ -240,6 +333,12 @@ SOM_Scope BOOL SOMLINK wplp_wpSaveState( WPLaunchPad *somSelf )
 {
     WPLaunchPadData *d = WPLaunchPadGetData( somSelf );
     if( !WPLaunchPad_parent_WPAbstract_wpSaveState( somSelf ) ) return( FALSE );
+    if( d->placed ) {
+        LONG place[2];
+        place[0] = d->barX;
+        place[1] = d->barY;
+        _wpSaveData( somSelf, LP_CLASS, LP_KEY_PLACE, (PBYTE)place, sizeof( place ) );
+    }
     return( _wpSaveData( somSelf, LP_CLASS, LP_KEY_HANDLES, (PBYTE)d->handles, d->count * sizeof( d->handles[0] ) )
             || d->count == 0 );
 }
@@ -250,6 +349,15 @@ SOM_Scope BOOL SOMLINK wplp_wpRestoreState( WPLaunchPad *somSelf, ULONG ulReserv
     ULONG            cb = sizeof( d->handles );
     if( !WPLaunchPad_parent_WPAbstract_wpRestoreState( somSelf, ulReserved ) ) return( FALSE );
     if( _wpRestoreData( somSelf, LP_CLASS, LP_KEY_HANDLES, (PBYTE)d->handles, &cb ) ) d->count = cb / sizeof( d->handles[0] );
+    {
+        LONG  place[2];
+        ULONG cp = sizeof( place );
+        if( _wpRestoreData( somSelf, LP_CLASS, LP_KEY_PLACE, (PBYTE)place, &cp ) && cp == sizeof( place ) ) {
+            d->barX = place[0];
+            d->barY = place[1];
+            d->placed = TRUE;
+        }
+    }
     return( TRUE );
 }
 

@@ -33,6 +33,9 @@ interface WPLaunchPad : WPAbstract
         ULONG count;
         ULONG handles[32];
         HWND bar;
+        LONG barX;
+        LONG barY;
+        BOOL placed;
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;
