@@ -3846,6 +3846,42 @@ fn test_cxx_from_gcc_and_clang() {
     }
 }
 
+/// C++ for WE programs (ADR-0109 addendum 2026-12-11): samples/cxx_test
+/// built again as a WE program (`make we`: the SDK's C++ runtime as x86-64
+/// code, lx-link --we) by g++ and clang++: the same checks but the DLL's,
+/// exceptions unwinding through the program's unwind object, OS/2
+/// handlers' 64-bit records left when an exception passes them, an access
+/// violation thrown as a C++ exception from a handler; an uncaught one
+/// ends it through std::terminate with exit code 3.
+#[test]
+fn test_cxx_we_from_gcc_and_clang() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for (compiler, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
+        if !compiler_available(compiler) || !compiler_available(cxx) {
+            eprintln!("skipping cxx_test (WE) with {cxx}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/cxx_test", "we"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make we ({cxx}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("cxx_test_we.exe");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+        assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
+        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 38/38"), "{cxx}:\n{out}");
+        assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
+        assert_eq!(code, 0, "{cxx}:\n{out}");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(out.contains("cxx_test: throwing with no handler"), "{cxx}:\n{out}");
+        assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+    }
+}
+
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.
 fn parse_classic_res(path: &Path) -> std::collections::BTreeMap<(u16, u16), (u16, Vec<u8>)> {

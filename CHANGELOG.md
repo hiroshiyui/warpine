@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **C++ for WE programs** (ADR-0109 addendum): the SDK's C++ runtime built as x86-64 code (`make -C sdk we`: `$(OS2_WE_LIBCXX)`, `$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS)`), with exceptions, RTTI, `new` / `delete` and static construction; exceptions unwind through the program's unwind object, leave OS/2 handlers' 64-bit records, and may be thrown out of an OS/2 handler for a trap. `samples/cxx_test` builds as `cxx_test_we.exe` too (`make we`).
 - **A WE program's unwind tables in an object of their own** (ADR-0179 addendum): `lx-link --we` writes `.eh_frame` as object 4, read-only and not executable, named by the extension's `unwind_object`; Warpine refuses a writable or executable one.
 - **`DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST`**: each entry with the EAs a `GEA2LIST` asks for (`ERROR_EAS_DIDNT_FIT` when the first entry's do not fit); the level was refused. WE programs pass their 64-bit `EAOP2` there (ADR-0180 addendum, part 16).
 - **WE programs pass `PROGDETAILS`** (`WinStartApp`, the program list's calls) and `PROGTITLE`, converted from their 64-bit layouts, where they took only NULL (ADR-0180 addendum, part 15).
@@ -19,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`lx-link` starts an init / fini array at its first entry**: the start symbol was aligned to 4 bytes while 8-byte entries (a WE program's) were 8-aligned, so the start-up code could read padding as a constructor.
 - **WE programs' exception handlers see guard pages and privileged instructions** (ADR-0180 addendum, part 13), as 32-bit programs' do: a guard page reaches them as `XCPT_GUARD_PAGE_VIOLATION` (going on where it faulted when none takes it), the stack's bottom as `XCPT_UNABLE_TO_GROW_STACK`, an instruction only ring 0 may run (a REX prefix allowed) as `XCPT_PRIVILEGED_INSTRUCTION` rather than an access violation, and a fatal exception is flagged `EH_NONCONTINUABLE`.
 - **`DosCreateDir` sets the extended attributes of its `EAOP2`**: they were dropped for 32-bit and WE programs alike (the 16-bit `DosMkDir2` set them); they are set as `DosSetPathInfo(FIL_QUERYEASIZE)` sets them.
 

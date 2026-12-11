@@ -104,7 +104,7 @@ OS2_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
 # as 32-bit programs' (but for setjmp / longjmp and DosGetMessage), built
 # as x86-64 code by `make -C $(WARPINE_SDK) we` (samples/we_hello).
 OS2_WE_BASEFLAGS = -m64 -O2 -ffreestanding -fno-pic -mcmodel=small -fno-stack-protector \
-                   -ffunction-sections -fdata-sections
+                   -ffunction-sections -fdata-sections -fasynchronous-unwind-tables
 ifneq ($(findstring clang,$(notdir $(CC))),)
 OS2_WE_BASEFLAGS += --target=x86_64-unknown-none
 endif
@@ -112,9 +112,19 @@ OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include \
                 -isystem $(shell $(CC) -m64 -print-file-name=include)
 OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
 OS2_WE_LIBC = $(OS2_BUILD)/we/libos2c.a
+# C++ for WE programs (ADR-0109 addendum 2026-12-11): the SDK's own C++
+# runtime built as x86-64 code, exceptions unwinding through .eh_frame (in
+# the program's unwind object, ADR-0179); `$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS)`,
+# linked with $(OS2_WE_LIBCXX) before $(OS2_WE_LIBC).
+OS2_WE_CXX ?= $(OS2_CXX)
+OS2_WE_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_WE_BASEFLAGS)) \
+                  -nostdinc -nostdinc++ -isystem $(WARPINE_SDK)/include/c++ \
+                  -isystem $(WARPINE_SDK)/include -isystem $(shell $(CC) -m64 -print-file-name=include) \
+                  -std=gnu++17 -fexceptions -frtti
+OS2_WE_LIBCXX = $(OS2_BUILD)/we/libos2cxx.a
 
 ifndef WARPINE_SDK_BUILDING
-$(OS2_WE_CRT0) $(OS2_WE_LIBC):
+$(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) we
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)

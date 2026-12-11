@@ -14,6 +14,16 @@ else
 all: $(BUILD)/cxx_test.exe
 endif
 
+# The same program as a WE program (ADR-0109 addendum 2026-12-11): the
+# SDK's C++ runtime as x86-64 code; no DLL.
+we: $(BUILD)/cxx_test_we.exe
+
+$(BUILD)/cxx_test_we.o: cxx_test.cc $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/include/*.h)
+	$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS) -Wall -Wextra -c $< -o $@
+
+$(BUILD)/cxx_test_we.exe: $(BUILD)/cxx_test_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBCXX) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBCXX) $(OS2_WE_LIBC) -o $@
+
 $(BUILD)/%.o: %.cc cxxdll.h $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/include/*.h)
 	$(OS2_CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -28,4 +38,4 @@ $(BUILD)/cxx_test.exe: $(BUILD)/cxx_test.o $(BUILD)/cxxdll.dll $(OS2_CRT0) $(OS2
 clean:
 	rm -f *.o *.exe *.dll *.dbg
 
-.PHONY: all clean
+.PHONY: all we clean

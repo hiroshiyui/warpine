@@ -14,7 +14,7 @@
 #include <os2.h>
 
 extern "C" void *__libc_cxx_globals(void);
-extern "C" uint32_t __warpine_read_encoded(const unsigned char **p, unsigned char enc, uint32_t func);
+extern "C" uintptr_t __warpine_read_encoded(const unsigned char **p, unsigned char enc, uintptr_t func);
 
 namespace __cxxabiv1 {
 
@@ -332,19 +332,20 @@ unsigned encoded_size(unsigned char enc)
     switch (enc & 0x07) {
     case 0x02: return 2;
     case 0x04: return 8;
-    default:   return 4;     // absptr, udata4, sdata4
+    case 0x00: return sizeof(void *);   // absptr: pointer-wide (8 in a WE program)
+    default:   return 4;     // udata4, sdata4
     }
 }
 
 struct lsda_info {
-    uint32_t lpstart;
+    uintptr_t lpstart;
     const unsigned char *ttype_base;   // null without a type table
     unsigned char ttype_enc;
     const unsigned char *call_sites, *actions;
     unsigned char cs_enc;
 };
 
-void parse_lsda(const unsigned char *p, uint32_t func, lsda_info *out)
+void parse_lsda(const unsigned char *p, uintptr_t func, lsda_info *out)
 {
     unsigned char lpstart_enc = *p++;
     out->lpstart = lpstart_enc == DW_EH_PE_omit ? func : __warpine_read_encoded(&p, lpstart_enc, func);
@@ -399,24 +400,24 @@ extern "C" _Unwind_Reason_Code __gxx_personality_v0(int version, _Unwind_Action 
 
     const unsigned char *lsda = reinterpret_cast<const unsigned char *>(_Unwind_GetLanguageSpecificData(ctx));
     if (!lsda) return _URC_CONTINUE_UNWIND;
-    uint32_t func = _Unwind_GetRegionStart(ctx);
+    uintptr_t func = _Unwind_GetRegionStart(ctx);
     // A return address follows its call; the IP of a frame that trapped
     // (ADR-0110) is the instruction itself.
     int at_insn = 0;
-    uint32_t ip = _Unwind_GetIPInfo(ctx, &at_insn);
+    uintptr_t ip = _Unwind_GetIPInfo(ctx, &at_insn);
     if (!at_insn) ip -= 1;
     lsda_info l;
     parse_lsda(lsda, func, &l);
 
     // The call site the IP is in.
     const unsigned char *p = l.call_sites;
-    uint32_t landing = 0;
+    uintptr_t landing = 0;
     const unsigned char *action = nullptr;
     bool found = false;
     while (p < l.actions) {
-        uint32_t start = __warpine_read_encoded(&p, l.cs_enc, 0);
-        uint32_t len = __warpine_read_encoded(&p, l.cs_enc, 0);
-        uint32_t lp = __warpine_read_encoded(&p, l.cs_enc, 0);
+        uintptr_t start = __warpine_read_encoded(&p, l.cs_enc, 0);
+        uintptr_t len = __warpine_read_encoded(&p, l.cs_enc, 0);
+        uintptr_t lp = __warpine_read_encoded(&p, l.cs_enc, 0);
         uint32_t act = read_uleb(&p);
         if (ip < func + start) break;
         if (ip < func + start + len) {

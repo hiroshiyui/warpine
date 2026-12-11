@@ -83,3 +83,14 @@ WE's first milestone begins (`doc/TODOs.md`, "WE"). The container and the execut
 
 **Warpine's own (unverified):** the `_PTR` types' names in an OS/2-style API; pointer-sized `MPARAM` / `MRESULT`; the exception chain dropped for tables.
 
+## Addendum (2026-12-11): C++ for WE programs, and the handler chain WE kept
+
+- **The handler chain stayed.** The addendum above meant to drop OS/2's per-thread registration records for WE. ADR-0180's addendum part 7 built them instead (`we_xcpt.rs`: 16-byte records, the chain at `%fs:0`, handlers called as System V functions), so OS/2-style handlers work in WE programs as in 32-bit ones. This addendum records that change: WE has both, as 32-bit programs do. C++ exceptions unwind through `.eh_frame`; OS/2 handlers registered in the frames an exception leaves are unwound with `DosUnwindException`, as ADR-0110 does for 32-bit programs.
+- **C++ for WE** is the SDK's own runtime (ADR-0103: `unwind.c`, `cxa_exception.cc`, `typeinfo.cc`, `new.cc`, `stdexcept.cc`), now also built as x86-64 code (`make -C sdk we`: `$(OS2_WE_LIBCXX)`; `$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS)`, with `-fasynchronous-unwind-tables` in every WE build):
+  - the unwinder's values are pointer-wide, with DWARF's x86-64 register numbers (16 the return address column), 8-byte `DW_EH_PE_absptr` and `udata8` / `sdata8`, `DW_OP_const8*`, and x86-64 versions of its context install and its entry points (`_Unwind_RaiseException`, `_Unwind_Resume`, `_Unwind_Resume_or_Rethrow`);
+  - it finds the tables in the program's unwind object (ADR-0179 addendum);
+  - a C++ exception thrown in an OS/2 handler unwinds the code that trapped: the unwinder steps from the handler's frame (its return address `XCPT_RET_TRAP`) into the context Warpine wrote at the handler's CFA (the report record, then the context record; Warpine's own, unverified, as the handler gets its arguments in registers);
+  - the personality routine's LSDA values are pointer-wide.
+- **libc++** stays the chosen standard library (point 2 above), not vendored yet; the SDK's runtime has no standard library, for 32-bit and WE programs alike.
+
+Tests: `samples/cxx_test` built as `cxx_test_we.exe` (`make we`; GCC and clang, 38 checks: the 32-bit checks but the DLL's), `test_cxx_we_from_gcc_and_clang`. Writing it found that `lx-link` aligned an init array's start symbol to 4 bytes while its 8-byte entries were 8-aligned, so clang's build read the padding as a constructor (fixed on its own).

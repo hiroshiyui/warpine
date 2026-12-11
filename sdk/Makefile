@@ -51,7 +51,7 @@ $(OS2_LIBC): $(LIBC_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-we: $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+we: $(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX)
 
 $(WE_BUILD)/%.o: libc/%.c $(HEADERS)
 	@mkdir -p $(WE_BUILD)
@@ -70,6 +70,22 @@ $(OS2_BUILD)/%.o: libcxx/%.cc $(HEADERS) $(CXX_HEADERS) | $(OS2_BUILD)
 	$(OS2_CXX) $(OS2_CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
 
 $(OS2_LIBCXX): $(CXX_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+# The C++ runtime for WE programs (ADR-0109 addendum 2026-12-11): the same
+# sources as x86-64 code.
+WE_CXX_OBJS = $(WE_BUILD)/unwind.o $(CXX_SRCS:%.cc=$(WE_BUILD)/%.o)
+
+$(WE_BUILD)/unwind.o: libcxx/unwind.c $(HEADERS) include/unwind.h
+	@mkdir -p $(WE_BUILD)
+	$(CC) $(WE_LIBC_CFLAGS) -funwind-tables -c $< -o $@
+
+$(WE_BUILD)/%.o: libcxx/%.cc $(HEADERS) $(CXX_HEADERS)
+	@mkdir -p $(WE_BUILD)
+	$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
+
+$(OS2_WE_LIBCXX): $(WE_CXX_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 

@@ -24,6 +24,11 @@
  *
  * With the argument "uncaught" it throws with no handler: std::terminate
  * writes a message and the process ends with exit code 3.
+ *
+ * Built as a WE program (cxx_test_we.exe: $(OS2_WE_CXX), lx-link --we;
+ * ADR-0109 addendum 2026-12-11) it runs the same checks but the DLL's (WE
+ * has no DLLs): the SDK's C++ runtime as x86-64 code, unwinding through
+ * the program's unwind object, OS/2 handlers' 64-bit records.
  */
 #define INCL_DOS
 #define INCL_DOSEXCEPTIONS
@@ -37,7 +42,14 @@
 #include <typeinfo>
 #include <stdexcept>
 #include <utility>
+#if !defined(__x86_64__)
 #include "cxxdll.h"
+#else
+/* What cxxdll.h declares that the program itself uses. */
+struct ExeError {
+    int value;
+};
+#endif
 
 static int n_checks, n_passed;
 
@@ -130,10 +142,14 @@ static ULONG APIENTRY os2_handler(PEXCEPTIONREPORTRECORD rep, PEXCEPTIONREGISTRA
     return XCPT_CONTINUE_SEARCH;
 }
 
-static ULONG chain_head()
+static ULONG_PTR chain_head()
 {
-    ULONG head;
+    ULONG_PTR head;
+#if defined(__x86_64__)
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(head));
+#else
     __asm__ volatile("movl %%fs:0, %0" : "=r"(head));
+#endif
     return head;
 }
 
@@ -152,7 +168,7 @@ __attribute__((noinline)) static void throw_past_os2_handler()
 // the frames of the code that trapped, running their destructors, to a
 // catch above them, and the handler's own registration is unwound.
 struct Trap {
-    ULONG address;
+    ULONG_PTR address;
 };
 
 static int trap_dtors;                // destructors run while unwinding
@@ -384,7 +400,7 @@ int main(int argc, char **argv)
 
     check("a static local is initialised once", counter_once() == 1 && counter_once() == 1 && static_local_inits == 1);
 
-    ULONG head_before = chain_head();
+    ULONG_PTR head_before = chain_head();
     try {
         throw_past_os2_handler();
     } catch (const std::logic_error &e) {
@@ -394,9 +410,9 @@ int main(int argc, char **argv)
     check("... after its handler was called with EH_UNWINDING", os2_unwound == 1);
 
     for (int round = 1; round <= 3; round++) {
-        ULONG trap_head = chain_head();
+        ULONG_PTR trap_head = chain_head();
         trap_dtors = trap_unwound = 0;
-        ULONG where = 1;
+        ULONG_PTR where = 1;
         try {
             trap_under_handler();
         } catch (const Trap &t) {
@@ -416,6 +432,7 @@ int main(int argc, char **argv)
     DosWaitThread(&tid, DCWW_WAIT);
     check("an exception caught on a second thread", thread_caught == 1);
 
+#if !defined(__x86_64__)
     // ── Exceptions across a DLL (ADR-0107) ──────────────────────────────
     try {
         dll_throw(5);
@@ -454,6 +471,9 @@ int main(int argc, char **argv)
         const char *mine = std::getenv("PATH"), *dlls = dll_getenv("PATH");
         check("getenv in a DLL", mine && dlls && std::strcmp(mine, dlls) == 0);
     }
+#else
+    (void)throw_exe_error;
+#endif
 
     std::printf("cxx_test: built by %s\n",
 #ifdef __clang__
