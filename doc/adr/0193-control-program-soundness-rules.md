@@ -1,0 +1,42 @@
+# ADR-0193: Soundness rules for the Control Program (kernel and processes)
+
+- **Status:** Accepted (2026-12-12; the maintainer asked for "a more robust and sound foundation" for kernel and processes, Presentation Manager and SOM / the Workplace Shell, a second round after ADR-0191).
+- **Deciders:** the maintainer, with Claude.
+- **Amends:** ADR-0049 / 0050 (the shared arena and semaphores), ADR-0090 (processes), ADR-0114 (page states), ADR-0168 (the drive manager's lock), ADR-0172 (queues between processes), ADR-0185 (asynchronous I/O).
+- **Sources:** own design. It changes no documented OS/2 behaviour. Where it picks an error code, that code comes from the *Control Program Programming Reference*'s list for the call.
+
+## Context
+
+ADR-0191 gave PM and SOM soundness rules; the Control Program had none. A read-only survey of 2026-12-12 found the same kinds of weakness there:
+
+- **Ownership.** `DosFreeMem` frees any block of the allocator, Warpine's own included: a thread's TIB and stack, exception records. A program can free its TIB (`DosGetInfoBlocks` gives its address), and the thread's end later frees whatever block reused that address.
+- **Check, then wait, then act.** Event and mutex waiters count themselves after the table lock is let go, so a close in between passes the `ERROR_SEM_BUSY` check and the waiter waits on a deleted semaphore, for ever with `SEM_INDEFINITE_WAIT`. Queue readers never look at the queue again after their first lookup. Asynchronous I/O resolves a file handle when a worker runs the request, not when it is submitted.
+- **Aliasing.** A shared semaphore's handle has 15 generation bits and slots are reused lowest-free first, so an old handle reaches a new semaphore after 32,768 reuses of one slot.
+- **Locks across waits.** `drive_mgr` is held across `profile::lock`'s wait of up to 5 s, `thread_slots` across a session-wide `flock`, `sem_mgr` across `F_OFD_SETLKW`, `npipes` across `connect`, `threads.table` across `create_vcpu`. Only `pointers` and `window_mgr` have their lock order checked.
+- **Errors.** About 60% of the results of writes to a program's output pointers are ignored: the call says `NO_ERROR` and the program reads garbage, or an element taken off a queue is lost. Some errors are magic numbers.
+- **Limits.** One process can fill every shared semaphore slot of the session.
+- **Checks.** No invariant check covers the kernel's tables; no fuzz target covers the session tables (semaphore slots, `shmem`, `queues`, `trees`, session records, queue requests).
+
+## Decision
+
+1. **One lock for check and action, and a re-check after every wait.** A call that looks up a handle and acts on it does both under one guard. A waiter registers before the guard is let go, so a close sees it; after each wake it looks the handle up again, and a handle that went away is the call's error (`ERROR_INVALID_HANDLE`, `ERROR_QUE_INVALID_HANDLE`), never a wait on a dead object.
+2. **Handles do not alias soon.** Counters use `checked_add` and fail the call at their end. Shared semaphores take their slots round-robin, so a slot's handle comes back only after every other slot's. File handles stay lowest-free, as OS/2 gives them; a request in flight holds its own reference.
+3. **Memory blocks carry their owner.** Blocks Warpine allocates for itself (TIBs, stacks, exception records, its other internal blocks) are marked, and the program's memory calls (`DosFreeMem`, `DosSetMem`, `DosSubSetMem`) refuse them with `ERROR_INVALID_ADDRESS`, as for any address that is not the program's allocation.
+4. **A thread's end clears every map keyed by its thread or vCPU.** The maps are listed beside `end_thread`, and a map added later is added there.
+5. **No `SharedState` lock is held across a sleep, a cross-process lock or a blocking call.** The wait comes after the guard is let go, and the state is checked again after it. Every manager's lock has its level from `loader/mod.rs`'s list, checked in debug builds as `window_mgr`'s is (`mutex_ext::Ordered`).
+6. **Every Dos call returns its documented error.** An output pointer that cannot be written fails the call with `ERROR_INVALID_PARAMETER`, before the call changes anything where that is possible. Error codes are named constants.
+7. **Session tables have limits per process and per package**, as named queues already do (`MAX_QUEUES_PER_PACKAGE`).
+8. **The kernel's tables have invariants**, checked in debug builds after every Dos call (threads against vCPUs, mutex owners alive or marked owner-died, waiters on live semaphores, queue readers, handle tables against the allocator) and against seeded random sequences; the parsers of the session tables are fuzzed.
+
+## Consequences
+
+- A program that frees Warpine's memory, or closes what another thread waits on, gets an error instead of corrupting a later allocation or hanging.
+- New kernel tables and calls carry the same duty as ADR-0191's PM ones: a lock level, a cleared entry at thread end, a named error, a limit, an invariant.
+- The lock changes are measured with the release build's `samples/pm_bench` before and after.
+
+## Warpine's choices (unverified)
+
+- `ERROR_INVALID_ADDRESS` for a Warpine-owned block handed to `DosFreeMem` / `DosSetMem`.
+- Round-robin shared semaphore slots.
+- `ERROR_INVALID_PARAMETER` for an unwritable output pointer where the Reference lists no more specific code.
+- The per-process and per-package limits' values.

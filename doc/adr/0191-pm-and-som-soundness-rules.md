@@ -68,3 +68,16 @@ Release builds also wrapped integer overflow silently, while debug builds panick
 - A freed window handle given out again only after its slot's whole range.
 - The error codes picked for failures the PM Reference lists more than one code for.
 - `wpFree` of a locked object still frees it, after removing it from every list. The WPS Reference does not say that a lock defers deletion.
+
+## Addendum (2026-12-12): enforcement
+
+The rules held by convention, and the v0.0.35 code review still found breaks of rules 2, 3, 6 and 8. A second round (with ADR-0193 for the Control Program) makes them hard to break:
+
+- **Rule 2:** validation hands over its guard. `checked_hwnd` returns the window manager's guard with the handle checked, replacing the bool `pm_check_hwnd`, so a handler cannot check under one lock and act under another without writing a second lock on purpose; `create_ps` refuses a window that is gone.
+- **Rule 3:** a unit test destructures `WindowManager` with no `..`, so a new field does not compile until its author files it as holding a handle (cleared in `forget_doomed`, covered by `check_invariants`) or not. Call chains that carry a window check it again when they end.
+- **A thread's end** (as ADR-0193 rule 4): the PM maps keyed by thread, vCPU or queue (`track_held`, the last error, `error_infos`, owner drawing, the drag session, pointers, the clipboard) are cleared by one function called from `end_thread`.
+- **Rule 6:** a table-driven test calls every PMWIN / PMGPI entry point with bad arguments and asserts that a failure sets an error; the entries exempt are listed with their reason.
+- **Rule 5:** `check_invariants` also runs after PMDRAG, HELPMGR, PMWP and PMCTLS calls and when a call chain ends; a seeded two-thread harness drives shared handles.
+- **Rule 7:** every SOM dispatch path checks the instance registry; unloading a class marks its instances dead.
+- **Rule 8:** objects are kept across a call by handle, not pointer (menus, drag items); a dormant object closes its views as a freed one does; a debug-only `wrp_wps_check_invariants` checks the lists, lock counts and views after `wpFree`, `wpUnInitData`, `wpAddToContent` and `wpMoveObject`.
+- **Rule 9:** the remaining readers of stored data (`.ICONPOS`, trash and location records, saved object data, the shell's pipe) get bad-input modes, and the remaining host parsers (DDE, drag structures, stored window positions, dialog structures, control data, …) a fuzz target.
