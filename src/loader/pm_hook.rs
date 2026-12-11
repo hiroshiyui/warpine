@@ -102,6 +102,13 @@ pub const KNOWN_HOOKS: [i32; 20] = [
     HK_MSGINPUT, HK_LOCKUP, HK_FLUSHBUF,
 ];
 
+/// Whether message number `msg` is input from the system queue (pointer,
+    /// buttons, keys): what the journal-record hooks see.
+pub(crate) fn is_input_msg(msg: u32) -> bool {
+    use super::constants::{WM_BUTTON3DBLCLK, WM_CHAR, WM_MOUSEMOVE};
+    (WM_MOUSEMOVE..=WM_BUTTON3DBLCLK).contains(&msg) || msg == WM_CHAR
+}
+
 /// `msgf` of a message-filter hook (`<pmwin.h>`): the modal loop of a
 /// dialog (`WinDlgBox`, `WinProcessDlg`).
 pub const MSGF_DIALOGBOX: u32 = 1;
@@ -667,6 +674,16 @@ impl Loader {
         }
     }
 
+    /// The journal-record hooks (`HK_JOURNALRECORD`) of thread `tid`'s
+    /// queue, for a message written to `pqmsg`: none without one.
+    pub(crate) fn journal_record_hooks(&self, tid: u32, pqmsg: u32) -> Vec<u32> {
+        let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid);
+        match hmq {
+            Some(hmq) if pqmsg != 0 => self.hooks_to_call(tid, hmq, HK_JOURNALRECORD),
+            _ => Vec::new(),
+        }
+    }
+
     /// The queue scope `hmq` of `WinSetHook` / `WinReleaseHook` stands for
     /// on thread `tid`: `HMQ_CURRENT` = its queue, NULLHANDLE = the
     /// process, else a live queue. `Err(PMERR_*)` otherwise.
@@ -731,9 +748,15 @@ impl Loader {
     /// message and wrote it, untranslated, to `pqmsg`: call the input
     /// hooks `procs` of the caller's queue with it (see the module
     /// comment).
-    pub(crate) fn input_hook_chain(&self, tid: u32, procs: Vec<u32>, ordinal: u32, pqmsg: u32,
+    /// The journal-record hooks (`recorders`, `VOID JournalRecordHook(HAB,
+    /// PQMSG)`) come first, for an input message: they see it and cannot
+    /// swallow it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn input_hook_chain(&self, tid: u32, recorders: Vec<u32>, procs: Vec<u32>, ordinal: u32, pqmsg: u32,
                                    fl: u32, peek: bool) -> ApiResult {
-        let steps = procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, fl], true)).collect();
+        let steps = recorders.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg], false))
+            .chain(procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, fl], true)))
+            .collect();
         let then = ChainThen::Message { ordinal, pqmsg, remove: fl & PM_REMOVE != 0, peek };
         self.start_chain(CallChain::new(tid, steps, true, then))
     }
@@ -877,6 +900,34 @@ mod tests {
         }).collect();
         assert_eq!(calls, vec![(0x7000, vec![MOCK_HAB, 0x2000, PM_REMOVE]), (0x7100, vec![MOCK_HAB, 0x2000, MSGF_DIALOGBOX])]);
         assert_eq!(l.guest_read::<u32>(0x2000 + QMSG_MSG), Some(0x1000));
+    }
+
+    /// Journal-record hooks come before the input hooks, see the QMSG and
+    /// cannot swallow it; only input messages are journalled.
+    #[test]
+    fn journal_record_hooks_see_input_first() {
+        use crate::loader::{Loader, MutexExt};
+        let l = Loader::new_mock();
+        let hmq = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            assert!(wm.hooks.set(hmq, HK_JOURNALRECORD, 0x7200));
+            hmq
+        };
+        let _ = hmq;
+        assert_eq!(l.journal_record_hooks(0, 0x2000), vec![0x7200]);
+        assert!(l.journal_record_hooks(0, 0).is_empty(), "no QMSG: none");
+        let ApiResult::CallChain(c) = l.input_hook_chain(0, vec![0x7200], vec![0x7000], 915, 0x2000, PM_REMOVE, false)
+            else { panic!("a chain") };
+        let calls: Vec<(u32, Vec<u32>, bool)> = c.steps.iter().map(|s| match s {
+            CallStep::Guest { proc_addr, args, stop_on_true, .. } => (*proc_addr, args.clone(), *stop_on_true),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(calls, vec![(0x7200, vec![MOCK_HAB, 0x2000], false), (0x7000, vec![MOCK_HAB, 0x2000, PM_REMOVE], true)]);
+        use super::super::constants::{WM_BUTTON1DOWN, WM_CHAR, WM_MOUSEMOVE, WM_PAINT};
+        assert!(is_input_msg(WM_MOUSEMOVE) && is_input_msg(WM_BUTTON1DOWN) && is_input_msg(WM_CHAR));
+        assert!(!is_input_msg(WM_PAINT));
     }
 
     #[test]

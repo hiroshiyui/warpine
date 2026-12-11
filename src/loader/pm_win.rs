@@ -362,13 +362,18 @@ impl super::Loader {
                 // returned and accelerators are translated.
                 let pqmsg = read_stack(8);
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
-                match self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
-                                        read_stack(20), PM_REMOVE, true, hooks.is_empty()) {
+                let recorders = self.journal_record_hooks(vcpu_id, pqmsg);
+                let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
+                                              read_stack(20), PM_REMOVE, true, hooks.is_empty() && recorders.is_empty());
+                // The journal-record hooks see an input message as it is
+                // taken (pm_hook.rs).
+                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
+                match found {
                     // A message from another program runs first (pm_remote.rs).
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal)),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal)),
-                    Some(_) if !hooks.is_empty() =>
-                        self.input_hook_chain(vcpu_id, hooks, ordinal, pqmsg, PM_REMOVE, false),
+                    Some(_) if !hooks.is_empty() || !recorders.is_empty() =>
+                        self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, PM_REMOVE, false),
                     Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
                     None => ApiResult::Normal(0),
                 }
@@ -382,16 +387,18 @@ impl super::Loader {
                 if read_stack(24) & !PM_REMOVE != 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
                 let (pqmsg, fl) = (read_stack(8), read_stack(24));
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
+                let recorders = if fl & PM_REMOVE != 0 { self.journal_record_hooks(vcpu_id, pqmsg) } else { Vec::new() };
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
-                                              read_stack(20), fl, false, hooks.is_empty());
+                                              read_stack(20), fl, false, hooks.is_empty() && recorders.is_empty());
+                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
                 if let Some(Got::Sent(s)) = found {
                     return self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal));
                 }
                 if let Some(Got::HitTest(a)) = found {
                     return self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal));
                 }
-                if found.is_some() && !hooks.is_empty() {
-                    return self.input_hook_chain(vcpu_id, hooks, ordinal, pqmsg, fl, true);
+                if found.is_some() && (!hooks.is_empty() || !recorders.is_empty()) {
+                    return self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, fl, true);
                 }
                 ApiResult::Normal(found.is_some() as u32)
             }
