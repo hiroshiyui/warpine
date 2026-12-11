@@ -441,6 +441,10 @@ pub(crate) struct CallChain {
     pub results: Vec<u32>,
     /// Whether a `stop_on_true` call returned TRUE.
     pub stopped: bool,
+    /// The window of the guest call being made (its step's `window`).
+    pub calling: u32,
+    /// The window of the call that stopped the chain (0 for none).
+    pub answered: u32,
     /// The calls are hook calls: no hooks run for what they do.
     pub hooks: bool,
     /// The calls deliver a message sent to another thread's window
@@ -477,7 +481,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, results: Vec::new(), stopped: false, hooks, inter_thread_send: false, then, we_args: None }
+        CallChain { tid, steps: steps.into(), last: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None }
     }
 
     /// A call returned `result`; `stops` = it was a `stop_on_true` call.
@@ -486,6 +490,7 @@ impl CallChain {
         self.results.push(result);
         if stops && result != 0 {
             self.stopped = true;
+            self.answered = self.calling;
             self.steps.clear();
         }
     }
@@ -836,8 +841,10 @@ mod tests {
         assert!(!c.stopped && c.steps.len() == 1);
         c.returned(1, false);
         assert!(!c.stopped, "a call that does not stop the chain");
+        c.calling = 0x8001_0002;
         c.returned(5, true);
         assert!(c.stopped && c.steps.is_empty() && c.last == 5);
+        assert_eq!(c.answered, 0x8001_0002, "the window of the call that stopped it");
     }
 
     #[test]

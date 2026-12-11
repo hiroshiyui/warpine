@@ -591,10 +591,12 @@ impl Loader {
     /// answered TRUE (the last one asked) takes the focus.
     pub(crate) fn dialog_mnemonic_done(&self, dlg: u32, chain: &super::pm_hook::CallChain) -> super::pm_hook::ChainEnd {
         if !chain.stopped { return super::pm_hook::ChainEnd::Return(0); }
-        let controls = self.mnemonic_candidates(dlg);
-        if let Some(&(h, _)) = chain.results.len().checked_sub(1).and_then(|i| controls.get(i)) {
-            self.set_focus_window(h);
-        }
+        let h = chain.answered;
+        let still_there = h != 0 && {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.is_window(h) && wm.dialog_items(dlg).contains(&h)
+        };
+        if still_there { self.set_focus_window(h); }
         super::pm_hook::ChainEnd::Return(1)
     }
 
@@ -1918,9 +1920,12 @@ pub(super) mod tests {
             other => panic!("{other:?}"),
         }).collect();
         assert_eq!(asked, vec![(d1, WM_MATCHMNEMONIC, u32::from(b'z')), (d2, WM_MATCHMNEMONIC, u32::from(b'z'))]);
+        // As the vCPU makes each call: the step's window is the one called.
         chain.steps.pop_front();
+        chain.calling = d1;
         chain.returned(0, true);
         chain.steps.pop_front();
+        chain.calling = d2;
         chain.returned(1, true);
         assert_eq!(loader.finish_chain(&chain), super::super::pm_hook::ChainEnd::Return(1));
         assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, d2, "the one that said TRUE");

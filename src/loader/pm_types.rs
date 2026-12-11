@@ -2418,6 +2418,7 @@ impl WindowManager {
                 if *slot == h { *slot = 0; }
             }
         }
+        self.forget_doomed(&doomed);
         self.lazy_drag_windows_gone(&doomed);
         self.help.forget_windows(&doomed);
         self.help_views.forget_windows(&doomed);
@@ -2451,6 +2452,37 @@ impl WindowManager {
         self.cursors.retain(|_, c| !doomed.contains(&c.hwnd));
         self.mark_all_dirty();
         true
+    }
+
+    /// Every other place naming one of the `doomed` windows, cleared
+    /// (ADR-0191 rule 3): a surviving window's owner and modal owner (0, as
+    /// for a window made without one), a frame's client, the clipboard's
+    /// owner and viewer, the update lock, the tracked frame, a dialog being
+    /// dragged or moved by keys, the text caret, the frames waiting to be
+    /// reported raised or lowered, the Window List's entries and the
+    /// windows hidden with an owner. A field of the window manager holding
+    /// a window handle is added here when it is added.
+    fn forget_doomed(&mut self, doomed: &[u32]) {
+        let gone = |h: &u32| *h != 0 && doomed.contains(h);
+        for w in self.windows.values_mut() {
+            if gone(&w.owner) { w.owner = 0; }
+            if gone(&w.modal_owner) { w.modal_owner = 0; }
+        }
+        self.frame_to_client.retain(|_, c| !gone(c));
+        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked] {
+            if gone(slot) { *slot = 0; }
+        }
+        if self.tracked_frame.is_some_and(|h| gone(&h)) { self.tracked_frame = None; }
+        if self.dialog_drag.is_some_and(|(h, ..)| gone(&h)) { self.dialog_drag = None; }
+        if self.dialog_key_move.is_some_and(|(h, ..)| gone(&h)) { self.dialog_key_move = None; }
+        if self.text_caret.as_ref().is_some_and(|c| gone(&c.hwnd) || gone(&c.frame)) { self.text_caret = None; }
+        for list in [&mut self.raised_frames, &mut self.lowered_frames, &mut self.window_list] {
+            list.retain(|h| !gone(h));
+        }
+        for hidden in self.hidden_with_owner.values_mut() {
+            hidden.retain(|h| !gone(h));
+        }
+        self.owner_drawing.retain(|h| !gone(h));
     }
 
     /// Start the modal loop of `dialog`: its owner's frame is disabled while
@@ -2842,6 +2874,30 @@ mod tests {
         assert_eq!((wm.focus_hwnd, wm.pressed_control, wm.capture_hwnd), (0, 0, 0));
         assert_eq!(wm.focused_hwnd, other, "the next window is active");
         assert!(!wm.destroy_window(frame), "already gone");
+
+        // Nothing else names a destroyed window (ADR-0191 rule 3).
+        let owned = wm.create_window("App".into(), 1, 0);
+        let doomed = wm.create_window("App".into(), 1, 0);
+        wm.get_window_mut(owned).unwrap().owner = doomed;
+        wm.get_window_mut(owned).unwrap().modal_owner = doomed;
+        (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (doomed, doomed, doomed);
+        wm.tracked_frame = Some(doomed);
+        wm.dialog_drag = Some((doomed, 1, 2));
+        wm.dialog_key_move = Some((doomed, (1, 2), 3));
+        wm.raised_frames.push(doomed);
+        wm.lowered_frames.push(doomed);
+        wm.window_list.push(doomed);
+        wm.frame_to_client.insert(owned, doomed);
+        wm.hidden_with_owner.insert(owned, vec![doomed]);
+        wm.owner_drawing.insert(doomed);
+        assert!(wm.destroy_window(doomed));
+        let w = wm.get_window(owned).unwrap();
+        assert_eq!((w.owner, w.modal_owner), (0, 0));
+        assert_eq!((wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked), (0, 0, 0));
+        assert!(wm.tracked_frame.is_none() && wm.dialog_drag.is_none() && wm.dialog_key_move.is_none());
+        assert!(!wm.raised_frames.contains(&doomed) && !wm.lowered_frames.contains(&doomed));
+        assert!(!wm.window_list.contains(&doomed) && !wm.frame_to_client.contains_key(&owned));
+        assert!(wm.hidden_with_owner[&owned].is_empty() && !wm.owner_drawing.contains(&doomed));
 
         // A child is unlinked from its parent.
         let child = wm.create_window("WC_BUTTON".into(), other, 0);

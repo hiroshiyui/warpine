@@ -36,7 +36,7 @@ Release builds also wrapped integer overflow silently, while debug builds panick
 1. **Release builds check overflow** (`[profile.release] overflow-checks = true`). An intended wrap is written as such (`wrapping_*`). Arithmetic on guest values uses `checked_*` / `saturating_*` and fails the call, never the process.
 2. **One lock for check and action.** A PM handler that validates a handle and then acts does both under one `window_mgr` guard. A handle that went away in between is the call's error (`PMERR_INV_HPS`, `PMERR_INVALID_HWND`), never a panic. A failure of the host itself, such as SDL or a vCPU's registers, ends at most that frame or that vCPU, never the desktop server's other clients.
 3. **Destruction forgets the window everywhere.** `WindowManager::destroy_window` clears every field that can name a doomed window. A window manager field that holds a handle is added there when it is added.
-4. **Handles do not alias.** A handle freed within the last wrap of a slot's counter is skipped when allocating, so a stale handle fails as invalid.
+4. **Handles do not alias soon.** Window handles are handed out in sequence within a slot's range (`following_hwnd`), so a freed handle comes back only after the whole range, about a million windows, has gone by. By then, under rule 3, nothing in the window manager names it; a handle a program kept that long may reach the newer window, as on OS/2.
 5. **Invariants are checked.**
    - `WindowManager::check_invariants` covers the tree, the Z-order, focus, capture, owners, presentation spaces and the queues' caps.
    - It runs after each PMWIN / PMGPI call in debug builds, and is fuzzed by sequences of window operations (`pm_window_ops`).
@@ -65,6 +65,6 @@ Release builds also wrapped integer overflow silently, while debug builds panick
 
 ## Warpine's choices (unverified)
 
-- The skipped-handle window for reuse: one full wrap of a slot's local counter.
+- A freed window handle given out again only after its slot's whole range.
 - The error codes picked for failures the PM Reference lists more than one code for.
 - `wpFree` of a locked object still frees it, after removing it from every list. The WPS Reference does not say that a lock defers deletion.

@@ -2728,6 +2728,9 @@ fn continue_call_chain(
     while let Some(step) = chain.steps.pop_front() {
         match step {
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {
+                if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
+                    continue; // destroyed by an earlier call (ADR-0191)
+                }
                 match loader.dispatch_builtin_control(hwnd, msg, mp1, mp2) {
                     ApiResult::Normal(v) => chain.returned(v, false),
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
@@ -2765,6 +2768,7 @@ fn continue_call_chain(
                 if words > 0 && block_arg < args.len() {
                     args[block_arg] = block_at;
                 }
+                chain.calling = window;
                 // Checked above (`frames_allow_a_call`): the call is made.
                 let _ = push_frame(callback_stack, CallbackFrame {
                     saved_rip,

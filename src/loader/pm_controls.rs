@@ -1091,7 +1091,9 @@ impl Loader {
     /// more, it is refused without another notification.
     pub(crate) fn mle_overflow_done(&self, hwnd: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
         if last != 0 {
-            self.control_char_once(hwnd, CLASS_MLE, mp1, mp2);
+            if self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
+                self.control_char_once(hwnd, CLASS_MLE, mp1, mp2);
+            }
             self.take_mle_overflow(hwnd);
         }
         super::pm_hook::ChainEnd::Return(1)
