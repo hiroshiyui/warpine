@@ -12,6 +12,7 @@
 #include <os2.h>
 #include <string.h>
 #include "wpdesk.ih"
+#include <wptrash.h>
 #include <wpdrives.h>
 #include "wpsint.h"
 
@@ -74,6 +75,7 @@ static const struct {
     { "<WP_TOOLS>",         "<WP_OS2SYS>",    "Productivity" },
     { "<WP_TEMPS>",         "<WP_DESKTOP>",   "Templates" },
     { "<WP_INFO>",          "<WP_DESKTOP>",   "Information" },
+    { "<WP_TRASH>",         "C:\\",           "Trash Bin" },
 };
 #define SYSTEM_FOLDERS ( sizeof( system_folders ) / sizeof( system_folders[0] ) )
 
@@ -105,6 +107,20 @@ WPObject *wrp_wps_make_system_folder( const char *id )
     if( strcmp( system_folders[i].title, "Desktop" ) == 0 ) {
         WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
         return( _wpclsNew( _WPDesktop, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
+    }
+    if( strcmp( id, "<WP_TRASH>" ) == 0 ) {
+        /* Drive C:'s Trash Bin, hidden (ADR-0192). */
+        WPObject *bin;
+        WPTrashBinNewClass( WPTrashBin_MajorVersion, WPTrashBin_MinorVersion );
+        bin = _wpclsNew( _WPTrashBin, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE );
+        if( bin ) {
+            FILESTATUS3 st;
+            if( DosQueryPathInfo( "C:\\Trash Bin", FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR ) {
+                st.attrFile |= FILE_HIDDEN;
+                DosSetPathInfo( "C:\\Trash Bin", FIL_STANDARD, &st, sizeof( st ), 0 );
+            }
+        }
+        return( bin );
     }
     if( strcmp( id, "<WP_DRIVES>" ) == 0 ) {
         WPDrivesNewClass( WPDrives_MajorVersion, WPDrives_MinorVersion );

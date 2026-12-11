@@ -5822,7 +5822,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 353/353"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 358/358"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

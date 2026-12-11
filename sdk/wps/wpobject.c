@@ -1597,9 +1597,18 @@ SOM_Scope ULONG SOMLINK wpobj_wpFilterPopupMenu( WPObject *somSelf, ULONG ulFlag
     return( ulFlags );
 }
 
+/* An object in the Trash Bin can be restored (ADR-0192). */
 SOM_Scope BOOL SOMLINK wpobj_wpModifyPopupMenu( WPObject *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
 {
-    (void)somSelf; (void)hwndMenu; (void)hwndCnr; (void)iPosition;
+    (void)hwndCnr; (void)iPosition;
+    if( wrp_wps_in_trash( somSelf ) ) {
+        MENUITEM mi;
+        memset( &mi, 0, sizeof( mi ) );
+        mi.iPosition = 0;
+        mi.afStyle = MIS_TEXT;
+        mi.id = WRP_WPS_MENUID_RESTORE;
+        WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Restore" ) );
+    }
     return( TRUE );
 }
 
@@ -1698,7 +1707,8 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     switch( ulMenuId ) {
     case WPMENUID_OPEN:   return( _wpViewObject( somSelf, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
     case WPMENUID_PROPERTIES: return( _wpViewObject( somSelf, NULLHANDLE, OPEN_SETTINGS, 0 ) != NULLHANDLE );
-    case WPMENUID_DELETE: return( _wpDelete( somSelf, 0 ) == OK_DELETE );
+    case WPMENUID_DELETE: return( wrp_wps_delete_from_menu( somSelf, hwndFrame ) );
+    case WRP_WPS_MENUID_RESTORE: return( wrp_wps_restore_object( somSelf ) );
     case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
     case WPMENUID_COPY:
     case WPMENUID_MOVE:

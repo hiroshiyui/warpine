@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wpdesk.h>
+#include <wptrash.h>
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wptrans.h>
@@ -1300,6 +1301,11 @@ static const char *open_desktop( void )
 {
     WPFolder *desk = _wpclsQueryFolder( _WPFolder, "<WP_DESKTOP>", TRUE );
     if( !desk ) return( "no desktop" );
+    /* The Trash Bin (ADR-0192): drive C:'s, made on first use, shown on
+     * the desktop as a shadow. */
+    if( _wpclsQueryFolder( _WPFolder, "<WP_TRASH>", FALSE ) )
+        WinCreateObject( "WPShadow", "Trash Bin", "SHADOWID=<WP_TRASH>;OBJECTID=<WARPINE_TRASH_DESKTOP>", "<WP_DESKTOP>",
+                         CO_FAILIFEXISTS );
     return( _wpOpen( desk, NULLHANDLE, OPEN_DEFAULT, 0 ) ? "the desktop open" : "the desktop not opened" );
 }
 
@@ -1333,6 +1339,7 @@ int main( int argc, char **argv )
     WPProgramNewClass( WPProgram_MajorVersion, WPProgram_MinorVersion );
     WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
+    WPTrashBinNewClass( WPTrashBin_MajorVersion, WPTrashBin_MinorVersion );
     made = awaken_all();
     removed = stale_app_objects();
     apps = app_objects();

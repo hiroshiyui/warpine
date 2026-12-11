@@ -802,6 +802,46 @@ static void corrupt_checks( void )
     else DosDelete( "WPSJUNK.TXT" );
 }
 
+/* The Trash Bin (ADR-0192): a file and an abstract object moved into it,
+ * listed, restored where they came from, and the Trash Bin emptied. The
+ * calls the menus make, from libwps (wpsint.h). */
+BOOL  wrp_wps_trash_object( WPObject *obj );
+BOOL  wrp_wps_restore_object( WPObject *obj );
+BOOL  wrp_wps_in_trash( WPObject *obj );
+ULONG wrp_wps_empty_trash( WPObject *bin, HWND owner, BOOL ask );
+
+static BOOL file_there( const char *path )
+{
+    FILESTATUS3 st;
+    return( DosQueryPathInfo( (PSZ)path, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR );
+}
+
+static void trash_checks( void )
+{
+    WPObject *file, *card, *bin;
+    WPFolder *home;
+    char      at[CCHMAXPATH];
+    ULONG     cb = sizeof( at );
+    make_file( "WPSTRASH.TXT", "trash me" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSTRASH.TXT" );
+    if( !file ) { check( "trash: the file's object", FALSE ); return; }
+    check( "trash: a file moved into drive C:'s Trash Bin", wrp_wps_trash_object( file ) && wrp_wps_in_trash( file )
+           && !file_there( "WPSTRASH.TXT" ) && file_there( "C:\\Trash Bin\\WPSTRASH.TXT" ) );
+    check( "trash: not twice", !wrp_wps_trash_object( file ) );
+    check( "trash: restored where it came from", wrp_wps_restore_object( file ) && !wrp_wps_in_trash( file )
+           && file_there( "WPSTRASH.TXT" ) && _wpQueryRealName( file, at, &cb, FALSE ) && strcmp( at, "WPSTRASH.TXT" ) == 0 );
+    DosCreateDir( "WPSTRASHF", NULL );
+    home = _wpclsQueryFolder( _WPObject, "WPSTRASHF", FALSE );
+    card = home ? _wpclsNew( _Card, "Junk", "TEXT=x", home, FALSE ) : NULL;
+    check( "trash: an abstract object moved in and restored to its folder",
+           card && wrp_wps_trash_object( card ) && wrp_wps_in_trash( card )
+           && wrp_wps_restore_object( card ) && !wrp_wps_in_trash( card ) && _wpQueryFolder( card ) == home );
+    bin = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
+    check( "trash: emptied for good", bin && wrp_wps_trash_object( file ) && wrp_wps_empty_trash( bin, NULLHANDLE, FALSE ) >= 1
+           && !file_there( "C:\\Trash Bin\\WPSTRASH.TXT" ) && !file_there( "WPSTRASH.TXT" ) );
+    if( card ) _wpFree( card );
+}
+
 /* A program's own DosMove: the file handles follow the file, and a
  * directory's the files in it (the host keeps the map). */
 static void dos_move_checks( void )
@@ -2531,6 +2571,7 @@ int main( int argc, char **argv )
     location_checks();
     same_file_checks();
     corrupt_checks();
+    trash_checks();
     drag_checks();
     dos_move_checks();
     picker_checks();

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wptrash.idl - WPTrashBin, the Trash Bin (<WP_TRASH>, the hidden folder
+// "Trash Bin" at the root of drive C:; ADR-0192): what the menus' Delete
+// takes from any drive waits here, restorable, until the Trash Bin is
+// emptied. Populated, it also holds every other drive's "Trash Bin". The
+// class is Warpine's own.
+#ifndef wptrash_idl
+#define wptrash_idl
+
+#include <wpfolder.idl>
+
+interface M_WPTrashBin;
+
+interface WPTrashBin : WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wptrash;
+        functionprefix = wptr_;
+        metaclass = M_WPTrashBin;
+        wpPopulate: override;
+        wpDragOver: override;
+        wpDrop: override;
+        wpModifyPopupMenu: override;
+        wpMenuItemSelected: override;
+        wpQueryIcon: override;
+    };
+#endif
+};
+
+interface M_WPTrashBin : M_WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wptrash;
+        functionprefix = wptrM_;
+        wpclsQueryIcon: override;
+        wpclsQueryTitle: override;
+    };
+#endif
+};
+
+#endif

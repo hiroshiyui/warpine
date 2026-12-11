@@ -189,6 +189,14 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 #define WRP_WPS_SELECTED_BASE 0x5000UL
 /* The session desktop's Shut down item (ADR-0190; Warpine's own id). */
 #define WRP_WPS_MENUID_SHUTDOWN 0x4E00UL
+/* The Trash Bin (ADR-0192, wptrash.c): an object's Restore, the Trash
+ * Bin's Empty Trash Bin (Warpine's own ids). */
+#define WRP_WPS_MENUID_RESTORE    0x4E01UL
+#define WRP_WPS_MENUID_EMPTYTRASH 0x4E02UL
+BOOL  wrp_wps_in_trash( WPObject *obj );
+BOOL  wrp_wps_trash_object( WPObject *obj );
+BOOL  wrp_wps_restore_object( WPObject *obj );
+BOOL  wrp_wps_delete_from_menu( WPObject *obj, HWND owner );
 BOOL wrp_wps_folder_menu( HWND menu, ULONG type );
 
 /* A stored object awakened from the user profile (wpabstract.c); NULL
