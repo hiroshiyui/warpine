@@ -3433,7 +3433,7 @@ fn we_exception_handlers_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_xcpt_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 15/15"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 22/22"), "{compiler}:\n{out}");
         assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
         // A raise nobody handles: the exit list runs, given TC_EXCEPTION.
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["raise"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);

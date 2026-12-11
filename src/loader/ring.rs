@@ -59,6 +59,20 @@ pub fn guest_eflags(eflags: u32) -> u64 {
     u64::from((eflags & ALLOWED) | RESERVED_ONE)
 }
 
+/// The legacy prefixes an instruction may start with: operand size,
+/// address size, the segments, `REPNE` / `REP`.
+const LEGACY_PREFIXES: [u8; 10] = [0x66, 0x67, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0xF2, 0xF3];
+
+/// `is_privileged_instruction` for 64-bit code (a WE program, ADR-0180
+/// addendum part 13): a REX prefix (0x40–0x4F) may come between the legacy
+/// prefixes and the opcode.
+pub fn is_privileged_instruction_64(code: &[u8]) -> bool {
+    let start = code.iter().take(4).take_while(|b| LEGACY_PREFIXES.contains(b)).count();
+    let rest = &code[start..];
+    let rest = match rest.first() { Some(0x40..=0x4F) => &rest[1..], _ => rest };
+    is_privileged_instruction(rest)
+}
+
 /// Whether `code` (the bytes at a faulting EIP) starts with an instruction
 /// only ring 0 (or a sufficient IOPL) may execute: `HLT`, `CLI`, `STI`,
 /// port I/O, moves to and from control and debug registers, `CLTS`,
@@ -67,8 +81,7 @@ pub fn guest_eflags(eflags: u32) -> u64 {
 /// segment, `REP`) are skipped. A guest at ring 3 executing one gets a #GP
 /// with error code 0.
 pub fn is_privileged_instruction(code: &[u8]) -> bool {
-    const PREFIXES: [u8; 10] = [0x66, 0x67, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0xF2, 0xF3];
-    let start = code.iter().take(4).take_while(|b| PREFIXES.contains(b)).count();
+    let start = code.iter().take(4).take_while(|b| LEGACY_PREFIXES.contains(b)).count();
     let Some(&op) = code.get(start) else { return false };
     let modrm_reg = |at: usize| code.get(at).map(|m| (m >> 3) & 7);
     match op {
@@ -283,6 +296,19 @@ mod tests {
         ];
         for c in no {
             assert!(!is_privileged_instruction(c), "{c:02X?}");
+        }
+    }
+
+    /// 64-bit code: a REX prefix before the opcode (MOV CR3 with REX.W,
+    /// MOV CR8 with REX.R) is skipped; REX alone or before an ordinary
+    /// instruction is not privileged.
+    #[test]
+    fn privileged_instructions_in_64_bit_code() {
+        for c in [&[0x48u8, 0x0F, 0x22, 0xD8][..], &[0x44, 0x0F, 0x20, 0xC0], &[0xFA], &[0x66, 0x48, 0xEF], &[0xF4]] {
+            assert!(is_privileged_instruction_64(c), "{c:02X?}");
+        }
+        for c in [&[0x48u8][..], &[0x48, 0x8B, 0xC0], &[0x48, 0x0F, 0xA2], &[]] {
+            assert!(!is_privileged_instruction_64(c), "{c:02X?}");
         }
     }
 

@@ -27,6 +27,20 @@ use super::threads::ThreadEnd;
 use super::vm_backend::VcpuBackend;
 use super::ApiResult;
 
+/// What a WE program's exception is to Warpine (`Loader::we_fault_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeFault {
+    /// Settled: the program goes on where it faulted.
+    Settled,
+    /// A guard page, its guard now gone: `XCPT_GUARD_PAGE_VIOLATION`,
+    /// which with no handler goes on where it faulted.
+    Guard { write: bool, addr: u64 },
+    /// The stack's bottom pages, committed now: `XCPT_UNABLE_TO_GROW_STACK`.
+    StackExhausted,
+    /// Anything else: the exception for its vector.
+    Other,
+}
+
 /// The System V AMD64 psABI's integer argument registers, in order, as
 /// `we_args` takes them: RDI, RSI, RDX, RCX, R8, R9; more arguments are on
 /// the stack above the return address.
@@ -510,22 +524,26 @@ impl super::Loader {
         Some(frame)
     }
 
-    /// Whether a WE program's exception (`frame`) is one Warpine settles
-    /// itself and the program goes on, as for 32-bit programs without a
-    /// handler (ADR-0114): a page fault in memory a TLB held older entries
-    /// for, on a guard page (the stack growing: its guard moves down), or
-    /// in memory another thread allocated just now.
-    pub(crate) fn we_fault_settled(&self, vcpu: &dyn VcpuBackend, frame: [u64; FRAME_WORDS]) -> bool {
+    /// What a WE program's exception (`frame`) is to Warpine, as for
+    /// 32-bit programs (ADR-0114): settled when a TLB held older entries
+    /// for the page or another thread allocated it just now (the program
+    /// goes on); a guard page, now without its guard, or a thread's stack
+    /// reaching its bottom pages (ADR-0180 addendum part 13: to the
+    /// handlers, as `XCPT_GUARD_PAGE_VIOLATION` and
+    /// `XCPT_UNABLE_TO_GROW_STACK`); anything else.
+    pub(crate) fn we_fault_kind(&self, vcpu: &dyn VcpuBackend, frame: [u64; FRAME_WORDS]) -> WeFault {
         let [vector, error_code, ..] = frame;
-        if vector != u64::from(PAGE_FAULT_VECTOR) { return false; }
-        let Ok(sregs) = vcpu.get_sregs() else { return false };
-        let Ok(addr) = u32::try_from(sregs.cr2) else { return false };
+        if vector != u64::from(PAGE_FAULT_VECTOR) { return WeFault::Other; }
+        let Ok(sregs) = vcpu.get_sregs() else { return WeFault::Other };
+        let Ok(addr) = u32::try_from(sregs.cr2) else { return WeFault::Other };
         let error = error_code as u32;
         let (write, fetch) = (error & PF_ERROR_WRITE != 0, error & PF_ERROR_FETCH != 0);
         match self.page_fault_kind(addr, write, fetch) {
-            Some(super::vmem::FaultKind::Retry | super::vmem::FaultKind::Guard) => true,
-            None => error & PF_ERROR_PRESENT == 0 && self.allocated_and_present(addr),
-            _ => false,
+            Some(super::vmem::FaultKind::Retry) => WeFault::Settled,
+            Some(super::vmem::FaultKind::Guard) => WeFault::Guard { write, addr: u64::from(addr) },
+            Some(super::vmem::FaultKind::StackExhausted) => WeFault::StackExhausted,
+            None if error & PF_ERROR_PRESENT == 0 && self.allocated_and_present(addr) => WeFault::Settled,
+            _ => WeFault::Other,
         }
     }
 

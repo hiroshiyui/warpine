@@ -5,8 +5,11 @@
  * an inner handler that searches on to an outer one; DosRaiseException
  * with parameters; DosUnwindException unwinds an inner handler; longjmp
  * out of a handler unwinds the handlers registered since setjmp; signals
- * reach a handler, each continued one acknowledged; then, with no handler
- * left, a fault ends the program as a trap. Each check prints an ok / FAIL
+ * reach a handler, each continued one acknowledged; a guard page reaches
+ * a handler searching on and then gives way, a CLI is reported as a
+ * privileged instruction and skipped, an access violation is flagged
+ * non-continuable (ADR-0180 addendum part 13); then, with no handler left,
+ * a fault ends the program as a trap. Each check prints an ok / FAIL
  * line through DosWrite (unbuffered), then "done N/M".
  *
  * `we_xcpt_test raise`: a DosRaiseException nobody handles ends the
@@ -40,6 +43,29 @@ static volatile double clobber = 1.0;
 static int fixer_calls, inner_calls, outer_calls, unwound;
 static ULONG raised_info0, raised_info1;
 
+static ULONG guard_seen, guard_other, privileged_seen;
+static volatile char *guard_target;
+
+/* Sees a guard page and searches on (the page then gives way, as with no
+ * handler); a privileged instruction is skipped (CLI: 1 byte). */
+static ULONG APIENTRY watcher(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
+{
+    (void)reg; (void)d;
+    if (r->ExceptionNum == XCPT_GUARD_PAGE_VIOLATION && r->cParameters == 2 && r->fHandlerFlags == 0) {
+        /* The stack's own guard pages come here too as it grows. */
+        if (r->ExceptionInfo[1] == (ULONG_PTR)guard_target) guard_seen++; else guard_other++;
+        return XCPT_CONTINUE_SEARCH;
+    }
+    if (r->ExceptionNum == XCPT_PRIVILEGED_INSTRUCTION) {
+        privileged_seen++;
+        c->ctx_RegRip += 1;
+        return XCPT_CONTINUE_EXECUTION;
+    }
+    return XCPT_CONTINUE_SEARCH;
+}
+
+static ULONG fixer_flags;
+
 static ULONG APIENTRY fixer(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
 {
     (void)reg; (void)d;
@@ -48,6 +74,7 @@ static ULONG APIENTRY fixer(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECO
     clobber = clobber * 3.0 + 0.5;
     __asm__ volatile("xorps %%xmm7, %%xmm7" ::: "xmm7");
     if (r->ExceptionNum == XCPT_ACCESS_VIOLATION && r->ExceptionInfo[0] == XCPT_WRITE_ACCESS && r->ExceptionInfo[1] == 16) {
+        fixer_flags = r->fHandlerFlags;
         c->ctx_RegRip += FAULTING_STORE_LEN;
         c->ctx_RegRax = 42;
         return XCPT_CONTINUE_EXECUTION;
@@ -141,6 +168,7 @@ int main(int argc, char **argv)
                      : "=a"(rax), [x] "=r"(xmm) : [s] "r"(sentinel) : "xmm7", "memory");
     check("a fault fixed by its handler goes on", fixer_calls == 1 && rax == 42);
     check("the SSE state is kept across the handler", xmm == sentinel);
+    check("an access violation is flagged non-continuable", (fixer_flags & EH_NONCONTINUABLE) != 0);
 
     memset(&raise, 0, sizeof(raise));
     raise.ExceptionNum = 0xE0000001UL;
@@ -191,6 +219,28 @@ int main(int argc, char **argv)
         check("a continued signal was acknowledged", signals_seen == 2);
         DosUnsetExceptionHandler(&sig);
         DosSetSignalExceptionFocus(FALSE, &times);
+    }
+
+    {
+        EXCEPTIONREGISTRATIONRECORD watch = { 0, watcher };
+        PVOID mem = 0;
+        volatile char *page;
+        char got;
+        DosSetExceptionHandler(&watch);
+        check("DosAllocMem of two pages", DosAllocMem(&mem, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR);
+        page = (volatile char *)mem + 4096;
+        page[0] = 'g';
+        guard_target = page;
+        check("DosSetMem makes a guard page", DosSetMem((PVOID)page, 4096, PAG_READ | PAG_WRITE | PAG_GUARD) == NO_ERROR);
+        got = page[0];
+        check("a guard page reaches the handler", guard_seen == 1);
+        check("searched on, the guard page gives way", got == 'g');
+        got = page[0];
+        check("the guard is gone after it", guard_seen == 1 && got == 'g');
+        __asm__ volatile("cli");
+        check("CLI is a privileged instruction, skipped by its handler", privileged_seen == 1);
+        DosUnsetExceptionHandler(&watch);
+        DosFreeMem(mem);
     }
 
     {

@@ -838,18 +838,27 @@ impl super::Loader {
                     let flat_rip = vcpu.get_sregs().unwrap().cs.base + rip;
                     // Check if this is from an IDT exception handler stub
                     if rip >= IDT_HANDLER_BASE as u64 && rip < IDT_HANDLER_BASE as u64 + 32 * 16 && self.is_we() {
-                        // A WE program's exception (ADR-0180 addendum): no
-                        // handlers for WE programs yet, so it ends as a trap
-                        // with its report.
+                        // A WE program's exception (ADR-0180 addendum): to
+                        // its handlers; with none taking it, it ends as a
+                        // trap with its report.
                         let frame = self.we_exception_frame(&*vcpu);
-                        // The stack growing, a stale TLB entry: settled,
-                        // and the program goes on.
-                        if let Some(frame) = frame && self.we_fault_settled(&*vcpu, frame) && self.we_resume(&mut *vcpu, frame) {
+                        let fault = frame.map(|f| self.we_fault_kind(&*vcpu, f));
+                        // A stale TLB entry, memory allocated just now:
+                        // settled, and the program goes on.
+                        if let Some(frame) = frame && fault == Some(super::we_exec::WeFault::Settled)
+                            && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
                         // Its exception handlers (ADR-0180 addendum,
-                        // robustness part 7), when it has any.
-                        if let Some(frame) = frame && self.we_fault_to_handlers(&mut *vcpu, vcpu_id, frame) {
+                        // robustness parts 7 and 13), when it has any.
+                        if let (Some(frame), Some(fault)) = (frame, fault)
+                            && self.we_fault_to_handlers(&mut *vcpu, vcpu_id, frame, fault) {
+                            continue;
+                        }
+                        // A guard page nobody took (the stack growing, its
+                        // guard moved down): on where it faulted.
+                        if let Some(frame) = frame && matches!(fault, Some(super::we_exec::WeFault::Guard { .. }))
+                            && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
                         let context = frame.map(super::we_exec::exception_context).unwrap_or(CrashContext::UnhandledVmexit {

@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **WE programs' exception handlers see guard pages and privileged instructions** (ADR-0180 addendum, part 13), as 32-bit programs' do: a guard page reaches them as `XCPT_GUARD_PAGE_VIOLATION` (going on where it faulted when none takes it), the stack's bottom as `XCPT_UNABLE_TO_GROW_STACK`, an instruction only ring 0 may run (a REX prefix allowed) as `XCPT_PRIVILEGED_INSTRUCTION` rather than an access violation, and a fatal exception is flagged `EH_NONCONTINUABLE`.
 - **`DosCreateDir` sets the extended attributes of its `EAOP2`**: they were dropped for 32-bit and WE programs alike (the 16-bit `DosMkDir2` set them); they are set as `DosSetPathInfo(FIL_QUERYEASIZE)` sets them.
 
 ## [0.0.34] - 2026-12-11

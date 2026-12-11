@@ -22,6 +22,11 @@
 //   across the handler.
 // - Signals reach thread 1's handlers as `XCPT_SIGNAL` (part 9); a continue
 //   acknowledges the signal.
+// - As on the 32-bit path (part 13): a guard page is
+//   `XCPT_GUARD_PAGE_VIOLATION`, going on past the last handler; the
+//   stack's bottom `XCPT_UNABLE_TO_GROW_STACK`; a privileged instruction
+//   `XCPT_PRIVILEGED_INSTRUCTION`; access violations and fatal exceptions
+//   flagged `EH_NONCONTINUABLE`.
 
 use std::collections::HashMap;
 
@@ -30,6 +35,10 @@ use tracing::{debug, warn};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
+
+/// The bytes read at a #GP's RIP to tell a privileged instruction
+/// (prefixes, REX, a two-byte opcode and its ModRM), as `seh.rs` reads.
+const PRIVILEGED_SCAN_LEN: usize = 8;
 
 /// A registration record: `prev` and `handler`, 8 bytes each.
 pub const XREG_PREV: u64 = 0;
@@ -127,6 +136,10 @@ pub struct Dispatch {
     /// pending and unmasked, and the instruction faulted again for good).
     fp_controls: bool,
     kind: Kind,
+    /// Past the last handler the thread goes on where it was rather than
+    /// ending: `XCPT_GUARD_PAGE_VIOLATION`, as for 32-bit programs
+    /// (`continues_by_default`; ADR-0180 addendum part 13).
+    continues: bool,
     /// The termination code exit-list routines get when no handler takes
     /// it: `TC_TRAP` for the CPU's exceptions, `TC_EXCEPTION` for a raised
     /// one, `TC_KILLPROCESS` for a signal (as for 32-bit programs).
@@ -248,7 +261,7 @@ impl super::Loader {
             return false;
         }
         let fpu = vcpu.save_fpu_state().unwrap_or_default();
-        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, fp_controls: false, kind, tc };
+        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, fp_controls: false, kind, continues: false, tc };
         if !self.we_call_handler(vcpu, &d) { return false; }
         debug!("[VCPU {vcpu_id}] WE exception {num:#x} to handler record {head:#x}");
         self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
@@ -365,7 +378,9 @@ impl super::Loader {
                 resume(self, vcpu, &d)
             }
             Kind::Exception => {
-                if chain_end(prev) { return unhandled; }
+                if chain_end(prev) {
+                    return if d.continues { resume(self, vcpu, &d) } else { unhandled };
+                }
                 d.record = prev;
                 if !self.we_call_handler(vcpu, &d) { return unhandled; }
                 self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
@@ -456,8 +471,16 @@ impl super::Loader {
     }
 
     /// A WE program's CPU exception `frame` (vector, error code, RIP, CS,
-    /// RFLAGS, RSP, SS) to its handlers; false when none takes it.
-    pub(crate) fn we_fault_to_handlers(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, frame: [u64; 7]) -> bool {
+    /// RFLAGS, RSP, SS), as `fault` sorted it, to its handlers; false when
+    /// none takes it. As for 32-bit programs (`seh.rs`): a guard page is
+    /// `XCPT_GUARD_PAGE_VIOLATION` (going on where it faulted when no
+    /// handler takes it), the stack's bottom `XCPT_UNABLE_TO_GROW_STACK`, a
+    /// #GP at ring 3 from an instruction only ring 0 may run
+    /// `XCPT_PRIVILEGED_INSTRUCTION`; an access violation and a fatal
+    /// exception are flagged `EH_NONCONTINUABLE` (ADR-0180 addendum part 13).
+    pub(crate) fn we_fault_to_handlers(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, frame: [u64; 7],
+                                       fault: super::we_exec::WeFault) -> bool {
+        use super::we_exec::WeFault;
         let [vector, error, rip, cs, rflags, rsp, ss] = frame;
         let (Ok(regs), Ok(upper), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_upper_regs(), vcpu.get_sregs()) else { return false };
         let mut ctx = Ctx::of(&regs, &upper, &sregs);
@@ -467,20 +490,35 @@ impl super::Loader {
         ctx.segments[0] = cs as u32;
         ctx.segments[1] = ss as u32;
         let (vector, error) = (vector as u32, error as u32);
-        let num = super::seh::xcpt_code_for_vector(vector, error);
-        let flags = if num == XCPT_ACCESS_VIOLATION { EH_NONCONTINUABLE } else { 0 };
         const PAGE_FAULT: u32 = 14;
-        let params: Vec<u64> = if vector == PAGE_FAULT {
-            let access = if error & PF_ERROR_FETCH != 0 { XCPT_EXECUTE_ACCESS }
-                         else if error & PF_ERROR_WRITE != 0 { XCPT_WRITE_ACCESS } else { XCPT_READ_ACCESS };
-            vec![u64::from(access), sregs.cr2]
-        } else {
-            Vec::new()
+        const GP: u32 = 13;
+        let (num, params): (u32, Vec<u64>) = match fault {
+            WeFault::Guard { write, addr } => {
+                let access = if write { XCPT_WRITE_ACCESS } else { XCPT_READ_ACCESS };
+                (XCPT_GUARD_PAGE_VIOLATION, vec![u64::from(access), addr])
+            }
+            WeFault::StackExhausted => (XCPT_UNABLE_TO_GROW_STACK, Vec::new()),
+            WeFault::Settled | WeFault::Other => {
+                let privileged = vector == GP && error == 0 && cs & 3 == 3
+                    && u32::try_from(rip).ok()
+                        .and_then(|at| self.guest_read_bytes(at, PRIVILEGED_SCAN_LEN).or_else(|| self.guest_read_bytes(at, 1)))
+                        .is_some_and(|code| super::ring::is_privileged_instruction_64(&code));
+                let num = if privileged { XCPT_PRIVILEGED_INSTRUCTION } else { super::seh::xcpt_code_for_vector(vector, error) };
+                let params = if vector == PAGE_FAULT {
+                    let access = if error & PF_ERROR_FETCH != 0 { XCPT_EXECUTE_ACCESS }
+                                 else if error & PF_ERROR_WRITE != 0 { XCPT_WRITE_ACCESS } else { XCPT_READ_ACCESS };
+                    vec![u64::from(access), sregs.cr2]
+                } else {
+                    Vec::new()
+                };
+                (num, params)
+            }
         };
+        let flags = if num == XCPT_ACCESS_VIOLATION || num == XCPT_FATAL_EXCEPTION { EH_NONCONTINUABLE } else { 0 };
         if !self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception, TC_TRAP) { return false; }
-        if FP_VECTORS.contains(&vector)
-            && let Some(d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(|s| s.last_mut()) {
-            d.fp_controls = true;
+        if let Some(d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(|s| s.last_mut()) {
+            d.fp_controls = FP_VECTORS.contains(&vector);
+            d.continues = matches!(fault, WeFault::Guard { .. });
         }
         true
     }
@@ -550,7 +588,7 @@ mod tests {
         assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
         let mut vcpu = MockVcpu::new();
         let frame = [14, 6, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
         let r = vcpu.get_regs().unwrap();
         assert_eq!(r.rip, 0x0001_5000);
         assert_eq!(r.rsi, rec);
@@ -568,7 +606,7 @@ mod tests {
         let r = vcpu.get_regs().unwrap();
         assert_eq!((r.rip, r.rsp), (0x0001_1004, STACK_TOP - 0x100));
         // A non-canonical RIP is not resumed.
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
         let r = vcpu.get_regs().unwrap();
         l.guest_write::<u64>(r.rdx as u32 + context::RIP, 0x8000_0000_0000_0000).unwrap();
         let mut regs = r;
@@ -584,17 +622,75 @@ mod tests {
         let l = we_loader();
         let mut vcpu = MockVcpu::new();
         let frame = [0, 0, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
-        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame), "no handler");
+        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other), "no handler");
         let (a, b) = (0x0002_0000u64, 0x0002_0100u64);
         l.guest_write::<u64>(a as u32 + 8, 0x0001_5000).unwrap();
         l.guest_write::<u64>(b as u32 + 8, 0x0001_6000).unwrap();
         l.we_set_exception_handler(0, a);
         l.we_set_exception_handler(0, b);
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_6000, "the head first");
         assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_5000, "then the next");
         assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_TRAP });
+    }
+
+    /// A guard page goes to the handlers as `XCPT_GUARD_PAGE_VIOLATION`
+    /// (flags 0, the access and address its parameters), and past the last
+    /// handler the thread goes on where it faulted rather than ending; the
+    /// stack's bottom is `XCPT_UNABLE_TO_GROW_STACK` (ADR-0180 addendum
+    /// part 13).
+    #[test]
+    fn a_guard_page_reaches_the_handlers_and_goes_on_past_them() {
+        use super::super::we_exec::WeFault;
+        let l = we_loader();
+        let rec = 0x0002_0000u64;
+        l.guest_write::<u64>(rec as u32 + XREG_HANDLER as u32, 0x0001_5000).unwrap();
+        l.we_set_exception_handler(0, rec);
+        let mut vcpu = MockVcpu::new();
+        let frame = [14, 2, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, WeFault::Guard { write: true, addr: 0x0004_0000 }));
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!(l.guest_read::<u32>(r.rdi as u32 + report::NUM), Some(XCPT_GUARD_PAGE_VIOLATION));
+        assert_eq!(l.guest_read::<u32>(r.rdi as u32 + report::FLAGS), Some(0));
+        assert_eq!(l.guest_read::<u64>(r.rdi as u32 + report::INFO), Some(u64::from(XCPT_WRITE_ACCESS)));
+        assert_eq!(l.guest_read::<u64>(r.rdi as u32 + report::INFO + 8), Some(0x0004_0000));
+        // The handler searches on: nobody else, so the thread resumes.
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rsp), (0x0001_1000, STACK_TOP - 0x100));
+        // The stack's bottom: its own exception, unhandled past the chain.
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, WeFault::StackExhausted));
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!(l.guest_read::<u32>(r.rdi as u32 + report::NUM), Some(XCPT_UNABLE_TO_GROW_STACK));
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_TRAP });
+    }
+
+    /// A #GP with error code 0 at ring 3 from an instruction only ring 0
+    /// may run (CLI, MOV CR3 with REX.W) is `XCPT_PRIVILEGED_INSTRUCTION`;
+    /// another #GP an access violation, flagged non-continuable; a vector
+    /// with no OS/2 exception of its own `XCPT_FATAL_EXCEPTION`, flagged so
+    /// too.
+    #[test]
+    fn privileged_instructions_and_fatal_exceptions_are_told_apart() {
+        use super::super::we_exec::WeFault;
+        let l = we_loader();
+        let rec = 0x0002_0000u64;
+        l.guest_write::<u64>(rec as u32 + XREG_HANDLER as u32, 0x0001_5000).unwrap();
+        l.we_set_exception_handler(0, rec);
+        let num_and_flags = |code: &[u8], vector: u64| {
+            l.guest_write_bytes(0x0001_1000, code).unwrap();
+            let mut vcpu = MockVcpu::new();
+            assert!(l.we_fault_to_handlers(&mut vcpu, 0, [vector, 0, 0x0001_1000, 0x2B, 0x246, STACK_TOP - 0x100, 0x23], WeFault::Other));
+            let r = vcpu.get_regs().unwrap();
+            let got = (l.guest_read::<u32>(r.rdi as u32 + report::NUM).unwrap(), l.guest_read::<u32>(r.rdi as u32 + report::FLAGS).unwrap());
+            l.shared.we_xcpt.lock_or_recover().remove(&0);
+            got
+        };
+        assert_eq!(num_and_flags(&[0xFA, 0x90], 13), (XCPT_PRIVILEGED_INSTRUCTION, 0));
+        assert_eq!(num_and_flags(&[0x48, 0x0F, 0x22, 0xD8], 13), (XCPT_PRIVILEGED_INSTRUCTION, 0));
+        assert_eq!(num_and_flags(&[0x8B, 0x00], 13), (XCPT_ACCESS_VIOLATION, EH_NONCONTINUABLE));
+        assert_eq!(num_and_flags(&[0x90], 18), (XCPT_FATAL_EXCEPTION, EH_NONCONTINUABLE));
     }
 
     /// A signal for thread 1 of a WE program at ring 3 goes to its handlers
@@ -660,7 +756,7 @@ mod tests {
         l.guest_write::<u64>(rec as u32 + XREG_HANDLER as u32, 0x0001_5000).unwrap();
         assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
         let frame = [0, 0, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
         assert_eq!(l.shared.we_xcpt.lock_or_recover()[&0].len(), 1);
         // The handler longjmps: DosUnwindException(END_OF_CHAIN) from its
         // frame, its return address at the stack pointer.
@@ -675,7 +771,7 @@ mod tests {
         assert!(!l.shared.we_xcpt.lock_or_recover().contains_key(&0), "the unwound handler's call is over");
         // An exit routine's reset: the chain is empty, nothing in progress.
         assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
         l.we_reset_handlers(0);
         assert_eq!(l.we_chain_head(0), Some(u64::MAX));
         assert!(!l.shared.we_xcpt.lock_or_recover().contains_key(&0));
@@ -683,8 +779,8 @@ mod tests {
         assert_eq!(l.we_set_exception_handler(0, rec), NO_ERROR);
         let pstack = l.we_chain_head_at(0).unwrap() + super::super::we_exec::we_tib::PSTACK;
         l.guest_write::<u64>(pstack, STACK_TOP - 0x110).unwrap();
-        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame), "no room below the stack pointer");
+        assert!(!l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other), "no room below the stack pointer");
         l.guest_write::<u64>(pstack, STACK_TOP - 0x1000).unwrap();
-        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame));
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_exec::WeFault::Other));
     }
 }
