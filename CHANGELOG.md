@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **WE programs pass `PROGDETAILS`** (`WinStartApp`, the program list's calls) and `PROGTITLE`, converted from their 64-bit layouts, where they took only NULL (ADR-0180 addendum, part 15).
 - **`SIOCGIFMTU`** (an interface's MTU from the host, at Warpine's own number, as no usable header numbers OS/2's) and **the interface list for WE programs** (TCPIP64's `ioctl` with `<net/if.h>`'s 64-bit `ifreq` / `ifconf`; refused before) (ADR-0181 addendum).
 - **`lx-link --stack SIZE`** sizes a program's stack (LX and WE; 64 KB before, always), and **`--stack-commit SIZE`** the part of a WE program's stack committed at the start; Warpine now honours a WE program's `stack_reserve` / `stack_commit` (ADR-0180 addendum, part 14).
 - **Services a package declares** (ADR-0186 decision 5): manifest format `"3"` adds `[service-NAME]` tables with a `.SVC` file's keys; a `.WAP` installed in `C:\WARPINE\APPS` brings its services to the session's service manager as `<ID>:<NAME>`, each run as the package (its namespaces, grants and data folder), removed with the file. `wap build` checks their programs.

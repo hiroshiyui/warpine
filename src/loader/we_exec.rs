@@ -135,6 +135,30 @@ enum Member {
     Pointer { at64: u32, at32: u32 },
     /// Bytes laid out alike: copied as they are, both ways.
     Bytes { at64: u32, at32: u32, len: u32 },
+    /// The structure's own `ULONG` length (`PROGDETAILS.Length`, which a
+    /// handler checks): narrowed to the 32-bit end of the members the
+    /// 64-bit length covers whole (`narrow_length`), never written back.
+    Length { at64: u32, at32: u32 },
+}
+
+impl Member {
+    /// Its offsets and lengths: `(at64, at32, len64, len32)`.
+    fn extent(self) -> (u32, u32, u32, u32) {
+        match self {
+            Member::Pointer { at64, at32 } => (at64, at32, 8, 4),
+            Member::Bytes { at64, at32, len } => (at64, at32, len, len),
+            Member::Length { at64, at32 } => (at64, at32, 4, 4),
+        }
+    }
+}
+
+/// A 64-bit structure's length `len64` as the 32-bit layout's: the end of
+/// the last 32-bit member whose 64-bit member lies within it (so a
+/// program giving the whole 64-bit size gives the whole 32-bit one).
+fn narrow_length(layout: &Layout, len64: u32) -> u32 {
+    layout.members.iter().map(|m| m.extent())
+        .filter(|&(at64, _, l64, _)| at64 + l64 <= len64)
+        .map(|(_, at32, _, l32)| at32 + l32).max().unwrap_or(0)
 }
 
 /// A structure laid out otherwise in 64-bit code (ADR-0180 addendum,
@@ -177,10 +201,26 @@ static LISTIOL: Layout = Layout { size64: 60, size32: 56, members: &[
     Member::Bytes { at64: 24, at32: 20, len: 36 },
 ] };
 
+/// `PROGDETAILS` (`pmshl.h`, 4-byte packed): its length, the `PROGTYPE`
+/// (two `ULONG`s), six string pointers, then `swpInitial` (an `SWP`, laid
+/// out alike).
+static PROGDETAILS: Layout = Layout { size64: 96, size32: 72, members: &[
+    Member::Length { at64: 0, at32: 0 }, Member::Bytes { at64: 4, at32: 4, len: 8 },
+    Member::Pointer { at64: 12, at32: 12 }, Member::Pointer { at64: 20, at32: 16 }, Member::Pointer { at64: 28, at32: 20 },
+    Member::Pointer { at64: 36, at32: 24 }, Member::Pointer { at64: 44, at32: 28 }, Member::Pointer { at64: 52, at32: 32 },
+    Member::Bytes { at64: 60, at32: 36, len: 36 },
+] };
+/// `PROGTITLE` (4-byte packed): the program's handle, its `PROGTYPE`, its
+/// title pointer.
+static PROGTITLE: Layout = Layout { size64: 20, size32: 16, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
+] };
+
 /// The structures this table converts, by name, for the layout test.
 #[cfg(test)]
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
-                                       ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL)];
+                                       ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
+                                       ("PROGTITLE", &PROGTITLE)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -213,6 +253,13 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("DOSCALLS", "DosListIOL", &[StructArg { arg: 2, layout: &LISTIOL, count: Some(1), back: true, levels: None }]),
     ("PMSHAPI", "PrfQueryProfile", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: true, levels: None }]),
     ("PMSHAPI", "PrfReset", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: false, levels: None }]),
+    // The program list's and WinStartApp's PROGDETAILS (ADR-0180 addendum
+    // part 15); the program list is empty, so nothing is written back.
+    ("PMSHAPI", "PrfAddProgram", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
+    ("PMSHAPI", "PrfChangeProgram", &[StructArg { arg: 2, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
+    ("PMSHAPI", "PrfQueryDefinition", &[StructArg { arg: 2, layout: &PROGDETAILS, count: None, back: true, levels: None }]),
+    ("PMSHAPI", "PrfQueryProgramTitles", &[StructArg { arg: 2, layout: &PROGTITLE, count: None, back: true, levels: None }]),
+    ("PMSHAPI", "WinStartApp", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
@@ -244,6 +291,10 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, layout: &Layout, at: u32
                 }
                 Member::Bytes { at64, at32, len } => {
                     to[at32 as usize..(at32 + len) as usize].copy_from_slice(&from[at64 as usize..(at64 + len) as usize]);
+                }
+                Member::Length { at64, at32 } => {
+                    let len64 = u32::from_le_bytes(from[at64 as usize..at64 as usize + 4].try_into().ok()?);
+                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&narrow_length(layout, len64).to_le_bytes());
                 }
             }
         }
@@ -1086,10 +1137,7 @@ mod tests {
         for (name, l) in LAYOUTS {
             let mut covered = vec![false; l.size32 as usize];
             for m in l.members {
-                let (at64, at32, len64, len32) = match *m {
-                    Member::Pointer { at64, at32 } => (at64, at32, 8, 4),
-                    Member::Bytes { at64, at32, len } => (at64, at32, len, len),
-                };
+                let (at64, at32, len64, len32) = m.extent();
                 assert!(at64 + len64 <= l.size64, "{name}: a member past its 64-bit size");
                 for b in at32..at32 + len32 {
                     assert!(!covered[b as usize], "{name}: byte {b} twice");
@@ -1142,6 +1190,29 @@ mod tests {
         assert!(narrow(&read, &LISTIO, 0, 1).is_none(), "a pointer above 4 GB");
     }
 
+    /// `PROGDETAILS`: its length narrowed to the 32-bit end of what the
+    /// 64-bit length covers (the whole 96 bytes: 72, so `WinStartApp`
+    /// reads `swpInitial`; up to `pszEnvironment`: 36), its pointers
+    /// narrowed, the length never written back.
+    #[test]
+    fn a_structure_length_is_narrowed_with_it() {
+        assert_eq!(narrow_length(&PROGDETAILS, 96), 72);
+        assert_eq!(narrow_length(&PROGDETAILS, 60), 36);
+        assert_eq!(narrow_length(&PROGDETAILS, 0), 0);
+        let mut wide = vec![0u8; 96];
+        wide[..4].copy_from_slice(&96u32.to_le_bytes());
+        wide[20..28].copy_from_slice(&0x0002_0000u64.to_le_bytes()); // pszExecutable
+        wide[60..64].copy_from_slice(&7u32.to_le_bytes()); // swpInitial.fl
+        let read = |_: u32, len: usize| Some(wide[..len].to_vec());
+        let narrow32 = narrow(&read, &PROGDETAILS, 0, 1).expect("narrowed");
+        assert_eq!(&narrow32[..4], &72u32.to_le_bytes());
+        assert_eq!(&narrow32[16..20], &0x0002_0000u32.to_le_bytes());
+        assert_eq!(&narrow32[36..40], &7u32.to_le_bytes());
+        let mut back = wide.clone();
+        widen_back(&PROGDETAILS, &mut back, &narrow32);
+        assert_eq!(&back[..4], &96u32.to_le_bytes(), "the program's length stays");
+    }
+
     /// The 64-bit layouts are the SDK headers' as GCC lays them out for
     /// x86-64 (skipped without GCC).
     #[test]
@@ -1154,6 +1225,9 @@ mod tests {
             ("PRFPROFILE", &["cchUserName", "pszUserName", "cchSysName", "pszSysName"]),
             ("LISTIO", &["hFile", "CmdFlag", "Offset", "pBuffer", "NumBytes", "Actual", "RetCode", "Reserved", "Reserved2", "Reserved3"]),
             ("LISTIOL", &["hFile", "CmdFlag", "Offset", "pBuffer", "NumBytes", "Actual", "RetCode", "Reserved", "Reserved2", "Reserved3"]),
+            ("PROGDETAILS", &["Length", "progt", "pszTitle", "pszExecutable", "pszParameters", "pszStartupDir", "pszIcon",
+                              "pszEnvironment", "swpInitial"]),
+            ("PROGTITLE", &["hprog", "progt", "pszTitle"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {
@@ -1183,10 +1257,12 @@ mod tests {
                 let v = get(&format!("{name}.{f}"));
                 let (at, len) = (v[0], v[1]);
                 // The headers' pointers must be the table's pointers.
-                let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer");
+                let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer")
+                    || f.starts_with("psz");
                 let inside = l.members.iter().any(|m| match *m {
                     Member::Pointer { at64, .. } => at == at64 && len == 8,
                     Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
+                    Member::Length { at64, .. } => !pointer && at == at64 && len == 4,
                 });
                 assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
             }

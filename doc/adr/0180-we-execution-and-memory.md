@@ -321,3 +321,13 @@ Part 2 left the extension's `stack_reserve` and `stack_commit` unread, and `lx-l
 - **Warpine's own (unverified):** the option names, the size forms and limits, and committing the top for `stack_commit` (OS/2's LX has no commit field; PE32+'s `SizeOfStackCommit` is the precedent).
 
 Tests: `stack_sizes_parse_and_round_to_pages`, `a_stack_size_is_written_to_the_object_header_and_extension` (lx_link), `a_stack_can_start_with_more_committed`; `samples/we_hello` linked again as `we_deep.exe` (`--stack 1M --stack-commit 64K`): a 1 MB stack in the TIB, its committed top, 256 KB of recursion.
+
+## Addendum (2026-12-11): robustness, part 15: `PROGDETAILS`
+
+Part 11 left `PROGDETAILS` NULL only. It is converted now, as the other structures are:
+
+- **Layouts** (Warpine's own, unverified; `pmshl.h`, 4-byte packed, held to the header by `we_layouts_match_the_sdk_headers`): `PROGDETAILS` is 96 bytes in 64-bit code (its `Length`, the 8-byte `PROGTYPE`, six string pointers from 12, `swpInitial` at 60), 72 in 32-bit; `PROGTITLE` 20 and 16.
+- **`Member::Length`:** a structure's own length, which a handler checks (`WinStartApp` reads `swpInitial` only when `Length` covers it), is narrowed to the 32-bit end of the members the 64-bit length covers whole (`narrow_length`: 96 becomes 72, a length up to `pszEnvironment` 36) and never written back.
+- **Calls:** `WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition` (`PROGDETAILS`) and `PrfQueryProgramTitles` (`PROGTITLE`); the program list is empty (its calls fail as for 32-bit programs), so nothing comes back but the members laid out alike.
+
+Tests: `a_structure_length_is_narrowed_with_it`, the layout tests; `samples/we_struct_test` (16 checks: `WinStartApp` with a 64-bit `PROGDETAILS` starting the program again, `PrfAddProgram`).

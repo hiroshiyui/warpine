@@ -3,8 +3,11 @@
  * (ADR-0180 addendum, robustness part 11; Warpine's own layouts): an EAOP2
  * to DosOpen, DosCreateDir, DosQueryPathInfo and DosSetPathInfo, FILELOCKL
  * to DosSetFileLocksL, LISTIO / LISTIOL arrays to DosListIO / DosListIOL,
- * PRFPROFILE to PrfQueryProfile; an EAOP2 pointer above 4 GB refused. Each
- * check prints an ok / FAIL line through DosWrite, then "done N/M". */
+ * PRFPROFILE to PrfQueryProfile; an EAOP2 pointer above 4 GB refused;
+ * PROGDETAILS to WinStartApp (starting itself with "startapp", which
+ * writes C:\WESTRUCT.APP) and to the program list's calls (ADR-0180
+ * addendum part 15). Each check prints an ok / FAIL line through DosWrite,
+ * then "done N/M". */
 #define INCL_DOS
 #include <os2.h>
 #include <string.h>
@@ -62,13 +65,27 @@ static int query_ea(const char *path, const char *name, char *value, int cb)
     return f->cbValue;
 }
 
-int main(void)
+/* Started by WinStartApp: leave a file for the parent to find. */
+static int run_startapp(void)
+{
+    HFILE hf;
+    ULONG action, n;
+    if (DosOpen("C:\\WESTRUCT.APP", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR) return 1;
+    DosWrite(hf, (PVOID)"started", 7, &n);
+    DosClose(hf);
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     char eabuf[128], value[32];
     EAOP2 op;
     HFILE hf;
     ULONG action, n;
     int len;
+
+    if (argc > 1 && strcmp(argv[1], "startapp") == 0) return run_startapp();
 
     /* DosOpen with an EAOP2: the file is made with its EA. */
     op.fpGEA2List = NULL;
@@ -138,6 +155,36 @@ int main(void)
     op.fpFEA2List = (PFEA2LIST)0x100000000UL;
     n = DosCreateDir("C:\\WESTRUCT.HI", &op);
     check("an EAOP2 pointer above 4 GB is refused", n == ERROR_INVALID_PARAMETER);
+
+    /* PROGDETAILS: WinStartApp starts this program again, its strings
+     * through the 64-bit pointers; the program list (empty) takes it. */
+    {
+        PTIB tib;
+        PPIB pib;
+        char self[260];
+        PROGDETAILS pd;
+        FILESTATUS3 fs;
+        HAPP happ;
+        int i, found = 0;
+        DosGetInfoBlocks(&tib, &pib);
+        DosQueryModuleName(pib->pib_hmte, sizeof(self), self);
+        DosDelete("C:\\WESTRUCT.APP");
+        memset(&pd, 0, sizeof(pd));
+        pd.Length = sizeof(pd);
+        pd.progt.progc = PROG_DEFAULT;
+        pd.pszTitle = "we_struct_test child";
+        pd.pszExecutable = self;
+        pd.pszParameters = "startapp";
+        happ = WinStartApp(NULLHANDLE, &pd, NULL, NULL, 0);
+        for (i = 0; i < 100 && !found; i++) {
+            found = DosQueryPathInfo("C:\\WESTRUCT.APP", FIL_STANDARD, &fs, sizeof(fs)) == NO_ERROR;
+            if (!found) DosSleep(50);
+        }
+        check("PROGDETAILS is 96 bytes", sizeof(PROGDETAILS) == 96);
+        check("WinStartApp with a 64-bit PROGDETAILS starts the program", happ != NULLHANDLE && found);
+        check("PrfAddProgram takes a PROGDETAILS (the list stays empty)", PrfAddProgram(HINI_USERPROFILE, &pd, SGH_ROOT) == NULLHANDLE);
+        DosDelete("C:\\WESTRUCT.APP");
+    }
 
     {
         char line[48] = "we_struct_test: done ";
