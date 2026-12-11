@@ -52,7 +52,7 @@ pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "Dos
 
 /// Modules whose calls go to sub-dispatchers that read the stack directly
 /// (`api_dispatch.rs`): not for WE programs yet.
-pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI", "VIOCALLS", "KBDCALLS", "MOUCALLS"];
+pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI"];
 
 /// TCP/IP's modules (ADR-0181): SO32DLL and TCP32DLL hand back 32-bit
 /// records (`hostent`, `addrinfo` …), so WE programs use TCPIP64, whose
@@ -117,9 +117,16 @@ pub fn strip(text: &str) -> String {
     // whole, so their braces do not hide the declarations between them.
     let mut kept = Vec::new();
     let mut in_cplusplus = false;
+    // A directive's continuation lines (a multi-line `#define`) go with it.
+    let mut continued = false;
     for line in out.lines() {
         let l = line.trim_start();
+        if continued {
+            continued = line.trim_end().ends_with('\\');
+            continue;
+        }
         if let Some(directive) = l.strip_prefix('#') {
+            continued = line.trim_end().ends_with('\\');
             let directive = directive.trim_start();
             if directive.starts_with("ifdef __cplusplus") || directive.starts_with("if defined(__cplusplus)") {
                 in_cplusplus = true;
@@ -135,8 +142,11 @@ pub fn strip(text: &str) -> String {
     kept.join("\n")
 }
 
-/// The statements of `text` (stripped): split at `;` outside braces.
+/// The statements of `text` (stripped): split at `;` outside braces, and
+/// after each `OS2_PASCAL_API(…)` invocation, which ends without one, so
+/// the declaration that follows it is a statement of its own.
 pub fn statements(text: &str) -> Vec<String> {
+    let text = &end_pascal_invocations(text);
     let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
     for c in text.chars() {
         match c {
@@ -150,6 +160,28 @@ pub fn statements(text: &str) -> Vec<String> {
         }
         cur.push(c);
     }
+    out
+}
+
+/// `text` with a `;` after each `OS2_PASCAL_API(…)` invocation.
+fn end_pascal_invocations(text: &str) -> String {
+    const MACRO: &str = "OS2_PASCAL_API(";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(MACRO) {
+        out.push_str(&rest[..i + MACRO.len()]);
+        rest = &rest[i + MACRO.len()..];
+        let mut depth = 0i32;
+        let end = rest.char_indices().find_map(|(k, c)| {
+            match c { '(' => depth += 1, ')' if depth == 0 => return Some(k), ')' => depth -= 1, _ => {} }
+            None
+        });
+        let Some(end) = end else { break };
+        out.push_str(&rest[..=end]);
+        out.push(';');
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -315,29 +347,69 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
         // An import under another C name links as OS2_IMPORT's.
         let name = stmt.split_once("OS2_IMPORT(").map_or(name, |(_, n)| ident(n.trim_start()));
         if name.is_empty() { continue; }
-        let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
-        let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
-        if params.len() > 10 || params.contains(&"...") { continue; }
-        let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, args: params.len() as u8 };
-        let all = params.iter().enumerate().all(|(i, p)| {
-            // The type is the parameter but its name (when it has one).
-            let p = p.split('[').next().unwrap_or(p);
-            let ty_words = match p.rfind([' ', '*']) {
-                Some(split) if !types_name_only(p, types) => &p[..=split],
-                _ => p,
-            };
-            let array = p.len() != params[i].len();
-            let ty = if array { Ty::Ptr(Box::new(types.resolve(ty_words))) } else { types.resolve(ty_words) };
-            match pass(&ty) {
-                Some(1) => { spec.pointers |= 1 << i; true }
-                Some(2) => { spec.null_only |= 1 << i; true }
-                Some(3) if POINTER_OUT_CALLS.contains(&name) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
-                Some(3) => { spec.null_only |= 1 << i; true }
-                Some(_) => true,
-                None => false,
+        if let Some(spec) = spec_of(name, params, types) { out.push(spec); }
+    }
+    out
+}
+
+/// The spec of call `name` whose parameter list (without its parentheses)
+/// is `params`; None when a parameter cannot be passed.
+fn spec_of(name: &str, params: &str, types: &Types) -> Option<WeCallSpec> {
+    let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
+    if params.len() > 10 || params.contains(&"...") { return None; }
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, args: params.len() as u8 };
+    let all = params.iter().enumerate().all(|(i, p)| {
+        // The type is the parameter but its name (when it has one).
+        let p = p.split('[').next().unwrap_or(p);
+        let ty_words = match p.rfind([' ', '*']) {
+            Some(split) if !types_name_only(p, types) => &p[..=split],
+            _ => p,
+        };
+        let array = p.len() != params[i].len();
+        let ty = if array { Ty::Ptr(Box::new(types.resolve(ty_words))) } else { types.resolve(ty_words) };
+        match pass(&ty) {
+            Some(1) => { spec.pointers |= 1 << i; true }
+            Some(2) => { spec.null_only |= 1 << i; true }
+            Some(3) if POINTER_OUT_CALLS.contains(&name) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
+            Some(3) => { spec.null_only |= 1 << i; true }
+            Some(_) => true,
+            None => false,
+        }
+    });
+    all.then_some(spec)
+}
+
+/// The VIO, KBD and MOU calls of the stripped header `text` (`os2/sub.h`)
+/// that WE programs may make (ADR-0180 addendum, part 17): each
+/// `OS2_PASCAL_API(ret, Name, (params), (rparams), (rargs))` classified by
+/// its reversed parameters (`rparams`), the order a WE caller passes them
+/// in (`OS2_PASCAL` is empty under `__x86_64__`), which is the order of
+/// the Pascal stack slots the sub-dispatchers read (the last documented
+/// argument nearest the return address).
+pub fn classify_pascal(text: &str, types: &Types) -> Vec<WeCallSpec> {
+    const MACRO: &str = "OS2_PASCAL_API(";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(MACRO) {
+        rest = &rest[i + MACRO.len()..];
+        // The macro's arguments, split at the commas outside parentheses.
+        let (mut depth, mut args, mut cur, mut end) = (0i32, Vec::new(), String::new(), None);
+        for (k, c) in rest.char_indices() {
+            match c {
+                '(' => { depth += 1; cur.push(c); }
+                ')' if depth == 0 => { args.push(std::mem::take(&mut cur)); end = Some(k); break; }
+                ')' => { depth -= 1; cur.push(c); }
+                ',' if depth == 0 => args.push(std::mem::take(&mut cur)),
+                _ => cur.push(c),
             }
-        });
-        if all { out.push(spec); }
+        }
+        let Some(end) = end else { break };
+        rest = &rest[end..];
+        let [_, name, _, rparams, _] = args.as_slice() else { continue };
+        let name = name.trim();
+        let Some(inner) = rparams.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')) else { continue };
+        if let Some(spec) = spec_of(name, inner, types) { out.push(spec); }
     }
     out
 }
@@ -421,6 +493,34 @@ ULONG APIENTRY DosArray(ULONG a[4]);
 
     /// Function pointers, 64-bit and long values, unknown types and
     /// variable arguments leave a call out.
+    /// VIO, KBD and MOU calls (ADR-0180 addendum, part 17): an
+    /// `OS2_PASCAL_API` invocation is classified by its reversed
+    /// parameters; the `typedef` after it (with no `;` between) is still
+    /// learned, and a multi-line `#define`'s body is no declaration.
+    #[test]
+    fn pascal_calls_are_classified_by_their_reversed_parameters() {
+        const SUB: &str = r#"
+#define OS2_PASCAL_API(ret, name, params, rparams, rargs) \
+    OS2_PASCAL ret _os2p_##name rparams OS2_IMPORT(name); \
+    OS2_SUB_INLINE ret name params { return _os2p_##name rargs; }
+typedef unsigned int ULONG;
+typedef unsigned short USHORT;
+typedef char *PCH;
+OS2_PASCAL_API(USHORT, VioWrtTTY, (PCH pch, USHORT cb, USHORT hvio),
+               (ULONG hvio, ULONG cb, PCH pch), (hvio, cb, pch))
+typedef struct _KEY { USHORT a; ULONG b; } KEY, *PKEY;
+OS2_PASCAL_API(USHORT, KbdGet, (PKEY p, USHORT h), (ULONG h, PKEY p), (h, p))
+"#;
+        let text = strip(SUB);
+        assert!(!text.contains("_os2p_##name"), "the #define's body goes with it");
+        let mut types = Types::default();
+        for stmt in statements(&text) { types.learn(&stmt); }
+        let c: HashMap<String, WeCallSpec> = classify_pascal(&text, &types).into_iter().map(|s| (s.name.clone(), s)).collect();
+        assert_eq!((c["VioWrtTTY"].args, c["VioWrtTTY"].pointers, c["VioWrtTTY"].null_only), (3, 0b100, 0), "pch is the last");
+        assert_eq!((c["KbdGet"].args, c["KbdGet"].pointers), (2, 0b10), "KEY learned after an invocation");
+        assert!(classify(&text, &types).is_empty(), "no APIENTRY prototypes");
+    }
+
     #[test]
     fn calls_that_cannot_be_made_are_left_out() {
         let c = calls();

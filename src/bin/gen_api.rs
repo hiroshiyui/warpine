@@ -1094,7 +1094,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
     let by_name: HashMap<&str, &OrdEntry> = entries.iter().map(|e| (e.name.as_str(), e)).collect();
     let mut calls: Vec<(u32, String)> = Vec::new();
     for text in &texts {
-        for spec in we_calls::classify(text, &types) {
+        for spec in we_calls::classify(text, &types).into_iter().chain(we_calls::classify_pascal(text, &types)) {
             let Some(entry) = by_name.get(spec.name.as_str()) else { continue };
             if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::SOCKET_MODULES.contains(&entry.module.as_str())
                 || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str())

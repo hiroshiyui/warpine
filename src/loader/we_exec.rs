@@ -139,6 +139,8 @@ enum Member {
     /// handler checks): narrowed to the 32-bit end of the members the
     /// 64-bit length covers whole (`narrow_length`), never written back.
     Length { at64: u32, at32: u32 },
+    /// The same as a `USHORT` (`VIOMODEINFO.cb`).
+    Length16 { at64: u32, at32: u32 },
 }
 
 impl Member {
@@ -148,6 +150,7 @@ impl Member {
             Member::Pointer { at64, at32 } => (at64, at32, 8, 4),
             Member::Bytes { at64, at32, len } => (at64, at32, len, len),
             Member::Length { at64, at32 } => (at64, at32, 4, 4),
+            Member::Length16 { at64, at32 } => (at64, at32, 2, 2),
         }
     }
 }
@@ -216,11 +219,22 @@ static PROGTITLE: Layout = Layout { size64: 20, size32: 16, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
 ] };
 
+/// `VIOMODEINFO` (`os2/sub.h`, 2-byte packed): its length `cb`, the mode's
+/// fields, then `ext_data_addr` (ADR-0180 addendum part 17).
+static VIOMODEINFO: Layout = Layout { size64: 38, size32: 34, members: &[
+    Member::Length16 { at64: 0, at32: 0 }, Member::Bytes { at64: 2, at32: 2, len: 28 }, Member::Pointer { at64: 30, at32: 30 },
+] };
+/// `VIOPHYSBUF`: the buffer's address, its length, a selector (and the
+/// padding after it).
+static VIOPHYSBUF: Layout = Layout { size64: 16, size32: 12, members: &[
+    Member::Pointer { at64: 0, at32: 0 }, Member::Bytes { at64: 8, at32: 4, len: 8 },
+] };
+
 /// The structures this table converts, by name, for the layout test.
 #[cfg(test)]
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
-                                       ("PROGTITLE", &PROGTITLE)];
+                                       ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -260,6 +274,11 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("PMSHAPI", "PrfQueryDefinition", &[StructArg { arg: 2, layout: &PROGDETAILS, count: None, back: true, levels: None }]),
     ("PMSHAPI", "PrfQueryProgramTitles", &[StructArg { arg: 2, layout: &PROGTITLE, count: None, back: true, levels: None }]),
     ("PMSHAPI", "WinStartApp", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
+    // VIO's (ADR-0180 addendum part 17), its arguments in WE's order (the
+    // Pascal slots': the handle first).
+    ("VIOCALLS", "VioGetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: true, levels: None }]),
+    ("VIOCALLS", "VioSetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: false, levels: None }]),
+    ("VIOCALLS", "VioGetPhysBuf", &[StructArg { arg: 1, layout: &VIOPHYSBUF, count: None, back: true, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
@@ -296,6 +315,11 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
                 Member::Length { at64, at32 } => {
                     let len64 = u32::from_le_bytes(from[at64 as usize..at64 as usize + 4].try_into().ok()?);
                     to[at32 as usize..at32 as usize + 4].copy_from_slice(&narrow_length(layout, len64).to_le_bytes());
+                }
+                Member::Length16 { at64, at32 } => {
+                    let len64 = u16::from_le_bytes(from[at64 as usize..at64 as usize + 2].try_into().ok()?);
+                    let len32 = narrow_length(layout, u32::from(len64)) as u16;
+                    to[at32 as usize..at32 as usize + 2].copy_from_slice(&len32.to_le_bytes());
                 }
             }
         }
@@ -432,6 +456,22 @@ fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, &'static We
     WE_CALLS.iter().find(|c| c.module == entry.module && c.name == entry.name).map(|c| (entry, c))
 }
 
+/// A VIO, KBD or MOU call from a WE program (ADR-0180 addendum, part
+/// 17): its module, its ordinal within the module and the table's row.
+fn we_subsystem(ordinal: u32) -> Option<(&'static str, u32, &'static WeCall)> {
+    let (module, base) = if (KBDCALLS_BASE..VIOCALLS_BASE).contains(&ordinal) {
+        ("KBDCALLS", KBDCALLS_BASE)
+    } else if (VIOCALLS_BASE..SESMGR_BASE).contains(&ordinal) {
+        ("VIOCALLS", VIOCALLS_BASE)
+    } else if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&ordinal) {
+        ("MOUCALLS", MOUCALLS_BASE)
+    } else {
+        return None;
+    };
+    let name = super::api_trace::ordinal_to_name(ordinal);
+    WE_CALLS.iter().find(|c| c.module == module && c.name == name).map(|c| (module, ordinal - base, c))
+}
+
 /// What the run loop does after a WE call.
 pub(crate) enum WeCallEnd {
     /// The program goes on.
@@ -456,6 +496,23 @@ pub(crate) fn is_canonical(addr: u64) -> bool {
 
 impl super::Loader {
     /// Whether this process runs a WE program (ADR-0180).
+    /// A subsystem call (VIO, KBD, MOU) with a WE program's arguments
+    /// `args`: in the order of `os2/sub.h`'s reversed prototypes, which is
+    /// the Pascal stack slots' (slot 4 the last documented argument, the
+    /// first of `args`), so the sub-dispatchers read them as a 32-bit
+    /// caller's stack (ADR-0180 addendum, part 17).
+    fn we_subsystem_call(&self, vcpu_id: u32, module: &str, ordinal: u32, args: [u32; MAX_ARGS]) -> u32 {
+        let slot = |off: u64| -> u32 {
+            let k = (off / 4) as usize;
+            if !off.is_multiple_of(4) || k == 0 || k > MAX_ARGS { 0 } else { args[k - 1] }
+        };
+        match module {
+            "VIOCALLS" => self.viocalls_with(vcpu_id, ordinal, &slot),
+            "KBDCALLS" => self.kbdcalls_with(ordinal, &slot),
+            _ => self.moucalls_with(ordinal, &slot),
+        }
+    }
+
     /// A WE program's address as the guest address Warpine reaches it at
     /// (ADR-0187): one below 4 GB as it is, but not the pool's own
     /// addresses, which the program has no mapping of; one in the
@@ -771,6 +828,7 @@ impl super::Loader {
             },
             _ => {}
         }
+        let sub_call = we_subsystem(ordinal);
         let result = match we_call(ordinal) {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None if exit_list => {
@@ -810,6 +868,26 @@ impl super::Loader {
                     Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
+                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                    }
+                }
+            }
+            None if sub_call.is_some() => {
+                let (module, relative, call) = sub_call.expect("a subsystem call");
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
+                    .and_then(|at| self.guest_read::<u64>(at));
+                let structs = struct_args(module, call.name);
+                let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+                match we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack,
+                              &|v| self.we_lower(v)) {
+                    Ok(args) => {
+                        debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
+                        let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
+                        if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) }
+                    }
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
                         ApiResult::Normal(ERROR_INVALID_PARAMETER)
                     }
                 }
@@ -862,7 +940,7 @@ impl super::Loader {
                         let result = if structs.is_empty() {
                             (entry.handler)(self, vcpu, vcpu_id, args)
                         } else {
-                            self.we_struct_call(vcpu, vcpu_id, entry, structs, args)
+                            self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, a), structs, args)
                         };
                         // What the call wrote in a pointer's place: an
                         // address in the pool is the window's (ADR-0187).
@@ -923,7 +1001,7 @@ impl super::Loader {
     /// each converted into a 32-bit copy in a Warpine allocation the
     /// handler reads, and what the call wrote copied back, the copies
     /// freed after the call (these calls end at once: no callback).
-    fn we_struct_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry,
+    fn we_struct_call(&self, call: &mut dyn FnMut([u32; MAX_ARGS]) -> ApiResult,
                       structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> ApiResult {
         let read = |at: u32, len: usize| self.guest_read_bytes(at, len);
         let mut copies: Vec<(&StructArg, u32, u32, u32)> = Vec::new(); // (arg, the program's, the copy, count)
@@ -955,7 +1033,7 @@ impl super::Loader {
             }
             args[s.arg] = copy;
         }
-        let result = (entry.handler)(self, vcpu, vcpu_id, args);
+        let result = call(args);
         for &(s, at, copy, n) in &copies {
             if !s.back { continue; }
             let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, (s.layout.size32 * n) as usize),
@@ -1057,6 +1135,25 @@ mod tests {
     fn layout_dependent_pointers_pass_only_as_null() {
         assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None, &low).is_ok(), "NULL");
         assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None, &low), Err(ArgError::LayoutNotYet(1)));
+    }
+
+    /// VIO, KBD and MOU calls (ADR-0180 addendum, part 17): an ordinal in
+    /// their ranges finds its module, its ordinal there and the generated
+    /// row; the arguments in WE's order are the Pascal slots: VioSetCurPos
+    /// then VioGetCurPos give the position back.
+    #[test]
+    fn subsystem_calls_take_wes_arguments_as_pascal_slots() {
+        let (module, relative, call) = we_subsystem(VIOCALLS_BASE + 15).expect("VioSetCurPos");
+        assert_eq!((module, relative, call.name, call.args), ("VIOCALLS", 15, "VioSetCurPos", 3));
+        assert!(we_subsystem(VIOCALLS_BASE + 9).is_some_and(|c| c.2.name == "VioGetCurPos"));
+        assert!(we_subsystem(229).is_none(), "DosSleep: not a subsystem's");
+        let l = crate::loader::Loader::new_mock();
+        let mut a = [0u32; MAX_ARGS];
+        a[..3].copy_from_slice(&[0, 7, 5]); // hvio, usColumn, usRow
+        assert_eq!(l.we_subsystem_call(0, "VIOCALLS", 15, a), NO_ERROR);
+        a[..3].copy_from_slice(&[0, 0x9004, 0x9000]); // hvio, pusColumn, pusRow
+        assert_eq!(l.we_subsystem_call(0, "VIOCALLS", 9, a), NO_ERROR);
+        assert_eq!((l.guest_read::<u16>(0x9000), l.guest_read::<u16>(0x9004)), (Some(5), Some(7)));
     }
 
     /// The high-memory window (ADR-0187): without a pool only addresses
@@ -1192,7 +1289,8 @@ mod tests {
     /// did not: DosSetFileMode, DosOpen, DosAllocMem).
     #[test]
     fn registry_argument_counts_match_the_prototypes() {
-        for c in WE_CALLS {
+        // The subsystems' calls are sub-dispatched, not the registry's.
+        for c in WE_CALLS.iter().filter(|c| !matches!(c.module, "VIOCALLS" | "KBDCALLS" | "MOUCALLS")) {
             let ordinal = api_registry::find_by_module_and_name(c.module, c.name).expect("in the registry")
                 + crate::loader::constants::module_base(c.module).expect("a module");
             let entry = api_registry::find(ordinal).expect("its entry");
@@ -1328,6 +1426,9 @@ mod tests {
             ("PROGDETAILS", &["Length", "progt", "pszTitle", "pszExecutable", "pszParameters", "pszStartupDir", "pszIcon",
                               "pszEnvironment", "swpInitial"]),
             ("PROGTITLE", &["hprog", "progt", "pszTitle"]),
+            ("VIOMODEINFO", &["cb", "fbType", "color", "col", "row", "hres", "vres", "fmt_ID", "attrib", "buf_addr", "buf_length",
+                              "full_length", "partial_length", "ext_data_addr"]),
+            ("VIOPHYSBUF", &["pBuf", "cb", "asel"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {
@@ -1358,11 +1459,12 @@ mod tests {
                 let (at, len) = (v[0], v[1]);
                 // The headers' pointers must be the table's pointers.
                 let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer")
-                    || f.starts_with("psz");
+                    || f.starts_with("psz") || matches!(*f, "ext_data_addr" | "pBuf");
                 let inside = l.members.iter().any(|m| match *m {
                     Member::Pointer { at64, .. } => at == at64 && len == 8,
                     Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
                     Member::Length { at64, .. } => !pointer && at == at64 && len == 4,
+                    Member::Length16 { at64, .. } => !pointer && at == at64 && len == 2,
                 });
                 assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
             }

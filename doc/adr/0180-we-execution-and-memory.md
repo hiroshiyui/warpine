@@ -337,3 +337,17 @@ Tests: `a_structure_length_is_narrowed_with_it`, the layout tests; `samples/we_s
 Part 11 left `DosFindFirst`'s buffer at `FIL_QUERYEASFROMLIST`, an `EAOP2` before the find records. That level was refused for every program; it is built now (the Control Program Reference's layout, `write_find_ea_entries` in `doscalls.rs`), and for a WE caller (`is_we`) the handler reads the `EAOP2` as the 64-bit one (24 bytes, its `fpGEA2List` an 8-byte pointer below 4 GB, `oError` at 16) and writes the records after it, which are laid out alike. No conversion is needed, as the buffer was already a plain pointer in `WE_CALLS`.
 
 Tests: `find_first_returns_the_eas_a_list_asks_for`; `samples/ea_test` (45 checks) and `samples/we_struct_test` (17).
+
+## Addendum (2026-12-11): robustness, part 17: VIO, KBD and MOU calls
+
+Part 12 gave WE programs a VIO window reached through `DosRead` / `DosWrite` only: the VIO, KBD and MOU calls were left out of `WE_CALLS`, as their handlers read a 32-bit caller's Pascal stack.
+
+- **The order is already right.** Under `__x86_64__`, `os2/sub.h`'s `OS2_PASCAL` is empty, so `_os2p_Name(rparams)`, the reversed prototype, passes the last documented argument first (RDI). That is the order of the Pascal stack slots the sub-dispatchers read: slot 4 holds the last documented argument. A WE call's argument `k` is slot `4·(k+1)`.
+- **`gen_api`** classifies each `OS2_PASCAL_API(ret, Name, (params), (rparams), (rargs))` invocation by its `rparams` (`classify_pascal`). `strip` now drops a multi-line `#define`'s continuation lines, and `statements` ends a statement after each invocation, so the structures declared after them are learned. VIOCALLS, KBDCALLS and MOUCALLS leave `STACK_MODULES`, and `WE_CALLS` grows to 401.
+- **`we_exec.rs`** routes a VIO, KBD or MOU ordinal (`we_subsystem`) to `viocalls_with` / `kbdcalls_with` / `moucalls_with`. The arguments are lowered as any WE call's (ADR-0187), then read as slots (`we_subsystem_call`). Structures go through the same conversion (`we_struct_call` now takes the call as a closure):
+  - `VIOMODEINFO` (38 bytes in 64-bit code, 34 in 32-bit; `ext_data_addr` at 30; its `cb` a 16-bit length narrowed as `PROGDETAILS.Length` is, `Member::Length16`) for `VioGetMode` / `VioSetMode`;
+  - `VIOPHYSBUF` (16 / 12) for `VioGetPhysBuf`.
+- **Warpine's own (unverified):** the two layouts (the SDK's headers as GCC lays them out, held to them by `we_layouts_match_the_sdk_headers`).
+- **Left (`doc/TODOs.md`):** the Rust crates' VIO / KBD modules for WE.
+
+Tests: `pascal_calls_are_classified_by_their_reversed_parameters` (gen_api), `subsystem_calls_take_wes_arguments_as_pascal_slots`, the layout tests; `samples/we_vio_test` (9 checks with GCC and clang: `VioGetMode` with the 64-bit `VIOMODEINFO`, cells written and read back, the cursor, `VioWrtTTY` from memory above 4 GB, `KbdGetStatus`, `KbdCharIn`, the mouse).
