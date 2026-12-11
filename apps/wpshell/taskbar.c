@@ -55,7 +55,12 @@ static SWENTRY  entries[MAX_ENTRIES];
 static ULONG    n_entries;
 static HOBJECT  menu_objects[MAX_OBJECTS];
 static ULONG    n_menu_objects;
-static ULONG    picked;   /* the entry a button-2 menu is for */
+/* What an open menu is for, kept when it opens: the entries are read
+ * again while it is open (WM_WRPSWITCHCHANGED, the clock), and must not
+ * turn a choice into another program's (code review 2026-12-12). */
+static HWND     picked_frame;              /* a button-2 menu's program */
+static HSWITCH  listed[MAX_ENTRIES];       /* the Window List's entries */
+static ULONG    n_listed;
 
 /* The programs to show: the switch list's visible entries with a window,
  * but this process's own. */
@@ -164,10 +169,12 @@ static void warpine_menu( HWND hwnd )
     n_menu_objects = 0;
     if( tools ) {
         _wpPopulate( tools, 0, NULL, FALSE );
-        for( o = _wpQueryContent( tools, NULL, QC_FIRST ); o; o = _wpQueryContent( tools, o, QC_NEXT ) ) add_object( menu, o );
+        /* Room kept for the system's places below. */
+        for( o = _wpQueryContent( tools, NULL, QC_FIRST ); o && n_menu_objects < MAX_OBJECTS - 3;
+             o = _wpQueryContent( tools, o, QC_NEXT ) )
+            add_object( menu, o );
         _wpUnlockObject( (WPObject *)tools );
     }
-    add_item( menu, 0, "" );
     {
         MENUITEM mi;
         memset( &mi, 0, sizeof( mi ) );
@@ -192,7 +199,11 @@ static void window_list( HWND hwnd )
     ULONG i;
     if( !menu ) return;
     read_entries();
-    for( i = 0; i < n_entries; i++ ) add_item( menu, MID_ENTRY + i, entries[i].swctl.szSwtitle );
+    for( i = 0; i < n_entries; i++ ) {
+        listed[i] = entries[i].hswitch;
+        add_item( menu, MID_ENTRY + i, entries[i].swctl.szSwtitle );
+    }
+    n_listed = n_entries;
     WinPopupMenu( hwnd, hwnd, menu, GAP + MENU_CX + GAP, 0, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
 }
 
@@ -255,7 +266,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         LONG e = entry_at( hwnd, SHORT1FROMMP( mp1 ) );
         HWND menu;
         if( e < 0 || !( menu = WinCreateMenu( HWND_DESKTOP, NULL ) ) ) return( (MRESULT)TRUE );
-        picked = (ULONG)e;
+        picked_frame = entries[e].swctl.hwnd;
         add_item( menu, MID_RESTORE, "~Restore" );
         add_item( menu, MID_MINIMIZE, "Mi~nimize" );
         add_item( menu, MID_CLOSE, "~Close" );
@@ -271,10 +282,10 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             if( o ) { _wpViewObject( o, NULLHANDLE, OPEN_DEFAULT, 0 ); _wpUnlockObject( o ); }
         } else if( id == MID_SHUTDOWN ) {
             shut_down( hwnd );
-        } else if( id >= MID_ENTRY && id < MID_ENTRY + n_entries ) {
-            WinSwitchToProgram( entries[id - MID_ENTRY].hswitch );
-        } else if( picked < n_entries ) {
-            HWND frame = entries[picked].swctl.hwnd;
+        } else if( id >= MID_ENTRY && id < MID_ENTRY + n_listed ) {
+            WinSwitchToProgram( listed[id - MID_ENTRY] );
+        } else if( picked_frame && WinIsWindow( WinQueryAnchorBlock( hwnd ), picked_frame ) ) {
+            HWND frame = picked_frame;
             if( id == MID_RESTORE ) WinSetWindowPos( frame, HWND_TOP, 0, 0, 0, 0, SWP_RESTORE | SWP_ACTIVATE | SWP_ZORDER );
             else if( id == MID_MINIMIZE ) WinSetWindowPos( frame, NULLHANDLE, 0, 0, 0, 0, SWP_MINIMIZE );
             else if( id == MID_CLOSE ) WinPostMsg( frame, WM_CLOSE, 0, 0 );

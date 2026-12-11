@@ -361,6 +361,20 @@ SOM_Scope BOOL SOMLINK wplp_wpRestoreState( WPLaunchPad *somSelf, ULONG ulReserv
     return( TRUE );
 }
 
+/* The bar goes with the object (code review 2026-12-12: freed, it left
+ * a bar painting from freed data every two seconds). */
+SOM_Scope void SOMLINK wplp_wpUnInitData( WPLaunchPad *somSelf )
+{
+    WPLaunchPadData *d = WPLaunchPadGetData( somSelf );
+    if( d->bar ) {
+        HWND client = WinWindowFromID( d->bar, FID_CLIENT );
+        if( client ) WinSetWindowPtr( client, QW_BAR_OBJ, NULL );
+        WinDestroyWindow( d->bar );
+        d->bar = NULLHANDLE;
+    }
+    WPLaunchPad_parent_WPAbstract_wpUnInitData( somSelf );
+}
+
 /* Its default view is the bar. */
 SOM_Scope HWND SOMLINK wplp_wpOpen( WPLaunchPad *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
 {

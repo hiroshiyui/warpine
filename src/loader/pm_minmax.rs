@@ -672,6 +672,20 @@ mod tests {
         assert_eq!((x, y), (40 + ICON_AREA_GAP, ICON_AREA_GAP));
     }
 
+    /// Code review 2026-12-12: the Task Bar's strip goes with its frame,
+    /// so an in-process desktop's work area is whole again.
+    #[test]
+    fn the_task_bars_strip_goes_with_its_frame() {
+        let (mut wm, frame, _) = frame();
+        let (dw, dh) = desktop_size();
+        wm.set_taskbar_frame(frame);
+        wm.taskbar_strip = Some((0, 28));
+        assert_eq!(wm.work_area(), (0, 0, dw as i32, dh as i32 - 28));
+        wm.destroy_window(frame);
+        assert_eq!((wm.taskbar_frame, wm.taskbar_strip), (0, None));
+        assert_eq!(wm.work_area(), (0, 0, dw as i32, dh as i32));
+    }
+
     #[test]
     fn maximize_from_minimized_keeps_the_normal_position() {
         let (mut wm, frame, _) = frame();

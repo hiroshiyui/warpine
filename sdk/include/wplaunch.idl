@@ -36,6 +36,7 @@ interface WPLaunchPad : WPAbstract
         LONG barX;
         LONG barY;
         BOOL placed;
+        wpUnInitData: override;
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;

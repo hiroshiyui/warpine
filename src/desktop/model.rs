@@ -420,6 +420,10 @@ impl DesktopModel {
     /// Client `c` is a package's process (module comment), for good.
     pub fn confine(&mut self, c: ClientId) {
         self.confined.insert(c);
+        // A desktop or Task Bar it named before is no longer its (code
+        // review 2026-12-12); the stack and work area follow at once.
+        let had = self.desktops.remove(&c).is_some() | self.taskbars.remove(&c).is_some() | self.strips.remove(&c).is_some();
+        if had { self.settle_desktops(); self.settle_taskbars(); }
     }
 
     /// Client `c` said `Hello`: its first report of an active frame counts
@@ -678,6 +682,17 @@ mod tests {
         c.update(1, &w, owner(1));
         c.update(2, &upd(B1, &[B1], vec![item(B1, 20)]), owner(2));
         assert_eq!(order(&c).last(), Some(&B1), "a confined client's bar is no bar");
+        // Confined after it named one: the bar and its strip go too.
+        let mut d = DesktopModel::new();
+        d.set_screen(640, 480);
+        let mut v = upd(A1, &[A1], vec![item(A1, 0)]);
+        v.taskbar = A1;
+        v.taskbar_strip = 24;
+        d.update(1, &v, owner(1));
+        assert_eq!(d.work_area(), Some((0, 24, 640, 456)));
+        d.confine(1);
+        assert_eq!(d.work_area(), Some((0, 0, 640, 480)), "no strip once confined");
+        assert_eq!(d.session_taskbar(), 0);
     }
 
     #[test]

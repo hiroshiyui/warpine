@@ -2549,6 +2549,9 @@ impl WindowManager {
             if gone(&w.modal_owner) { w.modal_owner = 0; }
         }
         self.frame_to_client.retain(|_, c| !gone(c));
+        // The Task Bar's strip goes with it (code review 2026-12-12: an
+        // in-process desktop kept the work area inset).
+        if gone(&self.taskbar_frame) { self.taskbar_strip = None; }
         for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame,
                      &mut self.session_taskbar] {
             if gone(slot) { *slot = 0; }
