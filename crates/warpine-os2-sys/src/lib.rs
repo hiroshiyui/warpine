@@ -5,7 +5,8 @@
 //! - DOSCALLS: `extern "C"` (cdecl, caller-cleanup).  Warpine only pops the
 //!   return address after a DOSCALLS thunk; the caller is responsible for
 //!   removing arguments from the stack.
-//! - VIOCALLS / KBDCALLS: `extern "stdcall"` (callee-cleanup).  Warpine pops
+//! - VIOCALLS / KBDCALLS: `extern "stdcall"` (callee-cleanup) in 32-bit
+//!   programs, `extern "C"` (System V) in WE ones.  Warpine pops
 //!   both the return address AND all arguments inside the thunk handler.  Using
 //!   stdcall prevents the Rust caller from emitting a redundant `add esp, N`.
 //!
@@ -261,7 +262,7 @@ unsafe extern "C" {
     pub fn DosReleaseMutexSem(hmtx: u32) -> APIRET;
 }
 
-// ── VIOCALLS — extern "stdcall" (callee-cleanup), reversed arg order ─────────
+// ── VIOCALLS / KBDCALLS — reversed arg order ─────────────────────────────────
 //
 // Real OS/2 prototype (Pascal / left-to-right push):
 //   VioWrtTTY(pch, cb, hvio)  → stack: ...[pch][cb][hvio] ESP+4=hvio
@@ -270,50 +271,57 @@ unsafe extern "C" {
 // argument list in the declaration: declare(hvio, cb, pch) causes the compiler
 // to push pch first (deepest), then cb, then hvio (shallowest = ESP+4). ✓
 //
-// 32-bit (LX) programs only: x86-64 has no stdcall, and WE programs
-// (ADR-0180) call every module with the System V convention, VIO and KBD
-// not among their calls yet.
+// WE programs (ADR-0180 addendum, part 17) declare them in the same
+// reversed order with the System V convention (`extern "C"`): x86-64 has
+// no stdcall, and `os2/sub.h`'s prototypes for WE are these reversed ones,
+// the order of the Pascal stack slots Warpine reads.
 
-#[cfg(target_arch = "x86")]
-unsafe extern "stdcall" {
-    /// Write a byte string to the VIO screen at the current cursor position.
-    ///
-    /// Real OS/2 prototype: `VioWrtTTY(pch, cb, hvio) -> APIRET`
-    /// Declared reversed for Pascal/stdcall compatibility; pass `hvio = 0`
-    /// for the default session.
-    pub fn VioWrtTTY(hvio: HVIO, cb: ULONG, pch: *const u8) -> APIRET;
+/// Declares the VIO and KBD calls with calling convention `$abi`: stdcall
+/// for 32-bit programs, System V (`"C"`) for WE ones; the arguments
+/// reversed for both.
+macro_rules! sub_calls {
+    ($abi:literal) => {
+        unsafe extern $abi {
+            /// Write a byte string to the VIO screen at the current cursor position.
+            ///
+            /// Real OS/2 prototype: `VioWrtTTY(pch, cb, hvio) -> APIRET`
+            /// Declared reversed for Pascal/stdcall compatibility; pass `hvio = 0`
+            /// for the default session.
+            pub fn VioWrtTTY(hvio: HVIO, cb: ULONG, pch: *const u8) -> APIRET;
 
-    /// Get the current cursor row and column.
-    ///
-    /// Real OS/2 prototype: `VioGetCurPos(pRow, pCol, hvio) -> APIRET`
-    /// Declared reversed; `*pRow` and `*pCol` are filled on success.
-    pub fn VioGetCurPos(hvio: HVIO, pCol: *mut USHORT, pRow: *mut USHORT) -> APIRET;
+            /// Get the current cursor row and column.
+            ///
+            /// Real OS/2 prototype: `VioGetCurPos(pRow, pCol, hvio) -> APIRET`
+            /// Declared reversed; `*pRow` and `*pCol` are filled on success.
+            pub fn VioGetCurPos(hvio: HVIO, pCol: *mut USHORT, pRow: *mut USHORT) -> APIRET;
 
-    /// Set the cursor to the specified row and column (0-based).
-    ///
-    /// Real OS/2 prototype: `VioSetCurPos(row, col, hvio) -> APIRET`
-    /// Declared reversed; pass `hvio = 0` for the default session.
-    pub fn VioSetCurPos(hvio: HVIO, col: USHORT, row: USHORT) -> APIRET;
+            /// Set the cursor to the specified row and column (0-based).
+            ///
+            /// Real OS/2 prototype: `VioSetCurPos(row, col, hvio) -> APIRET`
+            /// Declared reversed; pass `hvio = 0` for the default session.
+            pub fn VioSetCurPos(hvio: HVIO, col: USHORT, row: USHORT) -> APIRET;
+
+            /// Read one keystroke from the keyboard.
+            ///
+            /// Real OS/2 prototype: `KbdCharIn(pKeyInfo, wait, hkbd) -> APIRET`
+            /// Declared reversed; `wait`: 0 = `IO_WAIT`, 1 = `IO_NOWAIT`.
+            /// Pass `hkbd = 0` for the default session.
+            pub fn KbdCharIn(hkbd: HKBD, wait: ULONG, pKeyInfo: *mut KBDKEYINFO) -> APIRET;
+
+            /// Query the current keyboard session status.
+            ///
+            /// Real OS/2 prototype: `KbdGetStatus(pInfo, hkbd) -> APIRET`
+            /// Declared reversed; `pInfo->cb` must be set to `size_of::<KBDINFO>()` before
+            /// the call.  Pass `hkbd = 0` for the default session.
+            pub fn KbdGetStatus(hkbd: HKBD, pInfo: *mut KBDINFO) -> APIRET;
+        }
+    };
 }
 
-// ── KBDCALLS — extern "stdcall" (callee-cleanup), reversed arg order ─────────
-
 #[cfg(target_arch = "x86")]
-unsafe extern "stdcall" {
-    /// Read one keystroke from the keyboard.
-    ///
-    /// Real OS/2 prototype: `KbdCharIn(pKeyInfo, wait, hkbd) -> APIRET`
-    /// Declared reversed; `wait`: 0 = `IO_WAIT`, 1 = `IO_NOWAIT`.
-    /// Pass `hkbd = 0` for the default session.
-    pub fn KbdCharIn(hkbd: HKBD, wait: ULONG, pKeyInfo: *mut KBDKEYINFO) -> APIRET;
-
-    /// Query the current keyboard session status.
-    ///
-    /// Real OS/2 prototype: `KbdGetStatus(pInfo, hkbd) -> APIRET`
-    /// Declared reversed; `pInfo->cb` must be set to `size_of::<KBDINFO>()` before
-    /// the call.  Pass `hkbd = 0` for the default session.
-    pub fn KbdGetStatus(hkbd: HKBD, pInfo: *mut KBDINFO) -> APIRET;
-}
+sub_calls!("stdcall");
+#[cfg(target_arch = "x86_64")]
+sub_calls!("C");
 
 // ── TCPIP64 — WE programs' sockets (ADR-0181 and its addendum) ───────────────
 //

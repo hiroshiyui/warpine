@@ -3076,14 +3076,16 @@ fn build_rust_we_sample(name: &str) -> Option<String> {
 }
 
 /// WE in Rust (ADR-0179 / ADR-0180): samples/rust_we_hello built with the
-/// pinned nightly, run in long mode: every check ok, exit code 7.
+/// pinned nightly, run in long mode: every check ok (VIO and KBD through
+/// the crates' System V declarations too), exit code 7.
 #[test]
 fn test_rust_we_hello() {
     if !kvm_available() { return; }
     let Some(exe) = build_rust_we_sample("rust_we_hello") else { return };
     let (out, code) = run_sample(&exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(out.matches("ok   ").count(), 4, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 7, "{out}");
+    assert!(out.contains("VIO from Rust on WE"), "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");
 }

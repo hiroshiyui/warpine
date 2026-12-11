@@ -348,6 +348,6 @@ Part 12 gave WE programs a VIO window reached through `DosRead` / `DosWrite` onl
   - `VIOMODEINFO` (38 bytes in 64-bit code, 34 in 32-bit; `ext_data_addr` at 30; its `cb` a 16-bit length narrowed as `PROGDETAILS.Length` is, `Member::Length16`) for `VioGetMode` / `VioSetMode`;
   - `VIOPHYSBUF` (16 / 12) for `VioGetPhysBuf`.
 - **Warpine's own (unverified):** the two layouts (the SDK's headers as GCC lays them out, held to them by `we_layouts_match_the_sdk_headers`).
-- **Left (`doc/TODOs.md`):** the Rust crates' VIO / KBD modules for WE.
+- **Left (`doc/TODOs.md`):** the Rust crates' VIO / KBD modules for WE. Done (2026-12-11): `warpine-os2-sys` declares them through one macro in the same reversed order, `extern "stdcall"` for 32-bit programs and `extern "C"` (System V) for WE ones, so `warpine_os2::vio` and `kbd` (with `kbd::status`, `KbdGetStatus`) serve both; `samples/rust_we_hello` checks the cursor, `VioWrtTTY` and `KbdGetStatus`.
 
 Tests: `pascal_calls_are_classified_by_their_reversed_parameters` (gen_api), `subsystem_calls_take_wes_arguments_as_pascal_slots`, the layout tests; `samples/we_vio_test` (9 checks with GCC and clang: `VioGetMode` with the 64-bit `VIOMODEINFO`, cells written and read back, the cursor, `VioWrtTTY` from memory above 4 GB, `KbdGetStatus`, `KbdCharIn`, the mouse).

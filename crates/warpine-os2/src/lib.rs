@@ -158,8 +158,8 @@ pub mod thread {
 
 // ── VIO (Video I/O) ──────────────────────────────────────────────────────────
 
-/// 32-bit (LX) programs only (the calls are stdcall, see `warpine-os2-sys`).
-#[cfg(target_arch = "x86")]
+/// For 32-bit (LX) and WE programs alike (see `warpine-os2-sys` for the
+/// calling conventions).
 pub mod vio {
     use super::sys;
 
@@ -190,8 +190,7 @@ pub mod vio {
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────
 
-/// 32-bit (LX) programs only (the calls are stdcall, see `warpine-os2-sys`).
-#[cfg(target_arch = "x86")]
+/// For 32-bit (LX) and WE programs alike.
 pub mod kbd {
     use super::sys;
 
@@ -204,6 +203,17 @@ pub mod kbd {
         // IO_WAIT = 0
         unsafe { sys::KbdCharIn(0, 0, &mut info) };
         info
+    }
+
+    /// The keyboard's status (`KbdGetStatus`): its input mode, turn-around
+    /// character and shift state, or the OS/2 error code.
+    pub fn status() -> Result<sys::KBDINFO, u32> {
+        let mut info = sys::KBDINFO {
+            cb: core::mem::size_of::<sys::KBDINFO>() as u16,
+            fsMask: 0, chTurnAround: 0, fsInterim: 0, fsState: 0,
+        };
+        let rc = unsafe { sys::KbdGetStatus(0, &mut info) };
+        if rc == 0 { Ok(info) } else { Err(rc) }
     }
 }
 

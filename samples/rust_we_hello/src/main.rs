@@ -9,8 +9,9 @@
 //!     --target ../../targets/x86_64-warpine-we.json
 //!
 //! It prints an ok or FAIL line for what a 64-bit program relies on (the
-//! heap too, through the runtime's DosAllocMem allocator) and
-//! ends with 7 (`test_rust_we_hello`).
+//! heap too, through the runtime's DosAllocMem allocator; VIO and KBD
+//! through the crates' System V declarations, ADR-0180 addendum part 17)
+//! and ends with 7 (`test_rust_we_hello`).
 
 #![no_std]
 #![no_main]
@@ -46,6 +47,12 @@ pub extern "C" fn os2_main() -> u32 {
     check(b"64-bit arithmetic", big * 16 == 0x12_3456_7890 && big >> 32 == 1);
     let squares: Vec<u64> = (1..=1000u64).map(|i| i * i).collect();
     check(b"a Vec on the heap (DosAllocMem)", squares.len() == 1000 && squares.iter().sum::<u64>() == 333_833_500);
+    // VIO and KBD: the same reversed declarations as 32-bit programs,
+    // called with the System V convention.
+    let set = os2::vio::set_cur_pos(3, 7);
+    check(b"VioSetCurPos / VioGetCurPos", set == 0 && os2::vio::get_cur_pos() == Ok((3, 7)));
+    check(b"VioWrtTTY", os2::vio::write_tty(b"VIO from Rust on WE\r\n") == 0);
+    check(b"KbdGetStatus", os2::kbd::status().is_ok_and(|i| i.fsMask != 0));
     let _ = os2::file::write_stdout(b"rust_we_hello: done\r\n");
     7
 }
