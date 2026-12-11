@@ -1256,6 +1256,10 @@ static void view_checks( void )
     check( "wpViewObject: the class's view opened", frame != NULLHANDLE && note_views_opened == 1 );
     WinQueryWindowText( frame, sizeof( text ), text );
     check( "wpRegisterView: the frame titled", strcmp( text, "Groceries - Text" ) == 0 );
+    _wpSetTitle( note, "Fruit" );
+    WinQueryWindowText( frame, sizeof( text ), text );
+    check( "wpSetTitle: the open view's title follows", strcmp( text, "Fruit - Text" ) == 0 );
+    _wpSetTitle( note, "Groceries" );
     check( "USAGE_OPENVIEW: the record in use",
            (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == (LONG)rec );
     again = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );

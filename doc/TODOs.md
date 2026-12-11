@@ -37,7 +37,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
-  - [ ] `WPObject`: in-use emphasis drawn, view titles following `wpSetTitle`.
   - [ ] Pop-up menus: the Print item, the Help submenu's Using help and Keys help, every drive in the folder picker.
   - [ ] The folder menu bar: fuller pull-downs (Find, Copy / Move / Delete on the selection, Arrange's choices) and a system-wide menu bar setting.
   - [ ] `WPDataFile`'s own methods.

@@ -272,12 +272,34 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
     _helpPanel = 0;
 }
 
+/* The open views' frame titles, "<title> - <view>" as wpRegisterView
+ * made them, follow a new title: the old title at their start becomes the
+ * new one, the view's name after it kept. */
+static void retitle_views( WPObject *somSelf, const char *old, const char *now )
+{
+    PUSEITEM u = NULL;
+    size_t   n_old = strlen( old ), n_now = strlen( now );
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        HWND  frame = (HWND)( (PVIEWITEM)( u + 1 ) )->handle;
+        char  text[WP_MAX_TITLE * 2 + 4], out[WP_MAX_TITLE * 2 + 4];
+        LONG  len;
+        if( !frame ) continue;
+        len = WinQueryWindowText( frame, sizeof( text ), text );
+        if( len < 0 || (size_t)len < n_old || strncmp( text, old, n_old ) != 0 ) continue;
+        if( n_now + ( (size_t)len - n_old ) >= sizeof( out ) ) continue;
+        memcpy( out, now, n_now );
+        memcpy( out + n_now, text + n_old, (size_t)len - n_old + 1 );
+        WinSetWindowText( frame, out );
+    }
+}
+
 SOM_Scope BOOL SOMLINK wpobj_wpSetTitle( WPObject *somSelf, PSZ pszNewTitle )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
     char         *copy;
     if( !pszNewTitle || strlen( pszNewTitle ) >= WP_MAX_TITLE ) return( FALSE );
     if( !( copy = copy_string( pszNewTitle ) ) ) return( FALSE );
+    retitle_views( somSelf, _title ? _title : "", copy );
     if( _title ) SOMFree( _title );
     _title = copy;
     refresh_records( somSelf, CMA_TEXTCHANGED );

@@ -155,6 +155,9 @@ pub const CFA_ULONG: u32 = 0x0002_0000;
 pub const CRA_SELECTED: u32 = 0x0000_0001;
 pub const CRA_TARGET: u32 = 0x0000_0002;
 pub const CRA_CURSORED: u32 = 0x0000_0004;
+/// The record's object is open (the Workplace Shell sets it while a view
+/// is): drawn as a diagonal hatch behind its picture.
+pub const CRA_INUSE: u32 = 0x0000_0008;
 pub const CRA_FILTERED: u32 = 0x0000_0010;
 pub const CRA_RECORDREADONLY: u32 = 0x0000_0040;
 pub const CRA_DISABLED: u32 = 0x0000_1000;
@@ -3343,6 +3346,19 @@ impl Loader {
 
     /// Draw record `rec`'s picture (see [`picture_fields`]) in `rect`.
     fn paint_record_picture(&self, p: &Painter, rec: u32, snap: &Snapshot, rect: Rect) {
+        // In-use emphasis (CRA_INUSE): a diagonal hatch in the dark shadow
+        // colour behind the picture (unverified: the PM Reference names the
+        // emphasis, not its look; this is Warp's).
+        if self.rec_attr(rec) & CRA_INUSE != 0 {
+            use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
+            let (x, y, w, h) = rect;
+            let rows = super::pm_shapes::pattern_rows(super::constants::PATSYM_DIAG1).unwrap_or(Pattern::SOLID_ROWS);
+            let pattern = Pattern { rows, fg: p.sys_color(super::constants::SYSCLR_BUTTONDARK), bg: 0, origin: (0, 0) };
+            p.op(DrawOp::Shape {
+                points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true,
+                fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: None }), stroke: None,
+            });
+        }
         let (fields, bitmap) = picture_fields(snap.info.window_attr, snap.mini);
         let h = fields.iter().map(|&o| self.guest_read::<u32>(rec.wrapping_add(o)).unwrap_or(0)).find(|&h| h != 0);
         if let Some(h) = h { self.paint_picture(p, h, bitmap, rect); }
