@@ -274,11 +274,7 @@ impl WindowManager {
         let wide = (mp1 > u64::from(u32::MAX) || mp2 > u64::from(u32::MAX)).then_some([mp1, mp2]);
         let (mp1, mp2) = (mp1 as u32, mp2 as u32);
         let Some(mq_arc) = self.get_mq(hmq) else { return false };
-        let mut mq = mq_arc.lock_or_recover();
-        if mq.messages.len() >= MAX_POSTED_MESSAGES { return false; }
-        mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide });
-        mq.cond.notify_one();
-        true
+        mq_arc.lock_or_recover().post(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide })
     }
 
     /// Tell `hwnd` it changed size from `old` to `new` (`WM_SIZE`: mp1 the

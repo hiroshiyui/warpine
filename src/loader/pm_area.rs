@@ -685,8 +685,7 @@ impl Loader {
 
     /// Record `code` and return `GPI_ERROR` (also FALSE, `RGN_ERROR`).
     fn gpi_fail(&self, tid: u32, code: u32) -> u32 {
-        self.pm_error(tid, code);
-        GPI_ERROR
+        self.pm_fail_value(tid, code, GPI_ERROR)
     }
 
     /// Take the defined path of `hps` (lPath must be 1): `Err` with the

@@ -96,8 +96,15 @@ impl super::Loader {
     /// Record `code` for thread `tid` and return the failure value 0
     /// (FALSE / NULLHANDLE).
     pub(super) fn pm_fail(&self, tid: u32, code: u32) -> ApiResult {
+        ApiResult::Normal(self.pm_fail_value(tid, code, 0))
+    }
+
+    /// Record `code` for thread `tid` and return `value`, a call's failure
+    /// value (FALSE, `GPI_ERROR`, `HBM_ERROR` …). Every failing PM call
+    /// sets its error through this or [`Self::pm_fail`] (ADR-0191 rule 6).
+    pub(super) fn pm_fail_value(&self, tid: u32, code: u32, value: u32) -> u32 {
         self.pm_error(tid, code);
-        ApiResult::Normal(0)
+        value
     }
 
     /// Whether `hwnd` is a valid window for a call of thread `tid`
@@ -635,5 +642,46 @@ mod tests {
         assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_FLAG));
         call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, SV_ALARM as u32, 0]);
         assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_NOTE]), 1, "SV_ALARM off: silent, still TRUE");
+    }
+
+    /// Failures that used to return 0 without an error now set one
+    /// (ADR-0191 rule 6).
+    #[test]
+    fn failures_that_set_no_error_before_set_one_now() {
+        const ORD_WIN_DISPATCH_MSG: u32 = 912;
+        const ORD_WIN_FILL_RECT: u32 = 743;
+        let loader = Loader::new_mock();
+        let hmq = call(&loader, 0, ORD_WIN_CREATE_MSG_QUEUE, &[MOCK_HAB, 0]);
+        let hwnd = loader.shared.window_mgr.lock_or_recover().create_window("App".into(), 0, hmq);
+        let cases: [(&str, u32, Vec<u32>, u32); 3] = [
+            ("WinDispatchMsg(NULL)", ORD_WIN_DISPATCH_MSG, vec![MOCK_HAB, 0], PMERR_PARAMETER_OUT_OF_RANGE),
+            ("WinQueryWindowPos(NULL)", ORD_WIN_QUERY_WINDOW_POS, vec![hwnd, 0], PMERR_PARAMETER_OUT_OF_RANGE),
+            ("WinFillRect(bad HPS)", ORD_WIN_FILL_RECT, vec![0xDEAD, 0x2000, 0], PMERR_INV_HPS),
+        ];
+        for (what, ordinal, args, code) in cases {
+            call(&loader, 0, ORD_WIN_GET_LAST_ERROR, &[MOCK_HAB]);
+            assert_eq!(call(&loader, 0, ordinal, &args), 0, "{what} fails");
+            assert_eq!(last_error(&loader, 0), err(code), "{what}");
+        }
+        // Another thread's window.
+        assert_eq!(call(&loader, 7, ORD_WIN_DESTROY_WINDOW, &[hwnd]), 0);
+        assert_eq!(last_error(&loader, 7), err(PMERR_INVALID_HWND), "WinDestroyWindow from another thread");
+        assert!(loader.shared.window_mgr.lock_or_recover().is_window(hwnd));
+    }
+
+    /// A queue holds at most MAX_POSTED_MESSAGES posted messages, whatever
+    /// posts them (ADR-0191).
+    #[test]
+    fn a_full_queue_refuses_every_post() {
+        use super::super::pm_minmax::MAX_POSTED_MESSAGES;
+        use super::super::pm_types::OS2Message;
+        let loader = Loader::new_mock();
+        let hmq = call(&loader, 0, ORD_WIN_CREATE_MSG_QUEUE, &[MOCK_HAB, 0]);
+        let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+        let m = OS2Message { hwnd: 0, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
+        let mut q = mq.lock_or_recover();
+        for _ in 0..MAX_POSTED_MESSAGES { assert!(q.post(m.clone())); }
+        assert!(!q.post(m), "past the cap");
+        assert_eq!(q.messages.len(), MAX_POSTED_MESSAGES);
     }
 }

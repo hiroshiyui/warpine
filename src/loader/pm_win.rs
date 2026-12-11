@@ -400,7 +400,7 @@ impl super::Loader {
                 debug!("  [VCPU {}] WinDispatchMsg called.", vcpu_id);
                 let _hab = read_stack(4);
                 let pqmsg_ptr = read_stack(8);
-                if pqmsg_ptr == 0 { return ApiResult::Normal(0); }
+                if pqmsg_ptr == 0 { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE); }
 
                 let (hwnd, msg, mp1, mp2) = (
                     self.guest_read::<u32>(pqmsg_ptr).unwrap_or(0),
@@ -792,11 +792,10 @@ impl super::Loader {
                                 let waiting = mq.messages.iter()
                                     .any(|m| m.msg == WM_TIMER && m.hwnd == hwnd && m.mp1 == id_timer);
                                 if !waiting {
-                                    mq.messages.push_back(OS2Message {
+                                    let _ = mq.post(OS2Message {
                                         hwnd, msg: WM_TIMER, mp1: id_timer, mp2: 0,
                                         time: 0, x: 0, y: 0, wide: None,
                                     });
-                                    mq.cond.notify_one();
                                 }
                         }
                     }
@@ -946,7 +945,7 @@ impl super::Loader {
                 );
                 // Into whatever the PS draws into (its window or a bitmap),
                 // through its clip region.
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(0) };
+                let Some(t) = self.ps_target(hps) else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
                 // RECTL is exclusive at the top and right.
                 self.draw_ps(&t, DrawOp::Box {
                     x1: x_left, y1: y_bottom, x2: x_right - 1, y2: y_top - 1,
@@ -1688,7 +1687,7 @@ impl super::Loader {
                 let pswp_ptr = read_stack(8);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 if pswp_ptr == 0 {
-                    return ApiResult::Normal(0); // FALSE — null pointer
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let (x, y, cx, cy) = wm.get_window(hwnd)

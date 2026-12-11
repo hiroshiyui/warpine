@@ -444,8 +444,7 @@ impl Loader {
     }
 
     fn fail_with(&self, tid: u32, code: u32) -> u32 {
-        self.pm_error(tid, code);
-        0
+        self.pm_fail_value(tid, code, 0)
     }
 
     fn gpi_pt_in_region(&self, tid: u32, hps: u32, hrgn: u32, pptl: u32) -> u32 {

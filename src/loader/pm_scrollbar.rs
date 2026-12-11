@@ -247,10 +247,9 @@ impl Loader {
         let wm = self.shared.window_mgr.lock_or_recover();
         if let Some(mq_arc) = wm.find_hmq_for_hwnd(target).and_then(|hmq| wm.get_mq(hmq)) {
             let mut mq = mq_arc.lock_or_recover();
-            mq.messages.push_back(super::pm_types::OS2Message {
+            let _ = mq.post(super::pm_types::OS2Message {
                 hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None,
             });
-            mq.cond.notify_one();
         }
     }
 

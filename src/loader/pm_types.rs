@@ -63,6 +63,8 @@ pub struct OS2Message {
 
 #[allow(non_camel_case_types)]
 pub struct PM_MsgQueue {
+    /// Posted messages: added through [`PM_MsgQueue::post`], which keeps
+    /// them under `MAX_POSTED_MESSAGES` (ADR-0191), but for `WM_QUIT`.
     pub messages: VecDeque<OS2Message>,
     pub cond: Arc<Condvar>,
     pub lock: Arc<Mutex<bool>>,
@@ -80,6 +82,18 @@ pub struct PM_MsgQueue {
     /// What `WinQueryQueueStatus` saw in the queue at its last call
     /// (`pm_input.rs`).
     pub status_seen: std::collections::HashSet<super::pm_input::StatusKey>,
+}
+
+impl PM_MsgQueue {
+    /// Post `m` and wake the queue's thread: `false`, and nothing posted,
+    /// when the queue already holds `MAX_POSTED_MESSAGES` (as
+    /// `WinPostMsg` fails on a full queue; ADR-0191).
+    pub fn post(&mut self, m: OS2Message) -> bool {
+        if self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES { return false; }
+        self.messages.push_back(m);
+        self.cond.notify_one();
+        true
+    }
 }
 
 pub struct WindowClass {
@@ -1821,11 +1835,10 @@ impl WindowManager {
         }
         if let Some(mq_arc) = self.find_hmq_for_hwnd(target).and_then(|hmq| self.get_mq(hmq)) {
             let mut mq = mq_arc.lock_or_recover();
-            mq.messages.push_back(OS2Message {
+            let _ = mq.post(OS2Message {
                 hwnd: target, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: data,
                 time: 0, x: 0, y: 0, wide: None,
             });
-            mq.cond.notify_one();
         }
     }
 
@@ -1921,10 +1934,9 @@ impl WindowManager {
         let pending = mq.messages.iter()
             .any(|m| m.hwnd == hwnd && m.msg == WM_TIMER && m.mp1 == TID_CURSOR);
         if !pending {
-            mq.messages.push_back(OS2Message {
+            let _ = mq.post(OS2Message {
                 hwnd, msg: WM_TIMER, mp1: TID_CURSOR, mp2: 0, time: 0, x: 0, y: 0, wide: None,
             });
-            mq.cond.notify_one();
         }
         Some(hwnd)
     }
@@ -1968,10 +1980,9 @@ impl WindowManager {
         let pending = mq.messages.iter()
             .any(|m| m.hwnd == hwnd && m.msg == WM_TIMER && m.mp1 == TID_SCROLL);
         if !pending {
-            mq.messages.push_back(OS2Message {
+            let _ = mq.post(OS2Message {
                 hwnd, msg: WM_TIMER, mp1: TID_SCROLL, mp2: 0, time: 0, x: 0, y: 0, wide: None,
             });
-            mq.cond.notify_one();
         }
         Some(hwnd)
     }

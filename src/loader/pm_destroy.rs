@@ -212,7 +212,8 @@ impl Loader {
         let start = self.shared.window_mgr.lock_or_recover().begin_destroy(hwnd, Some(tid), 1);
         match start {
             DestroyStart::Invalid => self.pm_fail(tid, super::constants::PMERR_INVALID_HWND),
-            DestroyStart::WrongThread => ApiResult::Normal(0),
+            // Only the window's own thread destroys it (unverified code).
+            DestroyStart::WrongThread => self.pm_fail(tid, super::constants::PMERR_INVALID_HWND),
             DestroyStart::InProgress => ApiResult::Normal(1),
             DestroyStart::Start(chain) => self.run_destroy(chain),
         }

@@ -555,8 +555,7 @@ impl super::Loader {
 
     /// FALSE with PM error `code` (for calls returning a BOOL).
     fn pm_fail_bool(&self, tid: u32, code: u32) -> u32 {
-        self.shared.pm_errors.set(tid, code);
-        0
+        self.pm_fail_value(tid, code, 0)
     }
 
     /// Write an SWP: `fl`, the size and position of `r`, `hwnd`.
