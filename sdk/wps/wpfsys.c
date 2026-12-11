@@ -97,6 +97,30 @@ static void forget( WPFileSystem *obj )
     while( gone ) { WrpFsAwake *next = gone->next; SOMFree( gone ); gone = next; }
 }
 
+/* The object's name a rename replaces, kept on its list of retired names
+ * rather than freed: a thread that read _realName without the critical
+ * section may still be using it (ADR-0191 rule 8). Freed with the
+ * object. In the critical section. */
+typedef struct WrpRetired { struct WrpRetired *next; PSZ name; } WrpRetired;
+
+static void retire_name( WPFileSystemData *d )
+{
+    /* Its own list node, so the name's bytes stay as they were; without
+     * memory for one the name is freed, as before. */
+    WrpRetired *r = d->realName ? (WrpRetired *)SOMMalloc( sizeof( *r ) ) : 0;
+    if( !r ) { if( d->realName ) SOMFree( d->realName ); return; }
+    r->name = d->realName;
+    r->next = (WrpRetired *)d->retiredNames;
+    d->retiredNames = r;
+}
+
+static void free_retired( WPFileSystemData *d )
+{
+    WrpRetired *r = (WrpRetired *)d->retiredNames;
+    while( r ) { WrpRetired *next = r->next; SOMFree( r->name ); SOMFree( r ); r = next; }
+    d->retiredNames = 0;
+}
+
 static void follow_move( const char *old_name, const char *new_ );
 static BOOL under( const char *path, const char *dir );
 
@@ -553,6 +577,7 @@ SOM_Scope void SOMLINK wpfs_wpUnInitData( WPFileSystem *somSelf )
     if( parent ) _wpDeleteFromContent( parent, somSelf );
     forget( somSelf );
     if( _realName ) SOMFree( _realName );
+    free_retired( somThis );
     if( _types ) SOMFree( _types );
     _realName = _types = 0;
     WPFileSystem_parent_WPObject_wpUnInitData( somSelf );
@@ -778,7 +803,7 @@ static void follow_move( const char *old_name, const char *new_ )
             if( n + rest >= MAX_PATH || !( name = (char *)SOMMalloc( n + rest + 1 ) ) ) continue;
             memcpy( name, new_, n );
             memcpy( name + n, d->realName + strlen( old ), rest + 1 );
-            SOMFree( d->realName );
+            retire_name( d );
             d->realName = name;
             if( moved && n_moved < max ) moved[n_moved++] = a->obj;
         }

@@ -68,6 +68,9 @@ interface WPFileSystem : WPObject
         minorversion = 2;
         PSZ realName;
         PSZ types;
+        // Names a rename replaced, kept until the object goes: another
+        // thread may still be reading one (ADR-0191 rule 8).
+        PVOID retiredNames;
         wpUnInitData: override;
         wpSetTitle: override;
         wpRestoreState: override;
