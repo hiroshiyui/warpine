@@ -930,7 +930,7 @@ impl super::Loader {
                     None => ERROR_INVALID_PARAMETER,
                 }
             }
-            _ => 124, // ERROR_INVALID_LEVEL
+            _ => ERROR_INVALID_LEVEL,
         }
     }
 
@@ -1022,7 +1022,7 @@ impl super::Loader {
     pub fn dos_enum_attribute(&self, ref_type: u32, pv_file: u32, ul_entry: u32,
                               pv_buf: u32, cb_buf: u32, pul_count: u32, info_level: u32) -> u32 {
         debug!("  DosEnumAttribute(refType={}, entry={}, level={})", ref_type, ul_entry, info_level);
-        if info_level != 1 { return 124; } // ERROR_INVALID_LEVEL
+        if info_level != 1 { return ERROR_INVALID_LEVEL; }
 
         let target = match ref_type {
             ENUMEA_REFTYPE_FHANDLE => {
@@ -1126,7 +1126,7 @@ impl super::Loader {
             }
         }
         if entries.is_empty() {
-            return 18; // ERROR_NO_MORE_FILES
+            return ERROR_NO_MORE_FILES;
         }
         let (rc, written) = self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, dm.find_level(hdir));
         // What did not fit comes with the next call (code review

@@ -1214,6 +1214,7 @@ pub const ERROR_EA_LIST_INCONSISTENT: u32 = 255;
 /// entry's EAs did not fit, so it came at level 2 (Open Watcom's bseerr.h).
 pub const ERROR_EAS_DIDNT_FIT: u32 = 275;
 pub const ERROR_INVALID_LEVEL: u32 = 124;
+pub const ERROR_NO_MORE_FILES: u32 = 18;
 pub const ERROR_LABEL_TOO_LONG: u32 = 154;
 /// `DosQueryFSInfo` / `DosSetFSInfo` levels.
 pub const FSIL_ALLOC: u32 = 1;

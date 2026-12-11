@@ -579,6 +579,9 @@ impl LoadedDll {
     }
 }
 
+/// The first module handle `DllManager` gives out.
+const FIRST_MODULE_HANDLE: u32 = 0x1000;
+
 /// Tracks all user DLLs loaded into guest memory.
 pub struct DllManager {
     dlls: Vec<LoadedDll>,
@@ -609,7 +612,7 @@ impl Default for DllManager {
 
 impl DllManager {
     pub fn new() -> Self {
-        DllManager { dlls: Vec::new(), next_handle: 0x1000, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), pending_free: HashMap::new(),
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), pending_free: HashMap::new(),
                      exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
     }
 
@@ -668,10 +671,11 @@ impl DllManager {
     }
 
     /// Allocate a new HMODULE handle value.
+    /// Counted up, wrapping past the last and skipping handles in use
+    /// (ADR-0193 rule 2: an unchecked count ended the process at its end).
     pub fn alloc_handle(&mut self) -> u32 {
-        let h = self.next_handle;
-        self.next_handle += 1;
-        h
+        let dlls = &self.dlls;
+        super::pm_types::next_free_handle(&mut self.next_handle, FIRST_MODULE_HANDLE, |h| dlls.iter().any(|d| d.handle == h))
     }
 
     /// Register a loaded DLL and return its handle.

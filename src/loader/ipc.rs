@@ -822,13 +822,19 @@ impl QueueManager {
         Ok(self.create(name, attr))
     }
 
+    /// A queue handle not in use, counted up and wrapping (ADR-0193 rule
+    /// 2: an unchecked count ended the process at its end).
+    fn next_queue_handle(&mut self) -> u32 {
+        let (queues, remote) = (&self.queues, &self.remote);
+        super::pm_types::next_free_handle(&mut self.next_handle, 1, |h| queues.contains_key(&h) || remote.contains_key(&h))
+    }
+
     pub fn create(&mut self, name: String, attr: u32) -> u32 {
-        let h = self.next_handle;
+        let h = self.next_queue_handle();
         self.queues.insert(h, Arc::new(Mutex::new(OS2Queue {
             name, items: VecDeque::new(), attr, next_id: 1,
             cond: Arc::new(Condvar::new()), cond_lock: Arc::new(Mutex::new(false)),
         })));
-        self.next_handle += 1;
         h
     }
     pub fn get(&self, h: u32) -> Option<Arc<Mutex<OS2Queue>>> {
@@ -836,9 +842,8 @@ impl QueueManager {
     }
     /// A handle for another process's queue.
     pub fn open_remote(&mut self, q: super::queue_remote::RemoteQueue) -> u32 {
-        let h = self.next_handle;
+        let h = self.next_queue_handle();
         self.remote.insert(h, Arc::new(q));
-        self.next_handle += 1;
         h
     }
     /// The other process's queue handle `h` stands for.
@@ -865,6 +870,20 @@ impl QueueManager {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// ADR-0193 rule 2: the queue handle count wraps past its end, skipping
+    /// handles in use, instead of overflowing (which ended the process).
+    #[test]
+    fn queue_handles_wrap_and_skip_live_ones() {
+        let mut m = QueueManager::new();
+        let first = m.create("\\QUEUES\\A".into(), 0);
+        m.next_handle = u32::MAX;
+        let last = m.create("\\QUEUES\\B".into(), 0);
+        assert_eq!(last, u32::MAX);
+        let wrapped = m.create("\\QUEUES\\C".into(), 0);
+        assert_ne!(wrapped, first, "a live handle is skipped");
+        assert!(m.get(first).is_some() && m.get(wrapped).is_some());
+    }
 
     /// Code review 2026-12-03: names need the \QUEUES\ prefix and are
     /// unique (any case), and elements leave in the queue's order.

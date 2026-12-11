@@ -81,6 +81,12 @@ const GENERATION_AT: usize = 8;
 /// (an `i64`, `clock.rs`, ADR-0039 addendum): `DosSetDateTime` in one
 /// process moves the clock of every process of the session.
 const CLOCK_AT: usize = 16;
+/// Offset of the slot cursor in the header: where the next slot search
+/// starts, so slots are taken round-robin and a freed slot's handle comes
+/// back only after every other slot's (ADR-0193 rule 2). Programs of an
+/// older Warpine ignore it.
+const CURSOR_AT: usize = 24;
+const _: () = assert!(CURSOR_AT >= CLOCK_AT + 8 && CURSOR_AT + 4 <= BITMAP_AT);
 const _: () = assert!(CLOCK_AT.is_multiple_of(8) && CLOCK_AT >= GENERATION_AT + 4);
 /// The longest semaphore name, `\SEM32\` included.
 const MAX_NAME: usize = 255;
@@ -494,12 +500,15 @@ impl Locked<'_> {
         out
     }
 
-    /// The first slot not marked used.
-    fn first_free(&self) -> Option<usize> {
-        (0..MAX_SHARED_SEMS / 64).find_map(|w| {
-            let v = self.used_word(w);
-            (v != u64::MAX).then(|| w * 64 + v.trailing_ones() as usize)
-        })
+    /// The next slot not marked used, from the header's cursor on,
+    /// wrapping (round-robin, ADR-0193 rule 2); the cursor moves past it.
+    /// Under the segment's lock.
+    fn next_free(&self) -> Option<usize> {
+        let cursor = self.sems.cursor_word();
+        let start = cursor.load(std::sync::atomic::Ordering::Relaxed) as usize % MAX_SHARED_SEMS;
+        let i = (0..MAX_SHARED_SEMS).map(|k| (start + k) % MAX_SHARED_SEMS).find(|&i| !self.is_used(i))?;
+        cursor.store(((i + 1) % MAX_SHARED_SEMS) as u32, std::sync::atomic::Ordering::Relaxed);
+        Some(i)
     }
 
     /// Slot `i` (`None`: free, unmarked or malformed).
@@ -586,6 +595,15 @@ impl SharedSems {
             std::ptr::write_unaligned(sems.base.add(4) as *mut u32, VERSION);
         }
         Ok(sems)
+    }
+
+    /// The slot cursor (`CURSOR_AT`).
+    fn cursor_word(&self) -> &std::sync::atomic::AtomicU32 {
+        // SAFETY: CURSOR_AT + 4 lies inside the header of the mapping
+        // (asserted), which lives as long as `self`; the mapping is
+        // page-aligned, so the word is 4-aligned; `AtomicU32` has the layout
+        // of a `u32`, and every access to the word is atomic.
+        unsafe { &*(self.base.add(CURSOR_AT) as *const std::sync::atomic::AtomicU32) }
     }
 
     /// The session clock's offset word (`CLOCK_AT`).
@@ -748,9 +766,9 @@ impl SharedSems {
             if let Some(n) = &name && let Some((i, _)) = l.by_name(n) && l.sweep_one(i).is_some() {
                 return Err(ERROR_DUPLICATE_NAME);
             }
-            let i = match l.first_free() {
+            let i = match l.next_free() {
                 Some(i) => i,
-                None => { l.sweep(); l.first_free().ok_or(ERROR_TOO_MANY_SEMAPHORES)? }
+                None => { l.sweep(); l.next_free().ok_or(ERROR_TOO_MANY_SEMAPHORES)? }
             };
             let slot = Slot { generation_no: l.slot_gen(i), attr, name, state, openers: vec![(self.me, 1)] };
             l.put(i, &slot);
@@ -1231,6 +1249,21 @@ mod tests {
         let fd = a.fd.try_clone().unwrap();
         let b = SharedSems::map(fd, proc(2, 200)).unwrap().with_alive(alive);
         (a, b)
+    }
+
+    /// ADR-0193 rule 2: slots are taken round-robin across the session's
+    /// processes, so a freed slot's handle does not come straight back
+    /// (lowest-free reuse aliased an old handle after 32,768 rounds).
+    #[test]
+    fn slots_are_taken_round_robin() {
+        let (a, b) = pair();
+        let ev = || State::Event { post_count: 0 };
+        let h1 = a.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
+        assert_eq!(a.close(SemKind::Event, h1), NO_ERROR);
+        let h2 = b.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
+        assert_ne!(h2 & 0xFFFF, h1 & 0xFFFF, "the next slot, not the one just freed, also from another process");
+        let h3 = a.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
+        assert_eq!(h3 & 0xFFFF, (h2 & 0xFFFF) + 1);
     }
 
     #[test]
