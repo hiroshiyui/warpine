@@ -610,6 +610,13 @@ impl SharedSems {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             OwnedFd::from_raw_fd(fd)
         };
+        Self::from_fd(fd, me).map(Some)
+    }
+
+    /// `fd` as the session's segment, inherited or handed over by another
+    /// process of the login (`segment_share.rs`): a sealed memfd of the
+    /// segment's size whose header has the segment's magic and version.
+    pub fn from_fd(fd: OwnedFd, me: Proc) -> std::io::Result<SharedSems> {
         let sems = Self::map(fd, me)?;
         // SAFETY: the header lies inside the mapping.
         let (magic, version) = unsafe {
@@ -618,7 +625,7 @@ impl SharedSems {
         if magic != MAGIC || version != VERSION {
             return Err(std::io::Error::other("not a semaphore segment"));
         }
-        Ok(Some(sems))
+        Ok(sems)
     }
 
     /// Check `fd` (a sealed memfd of the segment's size) and map it.
@@ -1158,16 +1165,21 @@ impl Drop for Waiting<'_> {
 }
 
 impl super::SharedState {
-    /// Attach the session's semaphore segment: the one a parent passed, or a
-    /// new one for the first process. Without a session (or when anything
-    /// fails) shared semaphores stay within this process.
-    pub fn attach_shared_sems(&self) {
+    /// Attach the session's semaphore segment: the one a parent passed, the
+    /// one another process of the login handed over (`given`), or a new one
+    /// for the first process. Without a session (or when anything fails)
+    /// shared semaphores stay within this process.
+    pub fn attach_shared_sems(&self, given: Option<OwnedFd>) {
         let me = {
             let slots = self.thread_slots.lock_or_recover();
             let Some(s) = slots.session() else { return };
             Proc { os2pid: s.os2pid(), host: s.identity() }
         };
-        let (sems, created) = match SharedSems::from_env(me) {
+        // Another process of the login handed it over (`segment_share.rs`).
+        let given = given.and_then(|fd| SharedSems::from_fd(fd, me)
+            .inspect_err(|e| warn!("shared semaphores: the segment handed over is unusable ({e}); making one"))
+            .ok());
+        let (sems, created) = match given.map(|s| Ok(Some(s))).unwrap_or_else(|| SharedSems::from_env(me)) {
             Ok(Some(s)) => (s, false),
             Ok(None) => match SharedSems::create(me) {
                 Ok(s) => (s, true),

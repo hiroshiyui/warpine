@@ -94,3 +94,7 @@ Tests: `a_semaphore_takes_max_openers_processes`, `create_and_open_sweep_the_slo
 - `DosMuxSemWait`, `DosFSRamSemRequest` / `DosFSRamSemClear` (an owner and a use count beside the ULONG), the PM variants and the timers (`DosTimerAsync` / `DosTimerStart` clear the semaphore from a host thread) build on these.
 
 Warpine's readings (unverified, `doc/unverified.md`): a waiting call on an exclusive semaphore does not take it; `DosCreateSem` of an existing name is `ERROR_ALREADY_EXISTS`; a RAM semaphore across processes notices a clear within the poll interval.
+
+## Addendum (2026-12-11): the login's segments
+
+A program started on its own, outside any Warpine process tree, now gets the segment from another process of the login rather than making its own: over `segments.sock` in the login thread directory's services directory, from the process holding `segments.lock` (`segment_share.rs`). It is checked as an inherited descriptor is (`from_fd`). The design, its limits and its tests are in ADR-0163's addendum of the same day. Inherited descriptors still come first.

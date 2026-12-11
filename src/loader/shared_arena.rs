@@ -395,7 +395,7 @@ impl Arena {
         if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, ARENA_SEALS) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Self::checked(fd)
+        Self::from_fd(fd)
     }
 
     /// The arena a parent passed in `WARPINE_ARENA_FD` (`Ok(None)`: none).
@@ -414,12 +414,13 @@ impl Arena {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             OwnedFd::from_raw_fd(fd)
         };
-        Self::checked(fd).map(Some)
+        Self::from_fd(fd).map(Some)
     }
 
-    /// `fd` as an arena: a regular file of the arena's size carrying the
-    /// arena's seals.
-    fn checked(fd: OwnedFd) -> std::io::Result<Arena> {
+    /// `fd` as an arena, inherited or handed over by another process of
+    /// the login (`segment_share.rs`): a regular file of the arena's size
+    /// carrying the arena's seals.
+    pub fn from_fd(fd: OwnedFd) -> std::io::Result<Arena> {
         // SAFETY: fcntl on a descriptor owned by `fd`.
         let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
         if seals < 0 || seals & ARENA_SEALS != ARENA_SEALS {
@@ -589,18 +590,22 @@ impl super::SharedState {
     }
 
     /// Map the session's arena over the top of guest memory: the one a
-    /// parent passed, or a new one for the first process of a session.
-    /// Without a session (or when anything fails) shared memory stays
-    /// within this process.
-    pub fn attach_shared_arena(&self) {
+    /// parent passed, the one another process of the login handed over
+    /// (`given`, `segment_share.rs`), or a new one for the first process
+    /// of a session. Without a session (or when anything fails) shared
+    /// memory stays within this process.
+    pub fn attach_shared_arena(&self, given: Option<OwnedFd>) {
         if self.thread_slots.lock_or_recover().session().is_none() { return; }
-        let arena = match Arena::from_env() {
-            Ok(Some(a)) => a,
-            Ok(None) => match Arena::create() {
+        let given = given.and_then(|fd| Arena::from_fd(fd)
+            .inspect_err(|e| warn!("shared arena: the one handed over is unusable ({e}); making one"))
+            .ok());
+        let arena = match given.map(Ok).or_else(|| Arena::from_env().transpose()) {
+            Some(Ok(a)) => a,
+            None => match Arena::create() {
                 Ok(a) => a,
                 Err(e) => { warn!("shared arena: cannot make one: {e}"); return; }
             },
-            Err(e) => {
+            Some(Err(e)) => {
                 warn!("shared arena: the one passed on is unusable ({e}); shared memory stays in this process");
                 return;
             }
@@ -630,6 +635,8 @@ impl super::SharedState {
 
     /// This process ends: it lets all its shared blocks go.
     pub fn release_shared_arena(&self) {
+        // Another process of the login serves the segments from now on.
+        super::segment_share::stop_serving();
         let me = self.process_id();
         let _ = self.with_arena_table(|t, _, freed| freed.extend(t.release_all(me)));
     }
@@ -1264,8 +1271,8 @@ mod tests {
         // The arena cannot be resized.
         let f = std::fs::File::from(arena.fd.try_clone().unwrap());
         assert!(f.set_len(4096).is_err());
-        assert!(Arena::checked(arena.fd.try_clone().unwrap()).is_ok());
+        assert!(Arena::from_fd(arena.fd.try_clone().unwrap()).is_ok());
         let plain = OwnedFd::from(tempfile::tempfile().unwrap());
-        assert!(Arena::checked(plain).is_err(), "an unsealed file is no arena");
+        assert!(Arena::from_fd(plain).is_err(), "an unsealed file is no arena");
     }
 }

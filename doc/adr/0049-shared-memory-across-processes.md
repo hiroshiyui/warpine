@@ -122,3 +122,7 @@ With the LDT's tiled selectors and the 16-bit segment allocator (ADR-0134), 16-b
 Warpine's own choices (unverified): `DosGiveSeg`'s recipient selector is the giver's; a segment got by name or `DosGetSeg` reaches its whole tile (64 KB; the arena's paging still limits it to the block); a named block a 32-bit program made without `OBJ_TILE` is refused to `DosGetShrSeg` (`ERROR_ACCESS_DENIED`); without a session table, giveable / gettable segments are the process's own memory and `DosAllocShrSeg` fails (`ERROR_NOT_ENOUGH_MEMORY`).
 
 Tests: `tile_aligned_blocks_start_a_tile`; `samples/ne_shr_test` (a 32-bit parent and a 16-bit child: 7 + 19 checks).
+
+## Addendum (2026-12-11): the login's segments
+
+A program started on its own, outside any Warpine process tree, now gets the segment from another process of the login rather than making its own: over `segments.sock` in the login thread directory's services directory, from the process holding `segments.lock` (`segment_share.rs`). It is checked as an inherited descriptor is (`from_fd`). The design, its limits and its tests are in ADR-0163's addendum of the same day. Inherited descriptors still come first.

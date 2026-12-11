@@ -48,7 +48,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WPDesktop`'s lockup, archive and shut-down settings and menu items.
   - [ ] `WPProgram`'s Session and Association pages; the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.
   - [ ] The other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
-  - [ ] The Workplace Shell process (ADR-0162, `WPSHELL.EXE`): shared memory and semaphores across the independent programs of the login session (process ids are unique across it, ADR-0163 addendum).
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
   - [ ] A package's own `ICONFILE` / `ICONRESOURCE` (ADR-0170 step 2): the Workplace classes read icons through the drives (`WinLoadFileIcon`, `DosOpen`), so the drives must read a file inside a `.WAP`; today only the program-starting calls do (ADR-0170 addendum).
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.

@@ -107,6 +107,7 @@ mod stubs;
 pub mod clock;
 pub mod infoseg;
 pub mod shared_arena;
+pub mod segment_share;
 pub mod shared_sem;
 mod warpine_api;
 pub(crate) mod bus_api;

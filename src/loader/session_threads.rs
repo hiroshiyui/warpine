@@ -4,9 +4,11 @@
 //!
 //! Every OS/2 process is a Warpine host process of its own (ADR-0020), so
 //! the threads of a session are counted in a private directory all its
-//! processes share: `WARPINE_THREAD_DIR` (children get it from their parent;
-//! the first process makes `$XDG_RUNTIME_DIR/warpine-threads-<uid>-<pid>`,
-//! mode 0700, owned by the user — like the named-pipe directory).
+//! processes share: `WARPINE_THREAD_DIR` (children get it from their parent);
+//! else the login's, `$XDG_RUNTIME_DIR/warpine-threads-<uid>`, which every
+//! Warpine program of the user joins (ADR-0163 addendum 2026-12-11), or
+//! with `WARPINE_SESSION=private` a process's own, `…-<uid>-<pid>`; mode
+//! 0700, owned by the user — like the named-pipe directory.
 //!
 //! - `p-<pid>`: a live process; its record holds its pid, its start time
 //!   (field 22 of `/proc/<pid>/stat`, so a reused pid is not mistaken for
@@ -79,7 +81,8 @@ pub const TREE_TABLE: &str = "trees";
 const MAX_TREE_LINES: usize = 4096;
 /// Largest tree table.
 const MAX_TREE_BYTES: usize = MAX_TREE_LINES * 48;
-const TABLES: [&str; 4] = [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE];
+const TABLES: [&str; 5] =
+    [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE, super::queue_remote::QUEUE_TABLE];
 /// Tables a package's process may not change, kept in a directory beside
 /// the session's (its name and [`GUARDED_SUFFIX`]) that packages are not
 /// granted, as they are the session's directory: the user profile
@@ -262,7 +265,9 @@ pub struct SessionDir {
 impl SessionDir {
     pub fn at(path: PathBuf) -> Self { SessionDir { path } }
 
-    /// `WARPINE_THREAD_DIR`, else a new one for this process under
+    /// `WARPINE_THREAD_DIR`, else the login's (one for every Warpine
+    /// program of this user, ADR-0163 addendum 2026-12-11) or, with
+    /// `WARPINE_SESSION=private`, a new one for this process; both under
     /// `$XDG_RUNTIME_DIR` (or the temporary directory).
     pub fn from_env() -> Self {
         if let Some(p) = std::env::var_os(THREAD_DIR_ENV).filter(|p| !p.is_empty()) {
@@ -272,11 +277,19 @@ impl SessionDir {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let own = base.join(format!("{SESSION_PREFIX}{}-{}", euid(), std::process::id()));
-        // A new session: remove what killed sessions left behind.
+        let private = std::env::var_os(super::npipe::SESSION_ENV).is_some_and(|v| v == super::npipe::SESSION_PRIVATE);
+        let own = session_dir_in(&base, private, std::process::id());
+        // Remove what killed private sessions left behind (never the
+        // login's directory, whose name has no process id).
         let start_time: StartTimeFn = Arc::new(proc_start_time);
         sweep_stale(&base, &own, &start_time);
         Self::at(own)
+    }
+
+    /// Whether this is the login's directory (`warpine-threads-<uid>`),
+    /// which independent programs join, rather than a private one.
+    pub fn is_login_session(&self) -> bool {
+        self.path.file_name().and_then(OsStr::to_str) == Some(&format!("{SESSION_PREFIX}{}", euid()))
     }
 
     pub fn path(&self) -> &PathBuf { &self.path }
@@ -313,8 +326,15 @@ impl SessionDir {
     }
 }
 
-/// The start of a session directory's name: `warpine-threads-<uid>-<pid>`.
+/// The start of a session directory's name: `warpine-threads-<uid>` (the
+/// login's) or `warpine-threads-<uid>-<pid>` (a private session's).
 pub const SESSION_PREFIX: &str = "warpine-threads-";
+
+/// The session directory under `base`: the login's, or process `pid`'s own.
+fn session_dir_in(base: &std::path::Path, private: bool, pid: u32) -> PathBuf {
+    let uid = euid();
+    base.join(if private { format!("{SESSION_PREFIX}{uid}-{pid}") } else { format!("{SESSION_PREFIX}{uid}") })
+}
 /// Most entries of the runtime directory a sweep looks at.
 const MAX_SWEPT: usize = 4096;
 
@@ -572,6 +592,14 @@ impl ThreadSession {
     /// this process's threads only).
     pub fn is_shared(&self) -> bool { !self.local_only && !self.left }
 
+    /// Whether another live process (or a child being started) is in the
+    /// directory: one that may hold the session's segments
+    /// (`segment_share.rs`). True when the directory cannot be read.
+    pub fn has_other_members(&self) -> bool {
+        if !self.is_shared() { return false; }
+        self.dir.lock().and_then(|l| self.others(&l)).map_or(true, |n| n > 0)
+    }
+
     fn is_alive(&self, who: Identity) -> bool {
         (self.start_time)(who.pid) == Some(who.start)
     }
@@ -777,6 +805,7 @@ impl ThreadSession {
                     l.remove(t);
                 }
                 remove_guarded(&self.dir.path);
+                super::segment_share::remove_files(&super::npipe::services_dir(&self.dir.path));
                 let _ = std::fs::remove_dir(&self.dir.path);
             }
         }
@@ -1010,10 +1039,9 @@ impl super::Loader {
         }
         log::debug!("thread accounting: limit {limit} in {}", session.dir().path().display());
         *self.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(session));
-        // The session's shared memory (`shared_arena.rs`).
-        self.shared.attach_shared_arena();
-        // and its shared semaphores (`shared_sem.rs`).
-        self.shared.attach_shared_sems();
+        // The session's shared memory (`shared_arena.rs`) and its shared
+        // semaphores (`shared_sem.rs`), the login's (`segment_share.rs`).
+        self.shared.attach_session_segments();
         true
     }
 }
@@ -1160,6 +1188,44 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// Independent programs join the login's directory; a private session
+    /// gets one of its own; the sweep of stale sessions never removes the
+    /// login's, and the last member to leave removes its tables, the named
+    /// queues' too.
+    #[test]
+    fn the_logins_directory_is_shared_and_never_swept() {
+        let base = tempfile::tempdir().unwrap();
+        let login = SessionDir::at(session_dir_in(base.path(), false, 7));
+        assert!(login.is_login_session());
+        assert_eq!(login.path(), &base.path().join(format!("{SESSION_PREFIX}{}", euid())));
+        assert_eq!(SessionDir::at(session_dir_in(base.path(), false, 8)).path(), login.path(), "one per login");
+        let own = SessionDir::at(session_dir_in(base.path(), true, 7));
+        assert!(!own.is_login_session());
+        assert!(own.path().ends_with(format!("{SESSION_PREFIX}{}-7", euid())));
+        let procs = Procs::default();
+        let join = |pid: u32| {
+            let mut s = ThreadSession::new(login.clone(), 64, procs.spawn(pid), procs.f());
+            s.join(None).unwrap();
+            s
+        };
+        let mut a = join(10);
+        let mut b = join(20);
+        assert!(a.has_other_members() && b.has_other_members());
+        a.tables().unwrap().write(super::super::queue_remote::QUEUE_TABLE, b"10 1010 42 - \\QUEUES\\X\n").unwrap();
+        procs.kill(10);
+        assert!(!b.has_other_members(), "a dead member does not count");
+        // Nothing to sweep: the login's directory has no process id.
+        assert_eq!(sweep_stale(base.path(), &base.path().join("other"), &procs.f()), 0);
+        assert!(login.path().is_dir());
+        let services = super::super::npipe::services_dir(login.path());
+        std::fs::DirBuilder::new().mode(0o700).create(&services).unwrap();
+        std::fs::write(services.join(super::super::segment_share::LOCK_NAME), b"").unwrap();
+        b.leave();
+        a.leave();
+        assert!(!login.path().exists(), "the last member removed it, with its tables");
+        assert!(!services.exists(), "and the segments' lock with its directory");
     }
 
     /// A session directory whose processes are all gone is removed when a

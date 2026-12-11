@@ -10588,6 +10588,52 @@ fn independent_programs_get_their_own_process_ids() {
     assert!(pid.is_some_and(|p| p != 42), "the second program took its own id:\n{text}");
 }
 
+/// login_share_test: two programs started on their own, with no Warpine
+/// parent passing them anything, share a named block, shared event
+/// semaphores and a named queue through the login session (ADR-0049 /
+/// ADR-0050 / ADR-0163 addenda 2026-12-11); a program of a private
+/// session finds none of them.
+#[test]
+fn independent_programs_share_memory_semaphores_and_queues() {
+    const SAMPLE: &str = "samples/login_share_test/login_share_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let run = |mode: &str| {
+        let mut c = Command::new("timeout");
+        c.arg("60").arg(warpine()).arg(sample_path(SAMPLE)).arg(mode)
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_THREAD_DIR")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let mut owner = run("owner").spawn().expect("start the owner");
+    // Wait for its "ready" line before the others start.
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(owner.stdout.take().unwrap()));
+    let mut seen = String::new();
+    for line in lines.by_ref() {
+        let line = line.expect("the owner's output");
+        seen.push_str(&line);
+        seen.push('\n');
+        if line.ends_with("owner: ready") || line.contains(": done ") { break; }
+    }
+    assert!(seen.ends_with("owner: ready\n"), "the owner did not get ready:\n{seen}");
+    let stranger = run("stranger").env("WARPINE_SESSION", "private").output().expect("run the stranger");
+    let visitor = run("visitor").output().expect("run the visitor");
+    let rest: Vec<String> = lines.map_while(Result::ok).collect();
+    let status = owner.wait().expect("the owner ends");
+    let owner_out = seen + &rest.join("\n");
+    for (name, out) in [("stranger", &stranger), ("visitor", &visitor)] {
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && !text.contains("FAIL"), "{name}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(String::from_utf8_lossy(&visitor.stdout).contains("visitor: done 8/8"));
+    assert!(String::from_utf8_lossy(&stranger.stdout).contains("stranger: done 3/3"));
+    assert!(status.success() && owner_out.contains("owner: done 8/8"), "owner:\n{owner_out}");
+}
+
 // ── HiDPI (ADR-0159, step 2a) ────────────────────────────────────────────────
 //
 // A session at a scale draws its windows' client areas in host pixels as
