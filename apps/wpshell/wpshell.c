@@ -305,13 +305,23 @@ static int may_touch( const char *id, const char *pkg, HOBJECT h )
     return( !h || owned_by( id, pkg ) );
 }
 
+/* The user profile's keys of application app in buf (cb bytes): their
+ * length, 0 for none. The list ends in two NULs inside buf even when it
+ * was cut short (a truncated list has no double NUL; ADR-0191). */
+static ULONG key_list( const char *app, char *buf, ULONG cb )
+{
+    ULONG n = PrfQueryProfileString( HINI_USERPROFILE, (PSZ)app, NULL, "", buf, cb - 2 );
+    buf[n] = buf[n + 1] = '\0';
+    return( n );
+}
+
 /* How many objects package pkg owns. */
 static ULONG owned_count( const char *pkg )
 {
     static char keys[65536];
     char       *k;
     ULONG       n = 0;
-    if( !PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    if( !key_list( OWNERS_APP, keys, sizeof( keys ) ) ) return( 0 );
     for( k = keys; *k; k += strlen( k ) + 1 ) n += owned_by( k, pkg );
     return( n );
 }
@@ -1079,7 +1089,7 @@ static ULONG awaken_all( void )
     static char keys[65536];
     char       *k;
     ULONG       n = 0;
-    if( !PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:Objects", NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    if( !key_list( "WrpWPS:Objects", keys, sizeof( keys ) ) ) return( 0 );
     for( k = keys; *k; k += strlen( k ) + 1 ) {
         WPObject *obj = object( strtoul( k, NULL, 16 ) );
         if( obj ) { _wpUnlockObject( obj ); n++; }
@@ -1148,7 +1158,7 @@ static ULONG stale_app_objects( void )
     char       *k;
     ULONG       n = 0;
     size_t      prefix = strlen( APP_ID_PREFIX );
-    if( !PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:ObjectIDs", NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    if( !key_list( "WrpWPS:ObjectIDs", keys, sizeof( keys ) ) ) return( 0 );
     for( k = keys; *k; k += strlen( k ) + 1 ) {
         char        name[CCHMAXPATHCOMP], exe[CCHMAXPATH];
         size_t      len = strlen( k );
@@ -1205,7 +1215,7 @@ static ULONG package_objects( ULONG *made )
         DosFindClose( dir );
     }
     /* Objects of packages gone (a user's own objects never have these IDs). */
-    if( PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:ObjectIDs", NULL, "", keys, sizeof( keys ) ) ) {
+    if( key_list( "WrpWPS:ObjectIDs", keys, sizeof( keys ) ) ) {
         for( k = keys; *k; k += strlen( k ) + 1 ) {
             size_t    len = strlen( k );
             HOBJECT   h;
@@ -1225,7 +1235,7 @@ static ULONG package_objects( ULONG *made )
     }
     /* Objects packages made through org.warpine.Shell (ADR-0170 step 4):
      * a package no longer in APPS takes them along. */
-    if( PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, NULL, "", keys, sizeof( keys ) ) ) {
+    if( key_list( OWNERS_APP, keys, sizeof( keys ) ) ) {
         for( k = keys; *k; k += strlen( k ) + 1 ) {
             char      owner[CCHMAXPATHCOMP + 1];
             HOBJECT   h;

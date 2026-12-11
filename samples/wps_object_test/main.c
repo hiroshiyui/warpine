@@ -666,6 +666,16 @@ static BOOL lists( WPFolder *folder, HOBJECT h )
     return( FALSE );
 }
 
+/* Whether folder lists the object itself (by pointer: a freed object is
+ * never asked anything). */
+static BOOL holds( WPFolder *folder, WPObject *obj )
+{
+    WPObject *o;
+    for( o = _wpQueryContent( folder, NULL, QC_FIRST ); o; o = _wpQueryContent( folder, o, QC_NEXT ) )
+        if( o == obj ) return( TRUE );
+    return( FALSE );
+}
+
 /* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder
  * recorded in the user profile, the object listed when its folder is
  * populated (awakened if dormant), the record following a move and gone
@@ -699,7 +709,37 @@ static void location_checks( void )
     _wpUnlockObject( again );
     _wpFree( again );
     check( "wpFree: the record of its folder gone", recorded_folder( h ) == NULLHANDLE );
+    check( "wpFree: the object left its folder's content (ADR-0191)", !holds( b, again ) );
     _wpDelete( (WPObject *)_wpclsQueryFolder( _WPObject, "WPSLOC", FALSE ), 0 );
+}
+
+/* Two threads asking for one file's object at the same time get the same
+ * object (ADR-0191 rule 8): the second to list one takes the first's. */
+static WPObject *raced[2];
+static char      race_path[CCHMAXPATH];
+
+static void APIENTRY ask_for_file( ULONG i )
+{
+    raced[i] = _wpclsQueryObjectFromPath( _WPFileSystem, race_path );
+}
+
+static void same_file_checks( void )
+{
+    int i, same = 0;
+    for( i = 0; i < 20; i++ ) {
+        TID   t[2];
+        ULONG k;
+        sprintf( race_path, "WPSRACE%d.TXT", i );
+        make_file( race_path, "race" );
+        raced[0] = raced[1] = NULL;
+        for( k = 0; k < 2; k++ ) DosCreateThread( &t[k], ask_for_file, k, 0, 65536 );
+        for( k = 0; k < 2; k++ ) DosWaitThread( &t[k], DCWW_WAIT );
+        if( raced[0] && raced[0] == raced[1] ) same++;
+        for( k = 0; k < 2; k++ ) if( raced[k] ) _wpUnlockObject( raced[k] );
+        if( raced[0] ) _wpDelete( raced[0], 0 );
+        if( raced[1] && raced[1] != raced[0] ) _wpDelete( raced[1], 0 );
+    }
+    check( "wpclsQueryObjectFromPath: one file, one object, asked by two threads at once", same == 20 );
 }
 
 /* A program's own DosMove: the file handles follow the file, and a
@@ -2425,6 +2465,7 @@ int main( int argc, char **argv )
     view_checks();
     copy_move_checks();
     location_checks();
+    same_file_checks();
     drag_checks();
     dos_move_checks();
     picker_checks();

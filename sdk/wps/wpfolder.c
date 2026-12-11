@@ -210,6 +210,11 @@ SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrFlags( WPFolder *somSelf )
 SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
+    WrpFolderItem *i;
+    /* Its objects stop naming it as their folder (ADR-0191 rule 8). */
+    for( i = (WrpFolderItem *)_first; i; i = i->next ) {
+        if( _wpQueryFolder( i->obj ) == somSelf ) wrp_wps_set_folder( i->obj, 0 );
+    }
     while( _first ) drop_item( somThis, (WrpFolderItem *)_first );
     _flags = 0;
     _wpFreeIconPosData( somSelf );

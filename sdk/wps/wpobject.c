@@ -249,6 +249,13 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
     while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL ) ) != NULL ) {
         if( !_wpCnrRemoveObject( somSelf, ( (PRECORDITEM)( u + 1 ) )->hwndCnr ) ) _wpDeleteFromObjUseList( somSelf, u );
     }
+    /* Out of its folder's content: the folder would keep (and later
+     * unlock) a freed object (ADR-0191 rule 8). WPFileSystem's own
+     * uninit has done it for a file already; a second is no change. */
+    if( _folder ) {
+        _wpDeleteFromContent( _folder, somSelf );
+        _folder = 0;
+    }
     WrpWpSaved   *s = (WrpWpSaved *)_saved;
     WrpWpMem     *m = (WrpWpMem *)_memory;
     while( s ) { WrpWpSaved *next = s->next; SOMFree( s->cls ); SOMFree( s ); s = next; }
@@ -643,17 +650,24 @@ SOM_Scope BOOL SOMLINK wpobj_wpIsObjectInitialized( WPObject *somSelf )
     return( WPObjectGetData( somSelf )->initialized );
 }
 
+/* Lock counts change in the critical section: several threads lock and
+ * unlock one object (ADR-0191 rule 8). */
 SOM_Scope void SOMLINK wpobj_wpLockObject( WPObject *somSelf )
 {
+    DosEnterCritSec();
     WPObjectGetData( somSelf )->locks++;
+    DosExitCritSec();
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpUnlockObject( WPObject *somSelf )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
-    if( _locks == 0 ) return( FALSE );
-    _locks--;
-    return( TRUE );
+    BOOL          ok;
+    DosEnterCritSec();
+    ok = _locks != 0;
+    if( ok ) _locks--;
+    DosExitCritSec();
+    return( ok );
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpIsLocked( WPObject *somSelf )
@@ -754,6 +768,18 @@ WPObject *wrp_wps_lookup( HOBJECT h )
     return( obj );
 }
 
+/* The awake object of handle h, locked before another thread can free it
+ * (wpclsQueryObject; ADR-0191 rule 8). */
+static WPObject *lookup_and_lock( HOBJECT h )
+{
+    WPObject *obj;
+    DosEnterCritSec();
+    obj = lookup_locked( h );
+    if( obj ) WPObjectGetData( obj )->locks++;
+    DosExitCritSec();
+    return( obj );
+}
+
 SOM_Scope void SOMLINK wpobj_somDefaultInit( WPObject *somSelf, somInitCtrl *ctrl )
 {
     SOM_InitBegin( ctrl, _WPObject );
@@ -841,10 +867,13 @@ SOM_Scope WPObject *SOMLINK wpobjM_wpclsQueryObject( M_WPObject *somSelf, HOBJEC
         if( !WinQueryObjectPath( hObject, path, sizeof( path ) ) ) return( 0 );
         return( _wpclsQueryObjectFromPath( _WPFileSystem, path ) );
     }
-    /* Locked, as the Reference says: the caller unlocks it. */
-    obj = wrp_wps_lookup( hObject );
-    if( obj ) wrp_wps_apply_pending( obj );
-    else obj = wrp_wps_awaken( hObject );
+    /* Locked, as the Reference says: the caller unlocks it. An awake one
+     * is locked as it is found. */
+    if( ( obj = lookup_and_lock( hObject ) ) ) {
+        wrp_wps_apply_pending( obj );
+        return( obj );
+    }
+    obj = wrp_wps_awaken( hObject );
     if( obj ) _wpLockObject( obj );
     return( obj );
 }
@@ -1873,15 +1902,21 @@ typedef struct { HPOINTER icon; PSZ title; PSZ cls; } WrpObjectDetails;
 
 static CLASSFIELDINFO object_fields[3];
 
+/* The most columns a details chain has (every class's together). */
+#define WRP_WPS_MAX_FIELDS 256
+
 /* `first` .. `last` (a class's own columns) appended to the chain at
  * *chain, ending it there. */
 void wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last )
 {
     PCLASSFIELDINFO f;
+    int             n = 0;
     last->pNextFieldInfo = NULL;
     if( !chain ) return;
     if( !*chain ) { *chain = first; return; }
-    for( f = *chain; f->pNextFieldInfo; f = f->pNextFieldInfo ) {}
+    /* Bounded: a chain linked into itself ends the walk (ADR-0191). */
+    for( f = *chain; f->pNextFieldInfo && n < WRP_WPS_MAX_FIELDS; f = f->pNextFieldInfo ) n++;
+    if( f->pNextFieldInfo ) return;
     f->pNextFieldInfo = first;
 }
 

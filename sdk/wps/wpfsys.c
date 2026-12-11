@@ -63,15 +63,23 @@ static int same_path( const char *a, const char *b )
 
 /* The awake file objects are read and changed in a critical section, so
  * the classes can be used from several threads at once. */
-static WPFileSystem *awake_for( const char *path )
+/* In the critical section. */
+static WPFileSystem *awake_for_locked( const char *path )
 {
     WrpFsAwake   *a;
     WPFileSystem *found = 0;
-    DosEnterCritSec();
     for( a = awake_files; a && !found; a = a->next ) {
         PSZ name = WPFileSystemGetData( a->obj )->realName;
         if( name && same_path( name, path ) ) found = a->obj;
     }
+    return( found );
+}
+
+static WPFileSystem *awake_for( const char *path )
+{
+    WPFileSystem *found;
+    DosEnterCritSec();
+    found = awake_for_locked( path );
     DosExitCritSec();
     return( found );
 }
@@ -131,6 +139,9 @@ unsigned char *wrp_wps_read_ea( PSZ path, const char *name, ULONG *len )
         if( DosQueryPathInfo( path, FIL_QUERYEASFROMLIST, &op, sizeof( op ) ) == NO_ERROR ) {
             FEA2  *f = op.fpFEA2List->list;
             ULONG  size = f->cbValue;
+            ULONG  at = (ULONG)( (unsigned char *)f->szName - fea ) + f->cbName + 1;
+            /* The value lies in what was read, else it is none. */
+            if( at > cap || size > cap - at ) size = 0;
             if( size && ( value = (unsigned char *)SOMMalloc( size ) ) ) {
                 memcpy( value, (unsigned char *)f->szName + f->cbName + 1, size );
                 *len = size;
@@ -568,8 +579,10 @@ SOM_Scope WPFolder *SOMLINK wpfs_wpQueryFolder( WPFileSystem *somSelf )
 /* ---- M_WPFileSystem ---- */
 
 /* A new object of class cls for the file path: its name kept, listed
- * awake. Not yet restored, set up or initialized. */
-static WPFileSystem *make_object( SOMClass *cls, const char *path )
+ * awake. Not yet restored, set up or initialized. When another thread
+ * listed one for the path meanwhile, that one is in *other (locked) and
+ * none is made: one file, one object (ADR-0191 rule 8). */
+static WPFileSystem *make_object( SOMClass *cls, const char *path, WPFileSystem **other )
 {
     WPFileSystem     *obj = (WPFileSystem *)_somNew( cls );
     WrpFsAwake       *a;
@@ -585,9 +598,18 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path )
     }
     a->obj = obj;
     DosEnterCritSec();
-    a->next = awake_files;
-    awake_files = a;
+    if( ( *other = awake_for_locked( path ) ) == 0 ) {
+        a->next = awake_files;
+        awake_files = a;
+    }
     DosExitCritSec();
+    if( *other ) {
+        _wpLockObject( (WPObject *)*other );
+        /* Never listed: freed as an object no one has seen. */
+        SOMFree( a );
+        _somFree( obj );
+        return( 0 );
+    }
     return( obj );
 }
 
@@ -608,7 +630,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
 {
     char                 path[MAX_PATH], name[WP_MAX_TITLE];
     FILESTATUS3          st;
-    WPFileSystem        *obj;
+    WPFileSystem        *obj, *other = 0;
     SOMClass            *cls;
     unsigned char       *rec;
     const unsigned char *part = 0;
@@ -623,7 +645,11 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
     rec = wrp_wps_read_ea( path, STATE_EA, &size );
     named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );
     cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0, path );
-    obj = cls ? make_object( cls, path ) : 0;
+    obj = cls ? make_object( cls, path, &other ) : 0;
+    if( other ) {
+        if( rec ) SOMFree( rec );
+        return( other );
+    }
     if( obj && ( ( named && !wrp_wps_store_read( obj, part, part_len ) ) || !_wpRestoreState( obj, 0 ) ) ) {
         _somFree( obj );
         obj = 0;
@@ -692,7 +718,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
 {
     char          path[MAX_PATH], title[MAX_PATH];
     PSZ           given;
-    WPFileSystem *obj;
+    WPFileSystem *obj, *other = 0;
     given = ( pszTitle && *pszTitle ) ? pszTitle : _wpclsQueryTitle( somSelf );
     if( !given || !*given || strlen( given ) >= WP_MAX_TITLE ) return( 0 );
     if( !free_name_in( Folder, given, _somDescendedFrom( somSelf, _WPFolder ), TRUE, title, path )
@@ -707,7 +733,11 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
             return( 0 );
         DosClose( hf );
     }
-    if( !( obj = make_object( (SOMClass *)somSelf, path ) ) ) return( 0 );
+    if( !( obj = make_object( (SOMClass *)somSelf, path, &other ) ) ) {
+        /* Another thread's object of the file just made: not this one. */
+        if( other ) _wpUnlockObject( (WPObject *)other );
+        return( 0 );
+    }
     _wpSetTitle( obj, title );
     if( fLock ) _wpLockObject( obj );
     if( !_wpSetupOnce( obj, pszSetupEnv ? pszSetupEnv : (PSZ)"" ) ) {
@@ -742,8 +772,10 @@ static void follow_move( const char *old_name, const char *new_ )
         WPFileSystemData *d = WPFileSystemGetData( a->obj );
         if( d->realName && ( same_path( d->realName, old ) || under( d->realName, old ) ) ) {
             size_t rest = strlen( d->realName ) - strlen( old ), n = strlen( new_ );
-            char  *name = (char *)SOMMalloc( n + rest + 1 );
-            if( !name ) continue;
+            char  *name;
+            /* A name past MAX_PATH would overflow every buffer that copies
+             * it: the object keeps its old one (ADR-0191 rule 8). */
+            if( n + rest >= MAX_PATH || !( name = (char *)SOMMalloc( n + rest + 1 ) ) ) continue;
             memcpy( name, new_, n );
             memcpy( name + n, d->realName + strlen( old ), rest + 1 );
             SOMFree( d->realName );
@@ -849,6 +881,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     if( !path_in( Folder, last_part( _realName ), dest ) ) return( FALSE );
     if( same_path( dest, _realName ) ) return( TRUE );
     if( query_status( dest, &st ) || under( dest, _realName ) ) return( FALSE );
+    if( strlen( _realName ) >= sizeof( old ) ) return( FALSE );
     strcpy( old, _realName );
     parent = awake_parent( old );
     if( DosMove( old, dest ) != NO_ERROR ) return( FALSE );

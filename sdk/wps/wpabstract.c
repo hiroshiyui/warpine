@@ -175,9 +175,10 @@ void wrp_wps_add_located( WPFolder *folder )
     if( !f || !PrfQueryProfileSize( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, 0, &size ) || size == 0
         || size > WRP_WPS_MAX_RECORD )
         return;
-    if( !( keys = (char *)SOMMalloc( size + 1 ) ) ) return;
+    if( !( keys = (char *)SOMMalloc( size + 2 ) ) ) return;
     if( PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, 0, keys, &size ) ) {
-        keys[size] = '\0';
+        /* Two NULs: a list cut short (it grew meanwhile) still ends. */
+        keys[size] = keys[size + 1] = '\0';
         /* The key list: names, each NUL-terminated, ended by an empty one. */
         for( k = keys; *k; k += strlen( k ) + 1 ) {
             HOBJECT   in = NULLHANDLE, h;
