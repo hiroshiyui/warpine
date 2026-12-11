@@ -45,7 +45,7 @@ So a full-screen desktop window would cover every program as soon as the user cl
 - With the shell installed and its service in place, a session shows the Workplace desktop behind every program, with its icons, and clicking it does not hide them.
 - **Found on the way and fixed:** a process whose OS/2 id was not 42 named itself 42 in its switch entries. `switch_list.own_process` was set before the id was claimed (ADR-0163 addendum), so the shell's Shut down took another program's entry for its own. `claim_process_id` now sets it.
 - **Not done here:**
-  - The shell does not end when the session's desktop closes: its threads do not leave their waits for `XCPT_SIGNAL_KILLPROC` (`doc/TODOs.md`).
+  - ~~The shell does not end when the session's desktop closes~~: it does (see the addendum).
   - The desktop is not resized with the session's desktop size (`WARPINE_DESKTOP_W/H` are read at start).
   - `WPDesktop`'s lockup and archive settings.
 - **Tests:**
@@ -62,3 +62,10 @@ So a full-screen desktop window would cover every program as soon as the user cl
   - the menu item's id, text and place;
   - `WM_CLOSE` after `WM_SAVEAPPLICATION`;
   - the desktop as `C:\Desktop`'s folder whatever its class.
+
+## Addendum 2026-12-11: the shell ends with the session's desktop
+
+The consequence recorded above, "the shell does not end when the session's desktop closes", did not reproduce when checked again the same day. With `WPSHELL /DESKTOP` showing the desktop and `pm_font_test` on it, closing the session's desktop (the GUI script's `quit`) ended both within the same second, as asked (`XCPT_SIGNAL_KILLPROC`).
+
+What changed in between is not established. A candidate is that 16-bit programs now start the signal listener (`d6fee4c1`), but the shell is a 32-bit program, so that is unconfirmed. `the_shell_and_its_programs_end_with_the_session_s_desktop` now holds the behaviour.
+

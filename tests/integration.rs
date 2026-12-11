@@ -10621,6 +10621,77 @@ fn independent_programs_get_their_own_process_ids() {
     assert!(pid.is_some_and(|p| p != 42), "the second program took its own id:\n{text}");
 }
 
+/// Build `WPSHELL.EXE` with gcc into `dir` and install it as the shell, in
+/// `C:\WARPINE\SHELL` of a home directory of its own there (with a
+/// `C:\Desktop`): the home and the shell's folder.
+fn install_the_shell(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.join("sdk").display()),
+                format!("BUILD={}", dir.display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "apps/wpshell"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let home = dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let drive_c = home.join("warpine/drive_c");
+    let shell_dir = drive_c.join("WARPINE/SHELL");
+    std::fs::create_dir_all(&shell_dir).unwrap();
+    std::fs::copy(dir.join("wpshell.exe"), shell_dir.join("WPSHELL.EXE")).unwrap();
+    std::fs::copy(dir.join("sdk/wpscls.dll"), shell_dir.join("WPSCLS.DLL")).unwrap();
+    std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
+    (home, shell_dir)
+}
+
+/// ADR-0190: when the session's desktop closes (its window, here the GUI
+/// script's quit), the shell showing its desktop and another program on
+/// it both end by themselves, as asked (XCPT_SIGNAL_KILLPROC). Recorded
+/// open when the desktop was added; it ends now (2026-12-11).
+#[test]
+fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
+    const PM: &str = "samples/pm_font_test/pm_font_test.exe";
+    if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let script = dir.path().join("quit.script");
+    std::fs::write(&script, "6000 quit\n").unwrap();
+    let start = |program: &std::path::Path, arg: Option<&str>, scripted: bool| {
+        let mut c = Command::new(warpine());
+        c.arg(program).args(arg)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), Some("/DESKTOP"), true).spawn().expect("start the shell");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    assert!(first.contains("the desktop open"), "{first}");
+    let mut program = start(std::path::Path::new(&sample_path(PM)), None, false).stdout(Stdio::null())
+        .spawn().expect("start the program");
+    let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let (mut shell_end, mut program_end) = (None, None);
+    while (shell_end.is_none() || program_end.is_none()) && std::time::Instant::now() < deadline {
+        if shell_end.is_none() { shell_end = shell.try_wait().unwrap(); }
+        if program_end.is_none() { program_end = program.try_wait().unwrap(); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made.
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = (shell.wait(), program.wait());
+    let rest = rest.join().unwrap_or_default();
+    assert!(program_end.is_some(), "the program did not end with the session's desktop");
+    assert!(shell_end.is_some(), "the shell did not end with the session's desktop: {rest:?}");
+}
+
 /// The Workplace Shell as the session's desktop (ADR-0190): `WPSHELL
 /// /DESKTOP` shows `C:\\Desktop` as the screen's background, its icon
 /// view without chrome over the whole screen; a program started on its own
@@ -10632,22 +10703,8 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
     const PM: &str = "samples/pm_font_test/pm_font_test.exe";
     if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                format!("BUILD={}", dir.path().display()),
-                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
-                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-    let out = Command::new("make").args(["-s", "-C", "apps/wpshell"]).args(&vars).output().expect("run make");
-    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let home = dir.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let (home, shell_dir) = install_the_shell(dir.path());
     let drive_c = home.join("warpine/drive_c");
-    let shell_dir = drive_c.join("WARPINE/SHELL");
-    std::fs::create_dir_all(&shell_dir).unwrap();
-    std::fs::copy(dir.path().join("wpshell.exe"), shell_dir.join("WPSHELL.EXE")).unwrap();
-    std::fs::copy(dir.path().join("sdk/wpscls.dll"), shell_dir.join("WPSCLS.DLL")).unwrap();
-    std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     // Enough files for the icons' first row to run past the program's
     // frame, so the picture shows the desktop's view.
     for i in 0..12 {

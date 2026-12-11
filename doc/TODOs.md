@@ -210,7 +210,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Session restore**: reopening the last session's programs where their windows were (extends PMWP's window positions).
 - [ ] **A Warpine login session, level 1**: the PM desktop full screen (only VIO has `WARPINE_VIO=fullscreen` today) under the kiosk compositor cage, started from a `wayland-sessions/warpine.desktop` entry and a start script, so the login screen offers "Warpine"; cage keeps the display, input and seat, so the sandbox stays as it is.
 - [ ] **A Warpine login session, level 2** (first step done: one session directory per login, ADR-0163)
-  - [ ] The Workplace Shell as the session's shell, what is left (ADR-0190: its desktop as the screen's background, started with the session by `WPSHELL.SVC`, its Shut down): the shell does not end when the session's desktop closes, as its threads do not leave their waits (`DosConnectNPipe`, the bus) for `XCPT_SIGNAL_KILLPROC`; the desktop view is not resized with the session's desktop.
+  - [ ] The Workplace Shell as the session's shell, what is left (ADR-0190: its desktop as the screen's background, started with the session by `WPSHELL.SVC`, its Shut down; it ends with the session's desktop, `the_shell_and_its_programs_end_with_the_session_s_desktop`): the desktop view is not resized with the session's desktop.
   - [ ] Log out, restart and shut down through logind; a screen lock.
   - [ ] Display, audio and network settings in the configuration program.
   - [ ] A desktop server that restarts and recovers instead of ending the session.
