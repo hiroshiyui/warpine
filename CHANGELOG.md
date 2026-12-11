@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Input hooks in modal loops** (PMWIN): a dialog's or message box's modal loop passes each message to the queue's `HK_INPUT` hooks (with `PM_REMOVE`) before its message filters, as the loop's `WinGetMsg` would; a TRUE from either swallows the message.
 - **`CS_MOVENOTIFY`** (PMWIN): a window whose class has it is told of its moves with `WM_MOVE`, a standard frame's client of the frame's.
 - **C99's last math functions and `<fenv.h>` in the C SDK** (ADR-0100 addendum (3)): `fma` / `fmaf` / `fmal` rounded once (exact big-integer arithmetic, as the x87 has no fused operation; checked against glibc on 2.3 million cases), `nextafter` / `nexttoward`, `remquo`, `erf` / `erfc`, `tgamma` / `lgamma`, `nan()`, and the floating-point environment over the x87 and, in WE programs, SSE's `MXCSR`. `rint` / `lrint` now follow the current rounding mode.
 - **More of PM in safe Rust** (`warpine-os2`'s `pm` module): child windows and the built-in controls (`create_child`, `child`), `WinSendMsg`, the message-parameter helpers, window text, `WinMessageBox`, and GPI lines, boxes and colours (`pm::gpi`); `samples/rust_pm_controls` uses them, built for 32-bit and WE.

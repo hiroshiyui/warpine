@@ -587,11 +587,14 @@ impl Loader {
         }
     }
 
-    /// The message-filter hooks a modal loop of dialog `hwnd_dlg` (queue
-    /// `hmq`) calls for `msg`: a chain passing the message in a `QMSG`
-    /// written to `pqmsg` (free guest stack below the loop's caller), with
-    /// `MSGF_MESSAGEBOX` for a message box and `MSGF_DIALOGBOX` otherwise.
-    /// None when no hook is set (or the queue's thread runs hooks now).
+    /// The hooks a modal loop of dialog `hwnd_dlg` (queue `hmq`) calls for
+    /// `msg`: a chain passing the message in a `QMSG` written to `pqmsg`
+    /// (free guest stack below the loop's caller): first the input hooks
+    /// (`HK_INPUT`, with `PM_REMOVE`), as the loop's `WinGetMsg` would,
+    /// then the message-filter hooks with `MSGF_MESSAGEBOX` for a message
+    /// box and `MSGF_DIALOGBOX` otherwise. A TRUE from either swallows the
+    /// message. None when no hook is set (or the queue's thread runs hooks
+    /// now).
     pub(crate) fn modal_filter_chain(&self, dlg_proc: u32, hwnd_dlg: u32, hmq: u32, msg: &OS2Message,
                                      pqmsg: u32) -> Option<Box<CallChain>> {
         let (tid, msgf) = {
@@ -600,8 +603,9 @@ impl Loader {
             let message_box = wm.get_window(hwnd_dlg).is_some_and(|w| w.message_box);
             (tid, if message_box { MSGF_MESSAGEBOX } else { MSGF_DIALOGBOX })
         };
-        let procs = self.hooks_to_call(tid, hmq, HK_MSGFILTER);
-        if procs.is_empty() {
+        let input = self.hooks_to_call(tid, hmq, HK_INPUT);
+        let filters = self.hooks_to_call(tid, hmq, HK_MSGFILTER);
+        if input.is_empty() && filters.is_empty() {
             return None;
         }
         let fields = [(QMSG_HWND, msg.hwnd), (QMSG_MSG, msg.msg), (QMSG_MP1, msg.mp1), (QMSG_MP2, msg.mp2),
@@ -609,7 +613,9 @@ impl Loader {
         for (o, v) in fields {
             self.guest_write::<u32>(pqmsg.wrapping_add(o), v)?;
         }
-        let steps = procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, msgf], true)).collect();
+        let steps = input.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, PM_REMOVE], true))
+            .chain(filters.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, msgf], true)))
+            .collect();
         let then = ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, pqmsg };
         match self.start_chain(CallChain::new(tid, steps, true, then)) {
             ApiResult::CallChain(chain) => Some(chain),
@@ -830,6 +836,35 @@ mod tests {
     fn only_the_documented_hook_types_are_known() {
         assert!(is_known_hook(HK_INPUT) && is_known_hook(HK_FLUSHBUF));
         assert!(!is_known_hook(14) && !is_known_hook(-1) && !is_known_hook(25));
+    }
+
+    /// A modal loop's message goes to the input hooks first (with
+    /// PM_REMOVE), as its WinGetMsg would, then to the message filters.
+    #[test]
+    fn a_modal_loop_calls_the_input_hooks_then_the_filters() {
+        use crate::loader::{Loader, MutexExt};
+        use crate::loader::pm_types::OS2Message;
+        let l = Loader::new_mock();
+        let (hmq, dlg) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            (hmq, wm.create_window("Dlg".into(), 1, hmq))
+        };
+        let msg = OS2Message { hwnd: dlg, msg: 0x1000, mp1: 1, mp2: 2, time: 0, x: 0, y: 0, wide: None };
+        assert!(l.modal_filter_chain(0x9000, dlg, hmq, &msg, 0x2000).is_none(), "no hooks: no chain");
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
+            assert!(wm.hooks.set(hmq, HK_INPUT, 0x7000));
+        }
+        let chain = l.modal_filter_chain(0x9000, dlg, hmq, &msg, 0x2000).expect("a chain");
+        let calls: Vec<(u32, Vec<u32>)> = chain.steps.iter().map(|s| match s {
+            CallStep::Guest { proc_addr, args, stop_on_true: true, .. } => (*proc_addr, args.clone()),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(calls, vec![(0x7000, vec![MOCK_HAB, 0x2000, PM_REMOVE]), (0x7100, vec![MOCK_HAB, 0x2000, MSGF_DIALOGBOX])]);
+        assert_eq!(l.guest_read::<u32>(0x2000 + QMSG_MSG), Some(0x1000));
     }
 
     #[test]
