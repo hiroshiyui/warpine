@@ -458,9 +458,16 @@ impl super::Loader {
                 wm.destroy_mq(vcpu_id, hmq);
                 refused
             });
-            // So do its hook and send-call state (pm_hook.rs).
+            // So do its hook and send-call state (pm_hook.rs), and what else
+            // PM keeps by thread (ADR-0191 addendum, ADR-0193 rule 4).
             wm.hooks.forget_thread(vcpu_id);
+            wm.forget_thread(vcpu_id);
             drop(wm);
+            // Its last error is no later thread's on this vCPU, and its
+            // pointers are the process's (pointers before window_mgr: taken
+            // after it is let go).
+            self.shared.pm_errors.take(vcpu_id);
+            self.shared.pointers.lock_or_recover().forget_thread(vcpu_id);
             // Messages other programs sent to its windows will not run, and
             // its own sends to other programs are given up (pm_remote.rs).
             self.refuse_sent(refused);

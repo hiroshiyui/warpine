@@ -1035,6 +1035,7 @@ impl super::Loader {
                 // WinOpenClipbrd(HAB hab)
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.clipboard_open = true;
+                wm.clipboard_opener = vcpu_id;
                 ApiResult::Normal(1)
             }
             851 => {

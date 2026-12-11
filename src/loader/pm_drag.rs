@@ -565,6 +565,18 @@ pub const DRAG_STAGE_DROP: u8 = 1;
 pub const DRAG_STAGE_END: u8 = 2;
 
 impl DragTable {
+    /// Thread `vcpu` ended: a modal drag it was running ends with it, so
+    /// another may start (it left PMERR_ALREADY_DRAGGING for good;
+    /// ADR-0191 addendum).
+    pub fn forget_thread(&mut self, vcpu: u32) {
+        if self.session.as_ref().is_some_and(|s| s.tid == vcpu) {
+            self.session = None;
+            self.run = DragRun::default();
+            self.image = None;
+            self.cnr_pending = None;
+        }
+    }
+
     /// Whether a running drag uses `DRAGINFO` `pdinfo`.
     pub fn in_drag(&self, pdinfo: u32) -> bool {
         self.session.is_some_and(|s| s.pdinfo == pdinfo)

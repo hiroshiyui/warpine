@@ -764,6 +764,9 @@ pub struct WindowManager {
     pub user_msgs: HashMap<u32, [u32; 5]>,
     pub user_datatypes: HashMap<i32, Vec<i32>>,
     pub clipboard_open: bool,
+    /// The thread (vCPU) that opened the clipboard: its end closes it
+    /// (ADR-0191 addendum; a thread ending with it open left it open).
+    pub clipboard_opener: u32,
     /// Currently captured window handle (0 = none).
     pub capture_hwnd: u32,
     /// `WinTrackRect` sessions, by vCPU (`pm_track.rs`).
@@ -1056,6 +1059,7 @@ impl WindowManager {
             user_msgs: HashMap::new(),
             user_datatypes: HashMap::new(),
             clipboard_open: false,
+            clipboard_opener: 0,
             capture_hwnd: 0,
             track_held: HashMap::new(),
             tracks: HashMap::new(),
@@ -1318,6 +1322,21 @@ impl WindowManager {
     /// (`false`) for a handle that is not `tid`'s live queue — only the
     /// thread that created a queue may destroy it. Windows of the queue
     /// stay; messages posted to them are dropped.
+    /// What PM keeps for thread `vcpu` beyond its queue, forgotten when the
+    /// thread ends (ADR-0191 addendum, ADR-0193 rule 4): a message held
+    /// for `MSGF_TRACK`, the error-info blocks it may free, a drag it was
+    /// running, the clipboard it held open. Its last error and its
+    /// pointers are in other managers (`Loader::forget_pm_thread`).
+    pub fn forget_thread(&mut self, vcpu: u32) {
+        self.track_held.remove(&vcpu);
+        self.error_infos.retain(|_, &mut t| t != vcpu);
+        self.drag.forget_thread(vcpu);
+        if self.clipboard_open && self.clipboard_opener == vcpu {
+            self.clipboard_open = false;
+            self.clipboard_opener = 0;
+        }
+    }
+
     pub fn destroy_mq(&mut self, tid: u32, hmq: u32) -> bool {
         if self.thread_queue(tid) != Some(hmq) {
             return false;
@@ -1332,8 +1351,10 @@ impl WindowManager {
             self.null_timer_queues.remove(&id);
             if let Some((stop, _)) = self.timers.remove(&(0, id)) { stop.stop(); }
         }
-        // Hooks set on the queue go with it.
+        // Hooks set on the queue go with it, and its owner-draw state
+        // (keyed by queue, not window: ADR-0191 addendum).
         self.hooks.drop_queue(hmq);
+        self.owner_drawing.remove(&hmq);
         // The queue's cursor goes with it.
         if let Some(c) = self.cursors.remove(&hmq) {
             self.mark_dirty(c.hwnd);
@@ -2566,7 +2587,7 @@ impl WindowManager {
         for hidden in self.hidden_with_owner.values_mut() {
             hidden.retain(|h| !gone(h));
         }
-        self.owner_drawing.retain(|h| !gone(h));
+
     }
 
     /// Whether `h` may be named by the window manager's state: none (0),
@@ -2873,6 +2894,33 @@ mod tests {
         h_frame
     }
 
+    /// ADR-0191 addendum / ADR-0193 rule 4: what PM keeps for a thread
+    /// goes with it, so a later thread on its vCPU inherits nothing: a
+    /// held tracking message, its error-info blocks, the clipboard it held
+    /// open; its queue's owner-draw state goes with the queue.
+    #[test]
+    fn a_threads_end_forgets_what_pm_kept_for_it() {
+        let mut wm = WindowManager::new();
+        let msg = super::OS2Message { hwnd: 1, msg: 2, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
+        wm.track_held.insert(7, msg.clone());
+        wm.track_held.insert(8, msg);
+        wm.error_infos.insert(0x4000, 7);
+        wm.error_infos.insert(0x5000, 8);
+        (wm.clipboard_open, wm.clipboard_opener) = (true, 7);
+        wm.forget_thread(7);
+        assert!(!wm.track_held.contains_key(&7) && wm.track_held.contains_key(&8));
+        assert_eq!(wm.error_infos.len(), 1);
+        assert!(!wm.clipboard_open, "the clipboard it held open closes");
+        (wm.clipboard_open, wm.clipboard_opener) = (true, 8);
+        wm.forget_thread(7);
+        assert!(wm.clipboard_open, "another thread's stays open");
+        let hmq = wm.create_mq(437);
+        wm.tid_to_hmq.insert(9, hmq);
+        wm.owner_drawing.insert(hmq);
+        assert!(wm.destroy_mq(9, hmq));
+        assert!(!wm.owner_drawing.contains(&hmq), "owner drawing goes with the queue");
+    }
+
     #[test]
     fn moving_a_frame_leaves_its_controls_where_they_are_in_it() {
         use super::super::constants::FRAME_MIN_VISIBLE_W;
@@ -3106,7 +3154,6 @@ mod tests {
         wm.window_list.push(doomed);
         wm.frame_to_client.insert(owned, doomed);
         wm.hidden_with_owner.insert(owned, vec![doomed]);
-        wm.owner_drawing.insert(doomed);
         assert!(wm.destroy_window(doomed));
         let w = wm.get_window(owned).unwrap();
         assert_eq!((w.owner, w.modal_owner), (0, 0));
@@ -3114,7 +3161,7 @@ mod tests {
         assert!(wm.tracked_frame.is_none() && wm.dialog_drag.is_none() && wm.dialog_key_move.is_none());
         assert!(!wm.raised_frames.contains(&doomed) && !wm.lowered_frames.contains(&doomed));
         assert!(!wm.window_list.contains(&doomed) && !wm.frame_to_client.contains_key(&owned));
-        assert!(wm.hidden_with_owner[&owned].is_empty() && !wm.owner_drawing.contains(&doomed));
+        assert!(wm.hidden_with_owner[&owned].is_empty());
 
         // A child is unlinked from its parent.
         let child = wm.create_window("WC_BUTTON".into(), other, 0);

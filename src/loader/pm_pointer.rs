@@ -206,10 +206,17 @@ impl PointerManager {
         Some(h)
     }
 
+    /// Thread `tid` ended: its pointers are the process's, for any thread
+    /// to destroy (ADR-0191 addendum; they could never be destroyed).
+    pub fn forget_thread(&mut self, tid: u32) {
+        for c in self.created.values_mut().filter(|c| c.owner == tid) { c.owner = 0; }
+    }
+
     /// Destroy `hptr` for thread `tid`: only a created pointer, by its own
-    /// thread. The current pointer becomes the arrow.
+    /// thread, or by any once that thread ended. The current pointer
+    /// becomes the arrow.
     pub fn destroy(&mut self, hptr: u32, tid: u32) -> bool {
-        if self.created.get(&hptr).is_none_or(|c| c.owner != tid) { return false; }
+        if self.created.get(&hptr).is_none_or(|c| c.owner != tid && c.owner != 0) { return false; }
         self.created.remove(&hptr);
         self.infos.remove(&hptr);
         if self.current == hptr {
@@ -445,6 +452,17 @@ pub(crate) mod tests {
     const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;
     /// Guest address of resources written by the tests.
     const RES: u32 = 0x0030_0000;
+
+    /// ADR-0191 addendum: a pointer's thread ended, any thread of the
+    /// process may destroy it (it could never be destroyed).
+    #[test]
+    fn an_ended_threads_pointer_is_the_processs() {
+        let mut pm = PointerManager::default();
+        let h = pm.create(PointerShape::System(SystemPointer::Arrow), 5).expect("a pointer");
+        assert!(!pm.destroy(h, 6), "another thread's while it runs");
+        pm.forget_thread(5);
+        assert!(pm.destroy(h, 6), "the process's once it ended");
+    }
 
     fn call(l: &Loader, tid: u32, ordinal: u32, args: &[u32]) -> u32 {
         let mut vcpu = MockVcpu::new();
