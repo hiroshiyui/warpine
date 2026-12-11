@@ -7,6 +7,7 @@
 
 use std::ptr;
 use super::MutexExt;
+use super::constants::{WE_POOL_BASE, WE_POOL_END, WE_POOL_SIZE};
 
 // ── The thread-local page ─────────────────────────────────────────────────────
 
@@ -86,6 +87,8 @@ pub fn protected(offset: u32, len: usize) -> bool {
     overlaps(SYSTEM_AREA_BASE, TIB_BASE) || overlaps(PAGING_ARENA_BASE, PAGING_ARENA_END)
         || overlaps(MAGIC_API_BASE as u32, MAGIC_API_BASE as u32 + STUB_AREA_SIZE)
         || overlaps(PROCESS_TABLES, PAGING_EXTRA_END) || overlaps(PAGING_HIGH_BASE, SHARED_ARENA_BASE)
+        // A WE process's pool tables (ADR-0187).
+        || overlaps(super::constants::WE_POOL_DIRS, super::constants::WE_POOL_END)
 }
 
 // ── GuestMemory ───────────────────────────────────────────────────────────────
@@ -113,10 +116,43 @@ pub fn protected(offset: u32, len: usize) -> bool {
 pub struct GuestMemory {
     ptr:  *mut u8,
     size: usize,
+    /// A WE process's high-memory pool (ADR-0187): host memory backing
+    /// guest-physical `WE_POOL_BASE..WE_POOL_END`, mapped when the process
+    /// turns out to run a WE program (`enable_pool`); absent otherwise.
+    pool: std::sync::OnceLock<PoolRegion>,
     /// The shared-arena blocks this process may reach through a guest
     /// address (ADR-0049 addendum); `None`: no session arena, nothing to
     /// check.
     arena: std::sync::RwLock<Option<ArenaGuard>>,
+}
+
+/// The host mapping of a WE process's pool (ADR-0187).
+struct PoolRegion {
+    ptr: *mut u8,
+}
+
+/// An anonymous mapping of `size` bytes starting on a 2 MB boundary, not
+/// reserved (`MAP_NORESERVE`: pages cost memory only once touched), zero.
+/// None when the host refuses it.
+fn map_aligned(size: usize) -> Option<*mut u8> {
+    const ALIGN: usize = 2 << 20;
+    let span = size.checked_add(ALIGN)?;
+    // SAFETY: a new anonymous mapping; the result is checked.
+    let raw = unsafe {
+        libc::mmap(ptr::null_mut(), span, libc::PROT_READ | libc::PROT_WRITE,
+                   libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0)
+    };
+    if raw == libc::MAP_FAILED { return None; }
+    let start = raw as usize;
+    let head = start.next_multiple_of(ALIGN) - start;
+    let tail = span - head - size;
+    // SAFETY: both ranges lie inside the mapping just made, outside the
+    // `size` bytes kept from `start + head`; nothing refers to them.
+    unsafe {
+        if head > 0 { libc::munmap(raw, head); }
+        if tail > 0 { libc::munmap((start + head + size) as *mut libc::c_void, tail); }
+    }
+    Some((start + head) as *mut u8)
 }
 
 /// A held block of the shared arena: guest addresses `start..end`, and
@@ -245,38 +281,37 @@ impl GuestMemory {
     /// unaligned mapping is suspected in the random triple faults of PAE
     /// guests on some nested hosts (ADR-0131 addendum).
     pub fn alloc(size: usize) -> Self {
-        const ALIGN: usize = 2 << 20;
-        let span = size + ALIGN;
-        // SAFETY: a new anonymous mapping; the result is checked.
-        let raw = unsafe {
-            libc::mmap(
-                ptr::null_mut(), span,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1, 0,
-            )
-        };
-        if raw == libc::MAP_FAILED {
-            panic!(
-                "Failed to mmap {} bytes for guest memory: {}",
-                size,
-                std::io::Error::last_os_error()
-            );
-        }
-        let start = raw as usize;
-        let head = start.next_multiple_of(ALIGN) - start;
-        let tail = span - head - size;
-        // SAFETY: both ranges lie inside the mapping just made, outside the
-        // `size` bytes kept from `start + head`; nothing refers to them.
-        unsafe {
-            if head > 0 { libc::munmap(raw, head); }
-            if tail > 0 { libc::munmap((start + head + size) as *mut libc::c_void, tail); }
-        }
+        let p = map_aligned(size).unwrap_or_else(|| panic!(
+            "Failed to mmap {} bytes for guest memory: {}", size, std::io::Error::last_os_error()));
         // A new anonymous mapping is zero already: no memset, which would
         // make all of guest memory resident in every process (code review
         // 2026-12-03).
-        let p = (start + head) as *mut u8;
-        GuestMemory { ptr: p, size, arena: std::sync::RwLock::new(None) }
+        GuestMemory { ptr: p, size, pool: std::sync::OnceLock::new(), arena: std::sync::RwLock::new(None) }
+    }
+
+    /// Map the high-memory pool of a WE process (ADR-0187) and give the host
+    /// address KVM registers it at; the same address again when it is
+    /// mapped already. None when the host refuses the memory.
+    pub fn enable_pool(&self) -> Option<u64> {
+        if let Some(p) = self.pool.get() { return Some(p.ptr as u64); }
+        let ptr = map_aligned(WE_POOL_SIZE as usize)?;
+        if self.pool.set(PoolRegion { ptr }).is_err() {
+            // Another thread mapped it first: give this mapping back.
+            // SAFETY: `ptr` is the mapping just made and nothing refers to it.
+            unsafe { libc::munmap(ptr as *mut libc::c_void, WE_POOL_SIZE as usize); }
+        }
+        self.pool.get().map(|p| p.ptr as u64)
+    }
+
+    /// Whether the process has a high-memory pool (a WE program's).
+    pub fn has_pool(&self) -> bool { self.pool.get().is_some() }
+
+    /// The end of the guest memory `offset` lies in: the low memory's size,
+    /// or a WE process's pool's end (ADR-0187); None outside both.
+    pub fn region_end(&self, offset: u32) -> Option<u32> {
+        let off = offset as usize;
+        if off < self.size { return u32::try_from(self.size).ok(); }
+        (self.has_pool() && (WE_POOL_BASE..WE_POOL_END).contains(&offset)).then_some(WE_POOL_END)
     }
 
     /// Check guest addresses in the shared arena from now on (`guard`):
@@ -357,12 +392,20 @@ impl GuestMemory {
     /// or `None` if `offset..offset+len` would exceed the allocation bounds.
     pub fn ptr_at(&self, offset: u32, len: usize) -> Option<*mut u8> {
         let off = tlm_translate(offset, len) as usize;
-        if off.checked_add(len).is_none_or(|end| end > self.size) {
-            return None;
+        let end = off.checked_add(len)?;
+        if end <= self.size {
+            // SAFETY: `off + len <= self.size` was checked just above, so
+            // the pointer stays inside the mapping `self.ptr` heads.
+            return Some(unsafe { self.ptr.add(off) });
         }
-        // SAFETY: `off + len <= self.size` was checked just above, so the
-        // pointer stays inside the mapping `self.ptr` heads.
-        Some(unsafe { self.ptr.add(off) })
+        // A WE process's pool (ADR-0187): wholly inside it.
+        let pool = self.pool.get()?;
+        let at = off.checked_sub(WE_POOL_BASE as usize)?;
+        if end > WE_POOL_END as usize { return None; }
+        // SAFETY: `WE_POOL_BASE <= off` and `off + len <= WE_POOL_END` were
+        // checked just above, so the pointer stays inside the pool's
+        // mapping of `WE_POOL_SIZE` bytes that `pool.ptr` heads.
+        Some(unsafe { pool.ptr.add(at) })
     }
 
     /// Put the first `len` bytes of the file `fd` in place of the guest
@@ -481,6 +524,11 @@ impl Drop for GuestMemory {
         // SAFETY: `ptr` / `size` are the mapping `new` kept; it is unmapped
         // once, here, when nothing borrows guest memory any more.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.size); }
+        if let Some(pool) = self.pool.get() {
+            // SAFETY: the pool's mapping, `WE_POOL_SIZE` bytes, unmapped
+            // once, here, as the main mapping is.
+            unsafe { libc::munmap(pool.ptr as *mut libc::c_void, WE_POOL_SIZE as usize); }
+        }
     }
 }
 
@@ -614,6 +662,22 @@ impl super::Loader {
         Some(addr)
     }
 
+    /// [`Self::alloc_zeroed`] in a WE process's high-memory pool (ADR-0187):
+    /// its pages' states come from `DosAllocMem` alone, so the allocator's
+    /// own record of them is dropped.
+    pub fn pool_alloc_zeroed(&self, size: u32) -> Option<u32> {
+        let (addr, stale) = {
+            let mut pool = self.shared.pool_mgr.lock_or_recover();
+            let got = pool.alloc_reporting(size);
+            pool.take_pending();
+            got?
+        };
+        if stale > 0 {
+            self.guest_slice_mut(addr, stale as usize)?.fill(0);
+        }
+        Some(addr)
+    }
+
     /// Read a null-terminated string from guest memory, decoding it with the
     /// process's active codepage (`SharedState::active_codepage`).
     ///
@@ -644,9 +708,9 @@ impl super::Loader {
     /// with codepage `cp`.
     fn read_guest_text(&self, ptr: u32, cp: u32, max: usize) -> String {
         let base = ptr as usize;
-        let mem_size = self.shared.guest_mem.size();
-        if base >= mem_size { return String::new(); }
-        let max_len = max.min(mem_size - base);
+        // The end of the memory it lies in (the pool's, ADR-0187).
+        let Some(mem_end) = self.shared.guest_mem.region_end(ptr) else { return String::new() };
+        let max_len = max.min(mem_end as usize - base);
         let mut bytes = Vec::with_capacity(64);
         for i in 0..max_len {
             // A string ends where Warpine's protected memory begins: the

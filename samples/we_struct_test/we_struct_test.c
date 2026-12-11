@@ -179,9 +179,10 @@ int main(int argc, char **argv)
               && prf.cchUserName <= sizeof(user) && strstr(user, ".INI") != NULL);
     }
 
-    /* A pointer above 4 GB in an EAOP2 is refused, not cut. */
+    /* A pointer above 4 GB, past the high-memory window (ADR-0187), in an
+     * EAOP2 is refused, not cut. */
     op.fpGEA2List = NULL;
-    op.fpFEA2List = (PFEA2LIST)0x100000000UL;
+    op.fpFEA2List = (PFEA2LIST)0x200000000UL;
     n = DosCreateDir("C:\\WESTRUCT.HI", &op);
     check("an EAOP2 pointer above 4 GB is refused", n == ERROR_INVALID_PARAMETER);
 

@@ -265,7 +265,7 @@ impl super::Loader {
         let mut at = ptr as usize;
         while out.len() <= max {
             let chunk = (PAGE - at % PAGE).min(max + 1 - out.len());
-            let avail = self.shared.guest_mem.size().saturating_sub(at);
+            let avail = self.shared.guest_mem.region_end(at as u32).map_or(0, |end| (end as usize).saturating_sub(at));
             if avail == 0 { return None; }
             let bytes = self.guest_read_bytes(at as u32, chunk.min(avail))?;
             if let Some(n) = bytes.iter().position(|&b| b == 0) {

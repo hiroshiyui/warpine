@@ -628,6 +628,11 @@ pub struct SharedState {
     /// The program is a WE (Warpine Executable) one, run in long mode
     /// (ADR-0180); set before its first thread runs.
     pub we_program: AtomicBool,
+    /// A WE process's high-memory pool is mapped (ADR-0187,
+    /// `enable_we_pool`): pointers above 4 GB in its window are reached.
+    pub we_pool: AtomicBool,
+    /// `DosAllocMem(OBJ_ANY)`'s allocator in a WE process's pool (ADR-0187).
+    pub pool_mgr: Mutex<MemoryManager>,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
     /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
@@ -827,6 +832,8 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
+            we_pool: AtomicBool::new(false),
+            pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),
@@ -977,6 +984,8 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
+            we_pool: AtomicBool::new(false),
+            pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),

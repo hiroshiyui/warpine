@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Memory above 4 GB for WE programs** (ADR-0187): `DosAllocMem` with `OBJ_ANY` gives a WE program memory at 4 GB and up (a 2 GB pool of its own, KVM's second memory slot, mapped only through that window), which every call it may make takes: pointers there are translated at the call boundary, structures' and tables' too, and what a call writes in a pointer's place comes back as a window address. Guard pages, `DosQueryMem`, `DosSetMem` and `DosFreeMem` work there. `we_hello high`.
 - **C++ for WE programs** (ADR-0109 addendum): the SDK's C++ runtime built as x86-64 code (`make -C sdk we`: `$(OS2_WE_LIBCXX)`, `$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS)`), with exceptions, RTTI, `new` / `delete` and static construction; exceptions unwind through the program's unwind object, leave OS/2 handlers' 64-bit records, and may be thrown out of an OS/2 handler for a trap. `samples/cxx_test` builds as `cxx_test_we.exe` too (`make we`).
 - **A WE program's unwind tables in an object of their own** (ADR-0179 addendum): `lx-link --we` writes `.eh_frame` as object 4, read-only and not executable, named by the extension's `unwind_object`; Warpine refuses a writable or executable one.
 - **`DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST`**: each entry with the EAs a `GEA2LIST` asks for (`ERROR_EAS_DIDNT_FIT` when the first entry's do not fit); the level was refused. WE programs pass their 64-bit `EAOP2` there (ADR-0180 addendum, part 16).

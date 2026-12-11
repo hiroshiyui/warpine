@@ -11,6 +11,23 @@ pub const XCPT_RET_TRAP: u32 = 0x010003FD;
 pub const DYNAMIC_ALLOC_BASE: u32 = 0x02000000; // 32MB
 /// Size of the guest's memory (guest physical = linear; no paging).
 pub const GUEST_MEM_SIZE: u32 = 0x1000_0000; // 256 MB
+/// WE programs' high memory (ADR-0187): a pool of guest-physical memory of
+/// a WE process alone, its second memory slot, placed at 1 GB, past the
+/// 256 MB the 32-bit layout uses; WE's page tables map it at
+/// `WE_HIGH_BASE` (4 GB) and up, never at its own addresses.
+pub const WE_POOL_BASE: u32 = 0x4000_0000;
+pub const WE_POOL_SIZE: u32 = 0x8000_0000; // 2 GB
+pub const WE_POOL_END: u32 = WE_POOL_BASE + WE_POOL_SIZE;
+/// The pool's page tables, at its top (supervisor-only, protected): one
+/// 4 KB table for each 2 MB of the pool, and before them the two page
+/// directories the window's PDPT entries lead to.
+pub const WE_POOL_TABLES: u32 = WE_POOL_END - WE_POOL_SIZE / 512;
+pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - 2 * 0x1000;
+/// The pool's allocatable part: below its directories.
+pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
+/// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`
+/// is the pool's byte `n` (ADR-0187).
+pub const WE_HIGH_BASE: u64 = 0x1_0000_0000;
 /// The shared arena: the top of every Warpine process's guest memory, the
 /// same host memory in all processes of a session (`shared_arena.rs`,
 /// ADR-0049). Private allocations stay below it.

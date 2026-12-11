@@ -22,6 +22,8 @@
  *   - messages: DosInsertMessage and DosGetMessage (its bound we_hello.msg)
  *     with tables of strings;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
+ * Run with "high", it allocates memory above 4 GB (OBJ_ANY, ADR-0187) and
+ * passes it to calls.
  * Run with "deep" (as we_deep.exe, linked with --stack 1M --stack-commit
  * 64K), it checks its stack's size, its committed top and deep recursion.
  * Run with "startapp" (by we_exec_lx.exe through WinStartApp), it writes
@@ -161,6 +163,52 @@ static int deep(int depth)
     return deep(depth - 1) + frame[sizeof frame - 1] - (char)depth;
 }
 
+/* Run with "high" (ADR-0187): DosAllocMem(OBJ_ANY) gives memory above 4 GB,
+ * which the program uses and passes to calls (a file name, a buffer
+ * written and read back, DosQueryMem, a guard page there); low memory
+ * stays below 4 GB. */
+static ULONG high_guard_seen;
+
+static ULONG APIENTRY high_guard(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
+{
+    (void)reg; (void)c; (void)d;
+    if (r->ExceptionNum == XCPT_GUARD_PAGE_VIOLATION && r->ExceptionInfo[1] >= 0x100000000UL) high_guard_seen++;
+    return XCPT_CONTINUE_SEARCH;
+}
+
+static int run_high(void)
+{
+    PVOID high = 0, low = 0;
+    ULONG cb = 0x3000, flags = 0, n = 0, action = 0;
+    HFILE hf;
+    EXCEPTIONREGISTRATIONRECORD rec = { 0, high_guard };
+    check("DosAllocMem(OBJ_ANY) above 4 GB",
+          DosAllocMem(&high, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+          && (ULONG_PTR)high >= 0x100000000UL);
+    check("DosAllocMem without OBJ_ANY below 4 GB",
+          DosAllocMem(&low, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (ULONG_PTR)low < 0x100000000UL);
+    char *h = (char *)high;
+    memset(h, 'h', 0x10000);
+    check("high memory is the program's", h[0] == 'h' && h[0xFFFF] == 'h');
+    strcpy(h, "C:\\WEHIGH.TXT");
+    strcpy(h + 0x100, "written from above 4 GB");
+    check("DosOpen of a name above 4 GB", DosOpen(h, &hf, &action, 0, FILE_NORMAL,
+          OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR);
+    check("DosWrite from above 4 GB", DosWrite(hf, h + 0x100, 23, &n) == NO_ERROR && n == 23);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    check("DosRead into above 4 GB", DosRead(hf, h + 0x200, 23, &n) == NO_ERROR && n == 23 && memcmp(h + 0x200, h + 0x100, 23) == 0);
+    DosClose(hf);
+    DosDelete(h);
+    check("DosQueryMem above 4 GB", DosQueryMem(h + 0x1000, &cb, &flags) == NO_ERROR && (flags & PAG_COMMIT) && cb == 0x3000);
+    DosSetExceptionHandler(&rec);
+    check("DosSetMem makes a guard page above 4 GB", DosSetMem(h + 0x4000, 0x1000, PAG_READ | PAG_WRITE | PAG_GUARD) == NO_ERROR);
+    h[0x4000] = 'g';
+    check("a guard page above 4 GB reaches the handler", high_guard_seen == 1 && h[0x4000] == 'g');
+    DosUnsetExceptionHandler(&rec);
+    check("DosFreeMem above 4 GB", DosFreeMem(high) == NO_ERROR && DosFreeMem(low) == NO_ERROR);
+    return 0;
+}
+
 /* Run with "deep" (we_deep.exe, linked with --stack 1M --stack-commit 64K;
  * ADR-0180 addendum part 14): the TIB gives a 1 MB stack, the top 64 KB
  * committed at the start, and 256 KB of recursion grows into the rest. */
@@ -183,6 +231,7 @@ static int run_deep(void)
 int main(int argc, char **argv)
 {
     if (argc >= 2 && same(argv[1], "deep")) return run_deep();
+    if (argc >= 2 && same(argv[1], "high")) return run_high();
     if (argc >= 2 && same(argv[1], "child")) return run_child();
     if (argc >= 2 && same(argv[1], "startapp")) return run_startapp();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");

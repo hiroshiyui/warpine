@@ -51,8 +51,12 @@ impl KvmVmBackend {
 
 impl VmBackend for KvmVmBackend {
     fn register_guest_memory(&self, guest_phys: u64, size: u64, host_ptr: u64) -> Result<(), String> {
+        self.register_guest_memory_slot(0, guest_phys, size, host_ptr)
+    }
+
+    fn register_guest_memory_slot(&self, slot: u32, guest_phys: u64, size: u64, host_ptr: u64) -> Result<(), String> {
         let region = kvm_userspace_memory_region {
-            slot:             0,
+            slot,
             guest_phys_addr:  guest_phys,
             memory_size:      size,
             userspace_addr:   host_ptr,

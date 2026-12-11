@@ -610,10 +610,15 @@ impl super::Loader {
             || flag & PAG_GUARD != 0 && flag & PAG_COMMIT == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        // Committed memory is zero (a reused block is cleared).
-        let Some(addr) = self.alloc_zeroed(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
+        // Committed memory is zero (a reused block is cleared). OBJ_ANY in a
+        // WE process: its high-memory pool (ADR-0187), whose address the
+        // WE call returns as the window's, above 4 GB.
+        let from_pool = flag & OBJ_ANY != 0 && self.shared.we_pool.load(std::sync::atomic::Ordering::Acquire);
+        let Some(addr) = (if from_pool { self.pool_alloc_zeroed(cb) } else { self.alloc_zeroed(cb) }) else {
+            return ERROR_NOT_ENOUGH_MEMORY;
+        };
         if self.guest_write::<u32>(ppb, addr).is_none() {
-            self.shared.mem_mgr.lock_or_recover().free(addr);
+            if from_pool { self.shared.pool_mgr.lock_or_recover().free(addr); } else { self.shared.mem_mgr.lock_or_recover().free(addr); }
             return ERROR_INVALID_PARAMETER;
         }
         let size = cb.div_ceil(PAGE_SIZE) * PAGE_SIZE;
@@ -790,9 +795,9 @@ impl super::Loader {
         const PAG_PRESENT: u32 = 0x0001;
         const PAG_SWAPPABLE: u32 = 0x0020;
         const PAG_NPOUT: u32 = 0x0000;
-        if pmem >= GUEST_MEM_SIZE { return ERROR_INVALID_ADDRESS; }
+        let Some(end) = self.shared.guest_mem.region_end(pmem) else { return ERROR_INVALID_ADDRESS };
         let Some(cb) = self.guest_read::<u32>(psize).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
-        let cb = cb.min(GUEST_MEM_SIZE - (pmem & !(PAGE_SIZE - 1)));
+        let cb = cb.min(end - (pmem & !(PAGE_SIZE - 1)));
         let tracked = self.shared.vmem.lock_or_recover().query(pmem, cb);
         let (size, flags) = tracked.unwrap_or_else(|| self.query_untracked(pmem, cb));
         let state = if flags & PAG_COMMIT != 0 { PAG_PRESENT | PAG_SWAPPABLE } else { PAG_NPOUT };

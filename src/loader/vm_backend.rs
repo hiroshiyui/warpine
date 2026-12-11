@@ -236,6 +236,10 @@ pub trait VmBackend: Send + Sync {
     /// Called exactly once during loader initialisation after `mmap`.
     fn register_guest_memory(&self, guest_phys: u64, size: u64, host_ptr: u64) -> Result<(), String>;
 
+    /// Register more guest memory as memory slot `slot` (1 and up): a WE
+    /// process's high-memory pool (ADR-0187).
+    fn register_guest_memory_slot(&self, slot: u32, guest_phys: u64, size: u64, host_ptr: u64) -> Result<(), String>;
+
     /// Create a new virtual CPU with the given numeric ID.
     ///
     /// `id` must be unique within the VM for the lifetime of the vCPU.
@@ -336,6 +340,7 @@ pub mod mock {
     impl VmBackend for MockVmBackend {
         /// No-op: mock tests use `GuestMemory` directly; no hypervisor registration needed.
         fn register_guest_memory(&self, _: u64, _: u64, _: u64) -> Result<(), String> { Ok(()) }
+        fn register_guest_memory_slot(&self, _: u32, _: u64, _: u64, _: u64) -> Result<(), String> { Ok(()) }
         fn create_vcpu(&self, _id: u64) -> Result<Box<dyn VcpuBackend>, String> {
             Ok(Box::new(MockVcpu::new()))
         }

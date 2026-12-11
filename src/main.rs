@@ -1229,6 +1229,10 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     // A WE program runs in long mode (ADR-0180), a console program for now.
     let we = lx_file.we.is_some();
     shared.we_program.store(we, std::sync::atomic::Ordering::Relaxed);
+    // Its high-memory pool (ADR-0187): `DosAllocMem(OBJ_ANY)` above 4 GB.
+    if we && !loader.enable_we_pool() {
+        log::warn!("no high memory for this WE program: DosAllocMem(OBJ_ANY) allocates below 4 GB");
+    }
     let is_pm = !we && loader.is_pm_app(&lx_file);
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 

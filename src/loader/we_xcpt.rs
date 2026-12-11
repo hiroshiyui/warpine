@@ -188,7 +188,7 @@ impl super::Loader {
 
     /// A record's address as Warpine reaches it: below 4 GB, 16 bytes there.
     fn we_record(&self, rec: u64) -> Option<u32> {
-        let at = u32::try_from(rec).ok()?;
+        let at = self.we_lower(rec)?;
         self.guest_read_bytes(at, XREG_SIZE as usize).map(|_| at)
     }
 
@@ -254,7 +254,7 @@ impl super::Loader {
         let bottom = self.we_chain_head_at(vcpu_id)
             .and_then(|at| self.guest_read::<u64>(at + super::we_exec::we_tib::PSTACK - super::we_exec::we_tib::PEXCHAIN));
         if bottom.is_some_and(|b| b != 0 && ret_slot < b) { return false; }
-        let (Ok(report_at), Ok(context_at)) = (u32::try_from(recs), u32::try_from(recs + u64::from(report::SIZE))) else { return false };
+        let (Some(report_at), Some(context_at)) = (self.we_lower(recs), self.we_lower(recs + u64::from(report::SIZE))) else { return false };
         let flags = flags | if nested.is_some() { EH_NESTED_CALL } else { 0 };
         if !self.we_write_report(report_at, num, flags, nested.map_or(0, u64::from), address, params)
             || !self.we_write_context(context_at, &ctx) {
@@ -305,7 +305,7 @@ impl super::Loader {
         let Some(at) = self.we_record(d.record) else { return false };
         let Some(handler) = self.guest_read::<u64>(at + XREG_HANDLER as u32) else { return false };
         if handler == 0 || u32::try_from(handler).is_err() { return false; }
-        let Ok(slot) = u32::try_from(d.ret_slot) else { return false };
+        let Some(slot) = self.we_lower(d.ret_slot) else { return false };
         if self.guest_write::<u64>(slot, u64::from(XCPT_RET_TRAP)).is_none() { return false; }
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let flags = match d.kind { Kind::Unwind { .. } => EH_UNWINDING, Kind::Exception => 0 };
@@ -411,7 +411,7 @@ impl super::Loader {
     /// its stack past the return address, RAX `rax`.
     fn we_caller_context(&self, vcpu: &dyn VcpuBackend, rax: u64) -> Option<Ctx> {
         let (regs, upper, sregs) = (vcpu.get_regs().ok()?, vcpu.get_upper_regs().ok()?, vcpu.get_sregs().ok()?);
-        let ret = self.guest_read::<u64>(u32::try_from(regs.rsp).ok()?)?;
+        let ret = self.guest_read::<u64>(self.we_lower(regs.rsp)?)?;
         let mut ctx = Ctx::of(&regs, &upper, &sregs);
         ctx.rip = ret;
         ctx.gpr[Ctx::RSP] = regs.rsp + 8;
@@ -425,7 +425,7 @@ impl super::Loader {
     /// handled it (the program ends as a trap); `Some(rc)`: the call
     /// returns `rc` now (a report that cannot be read).
     pub(crate) fn we_raise_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, p_report: u64) -> Option<Option<u32>> {
-        let Ok(at) = u32::try_from(p_report) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
+        let Some(at) = self.we_lower(p_report) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
         let Some(b) = self.guest_read_bytes(at, report::SIZE as usize) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
         let u32_at = |o: u32| u32::from_le_bytes(b[o as usize..o as usize + 4].try_into().expect("4 bytes"));
         let u64_at = |o: u32| u64::from_le_bytes(b[o as usize..o as usize + 8].try_into().expect("8 bytes"));
@@ -458,7 +458,7 @@ impl super::Loader {
             if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
             return if self.we_resume_context(vcpu, &ctx, &[]) { None } else { Some(ERROR_INVALID_PARAMETER) };
         }
-        let (num, params) = match u32::try_from(p_report).ok().filter(|_| p_report != 0)
+        let (num, params) = match self.we_lower(p_report).filter(|_| p_report != 0)
             .and_then(|at| self.guest_read::<u32>(at + report::NUM)) {
             Some(num) => (num, Vec::new()),
             None => (XCPT_UNWIND, Vec::new()),
@@ -500,7 +500,7 @@ impl super::Loader {
             WeFault::StackExhausted => (XCPT_UNABLE_TO_GROW_STACK, Vec::new()),
             WeFault::Settled | WeFault::Other => {
                 let privileged = vector == GP && error == 0 && cs & 3 == 3
-                    && u32::try_from(rip).ok()
+                    && self.we_lower(rip)
                         .and_then(|at| self.guest_read_bytes(at, PRIVILEGED_SCAN_LEN).or_else(|| self.guest_read_bytes(at, 1)))
                         .is_some_and(|code| super::ring::is_privileged_instruction_64(&code));
                 let num = if privileged { XCPT_PRIVILEGED_INSTRUCTION } else { super::seh::xcpt_code_for_vector(vector, error) };

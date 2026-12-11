@@ -1839,6 +1839,15 @@ impl super::Loader {
         if super::shared_arena::in_arena(pb) && let Some(r) = self.arena_free(pb) {
             return r;
         }
+        // A block of a WE process's high-memory pool (ADR-0187).
+        if (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&pb) && self.shared.we_pool.load(Ordering::Acquire) {
+            if self.shared.pool_mgr.lock_or_recover().block_size(pb).is_none() { return ERROR_INVALID_ADDRESS; }
+            self.free_page_states(pb);
+            let mut pool = self.shared.pool_mgr.lock_or_recover();
+            let freed = pool.free_block(pb);
+            pool.take_pending();
+            return if freed.is_some() { NO_ERROR } else { ERROR_INVALID_ADDRESS };
+        }
         if self.shared.mem_mgr.lock_or_recover().block_size(pb).is_none() { return ERROR_INVALID_ADDRESS; }
         // A getaddrinfo chain the program frees itself is no chain any more:
         // a later freeaddrinfo of the address must not free what Warpine

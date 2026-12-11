@@ -3203,6 +3203,11 @@ fn test_we_hello_from_gcc_and_clang() {
         let deep = dir.path().join("we_deep.exe");
         let (out, _) = run_sample_args(deep.to_str().unwrap(), &["deep"], 15, &[]);
         assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
+        // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
+        // passed to calls, a guard page there.
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 10, "{compiler} high:\n{out}");
+        assert_eq!(code, 0, "{compiler} high:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.
         let drive_c = dir.path().join("home/warpine/drive_c");
@@ -3237,7 +3242,7 @@ ULONG WinInitialize(ULONG options);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
-    say(DosWrite(1, (const void *)0x100000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
+    say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
     say(WinInitialize(0) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;

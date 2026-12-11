@@ -115,8 +115,10 @@ impl super::SharedState {
 }
 
 impl super::Loader {
-    fn guest_mem_limit(&self) -> u32 {
-        u32::try_from(self.shared.guest_mem.size()).unwrap_or(u32::MAX)
+    /// The end of the guest memory a pool at `base` lies in (a WE
+    /// process's high-memory pool's too, ADR-0187).
+    fn guest_mem_limit(&self, base: u32) -> u32 {
+        self.shared.guest_mem.region_end(base).unwrap_or_else(|| u32::try_from(self.shared.guest_mem.size()).unwrap_or(u32::MAX))
     }
 
     /// Run `f` on the table that keeps the pool at `base`: the session's
@@ -138,7 +140,7 @@ impl super::Loader {
 
     /// DosSubSetMem (ordinal 344).
     pub fn dos_sub_set_mem(&self, base: u32, flags: u32, size: u32) -> u32 {
-        let limit = self.guest_mem_limit();
+        let limit = self.guest_mem_limit(base);
         let rc = self.with_pools(base, |t, me, usable| {
             // A new or grown shared pool must lie in one block this process holds.
             let rounded = size & !(DOSSUB_GRANULE - 1);

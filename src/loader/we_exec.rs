@@ -278,8 +278,9 @@ fn struct_args(module: &str, name: &str) -> &'static [StructArg] {
 }
 
 /// `n` structures of `layout` at `at` (64-bit) as the 32-bit layout's
-/// bytes; `None` for one that cannot be read or a pointer above 4 GB.
-fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, layout: &Layout, at: u32, n: u32) -> Option<Vec<u8>> {
+/// bytes, each pointer as `lower` gives it (ADR-0187); `None` for one that
+/// cannot be read or a pointer `lower` refuses.
+fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> Option<u32>, layout: &Layout, at: u32, n: u32) -> Option<Vec<u8>> {
     let all = read(at, (layout.size64 as usize).checked_mul(n as usize)?)?;
     let mut out = vec![0u8; layout.size32 as usize * n as usize];
     for (from, to) in all.chunks_exact(layout.size64 as usize).zip(out.chunks_exact_mut(layout.size32 as usize)) {
@@ -287,7 +288,7 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, layout: &Layout, at: u32
             match *m {
                 Member::Pointer { at64, at32 } => {
                     let p = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
-                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&u32::try_from(p).ok()?.to_le_bytes());
+                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&(if p == 0 { 0 } else { lower(p)? }).to_le_bytes());
                 }
                 Member::Bytes { at64, at32, len } => {
                     to[at32 as usize..(at32 + len) as usize].copy_from_slice(&from[at64 as usize..(at64 + len) as usize]);
@@ -315,11 +316,13 @@ fn widen_back(layout: &Layout, wide: &mut [u8], narrow32: &[u8]) {
 }
 
 /// The calls whose 8-byte places (`pointer_outs`) are read as well as
-/// written, by argument mask: UCONV's conversions take the buffers' places
-/// and the counts left in and give them back moved on. Their upper halves
-/// must be 0 (WE's memory and counts lie below 4 GB); the other calls'
-/// places are only written, so whatever they held is cleared.
-const INOUT_PLACES: &[(&str, u16)] = &[("UniUconvToUcs", 0b11_1110), ("UniUconvFromUcs", 0b11_1110)];
+/// written, by argument mask, and which of them hold pointers: UCONV's
+/// conversions take the buffers' places (pointers, arguments 1 and 3) and
+/// the counts left (2, 4, 5) in and give them back moved on. A pointer
+/// there is lowered as an argument is (ADR-0187) and raised after the
+/// call; a count's upper half must be 0. The other calls' places are only
+/// written, so whatever they held is cleared.
+const INOUT_PLACES: &[(&str, u16, u16)] = &[("UniUconvToUcs", 0b11_1110, 0b1010), ("UniUconvFromUcs", 0b11_1110, 0b1010)];
 
 /// A WE exception's frame (`FRAME_WORDS`), as the crash report shows it:
 /// the vector, error code, RIP, CS and RFLAGS (below 4 GB, so 32-bit).
@@ -385,7 +388,9 @@ const MAX_TABLE_ENTRIES: u32 = 9;
 /// Why a WE call's arguments were refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArgError {
-    /// Argument `n` is a pointer at or above 4 GB (ADR-0180 point 3).
+    /// Argument `n` is a pointer Warpine does not reach: at or above 4 GB
+    /// outside the high-memory window, or at the pool's own addresses
+    /// (ADR-0180 point 3, ADR-0187).
     PointerAbove4Gb(usize),
     /// Argument `n` points to data whose 64-bit layout is not defined yet:
     /// only NULL is taken.
@@ -397,23 +402,25 @@ pub enum ArgError {
 /// The 32-bit argument array the registry's handlers take, from a WE
 /// call's System V arguments: `registers` (RDI … R9), then `stack(i)` for
 /// argument `REGISTER_ARGS + i`. Pointers (`pointers`, bit per argument)
-/// must lie below 4 GB, those of `null_only` be NULL; the other values keep
-/// their low 32 bits.
+/// become the guest addresses `lower` gives (below 4 GB as they are, the
+/// high-memory window's in the pool, ADR-0187; refused otherwise), those of
+/// `null_only` must be NULL; the other values keep their low 32 bits.
 pub fn we_args(argc: usize, pointers: u16, null_only: u16, registers: [u64; REGISTER_ARGS],
-               stack: impl Fn(usize) -> Option<u64>) -> Result<[u32; MAX_ARGS], ArgError> {
+               stack: impl Fn(usize) -> Option<u64>, lower: &dyn Fn(u64) -> Option<u32>) -> Result<[u32; MAX_ARGS], ArgError> {
     let mut args = [0u32; MAX_ARGS];
     for (i, slot) in args.iter_mut().enumerate().take(argc.min(MAX_ARGS)) {
         let value = match registers.get(i) {
             Some(&v) => v,
             None => stack(i - REGISTER_ARGS).ok_or(ArgError::StackUnreadable(i))?,
         };
-        if pointers & (1 << i) != 0 && value > u64::from(u32::MAX) {
-            return Err(ArgError::PointerAbove4Gb(i));
-        }
         if null_only & (1 << i) != 0 && value != 0 {
             return Err(ArgError::LayoutNotYet(i));
         }
-        *slot = value as u32;
+        *slot = if pointers & (1 << i) != 0 && value != 0 {
+            lower(value).ok_or(ArgError::PointerAbove4Gb(i))?
+        } else {
+            value as u32
+        };
     }
     Ok(args)
 }
@@ -449,6 +456,35 @@ pub(crate) fn is_canonical(addr: u64) -> bool {
 
 impl super::Loader {
     /// Whether this process runs a WE program (ADR-0180).
+    /// A WE program's address as the guest address Warpine reaches it at
+    /// (ADR-0187): one below 4 GB as it is, but not the pool's own
+    /// addresses, which the program has no mapping of; one in the
+    /// high-memory window (`WE_HIGH_BASE` and up, the pool's allocatable
+    /// part) the pool's; None for any other.
+    pub(crate) fn we_lower(&self, va: u64) -> Option<u32> {
+        if let Ok(low) = u32::try_from(va) {
+            return (!self.in_pool_own(low)).then_some(low);
+        }
+        if !self.shared.we_pool.load(Ordering::Acquire) { return None; }
+        let gpa = va.checked_sub(WE_HIGH_BASE)?.checked_add(u64::from(WE_POOL_BASE))?;
+        u32::try_from(gpa).ok().filter(|&g| g < WE_POOL_ALLOC_END)
+    }
+
+    /// The other way: a pool address as the window's, any other as it is.
+    pub(crate) fn we_raise(&self, gpa: u32) -> u64 {
+        if self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&gpa) {
+            WE_HIGH_BASE + u64::from(gpa - WE_POOL_BASE)
+        } else {
+            u64::from(gpa)
+        }
+    }
+
+    /// Whether `addr` is one of the pool's own addresses in a process that
+    /// has the pool: never an address a WE program gives.
+    fn in_pool_own(&self, addr: u32) -> bool {
+        self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_END).contains(&addr)
+    }
+
     pub(crate) fn is_we(&self) -> bool {
         self.shared.we_program.load(Ordering::Relaxed)
     }
@@ -565,7 +601,7 @@ impl super::Loader {
     /// CPU left on the thread's ring-0 stack (`FRAME_WORDS`); None when it
     /// cannot be read.
     pub(crate) fn we_exception_frame(&self, vcpu: &dyn VcpuBackend) -> Option<[u64; FRAME_WORDS]> {
-        let rsp = u32::try_from(vcpu.get_regs().ok()?.rsp).ok()?;
+        let rsp = self.we_lower(vcpu.get_regs().ok()?.rsp)?;
         let offset = rsp.checked_sub(RING0_WINDOW).filter(|&o| o as usize + 8 * FRAME_WORDS <= PAGE_SIZE as usize)?;
         let ring0_page = super::paging::ring0_page_of_tlm(super::guest_mem::thread_tlm_backing())?;
         let mut frame = [0u64; FRAME_WORDS];
@@ -586,12 +622,12 @@ impl super::Loader {
         let [vector, error_code, ..] = frame;
         if vector != u64::from(PAGE_FAULT_VECTOR) { return WeFault::Other; }
         let Ok(sregs) = vcpu.get_sregs() else { return WeFault::Other };
-        let Ok(addr) = u32::try_from(sregs.cr2) else { return WeFault::Other };
+        let Some(addr) = self.we_lower(sregs.cr2) else { return WeFault::Other };
         let error = error_code as u32;
         let (write, fetch) = (error & PF_ERROR_WRITE != 0, error & PF_ERROR_FETCH != 0);
         match self.page_fault_kind(addr, write, fetch) {
             Some(super::vmem::FaultKind::Retry) => WeFault::Settled,
-            Some(super::vmem::FaultKind::Guard) => WeFault::Guard { write, addr: u64::from(addr) },
+            Some(super::vmem::FaultKind::Guard) => WeFault::Guard { write, addr: sregs.cr2 },
             Some(super::vmem::FaultKind::StackExhausted) => WeFault::StackExhausted,
             None if error & PF_ERROR_PRESENT == 0 && self.allocated_and_present(addr) => WeFault::Settled,
             _ => WeFault::Other,
@@ -676,9 +712,9 @@ impl super::Loader {
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call) {
             let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-            let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
+            let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
                 .and_then(|at| self.guest_read::<u64>(at));
-            let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
+            let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
                 Ok(mut args) => {
                     // A `size_t` above 4 GB is no smaller length: it saturates
                     // (code review 2026-12-10), so the call moves what it can.
@@ -736,7 +772,7 @@ impl super::Loader {
             None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None if exit_list => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                match we_args(2, 0b10, 0, registers, |_| None) {
+                match we_args(2, 0b10, 0, registers, |_| None, &|v| self.we_lower(v)) {
                     Ok(a) => self.dos_exit_list(vcpu_id, a[0], a[1]),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE DosExitList: {e:?}");
@@ -748,7 +784,7 @@ impl super::Loader {
                 const CREATE_THREAD_ARGS: usize = 5;
                 const CREATE_THREAD_POINTERS: u16 = 0b00011; // the TID's place, the function
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None) {
+                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None, &|v| self.we_lower(v)) {
                     // The parameter whole: a pointer or value of 64 bits.
                     Ok(a) => ApiResult::Normal(self.create_thread(vcpu_id, a[0], a[1], registers[2], a[3], a[4])),
                     Err(e) => {
@@ -760,9 +796,9 @@ impl super::Loader {
             _ if table_call.is_some() => {
                 let (entry, call) = table_call.expect("a table call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
                     .and_then(|at| self.guest_read::<u64>(at));
-                match we_args(usize::from(call.args), call.pointers, 0, registers, stack) {
+                match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
                     Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
@@ -777,23 +813,34 @@ impl super::Loader {
             }
             Some((entry, call)) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| u32::try_from(at).ok())
+                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
                     .and_then(|at| self.guest_read::<u64>(at));
                 let argc = usize::from(call.args);
                 // Structures converted (`STRUCT_CALLS`): pointers checked
                 // whole, no longer NULL only.
                 let structs = struct_args(entry.module, entry.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                match we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack) {
+                match we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &|v| self.we_lower(v)) {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
                         // A place the call reads as well (`INOUT_PLACES`)
                         // holding a value above 32 bits is refused, not cut
                         // to its low half (ADR-0180 addendum, robustness
                         // part 4).
-                        let inout = INOUT_PLACES.iter().find(|(n, _)| *n == entry.name).map_or(0, |&(_, m)| m);
+                        // A pointer in it is lowered as an argument is
+                        // (ADR-0187) and raised again after the call; a
+                        // count must fit in 32 bits.
+                        let (inout, inout_pointers) = INOUT_PLACES.iter().find(|(n, _, _)| *n == entry.name)
+                            .map_or((0, 0), |&(_, m, p)| (m, p));
                         for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
-                            if inout & (1 << i) != 0 && place != 0 && self.guest_read::<u32>(place.wrapping_add(4)) != Some(0) {
+                            if inout & (1 << i) == 0 || place == 0 { continue; }
+                            let lowered = match self.guest_read::<u64>(place) {
+                                Some(0) => Some(0),
+                                Some(v) if inout_pointers & (1 << i) != 0 => self.we_lower(v),
+                                Some(v) => u32::try_from(v).ok(),
+                                None => None,
+                            };
+                            if lowered.is_none_or(|v| self.guest_write::<u64>(place, u64::from(v)).is_none()) {
                                 return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
                             }
                         }
@@ -804,11 +851,21 @@ impl super::Loader {
                                 return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
                             }
                         }
-                        if structs.is_empty() {
+                        let result = if structs.is_empty() {
                             (entry.handler)(self, vcpu, vcpu_id, args)
                         } else {
                             self.we_struct_call(vcpu, vcpu_id, entry, structs, args)
+                        };
+                        // What the call wrote in a pointer's place: an
+                        // address in the pool is the window's (ADR-0187).
+                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
+                            let raised = (call.pointer_outs | inout_pointers) & !(inout & !inout_pointers);
+                            if raised & (1 << i) != 0 && place != 0
+                                && let Some(v) = self.guest_read::<u32>(place) {
+                                let _ = self.guest_write::<u64>(place, self.we_raise(v));
+                            }
                         }
+                        result
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
@@ -835,8 +892,8 @@ impl super::Loader {
         let mut entries = Vec::with_capacity(count as usize);
         for i in 0..count {
             let Some(at) = table.checked_add(8 * i) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
-            match self.guest_read::<u64>(at).map(u32::try_from) {
-                Some(Ok(p)) => entries.push(p),
+            match self.guest_read::<u64>(at).map(|p| if p == 0 { Some(0) } else { self.we_lower(p) }) {
+                Some(Some(p)) => entries.push(p),
                 _ => return ApiResult::Normal(ERROR_INVALID_PARAMETER),
             }
         }
@@ -875,7 +932,7 @@ impl super::Loader {
             // refused.
             if n == 0 { continue; }
             if n > MAX_STRUCTS { free(&copies); return ApiResult::Normal(ERROR_INVALID_PARAMETER); }
-            let Some(bytes) = narrow(&read, s.layout, at, n) else {
+            let Some(bytes) = narrow(&read, &|p| self.we_lower(p), s.layout, at, n) else {
                 free(&copies);
                 return ApiResult::Normal(ERROR_INVALID_PARAMETER);
             };
@@ -905,7 +962,7 @@ impl super::Loader {
     /// A WE call's return with RAX `rax`, past its 8-byte return address.
     fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
         let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
-        let Some(ret) = u32::try_from(regs.rsp).ok().and_then(|at| self.guest_read::<u64>(at)) else {
+        let Some(ret) = self.we_lower(regs.rsp).and_then(|at| self.guest_read::<u64>(at)) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
             self.end_process(TC_TRAP);
             return WeCallEnd::End(ThreadEnd::Process);
@@ -962,11 +1019,15 @@ mod tests {
         assert!(is_canonical(0x7FFF_FFFF_FFFF) && is_canonical(0xFFFF_8000_0000_0000) && !is_canonical(0x8000_0000_0000_0000));
     }
 
+    /// Lowering without a pool: below 4 GB as it is (`Loader::we_lower` in
+    /// a process without high memory).
+    fn low(v: u64) -> Option<u32> { u32::try_from(v).ok() }
+
     #[test]
     fn arguments_come_from_registers_then_the_stack() {
         let regs = [0xDEAD_0000_0000_0001, 0x0000_0000_0040_1000, 3, 4, 5, 6];
         let stack = |i: usize| Some(100 + i as u64);
-        let a = we_args(8, 0b10, 0, regs, stack).expect("valid");
+        let a = we_args(8, 0b10, 0, regs, stack, &low).expect("valid");
         assert_eq!(&a[..8], &[1, 0x0040_1000, 3, 4, 5, 6, 100, 101]);
         assert_eq!(a[8..], [0, 0], "past argc: zero");
     }
@@ -976,18 +1037,49 @@ mod tests {
     #[test]
     fn pointers_above_4_gb_are_refused() {
         let regs = [1 << 32, 0, 0, 0, 0, 0];
-        assert_eq!(we_args(2, 0b01, 0, regs, |_| None), Err(ArgError::PointerAbove4Gb(0)));
-        assert_eq!(we_args(2, 0b10, 0, regs, |_| None).expect("a value")[0], 0);
-        assert_eq!(we_args(7, 0b100_0000, 0, [0; 6], |_| Some(u64::from(u32::MAX) + 1)), Err(ArgError::PointerAbove4Gb(6)));
-        assert_eq!(we_args(7, 0, 0, [0; 6], |_| None), Err(ArgError::StackUnreadable(6)));
+        assert_eq!(we_args(2, 0b01, 0, regs, |_| None, &low), Err(ArgError::PointerAbove4Gb(0)));
+        assert_eq!(we_args(2, 0b10, 0, regs, |_| None, &low).expect("a value")[0], 0);
+        assert_eq!(we_args(7, 0b100_0000, 0, [0; 6], |_| Some(u64::from(u32::MAX) + 1), &low), Err(ArgError::PointerAbove4Gb(6)));
+        assert_eq!(we_args(7, 0, 0, [0; 6], |_| None, &low), Err(ArgError::StackUnreadable(6)));
     }
 
     /// A pointer to data whose 64-bit layout is not defined yet passes only
     /// as NULL.
     #[test]
     fn layout_dependent_pointers_pass_only_as_null() {
-        assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None).is_ok(), "NULL");
-        assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None), Err(ArgError::LayoutNotYet(1)));
+        assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None, &low).is_ok(), "NULL");
+        assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None, &low), Err(ArgError::LayoutNotYet(1)));
+    }
+
+    /// The high-memory window (ADR-0187): without a pool only addresses
+    /// below 4 GB are reached; with it, the window's are the pool's, the
+    /// pool's own addresses and anything past the window are refused, and
+    /// a pool address is given back as the window's.
+    #[test]
+    fn the_window_lowers_and_raises_pool_addresses() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert_eq!(l.we_lower(0x1_0000_1000), None, "no pool yet");
+        assert_eq!(l.we_lower(0x4000_0000), Some(0x4000_0000));
+        assert!(l.enable_we_pool());
+        assert_eq!(l.we_lower(WE_HIGH_BASE), Some(WE_POOL_BASE));
+        assert_eq!(l.we_lower(WE_HIGH_BASE + 0x1234), Some(WE_POOL_BASE + 0x1234));
+        assert_eq!(l.we_lower(WE_HIGH_BASE + u64::from(WE_POOL_ALLOC_END - WE_POOL_BASE)), None, "the pool's tables");
+        assert_eq!(l.we_lower(0x4000_0000), None, "the pool's own address");
+        assert_eq!(l.we_lower(0x10_0000), Some(0x10_0000), "low memory as it is");
+        assert_eq!(l.we_lower(0x8000_0000_0000), None);
+        assert_eq!(l.we_raise(WE_POOL_BASE + 0x1234), WE_HIGH_BASE + 0x1234);
+        assert_eq!(l.we_raise(0x10_0000), 0x10_0000);
+        // DosAllocMem(OBJ_ANY) allocates in the pool, DosFreeMem frees it.
+        l.guest_write::<u64>(0x9000, 0).unwrap();
+        assert_eq!(l.dos_alloc_mem(0x9000, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY), NO_ERROR);
+        let gpa = l.guest_read::<u32>(0x9000).unwrap();
+        assert!((WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&gpa), "{gpa:#x}");
+        assert!(l.guest_write::<u32>(gpa + 0x1FFC, 0xABCD).is_some());
+        assert_eq!(l.dos_free_mem(gpa), NO_ERROR);
+        assert_eq!(l.dos_free_mem(gpa), ERROR_INVALID_ADDRESS, "freed once");
+        assert_eq!(l.dos_alloc_mem(0x9000, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE), NO_ERROR);
+        assert!(l.guest_read::<u32>(0x9000).unwrap() < WE_POOL_BASE, "without OBJ_ANY below");
     }
 
     /// A long-mode gate: the handler's offset split around the selector and
@@ -1170,7 +1262,7 @@ mod tests {
             e[20..24].copy_from_slice(&64u32.to_le_bytes()); // NumBytes
         }
         let read = |_: u32, len: usize| Some(wide[..len].to_vec());
-        let narrow32 = narrow(&read, &LISTIO, 0, 2).expect("narrowed");
+        let narrow32 = narrow(&read, &low, &LISTIO, 0, 2).expect("narrowed");
         assert_eq!(narrow32.len(), 2 * 52);
         assert_eq!(&narrow32[52..56], &8u32.to_le_bytes());
         assert_eq!(&narrow32[52 + 12..52 + 16], &0x2_0001u32.to_le_bytes());
@@ -1187,7 +1279,7 @@ mod tests {
         let mut high = wide.clone();
         high[12..20].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
         let read = |_: u32, len: usize| Some(high[..len].to_vec());
-        assert!(narrow(&read, &LISTIO, 0, 1).is_none(), "a pointer above 4 GB");
+        assert!(narrow(&read, &low, &LISTIO, 0, 1).is_none(), "a pointer above 4 GB");
     }
 
     /// `PROGDETAILS`: its length narrowed to the 32-bit end of what the
@@ -1204,7 +1296,7 @@ mod tests {
         wide[20..28].copy_from_slice(&0x0002_0000u64.to_le_bytes()); // pszExecutable
         wide[60..64].copy_from_slice(&7u32.to_le_bytes()); // swpInitial.fl
         let read = |_: u32, len: usize| Some(wide[..len].to_vec());
-        let narrow32 = narrow(&read, &PROGDETAILS, 0, 1).expect("narrowed");
+        let narrow32 = narrow(&read, &low, &PROGDETAILS, 0, 1).expect("narrowed");
         assert_eq!(&narrow32[..4], &72u32.to_le_bytes());
         assert_eq!(&narrow32[16..20], &0x0002_0000u32.to_le_bytes());
         assert_eq!(&narrow32[36..40], &7u32.to_le_bytes());

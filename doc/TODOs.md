@@ -270,7 +270,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] The 64-bit layouts of the structures that hold pointers, so their calls take more than NULL: `EAOP2`, `FILELOCKL`, `PRFPROFILE`, `LISTIO` / `LISTIOL` are converted (ADR-0180 addendum, part 11); `PROGDETAILS` / `PROGTITLE` (part 15); left: the help, font and file dialogs' and drag structures (with PM for WE), the bus calls' records (`WrpBusCall` …; with SOM's 64-bit interface below, as their `any` values are built from SOM's TypeCodes) (`DosFindFirst`'s EA level: part 16).
   - [ ] VIO, KBD and MOU calls for WE programs: they open in a VIO window and use it through `DosRead` / `DosWrite` (ADR-0180 addendum, part 12), but the subsystems' calls read their 32-bit stack frames directly (the sub-dispatchers), which WE's System V arguments must reach first (as PM for WE below).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
-  - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
+  - [ ] Memory above 4 GB: built through a window onto a 2 GB pool below 4 GB (ADR-0187, `DosAllocMem(OBJ_ANY)`); left: guest-physical memory past 4 GB, a larger pool or memory past the window (`u64` guest-physical addresses in the host), and `--gdb` reading memory above 4 GB.
   - [ ] SOM's 64-bit binary interface, and with it the bus calls' 64-bit `any` values (`bus_api.rs`'s C layouts at pointer width).
 
 ## Development toolchain

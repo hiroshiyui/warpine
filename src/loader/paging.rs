@@ -286,8 +286,13 @@ pub fn process_pte_at(addr: u32) -> Option<u32> {
             Some(entry(ALLOC_TABLES, DYNAMIC_ALLOC_BASE))
         } else {
             // The PDPT area between has no process tables (large pages).
-            (SHARED_ARENA_BASE..SHARED_ARENA_BASE + SHARED_ARENA_SIZE).contains(&addr)
-                .then(|| entry(SHARED_TABLES, SHARED_ARENA_BASE))
+            if (SHARED_ARENA_BASE..SHARED_ARENA_BASE + SHARED_ARENA_SIZE).contains(&addr) {
+                Some(entry(SHARED_TABLES, SHARED_ARENA_BASE))
+            } else {
+                // A WE process's pool (ADR-0187): its own tables, which the
+                // window at 4 GB uses.
+                (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&addr).then(|| entry(WE_POOL_TABLES, WE_POOL_BASE))
+            }
         }
     }
 }
@@ -450,6 +455,11 @@ pub fn pdpt_of_block(base: u32) -> [u8; PDPT_SIZE as usize] {
 /// its CR3 is the page a 32-bit thread's would be (`block_of_cr3` holds),
 /// and the page of slot + `WE_SLOTS` its PDPT.
 pub const WE_SLOTS: u32 = PAGING_BLOCKS / 2;
+/// KVM's memory slot of a WE process's pool (ADR-0187); slot 0 is guest
+/// memory.
+const POOL_SLOT: u32 = 1;
+/// The pool's page directories (ADR-0187): one a gigabyte of it.
+const POOL_DIRECTORIES: u32 = WE_POOL_SIZE >> 30;
 /// Long mode's entries above the directories: present, writable and user,
 /// so the directories' and tables' own entries decide (ADR-0180).
 const UPPER_ENTRY_FLAGS: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_ACCESSED;
@@ -457,8 +467,10 @@ const UPPER_ENTRY_FLAGS: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_ACCES
 /// A WE thread's PML4 and PDPT pages for the block at `base` (address and
 /// contents each, ADR-0180): the PML4's first entry leads to the PDPT, whose
 /// four entries are the PAE PDPT's (`pdpt_of_block`) with long mode's
-/// flags; the rest is not present. None for a block outside WE's slots.
-pub fn long_mode_tables(base: u32) -> Option<[(u32, Vec<u8>); 2]> {
+/// flags; with `pool`, the next two lead to the pool's directories, the
+/// window at 4 GB (ADR-0187); the rest is not present. None for a block
+/// outside WE's slots.
+pub fn long_mode_tables(base: u32, pool: bool) -> Option<[(u32, Vec<u8>); 2]> {
     let slot = block_slot(base).filter(|&s| s < WE_SLOTS)?;
     let pml4_at = PDPT_AREA_BASE + slot * PAGE_SIZE;
     let pdpt_at = PDPT_AREA_BASE + (slot + WE_SLOTS) * PAGE_SIZE;
@@ -469,6 +481,14 @@ pub fn long_mode_tables(base: u32) -> Option<[(u32, Vec<u8>); 2]> {
     for k in 0..PDPT_SIZE as usize / 8 {
         let dir = u64::from_le_bytes(pae[8 * k..8 * k + 8].try_into().expect("8 bytes")) & !PDPTE_PRESENT;
         pdpt[8 * k..8 * k + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
+    }
+    if pool {
+        let first = (WE_HIGH_BASE >> 30) as usize;
+        for k in 0..POOL_DIRECTORIES {
+            let dir = u64::from(WE_POOL_DIRS + k * PAGE_SIZE);
+            let at = 8 * (first + k as usize);
+            pdpt[at..at + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
+        }
     }
     Some([(pml4_at, pml4), (pdpt_at, pdpt)])
 }
@@ -632,7 +652,8 @@ impl super::Loader {
         // (Intel SDM Vol. 3A, 8.7); the I/O map's offset is where it was.
         let rsp0 = (RING0_OFFSET + TSS_ESP0_OFFSET) as usize;
         block[rsp0..rsp0 + 8].copy_from_slice(&u64::from(RING0_STACK_TOP).to_le_bytes());
-        let written = long_mode_tables(base).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
+        let pool = self.shared.guest_mem.has_pool();
+        let written = long_mode_tables(base, pool).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
             && tables.iter().all(|(at, page)| self.system_write_bytes(*at, page).is_some()));
         if !written {
             self.shared.paging_arena.lock_or_recover().free(base);
@@ -667,6 +688,36 @@ impl super::Loader {
         if self.system_write_bytes(PROCESS_TABLES, &tables).is_none() {
             warn!("the process page tables could not be written");
         }
+    }
+
+    /// Give a WE process its high-memory pool (ADR-0187): the host memory,
+    /// KVM's slot 1 at `WE_POOL_BASE`, and the tables WE threads' PDPTs
+    /// lead to for the window at `WE_HIGH_BASE` (every page not present
+    /// until `DosAllocMem` allocates it); the process tables' one-to-one
+    /// large pages over the pool's own addresses are taken away, so the
+    /// pool is reached only through the window. Called before the first
+    /// WE thread's block; false when the memory cannot be had (the program
+    /// then gets no high memory).
+    pub(crate) fn enable_we_pool(&self) -> bool {
+        let Some(host) = self.shared.guest_mem.enable_pool() else { return false };
+        if let Err(e) = self.vm.register_guest_memory_slot(POOL_SLOT, u64::from(WE_POOL_BASE), u64::from(WE_POOL_SIZE), host) {
+            warn!("the WE high-memory pool could not be registered: {e}");
+            return false;
+        }
+        self.ensure_process_tables();
+        // The 1-3 GB the pool sits at, not mapped one-to-one any more.
+        let first = (WE_POOL_BASE >> LARGE_PAGE_SHIFT) - ENTRIES;
+        let count = WE_POOL_SIZE >> LARGE_PAGE_SHIFT;
+        let zeros = vec![0u8; (count * ENTRY_BYTES) as usize];
+        let directories: Vec<u8> = (0..POOL_DIRECTORIES * ENTRIES)
+            .flat_map(|i| (u64::from(WE_POOL_TABLES + i * PAGE_SIZE) | UPPER_ENTRY_FLAGS).to_le_bytes()).collect();
+        if self.system_write_bytes(HIGH_DIRECTORIES + first * ENTRY_BYTES, &zeros).is_none()
+            || self.system_write_bytes(WE_POOL_DIRS, &directories).is_none() {
+            warn!("the WE high-memory pool's tables could not be written");
+            return false;
+        }
+        self.shared.we_pool.store(true, Ordering::Release);
+        true
     }
 
     /// Give back a thread's paging block (by the CR3 value
@@ -874,7 +925,7 @@ mod tests {
         // A WE thread (ADR-0180): its PML4 in the same page CR3 names, its
         // PDPT in slot 5 + WE_SLOTS's, the same directories with long
         // mode's flags; past WE's slots, none.
-        let [(pml4_at, pml4), (pdpt_at, pdpt)] = long_mode_tables(BASE).expect("slot 5");
+        let [(pml4_at, pml4), (pdpt_at, pdpt)] = long_mode_tables(BASE, false).expect("slot 5");
         assert_eq!(Some(pml4_at), cr3_of_block(BASE));
         assert_eq!(pdpt_at, PDPT_AREA_BASE + (5 + WE_SLOTS) * PAGE_SIZE);
         assert_eq!(entry(&pml4, 0), u64::from(pdpt_at) | UPPER_ENTRY_FLAGS);
@@ -884,11 +935,39 @@ mod tests {
         assert_eq!(long, pae, "the PAE PDPT's directories");
         assert!((4..512).all(|i| entry(&pdpt, 8 * i) == 0));
         const { assert!(UPPER_ENTRY_FLAGS & PTE_XD == 0, "no-execute is the directories' to decide") };
-        assert_eq!(long_mode_tables(block_base(WE_SLOTS)), None, "past WE's slots");
+        assert_eq!(long_mode_tables(block_base(WE_SLOTS), false), None, "past WE's slots");
+        // With the pool (ADR-0187): PDPT entries 4 and 5, the window at
+        // 4-6 GB, lead to the pool's directories.
+        let [_, (_, pdpt)] = long_mode_tables(BASE, true).expect("slot 5");
+        assert_eq!(entry(&pdpt, 8 * 4), u64::from(WE_POOL_DIRS) | UPPER_ENTRY_FLAGS);
+        assert_eq!(entry(&pdpt, 8 * 5), u64::from(WE_POOL_DIRS + PAGE_SIZE) | UPPER_ENTRY_FLAGS);
+        assert!((6..512).all(|i| entry(&pdpt, 8 * i) == 0));
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];
         for off in (0..PAGE_SIZE).step_by(4).filter(|o| !fields.contains(o)) {
             assert_eq!(word(off), 0, "ring-0 page offset {off:#x}");
         }
+    }
+
+    /// A WE process's pool (ADR-0187): enabled, its directories lead to
+    /// its tables, the one-to-one large pages over its own addresses are
+    /// gone (the 3-4 GB ones stay), a pool page's entry is in its tables,
+    /// and its tables are protected from guest pointers.
+    #[test]
+    fn a_we_pool_is_mapped_only_through_its_window() {
+        let l = crate::loader::Loader::new_mock();
+        assert!(l.enable_we_pool());
+        assert!(l.shared.we_pool.load(Ordering::Acquire));
+        assert_eq!(l.system_read::<u64>(WE_POOL_DIRS), Some(u64::from(WE_POOL_TABLES) | UPPER_ENTRY_FLAGS));
+        assert_eq!(l.system_read::<u64>(WE_POOL_DIRS + PAGE_SIZE + 8), Some(u64::from(WE_POOL_TABLES + 513 * PAGE_SIZE) | UPPER_ENTRY_FLAGS));
+        assert_eq!(l.system_read::<u64>(HIGH_DIRECTORIES), Some(0), "1 GB, the pool's own address, not mapped");
+        assert_eq!(l.system_read::<u64>(HIGH_DIRECTORIES + (2 * ENTRIES - 1) * ENTRY_BYTES), Some(0));
+        assert_ne!(l.system_read::<u64>(HIGH_DIRECTORIES + 2 * ENTRIES * ENTRY_BYTES), Some(0), "3 GB as before");
+        assert_eq!(process_pte_at(WE_POOL_BASE + 3 * PAGE_SIZE), Some(WE_POOL_TABLES + 3 * ENTRY_BYTES));
+        assert_eq!(process_pte_at(WE_POOL_ALLOC_END), None, "the tables themselves are never mapped");
+        assert!(crate::loader::guest_mem::protected(WE_POOL_TABLES, 8) && crate::loader::guest_mem::protected(WE_POOL_DIRS, 1));
+        assert!(!crate::loader::guest_mem::protected(WE_POOL_BASE, 8));
+        assert!(l.guest_write::<u64>(WE_POOL_TABLES, 7).is_none(), "no guest pointer writes them");
+        assert!(l.guest_write::<u64>(WE_POOL_BASE, 7).is_some(), "the pool's memory is reached");
     }
 
     /// Only one of the paging arena's blocks is accepted, whatever a CR3
