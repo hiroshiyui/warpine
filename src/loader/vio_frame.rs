@@ -143,7 +143,7 @@ impl WindowManager {
         let client = self.create_window(Self::VIO_CLASS.to_string(), frame, 0);
         self.frame_to_client.insert(frame, client);
         let (cx, cy) = fit_on_desktop(cols, rows, self.vio_cell);
-        let (x, y) = default_frame_pos(0, cx, cy, desktop_size());
+        let (x, y) = default_frame_pos(0, cx, cy, self.work_area());
         if let Some(w) = self.get_window_mut(frame) {
             (w.x, w.y, w.cx, w.cy) = (x, y, cx, cy);
             w.frame_flags = VIO_FRAME_FLAGS;

@@ -894,7 +894,10 @@ impl Responder for Loader {
         match *msg {
             ServerMsg::Deactivate { frame, new_active, seq } => wm.deactivate_frame(frame, new_active, seq),
             ServerMsg::Active { frame } => wm.session_active = frame,
-            ServerMsg::WorkArea { x, y, width, height } => wm.session_work_area = Some((x, y, width, height)),
+            ServerMsg::WorkArea { x, y, width, height, taskbar } => {
+                wm.session_work_area = Some((x, y, width, height));
+                wm.session_taskbar = taskbar;
+            }
             ServerMsg::SwitchChanged => wm.switch_list_changed(),
             _ => return false,
         }
@@ -981,7 +984,14 @@ impl Loader {
         match *call {
             WinCall::Post { msg, mp1, mp2 } => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                value(wm.post_msg(hwnd, msg, mp1, mp2))
+                // The Task Bar's window list (ADR-0192) goes to its frame's
+                // window procedure: the client's, as for local posts.
+                let to = if hwnd == wm.taskbar_frame && msg == super::pm_minmax::WM_WRPWINDOWLIST {
+                    wm.frame_msg_target(hwnd)
+                } else {
+                    hwnd
+                };
+                value(wm.post_msg(to, msg, mp1, mp2))
             }
             WinCall::Describe => self.describe_window(hwnd).map_or(WinReply::Failed, |i| WinReply::Info(Box::new(i))),
             WinCall::Word { index, size } => {

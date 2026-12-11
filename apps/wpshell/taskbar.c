@@ -183,6 +183,9 @@ static void warpine_menu( HWND hwnd )
     WinPopupMenu( hwnd, hwnd, menu, GAP, 0, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
 }
 
+/* The Window List: from its button, or for Ctrl+Esc in any program
+ * (WM_WRPWINDOWLIST), when the bar is made active first so that the keys
+ * reach the menu. */
 static void window_list( HWND hwnd )
 {
     HWND  menu = WinCreateMenu( HWND_DESKTOP, NULL );
@@ -232,6 +235,10 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_PAINT:
         paint( hwnd );
         return( 0 );
+    case WM_WRPWINDOWLIST:
+        WinSetActiveWindow( HWND_DESKTOP, bar_frame );
+        window_list( bar_client );
+        return( 0 );
     case WM_TIMER:
     case WM_WRPSWITCHCHANGED:
         read_entries();
@@ -276,6 +283,12 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     }
     }
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* The Task Bar's height: the desktop's view leaves it free. */
+ULONG taskbar_height( void )
+{
+    return( BAR_CY );
 }
 
 /* The Task Bar opened (once); NULLHANDLE when the shell may not have one. */

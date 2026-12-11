@@ -1809,7 +1809,8 @@ impl SdlRenderer {
                 return true;
             }
             SC_TASKMANAGER => {
-                self.open_vio_window_list(shared);
+                // The session's Task Bar shows it when there is one (ADR-0192).
+                if !crate::loader::pm_switch::window_list_to_taskbar(shared) { self.open_vio_window_list(shared); }
                 return true;
             }
             _ if (SC_WINDOWLIST_FIRST..SC_WINDOWLIST_FIRST + MAX_WINDOW_LIST_ITEMS as u32).contains(&id) => {
@@ -2200,8 +2201,10 @@ impl SdlRenderer {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
                 // The session's work area (ADR-0192): where frames maximize.
-                ServerMsg::WorkArea { x, y, width, height } => {
-                    shared.window_mgr.lock_or_recover().session_work_area = Some((x, y, width, height));
+                ServerMsg::WorkArea { x, y, width, height, taskbar } => {
+                    let mut wm = shared.window_mgr.lock_or_recover();
+                    wm.session_work_area = Some((x, y, width, height));
+                    wm.session_taskbar = taskbar;
                 }
                 ServerMsg::SwitchChanged => shared.window_mgr.lock_or_recover().switch_list_changed(),
                 // Another program changed the session's system colours

@@ -250,8 +250,9 @@ impl super::Loader {
                     // WinQueryWindowRect returns correct dimensions before the first resize.
                     // Default placement: cascade from the desktop's top-left corner
                     // so successive windows do not stack exactly on top of each other.
+                    let area = wm.work_area();
                     let (def_x, def_y) = default_frame_pos(
-                        wm.frame_to_client.len() - 1, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY, desktop_size());
+                        wm.frame_to_client.len() - 1, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY, area);
                     if let Some(win) = wm.get_window_mut(h_frame)  {
                         win.x = def_x; win.y = def_y;
                         win.cx = FRAME_DEFAULT_CX; win.cy = FRAME_DEFAULT_CY;
@@ -3176,7 +3177,7 @@ mod tests {
     fn test_default_frame_pos_cascades_and_stays_on_desktop() {
         use super::super::constants::{default_frame_pos, FRAME_CASCADE_ORIGIN as O,
                                       FRAME_CASCADE_STEP as STEP, FRAME_CASCADE_SLOTS};
-        let desk = (1024, 768);
+        let desk = (0, 0, 1024, 768);
         // First frame: inset from the top-left corner (OS/2 y is from the bottom).
         assert_eq!(default_frame_pos(0, 640, 480, desk), (O, 768 - 480 - O));
         assert_eq!(default_frame_pos(1, 640, 480, desk), (O + STEP, 768 - 480 - O - STEP));
@@ -3190,6 +3191,13 @@ mod tests {
             let (x, y) = default_frame_pos(n, 640, 480, desk);
             assert!(x >= 0 && y >= 0 && x + 640 <= 1024 && y + 480 <= 768, "frame {n} off-desktop");
         }
+        // Below a 28-pel Task Bar at the top (ADR-0192): the cascade starts
+        // under it and stays in the work area.
+        let area = (0, 0, 1024, 740);
+        assert_eq!(default_frame_pos(0, 640, 480, area), (O, 740 - 480 - O));
+        assert_eq!(default_frame_pos(3, 1024, 768, area), (0, 0));
+        // A strip on the left moves it right.
+        assert_eq!(default_frame_pos(0, 640, 480, (40, 0, 984, 768)), (40 + O, 768 - 480 - O));
     }
 
     /// WinSendDlgItemMsg (903) routes to a child control's built-in handler.

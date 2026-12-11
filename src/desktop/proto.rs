@@ -19,7 +19,7 @@
 /// namespace and `Confine`, code review 2026-12-08; 19 …; 20 `Update::desktop`,
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
 /// Task Bar, ADR-0192).
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -443,8 +443,9 @@ pub enum ServerMsg {
     Active { frame: u32 },
     /// The session's work area (ADR-0192): the desktop less the Task Bar's
     /// strip, in desktop coordinates (top-left origin), where maximized
-    /// frames go.
-    WorkArea { x: i32, y: i32, width: u32, height: u32 },
+    /// frames go; `taskbar` the Task Bar's frame (0: none), to which
+    /// Ctrl+Esc's window list goes (protocol 22).
+    WorkArea { x: i32, y: i32, width: u32, height: u32, taskbar: u32 },
     /// The session's switch list changed (an entry added, changed or
     /// removed; ADR-0192): a program with a Task Bar reads it again.
     SwitchChanged,
@@ -1074,12 +1075,13 @@ impl ServerMsg {
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
             ServerMsg::SwitchChanged => { w = Writer::new(tag::SWITCH_CHANGED); }
-            ServerMsg::WorkArea { x, y, width, height } => {
+            ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                 w = Writer::new(tag::WORK_AREA);
                 w.i32(*x);
                 w.i32(*y);
                 w.u32(*width);
                 w.u32(*height);
+                w.u32(*taskbar);
             }
             ServerMsg::SysColors { options, colors } => {
                 w = Writer::new(tag::S_SYS_COLORS);
@@ -1137,7 +1139,7 @@ impl ServerMsg {
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
             tag::SWITCH_CHANGED => ServerMsg::SwitchChanged,
             tag::WORK_AREA => ServerMsg::WorkArea { x: r.coord()?, y: r.coord()?, width: r.u32()?.min(MAX_COORD as u32),
-                                                    height: r.u32()?.min(MAX_COORD as u32) },
+                                                    height: r.u32()?.min(MAX_COORD as u32), taskbar: r.u32()? },
             tag::S_SYS_COLORS => {
                 let options = r.u32()?;
                 if r.count(SYS_COLORS)? != SYS_COLORS { return Err(DecodeError::BadValue); }
@@ -1254,7 +1256,7 @@ mod tests {
             ServerMsg::Answered { id: 3, reply: WinReply::Info(Box::new(info())) },
             ServerMsg::Answered { id: 4, reply: WinReply::Value(0) },
             ServerMsg::Active { frame: 0x30_1000 },
-            ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456 },
+            ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456, taskbar: 0x20_1000 },
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },

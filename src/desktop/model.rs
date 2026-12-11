@@ -330,6 +330,14 @@ impl DesktopModel {
         Some((x, y, cw as u32, ch as u32))
     }
 
+    /// The frame of the Task Bar that gives the work area (the
+    /// lowest-numbered client's with a strip), or 0: where Ctrl+Esc's
+    /// window list goes (ADR-0192).
+    pub fn session_taskbar(&self) -> u32 {
+        self.strips.iter().filter(|(_, s)| **s & 0xFFFF != 0).min_by_key(|(c, _)| **c)
+            .and_then(|(c, _)| self.taskbars.get(c)).copied().unwrap_or(0)
+    }
+
     /// Task Bar frames to the top of the stack, in the order they had,
     /// the other frames below them in theirs (ADR-0192).
     fn settle_taskbars(&mut self) {
@@ -641,11 +649,13 @@ mod tests {
         u.taskbar_strip = 24; // the top edge, 24 pels
         m.update(1, &u, owner(1));
         assert_eq!(m.work_area(), Some((0, 24, 640, 456)));
+        assert_eq!(m.session_taskbar(), A1, "Ctrl+Esc's window list goes to it");
         u.taskbar_strip = (1 << 16) | 30; // the bottom
         m.update(1, &u, owner(1));
         assert_eq!(m.work_area(), Some((0, 0, 640, 450)));
         m.remove_client(1);
         assert_eq!(m.work_area(), Some((0, 0, 640, 480)));
+        assert_eq!(m.session_taskbar(), 0, "no bar, no window list there");
     }
 
     /// A client's Task Bar frame (ADR-0192) stays above every client's

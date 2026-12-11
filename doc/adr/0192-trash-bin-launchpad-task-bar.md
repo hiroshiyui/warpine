@@ -36,7 +36,7 @@ Nothing keeps a window on top of others or reserves a strip of the screen. Only 
 
    Ctrl+Esc shows its Window List.
 5. **Host support for the bar.**
-   - **`WrpSetTaskbarWindow(hwndFrame, edge, thickness)`** (WARPINE.39) is the installed shell's alone, as `WrpSetDesktopWindow` is. The window manager and the desktop server keep that frame above every other (protocol 21, `Update::taskbar`).
+   - **`WrpSetTaskbarWindow(hwndFrame, edge, thickness)`** (WARPINE.39) is the installed shell's alone, as `WrpSetDesktopWindow` is. The window manager and the desktop server keep that frame above every other (protocol 21, `Update::taskbar`; protocol 22 names it to every program with the work area, so that Ctrl+Esc anywhere posts `WM_WRPWINDOWLIST` to it).
    - **A session work area.** The screen less the bar's strip is shared by the server (`ServerMsg::WorkArea`), so maximized frames, minimized icons and default positions stay clear of it.
    - **Switch-list notices.** `ServerMsg::SwitchChanged` becomes `WM_WRPSWITCHCHANGED`, posted to the registered bar, so it need not poll.
 
@@ -55,3 +55,4 @@ Nothing keeps a window on top of others or reserves a strip of the screen. Only 
 - The LaunchPad's default buttons, and a running program matched by its executable path.
 - The Task Bar at the top, one row high, its menu's contents, and Ctrl+Esc going to it.
 - The work area's sharing by the desktop server.
+- Ctrl+Esc's `WM_WRPWINDOWLIST` (0x0FB6) and the bar made active to take the menu's keys; the desktop's view sized to leave the bar's strip, set before the desktop opens (`wrp_wps_set_desktop_inset`), so its icons are laid out below it.

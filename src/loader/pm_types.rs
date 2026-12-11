@@ -880,6 +880,9 @@ pub struct WindowManager {
     /// The session's work area as the desktop server last gave it
     /// (`ServerMsg::WorkArea`, desktop coordinates, top-left origin).
     pub session_work_area: Option<(i32, i32, u32, u32)>,
+    /// The session's Task Bar frame (`ServerMsg::WorkArea`), maybe another
+    /// program's: Ctrl+Esc's window list goes to it (ADR-0192). 0: none.
+    pub session_taskbar: u32,
     pub desktop_frame: u32,
     /// Frames an API call raised or lowered (on a vCPU thread, or the link
     /// thread answering another program): sent in the `Report` that follows
@@ -1098,6 +1101,7 @@ impl WindowManager {
             taskbar_frame: 0,
             taskbar_strip: None,
             session_work_area: None,
+            session_taskbar: 0,
             desktop_frame: 0,
             lowered_frames: Vec::new(),
             reported_raised: Vec::new(),
@@ -2545,7 +2549,8 @@ impl WindowManager {
             if gone(&w.modal_owner) { w.modal_owner = 0; }
         }
         self.frame_to_client.retain(|_, c| !gone(c));
-        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame] {
+        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame,
+                     &mut self.session_taskbar] {
             if gone(slot) { *slot = 0; }
         }
         if self.tracked_frame.is_some_and(|h| gone(&h)) { self.tracked_frame = None; }

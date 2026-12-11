@@ -290,6 +290,25 @@ pub fn host_switch_to(shared: &super::SharedState, hwnd: u32) -> bool {
     switched
 }
 
+/// Ctrl+Esc's window list goes to the session's Task Bar when there is one
+/// (ADR-0192): `WM_WRPWINDOWLIST` posted to its frame, in this program or
+/// another. Whether it went; else the caller shows its own list (no Task
+/// Bar, or a package's program, which may post only DDE's messages to
+/// other programs).
+pub fn window_list_to_taskbar(shared: &super::SharedState) -> bool {
+    use super::pm_minmax::WM_WRPWINDOWLIST;
+    let remote = {
+        let wm = shared.window_mgr.lock_or_recover();
+        if wm.taskbar_frame != 0 {
+            return wm.post_msg(wm.frame_msg_target(wm.taskbar_frame), WM_WRPWINDOWLIST, 0, 0);
+        }
+        wm.session_taskbar
+    };
+    if remote == 0 { return false; }
+    let Some(link) = shared.desktop_link.get() else { return false };
+    matches!(link.call(remote, WinCall::Post { msg: WM_WRPWINDOWLIST, mp1: 0, mp2: 0 }), Some(WinReply::Value(1)))
+}
+
 /// Show and activate `hwnd`, another program's frame, through the desktop
 /// server; false without one or when the program does not answer.
 pub fn switch_to_other_program(shared: &super::SharedState, hwnd: u32) -> bool {
@@ -601,7 +620,7 @@ impl super::Loader {
                 Some((_, x, y, cx, cy)) => (x, y, cx, cy),
                 None => {
                     let (x, y) = default_frame_pos(wm.frame_to_client.len(), FRAME_DEFAULT_CX, FRAME_DEFAULT_CY,
-                                                   desktop_size());
+                                                   wm.work_area());
                     (x, y, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY)
                 }
             }
@@ -630,6 +649,7 @@ impl super::Loader {
     /// of the desktop; the item chosen comes back to `hwnd` as
     /// `WM_SYSCOMMAND(SC_WINDOWLIST_FIRST + n)` ([`Self::window_list_pick`]).
     pub(super) fn show_window_list(&self, tid: u32, hwnd: u32) {
+        if window_list_to_taskbar(&self.shared) { return; }
         let Ok(entries) = self.switch_entries(tid) else { return };
         let shown: Vec<(u32, SwControl)> = entries.into_iter()
             .filter(|(_, c)| c.visibility & SWL_VISIBLE != 0)
@@ -917,6 +937,45 @@ mod tests {
         assert!(l.window_list_pick(TID, SC_WINDOWLIST_FIRST + 1));
         assert_eq!(l.shared.window_mgr.lock_or_recover().focused_hwnd, other);
         assert!(!l.window_list_pick(TID, SC_CLOSE), "other commands are not the list's");
+    }
+
+    /// ADR-0192: with a Task Bar in this program, the window list is the
+    /// bar's (`WM_WRPWINDOWLIST` posted to it), not the built-in pop-up;
+    /// without one, nor a session's, it stays the built-in.
+    #[test]
+    fn the_window_list_goes_to_the_task_bar() {
+        use crate::gui::{create_gui_channel, GUIMessage};
+        use super::super::pm_minmax::WM_WRPWINDOWLIST;
+        let l = Loader::new_mock();
+        let (tx, rx) = create_gui_channel();
+        let (frame, bar_client) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.gui_tx = Some(tx);
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(TID, hmq);
+            wm.register_class("App".into(), 0x1234, 0);
+            let mut std = || {
+                let f = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+                let c = wm.create_window("App".into(), f, hmq);
+                wm.frame_to_client.insert(f, c);
+                (f, c)
+            };
+            let ((a, _), (bar, bar_client)) = (std(), std());
+            wm.add_frame_switch(a, b"Program A".to_vec(), "Program A".into());
+            wm.set_taskbar_frame(bar);
+            (a, bar_client)
+        };
+        l.show_window_list(TID, frame);
+        assert!(rx.try_iter().next().is_none(), "no built-in pop-up");
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.find_hmq_for_hwnd(bar_client).unwrap()).unwrap();
+            assert!(mq.lock_or_recover().messages.iter().any(|m| m.hwnd == bar_client && m.msg == WM_WRPWINDOWLIST),
+                    "posted to the bar's window");
+        }
+        l.shared.window_mgr.lock_or_recover().set_taskbar_frame(0);
+        l.show_window_list(TID, frame);
+        assert!(matches!(rx.try_iter().next(), Some(GUIMessage::PopupMenu(_))), "the built-in one again");
     }
 
     #[test]

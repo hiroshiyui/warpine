@@ -322,7 +322,7 @@ struct Server {
     /// The active frame last announced to the clients.
     announced_active: u32,
     /// The work area last told the clients (ADR-0192).
-    work_area: Option<(i32, i32, u32, u32)>,
+    work_area: Option<((i32, i32, u32, u32), u32)>,
     queue: VecDeque<Input>,
     /// Where the pointer last was (desktop coordinates): host files are
     /// dropped there (SDL's drop events carry no position here).
@@ -707,7 +707,9 @@ impl Server {
                     c.send(&ServerMsg::Resized { width: w, height: h });
                 }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
-                if let Some((x, y, width, height)) = self.work_area { c.send(&ServerMsg::WorkArea { x, y, width, height }); }
+                if let Some(((x, y, width, height), taskbar)) = self.work_area {
+                    c.send(&ServerMsg::WorkArea { x, y, width, height, taskbar });
+                }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
                 // Its first window may become active as it starts.
                 self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION);
@@ -1078,10 +1080,12 @@ impl Server {
     /// Tell every client the session's work area when it changed (a Task
     /// Bar came, went or moved, or the desktop was resized; ADR-0192).
     fn announce_work_area(&mut self) {
-        let now = self.model.work_area();
+        let now = self.model.work_area().map(|a| (a, self.model.session_taskbar()));
         if now != self.work_area {
             self.work_area = now;
-            if let Some((x, y, width, height)) = now { self.broadcast(&ServerMsg::WorkArea { x, y, width, height }); }
+            if let Some(((x, y, width, height), taskbar)) = now {
+                self.broadcast(&ServerMsg::WorkArea { x, y, width, height, taskbar });
+            }
         }
     }
 

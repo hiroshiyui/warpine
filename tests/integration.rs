@@ -10822,8 +10822,12 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     // frame, activates the desktop's frame.
     // Then its pop-up menu's Shut down, by its mnemonic, confirmed: the
     // program and the shell end.
-    std::fs::write(&script, format!("5000 click 1000 740\n6500 dump {}\n7000 rclick 1000 740\n7600 text h\n8600 key enter\n",
-                                    dump.display())).unwrap();
+    // First Ctrl+Esc in the program: the Task Bar, another program, shows
+    // its Window List (ADR-0192); Esc closes it.
+    let list = home.join("list.ppm");
+    std::fs::write(&script, format!("4000 key ctrl+esc\n4800 dump {}\n5000 key esc\n5400 click 1000 740\n6500 dump {}\n\
+                                     7000 rclick 1000 740\n7600 text h\n8600 key enter\n",
+                                    list.display(), dump.display())).unwrap();
     let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
         let mut c = Command::new(warpine());
         c.arg(program).args(args)
@@ -10869,12 +10873,25 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the desktop's dump"));
     // The bar across the top (its face, not the desktop's colour), the
     // desktop below it on the right (no golden: the clock changes).
+    const BAR_CY: usize = 28;
     let pel = |x: usize, y: usize| { let i = (y * w + x) * 3; (rgb[i], rgb[i + 1], rgb[i + 2]) };
     let face = pel(w / 2 + 200, 14);
     assert!(face.0 == face.1 && face.1 == face.2, "the bar's grey face across the top: {face:?}");
     let below = pel(w - 8, 60);
     assert_ne!(below, face, "the desktop below the bar");
     assert!(h > 60);
+    // The desktop's view is laid out below the bar: the rows just under
+    // it are the desktop's colour from edge to edge, no icon reaching up
+    // into the strip.
+    for y in BAR_CY..BAR_CY + 8 {
+        assert!((0..w).all(|x| pel(x, y) == below), "row {y} under the bar holds only the desktop's colour");
+    }
+    // Ctrl+Esc in the program showed the Task Bar's Window List, over the
+    // bar by its Window List button (the shell's menu, not the program's).
+    let (lw, _, lrgb) = parse_ppm(&std::fs::read(&list).expect("the Window List's dump"));
+    let lpel = |x: usize, y: usize| { let i = (y * lw + x) * 3; (lrgb[i], lrgb[i + 1], lrgb[i + 2]) };
+    let changed = (0..BAR_CY).flat_map(|y| (100..280).map(move |x| (x, y))).filter(|&(x, y)| lpel(x, y) != pel(x, y)).count();
+    assert!(changed > 500, "the Window List over the bar after Ctrl+Esc ({changed} pels changed)");
 }
 
 /// login_share_test: two programs started on their own, with no Warpine

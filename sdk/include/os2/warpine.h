@@ -275,6 +275,10 @@ APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness
 /* Posted to the Task Bar's window when the session's switch list changed
  * (an entry added, changed or removed): read it again. */
 #define WM_WRPSWITCHCHANGED 0x0FB2
+/* Posted to the Task Bar's window for Ctrl+Esc (or a system menu's Window
+ * list) in any program of the session: show the Window List. Without a
+ * Task Bar, or from a package's program, the program shows its own. */
+#define WM_WRPWINDOWLIST    0x0FB6
 
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,

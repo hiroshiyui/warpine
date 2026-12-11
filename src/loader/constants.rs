@@ -1709,12 +1709,13 @@ pub fn desktop_size() -> (u32, u32) {
 
 /// Default bottom-left position (OS/2 desktop coordinates) of the `n`-th
 /// frame created without an explicit position: a cascade stepping down and
-/// right from the desktop's top-left corner, kept on the desktop.
-pub fn default_frame_pos(n: usize, cx: i32, cy: i32, desktop: (u32, u32)) -> (i32, i32) {
+/// right from the top-left corner of `area` (the session's work area,
+/// `(x, y, cx, cy)`, bottom-left origin; ADR-0192), kept inside it.
+pub fn default_frame_pos(n: usize, cx: i32, cy: i32, area: (i32, i32, i32, i32)) -> (i32, i32) {
     let off = FRAME_CASCADE_ORIGIN + (n as i32 % FRAME_CASCADE_SLOTS) * FRAME_CASCADE_STEP;
-    let (dw, dh) = (desktop.0 as i32, desktop.1 as i32);
-    let x = off.min(dw - cx).max(0);
-    let y = (dh - cy - off).max(0);
+    let (ax, ay, aw, ah) = area;
+    let x = ax + off.min(aw - cx).max(0);
+    let y = ay + (ah - cy - off).max(0);
     (x, y)
 }
 

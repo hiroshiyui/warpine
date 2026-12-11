@@ -540,6 +540,14 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
 static void attach_menu_bar( HWND frame );
 static BOOL selected_command( HWND frame, ULONG id );
 static HWND desktop_view;
+/* The strip at the top of the screen the desktop's view leaves to the
+ * Task Bar (ADR-0192), set by the shell before the desktop opens. */
+static ULONG desktop_top_inset;
+
+void wrp_wps_set_desktop_inset( ULONG top )
+{
+    desktop_top_inset = top;
+}
 
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -1089,8 +1097,11 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
             return( NULLHANDLE );
         }
         desktop_view = frame;
+        /* Below the Task Bar's strip, so that its icons are laid out
+         * where they show. */
         WinSetWindowPos( frame, HWND_BOTTOM, 0, 0, WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ),
-                         WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ), SWP_MOVE | SWP_SIZE | SWP_ZORDER );
+                         WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) - (LONG)desktop_top_inset,
+                         SWP_MOVE | SWP_SIZE | SWP_ZORDER );
     }
     WinSetWindowPtr( client, QW_FOLDER, somSelf );
     WinSetWindowULong( client, QW_VIEW, ulView );

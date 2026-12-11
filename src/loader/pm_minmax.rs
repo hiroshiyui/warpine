@@ -98,6 +98,9 @@ pub const MAX_POSTED_MESSAGES: usize = 4096;
 /// The session's switch list changed (`os2/warpine.h`, ADR-0192): posted to
 /// the Task Bar's window.
 pub const WM_WRPSWITCHCHANGED: u32 = 0x0FB2;
+/// Posted to the session's Task Bar for Ctrl+Esc (or a system menu's
+/// Window list) in any program: it shows its Window List (ADR-0192).
+pub const WM_WRPWINDOWLIST: u32 = 0x0FB6;
 
 impl WindowManager {
     /// Whether `frame` has minimize, maximize or hide buttons (`FID_MINMAX`),
@@ -160,21 +163,22 @@ impl WindowManager {
 
     /// Where a frame minimized now goes: the first slot of the icon area
     /// (rows of `MINIMIZED_CX` × `MINIMIZED_CY` slots from the bottom-left
-    /// corner of the desktop) that no other minimized frame overlaps.
+    /// corner of the work area, ADR-0192) that no other minimized frame
+    /// overlaps.
     pub fn icon_position(&self, frame: u32) -> (i32, i32) {
-        let (dw, _) = desktop_size();
+        let (ax, ay, aw, _) = self.work_area();
         let (step_x, step_y) = (MINIMIZED_CX + ICON_AREA_GAP, MINIMIZED_CY + ICON_AREA_GAP);
-        let cols = ((dw as i32 - ICON_AREA_GAP) / step_x).max(1);
+        let cols = ((aw - ICON_AREA_GAP) / step_x).max(1);
         let taken: Vec<WinRect> = self.windows()
             .filter(|w| w.handle != frame && w.style & WS_MINIMIZED != 0)
             .map(|w| WinRect { x: w.x, y: w.y, cx: w.cx, cy: w.cy })
             .collect();
         (0..MAX_ICON_SLOTS).map(|i| {
-            (ICON_AREA_GAP + (i % cols) * step_x, ICON_AREA_GAP + (i / cols) * step_y)
+            (ax + ICON_AREA_GAP + (i % cols) * step_x, ay + ICON_AREA_GAP + (i / cols) * step_y)
         }).find(|&(x, y)| {
             let slot = WinRect { x, y, cx: MINIMIZED_CX, cy: MINIMIZED_CY };
             !taken.iter().any(|r| r.overlaps(&slot))
-        }).unwrap_or((ICON_AREA_GAP, ICON_AREA_GAP))
+        }).unwrap_or((ax + ICON_AREA_GAP, ay + ICON_AREA_GAP))
     }
 
     /// First step of minimizing, maximizing or restoring standard frame
@@ -649,6 +653,23 @@ mod tests {
         // An explicit position places the icon.
         assert!(wm.set_minmax(f3, SWP_RESTORE));
         assert_eq!(wm.begin_minmax(f3, SWP_MINIMIZE, Some((500, 9)), None).map(|r| (r.x, r.y)), Some((500, 9)));
+    }
+
+    /// ADR-0192: minimized icons start at the work area's bottom-left
+    /// corner, so a Task Bar at the bottom does not hide them.
+    #[test]
+    fn minimized_icons_go_in_the_work_area() {
+        let (mut wm, frame, _) = frame();
+        let (_, dh) = desktop_size();
+        // A 28-pel strip at the bottom (top-left origin: y 0, height dh - 28 is the area above it).
+        wm.session_work_area = Some((0, 0, 1024, dh - 28));
+        assert!(wm.set_minmax(frame, SWP_MINIMIZE));
+        assert_eq!((rect(&wm, frame).x, rect(&wm, frame).y), (ICON_AREA_GAP, 28 + ICON_AREA_GAP));
+        // On the left: they move right.
+        assert!(wm.set_minmax(frame, SWP_RESTORE));
+        wm.session_work_area = Some((40, 0, 984, dh));
+        let (x, y) = wm.icon_position(frame);
+        assert_eq!((x, y), (40 + ICON_AREA_GAP, ICON_AREA_GAP));
     }
 
     #[test]
