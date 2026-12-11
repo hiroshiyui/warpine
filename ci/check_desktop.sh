@@ -16,7 +16,15 @@
 # the confined run had refused.
 #
 # Windows open and sounds play for a few seconds each; every sample ends
-# itself through a GUI script. The logs and target/desktop-check/summary.txt
+# itself through a GUI script.
+#
+# CHECK_SHOTS=1 also takes a screenshot of each windowed check's window,
+# open and confined, with the desktop's own tool (KDE's spectacle, of the
+# active window: keep your hands off while it runs), and flags a confined
+# window with almost no colours where the open one has many. A program's
+# own view cannot see such a blank window: on 2026-12-11 NVIDIA's driver
+# without its device files reported every frame drawn and presented while
+# the window stayed white. Screenshots stay in target/desktop-check. The logs and target/desktop-check/summary.txt
 # stay for a report. Needs KVM and the Open Watcom samples (make -C samples).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -32,6 +40,14 @@ fi
 cargo build -q || exit 1
 WARPINE="$ROOT/target/debug/warpine"
 STRACE=$(command -v strace || true)
+# Screenshots (CHECK_SHOTS=1): when, in seconds after the start, each
+# windowed check's window is taken (its content drawn, before it quits).
+SHOT_TOOL=""
+[ -n "${CHECK_SHOTS:-}" ] && SHOT_TOOL=$(command -v spectacle || true)
+declare -A SHOT_AT=([pm-window]=3.5 [pkg-local]=3.5 [vio-window]=2)
+if [ -n "${CHECK_SHOTS:-}" ] && [ -z "$SHOT_TOOL" ]; then
+    echo "check_desktop.sh: CHECK_SHOTS needs spectacle (KDE); no screenshots taken" >&2
+fi
 
 # name | sample | GUI script | marker of a complete run. A VIO program
 # opens its window only when standard output is a terminal (else it
@@ -180,6 +196,13 @@ run() {
         [ "$mode" = open ] && env+=(WARPINE_NAMESPACES=off) || env+=(WARPINE_NAMESPACES=on)
         [ "$name" = pkg-local ] && env+=(WARPINE_DESKTOP=local)
     fi
+    # The window's screenshot, taken while the run goes on.
+    local shot="$OUT/$name.$mode.png" shot_pid=""
+    rm -f "$shot"
+    if [ -n "$SHOT_TOOL" ] && [ -n "${SHOT_AT[$name]:-}" ]; then
+        ( sleep "${SHOT_AT[$name]}"; "$SHOT_TOOL" -b -n -a -o "$shot" > /dev/null 2>&1 ) &
+        shot_pid=$!
+    fi
     local -a cmd=("$WARPINE" "$sample")
     [ "$name" = host-notify ] && { cmd+=(one); env+=(WARPINE_NOTIFICATIONS=host); }
     [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.strace" "${cmd[@]}")
@@ -191,6 +214,7 @@ run() {
         env "${env[@]}" timeout -k 10 90 "${cmd[@]}" < /dev/null > "$log" 2>&1
     fi
     echo $? > "$OUT/$name.$mode.rc"
+    [ -n "$shot_pid" ] && wait "$shot_pid"
 }
 
 # Refusals known and kept (ADR-0111 addendum): the GPU drivers' shader
@@ -203,6 +227,16 @@ run() {
 # `sandbox::nvidia_display_devices`) and drawing goes on. A run passing
 # here can still draw nothing: look at pkg-local's window.
 EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe) '
+
+# The number of colours in a picture (0 when it cannot be read).
+colours() { magick "$1" -format %k info: 2>/dev/null || echo 0; }
+
+# Whether a window of $2 colours is blank beside the same window of $1:
+# at most a few colours, or a twentieth of the other's.
+blank_window() {
+    local open=$1 confined=$2
+    [ "$open" -gt 8 ] && { [ "$confined" -le 4 ] || [ $((confined * 20)) -lt "$open" ]; }
+}
 
 # A run's log and its desktop server's.
 # (The server log may be missing: cat failing would fail a pipeline under
@@ -273,6 +307,14 @@ for check in "${CHECKS[@]}"; do
          <(logs "$name" confined | grep -E '\b(WARN|ERROR)\b' | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9T:.Z-]+ +//' | sort -u) \
         | sed -n 's/^> /  warning when confined: /p' > "$OUT/$name.warnings"
     [ -s "$OUT/$name.warnings" ] && flag "warnings only when confined"
+    # A blank window: the confined screenshot with almost no colours where
+    # the open one has many (a white client on the desktop colour is 2).
+    if [ -f "$OUT/$name.open.png" ] && [ -f "$OUT/$name.confined.png" ]; then
+        oc=$(colours "$OUT/$name.open.png")
+        cc=$(colours "$OUT/$name.confined.png")
+        echo "  window: open $oc colours, confined $cc" | tee -a "$SUMMARY.tmp"
+        blank_window "$oc" "$cc" && flag "a blank window when confined"
+    fi
     if [ -n "$STRACE" ]; then
         refusals "$OUT/$name.open.strace" > "$OUT/$name.open.refused"
         refusals "$OUT/$name.confined.strace" > "$OUT/$name.confined.refused"
