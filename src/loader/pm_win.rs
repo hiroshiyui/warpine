@@ -1645,6 +1645,10 @@ impl super::Loader {
                 // WinRemovePresParam(HWND hwnd, ULONG id) -> BOOL
                 self.win_remove_pres_param(vcpu_id, read_stack(4), read_stack(8))
             }
+            941 => {
+                // WinRealizePalette(HWND hwnd, HPS hps, PULONG pcclr) -> LONG (pm_palette.rs)
+                ApiResult::Normal(self.win_realize_palette(vcpu_id, read_stack(8), read_stack(12)))
+            }
             784 => {
                 // WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate) -> BOOL (pm_paint.rs)
                 self.win_lock_window_update(vcpu_id, read_stack(4), read_stack(8))

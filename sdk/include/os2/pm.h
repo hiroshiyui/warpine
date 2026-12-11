@@ -25,6 +25,7 @@ typedef LHANDLE HWND,     *PHWND;
 typedef LHANDLE HPS,      *PHPS;
 typedef LHANDLE HDC,      *PHDC;
 typedef LHANDLE HRGN,     *PHRGN;
+typedef LHANDLE HPAL,     *PHPAL;
 typedef LHANDLE HBITMAP,  *PHBITMAP;
 typedef LHANDLE HPOINTER, *PHPOINTER;
 typedef LHANDLE HACCEL,   *PHACCEL;
@@ -1717,6 +1718,27 @@ BOOL    APIENTRY GpiSetPS(HPS hps, PSIZEL psizlsize, ULONG flOptions);
 #define LCOLF_INDRGB       1
 #define LCOLF_CONSECRGB    2
 #define LCOLF_RGB          3
+#define LCOLF_PALETTE      4
+
+/* The palette manager. */
+#define LCOL_REALIZABLE              0x0002
+#define LCOL_PURECOLOR               0x0004
+#define LCOL_OVERRIDE_DEFAULT_COLORS 0x0008
+#define LCOL_REALIZED                0x0010
+#define PC_RESERVED   1
+#define PC_EXPLICIT   2
+#define PC_NOCOLLAPSE 4
+#define PAL_ERROR     (-1)
+LONG    APIENTRY GpiAnimatePalette(HPAL hpal, ULONG ulFormat, ULONG ulStart, ULONG ulCount, PULONG aulTable);
+HPAL    APIENTRY GpiCreatePalette(HAB hab, ULONG flOptions, ULONG ulFormat, ULONG ulCount, PULONG aulTable);
+BOOL    APIENTRY GpiDeletePalette(HPAL hpal);
+LONG    APIENTRY GpiQueryNearestPaletteIndex(HPAL hpal, ULONG color);
+HPAL    APIENTRY GpiQueryPalette(HPS hps);
+LONG    APIENTRY GpiQueryPaletteInfo(HPAL hpal, HPS hps, ULONG flOptions, ULONG ulStart, ULONG ulCount, PULONG aulArray);
+HPAL    APIENTRY GpiSelectPalette(HPS hps, HPAL hpal);
+BOOL    APIENTRY GpiSetPaletteEntries(HPAL hpal, ULONG ulFormat, ULONG ulStart, ULONG ulCount, PULONG aulTable);
+ULONG   APIENTRY GpiResizePalette(HPAL hpal, ULONG newsize);
+LONG    APIENTRY WinRealizePalette(HWND hwnd, HPS hps, PULONG pcclr);
 
 BOOL    APIENTRY GpiQueryCharAngle(HPS hps, PGRADIENTL pgradlAngle);
 BOOL    APIENTRY GpiSetCharDirection(HPS hps, LONG lDirection);

@@ -3706,6 +3706,10 @@ pub type HRGN = LHANDLE;
 
 pub type PHRGN = *mut LHANDLE;
 
+pub type HPAL = LHANDLE;
+
+pub type PHPAL = *mut LHANDLE;
+
 pub type HBITMAP = LHANDLE;
 
 pub type PHBITMAP = *mut LHANDLE;
@@ -5835,6 +5839,46 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn GpiSetPS(hps: HPS, psizlsize: PSIZEL, flOptions: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiAnimatePalette(hpal: HPAL, ulFormat: ULONG, ulStart: ULONG, ulCount: ULONG, aulTable: PULONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiCreatePalette(hab: HAB, flOptions: ULONG, ulFormat: ULONG, ulCount: ULONG, aulTable: PULONG) -> HPAL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeletePalette(hpal: HPAL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryNearestPaletteIndex(hpal: HPAL, color: ULONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryPalette(hps: HPS) -> HPAL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryPaletteInfo(hpal: HPAL, hps: HPS, flOptions: ULONG, ulStart: ULONG, ulCount: ULONG, aulArray: PULONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSelectPalette(hps: HPS, hpal: HPAL) -> HPAL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetPaletteEntries(hpal: HPAL, ulFormat: ULONG, ulStart: ULONG, ulCount: ULONG, aulTable: PULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiResizePalette(hpal: HPAL, newsize: ULONG) -> ULONG;
+}
+
+unsafe extern "C" {
+    pub fn WinRealizePalette(hwnd: HWND, hps: HPS, pcclr: PULONG) -> LONG;
 }
 
 unsafe extern "C" {
@@ -12202,6 +12246,14 @@ pub const LCOLF_DEFAULT: ULONG = 0;
 pub const LCOLF_INDRGB: ULONG = 1;
 pub const LCOLF_CONSECRGB: ULONG = 2;
 pub const LCOLF_RGB: ULONG = 3;
+pub const LCOLF_PALETTE: ULONG = 4;
+pub const LCOL_REALIZABLE: ULONG = 0x2;
+pub const LCOL_OVERRIDE_DEFAULT_COLORS: ULONG = 0x8;
+pub const LCOL_REALIZED: ULONG = 0x10;
+pub const PC_RESERVED: ULONG = 1;
+pub const PC_EXPLICIT: ULONG = 2;
+pub const PC_NOCOLLAPSE: ULONG = 4;
+pub const PAL_ERROR: LONG = -1;
 pub const QF_PUBLIC: ULONG = 0x1;
 pub const QF_PRIVATE: ULONG = 0x2;
 pub const CBM_INIT: ULONG = 0x4;

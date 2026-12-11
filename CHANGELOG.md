@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The palette manager** (PMGPI): `GpiCreatePalette`, `GpiSelectPalette` / `GpiQueryPalette`, `GpiSetPaletteEntries`, `GpiAnimatePalette`, `GpiResizePalette`, `GpiQueryPaletteInfo`, `GpiQueryNearestPaletteIndex`, `GpiDeletePalette` (refused while selected) and `WinRealizePalette` (nothing to realize on true-colour surfaces); with a palette selected, colour index *i* draws in its entry *i*. The SDK declares them with `HPAL` and the `PC_*` / `LCOL_*` constants; `pm_bitmap_test` checks them (39 checks). WE programs may make 942 calls.
 - **Input hooks in modal loops** (PMWIN): a dialog's or message box's modal loop passes each message to the queue's `HK_INPUT` hooks (with `PM_REMOVE`) before its message filters, as the loop's `WinGetMsg` would; a TRUE from either swallows the message.
 - **`CS_MOVENOTIFY`** (PMWIN): a window whose class has it is told of its moves with `WM_MOVE`, a standard frame's client of the frame's.
 - **C99's last math functions and `<fenv.h>` in the C SDK** (ADR-0100 addendum (3)): `fma` / `fmaf` / `fmal` rounded once (exact big-integer arithmetic, as the x87 has no fused operation; checked against glibc on 2.3 million cases), `nextafter` / `nexttoward`, `remquo`, `erf` / `erfc`, `tgamma` / `lgamma`, `nan()`, and the floating-point environment over the x87 and, in WE programs, SSE's `MXCSR`. `rint` / `lrint` now follow the current rounding mode.

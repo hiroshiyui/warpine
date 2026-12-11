@@ -8043,7 +8043,7 @@ fn gui_pm_paint_test_matches_golden() {
 /// from the guest side.
 #[test]
 fn gui_pm_bitmap_test_blits_bitmaps() {
-    assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 30);
+    assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 39);
 }
 
 /// DevQueryCaps's resolution is 96 dpi times the session's display scale

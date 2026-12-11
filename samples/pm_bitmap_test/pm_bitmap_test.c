@@ -30,7 +30,7 @@
 #include <string.h>
 
 #define ID_QUADRANTS 1
-#define N_CHECKS_MAX 32
+#define N_CHECKS_MAX    48
 #define LINE_H       15
 #define MEM_CX       16
 #define MEM_CY       16
@@ -287,6 +287,25 @@ static void run_checks( HPS hps )
     GpiCreateLogColorTable( hps, 0, LCOLF_CONSECRGB, 16, 1, table );
     check( "LCOLF_CONSECRGB: GpiQueryRGBColor", GpiQueryRGBColor( hps, 0, 16 ), 0x00123456 );
     GpiCreateLogColorTable( hps, LCOL_RESET, LCOLF_DEFAULT, 0, 0, NULL );
+
+    /* The palette manager: a palette selected makes index 1 its entry 1;
+     * changed while selected, the space follows; deleted once deselected. */
+    {
+        ULONG pal[3] = { 0x00FF0000, 0x0000FF00, 0x000000FF }, info[3];
+        HPAL  hpal = GpiCreatePalette( hab, 0, LCOLF_CONSECRGB, 3, pal );
+        check( "GpiCreatePalette", hpal != NULLHANDLE, TRUE );
+        check( "GpiSelectPalette: none before", GpiSelectPalette( hps, hpal ), NULLHANDLE );
+        check( "GpiQueryPalette", GpiQueryPalette( hps ) == hpal, TRUE );
+        check( "a selected palette's entry is the colour index", GpiQueryRGBColor( hps, 0, 1 ), 0x0000FF00 );
+        pal[0] = 0x00123456;
+        GpiSetPaletteEntries( hpal, LCOLF_CONSECRGB, 1, 1, pal );
+        check( "GpiSetPaletteEntries: the space follows", GpiQueryRGBColor( hps, 0, 1 ), 0x00123456 );
+        check( "GpiQueryPaletteInfo", GpiQueryPaletteInfo( hpal, hps, 0, 0, 3, info ) == 3 && info[2] == 0x000000FF, TRUE );
+        check( "GpiQueryNearestPaletteIndex", GpiQueryNearestPaletteIndex( hpal, 0x000000F0 ), 2 );
+        check( "GpiDeletePalette refuses a selected palette", GpiDeletePalette( hpal ), FALSE );
+        GpiSelectPalette( hps, NULLHANDLE );
+        check( "GpiDeletePalette after deselecting", GpiDeletePalette( hpal ), TRUE );
+    }
 
     /* A bitmap cannot be deleted while selected. */
     hbmTmp = GpiCreateBitmap( hpsMem, header2( 2, 2, 24 ), 0, NULL, NULL );

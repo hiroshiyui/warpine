@@ -456,6 +456,10 @@ pub struct PresentationSpace {
     /// Character attributes of GPI text: angle, shear, direction, extra
     /// spacing, alignment, mode (`pm_text.rs`).
     pub text: super::pm_text::TextAttrs,
+    /// The palette selected (`GpiSelectPalette`, 0: none) and a copy of its
+    /// entries, which colour indices then stand for (`pm_palette.rs`).
+    pub palette: u32,
+    pub palette_colors: Vec<u32>,
     /// Page units and size, page viewport, transforms, viewing limits and
     /// graphics field (`pm_xform.rs`, `pm_coords.rs`).
     pub coords: super::pm_xform::CoordState,
@@ -509,10 +513,13 @@ impl PresentationSpace {
             coords: super::pm_xform::CoordState::default(),
             saved: Vec::new(),
             text: super::pm_text::TextAttrs::default(),
+            palette: 0,
+            palette_colors: Vec::new(),
         }
     }
 
-    /// Resolve a colour value against this presentation space's colour table.
+    /// Resolve a colour value against this presentation space's colour table
+    /// (with a palette selected, an index is its entry, `pm_palette.rs`).
     pub fn resolve_color(&self, value: u32) -> u32 {
         if let Some(rgb) = self.sys_colors.get(value as i32) {
             rgb
@@ -520,6 +527,8 @@ impl PresentationSpace {
             default_color(value)
         } else if self.rgb_mode {
             value & 0x00FF_FFFF
+        } else if self.palette != 0 {
+            self.palette_colors.get(value as usize).map_or_else(|| default_color(value), |&e| e & 0x00FF_FFFF)
         } else {
             self.color_table.get(&value).copied().unwrap_or_else(|| default_color(value))
         }
@@ -837,6 +846,8 @@ pub struct WindowManager {
     pub regions: super::pm_region::RegionTable,
     /// Device contexts (`DevOpenDC`, `WinOpenWindowDC`) by handle.
     pub dcs: HashMap<u32, DeviceContext>,
+    /// Palettes (`GpiCreatePalette`, `pm_palette.rs`).
+    pub palettes: super::pm_palette::PaletteTable,
     next_hbm: u32,
     next_hdc: u32,
     /// The system input queue: keyboard and pointer input not yet read by
@@ -1061,6 +1072,7 @@ impl WindowManager {
             bitmaps: HashMap::new(),
             bitmap_pels: 0,
             regions: Default::default(),
+            palettes: Default::default(),
             dcs: HashMap::new(),
             next_hbm: 0x7000,
             next_hdc: 0x6000,

@@ -180,6 +180,7 @@ impl super::Loader {
             .or_else(|| self.handle_print_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_coords_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_psstate_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_palette_call(vcpu_id, ordinal, &arg))
         {
             return ApiResult::Normal(r);
         }
@@ -2052,7 +2053,7 @@ mod tests {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_palette.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 

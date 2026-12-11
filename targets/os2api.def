@@ -429,6 +429,7 @@ PMWIN.937     WinPopupMenu
 PMWIN.938     WinSetPresParam
 PMWIN.939     WinQueryPresParam
 PMWIN.940     WinRemovePresParam
+PMWIN.941     WinRealizePalette
 PMWIN.942     WinCreatePointerIndirect
 PMWIN.977     WinSetErrorInfo
 PMWIN.978     WinWaitEventSem
@@ -562,6 +563,9 @@ PMGPI.569     GpiQueryDefViewingLimits
 PMGPI.570     GpiSetDefArcParams
 PMGPI.572     GpiSetDefViewingLimits
 PMGPI.573     GpiQueryBitmapParameters
+PMGPI.577     GpiDeletePalette
+PMGPI.578     GpiSelectPalette
+PMGPI.579     GpiQueryPalette
 PMGPI.580     GpiCharStringPos
 PMGPI.581     GpiCharStringPosAt
 PMGPI.583     GpiQueryAttrs
@@ -574,6 +578,10 @@ PMGPI.590     GpiQueryDefAttrs
 PMGPI.591     GpiSetDefAttrs
 PMGPI.592     GpiCreateLogColorTable
 PMGPI.593     GpiQueryLogColorTable
+PMGPI.594     GpiCreatePalette
+PMGPI.595     GpiAnimatePalette
+PMGPI.596     GpiSetPaletteEntries
+PMGPI.597     GpiQueryPaletteInfo
 PMGPI.598     GpiCreateBitmap
 PMGPI.599     GpiQueryBitmapBits
 PMGPI.601     GpiQueryBitmapInfoHeader
@@ -597,6 +605,8 @@ PMGPI.623     GpiUnloadPublicFonts
 PMGPI.648     GpiQueryTextAlignment
 PMGPI.649     GpiSetTextAlignment
 PMGPI.650     GpiPolygons
+PMGPI.666     GpiResizePalette
+PMGPI.667     GpiQueryNearestPaletteIndex
 
 # ── KBDCALLS ──────────────────────────────────────────────────────────────────
 KBDCALLS.1    KbdSetCustXt

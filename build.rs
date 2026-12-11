@@ -36,6 +36,7 @@ const PMGPI_SOURCES: &[&str] = &[
     "src/loader/pm_gpi.rs", "src/loader/pm_region.rs", "src/loader/pm_area.rs",
     "src/loader/pm_text.rs", "src/loader/pmspl.rs", "src/loader/pm_coords.rs",
     "src/loader/pm_psstate.rs",
+    "src/loader/pm_palette.rs",
 ];
 
 /// Emit $OUT_DIR/pm_dispatch_names.rs: `PMWIN_NAMES` and `PMGPI_NAMES`.
