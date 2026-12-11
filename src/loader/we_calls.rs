@@ -950,6 +950,7 @@ pub(super) static WE_CALLS: &[WeCall] = &[
     WeCall { module: "PMWP", name: "WinEnumObjectClasses", ordinal: 28877, args: 2, pointers: 0b0010, null_only: 0b0001, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWP", name: "WinStoreWindowPos", ordinal: 28879, args: 3, pointers: 0b0011, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWP", name: "WinRestoreWindowPos", ordinal: 28880, args: 3, pointers: 0b0011, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
+    WeCall { module: "PMWP", name: "WinReplaceObjectClass", ordinal: 28891, args: 3, pointers: 0b0011, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWP", name: "WinSetObjectData", ordinal: 28922, args: 2, pointers: 0b0010, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWP", name: "WinDestroyObject", ordinal: 28923, args: 1, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMWP", name: "WinQueryObject", ordinal: 28924, args: 1, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },

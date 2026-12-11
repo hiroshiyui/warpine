@@ -1539,6 +1539,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| ApiResult::Normal(l.win_store_window_pos(i,a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMWP_BASE + 208, module: "PMWP", name: "WinRestoreWindowPos", argc: 3,
                handler: |l,_v,i,a| ApiResult::Normal(l.win_restore_window_pos(i,a[0],a[1],a[2])) },
+    ApiEntry { ordinal: PMWP_BASE + 219, module: "PMWP", name: "WinReplaceObjectClass", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_replace_object_class(a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMWP_BASE + 250, module: "PMWP", name: "WinSetObjectData", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_set_object_data(a[0],a[1])) },
     ApiEntry { ordinal: PMWP_BASE + 251, module: "PMWP", name: "WinDestroyObject", argc: 1,

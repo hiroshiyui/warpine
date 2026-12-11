@@ -37,6 +37,8 @@
 /* The folder each abstract object is in: its handle (%08X) to the
  * folder's handle (four bytes). */
 #define WRP_WPS_APP_LOCATIONS    "WrpWPS:Locations"
+/* WinReplaceObjectClass's replacements: old class name to new. */
+#define WRP_WPS_APP_REPLACEMENTS "WrpWPS:Replacements"
 #define WRP_WPS_FIRST_HANDLE 0x00020001UL
 /* File objects' handles (WinQueryObject of a path) have this high word. */
 #define WRP_WPS_FILE_HANDLE_CLASS 0x0003UL

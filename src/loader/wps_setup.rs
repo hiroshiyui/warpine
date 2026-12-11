@@ -32,6 +32,10 @@ pub const APP_FILE_PATHS: &[u8] = b"WrpWPS:FilePaths";
 /// Workplace classes registered with `WinRegisterObjectClass`: the class
 /// name to the module (DLL) holding it, a NUL-terminated string.
 pub const APP_CLASSES: &[u8] = b"WrpWPS:Classes";
+/// Classes replaced with `WinReplaceObjectClass`: the old class name to
+/// the new one, a NUL-terminated string; libwps makes the new class's
+/// objects wherever the old one is asked for.
+pub const APP_REPLACEMENTS: &[u8] = b"WrpWPS:Replacements";
 /// The folder each abstract object is in (ADR-0130 addendum 2026-12-05):
 /// the object's handle key to the folder's handle (four bytes,
 /// little-endian), a file handle.

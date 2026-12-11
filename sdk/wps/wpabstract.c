@@ -245,10 +245,20 @@ void wrp_wps_apply_pending( WPObject *obj )
 
 SOMClass *wrp_wps_find_class( const char *name )
 {
-    char      module[CCHMAXPATH];
+    char      module[CCHMAXPATH], replaced[2][WP_MAX_TITLE];
     somId     id;
     SOMClass *cls;
+    int       hops;
     if( !name || !*name ) return( 0 );
+    /* WinReplaceObjectClass: the class that replaces it, followed a few
+     * steps (a cycle of replacements ends there); each step into the
+     * buffer the name is not in. */
+    for( hops = 0; hops < 4; hops++ ) {
+        char *into = replaced[hops & 1];
+        if( PrfQueryProfileString( HINI_USERPROFILE, WRP_WPS_APP_REPLACEMENTS, (PSZ)name, 0, into, WP_MAX_TITLE ) <= 1 )
+            break;
+        name = into;
+    }
     id = somIdFromString( (char *)name );
     cls = _somFindClass( SOMClassMgrObject, id, 0, 0 );
     if( !cls && PrfQueryProfileString( HINI_USERPROFILE, WRP_WPS_APP_CLASSES, (PSZ)name, 0, module, sizeof( module ) ) > 1 )

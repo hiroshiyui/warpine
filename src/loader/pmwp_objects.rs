@@ -21,7 +21,7 @@ use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
 use super::vfs::DriveManager;
 use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_LOCATIONS, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
-                       APP_PENDING, APP_CLASSES, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
+                       APP_PENDING, APP_CLASSES, APP_REPLACEMENTS, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
 use super::rexx::interp::{IfExists, WpsAnswer, WpsRequest};
 
@@ -578,6 +578,13 @@ impl Loader {
         self.workplace().deregister_class(&class) as u32
     }
 
+    /// WinReplaceObjectClass(pszOldClassName, pszNewClassName, fReplace)
+    /// -> BOOL: as [`Workplace::replace_class`].
+    pub fn win_replace_object_class(&self, p_old: u32, p_new: u32, replace: u32) -> u32 {
+        let (Some(old), Some(new)) = (self.wps_string(p_old), self.wps_string(p_new)) else { return 0 };
+        self.workplace().replace_class(&old, &new, replace != 0) as u32
+    }
+
     /// WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pSize) -> BOOL: the
     /// registered classes, the SDK's first, as a chain of `OBJCLASS` (the
     /// last `pNext` NULL) followed by their names, all inside the caller's
@@ -937,6 +944,27 @@ impl<S: ShellStarter> Workplace<'_, S> {
         self.with_store(|s| s.get(APP_CLASSES, class).is_some() && s.put(APP_CLASSES, class, None))
     }
 
+    /// `WinReplaceObjectClass`: with `replace`, class `new` is made in
+    /// place of `old` from now on (libwps looks the replacement up wherever
+    /// a class is found by name; the classes it makes objects of must
+    /// still descend from what the caller needs, as for any stored class
+    /// name); without, a replacement of `old` by `new` is undone. False for a name that is not a class (the SDK's
+    /// or registered), a class replaced by itself, or nothing to undo.
+    pub fn replace_class(&self, old: &[u8], new: &[u8], replace: bool) -> bool {
+        let known = |s: &Store, n: &[u8]| BUILTIN_CLASSES.iter().any(|b| b.as_bytes() == n) || s.get(APP_CLASSES, n).is_some();
+        let valid = |n: &[u8]| !n.is_empty() && n.len() <= MAX_CLASS_NAME && !n.iter().any(|b| b.is_ascii_control());
+        if !valid(old) || !valid(new) || old == new { return false; }
+        let mut value = new.to_vec();
+        value.push(0);
+        self.with_store(|s| {
+            if replace {
+                known(s, old) && known(s, new) && s.put(APP_REPLACEMENTS, old, Some(&value))
+            } else {
+                s.get(APP_REPLACEMENTS, old).as_deref() == Some(&value[..]) && s.put(APP_REPLACEMENTS, old, None)
+            }
+        })
+    }
+
     /// The classes there are, with their modules: the SDK's first, then
     /// those registered, in the profile's order.
     pub fn classes(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -1271,6 +1299,17 @@ mod tests {
         let other = put(&l, 0x0030_0500, "OTHER");
         assert_eq!(l.win_register_object_class(class, other), 1);
         assert_eq!(get(&l, APP_CLASSES, b"Plain").as_deref(), Some(&b"OTHER\0"[..]));
+        // WinReplaceObjectClass: a class by a registered one, undone.
+        let folder = put(&l, 0x0030_0600, "WPFolder");
+        let nothing = put(&l, 0x0030_0700, "NoSuchClass");
+        assert_eq!(l.win_replace_object_class(folder, nothing, 1), 0, "not a class");
+        assert_eq!(l.win_replace_object_class(folder, folder, 1), 0, "by itself");
+        assert_eq!(l.win_replace_object_class(folder, class, 0), 0, "nothing to undo");
+        assert_eq!(l.win_replace_object_class(folder, class, 1), 1);
+        assert_eq!(get(&l, APP_REPLACEMENTS, b"WPFolder").as_deref(), Some(&b"Plain\0"[..]));
+        assert_eq!(l.win_replace_object_class(folder, builtin, 0), 0, "another replacement than this one");
+        assert_eq!(l.win_replace_object_class(folder, class, 0), 1);
+        assert_eq!(get(&l, APP_REPLACEMENTS, b"WPFolder"), None);
         assert_eq!(l.win_deregister_object_class(class), 1);
         assert_eq!(l.win_deregister_object_class(class), 0);
         assert_eq!(l.win_deregister_object_class(builtin), 0, "the SDK's own stay");

@@ -9380,6 +9380,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinReplaceObjectClass(pszOldClassName: PCSZ, pszNewClassName: PCSZ, fReplace: BOOL) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn WinOpenObject(hObject: HOBJECT, ulView: ULONG, fFlags: BOOL) -> BOOL;
 }
 

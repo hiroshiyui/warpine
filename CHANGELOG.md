@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`WinReplaceObjectClass`** (PMWP.219): a Workplace class replaced by another, the SDK's or a registered one, is made in its place wherever the class library finds a class by name (stored objects awakened, `WinCreateObject`, a file's state), following up to four replacements; `fReplace` FALSE undoes it. The replacements are kept in the user profile (`WrpWPS:Replacements`). WE programs may make 943 calls.
 - **The palette manager** (PMGPI): `GpiCreatePalette`, `GpiSelectPalette` / `GpiQueryPalette`, `GpiSetPaletteEntries`, `GpiAnimatePalette`, `GpiResizePalette`, `GpiQueryPaletteInfo`, `GpiQueryNearestPaletteIndex`, `GpiDeletePalette` (refused while selected) and `WinRealizePalette` (nothing to realize on true-colour surfaces); with a palette selected, colour index *i* draws in its entry *i*. The SDK declares them with `HPAL` and the `PC_*` / `LCOL_*` constants; `pm_bitmap_test` checks them (39 checks). WE programs may make 942 calls.
 - **Input hooks in modal loops** (PMWIN): a dialog's or message box's modal loop passes each message to the queue's `HK_INPUT` hooks (with `PM_REMOVE`) before its message filters, as the loop's `WinGetMsg` would; a TRUE from either swallows the message.
 - **`CS_MOVENOTIFY`** (PMWIN): a window whose class has it is told of its moves with `WM_MOVE`, a standard frame's client of the frame's.

@@ -1531,6 +1531,9 @@ typedef struct _OBJCLASS {
 BOOL    APIENTRY WinRegisterObjectClass(PCSZ pszClassName, PCSZ pszModName);
 BOOL    APIENTRY WinDeregisterObjectClass(PCSZ pszClassName);
 BOOL    APIENTRY WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pulSize);
+/* The new class's objects are made wherever the old class is asked for
+ * (fReplace TRUE), or no longer (FALSE). */
+BOOL    APIENTRY WinReplaceObjectClass(PCSZ pszOldClassName, PCSZ pszNewClassName, BOOL fReplace);
 /* A view of the object opened by the Workplace Shell process (ADR-0162):
  * wpViewObject with fFlags TRUE, else wpOpen. FALSE when no shell runs. */
 BOOL    APIENTRY WinOpenObject(HOBJECT hObject, ULONG ulView, BOOL fFlags);
