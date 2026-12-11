@@ -23,6 +23,7 @@
 #include <poll.h>
 #include <unistd.h>
 #include <net/if.h>
+#include <sys/ioctl.h>
 
 static int passed, total;
 
@@ -123,6 +124,28 @@ int main(void)
     check("if_nametoindex / if_indextoname", if_indextoname(if_nametoindex("lo"), name) != NULL
           && strcmp(name, "lo") == 0);
     check("gethostname", gethostname(text, sizeof(text)) == 0 && text[0] != 0);
+
+    /* The interface list with 64-bit records (ADR-0181 addendum): the
+     * loopback in SIOCGIFCONF, its flags a long, its MTU. */
+    {
+        struct ifreq reqs[32], one;
+        struct ifconf conf;
+        int s = socket(AF_INET, SOCK_DGRAM, 0), i, n, found = 0;
+        check("the 64-bit records' sizes", sizeof(struct ifreq) == 32 && sizeof(struct ifconf) == 16);
+        conf.ifc_len = sizeof(reqs);
+        conf.ifc_buf = (char *)reqs;
+        n = ioctl(s, SIOCGIFCONF, &conf) == 0 ? (int)(conf.ifc_len / (long)sizeof(struct ifreq)) : -1;
+        for (i = 0; i < n; i++) {
+            const struct sockaddr_in *a = (const struct sockaddr_in *)&reqs[i].ifr_addr;
+            if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) { one = reqs[i]; found = 1; }
+        }
+        check("SIOCGIFCONF lists the loopback", found);
+        one.ifr_flags = -1L;
+        check("SIOCGIFFLAGS: IFF_LOOPBACK, the long's upper half cleared",
+              found && ioctl(s, SIOCGIFFLAGS, &one) == 0 && (one.ifr_flags & IFF_LOOPBACK) && (one.ifr_flags >> 32) == 0);
+        check("SIOCGIFMTU", found && ioctl(s, SIOCGIFMTU, &one) == 0 && one.ifr_mtu >= 576);
+        close(s);
+    }
 
     printf("we_socket_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

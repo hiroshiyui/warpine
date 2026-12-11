@@ -21,10 +21,16 @@ extern "C" {
 #define SIOCGIFBRDADDR 0xc0206923UL
 #define SIOCGIFCONF    0xc0086924UL
 #define SIOCGIFNETMASK 0xc0206925UL
+/* An interface's MTU (ifr_mtu): Warpine's own number, _IOWR('i', 120, …)
+ * (ADR-0181 addendum, unverified; the headers we may use give OS/2's
+ * none). */
+#define SIOCGIFMTU     0xc0206978UL
 
 #if defined(__x86_64__)
-/* WE: FIONBIO, FIONREAD and SIOCATMARK (TCPIP64, ADR-0181); not the
- * interface list, whose records hold 32-bit pointers. */
+/* WE: FIONBIO, FIONREAD, SIOCATMARK and the interface list with
+ * <net/if.h>'s 64-bit records (TCPIP64, ADR-0181 addendum); SIOCGIFCONF's
+ * size field differs (a 16-byte struct ifconf), which Warpine does not
+ * check. */
 int APIENTRY ioctl(int s, unsigned long request, void *argp) OS2_IMPORT(tcpip64_ioctl);
 #else
 int APIENTRY ioctl(int s, int cmd, char *data, int lendata);

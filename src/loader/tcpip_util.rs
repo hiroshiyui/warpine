@@ -609,7 +609,7 @@ impl super::Loader {
         debug!("ioctl(s=0x{s:X}, cmd=0x{cmd:08X})");
         let Some(sock) = self.socket_fd(s) else { return u32::MAX };
         if let Some((req, old)) = super::netif::interface_ioctl(cmd) {
-            return self.net_interface_ioctl(req, old, data);
+            return self.net_interface_ioctl(req, old, data, false);
         }
         let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
         let Some(req) = socket_ioctl(cmd) else { return self.socket_failure(SOCE_INVAL) };
@@ -638,19 +638,34 @@ impl super::Loader {
     /// (`SOCENXIO` for none, `SOCEADDRNOTAVAIL` for a broadcast address it
     /// has not). Sockaddrs in the process's layout, BSD 4.3's for an
     /// `OSIOCGIF*` request.
-    fn net_interface_ioctl(&self, req: super::netif::IfRequest, old: bool, data: u32) -> u32 {
+    /// An interface request on `data`, a `struct ifreq` or `struct ifconf`
+    /// as a 32-bit program lays it out, or with `wide` as a WE program does
+    /// (TCPIP64, ADR-0181 addendum): there `ifconf` is a `long` length and
+    /// an 8-byte pointer (16 bytes), and `ifr_flags` a `long`, 8 bytes.
+    pub(crate) fn net_interface_ioctl(&self, req: super::netif::IfRequest, old: bool, data: u32, wide: bool) -> u32 {
         use super::netif::{self as netif, IfRequest, IFNAMSIZ};
         use super::tcpip::{SOCE_ADDRNOTAVAIL, SOCE_FAULT, SOCE_INVAL, SOCE_NXIO};
         let layout = if old { super::sockaddr::Layout::Bsd43 } else { self.sockaddr_layout() };
         let ifaces = netif::host_interfaces();
         if req == IfRequest::Conf {
-            let (Some(len), Some(buf)) = (self.guest_read::<i32>(data), self.guest_read::<u32>(data.wrapping_add(4))) else {
-                return self.socket_failure(SOCE_FAULT);
+            let (len, buf) = if wide {
+                match (self.guest_read::<i64>(data), self.guest_read::<u64>(data.wrapping_add(8))) {
+                    (Some(len), Some(buf)) => (len, buf),
+                    _ => return self.socket_failure(SOCE_FAULT),
+                }
+            } else {
+                match (self.guest_read::<i32>(data), self.guest_read::<u32>(data.wrapping_add(4))) {
+                    (Some(len), Some(buf)) => (i64::from(len), u64::from(buf)),
+                    _ => return self.socket_failure(SOCE_FAULT),
+                }
             };
             let Ok(room) = usize::try_from(len) else { return self.socket_failure(SOCE_INVAL) };
+            // A WE program's buffer above 4 GB is not reached.
+            let Ok(buf) = u32::try_from(buf) else { return self.socket_failure(SOCE_FAULT) };
             let entries = netif::ifconf_entries(&ifaces, layout, room);
-            if (!entries.is_empty() && self.guest_write_bytes(buf, &entries).is_none())
-                || self.guest_write::<i32>(data, entries.len() as i32).is_none() {
+            let written = entries.len() as i64;
+            let len_ok = if wide { self.guest_write::<i64>(data, written) } else { self.guest_write::<i32>(data, written as i32) };
+            if (!entries.is_empty() && self.guest_write_bytes(buf, &entries).is_none()) || len_ok.is_none() {
                 return self.socket_failure(SOCE_FAULT);
             }
             return self.socket_result(0);
@@ -658,7 +673,9 @@ impl super::Loader {
         let name = self.guest_read_buffer(data, IFNAMSIZ).unwrap_or_default();
         if name.len() < IFNAMSIZ { return self.socket_failure(SOCE_FAULT); }
         let Some(iface) = netif::find(&ifaces, &name) else { return self.socket_failure(SOCE_NXIO) };
-        let Some(value) = netif::ifreq_value(iface, req, layout) else { return self.socket_failure(SOCE_ADDRNOTAVAIL) };
+        let Some(mut value) = netif::ifreq_value(iface, req, layout) else { return self.socket_failure(SOCE_ADDRNOTAVAIL) };
+        // A WE program's `ifr_flags` is a `long`: its upper half cleared.
+        if wide && req == IfRequest::Flags { value.resize(8, 0); }
         if self.guest_write_bytes(data.wrapping_add(IFNAMSIZ as u32), &value).is_none() { return self.socket_failure(SOCE_FAULT); }
         self.socket_result(0)
     }

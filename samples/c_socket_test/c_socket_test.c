@@ -97,15 +97,15 @@ static void socket_checks(void)
     check("readv", readv(conn, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0);
     check("send / recv", send(conn, "pong", 4, 0) == 4 && recv(cli, buf, sizeof(buf), 0) == 4 && memcmp(buf, "pong", 4) == 0);
     check("ioctl FIONBIO", ioctl(cli, FIONBIO, (char *)&on, sizeof(on)) == 0);
-    check("ioctl SIOCGIFCONF lists the loopback", has_loopback(cli));
+    check("ioctl SIOCGIFCONF lists the loopback, SIOCGIFFLAGS and SIOCGIFMTU", has_loopback(cli));
     check("a non-blocking recv: SOCEWOULDBLOCK", recv(cli, buf, sizeof(buf), 0) == -1 && sock_errno() == SOCEWOULDBLOCK);
     check("soclose", soclose(conn) == 0 && soclose(cli) == 0 && soclose(srv) == 0);
     check("a closed socket: SOCENOTSOCK or SOCEBADF", soclose(srv) == -1
           && (sock_errno() == SOCENOTSOCK || sock_errno() == SOCEBADF));
 }
 
-/* The interface list (<net/if.h>, ADR-0181): an ifreq for 127.0.0.1, and
- * SIOCGIFFLAGS by its name says IFF_LOOPBACK. */
+/* The interface list (<net/if.h>, ADR-0181): an ifreq for 127.0.0.1,
+ * SIOCGIFFLAGS by its name says IFF_LOOPBACK, SIOCGIFMTU gives its MTU. */
 static int has_loopback(int s)
 {
     struct ifreq reqs[32], one;
@@ -119,7 +119,10 @@ static int has_loopback(int s)
         const struct sockaddr_in *a = (const struct sockaddr_in *)&reqs[i].ifr_addr;
         if (a->sin_family == AF_INET && a->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
             one = reqs[i];
-            return ioctl(s, SIOCGIFFLAGS, (char *)&one, sizeof(one)) == 0 && (one.ifr_flags & IFF_LOOPBACK);
+            if (ioctl(s, SIOCGIFFLAGS, (char *)&one, sizeof(one)) != 0 || !(one.ifr_flags & IFF_LOOPBACK)) return 0;
+            /* Its MTU (SIOCGIFMTU, Warpine's own number). */
+            one = reqs[i];
+            return ioctl(s, SIOCGIFMTU, (char *)&one, sizeof(one)) == 0 && one.ifr_mtu >= 576;
         }
     }
     return 0;

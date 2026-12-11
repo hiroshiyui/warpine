@@ -1,6 +1,6 @@
 # ADR-0181: TCP/IP with IPv6: TCP/IP 4.0 extended for 32-bit programs, and TCPIP64 for WE programs
 
-- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (without `SIOCGIFMTU`, which Open Watcom's `sys/sockio.h` does not number), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Rust WE programs' sockets (the addendum, `warpine_os2::net`, `samples/rust_we_socket`). Left (`doc/TODOs.md`): `SIOCGIFMTU`.
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (`SIOCGIFMTU` at Warpine's own number since the 2026-12-11 addendum), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Rust WE programs' sockets (the addendum, `warpine_os2::net`, `samples/rust_we_socket`). Nothing left (the 2026-12-11 addendum).
 - **Date:** 2026-12-10
 - **Amends:** ADR-0123 / ADR-0173 (TCP32DLL's own ordinals), ADR-0152 (ICMP), ADR-0180 (the calls WE programs make)
 - **Sources:**
@@ -89,3 +89,10 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
   - It is not `std`: the crates stay `no_std`. A `std` port for WE is its own decision.
 - **Tests:** `samples/rust_we_socket`, a TCP echo over 127.0.0.1 and `::1` (skipping without `::1`, as the C samples do), and a UDP exchange; built in the integration test as `rust_we_hello` is.
 - **Unverified (own design):** the module's API.
+
+## Addendum (2026-12-11): `SIOCGIFMTU`, and the interface list for WE programs
+
+- **`SIOCGIFMTU`:** Open Watcom's `sys/sockio.h` does not number it. The one public header found that gives OS/2's number, bitwiseworks LIBCn's `sys/sockio.h` (<https://github.com/bitwiseworks/libc>), carries the BSD licence's advertising clause, so under ADR-0175 it is not used. Warpine numbers it itself: `_IOWR('i', 120, struct ifreq)`, 0xC0206978, a number nothing else in the `'i'` group uses here (unverified; a program built against another header's number gets `SOCEINVAL`). Its value is `ifr_mtu`, an `int` at the union's start (`<net/if.h>`), the host's MTU for the named interface (`SIOCGIFMTU` on a Unix datagram socket, which Linux answers on any socket, so a package without network gets its own namespace's); `SOCEADDRNOTAVAIL` when the host gives none.
+- **WE programs** (TCPIP64's `ioctl`) get the interface list with `<net/if.h>`'s records laid out for 64-bit code: `struct ifreq` 32 bytes (its union 8-byte aligned), `ifr_flags` a `long` written whole (upper half 0); `struct ifconf` 16 bytes, a `long` `ifc_len` and an 8-byte `ifc_buf` (`SIOCGIFCONF` is `_IOWR('i', 36, 16)` there; Warpine matches requests by group and number, not size), a buffer above 4 GB refused (`EFAULT`). `net_interface_ioctl`'s `wide`.
+
+Tests: `the_mtu_request` (`netif.rs`), `the_interface_list_with_64_bit_records` (`tcpip64.rs`); `samples/c_socket_test` (the loopback's MTU) and `samples/we_socket_test` (the records' sizes, `SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFMTU`).

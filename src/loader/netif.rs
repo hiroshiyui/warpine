@@ -12,8 +12,11 @@
 // `struct ifreq` is a 16-byte name and a 16-byte union (a sockaddr, or
 // `ifr_flags`, a `long`), packed; a `struct ifconf` is `ifc_len` (a
 // `long`) and `ifc_buf` (a 32-bit pointer). The flags are `net/if.h`'s
-// `IFF_*`. Not offered: `SIOCGIFMTU` (no number in those headers),
-// `SIOCGIFMETRIC`, `SIOCGIFDSTADDR`.
+// `IFF_*`. `SIOCGIFMTU` has no number in those headers: Warpine gives it
+// its own, `_IOWR('i', 120, struct ifreq)` (ADR-0181 addendum,
+// unverified), its value `ifr_mtu`, an `int` at the union's start, from
+// the host (`SIOCGIFMTU` on a Unix socket). Not offered: `SIOCGIFMETRIC`,
+// `SIOCGIFDSTADDR`.
 
 use super::sockaddr::{guest_sockaddr_in, Layout};
 
@@ -47,11 +50,17 @@ pub struct Interface {
     pub addr: [u8; 4],
     pub netmask: [u8; 4],
     pub broadcast: Option<[u8; 4]>,
+    /// Its MTU, when the host gives it.
+    pub mtu: Option<u32>,
 }
 
 /// What an interface request asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IfRequest { Conf, Addr, Flags, Netmask, Broadcast }
+pub enum IfRequest { Conf, Addr, Flags, Netmask, Broadcast, Mtu }
+
+/// Warpine's own number for `SIOCGIFMTU` in the `'i'` group (ADR-0181
+/// addendum; no public OS/2 header we may use numbers it).
+pub const SIOCGIFMTU_NUMBER: u32 = 120;
 
 /// The interface request `cmd` names (by its group and number, as
 /// `socket_ioctl` matches), and whether it is an `OSIOCGIF*` one, whose
@@ -68,6 +77,7 @@ pub fn interface_ioctl(cmd: u32) -> Option<(IfRequest, bool)> {
         18 => (IfRequest::Broadcast, true),
         20 => (IfRequest::Conf, true),
         21 => (IfRequest::Netmask, true),
+        SIOCGIFMTU_NUMBER => (IfRequest::Mtu, false),
         _ => return None,
     })
 }
@@ -109,6 +119,7 @@ pub fn ifreq_value(iface: &Interface, req: IfRequest, layout: Layout) -> Option<
         IfRequest::Netmask => guest_sockaddr_in(iface.netmask, layout),
         IfRequest::Broadcast => guest_sockaddr_in(iface.broadcast?, layout),
         IfRequest::Flags => iface.flags.to_le_bytes().to_vec(),
+        IfRequest::Mtu => iface.mtu?.to_le_bytes().to_vec(),
         IfRequest::Conf => return None,
     })
 }
@@ -144,13 +155,32 @@ pub fn host_interfaces() -> Vec<Interface> {
             // SAFETY: a NUL-terminated name getifaddrs allocated.
             let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
             let broadcast = if ifa.ifa_flags & libc::IFF_BROADCAST as u32 != 0 { v4(ifa.ifa_ifu) } else { None };
-            out.push(Interface { name, flags: os2_flags(ifa.ifa_flags), addr, netmask: v4(ifa.ifa_netmask).unwrap_or([0; 4]), broadcast });
+            let mtu = host_mtu(&name);
+            out.push(Interface { name, flags: os2_flags(ifa.ifa_flags), addr, netmask: v4(ifa.ifa_netmask).unwrap_or([0; 4]), broadcast, mtu });
         }
         p = ifa.ifa_next;
     }
     // SAFETY: the list getifaddrs returned, freed once.
     unsafe { libc::freeifaddrs(list) };
     out
+}
+
+/// Interface `name`'s MTU from the host: `SIOCGIFMTU` on a Unix datagram
+/// socket (Linux answers interface requests on any socket, so a package
+/// without network gets its own namespace's).
+fn host_mtu(name: &str) -> Option<u32> {
+    if name.len() >= libc::IFNAMSIZ { return None; }
+    // SAFETY: a socket of our own, closed below; `req` is an ifreq whose
+    // name is NUL-terminated (zeroed, then at most IFNAMSIZ - 1 bytes).
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 { return None; }
+        let mut req: libc::ifreq = std::mem::zeroed();
+        for (d, &b) in req.ifr_name.iter_mut().zip(name.as_bytes()) { *d = b as libc::c_char; }
+        let rc = libc::ioctl(fd, libc::SIOCGIFMTU, &mut req);
+        libc::close(fd);
+        (rc == 0).then(|| u32::try_from(req.ifr_ifru.ifru_mtu).ok()).flatten()
+    }
 }
 
 /// The host's interfaces' names and indexes (`getifaddrs`' link-layer
@@ -188,10 +218,10 @@ mod tests {
     use super::*;
 
     fn lo() -> Interface {
-        Interface { name: "lo".into(), flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING, addr: [127, 0, 0, 1], netmask: [255, 0, 0, 0], broadcast: None }
+        Interface { name: "lo".into(), flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING, addr: [127, 0, 0, 1], netmask: [255, 0, 0, 0], broadcast: None, mtu: Some(65536) }
     }
     fn eth() -> Interface {
-        Interface { name: "enp3s0-with-a-long-name".into(), flags: IFF_UP | IFF_BROADCAST, addr: [192, 0, 2, 5], netmask: [255, 255, 255, 0], broadcast: Some([192, 0, 2, 255]) }
+        Interface { name: "enp3s0-with-a-long-name".into(), flags: IFF_UP | IFF_BROADCAST, addr: [192, 0, 2, 5], netmask: [255, 255, 255, 0], broadcast: Some([192, 0, 2, 255]), mtu: None }
     }
 
     #[test]
@@ -233,5 +263,17 @@ mod tests {
         assert_eq!(ifreq_value(&lo(), IfRequest::Netmask, Layout::Bsd43).unwrap()[4..8], [255, 0, 0, 0]);
         assert_eq!(ifreq_value(&lo(), IfRequest::Flags, Layout::Bsd43).unwrap(), (IFF_UP | IFF_LOOPBACK | IFF_RUNNING).to_le_bytes());
         assert!(host_interfaces().iter().any(|i| i.addr == [127, 0, 0, 1] && i.flags & IFF_LOOPBACK != 0), "the host's loopback");
+    }
+
+    /// `SIOCGIFMTU` (Warpine's own number, ADR-0181 addendum): `ifr_mtu`,
+    /// an `int`, from the host; none for an interface without one.
+    #[test]
+    fn the_mtu_request() {
+        assert_eq!(interface_ioctl(0xC020_6978), Some((IfRequest::Mtu, false)), "SIOCGIFMTU");
+        assert_eq!(ifreq_value(&lo(), IfRequest::Mtu, Layout::Bsd44).unwrap(), 65536u32.to_le_bytes());
+        assert_eq!(ifreq_value(&eth(), IfRequest::Mtu, Layout::Bsd44), None);
+        assert!(host_interfaces().iter().filter(|i| i.flags & IFF_LOOPBACK != 0).all(|i| i.mtu.is_some_and(|m| m >= 576)),
+                "the host's loopback has an MTU");
+        assert_eq!(host_mtu("no-such-interface"), None);
     }
 }

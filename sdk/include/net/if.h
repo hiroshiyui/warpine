@@ -29,10 +29,29 @@ extern "C" {
 #define IF_NAMESIZE 16
 
 #if defined(__x86_64__)
-/* WE: TCPIP64's (ADR-0181). The interface list's records are 32-bit
- * programs' only. */
+/* WE: TCPIP64's (ADR-0181). */
 unsigned int APIENTRY if_nametoindex(const char *name) OS2_IMPORT(tcpip64_if_nametoindex);
 char * APIENTRY if_indextoname(unsigned int index, char *name) OS2_IMPORT(tcpip64_if_indextoname);
+/* The interface list's records laid out for 64-bit code (ADR-0181
+ * addendum, Warpine's own): a 32-byte ifreq (its union 8-byte aligned,
+ * ifr_flags a long), a 16-byte ifconf (a long length, an 8-byte
+ * pointer). */
+struct ifreq {
+    char ifr_name[IFNAMSIZ];
+    union {
+        struct sockaddr ifru_addr;
+        struct sockaddr ifru_broadaddr;
+        long            ifru_flags;
+        int             ifru_mtu;
+    } ifr_ifru;
+};
+struct ifconf {
+    long ifc_len;
+    union {
+        char         *ifcu_buf;
+        struct ifreq *ifcu_req;
+    } ifc_ifcu;
+};
 #else
 #pragma pack(push, 1)
 struct ifreq {
@@ -41,11 +60,9 @@ struct ifreq {
         struct sockaddr ifru_addr;
         struct sockaddr ifru_broadaddr;
         long            ifru_flags;
+        int             ifru_mtu;
     } ifr_ifru;
 };
-#define ifr_addr      ifr_ifru.ifru_addr
-#define ifr_broadaddr ifr_ifru.ifru_broadaddr
-#define ifr_flags     ifr_ifru.ifru_flags
 
 struct ifconf {
     long ifc_len;
@@ -54,10 +71,14 @@ struct ifconf {
         struct ifreq *ifcu_req;
     } ifc_ifcu;
 };
-#define ifc_buf ifc_ifcu.ifcu_buf
-#define ifc_req ifc_ifcu.ifcu_req
 #pragma pack(pop)
 #endif
+#define ifr_addr      ifr_ifru.ifru_addr
+#define ifr_broadaddr ifr_ifru.ifru_broadaddr
+#define ifr_flags     ifr_ifru.ifru_flags
+#define ifr_mtu       ifr_ifru.ifru_mtu
+#define ifc_buf ifc_ifcu.ifcu_buf
+#define ifc_req ifc_ifcu.ifcu_req
 
 #ifdef __cplusplus
 }

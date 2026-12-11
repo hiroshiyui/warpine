@@ -274,8 +274,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` (ADR-0109 addendum); the OS/2-style handler API is built (`we_xcpt.rs`, signals and `longjmp` too).
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
-- [ ] **TCP/IP with IPv6, what ADR-0181 left** (built 2026-12-10; rxSock stays IPv4 by decision):
-  - [ ] `SIOCGIFMTU` and the interface list for WE programs (its records hold pointers; Open Watcom's `sys/sockio.h` gives `SIOCGIFMTU` no number).
 
 ## Development toolchain
 

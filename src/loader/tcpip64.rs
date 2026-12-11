@@ -201,8 +201,14 @@ impl Loader {
 
     /// ioctl(s, request, argp): `FIONBIO`, `FIONREAD`, `SIOCATMARK`; the
     /// interface list's requests hold 32-bit records, so not here.
+    /// ioctl with 64-bit records: the interface list as a WE program lays
+    /// out `struct ifreq` / `struct ifconf` (`net_interface_ioctl`'s
+    /// `wide`), the rest as `net_ioctl`.
     fn t64_ioctl(&self, s: u32, request: u32, argp: u32) -> u32 {
-        if super::netif::interface_ioctl(request).is_some() { return self.socket_failure(SOCE_INVAL); }
+        if let Some((req, old)) = super::netif::interface_ioctl(request) {
+            if self.socket_fd(s).is_none() { return u32::MAX; }
+            return self.net_interface_ioctl(req, old, argp, true);
+        }
         self.net_ioctl(s, request, argp)
     }
 
@@ -310,6 +316,36 @@ mod tests {
         assert_eq!(l.tcpip64_call(17, [0, 0x9400, 0, 0, 0x9500, 0, 0, 0, 0, 0]), 1, "ready at once");
         l.so_close(u);
         l.so_close(w);
+    }
+
+    /// The interface list with 64-bit records (ADR-0181 addendum): a
+    /// 16-byte `ifconf` (a `long` length written back), the loopback's
+    /// `ifr_flags` as a whole `long`, its MTU; a buffer above 4 GB is not
+    /// reached.
+    #[test]
+    fn the_interface_list_with_64_bit_records() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let s = l.so_socket(2, 2, 0);
+        const CONF: u32 = 0x9000;
+        const BUF: u32 = 0xA000;
+        l.guest_write::<i64>(CONF, 32 * 32).unwrap();
+        l.guest_write::<u64>(CONF + 8, u64::from(BUF)).unwrap();
+        assert_eq!(l.tcpip64_call(18, [s, 0xC010_6924, CONF, 0, 0, 0, 0, 0, 0, 0]), 0, "SIOCGIFCONF");
+        let len = l.guest_read::<i64>(CONF).unwrap();
+        assert!(len > 0 && len % 32 == 0);
+        let entries = l.guest_read_bytes(BUF, len as usize).unwrap();
+        let lo = entries.chunks(32).find(|e| e[20..24] == [127, 0, 0, 1]).expect("the loopback listed");
+        l.guest_write_bytes(0xB000, lo).unwrap();
+        l.guest_write::<u64>(0xB000 + 16, u64::MAX).unwrap();
+        assert_eq!(l.tcpip64_call(18, [s, 0xC020_6911, 0xB000, 0, 0, 0, 0, 0, 0, 0]), 0, "SIOCGIFFLAGS");
+        let flags = l.guest_read::<u64>(0xB000 + 16).unwrap();
+        assert!(flags & u64::from(super::super::netif::IFF_LOOPBACK) != 0 && flags >> 32 == 0, "a whole long: {flags:#x}");
+        assert_eq!(l.tcpip64_call(18, [s, 0xC020_6978, 0xB000, 0, 0, 0, 0, 0, 0, 0]), 0, "SIOCGIFMTU");
+        assert!(l.guest_read::<i32>(0xB000 + 16).is_some_and(|m| m >= 576));
+        l.guest_write::<u64>(CONF + 8, 0x1_0000_0000).unwrap();
+        assert_eq!(l.tcpip64_call(18, [s, 0xC010_6924, CONF, 0, 0, 0, 0, 0, 0, 0]), u32::MAX, "a buffer above 4 GB");
+        l.so_close(s);
     }
 
     /// `size_t` arguments, which saturate above 4 GB (`we_exec.rs`).
