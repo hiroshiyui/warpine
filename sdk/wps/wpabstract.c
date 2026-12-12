@@ -198,7 +198,7 @@ void wrp_wps_add_located( WPFolder *folder )
             wrp_wps_set_folder( obj, folder );
             /* Listed once: one added stays locked while it is listed, one
              * already listed gives back the lock just taken. */
-            if( !wrp_wps_add_content_locked( folder, obj ) ) _wpUnlockObject( obj );
+            if( !wrp_wps_add_content_locked( folder, obj ) ) wrp_wps_unlock_if_awake( obj );
         }
     }
     SOMFree( keys );

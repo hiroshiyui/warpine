@@ -138,6 +138,8 @@ void      wrp_wps_set_initialized( WPObject *obj );
 void      wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder );
 void      wrp_wps_lock_live_locked( WPObject *obj );
 WPFolder *wrp_wps_folder_of_locked( WPObject *obj );
+/* A dying object out of every live folder's list (wpfolder.c). */
+void      wrp_wps_unlist_everywhere( WPObject *obj );
 /* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */
 void      wrp_wps_set_folder( WPObject *obj, WPFolder *folder );
 

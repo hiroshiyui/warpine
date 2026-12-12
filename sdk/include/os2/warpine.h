@@ -279,6 +279,8 @@ APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness
  * list) in any program of the session: show the Window List. Without a
  * Task Bar, or from a package's program, the program shows its own. */
 #define WM_WRPWINDOWLIST    0x0FB6
+/* 0x0FB7: the Workplace Shell classes' own (a view whose object was freed
+ * on another thread closes on its own thread; libwps, wpsint.h). */
 
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,

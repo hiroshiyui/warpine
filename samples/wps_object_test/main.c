@@ -807,6 +807,14 @@ static void kept_pointer_checks( void )
                !wrp_wps_lock_serial( sa ) && !wrp_wps_unlock_serial( sa ) && sb && sb != sa );
         if( b ) _wpFree( b );
     }
+    /* Round three's review: an object listed by the public wpAddToContent
+     * (which names it no folder) left in the list when freed. */
+    {
+        WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+        WPObject *t = _wpclsNew( _WPTransient, "Listed", "", NULL, FALSE );
+        check( "kept pointers: a freed object leaves every list it was in",
+               desk && t && _wpAddToContent( desk, t ) && holds( desk, t ) && _wpFree( t ) && !holds( desk, t ) );
+    }
 }
 
 /* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder
@@ -970,6 +978,7 @@ static void APIENTRY busy_thread( ULONG n )
 static void threads_checks( void )
 {
     TID  t[3];
+    BOOL ok[3];
     int  k, started = 0;
     char why[96];
     DosCreateDir( "WPSBUSYA", NULL );
@@ -978,8 +987,8 @@ static void threads_checks( void )
     busy_b = _wpclsQueryFolder( _WPObject, "WPSBUSYB", FALSE );
     busy_done = 0;
     if( !busy_a || !busy_b ) { check( "threads: two folders", FALSE ); return; }
-    for( k = 0; k < 3; k++ ) started += DosCreateThread( &t[k], busy_thread, k, 0, 65536 ) == NO_ERROR;
-    for( k = 0; k < started; k++ ) DosWaitThread( &t[k], DCWW_WAIT );
+    for( k = 0; k < 3; k++ ) started += ( ok[k] = DosCreateThread( &t[k], busy_thread, k, 0, 65536 ) == NO_ERROR );
+    for( k = 0; k < 3; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
     check( "threads: three threads made, moved and freed objects at once", started == 3 && busy_done == 3 );
     check( "threads: the lists hold after them", wrp_wps_check_invariants( why, sizeof( why ) ) );
 }

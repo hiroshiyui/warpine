@@ -140,7 +140,10 @@ static void populate_one( WPFolder *somSelf, const char *path, BOOL directory, v
     if( ( (struct populating *)arg )->folders_only && !directory ) return;
     /* The object comes locked; one already listed keeps its one lock. */
     if( !( obj = _wpclsQueryObjectFromPath( _WPFileSystem, (PSZ)path ) ) ) return;
-    if( !add_item( somThis, obj, TRUE ) ) _wpUnlockObject( obj );
+    /* Not listed (already listed, or freed by another thread since its
+     * look-up): its lock back without a method call on a freed object
+     * (round three's review). */
+    if( !add_item( somThis, obj, TRUE ) ) wrp_wps_unlock_if_awake( obj );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpPopulate( WPFolder *somSelf, ULONG ulReserved, PSZ pszPath, BOOL fFoldersOnly )
@@ -312,6 +315,47 @@ BOOL wrp_wps_check_invariants( char *why, ULONG cb )
     return( ok );
 }
 
+/* ---- An object's teardown leaves every list (round three's review) ---- */
+
+/* `obj` out of live folder `f`'s list, in the critical section: the locks
+ * the listing held, counted in *held. */
+static BOOL unlist_from( WPObject *f, void *arg )
+{
+    void         **a = (void **)arg;
+    WPObject      *obj = (WPObject *)a[0];
+    ULONG         *held = (ULONG *)a[1];
+    WrpFolderItem *i;
+    if( !_somIsA( f, _WPFolder ) ) return( TRUE );
+    if( ( i = find_item( WPFolderGetData( (WPFolder *)f ), obj ) ) != 0 ) {
+        if( drop_item_locked( WPFolderGetData( (WPFolder *)f ), i ) ) ( *held )++;
+    }
+    return( TRUE );
+}
+
+/* A dying object out of every live folder that lists it, whether it names
+ * that folder or not (one listed by the public wpAddToContent names none),
+ * with no call on a folder that may be gone: a freed folder is no longer
+ * live. The locks its listings held are given back after. */
+void wrp_wps_unlist_everywhere( WPObject *obj )
+{
+    ULONG held = 0;
+    void *arg[2];
+    arg[0] = obj;
+    arg[1] = &held;
+    DosEnterCritSec();
+    wrp_wps_each_live_locked( unlist_from, arg );
+    DosExitCritSec();
+    while( held-- ) _wpUnlockObject( obj );
+}
+
+/* A folder going: no live object names it as its folder any more (an
+ * abstract object made "in" it but never listed named it still). */
+static BOOL forget_folder( WPObject *o, void *arg )
+{
+    wrp_wps_unset_folder_locked( o, (WPFolder *)arg );
+    return( TRUE );
+}
+
 static void note_folder( WPFolder *somSelf, const char *path, BOOL directory, void *arg )
 {
     (void)somSelf;
@@ -381,6 +425,7 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
      * thread unlinks itself meanwhile). */
     DosEnterCritSec();
     for( i = (WrpFolderItem *)_first; i; i = i->next ) wrp_wps_unset_folder_locked( i->obj, somSelf );
+    wrp_wps_each_live_locked( forget_folder, somSelf );
     DosExitCritSec();
     for( ;; ) {
         WPObject *held = 0;

@@ -157,7 +157,7 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
     if( !f ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
     /* Its object freed on another thread: the frame goes, on its own
      * thread (wrp_wps_close_view_later). */
-    if( msg == WM_WRPCLOSEVIEW ) {
+    if( msg == WM_WRPCLOSEVIEW && !obj ) {
         WinDestroyWindow( hwnd );
         return( 0 );
     }
@@ -272,7 +272,8 @@ WPObject *wrp_wps_views_dead_locked( void )
 {
     WrpViewFrame *f;
     WrpPageHelp  *p;
-    for( f = view_frames; f; f = f->next ) if( !somIsObj( f->obj ) ) return( f->obj );
+    /* An orphan (obj 0, its object freed, its frame about to go) is not one. */
+    for( f = view_frames; f; f = f->next ) if( f->obj && !somIsObj( f->obj ) ) return( f->obj );
     for( p = page_helps; p; p = p->next ) if( !somIsObj( p->obj ) ) return( p->obj );
     return( NULL );
 }

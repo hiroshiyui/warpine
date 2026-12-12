@@ -267,7 +267,9 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
      * unlock) a freed object (ADR-0191 rule 8). WPFileSystem's own
      * uninit has done it for a file already; a second is no change. */
     if( _folder ) {
-        _wpDeleteFromContent( _folder, somSelf );
+        /* Without a call on the folder, which may be gone (round three's
+         * review). */
+        wrp_wps_unlist_everywhere( somSelf );
         _folder = 0;
     }
     WrpWpSaved   *s = (WrpWpSaved *)_saved;
@@ -999,10 +1001,9 @@ SOM_Scope void SOMLINK wpobj_somDestruct( WPObject *somSelf, octet doFree, somDe
     wrp_wps_close_pickers( somSelf );
     wrp_wps_unregister( somSelf );
     live_remove( somSelf );
-    /* Out of its folder's list now that no list takes it again (add_item
-     * lists only live objects): the subclasses' teardown below would
-     * otherwise run with it still listed. */
-    if( WPObjectGetData( somSelf )->folder ) _wpDeleteFromContent( WPObjectGetData( somSelf )->folder, somSelf );
+    /* Out of every list now that no list takes it again (add_item lists
+     * only live objects), with no call on a folder that may be gone. */
+    wrp_wps_unlist_everywhere( somSelf );
     _wpUnInitData( somSelf );
     WRP_WPS_CHECK( "an object's teardown (wpUnInitData)" );
     SOM_DestructEnd( ctrl, doFree );
