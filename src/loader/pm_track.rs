@@ -182,7 +182,11 @@ impl super::Loader {
         }
         let (ps, own_ps) = match hps {
             0 if desktop => (0, false),
-            0 => (self.shared.window_mgr.lock_or_recover().create_ps(hwnd), true),
+            // Made only for a window that still is one (ADR-0191 rule 2).
+            0 => match self.checked_hwnd(vcpu, hwnd, false) {
+                Some(mut wm) => (wm.create_ps(hwnd), true),
+                None => return ApiResult::Normal(0),
+            },
             h => (h, false),
         };
         debug!("  [VCPU {}] WinTrackRect hwnd={} rect={:?} fs={:#x}", vcpu, hwnd, info.track, info.fs);

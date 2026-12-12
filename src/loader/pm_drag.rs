@@ -1164,7 +1164,9 @@ impl Loader {
         if op != DO_COPY as u32 && op != DO_MOVE as u32 { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
         let text = |p: u32| (p != 0).then(|| self.drag_text(p)).flatten().filter(|s| !s.is_empty());
         let accept = AcceptFiles { path: text(path), types: text(types), op: op as u16 };
-        self.shared.window_mgr.lock_or_recover().drag.accept_files.insert(hwnd, accept);
+        // Recorded only while the window still is one (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(vcpu, hwnd, false) else { return ApiResult::Normal(0) };
+        wm.drag.accept_files.insert(hwnd, accept);
         ApiResult::Normal(1)
     }
 

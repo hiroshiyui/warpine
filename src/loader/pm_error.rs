@@ -118,6 +118,20 @@ impl super::Loader {
         ok
     }
 
+    /// `hwnd` checked as [`Self::pm_check_hwnd`] checks it, with the window
+    /// manager's guard handed back, so the call acts under the same lock
+    /// the check ran under (ADR-0191 rule 2, enforced: a check under one
+    /// lock and an action under another let the window go in between).
+    /// `None`, `PMERR_INVALID_HWND` recorded, when it is no window.
+    pub(super) fn checked_hwnd(&self, tid: u32, hwnd: u32, allow_null: bool)
+        -> Option<super::mutex_ext::OrderedGuard<'_, super::pm_types::WindowManager>> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        if (allow_null && hwnd == 0) || valid_hwnd(&wm, hwnd) { return Some(wm); }
+        drop(wm);
+        self.pm_error(tid, PMERR_INVALID_HWND);
+        None
+    }
+
     /// Whether `hwnd` is valid ([`Self::pm_check_hwnd`]) and window-word
     /// `index` of `size` bytes is in range for it ([`window_word_in_range`],
     /// else `PMERR_PARAMETER_OUT_OF_RANGE`).
@@ -179,6 +193,20 @@ mod tests {
 
     fn err(code: u32) -> u32 {
         error_id(SEVERITY_ERROR, code)
+    }
+
+    /// ADR-0191 rule 2, enforced: the check hands back the guard it ran
+    /// under, or records PMERR_INVALID_HWND and gives none.
+    #[test]
+    fn checked_hwnd_hands_back_the_guard_or_the_error() {
+        let loader = Loader::new_mock();
+        assert!(loader.checked_hwnd(1, BAD_HWND, false).is_none());
+        assert_eq!(last_error(&loader, 1), err(PMERR_INVALID_HWND));
+        assert!(loader.checked_hwnd(1, 0, false).is_none(), "NULLHANDLE only when allowed");
+        assert!(loader.checked_hwnd(1, 0, true).is_some());
+        let hwnd = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), HWND_DESKTOP, 0);
+        let guard = loader.checked_hwnd(1, hwnd, false).expect("a window");
+        assert!(guard.get_window(hwnd).is_some(), "acted on under the same lock");
     }
 
     #[test]

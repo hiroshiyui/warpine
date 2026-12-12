@@ -544,8 +544,8 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 let hps_in = read_stack(8);
                 let prcl = read_stack(12);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and the PS made under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 // A presentation space given must be one (PM Reference:
                 // PMERR_INV_HPS, NULLHANDLE returned).
                 if hps_in != 0 && !wm.ps_map.contains_key(&hps_in) {
@@ -809,10 +809,30 @@ impl super::Loader {
                     }
                 });
                 let Ok(join_handle) = spawned else { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY) };
-                {
+                // The window, and the cap, checked again under the lock the
+                // timer is recorded under (ADR-0191 rule 2): the window may
+                // have gone, or other timers come, since the first check. A
+                // timer another thread started meanwhile under the same id
+                // is stopped, not left running unrecorded.
+                let (refused, replaced) = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
-                    wm.timers.insert((hwnd, id_timer), (stop, Some(join_handle)));
-                    if let Some(hmq) = target_hmq { wm.null_timer_queues.insert(id_timer, hmq); }
+                    if hwnd != 0 && !super::pm_error::valid_hwnd(&wm, hwnd) {
+                        (Some(PMERR_INVALID_HWND), None)
+                    } else if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {
+                        (Some(PMERR_INSUFFICIENT_MEMORY), None)
+                    } else {
+                        let replaced = wm.timers.insert((hwnd, id_timer), (Arc::clone(&stop), Some(join_handle)));
+                        if let Some(hmq) = target_hmq { wm.null_timer_queues.insert(id_timer, hmq); }
+                        (None, replaced)
+                    }
+                };
+                if let Some((old_stop, old_handle)) = replaced {
+                    old_stop.stop();
+                    if let Some(h) = old_handle { let _ = h.join(); }
+                }
+                if let Some(code) = refused {
+                    stop.stop();
+                    return self.pm_fail(vcpu_id, code);
                 }
                 ApiResult::Normal(id_timer) // Return the timer ID
             }

@@ -1774,9 +1774,16 @@ impl Loader {
 
     /// Change emphasis `mask` of record `rec` (on or off), keeping a single
     /// selection / one cursored record, and tell the owner (`CN_EMPHASIS`).
-    fn cnr_set_emphasis(&self, hwnd: u32, rec: u32, on: bool, mask: u32) {
-        let Some((style, all)) = self.with_cnr(hwnd, |s, style| (style, s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()))
-        else { return };
+    /// Whether `rec` was inserted (FALSE: nothing changed). The check, the
+    /// records' attributes and the notices are one step under the window
+    /// manager's lock (ADR-0191 rule 2: a record freed in between was
+    /// written in freed memory); guest writes take no SharedState lock.
+    fn cnr_set_emphasis(&self, hwnd: u32, rec: u32, on: bool, mask: u32) -> bool {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some((style, all)) = wm.get_window(hwnd).and_then(|w| {
+            let s = w.container.as_deref()?;
+            s.is_inserted(rec).then(|| (w.style, s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()))
+        }) else { return false };
         let mut changes: Vec<(u32, u32)> = Vec::new();
         let mut set = |r: u32, bits: u32, on: bool| {
             let old = self.rec_attr(r);
@@ -1794,12 +1801,12 @@ impl Loader {
             }
         }
         set(rec, mask, on);
-        let mut wm = self.shared.window_mgr.lock_or_recover();
         for (r, bits) in changes {
             wm.queue_owner_call(OwnerCall { control: hwnd, kind: OwnerCallKind::ContainerNotify {
                 code: CN_EMPHASIS as u16, block: [hwnd, r, bits],
             }});
         }
+        true
     }
 
     /// Read `n` pointers of a guest array at `ptr` (bounded by the item
@@ -2092,8 +2099,7 @@ impl Loader {
             // mp1 = record, mp2 = MPFROM2SHORT(on, emphasis).
             CM_SETRECORDEMPHASIS => {
                 if mp1 == 0 { return Some(ok(true)); }
-                if self.with_cnr(hwnd, |s, _| s.is_inserted(mp1)) != Some(true) { return Some(ok(false)); }
-                self.cnr_set_emphasis(hwnd, mp1, lo != 0, u32::from(hi));
+                if !self.cnr_set_emphasis(hwnd, mp1, lo != 0, u32::from(hi)) { return Some(ok(false)); }
                 if u32::from(hi) & CRA_CURSORED != 0 && lo != 0 { self.cnr_follow(hwnd, mp1); }
                 self.repaint_control(hwnd);
                 ok(true)
@@ -3069,7 +3075,7 @@ impl Loader {
         let (shift, ctrl) = (kc & KC_SHIFT != 0, kc & KC_CTRL != 0);
         if self.rec_attr(rec) & CRA_DISABLED == 0 {
             match mode {
-                SelMode::Single => self.cnr_set_emphasis(hwnd, rec, true, CRA_SELECTED),
+                SelMode::Single => { self.cnr_set_emphasis(hwnd, rec, true, CRA_SELECTED); }
                 SelMode::Multiple => if toggle {
                     let on = self.rec_attr(rec) & CRA_SELECTED == 0;
                     self.cnr_set_emphasis(hwnd, rec, on, CRA_SELECTED);
