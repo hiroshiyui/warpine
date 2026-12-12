@@ -113,8 +113,8 @@ const ULONG_LEN: usize = 4;
 /// Unverified: PM picks the nearest bitmap or outline font size instead.
 const LINE_PX_PER_POINT_NUM: u32 = 8;
 const LINE_PX_PER_POINT_DEN: u32 = 5;
-/// Largest point size accepted in `PP_FONTNAMESIZE`.
-pub(super) const MAX_FONT_POINTS: u32 = 120;
+/// Largest point size accepted in `PP_FONTNAMESIZE` (`pm_records`).
+pub(super) use super::pm_records::MAX_FONT_POINTS;
 
 /// The presentation parameters of one window, in the order they were set.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -166,25 +166,14 @@ impl PresParams {
 /// the face name (an attribute such as "Helv.Bold" makes it bold through
 /// `FontSpec::from_facename`). `None` for a malformed value.
 pub fn parse_font_name_size(value: &[u8]) -> Option<FontSpec> {
-    let value = &value[..value.iter().position(|&b| b == 0).unwrap_or(value.len())];
-    let text = std::str::from_utf8(value).ok()?;
-    let (points, face) = text.split_once('.')?;
-    let points: u32 = points.trim().parse().ok()?;
-    if points == 0 || points > MAX_FONT_POINTS || face.trim().is_empty() {
-        return None;
-    }
+    let (points, face) = super::pm_records::parse_font_points_face(value)?;
     let px = (points * LINE_PX_PER_POINT_NUM).div_ceil(LINE_PX_PER_POINT_DEN);
-    Some(FontSpec::from_facename(face.trim(), false, false, px))
+    Some(FontSpec::from_facename(face, false, false, px))
 }
 
-/// The emphases a `PP_FONTNAMESIZE` value names after its face ("10.Helv.
-/// Underscore.Strikeout"): underscore and strikeout, any case.
-pub fn font_emphasis(value: &[u8]) -> (bool, bool) {
-    let value = &value[..value.iter().position(|&b| b == 0).unwrap_or(value.len())];
-    let text = String::from_utf8_lossy(value);
-    let has = |word: &str| text.split('.').skip(2).any(|w| w.trim().eq_ignore_ascii_case(word));
-    (has("Underscore"), has("Strikeout"))
-}
+/// The emphases a `PP_FONTNAMESIZE` value names after its face
+/// (`pm_records::font_emphasis`).
+pub use super::pm_records::font_emphasis;
 
 /// The `*INDEX` attribute that goes with RGB colour attribute `id`, for the
 /// pairs the built-in controls use.

@@ -324,8 +324,8 @@
 <text xml:space="preserve" text-anchor="start" x="1111.75" y="-1728.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_syscolor.rs, loader/pm_rect.rs, loader/pm_cursor.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1108" y="-1720.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_message.rs, loader/pm_hook.rs, loader/pm_frame.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1107.62" y="-1712.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_accel.rs, loader/pm_winmisc.rs, loader/pm_remote.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1094.88" y="-1704.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_enum.rs, loader/pm_presparam.rs, loader/pm_paint_style.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1154.5" y="-1696.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_atom.rs, loader/pm_dde.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1100.12" y="-1704.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_enum.rs, loader/pm_presparam.rs, loader/pm_records.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1108.75" y="-1696.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_paint_style.rs, loader/pm_atom.rs, loader/pm_dde.rs</text>
 </g>
 <!-- dispatch&#45;&gt;pmwin -->
 <g id="edge12" class="edge">

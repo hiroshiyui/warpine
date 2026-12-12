@@ -89,6 +89,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Presentation Manager
 
+- [ ] **Fuzzing the rest of PM's parsers** (ADR-0112, ADR-0191 addendum P5): `pm_records` covers window positions, the profile path, font values and start options. These still read their structures from guest memory through the loader, so they need pure decoders over bytes first: DDE names and `DDESTRUCT` (`pm_dde.rs`), `DRAGINFO` / `DRAGITEM` / `DRAGTRANSFER` (`pm_drag.rs`), the font and file dialog structures (`pm_fontdlg.rs`, `pm_stddlg`), slider and value set control data, `WinSetSysColors`' table (`parse_sys_colors` takes words already read but uses the colour table's slots), `GpiSetModelTransformMatrix`' matrix (`read_matrix`), `SWCNTRL` (`read_swcntrl`) and container record chains.
+
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.

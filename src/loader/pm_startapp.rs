@@ -129,18 +129,10 @@ impl StartOptions {
     /// From `START_ENV`'s value; `None` when it is not well formed.
     pub fn decode(v: &std::ffi::OsStr) -> Option<StartOptions> {
         use std::os::unix::ffi::OsStrExt;
-        let bytes = v.as_bytes();
-        let mut parts = bytes.splitn(3, |&b| b == b';');
-        let options = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
-        let swp_text = std::str::from_utf8(parts.next()?).ok()?;
-        let swp = if swp_text.is_empty() { None } else {
-            let n: Vec<i64> = swp_text.split(',').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-            let [fl, x, y, cx, cy] = n[..] else { return None };
-            Some(bounded_swp(fl as u32, x, y, cx, cy))
-        };
-        let title = parts.next().filter(|t| !t.is_empty())
-            .map(|t| inherit::unescape(std::ffi::OsStr::from_bytes(t)));
-        Some(StartOptions { options, swp, title })
+        let text = super::pm_records::parse_start_options(v.as_bytes())?;
+        let swp = text.swp.map(|[fl, x, y, cx, cy]| bounded_swp(fl as u32, x, y, cx, cy));
+        let title = text.title.map(|t| inherit::unescape(std::ffi::OsStr::from_bytes(t)));
+        Some(StartOptions { options: text.options, swp, title })
     }
 
     /// The options this process was started with, if any.

@@ -244,3 +244,9 @@ name = "gpi_region"
 path = "fuzz_targets/gpi_region.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "pm_records"
+path = "fuzz_targets/pm_records.rs"
+test = false
+doc = false

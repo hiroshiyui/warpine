@@ -76,18 +76,7 @@ impl ProfileTable {
 /// The session table naming the user profile `PrfReset` chose (one line:
 /// the absolute OS/2 path); no table: `USER_PROFILE_PATH`.
 pub const USER_PROFILE_TABLE: &str = "user-profile";
-/// Longest profile path kept (OS/2's `CCHMAXPATH`, 260, with its NUL).
-const MAX_PROFILE_PATH: usize = 259;
-
-/// A user-profile path read from the session table: an absolute OS/2 path
-/// (`X:\…`) of printable characters, at most `MAX_PROFILE_PATH` bytes.
-fn parse_profile_path(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
-    let b = text.as_bytes();
-    let ok = b.len() >= 4 && b.len() <= MAX_PROFILE_PATH && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\"
-        && !text.chars().any(char::is_control);
-    ok.then(|| text.to_string())
-}
+use super::pm_records::{parse_profile_path, MAX_PROFILE_PATH};
 
 /// Why a `Prf*` call failed: the `PMERR_*` code for `WinGetLastError`.
 type PrfResult<T> = Result<T, u32>;
@@ -902,16 +891,6 @@ mod tests {
         prfprofile(&l, BUF, (64, BUF + 0x100), (64, BUF + 0x200));
         assert_eq!(l.prf_query_profile(TID, 0, BUF), 1);
         assert_eq!(read(&l, BUF + 0x100, 12), b"C:\\HOME.INI\0");
-    }
-
-    #[test]
-    fn profile_paths_from_the_session_are_checked() {
-        assert_eq!(parse_profile_path(b"C:\\HOME.INI\n").as_deref(), Some("C:\\HOME.INI"));
-        for bad in [&b"C:\\HOME.INI"[..], b"HOME.INI\n", b"C:HOME.INI\n", b"C:\\\n", b"C:\\A\tB\n", b"\xff:\\A\n"] {
-            assert_eq!(parse_profile_path(bad), None, "{bad:?}");
-        }
-        let long = format!("C:\\{}\n", "A".repeat(MAX_PROFILE_PATH));
-        assert_eq!(parse_profile_path(long.as_bytes()), None);
     }
 
     #[test]

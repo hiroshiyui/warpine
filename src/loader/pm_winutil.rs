@@ -33,11 +33,7 @@ const RGB_WHITE: u32 = 0x00FF_FFFF;
 const DP_HALFTONED: u32 = 0x0001;
 const DP_INVERTED: u32 = 0x0002;
 const DTYP_USER: i32 = 16384;
-/// The start of WinStoreWindowPos's record (Warpine's own layout).
-const WINPOS_MAGIC: &[u8; 8] = b"WRPWPOS1";
-
-/// The ULONGs of the record after its start.
-const WINPOS_FIELDS: usize = 11;
+use super::pm_records::{encode_window_pos, parse_window_pos};
 /// `<pmerr.h>`: a bitmap handle that is no bitmap.
 const PMERR_INV_HBITMAP: u32 = 0x207B;
 
@@ -507,9 +503,7 @@ impl super::Loader {
             let fields = [w.x, w.y, w.cx, w.cy, state,
                           word(QWS_XRESTORE, w.x), word(QWS_YRESTORE, w.y), word(QWS_CXRESTORE, w.cx), word(QWS_CYRESTORE, w.cy),
                           wm.word(hwnd, QWS_XMINIMIZE).unwrap_or(-1), wm.word(hwnd, QWS_YMINIMIZE).unwrap_or(-1)];
-            let mut r = WINPOS_MAGIC.to_vec();
-            r.extend(fields.iter().flat_map(|v| v.to_le_bytes()));
-            r
+            encode_window_pos(&fields)
         };
         let profiles = self.shared.profiles.lock_or_recover();
         profiles.holding_write_lock(&self.shared.drive_mgr, HINI_USERPROFILE, || {
@@ -723,19 +717,6 @@ impl super::Loader {
     }
 }
 
-/// The fields of a WinStoreWindowPos record: x, y, cx, cy, state (0
-/// normal, 1 minimized, 2 maximized), the normal x, y, cx, cy and the
-/// icon x, y.
-fn parse_window_pos(record: &[u8]) -> Option<[i32; WINPOS_FIELDS]> {
-    let body = record.strip_prefix(WINPOS_MAGIC.as_slice())?;
-    if body.len() != WINPOS_FIELDS * 4 { return None; }
-    let mut out = [0i32; WINPOS_FIELDS];
-    for (k, v) in out.iter_mut().enumerate() {
-        *v = i32::from_le_bytes(body[k * 4..k * 4 + 4].try_into().ok()?);
-    }
-    Some(out)
-}
-
 /// A character in upper case: a byte, or (in a DBCS codepage) a pair with
 /// the lead byte low and the trail byte high (unverified).
 fn upper_char(c: u32, cp: u32) -> u32 {
@@ -898,15 +879,6 @@ mod tests {
             h.buffer[i] != h.buffer[i + 1]
         }).count()).sum::<usize>();
         assert!(inside > 20, "the render's detail inside the cells: {inside}");
-    }
-
-    #[test]
-    fn window_position_records_are_checked() {
-        let mut r = WINPOS_MAGIC.to_vec();
-        for v in 1..=WINPOS_FIELDS as i32 { r.extend(v.to_le_bytes()); }
-        assert_eq!(parse_window_pos(&r).map(|f| f[4]), Some(5));
-        assert_eq!(parse_window_pos(&r[..r.len() - 1]), None, "too short");
-        assert_eq!(parse_window_pos(b"something else"), None);
     }
 
     /// Code review 2026-12-08: geometry from a profile record
