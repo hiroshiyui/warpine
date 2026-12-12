@@ -5820,8 +5820,9 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 409/409"), "{compiler}, checked libwps:\n{text}");
-        // And it stops at a break: a freed object listed in a folder.
+        assert!(text.contains("wps_object_test: done 416/416"), "{compiler}, checked libwps:\n{text}");
+        // And it stops at a break: an object listed as holding a lock it
+        // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
             .arg("brokencheck")
             .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
@@ -5829,7 +5830,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("libwps: wpAddToContent broke an invariant: a folder lists an object that is not live"),
+        assert!(text.contains("libwps: wpAddToContent (locked) broke an invariant: listings hold more locks than the object has"),
                 "{compiler}, checked libwps on a break:\n{text}");
         assert_eq!(out.status.code(), Some(3), "{compiler}: the checked libwps ends the program");
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
@@ -5848,7 +5849,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 409/409"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 416/416"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

@@ -941,6 +941,49 @@ BOOL wrp_wps_check_invariants( char *why, ULONG cb );
 /* Junk where libwps reads its own records back, from storage a program
  * can write (ADR-0191 rule 7): a folder's .ICONPOS EA and WrpWPS:Locations
  * records naming it. Each is refused or read up to the junk, nothing more. */
+BOOL  wrp_wps_trash_object( WPObject *obj );
+BOOL  wrp_wps_restore_object( WPObject *obj );
+BOOL  wrp_wps_in_trash( WPObject *obj );
+
+/* Several threads at once (ADR-0191 rule 8, round three): three threads
+ * make, move between two folders and free objects together. Over the
+ * checked libwps every change of a list is checked as it happens, so a
+ * race that breaks one ends the program. */
+static WPFolder *busy_a, *busy_b;
+static volatile LONG busy_done;
+
+static void APIENTRY busy_thread( ULONG n )
+{
+    int i;
+    for( i = 0; i < 25; i++ ) {
+        WPObject *card = _wpclsNew( _Card, "Busy", "TEXT=x", ( i + n ) & 1 ? busy_a : busy_b, FALSE );
+        if( !card ) continue;
+        _wpMoveObject( card, ( i + n ) & 1 ? busy_b : busy_a );
+        _wpPopulate( ( i + n ) & 1 ? busy_a : busy_b, 0, NULL, FALSE );
+        _wpFree( card );
+    }
+    DosEnterCritSec();
+    busy_done++;
+    DosExitCritSec();
+}
+
+static void threads_checks( void )
+{
+    TID  t[3];
+    int  k, started = 0;
+    char why[96];
+    DosCreateDir( "WPSBUSYA", NULL );
+    DosCreateDir( "WPSBUSYB", NULL );
+    busy_a = _wpclsQueryFolder( _WPObject, "WPSBUSYA", FALSE );
+    busy_b = _wpclsQueryFolder( _WPObject, "WPSBUSYB", FALSE );
+    busy_done = 0;
+    if( !busy_a || !busy_b ) { check( "threads: two folders", FALSE ); return; }
+    for( k = 0; k < 3; k++ ) started += DosCreateThread( &t[k], busy_thread, k, 0, 65536 ) == NO_ERROR;
+    for( k = 0; k < started; k++ ) DosWaitThread( &t[k], DCWW_WAIT );
+    check( "threads: three threads made, moved and freed objects at once", started == 3 && busy_done == 3 );
+    check( "threads: the lists hold after them", wrp_wps_check_invariants( why, sizeof( why ) ) );
+}
+
 static void junk_checks( void )
 {
     static const unsigned char wrong_type[] = { 0xFD, 0xFF, 4, 0, 1, 2, 3, 4 };
@@ -989,6 +1032,39 @@ static void junk_checks( void )
     for( k = 0; k < sizeof( bad_locations ) / sizeof( bad_locations[0] ); k++ )
         PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Locations", (PSZ)bad_locations[k].key, NULL, 0 );
     check( "junk: the folder deleted", _wpDelete( (WPObject *)folder, 0 ) == OK_DELETE );
+
+    /* A program object's saved data: an environment without its NUL, a
+     * string longer than any it keeps. Restored, nothing reads past them. */
+    {
+        char      longer[700];
+        WPObject *prog = _wpclsNew( _WPProgram, "Junk program", "EXENAME=JUNK.EXE", NULL, FALSE );
+        memset( longer, 'x', sizeof( longer ) - 1 );
+        longer[sizeof( longer ) - 1] = '\0';
+        check( "junk: a program's unterminated environment and overlong name restored",
+               prog && _wpSaveData( prog, "WPProgram", 6, (PBYTE)"A=B", 3 ) && _wpSaveString( prog, "WPProgram", 3, longer )
+               && _wpRestoreState( prog, 0 ) && strcmp( _wpQueryTitle( prog ), "Junk program" ) == 0 );
+        if( prog ) _wpFree( prog );
+    }
+
+    /* A Trash Bin record cut short (WrpWPS:Trash, two words): the object
+     * goes back to the desktop rather than to what a part names. */
+    {
+        WPFolder *home;
+        WPObject *card;
+        HOBJECT   h;
+        char      key[9];
+        DosCreateDir( "WPSJUNKT", NULL );
+        home = _wpclsQueryFolder( _WPObject, "WPSJUNKT", FALSE );
+        card = home ? _wpclsNew( _Card, "Junk card", "TEXT=x", home, FALSE ) : NULL;
+        h = card ? _wpQueryHandle( card ) : NULLHANDLE;
+        sprintf( key, "%08lX", (unsigned long)h );
+        check( "junk: a trash record cut short restores to the desktop",
+               card && wrp_wps_trash_object( card )
+               && PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Trash", key, "\x01\x02\x03", 3 )
+               && wrp_wps_restore_object( card ) && !wrp_wps_in_trash( card )
+               && _wpQueryFolder( card ) == _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE ) );
+        if( card ) _wpFree( card );
+    }
 }
 
 /* The Trash Bin (ADR-0192): a file and an abstract object moved into it,
@@ -1083,6 +1159,24 @@ static void launchpad_checks( void )
     check( "launchpad: not twice", !_wpAddToLaunchPad( lp, drives ) );
     check( "launchpad: removed", _wpRemoveFromLaunchPad( lp, 0 ) && _wpQueryLaunchPadObjects( lp, h, 4 ) == 1
            && h[0] == _wpQueryHandle( drives ) && !_wpRemoveFromLaunchPad( lp, 5 ) );
+    /* Junk saved data (round three; stored data is untrusted, ADR-0191):
+     * a handle list of an odd size naming no object, a position cut
+     * short. Restored, the bar holds the one whole handle and shows it
+     * without an object behind it; the position is left alone. */
+    {
+        static const unsigned char odd[7] = { 1, 2, 3, 4, 5, 6, 7 };
+        LONG  cut = 5;
+        HAB   hab = WinQueryAnchorBlock( HWND_DESKTOP );
+        HWND  bar;
+        check( "launchpad junk: an odd-sized handle list and a cut position restored",
+               _wpSaveData( (WPObject *)lp, "WPLaunchPad", 1, (PBYTE)odd, sizeof( odd ) )
+               && _wpSaveData( (WPObject *)lp, "WPLaunchPad", 2, (PBYTE)&cut, sizeof( cut ) )
+               && _wpRestoreState( (WPObject *)lp, 0 ) && _wpQueryLaunchPadObjects( lp, h, 4 ) == 1 );
+        bar = _wpViewObject( (WPObject *)lp, NULLHANDLE, OPEN_CONTENTS, 0 );
+        if( bar ) WinUpdateWindow( bar );
+        check( "launchpad junk: its bar shows a button of no object", bar && WinIsWindow( hab, bar ) );
+        _wpClose( (WPObject *)lp );
+    }
     _wpFree( (WPObject *)lp );
 }
 
@@ -2697,6 +2791,9 @@ static void open_with_association( HAB hab, WPObject *prog )
     _wpDelete( other, 0 );
 }
 
+/* libwps: list `obj` in `folder` as holding a lock the caller took (wpsint.h). */
+BOOL wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj );
+
 int main( int argc, char **argv )
 {
     Note  *note, *plain;
@@ -2734,15 +2831,15 @@ int main( int argc, char **argv )
     if( argc > 1 && strcmp( argv[1], "racecheck" ) == 0 ) return( race_check_mode() );
     if( argc > 1 && strcmp( argv[1], "dragview" ) == 0 ) return( dragview_mode() );
     if( argc > 1 && strcmp( argv[1], "load" ) == 0 ) return( load_mode() );
-    /* A break on purpose (ADR-0191 addendum, enforcement part 2): a freed
-     * object listed in a folder. The checked libwps ends the program here,
-     * naming wpAddToContent; the ordinary one goes on. */
+    /* A break on purpose (ADR-0191 addendum, enforcement part 2): an
+     * object listed as holding a lock it was never given (a freed one is
+     * no longer listed at all). The checked libwps ends the program here,
+     * naming the call; the ordinary one goes on. */
     if( argc > 1 && strcmp( argv[1], "brokencheck" ) == 0 ) {
         WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
-        WPObject *gone = _wpclsNew( _WPTransient, "Gone", "", NULL, FALSE );
-        if( !desk || !gone ) return( 1 );
-        _wpFree( gone );
-        _wpAddToContent( desk, gone );
+        WPObject *unlocked = _wpclsNew( _WPTransient, "Unlocked", "", NULL, FALSE );
+        if( !desk || !unlocked ) return( 1 );
+        wrp_wps_add_content_locked( desk, unlocked );
         printf( "wps_object_test: no check stopped the program\n" );
         return( 0 );
     }
@@ -2824,7 +2921,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "location", location_checks }, { "same file", same_file_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "location", location_checks }, { "same file", same_file_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },

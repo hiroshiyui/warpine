@@ -67,7 +67,12 @@ static BOOL add_item( WPFolderData *somThis, WPObject *obj, BOOL locked )
     i->locked = locked;
     i->next = 0;
     DosEnterCritSec();
-    if( !find_item( somThis, obj ) ) {
+    /* Only a live object is listed: another thread's wpFree may have freed
+     * one between its look-up and here (a lock keeps an object from going
+     * dormant, not from being deleted; round three's threads check found
+     * a populate listing a freed object). The live list is compared by
+     * address, the object not read. */
+    if( wrp_wps_live_locked( obj ) && !find_item( somThis, obj ) ) {
         i->prev = (WrpFolderItem *)_last;
         if( _last ) ( (WrpFolderItem *)_last )->next = i;
         else _first = i;
@@ -246,8 +251,11 @@ static BOOL check_object( WPObject *obj, void *arg )
     somThis = WPFolderGetData( (WPFolder *)obj );
     for( i = (WrpFolderItem *)_first; i; prev = i, i = i->next ) {
         if( i->prev != prev ) return( broken( c, "a content list's back link is wrong", obj ) );
-        if( !somIsObj( i->obj ) || !wrp_wps_live_locked( i->obj ) )
-            return( broken( c, "a folder lists an object that is not live (freed or being torn down)", i->obj ) );
+        /* Freed, never listed: an object being torn down on another thread
+         * stays listed until its teardown takes it out, which a check
+         * there may see; add_item lists no object that is not live. */
+        if( !somIsObj( i->obj ) )
+            return( broken( c, "a folder lists an object that is not live", i->obj ) );
         if( wrp_wps_folder_of_locked( i->obj ) && wrp_wps_folder_of_locked( i->obj ) != (WPFolder *)obj )
             return( broken( c, "a folder lists an object that names another folder as its own", i->obj ) );
     }

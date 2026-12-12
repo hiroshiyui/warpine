@@ -999,6 +999,10 @@ SOM_Scope void SOMLINK wpobj_somDestruct( WPObject *somSelf, octet doFree, somDe
     wrp_wps_close_pickers( somSelf );
     wrp_wps_unregister( somSelf );
     live_remove( somSelf );
+    /* Out of its folder's list now that no list takes it again (add_item
+     * lists only live objects): the subclasses' teardown below would
+     * otherwise run with it still listed. */
+    if( WPObjectGetData( somSelf )->folder ) _wpDeleteFromContent( WPObjectGetData( somSelf )->folder, somSelf );
     _wpUnInitData( somSelf );
     WRP_WPS_CHECK( "an object's teardown (wpUnInitData)" );
     SOM_DestructEnd( ctrl, doFree );
