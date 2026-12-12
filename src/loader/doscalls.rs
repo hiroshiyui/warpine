@@ -2249,6 +2249,10 @@ impl super::Loader {
     /// `SemaphoreManager::wake_all`; the process end is looked at every
     /// `SEM_POLL` as in `wait_sem`.
     pub fn dos_wait_mux_wait_sem(&self, vcpu_id: u32, hmux: u32, msec: u32, pul_user_ptr: u32) -> u32 {
+        // The output checked before the wait takes anything (ADR-0193 rule
+        // 6): a wait that took a mutex or reset an event and then failed
+        // left the program holding what it was not told of.
+        if pul_user_ptr != 0 && !self.guest_out_ok(pul_user_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(sems) = self.shared_handle(hmux) {
             let tid = super::threads::tid_of_vcpu(vcpu_id);
             return match self.wait_shared_sem(sems, hmux, msec, || sems.try_mux(hmux, tid)) {
@@ -2328,7 +2332,7 @@ impl super::Loader {
         let Some(room) = self.guest_read::<u32>(pc_sem_rec) else { return ERROR_INVALID_PARAMETER };
         let needed = records.len() as u32;
         if room < needed {
-            self.guest_write::<u32>(pc_sem_rec, needed);
+            if self.guest_write::<u32>(pc_sem_rec, needed).is_none() { return ERROR_INVALID_PARAMETER; }
             return ERROR_PARAM_TOO_SMALL;
         }
         for (i, rec) in (0u32..).zip(&records) {
@@ -2512,15 +2516,14 @@ impl super::Loader {
         let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
         if let Some(q) = remote {
             return match super::queue_remote::query_remote(&q, &|| self.killed_or_ending()) {
-                Ok(n) => { self.guest_write::<u32>(pcb_ptr, n); NO_ERROR }
+                Ok(n) => if self.guest_write::<u32>(pcb_ptr, n).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER },
                 Err(rc) => rc,
             };
         }
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
             let q = q_arc.lock_or_recover();
-            self.guest_write::<u32>(pcb_ptr, q.items.len() as u32);
-            return 0;
+            return if self.guest_write::<u32>(pcb_ptr, q.items.len() as u32).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER };
         }
         337
     }
@@ -2529,7 +2532,7 @@ impl super::Loader {
     pub fn dos_get_resource(&self, hmod: u32, id_type: u32, id_name: u32, ppb: u32) -> u32 {
         let res_mgr = self.shared.resource_mgr.lock_or_recover();
         if let Some((guest_addr, _size)) = res_mgr.find(hmod, id_type as u16, id_name as u16) {
-            self.guest_write::<u32>(ppb, guest_addr);
+            if self.guest_write::<u32>(ppb, guest_addr).is_none() { return ERROR_INVALID_PARAMETER; }
             0
         } else {
             6
@@ -2544,7 +2547,7 @@ impl super::Loader {
     pub fn dos_query_resource_size(&self, hmod: u32, id_type: u32, id_name: u32, p_size: u32) -> u32 {
         let res_mgr = self.shared.resource_mgr.lock_or_recover();
         if let Some((_guest_addr, size)) = res_mgr.find(hmod, id_type as u16, id_name as u16) {
-            self.guest_write::<u32>(p_size, size);
+            if self.guest_write::<u32>(p_size, size).is_none() { return ERROR_INVALID_PARAMETER; }
             0
         } else {
             6
@@ -2558,6 +2561,9 @@ impl super::Loader {
     pub fn dos_wait_thread(&self, vcpu_id: u32, ptid_ptr: u32, option: u32) -> u32 {
         use super::threads::{tid_of_vcpu, WaitOutcome, DCWW_NOWAIT, DCWW_WAIT};
         let Some(tid) = self.guest_read::<u32>(ptid_ptr) else { return ERROR_INVALID_PARAMETER };
+        // Writable as well: the ended thread is taken by the wait, and its
+        // id must reach the program (ADR-0193 rule 6).
+        if !self.guest_out_ok(ptid_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if option != DCWW_WAIT && option != DCWW_NOWAIT { return ERROR_INVALID_PARAMETER; }
         let caller = tid_of_vcpu(vcpu_id);
         debug!("  [VCPU {}] DosWaitThread(tid={}, option={})", vcpu_id, tid, option);
@@ -2579,6 +2585,8 @@ impl super::Loader {
     pub fn dos_set_rel_max_fh(&self, p_req_count: u32, p_cur_max_fh: u32) -> u32 {
         let req_count = self.guest_read::<i32>(p_req_count).unwrap_or(0);
         debug!("DosSetRelMaxFH(reqCount={}, pCurMaxFH=0x{:08X})", req_count, p_cur_max_fh);
+        // Checked before the limit changes (ADR-0193 rule 6).
+        if p_cur_max_fh != 0 && !self.guest_out_ok(p_cur_max_fh, 4) { return ERROR_INVALID_PARAMETER; }
         let cur_max = self.shared.drive_mgr.lock_or_recover().add_max_file_handles(req_count);
         if p_cur_max_fh != 0 {
             let _ = self.guest_write::<u32>(p_cur_max_fh, cur_max);
@@ -2594,6 +2602,9 @@ impl super::Loader {
     /// saved duplicate of the console.
     pub fn dos_dup_handle(&self, old_hf: u32, p_new_hf: u32) -> u32 {
         debug!("DosDupHandle(old={}, pNew=0x{:08X})", old_hf, p_new_hf);
+        // Written back before a handle is made (ADR-0193 rule 6): a new
+        // handle the program cannot be told of would stay open for good.
+        if !self.guest_out_ok(p_new_hf, 4) { return ERROR_INVALID_PARAMETER; }
         let Some(new_hf_val) = self.guest_read::<u32>(p_new_hf) else { return ERROR_INVALID_PARAMETER };
         let requested = (new_hf_val != NEW_HANDLE_REQUEST).then_some(new_hf_val);
         let Some(target) = self.handle_target(old_hf) else { return ERROR_INVALID_HANDLE };
@@ -2725,8 +2736,8 @@ impl super::Loader {
         }
         let table = super::codepage::collate_table(self.nls_codepage(pcc));
         let rc = self.write_nls_table(cb, pch, &table);
-        if pcch != 0 {
-            let _ = self.guest_write::<u32>(pcch, cb.min(table.len() as u32));
+        if pcch != 0 && self.guest_write::<u32>(pcch, cb.min(table.len() as u32)).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         rc
     }
@@ -2752,8 +2763,8 @@ impl super::Loader {
                 let mut attr: u16 = 0;
                 if status.attributes.contains(FileAttribute::DIRECTORY) { attr |= 0x10; }
                 if status.attributes.contains(FileAttribute::READONLY) { attr |= 0x01; }
-                if p_attr != 0 {
-                    let _ = self.guest_write::<u16>(p_attr, attr);
+                if p_attr != 0 && self.guest_write::<u16>(p_attr, attr).is_none() {
+                    return ERROR_INVALID_PARAMETER;
                 }
                 0
             }
@@ -2970,6 +2981,33 @@ mod tests {
         loader.shared.mem_mgr.lock_or_recover().let_program_change(obj);
         assert!(!loader.shared.mem_mgr.lock_or_recover().in_warpine_block(obj));
         assert_eq!(loader.dos_free_mem(obj), ERROR_INVALID_ADDRESS);
+    }
+
+    /// ADR-0193 rule 6 (code review 2026-12-12): a call whose output cannot
+    /// be written changes nothing: DosWaitMuxWaitSem takes no mutex,
+    /// DosDupHandle makes no handle, DosSetRelMaxFH keeps the limit.
+    #[test]
+    fn unwritable_outputs_leave_semaphores_handles_and_limits_alone() {
+        const BAD: u32 = 0xFFFF_FFF0;
+        let loader = Loader::new_mock();
+        assert_eq!(loader.dos_create_mutex_sem(0, 0, 0x2000, 0, 0), NO_ERROR);
+        let hmtx = loader.guest_read::<u32>(0x2000).unwrap();
+        loader.guest_write::<u32>(0x2010, hmtx).unwrap();
+        loader.guest_write::<u32>(0x2014, 7).unwrap();
+        assert_eq!(loader.dos_create_mux_wait_sem(0, 0x2004, 1, 0x2010, DCMW_WAIT_ANY), NO_ERROR);
+        let hmux = loader.guest_read::<u32>(0x2004).unwrap();
+        assert_eq!(loader.dos_wait_mux_wait_sem(0, hmux, 0, BAD), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_query_mutex_sem(hmtx, 0x2020, 0x2024, 0x2028), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(0x2028), Some(0), "the mutex was not taken");
+        assert_eq!(loader.dos_dup_handle(1, BAD), ERROR_INVALID_PARAMETER);
+        loader.guest_write::<i32>(0x2030, 0).unwrap();
+        assert_eq!(loader.dos_set_rel_max_fh(0x2030, 0x2034), NO_ERROR);
+        let before = loader.guest_read::<u32>(0x2034).unwrap();
+        loader.guest_write::<i32>(0x2030, 5).unwrap();
+        assert_eq!(loader.dos_set_rel_max_fh(0x2030, BAD), ERROR_INVALID_PARAMETER);
+        loader.guest_write::<i32>(0x2030, 0).unwrap();
+        assert_eq!(loader.dos_set_rel_max_fh(0x2030, 0x2034), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(0x2034), Some(before), "the limit kept");
     }
 
     // ── DosQueryHType ────────────────────────────────────────────────────────
