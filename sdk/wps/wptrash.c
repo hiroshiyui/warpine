@@ -34,6 +34,8 @@
 #define TRASH_APP    "WrpWPS:Trash"
 #define LAST_DRIVE   26
 #define MAX_NUMBERED 999
+/* The trash records' keys, read at once. */
+#define KEYS_BYTES   65536
 
 /* "X:\Trash Bin" for drive letter `d`. */
 static void trash_dir_of( char d, char *out, size_t cb )
@@ -56,7 +58,10 @@ static WPTrashBin *the_bin;
 
 void wrp_wps_trash_forget( WPObject *obj )
 {
+    /* the_bin is set and cleared by other threads too (ADR-0191 rule 8). */
+    DosEnterCritSec();
     if( the_bin && obj && obj != (WPObject *)the_bin ) _wpDeleteFromContent( (WPFolder *)the_bin, obj );
+    DosExitCritSec();
 }
 
 /* Whether a stored origin "X:\..." is a path on drive `d`, with no "."
@@ -329,10 +334,11 @@ BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
 SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, PSZ pszPath, BOOL fFoldersOnly )
 {
     ULONG        current, map, d;
-    static char  keys[65536];
-    char        *k;
+    char        *k, *keys;
     if( !WPTrashBin_parent_WPFolder_wpPopulate( somSelf, ulReserved, pszPath, fFoldersOnly ) ) return( FALSE );
+    DosEnterCritSec();
     the_bin = somSelf;
+    DosExitCritSec();
     if( fFoldersOnly ) return( TRUE );
     /* Every other drive's Trash Bin. */
     if( DosQueryCurrentDisk( &current, &map ) == NO_ERROR ) {
@@ -359,8 +365,10 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
     }
     /* The abstract objects in it: those its location records name are
      * listed by the folder's own populate; the trash records too, in case. */
-    {
-        ULONG n = PrfQueryProfileString( HINI_USERPROFILE, TRASH_APP, NULL, "", keys, sizeof( keys ) - 2 );
+    /* The keys' buffer is the call's own, not shared between threads
+     * (ADR-0191 rule 8). */
+    if( ( keys = (char *)SOMMalloc( KEYS_BYTES ) ) != NULL ) {
+        ULONG n = PrfQueryProfileString( HINI_USERPROFILE, TRASH_APP, NULL, "", keys, KEYS_BYTES - 2 );
         keys[n] = keys[n + 1] = '\0';
         for( k = keys; *k; k += strlen( k ) + 1 ) {
             WPObject *obj = _wpclsQueryObject( _WPObject, strtoul( k, NULL, 16 ) );
@@ -372,6 +380,7 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
             }
             if( !wrp_wps_add_content_locked( somSelf, obj ) ) _wpUnlockObject( obj );
         }
+        SOMFree( keys );
     }
     return( TRUE );
 }
@@ -447,7 +456,9 @@ SOM_Scope BOOL SOMLINK wptr_wpMenuItemSelected( WPTrashBin *somSelf, HWND hwndFr
 
 SOM_Scope void SOMLINK wptr_wpUnInitData( WPTrashBin *somSelf )
 {
+    DosEnterCritSec();
     if( the_bin == somSelf ) the_bin = NULL;
+    DosExitCritSec();
     WPTrashBin_parent_WPFolder_wpUnInitData( somSelf );
 }
 

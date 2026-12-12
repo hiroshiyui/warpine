@@ -1089,8 +1089,14 @@ static VOID APIENTRY serve( ULONG unused )
             ULONG posts;
             DosResetEventSem( done, &posts );
             has_pending = 1;
-            if( WinPostMsg( hwnd_shell, WM_WPS_REQUEST, 0, 0 ) && !DosWaitEventSem( done, SEM_INDEFINITE_WAIT ) )
-                answer = answer_of;
+            if( WinPostMsg( hwnd_shell, WM_WPS_REQUEST, 0, 0 ) ) {
+                APIRET rc;
+                /* Waited for until the main thread is done with `pending`:
+                 * an interrupted wait let the next request overwrite it while
+                 * it was carried out (second soundness round). */
+                while( ( rc = DosWaitEventSem( done, SEM_INDEFINITE_WAIT ) ) == ERROR_INTERRUPT ) {}
+                if( rc == NO_ERROR ) answer = answer_of;
+            }
             has_pending = 0;
         }
         DosWrite( pipe, &answer, 4, &wrote );

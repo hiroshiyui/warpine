@@ -2019,12 +2019,17 @@ static void field( PCLASSFIELDINFO f, ULONG flData, ULONG flTitle, PSZ title, UL
 SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryDetailsInfo( M_WPObject *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
 {
     (void)somSelf;
+    /* The shared chain is rewritten in the critical section (ADR-0191
+     * rule 8: two threads asking at once rewrote it under each other);
+     * chains built per call are a TODO. */
+    DosEnterCritSec();
     field( &object_fields[0], CFA_BITMAPORICON, CFA_CENTER, "Icon", offsetof( WrpObjectDetails, icon ), sizeof( HPOINTER ),
            &object_fields[1] );
     field( &object_fields[1], CFA_STRING, CFA_LEFT, "Title", offsetof( WrpObjectDetails, title ), sizeof( PSZ ),
            &object_fields[2] );
     field( &object_fields[2], CFA_STRING, CFA_LEFT, "Class", offsetof( WrpObjectDetails, cls ), sizeof( PSZ ), NULL );
     wrp_wps_append_fields( ppClassFieldInfo, &object_fields[0], &object_fields[2] );
+    DosExitCritSec();
     if( pSize ) *pSize += sizeof( WrpObjectDetails );
     return( 3 );
 }
