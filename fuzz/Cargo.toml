@@ -250,3 +250,9 @@ name = "pm_records"
 path = "fuzz_targets/pm_records.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "session_records"
+path = "fuzz_targets/session_records.rs"
+test = false
+doc = false

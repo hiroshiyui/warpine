@@ -77,7 +77,7 @@ const MAX_ID: usize = crate::wap::manifest::MAX_ID;
 /// 2026-12-08, round 2, a package filled the table with 16 processes).
 pub const MAX_QUEUES_PER_PACKAGE: usize = 128;
 /// The longest queue name (Warpine's bound; OS/2 names are paths).
-pub const MAX_QUEUE_NAME: usize = 260;
+pub const MAX_QUEUE_NAME: usize = super::session_records::MAX_QUEUE_NAME;
 /// Most named queues one process records (Warpine's bound).
 pub const MAX_QUEUES_PER_OWNER: usize = 64;
 /// How often a writer waiting for its connection to the owner, which
@@ -106,10 +106,9 @@ const NO_PACKAGE: &str = "-";
 const UNKNOWN_PACKAGE: &str = "?";
 
 /// A request's kind.
-const OP_WRITE: u8 = 1;
-const OP_QUERY: u8 = 2;
+use super::session_records::{OP_QUERY, OP_WRITE};
 /// A request's fixed part: op, event, length, address, priority, name length.
-const REQUEST_HEAD: usize = 1 + 4 * 4 + 2;
+use super::session_records::REQUEST_HEAD;
 
 /// A named queue in the session table: its owner's host process, OS/2
 /// id and package (`NO_PACKAGE` outside packages), and its name
@@ -239,8 +238,7 @@ pub fn trust_packages(entries: &mut [Named], package_of: &dyn Fn(&Identity) -> O
 
 /// Whether `name` can be recorded: a queue name, one line, not too long.
 fn valid_name(name: &str) -> bool {
-    name.starts_with(QUEUE_NAME_PREFIX) && name.len() > QUEUE_NAME_PREFIX.len() && name.len() <= MAX_QUEUE_NAME
-        && !name.contains(['\n', '\r'])
+    super::session_records::valid_queue_name(name)
 }
 
 /// The owner's socket in the session's pipe directory `dir`.
@@ -260,37 +258,9 @@ fn peer_pid(sock: &UnixStream) -> Option<u32> {
     (r == 0 && cred.pid > 0).then_some(cred.pid as u32)
 }
 
-/// A request: what a writer asks of an owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
-    pub op: u8,
-    pub event: u32,
-    pub len: u32,
-    pub addr: u32,
-    pub priority: u32,
-    pub name: String,
-}
-
-impl Request {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = vec![self.op];
-        for v in [self.event, self.len, self.addr, self.priority] { b.extend_from_slice(&v.to_le_bytes()); }
-        b.extend_from_slice(&(self.name.len() as u16).to_le_bytes());
-        b.extend_from_slice(self.name.as_bytes());
-        b
-    }
-
-    /// A request read from a writer (checked: it is the other process's).
-    pub fn decode(b: &[u8]) -> Option<Request> {
-        if b.len() < REQUEST_HEAD { return None; }
-        let word = |i: usize| u32::from_le_bytes(b[1 + 4 * i..5 + 4 * i].try_into().unwrap());
-        let n = u16::from_le_bytes([b[17], b[18]]) as usize;
-        if b.len() != REQUEST_HEAD + n || n > MAX_QUEUE_NAME { return None; }
-        let name = std::str::from_utf8(&b[REQUEST_HEAD..]).ok()?.to_string();
-        if ![OP_WRITE, OP_QUERY].contains(&b[0]) || !valid_name(&name) { return None; }
-        Some(Request { op: b[0], event: word(0), len: word(1), addr: word(2), priority: word(3), name })
-    }
-}
+/// A request: what a writer asks of an owner (its codec in
+/// `session_records.rs`, fuzzed as `session_records`).
+pub use super::session_records::QueueRequest as Request;
 
 /// Send one frame (its length first) on `s`, in one write.
 fn send_frame(s: &mut UnixStream, data: &[u8]) -> std::io::Result<()> {

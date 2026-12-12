@@ -2360,7 +2360,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3558: 3367 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3560: 3369 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2532,6 +2532,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `desktop_model`, `src/desktop/model.rs` with the same shims: a few clients' decoded updates, with pointer routing between them, may not panic, and the stacking names each frame once (ADR-0191);
   - `gpi_region`, `src/gui/region.rs`: regions from rectangles and figures with coordinates of the input's choosing, combined; a combined region must hold exactly the pels its operation keeps of its operands (ADR-0191);
   - `pm_records`, `src/loader/pm_records.rs`: PM's records from storage a program can change — `WinStoreWindowPos` records (a parsed one must write back to its bytes), the user-profile path in the session table, `PP_FONTNAMESIZE` values and `WinStartApp`'s start options; what is accepted must stay within its bounds
+  - `session_records`, `src/loader/session_records.rs`: records other processes of the session write — a named queue's request to its owner's socket, a thread directory's record, a `/proc/<pid>/stat` line; what parses must encode back to the same record, within its bounds
   - `lx_parse` and `ne_parse`, through a module whose path is `src/`, so their `header` submodules resolve;
   - `lx_fixup`, `src/loader/lx_fixup.rs` (fixup application without a `Loader`, behind the `FixupHost` trait): an LX file parsed as `lx_parse` does, its objects placed at their bases or in tiles; every write must lie in an object and inside the 32-bit address space (`seed.sh` copies MZ files into `corpus/lx_fixup`);
   - `msgfile`, where parsed files must round-trip;
@@ -2735,7 +2736,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3558 unit tests (3367 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 416 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3560 unit tests (3369 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 416 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

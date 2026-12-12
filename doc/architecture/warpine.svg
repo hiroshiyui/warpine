@@ -259,9 +259,9 @@
 <text xml:space="preserve" text-anchor="start" x="1721.25" y="-1636.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/npipe_api.rs, loader/npipe_sem.rs, loader/inherit.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1719" y="-1628.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/msgcalls.rs, loader/msgfile.rs, loader/pm_startapp.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1690.88" y="-1620.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/config_sys.rs, loader/config_sys_parse.rs, loader/session_threads.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1693.88" y="-1612.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/shared_arena.rs, loader/shared_sem.rs, loader/segment_share.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1726.5" y="-1604.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/clock.rs, loader/warpine_api.rs, loader/wrp_io.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1794.38" y="-1596.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/infoseg.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1692.75" y="-1612.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/session_records.rs, loader/shared_arena.rs, loader/shared_sem.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1710.75" y="-1604.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/segment_share.rs, loader/clock.rs, loader/warpine_api.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1763.25" y="-1596.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/wrp_io.rs, loader/infoseg.rs</text>
 </g>
 <!-- dispatch&#45;&gt;kernel -->
 <g id="edge10" class="edge">

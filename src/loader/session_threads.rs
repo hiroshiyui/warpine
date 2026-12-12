@@ -55,11 +55,11 @@ pub const THREAD_DIR_ENV: &str = "WARPINE_THREAD_DIR";
 /// The reservation a child takes over.
 pub const SLOT_ENV: &str = "WARPINE_THREAD_SLOT";
 /// Largest record file.
-const MAX_RECORD: usize = 64;
+use super::session_records::MAX_RECORD;
 /// Most directory entries looked at.
 const MAX_ENTRIES: usize = MAX_THREADS as usize + 64;
 /// Largest pid Linux hands out (`PID_MAX_LIMIT`).
-const PID_MAX: u32 = 4_194_304;
+use super::session_records::PID_MAX;
 /// Largest `/proc/<pid>/stat` read.
 const MAX_STAT: usize = 4096;
 /// Attempts to lock a directory another process removes meanwhile.
@@ -106,15 +106,7 @@ pub type StartTimeFn = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
 
 /// The start time in a `/proc/<pid>/stat` line, `None` for a zombie or a
 /// malformed line.
-pub fn parse_stat(stat: &[u8]) -> Option<u64> {
-    let close = stat.iter().rposition(|&b| b == b')')?;
-    let mut fields = stat[close + 1..].split(u8::is_ascii_whitespace).filter(|f| !f.is_empty());
-    let state = fields.next()?;
-    if matches!(state, b"Z" | b"X" | b"x") { return None; }
-    // Fields 4 … 22 of the line; the start time is the 22nd.
-    let start = fields.nth(18)?;
-    std::str::from_utf8(start).ok()?.parse().ok()
-}
+pub use super::session_records::parse_stat;
 
 /// [`StartTimeFn`] from `/proc`.
 pub fn proc_start_time(pid: u32) -> Option<u64> {
@@ -127,6 +119,7 @@ pub fn proc_start_time(pid: u32) -> Option<u64> {
 
 /// One record: whose, how many threads, and the OS/2 process id it stands
 /// for (a `p-` record: the process's own; an `r-` record: the child's).
+/// Its codec is `session_records.rs`'s (fuzzed as `session_records`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     who: Identity,
@@ -136,25 +129,13 @@ struct Record {
 
 impl Record {
     fn encode(&self) -> String {
-        format!("{} {} {} {}\n", self.who.pid, self.who.start, self.threads, self.os2pid)
+        super::session_records::ThreadRecord { pid: self.who.pid, start: self.who.start, threads: self.threads,
+                                               os2pid: self.os2pid }.encode()
     }
 
     fn decode(bytes: &[u8]) -> Option<Record> {
-        if bytes.len() > MAX_RECORD { return None; }
-        let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
-        let mut parts = text.split(' ');
-        fn num(s: Option<&str>) -> Option<&str> {
-            s.filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
-        }
-        let pid: u32 = num(parts.next())?.parse().ok()?;
-        let start: u64 = num(parts.next())?.parse().ok()?;
-        let threads: u32 = num(parts.next())?.parse().ok()?;
-        let os2pid: u32 = num(parts.next())?.parse().ok()?;
-        if parts.next().is_some() || pid == 0 || pid > PID_MAX || threads > MAX_THREADS
-            || os2pid > MAX_PROCESS_ID {
-            return None;
-        }
-        Some(Record { who: Identity { pid, start }, threads, os2pid })
+        let r = super::session_records::ThreadRecord::decode(bytes, MAX_THREADS, MAX_PROCESS_ID)?;
+        Some(Record { who: Identity { pid: r.pid, start: r.start }, threads: r.threads, os2pid: r.os2pid })
     }
 }
 

@@ -171,6 +171,7 @@ mod npipe_sem;
 pub mod inherit;
 pub mod config_sys;
 pub mod config_sys_parse;
+pub mod session_records;
 pub mod session_threads;
 pub mod moucalls;
 pub mod profile;
