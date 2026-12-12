@@ -244,7 +244,7 @@ impl ProfileTable {
     /// do not wait under the drive manager's lock. The caller holds the
     /// profile table's own lock, as for every profile call; another
     /// process's writer still makes this process's profile calls wait.
-    pub fn holding_write_lock<T>(&self, drive_mgr: &std::sync::Mutex<DriveManager>, hini: u32, f: impl FnOnce() -> T) -> T {
+    pub fn holding_write_lock<T>(&self, drive_mgr: &super::mutex_ext::Ordered<DriveManager>, hini: u32, f: impl FnOnce() -> T) -> T {
         let Ok(path) = self.write_path(hini) else { return f() };
         let key = path.to_ascii_uppercase();
         let nested = {
@@ -348,7 +348,7 @@ impl super::Loader {
 
     /// The process's profile table, locked, with the session's user profile
     /// (`PrfReset` in any process of the session) brought in.
-    fn profile_table(&self) -> std::sync::MutexGuard<'_, ProfileTable> {
+    fn profile_table(&self) -> super::mutex_ext::OrderedGuard<'_, ProfileTable> {
         let chosen = self.session_user_profile();
         let mut table = self.shared.profiles.lock_or_recover();
         if let Some(path) = chosen && !table.confined {
@@ -714,7 +714,7 @@ mod tests {
                 })
             });
             std::thread::sleep(std::time::Duration::from_millis(200));
-            assert!(b.shared.drive_mgr.try_lock().is_ok(), "b's drives are free while it waits");
+            assert!(b.shared.drive_mgr.try_lock().is_some(), "b's drives are free while it waits");
             crate::loader::profile::unlock(held);
             assert!(waiter.join().unwrap(), "b writes once a lets go");
         });

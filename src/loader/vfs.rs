@@ -561,7 +561,7 @@ impl IoTarget {
 
 /// Read the whole file at `os2_path` (at most `max` bytes) holding `dm`
 /// only to look it up (ADR-0168, step 2).
-pub fn read_whole_file_unlocked(dm: &std::sync::Mutex<DriveManager>, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
+pub fn read_whole_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
     use super::mutex_ext::MutexExt;
     let plan = dm.lock_or_recover().read_plan(os2_path, max);
     plan?.run()
@@ -569,7 +569,7 @@ pub fn read_whole_file_unlocked(dm: &std::sync::Mutex<DriveManager>, os2_path: &
 
 /// Copy `src_path` to `dst_path` holding `dm` only for the checks
 /// (ADR-0168, step 2).
-pub fn copy_file_unlocked(dm: &std::sync::Mutex<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {
+pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {
     use super::mutex_ext::MutexExt;
     let plan = dm.lock_or_recover().copy_plan(src_path, dst_path);
     plan?.run()
@@ -2028,13 +2028,13 @@ mod tests {
         let (release, gate) = mpsc::channel::<()>();
         let mut dm = DriveManager::new();
         dm.mount(2, Box::new(GateBackend { entered: entered_tx, gate: Mutex::new(gate), next: 1.into() }));
-        let dm = Arc::new(Mutex::new(dm));
+        let dm = Arc::new(crate::loader::mutex_ext::Ordered::new(dm, crate::loader::LOCK_LEVEL_DRIVE_MGR, "drive_mgr"));
         let copier = {
             let dm = dm.clone();
             std::thread::spawn(move || copy_file_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT"))
         };
         entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the copy started");
-        assert!(dm.try_lock().is_ok(), "the drive manager is free during the copy");
+        assert!(dm.try_lock().is_some(), "the drive manager is free during the copy");
         release.send(()).unwrap();
         assert_eq!(copier.join().unwrap(), Ok(()));
         let reader = {
@@ -2042,7 +2042,7 @@ mod tests {
             std::thread::spawn(move || read_whole_file_unlocked(&dm, "C:\\A.DAT", 1))
         };
         entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the read started");
-        assert!(dm.try_lock().is_ok(), "the drive manager is free during the read");
+        assert!(dm.try_lock().is_some(), "the drive manager is free during the read");
         drop(release);   // every read now returns at once: one byte too many
         assert_eq!(reader.join().unwrap(), Err(Os2Error::NOT_ENOUGH_MEMORY), "the bound still holds");
     }

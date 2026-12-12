@@ -126,7 +126,7 @@ pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
 /// file: the wait for another process happens without it (ADR-0193 rule
 /// 5; code review 2026-12-12: every file call of the waiting process
 /// stopped meanwhile).
-pub fn lock_outside(drive_mgr: &std::sync::Mutex<DriveManager>, os2_path: &str) -> Option<ProfileLock> {
+pub fn lock_outside(drive_mgr: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str) -> Option<ProfileLock> {
     use super::mutex_ext::MutexExt;
     let (backend, rel) = lock_target(&drive_mgr.lock_or_recover(), os2_path)?;
     wait_for_lock(backend, &rel, os2_path)

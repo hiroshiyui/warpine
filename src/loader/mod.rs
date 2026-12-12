@@ -457,6 +457,16 @@ pub(crate) enum ApiResult {
     },
 }
 
+/// Levels of the managers in the lock order (ADR-0193 rule 5), checked in
+/// debug builds: a manager is taken only before one of a higher level.
+/// `handle_mgr` before `profiles` before `drive_mgr` (a handle's file is
+/// the drive's; a profile is read through the drives), then the queues
+/// and the semaphores.
+pub const LOCK_LEVEL_HANDLE_MGR: u8 = 20;
+pub const LOCK_LEVEL_PROFILES: u8 = 22;
+pub const LOCK_LEVEL_DRIVE_MGR: u8 = 24;
+pub const LOCK_LEVEL_QUEUE_MGR: u8 = 30;
+pub const LOCK_LEVEL_SEM_MGR: u8 = 40;
 /// Level of `SharedState::pointers` in the lock order (after level 4's
 /// `sem_mgr`, before `window_mgr`).
 pub const LOCK_LEVEL_POINTERS: u8 = 45;
@@ -489,12 +499,15 @@ pub const LOCK_LEVEL_WINDOW_MGR: u8 = 50;
 /// - `pointers` is taken before `window_mgr`, and the desktop link is never
 ///   called holding `window_mgr`.
 ///
-/// `pointers` and `window_mgr` are [`mutex_ext::Ordered`]: debug builds
-/// check their order, a second `window_mgr` on the same thread, and a
-/// desktop-link call under it (ADR-0191 rule 5).
+/// `handle_mgr`, `profiles`, `drive_mgr`, `queue_mgr`, `sem_mgr`, `pointers`
+/// and `window_mgr` are [`mutex_ext::Ordered`] at the `LOCK_LEVEL_*` levels
+/// (within level 2: `handle_mgr` before `profiles` before `drive_mgr`):
+/// debug builds check their order, a second one of a level on the same
+/// thread, and a desktop-link call under `window_mgr` (ADR-0191 rule 5,
+/// ADR-0193 rule 5).
 pub struct SharedState {
     pub mem_mgr: Mutex<MemoryManager>,
-    pub handle_mgr: Mutex<HandleManager>,
+    pub handle_mgr: mutex_ext::Ordered<HandleManager>,
     pub resource_mgr: Mutex<ResourceManager>,
     pub shmem_mgr: Mutex<SharedMemManager>,
     /// The session's shared arena, once attached (`shared_arena.rs`);
@@ -512,8 +525,8 @@ pub struct SharedState {
     /// The process's link to the session's message bus (ADR-0166).
     pub bus: Mutex<bus_api::BusState>,
     pub process_mgr: Mutex<ProcessManager>,
-    pub sem_mgr: Mutex<SemaphoreManager>,
-    pub queue_mgr: Mutex<QueueManager>,
+    pub sem_mgr: mutex_ext::Ordered<SemaphoreManager>,
+    pub queue_mgr: mutex_ext::Ordered<QueueManager>,
     pub window_mgr: mutex_ext::Ordered<WindowManager>,
     /// Last PM error (`WinGetLastError`) of every thread.
     pub pm_errors: pm_error::PmErrorStore,
@@ -530,9 +543,9 @@ pub struct SharedState {
     /// The REXX API's registrations, queues and running programs
     /// (`rexxapi.rs`; its lock is taken alone).
     pub rexx_api: Mutex<rexxapi::RexxApi>,
-    pub drive_mgr: Mutex<DriveManager>,
+    pub drive_mgr: mutex_ext::Ordered<DriveManager>,
     /// Profiles opened with `PrfOpenProfile` (taken before `drive_mgr`).
-    pub profiles: Mutex<pmshapi::ProfileTable>,
+    pub profiles: mutex_ext::Ordered<pmshapi::ProfileTable>,
     pub console_mgr: Mutex<console::VioManager>,
     pub mmpm_mgr: Mutex<mmpm::MmpmManager>,
     /// Audio output, played by the main-thread loop (`gui::audio`).
@@ -773,7 +786,7 @@ impl Loader {
 
         let shared = Arc::new(SharedState {
             mem_mgr: Mutex::new(mem_mgr),
-            handle_mgr: Mutex::new(handle_mgr),
+            handle_mgr: mutex_ext::Ordered::new(handle_mgr, LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
             resource_mgr: Mutex::new(resource_mgr),
             shmem_mgr: Mutex::new(shmem_mgr),
             arena: std::sync::OnceLock::new(),
@@ -788,13 +801,13 @@ impl Loader {
                 ..Default::default()
             }),
             process_mgr: Mutex::new(process_mgr),
-            sem_mgr: Mutex::new(sem_mgr),
-            queue_mgr: Mutex::new(queue_mgr),
+            sem_mgr: mutex_ext::Ordered::new(sem_mgr, LOCK_LEVEL_SEM_MGR, "sem_mgr"),
+            queue_mgr: mutex_ext::Ordered::new(queue_mgr, LOCK_LEVEL_QUEUE_MGR, "queue_mgr"),
             window_mgr: mutex_ext::Ordered::new(window_mgr, LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
             pm_errors: Default::default(),
-            profiles: Mutex::new(profiles),
+            profiles: mutex_ext::Ordered::new(profiles, LOCK_LEVEL_PROFILES, "profiles"),
             pointers: mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
-            drive_mgr: Mutex::new(drive_mgr),
+            drive_mgr: mutex_ext::Ordered::new(drive_mgr, LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
             console_mgr: Mutex::new(console_mgr),
             mmpm_mgr: Mutex::new(mmpm::MmpmManager::new()),
             // A process a package without `sound` started plays nothing
@@ -928,7 +941,7 @@ impl Loader {
         let alloc_pending = mem_mgr.pending_flag();
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),
-            handle_mgr:   Mutex::new(HandleManager::new()),
+            handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
             resource_mgr: Mutex::new(ResourceManager::new()),
             shmem_mgr:    Mutex::new(SharedMemManager::new()),
             arena: std::sync::OnceLock::new(),
@@ -937,16 +950,16 @@ impl Loader {
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             bus: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
-            sem_mgr:      Mutex::new(SemaphoreManager::new()),
-            queue_mgr:    Mutex::new(QueueManager::new()),
+            sem_mgr:      mutex_ext::Ordered::new(SemaphoreManager::new(), LOCK_LEVEL_SEM_MGR, "sem_mgr"),
+            queue_mgr:    mutex_ext::Ordered::new(QueueManager::new(), LOCK_LEVEL_QUEUE_MGR, "queue_mgr"),
             window_mgr:   mutex_ext::Ordered::new(WindowManager::new(), LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
             pm_errors:    Default::default(),
-            profiles:     Default::default(),
+            profiles:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_PROFILES, "profiles"),
             pointers:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
             // Never the user's own drive C (`$XDG_DATA_HOME/warpine/drive_c`):
             // a test drive under the build directory, shared by the tests.
-            drive_mgr:    Mutex::new(DriveManager::with_drive_c(
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C))),
+            drive_mgr:    mutex_ext::Ordered::new(DriveManager::with_drive_c(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C)), LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
             console_mgr:  Mutex::new(console::VioManager::new()),
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **More locks have their order checked** (ADR-0193 rule 5): `handle_mgr`, `profiles`, `drive_mgr`, `queue_mgr` and `sem_mgr` join `pointers` and `window_mgr` as ordered locks; debug builds panic, naming both, when one is taken while a lock of the same or a later level is held (the documented order: handles, profiles, drives, queues, semaphores, pointers, windows). The unit and integration suites run clean under them.
+
 ### Fixed
 
 - **`DosCreateNPipe` does not block on a busy listener** (ADR-0193 rule 5): to tell a pipe served by another process from a socket left behind, it connected to the socket holding the pipe table's lock, and a blocking connect waits while the listener's backlog is full; the probe is now non-blocking (a full backlog counts as served).

@@ -42,6 +42,29 @@ impl<T> Ordered<T> {
 
     /// Its level in the lock order.
     pub fn level(&self) -> u8 { self.level }
+
+    /// [`MutexExt::lock_or_recover`] as `Mutex::lock`'s shape, for code
+    /// written against a plain mutex (`.lock().unwrap()`): never an error.
+    pub fn lock(&self) -> Result<OrderedGuard<'_, T>, std::convert::Infallible> {
+        Ok(self.lock_or_recover())
+    }
+
+    /// The lock if it is free now, its order checked as when it is
+    /// taken; `None` while another thread holds it.
+    pub fn try_lock(&self) -> Option<OrderedGuard<'_, T>> {
+        let guard = match self.inner.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        #[cfg(debug_assertions)]
+        order::enter(self.level, self.name);
+        Some(OrderedGuard {
+            guard,
+            #[cfg(debug_assertions)]
+            level: self.level,
+        })
+    }
 }
 
 impl<T> MutexExt<T> for Ordered<T> {
