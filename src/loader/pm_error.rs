@@ -44,6 +44,11 @@ impl PmErrorStore {
         self.last.lock_or_recover().insert(tid, id);
     }
 
+    /// Whether thread `tid` has an error recorded (not reset).
+    pub fn is_set(&self, tid: u32) -> bool {
+        self.last.lock_or_recover().contains_key(&tid)
+    }
+
     /// Thread `tid`'s last error (0 = none), reset to 0 (`WinGetLastError`).
     pub fn take(&self, tid: u32) -> u32 {
         self.last.lock_or_recover().remove(&tid).unwrap_or(0)

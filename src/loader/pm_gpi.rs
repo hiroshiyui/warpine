@@ -157,6 +157,23 @@ fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
     }
 }
 
+/// Whether GPI call `name` takes no presentation space as its first
+/// parameter (a device context, a bitmap, a region, a font, or none).
+fn first_arg_is_not_hps(name: &str) -> bool {
+    !name.starts_with("Gpi") || ["GpiCreatePS", "GpiDeleteBitmap", "GpiDestroyRegion", "GpiDeleteSetId",
+        "GpiQueryBitmapParameters", "GpiQueryBitmapInfoHeader", "GpiLoadBitmap", "GpiCreateLogFont", "GpiQueryFonts",
+        "GpiQueryDeviceBitmapFormats", "GpiLoadFonts", "GpiUnloadFonts", "GpiLoadPublicFonts", "GpiUnloadPublicFonts",
+        "GpiCreateBitmap"].contains(&name)
+}
+
+/// Whether PMGPI `ordinal` takes a presentation space first (ADR-0191
+/// rule 6's check in `pmgpi_with`).
+fn takes_hps_first(ordinal: u32) -> bool {
+    static SET: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| super::descriptors::pm_dispatched("PMGPI").unwrap_or_default().iter()
+        .filter(|&&(name, _)| !first_arg_is_not_hps(name)).map(|&(_, o)| o).collect()).contains(&ordinal)
+}
+
 impl super::Loader {
     pub(crate) fn handle_pmgpi_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
@@ -171,7 +188,24 @@ impl super::Loader {
 
     /// PMGPI call `ordinal` with its arguments read by `read_stack(offset)`
     /// as `_System` stack slots, as `Self::pmwin_with` (ADR-0188).
+    ///
+    /// A call that takes a presentation space first, given one that does
+    /// not exist, records `PMERR_INV_HPS` if it recorded nothing itself,
+    /// its result left as the call gave it (ADR-0191 rule 6, enforced in
+    /// one place: 52 calls returned their failure value without an
+    /// error, `every_gpi_call_on_a_missing_ps_records_an_error`).
     pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
+        let hps = read_stack(4);
+        let had_error = self.shared.pm_errors.is_set(vcpu_id);
+        let result = self.pmgpi_call(vcpu_id, ordinal, read_stack);
+        if takes_hps_first(ordinal) && !had_error && !self.shared.pm_errors.is_set(vcpu_id)
+            && !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+            self.pm_error(vcpu_id, PMERR_INV_HPS);
+        }
+        result
+    }
+
+    fn pmgpi_call(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
 
         let arg = |off: u64| read_stack(off);
         if let Some(r) = self.handle_region_call(vcpu_id, ordinal, &arg)
@@ -2060,6 +2094,25 @@ mod tests {
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
                        include_str!("pm_psstate.rs"), include_str!("pm_palette.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
+    }
+
+    /// ADR-0191 rule 6, enforced: every GPI call given a presentation
+    /// space that does not exist fails and records an error
+    /// (`WinGetLastError`). Calls that take no presentation space first
+    /// are left out by name; a failure without an error is listed.
+    #[test]
+    fn every_gpi_call_on_a_missing_ps_records_an_error() {
+        const BAD_HPS: u32 = 0xDEAD_0001;
+        let other_first = super::first_arg_is_not_hps;
+        let loader = Loader::new_mock();
+        let mut silent = Vec::new();
+        for &(name, ordinal) in super::super::descriptors::pm_dispatched("PMGPI").expect("the PMGPI table") {
+            if other_first(name) { continue; }
+            loader.shared.pm_errors.take(0);
+            let _ = call_gpi(&loader, ordinal, &[BAD_HPS, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000]);
+            if loader.shared.pm_errors.take(0) == 0 { silent.push(name); }
+        }
+        assert!(silent.is_empty(), "GPI calls that fail on a missing PS without an error: {silent:?}");
     }
 
     #[test]
