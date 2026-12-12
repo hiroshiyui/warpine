@@ -276,6 +276,33 @@ impl ThreadTable {
         }
     }
 
+    /// The thread table's invariants (ADR-0193 rule 8, round three): no
+    /// thread both running and ended, nor ended twice; the killed,
+    /// suspended (by a count above 0), kicked and memory-holding threads
+    /// all running.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if let Some(t) = self.ended.iter().find(|t| self.running.contains(t)) {
+            return Err(format!("thread {t} both running and ended"));
+        }
+        let mut seen = BTreeSet::new();
+        if let Some(t) = self.ended.iter().find(|&&t| !seen.insert(t)) {
+            return Err(format!("thread {t} ended twice"));
+        }
+        if let Some(t) = self.killed.iter().find(|t| !self.running.contains(t)) {
+            return Err(format!("thread {t} killed but not running"));
+        }
+        if let Some((t, n)) = self.suspended.iter().find(|&(t, &n)| n == 0 || !self.running.contains(t)) {
+            return Err(format!("thread {t} suspended {n} times but not running, or not at all"));
+        }
+        if let Some(t) = self.kickers.keys().find(|t| !self.running.contains(t)) {
+            return Err(format!("thread {t} has a kicker but is not running"));
+        }
+        if let Some(t) = self.memory.keys().find(|t| !self.running.contains(t)) {
+            return Err(format!("thread {t} holds memory but is not running"));
+        }
+        Ok(())
+    }
+
     /// Kick every running thread except `except` (0: all of them).
     pub fn kick_all_but(&self, except: u32) {
         for (_, k) in self.kickers.iter().filter(|(t, _)| **t != except) {
@@ -299,6 +326,13 @@ pub struct CritSection {
 
 impl CritSection {
     pub fn owner(&self) -> Option<u32> { self.owner }
+    /// Owned exactly while its count is above 0 (ADR-0193 rule 8).
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if self.owner.is_some() != (self.count > 0) {
+            return Err(format!("critical section: owner {:?} with count {}", self.owner, self.count));
+        }
+        Ok(())
+    }
     pub fn count(&self) -> u32 { self.count }
 
     /// Whether thread `tid` must not run now.
@@ -559,6 +593,31 @@ mod tests {
             t.start(tid, MEM);
         }
         t
+    }
+
+    /// ADR-0193 rule 8 (round three): a seeded run of starts, ends, kills,
+    /// suspensions, resumptions and waits keeps the thread table's
+    /// invariants after every step.
+    #[test]
+    fn random_thread_operations_keep_the_tables_invariants() {
+        let mut t = ThreadTable::new();
+        let mem = ThreadMemory { stack: 0, tib: 0, paging: 0 };
+        let mut x = 0x9E37_79B9u32;
+        for step in 0..5000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let pick = 1 + (x >> 8) % 12;
+            match x % 6 {
+                0 => if let Some(tid) = t.next_tid() { t.start(tid, mem) },
+                1 => { let _ = t.end(pick); }
+                2 => { let _ = t.kill(MAIN_TID, pick); }
+                3 => { let _ = t.suspend(MAIN_TID, pick); }
+                4 => { let _ = t.resume(pick); }
+                _ => { let _ = t.wait(MAIN_TID, if x & 0x100 != 0 { 0 } else { pick }); }
+            }
+            if let Err(e) = t.check_invariants() { panic!("step {step}: {e}"); }
+        }
     }
 
     #[test]

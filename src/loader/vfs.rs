@@ -788,6 +788,25 @@ impl Default for DriveManager {
 }
 
 impl DriveManager {
+    /// Its handle tables' invariants (ADR-0193 rule 8, round three): file
+    /// and pipe handles apart (they share one number space), and each open
+    /// backend handle's count equal to the file handles that share it.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if let Some(h) = self.file_handles.keys().find(|h| self.pipe_handles.contains(h)) {
+            return Err(format!("handle {h} both a file and a pipe"));
+        }
+        let mut uses: HashMap<(u8, VfsFileHandle), usize> = HashMap::new();
+        for e in self.file_handles.values() { *uses.entry((e.drive, e.vfs_handle)).or_default() += 1; }
+        if let Some((k, n)) = uses.iter().find(|&(k, &n)| self.file_refs.get(k).copied().unwrap_or(0) != n) {
+            return Err(format!("drive {} backend handle {:?}: {n} handles share it, its count says {:?}", k.0, k.1,
+                               self.file_refs.get(k)));
+        }
+        if let Some(k) = self.file_refs.keys().find(|k| !uses.contains_key(k)) {
+            return Err(format!("drive {} backend handle {:?} counted but used by no handle", k.0, k.1));
+        }
+        Ok(())
+    }
+
     /// Entries of its handle tables (files, finds, pipes, consoles): what
     /// a call that fails must leave as it was (ADR-0193 rule 6's table test).
     pub fn table_size(&self) -> usize {

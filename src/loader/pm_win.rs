@@ -135,7 +135,14 @@ impl super::Loader {
         let memory = { let m = self.shared.mem_mgr.lock_or_recover(); check(m.table_size(), &|| m.check_invariants()) };
         let queues = { let q = self.shared.queue_mgr.lock_or_recover(); check(q.table_size(), &|| q.check_invariants()) };
         let semaphores = { let s = self.shared.sem_mgr.lock_or_recover(); check(s.table_size(), &|| s.check_invariants()) };
-        for (what, r) in [("memory", memory), ("queues", queues), ("semaphores", semaphores)] {
+        // These tables' locks are held across waits (a blocked thread's
+        // bookkeeping, a file call in a FIFO's open): taken only if free,
+        // a busy one checked at a later call.
+        let threads = self.shared.threads.table.try_lock().map_or(Ok(()), |t| t.check_invariants());
+        let crit = self.shared.threads.crit.try_lock().map_or(Ok(()), |c| c.check_invariants());
+        let files = self.shared.drive_mgr.try_lock().map_or(Ok(()), |d| check(d.table_size(), &|| d.check_invariants()));
+        for (what, r) in [("memory", memory), ("queues", queues), ("semaphores", semaphores), ("thread", threads),
+                          ("critical section", crit), ("file handle", files)] {
             if let Err(e) = r { panic!("DOSCALLS.{ordinal} left the {what} table inconsistent: {e}"); }
         }
     }
