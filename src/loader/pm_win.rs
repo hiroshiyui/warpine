@@ -227,6 +227,10 @@ impl super::Loader {
             908 => {
                 // WinCreateStdWindow(hwndParent, flStyle, pflCreateFlags, pszClientClass, pszTitle, styleClient, hmod, idResources, phwndClient)
                 let parent = read_stack(4);
+                // A parent that is no window (PMERR_INVALID_HWND), as
+                // WinCreateWindow refuses one; NULL taken as before (round
+                // three's PMWIN table).
+                if !self.pm_check_hwnd(vcpu_id, parent, true) { return ApiResult::Normal(0); }
                 let style = read_stack(8);
                 let pfc_flags_ptr = read_stack(12);
                 let psz_class_name_ptr = read_stack(16);
@@ -610,6 +614,10 @@ impl super::Loader {
             738 => {
                 // WinEndPaint(hps)
                 let hps = read_stack(4);
+                // Round three's PMWIN table: a PS that is none fails.
+                if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+                }
                 let (frame_hwnd, controls) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     let ps_hwnd = wm.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0);
@@ -653,8 +661,12 @@ impl super::Loader {
                 let hps = read_stack(4);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let ok = wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == PsOrigin::Cached);
-                if ok { wm.remove_ps(hps); }
-                ApiResult::Normal(ok as u32)
+                if !ok {
+                    drop(wm);
+                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+                }
+                wm.remove_ps(hps);
+                ApiResult::Normal(1)
             }
             794 => {
                 // WinOpenWindowDC(HWND hwnd) → HDC (one per window)
@@ -670,7 +682,7 @@ impl super::Loader {
             835 => {
                 // WinQueryWindowDC(HWND hwnd) → HDC (0 if none was opened)
                 let hwnd = read_stack(4);
-                let wm = self.shared.window_mgr.lock_or_recover();
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 let hdc = wm.dcs.iter()
                     .find(|&(_, &dc)| dc == DeviceContext::Window(hwnd)).map_or(0, |(&h, _)| h);
                 ApiResult::Normal(hdc)
@@ -683,6 +695,9 @@ impl super::Loader {
                 // (monochrome colouring) are ignored.
                 let (hps, hbm, psrc, pdst, fl) =
                     (read_stack(4), read_stack(8), read_stack(12), read_stack(16), read_stack(28));
+                if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+                }
                 let rect = |p: u32| -> Option<(i64, i64, i64, i64)> {
                     let v = |i: u32| self.guest_read::<i32>(p.wrapping_add(4 * i)).map(|v| v as i64);
                     Some((v(0)?, v(1)?, v(2)?, v(3)?))
@@ -721,8 +736,13 @@ impl super::Loader {
                 // A modal PM dialog (pm_msgbox.rs) run by the dialog loop;
                 // other windows keep running. A program without a PM desktop
                 // (a text-mode program) gets MBID_OK at once.
-                let _hwnd_parent    = read_stack(4);
+                let hwnd_parent     = read_stack(4);
                 let hwnd_owner      = read_stack(8);
+                // A parent or owner that is no window: MBID_ERROR
+                // (PMERR_INVALID_HWND; round three's PMWIN table).
+                if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
+                    return ApiResult::Normal(MBID_ERROR);
+                }
                 let psz_text_ptr    = read_stack(12);
                 let psz_caption_ptr = read_stack(16);
                 let _id             = read_stack(20);
@@ -966,12 +986,17 @@ impl super::Loader {
                 let hmq = read_stack(4);
                 let cp = self.win_query_cp(hmq);
                 debug!("  [VCPU {}] WinQueryCp hmq={} -> {}", vcpu_id, hmq, cp);
+                if cp == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_HMQ); }
                 ApiResult::Normal(cp)
             }
             907 => {
                 // WinCreateMenu(HWND hwndParent, PVOID pvmt)
                 let hwnd_parent = read_stack(4);
                 let pvmt        = read_stack(8);
+                // A parent that is no window (PMERR_INVALID_HWND): the menu
+                // was made under it all the same, a child its parent never
+                // listed (round three's PMWIN table).
+                if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) { return ApiResult::Normal(0); }
                 let items = self.read_menu_template(pvmt);
                 debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
                        vcpu_id, items.len(), pvmt);
@@ -999,10 +1024,13 @@ impl super::Loader {
                 // WinDlgBox(hwndParent, hwndOwner, pfnDlgProc, hmod, idDlg, pCreateParams)
                 let pfn_dlg_proc = read_stack(12);
                 if pfn_dlg_proc == 0 {
+                    self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
                     return ApiResult::Normal(DID_ERROR);
                 }
                 let (hwnd_dlg, hmq) = self.load_dialog(vcpu_id, read_stack(4), read_stack(8),
                     pfn_dlg_proc, read_stack(16), read_stack(20), read_stack(24));
+                // No dialog made (a parent or owner that is gone): no loop.
+                if hwnd_dlg == 0 { return ApiResult::Normal(DID_ERROR); }
                 // Modal: the owner is disabled until the dialog ends, and
                 // WinDlgBox destroys the dialog before it returns.
                 self.shared.window_mgr.lock_or_recover().begin_modal_dialog(hwnd_dlg, true);
@@ -1096,6 +1124,8 @@ impl super::Loader {
             778 => {
                 // WinLoadMenu(HWND hwndFrame, HMODULE hmod, ULONG idMenu)
                 let hwnd_frame = read_stack(4);
+                // A frame that is no window: no menu (PMERR_INVALID_HWND).
+                if !self.pm_check_hwnd(vcpu_id, hwnd_frame, true) { return ApiResult::Normal(0); }
                 let hmod       = read_stack(8);
                 let id_menu    = read_stack(12);
                 debug!("  [VCPU {}] WinLoadMenu hwnd_frame={} id={}", vcpu_id, hwnd_frame, id_menu);
@@ -1523,7 +1553,8 @@ impl super::Loader {
                 let hwnd = read_stack(8);
                 let haccel = read_stack(12);
                 let pqmsg = read_stack(16);
-                if pqmsg == 0 { return ApiResult::Normal(0); }
+                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                if pqmsg == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
                 let mp1 = self.guest_read::<u32>(pqmsg.wrapping_add(8)).unwrap_or(0);
                 let mp2 = self.guest_read::<u32>(pqmsg.wrapping_add(12)).unwrap_or(0);
@@ -2337,6 +2368,12 @@ impl super::Loader {
                    hmod: u32, id_dlg: u32, p_create_params: u32) -> (u32, u32) {
         debug!("  [VCPU {}] load dialog: parent={} owner={} idDlg={} pfnDlgProc=0x{:08X}",
                vcpu_id, hwnd_parent, hwnd_owner, id_dlg, pfn_dlg_proc);
+        // A parent or owner that is no window: no dialog (PMERR_INVALID_HWND;
+        // it was made under it, a child its parent never listed, round
+        // three's PMWIN table).
+        if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
+            return (0, 0);
+        }
         let codepage = self.thread_codepage(vcpu_id);
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_DIALOG, id_dlg as u16);
         let template = res
@@ -2357,6 +2394,10 @@ impl super::Loader {
     /// window. An unreadable template gives an empty dialog.
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32, p_create_params: u32) -> u32 {
+        // As load_dialog: no dialog under a parent or owner that is gone.
+        if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
+            return 0;
+        }
         let codepage = self.thread_codepage(vcpu_id);
         let template = self.guest_read::<u16>(addr)
             .and_then(|cb| self.guest_read_bytes(addr, (cb as usize).min(MAX_DLG_TEMPLATE)))
@@ -4140,11 +4181,15 @@ mod tests {
             loader.guest_write::<u32>(pqmsg + o, v).unwrap();
         }
         let mut vcpu = MockVcpu::new();
-        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, 0x66, haccel + 1, pqmsg]), 0,
-                   "unknown table");
-        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, 0x66, haccel, pqmsg]), 1);
-        assert_eq!(read_qmsg(&loader, pqmsg), (0x66, WM_HELP, 5, CMDSRC_ACCELERATOR));
+        // A window of the session (round three: a window that is none fails).
+        let (_, w) = minmax_window(&loader);
         assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, 0x66, haccel, pqmsg]), 0,
+                   "no such window");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel + 1, pqmsg]), 0,
+                   "unknown table");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel, pqmsg]), 1);
+        assert_eq!(read_qmsg(&loader, pqmsg), (w, WM_HELP, 5, CMDSRC_ACCELERATOR));
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel, pqmsg]), 0,
                    "no longer a WM_CHAR");
     }
 
@@ -4193,6 +4238,60 @@ mod tests {
         vcpu.regs.rsp = esp as u64;
         write_stack(loader, esp, args);
         loader.handle_pmwin_call(&mut vcpu, 0, ordinal)
+    }
+
+    /// ADR-0191 rule 6, enforced for PMWIN (round three, E2), as the GPI
+    /// table: each PMWIN call given a handle that names nothing at its first
+    /// `HWND`, `HMQ`, `HPOINTER`, `HACCEL`, `HPS` or `HENUM` parameter (by
+    /// the prototypes of `os2/pm*.h`; an `HAB` before it is passed as 0)
+    /// must record a `PMERR_*` (`WinGetLastError`). The other arguments are
+    /// 0; a call that runs guest code instead (a call chain) is not judged.
+    #[test]
+    fn every_pmwin_call_on_a_missing_handle_records_an_error() {
+        const HEADERS: [&str; 5] = [include_str!("../../sdk/include/os2/pm.h"), include_str!("../../sdk/include/os2/pmctl.h"),
+            include_str!("../../sdk/include/os2/pmshl.h"), include_str!("../../sdk/include/os2/pmhelp.h"),
+            include_str!("../../sdk/include/os2/pmstddlg.h")];
+        const HANDLES: [&str; 6] = ["HWND", "HMQ", "HPOINTER", "HACCEL", "HPS", "HENUM"];
+        const BAD: u32 = 0xDEAD_0001;
+        // Calls that answer a missing handle without an error, as the PM
+        // Reference has them do, with the reason.
+        const EXEMPT: &[(&str, &str)] = &[
+            ("WinIsWindow", "its answer is whether the window exists: FALSE is no failure"),
+            // Their first HWND is HWND_DESKTOP, the one desktop (PM
+            // Reference), which Warpine does not check: their answers
+            // (none active, no capture, a system value) are no failure.
+            ("WinAlarm", "the desktop, unchecked"), ("WinGetScreenPS", "the desktop, unchecked"),
+            ("WinQueryActiveWindow", "the desktop, unchecked"), ("WinQueryCapture", "the desktop, unchecked"),
+            ("WinQueryFocus", "the desktop, unchecked"), ("WinQueryQueueStatus", "the desktop, unchecked"),
+            ("WinQuerySysValue", "the desktop, unchecked"), ("WinSetCapture", "the desktop, unchecked"),
+            ("WinSetFocus", "the desktop, unchecked"),
+        ];
+        let first_handle = |name: &str| -> Option<usize> {
+            let h = HEADERS.iter().find(|h| h.contains(&format!("APIENTRY {name}(")))?;
+            let at = h.find(&format!("APIENTRY {name}("))? + "APIENTRY ".len() + name.len() + 1;
+            let list = &h[at..at + h[at..].find(')')?];
+            list.split(',').position(|p| p.split_whitespace().next().is_some_and(|t| HANDLES.contains(&t)))
+        };
+        let mut silent = Vec::new();
+        let mut judged = 0;
+        for &(name, ordinal) in super::super::descriptors::pm_dispatched("PMWIN").expect("the PMWIN table") {
+            if EXEMPT.iter().any(|&(n, _)| n == name) { continue; }
+            let Some(i) = first_handle(name) else { continue };
+            let loader = Loader::new_mock();
+            let mut args = [0u32; 10];
+            args[i] = BAD;
+            loader.shared.pm_errors.take(0);
+            match call_pmwin_raw(&loader, ordinal, &args) {
+                ApiResult::Normal(v) => {
+                    judged += 1;
+                    let _ = v;
+                    if loader.shared.pm_errors.take(0) == 0 { silent.push(name); }
+                }
+                _ => continue,
+            }
+        }
+        assert!(judged > 100, "too few PMWIN calls judged: {judged}");
+        assert!(silent.is_empty(), "PMWIN calls that fail on a missing handle without an error ({}): {silent:?}", silent.len());
     }
 
     const ORD_WIN_SET_WINDOW_POS: u32 = 875;

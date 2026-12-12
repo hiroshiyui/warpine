@@ -208,7 +208,7 @@ impl super::Loader {
                 let (hps, prcl) = (read_stack(4), read_stack(8));
                 let r = |i: u32| self.guest_read::<i32>(prcl.wrapping_add(4 * i));
                 let (Some(x1), Some(y1), Some(x2), Some(y2)) = (r(0), r(1), r(2), r(3)) else { return Some(ApiResult::Normal(0)) };
-                let Some(t) = self.ps_target(hps) else { return Some(ApiResult::Normal(0)) };
+                let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
                 self.draw_ps(&t, DrawOp::Box {
                     x1, y1, x2: x2 - 1, y2: y2 - 1, color: 0, fill: true, mix: Mix::Invert,
                 });
@@ -454,7 +454,8 @@ impl super::Loader {
                 let (hwnd, pswp) = (read_stack(4), read_stack(8));
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let Some(w) = wm.get_window(hwnd).filter(|_| wm.frame_to_client.contains_key(&hwnd)) else {
-                    return Some(ApiResult::Normal(0));
+                    drop(wm);
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HWND));
                 };
                 let border = frame_border_width(w.frame_flags);
                 let (dw, dh) = desktop_size();
@@ -468,7 +469,10 @@ impl super::Loader {
                 // first free icon position.
                 let (hwnd, pswp, pptl) = (read_stack(4), read_stack(8), read_stack(12));
                 let wm = self.shared.window_mgr.lock_or_recover();
-                if !wm.frame_to_client.contains_key(&hwnd) { return Some(ApiResult::Normal(0)); }
+                if !wm.frame_to_client.contains_key(&hwnd) {
+                    drop(wm);
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HWND));
+                }
                 let remembered = match (wm.word(hwnd, QWS_XMINIMIZE), wm.word(hwnd, QWS_YMINIMIZE)) {
                     (Some(x), Some(y)) if (x, y) != (-1, -1) => Some((x, y)),
                     _ => None,
