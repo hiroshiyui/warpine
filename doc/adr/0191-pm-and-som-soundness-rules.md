@@ -81,3 +81,8 @@ The rules held by convention, and the v0.0.35 code review still found breaks of 
 - **Rule 7:** every SOM dispatch path checks the instance registry; unloading a class marks its instances dead.
 - **Rule 8:** objects are kept across a call by handle, not pointer (menus, drag items); a dormant object closes its views as a freed one does; a debug-only `wrp_wps_check_invariants` checks the lists, lock counts and views after `wpFree`, `wpUnInitData`, `wpAddToContent` and `wpMoveObject`.
 - **Rule 9:** the remaining readers of stored data (`.ICONPOS`, trash and location records, saved object data, the shell's pipe) get bad-input modes, and the remaining host parsers (DDE, drag structures, stored window positions, dialog structures, control data, …) a fuzz target.
+
+## Addendum 2026-12-12: serials for objects kept across a call (code review)
+
+libwps keeps a list of the process's live objects (`wpInitData` to the start of `somDestruct`), each with a serial never given to another object of the process. What keeps an object across a call that may free it keeps its serial and finds it again with `wrp_wps_lock_serial` (locked, or nothing): a folder view's pop-up menu object, the Trash Bin's Delete after its confirmation box. A drag item's `ulItemID` stays the object's pointer, as Workplace programs read it for `DRM_OBJECT`, checked against the live list (an object made at a freed one's address during a drag would pass; unverified, Warpine's own design).
+

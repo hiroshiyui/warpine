@@ -720,26 +720,27 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
             POINTL          at;
             WinQueryPointerPos( HWND_DESKTOP, &at );
             WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
-            WinSetWindowPtr( hwnd, QW_MENU_OBJ, obj );
+            /* Its serial, not the pointer: an object made later at the
+             * address of one freed meanwhile is not it. */
+            WinSetWindowULong( hwnd, QW_MENU_OBJ, obj ? wrp_wps_serial( obj ) : 0 );
             /* The view's background: the folder's open-view menu. */
             if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, rec ? MENU_OBJECTPOPUP : MENU_OPENVIEWPOPUP, 0 );
             return( 0 );
         }
         break;
     case WM_COMMAND: {
-        WPObject *obj = (WPObject *)WinQueryWindowPtr( hwnd, QW_MENU_OBJ );
+        ULONG     serial = WinQueryWindowULong( hwnd, QW_MENU_OBJ );
         HWND      frame = WinQueryWindow( hwnd, QW_PARENT );
         ULONG     id = SHORT1FROMMP( mp1 );
+        WPObject *obj;
         WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
-        /* The pop-up was modeless: its object may have gone since. Used
-         * only while still awake, locked meanwhile (ADR-0191 rule 8). */
-        if( obj ) {
-            if( wrp_wps_lock_if_awake( obj ) ) {
-                _wpMenuItemSelected( obj, frame, id );
-                /* The command may have shown a box, during which the object
-                 * may have been freed: given back only if still awake. */
-                wrp_wps_unlock_if_awake( obj );
-            }
+        /* The pop-up was modeless: its object may have gone since. Found
+         * again by its serial, locked meanwhile (ADR-0191 rule 8). */
+        if( ( obj = wrp_wps_lock_serial( serial ) ) != NULL ) {
+            _wpMenuItemSelected( obj, frame, id );
+            /* The command may have shown a box, during which the object
+             * may have been freed: given back only if it is still live. */
+            wrp_wps_unlock_serial( serial );
         }
         /* The menu bar's: the Selected pull-down's to the selected
          * objects, the others to the folder. */

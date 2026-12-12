@@ -743,9 +743,15 @@ SOM_Scope HOBJECT SOMLINK wpobj_wpQueryHandle( WPObject *somSelf )
 typedef struct WrpWpLive {
     struct WrpWpLive *next;
     WPObject         *obj;
+    /* Never given twice in the process (until it wraps, at 2^32 objects):
+     * an object made later at a freed one's address has another, so a
+     * serial kept across a call cannot name the new object (code review
+     * 2026-12-12). */
+    ULONG             serial;
 } WrpWpLive;
 
 static WrpWpLive *live;
+static ULONG      next_serial;
 
 /* Whether `obj` is live; the caller is in the critical section. */
 static BOOL live_locked( WPObject *obj )
@@ -766,6 +772,8 @@ static void live_add( WPObject *obj )
         SOMFree( l );
         return;
     }
+    if( !++next_serial ) ++next_serial;
+    l->serial = next_serial;
     l->next = live;
     live = l;
     DosExitCritSec();
@@ -784,6 +792,43 @@ static void live_remove( WPObject *obj )
     }
     DosExitCritSec();
     if( gone ) SOMFree( gone );
+}
+
+ULONG wrp_wps_serial( WPObject *obj )
+{
+    WrpWpLive *l;
+    ULONG      s = 0;
+    DosEnterCritSec();
+    for( l = live; l && !s; l = l->next ) if( l->obj == obj ) s = l->serial;
+    DosExitCritSec();
+    return( s );
+}
+
+/* The live object of serial `s`, in the critical section, or NULL. */
+static WPObject *of_serial_locked( ULONG s )
+{
+    WrpWpLive *l;
+    if( !s ) return( NULL );
+    for( l = live; l; l = l->next ) if( l->serial == s ) return( l->obj );
+    return( NULL );
+}
+
+WPObject *wrp_wps_lock_serial( ULONG s )
+{
+    WPObject *obj;
+    DosEnterCritSec();
+    if( ( obj = of_serial_locked( s ) ) != NULL ) WPObjectGetData( obj )->locks++;
+    DosExitCritSec();
+    return( obj );
+}
+
+BOOL wrp_wps_unlock_serial( ULONG s )
+{
+    WPObject *obj;
+    DosEnterCritSec();
+    if( ( obj = of_serial_locked( s ) ) != NULL && WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
+    DosExitCritSec();
+    return( obj != NULL );
 }
 
 BOOL wrp_wps_each_live_locked( BOOL ( *f )( WPObject *, void * ), void *arg )

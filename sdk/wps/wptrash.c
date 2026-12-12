@@ -291,18 +291,26 @@ static BOOL delete_for_good( WPObject *obj )
     return( TRUE );
 }
 
-/* Whether `obj` is still an awake object, after a message box during which
- * the shell's pipe could free it (ADR-0191 rule 8). */
-static BOOL still_awake( WPObject *obj )
+/* Object `serial` deleted after a message box, during which the shell's
+ * pipe could free it (ADR-0191 rule 8): found again by its serial (an
+ * object made since at its address is not it) and held locked while it
+ * is deleted; `for_good` deletes it as from the Trash Bin. A deletion
+ * refused gives the lock back (code review 2026-12-12: the pointer was
+ * compared, and the lock let go before the deletion). */
+static BOOL delete_again( ULONG serial, BOOL for_good )
 {
-    if( !wrp_wps_lock_if_awake( obj ) ) return( FALSE );
-    _wpUnlockObject( obj );
-    return( TRUE );
+    WPObject *obj = wrp_wps_lock_serial( serial );
+    BOOL      done;
+    if( !obj ) return( FALSE );
+    done = for_good ? delete_for_good( obj ) : _wpDelete( obj, 0 ) == OK_DELETE;
+    if( !done ) _wpUnlockObject( obj );
+    return( done );
 }
 
 BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
 {
-    char text[WP_MAX_TITLE + 96];
+    char  text[WP_MAX_TITLE + 96];
+    ULONG serial = wrp_wps_serial( obj );
     /* The Trash Bin itself is not deleted from its menu. */
     if( _somIsA( obj, _WPTrashBin ) ) return( FALSE );
     if( !wrp_wps_in_trash( obj ) ) {
@@ -319,14 +327,12 @@ BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
         if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
             return( FALSE );
         /* While the box was up the shell's pipe may have freed it. */
-        if( !still_awake( obj ) ) return( FALSE );
-        return( _wpDelete( obj, 0 ) == OK_DELETE );
+        return( delete_again( serial, FALSE ) );
     }
     snprintf( text, sizeof( text ), "Delete \"%s\" for good? It cannot be restored.", _wpQueryTitle( obj ) );
     if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
         return( FALSE );
-    if( !still_awake( obj ) ) return( FALSE );
-    return( delete_for_good( obj ) );
+    return( delete_again( serial, TRUE ) );
 }
 
 /* ---- WPTrashBin ---- */

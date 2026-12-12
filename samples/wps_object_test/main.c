@@ -720,6 +720,9 @@ static void dormant_checks( void )
  * used only while it is still an awake object, and locked meanwhile
  * (ADR-0191 rule 8; code review 2026-12-12). */
 BOOL wrp_wps_lock_if_awake( WPObject *obj );
+ULONG     wrp_wps_serial( WPObject *obj );
+WPObject *wrp_wps_lock_serial( ULONG serial );
+BOOL      wrp_wps_unlock_serial( ULONG serial );
 
 static void kept_pointer_checks( void )
 {
@@ -744,6 +747,20 @@ static void kept_pointer_checks( void )
         check( "kept pointers: a transient object is live", t && wrp_wps_lock_if_awake( t ) && _wpUnlockObject( t ) );
         if( t ) _wpFree( t );
         check( "kept pointers: and refused once freed", t && !wrp_wps_lock_if_awake( t ) );
+    }
+    /* Code review 2026-12-12: a pointer compared by address passed for an
+     * object made later at the freed one's address; a serial does not. */
+    {
+        WPObject *a = _wpclsNew( _WPTransient, "First", "", NULL, FALSE ), *b, *again;
+        ULONG     sa = a ? wrp_wps_serial( a ) : 0, sb;
+        check( "serials: a live object's finds it, locked",
+               sa && ( again = wrp_wps_lock_serial( sa ) ) == a && wrp_wps_unlock_serial( sa ) );
+        if( a ) _wpFree( a );
+        b = _wpclsNew( _WPTransient, "Second", "", NULL, FALSE );
+        sb = b ? wrp_wps_serial( b ) : 0;
+        check( "serials: a freed object's finds nothing, the next object has its own",
+               !wrp_wps_lock_serial( sa ) && !wrp_wps_unlock_serial( sa ) && sb && sb != sa );
+        if( b ) _wpFree( b );
     }
 }
 

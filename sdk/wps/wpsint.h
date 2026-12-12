@@ -78,6 +78,14 @@ BOOL      wrp_wps_lock_if_awake( WPObject *obj );
  * still awake: a call in between (a message box, during which the shell's
  * pipe may free it) may have freed it. */
 BOOL      wrp_wps_unlock_if_awake( WPObject *obj );
+/* A live object's serial (0: not live), never given to another object of
+ * the process: kept across a call that may free the object (a pop-up
+ * menu, a message box), it finds it again, or nothing, never an object
+ * made since at the same address (wrp_wps_lock_serial: locked, or NULL;
+ * wrp_wps_unlock_serial: a lock given back if it is still live). */
+ULONG     wrp_wps_serial( WPObject *obj );
+WPObject *wrp_wps_lock_serial( ULONG serial );
+BOOL      wrp_wps_unlock_serial( ULONG serial );
 WPObject *wrp_wps_lookup( HOBJECT h );
 
 /* The classes' shared state checked (ADR-0191 rule 8, Enforcement): every
