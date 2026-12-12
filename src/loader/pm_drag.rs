@@ -1402,8 +1402,8 @@ impl Loader {
     /// `DrgGetPS(hwnd)`: a presentation space for drawing target emphasis,
     /// as `WinGetPS` gives (drawn into the window's frame).
     pub(crate) fn drg_get_ps(&self, vcpu: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(vcpu, hwnd, false) else { return ApiResult::Normal(0); };
         let hps = wm.create_ps(hwnd);
         if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = super::pm_types::PsOrigin::Cached; }
         ApiResult::Normal(hps)

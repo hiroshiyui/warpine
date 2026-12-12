@@ -468,6 +468,13 @@ impl Loader {
     pub(crate) fn set_focus_sending(&self, tid: u32, hwnd: u32) -> ApiResult {
         let (old, notes, own) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            // The window looked for under the lock the focus changes under
+            // (ADR-0191 rule 2): one gone since the caller's check is not
+            // given the focus.
+            if hwnd != 0 && wm.get_window(hwnd).is_none() {
+                drop(wm);
+                return self.pm_fail(tid, PMERR_INVALID_HWND);
+            }
             let (old, notes) = wm.change_focus(hwnd);
             (old, notes, wm.thread_queue(tid))
         };
@@ -1834,6 +1841,16 @@ mod tests {
     /// Fields are bordered as OS/2 Warp 3 draws them (ADR-0149 addendum):
     /// a one-pel dark-grey ring and, outside it at the bottom and right, a
     /// white line; no darker inner ring.
+    /// ADR-0191 rule 2 (round three): the focus is not given to a window
+    /// that went after the caller's check; the error is recorded.
+    #[test]
+    fn the_focus_goes_to_no_window_that_is_gone() {
+        let l = crate::loader::Loader::new_mock();
+        assert!(matches!(l.set_focus_sending(0, 0xDEAD_0001), crate::loader::ApiResult::Normal(0)));
+        assert_ne!(l.shared.pm_errors.take(0), 0);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd, 0, "no focus given");
+    }
+
     #[test]
     fn fields_have_warp_3_borders() {
         let fx = fixture();

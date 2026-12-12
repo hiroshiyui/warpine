@@ -459,8 +459,8 @@ impl Loader {
     /// WinRemovePresParam(HWND hwnd, ULONG id) -> BOOL: FALSE when the
     /// window has no such attribute of its own (unverified).
     pub(super) fn win_remove_pres_param(&self, tid: u32, hwnd: u32, id: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
         let removed = wm.get_window_mut(hwnd).is_some_and(|w| w.pres_params.remove(id));
         if !removed { return ApiResult::Normal(0); }
         let told = wm.announce_pres_param(hwnd, id);

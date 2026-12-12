@@ -807,8 +807,8 @@ impl Loader {
     /// `WinFlashWindow(hwnd, fFlash)`: start or stop flashing the title bar
     /// of the frame `hwnd` (or of the frame whose client it is).
     pub(super) fn win_flash_window(&self, tid: u32, hwnd: u32, flash: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
         let frame = wm.client_to_frame(hwnd);
         if !wm.is_frame_window(frame) { return ApiResult::Normal(0); }
         wm.frame_flash.set(frame, flash);

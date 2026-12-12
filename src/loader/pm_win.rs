@@ -656,8 +656,8 @@ impl super::Loader {
             757 => {
                 // WinGetPS(HWND hwnd) → HPS (freed by WinReleasePS)
                 let hwnd = read_stack(4);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 if wm.get_window(hwnd).is_none() { return ApiResult::Normal(0); }
                 let hps = wm.create_ps(hwnd);
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
@@ -678,8 +678,8 @@ impl super::Loader {
             794 => {
                 // WinOpenWindowDC(HWND hwnd) → HDC (one per window)
                 let hwnd = read_stack(4);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 if wm.get_window(hwnd).is_none() { return ApiResult::Normal(0); }
                 let existing = wm.dcs.iter()
                     .find(|&(_, &dc)| dc == DeviceContext::Window(hwnd)).map(|(&h, _)| h);
@@ -777,8 +777,8 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 let show = read_stack(8) != 0;
                 debug!("  [VCPU {}] WinShowWindow hwnd={} show={}", vcpu_id, hwnd, show);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                self.shared.window_mgr.lock_or_recover().show_window(hwnd, show);
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
+                wm.show_window(hwnd, show);
                 ApiResult::Normal(1)
             }
             840 => {
@@ -932,8 +932,8 @@ impl super::Loader {
                 let _hab = read_stack(4);
                 let hwnd = read_stack(8);
                 let id_timer = read_stack(12);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0); };
                 // A NULLHANDLE timer is its queue's thread's to stop.
                 if hwnd == 0 {
                     if let Some(&q) = wm.null_timer_queues.get(&id_timer)
@@ -1176,11 +1176,11 @@ impl super::Loader {
                 // remarks: no window on that desktop receives the focus).
                 let _hwnd_desktop = read_stack(4);
                 let hwnd = read_stack(8);
+                // Checked once (ADR-0191 rule 2): `set_focus_sending` takes
+                // the window manager itself and sends messages, so it cannot
+                // run under the check's guard; it looks the window up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
-                let exists = hwnd == 0
-                    || self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some();
-                if !exists { return ApiResult::Normal(0); }
                 self.set_focus_sending(vcpu_id, hwnd)
             }
             817 => {
@@ -1363,8 +1363,8 @@ impl super::Loader {
                 let haccel = read_stack(8);
                 let hwnd = read_stack(12);
                 debug!("  [VCPU {}] WinSetAccelTable haccel={} hwnd={}", vcpu_id, haccel, hwnd);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0); };
                 if haccel != 0 && wm.accel_table(haccel).is_none() {
                     drop(wm);
                     return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL);
@@ -1580,8 +1580,8 @@ impl super::Loader {
                 // that need painting get WM_PAINT before the call returns
                 // (pm_paint.rs).
                 let hwnd = read_stack(4);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 wm.queue_update_window(hwnd);
                 let frame_hwnd = wm.client_to_frame(hwnd);
                 wm.mark_dirty(frame_hwnd);
@@ -1591,8 +1591,8 @@ impl super::Loader {
                 // WinWindowFromID(HWND hwndParent, ULONG id)
                 let hwnd_parent = read_stack(4);
                 let id = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd_parent, false) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd_parent, false) else { return ApiResult::Normal(0); };
                 // A frame's system menu window is made when first asked
                 // for (pm_menuitems.rs).
                 let result = match wm.find_child_by_id(hwnd_parent, id) {
@@ -1791,8 +1791,8 @@ impl super::Loader {
             773 => {
                 // WinIsWindowEnabled(HWND hwnd) -> BOOL
                 let hwnd = read_stack(4);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 let enabled = wm.get_window(hwnd)
                     .map(|w| w.style & WS_DISABLED == 0)
                     .unwrap_or(false);

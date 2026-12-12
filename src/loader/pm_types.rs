@@ -1284,6 +1284,10 @@ impl WindowManager {
         self.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0)
     }
     pub fn create_ps(&mut self, hwnd: u32) -> u32 {
+        // No PS for a window that is gone (0, a PS of no window, and the
+        // desktop stay allowed; ADR-0191 rule 2, round three): it would
+        // outlive the window, which never frees it.
+        if hwnd != 0 && hwnd != super::constants::HWND_DESKTOP && !self.is_window(hwnd) { return 0; }
         let h = self.next_hps;
         let codepage = self.queue_codepage(hwnd).unwrap_or(0);
         self.ps_map.insert(h, PresentationSpace::fresh(h, hwnd, codepage, Arc::clone(&self.sys_colors)));
@@ -2988,6 +2992,15 @@ mod tests {
         assert!(wm.reported_raised.is_empty() && wm.reported_lowered.is_empty());
         assert_eq!((wm.session_active, wm.vio_frame, wm.activation_sent.frame), (0, 0, 0));
         assert!(wm.owner_calls.is_empty() && wm.track_held.is_empty());
+    }
+
+    /// ADR-0191 rule 2 (round three): no presentation space for a window
+    /// that is gone (it would outlive it); one of no window still made.
+    #[test]
+    fn no_presentation_space_for_a_window_that_is_gone() {
+        let mut wm = WindowManager::new();
+        assert_eq!(wm.create_ps(0xDEAD_0001), 0);
+        assert!(wm.create_ps(0) != 0, "a PS of no window");
     }
 
     /// ADR-0191 addendum / ADR-0193 rule 4: what PM keeps for a thread

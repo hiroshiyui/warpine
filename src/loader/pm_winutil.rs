@@ -196,8 +196,8 @@ impl super::Loader {
                           | PSF_CLIPCHILDREN | PSF_PARENTCLIP) != 0 {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_FLAG));
                 }
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // Checked and acted on under one lock (ADR-0191 rule 2).
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return Some(ApiResult::Normal(0)); };
                 if wm.get_window(hwnd).is_none() { return Some(ApiResult::Normal(0)); }
                 let hps = wm.create_ps(hwnd);
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
@@ -233,8 +233,8 @@ impl super::Loader {
             855 => {
                 // WinSetClipbrdOwner(HAB hab, HWND hwnd) -> BOOL
                 let hwnd = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return Some(ApiResult::Normal(0)); }
-                self.shared.window_mgr.lock_or_recover().clipboard_owner = hwnd;
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return Some(ApiResult::Normal(0)); };
+                wm.clipboard_owner = hwnd;
                 ApiResult::Normal(1)
             }
             808 => {
@@ -245,8 +245,8 @@ impl super::Loader {
                 // WinSetClipbrdViewer(HAB hab, HWND hwnd) -> BOOL: hwnd is posted
                 // WM_DRAWCLIPBOARD when the clipboard is closed after a change.
                 let hwnd = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return Some(ApiResult::Normal(0)); }
-                self.shared.window_mgr.lock_or_recover().clipboard_viewer = hwnd;
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return Some(ApiResult::Normal(0)); };
+                wm.clipboard_viewer = hwnd;
                 ApiResult::Normal(1)
             }
             809 => {

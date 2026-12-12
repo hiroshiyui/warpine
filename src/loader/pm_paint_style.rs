@@ -202,8 +202,8 @@ impl Loader {
     /// TODO(unverified): Warpine leaves `WS_VISIBLE` as it is and sends no
     /// `WM_SHOW`.
     pub(super) fn win_enable_window_update(&self, tid: u32, hwnd: u32, enable: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
         if enable { wm.update_disabled.remove(&hwnd); } else { wm.update_disabled.insert(hwnd); }
         ApiResult::Normal(1)
     }
