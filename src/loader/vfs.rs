@@ -1064,6 +1064,13 @@ impl DriveManager {
         })
     }
 
+    /// The backend of `drive`, shared: kept past the drive manager's lock,
+    /// for a wait that must not hold it (`profile::lock_outside`, ADR-0193
+    /// rule 5).
+    pub fn backend_arc(&self, drive: u8) -> Option<std::sync::Arc<dyn VfsBackend>> {
+        self.drives.get(drive as usize)?.clone()
+    }
+
     /// Get the backend for a drive, or INVALID_DRIVE if not mounted.
     pub fn backend(&self, drive: u8) -> VfsResult<&dyn VfsBackend> {
         if drive >= 26 {

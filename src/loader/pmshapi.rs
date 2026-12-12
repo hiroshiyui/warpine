@@ -234,7 +234,42 @@ impl ProfileTable {
             held[i].2 -= 1;
             (held[i].2 == 0).then(|| held.remove(i).1).flatten()
         };
-        if let Some(lock) = released { profile::unlock(dm, lock); }
+        if let Some(lock) = released { profile::unlock(lock); }
+        r
+    }
+
+    /// Run `f` holding the cross-process lock of the profile `hini` is
+    /// written to, taken with the drive manager's lock released (ADR-0193
+    /// rule 5): writes inside `f` (`write`, `with_lock`) nest in it and
+    /// do not wait under the drive manager's lock. The caller holds the
+    /// profile table's own lock, as for every profile call; another
+    /// process's writer still makes this process's profile calls wait.
+    pub fn holding_write_lock<T>(&self, drive_mgr: &std::sync::Mutex<DriveManager>, hini: u32, f: impl FnOnce() -> T) -> T {
+        let Ok(path) = self.write_path(hini) else { return f() };
+        let key = path.to_ascii_uppercase();
+        let nested = {
+            let mut held = self.held.borrow_mut();
+            match held.iter_mut().find(|(p, _, _)| *p == key) {
+                Some(h) => { h.2 += 1; true }
+                None => false,
+            }
+        };
+        if !nested {
+            // No lock folder yet (nothing written): `f` may not write at all,
+            // so nothing is made here; a first write makes it and locks in
+            // `write`, as before.
+            if !profile::lock_folder_exists(&drive_mgr.lock_or_recover()) { return f(); }
+            let lock = profile::lock_outside(drive_mgr, &path);
+            self.held.borrow_mut().push((key.clone(), lock, 1));
+        }
+        let r = f();
+        let released = {
+            let mut held = self.held.borrow_mut();
+            let i = held.iter().position(|(p, _, _)| *p == key).expect("held");
+            held[i].2 -= 1;
+            (held[i].2 == 0).then(|| held.remove(i).1).flatten()
+        };
+        if let Some(lock) = released { profile::unlock(lock); }
         r
     }
 
@@ -614,8 +649,10 @@ impl super::Loader {
         -> PrfResult<u32>
     {
         let table = self.profile_table();
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        table.write(&dm, hini, app, key, data).map(|()| 1)
+        table.holding_write_lock(&self.shared.drive_mgr, hini, || {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            table.write(&dm, hini, app, key, data).map(|()| 1)
+        })
     }
 }
 
@@ -646,6 +683,41 @@ mod tests {
             dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
         }
         (loader, tmp)
+    }
+
+    /// ADR-0193 rule 5: a writer waiting for another process's profile
+    /// lock does not hold its drive manager's lock meanwhile, so the
+    /// process's file calls go on.
+    #[test]
+    fn a_writer_waiting_for_the_profile_lock_leaves_the_drives_free() {
+        let (a, tmp) = loader();
+        let b = Loader::new_mock();
+        {
+            let mut dm = b.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        }
+        let user = a.shared.profiles.lock_or_recover().user_path().to_string();
+        // A first write makes the lock folder; then process a holds the lock.
+        {
+            let profiles = a.shared.profiles.lock_or_recover();
+            let dm = a.shared.drive_mgr.lock_or_recover();
+            profiles.write(&dm, HINI_USERPROFILE, b"App", Some(b"Key"), Some(b"v")).unwrap();
+        }
+        let held = crate::loader::profile::lock_outside(&a.shared.drive_mgr, &user).expect("a holds it");
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| {
+                let profiles = b.shared.profiles.lock_or_recover();
+                profiles.holding_write_lock(&b.shared.drive_mgr, HINI_USERPROFILE, || {
+                    let dm = b.shared.drive_mgr.lock_or_recover();
+                    profiles.write(&dm, HINI_USERPROFILE, b"App", Some(b"Other"), Some(b"w")).is_ok()
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(b.shared.drive_mgr.try_lock().is_ok(), "b's drives are free while it waits");
+            crate::loader::profile::unlock(held);
+            assert!(waiter.join().unwrap(), "b writes once a lets go");
+        });
     }
 
     /// Two processes writing the user profile at once (two loaders on one

@@ -512,8 +512,10 @@ impl super::Loader {
             r
         };
         let profiles = self.shared.profiles.lock_or_recover();
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        profiles.write(&dm, HINI_USERPROFILE, &app, Some(&key), Some(&record)).is_ok() as u32
+        profiles.holding_write_lock(&self.shared.drive_mgr, HINI_USERPROFILE, || {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            profiles.write(&dm, HINI_USERPROFILE, &app, Some(&key), Some(&record)).is_ok() as u32
+        })
     }
 
     /// WinRestoreWindowPos(PSZ pszAppName, PSZ pszKeyName, HWND hwnd) -> BOOL: what

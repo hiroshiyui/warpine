@@ -248,17 +248,24 @@ impl VfsFiles<'_> {
             | IniRequest::DeleteApp { target, .. } | IniRequest::Keys { target, .. } | IniRequest::Apps { target } => target.clone(),
         };
         let mut table = self.shared.profiles.lock_or_recover();
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let (hini, opened) = match &target {
-            IniTarget::User => (HINI_USERPROFILE, false),
-            IniTarget::System => (HINI_SYSTEMPROFILE, false),
-            IniTarget::Both => (HINI_PROFILE, false),
-            IniTarget::File(f) => (table.open_profile(&dm, &self.os2(f)).ok()?, true),
+        let (hini, opened) = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            match &target {
+                IniTarget::User => (HINI_USERPROFILE, false),
+                IniTarget::System => (HINI_SYSTEMPROFILE, false),
+                IniTarget::Both => (HINI_PROFILE, false),
+                IniTarget::File(f) => (table.open_profile(&dm, &self.os2(f)).ok()?, true),
+            }
         };
         let names = |list: Vec<u8>| -> Vec<Vec<u8>> {
             list.split(|&b| b == 0).filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect()
         };
-        let answer = match req {
+        // A write's cross-process lock is taken with the drive manager's
+        // lock released (ADR-0193 rule 5).
+        let writes = matches!(req, IniRequest::Set { .. } | IniRequest::DeleteKey { .. } | IniRequest::DeleteApp { .. });
+        let run = |table: &super::pmshapi::ProfileTable| {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            match req {
             IniRequest::Set { app, key, value, .. } => table.write(&dm, hini, &app, Some(&key), Some(&value)).ok().map(|()| IniAnswer::Done),
             IniRequest::Query { app, key, .. } => table.query_value(&dm, hini, &app, &key).ok().map(IniAnswer::Value),
             IniRequest::DeleteKey { app, key, .. } => table.query_value(&dm, hini, &app, &key).ok()
@@ -267,7 +274,9 @@ impl VfsFiles<'_> {
                 .and_then(|_| table.write(&dm, hini, &app, None, None).ok()).map(|()| IniAnswer::Done),
             IniRequest::Keys { app, .. } => table.query_names(&dm, hini, Some(&app)).ok().map(|l| IniAnswer::Names(names(l))),
             IniRequest::Apps { .. } => table.query_names(&dm, hini, None).ok().map(|l| IniAnswer::Names(names(l))),
+            }
         };
+        let answer = if writes { table.holding_write_lock(&self.shared.drive_mgr, hini, || run(&table)) } else { run(&table) };
         if opened { let _ = table.close_profile(hini); }
         answer
     }

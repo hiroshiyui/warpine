@@ -656,9 +656,13 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// step for every process of the login.
     fn with_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
         let profiles = self.shared.profiles.lock_or_recover();
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let user = profiles.user_path().to_string();
-        profiles.with_lock(&dm, &user, || f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() }))
+        // The cross-process lock first, the drive manager's lock released
+        // (ADR-0193 rule 5); the store's writes nest in it.
+        profiles.holding_write_lock(&self.shared.drive_mgr, HINI_USERPROFILE, || {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            let user = profiles.user_path().to_string();
+            profiles.with_lock(&dm, &user, || f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() }))
+        })
     }
 
     /// Whether the process is ending (its calls stop waiting).

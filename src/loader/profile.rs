@@ -92,10 +92,15 @@ const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 /// A profile's lock, held through an open-file-description lock on the
 /// first byte of its lock file (`set_file_locks`): released when the
 /// handle closes, also when the process dies.
-#[derive(Debug)]
 pub struct ProfileLock {
-    drive: u8,
+    backend: std::sync::Arc<dyn super::vfs::VfsBackend>,
     handle: super::vfs::VfsFileHandle,
+}
+
+impl std::fmt::Debug for ProfileLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileLock").field("handle", &self.handle).finish_non_exhaustive()
+    }
 }
 
 /// The lock file of the profile at `os2_path`: in [`LOCK_FOLDER`], named
@@ -113,17 +118,44 @@ fn lock_file(dm: &DriveManager, os2_path: &str) -> Option<String> {
 /// lock folder yet (nothing written: `make_parent` makes it first) or the
 /// wait ran out.
 pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
+    let (backend, rel) = lock_target(dm, os2_path)?;
+    wait_for_lock(backend, &rel, os2_path)
+}
+
+/// [`lock`], with the drive manager's lock held only to find the lock
+/// file: the wait for another process happens without it (ADR-0193 rule
+/// 5; code review 2026-12-12: every file call of the waiting process
+/// stopped meanwhile).
+pub fn lock_outside(drive_mgr: &std::sync::Mutex<DriveManager>, os2_path: &str) -> Option<ProfileLock> {
+    use super::mutex_ext::MutexExt;
+    let (backend, rel) = lock_target(&drive_mgr.lock_or_recover(), os2_path)?;
+    wait_for_lock(backend, &rel, os2_path)
+}
+
+/// Whether the lock folder exists (something was written before).
+pub fn lock_folder_exists(dm: &DriveManager) -> bool {
+    let Ok((drive, rel)) = dm.resolve_path_unchecked(LOCK_FOLDER) else { return false };
+    dm.backend(drive).is_ok_and(|b| b.query_path_info(&rel, 1).is_ok())
+}
+
+/// The backend and path of the lock file of the profile at `os2_path`.
+fn lock_target(dm: &DriveManager, os2_path: &str) -> Option<(std::sync::Arc<dyn super::vfs::VfsBackend>, String)> {
     // Warpine's own file, in a folder a package's guest may not reach
     // (`vfs_package::kept_from_package`): resolved past that.
     let (drive, rel) = dm.resolve_path_unchecked(&lock_file(dm, os2_path)?).ok()?;
-    let backend = dm.backend(drive).ok()?;
+    Some((dm.backend_arc(drive)?, rel))
+}
+
+/// Open the lock file `rel` on `backend` and take its lock, waiting for
+/// another process's for at most [`LOCK_WAIT`].
+fn wait_for_lock(backend: std::sync::Arc<dyn super::vfs::VfsBackend>, rel: &str, os2_path: &str) -> Option<ProfileLock> {
     let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
     let deadline = std::time::Instant::now() + LOCK_WAIT;
     // Two writers may make the lock file at once, and one open then fail:
     // tried again until the deadline. No lock folder at all: none.
     if backend.query_path_info(rel.rsplit_once('/').map_or("", |(d, _)| d), 1).is_err() { return None; }
     let handle = loop {
-        match backend.open(&rel, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute::NORMAL) {
+        match backend.open(rel, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute::NORMAL) {
             Ok((h, _)) => break h,
             Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
             Err(_) => return None,
@@ -132,7 +164,7 @@ pub fn lock(dm: &DriveManager, os2_path: &str) -> Option<ProfileLock> {
     let first = [super::vfs::FileLockRange { offset: 0, length: 1 }];
     loop {
         if backend.set_file_locks(handle, &[], &first, false).is_ok() {
-            return Some(ProfileLock { drive, handle });
+            return Some(ProfileLock { backend, handle });
         }
         if std::time::Instant::now() >= deadline {
             log::warn!("profile {os2_path}: another process holds its lock; writing without it");
@@ -164,9 +196,9 @@ pub fn make_parent(dm: &DriveManager, os2_path: &str, own: bool) {
     }
 }
 
-/// Release `lock` (its handle closed).
-pub fn unlock(dm: &DriveManager, lock: ProfileLock) {
-    if let Ok(backend) = dm.backend(lock.drive) { let _ = backend.close(lock.handle); }
+/// Release `lock` (its handle closed); no lock of Warpine's is needed.
+pub fn unlock(lock: ProfileLock) {
+    let _ = lock.backend.close(lock.handle);
 }
 
 /// Load the profile at OS/2 path `os2_path`; a missing file is an empty
@@ -241,7 +273,7 @@ mod tests {
         }
         assert!(dm.resolve_path(&lock_path).is_err(), "the guest is kept from it");
         let held = lock(&dm, "C:\\OS2\\OS2.INI").expect("Warpine still takes the lock");
-        unlock(&dm, held);
+        unlock(held);
     }
 
     #[test]
