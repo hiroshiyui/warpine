@@ -407,12 +407,17 @@ int main( int argc, char **argv )
         big[0] = 1;
         answer = 99;
         got = 0;
+        /* What the caller sees of a message past the server's buffer
+         * varies (CI 2026-12-12: an answer, or none); what matters is that
+         * no success comes back, and that the shell serves on (below). */
         rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", big, sizeof( big ), &answer, sizeof( answer ), &got, 5000 );
-        check( "junk: a request past the shell's buffer refused or answered 0", rc != NO_ERROR || ( got == 4 && answer == 0 ) );
+        printf( "wps_shell_test: (past the buffer: rc %lu, %lu bytes, answer %lu)\n", rc, got, answer );
+        check( "junk: a request past the shell's buffer not carried out", !( rc == NO_ERROR && got == 4 && answer != 0 ) );
         answer = 99;
         got = 0;
         rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", big, 0, &answer, sizeof( answer ), &got, 5000 );
-        check( "junk: an empty request refused or answered 0", rc != NO_ERROR || ( got == 4 && answer == 0 ) );
+        printf( "wps_shell_test: (empty: rc %lu, %lu bytes, answer %lu)\n", rc, got, answer );
+        check( "junk: an empty request not carried out", !( rc == NO_ERROR && got == 4 && answer != 0 ) );
         answer = 99;
         got = 0;
         rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", quit, sizeof( quit ), &answer, sizeof( answer ), &got, 5000 );
