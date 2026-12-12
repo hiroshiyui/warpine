@@ -123,6 +123,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Input**
   - [ ] The horizontal wheel.
   - [ ] `WM_HITTEST` for frame-chrome clicks: designed in ADR-0058's addendum of 2026-12-11 (Proposed; only subclassed frames wait, the press queued as `InputEvent::Chrome`, the answer within 1 s), not built yet.
+- [ ] **Call chains and destroyed windows** (ADR-0191 addendum): a chain that carries a window (`ChainThen::ModalLoop`, `StdDialog`, `ContainerSort`, `ContainerFilter`, `DialogMnemonic`, `MleOverflow`, `DropFileError`, `HelpAfterHooks`, `HitTest`) acts on it when it ends through helpers that look it up again (`with_cnr`, `is_window`), but no common check ends a chain whose window is gone with a defined result per kind.
 - [ ] **PM errors**
   - [ ] Failing paths that return 0 without setting an error (ADR-0191, code review 2026-12-12): `WinSendMsg`, `WinDispatchMsg`, `WinDefWindowProc`, `WinDefDlgProc` and `WinSendDlgItemMsg` when a WE program's parameter past 32 bits is no pointer, and `WinBroadcastMsg` with one.
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.

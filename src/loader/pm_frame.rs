@@ -302,6 +302,12 @@ pub fn minmax_items(fl: u32) -> Vec<MenuItem> {
 }
 
 impl FlashState {
+    /// Destroyed windows stop flashing (ADR-0191 rule 3).
+    pub fn forget_windows(&mut self, doomed: &[u32]) {
+        self.frames.retain(|f| !doomed.contains(f));
+        self.alarms_left.retain(|f, _| !doomed.contains(f));
+    }
+
     /// Start (`on`) or stop flashing `frame`.
     pub fn set(&mut self, frame: u32, on: bool) {
         if on {

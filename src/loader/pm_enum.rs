@@ -43,6 +43,12 @@ impl Default for EnumTable {
 }
 
 impl EnumTable {
+    /// Destroyed windows leave every enumeration still running (ADR-0191
+    /// rule 3): a later handle the same is never handed out by them.
+    pub fn forget_windows(&mut self, doomed: &[u32]) {
+        for list in self.lists.values_mut() { list.retain(|h| !doomed.contains(h)); }
+    }
+
     /// A new enumeration of `windows`: its handle, `None` when
     /// `MAX_ENUMS` are open.
     pub fn begin(&mut self, windows: Vec<u32>) -> Option<u32> {

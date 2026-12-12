@@ -565,6 +565,15 @@ pub const DRAG_STAGE_DROP: u8 = 1;
 pub const DRAG_STAGE_END: u8 = 2;
 
 impl DragTable {
+    /// Destroyed windows are forgotten (ADR-0191 rule 3): what they
+    /// accept for file drops (a table that only grew), host files waiting
+    /// for them, a container's pending emphasis.
+    pub fn forget_windows(&mut self, doomed: &[u32]) {
+        self.accept_files.retain(|h, _| !doomed.contains(h));
+        self.host_drops.retain(|h, _| !doomed.contains(h));
+        if self.cnr_pending.as_ref().is_some_and(|(h, _)| doomed.contains(h)) { self.cnr_pending = None; }
+    }
+
     /// Thread `vcpu` ended: a modal drag it was running ends with it, so
     /// another may start (it left PMERR_ALREADY_DRAGGING for good;
     /// ADR-0191 addendum).

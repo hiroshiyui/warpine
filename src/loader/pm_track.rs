@@ -56,7 +56,7 @@ pub struct TrackSession {
     /// Where the outline is drawn (0: nowhere), and whether Warpine made
     /// that presentation space.
     hps: u32,
-    own_ps: bool,
+    pub(super) own_ps: bool,
     border: (i32, i32),
     /// The outline drawn now.
     shown: Option<Rectl>,
@@ -334,8 +334,11 @@ impl super::Loader {
     pub(crate) fn finish_track(&self, vcpu: u32, s: &TrackSession) {
         let restore = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.tracks.remove(&vcpu);
-            if s.own_ps { wm.remove_ps(s.hps); }
+            // The table's own flag, not the copy's: the window and its PS
+            // may have gone meanwhile (ADR-0191 addendum: the PS was freed
+            // twice, perhaps another window's by then).
+            let own_ps = wm.tracks.remove(&vcpu).is_some_and(|t| t.own_ps);
+            if own_ps { wm.remove_ps(s.hps); }
             wm.capture_hwnd == s.capture
         };
         if restore {

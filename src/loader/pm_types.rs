@@ -2587,6 +2587,29 @@ impl WindowManager {
         for hidden in self.hidden_with_owner.values_mut() {
             hidden.retain(|h| !gone(h));
         }
+        // ADR-0191 addendum (rule 3 enforced): the rest of the holders the
+        // second soundness survey found, so a reused handle is named by
+        // nothing that knew the old window.
+        for list in [&mut self.reported_raised, &mut self.reported_lowered] {
+            list.retain(|h| !gone(h));
+        }
+        self.pending_popups.retain(|menu, r| !gone(menu) && !gone(&r.owner));
+        if self.menu_hover_wait.as_ref().is_some_and(|w| gone(&w.menu)) { self.menu_hover_wait = None; }
+        if self.hit_ask.as_ref().is_some_and(|a| gone(&a.hwnd)) { self.hit_ask = None; }
+        self.owner_calls.retain(|c| !gone(&c.control));
+        self.frame_flash.forget_windows(doomed);
+        self.enums.forget_windows(doomed);
+        self.drag.forget_windows(doomed);
+        self.apps.forget_windows(doomed);
+        self.track_held.retain(|_, m| !gone(&m.hwnd));
+        for slot in [&mut self.session_active, &mut self.vio_frame, &mut self.activation_sent.frame] {
+            if gone(slot) { *slot = 0; }
+        }
+        // A tracking in a doomed window: its PS goes with the window (the
+        // loop below), so the tracking must not free it again.
+        for t in self.tracks.values_mut() {
+            if gone(&t.hwnd) { t.own_ps = false; }
+        }
 
     }
 
@@ -2648,8 +2671,21 @@ impl WindowManager {
         for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture_hwnd),
                           ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
                           ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
-                          ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame)] {
+                          ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame),
+                          ("VIO frame", self.vio_frame), ("tracked frame", self.tracked_frame.unwrap_or(0)),
+                          ("hover-wait menu", self.menu_hover_wait.as_ref().map_or(0, |w| w.menu))] {
             if !self.names_a_live_window(h) { return Err(format!("{what} {h:#x} is gone")); }
+        }
+        // The holders the second soundness survey found (ADR-0191 addendum).
+        for (what, list) in [("reported raised", &self.reported_raised), ("reported lowered", &self.reported_lowered),
+                             ("raised", &self.raised_frames), ("lowered", &self.lowered_frames)] {
+            if let Some(h) = list.iter().find(|&&h| !self.names_a_live_window(h)) { return Err(format!("{what} frame {h:#x} is gone")); }
+        }
+        if let Some(c) = self.owner_calls.iter().find(|c| !self.names_a_live_window(c.control)) {
+            return Err(format!("an owner call for control {:#x}, which is gone", c.control));
+        }
+        if let Some(m) = self.pending_popups.keys().find(|&&m| !self.names_a_live_window(m)) {
+            return Err(format!("a pop-up waiting for menu {m:#x}, which is gone"));
         }
         for (&f, &c) in &self.frame_to_client {
             if !self.windows.contains_key(&f) || !self.windows.contains_key(&c) {
@@ -2892,6 +2928,59 @@ mod tests {
         let h_client = wm.create_window("TestClient".to_string(), h_frame, 0);
         wm.frame_to_client.insert(h_frame, h_client);
         h_frame
+    }
+
+    /// ADR-0191 addendum (rule 3 enforced): every field of WindowManager
+    /// is filed here as holding window handles, and so cleared when a
+    /// window is destroyed (`destroy_window`, `forget_doomed` and the
+    /// tables' `forget_windows`; `check_invariants` checks most), or as
+    /// holding none. The destructuring has no `..`: a field added later
+    /// does not compile until its author files it, and clears it if it
+    /// holds a window.
+    #[test]
+    fn every_window_manager_field_is_filed_for_destruction() {
+        let wm = WindowManager::new();
+        let WindowManager {
+            // Window handles: cleared at a window's destruction.
+            windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
+            capture_hwnd: _, tracks: _, track_held: _, window_accel: _, frame_flash: _, z_order: _,
+            focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, dcs: _, hit_ask: _,
+            raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
+            desktop_frame: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
+            enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
+            help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _,
+            update_disabled: _, std_dialogs: _, switch_list: _, apps: _,
+            // No window handles: classes, queues and threads, other kinds
+            // of handle, settings, counters, values.
+            classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,
+            clipboard_info: _, clipboard_changed: _, error_infos: _, user_msgs: _, user_datatypes: _,
+            clipboard_open: _, clipboard_opener: _, clipboard_text: _, accel_tables: _, accel_codepages: _,
+            next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
+            first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
+            bitmaps: _, bitmap_pels: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
+            input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
+            session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _,
+            session_scale: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
+            hooks: _, atoms: _, start_options: _,
+        } = &wm;
+    }
+
+    /// The window-handle holders the second soundness survey found are
+    /// cleared when their window is destroyed (ADR-0191 addendum).
+    #[test]
+    fn destruction_clears_the_handle_holders_the_survey_found() {
+        let mut wm = WindowManager::new();
+        let doomed = wm.create_window("WC_BUTTON".into(), 1, 0);
+        wm.reported_raised.push(doomed);
+        wm.reported_lowered.push(doomed);
+        (wm.session_active, wm.vio_frame, wm.activation_sent.frame) = (doomed, doomed, doomed);
+        wm.owner_calls.push(super::super::pm_owner::OwnerCall { control: doomed, kind: super::super::pm_owner::OwnerCallKind::MenuEnd { id: 1 } });
+        wm.track_held.insert(3, super::OS2Message { hwnd: doomed, msg: 2, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
+        assert!(wm.destroy_window(doomed));
+        assert!(wm.reported_raised.is_empty() && wm.reported_lowered.is_empty());
+        assert_eq!((wm.session_active, wm.vio_frame, wm.activation_sent.frame), (0, 0, 0));
+        assert!(wm.owner_calls.is_empty() && wm.track_held.is_empty());
     }
 
     /// ADR-0191 addendum / ADR-0193 rule 4: what PM keeps for a thread

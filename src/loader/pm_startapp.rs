@@ -185,6 +185,15 @@ impl std::fmt::Debug for AppTable {
 }
 
 impl AppTable {
+    /// A destroyed window is told of no application's end (ADR-0191 rule
+    /// 3): a window that gets its handle later is not posted
+    /// `WM_APPTERMINATENOTIFY` for it.
+    pub fn forget_windows(&mut self, doomed: &[u32]) {
+        for app in self.apps.values_mut() {
+            if doomed.contains(&app.notify) { app.notify = 0; }
+        }
+    }
+
     fn insert(&mut self, child: Child, notify: u32) -> u32 {
         let h = self.next;
         self.next += 1;
