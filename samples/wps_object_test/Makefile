@@ -13,7 +13,7 @@ ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
 all:
 	@echo "wps_object_test: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
 else
-all: $(BUILD)/wps_object_test.exe $(BUILD)/wpsplain.dll
+all: $(BUILD)/wps_object_test.exe $(BUILD)/wps_object_test_checked.exe $(BUILD)/wpsplain.dll
 endif
 
 # libwps first: it generates <wpobject.h>, which note.h includes.
@@ -41,6 +41,12 @@ $(BUILD)/note.res: note.rc note_res.h
 
 $(BUILD)/wps_object_test.exe: $(BUILD)/note.o $(BUILD)/main.o $(BUILD)/note.res $(OS2_CRT0) $(OS2_LIBWPS) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/note.o $(BUILD)/main.o $(BUILD)/note.res $(OS2_LIBWPS) $(OS2_LIBC) -o $@
+
+# The same program over the checked libwps (ADR-0191 addendum, enforcement
+# part 2): the classes' invariants checked after every change of a list, a
+# broken one ending the program with its reason.
+$(BUILD)/wps_object_test_checked.exe: $(BUILD)/note.o $(BUILD)/main.o $(BUILD)/note.res $(OS2_CRT0) $(OS2_LIBWPS_CHECKED) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/note.o $(BUILD)/main.o $(BUILD)/note.res $(OS2_LIBWPS_CHECKED) $(OS2_LIBC) -o $@
 
 # The same program as a WE program with the x86-64 Workplace Shell
 # classes (ADR-0189); WE programs load no 32-bit DLLs, so wpsplain.dll is

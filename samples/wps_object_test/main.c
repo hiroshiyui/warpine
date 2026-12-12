@@ -2689,6 +2689,18 @@ int main( int argc, char **argv )
     if( argc > 1 && strcmp( argv[1], "racecheck" ) == 0 ) return( race_check_mode() );
     if( argc > 1 && strcmp( argv[1], "dragview" ) == 0 ) return( dragview_mode() );
     if( argc > 1 && strcmp( argv[1], "load" ) == 0 ) return( load_mode() );
+    /* A break on purpose (ADR-0191 addendum, enforcement part 2): a freed
+     * object listed in a folder. The checked libwps ends the program here,
+     * naming wpAddToContent; the ordinary one goes on. */
+    if( argc > 1 && strcmp( argv[1], "brokencheck" ) == 0 ) {
+        WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+        WPObject *gone = _wpclsNew( _WPTransient, "Gone", "", NULL, FALSE );
+        if( !desk || !gone ) return( 1 );
+        _wpFree( gone );
+        _wpAddToContent( desk, gone );
+        printf( "wps_object_test: no check stopped the program\n" );
+        return( 0 );
+    }
     check( "wpclsNew: no object of WPObject itself",
            _wpclsNew( _WPObject, "x", "", NULL, FALSE ) == NULL );
 

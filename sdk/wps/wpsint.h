@@ -95,6 +95,20 @@ WPObject *wrp_wps_lookup( HOBJECT h );
  * TRUE, or FALSE with `why` (cb bytes) saying what broke; it takes the
  * critical section (wpfolder.c). Tests call it between their steps. */
 BOOL      wrp_wps_check_invariants( char *why, ULONG cb );
+/* The checked build of libwps (make -C sdk checked, -DWRP_WPS_CHECKED;
+ * ADR-0191 addendum, enforcement part 2): the invariants are checked after
+ * every change of a list (wpAddToContent, wpDeleteFromContent, wpFree, an
+ * object's teardown; moves go through the first two), and a broken one
+ * ends the program with its reason and the call that broke it. Nothing in
+ * the ordinary build. */
+#ifdef WRP_WPS_CHECKED
+void      wrp_wps_checked( const char *where );
+#define WRP_WPS_CHECK( where ) wrp_wps_checked( where )
+#else
+#define WRP_WPS_CHECK( where ) ( (void)0 )
+#endif
+/* Whether `obj` is live; the caller is in the critical section. */
+BOOL      wrp_wps_live_locked( WPObject *obj );
 /* Its parts, called in the critical section: each awake object with a
  * handle (wpobject.c) and each awake file object (wpfsys.c) given to `f`
  * until it returns FALSE (then FALSE); an object's lock count; whether
@@ -113,6 +127,7 @@ void      wrp_wps_set_initialized( WPObject *obj );
  * if that is its folder; one more lock on a listed object (wpobject.c). */
 void      wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder );
 void      wrp_wps_lock_live_locked( WPObject *obj );
+WPFolder *wrp_wps_folder_of_locked( WPObject *obj );
 /* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */
 void      wrp_wps_set_folder( WPObject *obj, WPFolder *folder );
 

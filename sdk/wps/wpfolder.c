@@ -172,7 +172,9 @@ SOM_Scope WPObject *SOMLINK wpfo_wpQueryContent( WPFolder *somSelf, WPObject *Ob
 
 SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object )
 {
-    return( add_item( WPFolderGetData( somSelf ), Object, FALSE ) );
+    BOOL added = add_item( WPFolderGetData( somSelf ), Object, FALSE );
+    WRP_WPS_CHECK( "wpAddToContent" );
+    return( added );
 }
 
 /* `obj`, locked by the caller, listed in `folder` holding that lock: it
@@ -183,7 +185,9 @@ SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object 
  * the internal callers' locks leaked). */
 BOOL wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj )
 {
-    return( add_item( WPFolderGetData( folder ), obj, TRUE ) );
+    BOOL added = add_item( WPFolderGetData( folder ), obj, TRUE );
+    WRP_WPS_CHECK( "wpAddToContent (locked)" );
+    return( added );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Object )
@@ -196,6 +200,7 @@ SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Ob
     if( ( found = ( i = find_item( somThis, Object ) ) != 0 ) ) held = drop_item_locked( somThis, i );
     DosExitCritSec();
     if( held ) _wpUnlockObject( held );
+    WRP_WPS_CHECK( "wpDeleteFromContent" );
     return( found );
 }
 
@@ -241,7 +246,10 @@ static BOOL check_object( WPObject *obj, void *arg )
     somThis = WPFolderGetData( (WPFolder *)obj );
     for( i = (WrpFolderItem *)_first; i; prev = i, i = i->next ) {
         if( i->prev != prev ) return( broken( c, "a content list's back link is wrong", obj ) );
-        if( !somIsObj( i->obj ) ) return( broken( c, "a folder lists an object that is not live", i->obj ) );
+        if( !somIsObj( i->obj ) || !wrp_wps_live_locked( i->obj ) )
+            return( broken( c, "a folder lists an object that is not live (freed or being torn down)", i->obj ) );
+        if( wrp_wps_folder_of_locked( i->obj ) && wrp_wps_folder_of_locked( i->obj ) != (WPFolder *)obj )
+            return( broken( c, "a folder lists an object that names another folder as its own", i->obj ) );
     }
     if( (WrpFolderItem *)_last != prev ) return( broken( c, "a content list's last item is wrong", obj ) );
     return( TRUE );
@@ -269,6 +277,16 @@ static BOOL check_locks( WPObject *obj, void *arg )
     if( c->holds > wrp_wps_lock_count( obj ) ) return( broken( c, "listings hold more locks than the object has", obj ) );
     return( TRUE );
 }
+
+#ifdef WRP_WPS_CHECKED
+void wrp_wps_checked( const char *where )
+{
+    char why[160];
+    if( wrp_wps_check_invariants( why, sizeof( why ) ) ) return;
+    printf( "libwps: %s broke an invariant: %s\n", where, why );
+    DosExit( EXIT_PROCESS, 3 );
+}
+#endif
 
 BOOL wrp_wps_check_invariants( char *why, ULONG cb )
 {

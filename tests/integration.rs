@@ -5808,6 +5808,30 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
         std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
                        stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();
+        // The checked program (libwps with its invariants checked after
+        // every change of a list, ADR-0191 addendum) runs the same checks in
+        // a session of its own: a copy of drive C as prepared.
+        let checked_home = dir.path().join("checked");
+        copy_tree(&dir.path().join("warpine"), &checked_home.join("warpine"));
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
+            .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
+            .env("XDG_RUNTIME_DIR", &checked_home).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 404/404"), "{compiler}, checked libwps:\n{text}");
+        // And it stops at a break: a freed object listed in a folder.
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
+            .arg("brokencheck")
+            .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
+            .env("XDG_RUNTIME_DIR", &checked_home).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("libwps: wpAddToContent broke an invariant: a folder lists an object that is not live"),
+                "{compiler}, checked libwps on a break:\n{text}");
+        assert_eq!(out.status.code(), Some(3), "{compiler}: the checked libwps ends the program");
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
@@ -11300,5 +11324,15 @@ fn gui_a_modal_dialog_at_the_nesting_limit_ends_with_did_error() {
     for line in ["a modal dialog at the deepest level ends with DID_ERROR: ok",
                  "a modal dialog at the top level is dismissed by its procedure: ok"] {
         assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
+    }
+}
+
+/// Copy directory `from` and everything in it to `to` (made).
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy_tree(&e.path(), &dest); } else { std::fs::copy(e.path(), &dest).unwrap(); }
     }
 }

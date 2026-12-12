@@ -119,6 +119,21 @@ $(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# The checked libwps (ADR-0191 addendum, enforcement part 2): the same
+# classes with -DWRP_WPS_CHECKED, their invariants checked after every
+# change of a list; for tests (wps_object_test's checked program).
+WPS_CHECKED_OBJS = $(WPS_CLASSES:%=$(OS2_BUILD)/wps-checked/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps-checked/%.o)
+ifneq ($(wildcard $(SOMIDL)),)
+all: $(OS2_LIBWPS_CHECKED)
+endif
+checked: $(OS2_LIBWPS_CHECKED)
+$(OS2_BUILD)/wps-checked/%.o: wps/%.c $(WPS_HEADERS) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.ih) wps/wpsint.h $(HEADERS)
+	mkdir -p $(OS2_BUILD)/wps-checked
+	$(CC) $(WPS_CFLAGS) -DWRP_WPS_CHECKED -c $< -o $@
+$(OS2_LIBWPS_CHECKED): $(WPS_CHECKED_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
 # WPSCLS.DLL (ADR-0162): the same classes as a DLL, their NewClass
 # procedures and class data exported, so a program and the Workplace class
 # DLLs it loads share one WPObject. Link it instead of $(OS2_LIBWPS).
@@ -208,4 +223,4 @@ $(OS2_BUILD):
 clean:
 	rm -rf build
 
-.PHONY: all clean wps somir we-wps we-somir
+.PHONY: all clean wps checked somir we-wps we-somir

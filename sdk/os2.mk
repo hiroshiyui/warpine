@@ -45,6 +45,10 @@ OS2_LIBC   = $(OS2_BUILD)/libos2c.a
 # $(OS2_BUILD)/include, so build $(OS2_LIBWPS) before compiling a program
 # that includes them.
 OS2_LIBWPS = $(OS2_BUILD)/libwps.a
+# libwps with its invariants checked after every change of a list
+# (-DWRP_WPS_CHECKED, ADR-0191 addendum): for tests; link it in place of
+# $(OS2_LIBWPS).
+OS2_LIBWPS_CHECKED = $(OS2_BUILD)/libwps-checked.a
 # The same classes as a DLL, WPSCLS.DLL (ADR-0162): link it in place of
 # $(OS2_LIBWPS) in a program that loads Workplace class DLLs, and link
 # those DLLs with it too, so the process has one WPObject; ship it beside
@@ -136,6 +140,8 @@ $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)
 $(OS2_LIBWPS) $(OS2_WPS_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps
+$(OS2_LIBWPS_CHECKED): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
+	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps checked
 $(OS2_LIBSOMIR) $(OS2_SOM_IR) $(OS2_SOMIR_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) somir
 $(OS2_WE_LIBWPS): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)

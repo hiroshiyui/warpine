@@ -665,6 +665,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpFree( WPObject *somSelf )
     close_views( somSelf, TRUE );
     wrp_wps_close_pickers( somSelf );
     _somFree( somSelf );
+    WRP_WPS_CHECK( "wpFree" );
     return( TRUE );
 }
 
@@ -726,6 +727,11 @@ void wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder )
     if( WPObjectGetData( obj )->folder == folder ) WPObjectGetData( obj )->folder = 0;
 }
 
+WPFolder *wrp_wps_folder_of_locked( WPObject *obj )
+{
+    return( WPObjectGetData( obj )->folder );
+}
+
 void wrp_wps_lock_live_locked( WPObject *obj )
 {
     WPObjectGetData( obj )->locks++;
@@ -764,6 +770,12 @@ static WrpWpLive *live;
 static ULONG      next_serial;
 
 /* Whether `obj` is live; the caller is in the critical section. */
+static BOOL live_locked( WPObject *obj );
+BOOL wrp_wps_live_locked( WPObject *obj )
+{
+    return( live_locked( obj ) );
+}
+
 static BOOL live_locked( WPObject *obj )
 {
     WrpWpLive *l;
@@ -988,6 +1000,7 @@ SOM_Scope void SOMLINK wpobj_somDestruct( WPObject *somSelf, octet doFree, somDe
     wrp_wps_unregister( somSelf );
     live_remove( somSelf );
     _wpUnInitData( somSelf );
+    WRP_WPS_CHECK( "an object's teardown (wpUnInitData)" );
     SOM_DestructEnd( ctrl, doFree );
 }
 
