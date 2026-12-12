@@ -47,3 +47,20 @@ ADR-0191 gave PM and SOM soundness rules; the Control Program had none. A read-o
 - Every block Warpine makes for itself is marked in the hold that makes it (`MemoryManager::alloc_kept` / `alloc_tile_kept`, `alloc_zeroed_kept`): the sockets' answer buffers, the 16-bit scratch blocks, stack tile, TIBs and DLL segments too.
 - A module's objects and segments, and threads' stacks, are marked but stay the program's to change: OS/2 lets a program change its own objects' access and its stack's pages (`DosSetMem`, a runtime arming its own guard pages) and a DLL keep a local heap in its data segment (`DosSubSetMem`), so only `DosFreeMem` refuses them (`let_program_change`). `DosSetMem` refuses Warpine's other blocks whose pages it tracks with `ERROR_INVALID_ADDRESS`, and `DosSubSetMem` refuses them with `ERROR_INVALID_PARAMETER`, its answer for any memory that is not the program's (unverified: Warpine's own choice of code).
 
+## Addendum 2026-12-12: enforcement, part 2 (round three)
+
+Each rule gets a test or a checked build that fails when code breaks it:
+
+| Rule | Enforced by |
+|---|---|
+| 1. One lock for a check and its action | `Ordered` locks; `begin_program_free`; asynchronous I/O resolving its handles at submit (F4) |
+| 2. Handles do not alias soon | round-robin shared semaphore slots, wrapping counters (unit tests) |
+| 3. Memory blocks carry their owner | `alloc_kept` and the owned-block checks; the output table (below) checks no table changes |
+| 4. A thread's end clears what it held | `end_thread`'s forgets, unit tests per map |
+| 5. No lock across a cross-process wait | the debug lock-order check; the shared semaphores' segment lock taken with no `SharedState` lock held (F1) |
+| 6. Every call returns its documented error | a table test over every DOSCALLS registry call with an output parameter (from `os2.h`'s prototypes), aimed at memory it cannot write: the call fails and no kernel table changes (E1) |
+| 7. Limits on session tables | per-process caps (unit tests) |
+| 8. Kernel invariants | `check_kernel_invariants` after DOSCALLS and QUECALLS calls in debug builds, now with thread records, waiters, queue readers and handle tables (E4) |
+
+Bounded cross-process waits (rule 5): the session's shared semaphore segment lock is waited for without any `SharedState` lock held, and at most 10 s; a call that runs out returns `ERROR_TIMEOUT` when it was given a timeout, else `ERROR_SEM_BUSY` (unverified: Warpine's own choice of bound and codes; the CP Reference knows no such lock).
+

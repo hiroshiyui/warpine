@@ -86,3 +86,11 @@ The rules held by convention, and the v0.0.35 code review still found breaks of 
 
 libwps keeps a list of the process's live objects (`wpInitData` to the start of `somDestruct`), each with a serial never given to another object of the process. What keeps an object across a call that may free it keeps its serial and finds it again with `wrp_wps_lock_serial` (locked, or nothing): a folder view's pop-up menu object, the Trash Bin's Delete after its confirmation box. A drag item's `ulItemID` stays the object's pointer, as Workplace programs read it for `DRM_OBJECT`, checked against the live list (an object made at a freed one's address during a drag would pass; unverified, Warpine's own design).
 
+## Addendum 2026-12-12: enforcement, part 2 (round three)
+
+- **Rule 2** (check and act under one lock): `checked_hwnd` for every caller whose action takes the window manager again; `pm_check_hwnd` kept only where nothing follows, so marked; `create_ps` refuses a dead window.
+- **Rule 3** (a destroyed window forgotten everywhere): the exhaustive `WindowManager` destructure test; call chains that carry a window end through one check with a defined result per kind when it is gone (`finish_chain`).
+- **Rule 6** (a failing call sets its error): the GPI table, and a PMWIN table built the same way from `os2/pm.h`'s prototypes (a bad handle at each call's first handle parameter must record a `PMERR_*`); the exemptions listed in the test with their reasons.
+- **Rule 8** (libwps keeps no object past its life): a checked build of libwps (`make -C sdk checked`, `-DWRP_WPS_CHECKED`) runs `wrp_wps_check_invariants` after every change of a list, with each object listed under its own folder and a dying object in none; `wps_object_test` runs against it too, from several threads at once. Views on another thread are closed by their own thread (`WM_WRPCLOSEVIEW`).
+- **Rule 9** (stored and guest data untrusted): pure decoders and fuzz targets for the session tables (`session_records`) and PM's guest structures (`pm_structs`), junk modes for the LaunchPad's, `WPProgram`'s and the Trash Bin's records.
+
