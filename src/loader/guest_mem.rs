@@ -663,10 +663,7 @@ impl super::Loader {
     /// (an exception record, a container's arena): marked so the program's
     /// `DosFreeMem` refuses it (ADR-0193 rule 3), in one step.
     pub(crate) fn alloc_for_warpine(&self, size: u32) -> Option<u32> {
-        let mut mm = self.shared.mem_mgr.lock_or_recover();
-        let addr = mm.alloc(size)?;
-        mm.keep_from_program(addr);
-        Some(addr)
+        self.shared.mem_mgr.lock_or_recover().alloc_kept(size)
     }
 
     /// Allocate `size` bytes (whole pages) from the memory manager, all
@@ -674,6 +671,21 @@ impl super::Loader {
     /// an earlier allocation or module left shows through.
     pub fn alloc_zeroed(&self, size: u32) -> Option<u32> {
         let (addr, stale) = self.shared.mem_mgr.lock_or_recover().alloc_reporting(size)?;
+        if stale > 0 {
+            self.guest_slice_mut(addr, stale as usize)?.fill(0);
+        }
+        Some(addr)
+    }
+
+    /// [`Self::alloc_zeroed`] for Warpine's own use (a module's objects),
+    /// marked in the same hold as it is made (ADR-0193 rule 3).
+    pub(crate) fn alloc_zeroed_kept(&self, size: u32) -> Option<u32> {
+        let (addr, stale) = {
+            let mut mm = self.shared.mem_mgr.lock_or_recover();
+            let got = mm.alloc_reporting(size)?;
+            mm.keep_from_program(got.0);
+            got
+        };
         if stale > 0 {
             self.guest_slice_mut(addr, stale as usize)?.fill(0);
         }

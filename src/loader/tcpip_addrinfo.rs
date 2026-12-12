@@ -340,7 +340,8 @@ impl Loader {
     /// a buffer two threads made at once keeps the first, the other freed.
     fn ai_buffer(&self) -> Option<u32> {
         if let Some(a) = self.shared.socket_mgr.lock_or_recover().gai_text_addr { return Some(a); }
-        let a = self.shared.mem_mgr.lock_or_recover().alloc(GAI_TEXT_BUF)?;
+        // Warpine's own (ADR-0193 rule 3), out of DosFreeMem's reach.
+        let a = self.shared.mem_mgr.lock_or_recover().alloc_kept(GAI_TEXT_BUF)?;
         let kept = *self.shared.socket_mgr.lock_or_recover().gai_text_addr.get_or_insert(a);
         if kept != a {
             self.shared.mem_mgr.lock_or_recover().free(a);

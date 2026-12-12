@@ -1867,10 +1867,11 @@ impl super::Loader {
         // Not an allocation of the program's, nor one of Warpine's own blocks
         // in its memory (a TIB, a stack, an exception record: ADR-0193 rule
         // 3), which a later allocation would otherwise share.
-        {
-            let mm = self.shared.mem_mgr.lock_or_recover();
-            if mm.block_size(pb).is_none() || mm.is_warpine_owned(pb) { return ERROR_INVALID_ADDRESS; }
-        }
+        // Checked and marked as being freed in one hold (ADR-0193 rule 1):
+        // two frees of one block raced past the check, and the second freed
+        // what the address was given next (a thread's TIB; code review
+        // 2026-12-12).
+        if !self.shared.mem_mgr.lock_or_recover().begin_program_free(pb) { return ERROR_INVALID_ADDRESS; }
         // A getaddrinfo chain the program frees itself is no chain any more:
         // a later freeaddrinfo of the address must not free what Warpine
         // is given there next (code review 2026-12-10).
@@ -2020,21 +2021,19 @@ impl super::Loader {
     /// DosResetEventSem (ordinal 327): the post count goes to `*pulPostCount`
     /// and back to 0.
     pub fn dos_reset_event_sem(&self, hev: u32, pul_post_count: u32) -> u32 {
+        // The output checked before the reset: a failing call changes
+        // nothing (ADR-0193 rule 6; an unwritable pointer lost the posts).
+        if !self.guest_out_ok(pul_post_count, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(sems) = self.shared_handle(hev) {
-            // Checked before the reset: a failing call changes nothing.
-            if pul_post_count == 0 { return ERROR_INVALID_PARAMETER; }
             let (rc, count) = match sems.reset(hev) {
                 Err(e) => return e,
                 Ok(Ok(count)) => (NO_ERROR, count),
                 Ok(Err(e)) => (e, 0),
             };
-            if pul_post_count == 0 || self.guest_write::<u32>(pul_post_count, count).is_none() {
-                return ERROR_INVALID_PARAMETER;
-            }
+            if self.guest_write::<u32>(pul_post_count, count).is_none() { return ERROR_INVALID_PARAMETER; }
             return rc;
         }
         let Some(sem_arc) = self.shared.sem_mgr.lock_or_recover().get_event(hev) else { return ERROR_INVALID_HANDLE };
-        if pul_post_count == 0 { return ERROR_INVALID_PARAMETER; }
         let mut sem = sem_arc.0.lock_or_recover();
         let (rc, count) = match sem.reset() {
             Ok(count) => (NO_ERROR, count),
@@ -2922,6 +2921,51 @@ mod tests {
         assert!(!mm.is_warpine_owned(0x1234), "only an allocated block is marked");
         assert!(mm.free(tib));
         assert!(!mm.is_warpine_owned(tib), "the mark goes with the block");
+    }
+
+    /// Code review 2026-12-12: two frees of one block raced past the check;
+    /// a free in progress keeps a second one out, and blocks made for
+    /// Warpine are marked as they are made, wherever they lie.
+    #[test]
+    fn a_block_being_freed_is_not_freed_twice() {
+        let mut mm = crate::loader::managers::MemoryManager::new(0x10_0000, 0x20_0000);
+        let b = mm.alloc(4096).unwrap();
+        assert!(mm.begin_program_free(b));
+        assert!(!mm.begin_program_free(b), "a second free of the block");
+        assert!(mm.free(b));
+        assert!(!mm.begin_program_free(b), "no block there now");
+        let kept = mm.alloc_kept(8192).unwrap();
+        assert!(!mm.begin_program_free(kept), "Warpine's own");
+        assert!(mm.in_warpine_block(kept + 4100) && !mm.in_warpine_block(kept + 8192));
+        let tile = mm.alloc_tile_kept(4096).unwrap();
+        assert!(mm.is_warpine_owned(tile) && tile.is_multiple_of(super::super::constants::TILE_SIZE));
+    }
+
+    /// Code review 2026-12-12: DosResetEventSem reset the count and then
+    /// failed on an output it could not write, losing the posts; and
+    /// DosSetMem / DosSubSetMem changed Warpine's own blocks.
+    #[test]
+    fn calls_on_warpine_blocks_and_bad_outputs_change_nothing() {
+        let loader = Loader::new_mock();
+        let phev = 0x2000u32;
+        assert_eq!(loader.dos_create_event_sem(0, phev, 0, 0), NO_ERROR);
+        let hev = loader.guest_read::<u32>(phev).unwrap();
+        for _ in 0..3 { loader.dos_post_event_sem(hev); }
+        assert_eq!(loader.dos_reset_event_sem(hev, 0xFFFF_FFF0), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_reset_event_sem(hev, 0x2004), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(0x2004), Some(3), "the posts kept by the failed call");
+        // A block whose pages are tracked, as a thread's stack's are, kept
+        // as Warpine's.
+        assert_eq!(loader.dos_alloc_mem(0x2008, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE), NO_ERROR);
+        let own = loader.guest_read::<u32>(0x2008).unwrap();
+        loader.shared.mem_mgr.lock_or_recover().keep_from_program(own);
+        assert_eq!(loader.dos_set_mem(own, 4096, PAG_DECOMMIT), ERROR_INVALID_ADDRESS);
+        assert_eq!(loader.dos_sub_set_mem(own, 1, 4096), ERROR_INVALID_PARAMETER);
+        // A module's object is the program's to change, still not to free.
+        let obj = loader.alloc_zeroed_kept(4096).unwrap();
+        loader.shared.mem_mgr.lock_or_recover().mark_module_object(obj);
+        assert!(!loader.shared.mem_mgr.lock_or_recover().in_warpine_block(obj));
+        assert_eq!(loader.dos_free_mem(obj), ERROR_INVALID_ADDRESS);
     }
 
     // ── DosQueryHType ────────────────────────────────────────────────────────

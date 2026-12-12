@@ -398,7 +398,7 @@ impl super::Loader {
         if sregs.ss.db == 0 { return true; }
         let mut base = STACK16.with(Cell::get);
         if base == 0 {
-            let Some(b) = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(TILE_SIZE) else { return false };
+            let Some(b) = self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(TILE_SIZE) else { return false };
             if self.guest_write_bytes(b, &vec![0u8; TILE_SIZE as usize]).is_none() { return false; }
             self.set_ldt_tile(b, 0xFFFF, false);
             STACK16.with(|s| s.set(b));

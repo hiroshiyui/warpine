@@ -42,6 +42,15 @@ pub struct MemoryManager {
     /// arenas), by address: the program's memory calls refuse them
     /// (ADR-0193 rule 3).
     warpine_owned: std::collections::HashSet<u32>,
+    /// Blocks a `DosFreeMem` has checked and is freeing: a second free of
+    /// the same block is refused, so it cannot free whatever is given the
+    /// address after the first (code review 2026-12-12).
+    freeing: std::collections::HashSet<u32>,
+    /// Of `warpine_owned`, a module's objects and segments: Warpine frees
+    /// them with the module, but they are the program's memory to change
+    /// (`DosSetMem` on its own objects, a DLL's local heap through
+    /// `DosSubSetMem`), so only `DosFreeMem` refuses them.
+    module_objects: std::collections::HashSet<u32>,
 }
 
 impl MemoryManager {
@@ -55,6 +64,8 @@ impl MemoryManager {
             pending: Vec::new(),
             pending_flag: Arc::default(),
             warpine_owned: std::collections::HashSet::new(),
+            freeing: std::collections::HashSet::new(),
+            module_objects: std::collections::HashSet::new(),
         }
     }
 
@@ -91,6 +102,42 @@ impl MemoryManager {
     /// (ADR-0193 rule 3). Unmarked when it is freed.
     pub fn keep_from_program(&mut self, addr: u32) {
         if self.block_size(addr).is_some() { self.warpine_owned.insert(addr); }
+    }
+
+    /// A block for Warpine itself, marked in the same hold as it is made:
+    /// marked after, a program's `DosFreeMem` could take it in between.
+    pub fn alloc_kept(&mut self, size: u32) -> Option<u32> {
+        let addr = self.alloc(size)?;
+        self.warpine_owned.insert(addr);
+        Some(addr)
+    }
+
+    /// [`Self::alloc_kept`] at the start of a 64 KB tile.
+    pub fn alloc_tile_kept(&mut self, size: u32) -> Option<u32> {
+        let addr = self.alloc_tile_aligned(size)?;
+        self.warpine_owned.insert(addr);
+        Some(addr)
+    }
+
+    /// Start a program's `DosFreeMem` of the block at `addr`: true when it
+    /// is one of the program's blocks that no other free is taking, which
+    /// it is then marked as. [`Self::free_block`] ends the mark.
+    pub fn begin_program_free(&mut self, addr: u32) -> bool {
+        self.block_size(addr).is_some() && !self.warpine_owned.contains(&addr) && self.freeing.insert(addr)
+    }
+
+    /// Mark a block made with [`Self::alloc_kept`] as a module's object:
+    /// still out of `DosFreeMem`'s reach, but the program's to change.
+    pub fn mark_module_object(&mut self, addr: u32) {
+        if self.warpine_owned.contains(&addr) { self.module_objects.insert(addr); }
+    }
+
+    /// Whether `addr` lies in a block Warpine keeps from the program's
+    /// changes (`DosSetMem`, `DosSubSetMem`; ADR-0193 rule 3): its own
+    /// blocks but a module's objects.
+    pub fn in_warpine_block(&self, addr: u32) -> bool {
+        self.allocated.iter().any(|b| self.warpine_owned.contains(&b.addr) && !self.module_objects.contains(&b.addr)
+            && addr >= b.addr && u64::from(addr) < u64::from(b.addr) + u64::from(b._size))
     }
 
     /// Whether the block at `addr` is Warpine's own ([`Self::keep_from_program`]).
@@ -217,6 +264,8 @@ impl MemoryManager {
 
     /// Free the block at `addr`; its size (rounded to pages) when it was one.
     pub fn free_block(&mut self, addr: u32) -> Option<u32> {
+        self.freeing.remove(&addr);
+        self.module_objects.remove(&addr);
         if let Some(idx) = self.allocated.iter().position(|b| b.addr == addr) {
             self.warpine_owned.remove(&addr);
             let block = self.allocated.remove(idx);

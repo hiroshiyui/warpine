@@ -189,7 +189,15 @@ impl super::Loader {
         // A tile for each segment, its bytes from the file.
         let mut module = NeModule16::default();
         for (i, seg) in ne.segment_table.iter().enumerate() {
-            let Some(base) = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(TILE_SIZE) else {
+            // A module's segment is Warpine's to free (ADR-0193 rule 3), the
+            // program's to change (a DLL's local heap, DosSubSet).
+            let made = {
+                let mut mm = self.shared.mem_mgr.lock_or_recover();
+                let b = mm.alloc_tile_kept(TILE_SIZE);
+                if let Some(b) = b { mm.mark_module_object(b); }
+                b
+            };
+            let Some(base) = made else {
                 self.drop_segments16(&module.segments);
                 return Err((ERROR_NOT_ENOUGH_MEMORY, stem));
             };

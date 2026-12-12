@@ -2207,7 +2207,8 @@ impl super::Loader {
     fn ensure_hostent_scratch(&self) -> u32 {
         let existing = self.shared.socket_mgr.lock_or_recover().scratch_addr;
         if let Some(addr) = existing { return addr; }
-        match self.shared.mem_mgr.lock_or_recover().alloc(SCRATCH_SIZE) {
+        // Warpine's own (ADR-0193 rule 3), out of DosFreeMem's reach.
+        match self.shared.mem_mgr.lock_or_recover().alloc_kept(SCRATCH_SIZE) {
             Some(addr) => {
                 self.shared.socket_mgr.lock_or_recover().scratch_addr = Some(addr);
                 addr

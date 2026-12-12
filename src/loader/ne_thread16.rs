@@ -51,8 +51,8 @@ impl super::Loader {
         if self.guest_write_bytes((ss.base as u32).wrapping_add(u32::from(new_sp)), &frame).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        let Some(tib) = self.shared.mem_mgr.lock_or_recover().alloc(THREAD_TIB_SIZE) else { return ERROR_NOT_ENOUGH_MEMORY };
-        self.shared.mem_mgr.lock_or_recover().keep_from_program(tib);
+        // Made and marked in one hold (ADR-0193 rule 3).
+        let Some(tib) = self.shared.mem_mgr.lock_or_recover().alloc_kept(THREAD_TIB_SIZE) else { return ERROR_NOT_ENOUGH_MEMORY };
         let Some(paging) = self.alloc_paging_block(tib) else {
             self.shared.mem_mgr.lock_or_recover().free(tib);
             return ERROR_MAX_THRDS_REACHED;

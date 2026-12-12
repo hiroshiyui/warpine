@@ -74,7 +74,8 @@ impl super::Loader {
         let free = self.shared.ne_scratch.lock_or_recover().pop();
         let block = match free {
             Some(b) => b,
-            None => self.shared.mem_mgr.lock_or_recover().alloc(SCRATCH_BYTES)?,
+            // Warpine's own (ADR-0193 rule 3), out of DosFreeMem's reach.
+            None => self.shared.mem_mgr.lock_or_recover().alloc_kept(SCRATCH_BYTES)?,
         };
         let r = f(block);
         self.shared.ne_scratch.lock_or_recover().push(block);

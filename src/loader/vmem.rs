@@ -751,6 +751,12 @@ impl super::Loader {
         // be given the address again (ADR-0193 rule 1). Guest writes take
         // no SharedState lock.
         let mut vmem = self.shared.vmem.lock_or_recover();
+        // Not Warpine's own blocks (a thread's stack, its TIB; ADR-0193 rule
+        // 3), checked in the same hold as the change (nothing takes the
+        // vmem lock under mem_mgr's).
+        if vmem.query(pb, 1).is_some() && self.shared.mem_mgr.lock_or_recover().in_warpine_block(pb) {
+            return ERROR_INVALID_ADDRESS;
+        }
         let outcome = match vmem.set(pb, cb, flag) {
             None => return NO_ERROR,
             Some(Err(e)) => return e,

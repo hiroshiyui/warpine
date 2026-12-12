@@ -293,6 +293,7 @@ impl super::Loader {
             let mut mm = self.shared.mem_mgr.lock_or_recover();
             let addr = mm.alloc_tile_aligned(whole).ok_or_else(|| format!("no memory for the {} MB stack object", whole >> 20))?;
             mm.keep_from_program(addr);
+            mm.mark_module_object(addr);
             addr
         };
         self.guest_slice_mut(addr, whole as usize).ok_or("the stack object lies outside guest memory")?.fill(0);
@@ -366,10 +367,11 @@ impl super::Loader {
             let size = u32::try_from(u64::from(o.size).max(pages)).ok().filter(|&n| n > 0 && n <= MAX_RESOURCE_OBJECT)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
                     format!("resource object {} is too large", i + 1)))?;
-            let addr = self.alloc_zeroed(size).ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory,
+            // A module's objects are Warpine's to free (ADR-0193 rule 3),
+            // marked as they are made.
+            let addr = self.alloc_zeroed_kept(size).ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory,
                 format!("no memory for resource object {}", i + 1)))?;
-            // A module's objects are Warpine's to free (ADR-0193 rule 3).
-            self.shared.mem_mgr.lock_or_recover().keep_from_program(addr);
+            self.shared.mem_mgr.lock_or_recover().mark_module_object(addr);
             object_bases.push(addr);
         }
         // The program's objects, for DosQueryModFromEIP.
@@ -544,21 +546,22 @@ impl super::Loader {
             // tiled selector reaches all of it (16:16 entries, ADR-0138).
             let addr = if exec {
                 let whole = size.checked_next_multiple_of(TILE_SIZE).unwrap_or(size);
-                self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(whole)
+                self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(whole)
                     .filter(|&a| self.guest_write_bytes(a, &vec![0u8; whole as usize]).is_some())
             } else if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
-                self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(size)
+                self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(size)
                     .filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
             } else {
-                self.alloc_zeroed(size)
+                self.alloc_zeroed_kept(size)
             };
             let Some(addr) = addr else {
                 self.free_module_objects(object_bases);
                 return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper));
             };
+            // Freed with the module only (ADR-0193 rule 3; marked as made),
+            // but the program's to change.
+            self.shared.mem_mgr.lock_or_recover().mark_module_object(addr);
             object_bytes.push(size);
-            // Freed with the module only (ADR-0193 rule 3).
-            self.shared.mem_mgr.lock_or_recover().keep_from_program(addr);
             object_bases.push(addr);
             debug!("  DLL object: size=0x{:X} → guest 0x{:08X}", size, addr);
         }

@@ -140,6 +140,9 @@ impl super::Loader {
 
     /// DosSubSetMem (ordinal 344).
     pub fn dos_sub_set_mem(&self, base: u32, flags: u32, size: u32) -> u32 {
+        // Not a pool in Warpine's own blocks (a TIB, an exception record;
+        // ADR-0193 rule 3, code review 2026-12-12).
+        if self.shared.mem_mgr.lock_or_recover().in_warpine_block(base) { return ERROR_INVALID_PARAMETER; }
         let limit = self.guest_mem_limit(base);
         let rc = self.with_pools(base, |t, me, usable| {
             // A new or grown shared pool must lie in one block this process holds.
