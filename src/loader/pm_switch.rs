@@ -60,25 +60,14 @@ pub const PMERR_INVALID_WINDOW: u32 = 0x1206;
 pub const SWL_VISIBLE: u32 = 4;
 /// `SWL_JUMPABLE` (`<pmwin.h>`).
 pub const SWL_JUMPABLE: u32 = 2;
-/// `MAXNAMEL` (`<pmwin.h>`): longest switch-list title.
-pub const MAXNAMEL: usize = 60;
-/// Bytes of `SWCNTRL.szSwtitle` (`MAXNAMEL + 4`).
-const SWTITLE_BYTES: usize = MAXNAMEL + 4;
+/// `MAXNAMEL`, `SWCNTRL`'s size and its codec are `pm_structs.rs`'s
+/// (fuzzed as `pm_structs`).
+pub use super::pm_structs::{MAXNAMEL, SWCNTRL_SIZE, SwControl};
+#[cfg(test)]
+use super::pm_structs::{field, SWC_PROG_TYPE, SWC_TITLE};
 /// `PROG_PM` (`<pmshl.h>` / `<pmwin.h>`): the program type of a PM frame.
 pub const PROG_PM: u32 = 3;
 
-// SWCNTRL field offsets (<pmwin.h>, every field 4 bytes but the title).
-const SWC_HWND: usize = 0;
-const SWC_HWND_ICON: usize = 4;
-const SWC_HPROG: usize = 8;
-const SWC_PROCESS: usize = 12;
-const SWC_SESSION: usize = 16;
-const SWC_VISIBILITY: usize = 20;
-const SWC_JUMP: usize = 24;
-const SWC_TITLE: usize = 28;
-const SWC_PROG_TYPE: usize = SWC_TITLE + SWTITLE_BYTES;
-/// `sizeof(SWCNTRL)`.
-pub const SWCNTRL_SIZE: usize = SWC_PROG_TYPE + 4;
 /// `sizeof(SWENTRY)`: the handle, then the `SWCNTRL`.
 pub const SWENTRY_SIZE: usize = 4 + SWCNTRL_SIZE;
 /// `SWBLOCK.cswentry` before the entries.
@@ -88,59 +77,6 @@ const SWBLOCK_HEADER: usize = 4;
 pub const MAX_SWITCH_ENTRIES: usize = 256;
 /// The first switch handle.
 const FIRST_SWITCH_HANDLE: u32 = 0x0001_0001;
-
-/// An `SWCNTRL`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SwControl {
-    pub hwnd: u32,
-    pub hwnd_icon: u32,
-    pub hprog: u32,
-    pub process: u32,
-    pub session: u32,
-    pub visibility: u32,
-    pub jump: u32,
-    /// Title bytes in the program's codepage, at most `MAXNAMEL`.
-    pub title: Vec<u8>,
-    pub prog_type: u32,
-}
-
-fn field(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-impl SwControl {
-    /// From the bytes of an `SWCNTRL`; the title ends at its first NUL and
-    /// is cut to `MAXNAMEL` bytes.
-    pub fn from_bytes(b: &[u8; SWCNTRL_SIZE]) -> SwControl {
-        let raw = &b[SWC_TITLE..SWC_TITLE + SWTITLE_BYTES];
-        let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len()).min(MAXNAMEL);
-        SwControl {
-            hwnd: field(b, SWC_HWND),
-            hwnd_icon: field(b, SWC_HWND_ICON),
-            hprog: field(b, SWC_HPROG),
-            process: field(b, SWC_PROCESS),
-            session: field(b, SWC_SESSION),
-            visibility: field(b, SWC_VISIBILITY),
-            jump: field(b, SWC_JUMP),
-            title: raw[..len].to_vec(),
-            prog_type: field(b, SWC_PROG_TYPE),
-        }
-    }
-
-    /// The bytes of an `SWCNTRL` (title NUL-padded).
-    pub fn to_bytes(&self) -> [u8; SWCNTRL_SIZE] {
-        let mut b = [0u8; SWCNTRL_SIZE];
-        for (at, v) in [(SWC_HWND, self.hwnd), (SWC_HWND_ICON, self.hwnd_icon), (SWC_HPROG, self.hprog),
-                        (SWC_PROCESS, self.process), (SWC_SESSION, self.session),
-                        (SWC_VISIBILITY, self.visibility), (SWC_JUMP, self.jump),
-                        (SWC_PROG_TYPE, self.prog_type)] {
-            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        let n = self.title.len().min(MAXNAMEL);
-        b[SWC_TITLE..SWC_TITLE + n].copy_from_slice(&self.title[..n]);
-        b
-    }
-}
 
 #[derive(Debug, Clone)]
 struct Entry {

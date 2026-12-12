@@ -256,3 +256,9 @@ name = "session_records"
 path = "fuzz_targets/session_records.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "pm_structs"
+path = "fuzz_targets/pm_structs.rs"
+test = false
+doc = false

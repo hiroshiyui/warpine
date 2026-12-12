@@ -56,6 +56,7 @@ mod pm_drawtext;
 mod pm_paint;
 mod pm_presparam;
 mod pm_records;
+mod pm_structs;
 mod pm_paint_style;
 mod pm_static;
 mod pm_helpview;

@@ -191,11 +191,9 @@ impl MatrixLf {
     /// identity matrix"). Elements 3, 6 and 9, when given, must be 0, 0, 1
     /// (`PMERR_INV_MATRIX_ELEMENT`).
     pub fn from_elements(elements: &[i32]) -> Result<MatrixLf, u32> {
-        let mut all = MatrixLf::IDENTITY.elements();
-        if elements.len() > MATRIX_ELEMENTS { return Err(PMERR_INV_LENGTH_OR_COUNT); }
-        all[..elements.len()].copy_from_slice(elements);
-        if all[2] != 0 || all[5] != 0 || all[8] != 1 { return Err(PMERR_INV_MATRIX_ELEMENT); }
-        Ok(MatrixLf { m11: all[0], m12: all[1], m21: all[3], m22: all[4], m31: all[6], m32: all[7] })
+        // The checks are `pm_structs.rs`'s (fuzzed as `pm_structs`).
+        let [m11, m12, m21, m22, m31, m32] = super::pm_structs::matrix_elements(elements)?;
+        Ok(MatrixLf { m11, m12, m21, m22, m31, m32 })
     }
 
     /// The nine elements of the `MATRIXLF`, in row order.
