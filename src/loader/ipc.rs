@@ -475,9 +475,10 @@ impl SemaphoreManager {
 
     /// The semaphore table's invariants (ADR-0193 rule 8): an owned mutex
     /// has requests and an unowned one none (a dead owner's keeps its vCPU
-    /// with none, until the next request), a muxwait list's records name
-    /// semaphores of the table (shared ones are the session's), every
-    /// entry has a use.
+    /// with none, until the next request), every entry has a use. A muxwait
+    /// list may name a semaphore closed since (`close` allows it; a wait on
+    /// the list then fails), so its records are not held to the table
+    /// (code review 2026-12-12: the check panicked on that legal state).
     pub fn check_invariants(&self) -> Result<(), String> {
         for (&h, e) in &self.sems {
             if e.opens == 0 { return Err(format!("semaphore {h:#x} has no use left")); }
@@ -492,13 +493,7 @@ impl SemaphoreManager {
                         return Err(format!("mutex {h:#x}: owner {:?} with {} requests", m.owner_vcpu, m.request_count));
                     }
                 }
-                SemObject::MuxWait(x) => {
-                    let x = x.lock_or_recover();
-                    if let Some(r) = x.records.iter().find(|r| !shared_sem::is_shared(r.hsem) && !self.sems.contains_key(&r.hsem)) {
-                        return Err(format!("muxwait {h:#x}: record {:#x} names no semaphore", r.hsem));
-                    }
-                }
-                SemObject::Event(_) => {}
+                SemObject::MuxWait(_) | SemObject::Event(_) => {}
             }
         }
         Ok(())
@@ -856,12 +851,12 @@ impl QueueManager {
         Ok(self.create(name, attr))
     }
 
-    /// The queue table's invariants (ADR-0193 rule 8): no handle names both
-    /// a queue of this process and another's, and no queue holds more than
     /// How many entries `check_invariants` walks.
     pub fn table_size(&self) -> usize { self.queues.len() + self.remote.len() }
 
-    /// MAX_QUEUE_ITEMS elements.
+    /// The queue table's invariants (ADR-0193 rule 8): no handle names both
+    /// a queue of this process and another's, and no queue holds more than
+    /// `MAX_QUEUE_ITEMS` elements.
     pub fn check_invariants(&self) -> Result<(), String> {
         if let Some(h) = self.queues.keys().find(|h| self.remote.contains_key(h)) {
             return Err(format!("queue handle {h:#x} names a queue of this process and another's"));
@@ -1025,6 +1020,18 @@ mod tests {
         assert!(!bumped(&sm), "no mutex owned");
         assert_eq!(sm.close(SemKind::MuxWait, mux), NO_ERROR);
         assert!(bumped(&sm), "deleted");
+    }
+
+    /// Code review 2026-12-12: closing a list's member before the list is a
+    /// common cleanup order, and the table check took it as broken.
+    #[test]
+    fn invariants_take_a_muxwait_list_with_a_closed_member() {
+        let mut sm = SemaphoreManager::new();
+        let ev = sm.create_event(None, 0, false).unwrap();
+        let mux = sm.create_mux(None, DCMW_WAIT_ANY, &[MuxWaitRecord { hsem: ev, user: 1 }]).unwrap();
+        assert_eq!(sm.close(SemKind::Event, ev), NO_ERROR);
+        assert_eq!(sm.check_invariants(), Ok(()));
+        assert_eq!(sm.close(SemKind::MuxWait, mux), NO_ERROR);
     }
 
     /// K6: the table check takes a dead owner's mutex (its vCPU kept, no

@@ -64,8 +64,9 @@ impl super::Loader {
                 && matches!(api_trace::module_for_ordinal(ordinal), "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") {
                 self.check_window_invariants(api_trace::module_for_ordinal(ordinal), ordinal);
             }
-            // So are the kernel's after its calls (ADR-0193 rule 8).
-            if cfg!(debug_assertions) && api_trace::module_for_ordinal(ordinal) == "DOSCALLS" {
+            // So are the kernel's after its calls and the queue calls
+            // (ADR-0193 rule 8).
+            if cfg!(debug_assertions) && matches!(api_trace::module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS") {
                 self.check_kernel_invariants(ordinal);
             }
             r

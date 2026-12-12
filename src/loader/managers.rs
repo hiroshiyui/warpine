@@ -58,11 +58,11 @@ impl MemoryManager {
         }
     }
 
-    /// The allocator's invariants (ADR-0193 rule 8): allocated and free
-    /// blocks within the region and below `next_free`, none overlapping
     /// How many entries `check_invariants` walks.
     pub fn table_size(&self) -> usize { self.allocated.len() + self.free_list.len() }
 
+    /// The allocator's invariants (ADR-0193 rule 8): allocated and free
+    /// blocks within the region and below `next_free`, none overlapping
     /// another, and every Warpine-owned mark on an allocated block.
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut spans: Vec<(u32, u32, &str)> = self.allocated.iter().map(|b| (b.addr, b._size, "allocated"))
@@ -78,7 +78,10 @@ impl MemoryManager {
         if let Some(&(a, n, k)) = spans.iter().find(|&&(a, n, _)| a.checked_add(n).is_none_or(|e| e > self.next_free.max(self.high_water))) {
             return Err(format!("{k} block {a:#x} (+{n:#x}) past the allocator's end"));
         }
-        if let Some(o) = self.warpine_owned.iter().find(|&&o| self.block_size(o).is_none()) {
+        // One set of the blocks, not a search per mark: a thread holds two
+        // marks, so thousands of threads made the walk quadratic.
+        let bases: std::collections::HashSet<u32> = self.allocated.iter().map(|b| b.addr).collect();
+        if let Some(o) = self.warpine_owned.iter().find(|&&o| !bases.contains(&o)) {
             return Err(format!("Warpine-owned mark {o:#x} on no allocated block"));
         }
         Ok(())

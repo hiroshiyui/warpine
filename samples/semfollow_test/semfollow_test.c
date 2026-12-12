@@ -144,9 +144,12 @@ static void event_flags( void )
     check( "-> user value", user, 5 );
     check( "-> reset by the muxwait wait", post_count( autor ), 0 );
 
-    DosCloseMuxWaitSem( hmux );
+    /* A list's member closed before the list: a common cleanup order,
+     * which Warpine's debug check of its tables took as broken (code
+     * review 2026-12-12). */
+    check( "DosCloseEventSem(a muxwait list's member)", DosCloseEventSem( autor ), NO_ERROR );
+    check( "DosCloseMuxWaitSem(after its member)", DosCloseMuxWaitSem( hmux ), NO_ERROR );
     DosCloseEventSem( one );
-    DosCloseEventSem( autor );
 }
 
 /* ---------- ERROR_SEM_OWNER_DIED ---------- */
