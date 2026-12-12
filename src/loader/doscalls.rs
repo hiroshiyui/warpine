@@ -221,7 +221,11 @@ impl super::Loader {
         // manager's lock is not held while it waits.
         const FIFO_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
         let (handle, action) = loop {
-            match self.shared.drive_mgr.lock_or_recover().open_file(&name, mode, sharing, flags, FileAttribute::NORMAL) {
+            // The result taken first: a guard made in the `match` itself
+            // would be held to its end, the sleep below included (round
+            // three: the debug check waiting on drive_mgr hung behind it).
+            let opened = self.shared.drive_mgr.lock_or_recover().open_file(&name, mode, sharing, flags, FileAttribute::NORMAL);
+            match opened {
                 Ok(r) => break r,
                 Err(e) if e == Os2Error::PIPE_NOT_CONNECTED => {
                     if self.stop_or_restart() { return ERROR_INTERRUPT; }
@@ -2050,7 +2054,7 @@ impl super::Loader {
 
     /// DosPostEventSem (ordinal 328).
     pub fn dos_post_event_sem(&self, hev: u32) -> u32 {
-        self.shared.sem_mgr.lock_or_recover().post_event(hev)
+        super::ipc::post_any(&self.shared, hev)
     }
 
     /// DosWaitEventSem (ordinal 329); a `DCE_POSTONE` / `DCE_AUTORESET`

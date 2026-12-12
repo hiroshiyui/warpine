@@ -248,7 +248,7 @@ fn watch(shared: Weak<SharedState>, end: WeakEnd, hsem: u32, stop: Arc<AtomicBoo
         drop(conn);
         if post {
             let Some(state) = shared.upgrade() else { return };
-            let rc = state.sem_mgr.lock_or_recover().post_event(hsem);
+            let rc = super::ipc::post_any(&state, hsem);
             debug!("  pipe semaphore {hsem} posted -> {rc}");
             if rc == ERROR_INVALID_HANDLE {
                 // The semaphore was closed: the attachment ends.

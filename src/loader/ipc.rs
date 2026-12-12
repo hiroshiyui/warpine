@@ -310,6 +310,22 @@ struct SemEntry {
     opens: u32,
 }
 
+/// Post event semaphore `h` of this process or of the session: a shared
+/// one without `sem_mgr` held, as its post waits for the session's
+/// semaphore segment lock, which other processes hold (ADR-0193 rule 5,
+/// round three); the muxwait waiters of this process are woken as
+/// `SemaphoreManager::post_event` wakes them.
+pub fn post_any(shared: &super::SharedState, h: u32) -> u32 {
+    if !shared_sem::is_shared(h) {
+        return shared.sem_mgr.lock_or_recover().post_event(h);
+    }
+    let Some(sems) = shared.shared_sems.get() else { return ERROR_INVALID_HANDLE };
+    let signal = Arc::clone(&shared.sem_mgr.lock_or_recover().signal);
+    let rc = sems.post(h);
+    if rc != ERROR_INVALID_HANDLE { signal.bump(); }
+    rc
+}
+
 pub struct SemaphoreManager {
     sems: HashMap<u32, SemEntry>,
     next_handle: u32,

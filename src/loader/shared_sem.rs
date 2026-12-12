@@ -421,6 +421,13 @@ fn slot_of(h: u32) -> Option<usize> {
 /// The seals the segment's memfd carries.
 const SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
 
+/// The longest a program's semaphore call waits for the session's segment
+/// lock, which other processes hold (ADR-0193 addendum, round three;
+/// unverified, Warpine's own), and the steps it looks in.
+const SEGMENT_LOCK_BOUND: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
+const SEGMENT_LOCK_STEP: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// This process's view of the session's semaphore segment.
 pub struct SharedSems {
     base: *mut u8,
@@ -701,26 +708,61 @@ impl SharedSems {
     pub fn generation(&self) -> u32 { self.generation_word().load(Ordering::SeqCst) }
 
     fn ofd_lock(&self, kind: libc::c_short) -> bool {
+        self.ofd_lock_within(kind, None)
+    }
+
+    /// The segment's lock (or its release, `F_UNLCK`): waited for without
+    /// end, or (`bound`) for at most that long, in steps, false when it
+    /// did not come (ADR-0193 rule 5 and its addendum, round three).
+    fn ofd_lock_within(&self, kind: libc::c_short, bound: Option<std::time::Duration>) -> bool {
         // SAFETY: flock is plain data; fcntl on a descriptor `self` owns.
         let mut fl: libc::flock = unsafe { std::mem::zeroed() };
         fl.l_type = kind;
         fl.l_whence = libc::SEEK_SET as libc::c_short;
         fl.l_start = 0;
         fl.l_len = 1;
+        let started = std::time::Instant::now();
+        let cmd = if bound.is_some() { libc::F_OFD_SETLK } else { libc::F_OFD_SETLKW };
         loop {
             // SAFETY: as above.
-            let r = unsafe { libc::fcntl(self.lock_fd.as_raw_fd(), libc::F_OFD_SETLKW, &fl) };
+            let r = unsafe { libc::fcntl(self.lock_fd.as_raw_fd(), cmd, &fl) };
             if r == 0 { return true; }
-            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { return false; }
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted { continue; }
+            let busy = matches!(e.raw_os_error(), Some(libc::EAGAIN) | Some(libc::EACCES));
+            match bound {
+                Some(b) if busy && started.elapsed() < b => std::thread::sleep(SEGMENT_LOCK_STEP),
+                _ => return false,
+            }
         }
     }
 
-    /// Run `f` with the segment locked; a change wakes every waiter.
+    /// [`Self::with_lock`] for a program's call: the segment lock waited
+    /// for at most `SEGMENT_LOCK_BOUND`, `ERROR_SEM_BUSY` when another
+    /// process held it all that time (ADR-0193 addendum, round three).
+    pub fn with_lock_bounded<R>(&self, f: impl FnOnce(&mut Locked) -> R) -> Result<R, u32> {
+        let _g = self.exclusive.lock_or_recover();
+        if !self.ofd_lock_within(libc::F_WRLCK as libc::c_short, Some(SEGMENT_LOCK_BOUND)) {
+            warn!("shared semaphores: the segment stayed locked by another process; the call gives up");
+            return Err(ERROR_SEM_BUSY);
+        }
+        Ok(self.locked_run(f))
+    }
+
+    /// Run `f` with the segment locked; a change wakes every waiter. It
+    /// waits without end: for what must happen (a thread's or a process's
+    /// end); a program's calls use [`Self::with_lock_bounded`].
     pub fn with_lock<R>(&self, f: impl FnOnce(&mut Locked) -> R) -> R {
         let _g = self.exclusive.lock_or_recover();
         if !self.ofd_lock(libc::F_WRLCK as libc::c_short) {
             warn!("shared semaphores: cannot lock the segment: {}", std::io::Error::last_os_error());
         }
+        self.locked_run(f)
+    }
+
+    /// `f` with the segment locked (by the caller, who holds `exclusive`),
+    /// then unlocked; a change wakes every waiter.
+    fn locked_run<R>(&self, f: impl FnOnce(&mut Locked) -> R) -> R {
         let mut l = Locked { sems: self, changed: false };
         let r = f(&mut l);
         let changed = l.changed;
@@ -769,7 +811,7 @@ impl SharedSems {
 
     /// A new semaphore held open by this process; its handle.
     pub fn create_sem(&self, name: Option<String>, attr: u32, state: State) -> Result<u32, u32> {
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             // Only the slots looked at are swept; the whole segment when
             // it is full.
             if let Some(n) = &name && let Some((i, _)) = l.by_name(n) && l.sweep_one(i).is_some() {
@@ -786,17 +828,17 @@ impl SharedSems {
             l.put(i, &slot);
             self.held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(handle(i, slot.generation_no))
-        })
+        }).and_then(|r| r)
     }
 
     /// Whether a semaphore of any kind has the name.
     pub fn name_exists(&self, name: &str) -> bool {
-        self.with_lock(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some()))
+        self.with_lock_bounded(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some())).unwrap_or(false)
     }
 
     /// `DosOpen*Sem`: by `name` (canonical), else by handle `h`.
     pub fn open(&self, kind: SemKind, name: Option<&str>, h: u32) -> Result<u32, u32> {
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             let (i, mut s) = match name {
                 Some(n) => l.by_name(n).filter(|(_, s)| s.kind() == kind)
                     .and_then(|(i, _)| Some((i, l.sweep_one(i)?)))
@@ -820,14 +862,14 @@ impl SharedSems {
             }
             l.put(i, &s);
             Ok(handle(i, s.generation_no))
-        })
+        }).and_then(|r| r)
     }
 
     /// `DosClose*Sem`: one use less for this process; the last use of the
     /// session deletes the semaphore.
     pub fn close(&self, kind: SemKind, h: u32) -> u32 {
         if self.local_waiters(h) > 0 { return ERROR_SEM_BUSY; }
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             let Some((i, mut s)) = l.by_handle(h, kind) else { return ERROR_INVALID_HANDLE };
             let Some(at) = s.openers.iter().position(|(p, _)| p.os2pid == self.me.os2pid) else {
                 return ERROR_INVALID_HANDLE;
@@ -839,13 +881,13 @@ impl SharedSems {
             }
             if s.sweep(&*self.alive) { l.put(i, &s) } else { l.free(i) }
             NO_ERROR
-        })
+        }).unwrap_or_else(|e| e)
     }
 
     /// The semaphore `h` of `kind`, opened by this process (`f` gets it and
     /// may change it; the change is written back).
     fn with_mine<R>(&self, h: u32, kind: SemKind, f: impl FnOnce(&mut Slot) -> R) -> Result<R, u32> {
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             let (i, mut s) = l.by_handle(h, kind).ok_or(ERROR_INVALID_HANDLE)?;
             if s.opens_of(self.me.os2pid) == 0 { return Err(ERROR_INVALID_HANDLE); }
             let before = s.clone();
@@ -853,7 +895,7 @@ impl SharedSems {
             let r = f(&mut s);
             if s != before { l.put(i, &s); }
             Ok(r)
-        })
+        }).and_then(|r| r)
     }
 
     pub fn kind_of(&self, h: u32) -> Option<SemKind> {
@@ -1036,13 +1078,13 @@ impl SharedSems {
     /// `DosCreateMuxWaitSem` of a shared list: its handle.
     pub fn create_mux(&self, name: Option<String>, attr: u32, records: &[MuxWaitRecord]) -> Result<u32, u32> {
         check_mux_attr(attr)?;
-        let list = self.with_lock(|l| self.check_records(l, None, &[], records))?;
+        let list = self.with_lock_bounded(|l| self.check_records(l, None, &[], records)).and_then(|r| r)?;
         self.create_sem(name, attr, State::MuxWait { records: records.to_vec(), list })
     }
 
     /// `DosAddMuxWaitSem` to a shared list.
     pub fn add_mux_record(&self, h: u32, rec: MuxWaitRecord) -> u32 {
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             let Some((i, mut s)) = l.by_handle(h, SemKind::MuxWait) else { return ERROR_INVALID_HANDLE };
             if s.opens_of(self.me.os2pid) == 0 { return ERROR_INVALID_HANDLE; }
             let State::MuxWait { records, list } = &mut s.state else { return ERROR_INVALID_HANDLE };
@@ -1055,7 +1097,7 @@ impl SharedSems {
                 }
                 Err(e) => e,
             }
-        })
+        }).unwrap_or_else(|e| e)
     }
 
     /// `DosDeleteMuxWaitSem` from a shared list.
@@ -1084,7 +1126,7 @@ impl SharedSems {
     /// A member nobody has open any more is `ERROR_INVALID_HANDLE`.
     pub fn try_mux(&self, h: u32, tid: u32) -> Result<Option<(u32, bool)>, u32> {
         let who = Owner { proc: self.me, tid };
-        self.with_lock(|l| {
+        self.with_lock_bounded(|l| {
             let (_, mux) = l.by_handle(h, SemKind::MuxWait).ok_or(ERROR_INVALID_HANDLE)?;
             if mux.opens_of(self.me.os2pid) == 0 { return Err(ERROR_INVALID_HANDLE); }
             let State::MuxWait { records, list } = &mux.state else { return Err(ERROR_INVALID_HANDLE) };
@@ -1124,7 +1166,7 @@ impl SharedSems {
             }
             let user = if wait_all { last.user } else { records[chosen[0]].user };
             Ok(Some((user, died)))
-        })
+        }).and_then(|r| r)
     }
 
     /// Run `f` on several semaphores at once, all under the lock (muxwait
@@ -1265,6 +1307,20 @@ mod tests {
 
     /// Two processes (1, host 100; 2, host 200) on one segment; host 300 is
     /// dead.
+    /// ADR-0193 rule 5 (round three): a program's call gives up with
+    /// ERROR_SEM_BUSY when another process keeps the segment locked past
+    /// the bound, and goes through once it lets go.
+    #[test]
+    fn a_call_waits_for_the_segment_lock_a_bounded_time() {
+        let (a, b) = pair();
+        assert!(b.ofd_lock(libc::F_WRLCK as libc::c_short), "the other process holds the segment");
+        let started = std::time::Instant::now();
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }), Err(ERROR_SEM_BUSY));
+        assert!(started.elapsed() >= SEGMENT_LOCK_BOUND, "it waited its bound");
+        assert!(b.ofd_lock(libc::F_UNLCK as libc::c_short));
+        assert!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok(), "free again");
+    }
+
     fn pair() -> (SharedSems, SharedSems) {
         let alive = |who: Identity| who.pid != 300;
         let a = SharedSems::create(proc(1, 100)).unwrap().with_alive(alive);
@@ -1510,7 +1566,7 @@ mod tests {
         let mut n = 0;
         while a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok() { n += 1; }
         assert_eq!(n, MAX_SHARED_SEMS_PER_PROCESS);
-        assert_eq!(a.create_sem(None, 0, State::Event { post_count: 0 }), Err(ERROR_TOO_MANY_SEMAPHORES));
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }), Err(ERROR_TOO_MANY_SEMAPHORES));
     }
 
     #[test]

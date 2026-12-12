@@ -109,7 +109,7 @@ impl DosTimerTable {
 
 /// Post event semaphore `hsem`; false when it no longer exists.
 fn post(shared: &SharedState, hsem: u32) -> bool {
-    shared.sem_mgr.lock_or_recover().post_event(hsem) != ERROR_INVALID_HANDLE
+    super::ipc::post_any(shared, hsem) != ERROR_INVALID_HANDLE
 }
 
 /// Sleep until `deadline`, waking for the stop signal and to look at the

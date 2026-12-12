@@ -355,7 +355,10 @@ impl super::Loader {
             while dlls.find_by_handle(handle).is_some() { dlls.decrement_refcount(handle); }
         }
         self.shared.resource_mgr.lock_or_recover().remove_module(handle);
-        if let Some(m) = self.shared.ne_modules.lock_or_recover().by_handle.remove(&handle) {
+        // Taken out first: in an `if let` the guard would be held through
+        // the body, the segments freed under ne_modules.
+        let gone = self.shared.ne_modules.lock_or_recover().by_handle.remove(&handle);
+        if let Some(m) = gone {
             self.drop_segments16(&m.segments);
         }
     }

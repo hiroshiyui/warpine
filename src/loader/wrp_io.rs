@@ -501,11 +501,11 @@ fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
         st.done.push_back(Completion { tag: job.req.tag, result, count });
         if q.hev != 0 && !super::shared_sem::is_shared(q.hev) {
             // ERROR_ALREADY_POSTED is fine; a closed semaphore is the program's.
-            let _ = shared.sem_mgr.lock_or_recover().post_event(q.hev);
+            let _ = super::ipc::post_any(shared, q.hev);
         }
     }
     if q.hev != 0 && super::shared_sem::is_shared(q.hev) {
-        let _ = shared.sem_mgr.lock_or_recover().post_event(q.hev);
+        let _ = super::ipc::post_any(shared, q.hev);
     }
     q.cond.notify_all();
 }
