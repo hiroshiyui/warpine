@@ -64,7 +64,6 @@ const POLL_SLICE_MS: i32 = 50;
 const IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A request as submitted.
-#[derive(Debug)]
 struct Request {
     op: u32,
     handle: u32,
@@ -74,6 +73,11 @@ struct Request {
     tag: u32,
     /// A write's or send's data, taken when submitted.
     data: Vec<u8>,
+    /// A file handle's target, resolved when submitted (with the host file
+    /// for an offset's I/O): a close and an open of the number between
+    /// submit and run cannot give it another file (ADR-0193 rule 1, round
+    /// three; the target keeps the number reserved, ADR-0168).
+    file: Option<(super::vfs::IoTarget, Option<std::fs::File>)>,
 }
 
 /// A completion: the request's tag, its result (an `APIRET`, or a socket
@@ -209,7 +213,15 @@ impl super::Loader {
             _ => return None,
         };
         if matches!(op, WRPIO_RECV | WRPIO_SEND) && offset != WRPIO_POSITION { return None; }
-        Some(Request { op, handle, buffer, len, offset, tag, data })
+        let file = (matches!(op, WRPIO_READ | WRPIO_WRITE)
+            && matches!(self.handle_target(handle), Some(super::doscalls::HandleTarget::File)))
+            .then(|| {
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                let target = dm.io_target(handle).ok()?;
+                let host = (offset != WRPIO_POSITION).then(|| dm.clone_host_file(handle)).flatten();
+                Some((target, host))
+            }).flatten();
+        Some(Request { op, handle, buffer, len, offset, tag, data, file })
     }
 
     /// Queue `job` for a worker, making one when none waits and the pool
@@ -300,7 +312,10 @@ impl super::Loader {
     /// A read of a file or pipe handle.
     fn io_read(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, u32> {
         let mut data = vec![0u8; req.len];
-        match self.handle_target(req.handle) {
+        // A file resolved at submit stays that file, whatever the number
+        // names now (ADR-0193 rule 1).
+        let kind = if req.file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(req.handle) };
+        match kind {
             None => Err(ERROR_INVALID_HANDLE),
             Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
             Some(super::doscalls::HandleTarget::Pipe) => {
@@ -318,7 +333,7 @@ impl super::Loader {
                 Ok(data)
             }
             Some(super::doscalls::HandleTarget::File) => {
-                let target = self.shared.drive_mgr.lock_or_recover().io_target(req.handle).map_err(|e| e.0)?;
+                let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     // A FIFO or a device: no offset, and no blocking read.
                     if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
@@ -327,10 +342,9 @@ impl super::Loader {
                     return Ok(data);
                 }
                 if req.offset != WRPIO_POSITION {
-                    let file = self.shared.drive_mgr.lock_or_recover().clone_host_file(req.handle)
-                        .ok_or(ERROR_NOT_SUPPORTED)?;
+                    let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
                     // As DosRead: another handle's lock there refuses it.
-                    if !super::vfs_hostdir::range_free_of_others_locks_at(&file, req.offset as u64, req.len, false) {
+                    if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.len, false) {
                         return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
                     }
                     let n = file.read_at(&mut data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
@@ -346,7 +360,9 @@ impl super::Loader {
 
     /// A write to a file or pipe handle.
     fn io_write(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
-        match self.handle_target(req.handle) {
+        // As io_read: a file resolved at submit stays that file.
+        let kind = if req.file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(req.handle) };
+        match kind {
             None => Err(ERROR_INVALID_HANDLE),
             Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
             Some(super::doscalls::HandleTarget::Pipe) => {
@@ -361,15 +377,14 @@ impl super::Loader {
                 write_steps(file.as_raw_fd(), &req.data, cancelled)
             }
             Some(super::doscalls::HandleTarget::File) => {
-                let target = self.shared.drive_mgr.lock_or_recover().io_target(req.handle).map_err(|e| e.0)?;
+                let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
                     return write_steps(file.as_raw_fd(), &req.data, cancelled);
                 }
                 if req.offset != WRPIO_POSITION {
-                    let file = self.shared.drive_mgr.lock_or_recover().clone_host_file(req.handle)
-                        .ok_or(ERROR_NOT_SUPPORTED)?;
-                    if !super::vfs_hostdir::range_free_of_others_locks_at(&file, req.offset as u64, req.data.len(), true) {
+                    let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
+                    if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.data.len(), true) {
                         return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
                     }
                     file.write_all_at(&req.data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
@@ -617,6 +632,38 @@ mod tests {
             let at = COMPS + i * WRPIOCOMPLETION_SIZE;
             (l.guest_read::<u32>(at).unwrap(), l.guest_read::<u32>(at + 4).unwrap(), l.guest_read::<u32>(at + 8).unwrap())
         }).collect()
+    }
+
+    /// ADR-0193 rule 1 (round three): a request on a file handle is
+    /// resolved when submitted, so its handle number is given to no other
+    /// file until the request is done, and a request whose file was closed
+    /// fails rather than reading another.
+    #[test]
+    fn a_request_never_reads_another_file_than_its_own() {
+        let l = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.TXT"), b"first").unwrap();
+        std::fs::write(dir.path().join("B.TXT"), b"second").unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let open = |name: &str| {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.open_file(name, crate::loader::vfs::OpenMode::ReadOnly, crate::loader::vfs::SharingMode::DenyNone,
+                         crate::loader::vfs::OpenFlags::from_raw(0x01), crate::loader::vfs::FileAttribute::NORMAL).unwrap().0
+        };
+        let h = open("C:\\A.TXT");
+        put_request(&l, 0, [WRPIO_READ, h, BUF, 16, WRPIO_POSITION as u32, 1]);
+        let req = l.read_request(REQS).expect("a request");
+        assert_eq!(l.dos_close(h), NO_ERROR);
+        // The target held since submit keeps the number reserved (ADR-0168):
+        // the other file gets another, and the request reads its own file.
+        let again = open("C:\\B.TXT");
+        assert_ne!(again, h, "the number stays reserved while the request holds it");
+        // Its file closed, the request fails: it never reads the other one
+        // (the backend's own handle ids are never given again).
+        assert_eq!(l.io_read(&req, &|| false), Err(ERROR_INVALID_HANDLE), "not the other file");
+        drop(req);
+        assert_eq!(open("C:\\A.TXT"), h, "free again once the request let it go");
     }
 
     /// An anonymous pipe written and read through one queue: the read
