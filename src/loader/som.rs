@@ -1432,9 +1432,15 @@ impl Loader {
     }
 
     /// The class of object `obj` (from its method table).
+    /// The class of `obj`: only for a live object (an instance the kernel
+    /// made, or a class), whatever freed memory still holds (ADR-0191 rule
+    /// 7, on every path that asks: dispatch, resolution by name, class
+    /// tests, the root methods, the init walk).
     fn som_class_of(&self, obj: u32) -> Option<u32> {
         let mtab = self.som_word(obj)?;
-        self.shared.som.lock_or_recover().mtabs.get(&mtab).copied()
+        let rt = self.shared.som.lock_or_recover();
+        if !rt.instances.contains(&obj) && !rt.classes.contains_key(&obj) { return None; }
+        rt.mtabs.get(&mtab).copied()
     }
 
     /// The procedure of method `token` for object `obj`.
@@ -1871,6 +1877,12 @@ impl Loader {
         let mut blocks = Vec::new();
         {
             let mut rt = self.shared.som.lock_or_recover();
+            // Their instances are dead (ADR-0191 rule 7): a method table
+            // allocated later at the same address must not bring them back.
+            let gone: std::collections::HashSet<u32> = classes.iter().filter_map(|c| rt.classes.get(c).map(|k| k.mtab)).collect();
+            let dead: Vec<u32> = rt.instances.iter().copied()
+                .filter(|&o| !classes.contains(&o) && self.som_word(o).is_some_and(|m| gone.contains(&m))).collect();
+            for o in dead { rt.instances.remove(&o); }
             for &c in classes {
                 rt.modules.remove(&c);
                 blocks.extend(rt.init_tables.remove(&c).map(|t| t.0));
@@ -3669,6 +3681,9 @@ mod tests {
         // Its memory may still hold its method table: no dispatch on it
         // (ADR-0191 rule 7).
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[obj, tok])), thunk(SOM_METHOD_ERROR), "freed: no method");
+        // Nor on any other path that asks for its class (the second
+        // soundness round): dispatch, resolution by name, class tests.
+        assert_eq!(l.som_object_class(obj), None, "a freed object has no class");
         assert!(l.shared.som.lock_or_recover().freeing.is_empty());
         // A ready class takes no more methods; the manager finds it.
         assert_eq!(ok(call(&l, 3311, &[cls, id, 0, 0x0060_2000, 0, 0])), 0);
@@ -4280,6 +4295,10 @@ mod tests {
         assert!(!rt.classes.contains_key(&a) && !rt.classes.contains_key(&b2), "the group's class objects are freed");
         drop(rt);
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[obj, work])), thunk(SOM_METHOD_ERROR), "its code is gone");
+        // Its instance is dead (ADR-0191 rule 7): a method table made later
+        // at the same address does not bring it back.
+        assert!(!l.shared.som.lock_or_recover().instances.contains(&obj), "the unloaded class's object is no object");
+        assert_eq!(l.som_object_class(obj), None);
         // Its method's token is given to the next new method (ADR-0191:
         // loading and unloading class files does not use tokens up).
         assert!(l.shared.som.lock_or_recover().free_tokens.contains(&work));
