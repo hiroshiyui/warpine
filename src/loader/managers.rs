@@ -58,6 +58,32 @@ impl MemoryManager {
         }
     }
 
+    /// The allocator's invariants (ADR-0193 rule 8): allocated and free
+    /// blocks within the region and below `next_free`, none overlapping
+    /// How many entries `check_invariants` walks.
+    pub fn table_size(&self) -> usize { self.allocated.len() + self.free_list.len() }
+
+    /// another, and every Warpine-owned mark on an allocated block.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let mut spans: Vec<(u32, u32, &str)> = self.allocated.iter().map(|b| (b.addr, b._size, "allocated"))
+            .chain(self.free_list.iter().map(|b| (b.addr, b._size, "free"))).collect();
+        spans.sort_unstable();
+        for w in spans.windows(2) {
+            let (a, an, ak) = w[0];
+            let (b, _, bk) = w[1];
+            if a.checked_add(an).is_none_or(|end| end > b) {
+                return Err(format!("{ak} block {a:#x} (+{an:#x}) overlaps {bk} block {b:#x}"));
+            }
+        }
+        if let Some(&(a, n, k)) = spans.iter().find(|&&(a, n, _)| a.checked_add(n).is_none_or(|e| e > self.next_free.max(self.high_water))) {
+            return Err(format!("{k} block {a:#x} (+{n:#x}) past the allocator's end"));
+        }
+        if let Some(o) = self.warpine_owned.iter().find(|&&o| self.block_size(o).is_none()) {
+            return Err(format!("Warpine-owned mark {o:#x} on no allocated block"));
+        }
+        Ok(())
+    }
+
     /// Mark the block at `addr` as Warpine's own: `DosFreeMem` refuses it
     /// (ADR-0193 rule 3). Unmarked when it is freed.
     pub fn keep_from_program(&mut self, addr: u32) {
@@ -770,6 +796,27 @@ impl DllManager {
 mod tests {
     /// Code review 2026-12-06: a size of 0 gets no block, which would share
     /// its address with the next.
+    /// ADR-0193 rule 8: seeded random allocations, frees and Warpine-owned
+    /// marks keep the allocator's invariants after every step.
+    #[test]
+    fn random_allocations_keep_the_allocators_invariants() {
+        let mut mm = MemoryManager::new(0x10_0000, 0x40_0000);
+        let mut live: Vec<u32> = Vec::new();
+        let mut x = 0x2545_F491u32;
+        for step in 0..5000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            match x % 5 {
+                0 | 1 => if let Some(a) = mm.alloc(1 + (x >> 8) % 0x6000) { live.push(a) },
+                2 => if !live.is_empty() { let a = live.swap_remove((x >> 8) as usize % live.len()); assert!(mm.free(a)) },
+                3 => if let Some(&a) = live.get((x >> 8) as usize % live.len().max(1)) { mm.keep_from_program(a) },
+                _ => if let Some(a) = mm.alloc_tile_aligned(0x1_0000) { live.push(a) },
+            }
+            if let Err(e) = mm.check_invariants() { panic!("step {step}: {e}"); }
+        }
+    }
+
     #[test]
     fn a_zero_size_gets_no_block() {
         let mut m = super::MemoryManager::new(0x0200_0000, 0x0300_0000);

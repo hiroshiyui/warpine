@@ -98,6 +98,12 @@ const MAX_MENU_TEMPLATE: u32 = 64 * 1024;
 /// WinCreateDlg (922), WinDlgBox (923), WinLoadDlg (924), WinMessageBox2
 /// (1015).
 const WINDOW_MAKING_CALLS: [u32; 9] = [778, 789, 907, 908, 909, 922, 923, 924, 1015];
+/// Tables up to this many entries are checked after every call
+/// (`check_kernel_invariants`); larger ones less often.
+const KERNEL_CHECK_FULL: usize = 256;
+/// Calls checked so far, for spacing the checks of large tables.
+static KERNEL_CHECK_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
@@ -112,6 +118,30 @@ impl super::Loader {
 
     /// In debug builds, the window manager's invariants after a call
     /// (ADR-0191 rule 5): a broken one panics, naming the call.
+    /// The kernel's tables' invariants (ADR-0193 rule 8), checked after
+    /// each DOSCALLS call in debug builds: a call that leaves one broken
+    /// panics there, naming itself. Each manager's lock is taken alone.
+    pub(crate) fn check_kernel_invariants(&self, ordinal: u32) {
+        if !cfg!(debug_assertions) { return; }
+        // One table at a time: guards made inside one expression would all
+        // live to its end, holding `sem_mgr` (40) while `queue_mgr` (30) is
+        // taken.
+        // A walk of every table after every call is quadratic in a program
+        // filling a table (65,536 semaphores, `semquery_test`): past
+        // `KERNEL_CHECK_FULL` entries a table is walked every
+        // size / `KERNEL_CHECK_FULL` calls, so checking costs about the
+        // same per call at any size.
+        let calls = KERNEL_CHECK_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let due = |size: usize| calls.is_multiple_of((size / KERNEL_CHECK_FULL).max(1) as u64);
+        let check = |size: usize, run: &dyn Fn() -> Result<(), String>| if due(size) { run() } else { Ok(()) };
+        let memory = { let m = self.shared.mem_mgr.lock_or_recover(); check(m.table_size(), &|| m.check_invariants()) };
+        let queues = { let q = self.shared.queue_mgr.lock_or_recover(); check(q.table_size(), &|| q.check_invariants()) };
+        let semaphores = { let s = self.shared.sem_mgr.lock_or_recover(); check(s.table_size(), &|| s.check_invariants()) };
+        for (what, r) in [("memory", memory), ("queues", queues), ("semaphores", semaphores)] {
+            if let Err(e) = r { panic!("DOSCALLS.{ordinal} left the {what} table inconsistent: {e}"); }
+        }
+    }
+
     pub(crate) fn check_window_invariants(&self, module: &str, ordinal: u32) {
         if cfg!(debug_assertions) && let Err(e) = self.shared.window_mgr.lock_or_recover().check_invariants() {
             panic!("{module}.{ordinal} left the window manager inconsistent: {e}");

@@ -470,6 +470,40 @@ impl SemaphoreManager {
         Ok(h)
     }
 
+    /// How many entries `check_invariants` walks.
+    pub fn table_size(&self) -> usize { self.sems.len() }
+
+    /// The semaphore table's invariants (ADR-0193 rule 8): an owned mutex
+    /// has requests and an unowned one none (a dead owner's keeps its vCPU
+    /// with none, until the next request), a muxwait list's records name
+    /// semaphores of the table (shared ones are the session's), every
+    /// entry has a use.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        for (&h, e) in &self.sems {
+            if e.opens == 0 { return Err(format!("semaphore {h:#x} has no use left")); }
+            match &e.object {
+                SemObject::Mutex(m) => {
+                    let m = m.0.lock_or_recover();
+                    let died = m.died_tid.is_some();
+                    if died && (m.owner_vcpu.is_none() || m.request_count != 0) {
+                        return Err(format!("mutex {h:#x}: owner died, yet owner {:?} with {} requests", m.owner_vcpu, m.request_count));
+                    }
+                    if !died && m.owner_vcpu.is_some() != (m.request_count > 0) {
+                        return Err(format!("mutex {h:#x}: owner {:?} with {} requests", m.owner_vcpu, m.request_count));
+                    }
+                }
+                SemObject::MuxWait(x) => {
+                    let x = x.lock_or_recover();
+                    if let Some(r) = x.records.iter().find(|r| !shared_sem::is_shared(r.hsem) && !self.sems.contains_key(&r.hsem)) {
+                        return Err(format!("muxwait {h:#x}: record {:#x} names no semaphore", r.hsem));
+                    }
+                }
+                SemObject::Event(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// `DosClose*Sem`: one use less; the last one deletes the semaphore.
     /// `ERROR_SEM_BUSY` while another thread is blocked on it.
     pub fn close(&mut self, kind: SemKind, h: u32) -> u32 {
@@ -822,6 +856,22 @@ impl QueueManager {
         Ok(self.create(name, attr))
     }
 
+    /// The queue table's invariants (ADR-0193 rule 8): no handle names both
+    /// a queue of this process and another's, and no queue holds more than
+    /// How many entries `check_invariants` walks.
+    pub fn table_size(&self) -> usize { self.queues.len() + self.remote.len() }
+
+    /// MAX_QUEUE_ITEMS elements.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if let Some(h) = self.queues.keys().find(|h| self.remote.contains_key(h)) {
+            return Err(format!("queue handle {h:#x} names a queue of this process and another's"));
+        }
+        if let Some((h, _)) = self.queues.iter().find(|(_, q)| q.lock_or_recover().items.len() > MAX_QUEUE_ITEMS) {
+            return Err(format!("queue {h:#x} holds more than {MAX_QUEUE_ITEMS} elements"));
+        }
+        Ok(())
+    }
+
     /// A queue handle not in use, counted up and wrapping (ADR-0193 rule
     /// 2: an unchecked count ended the process at its end).
     fn next_queue_handle(&mut self) -> u32 {
@@ -975,6 +1025,19 @@ mod tests {
         assert!(!bumped(&sm), "no mutex owned");
         assert_eq!(sm.close(SemKind::MuxWait, mux), NO_ERROR);
         assert!(bumped(&sm), "deleted");
+    }
+
+    /// K6: the table check takes a dead owner's mutex (its vCPU kept, no
+    /// requests) as sound, and a broken one as not.
+    #[test]
+    fn invariants_take_a_dead_owners_mutex() {
+        let mut sm = SemaphoreManager::new();
+        let h = sm.create_mutex(None, 0, Some(2)).unwrap();
+        assert_eq!(sm.check_invariants(), Ok(()));
+        assert!(sm.get_mutex(h).unwrap().0.lock_or_recover().owner_ended(2, 2));
+        assert_eq!(sm.check_invariants(), Ok(()), "owner died");
+        sm.get_mutex(h).unwrap().0.lock_or_recover().request_count = 1;
+        assert!(sm.check_invariants().is_err(), "a dead owner holds no requests");
     }
 
     #[test]
