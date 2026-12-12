@@ -741,8 +741,21 @@ impl SharedSems {
     /// for at most `SEGMENT_LOCK_BOUND`, `ERROR_SEM_BUSY` when another
     /// process held it all that time (ADR-0193 addendum, round three).
     pub fn with_lock_bounded<R>(&self, f: impl FnOnce(&mut Locked) -> R) -> Result<R, u32> {
-        let _g = self.exclusive.lock_or_recover();
-        if !self.ofd_lock_within(libc::F_WRLCK as libc::c_short, Some(SEGMENT_LOCK_BOUND)) {
+        // The in-process lock within the same bound: a thread ending holds
+        // it across an unbounded wait (`with_lock`), and each bounded caller
+        // across its own (round three's review).
+        let started = std::time::Instant::now();
+        let _g = loop {
+            match self.exclusive.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) if started.elapsed() < SEGMENT_LOCK_BOUND =>
+                    std::thread::sleep(SEGMENT_LOCK_STEP),
+                Err(std::sync::TryLockError::WouldBlock) => return Err(ERROR_SEM_BUSY),
+            }
+        };
+        let left = SEGMENT_LOCK_BOUND.saturating_sub(started.elapsed());
+        if !self.ofd_lock_within(libc::F_WRLCK as libc::c_short, Some(left)) {
             warn!("shared semaphores: the segment stayed locked by another process; the call gives up");
             return Err(ERROR_SEM_BUSY);
         }
@@ -833,7 +846,9 @@ impl SharedSems {
 
     /// Whether a semaphore of any kind has the name.
     pub fn name_exists(&self, name: &str) -> bool {
-        self.with_lock_bounded(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some())).unwrap_or(false)
+        // A segment too busy to look counts as the name taken: a new name is
+        // refused rather than given twice (round three's review).
+        self.with_lock_bounded(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some())).unwrap_or(true)
     }
 
     /// `DosOpen*Sem`: by `name` (canonical), else by handle `h`.
@@ -899,7 +914,19 @@ impl SharedSems {
     }
 
     pub fn kind_of(&self, h: u32) -> Option<SemKind> {
-        ALL_KINDS.into_iter().find(|&k| self.with_mine(h, k, |_| ()).is_ok())
+        self.mine_any(h).map(|s| s.kind())
+    }
+
+    /// The semaphore `h` of any kind this process holds open, every kind
+    /// looked at under one bounded lock (one wait for a busy segment, not
+    /// one per kind; round three's review).
+    fn mine_any(&self, h: u32) -> Option<Slot> {
+        self.with_lock_bounded(|l| ALL_KINDS.into_iter().find_map(|k| {
+            let (_, mut s) = l.by_handle(h, k)?;
+            if s.opens_of(self.me.os2pid) == 0 { return None; }
+            s.sweep(&*self.alive);
+            Some(s)
+        })).ok().flatten()
     }
 
     pub fn post(&self, h: u32) -> u32 {
@@ -1010,7 +1037,7 @@ impl SharedSems {
 
     /// The flags and name of `h` (any kind this process has open).
     pub fn attr(&self, h: u32) -> Option<u32> {
-        ALL_KINDS.into_iter().find_map(|k| self.with_mine(h, k, |s| s.attr).ok())
+        self.mine_any(h).map(|s| s.attr)
     }
 
     /// Thread `tid` of this process ended: its mutexes are owner-died, and
@@ -1305,8 +1332,6 @@ mod tests {
 
     fn proc(os2pid: u32, pid: u32) -> Proc { Proc { os2pid, host: Identity { pid, start: 7 } } }
 
-    /// Two processes (1, host 100; 2, host 200) on one segment; host 300 is
-    /// dead.
     /// ADR-0193 rule 5 (round three): a program's call gives up with
     /// ERROR_SEM_BUSY when another process keeps the segment locked past
     /// the bound, and goes through once it lets go.
@@ -1321,6 +1346,8 @@ mod tests {
         assert!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok(), "free again");
     }
 
+    /// Two processes (1, host 100; 2, host 200) on one segment; host 300 is
+    /// dead.
     fn pair() -> (SharedSems, SharedSems) {
         let alive = |who: Identity| who.pid != 300;
         let a = SharedSems::create(proc(1, 100)).unwrap().with_alive(alive);

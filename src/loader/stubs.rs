@@ -278,7 +278,9 @@ impl super::Loader {
         // A list with no room for one code page (CP Reference:
         // ERROR_CPLIST_TOO_SMALL); its size is still told.
         if cb < 4 {
-            if pcb != 0 && self.guest_write::<u32>(pcb, 0).is_none() { return ERROR_INVALID_PARAMETER; }
+            // The size it needs, so a program may ask it first (round
+            // three's review).
+            if pcb != 0 && self.guest_write::<u32>(pcb, 4).is_none() { return ERROR_INVALID_PARAMETER; }
             return ERROR_CPLIST_TOO_SMALL;
         }
         if p_cp_list == 0 || self.guest_write::<u32>(p_cp_list, cp).is_none() {

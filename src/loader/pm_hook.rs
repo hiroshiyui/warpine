@@ -561,7 +561,8 @@ impl Loader {
         // do, a defined end (ADR-0191 rule 3, round three).
         if let Some(hwnd) = chain.then.acting_window()
             && !self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
-            return ChainEnd::Return(0);
+            // A sort asked to keep its answer keeps it (as its helper did).
+            return ChainEnd::Return(match chain.then { ChainThen::ContainerSort { keep: true, ret, .. } => ret, _ => 0 });
         }
         match chain.then {
             ChainThen::Return(v) => ChainEnd::Return(v),

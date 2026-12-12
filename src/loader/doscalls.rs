@@ -3153,17 +3153,22 @@ mod tests {
             }
             let Some((args, zero)) = found else { continue };
             judged += 1;
+            // Past guest memory, and Warpine's protected memory (round
+            // three's review: a check that ignores protection passed the
+            // first alone).
             for (i, t) in types.iter().enumerate() {
                 if !OUT_TYPES.contains(&t.as_str()) { continue; }
-                let mut bad = args;
-                bad[i] = BAD;
-                match run(entry, bad, zero.clone()) {
-                    Some((rc, moved)) if (rc == 0 || moved) && !EXEMPT.iter().any(|&(n, _)| n == entry.name) => {
-                        broken.push(format!("{} (output {i}, {t}): rc {rc}{}", entry.name,
-                                            if moved { ", tables changed" } else { "" }));
+                for bad_at in [BAD, super::super::constants::GDT_BASE] {
+                    let mut bad = args;
+                    bad[i] = bad_at;
+                    match run(entry, bad, zero.clone()) {
+                        Some((rc, moved)) if (rc == 0 || moved) && !EXEMPT.iter().any(|&(n, _)| n == entry.name) => {
+                            broken.push(format!("{} (output {i}, {t}, at {bad_at:#x}): rc {rc}{}", entry.name,
+                                                if moved { ", tables changed" } else { "" }));
+                        }
+                        None => unjudged.push(entry.name),
+                        _ => {}
                     }
-                    None => unjudged.push(entry.name),
-                    _ => {}
                 }
             }
         }

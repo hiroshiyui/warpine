@@ -1838,9 +1838,6 @@ mod tests {
     const ID_LIST: u32 = 105;
     const ID_MLE: u32 = 106;
 
-    /// Fields are bordered as OS/2 Warp 3 draws them (ADR-0149 addendum):
-    /// a one-pel dark-grey ring and, outside it at the bottom and right, a
-    /// white line; no darker inner ring.
     /// ADR-0191 rule 2 (round three): the focus is not given to a window
     /// that went after the caller's check; the error is recorded.
     #[test]
@@ -1851,6 +1848,9 @@ mod tests {
         assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd, 0, "no focus given");
     }
 
+    /// Fields are bordered as OS/2 Warp 3 draws them (ADR-0149 addendum):
+    /// a one-pel dark-grey ring and, outside it at the bottom and right, a
+    /// white line; no darker inner ring.
     #[test]
     fn fields_have_warp_3_borders() {
         let fx = fixture();

@@ -342,6 +342,10 @@ impl super::Loader {
                     return Ok(data);
                 }
                 if req.offset != WRPIO_POSITION {
+                    // Its host file is a copy of the descriptor, which a
+                    // close leaves working: the backend's handle is asked
+                    // first (round three's review).
+                    if target.seek(0, super::vfs::SeekMode::Current).is_err() { return Err(ERROR_INVALID_HANDLE); }
                     let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
                     // As DosRead: another handle's lock there refuses it.
                     if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.len, false) {
@@ -383,6 +387,7 @@ impl super::Loader {
                     return write_steps(file.as_raw_fd(), &req.data, cancelled);
                 }
                 if req.offset != WRPIO_POSITION {
+                    if target.seek(0, super::vfs::SeekMode::Current).is_err() { return Err(ERROR_INVALID_HANDLE); }
                     let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
                     if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.data.len(), true) {
                         return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
@@ -662,6 +667,13 @@ mod tests {
         // Its file closed, the request fails: it never reads the other one
         // (the backend's own handle ids are never given again).
         assert_eq!(l.io_read(&req, &|| false), Err(ERROR_INVALID_HANDLE), "not the other file");
+        // A positioned read keeps a copy of the descriptor: it fails too.
+        let h2 = open("C:\\A.TXT");
+        put_request(&l, 0, [WRPIO_READ, h2, BUF, 4, 0, 2]);
+        let at = l.read_request(REQS).expect("a positioned request");
+        assert_eq!(l.dos_close(h2), NO_ERROR);
+        assert_eq!(l.io_read(&at, &|| false), Err(ERROR_INVALID_HANDLE), "not after its close");
+        drop(at);
         drop(req);
         assert_eq!(open("C:\\A.TXT"), h, "free again once the request let it go");
     }
