@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **The window manager's invariants are checked after more of PM** (ADR-0191 rule 5): debug builds now check them after PMDRAG, HELPMGR, PMWP, PMCTLS and PMSHAPI calls and when a call chain ends, as after PMWIN and PMGPI calls, and a seeded two-thread test drives shared windows (painting, timers, destruction) checking them after every step. The chain-end check found a dialog test giving a message queue as a dialog's owner window.
 - **More locks have their order checked** (ADR-0193 rule 5): `handle_mgr`, `profiles`, `drive_mgr`, `queue_mgr` and `sem_mgr` join `pointers` and `window_mgr` as ordered locks; debug builds panic, naming both, when one is taken while a lock of the same or a later level is held (the documented order: handles, profiles, drives, queues, semaphores, pointers, windows). The unit and integration suites run clean under them.
 
 ### Fixed

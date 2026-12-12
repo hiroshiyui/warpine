@@ -56,7 +56,15 @@ impl super::Loader {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
             }
-            (entry.handler)(self, vcpu, vcpu_id, args)
+            let r = (entry.handler)(self, vcpu, vcpu_id, args);
+            // The other PM modules' calls change the window manager too:
+            // its invariants are checked after them as after PMWIN's and
+            // PMGPI's (ADR-0191 addendum, rule 5; debug builds).
+            if cfg!(debug_assertions)
+                && matches!(api_trace::module_for_ordinal(ordinal), "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") {
+                self.check_window_invariants(api_trace::module_for_ordinal(ordinal), ordinal);
+            }
+            r
         } else {
             // Registry covers DOSCALLS, QUECALLS, NLS, and MDM.
             // Remaining subsystems use their own sub-dispatchers.

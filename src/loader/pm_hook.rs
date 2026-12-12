@@ -523,6 +523,14 @@ impl Loader {
     /// The calls of `chain` are made: undo what [`Self::start_chain`] noted
     /// and say how the API ends.
     pub(crate) fn finish_chain(&self, chain: &CallChain) -> ChainEnd {
+        let end = self.finish_chain_inner(chain);
+        // A chain's end changes the window manager as a call does (ADR-0191
+        // addendum, rule 5; debug builds).
+        self.check_window_invariants("a call chain's end", 0);
+        end
+    }
+
+    fn finish_chain_inner(&self, chain: &CallChain) -> ChainEnd {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if chain.hooks { wm.hooks.leave_hook(chain.tid); }

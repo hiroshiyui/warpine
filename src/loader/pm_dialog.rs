@@ -1884,13 +1884,12 @@ pub(super) mod tests {
     #[test]
     fn application_controls_take_tab_and_mnemonics() {
         let loader = Loader::new_mock();
-        let hmq = {
+        {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.create_mq(437);
             wm.tid_to_hmq.insert(0, hmq);
             wm.register_class("Dial".into(), 0x7000, 0);
-            hmq
-        };
+        }
         let t = DlgTemplate {
             dialog: item("WC_FRAME", "Mine", (10, 10, 200, 120), 100, FS_DLGBORDER),
             frame_flags: FCF_TITLEBAR | FCF_DLGBORDER,
@@ -1902,7 +1901,7 @@ pub(super) mod tests {
                 item("WC_BUTTON", "~OK", (4, 4, 40, 14), DID_OK as u16, WS_TABSTOP | BS_DEFAULT),
             ],
         };
-        let (dlg, _, _) = loader.create_dialog(0, HWND_DESKTOP, hmq, 0, Some(t));
+        let (dlg, _, _) = loader.create_dialog(0, HWND_DESKTOP, 0, 0, Some(t));
         let h = |id: u32| loader.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, id).unwrap();
         let (entry, d1, d2, ok) = (h(20), h(21), h(22), h(DID_OK));
         assert_eq!(loader.shared.window_mgr.lock_or_recover().tab_stops(dlg), vec![entry, d1, d2, ok]);

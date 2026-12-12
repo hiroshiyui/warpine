@@ -2733,6 +2733,59 @@ mod tests {
 
     /// WinFillRect on a memory presentation space fills the bitmap selected
     /// into it (it used to look for the PS's window and draw nothing).
+    /// ADR-0191 addendum (rule 5 enforced): two threads drive the same
+    /// windows from a seeded sequence (painted, timers started and stopped,
+    /// destroyed under each other) and the window manager's invariants hold
+    /// after every step (`handle_pmwin_call` checks them too).
+    #[test]
+    fn two_threads_on_shared_windows_keep_the_invariants() {
+        const WIN_BEGIN_PAINT: u32 = 703;
+        const WIN_END_PAINT: u32 = 738;
+        const WIN_START_TIMER: u32 = 884;
+        const WIN_STOP_TIMER: u32 = 885;
+        let loader = Loader::new_mock();
+        let pool: Vec<u32> = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            (0..8).map(|_| wm.create_window("WC_BUTTON".into(), super::super::constants::HWND_DESKTOP, 0)).collect()
+        };
+        std::thread::scope(|s| {
+            for t in 0..2u32 {
+                let (loader, pool) = (&loader, &pool);
+                s.spawn(move || {
+                    let (tid, esp, prcl) = (1 + t, 0x1000 + t * 0x400, 0x3000 + t * 0x100);
+                    let call = |ordinal: u32, args: &[u32]| {
+                        let mut v = MockVcpu::new();
+                        v.regs.rsp = esp as u64;
+                        for (i, &a) in args.iter().enumerate() { loader.guest_write::<u32>(esp + 4 + i as u32 * 4, a).unwrap(); }
+                        loader.handle_pmwin_call(&mut v, tid, ordinal)
+                    };
+                    let mut x = 0x9E37_79B9u32.wrapping_mul(t + 1);
+                    for _ in 0..300 {
+                        x ^= x << 13;
+                        x ^= x >> 17;
+                        x ^= x << 5;
+                        let h = pool[x as usize % pool.len()];
+                        match (x >> 8) % 4 {
+                            0 => if let ApiResult::Normal(hps) = call(WIN_BEGIN_PAINT, &[h, 0, prcl]) && hps != 0 {
+                                call(WIN_END_PAINT, &[hps]);
+                            },
+                            1 => { call(WIN_START_TIMER, &[0, h, 1 + (x >> 16) % 3, 1000]); }
+                            2 => { call(WIN_STOP_TIMER, &[0, h, 1 + (x >> 16) % 3]); }
+                            _ => { loader.shared.window_mgr.lock_or_recover().destroy_window(h); }
+                        }
+                        if let Err(e) = loader.shared.window_mgr.lock_or_recover().check_invariants() {
+                            panic!("thread {tid}: {e}");
+                        }
+                    }
+                });
+            }
+        });
+        // The timers left go with their windows.
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        for &h in &pool { wm.destroy_window(h); }
+        assert!(wm.timers.is_empty(), "no timer outlives its window");
+    }
+
     #[test]
     fn test_win_fill_rect_fills_the_bitmap_of_a_memory_ps() {
         use crate::gui::surface::Surface;
