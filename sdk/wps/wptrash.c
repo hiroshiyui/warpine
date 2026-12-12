@@ -58,10 +58,20 @@ static WPTrashBin *the_bin;
 
 void wrp_wps_trash_forget( WPObject *obj )
 {
-    /* the_bin is set and cleared by other threads too (ADR-0191 rule 8). */
+    WPObject *bin = 0;
+    /* the_bin is set and cleared by other threads too (ADR-0191 rule 8):
+     * read and locked in the critical section, its method called after
+     * (a subclass's override may wait on another thread, which the
+     * critical section would hold; code review 2026-12-12). */
     DosEnterCritSec();
-    if( the_bin && obj && obj != (WPObject *)the_bin ) _wpDeleteFromContent( (WPFolder *)the_bin, obj );
+    if( the_bin && obj && obj != (WPObject *)the_bin ) {
+        bin = (WPObject *)the_bin;
+        wrp_wps_lock_live_locked( bin );
+    }
     DosExitCritSec();
+    if( !bin ) return;
+    _wpDeleteFromContent( (WPFolder *)bin, obj );
+    _wpUnlockObject( bin );
 }
 
 /* Whether a stored origin "X:\..." is a path on drive `d`, with no "."

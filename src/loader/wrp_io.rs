@@ -480,10 +480,14 @@ impl super::Loader {
 /// Record `job`'s completion in its queue (dropped once the queue is
 /// closed) and post the queue's event semaphore.
 ///
-/// The post happens before the queue's lock is released: a program that
-/// takes the completion (`WrpIoWait`) has its post counted by then (CI
-/// 2026-12-12: `wrp_aio_test` took a second completion before its post
-/// and counted one). Nothing takes a queue's lock under `sem_mgr`.
+/// A private semaphore's post happens before the queue's lock is
+/// released: a program that takes the completion (`WrpIoWait`) has its
+/// post counted by then (CI 2026-12-12: `wrp_aio_test` took a second
+/// completion before its post and counted one). Nothing takes a queue's
+/// lock under `sem_mgr`. A shared semaphore's post waits for the session's
+/// semaphore segment lock, held by other processes, so it comes after the
+/// queue's lock is let go (code review 2026-12-12): its count may trail a
+/// completion just taken (unverified).
 fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
     let q = &job.queue;
     if !job.req.data.is_empty() {
@@ -495,10 +499,13 @@ fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
         st.in_flight = st.in_flight.saturating_sub(1);
         if q.closed.load(Ordering::Relaxed) { return; }
         st.done.push_back(Completion { tag: job.req.tag, result, count });
-        if q.hev != 0 {
+        if q.hev != 0 && !super::shared_sem::is_shared(q.hev) {
             // ERROR_ALREADY_POSTED is fine; a closed semaphore is the program's.
             let _ = shared.sem_mgr.lock_or_recover().post_event(q.hev);
         }
+    }
+    if q.hev != 0 && super::shared_sem::is_shared(q.hev) {
+        let _ = shared.sem_mgr.lock_or_recover().post_event(q.hev);
     }
     q.cond.notify_all();
 }

@@ -185,6 +185,10 @@ static ULONG associated_programs( WPDataFile *somSelf, WPObject **out )
  * looked up again by its place (code review 2026-12-12). */
 static HOBJECT openas_handles[WPMENUID_OPENAS_MAX];
 static ULONG   openas_count;
+/* The serial of the data file it was built for: a choice from another
+ * file's menu, built since on another thread, starts nothing rather than
+ * that file's program (code review 2026-12-12). */
+static ULONG   openas_owner;
 
 /* The Open as submenu after Open: the associated programs by title. */
 SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
@@ -195,16 +199,30 @@ SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMen
     MENUITEM  mi;
     if( !WPDataFile_parent_WPFileSystem_wpModifyPopupMenu( somSelf, hwndMenu, hwndCnr, iPosition ) ) return( FALSE );
     if( !( n = associated_programs( somSelf, progs ) ) || !( sub = WinCreateMenu( hwndMenu, NULL ) ) ) return( TRUE );
-    DosEnterCritSec();
-    for( i = 0; i < n; i++ ) openas_handles[i] = _wpQueryHandle( progs[i] );
-    openas_count = n;
-    DosExitCritSec();
-    for( i = 0; i < n; i++ ) {
-        memset( &mi, 0, sizeof( mi ) );
-        mi.iPosition = MIT_END;
-        mi.afStyle = MIS_TEXT;
-        mi.id = (USHORT)( WPMENUID_OPENAS_FIRST + i );
-        WinSendMsg( sub, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( _wpQueryTitle( progs[i] ) ) );
+    /* Each program locked while it is asked for its handle and title (they
+     * come unlocked: another thread may free one meanwhile); one already
+     * gone is left out. */
+    {
+        WPObject *live[WPMENUID_OPENAS_MAX];
+        HOBJECT   handles[WPMENUID_OPENAS_MAX];
+        ULONG     k = 0, owner = wrp_wps_serial( somSelf );
+        for( i = 0; i < n; i++ ) if( wrp_wps_lock_if_awake( progs[i] ) ) live[k++] = progs[i];
+        n = k;
+        /* No method in the critical section: the handles are asked first. */
+        for( i = 0; i < n; i++ ) handles[i] = _wpQueryHandle( live[i] );
+        DosEnterCritSec();
+        for( i = 0; i < n; i++ ) openas_handles[i] = handles[i];
+        openas_count = n;
+        openas_owner = owner;
+        DosExitCritSec();
+        for( i = 0; i < n; i++ ) {
+            memset( &mi, 0, sizeof( mi ) );
+            mi.iPosition = MIT_END;
+            mi.afStyle = MIS_TEXT;
+            mi.id = (USHORT)( WPMENUID_OPENAS_FIRST + i );
+            WinSendMsg( sub, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( _wpQueryTitle( live[i] ) ) );
+            _wpUnlockObject( live[i] );
+        }
     }
     memset( &mi, 0, sizeof( mi ) );
     mi.iPosition = (SHORT)SHORT1FROMMR( WinSendMsg( hwndMenu, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( WPMENUID_OPEN, FALSE ), 0 ) ) + 1;
@@ -224,9 +242,13 @@ SOM_Scope BOOL SOMLINK wpdf_wpMenuItemSelected( WPDataFile *somSelf, HWND hwndFr
     BOOL      ok;
     if( ulMenuId < WPMENUID_OPENAS_FIRST || ulMenuId >= WPMENUID_OPENAS_FIRST + WPMENUID_OPENAS_MAX )
         return( WPDataFile_parent_WPFileSystem_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
-    DosEnterCritSec();
-    if( ulMenuId - WPMENUID_OPENAS_FIRST < openas_count ) h = openas_handles[ulMenuId - WPMENUID_OPENAS_FIRST];
-    DosExitCritSec();
+    {
+        ULONG me = wrp_wps_serial( somSelf );
+        DosEnterCritSec();
+        if( ulMenuId - WPMENUID_OPENAS_FIRST < openas_count && openas_owner && openas_owner == me )
+            h = openas_handles[ulMenuId - WPMENUID_OPENAS_FIRST];
+        DosExitCritSec();
+    }
     /* The program the item was made for, locked while it starts. */
     if( !h || !( prog = _wpclsQueryObject( _WPObject, h ) ) ) return( FALSE );
     ok = _wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) && wrp_wps_start_with_file( prog, file ) != NULLHANDLE;

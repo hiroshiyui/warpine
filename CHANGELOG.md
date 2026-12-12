@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **The code review's remaining nits of round two** (ADR-0191 rules 2 and 8, ADR-0193 rule 5; code review 2026-12-12): `WinBeginPaint` looks for its presentation space again under the lock that clips it, so a window another thread destroyed meanwhile gives `PMERR_INVALID_HWND`, not a PS that is gone; a data file's Open as choices are tied to the file whose menu made them (a menu built meanwhile for another file on another thread made a choice start that file's program), and the programs are locked while their titles are read; the Trash Bin's `wrp_wps_trash_forget` and the Open as menu call no method inside the critical section (a subclass's override that waits on another thread would hang the process); an asynchronous I/O queue's shared event semaphore is posted after the queue's lock is let go, so a process holding the session's semaphore lock no longer stalls the queue's `WrpIoWait` and `WrpIoSubmit`.
+
 ## [0.0.36] - 2026-12-12
 
 ### Changed

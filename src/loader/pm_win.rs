@@ -595,6 +595,14 @@ impl super::Loader {
                 // (pm_paint.rs); the PS is clipped to it until WinEndPaint.
                 let r = self.begin_paint_region(hwnd, prcl);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
+                // The window destroyed by another thread meanwhile takes its
+                // presentation spaces: none is handed back (ADR-0191 rule 2;
+                // code review 2026-12-12).
+                if !wm.ps_map.contains_key(&hps) {
+                    drop(wm);
+                    self.pm_error(vcpu_id, PMERR_INVALID_HWND);
+                    return ApiResult::Normal(0);
+                }
                 wm.set_paint_clip(hps, Some(r));
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = Some(std::time::Instant::now()); }
                 ApiResult::Normal(hps)
