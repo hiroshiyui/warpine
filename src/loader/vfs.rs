@@ -788,6 +788,12 @@ impl Default for DriveManager {
 }
 
 impl DriveManager {
+    /// Entries of its handle tables (files, finds, pipes, consoles): what
+    /// a call that fails must leave as it was (ADR-0193 rule 6's table test).
+    pub fn table_size(&self) -> usize {
+        self.file_handles.len() + self.find_handles.len() + self.pipe_handles.len() + self.console_handles.len()
+    }
+
     /// Create a new DriveManager with no drives mounted or configured.
     /// File handles start at 3 (0/1/2 reserved for stdin/stdout/stderr).
     /// Find handles start at 10.

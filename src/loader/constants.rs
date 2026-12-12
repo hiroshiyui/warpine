@@ -1278,6 +1278,8 @@ pub const ENUMEA_REFTYPE_PATH:        u32 = 1;
 /// Size of the OS/2 `FILESTATUS3` structure (`<bsedos.h>`).
 pub const FILESTATUS3_SIZE:           u32 = 24;
 pub const ERROR_INVALID_CODE_PAGE:    u32 = 472;
+/// `DosQueryCp`: the buffer holds no code page (Open Watcom `bseerr.h`).
+pub const ERROR_CPLIST_TOO_SMALL:     u32 = 473;
 pub const ERROR_NESTING_NOT_ALLOWED:  u32 = 215;
 /// An NLS table did not fit the caller's buffer (`<bseerr.h>`).
 pub const ERROR_NLS_TABLE_TRUNCATED:  u32 = 399;

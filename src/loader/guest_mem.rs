@@ -544,9 +544,10 @@ impl super::Loader {
     /// read-only. Checked before a call makes something (a shared block, a
     /// semaphore) whose handle it then writes there, so that nothing is
     /// made and lost (code review 2026-12-03: `guest_ptr` checked neither
-    /// protection nor write access).
+    /// protection nor write access). NULL is no place for an output: the
+    /// one check of ADR-0193 rule 6 (the former `guest_output_ok` folded in).
     pub fn guest_output_ok(&self, offset: u32, len: usize) -> bool {
-        !protected(offset, len) && self.shared.guest_mem.ptr_at(offset, len).is_some()
+        offset != 0 && !protected(offset, len) && self.shared.guest_mem.ptr_at(offset, len).is_some()
             && self.shared.guest_mem.arena_allows(offset, len, true) && self.guest_pages_writable(offset, len)
     }
 
@@ -649,14 +650,6 @@ impl super::Loader {
     pub fn guest_slice_mut(&self, offset: u32, len: usize) -> Option<GuestSlice<'_>> {
         if !self.guest_pages_writable(offset, len) { return None; }
         self.shared.guest_mem.slice_mut(offset, len)
-    }
-
-    /// Whether `len` bytes at `addr` may receive a call's output (not 0,
-    /// within guest memory, on pages the program may write): checked before
-    /// a call changes anything, so one that cannot give its result changes
-    /// nothing (ADR-0193 rule 6).
-    pub(crate) fn guest_out_ok(&self, addr: u32, len: usize) -> bool {
-        addr != 0 && self.guest_slice_mut(addr, len).is_some()
     }
 
     /// Allocate `size` bytes from the memory manager for Warpine's own use

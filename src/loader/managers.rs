@@ -334,6 +334,9 @@ impl Default for HandleManager {
 }
 
 impl HandleManager {
+    /// How many pipe handles it holds (ADR-0193 rule 6's table test).
+    pub fn table_size(&self) -> usize { self.handles.len() }
+
     pub fn new() -> Self {
         HandleManager { handles: HashMap::new() }
     }

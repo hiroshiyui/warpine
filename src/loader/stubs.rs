@@ -274,11 +274,18 @@ impl super::Loader {
     pub fn dos_query_cp(&self, cb: u32, p_cp_list: u32, pcb: u32) -> u32 {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         debug!("  DosQueryCp(cp={})", cp);
-        if p_cp_list != 0 && cb >= 4 {
-            self.guest_write::<u32>(p_cp_list, cp);
+        // An answer that cannot be written fails the call (ADR-0193 rule 6).
+        // A list with no room for one code page (CP Reference:
+        // ERROR_CPLIST_TOO_SMALL); its size is still told.
+        if cb < 4 {
+            if pcb != 0 && self.guest_write::<u32>(pcb, 0).is_none() { return ERROR_INVALID_PARAMETER; }
+            return ERROR_CPLIST_TOO_SMALL;
         }
-        if pcb != 0 {
-            self.guest_write::<u32>(pcb, 4);
+        if p_cp_list == 0 || self.guest_write::<u32>(p_cp_list, cp).is_none() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        if pcb != 0 && self.guest_write::<u32>(pcb, 4).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
     }
@@ -890,8 +897,9 @@ impl super::Loader {
     pub fn dos_query_fh_state(&self, hf: u32, p_mode: u32) -> u32 {
         debug!("  DosQueryFHState(hf={})", hf);
         let state = self.shared.handle_mgr.lock_or_recover().entry(hf).map(|e| e.fh_state).unwrap_or(0);
-        if p_mode != 0 {
-            self.guest_write::<u32>(p_mode, state);
+        // An answer that cannot be written fails the call (ADR-0193 rule 6).
+        if p_mode != 0 && self.guest_write::<u32>(p_mode, state).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
     }

@@ -194,7 +194,7 @@ impl super::Loader {
         // Where the handle and the action go, checked before anything is
         // opened: a handle the program cannot be told of stayed open
         // (ADR-0193 rule 6).
-        if !self.guest_out_ok(phf_ptr, 4) || (pul_action_ptr != 0 && !self.guest_out_ok(pul_action_ptr, 4)) {
+        if !self.guest_output_ok(phf_ptr, 4) || (pul_action_ptr != 0 && !self.guest_output_ok(pul_action_ptr, 4)) {
             return ERROR_INVALID_PARAMETER;
         }
         let eas = match peaop2 {
@@ -979,7 +979,7 @@ impl super::Loader {
         let large = level == FIL_STANDARDL || level == FIL_QUERYEASIZEL;
         let total = if large { FILESTATUS3L_SIZE } else { FILESTATUS3_SIZE }
             + if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL { 4 } else { 0 };
-        if !self.guest_out_ok(buf, total as usize) { return false; }
+        if !self.guest_output_ok(buf, total as usize) { return false; }
         let size = if large { self.write_filestatus3l_from_vfs(status, buf); FILESTATUS3L_SIZE }
                    else { self.write_filestatus3_from_vfs(status, buf); FILESTATUS3_SIZE };
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
@@ -1799,8 +1799,9 @@ impl super::Loader {
         // creates double backspace/echo processing: dos_read_stdin does it
         // once and egets does it again, producing garbled command-line input.
         let Some((htype, attr)) = self.handle_type(hfile) else { return ERROR_INVALID_HANDLE };
-        if ptype != 0 { self.guest_write::<u32>(ptype, htype); }
-        if pattr != 0 { self.guest_write::<u32>(pattr, attr); }
+        // An answer that cannot be written fails the call (ADR-0193 rule 6).
+        if ptype != 0 && self.guest_write::<u32>(ptype, htype).is_none() { return ERROR_INVALID_PARAMETER; }
+        if pattr != 0 && self.guest_write::<u32>(pattr, attr).is_none() { return ERROR_INVALID_PARAMETER; }
         0
     }
 
@@ -2027,7 +2028,7 @@ impl super::Loader {
     pub fn dos_reset_event_sem(&self, hev: u32, pul_post_count: u32) -> u32 {
         // The output checked before the reset: a failing call changes
         // nothing (ADR-0193 rule 6; an unwritable pointer lost the posts).
-        if !self.guest_out_ok(pul_post_count, 4) { return ERROR_INVALID_PARAMETER; }
+        if !self.guest_output_ok(pul_post_count, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(sems) = self.shared_handle(hev) {
             let (rc, count) = match sems.reset(hev) {
                 Err(e) => return e,
@@ -2252,7 +2253,7 @@ impl super::Loader {
         // The output checked before the wait takes anything (ADR-0193 rule
         // 6): a wait that took a mutex or reset an event and then failed
         // left the program holding what it was not told of.
-        if pul_user_ptr != 0 && !self.guest_out_ok(pul_user_ptr, 4) { return ERROR_INVALID_PARAMETER; }
+        if pul_user_ptr != 0 && !self.guest_output_ok(pul_user_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(sems) = self.shared_handle(hmux) {
             let tid = super::threads::tid_of_vcpu(vcpu_id);
             return match self.wait_shared_sem(sems, hmux, msec, || sems.try_mux(hmux, tid)) {
@@ -2563,7 +2564,7 @@ impl super::Loader {
         let Some(tid) = self.guest_read::<u32>(ptid_ptr) else { return ERROR_INVALID_PARAMETER };
         // Writable as well: the ended thread is taken by the wait, and its
         // id must reach the program (ADR-0193 rule 6).
-        if !self.guest_out_ok(ptid_ptr, 4) { return ERROR_INVALID_PARAMETER; }
+        if !self.guest_output_ok(ptid_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if option != DCWW_WAIT && option != DCWW_NOWAIT { return ERROR_INVALID_PARAMETER; }
         let caller = tid_of_vcpu(vcpu_id);
         debug!("  [VCPU {}] DosWaitThread(tid={}, option={})", vcpu_id, tid, option);
@@ -2586,7 +2587,7 @@ impl super::Loader {
         let req_count = self.guest_read::<i32>(p_req_count).unwrap_or(0);
         debug!("DosSetRelMaxFH(reqCount={}, pCurMaxFH=0x{:08X})", req_count, p_cur_max_fh);
         // Checked before the limit changes (ADR-0193 rule 6).
-        if p_cur_max_fh != 0 && !self.guest_out_ok(p_cur_max_fh, 4) { return ERROR_INVALID_PARAMETER; }
+        if p_cur_max_fh != 0 && !self.guest_output_ok(p_cur_max_fh, 4) { return ERROR_INVALID_PARAMETER; }
         let cur_max = self.shared.drive_mgr.lock_or_recover().add_max_file_handles(req_count);
         if p_cur_max_fh != 0 {
             let _ = self.guest_write::<u32>(p_cur_max_fh, cur_max);
@@ -2604,7 +2605,7 @@ impl super::Loader {
         debug!("DosDupHandle(old={}, pNew=0x{:08X})", old_hf, p_new_hf);
         // Written back before a handle is made (ADR-0193 rule 6): a new
         // handle the program cannot be told of would stay open for good.
-        if !self.guest_out_ok(p_new_hf, 4) { return ERROR_INVALID_PARAMETER; }
+        if !self.guest_output_ok(p_new_hf, 4) { return ERROR_INVALID_PARAMETER; }
         let Some(new_hf_val) = self.guest_read::<u32>(p_new_hf) else { return ERROR_INVALID_PARAMETER };
         let requested = (new_hf_val != NEW_HANDLE_REQUEST).then_some(new_hf_val);
         let Some(target) = self.handle_target(old_hf) else { return ERROR_INVALID_HANDLE };
@@ -3008,6 +3009,163 @@ mod tests {
         loader.guest_write::<i32>(0x2030, 0).unwrap();
         assert_eq!(loader.dos_set_rel_max_fh(0x2030, 0x2034), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(0x2034), Some(before), "the limit kept");
+    }
+
+    /// ADR-0193 rule 6, enforced (round three, E1): every DOSCALLS and
+    /// QUECALLS registry call with an output parameter (by `os2/dos.h`'s
+    /// prototype) that succeeds with writable outputs is called again with
+    /// each output aimed at memory it cannot write: it must fail and leave
+    /// the memory, semaphore, queue, pipe and file tables as they were.
+    /// Inputs are zeroed scratch, integers 0; a call that cannot succeed so
+    /// is not judged (it is counted), and one that blocks or panics on the
+    /// mock is reported, not judged.
+    #[test]
+    fn every_dos_call_with_an_unwritable_output_changes_nothing() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        const HEADER: &str = include_str!("../../sdk/include/os2/dos.h");
+        const BAD: u32 = 0xFFFF_FFF0;
+        const OUT_BASE: u32 = 0x0030_0000;
+        const IN_BASE: u32 = 0x0034_0000;
+        // Outputs: pointers to values the call writes back.
+        const OUT_TYPES: &[&str] = &["PULONG", "PLONG", "PUSHORT", "PSHORT", "PHFILE", "PHEV", "PHMTX", "PHMUX",
+            "PHQUEUE", "PTID", "PPID", "PHMODULE", "PHDIR", "PHPIPE", "PPVOID", "PBOOL32", "PAPIRET"];
+        // Calls not made here: they end, start or stop things outside the
+        // mock (processes, the host's console, sleeping), or wait for ever.
+        const NOT_CALLED: &[&str] = &["DosExit", "DosExecPgm", "DosStartSession", "DosKillProcess", "DosKillThread",
+            "DosSleep", "DosBeep", "DosShutdown", "DosWaitChild", "DosWaitThread", "DosRead", "DosWrite",
+            "DosReadQueue", "DosConnectNPipe", "DosCreateThread", "DosExitList", "DosEnterCritSec", "DosExitCritSec",
+            "DosSuspendThread", "DosResumeThread", "DosRaiseException", "DosUnwindException", "DosTmrQueryFreq",
+            "DosDebug", "DosSetFileSize", "DosSetPriority"];
+        // Answers that are no failure of the rule, with the reason.
+        const EXEMPT: &[(&str, &str)] = &[
+            ("DosSetRelMaxFH", "its PLONG is an input, the change asked for; its output is the PULONG"),
+            ("DosFSCtl", "a stub: it writes nothing and makes nothing"),
+        ];
+        // What a call needs to succeed on the mock, by parameter: a number, a
+        // string for an input, or an output's starting value (an in/out
+        // count). The calls that make something come first: they are the
+        // ones a failed output must not leave made.
+        #[derive(Clone, Copy)]
+        enum Arg { Int(u32), Str(&'static str), OutInit(u32) }
+        use Arg::*;
+        const RECIPES: &[(&str, &[(usize, Arg)])] = &[
+            ("DosAllocMem", &[(1, Int(4096)), (2, Int(0x13))]),            // PAG_COMMIT | PAG_READ | PAG_WRITE
+            ("DosAllocSharedMem", &[(1, Str("\\SHAREMEM\\RULE6")), (2, Int(4096)), (3, Int(0x13))]),
+            ("DosCreateQueue", &[(2, Str("\\QUEUES\\RULE6"))]),
+            ("DosCreateNPipe", &[(0, Str("\\PIPE\\RULE6")), (2, Int(2)), (3, Int(1)), (4, Int(4096)), (5, Int(4096))]),
+            ("DosCreatePipe", &[(2, Int(4096))]),
+            ("DosOpen", &[(0, Str("RULE6.TXT")), (5, Int(0x11)), (6, Int(0x42))]),       // create or open; read-write, deny none
+            ("DosOpenL", &[(0, Str("RULE6.TXT")), (5, Int(0x11)), (6, Int(0x42))]),
+            ("DosFindFirst", &[(0, Str("*")), (2, Int(0x37)), (4, Int(0x1000)), (5, OutInit(1)), (6, Int(1))]),
+            ("DosQueryCurrentDir", &[(2, OutInit(256))]),
+            ("DosAllocThreadLocalMemory", &[(0, Int(1))]),
+        ];
+
+        fn params(name: &str) -> Option<Vec<String>> {
+            let at = HEADER.find(&format!("APIENTRY {name}("))? + "APIENTRY ".len() + name.len() + 1;
+            let mut depth = 1;
+            let end = HEADER[at..].char_indices().find(|&(_, c)| {
+                if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+                depth == 0
+            })?.0;
+            let list = HEADER[at..at + end].trim();
+            if list.is_empty() || list == "VOID" || list == "void" { return Some(Vec::new()); }
+            Some(list.split(',').map(|p| {
+                let words: Vec<&str> = p.split_whitespace().collect();
+                words[..words.len().saturating_sub(1)].join(" ")
+            }).collect())
+        }
+        // One lock at a time, in no order: guards in one expression would
+        // all be held to its end.
+        fn snapshot(l: &Loader) -> [usize; 5] {
+            let mem = l.shared.mem_mgr.lock_or_recover().table_size();
+            let sems = l.shared.sem_mgr.lock_or_recover().table_size();
+            let queues = l.shared.queue_mgr.lock_or_recover().table_size();
+            let pipes = l.shared.handle_mgr.lock_or_recover().table_size();
+            let files = l.shared.drive_mgr.lock_or_recover().table_size();
+            [mem, sems, queues, pipes, files]
+        }
+        // One call on a fresh mock: its answer and whether the tables moved,
+        // or None when it blocked or panicked.
+        fn run(entry: &'static crate::loader::api_registry::ApiEntry, args: [u32; 10], zero: Vec<(u32, Vec<u8>)>)
+            -> Option<(u32, bool)> {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let l: &'static Loader = Box::leak(Box::new(Loader::new_mock()));
+                for (a, bytes) in zero { let _ = l.guest_write_bytes(a, &bytes); }
+                let before = snapshot(l);
+                let mut vcpu = crate::loader::vm_backend::mock::MockVcpu::new();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (entry.handler)(l, &mut vcpu, 0, args)));
+                let _ = tx.send(match r {
+                    Ok(crate::loader::ApiResult::Normal(rc)) => Some((rc, snapshot(l) != before)),
+                    _ => None,
+                });
+            });
+            rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+        }
+
+        let mut broken = Vec::new();
+        let (mut judged, mut unjudged) = (0, Vec::new());
+        for entry in crate::loader::api_registry::all() {
+            if !matches!(entry.module, "DOSCALLS" | "QUECALLS") || NOT_CALLED.contains(&entry.name) { continue; }
+            let Some(types) = params(entry.name) else { continue };
+            if types.len() > 10 || !types.iter().any(|t| OUT_TYPES.contains(&t.as_str())) { continue; }
+            // Inputs as zeroed scratch, or (a second try) NULL: many calls
+            // take NULL for an input they may go without (a name).
+            let recipe = RECIPES.iter().find(|&&(n, _)| n == entry.name).map_or(&[][..], |&(_, r)| r);
+            let setup = |null_inputs: bool| {
+                let mut args = [0u32; 10];
+                let mut zero: Vec<(u32, Vec<u8>)> = Vec::new();
+                for (i, t) in types.iter().enumerate() {
+                    if OUT_TYPES.contains(&t.as_str()) {
+                        args[i] = OUT_BASE + i as u32 * 0x100;
+                        zero.push((args[i], vec![0; 0x100]));
+                    } else if t.starts_with('P') && !null_inputs {
+                        args[i] = IN_BASE + i as u32 * 0x1000;
+                        zero.push((args[i], vec![0; 0x1000]));
+                    }
+                }
+                for &(i, a) in recipe {
+                    match a {
+                        Int(v) => args[i] = v,
+                        Str(text) => {
+                            args[i] = IN_BASE + i as u32 * 0x1000;
+                            zero.push((args[i], [text.as_bytes(), &[0]].concat()));
+                        }
+                        OutInit(v) => zero.push((args[i], v.to_le_bytes().to_vec())),
+                    }
+                }
+                (args, zero)
+            };
+            let mut found = None;
+            for null_inputs in [false, true] {
+                let (args, zero) = setup(null_inputs);
+                match run(entry, args, zero.clone()) {
+                    Some((0, _)) => { found = Some((args, zero)); break; }
+                    Some(_) => {}
+                    None => { unjudged.push(entry.name); break; }
+                }
+            }
+            let Some((args, zero)) = found else { continue };
+            judged += 1;
+            for (i, t) in types.iter().enumerate() {
+                if !OUT_TYPES.contains(&t.as_str()) { continue; }
+                let mut bad = args;
+                bad[i] = BAD;
+                match run(entry, bad, zero.clone()) {
+                    Some((rc, moved)) if (rc == 0 || moved) && !EXEMPT.iter().any(|&(n, _)| n == entry.name) => {
+                        broken.push(format!("{} (output {i}, {t}): rc {rc}{}", entry.name,
+                                            if moved { ", tables changed" } else { "" }));
+                    }
+                    None => unjudged.push(entry.name),
+                    _ => {}
+                }
+            }
+        }
+        eprintln!("rule 6 table: {judged} calls judged; not judged (blocked or panicked on the mock): {unjudged:?}");
+        assert!(judged >= 15, "too few calls succeed on the mock to judge: {judged}");
+        assert!(broken.is_empty(), "calls that write an unwritable output or change a table anyway:\n{}", broken.join("\n"));
     }
 
     // ── DosQueryHType ────────────────────────────────────────────────────────
