@@ -915,6 +915,35 @@ pub struct NamedPipes {
     warpine_closed: bool,
 }
 
+
+/// Whether a process listens on the Unix socket at `path`, asked without
+/// blocking: the pipe table's lock is held here, and a blocking `connect`
+/// waits while the listener's backlog is full (ADR-0193 rule 5). A full
+/// backlog (`EAGAIN`) counts as listening; refused or missing, as a socket
+/// left behind.
+fn someone_listens(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: plain socket calls on a descriptor made and closed here; the
+    // address is a zeroed sockaddr_un with the path copied in, bounded by
+    // its sun_path (one byte left for the NUL).
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 { return true; }
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        if bytes.len() >= addr.sun_path.len() {
+            libc::close(fd);
+            return true;
+        }
+        for (d, s) in addr.sun_path.iter_mut().zip(bytes) { *d = *s as libc::c_char; }
+        let rc = libc::connect(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t);
+        let err = if rc == 0 { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
+        libc::close(fd);
+        rc == 0 || err == libc::EAGAIN || err == libc::EINPROGRESS
+    }
+}
+
 impl NamedPipes {
     pub fn new(dir: PipeDir) -> Self {
         NamedPipes { dir, pipes: HashMap::new(), warpine_closed: false }
@@ -955,7 +984,7 @@ impl NamedPipes {
         let listener = match UnixListener::bind(&path) {
             Ok(l) => l,
             Err(e) if e.kind() == ErrorKind::AddrInUse => {
-                if UnixStream::connect(&path).is_ok() {
+                if someone_listens(&path) {
                     // Another process of the session serves this name.
                     return Err(ERROR_PIPE_BUSY);
                 }
@@ -1230,6 +1259,20 @@ mod tests {
 
     fn spec(name: &str, open_mode: u32, pipe_mode: u32) -> PipeSpec {
         PipeSpec { name: name.into(), open_mode, pipe_mode, cb_out: 4096, cb_in: 4096, timeout: 50 }
+    }
+
+    /// ADR-0193 rule 5: the probe of a pipe's socket does not block; a
+    /// listener counts, a socket left behind or none does not.
+    #[test]
+    fn the_socket_probe_tells_a_listener_from_a_leftover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(someone_listens(&path));
+        drop(listener);
+        assert!(path.exists(), "the socket file stays behind");
+        assert!(!someone_listens(&path));
+        assert!(!someone_listens(&dir.path().join("none")));
     }
 
     #[test]
