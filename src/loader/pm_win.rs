@@ -804,14 +804,21 @@ impl super::Loader {
                             drop(wm);
                             return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
                         };
+                        // Its queue with it, so WinStopTimer's owner check
+                        // holds for the reservation too.
                         wm.timers.insert((0, id), (Arc::new(TimerStop::default()), None));
+                        wm.null_timer_queues.insert(id, hmq);
                         (Some(hmq), id)
                     } else {
                         (None, id_timer)
                     }
                 };
                 // A reserved id given back on a failure before it is recorded.
-                let unreserve = || if hwnd == 0 { self.shared.window_mgr.lock_or_recover().timers.remove(&(0, id_timer)); };
+                let unreserve = || if hwnd == 0 {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    wm.timers.remove(&(0, id_timer));
+                    wm.null_timer_queues.remove(&id_timer);
+                };
                 {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {

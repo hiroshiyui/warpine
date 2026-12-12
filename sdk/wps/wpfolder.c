@@ -214,8 +214,10 @@ static BOOL broken( WrpCheck *c, const char *what, const void *p )
     return( FALSE );
 }
 
-/* Every live object, in the critical section (the awake lists' objects
- * are among them: check_invariants checks that). */
+/* Every live object, in the critical section. The awake lists' objects
+ * are checked to be live SOM objects (somIsObj), not to be in the live
+ * list: an object leaves that at the start of somDestruct, before a file
+ * object leaves the awake files. */
 static BOOL each_awake( BOOL ( *f )( WPObject *, void * ), void *arg )
 {
     return( wrp_wps_each_live_locked( f, arg ) );
@@ -316,12 +318,22 @@ SOM_Scope ULONG SOMLINK wpfo_wpDeleteContents( WPFolder *somSelf, ULONG fConfirm
     if( !( objs = (WPObject **)SOMMalloc( count * sizeof( *objs ) ) ) ) return( NO_DELETE );
     /* A list grown meanwhile is taken up to `count`. */
     DosEnterCritSec();
-    for( k = 0, i = (WrpFolderItem *)_first; i && k < count; i = i->next ) objs[k++] = i->obj;
+    /* Each locked as it is copied: another thread may free an object
+     * listed without a lock before its turn comes (code review
+     * 2026-12-12). */
+    for( k = 0, i = (WrpFolderItem *)_first; i && k < count; i = i->next ) {
+        wrp_wps_lock_live_locked( i->obj );
+        objs[k++] = i->obj;
+    }
     count = k;
     DosExitCritSec();
     for( k = 0; k < count; k++ ) {
-        /* Deleting takes the object out of this list. */
-        if( _wpDelete( objs[k], fConfirmations ) != OK_DELETE ) rc = NO_DELETE;
+        /* Deleting takes the object out of this list; one refused keeps
+         * the lock taken for it no longer. */
+        if( _wpDelete( objs[k], fConfirmations ) != OK_DELETE ) {
+            rc = NO_DELETE;
+            _wpUnlockObject( objs[k] );
+        }
     }
     SOMFree( objs );
     return( rc );
@@ -338,10 +350,12 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
     WrpFolderItem *i;
-    /* Its objects stop naming it as their folder (ADR-0191 rule 8). */
-    for( i = (WrpFolderItem *)_first; i; i = i->next ) {
-        if( _wpQueryFolder( i->obj ) == somSelf ) wrp_wps_set_folder( i->obj, 0 );
-    }
+    /* Its objects stop naming it as their folder (ADR-0191 rule 8), in the
+     * critical section with no method called (a child freed on another
+     * thread unlinks itself meanwhile). */
+    DosEnterCritSec();
+    for( i = (WrpFolderItem *)_first; i; i = i->next ) wrp_wps_unset_folder_locked( i->obj, somSelf );
+    DosExitCritSec();
     for( ;; ) {
         WPObject *held = 0;
         BOOL      more;
@@ -474,6 +488,9 @@ SOM_Scope BOOL SOMLINK wpfo_wpSetNextIconPos( WPFolder *somSelf, PPOINTL pptl )
 #define QW_FOLDER   0
 #define QW_VIEW     4
 #define QW_MENU_OBJ 8
+/* QW_MENU_OBJ for a pop-up whose object has no serial (a guest class whose
+ * wpInitData does not call its parent's): its commands are dropped. */
+#define MENU_OBJ_UNKNOWN 0xFFFFFFFFUL
 #define FOLDER_VIEW_WORDS 12
 /* The container's identity in the client. */
 #define FOLDER_CNR_ID 1
@@ -722,7 +739,7 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
             WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
             /* Its serial, not the pointer: an object made later at the
              * address of one freed meanwhile is not it. */
-            WinSetWindowULong( hwnd, QW_MENU_OBJ, obj ? wrp_wps_serial( obj ) : 0 );
+            WinSetWindowULong( hwnd, QW_MENU_OBJ, obj ? ( wrp_wps_serial( obj ) ? wrp_wps_serial( obj ) : MENU_OBJ_UNKNOWN ) : 0 );
             /* The view's background: the folder's open-view menu. */
             if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, rec ? MENU_OBJECTPOPUP : MENU_OPENVIEWPOPUP, 0 );
             return( 0 );
@@ -736,11 +753,17 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
         /* The pop-up was modeless: its object may have gone since. Found
          * again by its serial, locked meanwhile (ADR-0191 rule 8). */
-        if( ( obj = wrp_wps_lock_serial( serial ) ) != NULL ) {
-            _wpMenuItemSelected( obj, frame, id );
-            /* The command may have shown a box, during which the object
-             * may have been freed: given back only if it is still live. */
-            wrp_wps_unlock_serial( serial );
+        if( serial ) {
+            /* A pop-up's command goes to its object or nowhere: one whose
+             * object is gone is dropped, never given to the folder (code
+             * review 2026-12-12: its Delete moved the whole folder to the
+             * Trash Bin). */
+            if( serial != MENU_OBJ_UNKNOWN && ( obj = wrp_wps_lock_serial( serial ) ) != NULL ) {
+                _wpMenuItemSelected( obj, frame, id );
+                /* The command may have shown a box, during which the object
+                 * may have been freed: given back only if it is still live. */
+                wrp_wps_unlock_serial( serial );
+            }
         }
         /* The menu bar's: the Selected pull-down's to the selected
          * objects, the others to the folder. */

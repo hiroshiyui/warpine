@@ -721,6 +721,16 @@ void wrp_wps_set_folder( WPObject *obj, WPFolder *folder )
     WPObjectGetData( obj )->folder = folder;
 }
 
+void wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder )
+{
+    if( WPObjectGetData( obj )->folder == folder ) WPObjectGetData( obj )->folder = 0;
+}
+
+void wrp_wps_lock_live_locked( WPObject *obj )
+{
+    WPObjectGetData( obj )->locks++;
+}
+
 void wrp_wps_set_initialized( WPObject *obj )
 {
     WPObjectGetData( obj )->initialized = TRUE;

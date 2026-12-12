@@ -1659,6 +1659,9 @@ impl super::Loader {
             };
             mem_mgr.keep_from_program(stack_base);
             mem_mgr.keep_from_program(tib_addr);
+            // Its pages are the program's to change (a runtime arming its
+            // own guard pages, code review 2026-12-12), not to free.
+            mem_mgr.let_program_change(stack_base);
             (stack_base, tib_addr)
         };
         // The thread's page tables, thread-local page and TSS (paging.rs):
@@ -1857,7 +1860,8 @@ impl super::Loader {
         }
         // A block of a WE process's high-memory pool (ADR-0187).
         if (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&pb) && self.shared.we_pool.load(Ordering::Acquire) {
-            if self.shared.pool_mgr.lock_or_recover().block_size(pb).is_none() { return ERROR_INVALID_ADDRESS; }
+            // Checked and marked as being freed in one hold, as below.
+            if !self.shared.pool_mgr.lock_or_recover().begin_program_free(pb) { return ERROR_INVALID_ADDRESS; }
             self.free_page_states(pb);
             let mut pool = self.shared.pool_mgr.lock_or_recover();
             let freed = pool.free_block(pb);
@@ -2963,7 +2967,7 @@ mod tests {
         assert_eq!(loader.dos_sub_set_mem(own, 1, 4096), ERROR_INVALID_PARAMETER);
         // A module's object is the program's to change, still not to free.
         let obj = loader.alloc_zeroed_kept(4096).unwrap();
-        loader.shared.mem_mgr.lock_or_recover().mark_module_object(obj);
+        loader.shared.mem_mgr.lock_or_recover().let_program_change(obj);
         assert!(!loader.shared.mem_mgr.lock_or_recover().in_warpine_block(obj));
         assert_eq!(loader.dos_free_mem(obj), ERROR_INVALID_ADDRESS);
     }

@@ -194,7 +194,7 @@ impl super::Loader {
             let made = {
                 let mut mm = self.shared.mem_mgr.lock_or_recover();
                 let b = mm.alloc_tile_kept(TILE_SIZE);
-                if let Some(b) = b { mm.mark_module_object(b); }
+                if let Some(b) = b { mm.let_program_change(b); }
                 b
             };
             let Some(base) = made else {

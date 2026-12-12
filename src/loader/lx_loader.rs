@@ -293,7 +293,7 @@ impl super::Loader {
             let mut mm = self.shared.mem_mgr.lock_or_recover();
             let addr = mm.alloc_tile_aligned(whole).ok_or_else(|| format!("no memory for the {} MB stack object", whole >> 20))?;
             mm.keep_from_program(addr);
-            mm.mark_module_object(addr);
+            mm.let_program_change(addr);
             addr
         };
         self.guest_slice_mut(addr, whole as usize).ok_or("the stack object lies outside guest memory")?.fill(0);
@@ -371,7 +371,7 @@ impl super::Loader {
             // marked as they are made.
             let addr = self.alloc_zeroed_kept(size).ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory,
                 format!("no memory for resource object {}", i + 1)))?;
-            self.shared.mem_mgr.lock_or_recover().mark_module_object(addr);
+            self.shared.mem_mgr.lock_or_recover().let_program_change(addr);
             object_bases.push(addr);
         }
         // The program's objects, for DosQueryModFromEIP.
@@ -560,7 +560,7 @@ impl super::Loader {
             };
             // Freed with the module only (ADR-0193 rule 3; marked as made),
             // but the program's to change.
-            self.shared.mem_mgr.lock_or_recover().mark_module_object(addr);
+            self.shared.mem_mgr.lock_or_recover().let_program_change(addr);
             object_bytes.push(size);
             object_bases.push(addr);
             debug!("  DLL object: size=0x{:X} → guest 0x{:08X}", size, addr);

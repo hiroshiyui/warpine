@@ -109,6 +109,10 @@ WPObject *wrp_wps_views_dead_locked( void );
 
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */
 void      wrp_wps_set_initialized( WPObject *obj );
+/* In the critical section, no method called: `obj` no longer in `folder`
+ * if that is its folder; one more lock on a listed object (wpobject.c). */
+void      wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder );
+void      wrp_wps_lock_live_locked( WPObject *obj );
 /* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */
 void      wrp_wps_set_folder( WPObject *obj, WPFolder *folder );
 

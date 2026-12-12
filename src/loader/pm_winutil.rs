@@ -622,7 +622,10 @@ impl super::Loader {
         let offs_at = ERRINFO_SIZE;
         let msg_at = offs_at + 4;
         let size = msg_at + message.len() as u32;
-        let p = self.alloc_zeroed(size)?;
+        // Warpine's (ADR-0193 rule 3): a program's DosFreeMem of it left
+        // its record, and the thread's end then freed whatever the address
+        // had become (code review 2026-12-12). Every byte is written below.
+        let p = self.alloc_for_warpine(size)?;
         let words = [ERRINFO_SIZE, id, 1, offs_at, 0];
         let mut bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
         bytes.extend_from_slice(&(msg_at as u16).to_le_bytes());
@@ -780,6 +783,17 @@ mod tests {
         assert_eq!(error_info_message((SEVERITY_SEVERE << 16) | 0xABCD), "WRPABCDS");
         assert_eq!(error_info_message((SEVERITY_UNRECOVERABLE << 16) | 1), "WRP0001U");
         assert_eq!(error_info_message(0x12345), "WRP2345E", "an unknown severity");
+    }
+
+    /// Code review 2026-12-12: the program could DosFreeMem the block, and
+    /// the thread's end then freed whatever the address had become.
+    #[test]
+    fn an_error_info_block_is_kept_from_dos_free_mem() {
+        use crate::loader::{Loader, mutex_ext::MutexExt};
+        let l = Loader::new_mock();
+        let p = l.error_info_block(3, PMERR_INVALID_HWND).expect("a block");
+        assert_eq!(l.dos_free_mem(p), crate::loader::ERROR_INVALID_ADDRESS);
+        assert!(l.shared.mem_mgr.lock_or_recover().block_size(p).is_some(), "still Warpine's");
     }
 
     /// The block holds the fixed part, one offset and the message; only the
