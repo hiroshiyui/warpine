@@ -191,6 +191,12 @@ impl super::Loader {
     /// unverified). A named pipe keeps none.
     pub fn dos_open_with_eas(&self, psz_name_ptr: u32, phf_ptr: u32, pul_action_ptr: u32,
                              fs_open_flags: u32, fs_open_mode: u32, peaop2: u32) -> u32 {
+        // Where the handle and the action go, checked before anything is
+        // opened: a handle the program cannot be told of stayed open
+        // (ADR-0193 rule 6).
+        if !self.guest_out_ok(phf_ptr, 4) || (pul_action_ptr != 0 && !self.guest_out_ok(pul_action_ptr, 4)) {
+            return ERROR_INVALID_PARAMETER;
+        }
         let eas = match peaop2 {
             0 => None,
             p => match self.read_set_eas(p, EAOP2_SIZE) { Ok(eas) => Some(eas), Err(e) => return e },
@@ -906,8 +912,8 @@ impl super::Loader {
                 match dm.query_path_info(&name, FIL_STANDARD) {
                     Ok(status) => {
                         let target = dm.resolve_path(&name).ok();
-                        self.write_status_at_level(&dm, &status, target.as_ref(), level, buf_ptr);
-                        NO_ERROR
+                        if self.write_status_at_level(&dm, &status, target.as_ref(), level, buf_ptr) { NO_ERROR }
+                        else { ERROR_INVALID_PARAMETER }
                     }
                     Err(e) => e.0,
                 }
@@ -948,15 +954,15 @@ impl super::Loader {
             let file = self.shared.handle_mgr.lock_or_recover().host_file(hf);
             let Some(meta) = file.and_then(|f| f.metadata().ok()) else { return ERROR_INVALID_HANDLE };
             let dm = self.shared.drive_mgr.lock_or_recover();
-            self.write_status_at_level(&dm, &pipe_status(&meta), None, level, buf_ptr);
-            return NO_ERROR;
+            return if self.write_status_at_level(&dm, &pipe_status(&meta), None, level, buf_ptr) { NO_ERROR }
+                   else { ERROR_INVALID_PARAMETER };
         }
         let dm = self.shared.drive_mgr.lock_or_recover();
         match dm.query_file_info(hf, FIL_STANDARD) {
             Ok(status) => {
                 let target = dm.file_path(hf).ok();
-                self.write_status_at_level(&dm, &status, target.as_ref(), level, buf_ptr);
-                NO_ERROR
+                if self.write_status_at_level(&dm, &status, target.as_ref(), level, buf_ptr) { NO_ERROR }
+                else { ERROR_INVALID_PARAMETER }
             }
             Err(e) => e.0,
         }
@@ -965,14 +971,21 @@ impl super::Loader {
     /// Write `status` as level `level` wants it (`status_room` checked
     /// first): a FILESTATUS3 (1), FILESTATUS4 (2: and the EA list's size),
     /// FILESTATUS3L (11) or FILESTATUS4L (12).
+    /// FALSE, nothing written, when the buffer cannot take it (ADR-0193
+    /// rule 6: the call said NO_ERROR with nothing written).
+    #[must_use]
     fn write_status_at_level(&self, dm: &super::vfs::DriveManager, status: &FileStatus,
-                             target: Option<&(u8, String)>, level: u32, buf: u32) {
+                             target: Option<&(u8, String)>, level: u32, buf: u32) -> bool {
         let large = level == FIL_STANDARDL || level == FIL_QUERYEASIZEL;
+        let total = if large { FILESTATUS3L_SIZE } else { FILESTATUS3_SIZE }
+            + if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL { 4 } else { 0 };
+        if !self.guest_out_ok(buf, total as usize) { return false; }
         let size = if large { self.write_filestatus3l_from_vfs(status, buf); FILESTATUS3L_SIZE }
                    else { self.write_filestatus3_from_vfs(status, buf); FILESTATUS3_SIZE };
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
             self.guest_write::<u32>(buf.wrapping_add(size), self.ea_list_size(dm, target));
         }
+        true
     }
 
     pub fn dos_reset_buffer(&self, hf: u32) -> u32 {
@@ -1172,10 +1185,10 @@ impl super::Loader {
         if pcb_buf != 0 {
             let buf_len = self.guest_read::<u32>(pcb_buf).unwrap_or(0) as usize;
             if buf_len < dir_bytes.len() + 1 {
-                self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32);
+                if self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32).is_none() { return ERROR_INVALID_PARAMETER; }
                 return ERROR_BUFFER_OVERFLOW;
             }
-            self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32);
+            if self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32).is_none() { return ERROR_INVALID_PARAMETER; }
         }
 
         if p_buf != 0 {
@@ -1191,11 +1204,12 @@ impl super::Loader {
     pub fn dos_query_current_disk(&self, p_disk_num: u32, p_logical: u32) -> u32 {
         debug!("  DosQueryCurrentDisk");
         let dm = self.shared.drive_mgr.lock_or_recover();
-        if p_disk_num != 0 {
-            self.guest_write::<u32>(p_disk_num, dm.current_disk_os2() as u32);
+        // Each output written, or the call fails (ADR-0193 rule 6).
+        if p_disk_num != 0 && self.guest_write::<u32>(p_disk_num, dm.current_disk_os2() as u32).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
-        if p_logical != 0 {
-            self.guest_write::<u32>(p_logical, dm.logical_drive_map());
+        if p_logical != 0 && self.guest_write::<u32>(p_logical, dm.logical_drive_map()).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
     }
@@ -2863,6 +2877,21 @@ mod tests {
     fn test_dos_free_mem_invalid_address() {
         let loader = Loader::new_mock();
         assert_eq!(loader.dos_free_mem(0xDEAD), 487); // ERROR_INVALID_ADDRESS
+    }
+
+    /// ADR-0193 rule 6: a call that cannot write its output fails, and one
+    /// that would change something (DosOpen) checks first, so no handle is
+    /// left open that the program was never told of.
+    #[test]
+    fn unwritable_outputs_fail_the_call() {
+        let loader = Loader::new_mock();
+        let unwritable = 0xFFFF_FFF0;
+        loader.guest_write_bytes(0x3000, b"C:\\K5OUT.TXT\0");
+        let open_before = loader.shared.drive_mgr.lock_or_recover().open_handle_count();
+        assert_eq!(loader.dos_open(0x3000, unwritable, 0x2004, 0x12, 0x42), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.shared.drive_mgr.lock_or_recover().open_handle_count(), open_before, "nothing opened");
+        assert_eq!(loader.dos_query_current_disk(unwritable, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_query_current_disk(0x2000, 0x2004), NO_ERROR);
     }
 
     /// ADR-0193 rule 3: a block Warpine allocated for itself in the

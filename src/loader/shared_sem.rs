@@ -64,6 +64,10 @@ pub const SHARED_SEM_BIT: u32 = 0x8000_0000;
 /// Semaphores the segment holds: the system-wide limit of the Control
 /// Program Guide (64K shared semaphores); a handle's low 16 bits.
 pub const MAX_SHARED_SEMS: usize = 65536;
+/// The most shared semaphores one process may hold open (ADR-0193 rule 7:
+/// one process, a package's too, filled every slot of the session).
+/// Warpine's own limit, unverified.
+pub const MAX_SHARED_SEMS_PER_PROCESS: usize = 8192;
 const SLOT_BYTES: usize = 4096;
 /// The used-slot bitmap (a bit per slot, set while it holds a semaphore)
 /// after the header's first page: scans visit only slots in use, so the
@@ -430,6 +434,10 @@ pub struct SharedSems {
     waiters: Mutex<HashMap<u32, u32>>,
     me: Proc,
     alive: Box<dyn Fn(Identity) -> bool + Send + Sync>,
+    /// The semaphores this process holds open (it is among their openers),
+    /// for [`MAX_SHARED_SEMS_PER_PROCESS`]; changed under the segment's
+    /// lock.
+    held: std::sync::atomic::AtomicUsize,
 }
 
 // SAFETY: `base` points at a shared mapping of `SEGMENT_BYTES` that lives as
@@ -667,6 +675,7 @@ impl SharedSems {
             base: base as *mut u8, fd, lock_fd: OwnedFd::from(lock_fd),
             exclusive: Mutex::new(()), waiters: Mutex::new(HashMap::new()), me,
             alive: Box::new(|who: Identity| super::session_threads::proc_start_time(who.pid) == Some(who.start)),
+            held: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -766,12 +775,16 @@ impl SharedSems {
             if let Some(n) = &name && let Some((i, _)) = l.by_name(n) && l.sweep_one(i).is_some() {
                 return Err(ERROR_DUPLICATE_NAME);
             }
+            if self.held.load(std::sync::atomic::Ordering::Relaxed) >= MAX_SHARED_SEMS_PER_PROCESS {
+                return Err(ERROR_TOO_MANY_SEMAPHORES);
+            }
             let i = match l.next_free() {
                 Some(i) => i,
                 None => { l.sweep(); l.next_free().ok_or(ERROR_TOO_MANY_SEMAPHORES)? }
             };
             let slot = Slot { generation_no: l.slot_gen(i), attr, name, state, openers: vec![(self.me, 1)] };
             l.put(i, &slot);
+            self.held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(handle(i, slot.generation_no))
         })
     }
@@ -797,7 +810,13 @@ impl SharedSems {
                 Some((_, c)) if *c >= MAX_SEM_OPENS => return Err(ERROR_TOO_MANY_OPENS),
                 Some((_, c)) => *c += 1,
                 None if full => return Err(ERROR_TOO_MANY_OPENS),
-                None => s.openers.push((self.me, 1)),
+                None if self.held.load(std::sync::atomic::Ordering::Relaxed) >= MAX_SHARED_SEMS_PER_PROCESS => {
+                    return Err(ERROR_TOO_MANY_OPENS);
+                }
+                None => {
+                    s.openers.push((self.me, 1));
+                    self.held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             l.put(i, &s);
             Ok(handle(i, s.generation_no))
@@ -814,7 +833,10 @@ impl SharedSems {
                 return ERROR_INVALID_HANDLE;
             };
             s.openers[at].1 -= 1;
-            if s.openers[at].1 == 0 { s.openers.remove(at); }
+            if s.openers[at].1 == 0 {
+                s.openers.remove(at);
+                self.held.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            }
             if s.sweep(&*self.alive) { l.put(i, &s) } else { l.free(i) }
             NO_ERROR
         })
@@ -1251,6 +1273,20 @@ mod tests {
         (a, b)
     }
 
+    /// ADR-0193 rule 7: one process holds at most
+    /// MAX_SHARED_SEMS_PER_PROCESS shared semaphores open; closing one
+    /// makes room again.
+    #[test]
+    fn a_process_holds_a_bounded_number_of_shared_semaphores() {
+        let (a, _b) = pair();
+        let ev = || State::Event { post_count: 0 };
+        a.held.store(MAX_SHARED_SEMS_PER_PROCESS - 1, std::sync::atomic::Ordering::Relaxed);
+        let h = a.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, ev()), Err(ERROR_TOO_MANY_SEMAPHORES), "at its limit");
+        assert_eq!(a.close(SemKind::Event, h), NO_ERROR);
+        assert!(a.create_sem(None, DC_SEM_SHARED, ev()).is_ok(), "room again");
+    }
+
     /// ADR-0193 rule 2: slots are taken round-robin across the session's
     /// processes, so a freed slot's handle does not come straight back
     /// (lowest-free reuse aliased an old handle after 32,768 rounds).
@@ -1470,10 +1506,10 @@ mod tests {
         }
         assert_eq!(b.close(SemKind::Event, h), ERROR_INVALID_HANDLE, "b never opened it");
         assert_eq!(a.close(SemKind::Event, h), NO_ERROR);
-        // The segment fills up.
+        // One process fills its share of the segment (ADR-0193 rule 7).
         let mut n = 0;
         while a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok() { n += 1; }
-        assert_eq!(n, MAX_SHARED_SEMS);
+        assert_eq!(n, MAX_SHARED_SEMS_PER_PROCESS);
         assert_eq!(a.create_sem(None, 0, State::Event { post_count: 0 }), Err(ERROR_TOO_MANY_SEMAPHORES));
     }
 

@@ -651,6 +651,14 @@ impl super::Loader {
         self.shared.guest_mem.slice_mut(offset, len)
     }
 
+    /// Whether `len` bytes at `addr` may receive a call's output (not 0,
+    /// within guest memory, on pages the program may write): checked before
+    /// a call changes anything, so one that cannot give its result changes
+    /// nothing (ADR-0193 rule 6).
+    pub(crate) fn guest_out_ok(&self, addr: u32, len: usize) -> bool {
+        addr != 0 && self.guest_slice_mut(addr, len).is_some()
+    }
+
     /// Allocate `size` bytes from the memory manager for Warpine's own use
     /// (an exception record, a container's arena): marked so the program's
     /// `DosFreeMem` refuses it (ADR-0193 rule 3), in one step.
