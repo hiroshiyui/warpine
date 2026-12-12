@@ -378,8 +378,9 @@ int main( int argc, char **argv )
     }
     /* Junk on the shell's pipe (ADR-0191 rule 7): a request too short, one
      * whose string runs past its end, an unknown operation, one larger
-     * than the shell's buffer, and an empty one. Each is answered 0 and
-     * carried out not at all, and the shell serves on. */
+     * than the shell's buffer, and an empty one. Each is answered 0 (the
+     * malformed ones refused by the shell's parser, the unknown operation
+     * by its dispatcher doing nothing), and the shell serves on. */
     if( argc > 1 && strcmp( argv[1], "junk" ) == 0 ) {
         static unsigned char big[40000];
         static const unsigned char short_req[5] = { 1 };

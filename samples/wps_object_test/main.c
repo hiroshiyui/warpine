@@ -736,6 +736,15 @@ static void kept_pointer_checks( void )
     /* Compared by address only: the freed object is never read. */
     check( "kept pointers: a freed object's pointer is refused", gone && !wrp_wps_lock_if_awake( gone ) );
     if( card ) _wpFree( card );
+    /* Code review 2026-12-12: an object with no handle and no file (a
+     * WPTransient) was refused as if freed, so its menu's commands and
+     * its drags were dropped. */
+    {
+        WPObject *t = _wpclsNew( _WPTransient, "Passing", "", NULL, FALSE );
+        check( "kept pointers: a transient object is live", t && wrp_wps_lock_if_awake( t ) && _wpUnlockObject( t ) );
+        if( t ) _wpFree( t );
+        check( "kept pointers: and refused once freed", t && !wrp_wps_lock_if_awake( t ) );
+    }
 }
 
 /* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder

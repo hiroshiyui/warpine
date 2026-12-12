@@ -44,6 +44,13 @@ typedef struct WrpFolderItem {
     BOOL                  locked;
 } WrpFolderItem;
 
+/* A content list is read and changed in the critical section, as the
+ * other lists the classes share between threads (code review 2026-12-12:
+ * two threads adding one object listed it twice, and a walk could follow
+ * an item just freed). No method is called inside it: the lock an item
+ * held is given back after (drop_item_locked's answer). */
+
+/* The caller is in the critical section. */
 static WrpFolderItem *find_item( WPFolderData *somThis, WPObject *obj )
 {
     WrpFolderItem *i;
@@ -54,26 +61,35 @@ static WrpFolderItem *find_item( WPFolderData *somThis, WPObject *obj )
 static BOOL add_item( WPFolderData *somThis, WPObject *obj, BOOL locked )
 {
     WrpFolderItem *i;
-    if( !obj || find_item( somThis, obj ) ) return( FALSE );
-    if( !( i = (WrpFolderItem *)SOMMalloc( sizeof( *i ) ) ) ) return( FALSE );
+    BOOL           added = FALSE;
+    if( !obj || !( i = (WrpFolderItem *)SOMMalloc( sizeof( *i ) ) ) ) return( FALSE );
     i->obj = obj;
     i->locked = locked;
     i->next = 0;
-    i->prev = (WrpFolderItem *)_last;
-    if( _last ) ( (WrpFolderItem *)_last )->next = i;
-    else _first = i;
-    _last = i;
-    return( TRUE );
+    DosEnterCritSec();
+    if( !find_item( somThis, obj ) ) {
+        i->prev = (WrpFolderItem *)_last;
+        if( _last ) ( (WrpFolderItem *)_last )->next = i;
+        else _first = i;
+        _last = i;
+        added = TRUE;
+    }
+    DosExitCritSec();
+    if( !added ) SOMFree( i );
+    return( added );
 }
 
-static void drop_item( WPFolderData *somThis, WrpFolderItem *i )
+/* Item `i` out of the list, in the critical section: the object whose
+ * lock it held, for the caller to unlock after leaving it, or NULL. */
+static WPObject *drop_item_locked( WPFolderData *somThis, WrpFolderItem *i )
 {
+    WPObject *held = i->locked ? i->obj : 0;
     if( i->prev ) i->prev->next = i->next;
     else _first = i->next;
     if( i->next ) i->next->prev = i->prev;
     else _last = i->prev;
-    if( i->locked ) _wpUnlockObject( i->obj );
     SOMFree( i );
+    return( held );
 }
 
 /* The directory's entries, one call per entry (its qualified name and
@@ -142,12 +158,16 @@ SOM_Scope WPObject *SOMLINK wpfo_wpQueryContent( WPFolder *somSelf, WPObject *Ob
 {
     WPFolderData  *somThis = WPFolderGetData( somSelf );
     WrpFolderItem *i;
+    WPObject      *found;
+    DosEnterCritSec();
     switch( ulOption ) {
-    case QC_FIRST: return( _first ? ( (WrpFolderItem *)_first )->obj : 0 );
-    case QC_LAST:  return( _last ? ( (WrpFolderItem *)_last )->obj : 0 );
-    case QC_NEXT:  return( ( i = find_item( somThis, Object ) ) && i->next ? i->next->obj : 0 );
-    default:       return( 0 );
+    case QC_FIRST: found = _first ? ( (WrpFolderItem *)_first )->obj : 0; break;
+    case QC_LAST:  found = _last ? ( (WrpFolderItem *)_last )->obj : 0; break;
+    case QC_NEXT:  found = ( i = find_item( somThis, Object ) ) && i->next ? i->next->obj : 0; break;
+    default:       found = 0; break;
     }
+    DosExitCritSec();
+    return( found );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object )
@@ -169,10 +189,14 @@ BOOL wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj )
 SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Object )
 {
     WPFolderData  *somThis = WPFolderGetData( somSelf );
-    WrpFolderItem *i = find_item( somThis, Object );
-    if( !i ) return( FALSE );
-    drop_item( somThis, i );
-    return( TRUE );
+    WrpFolderItem *i;
+    WPObject      *held = 0;
+    BOOL           found;
+    DosEnterCritSec();
+    if( ( found = ( i = find_item( somThis, Object ) ) != 0 ) ) held = drop_item_locked( somThis, i );
+    DosExitCritSec();
+    if( held ) _wpUnlockObject( held );
+    return( found );
 }
 
 /* ---- Invariants (wrp_wps_check_invariants, wpsint.h) ---- */
@@ -190,10 +214,17 @@ static BOOL broken( WrpCheck *c, const char *what, const void *p )
     return( FALSE );
 }
 
-/* Every awake object, in the critical section. */
+/* Every live object, in the critical section (the awake lists' objects
+ * are among them: check_invariants checks that). */
 static BOOL each_awake( BOOL ( *f )( WPObject *, void * ), void *arg )
 {
-    return( wrp_wps_each_awake_locked( f, arg ) && wrp_wps_each_file_locked( f, arg ) );
+    return( wrp_wps_each_live_locked( f, arg ) );
+}
+
+/* An object of an awake list is live. */
+static BOOL check_alive( WPObject *obj, void *arg )
+{
+    return( somIsObj( obj ) || broken( (WrpCheck *)arg, "an awake object is not a live object", obj ) );
 }
 
 /* An awake object is live; a folder's list is linked both ways and lists
@@ -246,7 +277,8 @@ BOOL wrp_wps_check_invariants( char *why, ULONG cb )
     c.cb = cb;
     if( why && cb ) why[0] = '\0';
     DosEnterCritSec();
-    ok = each_awake( check_object, &c ) && each_awake( check_locks, &c );
+    ok = wrp_wps_each_awake_locked( check_alive, &c ) && wrp_wps_each_file_locked( check_alive, &c )
+         && each_awake( check_object, &c ) && each_awake( check_locks, &c );
     if( ok && ( dead = wrp_wps_views_dead_locked() ) ) ok = broken( &c, "a view keeps an object that is not live", dead );
     DosExitCritSec();
     return( ok );
@@ -277,10 +309,16 @@ SOM_Scope ULONG SOMLINK wpfo_wpDeleteContents( WPFolder *somSelf, ULONG fConfirm
     WPObject     **objs;
     ULONG          count = 0, k, rc = OK_DELETE;
     _wpPopulate( somSelf, 0, 0, FALSE );
+    DosEnterCritSec();
     for( i = (WrpFolderItem *)_first; i; i = i->next ) count++;
+    DosExitCritSec();
     if( !count ) return( OK_DELETE );
     if( !( objs = (WPObject **)SOMMalloc( count * sizeof( *objs ) ) ) ) return( NO_DELETE );
-    for( k = 0, i = (WrpFolderItem *)_first; i; i = i->next ) objs[k++] = i->obj;
+    /* A list grown meanwhile is taken up to `count`. */
+    DosEnterCritSec();
+    for( k = 0, i = (WrpFolderItem *)_first; i && k < count; i = i->next ) objs[k++] = i->obj;
+    count = k;
+    DosExitCritSec();
     for( k = 0; k < count; k++ ) {
         /* Deleting takes the object out of this list. */
         if( _wpDelete( objs[k], fConfirmations ) != OK_DELETE ) rc = NO_DELETE;
@@ -304,7 +342,15 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
     for( i = (WrpFolderItem *)_first; i; i = i->next ) {
         if( _wpQueryFolder( i->obj ) == somSelf ) wrp_wps_set_folder( i->obj, 0 );
     }
-    while( _first ) drop_item( somThis, (WrpFolderItem *)_first );
+    for( ;; ) {
+        WPObject *held = 0;
+        BOOL      more;
+        DosEnterCritSec();
+        if( ( more = _first != 0 ) ) held = drop_item_locked( somThis, (WrpFolderItem *)_first );
+        DosExitCritSec();
+        if( !more ) break;
+        if( held ) _wpUnlockObject( held );
+    }
     _flags = 0;
     _wpFreeIconPosData( somSelf );
     if( _sortInfo ) SOMFree( _sortInfo );

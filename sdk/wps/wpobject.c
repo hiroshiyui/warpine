@@ -234,11 +234,15 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetupOnce( WPObject *somSelf, PSZ pszSetupString 
 
 /* ---- WPObject: data ---- */
 
+static void live_add( WPObject *obj );
+static void live_remove( WPObject *obj );
+
 SOM_Scope void SOMLINK wpobj_wpInitData( WPObject *somSelf )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
     _style = _wpclsQueryStyle( (M_WPObject *)_somGetClass( somSelf ) );
     _defaultView = OPEN_DEFAULT;
+    live_add( somSelf );
 }
 
 static void close_views( WPObject *somSelf, BOOL keep_running );
@@ -729,6 +733,66 @@ SOM_Scope HOBJECT SOMLINK wpobj_wpQueryHandle( WPObject *somSelf )
     return( NULLHANDLE );
 }
 
+/* ---- Every live object of the process ----
+ * Each object from its wpInitData to the start of its somDestruct, in a
+ * critical section: a pointer kept across a call (a pop-up menu's object,
+ * a drag item) is checked against it (wrp_wps_lock_if_awake). The awake
+ * lists hold only objects with a handle or a file, so a transient object,
+ * or an abstract one not saved yet, was refused (code review 2026-12-12). */
+
+typedef struct WrpWpLive {
+    struct WrpWpLive *next;
+    WPObject         *obj;
+} WrpWpLive;
+
+static WrpWpLive *live;
+
+/* Whether `obj` is live; the caller is in the critical section. */
+static BOOL live_locked( WPObject *obj )
+{
+    WrpWpLive *l;
+    for( l = live; l; l = l->next ) if( l->obj == obj ) return( TRUE );
+    return( FALSE );
+}
+
+static void live_add( WPObject *obj )
+{
+    WrpWpLive *l = (WrpWpLive *)SOMMalloc( sizeof( *l ) );
+    if( !l ) return;
+    l->obj = obj;
+    DosEnterCritSec();
+    if( live_locked( obj ) ) {
+        DosExitCritSec();
+        SOMFree( l );
+        return;
+    }
+    l->next = live;
+    live = l;
+    DosExitCritSec();
+}
+
+static void live_remove( WPObject *obj )
+{
+    WrpWpLive **link, *gone = 0;
+    DosEnterCritSec();
+    for( link = &live; *link; link = &( *link )->next ) {
+        if( ( *link )->obj == obj ) {
+            gone = *link;
+            *link = gone->next;
+            break;
+        }
+    }
+    DosExitCritSec();
+    if( gone ) SOMFree( gone );
+}
+
+BOOL wrp_wps_each_live_locked( BOOL ( *f )( WPObject *, void * ), void *arg )
+{
+    WrpWpLive *l;
+    for( l = live; l; l = l->next ) if( !f( l->obj, arg ) ) return( FALSE );
+    return( TRUE );
+}
+
 /* ---- The awake objects with a handle ----
  * A list per process, changed and read in a critical section so the
  * classes can be used from several threads at once. */
@@ -751,12 +815,10 @@ static WPObject *lookup_locked( HOBJECT h )
 
 BOOL wrp_wps_lock_if_awake( WPObject *obj )
 {
-    WrpWpAwake *a;
-    BOOL        found = FALSE;
+    BOOL found = FALSE;
     if( !obj ) return( FALSE );
     DosEnterCritSec();
-    for( a = awake; a && !found; a = a->next ) found = a->obj == obj;
-    if( !found ) found = wrp_wps_file_awake_locked( obj );
+    found = live_locked( obj );
     if( found ) WPObjectGetData( obj )->locks++;
     DosExitCritSec();
     return( found );
@@ -764,12 +826,10 @@ BOOL wrp_wps_lock_if_awake( WPObject *obj )
 
 BOOL wrp_wps_unlock_if_awake( WPObject *obj )
 {
-    WrpWpAwake *a;
-    BOOL        found = FALSE;
+    BOOL found = FALSE;
     if( !obj ) return( FALSE );
     DosEnterCritSec();
-    for( a = awake; a && !found; a = a->next ) found = a->obj == obj;
-    if( !found ) found = wrp_wps_file_awake_locked( obj );
+    found = live_locked( obj );
     if( found && WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
     DosExitCritSec();
     return( found );
@@ -860,6 +920,18 @@ SOM_Scope void SOMLINK wpobj_somDefaultInit( WPObject *somSelf, somInitCtrl *ctr
 SOM_Scope void SOMLINK wpobj_somDestruct( WPObject *somSelf, octet doFree, somDestructCtrl *ctrl )
 {
     SOM_DestructBegin( ctrl, doFree, _WPObject );
+    /* Its views, pickers and handle go before any class's wpUnInitData
+     * runs: those run from the most derived class down, so WPObject's own
+     * part came last, after a folder had let its list and path go (a
+     * dormant folder's view then lost its icon positions), and an awake
+     * object could still be found half taken down (code review
+     * 2026-12-12). WPObject's wpUnInitData does them again for an object
+     * uninitialized without somDestruct: nothing is left then. */
+    close_views( somSelf, TRUE );
+    destroy_views( somSelf );
+    wrp_wps_close_pickers( somSelf );
+    wrp_wps_unregister( somSelf );
+    live_remove( somSelf );
     _wpUnInitData( somSelf );
     SOM_DestructEnd( ctrl, doFree );
 }

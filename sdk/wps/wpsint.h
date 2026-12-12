@@ -69,12 +69,11 @@ ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 /* The awake objects with a handle. */
 BOOL      wrp_wps_register( HOBJECT h, WPObject *obj );
 void      wrp_wps_unregister( WPObject *obj );
-/* Lock `obj` if it is still an awake object (registered by handle, or an
- * awake file object): TRUE and locked, else FALSE. For a pointer kept
+/* Lock `obj` if it is still a live object (wpInitData to somDestruct,
+ * any class, with a handle or not): TRUE and locked, else FALSE. For a pointer kept
  * across a call (a pop-up menu's object, a drag item), checked and locked
  * in one critical-section step (ADR-0191 rule 8). */
 BOOL      wrp_wps_lock_if_awake( WPObject *obj );
-BOOL      wrp_wps_file_awake_locked( WPObject *obj );
 /* Give back a lock taken with wrp_wps_lock_if_awake, if the object is
  * still awake: a call in between (a message box, during which the shell's
  * pipe may free it) may have freed it. */
@@ -94,6 +93,8 @@ BOOL      wrp_wps_check_invariants( char *why, ULONG cb );
  * the views' frames and settings pages keep only live objects
  * (wpsettings.c; NULL, or the first that is not). */
 BOOL      wrp_wps_each_awake_locked( BOOL ( *f )( WPObject *, void * ), void *arg );
+/* Every live object (wpInitData to somDestruct; wpobject.c). */
+BOOL      wrp_wps_each_live_locked( BOOL ( *f )( WPObject *, void * ), void *arg );
 BOOL      wrp_wps_each_file_locked( BOOL ( *f )( WPObject *, void * ), void *arg );
 ULONG     wrp_wps_lock_count( WPObject *obj );
 WPObject *wrp_wps_views_dead_locked( void );

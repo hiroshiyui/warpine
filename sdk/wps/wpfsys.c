@@ -84,15 +84,6 @@ static WPFileSystem *awake_for( const char *path )
     return( found );
 }
 
-/* Whether `obj` is an awake file object; the caller is in the critical
- * section (wrp_wps_lock_if_awake). */
-BOOL wrp_wps_file_awake_locked( WPObject *obj )
-{
-    WrpFsAwake *a;
-    for( a = awake_files; a; a = a->next ) if( (WPObject *)a->obj == obj ) return( TRUE );
-    return( FALSE );
-}
-
 BOOL wrp_wps_each_file_locked( BOOL ( *f )( WPObject *, void * ), void *arg )
 {
     WrpFsAwake *a;
