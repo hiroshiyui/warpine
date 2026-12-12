@@ -426,7 +426,9 @@ SOM_Scope ULONG SOMLINK wplpM_wpclsQueryDefaultView( M_WPLaunchPad *somSelf )
 SOM_Scope HPOINTER SOMLINK wplpM_wpclsQueryIcon( M_WPLaunchPad *somSelf )
 {
     (void)somSelf;
-    return( wrp_wps_library_icon( "application-menu", SPTR_PROGRAM ) );
+    /* Breeze's quick-launch panel: a small bar of program buttons, as the
+     * LaunchPad is (its menu icon, three bars, said nothing of that). */
+    return( wrp_wps_library_icon( "org.kde.plasma.quicklaunch", SPTR_PROGRAM ) );
 }
 
 SOM_Scope PSZ SOMLINK wplpM_wpclsQueryTitle( M_WPLaunchPad *somSelf )

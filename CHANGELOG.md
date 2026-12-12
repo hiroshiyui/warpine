@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **The LaunchPad's icon is a launcher's** (ADR-0192): the LaunchPad object showed Breeze's `application-menu`, three bars that said nothing of it; it now shows Breeze's `org.kde.plasma.quicklaunch`, a small panel of program icons, as the LaunchPad is. The README's desktop screenshot is retaken.
+
 ### Fixed
 
 - **More Dos calls change nothing when their output cannot be written** (ADR-0193 rule 6): `DosWaitMuxWaitSem` took the list's mutex or reset its event and then failed on an unwritable user value, `DosDupHandle` made a handle it could not hand back, `DosWaitThread` reaped a thread whose id it could not give, `DosSetRelMaxFH` changed the limit; each now checks its output first. `DosQueryQueue`, `DosGetResource`, `DosQueryResourceSize`, `DosQueryMuxWaitSem`'s size, `DosQueryCollate` and `DosQFileMode` fail with `ERROR_INVALID_PARAMETER` when they cannot write their answer.
