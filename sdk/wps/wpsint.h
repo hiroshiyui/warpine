@@ -75,6 +75,10 @@ void      wrp_wps_unregister( WPObject *obj );
  * in one critical-section step (ADR-0191 rule 8). */
 BOOL      wrp_wps_lock_if_awake( WPObject *obj );
 BOOL      wrp_wps_file_awake_locked( WPObject *obj );
+/* Give back a lock taken with wrp_wps_lock_if_awake, if the object is
+ * still awake: a call in between (a message box, during which the shell's
+ * pipe may free it) may have freed it. */
+BOOL      wrp_wps_unlock_if_awake( WPObject *obj );
 WPObject *wrp_wps_lookup( HOBJECT h );
 
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */

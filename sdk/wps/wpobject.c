@@ -241,10 +241,20 @@ SOM_Scope void SOMLINK wpobj_wpInitData( WPObject *somSelf )
     _defaultView = OPEN_DEFAULT;
 }
 
+static void close_views( WPObject *somSelf, BOOL keep_running );
+static void destroy_views( WPObject *somSelf );
+
 SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
     PUSEITEM      u;
+    /* Its views and folder pickers close as wpFree closes them; made
+     * dormant (somFree without wpFree) they kept it in their window words
+     * after it was freed. One that will not close is destroyed (ADR-0191
+     * rule 8). A freed object's are closed already: nothing is left. */
+    close_views( somSelf, TRUE );
+    destroy_views( somSelf );
+    wrp_wps_close_pickers( somSelf );
     /* Out of every container first (its use items are wpAllocMem's). */
     while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL ) ) != NULL ) {
         if( !_wpCnrRemoveObject( somSelf, ( (PRECORDITEM)( u + 1 ) )->hwndCnr ) ) _wpDeleteFromObjUseList( somSelf, u );
@@ -752,6 +762,19 @@ BOOL wrp_wps_lock_if_awake( WPObject *obj )
     return( found );
 }
 
+BOOL wrp_wps_unlock_if_awake( WPObject *obj )
+{
+    WrpWpAwake *a;
+    BOOL        found = FALSE;
+    if( !obj ) return( FALSE );
+    DosEnterCritSec();
+    for( a = awake; a && !found; a = a->next ) found = a->obj == obj;
+    if( !found ) found = wrp_wps_file_awake_locked( obj );
+    if( found && WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
+    DosExitCritSec();
+    return( found );
+}
+
 BOOL wrp_wps_register( HOBJECT h, WPObject *obj )
 {
     WrpWpAwake *a;
@@ -1024,6 +1047,15 @@ static void close_views( WPObject *somSelf, BOOL keep_running )
         before = count;
         count = list_views( somSelf, keep_running, frames );
     } while( count > 0 && count < before );
+}
+
+/* The views still open after close_views (they refused WM_CLOSE),
+ * destroyed: the object goes, and their window words name it. */
+static void destroy_views( WPObject *somSelf )
+{
+    HWND frames[MAX_CLOSE];
+    int  n = list_views( somSelf, TRUE, frames ), i;
+    for( i = 0; i < n && i < MAX_CLOSE; i++ ) WinDestroyWindow( frames[i] );
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpClose( WPObject *somSelf )

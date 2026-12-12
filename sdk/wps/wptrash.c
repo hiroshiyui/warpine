@@ -286,6 +286,15 @@ static BOOL delete_for_good( WPObject *obj )
     return( TRUE );
 }
 
+/* Whether `obj` is still an awake object, after a message box during which
+ * the shell's pipe could free it (ADR-0191 rule 8). */
+static BOOL still_awake( WPObject *obj )
+{
+    if( !wrp_wps_lock_if_awake( obj ) ) return( FALSE );
+    _wpUnlockObject( obj );
+    return( TRUE );
+}
+
 BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
 {
     char text[WP_MAX_TITLE + 96];
@@ -304,11 +313,14 @@ BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
                   _wpQueryTitle( obj ) );
         if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
             return( FALSE );
+        /* While the box was up the shell's pipe may have freed it. */
+        if( !still_awake( obj ) ) return( FALSE );
         return( _wpDelete( obj, 0 ) == OK_DELETE );
     }
     snprintf( text, sizeof( text ), "Delete \"%s\" for good? It cannot be restored.", _wpQueryTitle( obj ) );
     if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
         return( FALSE );
+    if( !still_awake( obj ) ) return( FALSE );
     return( delete_for_good( obj ) );
 }
 

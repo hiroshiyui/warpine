@@ -694,6 +694,28 @@ static void listing_lock_checks( void )
     _wpUnlockObject( (WPObject *)drives );
 }
 
+/* An object made dormant (freed without wpFree, as the class library does
+ * with an object no one holds) closes its views as wpFree would: they kept
+ * it in their window words after it was freed (ADR-0191 rule 8). */
+static void dormant_checks( void )
+{
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    WPFolder *f;
+    HWND      view;
+    DosCreateDir( "WPSDORM", NULL );
+    f = _wpclsQueryFolder( _WPObject, "WPSDORM", FALSE );
+    view = f ? _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    check( "dormant: a folder view open", view && WinIsWindow( hab, view ) );
+    if( f ) {
+        _wpUnlockObject( (WPObject *)f );
+        _somFree( f );
+    }
+    check( "dormant: its view closed with it", view && !WinIsWindow( hab, view ) );
+    DosDeleteDir( "WPSDORM" );
+    WinDestroyMsgQueue( hmq );
+}
+
 /* A pointer kept across a call (a pop-up menu's object, a drag item) is
  * used only while it is still an awake object, and locked meanwhile
  * (ADR-0191 rule 8; code review 2026-12-12). */
@@ -2665,6 +2687,7 @@ int main( int argc, char **argv )
     copy_move_checks();
     listing_lock_checks();
     kept_pointer_checks();
+    dormant_checks();
     location_checks();
     same_file_checks();
     corrupt_checks();

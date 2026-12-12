@@ -612,7 +612,9 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         if( obj ) {
             if( wrp_wps_lock_if_awake( obj ) ) {
                 _wpMenuItemSelected( obj, frame, id );
-                _wpUnlockObject( obj );
+                /* The command may have shown a box, during which the object
+                 * may have been freed: given back only if still awake. */
+                wrp_wps_unlock_if_awake( obj );
             }
         }
         /* The menu bar's: the Selected pull-down's to the selected
