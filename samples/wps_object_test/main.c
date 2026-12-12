@@ -864,6 +864,62 @@ static void corrupt_checks( void )
     else DosDelete( "WPSJUNK.TXT" );
 }
 
+/* libwps's check of its shared state (wpsint.h; ADR-0191 rule 8). */
+BOOL wrp_wps_check_invariants( char *why, ULONG cb );
+
+/* Junk where libwps reads its own records back, from storage a program
+ * can write (ADR-0191 rule 7): a folder's .ICONPOS EA and WrpWPS:Locations
+ * records naming it. Each is refused or read up to the junk, nothing more. */
+static void junk_checks( void )
+{
+    static const unsigned char wrong_type[] = { 0xFD, 0xFF, 4, 0, 1, 2, 3, 4 };
+    static const unsigned char too_long[] = { 0xFE, 0xFF, 200, 0, 1, 2, 3, 4 };
+    static const unsigned char empty[] = { 0xFE, 0xFF, 0, 0 };
+    /* An entry without its NUL. */
+    static const unsigned char no_nul[] = { 0xFE, 0xFF, 12, 0, 1, 0, 0, 0, 2, 0, 0, 0, 'A', 'B', 'C', 'D' };
+    /* "one" at (7, 9), then an entry cut short. */
+    static const unsigned char cut[] = { 0xFE, 0xFF, 22, 0, 7, 0, 0, 0, 9, 0, 0, 0, 'o', 'n', 'e', 0,
+                                         1, 0, 0, 0, 1, 0, 0, 0, 't', 'w' };
+    static const struct { const char *key; ULONG size; } bad_locations[] = {
+        { "ZZZZ", 4 },      /* not a handle */
+        { "0002FFF0", 2 },  /* a value of the wrong size */
+        { "0002FFF1", 4 },  /* no such object */
+    };
+    char      path[] = "C:\\WPSJUNK";
+    WPFolder *folder;
+    POINTL    pt;
+    HOBJECT   h;
+    unsigned  k;
+    BOOL      ok;
+    DosCreateDir( (PSZ)path, NULL );
+    folder = (WPFolder *)_wpclsQueryObjectFromPath( _WPFileSystem, (PSZ)path );
+    if( !folder || !_somIsA( folder, _WPFolder ) ) { check( "junk: a folder to spoil", FALSE ); return; }
+    ok = TRUE;
+    ok &= wrp_wps_write_ea( (PSZ)path, ".ICONPOS", wrong_type, sizeof( wrong_type ) ) && !_wpInitIconPosData( folder );
+    ok &= wrp_wps_write_ea( (PSZ)path, ".ICONPOS", too_long, sizeof( too_long ) ) && !_wpInitIconPosData( folder );
+    ok &= wrp_wps_write_ea( (PSZ)path, ".ICONPOS", empty, sizeof( empty ) ) && !_wpInitIconPosData( folder );
+    ok &= wrp_wps_write_ea( (PSZ)path, ".ICONPOS", "\xFE", 1 ) && !_wpInitIconPosData( folder );
+    check( ".ICONPOS: a wrong type, a size past the value, none and a cut header refused", ok );
+    check( ".ICONPOS: an entry without its NUL is no entry",
+           wrp_wps_write_ea( (PSZ)path, ".ICONPOS", no_nul, sizeof( no_nul ) ) && _wpInitIconPosData( folder )
+           && !_wpQueryIconPosition( folder, "ABCD", &pt, NULL ) );
+    check( ".ICONPOS: read up to an entry cut short",
+           wrp_wps_write_ea( (PSZ)path, ".ICONPOS", cut, sizeof( cut ) ) && _wpInitIconPosData( folder )
+           && _wpQueryIconPosition( folder, "one", &pt, NULL ) && pt.x == 7 && pt.y == 9
+           && !_wpQueryIconPosition( folder, "tw", &pt, NULL ) );
+    wrp_wps_write_ea( (PSZ)path, ".ICONPOS", NULL, 0 );
+    _wpFreeIconPosData( folder );
+
+    h = _wpQueryHandle( (WPObject *)folder );
+    for( k = 0; k < sizeof( bad_locations ) / sizeof( bad_locations[0] ); k++ )
+        PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Locations", (PSZ)bad_locations[k].key, &h, bad_locations[k].size );
+    check( "WrpWPS:Locations: junk keys and values list nothing",
+           h && _wpPopulate( folder, 0, NULL, FALSE ) && !_wpQueryContent( folder, NULL, QC_FIRST ) );
+    for( k = 0; k < sizeof( bad_locations ) / sizeof( bad_locations[0] ); k++ )
+        PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Locations", (PSZ)bad_locations[k].key, NULL, 0 );
+    check( "junk: the folder deleted", _wpDelete( (WPObject *)folder, 0 ) == OK_DELETE );
+}
+
 /* The Trash Bin (ADR-0192): a file and an abstract object moved into it,
  * listed, restored where they came from, and the Trash Bin emptied. The
  * calls the menus make, from libwps (wpsint.h). */
@@ -2678,27 +2734,29 @@ int main( int argc, char **argv )
     check( "wpQueryTitle: empty before a title is set", strcmp( _wpQueryTitle( plain ), "" ) == 0 );
     check( "wpFree: wpUnInitData ran", _wpFree( plain ) && note_uninits == 2 );
 
-    abstract_checks();
-    create_checks();
-    class_registry_checks();
-    file_checks();
-    folder_checks();
-    view_checks();
-    copy_move_checks();
-    listing_lock_checks();
-    kept_pointer_checks();
-    dormant_checks();
-    location_checks();
-    same_file_checks();
-    corrupt_checks();
-    trash_checks();
-    launchpad_checks();
-    drag_checks();
-    dos_move_checks();
-    picker_checks();
-    help_checks();
-    drives_checks();
-    settings_checks();
+    /* Each group of checks, then libwps's invariants (ADR-0191 rule 8). */
+    {
+        static const struct { const char *name; void ( *run )( void ); } groups[] = {
+            { "abstract", abstract_checks }, { "create", create_checks },
+            { "class registry", class_registry_checks }, { "file", file_checks },
+            { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
+            { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
+            { "dormant", dormant_checks }, { "location", location_checks }, { "same file", same_file_checks },
+            { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
+            { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
+            { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },
+            { "settings", settings_checks },
+        };
+        unsigned g;
+        for( g = 0; g < sizeof( groups ) / sizeof( groups[0] ); g++ ) {
+            char why[96], name[160];
+            groups[g].run();
+            snprintf( name, sizeof( name ), "invariants after the %s checks", groups[g].name );
+            if( !wrp_wps_check_invariants( why, sizeof( why ) ) ) printf( "wps_object_test: %s\n", why );
+            else why[0] = '\0';
+            check( name, why[0] == '\0' );
+        }
+    }
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

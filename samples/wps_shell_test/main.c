@@ -376,6 +376,49 @@ int main( int argc, char **argv )
         printf( "wps_shell_test: done %d/%d\n", passed, total );
         return( passed == total ? 0 : 1 );
     }
+    /* Junk on the shell's pipe (ADR-0191 rule 7): a request too short, one
+     * whose string runs past its end, an unknown operation, one larger
+     * than the shell's buffer, and an empty one. Each is answered 0 and
+     * carried out not at all, and the shell serves on. */
+    if( argc > 1 && strcmp( argv[1], "junk" ) == 0 ) {
+        static unsigned char big[40000];
+        static const unsigned char short_req[5] = { 1 };
+        /* OP_CREATE, then a string of 200 bytes with none of them there. */
+        static const unsigned char past_end[14] = { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200, 0 };
+        /* Operation 99 with its four strings, all empty. */
+        static const unsigned char unknown_op[20] = { 99 };
+        static const struct { const char *what; const unsigned char *msg; ULONG len; } junk[] = {
+            { "a request too short", short_req, sizeof( short_req ) },
+            { "a string past the request's end", past_end, sizeof( past_end ) },
+            { "an unknown operation", unknown_op, sizeof( unknown_op ) },
+        };
+        unsigned char quit[20] = { 5 };
+        ULONG         answer, got, k;
+        APIRET        rc;
+        for( k = 0; k < sizeof( junk ) / sizeof( junk[0] ); k++ ) {
+            char name[96];
+            answer = 99;
+            got = 0;
+            rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", (PVOID)junk[k].msg, junk[k].len, &answer, sizeof( answer ), &got, 5000 );
+            snprintf( name, sizeof( name ), "junk: %s answered 0", junk[k].what );
+            check( name, rc == NO_ERROR && got == 4 && answer == 0 );
+        }
+        big[0] = 1;
+        answer = 99;
+        got = 0;
+        rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", big, sizeof( big ), &answer, sizeof( answer ), &got, 5000 );
+        check( "junk: a request past the shell's buffer refused or answered 0", rc != NO_ERROR || ( got == 4 && answer == 0 ) );
+        answer = 99;
+        got = 0;
+        rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", big, 0, &answer, sizeof( answer ), &got, 5000 );
+        check( "junk: an empty request refused or answered 0", rc != NO_ERROR || ( got == 4 && answer == 0 ) );
+        answer = 99;
+        got = 0;
+        rc = DosCallNPipe( "\\PIPE\\WARPINE\\WPS", quit, sizeof( quit ), &answer, sizeof( answer ), &got, 5000 );
+        check( "junk: the shell serves on", rc == NO_ERROR && got == 4 && answer == 0 );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );

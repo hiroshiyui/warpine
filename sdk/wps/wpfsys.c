@@ -93,6 +93,13 @@ BOOL wrp_wps_file_awake_locked( WPObject *obj )
     return( FALSE );
 }
 
+BOOL wrp_wps_each_file_locked( BOOL ( *f )( WPObject *, void * ), void *arg )
+{
+    WrpFsAwake *a;
+    for( a = awake_files; a; a = a->next ) if( !f( (WPObject *)a->obj, arg ) ) return( FALSE );
+    return( TRUE );
+}
+
 static void forget( WPFileSystem *obj )
 {
     WrpFsAwake **link, *gone = 0;

@@ -29,6 +29,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
 
+- [ ] **Invariants and junk, what is left** (ADR-0191 addendum S6): `wrp_wps_check_invariants` runs when a test calls it (`wps_object_test`, after each group of checks), not by itself after `wpFree`, `wpUnInitData`, `wpAddToContent` and `wpMoveObject` in a debug build of libwps (the SDK has one build; a debug variant is needed first), and it does not yet check that each object is listed under its own folder or that a dying object has left every list (the hooks would have to run mid-destruction). `wps_object_test` has no `threads` mode (populate, free and move from several threads at once with the invariants on) and no junk for the LaunchPad's and `WPProgram`'s saved data or the Trash Bin's records.
 - [ ] **Kernel calls missing**: applying IBM-built classes (their apply-stub protocol is not public).
 - [ ] 🚧 **IBM's SOM.DLL ordinals 48+ and control blocks**: Warpine's own ordinals (3072+, ADR-0123) serve programs built from source; IBM-built binaries need IBM's.
   - [ ] IBM's ordinals and the initializer / destructor / assignment control blocks.

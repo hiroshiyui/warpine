@@ -179,6 +179,7 @@ void wrp_wps_view_frame( WPObject *obj, HWND frame )
 }
 
 /* ---- Pages: Help ---- */
+/* (wrp_wps_views_dead_locked, after the page list below.) */
 
 typedef struct WrpPageHelp {
     struct WrpPageHelp *next;
@@ -241,6 +242,15 @@ static void remember_help( WPObject *obj, HWND page, ULONG panel, PSZ library )
     p->next = page_helps;
     page_helps = p;
     DosExitCritSec();
+}
+
+WPObject *wrp_wps_views_dead_locked( void )
+{
+    WrpViewFrame *f;
+    WrpPageHelp  *p;
+    for( f = view_frames; f; f = f->next ) if( !somIsObj( f->obj ) ) return( f->obj );
+    for( p = page_helps; p; p = p->next ) if( !somIsObj( p->obj ) ) return( p->obj );
+    return( NULL );
 }
 
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )

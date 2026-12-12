@@ -28,6 +28,7 @@
 #define INCL_DOSERRORS
 #include <os2.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wpfolder.ih"
@@ -172,6 +173,83 @@ SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Ob
     if( !i ) return( FALSE );
     drop_item( somThis, i );
     return( TRUE );
+}
+
+/* ---- Invariants (wrp_wps_check_invariants, wpsint.h) ---- */
+
+typedef struct WrpCheck {
+    char     *why;
+    ULONG     cb;
+    WPObject *target;   /* check_locks: the object whose holds are counted */
+    ULONG     holds;
+} WrpCheck;
+
+static BOOL broken( WrpCheck *c, const char *what, const void *p )
+{
+    if( c->why && c->cb ) snprintf( c->why, c->cb, "%s (%p)", what, p );
+    return( FALSE );
+}
+
+/* Every awake object, in the critical section. */
+static BOOL each_awake( BOOL ( *f )( WPObject *, void * ), void *arg )
+{
+    return( wrp_wps_each_awake_locked( f, arg ) && wrp_wps_each_file_locked( f, arg ) );
+}
+
+/* An awake object is live; a folder's list is linked both ways and lists
+ * live objects. */
+static BOOL check_object( WPObject *obj, void *arg )
+{
+    WrpCheck      *c = (WrpCheck *)arg;
+    WPFolderData  *somThis;
+    WrpFolderItem *i, *prev = 0;
+    if( !somIsObj( obj ) ) return( broken( c, "an awake object is not a live object", obj ) );
+    if( !_somIsA( obj, _WPFolder ) ) return( TRUE );
+    somThis = WPFolderGetData( (WPFolder *)obj );
+    for( i = (WrpFolderItem *)_first; i; prev = i, i = i->next ) {
+        if( i->prev != prev ) return( broken( c, "a content list's back link is wrong", obj ) );
+        if( !somIsObj( i->obj ) ) return( broken( c, "a folder lists an object that is not live", i->obj ) );
+    }
+    if( (WrpFolderItem *)_last != prev ) return( broken( c, "a content list's last item is wrong", obj ) );
+    return( TRUE );
+}
+
+/* The lists of folder `obj` holding a lock on c->target, added up. */
+static BOOL count_holds( WPObject *obj, void *arg )
+{
+    WrpCheck      *c = (WrpCheck *)arg;
+    WrpFolderItem *i;
+    if( !_somIsA( obj, _WPFolder ) ) return( TRUE );
+    for( i = (WrpFolderItem *)WPFolderGetData( (WPFolder *)obj )->first; i; i = i->next ) {
+        if( i->obj == c->target && i->locked ) c->holds++;
+    }
+    return( TRUE );
+}
+
+/* `obj`'s lock count covers the listings holding a lock on it. */
+static BOOL check_locks( WPObject *obj, void *arg )
+{
+    WrpCheck *c = (WrpCheck *)arg;
+    c->target = obj;
+    c->holds = 0;
+    each_awake( count_holds, c );
+    if( c->holds > wrp_wps_lock_count( obj ) ) return( broken( c, "listings hold more locks than the object has", obj ) );
+    return( TRUE );
+}
+
+BOOL wrp_wps_check_invariants( char *why, ULONG cb )
+{
+    WrpCheck  c;
+    WPObject *dead;
+    BOOL      ok;
+    c.why = why;
+    c.cb = cb;
+    if( why && cb ) why[0] = '\0';
+    DosEnterCritSec();
+    ok = each_awake( check_object, &c ) && each_awake( check_locks, &c );
+    if( ok && ( dead = wrp_wps_views_dead_locked() ) ) ok = broken( &c, "a view keeps an object that is not live", dead );
+    DosExitCritSec();
+    return( ok );
 }
 
 static void note_folder( WPFolder *somSelf, const char *path, BOOL directory, void *arg )

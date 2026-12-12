@@ -81,6 +81,23 @@ BOOL      wrp_wps_file_awake_locked( WPObject *obj );
 BOOL      wrp_wps_unlock_if_awake( WPObject *obj );
 WPObject *wrp_wps_lookup( HOBJECT h );
 
+/* The classes' shared state checked (ADR-0191 rule 8, Enforcement): every
+ * awake object and every object a folder lists or a view or settings page
+ * keeps is a live SOM object (somIsObj), content lists are linked both
+ * ways, and an object's lock count covers the lists holding a lock on it.
+ * TRUE, or FALSE with `why` (cb bytes) saying what broke; it takes the
+ * critical section (wpfolder.c). Tests call it between their steps. */
+BOOL      wrp_wps_check_invariants( char *why, ULONG cb );
+/* Its parts, called in the critical section: each awake object with a
+ * handle (wpobject.c) and each awake file object (wpfsys.c) given to `f`
+ * until it returns FALSE (then FALSE); an object's lock count; whether
+ * the views' frames and settings pages keep only live objects
+ * (wpsettings.c; NULL, or the first that is not). */
+BOOL      wrp_wps_each_awake_locked( BOOL ( *f )( WPObject *, void * ), void *arg );
+BOOL      wrp_wps_each_file_locked( BOOL ( *f )( WPObject *, void * ), void *arg );
+ULONG     wrp_wps_lock_count( WPObject *obj );
+WPObject *wrp_wps_views_dead_locked( void );
+
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */
 void      wrp_wps_set_initialized( WPObject *obj );
 /* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */

@@ -826,6 +826,18 @@ WPObject *wrp_wps_lookup( HOBJECT h )
     return( obj );
 }
 
+BOOL wrp_wps_each_awake_locked( BOOL ( *f )( WPObject *, void * ), void *arg )
+{
+    WrpWpAwake *a;
+    for( a = awake; a; a = a->next ) if( !f( a->obj, arg ) ) return( FALSE );
+    return( TRUE );
+}
+
+ULONG wrp_wps_lock_count( WPObject *obj )
+{
+    return( WPObjectGetData( obj )->locks );
+}
+
 /* The awake object of handle h, locked before another thread can free it
  * (wpclsQueryObject; ADR-0191 rule 8). */
 static WPObject *lookup_and_lock( HOBJECT h )
