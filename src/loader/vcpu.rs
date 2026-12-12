@@ -461,8 +461,10 @@ impl super::Loader {
             // So do its hook and send-call state (pm_hook.rs), and what else
             // PM keeps by thread (ADR-0191 addendum, ADR-0193 rule 4).
             wm.hooks.forget_thread(vcpu_id);
-            wm.forget_thread(vcpu_id);
+            let drag = wm.forget_thread(vcpu_id);
             drop(wm);
+            if let Some(s) = drag { self.drag_thread_ended(s); }
+            self.free_pending_guest_blocks();
             // Its last error is no later thread's on this vCPU, and its
             // pointers are the process's (pointers before window_mgr: taken
             // after it is let go).

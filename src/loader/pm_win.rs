@@ -786,17 +786,32 @@ impl super::Loader {
                 // waiting in its queue (code review 2026-12-03: a thread
                 // per call, without limit, spinning at 0 ms).
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+                // A NULLHANDLE timer's id is reserved where it is picked (a
+                // stopped placeholder in `timers`, replaced when the timer
+                // is recorded): two threads picking at once took the same
+                // id, and the second's timer replaced the first's (code
+                // review 2026-12-12).
                 let (target_hmq, id_timer) = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
                     if hwnd == 0 {
                         let Some(hmq) = wm.thread_queue(vcpu_id) else { return ApiResult::Normal(0) };
-                        let id = (NULL_TIMER_ID_BASE..=u32::from(u16::MAX))
-                            .find(|id| !wm.timers.contains_key(&(0, *id))).unwrap_or(NULL_TIMER_ID_BASE);
+                        if wm.timers.len() >= MAX_PM_TIMERS {
+                            drop(wm);
+                            return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
+                        }
+                        let Some(id) = (NULL_TIMER_ID_BASE..=u32::from(u16::MAX))
+                            .find(|id| !wm.timers.contains_key(&(0, *id))) else {
+                            drop(wm);
+                            return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
+                        };
+                        wm.timers.insert((0, id), (Arc::new(TimerStop::default()), None));
                         (Some(hmq), id)
                     } else {
                         (None, id_timer)
                     }
                 };
+                // A reserved id given back on a failure before it is recorded.
+                let unreserve = || if hwnd == 0 { self.shared.window_mgr.lock_or_recover().timers.remove(&(0, id_timer)); };
                 {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {
@@ -810,8 +825,9 @@ impl super::Loader {
                 let shared = Arc::clone(&self.shared);
 
                 // Stop any existing timer with the same id (immediate: its
-                // thread sleeps on its TimerStop).
-                let old = self.shared.window_mgr.lock_or_recover().timers.remove(&(hwnd, id_timer));
+                // thread sleeps on its TimerStop). A NULLHANDLE timer's id
+                // is new: its reservation stays until the timer replaces it.
+                let old = if hwnd == 0 { None } else { self.shared.window_mgr.lock_or_recover().timers.remove(&(hwnd, id_timer)) };
                 if let Some((old_stop, old_handle)) = old {
                     old_stop.stop();
                     if let Some(h) = old_handle { let _ = h.join(); }
@@ -838,7 +854,10 @@ impl super::Loader {
                         }
                     }
                 });
-                let Ok(join_handle) = spawned else { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY) };
+                let Ok(join_handle) = spawned else {
+                    unreserve();
+                    return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
+                };
                 // The window, and the cap, checked again under the lock the
                 // timer is recorded under (ADR-0191 rule 2): the window may
                 // have gone, or other timers come, since the first check. A
@@ -3889,6 +3908,43 @@ mod tests {
         assert!(loader.shared.window_mgr.lock_or_recover().destroy_mq(0, q0));
         assert!(!loader.shared.window_mgr.lock_or_recover().timers.contains_key(&(0, id)), "gone with its queue");
         let _ = q1;
+    }
+
+    /// Code review 2026-12-12: two threads starting NULLHANDLE timers at
+    /// once picked the same id, and the second's timer replaced the
+    /// first's; ids are reserved where they are picked.
+    #[test]
+    fn null_timers_started_at_once_get_their_own_ids() {
+        const EACH: usize = 40;
+        let loader = Loader::new_mock();
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let (q0, q1) = (wm.create_mq(TEST_CODEPAGE), wm.create_mq(TEST_CODEPAGE));
+            wm.tid_to_hmq.insert(0, q0);
+            wm.tid_to_hmq.insert(1, q1);
+        }
+        let ids: Vec<u32> = std::thread::scope(|sc| {
+            let start = |tid: u32| {
+                let loader = &loader;
+                sc.spawn(move || {
+                    let mut vcpu = MockVcpu::new();
+                    let esp: u32 = 0x1000 + tid * 0x100;
+                    vcpu.regs.rsp = esp as u64;
+                    (0..EACH).map(|_| {
+                        write_stack(loader, esp, &[0, 0, 0, 60_000]);
+                        let ApiResult::Normal(id) = loader.handle_pmwin_call(&mut vcpu, tid, 884) else { panic!("WinStartTimer") };
+                        id
+                    }).collect::<Vec<u32>>()
+                })
+            };
+            let (a, b) = (start(0), start(1));
+            a.join().expect("thread 0").into_iter().chain(b.join().expect("thread 1")).collect()
+        });
+        let distinct: std::collections::HashSet<u32> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), 2 * EACH, "every timer its own id: {ids:?}");
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(ids.iter().all(|id| wm.timers.get(&(0, *id)).is_some_and(|(_, h)| h.is_some())), "each recorded, running");
+        for (stop, _) in wm.timers.values() { stop.stop(); }
     }
 
     const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;

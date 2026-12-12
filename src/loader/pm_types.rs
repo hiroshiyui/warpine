@@ -1322,14 +1322,21 @@ impl WindowManager {
     /// for `MSGF_TRACK`, the error-info blocks it may free, a drag it was
     /// running, the clipboard it held open. Its last error and its
     /// pointers are in other managers (forgotten by `end_thread`, vcpu.rs).
-    pub fn forget_thread(&mut self, vcpu: u32) {
+    ///
+    /// Its error-info blocks go back to the allocator with the guest
+    /// blocks pending (`free_pending_guest_blocks`; code review
+    /// 2026-12-12: they were forgotten, and so never freed). The drag it
+    /// was running is returned, to be ended outside this lock.
+    pub fn forget_thread(&mut self, vcpu: u32) -> Option<super::pm_drag::DragSession> {
         self.track_held.remove(&vcpu);
-        self.error_infos.retain(|_, &mut t| t != vcpu);
-        self.drag.forget_thread(vcpu);
+        let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
+        for a in &ended { self.error_infos.remove(a); }
+        self.pending_guest_frees.extend(ended);
         if self.clipboard_open && self.clipboard_opener == vcpu {
             self.clipboard_open = false;
             self.clipboard_opener = 0;
         }
+        self.drag.forget_thread(vcpu)
     }
 
     /// WinDestroyMsgQueue: destroy queue `hmq` of thread `tid`, dropping the
@@ -2999,6 +3006,7 @@ mod tests {
         wm.forget_thread(7);
         assert!(!wm.track_held.contains_key(&7) && wm.track_held.contains_key(&8));
         assert_eq!(wm.error_infos.len(), 1);
+        assert_eq!(wm.pending_guest_frees, vec![0x4000], "its error-info block is freed, not lost");
         assert!(!wm.clipboard_open, "the clipboard it held open closes");
         (wm.clipboard_open, wm.clipboard_opener) = (true, 8);
         wm.forget_thread(7);

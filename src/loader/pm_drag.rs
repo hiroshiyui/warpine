@@ -576,14 +576,15 @@ impl DragTable {
 
     /// Thread `vcpu` ended: a modal drag it was running ends with it, so
     /// another may start (it left PMERR_ALREADY_DRAGGING for good;
-    /// ADR-0191 addendum).
-    pub fn forget_thread(&mut self, vcpu: u32) {
-        if self.session.as_ref().is_some_and(|s| s.tid == vcpu) {
-            self.session = None;
-            self.run = DragRun::default();
-            self.image = None;
-            self.cnr_pending = None;
-        }
+    /// ADR-0191 addendum). The session dropped, for the rest of its end
+    /// outside the window manager's lock (`Loader::drag_thread_ended`).
+    pub fn forget_thread(&mut self, vcpu: u32) -> Option<DragSession> {
+        if !self.session.as_ref().is_some_and(|s| s.tid == vcpu) { return None; }
+        self.run = DragRun::default();
+        self.image = None;
+        self.cnr_pending = None;
+        self.help = None;
+        self.session.take()
     }
 
     /// Whether a running drag uses `DRAGINFO` `pdinfo`.
@@ -1679,6 +1680,19 @@ impl Loader {
         ApiResult::Normal(result)
     }
 
+    /// The rest of `drag_end` for a drag whose thread ended in it (a window
+    /// procedure it called exited the thread or trapped): the GUI's input
+    /// is no longer the drag's, the pointer and the container's target
+    /// emphasis go back, and a `DrgDragFiles` DRAGINFO is let go (code
+    /// review 2026-12-12: the GUI kept every pointer event for the drag,
+    /// so the program had no mouse any more).
+    pub(super) fn drag_thread_ended(&self, s: DragSession) {
+        self.set_container_target(s.target, None);
+        *self.shared.drag_channel.feed.lock_or_recover() = DragFeed::default();
+        self.drag_feedback(true, 0);
+        if s.files { self.discard_draginfo(s.pdinfo); }
+    }
+
     /// Go on with the drag: wait for input and send what it asks for.
     fn drag_continue(&self) -> ApiResult {
         loop {
@@ -2036,6 +2050,25 @@ mod tests {
         wm.build_container(cnr);
         wm.z_push_top(frame);
         (frame, client, cnr)
+    }
+
+    /// Code review 2026-12-12: a thread that ended in a drag (a window
+    /// procedure it called exited the thread) left the GUI's input with
+    /// the drag for good; its end now ends the drag as `drag_end` does.
+    #[test]
+    fn a_drag_whose_thread_ended_gives_the_input_back() {
+        let l = Loader::new_mock();
+        let s = DragSession { source: 1, pdinfo: 0, button: 1, target: 0, reply: 0, never: false, pointer: 0,
+                              tid: 7, target_pid: 0, awaiting: false, files: false };
+        l.shared.window_mgr.lock_or_recover().drag.session = Some(s);
+        l.shared.drag_channel.feed.lock_or_recover().active = true;
+        let other = l.shared.window_mgr.lock_or_recover().forget_thread(8);
+        assert!(other.is_none(), "another thread's end leaves the drag");
+        let dropped = l.shared.window_mgr.lock_or_recover().forget_thread(7);
+        assert_eq!(dropped, Some(s));
+        l.drag_thread_ended(s);
+        assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none());
+        assert!(!l.shared.drag_channel.active(), "the GUI's input is its own again");
     }
 
     #[test]
