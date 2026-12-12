@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.36] - 2026-12-12
+
 ### Changed
 
 - **The Workplace Shell classes' shared state has a checked invariant** (ADR-0191 rule 8, Enforcement): `libwps`'s `wrp_wps_check_invariants` checks, in the critical section, that every awake object and every object a folder lists or a view or settings page keeps is a live SOM object, that content lists are linked both ways, and that an object's lock count covers the listings holding a lock on it; `wps_object_test` checks it after each of its 22 groups of checks, and new checks feed junk `.ICONPOS` EAs (a wrong type, a size past the value, an entry without its NUL, one cut short) and junk `WrpWPS:Locations` records to libwps, which refuses them or reads up to the junk (400 checks). `wps_shell_test junk` sends the Workplace Shell's pipe malformed requests, each answered 0, the shell serving on.
