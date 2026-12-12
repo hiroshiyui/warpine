@@ -441,6 +441,24 @@ pub(crate) enum ChainThen {
     },
 }
 
+impl ChainThen {
+    /// The window a chain that acts on one acts on when it ends, for the
+    /// kinds whose end does nothing else: one that is gone by then is
+    /// given nothing to do, the chain ending with 0 (ADR-0191 rule 3,
+    /// round three). The kinds that also let something go (`StdDialog`'s
+    /// buffer, `DropFileError`'s `DRAGINFO`), route an event (`HitTest`)
+    /// or run a modal loop (`ModalLoop`, which ends on a destroyed dialog)
+    /// look their window up again themselves.
+    pub(crate) fn acting_window(&self) -> Option<u32> {
+        match *self {
+            ChainThen::ContainerSort { hwnd, .. } | ChainThen::ContainerFilter { hwnd, .. }
+            | ChainThen::MleOverflow { hwnd, .. } | ChainThen::HelpAfterHooks { hwnd, .. } => Some(hwnd),
+            ChainThen::DialogMnemonic { dlg } => Some(dlg),
+            _ => None,
+        }
+    }
+}
+
 /// Guest calls an API makes before it returns (see the module comment).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallChain {
@@ -538,6 +556,12 @@ impl Loader {
             if chain.then == ChainThen::SendAgain {
                 wm.hooks.mark_send_hooks_done(chain.tid);
             }
+        }
+        // A window the chain acts on, gone while its calls ran: nothing to
+        // do, a defined end (ADR-0191 rule 3, round three).
+        if let Some(hwnd) = chain.then.acting_window()
+            && !self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
+            return ChainEnd::Return(0);
         }
         match chain.then {
             ChainThen::Return(v) => ChainEnd::Return(v),
@@ -796,6 +820,25 @@ pub const QMSG_PTL_Y: u32 = 24;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0191 rule 3 (round three): a chain acting on a window that is
+    /// gone when its calls end ends with 0 for each such kind, its window's
+    /// action not taken.
+    #[test]
+    fn a_chain_whose_window_is_gone_ends_with_nothing_done() {
+        let l = crate::loader::Loader::new_mock();
+        const GONE: u32 = 0xDEAD_0001;
+        for then in [ChainThen::ContainerSort { hwnd: GONE, job: 1, ret: 0, keep: false },
+                     ChainThen::ContainerFilter { hwnd: GONE, job: 1 },
+                     ChainThen::DialogMnemonic { dlg: GONE },
+                     ChainThen::MleOverflow { hwnd: GONE, mp1: 0, mp2: 0 },
+                     ChainThen::HelpAfterHooks { hwnd: GONE, mode: 0, topic: 0, sub: 0 }] {
+            assert_eq!(then.acting_window(), Some(GONE));
+            let chain = CallChain::new(0, Vec::new(), false, then);
+            assert!(matches!(l.finish_chain(&chain), ChainEnd::Return(0)), "{then:?}");
+        }
+        assert_eq!(ChainThen::Return(7).acting_window(), None, "a chain that acts on no window");
+    }
 
     #[test]
     fn hooks_are_called_queue_first_and_last_set_first() {
