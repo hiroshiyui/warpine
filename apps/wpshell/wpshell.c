@@ -1041,12 +1041,17 @@ static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 
 /* The client's end closed, then the instance disconnected: disconnecting
  * first would throw away an answer not read yet (CP Reference,
- * DosDisConnectNPipe). */
+ * DosDisConnectNPipe). A request's unread rest comes in pieces, each
+ * read but the last answering ERROR_MORE_DATA: the reading goes on
+ * through them (CI 2026-12-12: it stopped at the first, disconnected, and
+ * an oversized request's answer was thrown away when the caller had not
+ * read it yet). */
 static void until_closed( void )
 {
     unsigned char rest[64];
     ULONG         got;
-    while( !DosRead( pipe, rest, sizeof( rest ), &got ) && got > 0 ) {}
+    APIRET        rc;
+    while( ( rc = DosRead( pipe, rest, sizeof( rest ), &got ) ) == ERROR_MORE_DATA || ( rc == NO_ERROR && got > 0 ) ) {}
     DosDisConnectNPipe( pipe );
 }
 
