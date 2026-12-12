@@ -694,6 +694,51 @@ static void listing_lock_checks( void )
     _wpUnlockObject( (WPObject *)drives );
 }
 
+/* A view on another thread (ADR-0191 rule 8, round three): an object's
+ * teardown cannot destroy another thread's window, so the view forgets
+ * its object and its own thread destroys it (wrp_wps_close_view_later). */
+BOOL wrp_wps_close_view_later( HWND frame );
+static volatile HWND other_view;
+static volatile int  other_done;
+
+static void APIENTRY view_on_a_thread( ULONG unused )
+{
+    HAB      hab = WinInitialize( 0 );
+    HMQ      hmq = WinCreateMsgQueue( hab, 0 );
+    QMSG     qmsg;
+    WPFolder *f;
+    (void)unused;
+    DosCreateDir( "WPSTHRV", NULL );
+    f = (WPFolder *)_wpclsQueryObjectFromPath( _WPFileSystem, "WPSTHRV" );
+    other_view = f ? _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    /* Its loop ends when its view has gone. */
+    while( other_view && WinIsWindow( hab, other_view ) && WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+        WinDispatchMsg( hab, &qmsg );
+    if( f ) _wpUnlockObject( (WPObject *)f );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    other_done = 1;
+}
+
+static void view_thread_checks( void )
+{
+    HAB   hab = WinQueryAnchorBlock( HWND_DESKTOP );
+    TID   tid;
+    HWND  frame;
+    int   i;
+    other_view = NULLHANDLE;
+    other_done = 0;
+    if( DosCreateThread( &tid, view_on_a_thread, 0, 0, 65536 ) != NO_ERROR ) { check( "view thread: started", FALSE ); return; }
+    for( i = 0; i < 100 && !other_view; i++ ) DosSleep( 20 );
+    frame = other_view;
+    check( "view thread: a folder view open on another thread", frame && WinIsWindow( hab, frame ) );
+    check( "view thread: this thread cannot destroy it", frame && !WinDestroyWindow( frame ) );
+    check( "view thread: it is told to go", frame && wrp_wps_close_view_later( frame ) );
+    for( i = 0; i < 100 && frame && WinIsWindow( hab, frame ); i++ ) DosSleep( 20 );
+    check( "view thread: its own thread destroyed it", frame && !WinIsWindow( hab, frame ) );
+    for( i = 0; i < 100 && !other_done; i++ ) DosSleep( 20 );
+}
+
 /* An object made dormant (freed without wpFree, as the class library does
  * with an object no one holds) closes its views as wpFree would: they kept
  * it in their window words after it was freed (ADR-0191 rule 8). */
@@ -2779,7 +2824,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "location", location_checks }, { "same file", same_file_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "location", location_checks }, { "same file", same_file_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },

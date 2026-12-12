@@ -151,12 +151,20 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
     while( *link && ( *link )->frame != hwnd ) link = &( *link )->next;
     f = *link;
     if( f && msg == WM_DESTROY ) *link = f->next;
+    old = f ? f->old : 0;
+    obj = f ? f->obj : 0;
     DosExitCritSec();
     if( !f ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
-    old = f->old;
-    obj = f->obj;
+    /* Its object freed on another thread: the frame goes, on its own
+     * thread (wrp_wps_close_view_later). */
+    if( msg == WM_WRPCLOSEVIEW ) {
+        WinDestroyWindow( hwnd );
+        return( 0 );
+    }
     if( msg == WM_DESTROY ) SOMFree( f );
-    else if( msg == WM_SYSCOMMAND && SHORT1FROMMP( mp1 ) == SC_MINIMIZE && _wpQueryMinWindow( obj ) == MINWIN_HIDDEN ) {
+    else if( !obj ) {
+        /* An orphan: nothing of its object is asked. */
+    } else if( msg == WM_SYSCOMMAND && SHORT1FROMMP( mp1 ) == SC_MINIMIZE && _wpQueryMinWindow( obj ) == MINWIN_HIDDEN ) {
         mp1 = MPFROMSHORT( SC_HIDE );
     }
     return( old( hwnd, msg, mp1, mp2 ) );
@@ -176,6 +184,22 @@ void wrp_wps_view_frame( WPObject *obj, HWND frame )
     f->next = view_frames;
     view_frames = f;
     DosExitCritSec();
+}
+
+BOOL wrp_wps_close_view_later( HWND frame )
+{
+    WrpViewFrame *f;
+    BOOL          found = FALSE;
+    DosEnterCritSec();
+    for( f = view_frames; f && !found; f = f->next ) {
+        if( f->frame == frame ) {
+            f->obj = 0;
+            found = TRUE;
+        }
+    }
+    DosExitCritSec();
+    if( found ) WinPostMsg( frame, WM_WRPCLOSEVIEW, 0, 0 );
+    return( found );
 }
 
 /* ---- Pages: Help ---- */

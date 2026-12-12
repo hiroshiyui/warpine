@@ -107,6 +107,16 @@ void      wrp_wps_checked( const char *where );
 #else
 #define WRP_WPS_CHECK( where ) ( (void)0 )
 #endif
+/* A view's frame whose object was freed while the view ran on another
+ * thread (WinDestroyWindow refuses another thread's window): the view
+ * forgets the object at once, and this message, posted to the frame, has
+ * its own thread destroy it (ADR-0191 rule 8, round three). libwps's own
+ * (between Warpine's WM_WRPWINDOWLIST, 0x0FB6, and the application range). */
+#define WM_WRPCLOSEVIEW 0x0FB7
+/* Orphan view frame `frame` (its object no longer reached) and post it
+ * WM_WRPCLOSEVIEW; FALSE when the frame is not one of libwps's views
+ * (wpsettings.c). */
+BOOL      wrp_wps_close_view_later( HWND frame );
 /* Whether `obj` is live; the caller is in the critical section. */
 BOOL      wrp_wps_live_locked( WPObject *obj );
 /* Its parts, called in the critical section: each awake object with a

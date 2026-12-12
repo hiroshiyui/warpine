@@ -1207,7 +1207,11 @@ static void destroy_views( WPObject *somSelf )
 {
     HWND frames[MAX_CLOSE];
     int  n = list_views( somSelf, TRUE, frames ), i;
-    for( i = 0; i < n && i < MAX_CLOSE; i++ ) WinDestroyWindow( frames[i] );
+    /* A view on another thread cannot be destroyed from here: it forgets
+     * the object now and its own thread destroys it (ADR-0191 rule 8). */
+    for( i = 0; i < n && i < MAX_CLOSE; i++ ) {
+        if( !WinDestroyWindow( frames[i] ) ) wrp_wps_close_view_later( frames[i] );
+    }
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpClose( WPObject *somSelf )
