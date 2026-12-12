@@ -157,13 +157,18 @@ fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
     }
 }
 
+/// The GPI calls whose first parameter is no presentation space, as
+/// `os2/pm.h` declares them (an anchor block, a bitmap or a palette;
+/// `gpi_calls_taking_no_ps_first_match_the_header` holds the list to it).
+const FIRST_ARG_NOT_HPS: [&str; 15] = ["GpiAnimatePalette", "GpiCreatePS", "GpiCreatePalette", "GpiDeleteBitmap",
+    "GpiDeletePalette", "GpiLoadFonts", "GpiLoadPublicFonts", "GpiQueryBitmapInfoHeader", "GpiQueryBitmapParameters",
+    "GpiQueryNearestPaletteIndex", "GpiQueryPaletteInfo", "GpiResizePalette", "GpiSetPaletteEntries",
+    "GpiUnloadFonts", "GpiUnloadPublicFonts"];
+
 /// Whether GPI call `name` takes no presentation space as its first
-/// parameter (a device context, a bitmap, a region, a font, or none).
+/// parameter.
 fn first_arg_is_not_hps(name: &str) -> bool {
-    !name.starts_with("Gpi") || ["GpiCreatePS", "GpiDeleteBitmap", "GpiDestroyRegion", "GpiDeleteSetId",
-        "GpiQueryBitmapParameters", "GpiQueryBitmapInfoHeader", "GpiLoadBitmap", "GpiCreateLogFont", "GpiQueryFonts",
-        "GpiQueryDeviceBitmapFormats", "GpiLoadFonts", "GpiUnloadFonts", "GpiLoadPublicFonts", "GpiUnloadPublicFonts",
-        "GpiCreateBitmap"].contains(&name)
+    !name.starts_with("Gpi") || FIRST_ARG_NOT_HPS.contains(&name)
 }
 
 /// Whether PMGPI `ordinal` takes a presentation space first (ADR-0191
@@ -190,16 +195,20 @@ impl super::Loader {
     /// as `_System` stack slots, as `Self::pmwin_with` (ADR-0188).
     ///
     /// A call that takes a presentation space first, given one that does
-    /// not exist, records `PMERR_INV_HPS` if it recorded nothing itself,
-    /// its result left as the call gave it (ADR-0191 rule 6, enforced in
-    /// one place: 52 calls returned their failure value without an
-    /// error, `every_gpi_call_on_a_missing_ps_records_an_error`).
+    /// not exist when it starts, records `PMERR_INV_HPS` if it recorded
+    /// nothing itself, its result left as the call gave it (ADR-0191 rule
+    /// 6, enforced in one place: 52 calls returned their failure value
+    /// without an error, `every_gpi_call_on_a_missing_ps_records_an_error`).
+    /// The PS is looked for before the call, so `GpiDestroyPS` destroying
+    /// it records nothing (code review 2026-12-12), and the call's own
+    /// error is told by the thread's count of errors, not by whether one
+    /// is set: an earlier one left unread does not count.
     pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         let hps = read_stack(4);
-        let had_error = self.shared.pm_errors.is_set(vcpu_id);
+        let missing = takes_hps_first(ordinal) && !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps);
+        let before = self.shared.pm_errors.sets(vcpu_id);
         let result = self.pmgpi_call(vcpu_id, ordinal, read_stack);
-        if takes_hps_first(ordinal) && !had_error && !self.shared.pm_errors.is_set(vcpu_id)
-            && !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+        if missing && self.shared.pm_errors.sets(vcpu_id) == before {
             self.pm_error(vcpu_id, PMERR_INV_HPS);
         }
         result
@@ -2113,6 +2122,56 @@ mod tests {
             if loader.shared.pm_errors.take(0) == 0 { silent.push(name); }
         }
         assert!(silent.is_empty(), "GPI calls that fail on a missing PS without an error: {silent:?}");
+    }
+
+    /// Code review 2026-12-12: the list of calls taking no PS first was
+    /// kept by hand, missed the palette calls (whose successes then left
+    /// `PMERR_INV_HPS` behind) and held calls that do take one. It is held
+    /// to `os2/pm.h`'s prototypes of the dispatched calls.
+    #[test]
+    fn gpi_calls_taking_no_ps_first_match_the_header() {
+        let header = include_str!("../../sdk/include/os2/pm.h");
+        let first_param = |name: &str| -> Option<&str> {
+            let at = header.find(&format!("APIENTRY {name}("))? + "APIENTRY ".len() + name.len() + 1;
+            header[at..].split([' ', ',', ')']).next()
+        };
+        let mut wrong = Vec::new();
+        for &(name, _) in super::super::descriptors::pm_dispatched("PMGPI").expect("the PMGPI table") {
+            if !name.starts_with("Gpi") { continue; }
+            match first_param(name) {
+                Some(t) if (t != "HPS") != super::FIRST_ARG_NOT_HPS.contains(&name) => wrong.push((name, t)),
+                _ => {}
+            }
+        }
+        assert!(wrong.is_empty(), "first parameters the list gets wrong: {wrong:?}");
+    }
+
+    /// Code review 2026-12-12: a call that succeeded left `PMERR_INV_HPS`
+    /// behind (`GpiDestroyPS`, whose PS is gone after it; the palette
+    /// calls); and a missing PS is still told when an earlier error was
+    /// left unread.
+    #[test]
+    fn a_gpi_call_that_succeeds_records_no_error() {
+        use super::super::mutex_ext::MutexExt;
+        let ordinal = |n: &str| super::super::descriptors::pm_dispatched("PMGPI").expect("the PMGPI table")
+            .iter().find(|&&(name, _)| name == n).map(|&(_, o)| o).expect(n);
+        let loader = Loader::new_mock();
+        let hps = loader.shared.window_mgr.lock_or_recover().create_ps(0);
+        loader.shared.pm_errors.take(0);
+        assert_eq!(call_gpi(&loader, ordinal("GpiDestroyPS"), &[hps]), 1);
+        assert_eq!(loader.shared.pm_errors.take(0), 0, "GpiDestroyPS");
+        let table: u32 = 0x4000;
+        loader.guest_write::<u32>(table, 0x00FF_0000).unwrap();
+        // LCOLF_CONSECRGB = 2, one entry.
+        let hpal = call_gpi(&loader, ordinal("GpiCreatePalette"), &[1, 0, 2, 1, table]);
+        assert_ne!(hpal, 0);
+        assert_eq!(loader.shared.pm_errors.take(0), 0, "GpiCreatePalette");
+        assert_eq!(call_gpi(&loader, ordinal("GpiDeletePalette"), &[hpal]), 1);
+        assert_eq!(loader.shared.pm_errors.take(0), 0, "GpiDeletePalette");
+
+        loader.shared.pm_errors.set(0, 0x1234);
+        assert_eq!(call_gpi(&loader, ordinal("GpiDestroyPS"), &[0xDEAD_0001]), 0);
+        assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, super::PMERR_INV_HPS, "not the earlier error");
     }
 
     #[test]

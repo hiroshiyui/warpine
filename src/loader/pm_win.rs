@@ -116,8 +116,6 @@ impl super::Loader {
         result
     }
 
-    /// In debug builds, the window manager's invariants after a call
-    /// (ADR-0191 rule 5): a broken one panics, naming the call.
     /// The kernel's tables' invariants (ADR-0193 rule 8), checked after
     /// each DOSCALLS call in debug builds: a call that leaves one broken
     /// panics there, naming itself. Each manager's lock is taken alone.
@@ -142,6 +140,8 @@ impl super::Loader {
         }
     }
 
+    /// In debug builds, the window manager's invariants after a call
+    /// (ADR-0191 rule 5): a broken one panics, naming the call.
     pub(crate) fn check_window_invariants(&self, module: &str, ordinal: u32) {
         if cfg!(debug_assertions) && let Err(e) = self.shared.window_mgr.lock_or_recover().check_invariants() {
             panic!("{module}.{ordinal} left the window manager inconsistent: {e}");
@@ -2761,8 +2761,6 @@ mod tests {
     use std::sync::atomic::Ordering;
     use super::super::pm_hook::CallStep;
 
-    /// WinFillRect on a memory presentation space fills the bitmap selected
-    /// into it (it used to look for the PS's window and draw nothing).
     /// ADR-0191 addendum (rule 5 enforced): two threads drive the same
     /// windows from a seeded sequence (painted, timers started and stopped,
     /// destroyed under each other) and the window manager's invariants hold
@@ -2816,6 +2814,8 @@ mod tests {
         assert!(wm.timers.is_empty(), "no timer outlives its window");
     }
 
+    /// WinFillRect on a memory presentation space fills the bitmap selected
+    /// into it (it used to look for the PS's window and draw nothing).
     #[test]
     fn test_win_fill_rect_fills_the_bitmap_of_a_memory_ps() {
         use crate::gui::surface::Surface;

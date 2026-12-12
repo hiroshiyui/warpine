@@ -180,6 +180,11 @@ impl Default for PointerManager {
     }
 }
 
+/// The owner of a created pointer whose thread ended: no thread's id
+/// (owners are vCPU ids, and the main thread's is 0, so 0 made its
+/// pointers any thread's to destroy; code review 2026-12-12).
+const PROCESS_OWNER: u32 = u32::MAX;
+
 impl PointerManager {
     /// The handle of system pointer `sptr` (shared, never destroyed).
     pub fn system_handle(sptr: u32) -> u32 { SYS_HPOINTER_BASE + sptr }
@@ -209,14 +214,14 @@ impl PointerManager {
     /// Thread `tid` ended: its pointers are the process's, for any thread
     /// to destroy (ADR-0191 addendum; they could never be destroyed).
     pub fn forget_thread(&mut self, tid: u32) {
-        for c in self.created.values_mut().filter(|c| c.owner == tid) { c.owner = 0; }
+        for c in self.created.values_mut().filter(|c| c.owner == tid) { c.owner = PROCESS_OWNER; }
     }
 
     /// Destroy `hptr` for thread `tid`: only a created pointer, by its own
     /// thread, or by any once that thread ended. The current pointer
     /// becomes the arrow.
     pub fn destroy(&mut self, hptr: u32, tid: u32) -> bool {
-        if self.created.get(&hptr).is_none_or(|c| c.owner != tid && c.owner != 0) { return false; }
+        if self.created.get(&hptr).is_none_or(|c| c.owner != tid && c.owner != PROCESS_OWNER) { return false; }
         self.created.remove(&hptr);
         self.infos.remove(&hptr);
         if self.current == hptr {
@@ -462,6 +467,10 @@ pub(crate) mod tests {
         assert!(!pm.destroy(h, 6), "another thread's while it runs");
         pm.forget_thread(5);
         assert!(pm.destroy(h, 6), "the process's once it ended");
+        // The main thread's (vCPU 0) are its own while it runs.
+        let main = pm.create(PointerShape::System(SystemPointer::Arrow), 0).expect("a pointer");
+        assert!(!pm.destroy(main, 6), "the main thread's, by another thread");
+        assert!(pm.destroy(main, 0), "by the main thread");
     }
 
     fn call(l: &Loader, tid: u32, ordinal: u32, args: &[u32]) -> u32 {

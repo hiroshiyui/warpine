@@ -28,30 +28,54 @@ pub fn error_id(severity: u32, code: u32) -> u32 {
 /// the window manager is locked.
 #[derive(Default)]
 pub struct PmErrorStore {
-    last: Mutex<HashMap<u32, u32>>,
+    errors: Mutex<Errors>,
+}
+
+#[derive(Default)]
+struct Errors {
+    last: HashMap<u32, u32>,
+    /// How many errors each thread has recorded: a call that recorded one
+    /// is told from one that left an earlier error unread (`sets`).
+    sets: HashMap<u32, u64>,
+}
+
+impl Errors {
+    fn record(&mut self, tid: u32, id: u32) {
+        self.last.insert(tid, id);
+        let n = self.sets.entry(tid).or_default();
+        *n = n.wrapping_add(1);
+    }
 }
 
 impl PmErrorStore {
     /// Record `PMERR_*` `code` as thread `tid`'s last error. Every code
     /// is recorded with `SEVERITY_ERROR`. A later success does not clear it.
     pub fn set(&self, tid: u32, code: u32) {
-        self.last.lock_or_recover().insert(tid, error_id(SEVERITY_ERROR, code));
+        self.errors.lock_or_recover().record(tid, error_id(SEVERITY_ERROR, code));
     }
 
     /// Record a whole ERRORID (`WinSetErrorInfo`) as thread `tid`'s last
     /// error.
     pub fn set_id(&self, tid: u32, id: u32) {
-        self.last.lock_or_recover().insert(tid, id);
+        self.errors.lock_or_recover().record(tid, id);
     }
 
-    /// Whether thread `tid` has an error recorded (not reset).
-    pub fn is_set(&self, tid: u32) -> bool {
-        self.last.lock_or_recover().contains_key(&tid)
+    /// How many errors thread `tid` has recorded so far: equal before and
+    /// after a call when the call recorded none.
+    pub fn sets(&self, tid: u32) -> u64 {
+        self.errors.lock_or_recover().sets.get(&tid).copied().unwrap_or(0)
     }
 
     /// Thread `tid`'s last error (0 = none), reset to 0 (`WinGetLastError`).
     pub fn take(&self, tid: u32) -> u32 {
-        self.last.lock_or_recover().remove(&tid).unwrap_or(0)
+        self.errors.lock_or_recover().last.remove(&tid).unwrap_or(0)
+    }
+
+    /// Thread `tid` ended: nothing of its errors is a later thread's.
+    pub fn forget_thread(&self, tid: u32) {
+        let mut e = self.errors.lock_or_recover();
+        e.last.remove(&tid);
+        e.sets.remove(&tid);
     }
 }
 

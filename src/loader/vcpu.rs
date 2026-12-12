@@ -466,7 +466,7 @@ impl super::Loader {
             // Its last error is no later thread's on this vCPU, and its
             // pointers are the process's (pointers before window_mgr: taken
             // after it is let go).
-            self.shared.pm_errors.take(vcpu_id);
+            self.shared.pm_errors.forget_thread(vcpu_id);
             self.shared.pointers.lock_or_recover().forget_thread(vcpu_id);
             // Messages other programs sent to its windows will not run, and
             // its own sends to other programs are given up (pm_remote.rs).

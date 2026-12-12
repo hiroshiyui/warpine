@@ -1317,16 +1317,11 @@ impl WindowManager {
         self.tid_to_hmq.get(&tid).copied().filter(|h| self.msg_queues.contains_key(h))
     }
 
-    /// WinDestroyMsgQueue: destroy queue `hmq` of thread `tid`, dropping the
-    /// messages still in it; the thread may then create a new one. Fails
-    /// (`false`) for a handle that is not `tid`'s live queue — only the
-    /// thread that created a queue may destroy it. Windows of the queue
-    /// stay; messages posted to them are dropped.
     /// What PM keeps for thread `vcpu` beyond its queue, forgotten when the
     /// thread ends (ADR-0191 addendum, ADR-0193 rule 4): a message held
     /// for `MSGF_TRACK`, the error-info blocks it may free, a drag it was
     /// running, the clipboard it held open. Its last error and its
-    /// pointers are in other managers (`Loader::forget_pm_thread`).
+    /// pointers are in other managers (forgotten by `end_thread`, vcpu.rs).
     pub fn forget_thread(&mut self, vcpu: u32) {
         self.track_held.remove(&vcpu);
         self.error_infos.retain(|_, &mut t| t != vcpu);
@@ -1337,6 +1332,11 @@ impl WindowManager {
         }
     }
 
+    /// WinDestroyMsgQueue: destroy queue `hmq` of thread `tid`, dropping the
+    /// messages still in it; the thread may then create a new one. Fails
+    /// (`false`) for a handle that is not `tid`'s live queue — only the
+    /// thread that created a queue may destroy it. Windows of the queue
+    /// stay; messages posted to them are dropped.
     pub fn destroy_mq(&mut self, tid: u32, hmq: u32) -> bool {
         if self.thread_queue(tid) != Some(hmq) {
             return false;
