@@ -116,3 +116,52 @@ What is needed:
 Unverified (`doc/unverified.md`): the record's format and location, the
 32-record bound, recording at `WM_SAVEAPPLICATION`'s dispatch, `ask` as the
 default, and not recording packages.
+
+## Addendum (2026-12-16): packages through the Shell (round seven S1)
+
+Decision 5 left packages out: their processes cannot write the user
+profile. They now ask the Shell, which can:
+
+1. **`RecordSession(program, parameters, pos)`**, a method of
+   `org.warpine.Shell` (`sdk/include/wrpsvc.idl`, last in its release
+   order). A package's process calls it as it dispatches
+   `WM_SAVEAPPLICATION` to one of its `FCF_TASKLIST` frames, in place of
+   writing a record (`session_restore.rs`): `program` is its program's path
+   in the package (`exe_drive_path` past the package's folder), `parameters`
+   its arguments, `pos` the record's `POS` text. Once a process: after the
+   Shell recorded it, or when no Shell answered; a FALSE (no Shut down
+   recording) leaves it free to ask at a later one.
+2. **The Shell's checks** (`wpshell.c`, `wrpshl_RecordSession`): only a
+   package may call it (`WRPBUSMSG.szPackage`; programs outside packages
+   record themselves); the package must be installed in `C:\WARPINE\APPS`;
+   its main program is recorded as its `.WAP` there
+   (`C:\WARPINE\APPS\EDIT.WAP`), another of its programs as its path through
+   the `.WAP` (ADR-0170 addendum), checked as `EXENAME` is; the record is
+   built and read back with the restore's decoder (`session.c`,
+   `session_record`) and written only while the mark is set, with no
+   start-up directory (a package starts in its data folder). So a record
+   names a package by the file the user installed, never a path inside a
+   mounted package, and restarting it gives it its own grants and nothing
+   more.
+3. **Keys of the Shell's own**, `S0`–`S31`: the programs' own `P<n>` are
+   written under the profile's cross-process lock, held across the search
+   for a free key; the Shell's profile calls take it only per call, so
+   sharing the keys could let one record replace another. The mark clears
+   both, and the restore reads both (at most 64 records).
+4. **Both checks accept a package**: `allowed_program` (Rust and C) takes,
+   beside an `.EXE`, a `.WAP` directly in `C:\WARPINE\APPS`.
+5. **Shut down waits for the programs** before the Shell ends: a thread of
+   its own (`wrp_wps_quit_after_programs`, `WPSCLS.DLL`) posts `WM_QUIT`
+   once no other program has a switch-list entry, or after 10 s, so the
+   Shell still answers the calls its programs make as they close. Before,
+   it ended at once, and a package's call would have reached no Shell (or
+   started a new one through the broker's launcher).
+
+Tests: `a_packages_program_asks_the_shell_once` (the entry, once, nothing
+written by the process itself); `session_record`'s refusals with the
+`.WAP` cases; `gui_the_shell_restores_the_programs_of_the_last_session`
+now runs a package of the same program beside it, and checks its record
+(`PROGRAM=C:\WARPINE\APPS\FONTPKG.WAP`) and its restart.
+
+Unverified (`doc/unverified.md`): the method, its once-a-process call, the
+`S<n>` keys, recording a package by its `.WAP`, and the 10-s wait.

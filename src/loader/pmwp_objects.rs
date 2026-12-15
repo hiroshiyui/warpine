@@ -700,6 +700,21 @@ impl<S: ShellStarter> Workplace<'_, S> {
         }
     }
 
+    /// Ask the Shell to record this package's program for the next session
+    /// (`RecordSession`, ADR-0199 addendum): `program` its path in the
+    /// package, `params` its arguments (in the process codepage), `pos` a
+    /// record's `POS`. `Some(true)` recorded, `Some(false)` not (no Shut
+    /// down recording, or refused), `None` when no Shell answered.
+    pub(crate) fn record_session(&self, program: &str, params: &[u8], pos: &str) -> Option<bool> {
+        let program = super::codepage::cp_encode(program, self.cp);
+        let args = shell_args("RecordSession", &[("program", &program), ("parameters", params), ("pos", pos.as_bytes())], None, self.cp);
+        match self.shell_bus("RecordSession", args) {
+            BusAnswer::Value(v) => Some(shell_bool(&v) == Some(true)),
+            BusAnswer::Refused => Some(false),
+            BusAnswer::Unreachable => None,
+        }
+    }
+
     /// The object ID a package names: its own `<PKG_<ID>_name>` for a
     /// `<name>` it gave (as the Shell makes it, ADR-0170 step 1).
     fn package_id_of(&self, pkg: &str, id: &[u8]) -> Vec<u8> {

@@ -1652,11 +1652,57 @@ void wrp_wps_mark_session( void )
 {
     char key[16];
     int  n;
-    for( n = 0; n < WRP_WPS_SESSION_ENTRIES; n++ ) {
-        snprintf( key, sizeof( key ), "P%d", n );
+    /* The programs' records (P<n>) and the packages' by the Shell (S<n>,
+     * ADR-0199 addendum). */
+    for( n = 0; n < 2 * WRP_WPS_SESSION_ENTRIES; n++ ) {
+        snprintf( key, sizeof( key ), "%c%d", n < WRP_WPS_SESSION_ENTRIES ? 'P' : 'S', n % WRP_WPS_SESSION_ENTRIES );
         PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_SESSION_APP, key, NULL, 0 );
     }
     PrfWriteProfileString( HINI_USERPROFILE, WRP_WPS_SESSION_APP, WRP_WPS_SESSION_MARK, "1" );
+}
+
+/* After Shut down's messages, the shell ends once the other programs have
+ * closed, or after SHUTDOWN_WAIT_MS: meanwhile it still answers what they
+ * ask of it as they close (a package's RecordSession, ADR-0199 addendum).
+ * The wait runs on a thread of its own, which posts WM_QUIT. */
+#define SHUTDOWN_STEP_MS 250
+#define SHUTDOWN_WAIT_MS 10000
+static HWND shutdown_frame;
+static HAB  shutdown_hab;
+static PID  shutdown_me;
+
+/* Whether a program other than the shell still has a switch-list entry. */
+static int others_running( void )
+{
+    ULONG    n = WinQuerySwitchList( shutdown_hab, NULL, 0 ), size, i;
+    PSWBLOCK sw;
+    int      found = 0;
+    if( !n ) return( 0 );
+    size = sizeof( SWBLOCK ) + n * sizeof( SWENTRY );
+    if( !( sw = (PSWBLOCK)malloc( size ) ) ) return( 0 );
+    n = WinQuerySwitchList( shutdown_hab, sw, size );
+    for( i = 0; i < n && i < sw->cswentry && !found; i++ )
+        found = sw->aswentry[i].swctl.hwnd && sw->aswentry[i].swctl.idProcess != shutdown_me;
+    free( sw );
+    return( found );
+}
+
+static VOID APIENTRY quit_when_closed( ULONG arg )
+{
+    ULONG waited;
+    (void)arg;
+    for( waited = 0; waited < SHUTDOWN_WAIT_MS && others_running(); waited += SHUTDOWN_STEP_MS ) DosSleep( SHUTDOWN_STEP_MS );
+    WinPostMsg( shutdown_frame, WM_QUIT, 0, 0 );
+}
+
+void wrp_wps_quit_after_programs( HWND frame )
+{
+    TID tid = 0;
+    shutdown_frame = frame;
+    shutdown_hab = WinQueryAnchorBlock( frame );
+    shutdown_me = 0;
+    WinQueryWindowProcess( frame, &shutdown_me, &tid );
+    if( DosCreateThread( &tid, quit_when_closed, 0, 0, SHUTDOWN_THREAD_STACK ) != NO_ERROR ) WinPostMsg( frame, WM_QUIT, 0, 0 );
 }
 
 /* The desktop's Shut down (ADR-0190, Warpine's own session shut-down; the
@@ -1665,7 +1711,8 @@ void wrp_wps_mark_session( void )
  * program with a switch-list entry is asked to save its state and close
  * (WM_SAVEAPPLICATION, WM_CLOSE to its frame: a program may still ask
  * first, as at a close), then the shell ends, with
- * code 0, so its service is not started again. */
+ * code 0, so its service is not started again, once the others have
+ * closed (wrp_wps_quit_after_programs). */
 static BOOL shut_down( HWND frame )
 {
     HAB      hab = WinQueryAnchorBlock( frame );
@@ -1690,7 +1737,7 @@ static BOOL shut_down( HWND frame )
         }
         free( sw );
     }
-    WinPostMsg( frame, WM_QUIT, 0, 0 );
+    wrp_wps_quit_after_programs( frame );
     return( TRUE );
 }
 

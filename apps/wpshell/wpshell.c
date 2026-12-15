@@ -868,6 +868,39 @@ SOM_Scope boolean SOMLINK wrpshl_OpenFileWith( org_warpine_Shell *somSelf, Envir
     return( ok != 0 );
 }
 
+/* RecordSession (ADR-0199 addendum): a package's program recorded for the
+ * next session while Shut down marks the user profile, as its .WAP in
+ * C:\WARPINE\APPS (its main program) or a path through it (another of its
+ * programs), so it is restored as that package and with no more rights.
+ * Only a package may ask: the others record themselves. */
+SOM_Scope boolean SOMLINK wrpshl_RecordSession( org_warpine_Shell *somSelf, Environment *ev, string program, string parameters,
+                                                string pos )
+{
+    char        file[CCHMAXPATH], main_program[CCHMAXPATH], target[CCHMAXPATH], *c;
+    const char *pkg = caller_package();
+    ULONG       type = 0;
+    int         ok, len;
+    (void)somSelf;
+    if( !pkg ) { deny( ev, "a program outside packages records itself" ); return( FALSE ); }
+    if( !package_file( pkg, file, main_program ) ) { deny( ev, "the package is not installed in C:\\WARPINE\\APPS" ); return( FALSE ); }
+    for( c = main_program; *c; c++ ) if( *c == '/' ) *c = '\\';
+    if( strlen( program ) == strlen( main_program ) && same_text( program, main_program, strlen( program ) ) ) {
+        snprintf( target, sizeof( target ), "%s", file );
+    } else {
+        len = snprintf( target, sizeof( target ), "%s\\%s", file, program );
+        if( len < 0 || len >= (int)sizeof( target ) ) { deny( ev, "the program's name is too long" ); return( FALSE ); }
+        for( c = target + strlen( file ); *c; c++ ) if( *c == '/' ) *c = '\\';
+        if( !program_name_in_package( program ) || DosQueryAppType( target, &type ) != NO_ERROR || type == 0 ) {
+            deny( ev, "a program not the package's own" );
+            return( FALSE );
+        }
+    }
+    ok = session_record( target, parameters, pos );
+    printf( "wpshell: bus record session %s for %s -> %d\n", target, pkg, ok );
+    fflush( stdout );
+    return( ok != 0 );
+}
+
 /* A notification's window: its text, until its timer ends it. */
 static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {

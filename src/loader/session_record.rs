@@ -38,13 +38,20 @@ pub struct SessionEntry {
     pub state: u32,
 }
 
+/// The folder of installed packages, whose `.WAP` files a record may name
+/// (ADR-0199 addendum).
+pub const APPS_FOLDER: &str = "C:\\WARPINE\\APPS\\";
+
 /// Whether `path` may be recorded and started again: an absolute OS/2 path
-/// on a drive (`X:\…`) in its plain form ([`canonical`]), an `.EXE`, not
-/// in the Shell's own folder, and no character that could split the record.
+/// on a drive (`X:\…`) in its plain form ([`canonical`]), an `.EXE` (one in
+/// a package too, through its `.WAP`) or an installed package's `.WAP`
+/// (`C:\WARPINE\APPS\X.WAP`), not in the Shell's own folder, and no
+/// character that could split the record.
 pub fn allowed_program(path: &str) -> bool {
     let upper = path.to_ascii_uppercase();
+    let package = upper.strip_prefix(APPS_FOLDER).is_some_and(|name| name.ends_with(".WAP") && !name.contains('\\'));
     path.len() > 3 && path.len() <= MAX_PROGRAM && canonical(path)
-        && upper.ends_with(".EXE")
+        && (upper.ends_with(".EXE") || package)
         && !upper.starts_with("C:\\WARPINE\\SHELL\\")
         && one_line(path)
 }
@@ -151,6 +158,14 @@ mod tests {
             assert!(encode(&SessionEntry { program: p.into(), ..entry() }).is_none(), "{p}");
         }
         assert!(allowed_program("D:\\TOOLS\\VIEW.EXE"));
+        // A package installed in C:\WARPINE\APPS, and a program in one
+        // (ADR-0199 addendum); a .WAP elsewhere is not.
+        for p in ["C:\\WARPINE\\APPS\\EDIT.WAP", "c:\\warpine\\apps\\edit.wap", "C:\\WARPINE\\APPS\\EDIT.WAP\\BIN\\TOOL.EXE"] {
+            assert!(allowed_program(p), "{p}");
+        }
+        for p in ["C:\\TOOLS\\EDIT.WAP", "C:\\WARPINE\\APPS\\SUB\\EDIT.WAP", "C:\\WARPINE\\APPS\\.WAP\\..\\X.WAP"] {
+            assert!(!allowed_program(p), "{p}");
+        }
         // Other spellings of the Shell's folder the drives would accept
         // (round six's final review), and of any path: only the plain one.
         for p in ["C:\\WARPINE/SHELL/WPSHELL.EXE", "C:\\WARPINE\\.\\SHELL\\WPSHELL.EXE", "C:\\WARPINE\\\\SHELL\\WPSHELL.EXE",

@@ -87,10 +87,19 @@ module org {
             boolean OpenFileWith(in string path, in string program) raises(Denied);
             // Open the file with program object `program`, one QueryOpeners
             // gives for it; FALSE when it did not start.
+            boolean RecordSession(in string program, in string parameters, in string pos) raises(Denied);
+            // Record the calling package's program for the next session
+            // while the Shell's Shut down marks it (ADR-0199 addendum):
+            // `program` its path in the package (its main program, or
+            // another of its .EXEs), `parameters` its arguments, `pos`
+            // "x,y,cx,cy,state" as a session record's POS. FALSE when no
+            // Shut down is recording or the record is not taken; only a
+            // package may call it, the others recording themselves.
 
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith;
+                releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
+                              RecordSession;
                 functionprefix = wrpshl_;
             };
 #endif

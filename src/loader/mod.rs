@@ -585,6 +585,9 @@ pub struct SharedState {
     /// A package's program: the package's folder (`C:\WARPINE\PACKAGES\<ID>`),
     /// whose programs start as programs of the package (ADR-0165).
     pub package_folder: Mutex<Option<String>>,
+    /// A package's process asked the Shell to record it for the next
+    /// session (ADR-0199 addendum): once a process.
+    pub session_recorded: std::sync::atomic::AtomicBool,
     pub guest_mem: GuestMemory,
     /// The process's threads: running, ended, idle vCPUs (`threads.rs`).
     pub threads: threads::Threads,
@@ -838,6 +841,7 @@ impl Loader {
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
             package_folder: Mutex::default(),
+            session_recorded: Default::default(),
             guest_mem,
             threads: Default::default(),
             thread_slots: Default::default(),
@@ -984,6 +988,7 @@ impl Loader {
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
             package_folder: Mutex::default(),
+            session_recorded: Default::default(),
             guest_mem,
             threads:      Default::default(),
             thread_slots: Default::default(),

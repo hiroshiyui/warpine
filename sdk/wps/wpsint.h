@@ -312,6 +312,10 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 /* Shut down's first step (wpfolder.c, also the Task Bar's): the last
  * records gone, the profile marked. */
 void wrp_wps_mark_session( void );
+/* Shut down's end: WM_QUIT to `frame` once every other program's switch
+ * entry is gone, or after 10 s (ADR-0199 addendum). */
+#define SHUTDOWN_THREAD_STACK 16384
+void wrp_wps_quit_after_programs( HWND frame );
 /* The Trash Bin (ADR-0192, wptrash.c): an object's Restore, the Trash
  * Bin's Empty Trash Bin (Warpine's own ids). */
 #define WRP_WPS_MENUID_RESTORE    0x4E01UL

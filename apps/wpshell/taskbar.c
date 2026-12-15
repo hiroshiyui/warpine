@@ -318,6 +318,7 @@ static void switch_or_minimize( ULONG i )
  * session marked for recording (ADR-0199, WPSCLS.DLL), every other program
  * is asked to save and close, then the shell ends. */
 extern void wrp_wps_mark_session( void );
+extern void wrp_wps_quit_after_programs( HWND frame );
 static void shut_down( HWND hwnd )
 {
     ULONG i;
@@ -329,7 +330,8 @@ static void shut_down( HWND hwnd )
         WinPostMsg( entries[i].swctl.hwnd, WM_SAVEAPPLICATION, 0, 0 );
         WinPostMsg( entries[i].swctl.hwnd, WM_CLOSE, 0, 0 );
     }
-    WinPostMsg( hwnd, WM_QUIT, 0, 0 );
+    /* Once they have closed: the shell answers them meanwhile. */
+    wrp_wps_quit_after_programs( hwnd );
 }
 
 static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )

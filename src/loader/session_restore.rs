@@ -15,9 +15,12 @@
 //! place as `swpInitial`.
 //!
 //! A package's process works in its own confined user profile, so it
-//! neither sees the mark nor writes a record there: packages are not
-//! restored (ADR-0199). Only programs on a drive are recorded, never one in
-//! `C:\WARPINE\SHELL`.
+//! neither sees the mark nor writes a record there: it asks the Shell's bus
+//! service instead (`RecordSession`, ADR-0199 addendum), which checks the
+//! mark and the caller's package and records the package's program as its
+//! `.WAP` in `C:\WARPINE\APPS` (another of its programs through that
+//! `.WAP`), restored as that package. Only programs on a drive are
+//! recorded, never one in `C:\WARPINE\SHELL`.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -29,8 +32,11 @@ impl super::Loader {
     /// program for the next session if `hwnd` is one of its `FCF_TASKLIST`
     /// frames (ADR-0199). Each program is recorded once.
     pub(super) fn record_session_entry(&self, hwnd: u32) {
-        // A package's program is not recorded: its profile is its own.
-        if self.shared.exe_drive_path.lock_or_recover().is_some() { return; }
+        // A package's program asks the Shell: its profile is its own.
+        if self.shared.exe_drive_path.lock_or_recover().is_some() {
+            self.record_package_session(hwnd);
+            return;
+        }
         let Some(entry) = self.session_entry_for(hwnd) else { return };
         let Some(record) = encode(&entry) else { return };
         let held = super::pmshapi::take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, HINI_USERPROFILE);
@@ -53,18 +59,48 @@ impl super::Loader {
         });
     }
 
+    /// A package's program, its frame `hwnd` taking `WM_SAVEAPPLICATION`:
+    /// asks the Shell to record it (`RecordSession`), which does so only
+    /// while its Shut down marks the user profile. Once a process, after
+    /// the Shell recorded it or when no Shell answered.
+    fn record_package_session(&self, hwnd: u32) {
+        use std::sync::atomic::Ordering;
+        if self.shared.session_recorded.load(Ordering::SeqCst) { return; }
+        let Some((program, params, pos)) = self.package_session_entry(hwnd) else { return };
+        let answer = self.workplace().record_session(&program, &params, &pos);
+        if answer != Some(false) { self.shared.session_recorded.store(true, Ordering::SeqCst); }
+    }
+
+    /// What a package's frame `hwnd` is recorded as: its program's path in
+    /// the package, its arguments and its place (`POS`'s text); `None`
+    /// when it is no `FCF_TASKLIST` frame or not a package's program.
+    pub(super) fn package_session_entry(&self, hwnd: u32) -> Option<(String, Vec<u8>, String)> {
+        let (x, y, cx, cy, state) = self.frame_place(hwnd)?;
+        let path = self.shared.exe_drive_path.lock_or_recover().clone()?;
+        let folder = self.shared.package_folder.lock_or_recover().clone()?;
+        // C:\WARPINE\PACKAGES\<ID>\BIN\EDIT.EXE: BIN\EDIT.EXE.
+        let program = path.get(folder.len()..).filter(|_| path.get(..folder.len()).is_some_and(|p| p.eq_ignore_ascii_case(&folder)))?
+            .strip_prefix('\\')?.to_string();
+        let params = self.shared.startup.lock_or_recover().args.trim_ascii().to_vec();
+        Some((program, params, format!("{x},{y},{cx},{cy},{state}")))
+    }
+
+    /// The place frame `hwnd` is recorded at, `(x, y, cx, cy, state)`:
+    /// `None` when it is no `FCF_TASKLIST` frame. A minimized (state 1) or
+    /// maximized (2) frame at its normal place.
+    fn frame_place(&self, hwnd: u32) -> Option<(i32, i32, i32, i32, u32)> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(hwnd)?;
+        if w.frame_flags & FCF_TASKLIST == 0 || !wm.is_frame_window(hwnd) { return None; }
+        let state = if w.style & WS_MINIMIZED != 0 { 1 } else if w.style & WS_MAXIMIZED != 0 { 2 } else { 0 };
+        let word = |i: i32, d: i32| if state == 0 { d } else { wm.word(hwnd, i).unwrap_or(d) };
+        Some((word(QWS_XRESTORE, w.x), word(QWS_YRESTORE, w.y), word(QWS_CXRESTORE, w.cx), word(QWS_CYRESTORE, w.cy), state))
+    }
+
     /// What this program's frame `hwnd` would be recorded as: `None` when it
     /// is no `FCF_TASKLIST` frame or the program is not on a drive.
     pub(super) fn session_entry_for(&self, hwnd: u32) -> Option<SessionEntry> {
-        let (x, y, cx, cy, state) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let w = wm.get_window(hwnd)?;
-            if w.frame_flags & FCF_TASKLIST == 0 || !wm.is_frame_window(hwnd) { return None; }
-            let state = if w.style & WS_MINIMIZED != 0 { 1 } else if w.style & WS_MAXIMIZED != 0 { 2 } else { 0 };
-            // A minimized or maximized frame comes back at its normal place.
-            let word = |i: i32, d: i32| if state == 0 { d } else { wm.word(hwnd, i).unwrap_or(d) };
-            (word(QWS_XRESTORE, w.x), word(QWS_YRESTORE, w.y), word(QWS_CXRESTORE, w.cx), word(QWS_CYRESTORE, w.cy), state)
-        };
+        let (x, y, cx, cy, state) = self.frame_place(hwnd)?;
         // Only a program on a drive: its host file mapped through them
         // (`os2_exe_path` would name one outside them `C:\<name>`).
         let exe = self.shared.exe_name.lock_or_recover().clone();
@@ -183,6 +219,27 @@ mod tests {
         *l.shared.exe_drive_path.lock_or_recover() = Some("C:\\WARPINE\\PACKAGES\\X\\EDIT.EXE".into());
         l.record_session_entry(frame);
         assert!(records(&l).is_empty());
+    }
+
+    /// ADR-0199 addendum: a package's frame is described by its program's
+    /// path in the package, its arguments and its place, and asks the
+    /// Shell, once; without a Shell to answer, it records nothing itself.
+    #[test]
+    fn a_packages_program_asks_the_shell_once() {
+        use std::sync::atomic::Ordering;
+        let (l, _tmp, frame, plain) = fixture();
+        write(&l, RECORDING_KEY, Some(b"1"));
+        *l.shared.exe_drive_path.lock_or_recover() = Some("C:\\WARPINE\\PACKAGES\\ORG.X\\BIN\\EDIT.EXE".into());
+        *l.shared.package_folder.lock_or_recover() = Some("C:\\WARPINE\\PACKAGES\\org.x".into());
+        assert_eq!(l.package_session_entry(frame),
+                   Some(("BIN\\EDIT.EXE".to_string(), b"notes.txt".to_vec(), "40,50,400,300,0".to_string())));
+        assert_eq!(l.package_session_entry(plain), None, "no FCF_TASKLIST");
+        l.record_session_entry(frame);
+        assert!(records(&l).is_empty(), "not in the profile it may not write");
+        assert!(l.shared.session_recorded.load(Ordering::SeqCst), "no Shell answered: not asked again");
+        // A program outside the package's folder is no program of it.
+        *l.shared.package_folder.lock_or_recover() = Some("C:\\WARPINE\\PACKAGES\\OTHER".into());
+        assert_eq!(l.package_session_entry(frame), None);
     }
 
     #[test]

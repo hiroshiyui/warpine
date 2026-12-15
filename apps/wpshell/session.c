@@ -35,6 +35,8 @@
 #define MAX_DIR     260
 #define MAX_RECORD  ( MAX_PROGRAM + MAX_PARAMS + MAX_DIR + 128 )
 #define MAX_COORD   ( 1L << 20 )
+#define APPS_FOLDER "C:\\WARPINE\\APPS\\"
+#define APPS_LEN    16
 
 typedef struct {
     char program[MAX_PROGRAM + 1];
@@ -73,12 +75,16 @@ static int canonical( const char *p )
     }
 }
 
-/* session_record.rs's allowed_program. */
+/* session_record.rs's allowed_program: an .EXE, or an installed package's
+ * .WAP in C:\WARPINE\APPS (ADR-0199 addendum). */
 static int allowed_program( const char *p )
 {
     size_t n = strlen( p );
+    int    package;
     if( n <= 3 || n > MAX_PROGRAM || !canonical( p ) || has_control( p ) ) return( 0 );
-    if( stricmp( p + n - 4, ".EXE" ) != 0 ) return( 0 );
+    package = n > APPS_LEN && strnicmp( p, APPS_FOLDER, APPS_LEN ) == 0 && !strchr( p + APPS_LEN, '\\' )
+              && stricmp( p + n - 4, ".WAP" ) == 0;
+    if( stricmp( p + n - 4, ".EXE" ) != 0 && !package ) return( 0 );
     if( strnicmp( p, "C:\\WARPINE\\SHELL\\", 17 ) == 0 ) return( 0 );
     return( 1 );
 }
@@ -142,6 +148,38 @@ static int decode( char *rec, ULONG len, ENTRY *e )
     return( 1 );
 }
 
+int session_record( const char *program, const char *params, const char *pos )
+{
+    static char rec[MAX_RECORD + 1], old[MAX_RECORD + 1];
+    char        mark[4], key[16];
+    ENTRY       e, o;
+    ULONG       i, len, slot = MAX_ENTRIES;
+    int         n;
+    PrfQueryProfileString( HINI_USERPROFILE, SESSION_APP, SESSION_MARK, "", mark, sizeof( mark ) );
+    if( strcmp( mark, "1" ) != 0 ) return( 0 );
+    /* As session_record.rs's encode writes a program's own record. */
+    n = snprintf( rec, sizeof( rec ), "PROGRAM=%s\nPARAMETERS=%s\nSTARTUPDIR=\nPOS=%s\n", program, params, pos );
+    if( n < 0 || n >= (int)sizeof( rec ) ) return( 0 );
+    memcpy( old, rec, (size_t)n + 1 );
+    if( !decode( old, (ULONG)n, &e ) ) return( 0 );
+    /* This program once, and at most MAX_ENTRIES, under keys S<n> of the
+     * Shell's own: the programs' own P<n> are written under the profile's
+     * lock, held across their search for a free key, which the Shell
+     * cannot take. */
+    for( i = 0; i < MAX_ENTRIES; i++ ) {
+        snprintf( key, sizeof( key ), "S%lu", i );
+        len = MAX_RECORD;
+        if( PrfQueryProfileData( HINI_USERPROFILE, SESSION_APP, key, old, &len ) ) {
+            if( decode( old, len, &o ) && stricmp( o.program, e.program ) == 0 && strcmp( o.params, e.params ) == 0 ) return( 1 );
+        } else if( slot == MAX_ENTRIES ) {
+            slot = i;
+        }
+    }
+    if( slot == MAX_ENTRIES ) return( 0 );
+    snprintf( key, sizeof( key ), "S%lu", slot );
+    return( PrfWriteProfileData( HINI_USERPROFILE, SESSION_APP, key, rec, (ULONG)n ) != FALSE );
+}
+
 int session_set_restore( const char *how )
 {
     const char *v = stricmp( how, "ALWAYS" ) == 0 ? "always" : stricmp( how, "ASK" ) == 0 ? "ask"
@@ -183,14 +221,15 @@ const char *session_restore( HWND owner )
 {
     static char status[96];
     static char rec[MAX_RECORD + 1];
-    static ENTRY entries[MAX_ENTRIES];
+    static ENTRY entries[2 * MAX_ENTRIES];
     char  key[16], how[16];
     ULONG n = 0, started = 0, i, len;
     /* The mark first: no program of this session records itself until the
      * next Shut down. */
     PrfWriteProfileData( HINI_USERPROFILE, SESSION_APP, SESSION_MARK, NULL, 0 );
-    for( i = 0; i < MAX_ENTRIES; i++ ) {
-        snprintf( key, sizeof( key ), "P%lu", i );
+    /* The programs' own records, P<n>, then the packages' by the Shell, S<n>. */
+    for( i = 0; i < 2 * MAX_ENTRIES; i++ ) {
+        snprintf( key, sizeof( key ), "%c%lu", i < MAX_ENTRIES ? 'P' : 'S', i % MAX_ENTRIES );
         len = MAX_RECORD;
         if( PrfQueryProfileData( HINI_USERPROFILE, SESSION_APP, key, rec, &len ) ) {
             if( decode( rec, len, &entries[n] ) ) n++;

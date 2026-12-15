@@ -275,6 +275,10 @@ static int bus_checks( int package )
                && !opened );
         check( "Shell.OpenFile of no file: FALSE",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\NO\\SUCH.TXT", &opened ) == NO_ERROR && !opened );
+        /* ADR-0199 addendum: a program outside packages records itself. */
+        check( "Shell.RecordSession from a program: refused",
+               org_warpine_Shell_BusCall_RecordSession( bus, SHELL_NAME, SHELL_PATH, 0, "TEST.EXE", "", "0,0,100,100,0", &opened )
+               == ERROR_GEN_FAILURE );
     } else {
         /* By hand, to see the error's name: the arguments as the proxy
          * packs them. */
@@ -341,6 +345,15 @@ static int bus_checks( int package )
                == ERROR_GEN_FAILURE );
         check( "nor one no program in C:\\WARPINE\\APPS opens",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\C.ZZZ", &opened ) == ERROR_GEN_FAILURE );
+        /* ADR-0199 addendum: its own program, but no Shut down recording;
+         * a program not its own refused. */
+        opened = TRUE;
+        check( "RecordSession with no Shut down: FALSE",
+               org_warpine_Shell_BusCall_RecordSession( bus, SHELL_NAME, SHELL_PATH, 0, "TEST.EXE", "x", "0,0,100,100,0", &opened )
+               == NO_ERROR && !opened );
+        check( "RecordSession of a program not its own: refused",
+               org_warpine_Shell_BusCall_RecordSession( bus, SHELL_NAME, SHELL_PATH, 0, "..\\OTHER.EXE", "", "0,0,100,100,0", &opened )
+               == ERROR_GEN_FAILURE );
         object_checks( bus );
         win_object_checks();
     }
