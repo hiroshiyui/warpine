@@ -231,7 +231,7 @@ mod tests {
         use crate::loader::{ApiResult, Loader};
         use crate::loader::pm_hook::{CallStep, ChainEnd, HK_MSGCONTROL};
         use crate::loader::pm_win::Got;
-        use crate::loader::constants::{MOCK_HAB, PM_REMOVE};
+        use crate::loader::constants::{MOCK_HAB, PM_REMOVE, WM_QUIT};
         let l = Loader::new_mock();
         let (hmq, win) = {
             let mut wm = l.shared.window_mgr.lock_or_recover();
@@ -272,6 +272,24 @@ mod tests {
         let got = l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true);
         assert_eq!(got, Some(Got::AutoDispatch([win, 0x1002, 7, 8])), "0x1001 dropped, 0x1002 to dispatch");
         assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::Message(0x1003)));
+        // A peek takes out the very message it drops or hands back, and
+        // leaves the rest (code review: a second take removed whatever
+        // came first then, WM_QUIT too); a message for no window has no
+        // interest setting.
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            for m in [0x1001, 0x1002, 0x1003] { assert!(wm.post_msg(win, m, 7, 8)); }
+            wm.post_queue_msg(hmq, WM_QUIT, 0, 0);
+        }
+        let peek = || l.next_message(0, 0, 0, 0, 0, 0, false, true);
+        assert_eq!(peek(), Some(Got::AutoDispatch([win, 0x1002, 7, 8])));
+        assert_eq!(peek(), Some(Got::Message(0x1003)), "a peek leaves it");
+        assert_eq!(peek(), Some(Got::Message(0x1003)));
+        assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::Message(0x1003)));
+        assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::Message(WM_QUIT)), "WM_QUIT kept");
+        // WinWaitMsg sends an auto-dispatched message, then waits again.
+        assert!(l.shared.window_mgr.lock_or_recover().post_msg(win, 0x1002, 1, 2));
+        assert!(matches!(l.win_wait_msg(0, 0, 0), ApiResult::CallChain(_)), "sent, not lost");
         // A destroyed window's settings go.
         assert!(l.shared.window_mgr.lock_or_recover().destroy_window(win));
         assert!(!l.shared.window_mgr.lock_or_recover().msg_interest.has_window(win));

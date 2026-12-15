@@ -746,7 +746,10 @@ impl Loader {
             swp_fl: wm.query_swp_flags(hwnd),
             showing: wm.is_window_visible(hwnd),
             class: wm.public_class_name(hwnd).unwrap_or_else(|| w.class_name.clone()),
-            text: wm.get_window(wm.text_window(hwnd)).map(|t| t.text.clone()).unwrap_or_default(),
+            // A password field's text stays in its program (code review:
+            // another program, a package's too, read it here).
+            text: wm.get_window(wm.text_window(hwnd)).filter(|t| !super::pm_controls::unreadable(t))
+                .map(|t| t.text.clone()).unwrap_or_default(),
         })
     }
 
@@ -848,6 +851,9 @@ impl Loader {
     /// 2026-12-15); without one the GUI thread puts it on the host's
     /// clipboard. Not under the window manager's lock.
     pub(super) fn clipboard_put(&self, text: String) {
+        // As the desktop protocol carries it (code review: a longer text
+        // came back cut and looked changed, dropping the program's handle).
+        let text = crate::desktop::proto::cut_text(&text, crate::desktop::proto::MAX_TEXT).to_string();
         let gui = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.clipboard_text = text.clone();
@@ -1224,6 +1230,34 @@ mod tests {
         let r = loader.answer(1, frame, &WinCall::SetText { text: "Grüße".into() });
         assert_eq!(r, Some(WinReply::Value(1)));
         assert_eq!(loader.describe_window(frame).unwrap().text, "Grüße");
+    }
+
+    /// Code review: a password field's text is not told to other
+    /// programs (WinQueryWindowText on its handle).
+    #[test]
+    fn a_password_fields_text_is_not_described() {
+        let (loader, _, frame) = setup();
+        let field = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.get_window(frame).unwrap().hmq;
+            let h = wm.create_window(super::super::pm_controls::CLASS_ENTRYFIELD.into(), frame, hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            w.style |= super::super::constants::ES_UNREADABLE;
+            w.text = "secret".into();
+            h
+        };
+        assert_eq!(loader.describe_window(field).unwrap().text, "");
+    }
+
+    /// Code review: the clipboard keeps the text as the protocol carries
+    /// it, so the server's copy reads as the same.
+    #[test]
+    fn a_clipboard_text_is_kept_as_the_protocol_carries_it() {
+        let (loader, _, _) = setup();
+        loader.clipboard_put("é".repeat(crate::desktop::proto::MAX_TEXT));
+        let kept = loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
+        assert_eq!(kept.len(), crate::desktop::proto::MAX_TEXT);
+        assert!(kept.chars().all(|c| c == 'é'), "cut at a character boundary");
     }
 
     #[test]

@@ -75,7 +75,7 @@ fuzz_target!(|data: &[u8]| {
     // widened and narrowed back; a narrowing of the raw words that
     // succeeds gives exactly n words.
     if let Some((&pick, rest)) = data.split_first() {
-        const KINDS: [&[usize]; 14] = [cnr::FIRST_POINTER, cnr::RECORDCORE, cnr::FIELDINFO, cnr::CNRINFO, cnr::RECORDINSERT, cnr::FIELDINFOINSERT,
+        const KINDS: [&[usize]; 15] = [cnr::TREEMOVE, cnr::FIRST_POINTER, cnr::RECORDCORE, cnr::FIELDINFO, cnr::CNRINFO, cnr::RECORDINSERT, cnr::FIELDINFOINSERT,
             cnr::SEARCHSTRING, cnr::QUERYRECORDRECT, cnr::CNREDITDATA, cnr::TWO_POINTERS, cnr::SECOND_POINTER,
             cnr::NOTIFYRECORDENTER, cnr::GRIDINFO, cnr::NONE];
         let ptrs = KINDS[pick as usize % KINDS.len()];

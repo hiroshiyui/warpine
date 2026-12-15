@@ -124,6 +124,14 @@ pub const MAX_NAME: usize = 256;
 pub const MAX_STR_TEXT: usize = 16 * 1024;
 /// Longest text (clipboard, typed text), in bytes.
 pub const MAX_TEXT: usize = 64 * 1024;
+
+/// `s` cut to at most `max` bytes at a character boundary, as a text of
+/// the protocol travels.
+pub fn cut_text(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) { end -= 1; }
+    &s[..end]
+}
 /// Largest pointer image side sent through the socket.
 pub const MAX_POINTER_SIDE: u32 = 128;
 /// Every coordinate and size lies within ±`MAX_COORD`, so sums of a few of
@@ -605,10 +613,9 @@ impl Writer {
     }
     /// Text cut to `max` bytes at a character boundary.
     fn text_max(&mut self, s: &str, max: usize) {
-        let mut end = s.len().min(max);
-        while !s.is_char_boundary(end) { end -= 1; }
-        self.u32(end as u32);
-        self.0.extend_from_slice(&s.as_bytes()[..end]);
+        let cut = cut_text(s, max);
+        self.u32(cut.len() as u32);
+        self.0.extend_from_slice(cut.as_bytes());
     }
     fn area(&mut self, a: &Area) {
         self.i32(a.x); self.i32(a.y); self.i32(a.w); self.i32(a.h);
@@ -1373,7 +1380,7 @@ mod tests {
             ClientMsg::Answer { id: 15, reply: WinReply::Clipboard("Grüße\r\n日本".into()) },
             ClientMsg::Call { id: 16, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSet { text: "Größe".into() } },
             ClientMsg::Call { id: 17, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGet },
-            ClientMsg::Answer { id: 15, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },
+            ClientMsg::Answer { id: 18, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },
         ]
     }
 

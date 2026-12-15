@@ -2789,7 +2789,9 @@ fn continue_call_chain(
             }
             CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide } => {
                 if window != 0 && !loader.shared.window_mgr.lock_or_recover().is_window(window) {
-                    continue; // destroyed by an earlier call
+                    // Destroyed by an earlier call.
+                    if chain.skips_recorded { chain.results.push(0); }
+                    continue;
                 }
                 args.truncate(MAX_CHAIN_ARGS);
                 // The call goes below the API caller's stack, which the

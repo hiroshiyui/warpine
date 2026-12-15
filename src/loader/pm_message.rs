@@ -254,6 +254,9 @@ impl Loader {
                 self.run_sent(tid, s, super::pm_remote::AfterSent::Rerun(super::pm_remote::ORD_WAIT_MSG)),
             Some(super::pm_win::Got::HitTest(a)) =>
                 self.hit_test_chain(tid, a, super::pm_remote::AfterSent::Rerun(super::pm_remote::ORD_WAIT_MSG)),
+            // Taken out to be sent (code review: it was lost), then the
+            // wait goes on.
+            Some(super::pm_win::Got::AutoDispatch(m)) => self.auto_dispatch(tid, m, super::pm_remote::ORD_WAIT_MSG),
             found => ApiResult::Normal(found.is_some() as u32),
         }
     }

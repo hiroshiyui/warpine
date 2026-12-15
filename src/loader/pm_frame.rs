@@ -973,7 +973,7 @@ impl Loader {
         }
         if steps.is_empty() { return ApiResult::Normal(1); }
         self.shared.window_mgr.lock_or_recover().mult_minmax.insert(tid, asked);
-        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::MultMinMax))
+        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::MultMinMax).positional())
     }
 }
 
@@ -1448,6 +1448,40 @@ mod tests {
         assert!(wm.get_window(frame).unwrap().style & WS_MAXIMIZED != 0);
         assert_eq!(wm.get_window(f2).unwrap().style & WS_MINIMIZED, 0, "the client said TRUE");
         assert!(wm.mult_minmax.is_empty());
+    }
+
+    /// Code review: a frame destroyed by another client's WM_MINMAXFRAME
+    /// keeps its place among the answers, so no answer goes to another
+    /// frame.
+    #[test]
+    fn set_mult_window_pos_keeps_each_answer_with_its_frame() {
+        use super::super::pm_hook::ChainEnd;
+        let loader = Loader::new_mock();
+        let (frame, client) = std_frame(&loader, FCF_TITLEBAR | FCF_MINBUTTON | FCF_MAXBUTTON);
+        let (f2, c2) = std_frame(&loader, FCF_TITLEBAR | FCF_MINBUTTON | FCF_MAXBUTTON);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(client).unwrap().pfn_wp = 0x7000;
+            wm.get_window_mut(c2).unwrap().pfn_wp = 0x7100;
+        }
+        let swps = [Swp { fl: SWP_MAXIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd: frame },
+                    Swp { fl: SWP_MINIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd: f2 }];
+        for (i, s) in swps.iter().enumerate() { assert!(loader.write_swp(BUF, i as u32, s)); }
+        let ApiResult::CallChain(mut chain) = loader.handle_pmwin_call(&mut {
+            let mut v = MockVcpu::new();
+            v.regs.rsp = 0x1000;
+            for (i, a) in [0, BUF, 2].iter().enumerate() { loader.guest_write::<u32>(0x1004 + 4 * i as u32, *a).unwrap(); }
+            v
+        }, 0, ORD_WIN_SET_MULT_WINDOW_POS) else { panic!("a chain asking the clients") };
+        assert!(chain.skips_recorded, "a result for every step");
+        // The first client lets its change happen; the second refuses its
+        // own and destroys the first frame.
+        assert!(loader.shared.window_mgr.lock_or_recover().destroy_window(frame));
+        chain.steps.clear();
+        chain.results = vec![0, 1];
+        assert!(matches!(loader.finish_chain(&chain), ChainEnd::Return(1)));
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.get_window(f2).unwrap().style & WS_MINIMIZED, 0, "the second client's TRUE holds");
     }
 
     #[test]

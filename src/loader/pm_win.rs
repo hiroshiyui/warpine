@@ -67,6 +67,8 @@ pub(super) enum Taken {
     Message(super::pm_types::OS2Message),
     Sent(SentMessage),
     HitTest(super::pm_input::HitAsk),
+    /// As [`Got::AutoDispatch`]: taken out of the queue, to be sent.
+    AutoDispatch([u32; 4]),
 }
 
 /// What [`super::Loader::next_message`] found.
@@ -83,6 +85,14 @@ pub(super) enum Got {
     /// (`SMI_AUTODISPATCH`, `pm_interest.rs`): `[hwnd, msg, mp1, mp2]`,
     /// taken from the queue; the thread sends it, then reads again.
     AutoDispatch([u32; 4]),
+}
+
+/// Whether queued message `m` is `read`, the copy a peek returned: the
+/// same but for the time and position a message without them is stamped
+/// with as it is read (`note_read`).
+fn same_queued(m: &super::pm_types::OS2Message, read: &super::pm_types::OS2Message) -> bool {
+    (m.hwnd, m.msg, m.mp1, m.mp2, m.wide) == (read.hwnd, read.msg, read.mp1, read.mp2, read.wide)
+        && (m.time == 0 || (m.time, m.x, m.y) == (read.time, read.x, read.y))
 }
 
 /// The most PM timers a process has at once (Warpine's limit; code
@@ -2388,28 +2398,7 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn next_message(&self, vcpu_id: u32, pqmsg: u32, hwnd_filter: u32, first: u32, last: u32,
                     fl: u32, wait: bool, translate: bool) -> Option<Got> {
-        let taken = loop {
-            let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)?;
-            // Message interest (pm_interest.rs): a message of no interest
-            // is dropped, one to be auto-dispatched handed back to send.
-            let Taken::Message(msg) = &taken else { break taken };
-            let interest = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                if wm.msg_interest.is_empty() { break taken; }
-                let class = wm.get_window(msg.hwnd).map_or("", |w| w.class_name.as_str());
-                wm.msg_interest.interest(msg.hwnd, class, msg.msg)
-            };
-            use super::pm_interest::{SMI_AUTODISPATCH, SMI_NOINTEREST};
-            if !matches!(interest, SMI_NOINTEREST | SMI_AUTODISPATCH) { break taken; }
-            // A peek left it in the queue: taken out now (the same message
-            // comes first again).
-            if fl & PM_REMOVE == 0 {
-                let _ = self.take_message(vcpu_id, hwnd_filter, first, last, PM_REMOVE, false, translate);
-            }
-            if interest == SMI_AUTODISPATCH {
-                return Some(Got::AutoDispatch([msg.hwnd, msg.msg, msg.mp1, msg.mp2]));
-            }
-        };
+        let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)?;
         Some(match taken {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
@@ -2426,7 +2415,18 @@ impl super::Loader {
             }
             Taken::Sent(s) => Got::Sent(s),
             Taken::HitTest(a) => Got::HitTest(a),
+            Taken::AutoDispatch(m) => Got::AutoDispatch(m),
         })
+    }
+
+    /// The interest `msg`'s window, or its class, set for it
+    /// (`pm_interest.rs`); `SMI_INTEREST` when none is set, and for a
+    /// message for no window (a class named "" cannot take its WM_QUIT).
+    fn message_interest(&self, msg: &super::pm_types::OS2Message) -> u32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        if wm.msg_interest.is_empty() || msg.hwnd == 0 { return super::pm_interest::SMI_INTEREST; }
+        let class = wm.get_window(msg.hwnd).map_or("", |w| w.class_name.as_str());
+        wm.msg_interest.interest(msg.hwnd, class, msg.msg)
     }
 
     /// Send an auto-dispatched message `[hwnd, msg, mp1, mp2]` to its
@@ -2467,10 +2467,26 @@ impl super::Loader {
                 m.msg == WM_QUIT || (msg_in_range(m.msg, first, last)
                     && (hwnd_filter == 0 || wm.is_same_or_descendant(m.hwnd, hwnd_filter)))
             });
-            if let Some(mut msg) = found {
+            if let Some(raw) = found {
                 // Keystrokes that are accelerators arrive as the command
                 // they stand for.
+                let mut msg = raw.clone();
                 if translate { self.translate_queued_accelerator(&mut msg); }
+                // Message interest (pm_interest.rs): a message of no
+                // interest is dropped, one to be auto-dispatched handed back
+                // to send. A peek takes out the very message it found (code
+                // review: a second take could remove another, a sent one or
+                // WM_QUIT); one the queue cannot give up so (made as it is
+                // read) is returned as of interest.
+                use super::pm_interest::{SMI_AUTODISPATCH, SMI_NOINTEREST};
+                let interest = self.message_interest(&msg);
+                if matches!(interest, SMI_NOINTEREST | SMI_AUTODISPATCH)
+                    && (remove || self.shared.window_mgr.lock_or_recover().next_queued(hmq, true, |_, m| same_queued(m, &raw)).is_some()) {
+                    if interest == SMI_AUTODISPATCH {
+                        return Some(Taken::AutoDispatch([msg.hwnd, msg.msg, msg.mp1, msg.mp2]));
+                    }
+                    continue;
+                }
                 return Some(Taken::Message(msg));
             }
             // A pointer event waits for its window's WM_HITTEST answer.

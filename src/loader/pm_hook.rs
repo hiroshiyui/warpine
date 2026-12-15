@@ -551,6 +551,10 @@ pub(crate) struct CallChain {
     /// A WE caller's argument registers (RDI, RSI, RDX, RCX, R8, R9), put
     /// back when the API runs again (`ChainEnd::Rerun`, ADR-0188).
     pub we_args: Option<[u64; 6]>,
+    /// A step skipped because its window went records a 0 in `results`
+    /// too, so the results pair with the steps by position
+    /// (`WinSetMultWindowPos`'s answers, [`Self::positional`]).
+    pub skips_recorded: bool,
 }
 
 /// How a finished [`CallChain`] goes on.
@@ -578,7 +582,14 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false }
+    }
+
+    /// The chain with a result for every step, skipped ones too
+    /// ([`Self::skips_recorded`]).
+    pub fn positional(mut self) -> Self {
+        self.skips_recorded = true;
+        self
     }
 
     /// A call returned `result`; `stops` = it was a `stop_on_true` call.
@@ -650,11 +661,12 @@ impl Loader {
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let asked = wm.mult_minmax.remove(&chain.tid).unwrap_or_default();
-                // A client gone before its call was skipped, with no result.
-                let mut results = chain.results.iter();
-                for (frame, client, op, target) in asked {
-                    if !wm.is_window(client) { continue; }
-                    if results.next() == Some(&0) { wm.finish_minmax(frame, op, target); }
+                // A result per step (a positional chain); a frame or client
+                // gone is marked (frame 0), not removed, so no answer goes
+                // to another frame (code review).
+                for ((frame, client, op, target), &r) in asked.into_iter().zip(&chain.results) {
+                    if frame == 0 || !wm.is_window(client) { continue; }
+                    if r == 0 { wm.finish_minmax(frame, op, target); }
                 }
                 ChainEnd::Return(1)
             }
@@ -877,8 +889,15 @@ impl Loader {
         if !is_known_hook(kind) || pfn == 0 {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
-        if !self.shared.window_mgr.lock_or_recover().hooks.set(scope, kind, pfn) {
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.hooks.set(scope, kind, pfn) {
+                drop(wm);
+                return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+            }
+            // A new playback hook starts at its first message (code
+            // review: it was skipped past, an advance owed to the last).
+            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
         }
         ApiResult::Normal(1)
     }
@@ -890,8 +909,13 @@ impl Loader {
             Ok(s) => s,
             Err(code) => return self.pm_fail(tid, code),
         };
-        if !self.shared.window_mgr.lock_or_recover().hooks.release(scope, kind, pfn) {
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.hooks.release(scope, kind, pfn) {
+                drop(wm);
+                return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+            }
+            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
         }
         ApiResult::Normal(1)
     }

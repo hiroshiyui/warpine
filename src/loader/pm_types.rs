@@ -2755,8 +2755,9 @@ impl WindowManager {
         for &h in doomed { self.msg_interest.forget_window(h); }
         self.interest_asked.retain(|_, (t, ..)| !matches!(t, super::pm_interest::InterestTarget::Window(h) if gone(h)));
         // A state change asked about keeps neither a frame nor a client gone.
+        // Marked, not removed: the answers pair with them by position.
         for asked in self.mult_minmax.values_mut() {
-            asked.retain(|&(frame, client, ..)| !gone(&frame) && !gone(&client));
+            for e in asked.iter_mut().filter(|e| gone(&e.0) || gone(&e.1)) { e.0 = 0; }
         }
         for slot in [&mut self.session_active, &mut self.vio_frame, &mut self.activation_sent.frame] {
             if gone(slot) { *slot = 0; }
@@ -3173,7 +3174,8 @@ mod tests {
         let r = super::super::pm_minmax::WinRect { x: 0, y: 0, cx: 1, cy: 1 };
         wm.mult_minmax.insert(3, vec![(doomed, 77, 0, r), (78, 79, 0, r)]);
         assert!(wm.destroy_window(doomed));
-        assert_eq!(wm.mult_minmax[&3].len(), 1, "the change for the destroyed frame forgotten");
+        assert_eq!(wm.mult_minmax[&3].iter().map(|e| e.0).collect::<Vec<_>>(), [0, 78],
+                   "the change for the destroyed frame forgotten, its place kept");
         assert!(wm.reported_raised.is_empty() && wm.reported_lowered.is_empty());
         assert_eq!((wm.session_active, wm.vio_frame, wm.activation_sent.frame), (0, 0, 0));
         assert!(wm.owner_calls.is_empty() && wm.track_held.is_empty());

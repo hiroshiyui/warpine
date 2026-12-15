@@ -319,6 +319,8 @@ pub mod cnr {
     pub const FIRST_POINTER: &[usize] = &[0];
     /// `NOTIFYRECORDENTER`: `pRecord`.
     pub const NOTIFYRECORDENTER: &[usize] = &[2];
+    /// `TREEMOVE`: `preccMove`, `preccNewParent`, `pRecordOrder`.
+    pub const TREEMOVE: &[usize] = &[0, 1, 2];
     /// `GRIDINFO`: `pGrid`.
     pub const GRIDINFO: &[usize] = &[4];
     /// No pointers (`NOTIFYSCROLL`, `NOTIFYDELTA`, `QUERYRECFROMRECT`).
@@ -393,6 +395,7 @@ mod tests {
         assert_eq!([at(8, cnr::TWO_POINTERS), at(12, cnr::NOTIFYRECORDENTER), at(16, cnr::GRIDINFO), at(20, cnr::GRIDINFO)],
                    [16, 16, 16, 24]);
         assert_eq!(at(4, cnr::FIRST_POINTER), 8, "VSDRAGINFO's usRow");
+        assert_eq!([at(4, cnr::TREEMOVE), at(8, cnr::TREEMOVE), at(12, cnr::TREEMOVE), at(16, cnr::TREEMOVE)], [8, 16, 24, 28]);
         assert_eq!(wide_offset(44, cnr::RECORDCORE, false), 44, "32-bit offsets unchanged");
     }
 

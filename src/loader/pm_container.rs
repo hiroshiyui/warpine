@@ -280,6 +280,7 @@ const SEARCHSTRING_WORDS: usize = 5;
 const QUERYRECORDRECT_WORDS: usize = 4;
 const CNREDITDATA_WORDS: usize = 7;
 const CNRINFO_WORDS: usize = 23;
+const TREEMOVE_WORDS: usize = 4;
 const FII_ORDER: u32 = 4;
 const FII_INVALIDATE: u32 = 8;
 const FII_COUNT: u32 = 12;
@@ -1943,7 +1944,8 @@ impl Loader {
         for (i, &a) in addrs.iter().enumerate() {
             if let Some(mut m) = self.guest_slice_mut(a, size as usize) { m.fill(0); }
             self.write_out::<u32>(a, cb);
-            self.write_gptr(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
+            // `next` 0: items without a link (a cell), zeroed already.
+            if next != 0 { self.write_gptr(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0)); }
         }
         addrs[0]
     }
@@ -2447,9 +2449,10 @@ impl Loader {
             }
             // mp1 = PTREEMOVE (preccMove, preccNewParent, pRecordOrder, flMoveSiblings).
             CM_MOVETREE => {
-                let rd = |o: u32| self.guest_read::<u32>(mp1.wrapping_add(o));
-                let (Some(rec), Some(parent), Some(order), Some(sibs)) = (rd(0), rd(4), rd(8), rd(12)) else { return Some(ok(false)) };
-                if mp1 == 0 { return Some(ok(false)); }
+                // At the program's width (code review: a WE program's
+                // TREEMOVE was read at the 32-bit layout).
+                let Some(tm) = self.read_cnr_words(mp1, TREEMOVE_WORDS, cnr::TREEMOVE) else { return Some(ok(false)) };
+                let (rec, parent, order, sibs) = (tm[0], tm[1], tm[2], tm[3]);
                 self.cnr_close_edit(hwnd, true);
                 let moved = self.with_cnr(hwnd, |s, _| s.move_tree(rec, parent, order, sibs != 0)) == Some(Ok(()));
                 if moved {
@@ -2597,7 +2600,9 @@ impl Loader {
             let rect = f.title.filter(|_| attr & CA_TITLEREADONLY == 0)?;
             let mut cell = self.with_cnr(hwnd, |c, _| c.title_cell)?;
             if cell == 0 {
-                cell = self.cnr_alloc(hwnd, ItemKind::Cell, 8, 0, 1, 4);
+                // One item, so no link is written (code review: an 8-byte
+                // link at 4 ran past the cell for a WE program).
+                cell = self.cnr_alloc(hwnd, ItemKind::Cell, 8, 0, 1, 0);
                 if cell == 0 { return None; }
                 self.with_cnr(hwnd, |c, _| c.title_cell = cell);
             }
@@ -4534,6 +4539,14 @@ mod tests {
         // A record array of 8-byte pointers (CM_FREERECORD refuses inserted ones).
         wr64(BUF + 0x300, u64::from(second));
         assert_eq!(f.send(CM_FREERECORD, BUF + 0x300, 1), 0, "inserted: refused, so the array was read");
+        // A TREEMOVE of 28 bytes (code review: it was read at 32 bits):
+        // the third record goes under the first.
+        wr64(BUF + 0x340, u64::from(third));
+        wr64(BUF + 0x348, u64::from(first));
+        wr64(BUF + 0x350, u64::from(CMA_FIRST));
+        f.wr(BUF + 0x358, 0);
+        assert_eq!(f.send(CM_MOVETREE, BUF + 0x340, 0), 1);
+        assert_eq!(f.send(CM_QUERYRECORD, first, (CMA_ITEMORDER << 16) | u32::from(CMA_FIRSTCHILD)), third);
         // CN_EMPHASIS: NOTIFYRECORDEMPHASIS' pRecord 8 bytes at 4.
         f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
         {
