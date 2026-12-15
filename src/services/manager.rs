@@ -80,6 +80,9 @@ pub fn spawn_manager(dir: &Path) {
     let Some(session) = crate::loader::npipe::session_of_services_dir(dir) else { return };
     let mut cmd = std::process::Command::new(exe);
     for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+    // Started by a Warpine process, whose seccomp filter, if it has one, the
+    // manager and its services inherit (ADR-0169 addendum).
+    cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
     cmd.arg(SERVICES_SWITCH).arg(dir).env(crate::loader::npipe::PIPE_DIR_ENV, &session)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     match cmd.spawn() {

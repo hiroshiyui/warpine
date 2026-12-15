@@ -121,6 +121,9 @@ impl CmdShell {
         };
 
         let mut cmd = std::process::Command::new(&warpine_exe);
+        // Started by a confined Warpine process (ADR-0169 addendum):
+        // a package it starts may run without namespaces.
+        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
         program.command_arg(&mut cmd);
         for a in args { cmd.arg(a); }
         // What this process got from its own parent is not the child's;

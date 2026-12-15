@@ -177,12 +177,22 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     child.wait()
 }
 
-/// Whether this process started confined: a seccomp filter already holds
-/// it before it confines itself, inherited from the Warpine process that
-/// started it (`Seccomp:` 2 in its status). Such a process can make no
-/// namespaces (ADR-0124 denies them; Landlock denies mounts).
+/// Set by a Warpine process that starts another for a guest program
+/// (`DosExecPgm`, `WinStartApp`, CMD.EXE) or one of its helpers that start
+/// packages (the bus's broker and launcher, the services manager), in the
+/// child's host environment, which guests never read; their children
+/// inherit it.
+pub const STARTED_CONFINED_ENV: &str = "WARPINE_STARTED_CONFINED";
+
+/// Whether this process started confined: a Warpine process started it
+/// ([`STARTED_CONFINED_ENV`]) and a seccomp filter already holds it before
+/// it confines itself, inherited from that process (`Seccomp:` 2 in its
+/// status). Such a process can make no namespaces (ADR-0124 denies them;
+/// Landlock denies mounts). The filter alone is no sign: a container's
+/// runtime (Podman's, CI's) installs one too (code review of push 1).
 pub fn started_confined() -> bool {
-    std::fs::read_to_string("/proc/self/status").is_ok_and(|s| seccomp_filtered(&s))
+    std::env::var_os(STARTED_CONFINED_ENV).is_some()
+        && std::fs::read_to_string("/proc/self/status").is_ok_and(|s| seccomp_filtered(&s))
 }
 
 /// [`started_confined`] for a `/proc/<pid>/status` text.

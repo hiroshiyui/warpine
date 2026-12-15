@@ -345,6 +345,9 @@ impl super::Loader {
         }
         let warpine = std::env::current_exe().map_err(|_| PMERR_CANNOT_START)?;
         let mut cmd = Command::new(warpine);
+        // Started by a confined Warpine process (ADR-0169 addendum):
+        // a package it starts may run without namespaces.
+        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
         // Bounded nesting and number of children (inherit.rs).
         // A slot of the session's THREADS= limit too (no PM error of its
         // own in <pmerr.h>: PMERR_CANNOT_START).

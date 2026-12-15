@@ -226,6 +226,9 @@ impl super::Loader {
 
         // Build command: warpine <child.exe> [args...]
         let mut cmd = Command::new(&warpine_exe);
+        // Started by a confined Warpine process (ADR-0169 addendum):
+        // a package it starts may run without namespaces.
+        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
         // Bounded nesting and number of children (inherit.rs).
         // A slot of the session's THREADS= limit for the child's thread 1
         // is reserved too: ERROR_NO_PROC_SLOTS when there is none.
@@ -626,6 +629,9 @@ pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: 
     let prog_path = shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
     let warpine_exe = std::env::current_exe().ok()?;
     let mut cmd = Command::new(&warpine_exe);
+    // Started by a confined Warpine process (ADR-0169 addendum):
+    // a package it starts may run without namespaces.
+    cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
     let slot = super::inherit::admit_child(shared, &mut cmd).ok()?;
     cmd.arg(&prog_path);
     startup(&mut cmd);

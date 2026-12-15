@@ -433,6 +433,9 @@ fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
         cmd.arg(switch).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         for var in PROCESS_ENV { cmd.env_remove(var); }
         cmd.env_remove(LAUNCH_FD_ENV);
+        // Started by a Warpine process, whose seccomp filter the launcher
+        // and what it starts inherit (ADR-0169 addendum).
+        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
         if let Some(fd) = end { pass_fd(&mut cmd, fd.as_raw_fd()); }
         cmd
     };
