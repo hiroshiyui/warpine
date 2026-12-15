@@ -87,7 +87,7 @@ Generated from [`doc/architecture/layers.toml`](doc/architecture/layers.toml) by
 | `tests/` | Integration tests, golden pictures, the SDK layout check |
 | `crates/`, `targets/` | Rust guest crates; `os2api.def` (every ordinal) and the Rust guest target |
 | `doc/` | [Developer guide](doc/developer_guide.md) (with the [module list](doc/developer_guide.md#module-structure)), [reference manual](doc/reference_manual.md), [ADRs](doc/adr/README.md), [TODOs](doc/TODOs.md), [glossary](doc/glossary.md) |
-| `fuzz/`, `ci/`, `vendor/`, `githooks/` | Fuzz targets, the CI matrix, pinned third-party tools, the pre-commit hook |
+| `fuzz/`, `ci/`, `vendor/`, `githooks/` | Fuzz targets, the CI matrix, pinned third-party tools, the commit and push hooks |
 
 ## Prerequisites
 
@@ -139,7 +139,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 cargo test                                  # 3680 unit tests and 431 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
-git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
+git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)
 ```
 
 The hook runs the tests inside `systemd-run --user --scope` with hard caps (24 GB, no swap, 4096 tasks; `WARPINE_TEST_MEMORY_MAX` / `WARPINE_TEST_TASKS_MAX`), so a runaway test stops there. See [doc/TODOs.md](doc/TODOs.md) for open work and [doc/unverified.md](doc/unverified.md) for behaviour still to be checked against OS/2.

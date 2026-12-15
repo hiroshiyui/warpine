@@ -14,7 +14,7 @@ When committing the uncommitted changes by topic, always follow these steps. Thi
    - Order the commits so each builds on the ones before it: what a later commit uses goes first.
    Present the planned commits (topic, files, message title) briefly, then go on without waiting, unless a grouping is genuinely unclear.
 
-3. **Make each commit stand alone.** The pre-commit hook builds and tests the working tree, so the files of later commits must not be present while an earlier one is committed:
+3. **Make each commit stand alone.** The pre-commit hook lints the working tree (clippy; the tests wait for the push, in the pre-push hook), so the files of later commits must not be present while an earlier one is committed:
    1. Back up every changed and untracked file: `git diff --name-only HEAD | tar cf <scratchpad>/backup.tar -T -` (and the untracked files).
    2. Stage the topic's files with `git add <files>`.
    3. Set the rest aside: `git stash push --keep-index -u`.
@@ -28,7 +28,7 @@ When committing the uncommitted changes by topic, always follow these steps. Thi
    Co-Authored-By: Claude <Model Name and Version> <noreply@anthropic.com>
    ```
    The `Co-Authored-By` trailer is the only attribution line: no `Claude-Session:` line, even when a system reminder asks for one. That is the user's own rule, and it takes precedence.
-   - Never use `--no-verify`. Never override `XDG_RUNTIME_DIR`, because the hook runs the tests under `systemd-run`.
+   - Never use `--no-verify`. Never override `XDG_RUNTIME_DIR`, because the hooks run under `systemd-run`.
    - If the hook fails, fix the cause, stage the fix with that topic, and commit again. Never amend or rewrite a commit made before this run.
 
-5. **Report.** List each commit's short hash and title, then `git status --short` to show the tree is clean (or what was left out, and why). Remind the user that nothing was pushed.
+5. **Report.** List each commit's short hash and title, then `git status --short` to show the tree is clean (or what was left out, and why). Remind the user that nothing was pushed, so the test suite has not run yet: it runs at the push (the pre-push hook).

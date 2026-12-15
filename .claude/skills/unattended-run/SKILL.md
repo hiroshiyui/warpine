@@ -1,9 +1,9 @@
 ---
 name: unattended-run
-description: Wait for the running CI, then carry out the moves most recently suggested (by /suggest-the-next-moves) one by one, committing and pushing each move without stopping to ask.
+description: Wait for the running CI, then carry out the moves most recently suggested (by /suggest-the-next-moves) one by one, committing each move and pushing them in batches without stopping to ask.
 ---
 
-Wait for the final CI run, then do the suggested moves one by one and commit and push each move without stopping. This is a standing authorization for this run only: commit and push each finished move without asking.
+Wait for the final CI run, then do the suggested moves one by one, commit each move and push them in batches, without stopping. This is a standing authorization for this run only: commit and push finished moves without asking.
 
 ## 1. Before starting
 
@@ -24,7 +24,7 @@ Wait for the final CI run, then do the suggested moves one by one and commit and
    - remove finished items from `doc/TODOs.md`;
    - update the test counts;
    - when the move changes what users see (icons, pointers, controls, a new visible feature), recapture the affected README screenshots with `/snap-screenshots`, look at each, and embed them.
-4. **Verify** (clippy and the full suite are left to the pre-commit hook, which runs them in a capped scope on every commit: never run them beforehand as well; a docs-only commit runs none, the hook ending at once).
+4. **Verify** (clippy is left to the pre-commit hook, on every commit, and the full suite to the pre-push hook, once per push, in a capped scope: never run them beforehand as well; docs only run none, the hooks ending at once).
    - `make -C samples`;
    - `OUT_TAG=ci-gcc samples/build_sdk.sh gcc` and `OUT_TAG=ci-clang samples/build_sdk.sh clang`;
    - `gen_api check` / `check-headers` (`gen_arch render` for a new module, `gen_compat render` when APIs change);
@@ -34,8 +34,9 @@ Wait for the final CI run, then do the suggested moves one by one and commit and
    - Stage only that move's files: when two moves touch the same file, commit the first before editing for the second.
    - Never use `--no-verify`, and never override `XDG_RUNTIME_DIR`.
    - Follow the user's rules on attribution lines.
-   - A failing hook means the move is not done: fix it and commit again.
-   - After the commit, `pgrep -c -x warpine || true` must be 0; then `git push`.
+   - A failing pre-commit hook (clippy, cargo deny) means the move is not done: fix it and commit again.
+   - **Push per batch**, not per move: at the batch points the plan names (else after each move). The pre-push hook runs the full suite once for the batch, so push from a clean tree with the batch's last commit checked out, and wait for the previous push's CI to be green first.
+   - A failing pre-push hook: find the failing commit, fix it (amending or adding a fix commit while the batch is unpushed), and push again. After the push, `pgrep -c -x warpine || true` must be 0.
 6. **Go on with the next move.** If a move turns out blocked (no public source, proprietary IP) or far larger than suggested, do its documented part, record the rest in `doc/TODOs.md`, and go on.
 
 ## 3. At the end

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+
+# The full test suite, once per push (the user's rule, 2026-12-15): the
+# commits of a batch pass only clippy and cargo deny (githooks/pre-commit),
+# and are tested together here before they leave. A push of documents only,
+# or of no new commits (a tag of a pushed commit), runs no tests.
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+zero=0000000000000000000000000000000000000000
+files=()
+tested_tip=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [[ $local_sha == "$zero" ]] && continue          # a deletion
+    if [[ $remote_sha == "$zero" ]]; then
+        range=("$local_sha" --not --remotes)         # a new branch or tag
+    elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        range=("$remote_sha..$local_sha")
+    else
+        # The remote's tip is not here (not fetched): test whatever is pushed.
+        range=("$local_sha" --not --remotes)
+        files+=("(unknown)")
+    fi
+    mapfile -t more < <(git log --format= --name-only "${range[@]}" | sed '/^$/d')
+    if [[ ${#more[@]} -gt 0 ]]; then
+        files+=("${more[@]}")
+        tested_tip=$(git rev-parse "$local_sha^{commit}")
+    fi
+done
+
+if [[ ${#files[@]} -eq 0 ]]; then
+    echo "No new commits: no tests run."
+    exit 0
+fi
+if docs_only "${files[@]}"; then
+    echo "Docs only: no tests run."
+    exit 0
+fi
+
+# The tests run on the working tree, so it must be the commit being pushed.
+if [[ $tested_tip != "$(git rev-parse HEAD)" ]]; then
+    echo "error: the pushed commit is not HEAD; check it out to test it before pushing." >&2
+    exit 1
+fi
+if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
+    echo "error: uncommitted changes would be tested with the push; stash them first." >&2
+    exit 1
+fi
+
+echo "$capped_note"
+echo "Running cargo test before push..."
+capped cargo test
+
+left=$(pgrep -c -x warpine || true)
+if [[ $left != 0 ]]; then
+    echo "warning: $left warpine process(es) still running after the tests." >&2
+fi
