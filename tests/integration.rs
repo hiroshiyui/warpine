@@ -6559,6 +6559,44 @@ fn workplace_shell_process_carries_out_object_calls() {
         assert!(profile.windows(want.len()).any(|w| w == want), "{} missing from the profile", String::from_utf8_lossy(want));
     }
 
+    // The user's choice of the program that opens a package's file
+    // (ADR-0167 addendum 2026-12-16): a shell under a script, the package
+    // asking it; the Shell's window lists both packages' programs, and the
+    // script's keys pick the second. Which one that is follows the folder's
+    // order, so the program the Shell's log names must be the one that
+    // noted the file in its own data folder.
+    for d in [&data, &data2] { let _ = std::fs::remove_file(d.join("OPENED.D.SHTEST")); }
+    let script = dir.path().join("choose.script");
+    std::fs::write(&script, "9000 key Down\n9500 key Enter\n").unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&apps.join("Shell.wap"), Some("buschoose")).output().expect("ChooseOpener from the package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 3/3"), "buschoose:\n{text}");
+    let chosen = (0..200).find_map(|_| {
+        let found = [&data, &data2].iter().position(|d| d.join("OPENED.D.SHTEST").exists());
+        if found.is_none() { std::thread::sleep(std::time::Duration::from_millis(100)); }
+        found
+    });
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert!(log.contains("bus chooser for C:\\DOCS\\D.SHTEST for org.warpine.tests.shell: 2 programs: ")
+            && log.contains("OTHER\\B.SHTEST refused to org.warpine.tests.shell"), "{log}");
+    // The second listed, picked by the script's Down and Enter.
+    let id = ["<WARPINE_WAP_org.warpine.tests.shell>", "<WARPINE_WAP_org.warpine.tests.shell2>"];
+    let listed = log.lines().find_map(|l| l.split_once("for org.warpine.tests.shell: 2 programs: ").map(|(_, ids)| ids.to_string()))
+        .unwrap_or_default();
+    let second = listed.split(' ').nth(1).and_then(|s| id.iter().position(|i| *i == s));
+    assert!(second.is_some() && log.contains(&format!("chooser opened C:\\DOCS\\D.SHTEST with {} for org.warpine.tests.shell -> 1",
+                                                       id[second.unwrap()])), "the second program was chosen: {listed}\n{log}");
+    assert_eq!(chosen, second, "and it noted the file in its own data folder\n{log}");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+
     // The application and the package uninstalled: the next shell's start
     // removes their program objects, and makes no other; the package's two
     // shadows it left (<TWO>, <OBJECT1>) go too (ADR-0170 step 4).

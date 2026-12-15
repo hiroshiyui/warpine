@@ -102,6 +102,12 @@ module org {
             boolean OpenFileWith(in string path, in string program) raises(Denied);
             // Open the file with program object `program`, one QueryOpeners
             // gives for it; FALSE when it did not start.
+            boolean ChooseOpener(in string path) raises(Denied);
+            // Ask the user which of the file's openers (QueryOpeners')
+            // opens it, in a window of the Shell naming the caller
+            // (ADR-0167 addendum 2026-12-16); TRUE when it is shown, FALSE
+            // when no program may open the file or too many are asked.
+            // The caller is not told the choice.
             boolean RecordSession(in string program, in string parameters, in string pos) raises(Denied);
             // Record the calling package's program for the next session
             // while the Shell's Shut down marks it (ADR-0199 addendum):
@@ -114,7 +120,7 @@ module org {
 #ifdef __SOMIDL__
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
-                              RecordSession;
+                              RecordSession, ChooseOpener;
                 functionprefix = wrpshl_;
             };
 #endif

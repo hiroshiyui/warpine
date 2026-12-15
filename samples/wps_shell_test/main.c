@@ -31,6 +31,10 @@
  *                          its data folder and grants (ADR-0167 step 3);
  *                          its NotifyEx's actions and closing come to it
  *                          alone (ADR-0171 addendum)
+ *   wps_shell_test buschoose
+ *                          as the package: the Shell asks the user which
+ *                          program opens its file (ADR-0167 addendum
+ *                          2026-12-16), the test's script choosing
  *   wps_shell_test buslisten
  *                          started by buspkg: another program subscribed
  *                          to those signals, which must hear none
@@ -539,6 +543,21 @@ int main( int argc, char **argv )
     }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
+    /* As the package (ADR-0167 addendum 2026-12-16): the Shell asks the
+     * user which program opens its file; the test's script answers. */
+    if( argc > 1 && strcmp( argv[1], "buschoose" ) == 0 ) {
+        HBUS    bus;
+        boolean shown = FALSE;
+        check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
+        check( "ChooseOpener of a file of its type: shown",
+               org_warpine_Shell_BusCall_ChooseOpener( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\D.SHTEST", &shown ) == NO_ERROR
+               && shown );
+        check( "not of a file outside its grants",
+               org_warpine_Shell_BusCall_ChooseOpener( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\OTHER\\B.SHTEST", &shown )
+               == ERROR_GEN_FAILURE );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     /* Started by buspkg's action_checks: subscribed to the Shell's
      * notification signals, it must hear none of those meant for its
      * starter (ADR-0171 addendum); 0 when it heard none. */

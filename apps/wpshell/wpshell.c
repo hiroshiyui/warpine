@@ -875,6 +875,148 @@ SOM_Scope boolean SOMLINK wrpshl_OpenFileWith( org_warpine_Shell *somSelf, Envir
     return( ok != 0 );
 }
 
+/* ChooseOpener (ADR-0167 addendum 2026-12-16): the user's own choice of
+ * the program that opens a caller's file, in a window of the Shell (a
+ * package cannot answer it for the user). The file and its openers are
+ * checked while the call is served, as QueryOpeners' are, and kept; the
+ * choice starts the program then, its object found again by its ID and,
+ * for a package, still one in C:\WARPINE\APPS. At most CHOOSERS at once. */
+#define CHOOSERS        4
+#define CHOOSER_CLASS   "WrpOpenerChooser"
+#define CHOOSER_ID      128         /* the longest object ID kept */
+#define CHOOSER_LIST    10
+#define CHOOSER_TEXT    11
+#define CHOOSER_CX      320
+#define CHOOSER_CY      200
+
+typedef struct {
+    char  full[CCHMAXPATH];
+    char  pkg[SENDER_ID];          /* "" for a program outside packages */
+    ULONG n;
+    char  ids[WPMENUID_OPENAS_MAX][CHOOSER_ID];
+} CHOOSER;
+
+static ULONG choosers;
+
+/* Start the chooser's selected program with its file. */
+static void chooser_open( HWND hwnd, CHOOSER *c )
+{
+    SHORT     i = SHORT1FROMMR( WinSendDlgItemMsg( hwnd, CHOOSER_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+    WPObject *prog;
+    ULONG     ok = 0;
+    if( i < 0 || (ULONG)i >= c->n ) return;
+    prog = object( WinQueryObject( c->ids[i] ) );
+    if( prog && ( !c->pkg[0] || program_for_packages( prog ) ) ) ok = wrp_wps_start_with_file( prog, c->full ) != NULLHANDLE;
+    if( prog ) _wpUnlockObject( prog );
+    printf( "wpshell: chooser opened %s with %s for %s -> %lu\n", c->full, c->ids[i], c->pkg[0] ? c->pkg : "a program", ok );
+    fflush( stdout );
+    WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+}
+
+static MRESULT EXPENTRY chooser_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    CHOOSER *c = WinQueryWindowPtr( hwnd, QWL_USER );
+    switch( msg ) {
+    case WM_PAINT: {
+        RECTL rcl;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &rcl );
+        WinQueryWindowRect( hwnd, &rcl );
+        WinFillRect( hps, &rcl, SYSCLR_DIALOGBACKGROUND );
+        WinEndPaint( hps );
+        return( 0 );
+    }
+    case WM_CONTROL:
+        if( c && SHORT1FROMMP( mp1 ) == CHOOSER_LIST && SHORT2FROMMP( mp1 ) == LN_ENTER ) chooser_open( hwnd, c );
+        return( 0 );
+    case WM_COMMAND:
+        if( c && SHORT1FROMMP( mp1 ) == DID_OK ) { chooser_open( hwnd, c ); return( 0 ); }
+        if( SHORT1FROMMP( mp1 ) == DID_CANCEL ) {
+            printf( "wpshell: chooser for %s cancelled\n", c ? c->full : "?" );
+            fflush( stdout );
+            WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+        }
+        return( 0 );
+    case WM_CLOSE:
+        WinPostMsg( hwnd, WM_COMMAND, MPFROMSHORT( DID_CANCEL ), 0 );
+        return( 0 );
+    case WM_DESTROY:
+        free( c );
+        if( choosers ) choosers--;
+        break;
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* The chooser's window for c (taken over), active, its list focused. */
+static int show_chooser( CHOOSER *c, WPObject **found )
+{
+    ULONG       style = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER, i;
+    HWND        frame, client, list, label;
+    LONG        face = SYSCLR_DIALOGBACKGROUND;
+    char        caption[CCHMAXPATH + SENDER_ID + 16], text[CCHMAXPATH + 16];
+    const char *name = strrchr( c->full, '\\' );
+    LONG        cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), cy = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN );
+    /* The caller named, so one package cannot pass for another. */
+    snprintf( caption, sizeof( caption ), c->pkg[0] ? "Open with (%s)" : "Open with%s", c->pkg );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, CHOOSER_CLASS, caption, 0, NULLHANDLE, 0, &client );
+    if( !frame ) return( 0 );
+    WinSetWindowPtr( client, QWL_USER, c );
+    choosers++;
+    snprintf( text, sizeof( text ), "Open %s with:", name ? name + 1 : c->full );
+    label = WinCreateWindow( client, WC_STATIC, text, SS_TEXT | DT_LEFT | DT_VCENTER | WS_VISIBLE, 8, CHOOSER_CY - 60,
+                             CHOOSER_CX - 24, 20, client, HWND_TOP, CHOOSER_TEXT, NULL, NULL );
+    /* On the window's face, as a dialog's text is. */
+    if( label ) WinSetPresParam( label, PP_BACKGROUNDCOLORINDEX, sizeof( face ), &face );
+    list = WinCreateWindow( client, WC_LISTBOX, "", LS_NOADJUSTPOS | WS_VISIBLE | WS_TABSTOP, 8, 44, CHOOSER_CX - 24,
+                            CHOOSER_CY - 110, client, HWND_TOP, CHOOSER_LIST, NULL, NULL );
+    WinCreateWindow( client, WC_BUTTON, "~Open", BS_PUSHBUTTON | BS_DEFAULT | WS_VISIBLE | WS_TABSTOP, 8, 8, 80, 26, client,
+                     HWND_TOP, DID_OK, NULL, NULL );
+    WinCreateWindow( client, WC_BUTTON, "Cancel", BS_PUSHBUTTON | WS_VISIBLE | WS_TABSTOP, 96, 8, 80, 26, client, HWND_TOP,
+                     DID_CANCEL, NULL, NULL );
+    for( i = 0; i < c->n; i++ ) {
+        PSZ title = _wpQueryTitle( found[i] );
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( title && *title ? title : c->ids[i] ) );
+    }
+    WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
+    WinSetWindowPos( frame, HWND_TOP, ( cx - CHOOSER_CX ) / 2, ( cy - CHOOSER_CY ) / 2, CHOOSER_CX, CHOOSER_CY,
+                     SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE );
+    WinSetFocus( HWND_DESKTOP, list );
+    return( 1 );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_ChooseOpener( org_warpine_Shell *somSelf, Environment *ev, string path )
+{
+    WPObject   *found[WPMENUID_OPENAS_MAX];
+    char        full[CCHMAXPATH];
+    const char *pkg = caller_package(), *why = NULL;
+    CHOOSER    *c;
+    ULONG       n = 0, i;
+    (void)somSelf;
+    if( DosQueryPathInfo( path, FIL_QUERYFULLNAME, full, sizeof( full ) ) ) full[0] = '\0';
+    if( pkg ) why = package_may_open( full );
+    else if( !full[0] ) why = "no such file";
+    if( why ) { refuse_file( ev, pkg, full, why ); return( FALSE ); }
+    if( choosers >= CHOOSERS ) { refuse_file( ev, pkg, full, "too many choices asked at once" ); return( FALSE ); }
+    if( !( c = calloc( 1, sizeof( *c ) ) ) ) return( FALSE );
+    snprintf( c->full, sizeof( c->full ), "%s", full );
+    snprintf( c->pkg, sizeof( c->pkg ), "%s", pkg ? pkg : "" );
+    n = openers( pkg, full, found );
+    /* Only objects with an ID can be found again (APPS's have one). */
+    for( i = 0; i < n; i++ ) {
+        PSZ id = _wpQueryObjectID( found[i] );
+        if( id && *id && strlen( id ) < CHOOSER_ID ) {
+            found[c->n] = found[i];
+            snprintf( c->ids[c->n++], CHOOSER_ID, "%s", id );
+        }
+    }
+    printf( "wpshell: bus chooser for %s for %s: %lu programs", full, pkg ? pkg : "a program", c->n );
+    for( i = 0; i < c->n; i++ ) printf( "%s%s", i ? " " : ": ", c->ids[i] );
+    printf( "\n" );
+    fflush( stdout );
+    if( c->n == 0 || !show_chooser( c, found ) ) { free( c ); return( FALSE ); }
+    return( TRUE );
+}
+
 /* RecordSession (ADR-0199 addendum): a package's program recorded for the
  * next session while Shut down marks the user profile, as its .WAP in
  * C:\WARPINE\APPS (its main program) or a path through it (another of its
@@ -1629,6 +1771,7 @@ int main( int argc, char **argv )
     DosCreateMutexSem( NULL, &note_lock, 0, FALSE );
     WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
     WinRegisterClass( hab, NOTE_CLASS, note_proc, CS_SIZEREDRAW, sizeof( PVOID ) );
+    WinRegisterClass( hab, CHOOSER_CLASS, chooser_proc, CS_SIZEREDRAW, sizeof( PVOID ) );
     hwnd_shell = WinCreateWindow( HWND_OBJECT, SHELL_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
     /* The SDK's classes, before any record names one: an object whose
      * class is not registered yet comes back as its nearest parent the
