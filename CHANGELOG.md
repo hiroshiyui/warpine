@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **No package runs without namespaces unless asked** (ADR-0169 addendum, round seven K1): where the host refuses user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, a container), a package started from the host is refused, saying which setting is at fault, where it ran without them with one line in its log; `WARPINE_NAMESPACES=off` runs it so anyway. A package started by a confined Warpine program (CMD.EXE, `DosExecPgm`, `WinStartApp`) still runs without them, as it cannot make them.
 
+### Added
+
+- **The session's shared-memory, queue and tree tables are fuzzed** (ADR-0112 addendum, round seven K2): their codecs move into `session_records.rs`, so the `session_records` fuzz target round-trips them with the queue requests, thread records and semaphore slots it covered.
+
 ### Fixed
 
 - **A new thread's vCPU is made outside the thread table's lock** (ADR-0193 addendum, round seven K3): `DosCreateThread`, 32- and 16-bit, held the process's thread table across the KVM call that makes a vCPU, so every other thread's start, end or suspend waited for it; the thread's id and the vCPU's id are now reserved under the lock (`Threads::reserve_thread`) and the vCPU made after it.

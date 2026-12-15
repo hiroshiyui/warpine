@@ -403,6 +403,245 @@ impl Slot {
 
 }
 
+
+
+// ── The session's queue table (`queue_remote.rs`, ADR-0172) and tree
+// table (`session_threads.rs`): round seven K2, their codecs here.
+
+/// Most queues the queue table names.
+pub const MAX_TABLE_QUEUES: usize = 1024;
+/// Most lines of the tree table.
+pub const MAX_TREE_LINES: usize = 4096;
+
+/// A named queue in the session table: its owner's host process, OS/2
+/// id and package (`NO_PACKAGE` outside packages), and its name
+/// (canonical: upper case).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedQueue {
+    pub owner: Identity,
+    pub os2pid: u32,
+    pub package: String,
+    pub name: String,
+}
+
+/// The entries of a queue table (malformed lines skipped; at most
+/// `MAX_TABLE_QUEUES`, package IDs up to `max_id` bytes): it is a file other
+/// processes write.
+pub fn parse_queue_table(bytes: &[u8], max_id: usize) -> Vec<NamedQueue> {
+    String::from_utf8_lossy(bytes).lines().filter_map(|l| {
+        let mut f = l.splitn(5, ' ');
+        let pid = f.next()?.parse().ok()?;
+        let start = f.next()?.parse().ok()?;
+        let os2pid = f.next()?.parse().ok()?;
+        let package = f.next().filter(|p| !p.is_empty() && p.len() <= max_id)?.to_string();
+        let name = f.next()?;
+        valid_queue_name(name).then(|| NamedQueue { owner: Identity { pid, start }, os2pid, package, name: name.to_string() })
+    }).take(MAX_TABLE_QUEUES).collect()
+}
+
+/// The table holding `entries`.
+pub fn format_queue_table(entries: &[NamedQueue]) -> Vec<u8> {
+    entries.iter().map(|e| format!("{} {} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.package, e.name))
+        .collect::<String>().into_bytes()
+}
+
+/// One line of the tree table: an ended process and one of its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeLine {
+    pub parent: Identity,
+    pub child: Identity,
+}
+
+/// The lines of a tree table (malformed ones skipped, at most
+/// `MAX_TREE_LINES`; it is read from a file other processes write).
+pub fn parse_tree_table(bytes: &[u8]) -> Vec<TreeLine> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines().filter_map(|l| {
+        let mut f = l.split(' ').map(str::parse::<u64>);
+        let (pp, ps, cp, cs) = (f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?);
+        if f.next().is_some() { return None; }
+        Some(TreeLine {
+            parent: Identity { pid: u32::try_from(pp).ok()?, start: ps },
+            child: Identity { pid: u32::try_from(cp).ok()?, start: cs },
+        })
+    }).take(MAX_TREE_LINES).collect()
+}
+
+/// The table holding `lines`.
+pub fn format_tree_table(lines: &[TreeLine]) -> Vec<u8> {
+    lines.iter().map(|l| format!("{} {} {} {}\n", l.parent.pid, l.parent.start, l.child.pid, l.child.start))
+        .collect::<String>().into_bytes()
+}
+
+// ── The session's shared-memory table (`shared_arena.rs`, ADR-0049) ──────
+// Round seven K2: its codec here, so the fuzz target reaches it.
+
+/// Page size of the arena's blocks.
+pub const ARENA_PAGE: u32 = 4096;
+/// Most blocks the arena holds.
+pub const MAX_SHARED_BLOCKS: usize = 1024;
+/// Most processes holding one block.
+pub const MAX_HOLDERS: usize = 64;
+/// Longest block name, in bytes (UTF-8 of the upper-case name).
+pub const MAX_NAME_BYTES: usize = 255;
+/// First line of a table.
+pub const ARENA_HEADER: &str = "warpine-shmem 2";
+/// The name prefix of named shared memory.
+pub const SHAREMEM_PREFIX: &str = "\\SHAREMEM\\";
+
+/// What a table's blocks must keep within: the arena's size, the flags a
+/// block may carry, the highest OS/2 process id (the loader's constants).
+#[derive(Debug, Clone, Copy)]
+pub struct ArenaBounds {
+    pub arena_size: u32,
+    pub flags: u32,
+    pub max_pid: u32,
+}
+
+/// A shared block: where it is in the arena, its flags, its name and the
+/// processes holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArenaBlock {
+    /// Bytes from `SHARED_ARENA_BASE`, page aligned.
+    pub offset: u32,
+    /// Bytes, a whole number of pages.
+    pub size: u32,
+    /// `DosAllocSharedMem` flags.
+    pub flags: u32,
+    /// Upper-case `\SHAREMEM\…` name.
+    pub name: Option<String>,
+    /// OS/2 process ids, sorted, no duplicates, never empty.
+    pub holders: Vec<u32>,
+    /// The holders that may only read it (they got or were given it
+    /// without `PAG_WRITE`): sorted, each one a holder.
+    pub read_only: Vec<u32>,
+}
+
+/// Which arena a table belongs to: its memfd's device and inode.
+pub type ArenaId = (u64, u64);
+
+/// The session's shared blocks, by offset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArenaTable {
+    pub arena: Option<ArenaId>,
+    pub blocks: Vec<ArenaBlock>,
+}
+pub fn hex_name(name: &str) -> String {
+    name.bytes().fold(String::with_capacity(name.len() * 2), |mut s, b| {
+        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+        s
+    })
+}
+
+pub fn unhex_name(text: &str) -> Option<String> {
+    if !text.len().is_multiple_of(2) || text.len() > 2 * MAX_NAME_BYTES || text.is_empty() { return None; }
+    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect();
+    let name = String::from_utf8(bytes?).ok()?;
+    valid_shmem_name(&name).then_some(name)
+}
+
+/// Whether `name` is an upper-case `\SHAREMEM\…` name within the bounds.
+pub fn valid_shmem_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_BYTES && name.len() > SHAREMEM_PREFIX.len()
+        && name.starts_with(SHAREMEM_PREFIX) && name.to_ascii_uppercase() == name
+        && !name.chars().any(char::is_control)
+}
+
+pub fn hex_u32(s: &str) -> Option<u32> {
+    (!s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(s, 16).ok()).flatten()
+}
+
+pub fn dec_u64(s: &str) -> Option<u64> {
+    (!s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok()).flatten()
+}
+
+impl ArenaBlock {
+    /// One line of the table, within `bounds`.
+    pub fn decode(line: &str, bounds: &ArenaBounds) -> Option<ArenaBlock> {
+        let mut parts = line.split(' ');
+        let offset = hex_u32(parts.next()?)?;
+        let size = hex_u32(parts.next()?)?;
+        let flags = hex_u32(parts.next()?)?;
+        let name = match parts.next()? {
+            "-" => None,
+            h => Some(unhex_name(h)?),
+        };
+        let holders_text = parts.next()?;
+        if parts.next().is_some() { return None; }
+        let mut holders = Vec::new();
+        let mut read_only = Vec::new();
+        for h in holders_text.split(',') {
+            // `12` holds the block with its access; `12r` may only read it.
+            let (h, reads) = h.strip_suffix('r').map_or((h, false), |h| (h, true));
+            let pid = u32::try_from(dec_u64(h)?).ok()?;
+            if pid == 0 || pid > bounds.max_pid || holders.len() >= MAX_HOLDERS { return None; }
+            holders.push(pid);
+            if reads { read_only.push(pid); }
+        }
+        holders.sort_unstable();
+        holders.dedup();
+        read_only.sort_unstable();
+        read_only.dedup();
+        let end = offset.checked_add(size)?;
+        if !offset.is_multiple_of(ARENA_PAGE) || size == 0 || !size.is_multiple_of(ARENA_PAGE)
+            || end > bounds.arena_size || flags & !bounds.flags != 0 {
+            return None;
+        }
+        Some(ArenaBlock { offset, size, flags, name, holders, read_only })
+    }
+
+    /// Its line, appended to `out`.
+    pub fn encode(&self, out: &mut String) {
+        let name = self.name.as_deref().map_or_else(|| "-".to_string(), hex_name);
+        let holders: Vec<String> = self.holders.iter()
+            .map(|p| if self.read_only.contains(p) { format!("{p}r") } else { p.to_string() }).collect();
+        let _ = std::fmt::Write::write_fmt(out, format_args!("{:x} {:x} {:x} {} {}\n", self.offset, self.size, self.flags, name, holders.join(",")));
+    }
+}
+
+impl ArenaTable {
+    /// The table in `bytes`: malformed lines, blocks outside the arena,
+    /// overlapping ones and duplicate names are dropped.
+    pub fn decode(bytes: &[u8], bounds: &ArenaBounds) -> ArenaTable {
+        let mut table = ArenaTable::default();
+        let Ok(text) = std::str::from_utf8(bytes) else { return table };
+        let mut lines = text.lines();
+        let Some(header) = lines.next() else { return table };
+        let mut head = header.split(' ');
+        if head.next() != Some("warpine-shmem") || head.next() != Some("2") { return table; }
+        table.arena = match (head.next().and_then(dec_u64), head.next().and_then(dec_u64), head.next()) {
+            (Some(dev), Some(ino), None) => Some((dev, ino)),
+            _ => None,
+        };
+        let mut blocks: Vec<ArenaBlock> = lines.take(MAX_SHARED_BLOCKS).filter_map(|l| ArenaBlock::decode(l, bounds)).collect();
+        blocks.sort_by_key(|b| b.offset);
+        let mut names = std::collections::HashSet::new();
+        for b in blocks {
+            let overlaps = table.blocks.last().is_some_and(|last| last.offset + last.size > b.offset);
+            let dup = b.name.as_ref().is_some_and(|n| !names.insert(n.clone()));
+            if !overlaps && !dup {
+                table.blocks.push(b);
+            }
+        }
+        table
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = String::from(ARENA_HEADER);
+        if let Some((dev, ino)) = self.arena {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!(" {dev} {ino}"));
+        }
+        out.push('\n');
+        for b in &self.blocks {
+            b.encode(&mut out);
+        }
+        out.into_bytes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

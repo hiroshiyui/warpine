@@ -78,7 +78,7 @@ pub const SUBALLOC_TABLE: &str = "suballoc";
 /// `DCWA_PROCESSTREE` wait (ADR-0090 addendum 2026-12-10); not a record.
 pub const TREE_TABLE: &str = "trees";
 /// Most lines of the tree table (dead children's are pruned at each write).
-const MAX_TREE_LINES: usize = 4096;
+pub use super::session_records::MAX_TREE_LINES;
 /// Largest tree table.
 const MAX_TREE_BYTES: usize = MAX_TREE_LINES * 48;
 const TABLES: [&str; 5] =
@@ -1024,33 +1024,9 @@ impl super::Loader {
     }
 }
 
-/// One line of the tree table: an ended process and one of its children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TreeLine {
-    pub parent: Identity,
-    pub child: Identity,
-}
 
-/// The lines of a tree table (malformed ones skipped, at most
-/// `MAX_TREE_LINES`; it is read from a file other processes write).
-pub fn parse_tree_table(bytes: &[u8]) -> Vec<TreeLine> {
-    let text = String::from_utf8_lossy(bytes);
-    text.lines().filter_map(|l| {
-        let mut f = l.split(' ').map(str::parse::<u64>);
-        let (pp, ps, cp, cs) = (f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?);
-        if f.next().is_some() { return None; }
-        Some(TreeLine {
-            parent: Identity { pid: u32::try_from(pp).ok()?, start: ps },
-            child: Identity { pid: u32::try_from(cp).ok()?, start: cs },
-        })
-    }).take(MAX_TREE_LINES).collect()
-}
 
-/// The table holding `lines`.
-pub fn format_tree_table(lines: &[TreeLine]) -> Vec<u8> {
-    lines.iter().map(|l| format!("{} {} {} {}\n", l.parent.pid, l.parent.start, l.child.pid, l.child.start))
-        .collect::<String>().into_bytes()
-}
+pub use super::session_records::{format_tree_table, parse_tree_table, TreeLine};
 
 /// The children `lines` record for ended process `parent` (`start`:
 /// `None` matches any start time, for a child seen only after it ended).

@@ -39,7 +39,6 @@
 //! may hold a block read-only. Both views change under the table's lock.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use log::{debug, warn};
@@ -49,23 +48,14 @@ use super::mutex_ext::MutexExt;
 use super::guest_mem::{ArenaGuard, HeldBlock};
 use super::paging::{process_pte, process_pte_at, PageAccess};
 use super::session_threads::SHARED_MEM_TABLE;
+pub use super::session_records::{ArenaBlock, ArenaBounds, ArenaId, ArenaTable, MAX_HOLDERS, MAX_NAME_BYTES, MAX_SHARED_BLOCKS,
+                                 SHAREMEM_PREFIX};
+use super::session_records::{dec_u64, valid_shmem_name, ARENA_PAGE as PAGE};
 
 /// The descriptor of the session's arena a child inherits.
 pub const ARENA_FD_ENV: &str = "WARPINE_ARENA_FD";
-/// Page size of the arena's blocks.
-const PAGE: u32 = 4096;
-/// Most blocks the arena holds.
-pub const MAX_SHARED_BLOCKS: usize = 1024;
-/// Most processes holding one block.
-pub const MAX_HOLDERS: usize = 64;
-/// Longest block name, in bytes (UTF-8 of the upper-case name).
-pub const MAX_NAME_BYTES: usize = 255;
 /// Largest table file: a header and `MAX_SHARED_BLOCKS` full lines.
 pub(crate) const MAX_TABLE_BYTES: usize = 64 + MAX_SHARED_BLOCKS * (3 * 9 + 2 * MAX_NAME_BYTES + 2 + MAX_HOLDERS * 11 + 1);
-/// First line of a table.
-const HEADER: &str = "warpine-shmem 2";
-/// The name prefix of named shared memory.
-pub const SHAREMEM_PREFIX: &str = "\\SHAREMEM\\";
 /// The allocation flags a block keeps.
 const BLOCK_FLAGS: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_COMMIT
     | OBJ_TILE | OBJ_GETTABLE | OBJ_GIVEABLE | OBJ_ANY;
@@ -75,34 +65,9 @@ const BLOCK_FLAGS: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_CO
 /// message made a program drop its own shared memory). No guest flag.
 pub const GIVEN_DDEINIT: u32 = 0x4000_0000;
 
-/// A shared block: where it is in the arena, its flags, its name and the
-/// processes holding it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArenaBlock {
-    /// Bytes from `SHARED_ARENA_BASE`, page aligned.
-    pub offset: u32,
-    /// Bytes, a whole number of pages.
-    pub size: u32,
-    /// `DosAllocSharedMem` flags.
-    pub flags: u32,
-    /// Upper-case `\SHAREMEM\…` name.
-    pub name: Option<String>,
-    /// OS/2 process ids, sorted, no duplicates, never empty.
-    pub holders: Vec<u32>,
-    /// The holders that may only read it (they got or were given it
-    /// without `PAG_WRITE`): sorted, each one a holder.
-    pub read_only: Vec<u32>,
-}
+/// The bounds a table read from the session is held to.
+const BOUNDS: ArenaBounds = ArenaBounds { arena_size: SHARED_ARENA_SIZE, flags: BLOCK_FLAGS | GIVEN_DDEINIT, max_pid: MAX_PROCESS_ID };
 
-/// Which arena a table belongs to: its memfd's device and inode.
-pub type ArenaId = (u64, u64);
-
-/// The session's shared blocks, by offset.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArenaTable {
-    pub arena: Option<ArenaId>,
-    blocks: Vec<ArenaBlock>,
-}
 
 /// Every process id the table `bytes` names as a holder, dead ones too
 /// (until a sweep drops them): ids a new process must not take.
@@ -110,85 +75,15 @@ pub fn table_holders(bytes: &[u8]) -> HashSet<u32> {
     ArenaTable::parse(bytes).blocks().iter().flat_map(|b| b.holders.iter().copied()).collect()
 }
 
-fn hex_name(name: &str) -> String {
-    name.bytes().fold(String::with_capacity(name.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
-fn unhex_name(text: &str) -> Option<String> {
-    if !text.len().is_multiple_of(2) || text.len() > 2 * MAX_NAME_BYTES || text.is_empty() { return None; }
-    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect();
-    let name = String::from_utf8(bytes?).ok()?;
-    valid_name(&name).then_some(name)
-}
-
-/// Whether `name` is an upper-case `\SHAREMEM\…` name within the bounds.
-fn valid_name(name: &str) -> bool {
-    name.len() <= MAX_NAME_BYTES && name.len() > SHAREMEM_PREFIX.len()
-        && name.starts_with(SHAREMEM_PREFIX) && name.to_ascii_uppercase() == name
-        && !name.chars().any(char::is_control)
-}
-
 /// The canonical form of a guest's shared-memory name (`/` read as `\`,
 /// upper case), or `None` when it is not a valid `\SHAREMEM\…` name.
 pub fn canonical_name(name: &str) -> Option<String> {
     let n = name.replace('/', "\\").to_ascii_uppercase();
-    valid_name(&n).then_some(n)
+    valid_shmem_name(&n).then_some(n)
 }
 
-fn hex_u32(s: &str) -> Option<u32> {
-    (!s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(s, 16).ok()).flatten()
-}
-
-fn dec_u64(s: &str) -> Option<u64> {
-    (!s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse().ok()).flatten()
-}
 
 impl ArenaBlock {
-    fn parse(line: &str) -> Option<ArenaBlock> {
-        let mut parts = line.split(' ');
-        let offset = hex_u32(parts.next()?)?;
-        let size = hex_u32(parts.next()?)?;
-        let flags = hex_u32(parts.next()?)?;
-        let name = match parts.next()? {
-            "-" => None,
-            h => Some(unhex_name(h)?),
-        };
-        let holders_text = parts.next()?;
-        if parts.next().is_some() { return None; }
-        let mut holders = Vec::new();
-        let mut read_only = Vec::new();
-        for h in holders_text.split(',') {
-            // `12` holds the block with its access; `12r` may only read it.
-            let (h, reads) = h.strip_suffix('r').map_or((h, false), |h| (h, true));
-            let pid = u32::try_from(dec_u64(h)?).ok()?;
-            if pid == 0 || pid > MAX_PROCESS_ID || holders.len() >= MAX_HOLDERS { return None; }
-            holders.push(pid);
-            if reads { read_only.push(pid); }
-        }
-        holders.sort_unstable();
-        holders.dedup();
-        read_only.sort_unstable();
-        read_only.dedup();
-        let end = offset.checked_add(size)?;
-        if !offset.is_multiple_of(PAGE) || size == 0 || !size.is_multiple_of(PAGE)
-            || end > SHARED_ARENA_SIZE || flags & !(BLOCK_FLAGS | GIVEN_DDEINIT) != 0 {
-            return None;
-        }
-        Some(ArenaBlock { offset, size, flags, name, holders, read_only })
-    }
-
-    fn encode(&self, out: &mut String) {
-        let name = self.name.as_deref().map_or_else(|| "-".to_string(), hex_name);
-        let holders: Vec<String> = self.holders.iter()
-            .map(|p| if self.read_only.contains(p) { format!("{p}r") } else { p.to_string() }).collect();
-        let _ = writeln!(out, "{:x} {:x} {:x} {} {}", self.offset, self.size, self.flags, name, holders.join(","));
-    }
 
     /// The guest address of the block.
     pub fn addr(&self) -> u32 { SHARED_ARENA_BASE + self.offset }
@@ -222,43 +117,9 @@ pub enum HoldError {
 }
 
 impl ArenaTable {
-    /// The table in `bytes`: malformed lines, blocks outside the arena,
-    /// overlapping ones and duplicate names are dropped.
-    pub fn parse(bytes: &[u8]) -> ArenaTable {
-        let mut table = ArenaTable::default();
-        let Ok(text) = std::str::from_utf8(bytes) else { return table };
-        let mut lines = text.lines();
-        let Some(header) = lines.next() else { return table };
-        let mut head = header.split(' ');
-        if head.next() != Some("warpine-shmem") || head.next() != Some("2") { return table; }
-        table.arena = match (head.next().and_then(dec_u64), head.next().and_then(dec_u64), head.next()) {
-            (Some(dev), Some(ino), None) => Some((dev, ino)),
-            _ => None,
-        };
-        let mut blocks: Vec<ArenaBlock> = lines.take(MAX_SHARED_BLOCKS).filter_map(ArenaBlock::parse).collect();
-        blocks.sort_by_key(|b| b.offset);
-        let mut names = HashSet::new();
-        for b in blocks {
-            let overlaps = table.blocks.last().is_some_and(|last| last.end() > b.offset);
-            let dup = b.name.as_ref().is_some_and(|n| !names.insert(n.clone()));
-            if !overlaps && !dup {
-                table.blocks.push(b);
-            }
-        }
-        table
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = String::from(HEADER);
-        if let Some((dev, ino)) = self.arena {
-            let _ = write!(out, " {dev} {ino}");
-        }
-        out.push('\n');
-        for b in &self.blocks {
-            b.encode(&mut out);
-        }
-        out.into_bytes()
-    }
+    /// The table in `bytes`, held to this loader's bounds
+    /// ([`ArenaTable::decode`]).
+    pub fn parse(bytes: &[u8]) -> ArenaTable { ArenaTable::decode(bytes, &BOUNDS) }
 
     pub fn blocks(&self) -> &[ArenaBlock] { &self.blocks }
 
@@ -865,6 +726,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::session_records::{hex_name, unhex_name};
     use std::sync::Arc;
 
     fn live(pids: &[u32]) -> HashSet<u32> { pids.iter().copied().collect() }

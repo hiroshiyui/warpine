@@ -58,11 +58,12 @@ use super::ipc::{QueueEntry, MAX_QUEUE_ITEMS};
 use super::mutex_ext::MutexExt;
 use super::session_threads::Identity;
 use super::SharedState;
+pub use super::session_records::NamedQueue as Named;
 
 /// The session table of named queues.
 pub const QUEUE_TABLE: &str = "queues";
 /// Most queues the table names.
-pub const MAX_TABLE_QUEUES: usize = 1024;
+pub use super::session_records::MAX_TABLE_QUEUES;
 /// The longest line of the table: a host pid and an OS/2 id (10 digits
 /// each), a start time (20), a package ID (`MAX_ID`), a name, four spaces
 /// and the newline (code review 2026-12-08, round 2: the bound left out the
@@ -110,36 +111,16 @@ use super::session_records::{OP_QUERY, OP_WRITE};
 /// A request's fixed part: op, event, length, address, priority, name length.
 use super::session_records::REQUEST_HEAD;
 
-/// A named queue in the session table: its owner's host process, OS/2
-/// id and package (`NO_PACKAGE` outside packages), and its name
-/// (canonical: upper case).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Named {
-    pub owner: Identity,
-    pub os2pid: u32,
-    pub package: String,
-    pub name: String,
-}
 
-/// The entries of a queue table (malformed lines skipped; at most
-/// `MAX_TABLE_QUEUES`): it is a file other processes write.
+
+/// The entries of a queue table ([`super::session_records::parse_queue_table`],
+/// package IDs up to a manifest's `MAX_ID`).
 pub fn parse_table(bytes: &[u8]) -> Vec<Named> {
-    String::from_utf8_lossy(bytes).lines().filter_map(|l| {
-        let mut f = l.splitn(5, ' ');
-        let pid = f.next()?.parse().ok()?;
-        let start = f.next()?.parse().ok()?;
-        let os2pid = f.next()?.parse().ok()?;
-        let package = f.next().filter(|p| !p.is_empty() && p.len() <= MAX_ID)?.to_string();
-        let name = f.next()?;
-        valid_name(name).then(|| Named { owner: Identity { pid, start }, os2pid, package, name: name.to_string() })
-    }).take(MAX_TABLE_QUEUES).collect()
+    super::session_records::parse_queue_table(bytes, MAX_ID)
 }
 
 /// The table holding `entries`.
-pub fn format_table(entries: &[Named]) -> Vec<u8> {
-    entries.iter().map(|e| format!("{} {} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.package, e.name))
-        .collect::<String>().into_bytes()
-}
+pub use super::session_records::format_queue_table as format_table;
 
 /// This process's `<package>` in the table: its package's ID, or
 /// `NO_PACKAGE` outside packages.
