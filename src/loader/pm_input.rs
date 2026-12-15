@@ -325,6 +325,18 @@ impl WindowManager {
     /// Append `ev` to the system input queue and wake the thread that is to
     /// read the oldest event.
     pub fn post_input(&mut self, ev: InputEvent) {
+        // A journal-playback hook disables the keyboard and mouse (the PM
+        // Reference; pm_journal.rs): the event is dropped, and a desktop
+        // server's acknowledged.
+        if self.hooks.playback().is_some() {
+            if let Some(t) = self.input_tag && !self.input.iter().any(|q| q.token == Some(t)) { self.ack_input(t); }
+            return;
+        }
+        self.post_played_input(ev);
+    }
+
+    /// [`Self::post_input`] for an event a journal-playback hook played.
+    pub fn post_played_input(&mut self, ev: InputEvent) {
         if self.input.len() >= MAX_INPUT_EVENTS {
             log::warn!("system input queue full: event dropped");
             return;

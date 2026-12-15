@@ -62,10 +62,11 @@ pub struct VaBufRecord {
 /// First capacity of a buffer, and the largest one.
 const VA_FIRST_CAPACITY: u32 = 64;
 pub const MAX_VA_BUF: u32 = 64 * 1024;
-/// The most argument words a root method takes: what one call-chain step
-/// passes (a method with more is not applied: its later arguments would be
-/// lost).
-const MAX_ROOT_ARGS: u32 = super::pm_hook::MAX_CHAIN_ARGS as u32;
+/// The most argument words a root method takes through `somApply` (a
+/// method with more is not applied: its later arguments would be lost);
+/// within what one call-chain step passes.
+const MAX_ROOT_ARGS: u32 = 6;
+const _: () = assert!(MAX_ROOT_ARGS as usize <= super::pm_hook::MAX_CHAIN_ARGS);
 
 /// The `TCKind`s, in the reference's order (`TypeCode_kind`; C numbers
 /// them from 0). `somVaBuf_add` takes the scalar ones; TypeCodes use all

@@ -79,6 +79,10 @@ pub(super) enum Got {
     /// The pointer event at the head of the input queue waits for its
     /// window's `WM_HITTEST` answer: the thread asks, then reads again.
     HitTest(super::pm_input::HitAsk),
+    /// A message to be dispatched to its window procedure at once
+    /// (`SMI_AUTODISPATCH`, `pm_interest.rs`): `[hwnd, msg, mp1, mp2]`,
+    /// taken from the queue; the thread sends it, then reads again.
+    AutoDispatch([u32; 4]),
 }
 
 /// The most PM timers a process has at once (Warpine's limit; code
@@ -417,14 +421,27 @@ impl super::Loader {
                 if !self.qmsg_out_ok(pqmsg) { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
                 let recorders = self.journal_record_hooks(vcpu_id, pqmsg);
+                // A journal-playback hook plays the next input when nothing
+                // is there to read (pm_journal.rs).
+                let playing = self.shared.window_mgr.lock_or_recover().hooks.playback().is_some();
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
-                                              read_stack(20), PM_REMOVE, true, hooks.is_empty() && recorders.is_empty());
+                                              read_stack(20), PM_REMOVE, !playing, hooks.is_empty() && recorders.is_empty());
+                if found.is_none() && playing && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
+                    return chain;
+                }
+                if found.is_none() && playing {
+                    // Another thread plays: wait a moment and read again.
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(super::pm_journal::PLAYBACK_POLL_MS)));
+                    return self.start_chain(super::pm_hook::CallChain::new(vcpu_id, Vec::new(), false,
+                        super::pm_hook::ChainThen::Again { ordinal }));
+                }
                 // The journal-record hooks see an input message as it is
                 // taken (pm_hook.rs).
                 let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
                 match found {
                     // A message from another program runs first (pm_remote.rs).
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal)),
+                    Some(Got::AutoDispatch(m)) => self.auto_dispatch(vcpu_id, m, ordinal),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal)),
                     Some(_) if !hooks.is_empty() || !recorders.is_empty() =>
                         self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, PM_REMOVE, false),
@@ -453,6 +470,9 @@ impl super::Loader {
                 }
                 if let Some(Got::HitTest(a)) = found {
                     return self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal));
+                }
+                if let Some(Got::AutoDispatch(m)) = found {
+                    return self.auto_dispatch(vcpu_id, m, ordinal);
                 }
                 if found.is_some() && (!hooks.is_empty() || !recorders.is_empty()) {
                     return self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, fl, true);
@@ -571,6 +591,22 @@ impl super::Loader {
                 // WinRequestMutexSem(HMTX hmtx, ULONG ulTimeout) -> APIRET:
                 // as DosRequestMutexSem.
                 ApiResult::Normal(self.dos_request_mutex_sem(vcpu_id, read_stack(4), read_stack(8)))
+            }
+            861 => {
+                // WinSetMsgInterest(HWND hwnd, ULONG ulMsgClass, LONG lControl) -> BOOL
+                // (pm_interest.rs).
+                let hwnd = read_stack(4);
+                // check only: the window is looked up again when the hooks
+                // have answered (msg_interest_done).
+                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                self.win_set_msg_interest(vcpu_id, super::pm_interest::InterestTarget::Window(hwnd), read_stack(8), read_stack(12))
+            }
+            853 => {
+                // WinSetClassMsgInterest(HAB hab, PSZ pszClassName, ULONG ulMsgClass, LONG lControl) -> BOOL
+                let p_class = read_stack(8);
+                if p_class == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+                let class = self.read_guest_string(p_class);
+                self.win_set_msg_interest(vcpu_id, super::pm_interest::InterestTarget::Class(class), read_stack(12), read_stack(16))
             }
             928 => {
                 // WinSetHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod) -> BOOL
@@ -2352,7 +2388,29 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn next_message(&self, vcpu_id: u32, pqmsg: u32, hwnd_filter: u32, first: u32, last: u32,
                     fl: u32, wait: bool, translate: bool) -> Option<Got> {
-        Some(match self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)? {
+        let taken = loop {
+            let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)?;
+            // Message interest (pm_interest.rs): a message of no interest
+            // is dropped, one to be auto-dispatched handed back to send.
+            let Taken::Message(msg) = &taken else { break taken };
+            let interest = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                if wm.msg_interest.is_empty() { break taken; }
+                let class = wm.get_window(msg.hwnd).map_or("", |w| w.class_name.as_str());
+                wm.msg_interest.interest(msg.hwnd, class, msg.msg)
+            };
+            use super::pm_interest::{SMI_AUTODISPATCH, SMI_NOINTEREST};
+            if !matches!(interest, SMI_NOINTEREST | SMI_AUTODISPATCH) { break taken; }
+            // A peek left it in the queue: taken out now (the same message
+            // comes first again).
+            if fl & PM_REMOVE == 0 {
+                let _ = self.take_message(vcpu_id, hwnd_filter, first, last, PM_REMOVE, false, translate);
+            }
+            if interest == SMI_AUTODISPATCH {
+                return Some(Got::AutoDispatch([msg.hwnd, msg.msg, msg.mp1, msg.mp2]));
+            }
+        };
+        Some(match taken {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
                     // hwnd, msg, mp1, mp2, time, ptl (two LONGs), reserved;
@@ -2369,6 +2427,18 @@ impl super::Loader {
             Taken::Sent(s) => Got::Sent(s),
             Taken::HitTest(a) => Got::HitTest(a),
         })
+    }
+
+    /// Send an auto-dispatched message `[hwnd, msg, mp1, mp2]` to its
+    /// window procedure (the built-in handling for a window without one),
+    /// then run API `ordinal` again (`SMI_AUTODISPATCH`, pm_interest.rs).
+    pub(super) fn auto_dispatch(&self, tid: u32, m: [u32; 4], ordinal: u32) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let [hwnd, msg, mp1, mp2] = m;
+        let pfn = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
+        let mut step = CallStep::send(pfn, hwnd, msg, mp1, mp2);
+        if let CallStep::Guest { window, .. } = &mut step { *window = hwnd; }
+        self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::Again { ordinal }))
     }
 
     /// [`Self::next_message`]'s work: the message itself rather than a

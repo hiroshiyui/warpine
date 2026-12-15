@@ -324,11 +324,11 @@
 <text xml:space="preserve" text-anchor="start" x="1143.25" y="-1756.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_sysmenu.rs, loader/pm_menubar.rs, loader/pm_menuitems.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1160.88" y="-1748.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_paint.rs, loader/pm_query.rs, loader/pm_keystate.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1162.75" y="-1740.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_syscolor.rs, loader/pm_rect.rs, loader/pm_cursor.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1159" y="-1732.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_message.rs, loader/pm_hook.rs, loader/pm_frame.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1158.62" y="-1724.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_accel.rs, loader/pm_winmisc.rs, loader/pm_remote.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1151.12" y="-1716.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_enum.rs, loader/pm_presparam.rs, loader/pm_records.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1154.88" y="-1708.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_structs.rs, loader/pm_paint_style.rs, loader/pm_atom.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1241.5" y="-1700.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_dde.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1156.38" y="-1732.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_message.rs, loader/pm_hook.rs, loader/pm_interest.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1162.75" y="-1724.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_journal.rs, loader/pm_frame.rs, loader/pm_accel.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1157.5" y="-1716.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_winmisc.rs, loader/pm_remote.rs, loader/pm_enum.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1149.62" y="-1708.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_presparam.rs, loader/pm_records.rs, loader/pm_structs.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1159.75" y="-1700.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_paint_style.rs, loader/pm_atom.rs, loader/pm_dde.rs</text>
 </g>
 <!-- dispatch&#45;&gt;pmwin -->
 <g id="edge12" class="edge">

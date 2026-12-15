@@ -4871,6 +4871,14 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinSetMsgInterest(hwnd: HWND, ulMsgClass: ULONG, lControl: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinSetClassMsgInterest(hab: HAB, pszClassName: PCSZ, ulMsgClass: ULONG, lControl: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn WinGetDlgMsg(hwndDlg: HWND, pqmsg: PQMSG) -> BOOL;
 }
 
@@ -12123,6 +12131,15 @@ pub const HK_CHECKMSGFILTER: ULONG = 20;
 pub const HK_MSGINPUT: ULONG = 21;
 pub const HK_LOCKUP: ULONG = 23;
 pub const HK_FLUSHBUF: ULONG = 24;
+pub const SMIM_ALL: ULONG = 0xeff;
+pub const SMI_NOINTEREST: ULONG = 0x1;
+pub const SMI_INTEREST: ULONG = 0x2;
+pub const SMI_RESET: ULONG = 0x4;
+pub const SMI_AUTODISPATCH: ULONG = 0x8;
+pub const MCHK_MSGINTEREST: ULONG = 1;
+pub const MCHK_CLASSMSGINTEREST: ULONG = 2;
+pub const MCHK_SYNCHRONISATION: ULONG = 3;
+pub const MCHK_MSGMODE: ULONG = 4;
 pub const WCS_ERROR: ULONG = 0;
 pub const WCS_EQ: ULONG = 1;
 pub const WCS_LT: ULONG = 2;

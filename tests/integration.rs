@@ -8634,6 +8634,16 @@ fn gui_pm_frame_state_test_dialogs_flags_activation_and_zorder() {
     assert_sample_checks_pass("samples/pm_frame_state_test/pm_frame_state_test.exe", "pm_frame_state_test", 23);
 }
 
+/// pm_playback_test (round seven P3): WinSetMsgInterest and
+/// WinSetClassMsgInterest asking the message-control hook, a message of no
+/// interest never reaching the loop and one to be auto-dispatched reaching
+/// only the window procedure; a journal-playback hook playing keys to the
+/// focus window, waiting as it asks.
+#[test]
+fn gui_pm_playback_test_message_interest_and_journal_playback() {
+    assert_sample_checks_pass("samples/pm_playback_test/pm_playback_test.exe", "pm_playback_test", 13);
+}
+
 /// pm_destroy_test: WinDestroyWindow sends WM_DESTROY to the window and then
 /// to its children while they all still exist, a frame destroys the
 /// windows it and its children own, nested WinDestroyWindow calls from a

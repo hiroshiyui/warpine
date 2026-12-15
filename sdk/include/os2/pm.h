@@ -1228,6 +1228,20 @@ BOOL    APIENTRY WinTranslateAccel(HAB hab, HWND hwnd, HACCEL haccel, PQMSG pqms
 BOOL    APIENTRY WinSetHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod);
 BOOL    APIENTRY WinReleaseHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod);
 BOOL    APIENTRY WinCallMsgFilter(HAB hab, PQMSG pqmsg, ULONG msgf);
+
+/* Message interest (WinSetMsgInterest / WinSetClassMsgInterest): no effect
+ * without a message-control hook (HK_MSGCONTROL). */
+#define SMIM_ALL          0x0EFF
+#define SMI_NOINTEREST    0x0001
+#define SMI_INTEREST      0x0002
+#define SMI_RESET         0x0004
+#define SMI_AUTODISPATCH  0x0008
+#define MCHK_MSGINTEREST       1
+#define MCHK_CLASSMSGINTEREST  2
+#define MCHK_SYNCHRONISATION   3
+#define MCHK_MSGMODE           4
+BOOL    APIENTRY WinSetMsgInterest(HWND hwnd, ULONG ulMsgClass, LONG lControl);
+BOOL    APIENTRY WinSetClassMsgInterest(HAB hab, PCSZ pszClassName, ULONG ulMsgClass, LONG lControl);
 BOOL    APIENTRY WinGetDlgMsg(HWND hwndDlg, PQMSG pqmsg);
 BOOL    APIENTRY WinCheckInput(HAB hab);
 BOOL    APIENTRY WinIsThreadActive(HAB hab);

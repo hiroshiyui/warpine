@@ -47,8 +47,13 @@
 //!   ULONG idSubTopic, PRECTL prcPosition)`: by `WinDefWindowProc` for a
 //!   `WM_HELP` that reaches a frame or a frame's client (`pm_message.rs`).
 //!
-//! Other hook types (`HK_JOURNALRECORD`, `HK_JOURNALPLAYBACK`, ...) are
-//! accepted and kept, but Warpine never calls them.
+//! * `HK_JOURNALRECORD` — by `WinGetMsg` / `WinPeekMsg` for an input
+//!   message, before the input hooks (below); `HK_JOURNALPLAYBACK` — by
+//!   `WinGetMsg` with nothing to read, within the process
+//!   (`pm_journal.rs`); `HK_MSGCONTROL` — by `WinSetMsgInterest` /
+//!   `WinSetClassMsgInterest` (`pm_interest.rs`).
+//!
+//! Other hook types are accepted and kept, but Warpine never calls them.
 //!
 //! While a thread runs hook procedures, no hook is called for what they do
 //! (a send hook that sends a message would otherwise call itself without
@@ -134,8 +139,8 @@ pub const MAX_HOOKS_PER_SCOPE: usize = 64;
 /// Bytes reserved below the API caller's stack for the structure a chained
 /// call passes (`SMHSTRUCT`, `RECTL`, `QMSG`, the `SWP` of `WM_MINMAXFRAME`).
 pub const CHAIN_BLOCK_BYTES: u32 = 48;
-/// Most arguments of a chained call.
-pub const MAX_CHAIN_ARGS: usize = 6;
+/// Most arguments of a chained call (the message-control hook takes 7).
+pub const MAX_CHAIN_ARGS: usize = 8;
 /// The most host frames (calls into the guest: window procedures, dialog
 /// loops, owner drawing, hooks, exception handlers …) one thread nests
 /// before a further call is skipped as if it returned 0 (`vcpu.rs`,
@@ -202,6 +207,12 @@ impl HookTable {
             .filter(move |e| e.0 == kind).map(|e| e.1);
         let queue = (hmq != PROCESS_SCOPE).then(|| of(hmq)).into_iter().flatten();
         queue.chain(of(PROCESS_SCOPE)).collect()
+    }
+
+    /// The process's journal-playback hook, the one set last
+    /// (`HK_JOURNALPLAYBACK` is a system-queue hook: `pm_journal.rs`).
+    pub fn playback(&self) -> Option<u32> {
+        self.hooks.get(&PROCESS_SCOPE)?.iter().find(|e| e.0 == HK_JOURNALPLAYBACK).map(|e| e.1)
     }
 
     /// Forget the hooks of queue `hmq` (destroyed).
@@ -335,6 +346,17 @@ pub(crate) enum ChainThen {
     /// maximizes or restores (`WM_MINMAXFRAME`): make the changes whose
     /// client answered FALSE, then return TRUE.
     MultMinMax,
+    /// `WinSetMsgInterest` / `WinSetClassMsgInterest` asked the
+    /// message-control hooks: `fSuccess` at `buf` says whether the interest
+    /// changes (`pm_interest.rs`).
+    MsgInterest { buf: u32 },
+    /// A message to be auto-dispatched was sent (`pm_interest.rs`): the API
+    /// `ordinal` runs again.
+    Again { ordinal: u32 },
+    /// The journal-playback hook was asked for its current message, at
+    /// `buf` (`pm_journal.rs`): posted as input when due, then `ordinal`
+    /// (`WinGetMsg`) runs again.
+    Playback { ordinal: u32, buf: u32 },
     /// Return the result of the last call made.
     ReturnLast,
     /// Return TRUE when a `stop_on_true` call returned TRUE.
@@ -622,6 +644,9 @@ impl Loader {
         }
         match chain.then {
             ChainThen::Return(v) => ChainEnd::Return(v),
+            ChainThen::MsgInterest { buf } => ChainEnd::Return(self.msg_interest_done(chain.tid, buf)),
+            ChainThen::Again { ordinal } => ChainEnd::Rerun(ordinal),
+            ChainThen::Playback { ordinal, buf } => self.playback_done(chain, ordinal, buf),
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let asked = wm.mult_minmax.remove(&chain.tid).unwrap_or_default();

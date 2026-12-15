@@ -212,6 +212,7 @@ impl super::Loader {
                 match self.next_message(vcpu_id, pqmsg, 0, 0, 0, PM_REMOVE, true, true) {
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, super::pm_remote::AfterSent::Rerun(ordinal)),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, super::pm_remote::AfterSent::Rerun(ordinal)),
+                    Some(Got::AutoDispatch(m)) => self.auto_dispatch(vcpu_id, m, ordinal),
                     Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
                     None => ApiResult::Normal(0),
                 }

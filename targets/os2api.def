@@ -358,6 +358,7 @@ PMWIN.849     WinScrollWindow
 PMWIN.850     WinSetAccelTable
 PMWIN.851     WinSetActiveWindow
 PMWIN.852     WinSetCapture
+PMWIN.853     WinSetClassMsgInterest
 PMWIN.854     WinSetClipbrdData
 PMWIN.855     WinSetClipbrdOwner
 PMWIN.856     WinSetClipbrdViewer
@@ -365,6 +366,7 @@ PMWIN.857     WinSetCp
 PMWIN.858     WinSetDlgItemShort
 PMWIN.859     WinSetDlgItemText
 PMWIN.860     WinSetFocus
+PMWIN.861     WinSetMsgInterest
 PMWIN.863     WinSetMultWindowPos
 PMWIN.864     WinSetOwner
 PMWIN.865     WinSetParent

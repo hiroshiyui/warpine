@@ -796,6 +796,14 @@ pub struct WindowManager {
     /// about, `(frame, client, op, target)`, finished as its chain ends
     /// (`ChainThen::MultMinMax`).
     pub mult_minmax: HashMap<u32, Vec<(u32, u32, u32, super::pm_minmax::WinRect)>>,
+    /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
+    /// (`pm_interest.rs`).
+    pub msg_interest: super::pm_interest::InterestTable,
+    /// The interest change a thread's message-control hooks are asked
+    /// about: target, message class, control.
+    pub interest_asked: HashMap<u32, (super::pm_interest::InterestTarget, u32, u32)>,
+    /// The process's journal playback (`pm_journal.rs`).
+    pub playback: super::pm_journal::Playback,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
     pub clipboard_text: String,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
@@ -1105,6 +1113,9 @@ impl WindowManager {
             capture_hwnd: 0,
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
+            msg_interest: Default::default(),
+            interest_asked: HashMap::new(),
+            playback: Default::default(),
             tracks: HashMap::new(),
             clipboard_text: String::new(),
             accel_tables: HashMap::new(),
@@ -1384,6 +1395,8 @@ impl WindowManager {
         }
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
+        self.interest_asked.remove(&vcpu);
+        if self.playback.playing == Some(vcpu) { self.playback.playing = None; }
         let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
         for a in &ended { self.error_infos.remove(a); }
         self.pending_guest_frees.extend(ended);
@@ -2739,6 +2752,8 @@ impl WindowManager {
         self.drag.forget_windows(doomed);
         self.apps.forget_windows(doomed);
         self.track_held.retain(|_, m| !gone(&m.hwnd));
+        for &h in doomed { self.msg_interest.forget_window(h); }
+        self.interest_asked.retain(|_, (t, ..)| !matches!(t, super::pm_interest::InterestTarget::Window(h) if gone(h)));
         // A state change asked about keeps neither a frame nor a client gone.
         for asked in self.mult_minmax.values_mut() {
             asked.retain(|&(frame, client, ..)| !gone(&frame) && !gone(&client));
@@ -3121,7 +3136,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
@@ -3140,7 +3155,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
-            hooks: _, atoms: _, start_options: _,
+            hooks: _, atoms: _, start_options: _, playback: _,
         } = &wm;
     }
 

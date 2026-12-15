@@ -19,6 +19,8 @@ mod pm_button;
 mod pm_owner;
 pub(crate) use pm_owner::{OwnerCall, OwnerCallKind};
 mod pm_hook;
+mod pm_interest;
+mod pm_journal;
 mod pm_message;
 mod pm_combo;
 mod pm_spin;

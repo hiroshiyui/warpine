@@ -110,8 +110,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
-  - [ ] `HK_JOURNALPLAYBACK` and the other hook types (stored, never called); hooks across processes (`HK_JOURNALRECORD` is called, within the process).
-  - [ ] `WinSetMsgInterest` and `WinSetClassMsgInterest`: the PM Reference makes them work only while a message-control hook (`HK_MSGCONTROL`) is set, which Warpine stores and never calls, so they come with that hook type.
+  - [ ] The other hook types (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_FINDWORD`, `HK_CODEPAGECHANGED`, `HK_DESTROYWINDOW` …: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process); `WinPeekMsg` does not play back.
   - [ ] `BMSG_FRAMEONLY` reaching the client with the frame's handle.
 - [ ] **Windows and colours**
   - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
