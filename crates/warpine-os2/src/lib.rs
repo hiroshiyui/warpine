@@ -224,7 +224,9 @@ pub mod kbd {
 /// A small safe layer over Presentation Manager, for 32-bit (LX) and WE
 /// programs alike: the thread's anchor block and message queue (each
 /// released when dropped), a window class with its procedure, a standard
-/// frame window, painting and the message loop. Anything else is reached
+/// frame window (its menu and other resources from the program's, linked
+/// from an `os2rc` script), menus, dialogs from resources, painting and
+/// the message loop. Anything else is reached
 /// through [`sys`](crate::sys), whose bindings are generated from the C
 /// SDK's headers.
 pub mod pm {
@@ -300,15 +302,28 @@ pub mod pm {
     /// A visible standard frame window (`frame_flags`: `FCF_*`) with a
     /// client of `class`: its frame and client, or `None`.
     pub fn create_std_window(class: &CStr, title: &CStr, frame_flags: u32) -> Option<(sys::HWND, sys::HWND)> {
+        create_std_window_from(class, title, frame_flags, 0)
+    }
+
+    /// [`create_std_window`] whose menu, icon and accelerators
+    /// (`FCF_MENU`, `FCF_ICON`, `FCF_ACCELTABLE`) are the program's
+    /// resources with `id` (an `os2rc` script linked by `lx-link`).
+    pub fn create_std_window_from(class: &CStr, title: &CStr, frame_flags: u32, id: u32) -> Option<(sys::HWND, sys::HWND)> {
         let mut flags = frame_flags;
         let mut client: sys::HWND = 0;
         // SAFETY: the strings are NUL-terminated, `flags` and `client` are
-        // written by the call.
+        // written by the call; module 0 is the program.
         let frame = unsafe {
             sys::WinCreateStdWindow(sys::HWND_DESKTOP, sys::WS_VISIBLE, &mut flags, class.as_ptr().cast(),
-                                    title.as_ptr().cast(), 0, 0, 0, &mut client)
+                                    title.as_ptr().cast(), 0, 0, id, &mut client)
         };
         (frame != 0).then_some((frame, client))
+    }
+
+    /// Destroy `hwnd` and its children (`WinDestroyWindow`).
+    pub fn destroy(hwnd: sys::HWND) -> bool {
+        // SAFETY: plain values; PM refuses a handle that is no window.
+        unsafe { sys::WinDestroyWindow(hwnd) != 0 }
     }
 
     /// Paint `hwnd` (in its `WM_PAINT`): `draw` gets the presentation
@@ -450,6 +465,141 @@ pub mod pm {
     pub fn message_box(owner: sys::HWND, text: &CStr, title: &CStr, style: u32) -> u32 {
         // SAFETY: the strings are NUL-terminated.
         unsafe { sys::WinMessageBox(sys::HWND_DESKTOP, owner, text.as_ptr().cast(), title.as_ptr().cast(), 0, style) }
+    }
+
+    // ── Menus ────────────────────────────────────────────────────────────
+
+    /// A menu: a frame's menu bar, a pop-up or a submenu, whose items are
+    /// named by their ids (searched in submenus too).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Menu(sys::HWND);
+
+    impl Menu {
+        /// `frame`'s menu bar (`FID_MENU`), as `FCF_MENU` or
+        /// [`Menu::load`] gave it.
+        pub fn of_frame(frame: sys::HWND) -> Option<Menu> {
+            child(frame, sys::FID_MENU).map(Menu)
+        }
+
+        /// The program's menu resource `id`, as `frame`'s menu bar
+        /// (`WinLoadMenu`).
+        pub fn load(frame: sys::HWND, id: u32) -> Option<Menu> {
+            // SAFETY: plain values; module 0 is the program.
+            let hwnd = unsafe { sys::WinLoadMenu(frame, 0, id) };
+            (hwnd != 0).then_some(Menu(hwnd))
+        }
+
+        /// Its window handle, for [`send`] and the calls of
+        /// [`sys`](crate::sys).
+        pub fn handle(&self) -> sys::HWND {
+            self.0
+        }
+
+        /// The number of its own items, not its submenus'
+        /// (`MM_QUERYITEMCOUNT`).
+        pub fn item_count(&self) -> u32 {
+            long_from_mp(send(self.0, sys::MM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
+        }
+
+        /// Item `id`'s text, with its `~` mnemonic marker, into `buf`: the
+        /// bytes written (no NUL; empty for no such item).
+        pub fn item_text<'b>(&self, id: u16, buf: &'b mut [u8]) -> &'b [u8] {
+            let max = u16::try_from(buf.len()).unwrap_or(u16::MAX);
+            // The text and its NUL go into `buf`, at most `max` bytes.
+            let n = long_from_mp(send(self.0, sys::MM_QUERYITEMTEXT, mp_from_2short(id, max), buf.as_mut_ptr().cast()));
+            &buf[..(n as usize).min(buf.len())]
+        }
+
+        fn set_attr(&self, id: u16, mask: u32, on: bool) -> bool {
+            let value = if on { mask } else { 0 };
+            long_from_mp(send(self.0, sys::MM_SETITEMATTR, mp_from_2short(id, 1), mp_from_2short(mask as u16, value as u16))) != 0
+        }
+
+        fn attr(&self, id: u16, mask: u32) -> bool {
+            long_from_mp(send(self.0, sys::MM_QUERYITEMATTR, mp_from_2short(id, 1), mp_from_long(mask))) & mask != 0
+        }
+
+        /// Check or uncheck item `id` (`MIA_CHECKED`).
+        pub fn set_checked(&self, id: u16, checked: bool) -> bool {
+            self.set_attr(id, sys::MIA_CHECKED, checked)
+        }
+
+        /// Whether item `id` is checked.
+        pub fn is_checked(&self, id: u16) -> bool {
+            self.attr(id, sys::MIA_CHECKED)
+        }
+
+        /// Enable or disable item `id` (`MIA_DISABLED`).
+        pub fn set_enabled(&self, id: u16, enabled: bool) -> bool {
+            self.set_attr(id, sys::MIA_DISABLED, !enabled)
+        }
+
+        /// Whether item `id` is enabled.
+        pub fn is_enabled(&self, id: u16) -> bool {
+            !self.attr(id, sys::MIA_DISABLED)
+        }
+    }
+
+    // ── Dialogs ──────────────────────────────────────────────────────────
+
+    /// The program's dialog resource `id`, owned by `owner` and served by
+    /// `proc`, run until it is dismissed (`WinDlgBox`): the result given
+    /// to [`dismiss`] (by [`default_dialog`], the id of the button that
+    /// ended it), or `DID_ERROR`.
+    pub fn dialog_box(owner: sys::HWND, proc: WindowProc, id: u32) -> u32 {
+        // SAFETY: plain values; `proc` is a window procedure; module 0 is
+        // the program; no creation parameters.
+        unsafe { sys::WinDlgBox(sys::HWND_DESKTOP, owner, Some(proc), 0, id, core::ptr::null_mut()) }
+    }
+
+    /// The program's dialog resource `id` as a modeless window owned by
+    /// `owner` (`WinLoadDlg`), for [`process_dialog`] or the program's
+    /// own message loop; [`destroy`] it.
+    pub fn load_dialog(owner: sys::HWND, proc: WindowProc, id: u32) -> Option<sys::HWND> {
+        // SAFETY: as in `dialog_box`.
+        let hwnd = unsafe { sys::WinLoadDlg(sys::HWND_DESKTOP, owner, Some(proc), 0, id, core::ptr::null_mut()) };
+        (hwnd != 0).then_some(hwnd)
+    }
+
+    /// Run a loaded dialog modally until it is dismissed
+    /// (`WinProcessDlg`): its result.
+    pub fn process_dialog(dialog: sys::HWND) -> u32 {
+        // SAFETY: plain values.
+        unsafe { sys::WinProcessDlg(dialog) }
+    }
+
+    /// End a dialog's modal loop with `result` (`WinDismissDlg`).
+    pub fn dismiss(dialog: sys::HWND, result: u32) -> bool {
+        // SAFETY: plain values.
+        unsafe { sys::WinDismissDlg(dialog, result) != 0 }
+    }
+
+    /// The default processing of a dialog's message (`WinDefDlgProc`): a
+    /// push button's `WM_COMMAND` dismisses the dialog with its id.
+    pub fn default_dialog(dialog: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the message's own parameters, passed on.
+        unsafe { sys::WinDefDlgProc(dialog, msg, mp1, mp2) }
+    }
+
+    /// Set the text of `dialog`'s item `id` (`WinSetDlgItemText`).
+    pub fn set_item_text(dialog: sys::HWND, id: u32, text: &CStr) -> bool {
+        // SAFETY: the string is NUL-terminated; PM copies it.
+        unsafe { sys::WinSetDlgItemText(dialog, id, text.as_ptr().cast()) != 0 }
+    }
+
+    /// The text of `dialog`'s item `id`, into `buf`: the bytes written
+    /// (no NUL).
+    pub fn item_text<'b>(dialog: sys::HWND, id: u32, buf: &'b mut [u8]) -> &'b [u8] {
+        let max = sys::LONG::try_from(buf.len()).unwrap_or(sys::LONG::MAX);
+        // SAFETY: `buf` holds the bytes the count names.
+        let n = unsafe { sys::WinQueryDlgItemText(dialog, id, max, buf.as_mut_ptr().cast()) };
+        &buf[..(n as usize).min(buf.len())]
+    }
+
+    /// Send `msg` to `dialog`'s item `id` (`WinSendDlgItemMsg`).
+    pub fn send_item(dialog: sys::HWND, id: u32, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: as in `send`.
+        unsafe { sys::WinSendDlgItemMsg(dialog, id, msg, mp1, mp2) }
     }
 
     // ── Drawing (GPI) ────────────────────────────────────────────────────

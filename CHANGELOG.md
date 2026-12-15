@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Menus and dialogs from resources in Rust's `pm` module**: a standard window with its menu (`create_std_window_from`), `Menu` (item texts, check marks, enabling), dialogs (`dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, item texts and messages); a program's `os2rc` script compiled by its `build.rs` and linked by `lx-link` (ADR-0015 addendum, round seven D2). `rust_pm_controls` runs its dialog from its menu, scripted, at both widths (24 checks).
+
 - **`printf`'s `%a` and `%A`** in the SDK's C runtime, at both widths: hexadecimal floating point as glibc prints it, exact or rounded to nearest even (ADR-0098 addendum, round seven D1; `c_sdk_test`, `we_hello`).
 
 - **REXXUTIL's SysSaveObject, SysSetIcon, SysWaitNamedPipe and SysGetMessage**, with **`WinSaveObject`** (PMWP.285: the Workplace Shell saves the object it holds, now or deferred) and **`WinSetFileIcon`** (PMWP.210: a file's own `.ICON` EA from an icon file or bytes, or cleared; `ICONINFO` and `ICON_*` in the SDK) (ADR-0084 addendum, round seven K7). `wps_object_test`: 534 checks; `wps_shell_test`: 18 in its main mode.

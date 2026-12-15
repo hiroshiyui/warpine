@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* controls.rc - rust_pm_controls' resources, compiled by os2rc (build.rs)
+ * and linked by lx-link: the frame's menu and a dialog. The ids are
+ * main.rs's constants. */
+#define INCL_WIN
+#include <os2.h>
+
+#define ID_MAIN       1
+#define IDM_FILE      100
+#define IDM_DIALOG    101
+#define IDM_CHECK     102
+#define IDM_EXIT      103
+#define ID_DLG        200
+#define ID_DLG_LABEL  201
+#define ID_DLG_EDIT   202
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~Dialog...", IDM_DIALOG
+        MENUITEM "~Checked", IDM_CHECK
+        MENUITEM SEPARATOR
+        MENUITEM "E~xit", IDM_EXIT
+    END
+END
+
+DLGTEMPLATE ID_DLG
+BEGIN
+    DIALOG "Rust dialog", ID_DLG, 20, 20, 160, 60, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        LTEXT         "Your name:", ID_DLG_LABEL, 8, 40, 100, 10
+        ENTRYFIELD    "",           ID_DLG_EDIT,  8, 24, 100, 10, ES_MARGIN
+        DEFPUSHBUTTON "OK",         DID_OK,       8,  4,  40, 14
+        PUSHBUTTON    "Cancel",     DID_CANCEL,  56,  4,  40, 14
+    END
+END

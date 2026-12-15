@@ -3200,6 +3200,8 @@ fn build_rust_sample(name: &str, target: &str) -> Option<String> {
     // The target spec names the linker `lx-link`: this build's, first on PATH.
     let bin = tempfile::tempdir().expect("tempdir");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_lx_link"), bin.path().join("lx-link")).unwrap();
+    // `os2rc` too, for a sample's resources (its build.rs).
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_os2rc"), bin.path().join("os2rc")).unwrap();
     let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
     let target_json = format!("{workspace_root}/targets/{target}.json");
     let out = Command::new("cargo")
@@ -3220,20 +3222,26 @@ fn build_rust_sample(name: &str, target: &str) -> Option<String> {
     Some(format!("samples/{name}/target/{target}/debug/{name}.exe"))
 }
 
-/// PM controls and GPI from Rust: samples/rust_pm_controls, one source
-/// for 32-bit and WE, makes a push button, an entry field and a static
-/// text with `WinCreateWindow` (13 arguments, which WE programs could not
-/// pass before 2026-12-11), sets and reads the field's text, clicks the
-/// button by message and draws with GPI.
+/// PM controls, menus, dialogs and GPI from Rust: samples/rust_pm_controls,
+/// one source for 32-bit and WE, makes a push button, an entry field and a
+/// static text with `WinCreateWindow` (13 arguments, which WE programs
+/// could not pass before 2026-12-11), sets and reads the field's text,
+/// clicks the button by message and draws with GPI; its menu bar and a
+/// dialog come from its resources (`controls.rc`, compiled by `os2rc` in
+/// its build.rs, round seven D2). The script picks the File menu's Dialog
+/// item from the keyboard, types a name in the dialog and ends it with
+/// Enter (its default button, OK), which ends the program.
 #[test]
 fn rust_pm_controls_run_as_lx_and_we() {
     if !kvm_available() { return; }
     for target in ["i686-warpine-os2", "x86_64-warpine-we"] {
         let Some(exe) = build_rust_sample("rust_pm_controls", target) else { return };
-        let (out, code) = run_sample(&exe, 30);
-        assert_eq!(code, 0, "{target}: rust_pm_controls exited with {code}\n{out}");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("session.script");
+        std::fs::write(&script, "1500 key f10\n1700 key enter\n1900 key enter\n2700 text Rust\n3300 key enter\n15000 quit\n").unwrap();
+        let out = run_gui_script_env(&exe, &script, true, &[]);
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
-        assert_eq!(out.matches("rust_pm_controls: ok").count(), 10, "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_controls: ok").count(), 24, "{target}:\n{out}");
         assert!(out.contains("rust_pm_controls: done"), "{target}:\n{out}");
     }
 }

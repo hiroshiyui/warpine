@@ -55,3 +55,8 @@ Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std
   - a structure of bitfields is its bits in units of its alignment, with an accessor and a setter per field;
   - a structure with an alignment of its own is `align(N)`, not `packed`, as Rust takes no `packed` beside it; the assertions hold its offsets to C's;
   - `NULL` is left out.
+
+## Addendum (2026-12-16, round seven D2): resources, menus and dialogs from Rust
+
+A Rust program's resources are an `os2rc` script compiled by its `build.rs`, which hands the `.res` to `lx-link` as a link argument (`cargo:rustc-link-arg`): `lx-link` binds a positional `.res` as it does for C, and the target specs need no change. `os2rc` is found on PATH (beside `lx-link`) or named by `OS2RC`. The `pm` module gains a standard window with its resources (`create_std_window_from`), a `Menu` (the frame's bar or a loaded menu: item count, texts, check marks, enabling), and dialogs from resources (`dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, the items' texts and messages), the same at both widths. `samples/rust_pm_controls` uses them all, its dialog run from its menu by a scripted user.
+
