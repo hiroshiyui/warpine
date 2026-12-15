@@ -1420,6 +1420,47 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
     assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
+    // The program inside ends with its anchor (code review 2026-12-16:
+    // WinTerminateApp or a SAF_STARTCHILDAPP starter's end kills the
+    // anchor, and the program went on): the anchor killed mid-nap, the
+    // program is gone within seconds.
+    let mut napping = Command::new(warpine()).arg(&wap).args(["child", "nap", "30000", "0"])
+        .env("WARPINE_NAMESPACES", "on")
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("start the napping package");
+    let parent_of = |pid: u32| -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    };
+    let children_of = |pid: u32| -> Vec<u32> {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|&p| parent_of(p) == Some(pid)).collect()
+    };
+    let alive = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')));
+    // The program inside: the deepest process under the one started.
+    let mut inner = None;
+    for _ in 0..100 {
+        let (mut at, mut depth) = (napping.id(), 0);
+        while let Some(&c) = children_of(at).first() { at = c; depth += 1; }
+        if depth > 0 { inner = Some(at); break; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let inner = inner.expect("the program inside started");
+    let anchor = parent_of(inner).expect("its anchor");
+    // SAFETY: a signal to the anchor this test started (a descendant of it).
+    unsafe { libc::kill(anchor as i32, libc::SIGKILL) };
+    let gone = (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); !alive(inner) });
+    // SAFETY: as above, the program this test started.
+    if !gone { unsafe { libc::kill(inner as i32, libc::SIGKILL) }; }
+    let _ = napping.kill();
+    let _ = napping.wait();
+    assert!(gone, "the program inside outlived its anchor");
 }
 
 /// A package whose namespaces cannot be made (`WARPINE_NAMESPACES_FAIL`,

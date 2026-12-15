@@ -159,13 +159,24 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
+    let anchor = std::process::id();
     // SAFETY: the hook makes only system calls (fcntl on a descriptor this
-    // process keeps open until the child ends, then `enter`'s) on what was
-    // prepared before the fork.
+    // process keeps open until the child ends, then `enter`'s, then prctl
+    // and getppid) on what was prepared before the fork.
     unsafe {
         cmd.pre_exec(move || {
             if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            enter(&prepared)
+            enter(&prepared)?;
+            // The program ends with its anchor: what ends the anchor
+            // (WinTerminateApp, a SAF_STARTCHILDAPP starter's end) ends
+            // it too. Set after `enter`, whose new user namespace clears
+            // it; an anchor already gone is noticed here (code review
+            // 2026-12-16).
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != anchor { return Err(std::io::Error::from_raw_os_error(libc::ESRCH)); }
+            Ok(())
         });
     }
     let mut child = match cmd.spawn() {

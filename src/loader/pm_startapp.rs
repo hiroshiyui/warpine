@@ -307,6 +307,18 @@ fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile
 impl super::Loader {
     /// The bytes of a NUL-terminated string field of a structure (none for
     /// a NULL pointer), bounded.
+    /// `pszIcon` fully qualified by the starter's current directory, as
+    /// the program it names reads it from its own (`pszStartupDir`; code
+    /// review 2026-12-16); as given when it cannot be, or would grow past
+    /// the record's bound.
+    fn qualified_icon(&self, icon: Vec<u8>) -> Vec<u8> {
+        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+        let name = super::codepage::cp_decode(&icon, cp);
+        let Ok(full) = self.shared.drive_mgr.lock_or_recover().qualified_name(&name) else { return icon };
+        let bytes = super::codepage::cp_encode(&full, cp);
+        if bytes.len() <= super::pm_records::MAX_START_ICON { bytes } else { icon }
+    }
+
     fn app_string(&self, ptr: u32, max: usize) -> Result<Option<Vec<u8>>, u32> {
         if ptr == 0 { return Ok(None); }
         self.guest_cstr(ptr, max).map(Some).ok_or(PMERR_INVALID_PARM)
@@ -347,7 +359,8 @@ impl super::Loader {
         let params = app_parameters(options, installed, given);
         let start_dir = self.app_string(field(PD_STARTUP_DIR), MAX_APP_PATH)?;
         let title = self.app_string(field(PD_TITLE), inherit::MAX_ARGS)?.filter(|t| !t.is_empty());
-        let icon = self.app_string(field(PD_ICON), super::pm_records::MAX_START_ICON)?.filter(|i| !i.is_empty());
+        let icon = self.app_string(field(PD_ICON), super::pm_records::MAX_START_ICON)?.filter(|i| !i.is_empty())
+            .map(|i| self.qualified_icon(i));
         let length = field(0);
         let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details.wrapping_add(PD_SWP), 20)).flatten().map(|b| {
             let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap_or([0; 4]));

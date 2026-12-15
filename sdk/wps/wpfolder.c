@@ -2050,6 +2050,8 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define BMP_FILE_HEADER   14
 #define BMP_OFF_BITS      10
 #define BMP_INFO_MIN      12
+#define BMP_INFO2_MIN     16   /* BITMAPINFOHEADER2's shortest */
+#define BMP_INFO2_MAX     64
 
 typedef struct WrpFolderLook {
     ULONG attr;
@@ -2164,7 +2166,10 @@ static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
     DosClose( f );
     off = get_le( buf + BMP_OFF_BITS, 4 );
     fix = get_le( buf + BMP_FILE_HEADER, 4 );
-    if( got == size && buf[0] == 'B' && buf[1] == 'M' && fix >= BMP_INFO_MIN && fix <= size - BMP_FILE_HEADER
+    /* The header lengths PM reads: 12, or 16 to 64 (code review
+     * 2026-12-16: a length of 13 to 15 read past the file's bytes). */
+    if( got == size && buf[0] == 'B' && buf[1] == 'M'
+        && ( fix == BMP_INFO_MIN || ( fix >= BMP_INFO2_MIN && fix <= BMP_INFO2_MAX ) ) && fix <= size - BMP_FILE_HEADER
         && off >= BMP_FILE_HEADER + fix && off < size ) {
         const unsigned char *h = buf + BMP_FILE_HEADER;
         BOOL old = fix == BMP_INFO_MIN;
@@ -2175,8 +2180,13 @@ static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
         /* Uncompressed only (ulCompression 0, when the header has it). */
         if( cx && cy && cx <= BG_SIDE_MAX && cy <= BG_SIDE_MAX && planes == 1
             && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( fix < 20 || get_le( h + 16, 4 ) == 0 ) ) {
+            /* GpiCreateBitmap reads a whole colour table, 2^bits entries
+             * after the header (3 bytes each in the old one, else 4):
+             * it must lie in the file, before the bits (code review
+             * 2026-12-16). */
+            ULONG table = bits <= 8 ? ( 1UL << bits ) * ( old ? 3 : 4 ) : 0;
             row = ( cx * bits + 31 ) / 32 * 4;
-            if( row * cy <= size - off ) {
+            if( off >= BMP_FILE_HEADER + fix + table && row * cy <= size - off ) {
                 hbm = GpiCreateBitmap( hps, (PBITMAPINFOHEADER2)h, CBM_INIT, buf + off, (PBITMAPINFO2)h );
                 if( hbm == GPI_ERROR ) hbm = NULLHANDLE;
                 *pcx = (LONG)cx;

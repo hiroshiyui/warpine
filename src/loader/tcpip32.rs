@@ -483,8 +483,12 @@ impl Loader {
     /// `SOCEAFNOSUPPORT`.
     pub fn tcpip32_inet_net_ntop(&self, af: u32, src: u32, bits: u32, dst: u32, size: u32) -> u32 {
         if af != AF_INET { self.tcpip32_fail(SOCE_AFNOSUPPORT); return 0; }
-        let Some(bytes) = self.guest_read_buffer(src, 4) else { self.tcpip32_fail(SOCE_FAULT); return 0 };
-        let four: [u8; 4] = bytes[..4].try_into().unwrap_or([0; 4]);
+        // Only the octets `bits` covers are read, as BIND does (code
+        // review 2026-12-16: a 1-octet network at the end of memory).
+        let wanted = bits.min(32).div_ceil(8) as usize;
+        let Some(bytes) = self.guest_read_buffer(src, wanted) else { self.tcpip32_fail(SOCE_FAULT); return 0 };
+        let mut four = [0u8; 4];
+        four[..wanted].copy_from_slice(&bytes[..wanted]);
         match inet_names::net_ntop(&four, bits, size as usize) {
             Ok(text) => self.tcpip32_put_text(dst, &text),
             Err(e) => { self.tcpip32_fail(net_error_code(e)); 0 }
@@ -624,6 +628,12 @@ impl Loader {
         let (Ok(kept), Ok(size)) = (target.seek(0, SeekMode::Current), target.seek(0, SeekMode::End)) else {
             return self.tcpip32_fail(SOCE_BADF);
         };
+        // The structure's sizes and offsets are 32-bit: a larger file
+        // could not be told back in it (code review 2026-12-16).
+        if size > u64::from(u32::MAX) {
+            let _ = target.seek(kept as i64, SeekMode::Begin);
+            return self.tcpip32_fail(SOCE_INVAL);
+        }
         let offset = u64::from(field(SF_FILE_OFFSET));
         let bytes = match field(SF_FILE_BYTES) {
             SF_TO_END => size.checked_sub(offset),
@@ -654,8 +664,13 @@ impl Loader {
         }
     }
 
-    /// A 4-byte field of `send_file`'s structure.
-    fn sf_put(&self, at: u32, value: u32) { let _ = self.guest_write::<u32>(at, value); }
+    /// A 4-byte field of `send_file`'s structure, or the socket's place.
+    fn sf_put(&self, at: u32, value: u32) {
+        // `send_file` checked both writable before it began
+        // (`guest_output_ok`): a write fails only if the program freed
+        // them meanwhile, with nothing left to tell. A best effort.
+        let _ = self.guest_write::<u32>(at, value);
+    }
 
     /// Send `len` bytes at guest `data` (a header or trailer whose data
     /// and length fields are at `field`), the fields and `bytes_sent`
@@ -717,8 +732,9 @@ impl Loader {
     /// os2_ioctl (TCPIP32 200): `SIOSTATAT`, every IPv4 address of the
     /// host's interfaces (`statatreq`: address, interface index, netmask,
     /// broadcast) after their count, as many as `lendata` bytes hold;
-    /// another command is `SOCEINVAL`, a socket that is none
-    /// `SOCENOTSOCK`, a buffer the program cannot write `SOCEFAULT`.
+    /// another command or a length with no room for the count is
+    /// `SOCEINVAL`, a socket that is none `SOCENOTSOCK`, a buffer the
+    /// program cannot write `SOCEFAULT`.
     pub fn tcpip32_os2_ioctl(&self, s: u32, cmd: u32, data: u32, lendata: u32) -> u32 {
         debug!("os2_ioctl(s={s}, cmd=0x{cmd:X}, len={lendata})");
         if self.shared.socket_mgr.lock_or_recover().lookup(s).is_none() { return self.tcpip32_fail(SOCE_NOTSOCK); }
@@ -730,7 +746,9 @@ impl Loader {
             let index = indexes.iter().find(|(n, _)| *n == i.name).map_or(0, |&(_, x)| u16::try_from(x).unwrap_or(0));
             (i, index)
         }).collect();
-        let Some(img) = statat_image(&ifaces, room) else { return self.tcpip32_fail(SOCE_FAULT) };
+        // Room for no count is a bad length, not a bad address (code review
+        // 2026-12-16).
+        let Some(img) = statat_image(&ifaces, room) else { return self.tcpip32_fail(SOCE_INVAL) };
         if self.guest_write_bytes(data, &img).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         0
@@ -829,6 +847,19 @@ mod tests {
         assert_eq!(l.so_sock_errno(), SOCBASEERR + 61, "a BSD number too");
         l.tcpip32_set_errno(0);
         assert_eq!(l.so_sock_errno(), 0);
+    }
+
+    /// inet_net_ntop reads only the octets its width covers: a one-octet
+    /// network in guest memory's last byte (code review 2026-12-16).
+    #[test]
+    fn inet_net_ntop_reads_only_the_octets_of_its_width() {
+        use super::super::constants::{DYNAMIC_ALLOC_BASE, GUEST_MEM_SIZE};
+        let l = Loader::new_mock();
+        let (src, dst) = (GUEST_MEM_SIZE - 1, DYNAMIC_ALLOC_BASE);
+        l.guest_write_bytes(src, &[10]).unwrap();
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET, src, 8, dst, 32), dst);
+        assert_eq!(l.read_guest_string(dst), "10/8");
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET, src, 16, dst, 32), 0, "two octets do not fit");
     }
 
     #[test]

@@ -7,7 +7,8 @@
  * word of the command line read from pib_pchcmd (the C runtime's argv is
  * not used):
  *   - (none): the checks. It writes a small icon file, STARTCH.ICO, and
- *     starts "frame" with it as PROGDETAILS.pszIcon: that copy's first
+ *     starts "frame" in the folder STCHDIR with it as PROGDETAILS.pszIcon
+ *     (a name relative to the starter's directory): that copy's first
  *     frame answers WM_QUERYICON with an icon, and ends with code 21 (20
  *     without one). Then it makes two named pipes and starts "host", which
  *     starts "linger 1" with SAF_STARTCHILDAPP and "linger 2" without it,
@@ -33,6 +34,7 @@
 #define FRAME_RC   21
 #define NO_ICON_RC 20
 #define START_ICON  "STARTCH.ICO"
+#define START_DIR   "STCHDIR"  /* the started copy's own folder */
 #define PIPE_1     "\\PIPE\\STARTCH\\1"
 #define PIPE_2     "\\PIPE\\STARTCH\\2"
 /* How long the first lingering copy may outlive its starter, in ms. */
@@ -276,11 +278,17 @@ int main( void )
     check( "WinStartApp refuses no PROGDETAILS", happ == NULLHANDLE, TRUE );
     {
         PROGDETAILS pd;
+        char        dir[CCHMAXPATH];
+        /* Started in another folder: the relative icon name is the
+         * starter's, qualified by its current directory. */
+        DosCreateDir( START_DIR, NULL );
+        if( DosQueryPathInfo( START_DIR, FIL_QUERYFULLNAME, dir, sizeof( dir ) ) != NO_ERROR ) dir[0] = '\0';
         memset( &pd, 0, sizeof( pd ) );
         pd.Length = sizeof( pd );
         pd.progt.progc = PROG_DEFAULT;
         pd.pszExecutable = exe_path;
         pd.pszIcon = START_ICON;
+        pd.pszStartupDir = dir;
         happ = WinStartApp( notify, &pd, "frame", NULL, SAF_BACKGROUND );
     }
     check( "WinStartApp with pszIcon", happ != NULLHANDLE, TRUE );

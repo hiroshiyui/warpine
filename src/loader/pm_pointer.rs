@@ -102,6 +102,9 @@ pub(crate) fn set_file_icon(shared: &super::SharedState, name: &str, icon: Optio
     if let Some(data) = icon && (data.len() > MAX_ICON_EA_DATA || pointer_from_resource(data).is_none()) {
         return Err(ERROR_INVALID_DATA);
     }
+    // No name is no file: it would resolve to the current directory
+    // (code review 2026-12-16).
+    if name.trim().is_empty() { return Err(ERROR_INVALID_NAME); }
     let dm = shared.drive_mgr.lock_or_recover();
     let (drive, rel) = dm.resolve_path(name).map_err(|e| e.0)?;
     let backend = dm.backend(drive).map_err(|e| e.0)?;
@@ -1050,6 +1053,10 @@ pub(crate) mod tests {
         l.guest_write_bytes(name, b"C:\\NONE.TXT\0").unwrap();
         assert_eq!(set(ICON_FILE, "C:\\PIC.ICO", ICONINFO_SIZE as u32, 0), 0, "no such file");
         assert!(ea().is_some_and(|v| v[4..] == icon[..]), "the earlier icon kept");
+        // No name (NULL or empty) is no file, not the current directory.
+        l.guest_write_bytes(name, b"\0").unwrap();
+        assert_eq!(set(ICON_FILE, "C:\\PIC.ICO", ICONINFO_SIZE as u32, 0), 0, "an empty name");
+        assert_eq!(super::set_file_icon(&l.shared, "", Some(&icon)), Err(ERROR_INVALID_NAME));
     }
 
     /// Round six S1: WrpLoadModuleIcon reads icon resource `id` of a
