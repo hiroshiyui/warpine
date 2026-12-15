@@ -1618,6 +1618,7 @@ LONG    APIENTRY GpiExcludeClipRectangle(HPS hps, PRECTL prclRectangle);
 #define CRGN_XOR     4
 #define CRGN_AND     6
 #define CRGN_DIFF    7
+#define HRGN_ERROR   ((HRGN)-1)
 #define RGN_ERROR    0
 #define RGN_NULL     1
 #define RGN_RECT     2

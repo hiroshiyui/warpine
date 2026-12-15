@@ -12247,6 +12247,7 @@ pub const CRGN_COPY: ULONG = 2;
 pub const CRGN_XOR: ULONG = 4;
 pub const CRGN_AND: ULONG = 6;
 pub const CRGN_DIFF: ULONG = 7;
+pub const HRGN_ERROR: HRGN = 4294967295;
 pub const RGN_ERROR: ULONG = 0;
 pub const RGN_NULL: ULONG = 1;
 pub const RGN_RECT: ULONG = 2;
