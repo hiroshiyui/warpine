@@ -42,6 +42,11 @@ pub const MAX_RASTER_SPANS: usize = 1 << 22;
 /// shape takes.
 pub const MAX_RASTER_STEPS: usize = 1 << 26;
 
+/// Most rectangles a part of a region being built from rectangles may
+/// hold (`Region::from_rects` joins them by halves): a part can hold more
+/// than the whole. About 4 MB of spans.
+pub const MAX_BUILD_RECTS: usize = 1 << 18;
+
 /// The widest boundary brush scan converted (a square `boundary` pels on
 /// a side): as wide as the area shapes are converted in.
 pub const MAX_BOUNDARY: u32 = 2 * RASTER_LIMIT as u32;
@@ -233,8 +238,34 @@ impl Region {
     }
 
     /// The union of `rects` (they may overlap); `None` when the result has
-    /// more than [`MAX_REGION_RECTS`] rectangles.
+    /// more than [`MAX_REGION_RECTS`] rectangles. Joined by halves, each
+    /// join linear in its operands (round seven): a sweep up the bands
+    /// sorted every rectangle crossing each band, so 16 000 tall
+    /// rectangles a row apart took 1.5 s (release) for a region of nine.
+    /// A half may hold more rectangles than the whole, up to
+    /// [`MAX_BUILD_RECTS`].
     pub fn from_rects(rects: &[RRect]) -> Option<Region> {
+        let mut parts: Vec<Region> = rects.iter().map(|r| r.bounded()).filter(|r| !r.is_empty())
+            .map(Region::rect).collect();
+        while parts.len() > 1 {
+            let mut joined = Vec::with_capacity(parts.len().div_ceil(2));
+            let mut halves = parts.into_iter();
+            while let Some(a) = halves.next() {
+                joined.push(match halves.next() {
+                    Some(b) => Region::combine_within(&a, &b, SetOp::Or, MAX_BUILD_RECTS)?,
+                    None => a,
+                });
+            }
+            parts = joined;
+        }
+        let region = parts.pop().unwrap_or_else(Region::empty);
+        (region.rect_count() <= MAX_REGION_RECTS).then_some(region)
+    }
+
+    /// The sweep [`Self::from_rects`] made before round seven, the
+    /// reference its joins are tested against.
+    #[cfg(test)]
+    fn from_rects_by_sweep(rects: &[RRect]) -> Option<Region> {
         let mut rects: Vec<RRect> = rects.iter().map(|r| r.bounded()).filter(|r| !r.is_empty()).collect();
         let mut ys: Vec<i32> = rects.iter().flat_map(|r| [r.y0, r.y1]).collect();
         ys.sort_unstable();
@@ -388,6 +419,11 @@ impl Region {
     /// `a` joined with `b` by `op`; `None` when the result would have more
     /// than [`MAX_REGION_RECTS`] rectangles.
     pub fn combine(a: &Region, b: &Region, op: SetOp) -> Option<Region> {
+        Region::combine_within(a, b, op, MAX_REGION_RECTS)
+    }
+
+    /// [`Self::combine`], `None` past `max` rectangles.
+    fn combine_within(a: &Region, b: &Region, op: SetOp, max: usize) -> Option<Region> {
         if op == SetOp::Copy { return Some(a.clone()); }
         let mut ys: Vec<i32> = a.bands.iter().chain(&b.bands).flat_map(|b| [b.y0, b.y1]).collect();
         ys.sort_unstable();
@@ -404,12 +440,14 @@ impl Region {
             if sa.is_empty() && sb.is_empty() { continue; }
             let spans = combine_spans(sa, sb, op);
             count += out.push_band(y0, y1, &spans);
-            if count > MAX_REGION_RECTS { return None; }
+            if count > max { return None; }
         }
         Some(out)
     }
 
-    /// The region with x and y swapped.
+    /// The region with x and y swapped (the reference [`Self::frame`] is
+    /// tested against).
+    #[cfg(test)]
     fn transposed(&self) -> Option<Region> {
         let rects: Vec<RRect> = self.rects(RectOrder::LeftRightBottomTop).into_iter()
             .map(|r| RRect::new(r.y0, r.x0, r.y1, r.x1)).collect();
@@ -438,8 +476,51 @@ impl Region {
     pub fn frame(&self, cx: i32, cy: i32) -> Option<Region> {
         let (cx, cy) = (cx.clamp(0, REGION_COORD_LIMIT), cy.clamp(0, REGION_COORD_LIMIT));
         // Erosion by a box is erosion by its rows then by its columns.
-        let inner = self.eroded_x(cx).transposed()?.eroded_x(cy).transposed()?;
+        let inner = self.eroded_x(cx).eroded_y(cy)?;
         Region::combine(self, &inner, SetOp::Diff)
+    }
+
+    /// Pels whose vertical neighbours up to `d` pels away are all in the
+    /// region; `None` when too complex. By doubling (round seven): the
+    /// pels `y` whose rows `y .. y + n` are all in, `run(n)`, follow from
+    /// `run(a + b) = run(a) ∩ run(b)` moved down `a`, so `run(2d + 1)`,
+    /// moved up `d`, takes O(log d) combinations. Before, the region was
+    /// transposed, rebuilt from its rectangles, which took minutes for a
+    /// tall region of many bands (the `gpi_region` fuzz target).
+    fn eroded_y(&self, d: i32) -> Option<Region> {
+        if d <= 0 { return Some(self.clone()); }
+        // Within `REGION_COORD_LIMIT`, 2 d + 1 and every move fit an i32.
+        let mut left = 2 * d + 1;
+        let (mut pow, mut pow_len) = (self.clone(), 1);
+        let mut run: Option<(Region, i32)> = None;
+        loop {
+            if left & 1 != 0 {
+                run = Some(match run {
+                    None => (pow.clone(), pow_len),
+                    Some((r, len)) => (Region::combine(&r, &pow.moved_y(-len), SetOp::And)?, len + pow_len),
+                });
+            }
+            left >>= 1;
+            if left == 0 || pow.bands.is_empty() { break; }
+            pow = Region::combine(&pow, &pow.moved_y(-pow_len), SetOp::And)?;
+            pow_len *= 2;
+        }
+        // A power left empty leaves every longer run empty.
+        match run {
+            Some((r, _)) if left == 0 => Some(r.moved_y(d)),
+            _ => Some(Region::empty()),
+        }
+    }
+
+    /// The region moved `dy` pels up, not clamped: a step of
+    /// [`Self::eroded_y`], whose moves stay within three times
+    /// `REGION_COORD_LIMIT`.
+    fn moved_y(&self, dy: i32) -> Region {
+        let mut out = self.clone();
+        for b in &mut out.bands {
+            (b.y0, b.y1) = (b.y0 + dy, b.y1 + dy);
+        }
+        out
     }
 
     /// The pels of `figures` (each a polygon through its points): the
@@ -752,6 +833,71 @@ mod tests {
         let mut inf = Region::infinite();
         inf.offset(-5, 0);
         assert!(inf.contains(0, 0));
+    }
+
+    /// Round seven: the frame by doubling holds the pels the transposing
+    /// one did, for regions of holes and stairs and every thickness.
+    #[test]
+    fn the_frame_by_doubling_is_the_transposed_frame() {
+        fn reference(reg: &Region, cx: i32, cy: i32) -> Region {
+            let inner = reg.eroded_x(cx).transposed().unwrap().eroded_x(cy).transposed().unwrap();
+            Region::combine(reg, &inner, SetOp::Diff).unwrap()
+        }
+        let mut seed = 0x9E37_79B9_u32;
+        let mut next = |m: i32| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 8) as i32 % m };
+        for case in 0..200 {
+            let rects: Vec<RRect> = (0..1 + next(6)).map(|_| {
+                let (x, y) = (next(40), next(40));
+                r(x, y, x + 1 + next(25), y + 1 + next(25))
+            }).collect();
+            let reg = Region::from_rects(&rects).unwrap();
+            let (cx, cy) = (next(9), next(9));
+            assert_eq!(reg.frame(cx, cy).unwrap(), reference(&reg, cx, cy), "case {case}: {rects:?} by {cx}, {cy}");
+        }
+    }
+
+    /// Round seven: framing a tall region of many bands is quick (the
+    /// `gpi_region` fuzz target's slow input took about two minutes).
+    #[test]
+    fn framing_a_tall_region_of_many_bands_is_quick() {
+        let triangle = [(-3000, -3000), (3000, -3000), (0, 3000)];
+        let reg = Region::from_figures(&[(&triangle[..], true)], Some(FillRule::Alternate), 0).unwrap();
+        assert!(reg.rect_count() > 5000, "{}", reg.rect_count());
+        let start = std::time::Instant::now();
+        let f = reg.frame(2, 2).unwrap();
+        assert!(f.contains(0, 2995) && f.contains(-2999, -2999) && !f.contains(0, 0));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+    }
+
+    /// Round seven: rectangles joined by halves make the region the sweep
+    /// made, overlapping, touching, apart, and past the bound alike.
+    #[test]
+    fn rectangles_joined_by_halves_are_the_sweeps_region() {
+        let mut seed = 0x1234_5678_u32;
+        let mut next = |m: i32| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 8) as i32 % m };
+        for case in 0..300 {
+            let rects: Vec<RRect> = (0..next(40)).map(|_| {
+                let (x, y) = (next(60) - 30, next(60) - 30);
+                r(x, y, x + next(30) - 3, y + next(30) - 3)
+            }).collect();
+            assert_eq!(Region::from_rects(&rects), Region::from_rects_by_sweep(&rects), "case {case}: {rects:?}");
+        }
+        // Past MAX_REGION_RECTS: a staircase of single pels.
+        let stairs: Vec<RRect> = (0..MAX_REGION_RECTS as i32 + 1).map(|i| r(2 * i, i, 2 * i + 1, i + 1)).collect();
+        assert_eq!(Region::from_rects(&stairs), None);
+        assert_eq!(Region::from_rects(&stairs[1..]).map(|g| g.rect_count()), Some(MAX_REGION_RECTS));
+    }
+
+    /// Round seven: 16 000 tall rectangles a row apart (a region of nine)
+    /// are joined quickly; the sweep took 46 s in a debug build.
+    #[test]
+    fn many_staggered_rectangles_are_joined_quickly() {
+        let rects: Vec<RRect> = (0..16_000).map(|i| r(i % 7, i, 10 + i % 5, i + 16_000)).collect();
+        let start = std::time::Instant::now();
+        let reg = Region::from_rects(&rects).unwrap();
+        assert!(reg.rect_count() <= 16, "{}", reg.rect_count());
+        assert!(reg.contains(0, 0) && reg.contains(13, 31_000) && !reg.contains(14, 5));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
     }
 
     #[test]
