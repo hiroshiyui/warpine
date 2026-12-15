@@ -12,8 +12,10 @@
 //   string, sequence or struct result is the caller's, freed with
 //   `SOMFree` as CORBA's C mapping has it.
 // - **Signals:** a `oneway` operation is a signal: `<Class>_BusEmit_<op>(
-//   hbus, path, in arguments…)` sends it, `<Class>_BusSubscribe( hbus,
-//   sender )` hears the interface's signals.
+//   hbus, path, in arguments…)` sends it, `<Class>_BusEmitTo_<op>( hbus,
+//   destination, path, in arguments…)` to one client alone (ADR-0171
+//   addendum), `<Class>_BusSubscribe( hbus, sender )` hears the
+//   interface's signals.
 // - **Skeleton:** `<Class>_BusDispatch( hbus, &msg, &args, object )` takes
 //   what `WrpBusReceive` gave: a call of the interface runs the method on
 //   the SOM object and is answered (an exception as the error named by
@@ -261,6 +263,12 @@ public:");
         let args = if op.params.is_empty() { "NULL" } else { "&args" };
         let _ = writeln!(out, "/* Signal {}::{} from object pszPath to its subscribers. */", c.i.name, op.name);
         let _ = writeln!(out, "static __inline__ APIRET {n}_BusEmit_{}( HBUS hbus, PCSZ pszPath{formal} )\n{{\n    APIRET rc;\n{fill}    rc = WrpBusEmit( hbus, pszPath, {n}_BUS_INTERFACE, {}, {args} );",
+                         op.name, c_string_literal(&op.name));
+        if !op.params.is_empty() { let _ = writeln!(out, "    TypeCode_free( args._type, NULL );"); }
+        let _ = writeln!(out, "    return rc;\n}}\n");
+        let _ = writeln!(out, "/* Signal {}::{} from object pszPath to the client owning pszDestination\n * alone, if it subscribes. */",
+                         c.i.name, op.name);
+        let _ = writeln!(out, "static __inline__ APIRET {n}_BusEmitTo_{}( HBUS hbus, PCSZ pszDestination, PCSZ pszPath{formal} )\n{{\n    APIRET rc;\n{fill}    rc = WrpBusEmitTo( hbus, pszDestination, pszPath, {n}_BUS_INTERFACE, {}, {args} );",
                          op.name, c_string_literal(&op.name));
         if !op.params.is_empty() { let _ = writeln!(out, "    TypeCode_free( args._type, NULL );"); }
         let _ = writeln!(out, "    return rc;\n}}\n");

@@ -6472,7 +6472,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 62/62"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 69/69"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     // OpenFile takes the first program that opens the type, either
@@ -6504,6 +6504,9 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "notification 'Shell test' on the host (0)", "bus notify from a program dropped: over 5 in 10 s",
                  "notification 'org.warpine.tests.shell: Shell test' with its icon on the host (0)",
                  "bus notify 'Shell test (org.warpine.tests.shell)': from a package",
+                 // ADR-0171 addendum: NotifyEx's events to the caller alone.
+                 "bus notifyex 1 with 2 actions for :", "notification 1 action open to :", "notification 1 closed (2) to :",
+                 "bus notifyex refused: not key and label pairs", "bus notifyex refused: action 0",
                  "bus open object <WP_DESKTOP> refused to org.warpine.tests.shell", "CONFIG.SYS refused to org.warpine.tests.shell",
                  "RUN.CMD refused to org.warpine.tests.shell", "NOTE.SHTEST -> 1", "A.SHTEST -> 1",
                  "OTHER\\B.SHTEST refused to org.warpine.tests.shell", "LINK\\B.SHTEST refused to org.warpine.tests.shell",
@@ -6539,12 +6542,15 @@ fn workplace_shell_process_carries_out_object_calls() {
     // On the host: the program's first and four of its burst, then the
     // package's, which names it.
     let notes = host_notes.lock().unwrap().clone();
-    assert_eq!(notes.len(), 6, "{notes:?}");
+    assert_eq!(notes.len(), 7, "{notes:?}");
     assert_eq!(notes[0], ("Warpine".into(), "Shell test".into(), "from a program".into(), None));
     assert!(notes[1..5].iter().all(|n| n.1 == "Burst"), "{notes:?}");
     // The package's with its icon (ADR-0171 addendum): its manifest's
     // utilities-terminal at 32 pels.
     assert_eq!(notes[5], ("Warpine".into(), "org.warpine.tests.shell: Shell test".into(), "from a package".into(),
+                          Some((32, 32, 32 * 32 * 4))));
+    // Its NotifyEx with actions (ADR-0171 addendum), shown as Notify's.
+    assert_eq!(notes[6], ("Warpine".into(), "org.warpine.tests.shell: Actions".into(), "choose one".into(),
                           Some((32, 32, 32 * 32 * 4))));
     // The package's program object holds the file types its manifest
     // claims (ADR-0165 addendum), saved in the user profile.

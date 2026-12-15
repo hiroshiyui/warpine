@@ -635,7 +635,23 @@ impl super::Loader {
     /// `WrpBusEmit(HBUS, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember,
     /// any *pArgs)` (WARPINE.22): send a signal to its subscribers.
     pub(crate) fn wrp_bus_emit(&self, hbus: u32, path: u32, iface: u32, member: u32, p_args: u32) -> u32 {
+        self.wrp_bus_emit_to(hbus, 0, path, iface, member, p_args)
+    }
+
+    /// `WrpBusEmitTo(HBUS, PCSZ pszDestination, PCSZ pszPath, PCSZ
+    /// pszInterface, PCSZ pszMember, any *pArgs)` (WARPINE.41, ADR-0171
+    /// addendum): the same signal to the client owning `pszDestination`
+    /// alone (a unique name `:n` or an owned one), if it subscribes;
+    /// `destination` 0 (WrpBusEmit) sends it to every subscriber.
+    pub(crate) fn wrp_bus_emit_to(&self, hbus: u32, destination: u32, path: u32, iface: u32, member: u32, p_args: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let destination = if destination == 0 { None } else {
+            match self.bus_text(destination, false) {
+                Ok(d) if proto::valid_bus_name(&d) || proto::valid_unique_name(&d) => Some(d),
+                Ok(_) => return ERROR_INVALID_PARAMETER,
+                Err(e) => return e,
+            }
+        };
         let (path, interface, member) = match (self.bus_text(path, false), self.bus_text(iface, false), self.bus_text(member, false)) {
             (Ok(p), Ok(i), Ok(m)) => (p, i, m),
             (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
@@ -644,7 +660,11 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         }
         let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
-        if link.send(&ClientMsg::Emit { path, interface, member, args }) { NO_ERROR } else { ERROR_BROKEN_PIPE }
+        let msg = match destination {
+            Some(destination) => ClientMsg::EmitTo { destination, path, interface, member, args },
+            None => ClientMsg::Emit { path, interface, member, args },
+        };
+        if link.send(&msg) { NO_ERROR } else { ERROR_BROKEN_PIPE }
     }
 
     /// `WrpBusReceive(HBUS, PWRPBUSMSG pMsg, any *pArgs, ULONG ulTimeout)`
@@ -751,6 +771,7 @@ impl super::Loader {
             26 => self.wrp_bus_set_window(a[0], a[1]),
             27 => self.wrp_bus_free_any(a[0]),
             28 => self.wrp_bus_query_caller_access(a[0], a[1], a[2], a[3]),
+            41 => self.wrp_bus_emit_to(a[0], a[1], a[2], a[3], a[4], a[5]),
             _ => ERROR_INVALID_FUNCTION,
         })
     }

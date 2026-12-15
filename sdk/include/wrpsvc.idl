@@ -7,7 +7,8 @@
 //   org.warpine.Settings       the desktop server (/org/warpine/Settings):
 //                              signals when the session's settings change
 //   org.warpine.Notifications  the Workplace Shell (/org/warpine/Notifications):
-//                              a notification on the desktop
+//                              a notification on the desktop, its actions
+//                              and closing signalled to its caller alone
 //   org.warpine.Shell          the Workplace Shell (/org/warpine/Shell):
 //                              open an object or a file
 //   org.warpine.Services       the service manager (/org/warpine/Services,
@@ -42,9 +43,23 @@ module org {
             // Show a notification for a few seconds; title and text
             // at most 255 characters each are shown.
 
+            unsigned long NotifyEx(in string title, in string text, in sequence<string> actions);
+            // Notify with actions (ADR-0171 addendum): key and label
+            // pairs, at most 4, each string at most 63 bytes, a key of
+            // letters, digits, '-' and '_'. The notification's id (from
+            // 1), or 0 when it was dropped. What becomes of it comes to
+            // the caller alone, as the signals below.
+
+            oneway void ActionInvoked(in unsigned long id, in string key);
+            // The user chose action key of notification id.
+
+            oneway void Closed(in unsigned long id, in unsigned long reason);
+            // Notification id ended: 1 it expired, 2 the user dismissed
+            // it, 3 it was closed by a call, 4 undefined.
+
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: Notify;
+                releaseorder: Notify, NotifyEx, ActionInvoked, Closed;
                 functionprefix = wrpnot_;
             };
 #endif

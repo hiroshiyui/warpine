@@ -142,6 +142,11 @@ APIRET APIENTRY WrpBusCall(HBUS hbus, PCSZ pszDestination, PCSZ pszPath, PCSZ ps
                            struct any *pArgs, struct any *pResult, ULONG ulTimeout, PSZ pszError, ULONG cbError);
 /* Send signal pszMember of pszInterface from object pszPath. */
 APIRET APIENTRY WrpBusEmit(HBUS hbus, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember, struct any *pArgs);
+/* The same signal to the client owning pszDestination alone (a unique
+ * name such as ":3", or a name it owns), when it subscribes to it
+ * (ADR-0171 addendum): what one caller may hear and others must not. */
+APIRET APIENTRY WrpBusEmitTo(HBUS hbus, PCSZ pszDestination, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember,
+                             struct any *pArgs);
 /* The next call or signal: ulTimeout ms (SEM_INDEFINITE_WAIT: until one
  * comes, 0: none waits; ERROR_TIMEOUT), its arguments in *pArgs. */
 APIRET APIENTRY WrpBusReceive(HBUS hbus, PWRPBUSMSG pMsg, struct any *pArgs, ULONG ulTimeout);

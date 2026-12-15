@@ -356,6 +356,8 @@ mod tests {
         assert!(b.contains("TypeCodeNew( tk_enum, \"Colour\", \"red\", \"green\", NULL )"), "{b}");
         assert!(b.contains("APIRET example_Calc_BusCall_Quit( HBUS hbus, PCSZ pszDestination, PCSZ pszPath, ULONG ulTimeout )"), "{b}");
         assert!(b.contains("APIRET example_Calc_BusEmit_Bye( HBUS hbus, PCSZ pszPath, string text )"), "{b}");
+        assert!(b.contains("APIRET example_Calc_BusEmitTo_Bye( HBUS hbus, PCSZ pszDestination, PCSZ pszPath, string text )")
+                && b.contains("rc = WrpBusEmitTo( hbus, pszDestination, pszPath, example_Calc_BUS_INTERFACE, \"Bye\", &args );"), "{b}");
         assert!(!b.contains("BusCall_Bye") && !b.contains("Peek"), "{b}");
         assert!(b.contains("example_Calc_BusSubscribe"), "{b}");
         assert!(b.contains("} else if( !call && strcmp( pMsg->szMember, \"Bye\" ) == 0 ) {"), "{b}");

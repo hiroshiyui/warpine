@@ -13,8 +13,9 @@ use super::types::{MAX_BODY, Type};
 
 /// The protocol's version, in `Hello` and `Welcome`.
 /// 2: `NewLink`, and an address in place of a socket file (ADR-0167
-/// amendment); no release carried 1.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// amendment); no release carried 1. 3: `EmitTo`, a directed signal
+/// (ADR-0171 addendum, round seven S2).
+pub const PROTOCOL_VERSION: u32 = 3;
 /// The longest bus name, object path, interface, member or error name.
 pub const MAX_NAME: usize = 255;
 /// The longest signature.
@@ -133,6 +134,10 @@ pub enum ClientMsg {
     Call { serial: u32, destination: String, path: String, interface: String, member: String, args: Args },
     /// A signal to every subscriber.
     Emit { path: String, interface: String, member: String, args: Args },
+    /// A signal to the client owning `destination` alone (a unique name
+    /// or one it owns), when it subscribes to it (ADR-0171 addendum,
+    /// round seven S2): what one caller may hear, another must not.
+    EmitTo { destination: String, path: String, interface: String, member: String, args: Args },
     /// The answer to the call delivered with id `call`.
     Reply { call: u32, args: Args },
     /// An error answering call `call`.
@@ -232,6 +237,7 @@ mod tag {
     pub const NEW_LINK: u8 = 10;
     pub const QUERY_CALLER: u8 = 11;
     pub const REGISTER_NAMESPACE: u8 = 12;
+    pub const EMIT_TO: u8 = 13;
     pub const WELCOME: u8 = 101;
     pub const DONE: u8 = 102;
     pub const DELIVER: u8 = 103;
@@ -339,6 +345,10 @@ impl ClientMsg {
                 w = Writer::new(tag::EMIT);
                 w.text(path); w.text(interface); w.text(member); w.args(args);
             }
+            ClientMsg::EmitTo { destination, path, interface, member, args } => {
+                w = Writer::new(tag::EMIT_TO);
+                w.text(destination); w.text(path); w.text(interface); w.text(member); w.args(args);
+            }
             ClientMsg::Reply { call, args } => { w = Writer::new(tag::REPLY); w.u32(*call); w.args(args); }
             ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
             ClientMsg::NewLink { serial } => { w = Writer::new(tag::NEW_LINK); w.u32(*serial); }
@@ -375,6 +385,8 @@ impl ClientMsg {
             tag::CALL => ClientMsg::Call { serial: r.u32()?, destination: r.name()?, path: r.name()?,
                                            interface: r.name()?, member: r.name()?, args: r.args()? },
             tag::EMIT => ClientMsg::Emit { path: r.name()?, interface: r.name()?, member: r.name()?, args: r.args()? },
+            tag::EMIT_TO => ClientMsg::EmitTo { destination: r.name()?, path: r.name()?, interface: r.name()?,
+                                                member: r.name()?, args: r.args()? },
             tag::REPLY => ClientMsg::Reply { call: r.u32()?, args: r.args()? },
             tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
             tag::NEW_LINK => ClientMsg::NewLink { serial: r.u32()? },
@@ -458,6 +470,12 @@ pub fn valid_bus_name(name: &str) -> bool {
     name.len() <= MAX_NAME && valid_dotted(name, true)
 }
 
+/// Whether `name` is a unique name as the broker gives them: `:` and a
+/// decimal number.
+pub fn valid_unique_name(name: &str) -> bool {
+    name.len() <= MAX_NAME && name.strip_prefix(':').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
 /// Whether `name` is a well-formed interface name (as a bus name, `-`
 /// not allowed) or an error name.
 pub fn valid_interface(name: &str) -> bool {
@@ -497,6 +515,7 @@ mod tests {
         let policy = Policy { package: "org.example.app".into(), own: vec!["org.example.app.viewer".into()],
                               talk: vec!["org.warpine.Shell".into()], allow: vec!["org.example.*".into()],
                               grants: Grants { read: vec!["C:\\DOCS".into()], write: vec!["D:\\OUT".into(), "E:".into()] } };
+        assert!(valid_unique_name(":12") && !valid_unique_name(":") && !valid_unique_name("12") && !valid_unique_name(":1a"));
         for m in [ClientMsg::Hello { version: 1, policy: None },
                   ClientMsg::Hello { version: 1, policy: Some(policy) },
                   ClientMsg::RequestName { serial: 2, name: "org.example.app".into() },
@@ -504,6 +523,8 @@ mod tests {
                   ClientMsg::Call { serial: 4, destination: "org.example.app".into(), path: "/".into(),
                                     interface: "org.example.Calc".into(), member: "Twice".into(), args: args.clone() },
                   ClientMsg::Emit { path: "/a/b".into(), interface: "org.x.Y".into(), member: "Z".into(), args: Args::none() },
+                  ClientMsg::EmitTo { destination: ":4".into(), path: "/a/b".into(), interface: "org.x.Y".into(), member: "Z".into(),
+                                      args: args.clone() },
                   ClientMsg::Reply { call: 9, args: args.clone() },
                   ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() },
                   ClientMsg::NewLink { serial: 11 },

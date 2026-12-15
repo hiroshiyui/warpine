@@ -49,7 +49,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] The user's own choice, in a dialog as "Open as" offers it, of the program that opens a package's file (the package can choose with `QueryOpeners` / `OpenFileWith`, ADR-0167 addendum).
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
-  - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
+  - [ ] Actions on Warpine's own desktop: the Workplace Shell's notification window shows no buttons, so a package's `NotifyEx` there only hears `Closed` (expired) (ADR-0171 addendum 2026-12-16).
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).

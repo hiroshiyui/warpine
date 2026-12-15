@@ -50,6 +50,7 @@
  * length and its bytes; the answer is one 32-bit number.
  */
 #include <os2.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +91,12 @@
 #define NOTE_TEXT       255        /* characters of a title or text shown */
 #define NOTE_WAITING    16         /* notifications waiting for the host */
 #define NOTE_ICON       32         /* pels a side of a package's icon on the host */
+#define NOTE_ACTIONS    4          /* action pairs a NotifyEx call may give */
+#define NOTE_ACTION     64         /* bytes of an action's key or label, with its NUL */
+#define NOTE_WATCHED    16         /* NotifyEx notifications whose events are awaited */
+#define REASON_EXPIRED   1         /* Closed's reasons (the specification's) */
+#define REASON_UNDEFINED 4
+#define NOTE_OBJECT     "/org/warpine/Notifications"   /* the signals' object */
 #define SENDER_LIMIT    5          /* notifications one sender shows ... */
 #define SENDER_MS       10000      /* ... within this many milliseconds */
 #define SENDERS         16         /* senders remembered */
@@ -901,10 +908,18 @@ SOM_Scope boolean SOMLINK wrpshl_RecordSession( org_warpine_Shell *somSelf, Envi
     return( ok != 0 );
 }
 
+/* What a notification's window shows: its text, and its NotifyEx id
+ * (0 for Notify's), whose caller hears when it ends. */
+typedef struct {
+    ULONG id;
+    char  text[NOTE_TEXT + 1];
+} NOTEWIN;
+
 /* A notification's window: its text, until its timer ends it. */
 static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    char *text = WinQueryWindowPtr( hwnd, QWL_USER );
+    NOTEWIN *win = WinQueryWindowPtr( hwnd, QWL_USER );
+    char    *text = win ? win->text : NULL;
     switch( msg ) {
     case WM_PAINT: {
         RECTL rcl;
@@ -919,12 +934,16 @@ static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_TIMER:
         if( SHORT1FROMMP( mp1 ) == NOTE_TIMER ) {
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, NOTE_TIMER );
+            /* Warpine's desktop shows no actions: a NotifyEx caller hears
+             * that it expired (ADR-0171 addendum). */
+            if( win && win->id ) WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( win->id ),
+                                             MPFROM2SHORT( WRPNOTE_CLOSED, REASON_EXPIRED ) );
             WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
             return( 0 );
         }
         break;
     case WM_DESTROY:
-        free( text );
+        free( win );
         if( notes_shown ) notes_shown--;
         break;
     }
@@ -941,7 +960,23 @@ typedef struct {
     /* The sending package's file in C:\WARPINE\APPS, whose icon goes
      * with it to the host (ADR-0171 addendum); empty for none. */
     char wap[CCHMAXPATH];
+    /* NotifyEx's: its id (0 for Notify's), and its actions as
+     * WrpShowHostNotificationEx takes them, key and label strings ended
+     * by an empty one. */
+    ULONG id;
+    char  actions[NOTE_ACTIONS * 2 * NOTE_ACTION + 1];
 } NOTE;
+
+/* The NotifyEx notifications whose events are awaited: each id's caller
+ * (its unique name on the bus) and action keys, under note_lock; the
+ * oldest forgotten for a new one, a closed one at once. */
+static struct {
+    ULONG id;
+    char  caller[WRPBUS_NAME_SIZE];
+    char  keys[NOTE_ACTIONS][NOTE_ACTION];
+    ULONG at;   /* when it was shown, to forget the oldest */
+} watched[NOTE_WATCHED];
+static ULONG watch_clock;
 
 /* Notifications for Warpine's desktop, shown when WM_SHOW_NOTES comes (the
  * caller never waits for the window; the message carries nothing, so one
@@ -953,6 +988,14 @@ static NOTE  host_queue[NOTE_WAITING];
 static ULONG host_queued;
 static HMTX  note_lock;
 static HEV   note_wake;
+
+/* The index of id's watched entry, or -1; under note_lock. */
+static int watched_slot( ULONG id )
+{
+    int i;
+    for( i = 0; i < NOTE_WATCHED; i++ ) if( id && watched[i].id == id ) return( i );
+    return( -1 );
+}
 
 static void show_notes( void )
 {
@@ -967,8 +1010,9 @@ static void show_notes( void )
     for( i = 0; i < n; i++ ) {
         HWND  frame, client;
         char *body;
-        if( notes_shown >= NOTE_MAX || !( body = malloc( NOTE_TEXT + 1 ) ) ) break;
-        snprintf( body, NOTE_TEXT + 1, "%s", shown[i].text );
+        if( notes_shown >= NOTE_MAX || !( body = malloc( sizeof( NOTEWIN ) ) ) ) break;
+        ( ( NOTEWIN * )body )->id = shown[i].id;
+        snprintf( ( ( NOTEWIN * )body )->text, NOTE_TEXT + 1, "%s", shown[i].text );
         frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, shown[i].caption, 0, NULLHANDLE, 0, &client );
         if( !frame ) { free( body ); break; }
         WinSetWindowPtr( client, QWL_USER, body );
@@ -998,7 +1042,17 @@ static void APIENTRY host_notes( ULONG unused )
             note = host_queue[0];
             memmove( host_queue, host_queue + 1, --host_queued * sizeof( NOTE ) );
             DosReleaseMutexSem( note_lock );
-            if( note.wap[0] ) {
+            if( note.id ) {
+                /* NotifyEx's (ADR-0171 addendum): its events come to the
+                 * Shell's window as WM_WRPHOSTNOTE, its id as ulUser. */
+                HPOINTER icon = note.wap[0] ? WrpLoadPackageIcon( note.wap, NOTE_ICON ) : NULLHANDLE;
+                rc = WrpShowHostNotificationEx( note.summary, note.text, icon, note.actions[0] ? note.actions : NULL,
+                                                hwnd_shell, note.id );
+                if( icon ) WinDestroyPointer( icon );
+                /* Shown nowhere: its caller hears it ended. */
+                if( rc != NO_ERROR && rc != ERROR_NOT_SUPPORTED )
+                    WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( note.id ), MPFROM2SHORT( WRPNOTE_CLOSED, REASON_UNDEFINED ) );
+            } else if( note.wap[0] ) {
                 /* With its package's icon; without, if it has none. */
                 HPOINTER icon = WrpLoadPackageIcon( note.wap, NOTE_ICON );
                 rc = WrpShowHostNotificationIcon( note.summary, note.text, icon );
@@ -1051,22 +1105,36 @@ static int sender_admits( const char *id )
     return( 1 );
 }
 
-SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Environment *ev, string title, string text )
+/* Queue a notification for the host's thread: Notify's (id 0), or
+ * NotifyEx's with its actions and id, watched for its caller. FALSE when
+ * it was dropped. */
+static int queue_note( const char *title, const char *text, const char *actions, ULONG id,
+                       char keys[NOTE_ACTIONS][NOTE_ACTION] )
 {
     const char *pkg = caller_package();
     NOTE       *note;
     char        wap[CCHMAXPATH], program[CCHMAXPATH];
-    (void)somSelf; (void)ev;
     if( !sender_admits( pkg ? pkg : "" ) ) {
         printf( "wpshell: bus notify from %s dropped: over %d in %d s\n", pkg ? pkg : "a program", SENDER_LIMIT, SENDER_MS / 1000 );
         fflush( stdout );
-        return;
+        return( 0 );
     }
     /* A package installed in C:\WARPINE\APPS: its icon goes along. */
     if( !pkg || !package_file( pkg, wap, program ) ) wap[0] = '\0';
     DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
-    if( host_queued >= NOTE_WAITING ) { DosReleaseMutexSem( note_lock ); return; }
+    if( host_queued >= NOTE_WAITING ) { DosReleaseMutexSem( note_lock ); return( 0 ); }
+    if( id ) {
+        /* Watched before it is shown: its first event may come at once. */
+        int i, slot = 0;
+        for( i = 1; i < NOTE_WATCHED; i++ ) if( watched[i].at < watched[slot].at ) slot = i;
+        watched[slot].id = id;
+        watched[slot].at = ++watch_clock;
+        snprintf( watched[slot].caller, sizeof( watched[slot].caller ), "%s", bus_msg ? bus_msg->szSender : "" );
+        memcpy( watched[slot].keys, keys, sizeof( watched[slot].keys ) );
+    }
     note = &host_queue[host_queued++];
+    note->id = id;
+    memcpy( note->actions, actions, sizeof( note->actions ) );
     snprintf( note->wap, sizeof( note->wap ), "%s", wap );
     snprintf( note->summary, sizeof( note->summary ), pkg ? "%s: %.255s" : "%.255s%s", pkg ? pkg : title, pkg ? title : "" );
     snprintf( note->caption, sizeof( note->caption ), pkg ? "%.255s (%s)" : "%.255s", title, pkg ? pkg : "" );
@@ -1075,6 +1143,103 @@ SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Enviro
     fflush( stdout );
     DosReleaseMutexSem( note_lock );
     DosPostEventSem( note_wake );
+    return( 1 );
+}
+
+SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Environment *ev, string title, string text )
+{
+    static const char none[NOTE_ACTIONS * 2 * NOTE_ACTION + 1];
+    char              keys[NOTE_ACTIONS][NOTE_ACTION];
+    (void)somSelf; (void)ev;
+    memset( keys, 0, sizeof( keys ) );
+    queue_note( title, text, none, 0, keys );
+}
+
+/* Whether s is an action's key: letters, digits, '-' and '_'. */
+static int action_key( const char *s )
+{
+    if( !*s ) return( 0 );
+    for( ; *s; s++ ) if( !isalnum( ( unsigned char )*s ) && *s != '-' && *s != '_' ) return( 0 );
+    return( 1 );
+}
+
+/* NotifyEx (ADR-0171 addendum): Notify with actions, answered with the
+ * notification's id; its events go to the caller alone (WM_WRPHOSTNOTE,
+ * below). 0 for a list not of key and label pairs within the bounds, or
+ * a notification dropped. */
+SOM_Scope unsigned long SOMLINK wrpnot_NotifyEx( org_warpine_Notifications *somSelf, Environment *ev, string title, string text,
+                                                 _IDL_SEQUENCE_string actions )
+{
+    static ULONG next_id;
+    char         list[NOTE_ACTIONS * 2 * NOTE_ACTION + 1], keys[NOTE_ACTIONS][NOTE_ACTION];
+    ULONG        i, at = 0, id;
+    (void)somSelf; (void)ev;
+    memset( list, 0, sizeof( list ) );
+    memset( keys, 0, sizeof( keys ) );
+    if( actions._length % 2 || actions._length > 2 * NOTE_ACTIONS ) {
+        printf( "wpshell: bus notifyex refused: not key and label pairs\n" );
+        fflush( stdout );
+        return( 0 );
+    }
+    for( i = 0; i < actions._length; i++ ) {
+        const char *a = actions._buffer[i];
+        size_t      n = a ? strlen( a ) : NOTE_ACTION;
+        if( n >= NOTE_ACTION || n == 0 || ( i % 2 == 0 && !action_key( a ) ) ) {
+            printf( "wpshell: bus notifyex refused: action %lu\n", i );
+            fflush( stdout );
+            return( 0 );
+        }
+        if( i % 2 == 0 ) memcpy( keys[i / 2], a, n + 1 );
+        memcpy( list + at, a, n + 1 );
+        at += n + 1;
+    }
+    DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+    if( ++next_id == 0 ) next_id = 1;
+    id = next_id;
+    DosReleaseMutexSem( note_lock );
+    if( !queue_note( title, text, list, id, keys ) ) return( 0 );
+    printf( "wpshell: bus notifyex %lu with %lu actions for %s\n", id, actions._length / 2, bus_msg ? bus_msg->szSender : "?" );
+    fflush( stdout );
+    return( id );
+}
+
+/* The Shell's own signals, which it never hears. */
+SOM_Scope void SOMLINK wrpnot_ActionInvoked( org_warpine_Notifications *somSelf, Environment *ev, unsigned long id, string key )
+{
+    (void)somSelf; (void)ev; (void)id; (void)key;
+}
+
+SOM_Scope void SOMLINK wrpnot_Closed( org_warpine_Notifications *somSelf, Environment *ev, unsigned long id, unsigned long reason )
+{
+    (void)somSelf; (void)ev; (void)id; (void)reason;
+}
+
+/* A NotifyEx notification's event (WM_WRPHOSTNOTE: mp1 its id), told to
+ * its caller alone: a directed signal (WrpBusEmitTo). */
+static void note_event( ULONG id, USHORT kind, USHORT value )
+{
+    char   caller[WRPBUS_NAME_SIZE], key[NOTE_ACTION];
+    int    slot;
+    APIRET rc = NO_ERROR;
+    DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+    slot = watched_slot( id );
+    if( slot < 0 || ( kind == WRPNOTE_ACTION && ( value < 1 || value > NOTE_ACTIONS || !watched[slot].keys[value - 1][0] ) ) ) {
+        DosReleaseMutexSem( note_lock );
+        return;
+    }
+    snprintf( caller, sizeof( caller ), "%s", watched[slot].caller );
+    if( kind == WRPNOTE_ACTION ) snprintf( key, sizeof( key ), "%s", watched[slot].keys[value - 1] );
+    if( kind == WRPNOTE_CLOSED ) watched[slot].id = 0;
+    DosReleaseMutexSem( note_lock );
+    if( !caller[0] ) return;
+    if( kind == WRPNOTE_ACTION ) {
+        rc = org_warpine_Notifications_BusEmitTo_ActionInvoked( bus, caller, NOTE_OBJECT, id, key );
+        printf( "wpshell: notification %lu action %s to %s (%lu)\n", id, key, caller, rc );
+    } else if( kind == WRPNOTE_CLOSED ) {
+        rc = org_warpine_Notifications_BusEmitTo_Closed( bus, caller, NOTE_OBJECT, id, value );
+        printf( "wpshell: notification %lu closed (%u) to %s (%lu)\n", id, value, caller, rc );
+    }
+    fflush( stdout );
 }
 
 /* Every call and signal waiting on the bus, carried out. */
@@ -1116,6 +1281,13 @@ static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     if( msg == WM_WRPBUS ) {
         /* Only reads what the bus holds: a posted one does nothing else. */
         serve_bus();
+        return( 0 );
+    }
+    if( msg == WM_WRPHOSTNOTE ) {
+        /* Of a notification this process watches: another program's post
+         * names an id it does not have, or one whose caller hears no more
+         * than the host would tell it. */
+        note_event( LONGFROMMP( mp1 ), SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ) );
         return( 0 );
     }
     if( msg == WM_WPS_REQUEST ) {

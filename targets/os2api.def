@@ -925,6 +925,7 @@ WARPINE.37    WrpSetDesktopWindow       # NOTE: Warpine extension: the Workplace
 WARPINE.38    WrpQueryPipeClient        # NOTE: Warpine extension: the program path of a named pipe's client (ADR-0162 addendum)
 WARPINE.39    WrpSetTaskbarWindow       # NOTE: Warpine extension: the Workplace Shell's Task Bar, kept above every other frame (ADR-0192)
 WARPINE.40    WrpLoadModuleIcon         # NOTE: Warpine extension: an icon resource read from a module's file without loading it (ICONRESOURCE, ADR-0170 addendum)
+WARPINE.41    WrpBusEmitTo              # NOTE: Warpine extension: a bus signal to one client alone (ADR-0171 addendum)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

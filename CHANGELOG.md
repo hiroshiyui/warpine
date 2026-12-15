@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **The pointer takes a keyboard move or size over** (ADR-0089 addendum 2026-12-16, round seven P4): after Alt+F7 / Alt+F8 or the system menu's Move / Size, moving the pointer moves or sizes the frame, the arrows working on after it. A subclassed frame's keyboard size (`WM_TRACKFRAME`) picks its edges by the first arrow, as the built-in frame's does, where it moved the bottom-right corner. Alt+F11 hides a frame with a hide button, as its system menu's Hide item shows.
 
+- **Notifications with actions for packages** (round seven S2, ADR-0171 addendum): the Workplace Shell's `org.warpine.Notifications.NotifyEx(title, text, actions)` shows a package's notification with action buttons and answers its id; the user's choice and the closing come back as the signals `ActionInvoked` / `Closed` to the caller alone. The message bus gains directed signals for that (`WrpBusEmitTo`, WARPINE.41; `somidl -s bus`'s `_BusEmitTo_`), so another program subscribed to the interface hears none of them.
+
 - **WE DLLs with PMWIN's module calls, C++ and GDB** (round seven W4, ADR-0198 addendum): a WE program's `WinLoadLibrary` / `WinLoadProcedure` / `WinDeleteLibrary` are tested on a WE DLL, C++ exceptions pass between a WE program and a C++ WE DLL both ways (`samples/cxx_test`'s `CXXWE.DLL`, 47 checks for WE too), and GDB stops in a WE DLL through its debug companion (`gdb_debugs_a_we_dll`).
 
 - **`WinStartApp`'s icon and child applications** (round seven P6): the started program's first frame takes `PROGDETAILS.pszIcon`'s `.ICO` file as its icon, and a program started with `SAF_STARTCHILDAPP` ends when its starter ends, where it ran on (`samples/pm_startchild_test`, 9 checks).

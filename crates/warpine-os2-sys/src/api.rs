@@ -9958,6 +9958,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpBusEmitTo(hbus: HBUS, pszDestination: PCSZ, pszPath: PCSZ, pszInterface: PCSZ, pszMember: PCSZ, pArgs: *mut any) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpBusReceive(hbus: HBUS, pMsg: PWRPBUSMSG, pArgs: *mut any, ulTimeout: ULONG) -> APIRET;
 }
 

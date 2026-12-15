@@ -465,7 +465,20 @@ impl Broker {
                     (None, None) => {}
                 }
             }
-            (Some(_), ClientMsg::Emit { path, interface, member, args }) => {
+            (Some(_), msg @ (ClientMsg::Emit { .. } | ClientMsg::EmitTo { .. })) => {
+                // A directed signal (ADR-0171 addendum) reaches only the
+                // client owning its destination; one nobody owns, nobody.
+                let (only, path, interface, member, args) = match msg {
+                    ClientMsg::EmitTo { destination, path, interface, member, args } => {
+                        let to = if destination.starts_with(':') {
+                            self.clients.iter().find(|(_, c)| c.unique == destination).map(|(&k, _)| k)
+                        } else { self.owners.get(&destination).copied() };
+                        let Some(to) = to else { return fx };
+                        (Some(to), path, interface, member, args)
+                    }
+                    ClientMsg::Emit { path, interface, member, args } => (None, path, interface, member, args),
+                    _ => return fx,
+                };
                 if !proto::valid_path(&path) || !proto::valid_interface(&interface) || !proto::valid_member(&member)
                     || !args.well_formed() || !self.may_emit(id, &interface) {
                     return fx;
@@ -476,7 +489,7 @@ impl Broker {
                     && (s.member.is_empty() || s.member == member)
                     && (s.sender.is_empty() || s.sender == unique || names.contains(&s.sender));
                 let to: Vec<ClientId> = self.clients.iter()
-                    .filter(|(_, c)| c.hello.is_some() && c.subscriptions.iter().any(hears))
+                    .filter(|(k, c)| only.is_none_or(|o| o == **k) && c.hello.is_some() && c.subscriptions.iter().any(hears))
                     .map(|(&k, _)| k).collect();
                 for k in to {
                     if self.may_hear(k, id) {
@@ -653,6 +666,36 @@ mod tests {
         assert_eq!(code(&b.handle(3, ClientMsg::Unsubscribe { serial: 1, sender: "org.example.src".into(),
                                                              interface: "org.example.Events".into(), member: "Other".into() })), proto::DONE_OK);
         assert_eq!(to(b.handle(1, emit("Other"))), vec![2]);
+    }
+
+    /// ADR-0171 addendum (round seven S2): a directed signal reaches only
+    /// the client owning its destination, by unique or owned name, and
+    /// only when it subscribes and may hear the sender; one to a name
+    /// nobody owns reaches nobody.
+    #[test]
+    fn directed_signals_reach_only_their_destination() {
+        let mut b = Broker::new();
+        for id in 1..=3 { hello(&mut b, id, None); }
+        b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.example.two".into() });
+        let sub = ClientMsg::Subscribe { serial: 1, sender: String::new(), interface: "org.example.Events".into(), member: String::new() };
+        for id in 2..=3 { assert_eq!(code(&b.handle(id, sub.clone())), proto::DONE_OK); }
+        let emit_to = |destination: &str| ClientMsg::EmitTo { destination: destination.into(), path: "/".into(),
+                                                             interface: "org.example.Events".into(), member: "Chosen".into(), args: long(1) };
+        let to = |fx: Effects| fx.send.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        let unique2 = b.clients[&2].unique.clone();
+        assert_eq!(to(b.handle(1, emit_to(&unique2))), vec![2], "by its unique name");
+        assert_eq!(to(b.handle(1, emit_to("org.example.two"))), vec![2], "by a name it owns");
+        assert!(to(b.handle(1, emit_to("org.example.nobody"))).is_empty(), "a name nobody owns");
+        assert!(to(b.handle(1, emit_to(":99"))).is_empty(), "a unique name nobody has");
+        // Not subscribed: not told, even as the destination.
+        b.handle(2, ClientMsg::Unsubscribe { serial: 1, sender: String::new(), interface: "org.example.Events".into(), member: String::new() });
+        assert!(to(b.handle(1, emit_to(&unique2))).is_empty(), "the destination does not subscribe");
+        // It is delivered as a signal from the sender.
+        let unique3 = b.clients[&3].unique.clone();
+        match b.handle(1, emit_to(&unique3)).send.as_slice() {
+            [(3, ServerMsg::Deliver(d))] => assert_eq!((d.kind, d.member.as_str(), d.sender.as_str()), (Kind::Signal, "Chosen", b.clients[&1].unique.as_str())),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// ADR-0167 step 3: a service outside packages learns a call's

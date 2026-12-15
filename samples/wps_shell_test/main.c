@@ -28,7 +28,12 @@
  *   wps_shell_test buspkg  as a package (org.warpine.tests.shell, read
  *                          grant C:\DOCS): the Shell's bus services
  *                          refuse its objects and open its files only in
- *                          its data folder and grants (ADR-0167 step 3)
+ *                          its data folder and grants (ADR-0167 step 3);
+ *                          its NotifyEx's actions and closing come to it
+ *                          alone (ADR-0171 addendum)
+ *   wps_shell_test buslisten
+ *                          started by buspkg: another program subscribed
+ *                          to those signals, which must hear none
  *   wps_shell_test X.SHTEST
  *                          the package's program opened with its file
  *                          type (or its BIN\TOOL.EXE, the same program,
@@ -123,6 +128,8 @@ static ULONG ms_now( void )
 #define NOTE_NAME  "org.warpine.Notifications"
 #define NOTE_PATH  "/org/warpine/Notifications"
 #define DATA_DIR   "C:\\WARPINE\\DATA\\org.warpine.tests.shell"
+#define LISTEN_READY DATA_DIR "\\LISTEN.RDY"   /* buslisten subscribed */
+#define LISTEN_STOP  DATA_DIR "\\LISTEN.STP"   /* buslisten may end */
 
 /* Shell.CreateObject: its result code, the ID made into id (of ID_CB). */
 #define ID_CB 300
@@ -247,6 +254,81 @@ static void win_object_checks( void )
     check( "and its ID names nothing", WinQueryObject( "<WIN>" ) == NULLHANDLE );
 }
 
+/* ADR-0171 addendum (round seven S2): a package's notification with
+ * actions, through the Shell's NotifyEx; the fake host chooses its first
+ * action, then dismisses it (reason 2), and the Shell tells this
+ * connection alone, as directed signals. */
+static void action_checks( HBUS bus )
+{
+    static string pairs[] = { "open", "Open it", "later", "Later" };
+    static string odd[] = { "open", "Open it", "later" };
+    static string bad[] = { "op en", "Open it" };
+    _IDL_SEQUENCE_string seq = { 4, 4, pairs };
+    unsigned long id = 0, refused = 1, bad_key = 1, got_id = 0, closed_id = 0, reason = 0, t;
+    char          key[16] = "", self[CCHMAXPATH], params[CCHMAXPATH + 16], fail[32];
+    WRPBUSMSG     m;
+    any           args;
+    PTIB          tib;
+    PPIB          pib;
+    RESULTCODES   res;
+    PID           pid;
+    FILESTATUS3   st;
+    BOOL          listening = FALSE;
+    org_warpine_Notifications_BusSubscribe( bus, NOTE_NAME );
+    /* Another program (one bus link a process) hears the interface too,
+     * but is not the caller: this one again, "buslisten". */
+    DosDelete( LISTEN_READY );
+    DosDelete( LISTEN_STOP );
+    DosGetInfoBlocks( &tib, &pib );
+    if( DosQueryModuleName( pib->pib_hmte, sizeof( self ), self ) == NO_ERROR ) {
+        size_t n = strlen( self );
+        memcpy( params, self, n + 1 );
+        memcpy( params + n + 1, "buslisten\0", 11 );
+        if( DosExecPgm( fail, sizeof( fail ), EXEC_ASYNCRESULT, params, NULL, &res, self ) == NO_ERROR ) {
+            for( t = 0; t < 100 && !listening; t++ ) {
+                listening = DosQueryPathInfo( LISTEN_READY, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR;
+                if( !listening ) DosSleep( 100 );
+            }
+        }
+    }
+    check( "another program of the package listens", listening );
+    check( "NotifyEx with two actions: an id",
+           org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Actions", "choose one", seq, &id ) == NO_ERROR
+           && id != 0 );
+    for( t = 0; t < 100 && !( got_id && closed_id ); t++ ) {
+        if( WrpBusReceive( bus, &m, &args, 100 ) != NO_ERROR ) continue;
+        if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 && args._value ) {
+            if( strcmp( m.szMember, "ActionInvoked" ) == 0 ) {
+                org_warpine_Notifications_ActionInvoked_BusArgs *a = args._value;
+                got_id = a->id;
+                snprintf( key, sizeof( key ), "%s", a->key ? a->key : "" );
+            } else if( strcmp( m.szMember, "Closed" ) == 0 ) {
+                org_warpine_Notifications_Closed_BusArgs *c = args._value;
+                closed_id = c->id;
+                reason = c->reason;
+            }
+        }
+        WrpBusFreeAny( &args );
+    }
+    check( "ActionInvoked with its id and the first action's key", id && got_id == id && strcmp( key, "open" ) == 0 );
+    check( "then Closed with its id, dismissed (2)", id && closed_id == id && reason == 2 );
+    if( listening ) {
+        DosSleep( 500 );
+        make_file( LISTEN_STOP, "stop" );
+        listening = DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &pid, res.codeTerminate ) == NO_ERROR
+                    && res.codeTerminate == TC_EXIT && res.codeResult == 0;
+    }
+    check( "the other program heard neither", listening );
+    seq._length = seq._maximum = 3;
+    seq._buffer = odd;
+    check( "NotifyEx of an odd list: 0",
+           org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Odd", "x", seq, &refused ) == NO_ERROR && refused == 0 );
+    seq._length = seq._maximum = 2;
+    seq._buffer = bad;
+    check( "NotifyEx of a key with a space: 0",
+           org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Bad", "x", seq, &bad_key ) == NO_ERROR && bad_key == 0 );
+}
+
 static int bus_checks( int package )
 {
     HBUS    bus;
@@ -280,6 +362,7 @@ static int bus_checks( int package )
                org_warpine_Shell_BusCall_RecordSession( bus, SHELL_NAME, SHELL_PATH, 0, "TEST.EXE", "", "0,0,100,100,0", &opened )
                == ERROR_GEN_FAILURE );
     } else {
+        action_checks( bus );
         /* By hand, to see the error's name: the arguments as the proxy
          * packs them. */
         in.id = "<WP_DESKTOP>";
@@ -456,6 +539,27 @@ int main( int argc, char **argv )
     }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
+    /* Started by buspkg's action_checks: subscribed to the Shell's
+     * notification signals, it must hear none of those meant for its
+     * starter (ADR-0171 addendum); 0 when it heard none. */
+    if( argc > 1 && strcmp( argv[1], "buslisten" ) == 0 ) {
+        HBUS        b;
+        WRPBUSMSG   m;
+        any         a;
+        FILESTATUS3 st;
+        ULONG       t;
+        int         heard = 0;
+        if( WrpBusOpen( &b ) != NO_ERROR || org_warpine_Notifications_BusSubscribe( b, NOTE_NAME ) != NO_ERROR ) return( 2 );
+        make_file( LISTEN_READY, "ready" );
+        for( t = 0; t < 100; t++ ) {
+            if( WrpBusReceive( b, &m, &a, 100 ) == NO_ERROR ) {
+                if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 ) heard++;
+                WrpBusFreeAny( &a );
+            }
+            if( DosQueryPathInfo( LISTEN_STOP, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR ) break;
+        }
+        return( heard ? 1 : 0 );
+    }
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );
     if( argc > 1 && strcmp( argv[1], "noserve" ) == 0 ) {
         ULONG t;
