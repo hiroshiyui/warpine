@@ -4385,13 +4385,17 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
     std::thread::sleep(Duration::from_millis(500));
     let asked = std::time::Instant::now();
     conn.write_all(&[0x03]).unwrap();
-    let stop = wait_for(&mut conn, &["S", "T"], 5);
+    // Without the kick a vCPU spinning at ring 3 never leaves KVM_RUN, so a
+    // lost kick means no stop reply at all; how soon one comes is only the
+    // host's scheduling (a 1.5 s limit failed once under the whole suite's
+    // load, 2026-12-14), so the wait is long and the time only reported.
+    let stop = wait_for(&mut conn, &["S", "T"], 10);
     let took = asked.elapsed();
+    eprintln!("gdb interrupt: stop reply after {took:?}");
     send(&mut conn, "k");
     let ended = (0..100).any(|_| { std::thread::sleep(Duration::from_millis(50)); child.try_wait().ok().flatten().is_some() });
     if !ended { let _ = child.kill(); }
-    assert!(stop.is_some(), "no stop reply after the interrupt");
-    assert!(took < Duration::from_millis(1500), "the stop took {took:?}: the vCPU was not kicked");
+    assert!(stop.is_some(), "no stop reply {took:?} after the interrupt: the vCPU was not kicked");
 }
 
 /// ADR-0102: source-level debugging through Warpine's GDB stub.
