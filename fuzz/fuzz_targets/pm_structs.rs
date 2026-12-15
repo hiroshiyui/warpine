@@ -7,7 +7,9 @@
 //! block and MAX_DRAG_ITEMS; and a container's record or FIELDINFO chain
 //! (walk_chain, round six) over a fuzzed memory image, whose accepted
 //! chains are exactly the count asked, each item once, in memory and as
-//! large as asked.
+//! large as asked, with links of 4 bytes or of a WE program's 8 (round
+//! seven W3); and a container structure's words widened to a WE program's
+//! width, which narrow back to the same words.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -51,13 +53,43 @@ fuzz_target!(|data: &[u8]| {
             let o = a.checked_sub(BASE)? as usize;
             mem.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         };
-        if let Ok(items) = walk_chain(word, first, n, next, min_cb, MAX) {
+        // A WE program's 8-byte link: lowered when its upper half is 0.
+        let link64 = |a: u32| -> Option<u32> {
+            let o = a.checked_sub(BASE)? as usize;
+            let b = mem.get(o..o.checked_add(8)?)?;
+            let v = u64::from_le_bytes(b.try_into().ok()?);
+            u32::try_from(v).ok()
+        };
+        let wide = n & 1 == 1;
+        let walked = if wide { walk_chain(word, link64, first, n, next, min_cb, MAX) } else { walk_chain(word, word, first, n, next, min_cb, MAX) };
+        if let Ok(items) = walked {
             assert_eq!(items.len() as u32, n, "exactly the count asked");
             let distinct: std::collections::HashSet<u32> = items.iter().copied().collect();
             assert_eq!(distinct.len(), items.len(), "each item once");
             for &a in &items {
                 assert!(word(a).is_some_and(|cb| cb >= min_cb), "in memory and as large as asked");
             }
+        }
+    }
+    // A container structure (its pointer words picked by the first byte)
+    // widened and narrowed back; a narrowing of the raw words that
+    // succeeds gives exactly n words.
+    if let Some((&pick, rest)) = data.split_first() {
+        const KINDS: [&[usize]; 14] = [cnr::FIRST_POINTER, cnr::RECORDCORE, cnr::FIELDINFO, cnr::CNRINFO, cnr::RECORDINSERT, cnr::FIELDINFOINSERT,
+            cnr::SEARCHSTRING, cnr::QUERYRECORDRECT, cnr::CNREDITDATA, cnr::TWO_POINTERS, cnr::SECOND_POINTER,
+            cnr::NOTIFYRECORDENTER, cnr::GRIDINFO, cnr::NONE];
+        let ptrs = KINDS[pick as usize % KINDS.len()];
+        let words: Vec<u32> = rest.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).take(64).collect();
+        let raise = |v: u32| u64::from(v) + 0x1_0000_0000;
+        let lower = |v: u64| v.checked_sub(0x1_0000_0000).and_then(|v| u32::try_from(v).ok());
+        let widened = widen_words(&words, ptrs, raise);
+        assert_eq!(narrow_words(&widened, words.len(), ptrs, lower).as_deref(), Some(&words[..]), "round trip");
+        if let Some(n) = narrow_words(&words, words.len() / 2, ptrs, |v| u32::try_from(v).ok()) {
+            assert_eq!(n.len(), words.len() / 2);
+        }
+        for &p in ptrs {
+            let off = (p as u32) * 4;
+            assert_eq!(wide_offset(off + 4, ptrs, true), wide_offset(off, ptrs, true) + 8, "a pointer takes 8 bytes");
         }
     }
     let elements: Vec<i32> = data.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();

@@ -1592,7 +1592,8 @@ impl Loader {
             };
             return Some(CallStep::Guest {
                 proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
-                block: vec![pdinfo, at], block_arg: 3, stop_on_true: false, window: owner, wide: None,
+                block: self.cnr_block(vec![pdinfo, at], super::pm_structs::cnr::FIRST_POINTER, false),
+                block_arg: 3, stop_on_true: false, window: owner, wide: None,
             });
         }
         if class != super::pm_container::CLASS_CONTAINER { return None; }
@@ -1614,6 +1615,8 @@ impl Loader {
         };
         // CN_DROPNOTIFY's CNRLAZYDRAGINFO adds the window dropped on.
         let block = if code == super::pm_container::CN_DROPNOTIFY { vec![pdinfo, rec, target] } else { vec![pdinfo, rec] };
+        // CNRDRAGINFO / CNRLAZYDRAGINFO at the program's width (round seven W3).
+        let block = self.cnr_block(block, super::pm_structs::cnr::TWO_POINTERS, false);
         Some(CallStep::Guest {
             proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
             block, block_arg: 3, stop_on_true: false, window: owner, wide: None,
@@ -2329,6 +2332,11 @@ mod tests {
         };
         assert_eq!(step(false), (client, WM_CONTROL, CN_DROP, vec![pd, 0]));
         assert_eq!(step(true), (client, WM_CONTROL, CN_DROPNOTIFY, vec![pd, 0, cnr]));
+        // A WE program's CNRDRAGINFO / CNRLAZYDRAGINFO: 8-byte pointers
+        // (round seven W3).
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(step(false), (client, WM_CONTROL, CN_DROP, vec![pd, 0, 0, 0]));
+        assert_eq!(step(true), (client, WM_CONTROL, CN_DROPNOTIFY, vec![pd, 0, 0, 0, cnr]));
     }
 
     #[test]

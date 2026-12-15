@@ -409,29 +409,51 @@ impl Loader {
                 mp1: (super::pm_notebook::BKN_PAGEDELETED << 16) | (id & 0xFFFF), mp2: 0,
                 block: vec![call.control, page, data, bitmap], hps: 0,
             },
-            OwnerCallKind::ContainerNotify { code, block } => OwnerSetup::Call {
-                wnd_proc, owner, msg: WM_CONTROL,
-                mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
-                block: block.to_vec(), hps: 0,
-            },
-            OwnerCallKind::DropHelp { code, block } => OwnerSetup::Call {
-                wnd_proc, owner, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: 0,
-                block: block.to_vec(), hps: 0,
-            },
+            // The container's structures at the program's width (round
+            // seven W3, pm_structs.rs): NOTIFYRECORDEMPHASIS' pRecord is
+            // its second word, NOTIFYRECORDENTER's its third, NOTIFYSCROLL
+            // has none.
+            OwnerCallKind::ContainerNotify { code, block } => {
+                use super::pm_structs::cnr;
+                let ptrs = match u32::from(code) {
+                    super::pm_container::CN_EMPHASIS => cnr::SECOND_POINTER,
+                    super::pm_container::CN_ENTER => cnr::NOTIFYRECORDENTER,
+                    _ => cnr::NONE,
+                };
+                OwnerSetup::Call {
+                    wnd_proc, owner, msg: WM_CONTROL,
+                    mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
+                    block: self.cnr_block(block.to_vec(), ptrs, false), hps: 0,
+                }
+            }
+            // CNRDRAGINFO (both words pointers) or VSDRAGINFO (pDragInfo).
+            OwnerCallKind::DropHelp { code, block } => {
+                use super::pm_structs::cnr;
+                let ptrs = if code == super::pm_container::CN_DROPHELP { cnr::TWO_POINTERS } else { cnr::FIRST_POINTER };
+                OwnerSetup::Call {
+                    wnd_proc, owner, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: 0,
+                    block: self.cnr_block(block.to_vec(), ptrs, false), hps: 0,
+                }
+            }
             OwnerCallKind::MleOverflow { block } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (MLN_OVERFLOW << 16) | (id & 0xFFFF), mp2: 0,
                 block: block.to_vec(), hps: 0,
             },
-            OwnerCallKind::InitDrag { code, block } => OwnerSetup::Call {
-                wnd_proc, owner, msg: WM_CONTROL,
-                mp1: (code << 16) | (id & 0xFFFF), mp2: 0,
-                block: block.to_vec(), hps: 0,
-            },
+            // CNRDRAGINIT's pRecord; a VSDRAGINIT has no pointer.
+            OwnerCallKind::InitDrag { code, block } => {
+                use super::pm_structs::cnr;
+                let container = matches!(code, super::pm_container::CN_INITDRAG | super::pm_container::CN_PICKUP);
+                OwnerSetup::Call {
+                    wnd_proc, owner, msg: WM_CONTROL,
+                    mp1: (code << 16) | (id & 0xFFFF), mp2: 0,
+                    block: self.cnr_block(block.to_vec(), if container { cnr::SECOND_POINTER } else { cnr::NONE }, false), hps: 0,
+                }
+            }
             OwnerCallKind::ContainerEdit { code, block } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
-                block: block.to_vec(), hps: 0,
+                block: self.cnr_block(block.to_vec(), super::pm_structs::cnr::CNREDITDATA, true), hps: 0,
             },
             OwnerCallKind::ControlPointer { hptr } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROLPOINTER, mp1: id & 0xFFFF, mp2: hptr, block: Vec::new(), hps: 0,
@@ -451,8 +473,10 @@ impl Loader {
                 let hps = self.owner_ps(call.control);
                 // hItem (word 11) is set to the CNRDRAWITEMINFO's address
                 // when the block is on the stack (vcpu.rs).
-                let block = vec![call.control, hps, selected, attr, selected, attr, l as u32, b as u32, r as u32, t as u32,
-                                 part, 0, rec, fi];
+                // The CNRDRAWITEMINFO's two pointers (words 12 and 13) at
+                // the program's width; the OWNERITEM before it has none.
+                let block = self.cnr_block(vec![call.control, hps, selected, attr, selected, attr, l as u32, b as u32, r as u32, t as u32,
+                                 part, 0, rec, fi], &[12, 13], false);
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::UserButton => {

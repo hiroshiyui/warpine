@@ -12,7 +12,12 @@
 //!   another program writes into the session's shared memory;
 //! - a chain of `RECORDCORE`s / `MINIRECORDCORE`s (`CM_INSERTRECORD`) or
 //!   of `FIELDINFO`s (`CM_INSERTDETAILFIELDINFO`), followed through their
-//!   next pointers in the program's memory ([`walk_chain`], round six).
+//!   next pointers in the program's memory ([`walk_chain`], round six);
+//! - the container's structures at a WE program's width (round seven W3):
+//!   each is `#pragma pack(2)` with 4-byte `ULONG`s and handles, so its
+//!   64-bit layout is the 32-bit one with each pointer word widened to 8
+//!   bytes in place ([`widen_words`], [`narrow_words`], [`wide_offset`];
+//!   the pointer words of each in [`cnr`]).
 
 /// `MAXNAMEL` (`<pmwin.h>`): longest switch-list title.
 pub const MAXNAMEL: usize = 60;
@@ -257,10 +262,13 @@ pub enum ChainError {
 /// The addresses of the `n` structures of a chain starting at `first`,
 /// each one's `cb` (its first word) at least `min_cb`, the next found at
 /// offset `next` of each (`preccNextRecord`, `pNextFieldInfo`); `read_u32`
-/// reads a word of the program's memory. At most `max` items; a NULL link,
-/// a structure met twice or one cut short refuse the whole chain. The last
-/// structure's link is not read (only the `n` named are followed).
-pub fn walk_chain(read_u32: impl Fn(u32) -> Option<u32>, first: u32, n: u32, next: u32, min_cb: u32, max: usize)
+/// reads a word of the program's memory, `read_link` a link there (4 bytes,
+/// or a WE program's 8, lowered; `None` for one that cannot be). At most
+/// `max` items; a NULL link, a structure met twice or one cut short refuse
+/// the whole chain. The last structure's link is not read (only the `n`
+/// named are followed).
+pub fn walk_chain(read_u32: impl Fn(u32) -> Option<u32>, read_link: impl Fn(u32) -> Option<u32>,
+                  first: u32, n: u32, next: u32, min_cb: u32, max: usize)
     -> Result<Vec<u32>, ChainError> {
     if n == 0 || n as usize > max { return Err(ChainError::Count); }
     let mut out = Vec::with_capacity(n as usize);
@@ -273,15 +281,131 @@ pub fn walk_chain(read_u32: impl Fn(u32) -> Option<u32>, first: u32, n: u32, nex
         if cb < min_cb { return Err(ChainError::Short); }
         out.push(at);
         if k + 1 < n {
-            at = read_u32(at.checked_add(next).ok_or(ChainError::Unreadable)?).ok_or(ChainError::Unreadable)?;
+            at = read_link(at.checked_add(next).ok_or(ChainError::Unreadable)?).ok_or(ChainError::Unreadable)?;
         }
     }
     Ok(out)
 }
 
+/// The pointer words of the container's structures, as indexes of their
+/// 32-bit words (`<pmstddlg.h>`, Open Watcom's layouts; the 64-bit ones
+/// those of `crates/warpine-os2-sys`'s generated assertions).
+pub mod cnr {
+    /// `RECORDCORE`: `preccNextRecord`, `pszIcon`, `pTreeItemDesc`,
+    /// `pszText`, `pszName`, `pszTree` (a `MINIRECORDCORE` is its first
+    /// seven words).
+    pub const RECORDCORE: &[usize] = &[4, 5, 10, 11, 12, 13];
+    /// `FIELDINFO`: `pTitleData`, `pUserData`, `pNextFieldInfo`.
+    pub const FIELDINFO: &[usize] = &[3, 5, 6];
+    /// `CNRINFO`: `pSortRecord`, `pFieldInfoLast`, `pFieldInfoObject`,
+    /// `pszCnrTitle`.
+    pub const CNRINFO: &[usize] = &[1, 2, 3, 4];
+    /// `RECORDINSERT`: `pRecordOrder`, `pRecordParent`.
+    pub const RECORDINSERT: &[usize] = &[1, 2];
+    /// `FIELDINFOINSERT`: `pFieldInfoOrder`.
+    pub const FIELDINFOINSERT: &[usize] = &[1];
+    /// `SEARCHSTRING`: `pszSearch`.
+    pub const SEARCHSTRING: &[usize] = &[1];
+    /// `QUERYRECORDRECT`: `pRecord`.
+    pub const QUERYRECORDRECT: &[usize] = &[1];
+    /// `CNREDITDATA`: `pRecord`, `pFieldInfo`, `ppszText`.
+    pub const CNREDITDATA: &[usize] = &[2, 3, 4];
+    /// `CNRDRAWITEMINFO`, `CNRDRAGINFO`, `CNRLAZYDRAGINFO`: their first two
+    /// words.
+    pub const TWO_POINTERS: &[usize] = &[0, 1];
+    /// `CNRDRAGINIT`, `NOTIFYRECORDEMPHASIS`: `pRecord`.
+    pub const SECOND_POINTER: &[usize] = &[1];
+    /// `VSDRAGINFO` (the value set's): `pDragInfo`.
+    pub const FIRST_POINTER: &[usize] = &[0];
+    /// `NOTIFYRECORDENTER`: `pRecord`.
+    pub const NOTIFYRECORDENTER: &[usize] = &[2];
+    /// `GRIDINFO`: `pGrid`.
+    pub const GRIDINFO: &[usize] = &[4];
+    /// No pointers (`NOTIFYSCROLL`, `NOTIFYDELTA`, `QUERYRECFROMRECT`).
+    pub const NONE: &[usize] = &[];
+}
+
+/// Where the field at 32-bit offset `off32` of a structure whose pointer
+/// words are `ptrs` lies at a WE program's width (`we`): after each
+/// pointer word before it, 4 bytes more.
+pub fn wide_offset(off32: u32, ptrs: &[usize], we: bool) -> u32 {
+    if !we { return off32; }
+    let before = ptrs.iter().filter(|&&p| (p as u64) * 4 < u64::from(off32)).count() as u32;
+    off32.saturating_add(4 * before)
+}
+
+/// The words of a structure laid out at a WE program's width: each pointer
+/// word (`ptrs`) as two, its value raised (`raise`) into the program's
+/// address space.
+pub fn widen_words(words: &[u32], ptrs: &[usize], raise: impl Fn(u32) -> u64) -> Vec<u32> {
+    let mut out = Vec::with_capacity(words.len() + ptrs.len());
+    for (i, &w) in words.iter().enumerate() {
+        if ptrs.contains(&i) {
+            let v = if w == 0 { 0 } else { raise(w) };
+            out.extend([v as u32, (v >> 32) as u32]);
+        } else {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// The `n` 32-bit words of a structure read at a WE program's width
+/// (`wide`, at least `n` plus its pointer words long): each pointer word
+/// `lower`ed to the address Warpine reads; `None` when one cannot be or
+/// the words are too few.
+pub fn narrow_words(wide: &[u32], n: usize, ptrs: &[usize], lower: impl Fn(u64) -> Option<u32>) -> Option<Vec<u32>> {
+    let mut out = Vec::with_capacity(n);
+    let mut j = 0usize;
+    for i in 0..n {
+        if ptrs.contains(&i) {
+            let v = u64::from(*wide.get(j)?) | (u64::from(*wide.get(j + 1)?) << 32);
+            out.push(if v == 0 { 0 } else { lower(v)? });
+            j += 2;
+        } else {
+            out.push(*wide.get(j)?);
+            j += 1;
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 64-bit offsets are those `crates/warpine-os2-sys` asserts for
+    /// `x86_64` (round seven W3).
+    #[test]
+    fn the_containers_structures_widen_their_pointers_in_place() {
+        let at = |off: u32, ptrs: &[usize]| wide_offset(off, ptrs, true);
+        // RECORDCORE: pszIcon, hptrIcon, hbmMiniBitmap, pszText, pszTree, size.
+        assert_eq!([at(20, cnr::RECORDCORE), at(24, cnr::RECORDCORE), at(36, cnr::RECORDCORE),
+                    at(44, cnr::RECORDCORE), at(52, cnr::RECORDCORE), at(56, cnr::RECORDCORE)], [24, 32, 44, 56, 72, 80]);
+        assert_eq!(at(28, cnr::RECORDCORE), 36, "a MINIRECORDCORE's size");
+        // FIELDINFO: offStruct, pNextFieldInfo, cxWidth, size.
+        assert_eq!([at(16, cnr::FIELDINFO), at(24, cnr::FIELDINFO), at(28, cnr::FIELDINFO), at(32, cnr::FIELDINFO)], [20, 32, 40, 44]);
+        assert_eq!([at(20, cnr::CNRINFO), at(88, cnr::CNRINFO), at(92, cnr::CNRINFO)], [36, 104, 108]);
+        assert_eq!([at(20, cnr::RECORDINSERT), at(24, cnr::RECORDINSERT)], [28, 32]);
+        assert_eq!([at(12, cnr::FIELDINFOINSERT), at(16, cnr::SEARCHSTRING), at(12, cnr::QUERYRECORDRECT)], [16, 20, 16]);
+        assert_eq!([at(16, cnr::CNREDITDATA), at(20, cnr::CNREDITDATA), at(28, cnr::CNREDITDATA)], [24, 32, 40]);
+        assert_eq!([at(8, cnr::SECOND_POINTER), at(24, cnr::SECOND_POINTER)], [12, 28], "CNRDRAGINIT's x, size");
+        assert_eq!([at(8, cnr::TWO_POINTERS), at(12, cnr::NOTIFYRECORDENTER), at(16, cnr::GRIDINFO), at(20, cnr::GRIDINFO)],
+                   [16, 16, 16, 24]);
+        assert_eq!(at(4, cnr::FIRST_POINTER), 8, "VSDRAGINFO's usRow");
+        assert_eq!(wide_offset(44, cnr::RECORDCORE, false), 44, "32-bit offsets unchanged");
+    }
+
+    #[test]
+    fn widened_words_narrow_back() {
+        let words = [40, 7, 0x2000, 0, 0x3000, 5, 6];
+        let wide = widen_words(&words, cnr::CNREDITDATA, |v| u64::from(v) | 0x1_0000_0000);
+        assert_eq!(wide, [40, 7, 0x2000, 1, 0, 0, 0x3000, 1, 5, 6], "NULL stays NULL");
+        let lower = |v: u64| (v >> 32 == 1).then_some(v as u32);
+        assert_eq!(narrow_words(&wide, 7, cnr::CNREDITDATA, lower), Some(words.to_vec()));
+        assert_eq!(narrow_words(&wide, 7, cnr::CNREDITDATA, |_| None), None, "a pointer that does not lower");
+        assert_eq!(narrow_words(&wide[..9], 7, cnr::CNREDITDATA, lower), None, "too few words");
+    }
 
     #[test]
     fn switch_entries_round_trip_with_a_bounded_title() {
@@ -343,17 +467,26 @@ mod tests {
     fn chains_are_followed_bounded_and_checked() {
         const B: u32 = 0x1000;
         let good = chain_mem([B + 16, B + 32, 0]);
-        assert_eq!(walk_chain(reader(&good, B), B, 3, 8, 16, 10), Ok(vec![B, B + 16, B + 32]));
-        assert_eq!(walk_chain(reader(&good, B), B, 2, 8, 16, 10), Ok(vec![B, B + 16]), "only n followed");
-        assert_eq!(walk_chain(reader(&good, B), B, 4, 8, 16, 10), Err(ChainError::Null), "the chain ends early");
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 3, 8, 16, 10), Ok(vec![B, B + 16, B + 32]));
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 2, 8, 16, 10), Ok(vec![B, B + 16]), "only n followed");
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 4, 8, 16, 10), Err(ChainError::Null), "the chain ends early");
         let looped = chain_mem([B + 16, B, 0]);
-        assert_eq!(walk_chain(reader(&looped, B), B, 3, 8, 16, 10), Err(ChainError::Cycle));
-        assert_eq!(walk_chain(reader(&good, B), B, 3, 8, 17, 10), Err(ChainError::Short), "cb below the size");
+        assert_eq!(walk_chain(reader(&looped, B), reader(&looped, B), B, 3, 8, 16, 10), Err(ChainError::Cycle));
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 3, 8, 17, 10), Err(ChainError::Short), "cb below the size");
         let past = chain_mem([B + 16, B + 4096, 0]);
-        assert_eq!(walk_chain(reader(&past, B), B, 3, 8, 16, 10), Err(ChainError::Unreadable), "past the memory");
-        assert_eq!(walk_chain(reader(&good, B), B, 1_000_000, 8, 16, 10), Err(ChainError::Count), "a huge count");
-        assert_eq!(walk_chain(reader(&good, B), B, 0, 8, 16, 10), Err(ChainError::Count));
-        assert_eq!(walk_chain(reader(&good, B), u32::MAX - 2, 2, 8, 16, 10), Err(ChainError::Unreadable), "no wrap");
+        assert_eq!(walk_chain(reader(&past, B), reader(&past, B), B, 3, 8, 16, 10), Err(ChainError::Unreadable), "past the memory");
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 1_000_000, 8, 16, 10), Err(ChainError::Count), "a huge count");
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), B, 0, 8, 16, 10), Err(ChainError::Count));
+        assert_eq!(walk_chain(reader(&good, B), reader(&good, B), u32::MAX - 2, 2, 8, 16, 10), Err(ChainError::Unreadable), "no wrap");
+        // Links read at 8 bytes (a WE program's): one that does not lower
+        // refuses the chain.
+        let link64 = |m: &[u8], hi: u32| { let m = m.to_vec(); move |a: u32| {
+            let o = a.checked_sub(B)? as usize;
+            let lo = u32::from_le_bytes(m.get(o..o + 4)?.try_into().ok()?);
+            (hi == 0).then_some(lo)
+        } };
+        assert_eq!(walk_chain(reader(&good, B), link64(&good, 0), B, 3, 8, 16, 10), Ok(vec![B, B + 16, B + 32]));
+        assert_eq!(walk_chain(reader(&good, B), link64(&good, 1), B, 3, 8, 16, 10), Err(ChainError::Unreadable));
     }
 
 }

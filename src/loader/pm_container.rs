@@ -198,6 +198,8 @@ pub const CMA_TEXT: u32 = 0x1000;
 pub const CMA_COMPLETE: u32 = 0x4000;
 pub const CMA_ZORDER: u32 = 0x0008;
 pub const CMA_WORKSPACE: u16 = 0x0004;
+/// `RECORDINSERT.zOrder` on top, the default (only `CMA_BOTTOM` is acted on).
+#[allow(dead_code)]
 pub const CMA_TOP: u32 = 0x0001;
 pub const CMA_BOTTOM: u32 = 0x0002;
 pub const CMA_ARRANGEGRID: u32 = 0x0001;
@@ -210,6 +212,7 @@ pub const CN_HELP: u32 = 118;
 pub const CN_CONTEXTMENU: u32 = 119;
 pub const CA_TREELINE: u32 = 0x0040_0000;
 use super::pm_input::WM_CONTEXTMENU;
+use super::pm_structs::{cnr, narrow_words, wide_offset, widen_words};
 /// `CM_ARRANGE`'s standard arrangement.
 pub const CMA_ARRANGESTANDARD: u32 = 0;
 pub const CMA_FREE: u16 = 0x0001;
@@ -269,6 +272,14 @@ const RI_PARENT: u32 = 8;
 const RI_INVALIDATE: u32 = 12;
 const RI_ZORDER: u32 = 16;
 const RI_COUNT: u32 = 20;
+/// The 32-bit words of a `RECORDINSERT` / `FIELDINFOINSERT` /
+/// `SEARCHSTRING` / `QUERYRECORDRECT` / `CNREDITDATA` / `QUERYRECFROMRECT`.
+const RECORDINSERT_WORDS: usize = 6;
+const FIELDINFOINSERT_WORDS: usize = 4;
+const SEARCHSTRING_WORDS: usize = 5;
+const QUERYRECORDRECT_WORDS: usize = 4;
+const CNREDITDATA_WORDS: usize = 7;
+const CNRINFO_WORDS: usize = 23;
 const FII_ORDER: u32 = 4;
 const FII_INVALIDATE: u32 = 8;
 const FII_COUNT: u32 = 12;
@@ -1575,6 +1586,68 @@ impl Loader {
         w.container.as_deref_mut().map(|s| f(s, style))
     }
 
+    // The program's width (round seven W3): a WE program's structures
+    // have 8-byte pointers in place of the 4-byte ones (pm_structs.rs).
+
+    /// The offset of `RECORDCORE` field `off` (its 32-bit offset) at the
+    /// program's width.
+    fn rc(&self, off: u32) -> u32 { wide_offset(off, cnr::RECORDCORE, self.is_we()) }
+
+    /// The same for a `FIELDINFO` field.
+    fn fio(&self, off: u32) -> u32 { wide_offset(off, cnr::FIELDINFO, self.is_we()) }
+
+    /// The size of a structure of 32-bit size `size32` and pointer words
+    /// `ptrs` at the program's width.
+    fn cnr_size(&self, size32: u32, ptrs: &[usize]) -> u32 { wide_offset(size32, ptrs, self.is_we()) }
+
+    /// A pointer the program keeps at `at` (4 bytes, a WE program's 8):
+    /// the address Warpine reads (a WE pointer lowered); `None` when it
+    /// cannot be read or lowered.
+    fn read_gptr(&self, at: u32) -> Option<u32> {
+        if !self.is_we() { return self.guest_read::<u32>(at); }
+        let v = self.guest_read::<u64>(at)?;
+        if v == 0 { Some(0) } else { self.we_lower(v) }
+    }
+
+    /// Write pointer `v` at `at` of the container's own memory, at the
+    /// program's width (raised for a WE program).
+    fn write_gptr(&self, at: u32, v: u32) {
+        if self.is_we() {
+            self.write_out::<u64>(at, if v == 0 { 0 } else { self.we_raise(v) });
+        } else {
+            self.write_out::<u32>(at, v);
+        }
+    }
+
+    /// The `n` 32-bit words of a structure of the program at `at` whose
+    /// pointer words are `ptrs`, read at its width.
+    fn read_cnr_words(&self, at: u32, n: usize, ptrs: &[usize]) -> Option<Vec<u32>> {
+        if at == 0 { return None; }
+        let count = if self.is_we() { n + ptrs.iter().filter(|&&p| p < n).count() } else { n };
+        let raw: Vec<u32> = (0..count as u32).map(|i| self.guest_read::<u32>(at.wrapping_add(i.wrapping_mul(4)))).collect::<Option<_>>()?;
+        if !self.is_we() { return Some(raw); }
+        narrow_words(&raw, n, ptrs, |v| self.we_lower(v))
+    }
+
+    /// A structure's words as the program takes them: widened for a WE
+    /// program, its `cb` (word 0, when `cb_first`) the wide size.
+    pub(crate) fn cnr_block(&self, mut words: Vec<u32>, ptrs: &[usize], cb_first: bool) -> Vec<u32> {
+        if !self.is_we() { return words; }
+        if cb_first && let Some(cb) = words.first_mut() { *cb = wide_offset(*cb, ptrs, true); }
+        widen_words(&words, ptrs, |v| self.we_raise(v))
+    }
+
+    /// Whether `pStorage` (`CM_SORTRECORD`, `CM_FILTER`) can be passed
+    /// back to the program's function: a chained call's arguments are 32
+    /// bits, so a WE program's pointer into the high-memory window (it
+    /// came lowered) cannot (round seven W3; `doc/TODOs.md`).
+    fn storage_passable(&self, storage: u32) -> bool {
+        u64::from(storage) == self.we_raise(storage)
+    }
+
+    /// The bytes a pointer takes at the program's width.
+    fn ptr_bytes(&self) -> u32 { if self.is_we() { 8 } else { 4 } }
+
     fn rec_attr(&self, rec: u32) -> u32 {
         self.guest_read::<u32>(rec.wrapping_add(RC_ATTR)).unwrap_or(0)
     }
@@ -1642,7 +1715,7 @@ impl Loader {
             rows.iter().zip(&tree).map(|(&(r, _), &(_, kids))| {
                 if !kids { return None; }
                 let open = self.rec_attr(r) & CRA_EXPANDED != 0;
-                let desc = if mini { 0 } else { self.guest_read::<u32>(r.wrapping_add(RC_PTREEITEMDESC)).unwrap_or(0) };
+                let desc = if mini { 0 } else { self.read_gptr(r.wrapping_add(self.rc(RC_PTREEITEMDESC))).unwrap_or(0) };
                 let rd = |o: u32| if desc == 0 { 0 } else { self.guest_read::<u32>(desc.wrapping_add(o)).unwrap_or(0) };
                 // TREEITEMDESC: hbmExpanded, hbmCollapsed, hptrExpanded, hptrCollapsed.
                 let (bm, ptr) = if open { (rd(0), rd(8)) } else { (rd(4), rd(12)) };
@@ -1672,21 +1745,23 @@ impl Loader {
 
     /// The text record `rec` shows in `view`.
     fn record_text(&self, hwnd: u32, rec: u32, view: View, mini: bool) -> String {
-        let p = self.guest_read::<u32>(rec.wrapping_add(text_offset(view, mini))).unwrap_or(0);
+        let p = self.read_gptr(rec.wrapping_add(self.rc(text_offset(view, mini)))).unwrap_or(0);
         self.cnr_text(hwnd, p)
     }
 
     /// The text of field info `fi` (with flags `fl_data`) for record `rec`
     /// of `size` bytes; empty when its data lies outside the record.
     fn field_value(&self, hwnd: u32, rec: u32, size: u32, fi: u32, fl_data: u32) -> String {
-        let off = self.guest_read::<u32>(fi.wrapping_add(FI_OFFSTRUCT)).unwrap_or(u32::MAX);
-        if off.checked_add(4).is_none_or(|end| end > size) {
+        let off = self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_OFFSTRUCT))).unwrap_or(u32::MAX);
+        // A string's PSZ takes a pointer's bytes; the others 4.
+        let len = if fl_data & CFA_STRING != 0 { self.ptr_bytes() } else { 4 };
+        if off.checked_add(len).is_none_or(|end| end > size) {
             return String::new();
         }
         let at = rec.wrapping_add(off);
         let loc = &self.shared.locale;
         if fl_data & CFA_STRING != 0 {
-            self.cnr_text(hwnd, self.guest_read::<u32>(at).unwrap_or(0))
+            self.cnr_text(hwnd, self.read_gptr(at).unwrap_or(0))
         } else if fl_data & CFA_ULONG != 0 {
             self.guest_read::<u32>(at).map_or(String::new(), |v| v.to_string())
         } else if fl_data & CFA_DATE != 0 {
@@ -1708,12 +1783,14 @@ impl Loader {
         let mut x = 0;
         let mut out = Vec::new();
         for &(fi, _) in &snap.fields {
-            let rd = |o: u32| self.guest_read::<u32>(fi.wrapping_add(o)).unwrap_or(0);
+            let rd = |o: u32| self.guest_read::<u32>(fi.wrapping_add(self.fio(o))).unwrap_or(0);
             let (fl_data, fl_title, width) = (rd(FI_FLDATA), rd(FI_FLTITLE), rd(FI_CXWIDTH));
             if fl_data & CFA_INVISIBLE != 0 { continue; }
             // cxWidth is the guest's ULONG: bounded before it is signed.
             let w = if width != 0 { width.min(super::constants::MAX_WINDOW_COORD as u32) as i32 } else {
-                let title = if fl_title & CFA_BITMAPORICON == 0 { self.cnr_text(hwnd, rd(FI_TITLE)) } else { String::new() };
+                let title = if fl_title & CFA_BITMAPORICON == 0 {
+                    self.cnr_text(hwnd, self.read_gptr(fi.wrapping_add(self.fio(FI_TITLE))).unwrap_or(0))
+                } else { String::new() };
                 let mut w = crate::gui::font::text_width(&title, font);
                 for &(r, size) in &snap.rows {
                     w = w.max(crate::gui::font::text_width(&self.field_value(hwnd, r, size, fi, fl_data), font));
@@ -1812,10 +1889,11 @@ impl Loader {
     }
 
     /// Read `n` pointers of a guest array at `ptr` (bounded by the item
-    /// limit).
+    /// limit), at the program's width.
     fn read_ptr_array(&self, ptr: u32, n: u32) -> Option<Vec<u32>> {
         if n as usize > MAX_CNR_ITEMS { return None; }
-        (0..n).map(|i| self.guest_read::<u32>(ptr.wrapping_add(i.wrapping_mul(4)))).collect()
+        let step = self.ptr_bytes();
+        (0..n).map(|i| self.read_gptr(ptr.wrapping_add(i.wrapping_mul(step)))).collect()
     }
 
     /// Follow `preccNextRecord` / `pNextFieldInfo` (`next` offset) from
@@ -1823,7 +1901,7 @@ impl Loader {
     /// fuzzed walker ([`super::pm_structs::walk_chain`], round six: a loop
     /// was followed as given, its records inserted twice).
     fn read_chain(&self, first: u32, n: u32, next: u32, min_cb: u32) -> Option<Vec<u32>> {
-        super::pm_structs::walk_chain(|a| self.guest_read::<u32>(a), first, n, next, min_cb, MAX_CNR_ITEMS).ok()
+        super::pm_structs::walk_chain(|a| self.guest_read::<u32>(a), |a| self.read_gptr(a), first, n, next, min_cb, MAX_CNR_ITEMS).ok()
     }
 
     /// `CM_ALLOCRECORD` / `CM_ALLOCDETAILFIELDINFO`: `n` items of `size`
@@ -1865,7 +1943,7 @@ impl Loader {
         for (i, &a) in addrs.iter().enumerate() {
             if let Some(mut m) = self.guest_slice_mut(a, size as usize) { m.fill(0); }
             self.write_out::<u32>(a, cb);
-            self.write_out::<u32>(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
+            self.write_gptr(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
         }
         addrs[0]
     }
@@ -1918,6 +1996,8 @@ impl Loader {
     /// or the message is not one it handles.
     pub(super) fn container_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
         let (style, core, mini) = self.with_cnr(hwnd, |s, style| (style, s.core_size(), s.mini))?;
+        // The core at the program's width (round seven W3).
+        let core = self.cnr_size(core, cnr::RECORDCORE);
         let c = CnrCall { hwnd, msg, mp1, mp2, style, core, mini, vcpu: super::interrupt::current_vcpu() };
         // Each message is in one group only: the first that knows it answers.
         self.cnr_input_message(&c)
@@ -1993,10 +2073,12 @@ impl Loader {
             // mp1 = cbRecordData, mp2 = number of records.
             CM_ALLOCRECORD => {
                 if mp1 > MAX_RECORD_DATA { return Some(ApiResult::Normal(0)); }
-                ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Record, core + mp1, core, lo, RC_NEXT))
+                ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Record, core + mp1, core, lo, self.rc(RC_NEXT)))
             }
-            CM_ALLOCDETAILFIELDINFO => ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Field, FIELDINFO_SIZE, FIELDINFO_SIZE,
-                                                                        mp1 & 0xFFFF, FI_NEXT)),
+            CM_ALLOCDETAILFIELDINFO => {
+                let size = self.cnr_size(FIELDINFO_SIZE, cnr::FIELDINFO);
+                ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Field, size, size, mp1 & 0xFFFF, self.fio(FI_NEXT)))
+            }
             // mp1 = array of records, mp2 = count.
             CM_FREERECORD => {
                 let Some(recs) = self.read_ptr_array(mp1, lo) else { return Some(ok(false)) };
@@ -2017,12 +2099,13 @@ impl Loader {
             }
             // mp1 = first record (chained), mp2 = PRECORDINSERT.
             CM_INSERTRECORD | CM_INSERTRECORDARRAY => {
-                let rd = |o: u32| self.guest_read::<u32>(mp2.wrapping_add(o));
-                let (Some(order), Some(parent), Some(inval), Some(n)) = (rd(RI_ORDER), rd(RI_PARENT), rd(RI_INVALIDATE), rd(RI_COUNT))
-                else { return Some(ApiResult::Normal(0)) };
-                let zorder = rd(RI_ZORDER).unwrap_or(CMA_TOP);
-                let min_cb = self.with_cnr(hwnd, |s, _| s.core_size()).unwrap_or(MINIRECORDCORE_SIZE);
-                let recs = if msg == CM_INSERTRECORD { self.read_chain(mp1, n, RC_NEXT, min_cb) } else { self.read_ptr_array(mp1, n) };
+                // A RECORDINSERT, at the program's width.
+                let Some(ri) = self.read_cnr_words(mp2, RECORDINSERT_WORDS, cnr::RECORDINSERT) else { return Some(ApiResult::Normal(0)) };
+                let rd = |o: u32| ri[(o / 4) as usize];
+                let (order, parent, inval, n) = (rd(RI_ORDER), rd(RI_PARENT), rd(RI_INVALIDATE), rd(RI_COUNT));
+                let zorder = rd(RI_ZORDER);
+                let min_cb = self.cnr_size(self.with_cnr(hwnd, |s, _| s.core_size()).unwrap_or(MINIRECORDCORE_SIZE), cnr::RECORDCORE);
+                let recs = if msg == CM_INSERTRECORD { self.read_chain(mp1, n, self.rc(RC_NEXT), min_cb) } else { self.read_ptr_array(mp1, n) };
                 let Some(recs) = recs.filter(|r| !r.is_empty()) else { return Some(ApiResult::Normal(0)) };
                 // Another container's records may be inserted here too:
                 // shared, the same memory (ADR-0043 addendum 2026-12-11).
@@ -2151,6 +2234,7 @@ impl Loader {
             CM_QUERYCNRINFO => {
                 let Some(words) = self.with_cnr(hwnd, |s, _| s.info.words(s.records.len() as u32, s.fields.len() as u32))
                 else { return Some(ApiResult::Normal(0)) };
+                let words = self.cnr_block(words.to_vec(), cnr::CNRINFO, true);
                 let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
                 let n = (mp2 as usize).min(bytes.len());
                 if mp1 == 0 || self.guest_write_bytes(mp1, &bytes[..n]).is_none() { return Some(ApiResult::Normal(0)); }
@@ -2158,9 +2242,9 @@ impl Loader {
             }
             // mp1 = PCNRINFO, mp2 = CMA_* flags.
             CM_SETCNRINFO => {
-                let Some(raw) = self.guest_read_bytes(mp1, CNRINFO_SIZE as usize).filter(|_| mp1 != 0) else { return Some(ok(false)) };
-                let mut w = [0u32; 23];
-                for (i, c) in raw.as_chunks::<4>().0.iter().enumerate() { w[i] = u32::from_le_bytes(*c); }
+                let Some(raw) = self.read_cnr_words(mp1, CNRINFO_WORDS, cnr::CNRINFO) else { return Some(ok(false)) };
+                let mut w = [0u32; CNRINFO_WORDS];
+                w.copy_from_slice(&raw);
                 self.with_cnr(hwnd, |s, _| { s.info.set_from(&w, mp2); s.top = 0; });
                 if mp2 & CMA_FLWINDOWATTR != 0 { self.cnr_autoposition(hwnd); }
                 self.repaint_control(hwnd);
@@ -2168,10 +2252,11 @@ impl Loader {
             }
             // mp1 = first field info (chained), mp2 = PFIELDINFOINSERT.
             CM_INSERTDETAILFIELDINFO => {
-                let rd = |o: u32| self.guest_read::<u32>(mp2.wrapping_add(o));
-                let (Some(order), Some(inval), Some(n)) = (rd(FII_ORDER), rd(FII_INVALIDATE), rd(FII_COUNT))
-                else { return Some(ApiResult::Normal(0)) };
-                let Some(fis) = self.read_chain(mp1, n, FI_NEXT, FIELDINFO_SIZE) else { return Some(ApiResult::Normal(0)) };
+                let Some(fii) = self.read_cnr_words(mp2, FIELDINFOINSERT_WORDS, cnr::FIELDINFOINSERT) else { return Some(ApiResult::Normal(0)) };
+                let rd = |o: u32| fii[(o / 4) as usize];
+                let (order, inval, n) = (rd(FII_ORDER), rd(FII_INVALIDATE), rd(FII_COUNT));
+                let min_cb = self.cnr_size(FIELDINFO_SIZE, cnr::FIELDINFO);
+                let Some(fis) = self.read_chain(mp1, n, self.fio(FI_NEXT), min_cb) else { return Some(ApiResult::Normal(0)) };
                 match self.with_cnr(hwnd, |s, _| s.insert_fields(&fis, order)) {
                     Some(Ok(count)) => {
                         if inval != 0 { self.repaint_control(hwnd); }
@@ -2295,27 +2380,35 @@ impl Loader {
             // mp1 = comparison function, mp2 = pStorage.
             CM_SORTRECORD => {
                 if mp1 == 0 { return Some(ok(false)); }
+                if !self.storage_passable(mp2) { fail(PMERR_INVALID_PARAMETERS); return Some(ok(false)); }
                 self.cnr_start_sort(hwnd, mp1, mp2, None, 1, false)
             }
             // mp1 = PCNREDITDATA (pRecord, pFieldInfo, id), mp2 = 0.
             CM_OPENEDIT => {
-                let rd = |o: u32| self.guest_read::<u32>(mp1.wrapping_add(o)).unwrap_or(0);
-                if mp1 == 0 { fail(PMERR_INVALID_PARAMETERS); return Some(ok(false)); }
+                let Some(ced) = self.read_cnr_words(mp1, CNREDITDATA_WORDS, cnr::CNREDITDATA) else {
+                    fail(PMERR_INVALID_PARAMETERS);
+                    return Some(ok(false));
+                };
+                let rd = |o: u32| ced[(o / 4) as usize];
                 let opened = self.cnr_open_edit(hwnd, style, rd(CED_RECORD), rd(CED_FIELD), rd(CED_ID));
                 if !opened { fail(PMERR_INVALID_PARAMETERS); }
                 ok(opened)
             }
             CM_CLOSEEDIT => ok(self.cnr_close_edit(hwnd, true)),
             // mp1 = filter function (NULL: show every record), mp2 = pStorage.
-            CM_FILTER => self.cnr_start_filter(hwnd, mp1, mp2),
+            CM_FILTER => {
+                if !self.storage_passable(mp2) { fail(PMERR_INVALID_PARAMETERS); return Some(ok(false)); }
+                self.cnr_start_filter(hwnd, mp1, mp2)
+            }
             // mp1 = record (NULL: every record).
             CM_EXPANDTREE | CM_COLLAPSETREE => ok(self.cnr_expand(hwnd, mp1, msg == CM_EXPANDTREE)),
             // mp1 = PSEARCHSTRING, mp2 = start after (CMA_FIRST = from the start).
             CM_SEARCHSTRING => self.cnr_search(hwnd, mini, mp1, mp2).map_or(minus1, ApiResult::Normal),
             // mp1 = PRECTL out, mp2 = PQUERYRECORDRECT.
             CM_QUERYRECORDRECT => {
-                let rec = self.guest_read::<u32>(mp2.wrapping_add(QRR_RECORD)).unwrap_or(0);
-                let extent = self.guest_read::<u32>(mp2.wrapping_add(QRR_EXTENT)).unwrap_or(0);
+                let qrr = self.read_cnr_words(mp2, QUERYRECORDRECT_WORDS, cnr::QUERYRECORDRECT).unwrap_or_default();
+                let rd = |o: u32| qrr.get((o / 4) as usize).copied().unwrap_or(0);
+                let (rec, extent) = (rd(QRR_RECORD), rd(QRR_EXTENT));
                 let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
                 let Some((x, y, w, h)) = self.record_rect(hwnd, &snap, rec, extent) else { return Some(ok(false)) };
                 ok(self.write_rectl(mp1, super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
@@ -2408,8 +2501,9 @@ impl Loader {
     /// first with `CMA_FIRST`) whose text in the asked view starts with
     /// (`fsPrefix`) or contains the string; `Some(0)` for none.
     fn cnr_search(&self, hwnd: u32, mini: bool, pss: u32, after: u32) -> Option<u32> {
-        let rd = |o: u32| self.guest_read::<u32>(pss.wrapping_add(o));
-        let (psz, prefix, case, usview) = (rd(SS_PSZ)?, rd(SS_PREFIX)?, rd(SS_CASE)?, rd(SS_VIEW)?);
+        let ss = self.read_cnr_words(pss, SEARCHSTRING_WORDS, cnr::SEARCHSTRING)?;
+        let rd = |o: u32| ss[(o / 4) as usize];
+        let (psz, prefix, case, usview) = (rd(SS_PSZ), rd(SS_PREFIX), rd(SS_CASE), rd(SS_VIEW));
         let needle = self.cnr_text(hwnd, psz);
         let rows: Vec<u32> = self.snapshot(hwnd)?.rows.iter().map(|&(r, _)| r).collect();
         let start = if after == CMA_FIRST { 0 } else { rows.iter().position(|&r| r == after)? + 1 };
@@ -2460,10 +2554,10 @@ impl Loader {
         let id = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.id);
         match snap.view() {
             View::Detail => {
-                let fl = self.guest_read::<u32>(fi.wrapping_add(FI_FLDATA))?;
+                let fl = self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_FLDATA)))?;
                 if !snap.fields.iter().any(|&(f, _)| f == fi) || fl & CFA_STRING == 0 || fl & CFA_FIREADONLY != 0 { return None; }
-                let off = self.guest_read::<u32>(fi.wrapping_add(FI_OFFSTRUCT))?;
-                if off.checked_add(4).is_none_or(|end| end > snap.rows[i].1) { return None; }
+                let off = self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_OFFSTRUCT)))?;
+                if off.checked_add(self.ptr_bytes()).is_none_or(|end| end > snap.rows[i].1) { return None; }
                 let col = snap.columns().into_iter().find(|c| c.fi == fi)?;
                 let (_, placed) = self.placements(hwnd, &snap, font);
                 let &(_, row) = placed.iter().find(|&&(k, _)| k == i)?;
@@ -2472,7 +2566,7 @@ impl Loader {
             }
             view => {
                 if fi != 0 { return None; }
-                let ppsz = rec.wrapping_add(text_offset(view, snap.mini));
+                let ppsz = rec.wrapping_add(self.rc(text_offset(view, snap.mini)));
                 let rect = if view == View::Icon {
                     self.icon_items(&snap, font).into_iter().find(|&(k, _, _)| k == i).map(|(_, _, t)| t)?
                 } else {
@@ -2507,7 +2601,8 @@ impl Loader {
                 if cell == 0 { return None; }
                 self.with_cnr(hwnd, |c, _| c.title_cell = cell);
             }
-            self.guest_write::<u32>(cell, snap.info.title)?;
+            // The container's own cell (8 bytes: a pointer at either width).
+            self.write_gptr(cell, snap.info.title);
             return Some((cell, CID_CNRTITLEWND, rect));
         }
         if id != CID_LEFTCOLTITLEWND && id != CID_RIGHTCOLTITLEWND { return None; }
@@ -2515,7 +2610,7 @@ impl Loader {
         let col = snap.columns().into_iter().find(|c| c.fi == fi)?;
         if (col.fl_title | col.fl_data) & CFA_FITITLEREADONLY != 0 || col.fl_title & CFA_BITMAPORICON != 0 { return None; }
         let id = if col.pane == 1 { CID_RIGHTCOLTITLEWND } else { CID_LEFTCOLTITLEWND };
-        Some((fi.wrapping_add(FI_TITLE), id, (col.x, hd.1, col.w, hd.3)))
+        Some((fi.wrapping_add(self.fio(FI_TITLE)), id, (col.x, hd.1, col.w, hd.3)))
     }
 
     /// Start a direct edit of record `rec` (`fi`: the details-view column):
@@ -2525,7 +2620,7 @@ impl Loader {
     fn cnr_open_edit(&self, hwnd: u32, style: u32, rec: u32, fi: u32, want_id: u32) -> bool {
         self.cnr_close_edit(hwnd, true);
         let Some((ppsz, id, (x, y, w, h))) = self.edit_target(hwnd, style, rec, fi, want_id) else { return false };
-        let ptr = self.guest_read::<u32>(ppsz).unwrap_or(0);
+        let ptr = self.read_gptr(ppsz).unwrap_or(0);
         let text = self.cnr_text(hwnd, ptr);
         let mle = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -2606,7 +2701,7 @@ impl Loader {
         let text = self.with_cnr(hwnd, |c, _| c.edit_text.take()).flatten();
         let (ppsz, cb) = (block[4], block[5]);
         if result != 0 && let Some(mut bytes) = text {
-            let ptr = self.guest_read::<u32>(ppsz).unwrap_or(0);
+            let ptr = self.read_gptr(ppsz).unwrap_or(0);
             bytes.truncate(cb.saturating_sub(1) as usize);
             bytes.push(0);
             // The owner's string, at the end of the chain: no error to give.
@@ -2746,7 +2841,7 @@ impl Loader {
     /// Reference names repositioning only by its absence without it).
     fn cnr_set_grid(&self, hwnd: u32, gi: u32, repaint: bool) -> bool {
         let rd16 = |o: u32| self.guest_read::<i16>(gi.wrapping_add(o)).map(i32::from);
-        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.guest_read::<u32>(gi.wrapping_add(GI_PGRID)))
+        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.read_gptr(gi.wrapping_add(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))))
         else { return false };
         if pgrid != 0 {
             // One GRIDSQUARE for each square of the grid: their marks.
@@ -2788,7 +2883,7 @@ impl Loader {
             .and(self.guest_write::<u32>(gi.wrapping_add(GI_SQUARES), count)).is_none() {
             return false;
         }
-        let Some(pgrid) = self.guest_read::<u32>(gi.wrapping_add(GI_PGRID)) else { return false };
+        let Some(pgrid) = self.read_gptr(gi.wrapping_add(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
         if pgrid == 0 { return true; }
         let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
         (1..=(count as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
@@ -3403,14 +3498,14 @@ impl Loader {
             });
         }
         let (fields, bitmap) = picture_fields(snap.info.window_attr, snap.mini);
-        let h = fields.iter().map(|&o| self.guest_read::<u32>(rec.wrapping_add(o)).unwrap_or(0)).find(|&h| h != 0);
+        let h = fields.iter().map(|&o| self.guest_read::<u32>(rec.wrapping_add(self.rc(o))).unwrap_or(0)).find(|&h| h != 0);
         if let Some(h) = h { self.paint_picture(p, h, bitmap, rect); }
     }
 
     /// The handle a `CFA_BITMAPORICON` field info `fi` finds in record
     /// `rec` of `size` bytes (none outside the record, or 0).
     fn field_handle(&self, rec: u32, size: u32, fi: u32) -> Option<u32> {
-        let off = self.guest_read::<u32>(fi.wrapping_add(FI_OFFSTRUCT))?;
+        let off = self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_OFFSTRUCT)))?;
         if off.checked_add(4).is_none_or(|end| end > size) { return None; }
         self.guest_read::<u32>(rec.wrapping_add(off)).filter(|&h| h != 0)
     }
@@ -3541,7 +3636,7 @@ impl Loader {
                 let (cl, cr) = (x + c.x, x + c.x + c.w - 1);
                 let Some((vl, vr)) = in_pane(c, cl, cr + 1) else { continue };
                 let title = if c.fl_title & CFA_BITMAPORICON == 0 {
-                    self.cnr_text(hwnd, self.guest_read::<u32>(c.fi.wrapping_add(FI_TITLE)).unwrap_or(0))
+                    self.cnr_text(hwnd, self.read_gptr(c.fi.wrapping_add(self.fio(FI_TITLE))).unwrap_or(0))
                 } else { String::new() };
                 let cp = p.clone_clipped((vl, b, (vr.min(cr) - vl + 1).max(0), hd.3));
                 cp.text(aligned(cl, cr, crate::gui::font::text_width(&title, font), c.fl_title), b + 1 + ROW_PAD, &title, fg);
@@ -4382,6 +4477,82 @@ mod tests {
                 _ => None,
             }).collect()
         }
+    }
+
+    /// Round seven W3: a WE program's records, field infos and the
+    /// structures it passes are read at its width (8-byte pointers in
+    /// place), and the notifications it gets are laid out so.
+    #[test]
+    fn a_we_programs_container_structures_are_at_its_width() {
+        use crate::loader::pm_owner::OwnerSetup;
+        let f = fixture(0);
+        f.loader.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let wr64 = |a: u32, v: u64| f.loader.guest_write::<u64>(a, v).unwrap();
+        let rd64 = |a: u32| f.loader.guest_read::<u64>(a).unwrap();
+        // CM_ALLOCRECORD: sizeof(RECORDCORE) 80, chained by 8-byte links.
+        let first = f.send(CM_ALLOCRECORD, 8, 3);
+        assert_eq!(f.rd(first), 80, "cb");
+        let second = rd64(first + 16) as u32;
+        assert_eq!(second - first, 88, "the core and the application's 8 bytes");
+        let third = rd64(second + 16) as u32;
+        assert_eq!(rd64(third + 16), 0);
+        // Texts at pszText (offset 56).
+        for (i, (r, t)) in [(first, "alpha"), (second, "beta"), (third, "gamma")].into_iter().enumerate() {
+            let at = BUF + 0x800 + 0x40 * i as u32;
+            f.loader.guest_write_bytes(at, format!("{t}\0").as_bytes()).unwrap();
+            wr64(r + 56, u64::from(at));
+        }
+        // A RECORDINSERT of 32 bytes.
+        f.wr(BUF, 32);
+        wr64(BUF + 4, u64::from(CMA_END));
+        wr64(BUF + 12, 0);
+        for (o, v) in [(20, 1), (24, CMA_TOP), (28, 3)] { f.wr(BUF + o, v); }
+        assert_eq!(f.send(CM_INSERTRECORD, first, BUF), 3);
+        assert_eq!(f.send(CM_QUERYRECORD, 0, (CMA_ITEMORDER << 16) | CMA_FIRST), first);
+        // CNRINFO of 108 bytes: flWindowAttr at 36.
+        for i in 0..27 { f.wr(BUF + 0x600 + 4 * i, 0); }
+        f.wr(BUF + 0x600 + 36, CV_TEXT);
+        assert_eq!(f.send(CM_SETCNRINFO, BUF + 0x600, CMA_FLWINDOWATTR), 1);
+        assert_eq!(f.send(CM_QUERYCNRINFO, BUF + 0x400, 200), 108);
+        assert_eq!((f.rd(BUF + 0x400), f.rd(BUF + 0x400 + 36), f.rd(BUF + 0x400 + 52)), (108, CV_TEXT, 3), "cb, flWindowAttr, cRecords");
+        // A SEARCHSTRING of 24 bytes finds the text through the 8-byte pszText.
+        f.loader.guest_write_bytes(BUF + 0x700, b"gam\0").unwrap();
+        f.wr(BUF + 0x780, 24);
+        wr64(BUF + 0x784, u64::from(BUF + 0x700));
+        for (o, v) in [(12, 1), (16, 0), (20, CV_TEXT)] { f.wr(BUF + 0x780 + o, v); }
+        assert_eq!(f.send(CM_SEARCHSTRING, BUF + 0x780, CMA_FIRST), third);
+        // FIELDINFOs of 44 bytes, inserted with a FIELDINFOINSERT of 20.
+        let fi = f.send(CM_ALLOCDETAILFIELDINFO, 2, 0);
+        assert_eq!(f.rd(fi), 44);
+        let fi2 = rd64(fi + 32) as u32;
+        assert_eq!(fi2 - fi, 44);
+        f.wr(BUF + 0x200, 20);
+        wr64(BUF + 0x204, u64::from(CMA_END));
+        f.wr(BUF + 0x20C, 1);
+        f.wr(BUF + 0x210, 2);
+        assert_eq!(f.send(CM_INSERTDETAILFIELDINFO, fi, BUF + 0x200), 2);
+        // A record array of 8-byte pointers (CM_FREERECORD refuses inserted ones).
+        wr64(BUF + 0x300, u64::from(second));
+        assert_eq!(f.send(CM_FREERECORD, BUF + 0x300, 1), 0, "inserted: refused, so the array was read");
+        // CN_EMPHASIS: NOTIFYRECORDEMPHASIS' pRecord 8 bytes at 4.
+        f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let client = wm.get_window(f.cnr).unwrap().owner;
+            wm.get_window_mut(client).unwrap().pfn_wp = 0x7000;
+        }
+        assert_eq!(f.send(CM_SETRECORDEMPHASIS, second, (1 << 16) | CRA_SELECTED), 1);
+        let call = f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
+            .find(|c| matches!(c.kind, OwnerCallKind::ContainerNotify { code, .. } if u32::from(code) == CN_EMPHASIS)).cloned().unwrap();
+        let OwnerSetup::Call { block, .. } = f.loader.owner_call_setup(&call) else { panic!("a call") };
+        assert_eq!(block, vec![f.cnr, second, 0, CRA_SELECTED]);
+        // CNREDITDATA of 40 bytes.
+        let edit = OwnerCall { control: f.cnr, kind: OwnerCallKind::ContainerEdit {
+            code: CN_BEGINEDIT as u16, block: [CNREDITDATA_SIZE, f.cnr, first, 0, first + 56, 0, 7] } };
+        let OwnerSetup::Call { block, .. } = f.loader.owner_call_setup(&edit) else { panic!("a call") };
+        assert_eq!(block, vec![40, f.cnr, first, 0, 0, 0, first + 56, 0, 0, 7]);
+        // A pStorage that cannot be passed back is refused (none here: below 4 GB).
+        assert!(f.loader.storage_passable(BUF));
     }
 
     #[test]
