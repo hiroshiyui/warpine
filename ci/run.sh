@@ -4,7 +4,7 @@
 # workstation as on the CI runner:
 #
 #   ci/run.sh watcom gcc clang    # (default: every entry of ci.yml, in turn)
-#   FUZZ_SECONDS=600 ci/run.sh fuzz   # the weekly long fuzz runs
+#   FUZZ_SECONDS=600 ci/run.sh fuzz   # the weekly long fuzz runs (FUZZ_SHARD=K/N: a share)
 #
 # Builds the image if needed (vendor/setup_ci_image.sh; with
 # CI_IMAGE_PULL=1 pulls the published one first), then runs
@@ -34,5 +34,7 @@ for mode in "$@"; do
         ${GITHUB_ACTIONS:+-e GITHUB_ACTIONS="$GITHUB_ACTIONS"} \
         ${CI_CARGO_HOME:+-e CARGO_HOME="$CI_CARGO_HOME"} \
         ${FUZZ_SECONDS:+-e FUZZ_SECONDS="$FUZZ_SECONDS"} \
+        ${FUZZ_SHARD:+-e FUZZ_SHARD="$FUZZ_SHARD"} \
+        ${FUZZ_BUDGET_MINUTES:+-e FUZZ_BUDGET_MINUTES="$FUZZ_BUDGET_MINUTES"} \
         -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" ci/matrix.sh "$mode"
 done

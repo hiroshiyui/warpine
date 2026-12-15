@@ -127,12 +127,31 @@ case "$MODE" in
     fuzz)
         # The weekly long runs (.github/workflows/fuzz.yml): seeds from
         # Open Watcom's and GCC's samples, then every target for
-        # FUZZ_SECONDS (default ten minutes).
+        # FUZZ_SECONDS (default ten minutes). FUZZ_SHARD=K/N runs the K-th
+        # of N shares only, as each of the workflow's jobs does: 40 targets
+        # of ten minutes outgrew one job's three hours (the 2026-12-14 run
+        # was cancelled at its timeout).
+        seconds=${FUZZ_SECONDS:-600}
+        shard=${FUZZ_SHARD:-1/1}
+        k=${shard%/*} n=${shard#*/}
+        case "$k$n" in ''|*[!0-9]*) echo "ci/matrix.sh: FUZZ_SHARD must be K/N, not $shard" >&2; exit 2 ;; esac
+        mine=()
+        for i in "${!FUZZ_TARGETS[@]}"; do
+            [ $((i % n + 1)) = "$k" ] && mine+=("${FUZZ_TARGETS[$i]}")
+        done
+        # FUZZ_BUDGET_MINUTES (the workflow sets it below its timeout): fail
+        # at once, naming the fix, when this share's fuzzing alone would not
+        # fit, rather than being cancelled hours later.
+        if [ -n "${FUZZ_BUDGET_MINUTES:-}" ] \
+            && [ $(( ${#mine[@]} * seconds )) -gt $(( FUZZ_BUDGET_MINUTES * 60 )) ]; then
+            echo "ci/matrix.sh: shard $shard has ${#mine[@]} targets of $seconds s, past its budget of $FUZZ_BUDGET_MINUTES minutes; add a shard to .github/workflows/fuzz.yml" >&2
+            exit 1
+        fi
         step "seeds: Open Watcom's and GCC's samples"
         ./vendor/setup_watcom.sh
         make -C samples
         OUT_TAG=ci-gcc samples/build_sdk.sh gcc
-        fuzz_all "${FUZZ_SECONDS:-600}" "${FUZZ_TARGETS[@]}"
+        fuzz_all "$seconds" "${mine[@]}"
         ;;
     probe)
         # A quick check of PAE guests on this runner (ADR-0131 addendum,
