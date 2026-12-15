@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_dlgres_test.rc - the program's bitmap ID_PICTURE (8 x 8) and dialog */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_dlgres_test.h"
+
+BITMAP ID_PICTURE "exebmp.bmp"
+/* The same dialog in both modules: an SS_BITMAP control naming bitmap
+ * ID_PICTURE without a size, so it takes its picture's. */
+DLGTEMPLATE ID_DLG LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Pictures", ID_DLG, 20, 20, 120, 50, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        CONTROL "#2", ID_PIC, 10, 10, 0, 0, WC_STATIC, SS_BITMAP | WS_VISIBLE
+    END
+END

@@ -105,6 +105,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `WM_SIZE` posted, and none for an unchanged size;
   - the hide button replacing the minimize button;
   - `SC_HIDE` without a hide button.
+- **Static controls' pictures** (round seven P5): `SS_ICON` / `SS_BITMAP` from the module of the nearest dialog holding the control that was loaded from one (`WinLoadDlg`'s `hmod`), else the executable; PM's lookup is not described.
 - **System and pop-up menus**:
   - item order, mnemonics and accelerator texts (GG24-3732);
   - which items are enabled when;

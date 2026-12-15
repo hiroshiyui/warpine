@@ -8398,6 +8398,15 @@ fn gui_pm_paint_test_matches_golden() {
 /// resource DLL (DosLoadModule + GpiLoadBitmap with its module handle),
 /// logical colour tables, line types and bitmap selection rules — checked
 /// from the guest side.
+/// pm_dlgres_test (round seven P5): the program and DLGRES.DLL hold the
+/// same dialog, whose SS_BITMAP control names bitmap 2 without a size, and
+/// each its own bitmap 2 (8 x 8, 16 x 4): the dialog loaded from the DLL
+/// finds its control at the DLL's bitmap's size, the program's at its own.
+#[test]
+fn gui_pm_dlgres_test_takes_pictures_from_the_dialogs_module() {
+    assert_sample_checks_pass("samples/pm_dlgres_test/pm_dlgres_test.exe", "pm_dlgres_test", 3);
+}
+
 #[test]
 fn gui_pm_bitmap_test_blits_bitmaps() {
     assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 39);

@@ -29,7 +29,8 @@
 //!   control; with `SS_AUTOSIZE`, or when the control has no size, the
 //!   control first takes the picture's size, its top-left corner staying
 //!   (unverified: where PM anchors it, and whether it centres an icon).
-//!   Resources come from the executable even for a dialog loaded from a DLL.
+//!   Resources come from the module the control's dialog was loaded from
+//!   (`WinLoadDlg`'s `hmod`), else the executable (round seven P5).
 
 use super::constants::*;
 use super::managers::EXE_RESOURCE_MODULE;
@@ -239,7 +240,8 @@ impl Loader {
                 }
             }
             kind @ (StaticKind::Icon | StaticKind::SysIcon | StaticKind::Bitmap) => {
-                let picture = resource_id(text).and_then(|id| self.static_picture(kind, id));
+                let module = self.picture_module(hwnd);
+                let picture = resource_id(text).and_then(|id| self.static_picture(kind, module, id));
                 let Some(pic) = picture else {
                     p.fill((x, y, x + cx, y + cy), bg);
                     return;
@@ -324,12 +326,31 @@ impl Loader {
         (x, y + cy - h, w, h)
     }
 
-    /// The picture of an icon / system icon / bitmap static control.
-    fn static_picture(&self, kind: StaticKind, id: u16) -> Option<Picture> {
+    /// The module a static control `hwnd`'s picture comes from: that of
+    /// the nearest dialog holding it that was loaded from a module (a
+    /// DLL's dialog takes its pictures from the DLL), else the executable.
+    /// Unverified: PM's lookup is not described; the dialog's module is
+    /// where its template came from (round seven P5).
+    pub(super) fn picture_module(&self, hwnd: u32) -> u32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let mut at = hwnd;
+        // A parent chain is bounded by the windows there are.
+        for _ in 0..=wm.window_count() {
+            let Some(w) = wm.get_window(at) else { break };
+            if w.resource_module != EXE_RESOURCE_MODULE { return w.resource_module; }
+            if w.parent == 0 || w.parent == at { break; }
+            at = w.parent;
+        }
+        EXE_RESOURCE_MODULE
+    }
+
+    /// The picture of an icon / system icon / bitmap static control, its
+    /// resource `id` from `module`.
+    fn static_picture(&self, kind: StaticKind, module: u32, id: u16) -> Option<Picture> {
         match kind {
             StaticKind::Icon => {
                 let res = self.shared.resource_mgr.lock_or_recover()
-                    .find(EXE_RESOURCE_MODULE, crate::lx::header::RT_POINTER, id)?;
+                    .find(module, crate::lx::header::RT_POINTER, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
                 // With its bitmap array's larger entry (HiDPI step 5).
                 let (img, _) = super::pm_pointer::pointer_from_resource(&bytes)?;
@@ -343,7 +364,7 @@ impl Loader {
             }
             StaticKind::Bitmap => {
                 let res = self.shared.resource_mgr.lock_or_recover()
-                    .find(EXE_RESOURCE_MODULE, crate::lx::header::RT_BITMAP, id)?;
+                    .find(module, crate::lx::header::RT_BITMAP, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
                 let (_, s) = super::pm_bitmap::parse_bitmap_resource(&bytes)?;
                 let (w, h) = (s.width.min(MAX_PICTURE_DIM), s.height.min(MAX_PICTURE_DIM));
@@ -425,6 +446,60 @@ mod tests {
         loader.dispatch_builtin_control(ctl, WM_PAINT, 0, 0);
         let ops = s.lock_or_recover().record.take().unwrap();
         (ops, ctl)
+    }
+
+    /// An OS/2 1.x 1-bit bitmap resource `w` × `h`, all pels 0.
+    fn one_bit_bitmap(w: u16, h: u16) -> Vec<u8> {
+        let row = (w as usize).div_ceil(32) * 4;
+        let off: u32 = 14 + 12 + 6;
+        let mut b = b"BM".to_vec();
+        b.extend_from_slice(&(off + (row * h as usize) as u32).to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&off.to_le_bytes());
+        b.extend_from_slice(&12u32.to_le_bytes());
+        for v in [w, h, 1, 1] { b.extend_from_slice(&v.to_le_bytes()); }
+        b.extend_from_slice(&[0, 0, 0, 0xFF, 0xFF, 0xFF]);
+        b.extend(std::iter::repeat_n(0u8, row * h as usize));
+        b
+    }
+
+    /// Round seven P5: a bitmap static in a dialog loaded from a DLL draws
+    /// the DLL's bitmap of that id, not the executable's; in a dialog of the
+    /// executable, the executable's.
+    #[test]
+    fn a_dialogs_pictures_come_from_its_module() {
+        const DLL: u32 = 0x1000;
+        const AT: u32 = 0x0300_0000;
+        let loader = Loader::new_mock();
+        let (exe, dll) = (one_bit_bitmap(8, 8), one_bit_bitmap(24, 16));
+        loader.guest_write_bytes(AT, &exe).unwrap();
+        loader.guest_write_bytes(AT + 0x1000, &dll).unwrap();
+        {
+            let mut r = loader.shared.resource_mgr.lock_or_recover();
+            r.add(EXE_RESOURCE_MODULE, crate::lx::header::RT_BITMAP, 5, AT, exe.len() as u32);
+            r.add(DLL, crate::lx::header::RT_BITMAP, 5, AT + 0x1000, dll.len() as u32);
+        }
+        let blit = |module: u32| {
+            let (dlg, ctl) = {
+                let mut wm = loader.shared.window_mgr.lock_or_recover();
+                let dlg = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, 0);
+                let w = wm.get_window_mut(dlg).unwrap();
+                (w.cx, w.cy, w.visible, w.resource_module) = (200, 100, true, module);
+                let ctl = wm.create_window("WC_STATIC".into(), dlg, 0);
+                let w = wm.get_window_mut(ctl).unwrap();
+                (w.x, w.y, w.cx, w.cy, w.style, w.text, w.owner, w.visible) =
+                    (10, 10, 50, 30, SS_BITMAP, "#5".into(), dlg, true);
+                (dlg, ctl)
+            };
+            assert_eq!(loader.picture_module(ctl), module);
+            let s = loader.shared.window_mgr.lock_or_recover().frame_surface(dlg).unwrap();
+            s.lock_or_recover().record = Some(Vec::new());
+            loader.dispatch_builtin_control(ctl, WM_PAINT, 0, 0);
+            let ops = s.lock_or_recover().record.take().unwrap();
+            ops.iter().find_map(|o| match o { DrawOp::BlitAlpha { w, h, .. } => Some((*w, *h)), _ => None })
+        };
+        assert_eq!(blit(DLL), Some((24, 16)), "the DLL's bitmap");
+        assert_eq!(blit(EXE_RESOURCE_MODULE), Some((8, 8)), "the executable's");
     }
 
     /// DT_WORDBREAK: a long text in the 50 × 30 control drawn as lines one

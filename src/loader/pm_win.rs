@@ -2539,6 +2539,10 @@ impl super::Loader {
         }
         let (hwnd_dlg, hmq, focus) = self.create_dialog(
             vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
+        // Its statics' pictures come from the same module (round seven P5).
+        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd_dlg) {
+            w.resource_module = hmod;
+        }
         self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params);
         (hwnd_dlg, hmq)
     }

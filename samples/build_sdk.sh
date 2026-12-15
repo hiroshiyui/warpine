@@ -147,6 +147,14 @@ build_special() {
             cc "$out/thread_last_test.o" "$src/thread_exit_test.c" -DLAST_THREAD
             program "$out/thread_last_test.exe" "$out/thread_last_test.o"
             ;;
+        pm_dlgres_test)
+            cc "$out/pm_dlgres_test.o" "$src/pm_dlgres_test.c"
+            rc "$out/pm_dlgres_test.res" "$src/pm_dlgres_test.rc"
+            program "$out/pm_dlgres_test.exe" "$out/pm_dlgres_test.o" "$out/pm_dlgres_test.res"
+            cc "$out/dlgres.o" "$src/dlgres.c"
+            rc "$out/dlgres.res" "$src/dlgres.rc"
+            dll "$out/dlgres.dll" "" "$out/dlgres.o" "$out/dlgres.res"
+            ;;
         pm_bitmap_test)
             cc "$out/pm_bitmap_test.o" "$src/pm_bitmap_test.c"
             rc "$out/pm_bitmap_test.res" "$src/pm_bitmap_test.rc"

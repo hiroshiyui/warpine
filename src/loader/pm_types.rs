@@ -194,6 +194,11 @@ pub struct OS2Window {
     /// `flCreateFlags` from `WinCreateStdWindow` (FCF_* bits).
     /// Zero for non-frame windows (dialogs, controls).
     pub frame_flags: u32,
+    /// The module a dialog was loaded from (`WinLoadDlg` / `WinDlgBox`'s
+    /// `hmod`): its `SS_ICON` / `SS_BITMAP` statics' pictures come from
+    /// there (round seven P5). `EXE_RESOURCE_MODULE` (0) for every other
+    /// window, and for dialogs of the executable.
+    pub resource_module: u32,
     /// A message box's icon as the system pointer it shows (`SPTR_ICON*`),
     /// painted with the dialog face; 0 = none (every other window).
     pub msgbox_icon: u32,
@@ -1246,6 +1251,7 @@ impl WindowManager {
             modal_disabled: Vec::new(),
             destroy_on_dismiss: false,
             frame_flags: 0,
+            resource_module: super::managers::EXE_RESOURCE_MODULE,
             msgbox_icon: 0,
             message_box: false,
             msgbox_hicon: 0,
