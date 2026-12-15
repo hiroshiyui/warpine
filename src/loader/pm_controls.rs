@@ -1248,7 +1248,11 @@ impl Loader {
     /// the text changed.
     pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool) -> bool {
         let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
+        // What another program put on the clipboard has arrived first
+        // (ADR-0108 addendum 2026-12-15).
+        if cmd == ClipboardCmd::Paste { self.clipboard_fetch(); }
         let mut over_limit = 0;
+        let copied_out;
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let paste = wm.clipboard_text.clone();
@@ -1279,16 +1283,15 @@ impl Loader {
                 win.mle.changed(before, false);
             }
             store_selection(win, &buf);
-            if let Some(text) = &copied {
-                wm.clipboard_text = text.clone();
+            if copied.is_some() {
                 // A guest CF_TEXT handle no longer holds the clipboard text.
                 wm.clipboard.insert(CF_TEXT, 0);
-                if let Some(tx) = &wm.gui_tx {
-                    let _ = tx.send(crate::gui::GUIMessage::SetClipboardText(text.clone()));
-                }
             }
+            copied_out = copied;
             changed
         };
+        // Taken by the desktop server outside the window manager's lock.
+        if let Some(text) = copied_out { self.clipboard_put(text); }
         if multiline && over_limit > 0 {
             if by_key {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {

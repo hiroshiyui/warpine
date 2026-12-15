@@ -83,6 +83,7 @@ use super::pm_minmax::{minmax_swp, WinRect, SWP_STRUCT_SIZE};
 use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DM_DROPHELP, DOR_NEVERDROP};
 use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
+use crate::gui::GUIMessage;
 use super::pm_win::bound_window_geometry;
 use super::{ApiResult, Loader};
 use crate::desktop::client::{CallState, CallWaker, Responder};
@@ -837,6 +838,44 @@ impl Loader {
         let Some(report) = report else { return };
         if let Some(WinReply::Value(active)) = link.call(SERVER_ADDRESS, report) {
             self.shared.window_mgr.lock_or_recover().session_active = active;
+        }
+    }
+
+    /// `text` is the clipboard's (`CF_TEXT`), from an API call
+    /// (`WinSetClipbrdData`, a control's Copy or Cut). With a desktop
+    /// server the call waits for it to take the text, so another program
+    /// told of the change by other means reads it (ADR-0108 addendum
+    /// 2026-12-15); without one the GUI thread puts it on the host's
+    /// clipboard. Not under the window manager's lock.
+    pub(super) fn clipboard_put(&self, text: String) {
+        let gui = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.clipboard_text = text.clone();
+            wm.gui_tx.clone()
+        };
+        if let Some(link) = self.shared.desktop_link.get() {
+            // A package's process that is not active is refused, and keeps
+            // the text to itself, as before.
+            link.call(SERVER_ADDRESS, WinCall::ClipboardSet { text: text.clone() });
+        }
+        // The GUI thread remembers it as its own (and, without a server,
+        // puts it on the host's clipboard).
+        if let Some(tx) = gui { let _ = tx.send(GUIMessage::SetClipboardText(text)); }
+    }
+
+    /// Read the session's clipboard text from the desktop server, before a
+    /// call reads the clipboard (`WinOpenClipbrd`, a control's Paste): what
+    /// another program put there has arrived by the time it does. A text
+    /// that changed leaves no guest `CF_TEXT` handle holding it. Nothing
+    /// without a server, or when it refuses (a package's process that is
+    /// not active). Not under the window manager's lock.
+    pub(super) fn clipboard_fetch(&self) {
+        let Some(link) = self.shared.desktop_link.get() else { return };
+        let Some(WinReply::Clipboard(text)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGet) else { return };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if wm.clipboard_text != text {
+            wm.clipboard_text = text;
+            wm.clipboard.insert(CF_TEXT, 0);
         }
     }
 

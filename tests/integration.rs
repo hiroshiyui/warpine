@@ -9664,6 +9664,20 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
     assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 69, "20000 quit\n");
 }
 
+/// pm_xclip_test: the clipboard between programs (ADR-0108 addendum
+/// 2026-12-15). A parent and a child, each with an entry field: one puts
+/// text on the clipboard (WinSetClipbrdData(CF_TEXT), a control's EM_COPY)
+/// and says so in shared memory, and the other's EM_PASTE right after
+/// gives it, as the call that took the text returned only once the desktop
+/// server had it; of two texts set one after the other the second. A
+/// program's own CF_TEXT handle comes back from WinQueryClipbrdData until
+/// the other program's text replaces it. No input: the script only ends a
+/// stuck run.
+#[test]
+fn gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once() {
+    assert_scripted_checks_pass("samples/pm_xclip_test/pm_xclip_test.exe", "pm_xclip_test", 7, "20000 quit\n");
+}
+
 /// pm_xshell_test: the session's shell services (ADR-0056). A parent and a
 /// child with FCF_TASKLIST frames share one switch list (each sees the
 /// other's entries, changes only its own, the child's go when it ends) and

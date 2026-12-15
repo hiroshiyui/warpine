@@ -21,8 +21,10 @@
 /// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195; 24 `Input::Compose`,
 /// an input method's composition, ADR-0197; 25 `SwitchRetitle`; 26
 /// `Input::Wheel`'s horizontal notches, round six; 27 `SystemModal`,
-/// `MB_SYSTEMMODAL` across programs, round six).
-pub const PROTOCOL_VERSION: u32 = 27;
+/// `MB_SYSTEMMODAL` across programs, round six; 28 `ClipboardSet` /
+/// `ClipboardGet`, the clipboard between programs taken and read by API
+/// calls that wait for the server, ADR-0108 addendum 2026-12-15).
+pub const PROTOCOL_VERSION: u32 = 28;
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -239,6 +241,17 @@ pub enum WinCall {
     /// The window's children, top first (at a [`slot_address`]: the
     /// program's windows on the desktop). Answered with `Handles`.
     Children,
+    /// To the server: the caller's text is the session's clipboard now
+    /// (`WinSetClipbrdData(CF_TEXT)`, a control's Copy or Cut; ADR-0108
+    /// addendum 2026-12-15). Made by the API thread, which waits for the
+    /// answer: every program reading the clipboard after the call returns
+    /// reads this text. `Value(1)`, or `Failed` for a package's process
+    /// that is not active.
+    ClipboardSet { text: String },
+    /// To the server: the session's clipboard text (`WinOpenClipbrd`, a
+    /// control's Paste), answered with `Clipboard`; `Failed` for a
+    /// package's process that is not active.
+    ClipboardGet,
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` to the program's windows (at a
     /// [`slot_address`]); `fl` holds the `BMSG_*` flags.
     Broadcast { msg: u32, mp1: u32, mp2: u32, fl: u32 },
@@ -381,6 +394,9 @@ pub enum WinReply {
     Error(u32),
     /// Text, at most [`MAX_STR_TEXT`] bytes.
     Text(String),
+    /// The session's clipboard text, at most [`MAX_TEXT`] bytes
+    /// (`ClipboardGet`).
+    Clipboard(String),
     /// Switch-list entries, at most [`MAX_SWITCHES`].
     Switches(Vec<SwitchEntry>),
 }
@@ -601,6 +617,8 @@ impl Writer {
             WinCall::Send { msg, mp1, mp2 } => { self.u8(tag::CALL_SEND); self.u32(*msg); self.u32(*mp1); self.u32(*mp2); }
             WinCall::SetText { text } => { self.u8(tag::CALL_SETTEXT); self.text(text); }
             WinCall::Children => self.u8(tag::CALL_CHILDREN),
+            WinCall::ClipboardSet { text } => { self.u8(tag::CALL_CLIPBOARD_SET); self.text(text); }
+            WinCall::ClipboardGet => self.u8(tag::CALL_CLIPBOARD_GET),
             WinCall::Broadcast { msg, mp1, mp2, fl } => {
                 self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u32(*mp1); self.u32(*mp2); self.u32(*fl);
             }
@@ -659,6 +677,7 @@ impl Writer {
             WinReply::Windows { pid, hwnds } => { self.u8(tag::REPLY_WINDOWS); self.u32(*pid); self.handles_max(hwnds, MAX_HANDLES); }
             WinReply::Error(code) => { self.u8(tag::REPLY_ERROR); self.u32(*code); }
             WinReply::Text(t) => { self.u8(tag::REPLY_TEXT); self.text_max(t, MAX_STR_TEXT); }
+            WinReply::Clipboard(t) => { self.u8(tag::REPLY_CLIPBOARD); self.text(t); }
             WinReply::Switches(es) => {
                 self.u8(tag::REPLY_SWITCHES);
                 let es = &es[..es.len().min(MAX_SWITCHES)];
@@ -778,6 +797,8 @@ impl<'a> Reader<'a> {
             tag::CALL_SEND => WinCall::Send { msg: self.u32()?, mp1: self.u32()?, mp2: self.u32()? },
             tag::CALL_SETTEXT => WinCall::SetText { text: self.text()? },
             tag::CALL_CHILDREN => WinCall::Children,
+            tag::CALL_CLIPBOARD_SET => WinCall::ClipboardSet { text: self.text()? },
+            tag::CALL_CLIPBOARD_GET => WinCall::ClipboardGet,
             tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u32()?, mp2: self.u32()?,
                                                         fl: self.u32()? },
             tag::CALL_CLIENTS => WinCall::Clients,
@@ -835,6 +856,7 @@ impl<'a> Reader<'a> {
             tag::REPLY_WINDOWS => WinReply::Windows { pid: self.u32()?, hwnds: self.handles_max(MAX_HANDLES)? },
             tag::REPLY_ERROR => WinReply::Error(self.u32()?),
             tag::REPLY_TEXT => WinReply::Text(self.text_max(MAX_STR_TEXT)?),
+            tag::REPLY_CLIPBOARD => WinReply::Clipboard(self.text()?),
             tag::REPLY_SWITCHES => {
                 let n = self.count(MAX_SWITCHES)?;
                 WinReply::Switches((0..n).map(|_| self.switch_entry()).collect::<Result<_, _>>()?)
@@ -940,6 +962,8 @@ mod tag {
     pub const CALL_STR_DELETE: u8 = 44;
     pub const CALL_STR_NAME: u8 = 45;
     pub const CALL_HOST_NOTIFY: u8 = 46;
+    pub const CALL_CLIPBOARD_SET: u8 = 47;
+    pub const CALL_CLIPBOARD_GET: u8 = 48;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -949,6 +973,7 @@ mod tag {
     pub const REPLY_ERROR: u8 = 5;
     pub const REPLY_TEXT: u8 = 6;
     pub const REPLY_SWITCHES: u8 = 7;
+    pub const REPLY_CLIPBOARD: u8 = 8;
 
     pub const IN_MOTION: u8 = 1;
     pub const IN_BUTTON: u8 = 2;
@@ -1301,6 +1326,9 @@ mod tests {
             ClientMsg::Answer { id: 12, reply: WinReply::Windows { pid: 7, hwnds: vec![0x20_1001] } },
             ClientMsg::Answer { id: 13, reply: WinReply::Error(0x1202) },
             ClientMsg::Answer { id: 14, reply: WinReply::Text("Grüße".into()) },
+            ClientMsg::Answer { id: 15, reply: WinReply::Clipboard("Grüße\r\n日本".into()) },
+            ClientMsg::Call { id: 16, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSet { text: "Größe".into() } },
+            ClientMsg::Call { id: 17, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGet },
             ClientMsg::Answer { id: 15, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },
         ]
     }
@@ -1462,6 +1490,22 @@ mod tests {
         let i = WindowInfo { class: "c".repeat(MAX_NAME), text: "t".repeat(MAX_TEXT), ..info() };
         assert!(ClientMsg::Answer { id: 1, reply: WinReply::Info(Box::new(i.clone())) }.encode().len() <= MAX_MESSAGE);
         assert!(ServerMsg::Answered { id: 1, reply: WinReply::Info(Box::new(i)) }.encode().len() <= MAX_MESSAGE);
+    }
+
+    /// ADR-0108 addendum 2026-12-15: the clipboard's reply holds a whole
+    /// clipboard text, past `MAX_STR_TEXT`, cut at `MAX_TEXT` on a
+    /// character boundary, and fits a message.
+    #[test]
+    fn the_clipboard_reply_holds_a_whole_clipboard_text() {
+        let long = "é".repeat(MAX_STR_TEXT);
+        let msg = ClientMsg::Answer { id: 1, reply: WinReply::Clipboard(long.clone()) };
+        assert_eq!(ClientMsg::decode(&msg.encode()).unwrap(), msg);
+        let over = ServerMsg::Answered { id: 2, reply: WinReply::Clipboard("日".repeat(MAX_TEXT)) };
+        assert!(over.encode().len() <= MAX_MESSAGE);
+        let ServerMsg::Answered { reply: WinReply::Clipboard(back), .. } = ServerMsg::decode(&over.encode()).unwrap() else {
+            panic!("an answer")
+        };
+        assert!(back.len() <= MAX_TEXT && back.len() > MAX_TEXT - 3 && back.chars().all(|c| c == '日'));
     }
 
     #[test]

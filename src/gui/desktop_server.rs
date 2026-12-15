@@ -821,13 +821,7 @@ impl Server {
             }
             // A confined client sets it only while it is active.
             ClientMsg::Clipboard(_) if self.is_confined(slot) && !self.is_active(slot) => {}
-            ClientMsg::Clipboard(text) => {
-                if let Err(e) = self.video.clipboard().set_clipboard_text(&text) {
-                    warn!("[desktop] cannot set the host clipboard: {e}");
-                }
-                self.clipboard = text;
-                self.send_clipboard(Some(slot));
-            }
+            ClientMsg::Clipboard(text) => self.take_clipboard(slot, text),
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
             ClientMsg::SysColors { options, pairs } => {
@@ -908,6 +902,21 @@ impl Server {
                     }
                     WinCall::Clients | WinCall::Stacking =>
                         server_answer(&call, self.clients.keys().copied(), self.model.stacking()),
+                    // The clipboard between programs, taken and read by
+                    // the callers' API calls (ADR-0108 addendum 2026-12-15);
+                    // a confined client only while it is active, as below.
+                    WinCall::ClipboardSet { .. } | WinCall::ClipboardGet
+                        if self.is_confined(slot) && !self.is_active(slot) => WinReply::Failed,
+                    WinCall::ClipboardSet { text } => {
+                        self.take_clipboard(slot, text);
+                        WinReply::Value(1)
+                    }
+                    // The host's text, should it have changed since its
+                    // last event.
+                    WinCall::ClipboardGet => {
+                        self.sync_clipboard();
+                        WinReply::Clipboard(self.clipboard.clone())
+                    }
                     // PM coordinates (bottom-left origin) to the desktop's.
                     WinCall::FrameAt { x, y } => {
                         let h = self.comp.size().1 as i32;
@@ -1015,6 +1024,16 @@ impl Server {
 
     fn may_take_pointer(&self, slot: u32) -> bool {
         self.model.may_take_pointer(slot)
+    }
+
+    /// Client `slot`'s text is the session's clipboard: on the host's, and
+    /// sent to the other clients.
+    fn take_clipboard(&mut self, slot: u32, text: String) {
+        if let Err(e) = self.video.clipboard().set_clipboard_text(&text) {
+            warn!("[desktop] cannot set the host clipboard: {e}");
+        }
+        self.clipboard = text;
+        self.send_clipboard(Some(slot));
     }
 
     /// Send the session's clipboard to every client but `except`, and to a

@@ -133,7 +133,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Text-mode programs keep their own window.
   - [ ] Composited on the CPU (presented with vsync on a real display).
   - [ ] Pointers over 128 × 128 show as the arrow.
-  - [ ] The clipboard between programs is asynchronous (the race ADR-0108 fixed for activation).
+  - [ ] `WinQueryClipbrdData(CF_TEXT)` gives no handle for another program's or the host's text (0): it needs the text in memory the reader holds, given as OS/2 gives a `CFI_POINTER` object (ADR-0108 addendum 2026-12-15).
 
 **Graphics**
 - [ ] **GPI**

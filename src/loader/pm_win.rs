@@ -1172,7 +1172,9 @@ impl super::Loader {
                                             read_stack(16) as i32, read_stack(20))
             }
             793 => {
-                // WinOpenClipbrd(HAB hab)
+                // WinOpenClipbrd(HAB hab): what another program put on the
+                // clipboard is read first (ADR-0108 addendum 2026-12-15).
+                self.clipboard_fetch();
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.clipboard_open = true;
                 wm.clipboard_opener = vcpu_id;
@@ -1417,16 +1419,13 @@ impl super::Loader {
                     wm.clipboard_info.insert(fmt, flags);
                     wm.clipboard_changed = true;
                 }
-                // For CF_TEXT, also bridge the text to the host system clipboard.
+                // CF_TEXT is the session's clipboard text too, taken by the
+                // desktop server before the call returns (pm_remote.rs).
                 if fmt == CF_TEXT && data != 0 {
                     let text = self.read_guest_string_cp(data, self.thread_codepage(vcpu_id));
                     debug!("  [VCPU {}] WinSetClipbrdData CF_TEXT: {:?}", vcpu_id, text);
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
-                    wm.clipboard_text = text.clone();
-                    if let Some(ref sender) = wm.gui_tx {
-                        let _ = sender.send(GUIMessage::SetClipboardText(text));
-                    }
-                    wm.clipboard.insert(fmt, data);
+                    self.clipboard_put(text);
+                    self.shared.window_mgr.lock_or_recover().clipboard.insert(fmt, data);
                 } else {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.clipboard.insert(fmt, data);

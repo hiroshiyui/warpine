@@ -70,3 +70,23 @@ Otherwise the server answers with `Deactivate` carrying the session's active fra
 **Warpine's choices (unverified):** the rule itself, the 5-s start-up grant and its loss to input elsewhere, a forwarded activation good once.
 
 **Tests:** `desktop::model` `a_confined_client_takes_activation_only_from_the_user_or_when_asked`, `a_confined_client_may_activate_its_first_window_as_it_starts`, `a_confined_clients_overlay_and_capture_last_while_it_may_take_the_pointer`; `desktop_server.rs` `activating_calls_are_told_apart`.
+
+## Addendum (2026-12-15): the clipboard between programs, taken before the call returns (round seven P7)
+
+**Context.** The Consequences above found the clipboard racing in the same way: a program's text reached the server through its GUI thread (`ClientMsg::Clipboard`), and the others through the server's broadcast (`ServerMsg::Clipboard`), read by their GUI threads. A program told of the change by other means (shared memory, a message) could read the old text. A second race followed from the first: a GUI thread's late send of an older text could undo another program's newer one.
+
+**Decision** (protocol version 28):
+1. **Taking:** an API call that puts text on the clipboard (`WinSetClipbrdData(CF_TEXT)`, an entry field's or MLE's Copy or Cut) makes a `ClipboardSet { text }` call to the server and waits for the answer (`Loader::clipboard_put`, `pm_remote.rs`). The server takes the text as it took `ClientMsg::Clipboard`: onto the host's clipboard, and sent to the other clients. The GUI thread then only remembers it and does not send it again.
+2. **Reading:** a call that reads the clipboard (`WinOpenClipbrd`, a control's Paste) first asks the server for the session's text (`ClipboardGet`, answered with `WinReply::Clipboard`, up to `MAX_TEXT`; `clipboard_fetch`). The server reads the host's clipboard before answering, should it have changed since its last event. A text that changed leaves no guest `CF_TEXT` handle holding it.
+3. **A package's process** gets `Failed` for both while it is not active, as for `ClientMsg::Clipboard` (ADR-0165 addendum). It keeps the text to itself, as before.
+4. Both calls are made outside the window manager's lock.
+
+**Warpine's choices (unverified):**
+- One round trip to the server per clipboard call.
+- The host's clipboard read again at every `ClipboardGet`.
+- The GUI thread's own copies (the VIO window's Copy and Copy All, user actions) still go by `ClientMsg::Clipboard`, and its Paste reads the broadcast's text.
+
+**Consequences.**
+- `samples/pm_xclip_test`, with its test `gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once`: two programs, each reading the other's text right after the call that put it there, and the second of two texts set one after the other. Unloaded runs passed before this change too: the race needs load. The test pins what the protocol now guarantees.
+- `proto.rs`: the new calls and reply round-trip, and the reply holds a whole clipboard text (`the_clipboard_reply_holds_a_whole_clipboard_text`).
+- **Found, not fixed:** `WinQueryClipbrdData(CF_TEXT)` gives no handle for another program's text, or for the host's (0, as before): it would have to be placed in memory the reading program holds. Recorded in `doc/TODOs.md`.

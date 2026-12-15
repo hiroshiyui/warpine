@@ -11,7 +11,9 @@ use std::time::Duration;
 /// Drawing does not go through this channel: API threads draw straight into
 /// the frame's shared surface (`gui::surface`) and mark the frame dirty.
 pub enum GUIMessage {
-    /// Copy `text` to the host system clipboard.
+    /// An API call put `text` on the clipboard: the GUI thread copies it
+    /// to the host's clipboard, or, with a desktop server, which the call
+    /// gave it to, only remembers it.
     SetClipboardText(String),
     /// `WinSetSysColors` changed the system colours (ADR-0154): `options`
     /// and each changed `(SYSCLR_* index, RGB)`, for the desktop server, or

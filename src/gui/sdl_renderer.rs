@@ -3343,8 +3343,14 @@ impl PmRenderer for SdlRenderer {
                     self.overlay_changed = true;
                 }
             }
+            // An API call's text: with a desktop server already taken by it
+            // (`ClipboardSet`, pm_remote.rs), so only remembered, as sending
+            // it again could undo a newer text of another program's.
             GUIMessage::SetClipboardText(text) => {
-                let _ = self.set_host_clipboard(shared, &text);
+                match &mut self.host {
+                    Host::Remote(r) => r.clipboard = text.clone(),
+                    Host::Local(_) => { let _ = self.set_host_clipboard(shared, &text); }
+                }
                 self.cached_clipboard = text;
             }
             GUIMessage::SysColors { options, pairs } => match &self.host {
