@@ -3413,8 +3413,10 @@ fn test_we_hello_from_gcc_and_clang() {
 /// the program), DosLoadModule / DosQueryProcAddr (by name and ordinal) /
 /// DosFreeModule of a WE DLL whose own _DLL_InitTerm gets its handle in
 /// RDI and prints at termination, SOMLoadModule calling a WE class
-/// library's SOMInitModule, and a 32-bit DLL refused with
-/// ERROR_BAD_EXE_FORMAT; then a 32-bit program refused the WE DLL.
+/// library's SOMInitModule, WinLoadLibrary / WinLoadProcedure /
+/// WinDeleteLibrary of the same DLL (round seven W4), and a 32-bit DLL
+/// refused with ERROR_BAD_EXE_FORMAT; then a 32-bit program refused the
+/// WE DLL.
 #[test]
 fn test_we_dlls_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -3434,11 +3436,14 @@ fn test_we_dlls_from_gcc_and_clang() {
         let exe = dir.path().join("we_dll_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 16, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 21, "{compiler}:\n{out}");
         assert!(out.contains("we_dll_test: done"), "{compiler}:\n{out}");
         // WE_DYN's termination ran in DosFreeModule, with its handle.
         let term = out.find("we_dyn: terminated, its handle as at initialization").unwrap_or(usize::MAX);
         assert!(out.find("ok   DosFreeModule").is_some_and(|i| i > term), "{compiler}:\n{out}");
+        // And again in WinDeleteLibrary (round seven W4).
+        let again = out.rfind("we_dyn: terminated, its handle as at initialization").unwrap_or(0);
+        assert!(again > term && out.find("ok   WinDeleteLibrary").is_some_and(|i| i > again), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
         let lx = dir.path().join("we_dll_lx.exe");
         let (out, code) = run_sample_args(lx.to_str().unwrap(), &[], 15, &[]);
@@ -3873,6 +3878,72 @@ fn gdb_debugs_a_we_program() {
     assert!(program_out.contains("done"), "the program went on to its end:\n{program_out}\n{text}");
 }
 
+/// GDB debugs a WE DLL (round seven W4): lx-link writes a WE DLL's ELF64
+/// companion from -g objects, the stub's library list names it with the
+/// DLL's object addresses, and a breakpoint in the DLL (pending until the
+/// list is read) stops there with its argument and source line; the
+/// program goes on to its end with the DLL's result.
+#[test]
+fn gdb_debugs_a_we_dll() {
+    let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has("gdb") || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gcc = |src: &str, text: &str| {
+        let (c, o) = (dir.path().join(format!("{src}.c")), dir.path().join(format!("{src}.o")));
+        std::fs::write(&c, text).unwrap();
+        let out = Command::new("gcc").args(["-m64", "-g", "-O0", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+            .arg(&c).arg("-o").arg(&o).output().expect("run gcc");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        o
+    };
+    let dll_obj = gcc("wegdll", "unsigned long _DLL_InitTerm(unsigned long hmod, unsigned long flag) {\n    return hmod != 0 && flag <= 1;\n}\n\
+        long dll_mul(long a, long b) {\n    long p = a * b;\n    return p + 1;\n}\n");
+    let exe_obj = gcc("weg", "typedef unsigned int ULONG;\n\
+        ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);\n\
+        void DosExit(ULONG action, ULONG result);\n\
+        long dll_mul(long a, long b);\n\
+        void _start(void) {\n    ULONG w;\n    DosWrite(1, dll_mul(6, 0x100000000L) == 0x600000001L ? \"ok\\n\" : \"no\\n\", 3, &w);\n    DosExit(1, 0);\n}\n");
+    let (dll, exe) = (dir.path().join("wegdll.dll"), dir.path().join("weg.exe"));
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).args(["--we", "--dll", "--export", "dll_mul"]).arg(&dll_obj).arg("-o").arg(&dll)
+        .output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&exe_obj).arg(&dll).arg("-o").arg(&exe).output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let elf = std::fs::read(dir.path().join("wegdll.dbg")).expect("the DLL's ELF64 companion");
+    assert_eq!((&elf[..4], elf[4], u16::from_le_bytes([elf[18], elf[19]])), (&b"\x7fELF"[..], 2, 62), "ELF64, EM_X86_64");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(warpine())
+        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let gdb = Command::new("timeout")
+        .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
+        .args(["-ex", &format!("symbol-file {}", dir.path().join("weg.dbg").display())])
+        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", "sharedlibrary", "-ex", "info sharedlibrary", "-ex", "set breakpoint pending on",
+               "-ex", "break dll_mul", "-ex", "continue", "-ex", "print b", "-ex", "finish", "-ex", "continue"])
+        .output().expect("run gdb");
+    let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() { break; }
+        if std::time::Instant::now() >= deadline { let _ = child.kill(); panic!("warpine did not end after the gdb session:\n{text}"); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut program_out = String::new();
+    use std::io::Read;
+    child.stdout.take().unwrap().read_to_string(&mut program_out).ok();
+    for want in ["wegdll.dbg", "Breakpoint 1, dll_mul (a=6, b=4294967296)", "wegdll.c:5", "$1 = 4294967296",
+                 "Value returned is $2 = 25769803777"] {
+        assert!(text.contains(want), "gdb did not show {want:?}:\n{text}");
+    }
+    assert!(program_out.contains("ok"), "the program went on to its end with the DLL's result:\n{program_out}\n{text}");
+}
+
 /// GDB reads and writes a WE program's memory above 4 GB (ADR-0187): the
 /// stub takes the high-memory window's addresses as calls do. The program
 /// fills an allocation made with `DosAllocMem(OBJ_ANY)`; at a breakpoint
@@ -4251,8 +4322,10 @@ fn test_cxx_from_gcc_and_clang() {
 
 /// C++ for WE programs (ADR-0109 addendum 2026-12-11): samples/cxx_test
 /// built again as a WE program (`make we`: the SDK's C++ runtime as x86-64
-/// code, lx-link --we) by g++ and clang++: the same checks but the DLL's,
-/// exceptions unwinding through the program's unwind object, OS/2
+/// code, lx-link --we) by g++ and clang++: the same checks, the DLL's
+/// through CXXWE.DLL, a WE DLL with its own runtimes whose unwind tables
+/// they register (round seven W4), exceptions unwinding through the
+/// program's unwind object, OS/2
 /// handlers' 64-bit records left when an exception passes them, an access
 /// violation thrown as a C++ exception from a handler; an uncaught one
 /// ends it through std::terminate with exit code 3.
@@ -4276,7 +4349,7 @@ fn test_cxx_we_from_gcc_and_clang() {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 38/38"), "{cxx}:\n{out}");
+        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 47/47"), "{cxx}:\n{out}");
         assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
         assert_eq!(code, 0, "{cxx}:\n{out}");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);

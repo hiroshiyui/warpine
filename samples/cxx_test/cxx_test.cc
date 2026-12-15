@@ -26,9 +26,10 @@
  * writes a message and the process ends with exit code 3.
  *
  * Built as a WE program (cxx_test_we.exe: $(OS2_WE_CXX), lx-link --we;
- * ADR-0109 addendum 2026-12-11) it runs the same checks but the DLL's (WE
- * has no DLLs): the SDK's C++ runtime as x86-64 code, unwinding through
- * the program's unwind object, OS/2 handlers' 64-bit records.
+ * ADR-0109 addendum 2026-12-11) it runs the same checks: the SDK's C++
+ * runtime as x86-64 code, unwinding through the program's unwind object,
+ * OS/2 handlers' 64-bit records, and with cxxwe.dll, the same DLL as a
+ * WE DLL whose unwind tables its runtime registers (round seven W4).
  */
 #define INCL_DOS
 #define INCL_DOSEXCEPTIONS
@@ -42,14 +43,7 @@
 #include <typeinfo>
 #include <stdexcept>
 #include <utility>
-#if !defined(__x86_64__)
 #include "cxxdll.h"
-#else
-/* What cxxdll.h declares that the program itself uses. */
-struct ExeError {
-    int value;
-};
-#endif
 
 static int n_checks, n_passed;
 
@@ -432,7 +426,6 @@ int main(int argc, char **argv)
     DosWaitThread(&tid, DCWW_WAIT);
     check("an exception caught on a second thread", thread_caught == 1);
 
-#if !defined(__x86_64__)
     // ── Exceptions across a DLL (ADR-0107) ──────────────────────────────
     try {
         dll_throw(5);
@@ -471,9 +464,6 @@ int main(int argc, char **argv)
         const char *mine = std::getenv("PATH"), *dlls = dll_getenv("PATH");
         check("getenv in a DLL", mine && dlls && std::strcmp(mine, dlls) == 0);
     }
-#else
-    (void)throw_exe_error;
-#endif
 
     std::printf("cxx_test: built by %s\n",
 #ifdef __clang__

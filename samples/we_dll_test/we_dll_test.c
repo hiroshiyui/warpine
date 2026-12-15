@@ -10,12 +10,17 @@
  *     ordinal, calls through the entry points; its _DLL_InitTerm got its
  *     module handle; an entry point it does not have; DosFreeModule, whose
  *     termination call prints a line of its own;
+ *   - WinLoadLibrary of WE_DYN.DLL again, WinLoadProcedure, a call
+ *     through it, its _DLL_InitTerm's handle as the HLIB, WinDeleteLibrary
+ *     (round seven W4);
  *   - SOMLoadModule of WE_SOM.DLL, a class library: its SOMInitModule
  *     with the version and class name; SOMDeleteModule;
  *   - DosLoadModule of LX32.DLL, a 32-bit DLL: ERROR_BAD_EXE_FORMAT.
  * we_dll_lx.exe, a 32-bit program, checks the other way round. */
 #define INCL_DOS
+#define INCL_WIN
 #include <os2.h>
+#include <os2/pm.h>
 #include <som.h>
 
 ULONG APIENTRY WeDllAdd(ULONG a, ULONG b);
@@ -75,6 +80,17 @@ int main(void)
     PFN none = (PFN)1;
     check("an entry point it does not have", DosQueryProcAddr(h, 0, "WeDynMissing", &none) == ERROR_PROC_NOT_FOUND);
     check("DosFreeModule", DosFreeModule(h) == NO_ERROR);
+
+    /* PMWIN's module calls (round seven W4): the same DLL through
+     * WinLoadLibrary, its procedures through WinLoadProcedure. */
+    HLIB hl = WinLoadLibrary(0, "WE_DYN");
+    check("WinLoadLibrary loads a WE DLL", hl != 0);
+    PFNWP triple = hl ? WinLoadProcedure(0, hl, "WeDynTriple") : 0;
+    check("WinLoadProcedure, and a call through it", triple && ((ONE_ARG)(void (*)(void))triple)(4) == 12);
+    PFNWP mod = hl ? WinLoadProcedure(0, hl, "WeDynModule") : 0;
+    check("its _DLL_InitTerm got the HLIB", mod && ((NO_ARG)(void (*)(void))mod)() == hl);
+    check("WinLoadProcedure of an entry point it does not have", hl && WinLoadProcedure(0, hl, "WeDynMissing") == 0);
+    check("WinDeleteLibrary", hl && WinDeleteLibrary(0, hl));
 
     /* SOM's class library load path: SOMLoadModule finds WE_SOM.DLL and
      * calls its SOMInitModule; SOMDeleteModule frees it. */
