@@ -284,7 +284,7 @@ BOOL  wrp_wps_is_session_desktop( WPObject *obj );
  * the fields it can sort by, at most `max`; its sort field's index among
  * them and "always maintain"; a new sort, applied to its views and saved. */
 #define WRP_WPS_SORT_FIELDS_MAX 16
-ULONG wrp_wps_sort_fields( PSZ *titles, PULONG offsets, ULONG max );
+ULONG wrp_wps_sort_fields( void *folder, PSZ *titles, PULONG offsets, ULONG max );
 void  wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always );
 BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
 /* A folder's include filters (round seven S5): name patterns separated by

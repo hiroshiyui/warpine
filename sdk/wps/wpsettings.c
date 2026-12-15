@@ -1125,7 +1125,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     }
     case WRP_PAGE_SORT: {
         PSZ   titles[WRP_WPS_SORT_FIELDS_MAX];
-        ULONG n = wrp_wps_sort_fields( titles, NULL, WRP_WPS_SORT_FIELDS_MAX ), i;
+        ULONG n = wrp_wps_sort_fields( obj, titles, NULL, WRP_WPS_SORT_FIELDS_MAX ), i;
         BOOL  always;
         y -= LABEL_CY;
         control( page, WC_STATIC, "Sort by:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );

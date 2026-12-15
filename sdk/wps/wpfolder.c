@@ -1011,9 +1011,9 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
  * data (after WRP_WPS_DETAILS_OFFSET), each column's offset there into
  * offsets. Their number, at most max (0: none, or more data than a record
  * holds). */
-static ULONG details_fields( PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
+static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
 {
-    SOMClass       *cls = _WPFileSystem, *chain[MAX_CLASS_DEPTH], *c;
+    SOMClass       *chain[MAX_CLASS_DEPTH], *c;
     ULONG           counts[MAX_CLASS_DEPTH], sizes[MAX_CLASS_DEPTH], total = 0, n, k;
     PCLASSFIELDINFO cf;
     int             depth = 0, i;
@@ -1023,6 +1023,7 @@ static ULONG details_fields( PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
         chain[depth++] = c;
         if( c == _WPObject ) break;
     }
+    if( !depth || chain[depth - 1] != _WPObject ) return( 0 );
     for( i = depth - 1; i >= 0; i-- ) {
         sizes[i] = 0;
         counts[i] = _wpclsQueryDetailsInfo( (M_WPObject *)chain[i], NULL, &sizes[i] );
@@ -1041,6 +1042,11 @@ static ULONG details_fields( PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
         offsets[k] = base + cf->offFieldData;
     }
     return( k );
+}
+
+static ULONG details_fields( PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
+{
+    return( class_fields( _WPFileSystem, head, offsets, max ) );
 }
 
 /* The details view's columns. */
@@ -1067,59 +1073,105 @@ static void details_columns( HWND cnr )
     WinSendMsg( cnr, CM_INSERTDETAILFIELDINFO, MPFROMP( fi ), MPFROMP( &fii ) );
 }
 
-/* ---- Sorting (ADR-0144) ----
- * A folder sorts by one of the details fields that are not pictures (its
- * index among them: DEFAULTSORT=, 0 the title), or by a comparison
- * function wpSetFldrSort gives; its views are sorted as they are filled,
- * and keep the order while "always maintain" (ALWAYSSORT=) is on.
- * TODO(unverified): DEFAULTSORT counting only these fields, one sort for
- * all of a folder's views, the order of equal records (by title). */
-#define FLDR_CLASS          "WPFolder"
-#define FLDR_KEY_SORTFIELD  1
-#define FLDR_KEY_ALWAYSSORT 2
-#define FLDR_KEY_MENUBAR    3
+/* ---- Sorting (ADR-0144; round seven S6) ----
+ * A folder sorts its icon and tree views by one sort and its details view
+ * by another: each a field of the sort class's details that is not a
+ * picture (its index among them: DEFAULTSORT=, 0 the title), or a
+ * comparison function wpSetFldrSort gives. A field compares by its
+ * CLASSFIELDINFO's pfnSort when it has one, else by its type; objects not
+ * of the sort class come after those that are. The views are sorted as
+ * they are filled, and keep the order while "always maintain"
+ * (ALWAYSSORT=) is on.
+ * TODO(unverified): DEFAULTSORT counting only these fields, the details
+ * view's own sort and the tree view sharing the icon view's, pfnSort's
+ * arguments (the two strings of a string field, else pointers to the two
+ * values) and its result's sign, objects not of the sort class last, the
+ * order of equal records (by title). */
+#define FLDR_CLASS            "WPFolder"
+#define FLDR_KEY_SORTFIELD    1
+#define FLDR_KEY_ALWAYSSORT   2
+#define FLDR_KEY_MENUBAR      3
+#define FLDR_KEY_SORTDETAILS  11
+#define FLDR_KEY_SORTCLASS    12
 #define SORTABLE ( CFA_STRING | CFA_ULONG | CFA_DATE | CFA_TIME )
+/* The sort classes whose fields are known at once. */
+#define SORT_CLASSES_MAX      8
 
-static struct { PSZ title; ULONG offset; ULONG type; } sort_table[WRP_WPS_SORT_FIELDS_MAX];
-static ULONG sort_count;
-static BOOL  sort_known;
+/* A field's own sort function (CLASSFIELDINFO.pfnSort): the two values,
+ * as the Programming Reference's StringCompare takes two strings. */
+typedef LONG ( EXPENTRY *FIELDSORT )( PVOID, PVOID );
 
-static void know_sort_fields( void )
+typedef struct {
+    PSZ       title;
+    ULONG     offset;
+    ULONG     type;
+    FIELDSORT sort;
+} SortField;
+
+typedef struct {
+    SOMClass *cls;
+    ULONG     count;
+    SortField field[WRP_WPS_SORT_FIELDS_MAX];
+} SortTable;
+
+static SortTable sort_tables[SORT_CLASSES_MAX];
+static ULONG     sort_tables_known;
+
+/* The sort fields of class cls (NULL: WPFileSystem), worked out once and
+ * kept (a class's details info is the class's own, for its life); NULL
+ * when the table is full or cls has no details. */
+static const SortTable *sort_table_of( SOMClass *cls )
 {
-    PCLASSFIELDINFO head, cf;
-    ULONG           offsets[MAX_DETAILS], n, k, count = 0;
-    struct { PSZ title; ULONG offset; ULONG type; } found[WRP_WPS_SORT_FIELDS_MAX];
-    if( sort_known ) return;
-    /* Worked out here, then published once in a critical section (several
-     * threads may ask first). */
-    n = details_fields( &head, offsets, MAX_DETAILS );
-    for( k = 0, cf = head; k < n && cf && count < WRP_WPS_SORT_FIELDS_MAX; k++, cf = cf->pNextFieldInfo ) {
-        if( !( cf->flData & SORTABLE ) || ( cf->flData & CFA_BITMAPORICON ) ) continue;
-        found[count].title = (PSZ)cf->pTitleData;
-        found[count].offset = offsets[k];
-        found[count].type = cf->flData & SORTABLE;
-        count++;
-    }
+    PCLASSFIELDINFO  head, cf;
+    ULONG            offsets[MAX_DETAILS], n, k, i;
+    SortTable        found;
+    const SortTable *t = NULL;
+    if( !cls ) cls = _WPFileSystem;
     DosEnterCritSec();
-    if( !sort_known ) {
-        for( k = 0; k < count; k++ ) {
-            sort_table[k].title = found[k].title;
-            sort_table[k].offset = found[k].offset;
-            sort_table[k].type = found[k].type;
-        }
-        sort_count = count;
-        sort_known = TRUE;
+    for( i = 0; i < sort_tables_known; i++ ) {
+        if( sort_tables[i].cls == cls ) t = &sort_tables[i];
     }
     DosExitCritSec();
+    if( t ) return( t );
+    /* Worked out here, then published once in a critical section (several
+     * threads may ask first). */
+    memset( &found, 0, sizeof( found ) );
+    found.cls = cls;
+    n = class_fields( cls, &head, offsets, MAX_DETAILS );
+    for( k = 0, cf = head; k < n && cf && found.count < WRP_WPS_SORT_FIELDS_MAX; k++, cf = cf->pNextFieldInfo ) {
+        SortField *f = &found.field[found.count];
+        if( !( cf->flData & SORTABLE ) || ( cf->flData & CFA_BITMAPORICON ) ) continue;
+        f->title = (PSZ)cf->pTitleData;
+        f->offset = offsets[k];
+        f->type = cf->flData & SORTABLE;
+        f->sort = (FIELDSORT)(void ( * )( void ))cf->pfnSort;
+        found.count++;
+    }
+    if( !found.count ) return( NULL );
+    DosEnterCritSec();
+    for( i = 0; i < sort_tables_known && sort_tables[i].cls != cls; i++ ) {}
+    if( i == sort_tables_known && i < SORT_CLASSES_MAX ) {
+        sort_tables[i] = found;
+        sort_tables_known++;
+    }
+    t = i < sort_tables_known ? &sort_tables[i] : NULL;
+    DosExitCritSec();
+    return( t );
 }
 
-ULONG wrp_wps_sort_fields( PSZ *titles, PULONG offsets, ULONG max )
+static const SortTable *folder_sort_table( WPFolder *somSelf )
 {
-    ULONG i;
-    know_sort_fields();
-    for( i = 0; i < sort_count && i < max; i++ ) {
-        if( titles ) titles[i] = sort_table[i].title;
-        if( offsets ) offsets[i] = sort_table[i].offset;
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    return( sort_table_of( (SOMClass *)_sortClass ) );
+}
+
+ULONG wrp_wps_sort_fields( void *folder, PSZ *titles, PULONG offsets, ULONG max )
+{
+    const SortTable *t = folder_sort_table( (WPFolder *)folder );
+    ULONG            i;
+    for( i = 0; t && i < t->count && i < max; i++ ) {
+        if( titles ) titles[i] = t->field[i].title;
+        if( offsets ) offsets[i] = t->field[i].offset;
     }
     return( i );
 }
@@ -1138,56 +1190,83 @@ static int compare_text( const char *x, const char *y )
 
 static int compare_ulong( ULONG a, ULONG b ) { return( a < b ? -1 : a > b ); }
 
+/* Two values of field f, at x and y in two records' details data. */
+static int compare_field( const SortField *f, PBYTE x, PBYTE y )
+{
+    if( f->sort ) {
+        LONG r = f->type == CFA_STRING ? f->sort( *(PSZ *)x, *(PSZ *)y ) : f->sort( x, y );
+        return( r < 0 ? -1 : r > 0 );
+    }
+    switch( f->type ) {
+    case CFA_STRING: return( compare_text( *(PSZ *)x, *(PSZ *)y ) );
+    case CFA_ULONG:  return( compare_ulong( *(PULONG)x, *(PULONG)y ) );
+    case CFA_DATE: {
+        PCDATE p = (PCDATE)x, q = (PCDATE)y;
+        return( compare_ulong( ( (ULONG)p->year << 16 ) | ( (ULONG)p->month << 8 ) | p->day,
+                               ( (ULONG)q->year << 16 ) | ( (ULONG)q->month << 8 ) | q->day ) );
+    }
+    case CFA_TIME: {
+        PCTIME p = (PCTIME)x, q = (PCTIME)y;
+        return( compare_ulong( ( (ULONG)p->hours << 16 ) | ( (ULONG)p->minutes << 8 ) | p->seconds,
+                               ( (ULONG)q->hours << 16 ) | ( (ULONG)q->minutes << 8 ) | q->seconds ) );
+    }
+    }
+    return( 0 );
+}
+
 /* A container's sort procedure (wpSetFldrSort's pfnCompare is one). */
 typedef SHORT ( EXPENTRY *SORTPROC )( PMINIRECORDCORE, PMINIRECORDCORE, PVOID );
 
-/* Two records of a folder's view in its sort order (a container's
- * pSortRecord procedure): its comparison function, else its field, then
- * the title. */
-static SHORT EXPENTRY by_sort( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage )
+/* Two records of a folder's view in the view's sort order: its comparison
+ * function, else its field (objects of the sort class first), then the
+ * title. */
+static SHORT by_view_sort( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage, BOOL details )
 {
-    WPObject *obj = a ? (WPObject *)OBJECT_FROM_PREC( a ) : NULL;
-    WPFolder *folder = obj ? _wpQueryFolder( obj ) : NULL;
+    WPObject *x = a ? (WPObject *)OBJECT_FROM_PREC( a ) : NULL;
+    WPObject *y = b ? (WPObject *)OBJECT_FROM_PREC( b ) : NULL;
+    WPFolder *folder = x ? _wpQueryFolder( x ) : NULL;
     int       r = 0;
-    if( folder ) {
-        WPFolderData *somThis = WPFolderGetData( folder );
-        if( _sortCompare ) return( ( (SORTPROC)(void ( * )( void ))_sortCompare )( a, b, storage ) );
-        know_sort_fields();
-        if( _sortField < sort_count && a && b ) {
-            PBYTE x = (PBYTE)a + WRP_WPS_DETAILS_OFFSET + sort_table[_sortField].offset;
-            PBYTE y = (PBYTE)b + WRP_WPS_DETAILS_OFFSET + sort_table[_sortField].offset;
-            switch( sort_table[_sortField].type ) {
-            case CFA_STRING: r = compare_text( *(PSZ *)x, *(PSZ *)y ); break;
-            case CFA_ULONG:  r = compare_ulong( *(PULONG)x, *(PULONG)y ); break;
-            case CFA_DATE: {
-                PCDATE p = (PCDATE)x, q = (PCDATE)y;
-                r = compare_ulong( ( (ULONG)p->year << 16 ) | ( (ULONG)p->month << 8 ) | p->day,
-                                   ( (ULONG)q->year << 16 ) | ( (ULONG)q->month << 8 ) | q->day );
-                break;
-            }
-            case CFA_TIME: {
-                PCTIME p = (PCTIME)x, q = (PCTIME)y;
-                r = compare_ulong( ( (ULONG)p->hours << 16 ) | ( (ULONG)p->minutes << 8 ) | p->seconds,
-                                   ( (ULONG)q->hours << 16 ) | ( (ULONG)q->minutes << 8 ) | q->seconds );
-                break;
-            }
-            }
+    if( folder && y ) {
+        WPFolderData    *somThis = WPFolderGetData( folder );
+        PFNCOMPARE       own = details ? _sortCompareDetails : _sortCompare;
+        ULONG            index = details ? _sortFieldDetails : _sortField;
+        const SortTable *t;
+        if( own ) return( ( (SORTPROC)(void ( * )( void ))own )( a, b, storage ) );
+        if( index && ( t = sort_table_of( (SOMClass *)_sortClass ) ) != NULL && index < t->count ) {
+            BOOL in_x = _somIsA( x, t->cls ), in_y = _somIsA( y, t->cls );
+            if( in_x && in_y )
+                r = compare_field( &t->field[index], (PBYTE)a + WRP_WPS_DETAILS_OFFSET + t->field[index].offset,
+                                   (PBYTE)b + WRP_WPS_DETAILS_OFFSET + t->field[index].offset );
+            else
+                r = (int)in_y - (int)in_x;
         }
     }
     if( !r ) r = compare_text( a ? a->pszIcon : NULL, b ? b->pszIcon : NULL );
     return( (SHORT)( r < 0 ? -1 : r > 0 ) );
 }
 
-/* The folder's sort put on a view's container, and the records sorted. */
-static void sort_view( WPFolder *somSelf, HWND cnr )
+static SHORT EXPENTRY by_sort( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage )
+{
+    return( by_view_sort( a, b, storage, FALSE ) );
+}
+
+static SHORT EXPENTRY by_details_sort( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage )
+{
+    return( by_view_sort( a, b, storage, TRUE ) );
+}
+
+/* The folder's sort for a view put on its container, and the records
+ * sorted. */
+static void sort_view( WPFolder *somSelf, HWND cnr, ULONG view )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
+    SORTPROC      proc = view == OPEN_DETAILS ? by_details_sort : by_sort;
     CNRINFO       ci;
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
-    ci.pSortRecord = _alwaysSort ? (PVOID)by_sort : NULL;
+    ci.pSortRecord = _alwaysSort ? (PVOID)proc : NULL;
     WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_PSORTRECORD ) );
-    WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_sort ), 0 );
+    WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( proc ), 0 );
 }
 
 static void sort_views( WPFolder *somSelf )
@@ -1195,10 +1274,23 @@ static void sort_views( WPFolder *somSelf )
     PUSEITEM u = NULL;
     while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
         PVIEWITEM v = (PVIEWITEM)( u + 1 );
-        if( v->hwndCnr ) sort_view( somSelf, v->hwndCnr );
+        if( v->hwndCnr ) sort_view( somSelf, v->hwndCnr, v->view );
     }
 }
 
+/* The view of the folder that container cnr shows (OPEN_CONTENTS when it
+ * is none of them). */
+static ULONG view_of_cnr( WPFolder *somSelf, HWND cnr )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( v->hwndCnr == cnr ) return( v->view );
+    }
+    return( OPEN_CONTENTS );
+}
+
+/* The icon views' sort field (the Sort page's) and whether it is kept. */
 void wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always )
 {
     WPFolderData *somThis = WPFolderGetData( (WPFolder *)folder );
@@ -1206,53 +1298,106 @@ void wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always )
     if( always ) *always = _alwaysSort;
 }
 
-BOOL wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always )
+/* A sort of views (OPEN_CONTENTS, OPEN_DETAILS, 0 both) by field index
+ * of the sort class's, applied and saved. */
+static BOOL set_sort( WPFolder *somSelf, ULONG views, ULONG index, BOOL always )
 {
-    WPFolder     *somSelf = (WPFolder *)folder;
-    WPFolderData *somThis = WPFolderGetData( somSelf );
-    know_sort_fields();
-    if( index >= sort_count ) return( FALSE );
-    _sortField = index;
-    _sortCompare = NULL;
+    WPFolderData    *somThis = WPFolderGetData( somSelf );
+    const SortTable *t = folder_sort_table( somSelf );
+    if( !t || index >= t->count ) return( FALSE );
+    if( views != OPEN_DETAILS ) {
+        _sortField = index;
+        _sortCompare = NULL;
+    }
+    if( views != OPEN_CONTENTS ) {
+        _sortFieldDetails = index;
+        _sortCompareDetails = NULL;
+    }
     _alwaysSort = always != FALSE;
     sort_views( somSelf );
     _wpSaveDeferred( somSelf );
     return( TRUE );
 }
 
+/* The Sort page's, DEFAULTSORT='s and ALWAYSSORT='s: every view. */
+BOOL wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always )
+{
+    return( set_sort( (WPFolder *)folder, 0, index, always ) );
+}
+
 SOM_Scope PVOID SOMLINK wpfo_wpQueryFldrSort( WPFolder *somSelf, ULONG ulView, ULONG ulType )
 {
-    WPFolderData *somThis = WPFolderGetData( somSelf );
-    PSORTFASTINFO info = (PSORTFASTINFO)_sortInfo;
-    (void)ulView;
+    WPFolderData    *somThis = WPFolderGetData( somSelf );
+    PSORTFASTINFO    info = (PSORTFASTINFO)_sortInfo;
+    BOOL             details = ulView == OPEN_DETAILS;
+    ULONG            index = details ? _sortFieldDetails : _sortField;
+    const SortTable *t = folder_sort_table( somSelf );
     (void)ulType;
-    if( !info && !( info = (PSORTFASTINFO)SOMMalloc( sizeof( SORTFASTINFO ) ) ) ) return( NULL );
+    /* One SORTFASTINFO a view, kept with the folder. */
+    if( !info && !( info = (PSORTFASTINFO)SOMMalloc( 2 * sizeof( SORTFASTINFO ) ) ) ) return( NULL );
     _sortInfo = info;
-    know_sort_fields();
-    info->pfnCompare = _sortCompare;
-    info->FieldOffset = _sortField < sort_count ? sort_table[_sortField].offset : 0;
-    info->Class = _WPFileSystem;
+    info += details;
+    info->pfnCompare = details ? _sortCompareDetails : _sortCompare;
+    info->FieldOffset = t && index < t->count ? t->field[index].offset : 0;
+    info->Class = _sortClass ? (M_WPObject *)_sortClass : _WPFileSystem;
     return( info );
 }
 
-/* A comparison function, else the field at FieldOffset (FALSE when no
- * sortable field is there). */
+/* A comparison function, else the sort class's field at FieldOffset
+ * (FALSE when no sortable field is there), for ulView (0 both); NULL the
+ * title. */
 SOM_Scope BOOL SOMLINK wpfo_wpSetFldrSort( WPFolder *somSelf, PVOID pSortRecord, ULONG ulView, ULONG ulType )
 {
-    WPFolderData *somThis = WPFolderGetData( somSelf );
-    PSORTFASTINFO info = (PSORTFASTINFO)pSortRecord;
-    ULONG         i;
-    (void)ulView;
+    WPFolderData    *somThis = WPFolderGetData( somSelf );
+    PSORTFASTINFO    info = (PSORTFASTINFO)pSortRecord;
+    const SortTable *t;
+    ULONG            i;
     (void)ulType;
-    if( !info ) return( FALSE );
+    if( ulView != 0 && ulView != OPEN_CONTENTS && ulView != OPEN_DETAILS ) return( FALSE );
+    if( !info ) return( set_sort( somSelf, ulView, 0, _alwaysSort ) );
     if( info->pfnCompare ) {
-        _sortCompare = info->pfnCompare;
+        if( ulView != OPEN_DETAILS ) _sortCompare = info->pfnCompare;
+        if( ulView != OPEN_CONTENTS ) _sortCompareDetails = info->pfnCompare;
         sort_views( somSelf );
         return( TRUE );
     }
-    know_sort_fields();
-    for( i = 0; i < sort_count && sort_table[i].offset != info->FieldOffset; i++ ) {}
-    return( i < sort_count && wrp_wps_set_folder_sort( somSelf, i, _alwaysSort ) );
+    if( !( t = folder_sort_table( somSelf ) ) ) return( FALSE );
+    for( i = 0; i < t->count && t->field[i].offset != info->FieldOffset; i++ ) {}
+    return( i < t->count && set_sort( somSelf, ulView, i, _alwaysSort ) );
+}
+
+/* The index in table `to` of field `index` of table `from` (by its
+ * title); 0 when it has none. */
+static ULONG same_field( const SortTable *from, ULONG index, const SortTable *to )
+{
+    ULONG i;
+    if( !from || index >= from->count || !from->field[index].title ) return( 0 );
+    for( i = 0; i < to->count; i++ ) {
+        if( to->field[i].title && strcmp( to->field[i].title, from->field[index].title ) == 0 ) return( i );
+    }
+    return( 0 );
+}
+
+SOM_Scope M_WPObject *SOMLINK wpfo_wpQueryFldrSortClass( WPFolder *somSelf )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    return( _sortClass ? (M_WPObject *)_sortClass : _WPFileSystem );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpSetFldrSortClass( WPFolder *somSelf, M_WPObject *Class )
+{
+    WPFolderData    *somThis = WPFolderGetData( somSelf );
+    const SortTable *t, *old = folder_sort_table( somSelf );
+    if( !Class || !_somDescendedFrom( (SOMClass *)Class, _WPObject ) || !( t = sort_table_of( (SOMClass *)Class ) ) )
+        return( FALSE );
+    _sortClass = (SOMClass *)Class == _WPFileSystem ? NULL : (PVOID)Class;
+    /* Each view's field kept by its title when the new class has it, else
+     * by the title. */
+    _sortField = same_field( old, _sortField, t );
+    _sortFieldDetails = same_field( old, _sortFieldDetails, t );
+    sort_views( somSelf );
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
 }
 
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderSortPage( WPFolder *somSelf, HWND hwndNotebook )
@@ -1310,6 +1455,9 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
     WPFolderData *somThis = WPFolderGetData( somSelf );
     return( WPFolder_parent_WPFileSystem_wpSaveState( somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, _sortField )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTDETAILS, _sortFieldDetails )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_SORTCLASS,
+                              _sortClass ? _somGetName( (SOMClass *)_sortClass ) : "" )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) && save_look( somSelf ) );
 }
@@ -1317,10 +1465,26 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
 SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
-    ULONG         v;
+    ULONG            v, cb;
+    char             name[WP_MAX_TITLE];
+    const SortTable *t;
     if( !WPFolder_parent_WPFileSystem_wpRestoreState( somSelf, ulReserved ) ) return( FALSE );
-    know_sort_fields();
-    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, &v ) && v < sort_count ) _sortField = v;
+    /* The sort class by its name: a class known now, below WPObject, with
+     * fields to sort by; else WPFileSystem. */
+    cb = sizeof( name );
+    if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_SORTCLASS, name, &cb ) ) {
+        SOMClass *cls;
+        _sortClass = NULL;
+        if( !cb || cb > sizeof( name ) ) cb = 1;
+        name[cb - 1] = '\0';
+        cls = name[0] ? wrp_wps_find_class( name ) : NULL;
+        if( cls && _somDescendedFrom( cls, _WPObject ) && cls != _WPFileSystem && sort_table_of( cls ) ) _sortClass = cls;
+    }
+    t = folder_sort_table( somSelf );
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, &v ) && t && v < t->count ) _sortField = v;
+    /* A state saved before the details view had its own: the icon views'. */
+    _sortFieldDetails = _sortField;
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTDETAILS, &v ) && t && v < t->count ) _sortFieldDetails = v;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, &v ) ) _alwaysSort = v != 0;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) ) _menuBar = v == MENUBAR_ON;
     restore_look( somSelf );
@@ -1449,7 +1613,7 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
         rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
         if( tree && rec ) wrp_wps_tree_children( cnr, rec );
     }
-    sort_view( somSelf, cnr );
+    sort_view( somSelf, cnr, view );
     if( view == OPEN_CONTENTS ) {
         WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
         place_icons( somSelf, cnr );
@@ -1798,7 +1962,9 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
         if( ulMenuId == WRP_WPS_MENUID_ARRANGE_SELECTED )
             return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ),
                                                   MPFROMLONG( CMA_ARRANGESELECTED ) ) ) );
-        if( ulMenuId == WPMENUID_SORT ) return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_sort ), 0 ) ) );
+        if( ulMenuId == WPMENUID_SORT )
+            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_SORTRECORD,
+                                                  MPFROMP( view_of_cnr( somSelf, cnr ) == OPEN_DETAILS ? by_details_sort : by_sort ), 0 ) ) );
         for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
              r && r != (PMINIRECORDCORE)-1;
              r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {

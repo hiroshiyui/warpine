@@ -3049,6 +3049,153 @@ static void sort_page_checks( HAB hab )
     check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
 }
 
+/* libwps: the sort fields of a folder's sort class (wpsint.h). */
+ULONG wrp_wps_sort_fields( void *folder, PSZ *titles, PULONG offsets, ULONG max );
+extern int note_sorts;
+
+/* The titles of a view's records in their order, comma-separated. */
+static void record_order( HWND frame, char *out, ULONG cb )
+{
+    HWND            cnr = WinWindowFromID( WinWindowFromID( frame, FID_CLIENT ), 1 );
+    PMINIRECORDCORE r;
+    out[0] = '\0';
+    for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+        if( strlen( out ) + strlen( r->pszIcon ? r->pszIcon : "" ) + 2 > cb ) break;
+        if( out[0] ) strcat( out, "," );
+        strcat( out, r->pszIcon ? r->pszIcon : "" );
+    }
+}
+
+/* The index of field `title` among a folder's sort fields, its offset at
+ * *offset; the count when there is none. */
+static ULONG sort_field( WPFolder *dir, const char *title, PULONG offset )
+{
+    PSZ   titles[16];
+    ULONG offsets[16], n = wrp_wps_sort_fields( dir, titles, offsets, 16 ), i;
+    for( i = 0; i < n && strcmp( titles[i], title ) != 0; i++ ) {}
+    if( offset ) *offset = i < n ? offsets[i] : 0;
+    return( i );
+}
+
+/* One saved value of a WPFolder state record (wpobject.c's format):
+ * class "WPFolder", key, kind (1 a string, 2 a long), the data. */
+static unsigned char *put_saved( unsigned char *p, ULONG key, ULONG kind, const void *data, ULONG len )
+{
+    ULONG w[3];
+    w[0] = 8;
+    memcpy( p, w, 4 );
+    memcpy( p + 4, "WPFolder", 8 );
+    w[0] = key;
+    w[1] = kind;
+    w[2] = len;
+    memcpy( p + 12, w, 12 );
+    memcpy( p + 24, data, len );
+    return( p + 24 + len );
+}
+
+/* A folder awakened from a state EA naming sort class `cls` (key 12),
+ * the icon views' field 0 (key 1) and the details view's `details` (key
+ * 11); NULL when it cannot be made. */
+static WPFolder *folder_with_sort( const char *name, const char *cls, ULONG details )
+{
+    unsigned char rec[256], *p = rec;
+    ULONG         w[3] = { 0x4F505757UL, 1, 8 }, count = 3, zero = 0;
+    char          full[CCHMAXPATH];
+    memcpy( p, w, 12 );
+    memcpy( p + 12, "WPFolder", 8 );
+    memcpy( p + 20, &count, 4 );
+    p = put_saved( p + 24, 12, 1, cls, (ULONG)strlen( cls ) + 1 );
+    p = put_saved( p, 1, 2, &zero, 4 );
+    p = put_saved( p, 11, 2, &details, 4 );
+    DosCreateDir( (PSZ)name, NULL );
+    DosQueryPathInfo( (PSZ)name, FIL_QUERYFULLNAME, full, sizeof( full ) );
+    wrp_wps_write_ea( full, "WARPINE.WPSTATE", rec, (ULONG)( p - rec ) );
+    return( _wpclsQueryFolder( _WPObject, full, FALSE ) );
+}
+
+/* A sort for each view and the sort class (round seven S6): the details
+ * view sorted on its own, a field's pfnSort, objects not of the class
+ * last, the class and the details view's field kept with the state. */
+static void view_sort_checks( void )
+{
+    char          full[CCHMAXPATH], order[128];
+    WPFolder     *dir, *again;
+    WPObject     *alpha, *beta;
+    HWND          icons, details;
+    PSORTFASTINFO info;
+    SORTFASTINFO  copy;
+    ULONG         by_size, by_text = 0, text = 0;
+    int           sorts;
+    DosCreateDir( "WPSVSORT", NULL );
+    make_file( "WPSVSORT\\a.txt", "the longest of the two files" );
+    make_file( "WPSVSORT\\b.txt", "short" );
+    DosQueryPathInfo( "WPSVSORT", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "view sorts: a folder", FALSE ); return; }
+    /* Two notes among the files, listed before the views open (which
+     * list the folder's content as they fill). */
+    alpha = (WPObject *)_wpclsNew( _Note, "Alpha", "TEXT=apple", dir, FALSE );
+    beta = (WPObject *)_wpclsNew( _Note, "Beta", "TEXT=pear", dir, FALSE );
+    if( alpha ) _wpAddToContent( dir, alpha );
+    if( beta ) _wpAddToContent( dir, beta );
+    icons = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    details = _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 );
+    sort_field( dir, "Size", &by_size );
+    copy.pfnCompare = NULL;
+    copy.FieldOffset = by_size;
+    copy.Class = _WPFileSystem;
+    check( "wpSetFldrSort: OPEN_DETAILS by size (the notes, not files, last), the icon view by title still",
+           icons && details && _wpSetFldrSort( dir, &copy, OPEN_DETAILS, 0 )
+           && strcmp( first_record( details ), "b.txt" ) == 0 && strcmp( first_record( icons ), "a.txt" ) == 0 );
+    info = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_DETAILS, 0 );
+    check( "wpQueryFldrSort: each view's own field",
+           info && info->FieldOffset == by_size
+           && ( info = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_CONTENTS, 0 ) ) != NULL && info->FieldOffset != by_size );
+    check( "wpSetFldrSort: a view of neither kind refused", !_wpSetFldrSort( dir, &copy, OPEN_TREE, 0 ) );
+    check( "wpSetFldrSort: NULL, the details view by title again",
+           _wpSetFldrSort( dir, NULL, OPEN_DETAILS, 0 ) && strcmp( first_record( details ), "a.txt" ) == 0 );
+    check( "wpQueryFldrSortClass: WPFileSystem at first", _wpQueryFldrSortClass( dir ) == _WPFileSystem );
+    check( "wpSetFldrSortClass: not a Workplace class refused",
+           !_wpSetFldrSortClass( dir, NULL ) && !_wpSetFldrSortClass( dir, (M_WPObject *)_somGetClass( SOMClassMgrObject ) )
+           && _wpQueryFldrSortClass( dir ) == _WPFileSystem );
+    check( "wpSetFldrSortClass: Note, its Text field to sort by",
+           alpha && beta && _wpSetFldrSortClass( dir, (M_WPObject *)_Note ) && _wpQueryFldrSortClass( dir ) == (M_WPObject *)_Note
+           && ( text = sort_field( dir, "Text", &by_text ) ) < wrp_wps_sort_fields( dir, NULL, NULL, 16 )
+           && sort_field( dir, "Size", NULL ) == wrp_wps_sort_fields( dir, NULL, NULL, 16 ) );
+    copy.FieldOffset = by_text;
+    copy.Class = (M_WPObject *)_Note;
+    sorts = note_sorts;
+    _wpSetFldrSort( dir, &copy, OPEN_DETAILS, 0 );
+    record_order( details, order, sizeof( order ) );
+    check( "the details view by Note's Text: its sort function, Z first, the files last",
+           note_sorts > sorts && strcmp( order, "Beta,Alpha,a.txt,b.txt" ) == 0 );
+    record_order( icons, order, sizeof( order ) );
+    check( "the icon view by title still", strcmp( order, "a.txt,Alpha,b.txt,Beta" ) == 0 );
+    info = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_DETAILS, 0 );
+    check( "wpQueryFldrSort: the sort class", info && info->Class == (M_WPObject *)_Note && info->FieldOffset == by_text );
+    check( "wpSetFldrSortClass: back to WPFileSystem, a field it has not: by title",
+           _wpSetFldrSortClass( dir, (M_WPObject *)_WPFileSystem )
+           && ( info = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_DETAILS, 0 ) ) != NULL
+           && info->FieldOffset == ( (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_CONTENTS, 0 ) )->FieldOffset );
+    if( alpha ) { _wpDeleteFromContent( dir, alpha ); _wpFree( alpha ); }
+    if( beta ) { _wpDeleteFromContent( dir, beta ); _wpFree( beta ); }
+    _wpClose( dir );
+    check( "wpDelete: the view sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSVSORT" ) );
+    again = folder_with_sort( "WPSVSRT2", "Note", text );
+    info = again ? (PSORTFASTINFO)_wpQueryFldrSort( again, OPEN_DETAILS, 0 ) : NULL;
+    check( "wpRestoreState: the sort class by name and the details view's field",
+           again && _wpQueryFldrSortClass( again ) == (M_WPObject *)_Note && info && info->FieldOffset == by_text );
+    if( again ) _wpDelete( again, 0 );
+    again = folder_with_sort( "WPSVSRT3", "NoSuchClass", 99 );
+    info = again ? (PSORTFASTINFO)_wpQueryFldrSort( again, OPEN_DETAILS, 0 ) : NULL;
+    check( "wpRestoreState: an unknown class and a field out of range, WPFileSystem by title",
+           again && _wpQueryFldrSortClass( again ) == _WPFileSystem && info
+           && info->FieldOffset == ( (PSORTFASTINFO)_wpQueryFldrSort( again, OPEN_CONTENTS, 0 ) )->FieldOffset );
+    if( again ) _wpDelete( again, 0 );
+}
+
 /* A 4 x 4 .BMP of 24 bits a pel, every pel `rgb` (0xRRGGBB). */
 static BOOL make_bmp( const char *name, ULONG rgb )
 {
@@ -3542,6 +3689,7 @@ static void settings_checks( void )
     own_page_checks( hab );
     program_page_checks( hab );
     sort_page_checks( hab );
+    view_sort_checks();
     folder_look_checks( hab );
     file_page_checks( hab );
     package_page_checks( hab );

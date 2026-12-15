@@ -1597,8 +1597,11 @@ typedef struct _RECORDITEM {
 } RECORDITEM, *PRECORDITEM;
 /* A Workplace class's details columns (wpclsQueryDetailsInfo; the Workplace
  * Shell Programming Reference's structure): like FIELDINFO, with the
- * field's place in the class's own details data. The owner-draw and
- * comparison procedures are kept, not called. */
+ * field's place in the class's own details data. pfnSort, when set,
+ * compares the field's values in a folder sorting by it (called as
+ * LONG EXPENTRY fn(PVOID, PVOID): a string field's two strings, else
+ * pointers to the two values; ADR-0144 addendum); the owner-draw and
+ * comparison (Include criteria) procedures are kept, not called. */
 typedef PFN PFNOWNDRW;
 typedef PFN PFNCOMPARE;
 typedef struct _CLASSFIELDINFO {

@@ -75,13 +75,24 @@ interface WPFolder : WPFileSystem
     BOOL wpSetNextIconPos(in PPOINTL pptl);
     // NULL clears it.
 
-    // Sorting (ADR-0144): one sort for the folder's views (ulView and
-    // ulType are reserved), kept with its state (ALWAYSSORT=, DEFAULTSORT=).
+    // Sorting (ADR-0144): a sort for the icon and tree views
+    // (OPEN_CONTENTS) and one for the details view (OPEN_DETAILS), by a
+    // field of the sort class's details, kept with its state
+    // (ALWAYSSORT=, DEFAULTSORT=; ulType is reserved).
     PVOID wpQueryFldrSort(in ULONG ulView, in ULONG ulType);
-    // The folder's SORTFASTINFO: its comparison function (NULL: by the
-    // field), the details field's offset and the details class.
+    // The view's SORTFASTINFO (OPEN_DETAILS the details view's, any other
+    // view the icon view's): its comparison function (NULL: by the
+    // field), the details field's offset and the sort class.
     BOOL wpSetFldrSort(in PVOID pSortRecord, in ULONG ulView, in ULONG ulType);
-    // A new sort, applied to the open views at once.
+    // A new sort for OPEN_CONTENTS or OPEN_DETAILS, or with 0 for both
+    // (NULL: by the title), applied to the open views at once.
+    M_WPObject wpQueryFldrSortClass();
+    BOOL wpSetFldrSortClass(in M_WPObject Class);
+    // The class whose details fields the folder sorts by (WPFileSystem by
+    // default; WPObject or a class derived from it): a field's sort
+    // function (CLASSFIELDINFO.pfnSort) compares its values; objects not
+    // of the class sort after those that are. Setting it keeps the sort
+    // field when the class has it, else sorts by the title.
     ULONG wpAddFolderSortPage(in HWND hwndNotebook);
     // The Sort page: the field to sort by and "Always maintain sort order".
     ULONG wpQueryMenuBarVisibility();
@@ -125,7 +136,8 @@ interface WPFolder : WPFileSystem
                       wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage,
                       wpQueryMenuBarVisibility, wpSetMenuBarVisibility, wpModifyFldrFlags,
                       wpSetFldrAttr, wpQueryFldrAttr, wpQueryFldrBackground, wpSetFldrBackground,
-                      wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage;
+                      wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage,
+                      wpQueryFldrSortClass, wpSetFldrSortClass;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -140,8 +152,13 @@ interface WPFolder : WPFileSystem
         LONG nextX;
         LONG nextY;
         BOOL nextSet;
+        // The icon (and tree) views' sort, then the details view's.
         PFNCOMPARE sortCompare;
         ULONG sortField;
+        PFNCOMPARE sortCompareDetails;
+        ULONG sortFieldDetails;
+        // The sort class (NULL: WPFileSystem).
+        PVOID sortClass;
         BOOL alwaysSort;
         PVOID sortInfo;
         ULONG menuBar;

@@ -39,7 +39,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Pop-up menus: the Print item.
   - [ ] The folder menu bar: a system-wide menu bar setting (Find... is in since round six).
   - [ ] `WPDataFile`'s own methods.
-  - [ ] `WPFolder`'s views: the details columns' owner drawing, comparison and sorting functions, abstract objects between processes (only files cross by their path), one sort per view and `wpQuery/SetFldrSortClass`.
+  - [ ] `WPFolder`'s views: the details columns' owner drawing and comparison functions (`pfnOwnerDraw`; `pfnCompare` belongs to the Include page's criteria, not built), abstract objects between processes (only files cross by their path), objects a program adds to a folder's content shown in its open views (`wpAddToContent` lists them; a view shows them when it fills), the Sort page's choice of sort class and of the view it sets (both views), the shared static `CLASSFIELDINFO` chains relinked by each `wpclsQueryDetailsInfo` (as the Programming Reference's own sample links them; two threads asking for two classes' columns at once can see the other's chain).
   - [ ] Several threads at once, what is left (ADR-0130 addendum 2026-12-11: the profile's lock, one handle allocator and the lists are done; ADR-0191: lock counts, `wpclsQueryObject`'s find-and-lock and one file's object for two threads at once): the details views' field chains, statics linked at each `wpclsQueryDetailsInfo` (their walk is bounded, not per thread).
   - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
   - [ ] `WPDesktop`'s lockup and archive settings and menu items (its Shut down is in, ADR-0190).

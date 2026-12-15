@@ -13,7 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **A folder's View, Include and Background pages** (ADR-0144 addendum, round seven S5): `WPFolder`'s Settings notebook gains View (the icon view non-grid, flowed or non-flowed, normal or small icons; `wpSetFldrAttr` / `wpQueryFldrAttr`, `ICONVIEW=`), Include (name patterns an object must match to show in the icon and details views) and Background (a colour, and a `.BMP` drawn centred, tiled or scaled behind the icon view; Warp 4's `wpSetFldrBackground` / `wpQueryFldrBackground`, `BACKGROUND=`), kept in the folder's `WARPINE.WPSTATE` EA. `wps_object_test`: 513 checks.
+- **A sort per folder view and the sort class** (ADR-0144 addendum, round seven S6): a folder's details view keeps a sort of its own beside its icon and tree views' (`wpQueryFldrSort` / `wpSetFldrSort` by view); `wpQueryFldrSortClass` / `wpSetFldrSortClass` choose the class whose details fields it sorts by, a field's `pfnSort` comparing its values, objects not of the class after those that are; both kept with the folder's state. `wps_object_test`: 527 checks.
+
+- **A folder's View, Include and Background pages** (ADR-0144 addendum, round seven S5): `WPFolder`'s Settings notebook gains View (the icon view non-grid, flowed or non-flowed, normal or small icons; `wpSetFldrAttr` / `wpQueryFldrAttr`, `ICONVIEW=`), Include (name patterns an object must match to show in the icon and details views) and Background (a colour, and a `.BMP` drawn centred, tiled or scaled behind the icon view; Warp 4's `wpSetFldrBackground` / `wpQueryFldrBackground`, `BACKGROUND=`), kept in the folder's `WARPINE.WPSTATE` EA.
 
 - **The SDK's class libraries as WE DLLs** (ADR-0189 addendum, round seven W5): `$(OS2_WE_WPS_DLL)` and `$(OS2_WE_SOMIR_DLL)` build `WPSCLS.DLL` and `SOMIR.DLL` as WE DLLs (`make -C sdk we-wps-dll we-somir-dll`), and `SOMLoadModule` loads a WE Workplace class DLL, calling its `SOMInitModule` System V. `wps_dll_test` and `som_ir_test`'s dynamic program gain `make we` builds, run by `som_in_we_programs_from_gcc_and_clang`.
 

@@ -152,6 +152,58 @@ SOM_Scope void SOMLINK noteM_wpclsInitData( M_Note *somSelf )
     note_class_inits++;
 }
 
+/* ---- Note's details: its text, sorted backwards ---- */
+
+static CLASSFIELDINFO note_field;
+int note_sorts;
+
+/* The Text column's sort function (CLASSFIELDINFO.pfnSort): the two
+ * texts, Z before A. */
+static LONG EXPENTRY backwards( PVOID a, PVOID b )
+{
+    note_sorts++;
+    return( strcmp( b ? (const char *)b : "", a ? (const char *)a : "" ) );
+}
+
+/* WPObject's columns, then Text. */
+SOM_Scope ULONG SOMLINK noteM_wpclsQueryDetailsInfo( M_Note *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
+{
+    ULONG           n = M_Note_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
+    PCLASSFIELDINFO f;
+    int             hops = 0;
+    DosEnterCritSec();
+    memset( &note_field, 0, sizeof( note_field ) );
+    note_field.cb = sizeof( note_field );
+    note_field.flData = CFA_STRING | CFA_HORZSEPARATOR | CFA_SEPARATOR;
+    note_field.flTitle = CFA_LEFT;
+    note_field.pTitleData = "Text";
+    note_field.ulLenFieldData = sizeof( PSZ );
+    note_field.pfnSort = (PFNCOMPARE)(void ( * )( void ))backwards;
+    if( ppClassFieldInfo ) {
+        if( !*ppClassFieldInfo ) *ppClassFieldInfo = &note_field;
+        else {
+            for( f = *ppClassFieldInfo; f->pNextFieldInfo && hops < 64; f = f->pNextFieldInfo ) hops++;
+            if( !f->pNextFieldInfo ) f->pNextFieldInfo = &note_field;
+        }
+    }
+    DosExitCritSec();
+    if( pSize ) *pSize += sizeof( PSZ );
+    return( n + 1 );
+}
+
+SOM_Scope BOOL SOMLINK note_wpQueryDetailsData( Note *somSelf, PVOID *ppDetailsData, PULONG pcp )
+{
+    NoteData *somThis = NoteGetData( somSelf );
+    if( !Note_parent_WPObject_wpQueryDetailsData( somSelf, ppDetailsData, pcp ) ) return( FALSE );
+    if( ppDetailsData && *ppDetailsData ) {
+        PSZ text = _text;
+        memcpy( *ppDetailsData, &text, sizeof( text ) );
+        *ppDetailsData = (PBYTE)*ppDetailsData + sizeof( text );
+    }
+    if( pcp ) *pcp += sizeof( PSZ );
+    return( TRUE );
+}
+
 /* ---- Card: its text in the user profile with the object ---- */
 
 #define CARD_KEY_TEXT 1
