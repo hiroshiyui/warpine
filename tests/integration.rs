@@ -8182,7 +8182,7 @@ fn gui_pm_bench_reports_every_measurement() {
     let out = run_gui_script(sample, &script, true);
 
     assert_eq!(out.matches("pm_bench: done").count(), 2, "two complete runs:\n{out}");
-    for name in ["GpiBox", "GpiLine", "GpiText", "WinSendMsg", "WinPostMsg", "Paint", "Timer"] {
+    for name in ["GpiBox", "GpiLine", "GpiText", "GpiPathToRegion", "WinSendMsg", "WinPostMsg", "Paint", "Timer"] {
         let lines: Vec<&str> = out.lines()
             .filter(|l| l.starts_with(&format!("pm_bench: {name}: "))).collect();
         assert_eq!(lines.len(), 2, "{name} reported once per run:\n{out}");

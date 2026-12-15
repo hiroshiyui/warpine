@@ -36,9 +36,10 @@ pub const RASTER_LIMIT: i32 = 16384;
 /// against [`MAX_REGION_RECTS`] (code review 2026-12-08). About 32 MB.
 pub const MAX_RASTER_SPANS: usize = 1 << 22;
 
-/// Most spans added while a shape is scan converted, merged or not: a
-/// wide brush along long edges adds one per pel of the edge and row of
-/// the brush, so this bounds the time a hostile shape takes.
+/// Most steps while a shape is scan converted: spans added, merged or not,
+/// and pels of the edges a brush is swept along (one span per row of a
+/// segment's sweep, `brush_segment`), so this bounds the time a hostile
+/// shape takes.
 pub const MAX_RASTER_STEPS: usize = 1 << 26;
 
 /// The widest boundary brush scan converted (a square `boundary` pels on
@@ -77,7 +78,12 @@ impl RasterRows {
             self.total -= before - row.len();
             self.merged[r] = row.len();
         }
-        self.steps += 1;
+        self.spend(1);
+    }
+
+    /// Count `n` steps of work.
+    fn spend(&mut self, n: usize) {
+        self.steps += n;
         if self.total > MAX_RASTER_SPANS || self.steps > MAX_RASTER_STEPS { self.over = true; }
     }
 }
@@ -474,22 +480,49 @@ impl Region {
             let w = boundary as i32;
             let (lo, hi) = (-(w - 1) / 2, w / 2);
             let bounds = (-RASTER_LIMIT - w, -RASTER_LIMIT - w, RASTER_LIMIT + w, RASTER_LIMIT + w);
-            let n = rows.rows.len() as i32;
+            let mut line = Vec::new();
             for (pts, closed) in &figs {
                 for seg in outline_segments(pts, *closed) {
-                    walk_segment(seg, bounds, |x, y| {
-                        if rows.over { return; }
-                        // Only the brush's rows inside the shape's.
-                        let (from, to) = ((y + lo - y0).max(0), (y + hi - y0).min(n - 1));
-                        for r in from..=to {
-                            rows.push(r as usize, (x + lo, x + hi + 1));
-                        }
-                    });
+                    brush_segment(seg, bounds, (lo, hi), y0, &mut rows, &mut line);
                     if rows.over { return None; }
                 }
             }
         }
         Region::from_rows(y0, rows.rows)
+    }
+}
+
+/// Add to `rows` (the first at `y0`) the pels a square brush covers along
+/// `seg`, the brush reaching `lo..=hi` around each pel of the segment's
+/// walk (round seven P8): one span a row, not a span per pel and row of
+/// the brush. Along a walk x and y only ever step one way, so the walk's
+/// pels a row's brush reaches (those of the rows `row - hi ..= row - lo`)
+/// span from the leftmost to the rightmost x of the first and last of
+/// those rows, and the brush's squares at consecutive pels overlap or
+/// touch: the same pels as a square per pel. `line` is scratch: each walk
+/// row's leftmost and rightmost x. Each pel walked counts a step.
+fn brush_segment(seg: Segment, bounds: (i32, i32, i32, i32), (lo, hi): (i32, i32), y0: i32,
+                 rows: &mut RasterRows, line: &mut Vec<(i32, i32, i32)>) {
+    line.clear();
+    let mut walked = 0;
+    walk_segment(seg, bounds, |x, y| {
+        walked += 1;
+        match line.last_mut() {
+            Some((ly, x0, x1)) if *ly == y => { *x0 = (*x0).min(x); *x1 = (*x1).max(x); }
+            _ => line.push((y, x, x)),
+        }
+    });
+    rows.spend(walked);
+    let (Some(&(ya, ..)), Some(&(yb, ..))) = (line.first(), line.last()) else { return };
+    if ya > yb { line.reverse(); }
+    let (ya, yb) = (ya.min(yb), ya.max(yb));
+    // Only the brush's rows inside the shape's.
+    let last = y0 + rows.rows.len() as i32 - 1;
+    for row in (ya + lo).max(y0)..=(yb + hi).min(last) {
+        if rows.over { return; }
+        let (a, b) = ((row - hi).max(ya), (row - lo).min(yb));
+        let (first, end) = (line[(a - ya) as usize], line[(b - ya) as usize]);
+        rows.push((row - y0) as usize, (first.1.min(end.1) + lo, first.2.max(end.2) + hi + 1));
     }
 }
 
@@ -811,6 +844,58 @@ mod tests {
             let b = r.bounds().unwrap();
             assert!(b.y1 - b.y0 <= MAX_BOUNDARY as i32 + 2, "{b:?}");
         }
+    }
+
+    /// Round seven P8: the brush swept by row runs covers the pels of a
+    /// square per pel of the walk, as before, for brushes even and odd,
+    /// edges in every direction, clipped or not.
+    #[test]
+    fn a_swept_brush_covers_a_square_per_pel() {
+        // The conversion before row runs, as the reference.
+        fn squares(figs: &[(&[(i32, i32)], bool)], w: i32) -> Region {
+            let (lo, hi) = (-(w - 1) / 2, w / 2);
+            let bounds = (-RASTER_LIMIT - w, -RASTER_LIMIT - w, RASTER_LIMIT + w, RASTER_LIMIT + w);
+            // A span per pel and row of the brush, as before.
+            let base = -RASTER_LIMIT - w;
+            let mut rows = vec![Vec::new(); (2 * (RASTER_LIMIT + w) + 1) as usize];
+            for (pts, closed) in figs {
+                for seg in outline_segments(pts, *closed) {
+                    walk_segment(seg, bounds, |x, y| {
+                        for row in y + lo..=y + hi { rows[(row - base) as usize].push((x + lo, x + hi + 1)); }
+                    });
+                }
+            }
+            Region::from_rows(base, rows).unwrap()
+        }
+        let mut seed = 0x2545_F491_u32;
+        let mut next = |m: i32| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 8) as i32 % m };
+        for case in 0..300 {
+            let n = 1 + next(5) as usize;
+            // Every tenth runs past the raster's limits, across few rows
+            // (a region of a row a band).
+            let span = if case % 10 == 0 { 40_000 } else { 60 };
+            let pts: Vec<(i32, i32)> = (0..n).map(|_| (next(span) - span / 2, next(60) - 30)).collect();
+            let w = 1 + next(9);
+            let figs = [(&pts[..], case % 2 == 0)];
+            let got = Region::from_figures(&figs, None, w as u32).unwrap();
+            // The reference clamps no coordinates: the long cases compare
+            // within the raster's limits.
+            let clamped: Vec<(i32, i32)> = pts.iter()
+                .map(|&(x, y)| (x.clamp(-RASTER_LIMIT, RASTER_LIMIT), y.clamp(-RASTER_LIMIT, RASTER_LIMIT))).collect();
+            assert_eq!(got, squares(&[(&clamped[..], case % 2 == 0)], w), "case {case}: {pts:?}, brush {w}");
+        }
+    }
+
+    /// Round seven P8: a wide brush along long edges is cheap by row runs
+    /// (before, a span per pel of the edge and row of the brush: 4 edges
+    /// of 30 000 pels with a 1000-pel brush took 120 M, past
+    /// `MAX_RASTER_STEPS`, and failed).
+    #[test]
+    fn a_wide_brush_along_long_edges_converts() {
+        let square = [(-15_000, -15_000), (15_000, -15_000), (15_000, 15_000), (-15_000, 15_000)];
+        let reg = Region::from_figures(&[(&square[..], true)], None, 1000).expect("converted");
+        assert_eq!(reg.bounds(), Some(r(-15_499, -15_499, 15_501, 15_501)));
+        assert!(reg.contains(-15_000, 0) && reg.contains(15_400, 15_400) && !reg.contains(0, 0));
     }
 
     #[test]

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **A region's boundary brush is swept by row runs** (round seven P8): one span a row per edge, not a span per edge pel and brush row, so wide brushes along long edges convert where they gave up past `MAX_RASTER_STEPS`, which still bounds them (now counting edge pels walked too). The pictures are unchanged; `pm_bench` measures `GpiPathToRegion`.
 - **No package runs without namespaces unless asked** (ADR-0169 addendum, round seven K1): where the host refuses user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, a container), a package started from the host is refused, saying which setting is at fault, where it ran without them with one line in its log; `WARPINE_NAMESPACES=off` runs it so anyway. A package started by a confined Warpine program (CMD.EXE, `DosExecPgm`, `WinStartApp`) still runs without them, as it cannot make them.
 
 ### Added

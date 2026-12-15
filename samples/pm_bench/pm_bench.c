@@ -13,6 +13,8 @@
  *   GpiBox      filled boxes drawn inside one WM_PAINT
  *   GpiLine     lines drawn inside one WM_PAINT
  *   GpiText     GpiCharStringAt calls inside one WM_PAINT
+ *   GpiPathToRegion  a path of 16 long edges made a region, its boundary in
+ *               (the region rasteriser's brush along the edges)
  *   WinSendMsg  synchronous messages to the own window procedure
  *   WinPostMsg  post-to-self round trips through the message queue
  *   Paint       WinInvalidateRect -> WM_PAINT -> WinEndPaint cycles
@@ -42,13 +44,13 @@
 #define WM_BENCH_NOP    (WM_USER + 3)   /* WinSendMsg target */
 
 enum {
-    PH_IDLE, PH_BOX, PH_LINE, PH_TEXT, PH_SEND, PH_POST, PH_PAINT, PH_TIMER,
+    PH_IDLE, PH_BOX, PH_LINE, PH_TEXT, PH_REGION, PH_SEND, PH_POST, PH_PAINT, PH_TIMER,
     PH_DONE
 };
 #define N_BENCH (PH_DONE - PH_BOX)
 
 static const char *bench_name[N_BENCH] = {
-    "GpiBox", "GpiLine", "GpiText", "WinSendMsg", "WinPostMsg", "Paint",
+    "GpiBox", "GpiLine", "GpiText", "GpiPathToRegion", "WinSendMsg", "WinPostMsg", "Paint",
     "Timer"
 };
 
@@ -185,6 +187,21 @@ static void run_gpi_phase( HPS hps, RECTL *rcl )
                 pt.y = (LONG)next_rand( h );
                 GpiLine( hps, &pt );
                 break;
+            case PH_REGION: {
+                int    j;
+                HRGN   hrgn;
+                GpiBeginPath( hps, 1 );
+                GpiMove( hps, &pt );
+                for( j = 0; j < 16; j++ ) {
+                    pt.x = (LONG)next_rand( w );
+                    pt.y = (LONG)next_rand( h );
+                    GpiLine( hps, &pt );
+                }
+                GpiEndPath( hps );
+                hrgn = GpiPathToRegion( hps, 1, FPATH_ALTERNATE | FPATH_INCL );
+                if( hrgn != NULLHANDLE && hrgn != HRGN_ERROR ) GpiDestroyRegion( hps, hrgn );
+                break;
+            }
             default:
                 GpiCharStringAt( hps, &pt, 19, "The quick brown fox" );
                 break;
@@ -236,6 +253,7 @@ static void next_phase( HWND hwnd )
     case PH_BOX:
     case PH_LINE:
     case PH_TEXT:
+    case PH_REGION:
     case PH_PAINT:
         WinInvalidateRect( hwnd, NULL, FALSE );     /* measured in WM_PAINT */
         break;
@@ -267,6 +285,7 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         case PH_BOX:
         case PH_LINE:
         case PH_TEXT:
+        case PH_REGION:
             run_gpi_phase( hps, &rcl );
             WinEndPaint( hps );
             end_phase( hwnd );
