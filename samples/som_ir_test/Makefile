@@ -49,8 +49,20 @@ $(BUILD)/som_ir_test.exe: $(BUILD)/main.o $(OS2_CRT0) $(OS2_LIBSOMIR) $(OS2_LIBC
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/main.o $(OS2_LIBSOMIR) $(OS2_LIBC) -o $@
 
 # The same program as a WE program with the x86-64 Interface Repository
-# classes (ADR-0189).
-we: $(BUILD)/som_ir_test_we.exe $(BUILD)/zoo.ir $(BUILD)/som.ir
+# classes (ADR-0189), and som_ir_dyn as one over the WE SOMIR.DLL (round
+# seven W5), in $(BUILD)/we/dll.
+we: $(BUILD)/som_ir_test_we.exe $(BUILD)/som_ir_dyn_we.exe $(BUILD)/zoo.ir $(BUILD)/som.ir $(BUILD)/we/dll/somir.dll
+
+$(BUILD)/we/dll/somir.dll: $(OS2_WE_SOMIR_DLL)
+	mkdir -p $(BUILD)/we/dll
+	cp $< $@
+
+$(BUILD)/we_dynamic.o: dynamic.c $(OS2_WE_LIBC)
+	mkdir -p $(BUILD)
+	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -c $< -o $@
+
+$(BUILD)/som_ir_dyn_we.exe: $(BUILD)/we_dynamic.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we_dynamic.o $(OS2_WE_LIBC) -o $@
 
 $(BUILD)/we_main.o: main.c $(OS2_LIBSOMIR) $(OS2_WE_LIBSOMIR)
 	mkdir -p $(BUILD)

@@ -4974,7 +4974,7 @@ fn som_in_we_programs_from_gcc_and_clang() {
         // The SDK's class libraries as x86-64 code: the Interface
         // Repository reading SOMIR files, and the Workplace Shell's objects
         // stored by one process and found by the next.
-        for sample in ["som_ir_test", "wps_object_test", "bus_test"] {
+        for sample in ["som_ir_test", "wps_object_test", "bus_test", "wps_dll_test"] {
             let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars)
                 .arg(format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))).output().expect("run make");
             assert!(out.status.success(), "make {sample} we ({compiler}):\n{}{}",
@@ -4984,17 +4984,28 @@ fn som_in_we_programs_from_gcc_and_clang() {
         std::fs::create_dir_all(&drive_c).unwrap();
         std::fs::copy(dir.path().join("som.ir"), drive_c.join("SOM.IR")).unwrap();
         std::fs::copy(dir.path().join("zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
+        // The WE SOMIR.DLL, on the LIBPATH for som_ir_dyn_we alone (round
+        // seven W5): som_ir_test_we checks that no class is found without it.
+        std::fs::create_dir_all(drive_c.join("WEDLL")).unwrap();
+        std::fs::copy(dir.path().join("we/dll/somir.dll"), drive_c.join("WEDLL/SOMIR.DLL")).unwrap();
         std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
         // And the message bus's any values at the pointer's width: a long, a
         // struct with a string and a sequence, errors, a signal.
         // The checked WE classes too (round four): their invariants hold.
-        let runs: [(&str, &[&str], &str); 6] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
+        // WPSCLS.DLL and SOMIR.DLL as WE DLLs (round seven W5): a class
+        // registered from a WE DLL's SOMInitModule over the WE WPSCLS.DLL,
+        // and the Interface Repository's classes from the WE SOMIR.DLL.
+        let runs: [(&str, &[&str], &str); 8] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
+                                                 ("som_ir_dyn_we.exe", &[], "som_ir_dyn: done 5/5"),
+                                                 ("we/wps_dll_test.exe", &[], "wps_dll_test: done 8/8"),
                                                  ("wps_object_test_we.exe", &["save"], "wps_object_test: done 2/2"),
                                                  ("wps_object_test_we.exe", &["load"], "wps_object_test: done 4/4"),
                                                  ("wps_object_test_we_checked.exe", &["save"], "wps_object_test: done 2/2"),
                                                  ("wps_object_test_we_checked.exe", &["load"], "wps_object_test: done 4/4"),
                                                  ("bus_test_we.exe", &[], "bus_test: done 17/17")];
         for (exe, args, done) in runs {
+            let libpath = if exe == "som_ir_dyn_we.exe" { "LIBPATH=C:\\WEDLL\r\n" } else { "" };
+            std::fs::write(drive_c.join("CONFIG.SYS"), format!("SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n{libpath}")).unwrap();
             let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(exe)).args(args)
                 .env("WARPINE_HEADLESS", "1")
                 .env("XDG_DATA_HOME", dir.path())

@@ -34,7 +34,26 @@ $(BUILD)/wps_dll_test.exe: $(BUILD)/main.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC
 $(BUILD)/wpscls.dll: $(OS2_WPS_DLL)
 	cp $< $@
 
+# `make we` (round seven W5): the same three as WE modules, in $(BUILD)/we
+# (their module names are the same): Memo registered from WPSMEMO.DLL's
+# SOMInitModule, both linking the SDK's WE WPSCLS.DLL.
+WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD)
+we: $(BUILD)/we/wps_dll_test.exe $(BUILD)/we/wpsmemo.dll $(BUILD)/we/wpscls.dll
+$(BUILD)/we/memo.o: memo.c $(BUILD)/memo.ih $(OS2_WE_WPS_DLL)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+$(BUILD)/we/main.o: main.c $(BUILD)/memo.h $(OS2_WE_WPS_DLL)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+$(BUILD)/we/wpsmemo.dll: $(BUILD)/we/memo.o $(OS2_WE_DLL0) $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections --dll --export SOMInitModule $(OS2_WE_DLL0) $(BUILD)/we/memo.o $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC) -o $@
+$(BUILD)/we/wps_dll_test.exe: $(BUILD)/we/main.o $(OS2_WE_CRT0) $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we/main.o $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC) -o $@
+$(BUILD)/we/wpscls.dll: $(OS2_WE_WPS_DLL)
+	mkdir -p $(BUILD)/we
+	cp $< $@
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all clean we

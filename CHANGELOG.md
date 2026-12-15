@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The SDK's class libraries as WE DLLs** (ADR-0189 addendum, round seven W5): `$(OS2_WE_WPS_DLL)` and `$(OS2_WE_SOMIR_DLL)` build `WPSCLS.DLL` and `SOMIR.DLL` as WE DLLs (`make -C sdk we-wps-dll we-somir-dll`), and `SOMLoadModule` loads a WE Workplace class DLL, calling its `SOMInitModule` System V. `wps_dll_test` and `som_ir_test`'s dynamic program gain `make we` builds, run by `som_in_we_programs_from_gcc_and_clang`.
+
 - **A data file's Menu page and own associations** (ADR-0144 addendum, round seven S4): `WPDataFile`'s Settings notebook gains a Menu page below the File pages (`wpAddFileMenuPage`), where program objects are added to the file's own associations and removed; kept by handle in the file's `WARPINE.WPSTATE` EA, they come first: `wpQueryAssociatedProgram` gives the first of them with `*pulHowMatched` 0 and an empty match string, as the WPS Programming Reference describes, and the Open as submenu lists them before the programs that match by type or name. `wps_object_test`: 498 checks.
 
 - **The pointer takes a keyboard move or size over** (ADR-0089 addendum 2026-12-16, round seven P4): after Alt+F7 / Alt+F8 or the system menu's Move / Size, moving the pointer moves or sizes the frame, the arrows working on after it. A subclassed frame's keyboard size (`WM_TRACKFRAME`) picks its edges by the first arrow, as the built-in frame's does, where it moved the bottom-right corner. Alt+F11 hides a frame with a hide button, as its system menu's Hide item shows.

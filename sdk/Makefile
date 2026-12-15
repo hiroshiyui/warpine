@@ -182,9 +182,9 @@ $(OS2_LIBSOMIR): $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/ir
 
 # SOMIR.DLL: the classes' NewClass procedures exported, which somFindClass
 # calls; a program uses the classes through their methods.
+SOMIR_EXPORTS = ContainedNewClass,ContainerNewClass,ModuleDefNewClass,InterfaceDefNewClass,AttributeDefNewClass,OperationDefNewClass,ParameterDefNewClass,TypeDefNewClass,ConstantDefNewClass,ExceptionDefNewClass,RepositoryNewClass
 $(OS2_SOMIR_DLL): $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o $(OS2_DLL0) $(OS2_LIBC)
-	$(LX_LINK) --gc-sections --dll --initinstance --terminstance \
-		--export ContainedNewClass,ContainerNewClass,ModuleDefNewClass,InterfaceDefNewClass,AttributeDefNewClass,OperationDefNewClass,ParameterDefNewClass,TypeDefNewClass,ConstantDefNewClass,ExceptionDefNewClass,RepositoryNewClass \
+	$(LX_LINK) --gc-sections --dll --initinstance --terminstance --export $(SOMIR_EXPORTS) \
 		$(OS2_DLL0) $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o $(OS2_LIBC) -o $@
 
 $(OS2_SOM_IR): $(SOMIR_IDLS) $(SOMIDL)
@@ -227,6 +227,18 @@ $(WE_BUILD)/somir/irstore.o: somir/irstore.c $(SOMIR_HEADERS) somir/irint.h $(HE
 $(OS2_WE_LIBSOMIR): $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o
 	rm -f $@
 	$(AR) rcs $@ $^
+
+# WPSCLS.DLL and SOMIR.DLL as WE DLLs (round seven W5, ADR-0189
+# addendum): the same objects and exports as the 32-bit DLLs, for WE
+# programs and the WE Workplace class DLLs they load.
+we-wps-dll: $(OS2_WE_WPS_DLL)
+we-somir-dll: $(OS2_WE_SOMIR_DLL)
+$(OS2_WE_WPS_DLL): $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(OS2_WE_DLL0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections --dll --initinstance --terminstance --export $(WPS_EXPORTS) \
+		$(OS2_WE_DLL0) $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(OS2_WE_LIBC) -o $@
+$(OS2_WE_SOMIR_DLL): $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o $(OS2_WE_DLL0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections --dll --initinstance --terminstance --export $(SOMIR_EXPORTS) \
+		$(OS2_WE_DLL0) $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o $(OS2_WE_LIBC) -o $@
 
 $(OS2_BUILD):
 	mkdir -p $@

@@ -64,7 +64,7 @@ The 64-bit interface is the 32-bit one carried to LP64, as ADR-0109 carries OS/2
   - `c_som_test`'s alignment check set 8, LP64's own alignment of its struct; it now sets 16.
 - **Warpine's own (unverified):** the whole 64-bit layout; integers past 32 bits in SOM's words taken as window pointers or signed values; the apply stubs' `va_list` form; `WrpSomVLPrintf` and its ordinal.
 - **Left (`doc/TODOs.md`):**
-  - WE class libraries as DLLs (WE programs load no DLLs; `SOMLoadModule` finds none);
+  - WE class libraries as DLLs (WE programs load no DLLs; `SOMLoadModule` finds none) — done, the addendum below;
   - the Workplace Shell's views in a WE program: their containers' records, drag (`DRAGINFO`) and help (`HELPINIT`), which wait on PM's structures with pointers (ADR-0188);
   - `somCheckArgs`, `somConstructClass` and the metrics calls, which the SDK never declared.
 
@@ -81,3 +81,10 @@ The 64-bit interface is the 32-bit one carried to LP64, as ADR-0109 carries OS/2
   - gen_api's `som_calls_are_classified_by_their_types`.
 - **Integration:** `som_in_we_programs_from_gcc_and_clang` covers `c_som_test`, `som_idl_test`, `som_ir_test`, `wps_object_test save` / `load` and `bus_test`, built with `--we` by GCC and clang.
 - **Unchanged for 32-bit programs:** every SOM, Workplace Shell, Interface Repository and bus test, somidl's tests with the stubs' new macro form.
+
+## Addendum (2026-12-16): class DLLs for WE programs
+
+- Since ADR-0198, WE programs load WE DLLs, and `SOMLoadModule`'s default path (`som_module_steps`) loads one like a 32-bit DLL: its `_DLL_InitTerm`s, then its `SOMInitModule(major, minor, className)` or `<Class>NewClass(major, minor)`, each called as a System V function by the call chains (ADR-0188). Nothing in the kernel needed changing: a `somidl`-built class in a WE DLL registers from its `SOMInitModule` as a 32-bit one does.
+- **WE DLLs of the SDK's class libraries**: `$(OS2_WE_WPS_DLL)` (`WPSCLS.DLL`, `make -C sdk we-wps-dll`) and `$(OS2_WE_SOMIR_DLL)` (`SOMIR.DLL`, `we-somir-dll`), linked by `lx-link --we --dll --initinstance --terminstance` from the `$(OS2_WE_LIBWPS)` / `$(OS2_WE_LIBSOMIR)` objects with the 32-bit DLLs' export lists (`WPS_EXPORTS`, `SOMIR_EXPORTS`; their class data too, which WE code reaches RIP-relative through the import's fixup). The module names are the 32-bit DLLs', so a WE program finds its own beside it or on a LIBPATH directory of WE DLLs (a DLL of the other width is `ERROR_BAD_EXE_FORMAT`, ADR-0198).
+- **Tests**: `wps_dll_test`'s `make we` builds the program, `WPSMEMO.DLL` (Memo, registered from its `SOMInitModule`) and the WE `WPSCLS.DLL` into `$(BUILD)/we` (8 checks); `som_ir_test`'s `make we` adds `som_ir_dyn_we.exe`, the Interface Repository's classes from the WE `SOMIR.DLL` on the LIBPATH (5 checks); both in `som_in_we_programs_from_gcc_and_clang`.
+- **Warpine's own (unverified)**: WE DLLs keeping the 32-bit DLLs' module names (one name for both widths, told apart by format).
