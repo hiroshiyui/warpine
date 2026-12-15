@@ -256,6 +256,8 @@ impl super::Loader {
         // Must restore termios FIRST so OPOST is active, then emit ANSI reset.
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
+        // SAF_STARTCHILDAPP applications end with it (round seven P6).
+        super::pm_startapp::end_child_apps(&self.shared);
         self.shared.leave_thread_session();
         self.shared.console_mgr.lock_or_recover().disable_raw_mode();
         let code = self.shared.exit_code.load(Ordering::Relaxed);
@@ -284,6 +286,8 @@ impl super::Loader {
         self.wait_for_process_end();
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
+        // SAF_STARTCHILDAPP applications end with it (round seven P6).
+        super::pm_startapp::end_child_apps(&self.shared);
         self.shared.leave_thread_session();
         self.shared.console_mgr.lock_or_recover().disable_raw_mode();
         let code = self.shared.exit_code.load(Ordering::Relaxed);

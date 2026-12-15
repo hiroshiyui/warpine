@@ -9605,6 +9605,16 @@ fn test_threads_limit_refuses_a_process_without_a_slot() {
 /// return code), WinTerminateApp of a sleeping copy, and the MSG.DLL calls
 /// (DosInsertMessage, DosPutMessage, DosGetMessage, DosQueryMessageCP) —
 /// checked by the guest itself.
+/// pm_startchild_test (round seven P6): WinStartApp's pszIcon becomes the
+/// started copy's first frame's icon (WM_QUERYICON), and of two copies a
+/// host started, the one started with SAF_STARTCHILDAPP ends with the host
+/// (its named pipe closes) while the other runs on — checked by the guest.
+#[test]
+fn gui_pm_startchild_test_icons_and_ends_child_applications() {
+    assert_scripted_checks_pass("samples/pm_startchild_test/pm_startchild_test.exe", "pm_startchild_test",
+                                9, "60000 quit\n");
+}
+
 #[test]
 fn gui_pm_switch_dde_test_checks_switch_list_atoms_dde_and_start_app() {
     assert_scripted_checks_pass("samples/pm_switch_dde_test/pm_switch_dde_test.exe", "pm_switch_dde_test",

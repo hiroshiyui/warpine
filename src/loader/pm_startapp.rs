@@ -27,9 +27,10 @@
 // `PROGDETAILS` when `pszParams` is NULL; the `PROGDETAILS` environment is
 // merged into the inherited one; `Length` is not checked (the fields up
 // to `pszEnvironment` are read); `SAF_MAXIMIZED` / `SAF_MINIMIZED` /
-// the icon is not applied; a
-// program started with `SAF_STARTCHILDAPP` is not ended with this
-// process; a killed program's code is 1; the program categories other
+// a program started with `SAF_STARTCHILDAPP` is ended (killed, as
+// `WinTerminateApp` ends one) when this process ends normally, its own
+// children not followed, while one started without it runs on (round
+// seven P6); a killed program's code is 1; the program categories other
 // than default, full screen, windowable VIO and PM fail with
 // `PMERR_INVALID_PROGRAM_CATEGORY`, a missing or non-OS/2 executable with
 // `PMERR_INVALID_APPL`, a host start failure with `PMERR_CANNOT_START`.
@@ -39,9 +40,12 @@
 // (when it gives a size), `pszTitle` as its switch-list title,
 // `SAF_BACKGROUND` (not made active), and `SAF_MAXIMIZED` / `SAF_MINIMIZED`
 // (maximized wins, PM Reference) as `WM_SYSCOMMAND(SC_MAXIMIZE /
-// SC_MINIMIZE)` posted to it, which needs its min / max buttons.
+// SC_MINIMIZE)` posted to it, which needs its min / max buttons, and
+// `pszIcon`, the `.ICO` file the frame takes as its icon (`WM_SETICON`,
+// over its `FCF_ICON` one; round seven P6).
 // Unverified: all of it applying to the first frame only, the title to
-// the switch list only, a size of 0 leaving the default.
+// the switch list only, a size of 0 leaving the default, the icon winning
+// over the program's own.
 
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
@@ -90,6 +94,7 @@ const PD_TITLE: u32 = 12;
 const PD_EXECUTABLE: u32 = 16;
 const PD_PARAMETERS: u32 = 20;
 const PD_STARTUP_DIR: u32 = 24;
+const PD_ICON: u32 = 28;
 const PD_ENVIRONMENT: u32 = 32;
 /// Bytes of `PROGDETAILS` read: up to `pszEnvironment`; `swpInitial`
 /// follows when `Length` covers it.
@@ -105,6 +110,8 @@ pub struct StartOptions {
     /// `swpInitial`'s fl, x, y, cx, cy.
     pub swp: Option<(u32, i32, i32, i32, i32)>,
     pub title: Option<Vec<u8>>,
+    /// `pszIcon`: the icon file the first frame takes (round seven P6).
+    pub icon: Option<Vec<u8>>,
 }
 
 /// `swpInitial` with its place and size bounded as `WinSetWindowPos`
@@ -122,6 +129,8 @@ impl StartOptions {
         let mut s = std::ffi::OsString::from(format!("{};", self.options));
         if let Some((fl, x, y, cx, cy)) = self.swp { s.push(format!("{fl},{x},{y},{cx},{cy}")); }
         s.push(";");
+        if let Some(i) = &self.icon { s.push(super::pm_records::hex_encode(i)); }
+        s.push(";");
         if let Some(t) = &self.title { s.push(inherit::escape(t)); }
         s
     }
@@ -132,7 +141,7 @@ impl StartOptions {
         let text = super::pm_records::parse_start_options(v.as_bytes())?;
         let swp = text.swp.map(|[fl, x, y, cx, cy]| bounded_swp(fl as u32, x, y, cx, cy));
         let title = text.title.map(|t| inherit::unescape(std::ffi::OsStr::from_bytes(t)));
-        Some(StartOptions { options: text.options, swp, title })
+        Some(StartOptions { options: text.options, swp, title, icon: text.icon })
     }
 
     /// The options this process was started with, if any.
@@ -158,6 +167,8 @@ const KILLED_RC: u32 = 1;
 struct App {
     child: Child,
     notify: u32,
+    /// Started with `SAF_STARTCHILDAPP`: it ends with this process.
+    child_app: bool,
 }
 
 /// Applications started by this process (`WindowManager::apps`).
@@ -186,11 +197,19 @@ impl AppTable {
         }
     }
 
-    fn insert(&mut self, child: Child, notify: u32) -> u32 {
+    fn insert(&mut self, child: Child, notify: u32, child_app: bool) -> u32 {
         let h = self.next;
         self.next += 1;
-        self.apps.insert(h, App { child, notify });
+        self.apps.insert(h, App { child, notify, child_app });
         h
+    }
+
+    /// The applications started with `SAF_STARTCHILDAPP`, taken out of
+    /// the table (as this process ends, [`end_child_apps`]); the others
+    /// stay.
+    fn take_child_apps(&mut self) -> Vec<Child> {
+        let doomed: Vec<u32> = self.apps.iter().filter(|(_, a)| a.child_app).map(|(&h, _)| h).collect();
+        doomed.into_iter().filter_map(|h| self.apps.remove(&h)).map(|a| a.child).collect()
     }
 
     /// Whether application `happ` ended: its host pid and status (`None`:
@@ -226,6 +245,19 @@ impl AppTable {
         let app = self.apps.get_mut(&happ).ok_or(PMERR_INVALID_HAPP)?;
         app.child.kill().map_err(|_| PMERR_INVALID_HAPP)
     }
+}
+
+/// This process ends: the applications it started with `SAF_STARTCHILDAPP`
+/// are killed and reaped, after the window manager's lock is let go (round
+/// seven P6); those started without it run on. How many were ended.
+pub fn end_child_apps(shared: &super::SharedState) -> usize {
+    let children = shared.window_mgr.lock_or_recover().apps.take_child_apps();
+    let n = children.len();
+    for mut child in children {
+        if let Err(e) = child.kill() { warn!("WinStartApp: cannot end child application {}: {e}", child.id()); }
+        let _ = child.wait();
+    }
+    n
 }
 
 /// The parameters an application gets (see the module comment).
@@ -315,13 +347,15 @@ impl super::Loader {
         let params = app_parameters(options, installed, given);
         let start_dir = self.app_string(field(PD_STARTUP_DIR), MAX_APP_PATH)?;
         let title = self.app_string(field(PD_TITLE), inherit::MAX_ARGS)?.filter(|t| !t.is_empty());
+        let icon = self.app_string(field(PD_ICON), super::pm_records::MAX_START_ICON)?.filter(|i| !i.is_empty());
         let length = field(0);
         let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details.wrapping_add(PD_SWP), 20)).flatten().map(|b| {
             let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap_or([0; 4]));
             bounded_swp(w(0), i64::from(w(4) as i32), i64::from(w(3) as i32), i64::from(w(2) as i32),
                         i64::from(w(1) as i32))
         });
-        let start = StartOptions { options: options & (SAF_MAXIMIZED | SAF_MINIMIZED | SAF_BACKGROUND), swp, title };
+        let start = StartOptions { options: options & (SAF_MAXIMIZED | SAF_MINIMIZED | SAF_BACKGROUND | SAF_STARTCHILDAPP),
+                                   swp, title, icon };
         let env_ptr = field(PD_ENVIRONMENT);
         let extra_env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
         self.launch_app(AppLaunch { notify, category, exe, params, start_dir, start, extra_env })
@@ -392,7 +426,8 @@ impl super::Loader {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START
         })?;
-        let happ = self.shared.window_mgr.lock_or_recover().apps.insert(child, notify);
+        let child_app = start.options & SAF_STARTCHILDAPP != 0;
+        let happ = self.shared.window_mgr.lock_or_recover().apps.insert(child, notify, child_app);
         let shared = Arc::clone(&self.shared);
         std::thread::Builder::new().name(format!("app-{happ:x}")).spawn(move || loop {
             std::thread::sleep(APP_POLL);
@@ -446,12 +481,12 @@ mod tests {
     #[test]
     fn start_options_round_trip_through_the_environment() {
         let all = StartOptions { options: SAF_MAXIMIZED | SAF_BACKGROUND, swp: Some((3, -5, 10, 300, 200)),
-                                 title: Some(b"A; title\0".to_vec()) };
+                                 title: Some(b"A; title\0".to_vec()), icon: Some(b"C:\\A;B.ICO".to_vec()) };
         assert_eq!(StartOptions::decode(&all.encode()), Some(all));
         let none = StartOptions::default();
         assert_eq!(StartOptions::decode(&none.encode()), Some(none));
-        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("x;;")), None);
-        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("1;2,3;")), None);
+        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("x;;;")), None);
+        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("1;2,3;;")), None);
     }
 
     /// Code review 2026-12-08: an inherited `swpInitial` far out of range
@@ -459,11 +494,30 @@ mod tests {
     #[test]
     fn an_inherited_initial_place_is_bounded() {
         use super::super::constants::MAX_WINDOW_COORD as M;
-        let text = format!("0;3,{},{},{},{};", i64::from(i32::MAX), i64::MIN, i64::from(i32::MAX), -7);
+        let text = format!("0;3,{},{},{},{};;", i64::from(i32::MAX), i64::MIN, i64::from(i32::MAX), -7);
         let s = StartOptions::decode(std::ffi::OsStr::new(&text)).unwrap();
         assert_eq!(s.swp, Some((3, M, -M, M, 0)));
         let (_, x, _, cx, _) = s.swp.unwrap();
         assert!(x.checked_add(cx).is_some());
+    }
+
+    /// Round seven P6: as the process ends, the applications started with
+    /// SAF_STARTCHILDAPP are ended and taken out; the others stay.
+    #[test]
+    fn child_apps_end_with_their_starter() {
+        let sleeper = || std::process::Command::new("sleep").arg("30").spawn().expect("sleep");
+        let loader = super::super::Loader::new_mock();
+        let (child, other) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            (wm.apps.insert(sleeper(), 0, true), wm.apps.insert(sleeper(), 0, false))
+        };
+        assert_eq!(end_child_apps(&loader.shared), 1);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(!wm.apps.contains(child), "the child application ended");
+        assert!(wm.apps.contains(other), "the other runs on");
+        assert!(wm.apps.poll(other).is_none(), "still running");
+        wm.apps.kill(other).unwrap();
+        let _ = wm.apps.apps.get_mut(&other).map(|a| a.child.wait());
     }
 
     #[test]
@@ -508,7 +562,7 @@ mod tests {
     fn the_table_reports_ended_applications_once() {
         let mut t = AppTable::default();
         let child = Command::new("true").spawn().unwrap();
-        let h = t.insert(child, 0x1234);
+        let h = t.insert(child, 0x1234, false);
         assert!(t.contains(h));
         let mut ended = None;
         for _ in 0..200 {
@@ -527,7 +581,7 @@ mod tests {
     fn a_killed_application_reports_the_killed_code() {
         let mut t = AppTable::default();
         let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let h = t.insert(child, 0);
+        let h = t.insert(child, 0, false);
         assert_eq!(t.kill(h), Ok(()));
         let mut ended = None;
         for _ in 0..200 {

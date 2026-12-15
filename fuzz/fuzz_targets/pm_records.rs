@@ -59,6 +59,7 @@ fn stored(data: &[u8]) {
     let _ = font_emphasis(data);
     if let Some(t) = parse_start_options(data) {
         assert!(t.title.is_none_or(|t| !t.is_empty()));
+        assert!(t.icon.is_none_or(|i| !i.is_empty() && i.len() <= MAX_START_ICON));
     }
     // A session-restore record (ADR-0199): what decodes is a program on a
     // drive, outside the Shell's folder, and encodes back to a record that

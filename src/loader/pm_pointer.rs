@@ -544,6 +544,17 @@ impl super::Loader {
         pointer_from_resource(v.get(4..4usize.checked_add(len)?)?)
     }
 
+    /// `WinStartApp`'s `pszIcon` (`name`, in the thread's codepage): the
+    /// `.ICO` file it names as a new pointer of thread `tid`, for the
+    /// started program's first frame (round seven P6); `None` when it
+    /// cannot be read as an icon.
+    pub(super) fn start_icon(&self, tid: u32, name: &[u8]) -> Option<u32> {
+        let name = super::codepage::cp_decode(name, self.thread_codepage(tid));
+        let bytes = super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &name, MAX_FILE_ICON_BYTES).ok()?;
+        let (image, mini) = pointer_from_resource(&bytes)?;
+        self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid)
+    }
+
     /// The `.ICO` file of the same name as `name` in its folder (`name`
     /// itself for an `.ICO` file) as a picture.
     fn same_name_ico(&self, name: &str) -> Option<(PointerImage, Option<PointerImage>)> {

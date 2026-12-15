@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
         assert_eq!((word(0), word(2), word(1)), (SWP_SIZE | SWP_MOVE, FRAME_DEFAULT_CX as u32, FRAME_DEFAULT_CY as u32));
         l.shared.window_mgr.lock_or_recover().start_options = Some(super::super::pm_startapp::StartOptions {
-            options: 0, swp: Some((SWP_SIZE | SWP_MOVE, 10, 20, 300, 200)), title: None });
+            options: 0, swp: Some((SWP_SIZE | SWP_MOVE, 10, 20, 300, 200)), title: None, icon: None });
         assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
         assert_eq!((word(4), word(3), word(2), word(1)), (10, 20, 300, 200));
         assert_eq!(l.win_query_task_size_pos(TID, 8, swp), 0, "no such session");

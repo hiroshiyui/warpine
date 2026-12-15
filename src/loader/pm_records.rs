@@ -82,27 +82,47 @@ pub fn font_emphasis(value: &[u8]) -> (bool, bool) {
 }
 
 /// The parts of the start options' text, as `pm_startapp` writes it:
-/// `OPTIONS;FL,X,Y,CX,CY;TITLE` (the window position and the title may be
-/// empty; the title still escaped).
+/// `OPTIONS;FL,X,Y,CX,CY;ICON;TITLE` (the window position, the icon and
+/// the title may be empty; the icon file's name in hexadecimal digits, two
+/// a byte, so no `;` of it splits the record; the title still escaped).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartText<'a> {
     pub options: u32,
     /// `swpInitial`'s fl, x, y, cx, cy, unbounded.
     pub swp: Option<[i64; 5]>,
+    /// `PROGDETAILS.pszIcon`'s bytes (round seven P6).
+    pub icon: Option<Vec<u8>>,
     pub title: Option<&'a [u8]>,
+}
+
+/// The longest icon file name a start record carries, in bytes.
+pub const MAX_START_ICON: usize = 260;
+
+/// `bytes` as hexadecimal digits, two a byte (lowercase).
+pub fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// [`hex_encode`] undone; `None` for an odd count or a non-digit.
+pub fn hex_decode(text: &[u8]) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) { return None; }
+    text.chunks(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
 
 /// The parts of start options' text; `None` when it is not well formed.
 pub fn parse_start_options(bytes: &[u8]) -> Option<StartText<'_>> {
-    let mut parts = bytes.splitn(3, |&b| b == b';');
+    let mut parts = bytes.splitn(4, |&b| b == b';');
     let options = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
     let swp_text = std::str::from_utf8(parts.next()?).ok()?;
     let swp = if swp_text.is_empty() { None } else {
         let n: Vec<i64> = swp_text.split(',').map(|p| p.parse().ok()).collect::<Option<_>>()?;
         Some(<[i64; 5]>::try_from(n).ok()?)
     };
+    let icon_text = parts.next()?;
+    if icon_text.len() > 2 * MAX_START_ICON { return None; }
+    let icon = if icon_text.is_empty() { None } else { Some(hex_decode(icon_text)?) };
     let title = parts.next().filter(|t| !t.is_empty());
-    Some(StartText { options, swp, title })
+    Some(StartText { options, swp, icon, title })
 }
 
 /// A little-endian `ULONG` at `at` (the caller has checked the length).
@@ -562,11 +582,14 @@ mod tests {
     }
 
     #[test]
-    fn start_options_text_has_three_parts() {
-        assert_eq!(parse_start_options(b"5;1,2,3,4,5;Tit;le"),
-                   Some(StartText { options: 5, swp: Some([1, 2, 3, 4, 5]), title: Some(b"Tit;le") }));
-        assert_eq!(parse_start_options(b"0;;"), Some(StartText { options: 0, swp: None, title: None }));
-        for bad in [&b"x;;"[..], b"1;2,3;", b"1", b"1;1,2,3,4,5,6;", b"-1;;", b"1;1,2,3,4,x;"] {
+    fn start_options_text_has_four_parts() {
+        assert_eq!(parse_start_options(b"5;1,2,3,4,5;433a5c;Tit;le"),
+                   Some(StartText { options: 5, swp: Some([1, 2, 3, 4, 5]), icon: Some(b"C:\\".to_vec()), title: Some(b"Tit;le") }));
+        assert_eq!(parse_start_options(b"0;;;"), Some(StartText { options: 0, swp: None, icon: None, title: None }));
+        assert_eq!(hex_decode(hex_encode(b"A;b\xFF").as_bytes()), Some(b"A;b\xFF".to_vec()));
+        let long = "00".repeat(MAX_START_ICON + 1);
+        for bad in [&b"x;;;"[..], b"1;2,3;;", b"1", b"1;1,2,3,4,5,6;;", b"-1;;;", b"1;1,2,3,4,x;;",
+                    b"0;;abc;", b"0;;zz;", format!("0;;{long};").as_bytes()] {
             assert_eq!(parse_start_options(bad), None, "{bad:?}");
         }
     }

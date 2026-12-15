@@ -389,6 +389,10 @@ impl super::Loader {
                     (h_frame, h_client, pfn_wp, start)
                 };
                 if let Some(hptr) = fcf_icon { self.frame_icon_message(h_frame, WM_SETICON, hptr); }
+                // WinStartApp's pszIcon, over FCF_ICON's (round seven P6).
+                if let Some(hptr) = start.as_ref().and_then(|s| s.icon.as_deref()).and_then(|i| self.start_icon(vcpu_id, i)) {
+                    self.frame_icon_message(h_frame, WM_SETICON, hptr);
+                }
                 // SAF_MAXIMIZED / SAF_MINIMIZED (maximized wins).
                 if let Some(o) = start.as_ref().map(|s| s.options) {
                     let sc = if o & super::pm_startapp::SAF_MAXIMIZED != 0 { SC_MAXIMIZE }
