@@ -268,6 +268,10 @@ int main(int argc, char **argv)
     int n = snprintf(buf, sizeof buf, "%d %s %lx %p", 42, "we", 0x123456789UL, (void *)0x10000);
     /* The runtime prints %p in eight digits: WE's addresses lie below 4 GB. */
     check("snprintf with 64-bit values", n > 0 && same(buf, "42 we 123456789 0x00010000"));
+    /* Doubles through the System V va_list (in XMM registers), as %a
+     * shows them exactly (round seven D1). */
+    n = snprintf(buf, sizeof buf, "%a %.1A %a %.3e", 0.1, 1.0 / 3.0, 5e-324, 1234.5);
+    check("snprintf %a / %A and %e of doubles", n > 0 && same(buf, "0x1.999999999999ap-4 0X1.5P-2 0x0.0000000000001p-1022 1.234e+03"));
     char *heap = malloc(100000);
     char *small = malloc(24);
     int heaped = heap && small && ((ULONG_PTR)heap & 15) == 0 && ((ULONG_PTR)small & 15) == 0;

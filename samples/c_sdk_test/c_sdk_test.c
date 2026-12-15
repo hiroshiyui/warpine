@@ -146,6 +146,51 @@ static void test_floats(void)
     check(!strcmp(buf, "1.500000|1.23e+04"), "long double arguments");
 }
 
+/* ── %a and %A (round seven D1) ─────────────────────────────────────── */
+/* The expected text is glibc's: normalized, a subnormal 0x0.…p-1022, the
+ * fraction's shortest exact digits without a precision, rounded to nearest
+ * even with one (a carry giving 0x2). */
+static void test_hex_floats(void)
+{
+    static const struct { const char *fmt; double value; const char *want; } cases[] = {
+        { "%a", 0x1p+0, "0x1p+0" },
+        { "%a", 0x1.999999999999ap-4, "0x1.999999999999ap-4" },
+        { "%A", -0x1.999999999999ap-4, "-0X1.999999999999AP-4" },
+        { "%a", 0x0p+0, "0x0p+0" },
+        { "%a", -0x0p+0, "-0x0p+0" },
+        { "%a", 0x0.0000000000001p-1022, "0x0.0000000000001p-1022" },
+        { "%a", 0x1p-1022, "0x1p-1022" },
+        { "%a", 0x1.fffffffffffffp+1023, "0x1.fffffffffffffp+1023" },
+        { "%.0a", 0x1.8p+0, "0x2p+0" },
+        { "%.0a", 0x1.4p+1, "0x1p+1" },
+        { "%.1a", 0x1.5555555555555p-2, "0x1.5p-2" },
+        { "%.3a", 0x1p+0, "0x1.000p+0" },
+        { "%#a", 0x1p+0, "0x1.p+0" },
+        { "%#.0a", 0x1p+0, "0x1.p+0" },
+        { "%.2a", 0x1.ff8p+0, "0x2.00p+0" },
+        { "%+a", 0x1.8p+1, "+0x1.8p+1" },
+        { "% a", 0x1p-1, " 0x1p-1" },
+        { "%012a", 0x1.8p+0, "0x00001.8p+0" },
+        { "%-12a|", 0x1.8p+0, "0x1.8p+0    |" },
+        { "%15.20a", 0x1.234p-4, "0x1.23400000000000000000p-4" },
+        { "%.13a", 0x1.999999999999ap-4, "0x1.999999999999ap-4" },
+        { "%.12a", 0x1.999999999999ap-4, "0x1.99999999999ap-4" },
+        { "%a", 0x1.7e43c8800759cp+996, "0x1.7e43c8800759cp+996" },
+        { "%.1a", 0x1.08p+0, "0x1.0p+0" },
+        { "%.1a", 0x1.18p+0, "0x1.2p+0" },
+    };
+    int good = 0, n = (int)(sizeof cases / sizeof cases[0]);
+    char buf[64];
+    for (int i = 0; i < n; i++) {
+        snprintf(buf, sizeof buf, cases[i].fmt, cases[i].value);
+        if (!strcmp(buf, cases[i].want)) good++;
+        else printf("  %s: got \"%s\" want \"%s\"\n", cases[i].fmt, buf, cases[i].want);
+    }
+    check(good == n, "printf %a / %A: hexadecimal, exact or rounded to nearest even");
+    snprintf(buf, sizeof buf, "%a %A %La", __builtin_inf(), -__builtin_inf(), (long double)0.5);
+    check(!strcmp(buf, "inf -INF 0x1p-1"), "%a of infinities and a long double");
+}
+
 /* ── strtod and <math.h> ────────────────────────────────────────────── */
 static uint64_t bits(double d) { uint64_t b; memcpy(&b, &d, sizeof b); return b; }
 
@@ -703,6 +748,7 @@ int main(int argc, char **argv, char **envp)
     test_startup(argc, argv, envp);
     test_strings();
     test_floats();
+    test_hex_floats();
     test_strtod();
     test_math();
     test_math_c99();

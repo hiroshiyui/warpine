@@ -3,7 +3,8 @@
  * every printf. Conversions: d i u o x X c s p %, with the flags
  * - + space # 0, a width and a precision (or *), and the lengths hh h l
  * ll z t j; and e E f F g G for double (L: long double, rounded to a
- * double first), from exact digits (dtoa.c) rounded once, ties to even. */
+ * double first), from exact digits (dtoa.c) rounded once, ties to even;
+ * a A in hexadecimal, as C99 and glibc print it (round seven D1). */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -178,6 +179,60 @@ static int format_double(char *buf, double v, char conv, int prec, int alt)
     return len + nf;
 }
 
+#define HEX_FRAC_DIGITS 13   /* a double's 52 fraction bits */
+#define DBL_EXP_BIAS    1023
+#define DBL_EXP_MIN     (-1022)
+
+/* One %a / %A of the finite, non-negative double whose bits are `bits`
+ * into `buf` (without sign or padding): 0x1.<fraction>p<exponent> (a
+ * subnormal 0x0.<fraction>p-1022, zero 0x0p+0), the fraction's shortest
+ * exact digits without a precision, else rounded to `prec` digits, ties
+ * to even (a carry gives 0x2: glibc's). The length. */
+static int format_hex(char *buf, uint64_t bits, int prec, int upper, int alt)
+{
+    const char *set = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    int biased = (int)(bits >> 52);
+    uint64_t frac = bits & ((1ULL << 52) - 1);
+    int lead = biased != 0;
+    int exp2 = biased ? biased - DBL_EXP_BIAS : (frac ? DBL_EXP_MIN : 0);
+    int len = 0;
+    char digits[HEX_FRAC_DIGITS];
+    int nd;
+
+    if (prec >= 0 && prec < HEX_FRAC_DIGITS) {
+        int drop = (HEX_FRAC_DIGITS - prec) * 4;
+        uint64_t rest = frac & ((1ULL << drop) - 1);
+        uint64_t half = 1ULL << (drop - 1);
+        frac >>= drop;
+        int odd = prec ? (int)(frac & 1) : (lead & 1);
+        if (rest > half || (rest == half && odd)) {
+            frac++;
+            if (frac >> (prec * 4)) { frac = 0; lead++; }
+        }
+        for (int i = prec - 1; i >= 0; i--) { digits[i] = set[frac & 0xF]; frac >>= 4; }
+        nd = prec;
+    } else {
+        for (int i = HEX_FRAC_DIGITS - 1; i >= 0; i--) { digits[i] = set[frac & 0xF]; frac >>= 4; }
+        nd = HEX_FRAC_DIGITS;
+        if (prec < 0) while (nd > 0 && digits[nd - 1] == '0') nd--;
+    }
+    buf[len++] = '0';
+    buf[len++] = upper ? 'X' : 'x';
+    buf[len++] = set[lead];
+    if (nd || prec > 0 || alt) buf[len++] = '.';
+    memcpy(buf + len, digits, (size_t)nd);
+    len += nd;
+    for (int i = nd; i < prec && i < PREC_MAX; i++) buf[len++] = '0';
+    buf[len++] = upper ? 'P' : 'p';
+    buf[len++] = exp2 < 0 ? '-' : '+';
+    int x = exp2 < 0 ? -exp2 : exp2;
+    char t[5];
+    int nt = 0;
+    do { t[nt++] = (char)('0' + x % 10); x /= 10; } while (x);
+    while (nt) buf[len++] = t[--nt];
+    return len;
+}
+
 int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list ap)
 {
     out o = { put, ctx, 0 };
@@ -250,7 +305,7 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
             format_int(&o, v, 0, base, conv == 'X', flags & ~(FL_PLUS | FL_SPACE), width, prec);
             break;
         }
-        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': {
+        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': {
             double v = long_double ? (double)__builtin_va_arg(ap, long double) : __builtin_va_arg(ap, double);
             uint64_t bits;
             memcpy(&bits, &v, sizeof bits);
@@ -259,11 +314,15 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
             memcpy(&v, &bits, sizeof v);
             char body[DIGITS_MAX + 16];
             int blen;
-            int upper = conv == 'E' || conv == 'F' || conv == 'G';
+            int upper = conv == 'E' || conv == 'F' || conv == 'G' || conv == 'A';
+            int prefix = 0;   /* 0x, before a %a's zero padding */
             if ((bits >> 52) == 0x7ff) {
                 memcpy(body, (bits << 12) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf"), 3);
                 blen = 3;
                 flags &= ~FL_ZERO;
+            } else if ((conv | 0x20) == 'a') {
+                blen = format_hex(body, bits, prec > PREC_MAX ? PREC_MAX : prec, upper, flags & FL_ALT);
+                prefix = 2;
             } else {
                 blen = format_double(body, v, conv, prec, flags & FL_ALT);
             }
@@ -271,8 +330,9 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
             int total_len = blen + (sign != 0);
             if (!(flags & FL_LEFT) && !(flags & FL_ZERO)) pad(&o, ' ', width - total_len);
             if (sign) emit(&o, &sign, 1);
+            emit(&o, body, (size_t)prefix);
             if (!(flags & FL_LEFT) && (flags & FL_ZERO)) pad(&o, '0', width - total_len);
-            emit(&o, body, (size_t)blen);
+            emit(&o, body + prefix, (size_t)(blen - prefix));
             if (flags & FL_LEFT) pad(&o, ' ', width - total_len);
             break;
         }

@@ -50,3 +50,8 @@ ADR-0096's runtime left three things open: `errno` was one variable for the whol
   - `samples/c_sdk_test`: 56 checks;
   - `samples/c_pm_test`: 41 checks;
   - both pass built by GCC and by clang (`test_c_sdk_from_gcc_and_clang`, `gui_c_pm_from_gcc_and_clang`).
+
+## Addendum (2026-12-16, round seven D1): `%a` and `%A`
+
+`printf`'s hexadecimal floating point (C99 7.19.6.1) is formatted straight from the double's bits, at both widths: `0x1.<fraction>p<exponent>`, the fraction's shortest exact digits without a precision, rounded to `prec` digits with one, ties to even. Where C leaves the form open, Warpine prints what glibc prints (unverified as an OS/2 compiler's choice, as Open Watcom's runtime is not the oracle here): a normalized leading 1, a subnormal as `0x0.<fraction>p-1022`, zero as `0x0p+0`, and a rounding carry as `0x2` (not renormalized). The `0` flag pads after the `0x`; `L` rounds a long double to a double first, as for the other conversions.
+
