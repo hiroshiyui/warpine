@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`we_pm_controls` checks a cross-thread send's `MRESULT` past 32 bits** (round seven W2): the second thread's window procedure returns a pointer above 4 GB, which comes back whole (20 checks). The whole result came with the v0.0.38 release review, untested until now; ADR-0188 and `doc/TODOs.md` no longer call it a gap.
 - **The session's shared-memory, queue and tree tables are fuzzed** (ADR-0112 addendum, round seven K2): their codecs move into `session_records.rs`, so the `session_records` fuzz target round-trips them with the queue requests, thread records and semaphore slots it covered.
 
 ### Fixed

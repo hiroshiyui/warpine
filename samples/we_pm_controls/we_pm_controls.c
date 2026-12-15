@@ -157,13 +157,14 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 }
 
 /* The second thread's window: a pointer above 4 GB from the first thread
- * arrives whole and reads through. */
+ * arrives whole and reads through; its MRESULT, past 32 bits, goes back
+ * whole (round seven W2). */
 static MRESULT EXPENTRY other_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
     if (msg == WM_USER + 5) {
         other_ok = (ULONG_PTR)mp1 == WIDE_VALUE && PVOIDFROMMP(mp2) == high
                    && strcmp((const char *)PVOIDFROMMP(mp2), "high") == 0;
-        return MRFROMLONG(7);
+        return (MRESULT)(high + 2);
     }
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
@@ -226,9 +227,9 @@ int main(void)
         strcpy(high, "high");
         if (DosCreateThread(&tid, other_thread, 0, 0, 65536) == 0) {
             while (!other_hwnd && waited++ < 500) DosSleep(10);
-            check("WinSendMsg to another thread's window: MPARAMs past 32 bits, whole",
-                  other_hwnd && WinSendMsg(other_hwnd, WM_USER + 5, (MPARAM)WIDE_VALUE, MPFROMP(high)) == MRFROMLONG(7)
-                  && other_ok);
+            MRESULT back = other_hwnd ? WinSendMsg(other_hwnd, WM_USER + 5, (MPARAM)WIDE_VALUE, MPFROMP(high)) : 0;
+            check("WinSendMsg to another thread's window: MPARAMs past 32 bits, whole", other_hwnd && other_ok);
+            check("  and its MRESULT past 32 bits, whole", back == (MRESULT)(high + 2));
             if (other_hwnd) WinPostMsg(other_hwnd, WM_QUIT, 0, 0);
             DosWaitThread(&tid, DCWW_WAIT);
         } else {
