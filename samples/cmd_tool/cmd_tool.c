@@ -6,6 +6,8 @@
  *
  *   exit N    ends with exit code N (0 ... 255)
  *   cat       copies standard input to standard output, unchanged
+ *   err       writes "cmd_tool: to stdout" to standard output, then
+ *             "cmd_tool: to stderr" to standard error (handle 2)
  *   count     prints "cmd_tool: count <bytes>" for the bytes of standard
  *             input, to its end
  *   cwd       prints "cmd_tool: cwd X:\DIR": the current drive and its
@@ -23,7 +25,8 @@
  *
  * Anything else prints "cmd_tool: usage" and ends with exit code 2. The
  * program uses DosRead and DosWrite on handles 0 and 1 only, so it reads
- * whatever the shell gives it: a pipe, a file or the terminal.
+ * whatever the shell gives it: a pipe, a file or the terminal; `err`
+ * writes to handle 2 too.
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
@@ -32,6 +35,7 @@
 
 #define STDIN  0
 #define STDOUT 1
+#define STDERR 2
 
 static void write_stdout( const char *s, ULONG len )
 {
@@ -67,6 +71,15 @@ static int do_cat( void )
     ULONG n;
     while( DosRead( STDIN, buf, sizeof( buf ), &n ) == NO_ERROR && n > 0 )
         write_stdout( buf, n );
+    return 0;
+}
+
+static int do_err( void )
+{
+    static const char out[] = "cmd_tool: to stdout\r\n", err[] = "cmd_tool: to stderr\r\n";
+    ULONG written;
+    DosWrite( STDOUT, (PVOID)out, sizeof( out ) - 1, &written );
+    DosWrite( STDERR, (PVOID)err, sizeof( err ) - 1, &written );
     return 0;
 }
 
@@ -154,6 +167,7 @@ int main( int argc, char **argv )
     const char *mode = argc >= 2 ? argv[1] : "";
     if( strcmp( mode, "exit" ) == 0 && argc >= 3 ) return (int)( parse_ulong( argv[2] ) & 0xFF );
     if( strcmp( mode, "cat" ) == 0 ) return do_cat();
+    if( strcmp( mode, "err" ) == 0 ) return do_err();
     if( strcmp( mode, "count" ) == 0 ) return do_count();
     if( strcmp( mode, "cwd" ) == 0 ) return do_cwd();
     if( strcmp( mode, "exec" ) == 0 && argc >= 3 ) return do_exec( argv[2] );

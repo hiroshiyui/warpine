@@ -319,16 +319,17 @@ impl CmdShell {
     }
 
     /// A program's standard error, as `2>` says: a file, nothing, the
-    /// output's file for `2>&1` (the shell's own standard error when the
-    /// output is the screen or a pipe), else the shell's own.
-    fn child_stderr(&self) -> std::process::Stdio {
+    /// output's file or pipe (`pipe`, when it feeds the next command) for
+    /// `2>&1` (the shell's own standard error when the output is the
+    /// screen), else the shell's own.
+    fn child_stderr(&self, pipe: Option<&std::io::PipeWriter>) -> std::process::Stdio {
         use std::process::Stdio;
         let file = |f: &std::fs::File| f.try_clone().map_or_else(|_| Stdio::inherit(), Stdio::from);
         match &*self.error_sink.borrow() {
             ErrorSink::Screen => Stdio::inherit(),
             ErrorSink::File(f) => file(f),
             ErrorSink::Discard => Stdio::null(),
-            ErrorSink::Output if self.feeds_next.get() => Stdio::inherit(),
+            ErrorSink::Output if let Some(w) = pipe => w.try_clone().map_or_else(|_| Stdio::inherit(), Stdio::from),
             ErrorSink::Output => match &*self.output_sink.borrow() {
                 OutputSink::File(f) => file(f),
                 OutputSink::Discard => Stdio::null(),
@@ -344,12 +345,33 @@ impl CmdShell {
     pub(super) fn spawn_external(&self, program: &ProgramFile, args: &[&str]) -> u32 {
         let Some((mut cmd, slot)) = self.child_command(program, args) else { return RC_BUILTIN_FAILED };
 
-        cmd.stdout(std::process::Stdio::piped())
-           .stderr(self.child_stderr());
-
         // Feeding the next command: it reads this program's output while
-        // this one runs (ADR-0082).
+        // this one runs (ADR-0082), through a pipe of the shell's own, so
+        // `2>&1` can give the program's standard error the same write end.
         let feeds_next = self.feeds_next.get();
+        let pipe = if feeds_next {
+            match std::io::pipe() {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    self.error(&format!("Failed to make a pipe: {e}"));
+                    return RC_BUILTIN_FAILED;
+                }
+            }
+        } else {
+            None
+        };
+        let stdout = match &pipe {
+            Some((_, w)) => match w.try_clone() {
+                Ok(w) => std::process::Stdio::from(w),
+                Err(e) => {
+                    self.error(&format!("Failed to make a pipe: {e}"));
+                    return RC_BUILTIN_FAILED;
+                }
+            },
+            None => std::process::Stdio::piped(),
+        };
+        cmd.stdout(stdout).stderr(self.child_stderr(pipe.as_ref().map(|(_, w)| w)));
+        let (pipe_read, pipe_write) = pipe.unzip();
         // The keys of the shell's window, while it waits for the program
         // (ADR-0014 addendum).
         let mut relay = None;
@@ -391,6 +413,9 @@ impl CmdShell {
         let to_vio = matches!(&*self.output_sink.borrow(), OutputSink::Vio);
 
         let spawned = cmd.spawn();
+        // The write ends are the program's alone now, so the next command
+        // sees the pipe end when it does.
+        drop((cmd, pipe_write));
         crate::loader::inherit::child_started(&self.shared, slot,
                                       spawned.as_ref().ok().map(std::process::Child::id));
         match spawned {
@@ -410,7 +435,7 @@ impl CmdShell {
                     // The pipeline waits for it at its end; the feeder ends
                     // with the program's input. Its key relay stays until
                     // then (execute_pipeline).
-                    *self.piped_out.borrow_mut() = child.stdout.take();
+                    *self.piped_out.borrow_mut() = pipe_read;
                     self.running.borrow_mut().push(child);
                     if let Some(r) = relay.take() { *self.pipeline_relay.borrow_mut() = Some(r); }
                     return 0;

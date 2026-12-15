@@ -91,7 +91,7 @@ impl Host for ShellHost<'_> {
 
     fn write_out(&mut self, bytes: &[u8]) { self.shell.write_out(bytes); }
 
-    fn write_err(&mut self, bytes: &[u8]) { self.shell.write_attr(bytes, ATTR_ERROR); }
+    fn write_err(&mut self, bytes: &[u8]) { self.shell.write_error(bytes); }
 
     fn trace(&mut self, line: &[u8]) {
         self.shell.write_out(line);

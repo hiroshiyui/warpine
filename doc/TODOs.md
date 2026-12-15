@@ -192,7 +192,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)
   - [ ] START's sessions on the shared desktop.
   - [ ] `XCOPY /P`, `/T` and `/O`.
-  - [ ] `2>&1` into a pipe (programs' standard error goes to the shell's while the output feeds the next command), and the shell's own messages on standard error rather than with the output.
   - [ ] Further OS/2 commands, case by case.
   - [ ] MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)

@@ -130,6 +130,9 @@ pub(super) fn split_chain(line: &str) -> Vec<(Chain, String)> {
             '(' if !in_quote => { depth += 1; current.push(ch); }
             ')' if !in_quote => { depth = depth.saturating_sub(1); current.push(ch); }
             _ if depth > 0 => current.push(ch),
+            // `2>&1`: the `&` of a redirection, not a separator (round
+            // seven K5).
+            '&' if !in_quote && current.ends_with('>') => current.push(ch),
             '&' if !in_quote => {
                 finish(link, &mut current);
                 link = if chars.next_if_eq(&'&').is_some() { Chain::And } else { Chain::Then };
@@ -339,6 +342,8 @@ mod tests {
     #[test]
     fn commands_split_at_and_or_and_then() {
         assert_eq!(chain("a & b && c || d"), want(&[(Chain::Then, "a"), (Chain::Then, "b"), (Chain::And, "c"), (Chain::Or, "d")]));
+        // A redirection's `&` stays with its command.
+        assert_eq!(chain("a 2>&1 | b & c"), want(&[(Chain::Then, "a 2>&1 | b"), (Chain::Then, "c")]));
         assert_eq!(chain("ver | find \"x\" && echo y"), want(&[(Chain::Then, "ver | find \"x\""), (Chain::And, "echo y")]));
         assert_eq!(chain("echo \"a && b\" & echo c"), want(&[(Chain::Then, "echo \"a && b\""), (Chain::Then, "echo c")]));
         assert_eq!(chain("echo a^&b"), want(&[(Chain::Then, "echo a^&b")]), "escaped for parse_command");

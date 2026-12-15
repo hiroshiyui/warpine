@@ -110,8 +110,9 @@ enum InputSource {
     /// The bytes of a pipe or of a `< file` redirection, unread.
     Data(VecDeque<u8>),
     /// The output of the program before this one in a pipeline, which
-    /// still runs: the next program reads it as it comes (ADR-0082).
-    Pipe(std::process::ChildStdout),
+    /// still runs: the next program reads it as it comes (ADR-0082). Its
+    /// standard error too, after `2>&1`.
+    Pipe(std::io::PipeReader),
 }
 
 // ── CmdShell ─────────────────────────────────────────────────────────────────
@@ -145,7 +146,7 @@ struct CmdShell {
     /// program it starts writes into a pipe instead of the output.
     feeds_next: Cell<bool>,
     /// That pipe's reading end, for the next command.
-    piped_out: RefCell<Option<std::process::ChildStdout>>,
+    piped_out: RefCell<Option<std::io::PipeReader>>,
     /// The programs of the running pipelines that were started to feed
     /// the next command and are not waited for yet.
     running: RefCell<Vec<std::process::Child>>,
@@ -330,14 +331,34 @@ impl CmdShell {
     /// Report an error of the command running now: its message, and a
     /// return code of `RC_BUILTIN_FAILED` for a built-in.
     fn error(&self, msg: &str) {
+        self.write_error(&super::codepage::cp_encode(&format!("{msg}\r\n"), self.codepage()));
+        self.failed.set(true);
+    }
+
+    /// Tests: the output into a buffer, and the shell's errors with it, as
+    /// after `2>&1`.
+    #[cfg(test)]
+    fn capture(&self) {
+        *self.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        *self.error_sink.borrow_mut() = ErrorSink::Output;
+    }
+
+    /// The shell's own error output (its messages, REXX's errors), where
+    /// `2>` says. Without `2>` it is the shell's standard error, the
+    /// screen, even when the output goes to a file or into a pipe; after
+    /// `2>&1` it goes with the output (round seven K5).
+    fn write_error(&self, bytes: &[u8]) {
+        let on_screen = matches!(*self.output_sink.borrow(), OutputSink::Vio);
         match &mut *self.error_sink.borrow_mut() {
-            ErrorSink::Screen | ErrorSink::Output => self.writeln_attr(msg, ATTR_ERROR),
-            ErrorSink::File(f) => {
-                let _ = f.write_all(&super::codepage::cp_encode(&format!("{msg}\r\n"), self.codepage()));
+            ErrorSink::Output => self.write_attr(bytes, ATTR_ERROR),
+            ErrorSink::Screen if on_screen => self.write_attr(bytes, ATTR_ERROR),
+            ErrorSink::Screen => {
+                let cp = self.shared.active_codepage.load(Ordering::Relaxed);
+                self.shared.console_mgr.lock_or_recover().write_tty_attr(bytes, ATTR_ERROR, cp);
             }
+            ErrorSink::File(f) => { let _ = f.write_all(bytes); }
             ErrorSink::Discard => {}
         }
-        self.failed.set(true);
     }
 
     /// The sink a `>` / `2>` redirection to `path` opens: the screen for
@@ -428,7 +449,7 @@ impl CmdShell {
             match self.open_redirect(path, append) {
                 Ok(sink) => Some(sink),
                 Err(msg) => {
-                    self.writeln_attr(&msg, ATTR_ERROR);
+                    self.error(&msg);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -444,7 +465,7 @@ impl CmdShell {
                 Ok(OutputSink::Discard) => Some(ErrorSink::Discard),
                 Ok(_) => Some(ErrorSink::Screen),
                 Err(msg) => {
-                    self.writeln_attr(&msg, ATTR_ERROR);
+                    self.error(&msg);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -463,7 +484,7 @@ impl CmdShell {
             match content {
                 Ok(bytes) => Some(InputSource::Data(bytes.into())),
                 Err(super::vfs::Os2Error::FILE_NOT_FOUND | super::vfs::Os2Error::PATH_NOT_FOUND) => {
-                    self.writeln_attr(&format!("File not found: {}", path), ATTR_ERROR);
+                    self.error(&format!("File not found: {}", path));
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -473,7 +494,7 @@ impl CmdShell {
                     } else {
                         format!("OS/2 error {}", e.0)
                     };
-                    self.writeln_attr(&format!("Cannot read '{}': {why}", path), ATTR_ERROR);
+                    self.error(&format!("Cannot read '{}': {why}", path));
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -1014,7 +1035,7 @@ mod tests {
         loader.shared.drive_mgr.lock_or_recover()
             .mount_folder(2, "PKG", Box::new(crate::loader::vfs_package::PackageBackend::new(data).unwrap())).unwrap();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\PKG"]));
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         assert!(loader.shared.drive_mgr.lock_or_recover().resolve_to_host_path("C:\\PKG\\HELLO.CMD").is_none(), "no host path");
         shell.execute_line("C:\\PKG\\HELLO");
         shell.execute_line("hi < C:\\PKG\\DATA.TXT");
@@ -1041,14 +1062,14 @@ mod tests {
         std::fs::create_dir_all(drive.path().join("APPS")).unwrap();
         std::fs::write(drive.path().join("APPS/X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("type C:\\APPS\\X.WAP\\README.TXT");
         assert!(buffered(&shell).contains("read me inside"), "{}", buffered(&shell));
         shell.execute_line("copy C:\\APPS\\X.WAP\\README.TXT C:\\OUT.TXT");
         assert_eq!(std::fs::read(drive.path().join("OUT.TXT")).unwrap(), b"read me inside\r\n", "copied out");
         shell.execute_line("copy C:\\OUT.TXT C:\\APPS\\X.WAP\\NEW.TXT");
         assert_ne!(shell.last_rc.get(), 0, "nothing is copied into a package");
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("dir C:\\APPS\\X.WAP\\");
         let listed = buffered(&shell);
         assert!(listed.contains("README.TXT") && listed.contains("BIN"), "{listed}");
@@ -1074,7 +1095,7 @@ mod tests {
         let errs = std::fs::read_to_string(drive.path().join("errs.txt")).unwrap_or_default();
         assert!(!errs.is_empty(), "the error went to the file");
         assert_ne!(shell.last_rc.get(), 0);
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("cd C:\\NOPE 2> NUL");
         assert!(buffered(&shell).is_empty(), "the error went nowhere");
         shell.execute_line("cd C:\\NOPE > both.txt 2>&1");
@@ -1117,7 +1138,7 @@ mod tests {
     fn builtins_leave_return_codes_for_and_and_or() {
         let (loader, _drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         assert_eq!(shell.execute_line("cd NOSUCH && echo wrong || echo right"), None);
         assert_eq!(shell.last_rc.get(), 0, "ECHO worked");
         shell.execute_line("cd NOSUCH");
@@ -1154,7 +1175,7 @@ mod tests {
     fn keyb_switches_the_layout() {
         let (loader, drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("KEYB GR");
         assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "no DEVINFO: {}", buffered(&shell));
         assert_eq!(loader.shared.keyboard_layout().code, "US");
@@ -1163,7 +1184,7 @@ mod tests {
         drop(drive);
         std::fs::write(drive2.path().join("CONFIG.SYS"), b"DEVINFO=KBD,US,C:\\OS2\\KEYBOARD.DCP\r\n").unwrap();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("keyb gr");
         assert_eq!(shell.last_rc.get(), 0);
         assert_eq!(loader.shared.keyboard_layout().code, "GR");
@@ -1184,7 +1205,7 @@ mod tests {
     fn prompt_sets_the_prompt() {
         let (loader, _drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.write_prompt();
         shell.execute_line("PROMPT $p$g ");
         shell.write_prompt();
@@ -1213,7 +1234,7 @@ mod tests {
             }
         }
         let shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         (loader, drive, shell)
     }
 
@@ -1325,7 +1346,7 @@ mod tests {
     fn path_shows_sets_and_clears() {
         let (loader, _drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\"]));
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("PATH");
         shell.execute_line("PATH C:\\BIN;C:\\TOOLS");
         shell.execute_line("PATH");
@@ -1341,7 +1362,7 @@ mod tests {
         let (loader, drive) = loader_with_drive_c();
         std::fs::write(drive.path().join("S.CMD"), b"echo x\r\n").unwrap();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         for line in ["DETACH", "DETACH NOSUCH", "DETACH S.CMD"] {
             shell.execute_line(line);
             assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "{line}");
@@ -1356,7 +1377,7 @@ mod tests {
     fn groups_run_as_one_command() {
         let (loader, drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("(echo one & echo two) > G.TXT");
         assert_eq!(std::fs::read_to_string(drive.path().join("G.TXT")).unwrap(), "one\r\ntwo\r\n");
         shell.execute_line("(echo x & cd NOSUCH) && echo wrong || echo group-failed");
@@ -1381,20 +1402,20 @@ mod tests {
     fn deeply_nested_if_and_for_end_with_an_error() {
         let (loader, _drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         let started = std::time::Instant::now();
         shell.execute_line(&format!("{}echo too-deep", "if a==a ".repeat(10_000)));
         let text = buffered(&shell);
         assert!(text.contains("Too many IF and FOR") && !text.contains("too-deep"), "{text}");
         assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         // FORs count with IFs: each FOR a variable of its own.
         let fors: String = ('a'..='z').map(|v| format!("for %{v} in (x) do ")).collect();
         shell.execute_line(&format!("{fors}{}echo too-deep", "if a==a ".repeat(MAX_COMMAND_DEPTH)));
         let text = buffered(&shell);
         assert!(text.contains("Too many IF and FOR") && !text.contains("too-deep"), "{text}");
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line(&format!("{}echo deep-enough", "if a==a ".repeat(MAX_COMMAND_DEPTH)));
         assert!(buffered(&shell).contains("deep-enough"));
     }
@@ -1405,7 +1426,7 @@ mod tests {
     fn start_refuses_what_it_cannot_start() {
         let (loader, _drive) = loader_with_drive_c();
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         for line in ["START /DOS x", "START /Q", "START \"My title\" /F /MAX /N NOSUCH"] {
             shell.execute_line(line);
             assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "{line}");
@@ -1420,7 +1441,7 @@ mod tests {
         let (loader, _drive) = loader_with_drive_c();
         let run = |line: &str| {
             let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-            *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+            shell.capture();
             shell.run(&["CMD.EXE".into(), format!("/C {line}")])
         };
         assert_eq!(run("cd NOSUCH"), RC_BUILTIN_FAILED);
@@ -1487,7 +1508,7 @@ mod tests {
         assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "xé"));
         *shell.input_source.borrow_mut() = InputSource::Data(b"caf\x82\r\n".to_vec().into());
         assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "café"));
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line("echo café");
         match &*shell.output_sink.borrow() {
             OutputSink::Buffer(b) => assert_eq!(b, b"caf\x82\r\n"),
@@ -1508,7 +1529,7 @@ mod tests {
     fn captured_output_is_bounded() {
         let loader = Loader::new_mock();
         let shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         let chunk = vec![b'x'; 1024 * 1024];
         for _ in 0..(MAX_CAPTURED_OUTPUT / chunk.len() + 2) { shell.write_out(&chunk); }
         assert_eq!(buffered(&shell).len(), MAX_CAPTURED_OUTPUT);
@@ -1518,7 +1539,7 @@ mod tests {
     fn set_lists_the_shells_environment_not_the_hosts() {
         let loader = crate::loader::Loader::new_mock();
         let shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["OS=OS2"]));
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.cmd_set(&[]);
         shell.cmd_set(&["HOME=C:\\HOME"]);
         shell.cmd_set(&["HO"]);

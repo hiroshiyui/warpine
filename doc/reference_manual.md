@@ -357,12 +357,13 @@ The shell follows OS/2's CMD.EXE syntax (ADR-0077). A line is processed in this 
 | `cmd >> file` | Append the output to `file` |
 | `cmd < file` | Read the input from `file`, which must exist |
 | `cmd 2> file` / `cmd 2>> file` | Write error output (programs' standard error, the shell's error messages) to `file`, replacing it / appending to it |
-| `cmd 2>&1` | Send error output where the output goes |
+| `cmd 2>&1` | Send error output where the output goes: a file, or into the pipe with the output (`cmd 2>&1 \| more`) |
 | `cmd1 \| cmd2` | Feed the output of `cmd1` to `cmd2` as its input |
 
 - **Devices.** `NUL` (also `NUL.TXT`, `C:\DIR\NUL`) is the null device: output to it is dropped and input from it is empty; `CON` is the screen. No file is made for either.
 - **Inside the drives.** A redirection target is an OS/2 path on a mounted drive, resolved through the VFS like any file a program opens. A path that maps to no drive (an unmounted drive, `..` above the root, a host path) is an error ("not on a drive"), and the file is not created through a dangling symbolic link (ADR-0075).
 - **Programs read pipes and files.** A program reads the pipe or `< file` before it as its standard input, byte for byte, until it ends. A program with neither shares the shell's input.
+- **Error output.** Without `2>` the shell's own error messages (and REXX's) go to the screen, the shell's standard error, even when the output goes to a file or into a pipe, as programs' standard error does; a script's follow the `2>` of its command line.
 - **At the same time.** Programs in a pipeline run at the same time, each reading the one before through a pipe; a program still writing when the command after it is done gets a broken pipe and ends. A built-in's or a script's output is held for the next command (at most 16 MiB). A program's return code is the last command's.
 - **For one command only.** A redirection holds for its command; afterwards output and input go back to where they were.
 

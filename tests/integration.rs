@@ -1050,6 +1050,27 @@ fn test_cmd_script_basics() {
     assert!(dir.path().join("warpine/drive_c/WORK").is_dir(), "MD WORK");
 }
 
+/// Round seven K5: `2>&1` sends a program's standard error into the pipe
+/// with its output (the next command reads both), a program without it
+/// sends only its output, and the shell's own messages go to its screen,
+/// not into a redirected output, but into the pipe after `2>&1`.
+#[test]
+fn cmd_sends_standard_error_down_a_pipe_after_2_to_1() {
+    let lines = "@ECHO OFF\r\nTOOL err 2>&1 | TOOL cat > BOTH.TXT\r\nTOOL err | TOOL cat > ONE.TXT\r\n\
+                 CD \\NOSUCH > MSG.TXT\r\nCD \\NOSUCH 2>&1 | TOOL cat > PIPED.TXT\r\n";
+    let Some((_, out, dir)) = run_cmd_headless(&["/C", "ERR.CMD"], b"", |c| {
+        std::fs::write(c.join("ERR.CMD"), lines).unwrap();
+    }) else { return };
+    let read = |name: &str| std::fs::read_to_string(dir.path().join("warpine/drive_c").join(name)).unwrap_or_default();
+    let both = read("BOTH.TXT");
+    assert!(both.contains("cmd_tool: to stdout") && both.contains("cmd_tool: to stderr"), "2>&1 into the pipe: {both:?}\n{out}");
+    let one = read("ONE.TXT");
+    assert!(one.contains("cmd_tool: to stdout") && !one.contains("to stderr"), "without 2>&1: {one:?}");
+    assert_eq!(read("MSG.TXT"), "", "the shell's message is not the output's");
+    assert!(out.contains("The system cannot find the path specified."), "on the screen instead:\n{out}");
+    assert!(read("PIPED.TXT").contains("The system cannot find the path specified."), "after 2>&1, down the pipe");
+}
+
 /// `text` without ANSI colour sequences (`ESC [ … m`), which the headless
 /// shell writes around its prompt.
 fn strip_ansi(text: &str) -> String {

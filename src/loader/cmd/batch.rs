@@ -133,17 +133,20 @@ impl CmdShell {
     /// takes its place: the caller does not go on afterwards.
     pub(super) fn run_nested_script(&self, os2: &str, typed: &str, args: &[&str], call: bool) -> ScriptEnd {
         // A script shares the shell's environment (its SETs stay), current
-        // output and input (`script > file`, `x | script`) and ECHO state.
+        // output, error output and input (`script > file`, `script 2> file`,
+        // `x | script`) and ECHO state.
         let mut shell = CmdShell::new(Arc::clone(&self.shared), self.env.borrow().clone());
         shell.depth = self.depth + 1;
         let in_script = self.batch.borrow().is_some();
         shell.echo_on.set(if in_script { self.echo_on.get() } else { true });
         shell.output_sink.swap(&self.output_sink);
+        shell.error_sink.swap(&self.error_sink);
         shell.input_source.swap(&self.input_source);
         let mut params = vec![typed.to_string()];
         params.extend(args.iter().map(|a| a.to_string()));
         let end = shell.run_script(os2, params);
         shell.output_sink.swap(&self.output_sink);
+        shell.error_sink.swap(&self.error_sink);
         shell.input_source.swap(&self.input_source);
         *self.env.borrow_mut() = shell.env.into_inner();
         if in_script {
@@ -347,7 +350,7 @@ mod tests {
     /// wrote, the exit request and the shell.
     fn run(loader: &Loader, line: &str) -> (String, Option<u32>, CmdShell) {
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         let exit = shell.execute_line(line);
         let out = match &*shell.output_sink.borrow() {
             OutputSink::Buffer(b) => String::from_utf8_lossy(b).into_owned(),
@@ -455,12 +458,23 @@ mod tests {
         assert_eq!(out.matches("Too many scripts").count(), 1, "{out}");
     }
 
+    /// A script's messages go where its `2>` says (round seven K5: a
+    /// nested script's shell kept the screen).
+    #[test]
+    fn a_scripts_errors_follow_its_redirection() {
+        let (loader, d) = drive_with(&[("S.CMD", "@echo off\ncd NOSUCH\necho done\n")]);
+        let (out, _, _) = run(&loader, "S.CMD 2> ERR.TXT");
+        assert_eq!(out, "done\r\n");
+        let err = std::fs::read_to_string(d.path().join("ERR.TXT")).unwrap();
+        assert_eq!(err, "The system cannot find the path specified.\r\n");
+    }
+
     /// PAUSE takes one byte of a pipe or file read as input.
     #[test]
     fn pause_reads_a_key() {
         let (loader, _d) = drive_with(&[]);
         let shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         *shell.input_source.borrow_mut() = InputSource::Data(b"xy".to_vec().into());
         shell.cmd_pause();
         assert!(matches!(&*shell.input_source.borrow(), InputSource::Data(d) if d.iter().eq(b"y")));

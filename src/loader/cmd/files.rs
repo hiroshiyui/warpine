@@ -253,7 +253,7 @@ mod tests {
     /// Run `line`; returns the output and the return code.
     fn run(loader: &Loader, line: &str) -> (String, u32) {
         let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
-        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.capture();
         shell.execute_line(line);
         let out = match &*shell.output_sink.borrow() {
             OutputSink::Buffer(b) => String::from_utf8_lossy(b).into_owned(),
