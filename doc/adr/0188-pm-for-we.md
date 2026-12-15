@@ -1,6 +1,6 @@
 # ADR-0188: PM for WE programs, stage 1
 
-- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits; addendum 3 (2026-12-11): calls of up to 16 arguments; addendum 6 (2026-12-13): `MLE_SEARCHDATA` and a sign-extended help-table resource.
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits; addendum 3 (2026-12-11): calls of up to 16 arguments; addendum 6 (2026-12-13): `MLE_SEARCHDATA` and a sign-extended help-table resource; addendum 7 (2026-12-15): a refused call fails as its module's calls do.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
 
@@ -115,3 +115,12 @@ Building Warpine's own Text Editor as a WE program (ADR-0148 addendum) found two
 - **Seen on the way, left open:** a WE call whose arguments are refused returns `ERROR_INVALID_PARAMETER` (87) whatever its module, so a refused PM call (whose failure is 0) looks to the program like a handle or TRUE. `doc/TODOs.md` lists it.
 - **Warpine's own (unverified):** a sign-extended resource mark taken as one.
 - **Tests:** `pm_mle.rs`'s `a_we_programs_search_data_is_read_at_its_64_bit_places`; `we_exec.rs`'s `the_dialog_and_help_structures_narrow_and_widen` (a sign-extended mark, and a value that is neither mark nor address refused); `text_editor_built_as_we_by_gcc_and_clang_edits_and_saves` (Find, Replace all, Replace, and F1's help panel, against the 32-bit build's goldens).
+
+## Addendum 7 (2026-12-15): a refused call fails as its module's calls do (round seven W1)
+
+- **The gap (addendum 6):** a WE call whose arguments could not be passed (a pointer above the window, a value past 32 bits, a structure that does not convert) returned `ERROR_INVALID_PARAMETER` (87) whatever its module. A PM call's failure is 0 (FALSE, NULLHANDLE, `GPI_ERROR`), so 87 read as a handle or TRUE: a refused `WinCreateHelpInstance` gave the program a help instance that did not exist.
+- **Each row says how its call is refused:** `gen-we-calls` writes `refused: WeRefused::PmFailure` for the calls of PM's modules (`PM_FAILURE_MODULES`: PMWIN, PMGPI, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, PMWP) whose result is no error code, and `WeRefused::Code` for the rest, the calls returning `APIRET` / `APIRET16` / `SPLERR` included (`CODE_RESULTS`: the `Win*Sem` calls, the spooler's `Spl*Enum` / `Spl*Query` calls). 483 rows fail as PM's do, 468 with a code.
+- **A PM refusal** returns 0 and sets `PMERR_INVALID_PARAMETERS` as the thread's PM error, read by `WinGetLastError`; no memory for a structure's 32-bit copy sets `PMERR_INSUFFICIENT_MEMORY`. A code refusal stays 87, or `ERROR_NOT_ENOUGH_MEMORY` (8). `we_struct_call` now returns why it refused (`Refusal`), and each caller answers from its row (`Loader::we_refused`).
+- **A call without a row** (not yet available to WE programs) of a PM module fails the same way, where it returned `ERROR_INVALID_FUNCTION` (1, TRUE to a PM program); the generated table carries the module list, so the loader and the generator use one.
+- **Warpine's own (unverified):** OS/2 has no refusal of this kind; `PMERR_INVALID_PARAMETERS` as its error, and 0 as the failure value for every PM call (a few PM calls fail with another value, such as `GPI_ALTERROR`, -1).
+- **Tests:** `we_exec.rs`'s `refused_calls_answer_as_their_module_fails` (rows of each kind, and both answers' values and errors); `gen_api`'s `error_code_results_are_told_apart`; `samples/we_pm_test` (17 checks, GCC and clang): a refused `WinCreateHelpInstance` and `WinQueryWindowText` fail with 0 and `PMERR_INVALID_PARAMETERS`, a refused `DosWrite` with 87.

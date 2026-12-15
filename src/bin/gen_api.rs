@@ -1108,7 +1108,9 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
                 || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str()) {
                 continue;
             }
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, result: WeResult::{:?} }},",
+            // How a refused call answers (ADR-0188 addendum 7).
+            let refused = if we_calls::PM_FAILURE_MODULES.contains(&entry.module.as_str()) && !spec.ret_code { "PmFailure" } else { "Code" };
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, result: WeResult::{:?}, refused: WeRefused::{refused} }},",
                                entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.ret);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
@@ -1127,10 +1129,12 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // procedure; ADR-0188); of `mparams`, a message parameter, taken whole\n\
 // (ADR-0188 addendum 2); the rest are 32-bit values; `result`: how the\n\
 // result reaches the program (zero- or sign-extended, or a pointer\n\
-// raised to the high-memory window)\n\
+// raised to the high-memory window); `refused`: what a call whose\n\
+// arguments cannot be passed answers (an error code, or a PM call's\n\
+// failure with the PM error set)\n\
 // (`gen_api/we_calls.rs` says how they are told apart).\n\
 \n\
-use super::we_exec::{WeCall, WeResult};\n\
+use super::we_exec::{WeCall, WeRefused, WeResult};\n\
 \n\
 pub(super) static WE_CALLS: &[WeCall] = &[\n");
     for (_, line) in calls {
@@ -1138,6 +1142,10 @@ pub(super) static WE_CALLS: &[WeCall] = &[\n");
         out.push('\n');
     }
     out.push_str("];\n");
+    // The same list the rows were told apart by, for the calls without a
+    // row (ADR-0188 addendum 7).
+    out.push_str("\n/// The modules whose calls fail as PM's do (0 with the PM error set).\n");
+    out.push_str(&format!("pub(super) const PM_FAILURE_MODULES: &[&str] = &{:?};\n", we_calls::PM_FAILURE_MODULES));
     Ok(out)
 }
 

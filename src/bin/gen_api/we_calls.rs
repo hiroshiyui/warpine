@@ -107,6 +107,21 @@ pub enum RetKind {
     Pointer,
 }
 
+/// The modules whose calls fail as PM's do: a failure value (FALSE,
+/// NULLHANDLE, `GPI_ERROR`: all 0) with the thread's PM error set, read by
+/// `WinGetLastError`. A refused call of theirs answers so (ADR-0188
+/// addendum 7), but for those returning an error code ([`CODE_RESULTS`]).
+pub const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP"];
+
+/// The return types that are error codes, which a refused call answers
+/// with `ERROR_INVALID_PARAMETER` in any module.
+pub const CODE_RESULTS: &[&str] = &["APIRET", "APIRET16", "SPLERR"];
+
+/// Whether a call returning `ret` (its type's words) returns an error code.
+pub fn returns_code(ret: &str) -> bool {
+    ret.split_whitespace().last().is_some_and(|w| CODE_RESULTS.contains(&w))
+}
+
 /// The return types whose values are signed.
 const SIGNED_RESULTS: &[&str] = &["long", "int", "short", "integer4", "LONG", "SHORT", "INT"];
 
@@ -144,6 +159,8 @@ pub struct WeCallSpec {
     pub args: u8,
     /// How its result reaches the program.
     pub ret: RetKind,
+    /// Whether its result is an error code (`APIRET`, `SPLERR`).
+    pub ret_code: bool,
 }
 
 /// The headers' types: typedef names and structure tags.
@@ -404,6 +421,7 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
         let ret = head.split_whitespace().filter(|w| !matches!(*w, "extern" | "static" | "__inline__" | "inline")).collect::<Vec<_>>().join(" ");
         if let Some(mut spec) = spec_of(name, params, types, false) {
             spec.ret = ret_kind(&ret, types);
+            spec.ret_code = returns_code(&ret);
             out.push(spec);
         }
     }
@@ -458,6 +476,7 @@ pub fn classify_som(text: &str, types: &Types) -> Vec<WeCallSpec> {
         } else { name.to_owned() };
         if let Some(mut spec) = spec_of(&name, params, types, true) {
             spec.ret = ret_kind(ret.trim(), types);
+            spec.ret_code = returns_code(ret.trim());
             out.push(spec);
         }
     }
@@ -502,7 +521,7 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     // At most 16 arguments: the rows' masks are `u16`, as is `we_exec.rs`'s
     // MAX_ARGS (it was 12, leaving `WinCreateWindow`'s 13 out).
     if params.len() > 16 || params.contains(&"...") { return None; }
-    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain };
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false };
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -589,6 +608,15 @@ fn types_name_only(p: &str, types: &Types) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The result types a refused call answers with an error code
+    /// (ADR-0188 addendum 7): the last word of the type, so `const APIRET`
+    /// is one and `PAPIRET` or `BOOL` are not.
+    #[test]
+    fn error_code_results_are_told_apart() {
+        for ret in ["APIRET", "APIRET16", "SPLERR", "const APIRET"] { assert!(returns_code(ret), "{ret}"); }
+        for ret in ["BOOL", "HWND", "LONG", "ULONG", "PAPIRET", "PVOID", ""] { assert!(!returns_code(ret), "{ret}"); }
+    }
 
     const HEADER: &str = r#"
 #ifdef __cplusplus

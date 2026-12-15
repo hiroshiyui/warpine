@@ -7,7 +7,10 @@
  * WinDestroyWindow. Then the structures that hold pointers at 64 bits
  * (round six W2): WinFileDlg with a 64-bit FILEDLG and dialog procedure
  * (which names a file and presses OK itself), WinFontDlg with a 64-bit
- * FONTDLG, WinCreateHelpInstance with a 64-bit HELPINIT. Each check prints
+ * FONTDLG, WinCreateHelpInstance with a 64-bit HELPINIT. Last, refused
+ * calls (ADR-0188 addendum 7): a pointer Warpine cannot pass makes a PM
+ * call fail as PM's do, 0 with PMERR_INVALID_PARAMETERS, and a DOS call
+ * return ERROR_INVALID_PARAMETER. Each check prints
  * an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_WIN
 #define INCL_GPI
@@ -131,6 +134,24 @@ static void structure_checks(HAB hab)
     if (help) WinDestroyHelpInstance(help);
 }
 
+/* A pointer past 4 GB outside the high-memory window: no call can pass
+ * it, so each is refused before it runs (ADR-0188 addendum 7). */
+#define UNREACHABLE ((void *)0x7f0000000000ULL)
+
+static void refused_checks(HAB hab)
+{
+    ULONG n = 0;
+
+    check("a refused WinCreateHelpInstance is NULLHANDLE with PMERR_INVALID_PARAMETERS",
+          WinCreateHelpInstance(hab, (PHELPINIT)UNREACHABLE) == NULLHANDLE
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    check("a refused WinQueryWindowText is 0 with PMERR_INVALID_PARAMETERS",
+          WinQueryWindowText(HWND_DESKTOP, 8, (PCH)UNREACHABLE) == 0
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    check("a refused DosWrite is ERROR_INVALID_PARAMETER",
+          DosWrite(1, UNREACHABLE, 1, &n) == ERROR_INVALID_PARAMETER);
+}
+
 int main(void)
 {
     HAB hab = WinInitialize(0);
@@ -152,6 +173,7 @@ int main(void)
     check("WM_PAINT drew with GPI", painted >= 1);
     check("WinDestroyWindow calls WM_DESTROY", WinDestroyWindow(frame) && destroyed >= 1);
     structure_checks(hab);
+    refused_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
     {

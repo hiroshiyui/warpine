@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refused WE call fails as its module's calls do** (ADR-0188 addendum 7, round seven W1): a WE program's PM call whose arguments cannot be passed (a pointer above the high-memory window, a structure that does not convert) returns 0 with `PMERR_INVALID_PARAMETERS` for `WinGetLastError`, where it returned 87, which a program read as a handle or TRUE; calls returning an error code (`APIRET`, `SPLERR`) still return `ERROR_INVALID_PARAMETER`. A PM call not yet available to WE programs fails the same way. `gen-we-calls` writes each row's kind; `samples/we_pm_test` checks it (17 checks).
+
 ## [0.1.0] - 2026-12-14
 
 ### Changed

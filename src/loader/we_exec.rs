@@ -635,6 +635,21 @@ pub(crate) struct WeCall {
     pub mparams: u16,
     /// How the call's result reaches the program in RAX.
     pub result: WeResult,
+    /// What the call answers when its arguments are refused.
+    pub refused: WeRefused,
+}
+
+/// What a WE call answers when its arguments cannot be passed (a pointer
+/// above the window, a value past 32 bits; ADR-0188 addendum 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeRefused {
+    /// `ERROR_INVALID_PARAMETER`: the call returns an error code (an
+    /// `APIRET`, `SPLERR`), or its module has no error of its own to set.
+    Code,
+    /// A PM call's failure: 0 (FALSE, NULLHANDLE, `GPI_ERROR`) with
+    /// `PMERR_INVALID_PARAMETERS` as the thread's PM error, as a 32-bit
+    /// program's call fails; 87 would read as a handle or TRUE.
+    PmFailure,
 }
 
 /// How a WE call's 32-bit result reaches the program's RAX.
@@ -662,7 +677,7 @@ impl WeResult {
     }
 }
 
-use super::we_calls::WE_CALLS;
+use super::we_calls::{PM_FAILURE_MODULES, WE_CALLS};
 
 /// A message call whose first arguments are a table of string pointers and
 /// its count (ADR-0180 addendum): in a WE program the table's entries are 8
@@ -688,6 +703,15 @@ static TABLE_CALLS: &[TableCall] = &[
 ];
 /// The most entries a message table holds (`%1` … `%9`).
 const MAX_TABLE_ENTRIES: u32 = 9;
+/// Why a WE call was refused before its handler ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// An argument or a structure it points to cannot be passed.
+    Arguments,
+    /// No memory for a structure's 32-bit copy.
+    NoMemory,
+}
+
 /// Why a WE call's arguments were refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArgError {
@@ -1286,7 +1310,9 @@ impl super::Loader {
                             wide.qmsg = Some([mp(0), mp(8)]);
                         }
                         WIDE_MPARAMS.with(|c| c.set(wide));
-                        let result = if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) };
+                        let result = if structs.is_empty() { dispatch(args) } else {
+                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, why))
+                        };
                         // A QMSG written with whole message parameters (a
                         // message the program posted itself past 32 bits).
                         let written = WIDE_MPARAMS.with(|c| c.replace(WideMparams::default())).qmsg;
@@ -1298,7 +1324,7 @@ impl super::Loader {
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
-                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
             }
@@ -1314,18 +1340,30 @@ impl super::Loader {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
                         let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
-                        if structs.is_empty() { dispatch(args) } else { self.we_struct_call(&mut dispatch, structs, args) }
+                        if structs.is_empty() { dispatch(args) } else {
+                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, why))
+                        }
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
-                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
             }
             None => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} ({}) is not available to 64-bit programs yet",
                       super::api_trace::ordinal_to_name(ordinal));
-                ApiResult::Normal(ERROR_INVALID_FUNCTION)
+                // A PM call fails as PM's do, not with a code that reads as
+                // TRUE (ADR-0188 addendum 7).
+                // PMWIN's and PMGPI's sub-dispatcher ordinals, or a
+                // registry call of another PM module.
+                let pm = (PMWIN_BASE..KBDCALLS_BASE).contains(&ordinal)
+                    || api_registry::find(ordinal).is_some_and(|e| PM_FAILURE_MODULES.contains(&e.module));
+                if pm {
+                    self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)
+                } else {
+                    ApiResult::Normal(ERROR_INVALID_FUNCTION)
+                }
             }
             Some((entry, call)) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1356,13 +1394,21 @@ impl super::Loader {
                         // review 2026-12-12: a failing call left a pool
                         // address in a place lowered before the failure).
                         let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], inout, inout_pointers, call.pointer_outs) else {
-                            return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
+                            let refused = self.we_refused(vcpu_id, call.refused, Refusal::Arguments);
+                            return match refused {
+                                ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
+                                r => self.we_return(vcpu, vcpu_id, ordinal, r),
+                            };
                         };
                         for (place, value) in writes { self.write_out::<u64>(place, value); }
                         let result = if structs.is_empty() {
                             (entry.handler)(self, vcpu, vcpu_id, registry_args(args))
                         } else {
-                            self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args)
+                            match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args) {
+                                Ok(r) => r,
+                                // Nothing was called: no place to raise.
+                                Err(why) => return self.we_return(vcpu, vcpu_id, ordinal, self.we_refused(vcpu_id, call.refused, why)),
+                            }
                         };
                         // What the call wrote in a pointer's place: an
                         // address in the pool is the window's (ADR-0187).
@@ -1377,7 +1423,7 @@ impl super::Loader {
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
-                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
             }
@@ -1467,7 +1513,7 @@ impl super::Loader {
     /// handler reads, and what the call wrote copied back, the copies
     /// freed after the call (these calls end at once: no callback).
     fn we_struct_call(&self, call: &mut dyn FnMut([u32; MAX_ARGS]) -> ApiResult,
-                      structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> ApiResult {
+                      structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> Result<ApiResult, Refusal> {
         let read = |at: u32, len: usize| self.guest_read_bytes(at, len);
         let mut copies: Vec<(&StructArg, u32, u32, u32)> = Vec::new(); // (arg, the program's, the copy, count)
         let free = |copies: &[(&StructArg, u32, u32, u32)]| {
@@ -1483,19 +1529,19 @@ impl super::Loader {
             // None (a list of none) leaves it to the handler; too many is
             // refused.
             if n == 0 { continue; }
-            if n > MAX_STRUCTS { free(&copies); return ApiResult::Normal(ERROR_INVALID_PARAMETER); }
+            if n > MAX_STRUCTS { free(&copies); return Err(Refusal::Arguments); }
             let Some(bytes) = narrow(&read, &|p| self.we_lower(p), s.layout, at, n) else {
                 free(&copies);
-                return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+                return Err(Refusal::Arguments);
             };
             let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32) else {
                 free(&copies);
-                return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
+                return Err(Refusal::NoMemory);
             };
             copies.push((s, at, copy, n));
             if self.guest_write_bytes(copy, &bytes).is_none() {
                 free(&copies);
-                return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+                return Err(Refusal::Arguments);
             }
             args[s.arg] = copy;
         }
@@ -1508,7 +1554,18 @@ impl super::Loader {
             self.write_out_bytes(at, &wide);
         }
         free(&copies);
-        result
+        Ok(result)
+    }
+
+    /// What a refused call answers (ADR-0188 addendum 7): its row's kind
+    /// (`WeRefused`), and why (`Refusal`).
+    fn we_refused(&self, vcpu_id: u32, kind: WeRefused, why: Refusal) -> ApiResult {
+        match (kind, why) {
+            (WeRefused::Code, Refusal::Arguments) => ApiResult::Normal(ERROR_INVALID_PARAMETER),
+            (WeRefused::Code, Refusal::NoMemory) => ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY),
+            (WeRefused::PmFailure, Refusal::Arguments) => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
+            (WeRefused::PmFailure, Refusal::NoMemory) => self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY),
+        }
     }
 
     /// A WE call's return with RAX `rax`, past its 8-byte return address.
@@ -1589,6 +1646,30 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How a refused call answers (ADR-0188 addendum 7): PM calls
+    /// returning a value fail with 0 and the PM error, calls returning an
+    /// error code (in PM's modules too) with ERROR_INVALID_PARAMETER.
+    #[test]
+    fn refused_calls_answer_as_their_module_fails() {
+        let row = |module: &str, name: &str| WE_CALLS.iter().find(|c| c.module == module && c.name == name)
+            .unwrap_or_else(|| panic!("{name} has a row")).refused;
+        for (module, name) in [("HELPMGR", "WinCreateHelpInstance"), ("PMWIN", "WinQueryWindowText"), ("PMGPI", "GpiCreatePS"),
+                               ("PMSHAPI", "PrfQueryProfileString"), ("PMDRAG", "DrgAllocDraginfo"), ("PMWP", "WinCreateObject")] {
+            assert_eq!(row(module, name), WeRefused::PmFailure, "{name}");
+        }
+        for (module, name) in [("DOSCALLS", "DosWrite"), ("PMWIN", "WinWaitEventSem"), ("PMSPL", "SplEnumQueue"),
+                               ("VIOCALLS", "VioWrtTTY")] {
+            assert_eq!(row(module, name), WeRefused::Code, "{name}");
+        }
+        let l = super::super::Loader::new_mock();
+        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, Refusal::Arguments), ApiResult::Normal(0)));
+        assert_eq!(l.shared.pm_errors.take(1) & 0xFFFF, PMERR_INVALID_PARAMETERS, "the thread's PM error");
+        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, Refusal::NoMemory), ApiResult::Normal(0)));
+        assert_eq!(l.shared.pm_errors.take(1) & 0xFFFF, PMERR_INSUFFICIENT_MEMORY);
+        assert!(matches!(l.we_refused(1, WeRefused::Code, Refusal::Arguments), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
+        assert!(matches!(l.we_refused(1, WeRefused::Code, Refusal::NoMemory), ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY)));
+    }
 
     /// A WE DLL's `_DLL_InitTerm` (ADR-0198) is one System V step of a
     /// chain: at `DosLoadModule` with flag 0, the handle written when it
