@@ -584,7 +584,7 @@ impl Loader {
             SentKind::MinMax { op, target } => {
                 let (client, proc_addr) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
-                    let client = wm.frame_to_client.get(&s.hwnd).copied().unwrap_or(0);
+                    let client = wm.frame_msg_target(s.hwnd);
                     (client, wm.get_window(client).map_or(0, |w| w.pfn_wp))
                 };
                 // WM_MINMAXFRAME(PSWP, 0): the SWP below the caller's stack.

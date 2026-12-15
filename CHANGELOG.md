@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Frame states** (round seven P2): desktop dialogs are minimized, maximized and restored like standard frames; `QWS_FLAGS` gives a frame's `FF_*` state; `WinSetActiveWindow` refuses a disabled frame and gives a minimized one the focus; `WinSetMultWindowPos` asks the client with `WM_MINMAXFRAME` before a state change; a subclassed `WM_FORMATFRAME`'s `SWP_ZORDER` restacks the frame's controls (`samples/pm_frame_state_test`).
 - **Dead keys in `KbdXlate`** (ADR-0139 addendum, round seven K4): a layout's accent keys take several calls, as the *Programming Reference* describes, with the state in `fsShift`: the next key gives its accented character, Space the accent, any other key the accent and then itself (German, French, Spanish, Swedish and Swiss German accents).
 - **Password fields** (ADR-0197 addendum, round seven P1; desktop protocol 29): an `ES_UNREADABLE` entry field shows an asterisk for each character and copies none, and the host's input method is told a password field has the focus (`PasswordHidden`), through the desktop server too, following the active program (`samples/pm_password_test`).
 - **`we_pm_controls` checks a cross-thread send's `MRESULT` past 32 bits** (round seven W2): the second thread's window procedure returns a pointer above 4 GB, which comes back whole (20 checks). The whole result came with the v0.0.38 release review, untested until now; ADR-0188 and `doc/TODOs.md` no longer call it a gap.
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`SWP_ZORDER` of a child window** (round seven P2): `WinSetWindowPos` restacked only frames; a child now goes on top, to the bottom or behind a sibling.
 - **`GpiFrameRegion` and regions from many rectangles no longer take seconds to minutes** (round seven, found by the `gpi_region` fuzz target). A tall region's frame was eroded by its columns through a transposed copy rebuilt from its rectangles: about two minutes for one input, now 0.4 s, by doubling. `GpiCreateRegion` and the other unions of rectangles sorted every rectangle crossing each band: 16 000 tall rectangles a row apart took 1.5 s (release) for a region of nine, now joined by halves.
 - **The clipboard between programs is taken and read synchronously** (ADR-0108 addendum, round seven P7; desktop protocol 28). `WinSetClipbrdData(CF_TEXT)` and a control's Copy or Cut now wait for the desktop server to take the text, and `WinOpenClipbrd` and a control's Paste ask the server first. A program told of the change by other means now reads the new text, not the old one, and a late send of an older text no longer undoes a newer one (`samples/pm_xclip_test`).
 - **A new thread's vCPU is made outside the thread table's lock** (ADR-0193 addendum, round seven K3): `DosCreateThread`, 32- and 16-bit, held the process's thread table across the KVM call that makes a vCPU, so every other thread's start, end or suspend waited for it; the thread's id and the vCPU's id are now reserved under the lock (`Threads::reserve_thread`) and the vCPU made after it.

@@ -331,6 +331,10 @@ impl CallStep {
 pub(crate) enum ChainThen {
     /// Return this value to the API's caller.
     Return(u32),
+    /// `WinSetMultWindowPos` asked the clients of the frames it minimizes,
+    /// maximizes or restores (`WM_MINMAXFRAME`): make the changes whose
+    /// client answered FALSE, then return TRUE.
+    MultMinMax,
     /// Return the result of the last call made.
     ReturnLast,
     /// Return TRUE when a `stop_on_true` call returned TRUE.
@@ -618,6 +622,17 @@ impl Loader {
         }
         match chain.then {
             ChainThen::Return(v) => ChainEnd::Return(v),
+            ChainThen::MultMinMax => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let asked = wm.mult_minmax.remove(&chain.tid).unwrap_or_default();
+                // A client gone before its call was skipped, with no result.
+                let mut results = chain.results.iter();
+                for (frame, client, op, target) in asked {
+                    if !wm.is_window(client) { continue; }
+                    if results.next() == Some(&0) { wm.finish_minmax(frame, op, target); }
+                }
+                ChainEnd::Return(1)
+            }
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),
             ChainThen::SendAgain => ChainEnd::Rerun(ORD_WIN_SEND_MSG),

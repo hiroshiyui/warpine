@@ -257,12 +257,23 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define QWS_ID         (-1)
 #define QWL_STYLE      (-2)
 #define QWL_HMQ        (-4)
+#define QWS_FLAGS      8
 #define QWS_XRESTORE   12
 #define QWS_YRESTORE   14
 #define QWS_CXRESTORE  16
 #define QWS_CYRESTORE  18
 #define QWS_XMINIMIZE  20
 #define QWS_YMINIMIZE  22
+
+/* QWS_FLAGS */
+#define FF_FLASHWINDOW    0x0001
+#define FF_ACTIVE         0x0002
+#define FF_FLASHHILITE    0x0004
+#define FF_OWNERHIDDEN    0x0008
+#define FF_DLGDISMISSED   0x0010
+#define FF_OWNERDISABLED  0x0020
+#define FF_SELECTED       0x0040
+#define FF_DIALOGBOX      0x0100
 
 /* WinPeekMsg */
 #define PM_NOREMOVE  0

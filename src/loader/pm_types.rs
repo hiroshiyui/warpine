@@ -792,6 +792,10 @@ pub struct WindowManager {
     /// message filters see it (`MSGF_TRACK`): used when the call resumes,
     /// unless a filter swallowed it.
     pub track_held: HashMap<u32, OS2Message>,
+    /// The state changes a thread's `WinSetMultWindowPos` asked the clients
+    /// about, `(frame, client, op, target)`, finished as its chain ends
+    /// (`ChainThen::MultMinMax`).
+    pub mult_minmax: HashMap<u32, Vec<(u32, u32, u32, super::pm_minmax::WinRect)>>,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
     pub clipboard_text: String,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
@@ -1100,6 +1104,7 @@ impl WindowManager {
             clipboard_opener: 0,
             capture_hwnd: 0,
             track_held: HashMap::new(),
+            mult_minmax: HashMap::new(),
             tracks: HashMap::new(),
             clipboard_text: String::new(),
             accel_tables: HashMap::new(),
@@ -1378,6 +1383,7 @@ impl WindowManager {
             DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
         }
         self.track_held.remove(&vcpu);
+        self.mult_minmax.remove(&vcpu);
         let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
         for a in &ended { self.error_infos.remove(a); }
         self.pending_guest_frees.extend(ended);
@@ -2733,6 +2739,10 @@ impl WindowManager {
         self.drag.forget_windows(doomed);
         self.apps.forget_windows(doomed);
         self.track_held.retain(|_, m| !gone(&m.hwnd));
+        // A state change asked about keeps neither a frame nor a client gone.
+        for asked in self.mult_minmax.values_mut() {
+            asked.retain(|&(frame, client, ..)| !gone(&frame) && !gone(&client));
+        }
         for slot in [&mut self.session_active, &mut self.vio_frame, &mut self.activation_sent.frame] {
             if gone(slot) { *slot = 0; }
         }
@@ -3111,7 +3121,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, track_held: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
@@ -3145,7 +3155,10 @@ mod tests {
         (wm.session_active, wm.vio_frame, wm.activation_sent.frame) = (doomed, doomed, doomed);
         wm.owner_calls.push(super::super::pm_owner::OwnerCall { control: doomed, kind: super::super::pm_owner::OwnerCallKind::MenuEnd { id: 1 } });
         wm.track_held.insert(3, super::OS2Message { hwnd: doomed, msg: 2, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
+        let r = super::super::pm_minmax::WinRect { x: 0, y: 0, cx: 1, cy: 1 };
+        wm.mult_minmax.insert(3, vec![(doomed, 77, 0, r), (78, 79, 0, r)]);
         assert!(wm.destroy_window(doomed));
+        assert_eq!(wm.mult_minmax[&3].len(), 1, "the change for the destroyed frame forgotten");
         assert!(wm.reported_raised.is_empty() && wm.reported_lowered.is_empty());
         assert_eq!((wm.session_active, wm.vio_frame, wm.activation_sent.frame), (0, 0, 0));
         assert!(wm.owner_calls.is_empty() && wm.track_held.is_empty());

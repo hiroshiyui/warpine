@@ -330,6 +330,11 @@ impl FlashState {
     /// Whether `frame`'s title bar is drawn active, given whether the
     /// frame is the active one: a flashing frame swaps the two in one
     /// phase of the flash.
+    /// Whether `frame` flashes and is in the inverted phase of its flash.
+    pub fn highlighted(&self, frame: u32) -> bool {
+        self.inverted && self.frames.contains(&frame)
+    }
+
     pub fn title_active(&self, frame: u32, active: bool) -> bool {
         active ^ (self.inverted && self.frames.contains(&frame))
     }
@@ -726,6 +731,8 @@ impl Loader {
             if fl & SWP_HIDE != 0 { c.visible = false; }
             if fl & SWP_SHOW != 0 { c.visible = true; }
             let new = (c.cx, c.cy);
+            // SWP_ZORDER among the frame's controls (round seven P2).
+            if fl & SWP_ZORDER != 0 { wm.restack_child(hwnd, w(SWP_HWND_INSERT_BEHIND)); }
             if Some(hwnd) == client && let Some(old) = old && old != new {
                 wm.post_size(hwnd, old, new);
             }
@@ -881,6 +888,10 @@ impl Loader {
                 0                     => {} // no-op
                 behind                => wm.z_insert_behind(hwnd, behind),
             }
+        } else if fl & SWP_ZORDER != 0 && hwnd_behind != 0
+            && wm.get_window(hwnd).is_some_and(|w| w.parent != HWND_DESKTOP && w.parent != 0) {
+            // A child among its siblings (round seven P2).
+            wm.restack_child(hwnd, hwnd_behind);
         }
 
         // VDR-E1: SWP_ACTIVATE — update focused_hwnd.
@@ -939,12 +950,30 @@ impl Loader {
         // check only: set_window_pos takes the lock in steps, sending
         // messages between them, and looks each window up each time.
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
+        // A state change asks the frame's client first, as WinSetWindowPos
+        // does (round seven P2): the positions are made in order, and the
+        // state changes once each client has answered `WM_MINMAXFRAME`
+        // (Warpine's own order, unverified).
+        let (mut steps, mut asked) = (Vec::new(), Vec::new());
         for s in swps {
-            if let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, s.x, s.y, s.cx, s.cy, s.fl) {
-                self.shared.window_mgr.lock_or_recover().finish_minmax(s.hwnd, op, target);
+            let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, s.x, s.y, s.cx, s.cy, s.fl) else { continue };
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let client = wm.frame_msg_target(s.hwnd);
+            let proc_addr = wm.get_window(client).map_or(0, |w| w.pfn_wp);
+            if proc_addr == 0 {
+                wm.finish_minmax(s.hwnd, op, target);
+                continue;
             }
+            steps.push(super::pm_hook::CallStep::Guest {
+                proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
+                block: super::pm_minmax::minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
+                stop_on_true: false, window: client, wide: None,
+            });
+            asked.push((s.hwnd, client, op, target));
         }
-        ApiResult::Normal(1)
+        if steps.is_empty() { return ApiResult::Normal(1); }
+        self.shared.window_mgr.lock_or_recover().mult_minmax.insert(tid, asked);
+        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::MultMinMax))
     }
 }
 
@@ -1381,6 +1410,46 @@ mod tests {
         assert_eq!(call(&loader, ORD_WIN_FLASH_WINDOW, &[0xDEAD, 1]), 0);
     }
 
+    /// Round seven P2: a state change through WinSetMultWindowPos asks the
+    /// client with WM_MINMAXFRAME first, and is made only on FALSE; a
+    /// SWP_ZORDER from a subclassed WM_FORMATFRAME reorders the controls.
+    #[test]
+    fn set_mult_window_pos_asks_the_client_before_a_state_change() {
+        use super::super::pm_hook::{CallStep, ChainEnd};
+        let loader = Loader::new_mock();
+        let (frame, client) = std_frame(&loader, FCF_TITLEBAR | FCF_MINBUTTON | FCF_MAXBUTTON);
+        let (f2, c2) = std_frame(&loader, FCF_TITLEBAR | FCF_MINBUTTON | FCF_MAXBUTTON);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(client).unwrap().pfn_wp = 0x7000;
+            wm.get_window_mut(c2).unwrap().pfn_wp = 0x7100;
+        }
+        let swps = [Swp { fl: SWP_MAXIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd: frame },
+                    Swp { fl: SWP_MINIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd: f2 }];
+        for (i, s) in swps.iter().enumerate() { assert!(loader.write_swp(BUF, i as u32, s)); }
+        let ApiResult::CallChain(mut chain) = loader.handle_pmwin_call(&mut {
+            let mut v = MockVcpu::new();
+            v.regs.rsp = 0x1000;
+            for (i, a) in [0, BUF, 2].iter().enumerate() { loader.guest_write::<u32>(0x1004 + 4 * i as u32, *a).unwrap(); }
+            v
+        }, 0, ORD_WIN_SET_MULT_WINDOW_POS) else { panic!("a chain asking the clients") };
+        let asked: Vec<_> = chain.steps.iter().map(|s| match s {
+            CallStep::Guest { proc_addr, args, block_arg: 2, .. } => (*proc_addr, args[0], args[1]),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(asked, [(0x7000, client, WM_MINMAXFRAME), (0x7100, c2, WM_MINMAXFRAME)]);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(frame).unwrap().style & WS_MAXIMIZED, 0,
+                   "not before the client answered");
+        // The first client lets the change happen, the second stops it.
+        chain.steps.clear();
+        chain.results = vec![0, 1];
+        assert!(matches!(loader.finish_chain(&chain), ChainEnd::Return(1)));
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(wm.get_window(frame).unwrap().style & WS_MAXIMIZED != 0);
+        assert_eq!(wm.get_window(f2).unwrap().style & WS_MINIMIZED, 0, "the client said TRUE");
+        assert!(wm.mult_minmax.is_empty());
+    }
+
     #[test]
     fn set_mult_window_pos_moves_every_window_or_none() {
         let loader = Loader::new_mock();
@@ -1477,8 +1546,27 @@ mod tests {
         let b = wm.get_window(bar).unwrap();
         assert_eq!((b.x, b.y, b.cx, b.cy, b.visible), (0, 160, 300, 20, true));
         assert_eq!(wm.get_window(client).unwrap().cy, 160);
-        // Too many SWPs are capped.
         drop(wm);
+        // Round seven P2: SWP_ZORDER puts the tool bar at the bottom of the
+        // frame's controls, then behind the client.
+        let mut z = words[..4].to_vec();
+        let mut bar_swp = swp(SWP_ZORDER, 0, 0, 0, 0, bar);
+        bar_swp[5] = HWND_BOTTOM;
+        z.extend(bar_swp.clone());
+        loader.frame_format_finish(frame, Some(1), 1, &z);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(frame).unwrap().children.first(), Some(&bar));
+        loader.shared.window_mgr.lock_or_recover().restack_child(bar, HWND_TOP);
+        bar_swp[5] = client;
+        z.truncate(4);
+        z.extend(bar_swp);
+        loader.frame_format_finish(frame, Some(1), 1, &z);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let kids = &wm.get_window(frame).unwrap().children;
+            let at = |h| kids.iter().position(|&c| c == h).unwrap();
+            assert_eq!(at(bar) + 1, at(client), "just below the client");
+        }
+        // Too many SWPs are capped.
         loader.frame_format_finish(frame, None, 1000, &[]);
         let capped = loader.shared.window_mgr.lock_or_recover().owner_calls.last().copied();
         assert_eq!(capped, Some(OwnerCall { control: frame, kind: OwnerCallKind::FrameFormat { count: Some(MAX_FRAME_SWPS as u16) } }));

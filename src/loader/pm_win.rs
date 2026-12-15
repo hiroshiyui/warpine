@@ -1210,10 +1210,13 @@ impl super::Loader {
             817 => {
                 // WinQueryFocus(HWND hwndDesktop) -> HWND
                 // The focus window, or the active frame's client when no
-                // window has taken the focus explicitly.
+                // window has taken the focus explicitly; a minimized
+                // frame, whose client is hidden, has it itself (round
+                // seven P2).
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let target = wm.key_target();
-                ApiResult::Normal(wm.frame_to_client.get(&target).copied().unwrap_or(target))
+                let minimized = wm.get_window(target).is_some_and(|w| w.style & WS_MINIMIZED != 0);
+                ApiResult::Normal(if minimized { target } else { wm.frame_to_client.get(&target).copied().unwrap_or(target) })
             }
             799 => {
                 // WinQueryActiveWindow(HWND hwndDesktop) -> HWND: this
@@ -1571,9 +1574,13 @@ impl super::Loader {
                 let value = read_stack(12) as u16;
                 if !self.pm_check_window_word(vcpu_id, hwnd, index, 2) { return ApiResult::Normal(0); }
                 let mut wm = self.shared.window_mgr.lock_or_recover();
+                let wm_is_frame = wm.is_frame_window(hwnd);
                 if let Some(win) = wm.get_window_mut(hwnd) {
-                    // QWS_ID changes the window's identity.
-                    if index == QWS_ID { win.id = value as u32; } else { win.window_ushort.insert(index, value); }
+                    // QWS_ID changes the window's identity; a frame's
+                    // QWS_FLAGS is its state, not changed by a write
+                    // (Warpine's own, unverified).
+                    if index == QWS_ID { win.id = value as u32; }
+                    else if index != QWS_FLAGS || !wm_is_frame { win.window_ushort.insert(index, value); }
                 }
                 ApiResult::Normal(1)
             }
@@ -2251,11 +2258,12 @@ impl super::Loader {
 
     /// Minimize, maximize or restore `frame` (`op`) to `target`, prepared by
     /// `WindowManager::begin_minmax`: `WM_MINMAXFRAME` goes to its client
-    /// first, which can stop the change by returning TRUE. A client without
-    /// a window procedure is not asked. The API returns `ret`.
+    /// first (a dialog's to its own procedure), which can stop the change
+    /// by returning TRUE. A client without a window procedure is not
+    /// asked. The API returns `ret`.
     pub(super) fn send_minmax(&self, frame: u32, op: u32, target: super::pm_minmax::WinRect, ret: u32) -> ApiResult {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let client = wm.frame_to_client.get(&frame).copied().unwrap_or(0);
+        let client = wm.frame_msg_target(frame);
         let wnd_proc = wm.get_window(client).map_or(0, |w| w.pfn_wp);
         if wnd_proc != 0 {
             return ApiResult::MinMaxFrame { wnd_proc, client, frame, op, target, ret };

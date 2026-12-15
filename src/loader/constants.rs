@@ -1966,6 +1966,17 @@ pub const QWS_MIN: i32 = -1;
 
 // Frame window words (WinQueryWindowUShort / WinSetWindowUShort): where a
 // minimized or maximized frame is restored to, and where it was minimized.
+/// `QWS_FLAGS`: a frame's or dialog's `FF_*` state (PM Reference,
+/// `WinQueryWindowUShort`; values from the Toolkit's `<pmwin.h>`).
+pub const QWS_FLAGS:     i32 = 0x0008;
+pub const FF_FLASHWINDOW:   u16 = 0x0001;
+pub const FF_ACTIVE:        u16 = 0x0002;
+pub const FF_FLASHHILITE:   u16 = 0x0004;
+pub const FF_OWNERHIDDEN:   u16 = 0x0008;
+pub const FF_DLGDISMISSED:  u16 = 0x0010;
+pub const FF_OWNERDISABLED: u16 = 0x0020;
+pub const FF_SELECTED:      u16 = 0x0040;
+pub const FF_DIALOGBOX:     u16 = 0x0100;
 pub const QWS_XRESTORE:  i32 = 0x000c;
 pub const QWS_YRESTORE:  i32 = 0x000e;
 pub const QWS_CXRESTORE: i32 = 0x0010;

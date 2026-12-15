@@ -34,7 +34,7 @@
 
 use super::constants::{
     HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE, QWP_PFNWP,
-    WM_ACTIVATE, WRP_BUILTIN_WINDOW_PROC, WS_MINIMIZED,
+    WM_ACTIVATE, WRP_BUILTIN_WINDOW_PROC, WS_DISABLED, WS_MINIMIZED,
 };
 use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
@@ -136,17 +136,22 @@ impl WindowManager {
     }
 
     /// `WinSetActiveWindow(HWND_DESKTOP, hwnd)` on a valid window: its frame
-    /// (a client's, else the window itself) becomes the active window and
-    /// goes on top; false when it is no frame. `WM_ACTIVATE` goes to each
-    /// frame's client, as for a click and for minimizing
-    /// (`frame_msg_target`): FALSE to the old frame first, then TRUE to the
-    /// new one.
+    /// (a client's, else the window itself: a standard frame or a dialog on
+    /// the desktop) becomes the active window and goes on top; false when
+    /// it is no frame. `WM_ACTIVATE` goes to each frame's client, as for a
+    /// click and for minimizing (`frame_msg_target`): FALSE to the old
+    /// frame first, then TRUE to the new one.
+    ///
+    /// Round seven P2 (Warpine's own, unverified): a disabled frame is not
+    /// activated (FALSE), as it takes no input; a minimized one is, and
+    /// takes the keyboard focus itself, its client being hidden.
     pub fn set_active_window(&mut self, hwnd: u32) -> bool {
         let candidate = self.client_to_frame(hwnd);
-        let frame = if self.frame_to_client.contains_key(&candidate) { candidate } else { hwnd };
-        if !self.frame_to_client.contains_key(&frame) {
+        let frame = if self.is_frame(candidate) { candidate } else { hwnd };
+        let Some(style) = self.get_window(frame).filter(|_| self.is_frame(frame)).map(|w| w.style) else {
             return false;
-        }
+        };
+        if style & WS_DISABLED != 0 { return false; }
         let prev = self.focused_hwnd;
         self.claim_activation(frame);
         self.z_push_top(frame);
@@ -156,6 +161,7 @@ impl WindowManager {
             }
             self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 1, prev);
         }
+        if style & WS_MINIMIZED != 0 { self.set_focus(frame); }
         true
     }
 }

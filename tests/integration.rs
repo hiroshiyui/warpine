@@ -8624,6 +8624,16 @@ fn gui_pm_msgbox_test_answers_message_boxes() {
     assert_scripted_checks_pass("samples/pm_msgbox_test/pm_msgbox_test.exe", "pm_msgbox_test", 18, &steps);
 }
 
+/// pm_frame_state_test (round seven P2): a dialog minimized, maximized and
+/// restored by WinSetWindowPos, asked with WM_MINMAXFRAME and told of its
+/// sizes; QWS_FLAGS; WinSetActiveWindow on disabled and minimized frames;
+/// WinSetMultWindowPos asking the client before a state change; SWP_ZORDER
+/// of a child, and from a subclassed WM_FORMATFRAME.
+#[test]
+fn gui_pm_frame_state_test_dialogs_flags_activation_and_zorder() {
+    assert_sample_checks_pass("samples/pm_frame_state_test/pm_frame_state_test.exe", "pm_frame_state_test", 23);
+}
+
 /// pm_destroy_test: WinDestroyWindow sends WM_DESTROY to the window and then
 /// to its children while they all still exist, a frame destroys the
 /// windows it and its children own, nested WinDestroyWindow calls from a

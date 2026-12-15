@@ -127,6 +127,9 @@ impl WindowManager {
         if index == QWS_ID {
             return w.id as u16;
         }
+        if index == QWS_FLAGS && self.is_frame_window(hwnd) {
+            return self.frame_flags_word(hwnd);
+        }
         match w.window_ushort.get(&index) {
             Some(&v) => v,
             None if matches!(index, QWS_XMINIMIZE | QWS_YMINIMIZE)
@@ -148,6 +151,50 @@ impl WindowManager {
             QWP_PFNWP => w.pfn_wp,
             _ => w.window_ulong.get(&index).copied().unwrap_or(0),
         }
+    }
+
+    /// `QWS_FLAGS` of frame or dialog `hwnd`, from its state (round seven
+    /// P2; PM Reference, `WinQueryWindowUShort`): `FF_ACTIVE` and
+    /// `FF_SELECTED` for the active frame, `FF_FLASHWINDOW` while it
+    /// flashes and `FF_FLASHHILITE` in the flash's highlighted phase,
+    /// `FF_OWNERHIDDEN` while its owner's minimizing or hiding keeps it
+    /// hidden and `FF_OWNERDISABLED` while its owner is disabled (both only
+    /// for siblings), `FF_DIALOGBOX` for a dialog and `FF_DLGDISMISSED`
+    /// once `WinDismissDlg` dismissed it.
+    pub fn frame_flags_word(&self, hwnd: u32) -> u16 {
+        let Some(w) = self.get_window(hwnd) else { return 0 };
+        let mut flags = 0;
+        if self.focused_hwnd == hwnd { flags |= FF_ACTIVE | FF_SELECTED; }
+        if self.frame_flash.is_flashing(hwnd) { flags |= FF_FLASHWINDOW; }
+        if self.frame_flash.highlighted(hwnd) { flags |= FF_FLASHHILITE; }
+        let owner = self.get_window(w.owner).filter(|o| o.parent == w.parent);
+        if owner.is_some() && self.hidden_with_owner.values().any(|v| v.contains(&hwnd)) { flags |= FF_OWNERHIDDEN; }
+        if owner.is_some_and(|o| o.style & WS_DISABLED != 0) { flags |= FF_OWNERDISABLED; }
+        if self.is_dialog(hwnd) {
+            flags |= FF_DIALOGBOX;
+            if w.dialog_dismissed { flags |= FF_DLGDISMISSED; }
+        }
+        flags
+    }
+
+    /// `SWP_ZORDER` of child `hwnd` among its siblings: on top
+    /// (`HWND_TOP`), at the bottom (`HWND_BOTTOM`) or just below sibling
+    /// `behind`; another window leaves it where it is. The end of a
+    /// window's `children` is the top.
+    pub fn restack_child(&mut self, hwnd: u32, behind: u32) {
+        let Some(parent) = self.get_window(hwnd).map(|w| w.parent) else { return };
+        let Some(p) = self.get_window_mut(parent) else { return };
+        if behind == hwnd || !matches!(behind, HWND_TOP | HWND_BOTTOM) && !p.children.contains(&behind) { return; }
+        p.children.retain(|&c| c != hwnd);
+        match behind {
+            HWND_TOP => p.children.push(hwnd),
+            HWND_BOTTOM => p.children.insert(0, hwnd),
+            _ => {
+                let at = p.children.iter().position(|&c| c == behind).unwrap_or(p.children.len());
+                p.children.insert(at, hwnd);
+            }
+        }
+        self.mark_dirty(parent);
     }
 
     /// A signed window word of `frame`, if it was ever set.
@@ -193,7 +240,8 @@ impl WindowManager {
     /// position and size when restoring, and place the icon when minimizing.
     pub fn begin_minmax(&mut self, frame: u32, op: u32, pos: Option<(i32, i32)>,
                         size: Option<(i32, i32)>) -> Option<WinRect> {
-        if !self.frame_to_client.contains_key(&frame) { return None; }
+        // A standard frame, or a dialog on the desktop (round seven P2).
+        if !self.is_frame(frame) { return None; }
         let w = self.get_window(frame)?;
         let state = w.style & (WS_MINIMIZED | WS_MAXIMIZED);
         let current = WinRect { x: w.x, y: w.y, cx: w.cx, cy: w.cy };
@@ -243,7 +291,9 @@ impl WindowManager {
     /// client size) and `WM_PAINT` to the client. A minimized frame that
     /// was the active window passes activation on ([`Self::activate_next_frame`]).
     pub fn finish_minmax(&mut self, frame: u32, op: u32, target: WinRect) {
-        let Some(client) = self.frame_to_client.get(&frame).copied() else { return };
+        if !self.is_frame(frame) { return; }
+        // A dialog, without a client, is told of its own size.
+        let client = self.frame_msg_target(frame);
         let old = self.get_window(client).map_or((0, 0), |w| (w.cx, w.cy));
         let Some(w) = self.get_window_mut(frame) else { return };
         w.style = (w.style & !(WS_MINIMIZED | WS_MAXIMIZED)) | state_style(op);
@@ -919,6 +969,107 @@ mod tests {
         wm.activation_sent.seq = u32::MAX;
         wm.claim_activation(frame);
         assert_eq!(wm.activation_report(), Activation { frame, seq: 0 });
+    }
+
+    /// Round seven P2: a dialog on the desktop is minimized, maximized and
+    /// restored like a standard frame, and told of its own size.
+    #[test]
+    fn a_dialog_minimizes_maximizes_and_restores() {
+        let (mut wm, _frame, client) = frame();
+        let hmq = wm.find_hmq_for_hwnd(client).unwrap();
+        let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
+        let w = wm.get_window_mut(dlg).unwrap();
+        (w.x, w.y, w.cx, w.cy, w.visible) = (50, 60, 200, 100, true);
+        wm.frame_surface(dlg);
+        assert_eq!(wm.frame_msg_target(dlg), dlg);
+        let t = wm.begin_minmax(dlg, SWP_MINIMIZE, None, None).expect("a dialog can be minimized");
+        wm.finish_minmax(dlg, SWP_MINIMIZE, t);
+        let w = wm.get_window(dlg).unwrap();
+        assert!(w.style & WS_MINIMIZED != 0);
+        assert_eq!((w.cx, w.cy), (MINIMIZED_CX, MINIMIZED_CY));
+        assert_eq!(wm.query_window_ushort(dlg, QWS_XRESTORE), 50);
+        let sizes: Vec<_> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
+            .filter(|m| m.hwnd == dlg && m.msg == WM_SIZE).map(|m| m.mp2).collect();
+        assert_eq!(sizes, [pack_size((MINIMIZED_CX, MINIMIZED_CY))], "WM_SIZE to the dialog itself");
+        assert!(wm.set_minmax(dlg, SWP_MAXIMIZE));
+        assert!(wm.get_window(dlg).unwrap().style & WS_MAXIMIZED != 0);
+        assert!(wm.set_minmax(dlg, SWP_RESTORE));
+        let w = wm.get_window(dlg).unwrap();
+        assert_eq!((w.x, w.y, w.cx, w.cy, w.style & (WS_MINIMIZED | WS_MAXIMIZED)), (50, 60, 200, 100, 0));
+        // An embedded dialog is a child window: no state change.
+        let inner = wm.create_window(WindowManager::DIALOG_CLASS.into(), client, hmq);
+        assert_eq!(wm.begin_minmax(inner, SWP_MINIMIZE, None, None), None);
+    }
+
+    /// Round seven P2: `QWS_FLAGS` from the frame's state.
+    #[test]
+    fn qws_flags_follow_the_frames_state() {
+        let (mut wm, frame, client) = frame();
+        assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS), 0);
+        wm.focused_hwnd = frame;
+        assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS), FF_ACTIVE | FF_SELECTED);
+        wm.frame_flash.set(frame, true);
+        assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS) & (FF_FLASHWINDOW | FF_FLASHHILITE), FF_FLASHWINDOW);
+        wm.flash_frames();
+        assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS) & FF_FLASHHILITE, FF_FLASHHILITE, "the highlighted phase");
+        wm.frame_flash.set(frame, false);
+        let hmq = wm.find_hmq_for_hwnd(client).unwrap();
+        let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
+        let w = wm.get_window_mut(dlg).unwrap();
+        (w.owner, w.visible) = (frame, true);
+        assert_eq!(wm.query_window_ushort(dlg, QWS_FLAGS), FF_DIALOGBOX);
+        wm.get_window_mut(frame).unwrap().style |= WS_DISABLED;
+        assert_eq!(wm.query_window_ushort(dlg, QWS_FLAGS), FF_DIALOGBOX | FF_OWNERDISABLED, "owner and dialog are siblings");
+        wm.get_window_mut(frame).unwrap().style &= !WS_DISABLED;
+        assert!(wm.set_minmax(frame, SWP_MINIMIZE));
+        assert_eq!(wm.query_window_ushort(dlg, QWS_FLAGS) & FF_OWNERHIDDEN, FF_OWNERHIDDEN, "hidden with its owner");
+        wm.get_window_mut(dlg).unwrap().dialog_dismissed = true;
+        assert_eq!(wm.query_window_ushort(dlg, QWS_FLAGS) & FF_DLGDISMISSED, FF_DLGDISMISSED);
+        // Not a frame: an ordinary window word.
+        assert_eq!(wm.query_window_ushort(client, QWS_FLAGS), 0);
+    }
+
+    /// Round seven P2: a child placed on top, at the bottom or behind a
+    /// sibling (the end of `children` is the top).
+    #[test]
+    fn restack_child_orders_siblings() {
+        let (mut wm, _frame, client) = frame();
+        let [a, b, c] = ["A", "B", "C"].map(|n| wm.create_window(n.into(), client, 0));
+        let order = |wm: &WindowManager| wm.get_window(client).unwrap().children.clone();
+        assert_eq!(order(&wm), [a, b, c]);
+        wm.restack_child(a, HWND_TOP);
+        assert_eq!(order(&wm), [b, c, a]);
+        wm.restack_child(a, HWND_BOTTOM);
+        assert_eq!(order(&wm), [a, b, c]);
+        wm.restack_child(c, a);
+        assert_eq!(order(&wm), [c, a, b], "just below a");
+        wm.restack_child(b, 0xDEAD);
+        assert_eq!(order(&wm), [c, a, b], "behind no sibling: unchanged");
+        wm.restack_child(b, b);
+        assert_eq!(order(&wm), [c, a, b]);
+    }
+
+    /// Round seven P2: a disabled frame is not activated; a minimized one
+    /// is, and takes the keyboard focus.
+    #[test]
+    fn set_active_window_on_disabled_and_minimized_frames() {
+        let (mut wm, frame, client) = frame();
+        let (f2, c2) = second_frame(&mut wm, frame);
+        wm.focused_hwnd = f2;
+        wm.get_window_mut(frame).unwrap().style |= WS_DISABLED;
+        assert!(!wm.set_active_window(client), "disabled");
+        assert_eq!(wm.focused_hwnd, f2);
+        wm.get_window_mut(frame).unwrap().style &= !WS_DISABLED;
+        assert!(wm.set_minmax(frame, SWP_MINIMIZE));
+        wm.set_focus(c2);
+        assert!(wm.set_active_window(frame));
+        assert_eq!((wm.focused_hwnd, wm.focus_hwnd), (frame, frame), "active, with the focus on the frame");
+        // A dialog on the desktop can be activated too.
+        let hmq = wm.find_hmq_for_hwnd(client).unwrap();
+        let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
+        wm.get_window_mut(dlg).unwrap().visible = true;
+        assert!(wm.set_active_window(dlg));
+        assert_eq!(wm.focused_hwnd, dlg);
     }
 
     #[test]
