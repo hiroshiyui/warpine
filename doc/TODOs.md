@@ -104,8 +104,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frames**
   - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
 - [ ] **System and pop-up menus**
-  - [ ] The greyed Window list item; Alt+F11.
-  - [ ] The pointer taking over keyboard tracking, a keyboard size picking its edges by the first arrow in `WM_TRACKFRAME` (a subclassed frame's keyboard size moves its bottom-right corner), `WinTrackRect` on the desktop with an outline (ADR-0089; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames' pointer and keyboard moves and sizes are done, phase 2 and its round-six addendum).
+  - [ ] `WinTrackRect` on the desktop with an outline (ADR-0089; the frames' own tracking, the keyboard's edges and the pointer taking a keyboard tracking over are done, its addenda).
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.

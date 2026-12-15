@@ -28,14 +28,14 @@
 //! client); a keyboard move or size (`SC_MOVE` / `SC_SIZE`) of a frame
 //! with the built-in procedure is tracked on the GUI thread without
 //! `WM_TRACKFRAME`; a subclassed frame's is posted `WM_TRACKFRAME`
-//! (`TF_SETPOINTERPOS` with `TF_MOVE`, or a size's bottom-right corner,
-//! `TF_RIGHT | TF_BOTTOM`), as its pointer moves and sizes are (ADR-0089
-//! phase 2, round six).
+//! (`TF_SETPOINTERPOS` with `TF_MOVE`, or for a size no edges, which the
+//! first arrow or the pointer's motion picks, round seven P4), as its
+//! pointer moves and sizes are (ADR-0089 phase 2, round six).
 
 use super::constants::{
     FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
     PU_MOUSEBUTTON3, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
-    SC_SYSMENU, TF_BOTTOM, TF_MOVE, TF_RIGHT, TF_SETPOINTERPOS, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
+    SC_SYSMENU, TF_MOVE, TF_SETPOINTERPOS, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
 use super::mutex_ext::MutexExt;
 use super::{ApiResult, Loader};
@@ -75,7 +75,10 @@ impl Loader {
                 // WM_QUERYTRACKINFO through its own procedure), with the
                 // keys on its thread (round six).
                 if wm.asks_chrome_hit_test(frame) {
-                    let fs = TF_SETPOINTERPOS | if cmd == SC_SIZE { TF_RIGHT | TF_BOTTOM } else { TF_MOVE };
+                    // A size names no edges: the first arrow (or the
+                    // pointer's motion) picks them, as the built-in
+                    // frame's does (round seven P4).
+                    let fs = TF_SETPOINTERPOS | if cmd == SC_SIZE { 0 } else { TF_MOVE };
                     wm.post_track_frame(frame, fs, (w.x, w.y));
                     return true;
                 }

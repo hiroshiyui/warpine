@@ -673,7 +673,8 @@ mod tests {
             client
         };
         assert!(l.frame_syscommand(client, SC_SIZE, 0));
-        let flags = TF_SETPOINTERPOS | TF_RIGHT | TF_BOTTOM;
+        // No edges: the first arrow along each axis picks one (round seven P4).
+        let flags = TF_SETPOINTERPOS;
         let posted: Vec<(u32, u32)> = {
             let wm = l.shared.window_mgr.lock_or_recover();
             let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
@@ -701,17 +702,19 @@ mod tests {
             l.track_frame_info_done(0, 1);
         };
         answer(&l);
-        // Left and Up far past the minimum, then Enter.
-        let many: Vec<u32> = std::iter::repeat_n(VK_LEFT, 40).chain(std::iter::repeat_n(VK_UP, 40)).chain([VK_NEWLINE]).collect();
+        // Left picks the left edge and Down the bottom one; Right and Up
+        // then move them in, far past the minimum; then Enter.
+        let many: Vec<u32> = [VK_LEFT].into_iter().chain(std::iter::repeat_n(VK_RIGHT, 40))
+            .chain([VK_DOWN]).chain(std::iter::repeat_n(VK_UP, 40)).chain([VK_NEWLINE]).collect();
         push(&many);
         assert_eq!(val(l.frame_track(0, frame, flags)), 1, "accepted by Enter");
         let size = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
-        assert_eq!(size(&l), (100, 250, 300, 250), "held to the answered minimum, its top-left corner kept");
+        assert_eq!(size(&l), (200, 250, 300, 250), "held to the answered minimum, its top-right corner kept");
         // Esc puts it back.
         answer(&l);
         push(&[VK_RIGHT, VK_RIGHT, VK_ESC]);
         assert_eq!(val(l.frame_track(0, frame, flags)), 0, "cancelled by Esc");
-        assert_eq!(size(&l), (100, 250, 300, 250), "back where it was");
+        assert_eq!(size(&l), (200, 250, 300, 250), "back where it was");
     }
 
     fn rect(l: &Loader) -> [i32; 4] {

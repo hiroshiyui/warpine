@@ -166,8 +166,10 @@ pub(super) fn parse_dlg_template(data: &[u8], fallback_cp: u32) -> Option<DlgTem
 /// menu (IBM OS/2 1.2 Quick Reference; Alt+F7 also from OS/2 Warp key
 /// lists). F10 goes to the menu bar (`SC_APPMENU`) and F1 asks for help
 /// (`WM_HELP`), the CUA keys (TODO(unverified): that PM's system table is
-/// where they come from). Alt+F11 (Hide, as the system menu shows it) is left out: no
-/// source maps it, and a frame hidden without a window list stays hidden.
+/// where they come from). Alt+F11 hides (`SC_HIDE`), as the system menu's
+/// Hide item shows it (TODO(unverified): no source maps it; the window
+/// list, Ctrl+Esc, shows the frame again; `WinDefWindowProc` hides only a
+/// frame with a hide button, round seven P4).
 pub(super) const SYSTEM_ACCELS: &[AccelEntry] = &[
     AccelEntry { flags: AF_VIRTUALKEY | AF_ALT | AF_SYSCOMMAND, key: VK_F4 as u16, cmd: SC_CLOSE as u16 },
     AccelEntry { flags: AF_VIRTUALKEY | AF_ALT | AF_SYSCOMMAND, key: VK_F5 as u16, cmd: SC_RESTORE as u16 },
@@ -177,6 +179,7 @@ pub(super) const SYSTEM_ACCELS: &[AccelEntry] = &[
     AccelEntry { flags: AF_VIRTUALKEY | AF_SHIFT | AF_SYSCOMMAND, key: VK_ESC as u16, cmd: SC_SYSMENU as u16 },
     AccelEntry { flags: AF_VIRTUALKEY | AF_ALT | AF_SYSCOMMAND, key: VK_F9 as u16, cmd: SC_MINIMIZE as u16 },
     AccelEntry { flags: AF_VIRTUALKEY | AF_ALT | AF_SYSCOMMAND, key: VK_F10 as u16, cmd: SC_MAXIMIZE as u16 },
+    AccelEntry { flags: AF_VIRTUALKEY | AF_ALT | AF_SYSCOMMAND, key: VK_F11 as u16, cmd: SC_HIDE as u16 },
     // F10: menu mode on the menu bar (pm_menubar.rs).
     AccelEntry { flags: AF_VIRTUALKEY | AF_SYSCOMMAND, key: VK_F10 as u16, cmd: SC_APPMENU as u16 },
     // F1: help (TODO(unverified): the command PM puts in WM_HELP's mp1).
@@ -999,7 +1002,7 @@ pub(super) mod tests {
         assert_eq!(accel_message(hit), (WM_SYSCOMMAND, SC_CLOSE, CMDSRC_ACCELERATOR));
         for (vk, scan, sc) in [(VK_F5, 0x3F, SC_RESTORE), (VK_F7, 0x41, SC_MOVE), (VK_F8, 0x42, SC_SIZE),
                                (VK_F9, 0x43, SC_MINIMIZE), (VK_F10, 0x44, SC_MAXIMIZE),
-                               (VK_SPACE, 0x39, SC_SYSMENU)] {
+                               (VK_F11, 0x57, SC_HIDE), (VK_SPACE, 0x39, SC_SYSMENU)] {
             let (m1, m2) = key(KC_VIRTUALKEY | KC_ALT | KC_SCANCODE, 0, vk, scan);
             let hit = SYSTEM_ACCELS.iter().find(|e| accel_matches(e, m1, m2)).expect("Alt+Fn");
             assert_eq!(accel_message(hit), (WM_SYSCOMMAND, sc, CMDSRC_ACCELERATOR));

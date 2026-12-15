@@ -11024,6 +11024,26 @@ fn gui_a_tracked_frame_hides_its_cursor() {
     assert_eq!(differing(before, after), 0, "the caret is back once the move ends");
 }
 
+/// The pointer takes a keyboard move over (round seven P4, ADR-0089
+/// addendum): after Alt+F7 on pm_controls_test's frame, the pointer moving
+/// (40, 30) pels on the screen moves the frame as far; Enter keeps it
+/// there. The frame's pels are found shifted by that much.
+#[test]
+fn gui_the_pointer_takes_a_keyboard_move_over() {
+    let sample = "samples/pm_controls_test/pm_controls_test.exe";
+    if !can_run(sample) { return; }
+    let dumps = run_gui_sample_dumps_env(sample,
+        "1000 dump {dump0}\n1100 key alt+f7\n1400 move 300 300\n1500 move 340 330\n\
+         1700 key enter\n2000 dump {dump1}\n2100 quit\n", 2, &[]);
+    let (w, before, after) = (dumps[0].0, &dumps[0].2, &dumps[1].2);
+    let px = |d: &[u8], x: usize, y: usize| -> [u8; 3] { let i = (y * w + x) * 3; [d[i], d[i + 1], d[i + 2]] };
+    // A block inside the frame, away from its edges.
+    let same = |dx: usize, dy: usize| (150..250).flat_map(|y| (100..250).map(move |x| (x, y)))
+        .filter(|&(x, y)| px(before, x, y) == px(after, x + dx, y + dy)).count();
+    let (moved, stayed) = (same(40, 30), same(0, 0));
+    assert!(moved > 14_000 && moved > stayed, "the frame followed the pointer: {moved} shifted, {stayed} in place");
+}
+
 /// A selection in an entry field: text typed after a click, then Shift+Home
 /// selects back to the start and Shift+Right gives one character back; the
 /// selected characters are drawn highlighted.

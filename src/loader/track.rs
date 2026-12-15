@@ -85,14 +85,46 @@ impl KeyTrack {
             return TrackOutcome::Continue(Some(WinRect { x: current.x + dx, y: current.y + dy, ..current }));
         }
         // The first arrow along an axis picks that edge.
+        if self.pick_edges(dx, dy) { return TrackOutcome::Continue(None); }
+        TrackOutcome::Continue(self.size_by(current, dx, dy, clamp))
+    }
+
+    /// The pointer moved `(dx, dy)` while a keyboard move or size goes on
+    /// (PM lets the mouse take the tracking over; how is Warpine's
+    /// reading, unverified): a move follows it; a size's first motion
+    /// along an axis picks that edge, as an arrow does, and moves it.
+    /// The window's rectangle then, or `None` when it stays.
+    pub fn pointer(&mut self, current: WinRect, (dx, dy): (i32, i32), clamp: impl Fn(i32, i32) -> (i32, i32))
+        -> Option<WinRect>
+    {
+        if (dx, dy) == (0, 0) { return None; }
+        if !self.size {
+            return Some(WinRect { x: current.x.saturating_add(dx), y: current.y.saturating_add(dy), ..current });
+        }
+        self.pick_edges(dx, 0);
+        self.pick_edges(0, dy);
+        // An axis whose edge is not chosen yet does not move.
+        let dx = if self.edges & (TF_LEFT | TF_RIGHT) != 0 { dx } else { 0 };
+        let dy = if self.edges & (TF_TOP | TF_BOTTOM) != 0 { dy } else { 0 };
+        self.size_by(current, dx, dy, clamp)
+    }
+
+    /// Pick the edge of an axis `(dx, dy)` moves along when that axis has
+    /// none yet; whether it picked one.
+    fn pick_edges(&mut self, dx: i32, dy: i32) -> bool {
         if dx != 0 && self.edges & (TF_LEFT | TF_RIGHT) == 0 {
             self.edges |= if dx < 0 { TF_LEFT } else { TF_RIGHT };
-            return TrackOutcome::Continue(None);
+            return true;
         }
         if dy != 0 && self.edges & (TF_TOP | TF_BOTTOM) == 0 {
             self.edges |= if dy > 0 { TF_TOP } else { TF_BOTTOM };
-            return TrackOutcome::Continue(None);
+            return true;
         }
+        false
+    }
+
+    /// The window at `current` with its chosen edges moved `(dx, dy)`.
+    fn size_by(&self, current: WinRect, dx: i32, dy: i32, clamp: impl Fn(i32, i32) -> (i32, i32)) -> Option<WinRect> {
         let WinRect { x, y, cx, cy } = current;
         let left = self.edges & TF_LEFT != 0;
         let bottom = self.edges & TF_BOTTOM != 0;
@@ -105,7 +137,7 @@ impl KeyTrack {
         let nx = if left { x + cx - ncx } else { x };
         let ny = if bottom { y + cy - ncy } else { y };
         let next = WinRect { x: nx, y: ny, cx: ncx, cy: ncy };
-        TrackOutcome::Continue((next != current).then_some(next))
+        (next != current).then_some(next)
     }
 }
 
@@ -168,6 +200,10 @@ impl TrackInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tracker {
     info: TrackInfo,
+    /// A size begun with no edges (`TF_LEFT` … none in `fs`): the first
+    /// arrow or pointer motion along an axis picks that axis's edge, as a
+    /// frame's built-in keyboard size does (round seven P4).
+    picks_edges: bool,
     /// The pointer where the tracking started.
     start: (i32, i32),
     /// The offset from the start that pointer and keys made.
@@ -176,7 +212,25 @@ pub struct Tracker {
 
 impl Tracker {
     pub fn new(info: TrackInfo, start: (i32, i32)) -> Tracker {
-        Tracker { info, start, offset: (0, 0) }
+        let picks_edges = info.fs & (TF_LEFT | TF_RIGHT | TF_TOP | TF_BOTTOM) == 0;
+        Tracker { info, start, offset: (0, 0), picks_edges }
+    }
+
+    /// Pick the edge `(dx, dy)` points to on each axis that has none yet
+    /// (a size begun without edges); whether one was picked.
+    fn pick_edges(&mut self, dx: i32, dy: i32) -> bool {
+        if !self.picks_edges { return false; }
+        let fs = &mut self.info.fs;
+        let mut picked = false;
+        if dx != 0 && *fs & (TF_LEFT | TF_RIGHT) == 0 {
+            *fs |= if dx < 0 { TF_LEFT } else { TF_RIGHT };
+            picked = true;
+        }
+        if dy != 0 && *fs & (TF_TOP | TF_BOTTOM) == 0 {
+            *fs |= if dy > 0 { TF_TOP } else { TF_BOTTOM };
+            picked = true;
+        }
+        picked
     }
 
     /// The rectangle the tracking started with.
@@ -198,12 +252,15 @@ impl Tracker {
     /// The pointer moved to `pos`: the rectangle now.
     pub fn pointer(&mut self, pos: (i32, i32)) -> Rectl {
         self.offset = (pos.0.saturating_sub(self.start.0), pos.1.saturating_sub(self.start.1));
+        self.pick_edges(self.offset.0, self.offset.1);
         self.rect()
     }
 
     /// An arrow key moved the edges one keyboard step (`dir`: -1, 0, 1
     /// on each axis): the rectangle now.
     pub fn step(&mut self, dir: (i32, i32)) -> Rectl {
+        // The first arrow along an axis only picks its edge.
+        if self.pick_edges(dir.0, dir.1) { return self.rect(); }
         let (kx, ky) = (self.info.keyboard.0.max(1), self.info.keyboard.1.max(1));
         self.offset = (self.offset.0.saturating_add(dir.0.saturating_mul(kx)),
                        self.offset.1.saturating_add(dir.1.saturating_mul(ky)));
@@ -334,6 +391,41 @@ mod tests {
         let r2 = applied(&mut t, r, TrackKey::Down);
         assert_eq!(r2, WinRect { y: 192, cy: 158, ..r }, "the bottom edge moves down, the top stays");
         assert_eq!(r2.y + r2.cy, R.y + R.cy);
+    }
+
+    /// The pointer takes a keyboard move or size over (round seven P4).
+    #[test]
+    fn the_pointer_takes_a_keyboard_track_over() {
+        let mut t = KeyTrack::new(R, false, (8, 8));
+        assert_eq!(t.pointer(R, (5, -3), free), Some(WinRect { x: 105, y: 197, ..R }), "a move follows it");
+        assert_eq!(t.pointer(R, (0, 0), free), None);
+        let mut t = KeyTrack::new(R, true, (8, 8));
+        assert_eq!(t.pointer(R, (-10, 0), free), Some(WinRect { x: 90, cx: 310, ..R }), "it picks the left edge and moves it");
+        assert_eq!(t.edges(), TF_LEFT);
+        let r = t.pointer(WinRect { x: 90, cx: 310, ..R }, (0, 6), free).unwrap();
+        assert_eq!((t.edges(), r.cy), (TF_LEFT | TF_TOP, 156), "then the top, a corner");
+        // An arrow after the pointer picked an edge moves it.
+        let r2 = applied(&mut t, r, TrackKey::Left);
+        assert_eq!(r2.x, r.x - 8);
+    }
+
+    /// WinTrackRect's size begun without edges (a subclassed frame's
+    /// keyboard size, `WM_TRACKFRAME(TF_SETPOINTERPOS)`): the first arrow
+    /// along an axis picks its edge, the pointer picks by its direction.
+    #[test]
+    fn a_tracker_without_edges_picks_them() {
+        let mut t = Tracker::new(info(0), (150, 125));
+        assert_eq!(t.step((1, 0)), t.original(), "the first Right picks the right edge only");
+        assert_eq!(t.step((1, 0)).right, 204, "the next moves it");
+        assert_eq!(t.step((0, -1)).bottom, 100, "the first Down picks the bottom edge");
+        assert_eq!(t.step((0, -1)).bottom, 96);
+        let mut t = Tracker::new(info(0), (150, 125));
+        let r = t.pointer((140, 125));
+        assert_eq!((r.left, r.right), (90, 200), "the pointer picks the left edge and moves it");
+        let r = t.pointer((140, 135));
+        assert_eq!(r.top, 160, "then the top");
+        let mut t = Tracker::new(info(TF_RIGHT), (200, 120));
+        assert_eq!(t.step((0, 1)), t.original(), "a size with its edges given picks none");
     }
 
     #[test]

@@ -109,7 +109,9 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - item order, mnemonics and accelerator texts (GG24-3732);
   - which items are enabled when;
   - no `WM_INITMENU` / `WM_MENUSELECT` / `WM_MENUEND` for the system menu; a pop-up's owner getting them as owner calls (`WM_INITMENU` before the menu shows and as each cascade opens, a cascade's changes showing from the next opening; button 1 when no `PU_MOUSEBUTTONn` is given; `WM_MENUSELECT` and `WM_MENUEND` when its thread next dispatches a message, woken by a `WM_NULL` to the menu);
-  - the first arrow of a keyboard size picking the edge;
+  - the first arrow of a keyboard size picking the edge, through `WM_TRACKFRAME` too (no edge flags, `Tracker::pick_edges`), and the pointer's first motion picking it by its direction (ADR-0089 addendum 2026-12-16);
+  - the pointer taking a keyboard move or size over, moving the frame by as much as it moves, the keys working on after it, and a click ending it;
+  - Alt+F11 as Hide's key (the system menu's text), hiding by the accelerator only a frame with a hide button;
   - a frame's carets and text cursor hidden while it is moved or sized;
   - the 8-pel step;
   - `WM_SIZE` once at the end;

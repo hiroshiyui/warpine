@@ -2933,10 +2933,14 @@ impl super::Loader {
             // Hide (the hide button): the frame becomes invisible
             // (PM Reference, WM_SYSCOMMAND: "Sets the visibility
             // state of the frame window to off").
+            // Alt+F11 hides only a frame whose system menu offers Hide (a
+            // hide button), as the menu's item is greyed otherwise.
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_HIDE => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let frame = wm.client_to_frame(hwnd);
-                if wm.is_frame(frame) { wm.hide_frame(frame); }
+                let keyed = mp2 & 0xFFFF == CMDSRC_ACCELERATOR;
+                let offered = wm.get_window(frame).is_some_and(|w| w.frame_flags & FCF_HIDEBUTTON != 0);
+                if wm.is_frame(frame) && (!keyed || offered) { wm.hide_frame(frame); }
             }
             // Minimize, maximize, restore: done by frames with
             // minimize / maximize buttons (FID_MINMAX), else nothing.
@@ -4811,6 +4815,13 @@ mod tests {
         call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[c2, WM_SYSCOMMAND, SC_HIDE, 0]);
         assert_eq!(wm().focused_hwnd, frame);
         assert!(drain_queue(&loader).is_empty());
+        // Alt+F11 (CMDSRC_ACCELERATOR) hides only a frame with a hide
+        // button: f2 has none, frame has one.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[f2, 0, 0, 0, 0, 0, SWP_SHOW]);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[c2, WM_SYSCOMMAND, SC_HIDE, CMDSRC_ACCELERATOR]);
+        assert!(wm().get_window(f2).unwrap().visible, "no hide button: Alt+F11 does nothing");
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_HIDE, CMDSRC_ACCELERATOR]);
+        assert!(!wm().get_window(frame).unwrap().visible, "a hide button: Alt+F11 hides");
     }
 
     /// WinSetFocus (860) / WinQueryFocus (817): the focus window defaults to

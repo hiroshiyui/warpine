@@ -1298,6 +1298,9 @@ struct FrameTrack {
     track: super::frame_track::KeyTrack,
     /// The client's size when tracking started (for `WM_SIZE` at the end).
     client: (i32, i32),
+    /// Where the pointer was last seen during the tracking (PM
+    /// coordinates), for the pointer taking it over; `None` until it moves.
+    pointer: Option<(i32, i32)>,
 }
 
 /// SDL-backed Presentation Manager renderer.
@@ -1837,7 +1840,7 @@ impl SdlRenderer {
         // Composited again: its text cursor hides while it is tracked.
         wm.mark_dirty(frame);
         let step = super::frame_track::FRAME_TRACK_STEP;
-        self.frame_track = Some(FrameTrack { frame, track: KeyTrack::new(orig, size, (step, step)), client });
+        self.frame_track = Some(FrameTrack { frame, track: KeyTrack::new(orig, size, (step, step)), client, pointer: None });
     }
 
     /// Work the keyboard move or size with `key`.
@@ -1864,6 +1867,21 @@ impl SdlRenderer {
         if !matches!(outcome, TrackOutcome::Continue(_)) {
             self.end_frame_track(shared);
         }
+    }
+
+    /// The pointer moved to `pm` (PM coordinates) during a keyboard move or
+    /// size: from its second position on, the frame follows it (PM lets
+    /// the mouse take the tracking over, round seven P4).
+    fn frame_track_pointer(&mut self, shared: &SharedState, pm: (i32, i32)) {
+        let Some(ft) = self.frame_track.as_mut() else { return };
+        let Some(last) = ft.pointer.replace(pm) else { return };
+        let delta = (pm.0.saturating_sub(last.0), pm.1.saturating_sub(last.1));
+        let frame = ft.frame;
+        let mut wm = shared.window_mgr.lock_or_recover();
+        let Some(f) = wm.get_window(frame) else { return };
+        let current = WinRect { x: f.x, y: f.y, cx: f.cx, cy: f.cy };
+        let Some(r) = ft.track.pointer(current, delta, |cx, cy| (cx.max(MIN_RESIZE), cy.max(MIN_RESIZE))) else { return };
+        if ft.track.size { set_frame_rect(&mut wm, frame, r); } else { wm.move_frame(frame, r.x, r.y); }
     }
 
     /// End a keyboard move or size where the frame is: the client gets
@@ -2948,6 +2966,11 @@ impl SdlRenderer {
             self.popup_selection(shared);
             return true;
         }
+        // A keyboard move or size: the pointer takes it over.
+        if self.frame_track.is_some() {
+            self.frame_track_pointer(shared, pm);
+            return true;
+        }
         // The VIO window's own drags (marking, a scroll-bar thumb).
         if let Some(vio) = self.vio.as_mut() && vio.dragging() {
             vio.drag_to(shared, x, (dh as i32 - 1) - y);
@@ -3036,7 +3059,8 @@ impl SdlRenderer {
             return keep_running;
         }
         // A click ends a keyboard move or size where the frame is
-        // (Warpine's choice: PM lets the mouse take the tracking over).
+        // (Warpine's choice; the pointer's motion takes it over before,
+        // `frame_track_pointer`).
         self.end_frame_track(shared);
         // VDR-D6: captured window overrides hit-test.
         let capture = shared.window_mgr.lock_or_recover().capture_hwnd;
