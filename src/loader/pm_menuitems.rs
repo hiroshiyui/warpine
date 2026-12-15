@@ -221,7 +221,7 @@ impl WindowManager {
         // parent, the desktop.
         if w.style & MS_ACTIONBAR != 0 || w.parent != HWND_DESKTOP { return; }
         let items = crate::gui::system_menu::menu_popup_items(&w.menu_items, None);
-        let face = self.menu_face(menu);
+        let face = self.popup_menu_face(menu);
         let (dw, dh) = self.screen_size();
         let (cx, cy) = crate::gui::popup_menu::popup_extent(&items, (dw as i32, dh as i32), face);
         if let Some(w) = self.get_window_mut(menu) { (w.cx, w.cy) = (cx, cy); }
@@ -731,6 +731,14 @@ mod tests {
         wm.get_window_mut(menubar).unwrap().menu_items = bar();
         wm.size_popup_menu(menubar);
         assert_eq!(wm.get_window(menubar).unwrap().cy, 0, "a frame's menu is laid out by its frame");
+        // Round seven P5: in a face taller than a row, the rows grow.
+        let small = wm.get_window(popup).unwrap().cy;
+        wm.get_window_mut(popup).unwrap().pres_params.set(super::super::pm_presparam::PP_FONTNAMESIZE, b"24.Helv\0");
+        wm.size_popup_menu(popup);
+        let row = crate::gui::popup_menu::popup_row_h(wm.popup_menu_face(popup));
+        assert!(row > crate::gui::popup_menu::POPUP_ITEM_H, "{row}");
+        assert_eq!(wm.get_window(popup).unwrap().cy, 2 * row + crate::gui::popup_menu::POPUP_SEPARATOR_H + 2 + MENU_BOTTOM_PAD);
+        assert!(wm.get_window(popup).unwrap().cy > small);
     }
 
     #[test]

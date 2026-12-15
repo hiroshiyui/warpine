@@ -96,6 +96,23 @@ pub(super) fn selection_parts(r: Rect, colors: &MenuColors) -> [(Rect, u32); 5] 
 
 /// Height of an item row and of a separator row.
 pub const POPUP_ITEM_H: i32 = MENU_DROPDOWN_ITEM_H;
+/// The tallest face a pop-up menu's items take, in pels (Warpine's own
+/// bound: rows grow with the font up to it, round seven P5).
+pub const MAX_POPUP_FACE_PX: u16 = 64;
+
+/// `face` as a pop-up menu draws its items: its `PP_FONTNAMESIZE` face,
+/// at most [`MAX_POPUP_FACE_PX`] high.
+pub fn popup_face(face: FontSpec) -> FontSpec {
+    FontSpec { px: face.px.min(MAX_POPUP_FACE_PX), ..face }
+}
+
+/// The height of a pop-up menu's rows in `face`: the default row
+/// ([`POPUP_ITEM_H`], which the system font's lines fill), or a line of a
+/// taller face, so a larger `PP_FONTNAMESIZE` grows the rows rather than
+/// being shrunk to them (round seven P5; Warpine's own measure).
+pub fn popup_row_h(face: FontSpec) -> i32 {
+    font::metrics(popup_face(face)).line_height.max(POPUP_ITEM_H)
+}
 pub const POPUP_SEPARATOR_H: i32 = 8;
 pub use crate::loader::constants::MENU_BOTTOM_PAD;
 /// Left margin, holding the check mark of a checked item.
@@ -165,8 +182,9 @@ impl PopupItem {
         None
     }
 
-    fn height(&self) -> i32 {
-        if self.separator { POPUP_SEPARATOR_H } else { POPUP_ITEM_H }
+    /// Its height in a menu whose rows are `row_h` high.
+    fn height(&self, row_h: i32) -> i32 {
+        if self.separator { POPUP_SEPARATOR_H } else { row_h }
     }
 }
 
@@ -198,20 +216,22 @@ struct Level {
     selected: Option<usize>,
     /// The row of the level above that opened it (0 for the pop-up menu).
     from: usize,
+    /// Its rows' height ([`popup_row_h`] of the menu's face).
+    row_h: i32,
 }
 
 impl Level {
     /// Top of item `index` relative to the level's top edge.
     fn item_top(&self, index: usize) -> i32 {
-        POPUP_EDGE + self.items[..index].iter().map(PopupItem::height).sum::<i32>()
+        POPUP_EDGE + self.items[..index].iter().map(|i| i.height(self.row_h)).sum::<i32>()
     }
 
     /// The item under screen row `y` (the point lying on the level).
     fn item_at_row(&self, y: i32) -> Option<usize> {
         let mut top = self.rect.y0 + POPUP_EDGE;
         for (i, item) in self.items.iter().enumerate() {
-            if y >= top && y < top + item.height() { return Some(i); }
-            top += item.height();
+            if y >= top && y < top + item.height(self.row_h) { return Some(i); }
+            top += item.height(self.row_h);
         }
         None
     }
@@ -236,7 +256,7 @@ impl Level {
 /// (round five S2: a pop-up menu window reports it, so a program can place
 /// the menu, as the Task Bar hangs its menus below it).
 pub fn popup_extent(items: &[PopupItem], desktop: (i32, i32), face: FontSpec) -> (i32, i32) {
-    menu_size(items, desktop, FontSpec { px: face.px.min(POPUP_ITEM_H as u16), ..face })
+    menu_size(items, desktop, popup_face(face))
 }
 
 fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, i32) {
@@ -246,7 +266,8 @@ fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, 
     let arrow_w = if items.iter().any(|i| !i.submenu.is_empty()) { SUBMENU_ARROW_X } else { 0 };
     let w = 2 * POPUP_EDGE + POPUP_CHECK_W + text_w
         + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
-    let h = items.iter().fold(2 * POPUP_EDGE + MENU_BOTTOM_PAD, |h, i| h.saturating_add(i.height()));
+    let row_h = popup_row_h(spec);
+    let h = items.iter().fold(2 * POPUP_EDGE + MENU_BOTTOM_PAD, |h, i| h.saturating_add(i.height(row_h)));
     let (max_w, max_h) = menu_limit(desktop);
     (w.min(max_w), h.min(max_h))
 }
@@ -276,7 +297,8 @@ pub struct PopupMenu {
     hires: Option<(f64, Vec<u32>)>,
     colors: MenuColors,
     /// The face the items are measured and drawn in (the menu's
-    /// `PP_FONTNAMESIZE`, fitted to a row; the system font by default).
+    /// `PP_FONTNAMESIZE`, its rows growing with it; the system font by
+    /// default).
     face: FontSpec,
 }
 
@@ -289,15 +311,16 @@ impl PopupMenu {
         Self::with_face(items, x, y, desktop, select_first, FontSpec::system())
     }
 
-    /// [`PopupMenu::new`] with its items in `face` (at most a row high).
+    /// [`PopupMenu::new`] with its items in `face`, the rows as high as it
+    /// needs ([`popup_row_h`]).
     pub fn with_face(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool,
                      face: FontSpec) -> PopupMenu {
-        let face = FontSpec { px: face.px.min(POPUP_ITEM_H as u16), ..face };
+        let face = popup_face(face);
         let (w, h) = menu_size(&items, desktop, face);
         let x = x.min(desktop.0 - w).max(0);
         let y = y.min(desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
-        let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0 };
+        let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0, row_h: popup_row_h(face) };
         PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true, hires: None,
                     colors: MenuColors::default(), face }
     }
@@ -356,7 +379,7 @@ impl PopupMenu {
     /// The middle of item `id`'s row, relative to the menu's top edge.
     pub fn item_middle(&self, id: u32) -> Option<i32> {
         let l = &self.levels[0];
-        self.index_of(id).map(|i| l.item_top(i) + l.items[i].height() / 2)
+        self.index_of(id).map(|i| l.item_top(i) + l.items[i].height(l.row_h) / 2)
     }
 
     /// Highlight item `id` of the pop-up menu when it can be chosen.
@@ -429,7 +452,7 @@ impl PopupMenu {
         let x = level.rect.x0.min(self.desktop.0 - w).max(0);
         let y = level.rect.y0.min(self.desktop.1 - h).max(0);
         let selected = level.selected.filter(|&i| items.get(i).is_some_and(PopupItem::selectable));
-        Level { items, rect: Rect::at(x, y, w, h), selected, from: level.from }
+        Level { items, rect: Rect::at(x, y, w, h), selected, from: level.from, row_h: popup_row_h(self.face) }
     }
 
     fn open_cascade(&mut self, level: usize, index: usize, select_first: bool) {
@@ -444,7 +467,7 @@ impl PopupMenu {
         let x = x.min(self.desktop.0 - w).max(0);
         let y = (parent.rect.y0 + parent.item_top(index) - POPUP_EDGE).min(self.desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
-        self.levels.push(Level { items, rect: Rect::at(x, y, w, h), selected, from: index });
+        self.levels.push(Level { items, rect: Rect::at(x, y, w, h), selected, from: index, row_h: popup_row_h(self.face) });
         self.stale = true;
     }
 
@@ -623,7 +646,7 @@ fn render_level(cv: &mut Canvas, level: &Level, at: (i32, i32), colors: &MenuCol
     let mut next_top = POPUP_EDGE;
     for (i, item) in level.items.iter().enumerate() {
         let top = next_top;
-        next_top = next_top.saturating_add(item.height());
+        next_top = next_top.saturating_add(item.height(level.row_h));
         if top >= h { break; }
         if item.separator {
             let y = top + POPUP_SEPARATOR_H / 2;
@@ -634,20 +657,20 @@ fn render_level(cv: &mut Canvas, level: &Level, at: (i32, i32), colors: &MenuCol
         if hilite {
             // One pel of the menu's colour between the edge and the
             // selection's frame, as in OS/2 Warp 3.
-            for (r, c) in selection_parts(Rect::new(POPUP_EDGE + 1, top, w - POPUP_EDGE - 1, top + POPUP_ITEM_H), colors) {
+            for (r, c) in selection_parts(Rect::new(POPUP_EDGE + 1, top, w - POPUP_EDGE - 1, top + level.row_h), colors) {
                 fill(cv, r, c);
             }
         }
         let color = if !item.enabled { colors.disabled }
             else if hilite { colors.hilite_text } else { colors.text };
         if item.checked {
-            draw_check(cv, ox + POPUP_EDGE + 4, oy + top + POPUP_ITEM_H / 2, color);
+            draw_check(cv, ox + POPUP_EDGE + 4, oy + top + level.row_h / 2, color);
         }
-        let text_top = oy + top + (POPUP_ITEM_H - font::metrics(spec).line_height) / 2;
+        let text_top = oy + top + (level.row_h - font::metrics(spec).line_height) / 2;
         cv.text(ox + POPUP_EDGE + POPUP_CHECK_W, text_top, &menu_label(&item.text), color, spec);
         let mut right = w - POPUP_EDGE - POPUP_RIGHT_PAD;
         if !item.submenu.is_empty() {
-            draw_submenu_arrow(cv, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + POPUP_ITEM_H / 2, color);
+            draw_submenu_arrow(cv, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + level.row_h / 2, color);
             right -= SUBMENU_ARROW_X;
         }
         if !item.accel.is_empty() {
@@ -685,8 +708,6 @@ pub(super) fn draw_check(cv: &mut Canvas, x: i32, y: i32, color: u32) {
 mod tests {
     use super::*;
 
-    /// A menu in a face: sized to its items in it (a wider face, a wider
-    /// menu), the face no higher than a row, the rows as they were.
     /// Round five P6: an owner's changes in an open cascade's WM_INITMENU
     /// show at once: the cascade takes its row's new items, and closes when
     /// its row has no cascade any more.
@@ -706,14 +727,28 @@ mod tests {
         assert_eq!(m.cascades(), 0, "its row has no cascade now");
     }
 
+    /// A menu in a face: sized to its items in it (a wider face, a wider
+    /// menu); a face taller than a row grows the rows (round seven P5),
+    /// and the rows' hit tests and middles follow; the system font keeps
+    /// the default row.
     #[test]
     fn a_menu_in_a_face_is_sized_in_it() {
+        assert_eq!(popup_row_h(FontSpec::system()), POPUP_ITEM_H, "the system font keeps the row");
         let mono = FontSpec::from_facename("Courier", false, false, 40);
         let sys = PopupMenu::new(items(), 10, 10, (800, 600), false);
         let m = PopupMenu::with_face(items(), 10, 10, (800, 600), false, mono);
-        assert_eq!(m.face.px, POPUP_ITEM_H as u16, "fitted to a row");
+        assert_eq!(m.face.px, 40, "the face kept");
+        let row = popup_row_h(mono);
+        assert!(row >= 40, "rows as high as its lines: {row}");
         assert_ne!(m.rect().width(), sys.rect().width());
-        assert_eq!(m.rect().height(), sys.rect().height(), "the rows keep their height");
+        assert!(m.rect().height() > sys.rect().height(), "a taller menu");
+        // The second row's middle, and a point in it.
+        let mid = m.item_middle(2).expect("item 2");
+        assert_eq!(mid, 1 + row + row / 2);
+        let r = m.rect();
+        assert_eq!(m.item_at(r.x0 + 5, r.y0 + mid), Some((0, 1)));
+        let huge = PopupMenu::with_face(items(), 10, 10, (800, 600), false, FontSpec { px: 500, ..mono });
+        assert_eq!(huge.face.px, MAX_POPUP_FACE_PX, "bounded");
     }
 
     fn items() -> Vec<PopupItem> {

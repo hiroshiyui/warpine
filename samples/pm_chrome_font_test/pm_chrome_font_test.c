@@ -69,6 +69,7 @@ int main( void )
 {
     static char title_font[] = "12.Tms Rmn Bold";
     static char menu_font[] = "10.Courier";
+    static char large_font[] = "24.Helv";
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
     ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX;
@@ -110,6 +111,24 @@ int main( void )
            WinSetPresParam( popup, PP_FONTNAMESIZE, strlen( menu_font ) + 1, menu_font ) );
     check( "WinPopupMenu", WinPopupMenu( client, client, popup, 40, 120, ID_POP1,
                                          PU_HCONSTRAIN | PU_VCONSTRAIN | PU_MOUSEBUTTON1 | PU_KEYBOARD ) );
+
+    /* Round seven P5: a pop-up menu's rows grow with a larger font. Two
+     * desktop pop-ups of the same items, one in 24.Helv: the menu
+     * window's size (as it will be drawn) is taller. */
+    {
+        HWND plain = WinCreateMenu( HWND_DESKTOP, NULL ), large = WinCreateMenu( HWND_DESKTOP, NULL );
+        SWP  a, b;
+        add_item( plain, ID_POP1, "One" );
+        add_item( plain, ID_POP2, "Two" );
+        add_item( large, ID_POP1, "One" );
+        add_item( large, ID_POP2, "Two" );
+        WinSetPresParam( large, PP_FONTNAMESIZE, strlen( large_font ) + 1, large_font );
+        WinQueryWindowPos( plain, &a );
+        WinQueryWindowPos( large, &b );
+        check( "a pop-up's rows grow with a larger PP_FONTNAMESIZE", a.cy > 0 && b.cy > a.cy + 2 * 8 );
+        WinDestroyWindow( plain );
+        WinDestroyWindow( large );
+    }
 
     printf( "pm_chrome_font_test: done %d/%d\n", passed, total );
     fflush( stdout );

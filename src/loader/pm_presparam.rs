@@ -272,6 +272,15 @@ impl WindowManager {
         }
     }
 
+    /// The face pop-up menu `menu` (`WinPopupMenu`) draws its items in:
+    /// its `PP_FONTNAMESIZE` face, inherited, the rows growing with it
+    /// (`gui::popup_menu::popup_row_h`, round seven P5); else the system
+    /// font.
+    pub fn popup_menu_face(&self, menu: u32) -> FontSpec {
+        let face = if menu == 0 { None } else { self.pres_font(menu) };
+        crate::gui::popup_menu::popup_face(face.unwrap_or_else(FontSpec::system))
+    }
+
     /// The face menu `menu`'s items are drawn and measured in.
     pub fn menu_face(&self, menu: u32) -> FontSpec {
         super::pm_types::menu_face(if menu == 0 { None } else { self.pres_font(menu) })
@@ -412,6 +421,8 @@ impl Loader {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         let told = wm.announce_pres_param(hwnd, id);
+        // A pop-up menu's rows follow its font (round seven P5).
+        if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); }
         drop(wm);
         self.pres_param_changed(tid, id, told, 1)
     }
@@ -474,6 +485,8 @@ impl Loader {
         let removed = wm.get_window_mut(hwnd).is_some_and(|w| w.pres_params.remove(id));
         if !removed { return ApiResult::Normal(0); }
         let told = wm.announce_pres_param(hwnd, id);
+        // A pop-up menu's rows follow its font (round seven P5).
+        if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); }
         drop(wm);
         self.pres_param_changed(tid, id, told, 1)
     }

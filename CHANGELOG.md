@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **The pointer takes a keyboard move or size over** (ADR-0089 addendum 2026-12-16, round seven P4): after Alt+F7 / Alt+F8 or the system menu's Move / Size, moving the pointer moves or sizes the frame, the arrows working on after it. A subclassed frame's keyboard size (`WM_TRACKFRAME`) picks its edges by the first arrow, as the built-in frame's does, where it moved the bottom-right corner. Alt+F11 hides a frame with a hide button, as its system menu's Hide item shows.
 
+- **A pop-up menu's rows grow with its font** (round seven P5): a `WinPopupMenu` menu in a `PP_FONTNAMESIZE` taller than its 16-pel rows draws its rows as high as the face's line, where the face was shrunk to the rows; a desktop pop-up's window size follows a change of its font (`samples/pm_chrome_font_test`, 8 checks).
+
 - **A DLL's dialog draws the DLL's pictures** (round seven P5): an `SS_ICON` / `SS_BITMAP` control takes its resource from the module its dialog was loaded from (`WinLoadDlg` / `WinDlgBox`'s `hmod`), where it always took the executable's (`samples/pm_dlgres_test`).
 
 - **TCPIP32's step 3** (ADR-0182 addendum 2026-12-16, round seven K6): `socketpair` (local pairs), `accept_and_recv`, `send_file` (a header, a file through its OS/2 handle, a trailer, `MSG_CLOSE`), `os2_ioctl`'s `SIOSTATAT`, `sock_strerror`, `herror` / `hstrerror`, `gethostbyname2` (IPv6 hostents too) and BIND 4.9's `inet_neta`, `inet_net_pton` / `inet_net_ntop`, `inet_nsap_addr` / `inet_nsap_ntoa` (fuzzed in `resolver`), from IBM's TCP/IP 4.21 reference and BIND's ISC-licensed libbind; `samples/socket44_test` checks each. `psock_errno` writes its message on standard error, as IBM documents (it only logged).
