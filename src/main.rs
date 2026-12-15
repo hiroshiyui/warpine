@@ -1138,7 +1138,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // nor unconfined, `WARPINE_SANDBOX=off`):
     // this process stays outside as the package's anchor, holding its
     // links, and runs it again inside, where only what its policy names is
-    // mounted; where they cannot be made, the package runs as before.
+    // mounted; where they cannot be made, the package is refused, unless a
+    // confined Warpine process started it (ADR-0169 addendum 2026-12-15).
     if namespace::wanted() && sandboxed && gdb_port.is_none() {
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         // Its file by its absolute path: the namespace binds it there, and
@@ -1213,7 +1214,19 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 // This process runs the package itself: its thread 1, given
                 // to the process inside that did not start, is counted again.
                 if made.get() { let _ = loader.shared.thread_slots.lock_or_recover().acquire_thread(); }
-                log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id);
+                if namespace::started_confined() {
+                    // Seccomp and Landlock, inherited, refuse namespaces and
+                    // mounts: started by CMD.EXE, DosExecPgm or WinStartApp.
+                    log::warn!("{}: no namespaces here ({e}): started by a confined process, the package runs without them",
+                               package.manifest.id);
+                } else {
+                    let setting = namespace::blocking_setting(&|f| std::fs::read_to_string(f).ok());
+                    let message = namespace::refusal(&package.manifest.id, &e, setting);
+                    log::error!("{message}");
+                    eprintln!("warpine: {message}");
+                    loader.shared.leave_thread_session();
+                    std::process::exit(1);
+                }
             }
         }
     }

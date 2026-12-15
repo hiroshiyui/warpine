@@ -5,9 +5,12 @@
 //! private runtime directory holding only its session directory
 //! (read-write) and the services directory (read only). The process that
 //! made it stays outside as the package's anchor and returns its exit
-//! code. Where namespaces cannot be made (unprivileged user namespaces
-//! off, a parent already confined by Landlock or seccomp) the package runs
-//! as before, and says so once.
+//! code. Where namespaces cannot be made the package is refused (ADR-0169
+//! addendum 2026-12-15), naming the setting at fault and the opt-out,
+//! unless a confined Warpine process started it (CMD.EXE, `DosExecPgm`,
+//! `WinStartApp`): seccomp and Landlock, which it inherits, refuse the
+//! namespaces and the mounts, so it runs without them as before, and says
+//! so.
 //!
 //! The mounts keep every path where it is on the host, so the inner
 //! process runs the same `run_package` with the same paths. On by default
@@ -25,6 +28,10 @@ pub const NAMESPACES_ENV: &str = "WARPINE_NAMESPACES";
 /// Set by the anchor for the process it starts in the namespaces, which
 /// then makes none of its own.
 pub const INSIDE_ENV: &str = "WARPINE_IN_NAMESPACE";
+
+/// Set (to anything) by tests only: namespaces are not made, as where the
+/// kernel refuses them. It can only make a start fail, never loosen one.
+pub const FAIL_ENV: &str = "WARPINE_NAMESPACES_FAIL";
 
 /// Set where the namespace tests must run (CI): a skip fails instead.
 #[cfg(test)]
@@ -140,6 +147,10 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
                   started: impl FnOnce(Option<u32>)) -> std::io::Result<std::process::ExitStatus> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
+    if std::env::var_os(FAIL_ENV).is_some() {
+        started(None);
+        return Err(std::io::Error::other(format!("{FAIL_ENV} is set")));
+    }
     let prepared = prepare(plan);
     let mut args = std::env::args_os();
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
@@ -164,6 +175,40 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     drop(link);
     started(Some(child.id()));
     child.wait()
+}
+
+/// Whether this process started confined: a seccomp filter already holds
+/// it before it confines itself, inherited from the Warpine process that
+/// started it (`Seccomp:` 2 in its status). Such a process can make no
+/// namespaces (ADR-0124 denies them; Landlock denies mounts).
+pub fn started_confined() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|s| seccomp_filtered(&s))
+}
+
+/// [`started_confined`] for a `/proc/<pid>/status` text.
+fn seccomp_filtered(status: &str) -> bool {
+    status.lines().any(|l| l.strip_prefix("Seccomp:").is_some_and(|v| v.trim() == "2"))
+}
+
+/// The host setting that keeps unprivileged processes from making user
+/// namespaces, if one does: named in the refusal, so the user knows what to
+/// change. `read` reads a `/proc/sys` file.
+pub fn blocking_setting(read: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    const SETTINGS: &[(&str, &str, &str)] = &[
+        // Ubuntu's AppArmor (23.10 and later).
+        ("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1", "kernel.apparmor_restrict_unprivileged_userns=1"),
+        // Debian's older kernels.
+        ("/proc/sys/kernel/unprivileged_userns_clone", "0", "kernel.unprivileged_userns_clone=0"),
+        ("/proc/sys/user/max_user_namespaces", "0", "user.max_user_namespaces=0"),
+    ];
+    SETTINGS.iter().find(|(file, bad, _)| read(file).is_some_and(|v| v.trim() == *bad)).map(|&(_, _, name)| name)
+}
+
+/// The refusal of a package whose namespaces could not be made (`why`).
+pub fn refusal(id: &str, why: &std::io::Error, setting: Option<&str>) -> String {
+    let cause = setting.map_or(String::new(), |s| format!("; the host's {s} keeps them from being made"));
+    format!("{id}: no namespaces here ({why}){cause}. A package does not run without them; \
+             {NAMESPACES_ENV}=off runs it without them anyway")
 }
 
 /// `args` with the first one equal to `package.0` replaced by `package.1`.
@@ -334,6 +379,36 @@ pub fn enter(p: &Prepared) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process holds a seccomp filter from its start only when a confined
+    /// Warpine process started it (ADR-0169 addendum 2026-12-15).
+    #[test]
+    fn a_confined_start_is_told_by_its_seccomp_mode() {
+        assert!(seccomp_filtered("Name:\twarpine\nSeccomp:\t2\nSeccomp_filters:\t1\n"));
+        assert!(!seccomp_filtered("Name:\twarpine\nSeccomp:\t0\n"));
+        assert!(!seccomp_filtered("Name:\twarpine\n"), "no field: not confined");
+    }
+
+    /// The refusal names the host setting at fault, when one is, and the
+    /// opt-out.
+    #[test]
+    fn the_refusal_names_the_setting_and_the_opt_out() {
+        let apparmor = |f: &str| (f == "/proc/sys/kernel/apparmor_restrict_unprivileged_userns").then(|| "1\n".to_string());
+        assert_eq!(blocking_setting(&apparmor), Some("kernel.apparmor_restrict_unprivileged_userns=1"));
+        let debian = |f: &str| match f {
+            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns" => Some("0".into()),
+            "/proc/sys/kernel/unprivileged_userns_clone" => Some("0".into()),
+            _ => None,
+        };
+        assert_eq!(blocking_setting(&debian), Some("kernel.unprivileged_userns_clone=0"));
+        assert_eq!(blocking_setting(&|_| Some("1".into())), Some("kernel.apparmor_restrict_unprivileged_userns=1"));
+        assert_eq!(blocking_setting(&|f| (f == "/proc/sys/user/max_user_namespaces").then(|| "15000".into())), None);
+        let why = std::io::Error::from_raw_os_error(libc::EPERM);
+        let text = refusal("org.example.app", &why, Some("kernel.apparmor_restrict_unprivileged_userns=1"));
+        assert!(text.starts_with("org.example.app: no namespaces here (") && text.contains("apparmor_restrict_unprivileged_userns=1")
+                && text.contains("WARPINE_NAMESPACES=off"), "{text}");
+        assert!(!refusal("x", &why, None).contains("keeps them"), "no setting named without one");
+    }
 
     /// A shell run in a namespace made by [`enter`] for a policy with one
     /// read-write grant: it sees the grant (and writes there), its session

@@ -1346,7 +1346,8 @@ fn a_package_signals_only_processes_in_its_domain() {
 /// drive C beside it is not (ERROR_FILE_NOT_FOUND, where without
 /// namespaces Landlock still lets it be seen), and its exit code passes
 /// out through the process outside. Where namespaces cannot be made (a
-/// container), the package runs without them and says so.
+/// container), the package is refused (ADR-0169 addendum 2026-12-15), and
+/// the rest is skipped.
 #[test]
 fn a_package_in_its_namespaces_sees_only_its_grants() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";
@@ -1384,8 +1385,8 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     if err.contains("no namespaces here") {
         // CI sets this, so a skip there fails rather than passes unseen.
         assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
-        eprintln!("skipping: no namespaces here (the package ran without them)");
-        assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 0", "the fallback runs it as before");
+        eprintln!("skipping: no namespaces here (the package was refused)");
+        assert_eq!(out, "", "refused, it does not run\n{err}");
         return;
     }
     assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 2", "beside its grant: not there\n{err}");
@@ -1397,6 +1398,74 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
     assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
+}
+
+/// A package whose namespaces cannot be made (`WARPINE_NAMESPACES_FAIL`,
+/// as where the kernel refuses them) is refused when nothing confined
+/// started it, with a message naming the opt-out; with the opt-out,
+/// `WARPINE_NAMESPACES=off`, it runs (ADR-0169 addendum 2026-12-15).
+#[test]
+fn a_package_without_namespaces_is_refused_unless_asked() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, state, run, pkg) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"), dir.path().join("pkg"));
+    for d in [&home, &state, &run, &pkg] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.nons\"\nname = \"NoNS\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n").unwrap();
+    let wap = dir.path().join("NONS.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let run_pkg = |namespaces: &str| Command::new("timeout").arg("30").arg(warpine()).arg(&wap).args(["child", "exit", "7"])
+        .env("WARPINE_NAMESPACES", namespaces)
+        .env("WARPINE_NAMESPACES_FAIL", "1")
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let refused = run_pkg("on");
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "refused:\n{err}");
+    assert!(err.contains("org.warpine.tests.nons: no namespaces here") && err.contains("WARPINE_NAMESPACES=off"), "{err}");
+    assert!(String::from_utf8_lossy(&refused.stdout).is_empty(), "the program did not run");
+    let asked = run_pkg("off");
+    assert_eq!(asked.status.code(), Some(7), "with the opt-out it runs:\n{}", String::from_utf8_lossy(&asked.stderr));
+}
+
+/// A package started by a confined Warpine process (CMD.EXE here), whose
+/// seccomp filter and Landlock domain it inherits, cannot make namespaces,
+/// so it runs without them, as before, rather than being refused (ADR-0169
+/// addendum 2026-12-15); `WARPINE_NAMESPACES_FAIL` makes it so where the
+/// host would let it make them.
+#[test]
+fn a_package_started_by_a_confined_program_runs_without_namespaces() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pkg, drive_c) = (dir.path().join("pkg"), dir.path().join("warpine/drive_c"));
+    for d in [&pkg, &drive_c] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.cmdns\"\nname = \"CmdNS\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n").unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(drive_c.join("CMDNS.WAP"))
+        .output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", "C:\\CMDNS.WAP child exit 7"])
+        .env("WARPINE_NAMESPACES", "on")
+        .env("WARPINE_NAMESPACES_FAIL", "1")
+        .env("WARPINE_HEADLESS", "1")
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(err.contains("started by a confined process, the package runs without them"), "the fallback:\n{err}");
+    assert!(!err.contains("A package does not run without them"), "not refused:\n{err}");
+    assert_eq!(out.status.code(), Some(7), "the package ran and ended with 7 (CMD /C's code):\n{text}\n{err}");
 }
 
 /// shmem_test as a package: its copy, a program of the package, shares

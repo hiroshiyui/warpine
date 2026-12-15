@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **No package runs without namespaces unless asked** (ADR-0169 addendum, round seven K1): where the host refuses user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, a container), a package started from the host is refused, saying which setting is at fault, where it ran without them with one line in its log; `WARPINE_NAMESPACES=off` runs it so anyway. A package started by a confined Warpine program (CMD.EXE, `DosExecPgm`, `WinStartApp`) still runs without them, as it cannot make them.
+
 ### Fixed
 
 - **A refused WE call fails as its module's calls do** (ADR-0188 addendum 7, round seven W1): a WE program's PM call whose arguments cannot be passed (a pointer above the high-memory window, a structure that does not convert) returns 0 with `PMERR_INVALID_PARAMETERS` for `WinGetLastError`, where it returned 87, which a program read as a handle or TRUE; calls returning an error code (`APIRET`, `SPLERR`) still return `ERROR_INVALID_PARAMETER`. A PM call not yet available to WE programs fails the same way. `gen-we-calls` writes each row's kind; `samples/we_pm_test` checks it (17 checks).

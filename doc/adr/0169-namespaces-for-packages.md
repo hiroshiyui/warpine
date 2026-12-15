@@ -1,6 +1,6 @@
 # ADR-0169: Namespaces for packages
 
-- **Status:** Accepted (2026-12-06)
+- **Status:** Accepted (2026-12-06); decision 6 narrowed by the addendum of 2026-12-15 (no package without namespaces unless asked)
 - **Date:** 2026-12-06
 - **Amends:** ADR-0165 step 6 (how a package's process is confined), ADR-0167 and its amendment (how the bus and Warpine's services know a package's processes)
 - **Sources:**
@@ -133,3 +133,13 @@ The review ADR-0167's step 1 left open is done, and the scope is set (`sandbox::
 **Not yet (`doc/TODOs.md`):** without namespaces the server knows a package only by its `Confine`, so a second connection without it is not confined there. *(Round 2 closed the other item, a confined client reporting its own frames active.)*
 
 **Tests:** `desktop_server.rs` `a_hello_tells_the_clients_mount_namespace`, `only_the_active_client_or_a_buttons_holder_takes_the_pointer`, `activating_calls_are_told_apart`; `desktop::model` `a_confined_client_takes_activation_only_from_the_user_or_when_asked`, `a_confined_client_may_activate_its_first_window_as_it_starts`, `a_confined_clients_overlay_and_capture_last_while_it_may_take_the_pointer`; `desktop::client` `a_server_closing_on_the_hello_is_named_an_older_warpines`; `desktop::client` `a_confined_link_sends_no_messages_to_other_programs` (now `Confine` first).
+
+## Addendum (2026-12-15): no package without namespaces unless asked (round seven K1)
+
+Decision 6 is narrowed. Run without namespaces, a package can `connect` to any Unix socket it can name (Landlock does not mediate `connect`, and a seccomp filter cannot read the address), and its second link to the desktop server is not confined there (`doc/TODOs.md`, code review 2026-12-08). Where the host refuses namespaces this happened silently, with one line in the log.
+
+- **Refused:** a package whose namespaces cannot be made, started by a process nothing confines (a host shell, a menu entry, the bus launcher, the session's services), does not run. It ends with 1 and says why on standard error and in its log: the error, the host setting at fault when one is (`kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, `user.max_user_namespaces=0`; `namespace::blocking_setting`), and the opt-out, `WARPINE_NAMESPACES=off` (or `WARPINE_SANDBOX=off`), which runs it without them as before.
+- **Kept, for now:** a package started by a confined Warpine process (CMD.EXE, `DosExecPgm`, `WinStartApp`, the Workplace Shell) inherits that process's seccomp filter, which denies new namespaces (ADR-0124), and its Landlock domain, which denies mounts, so it can make none. It runs without them as before, saying so (`namespace::started_confined`: `Seccomp:` 2 in its status before it confines itself). Closing this means starting such a package through an unconfined helper, such as the session's launcher (ADR-0167 step 2), with what `DosExecPgm` gives a child (its exit code, its standard handles, its session): an own design, left in `doc/TODOs.md`.
+- **`--gdb`** still runs a package without namespaces (the debugger's socket must be reachable from outside them), as before.
+- **CI** keeps `WARPINE_REQUIRE_NAMESPACES=1`.
+- **Tests:** `namespace.rs`'s `a_confined_start_is_told_by_its_seccomp_mode` and `the_refusal_names_the_setting_and_the_opt_out`; `a_package_without_namespaces_is_refused_unless_asked` (refused, with the opt-out run; `WARPINE_NAMESPACES_FAIL`, a switch for tests that only makes a start fail, stands in for a host that refuses namespaces) and `a_package_started_by_a_confined_program_runs_without_namespaces` (CMD.EXE starting a `.WAP`).
