@@ -3435,11 +3435,15 @@ typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
 ULONG WinSetHook(ULONG hab, ULONG hmq, ULONG type, void *proc, ULONG hmod);
+ULONG WinGetLastError(ULONG hab);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    say(WinSetHook(0, 0, 0, 0, 0) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
+    // A PM call WE programs may not make fails as PM calls do: FALSE,
+    // with PMERR_INVALID_PARAMETERS (ADR-0188 addendum 7).
+    say(WinSetHook(0, 0, 0, 0, 0) == 0 && (WinGetLastError(0) & 0xFFFF) == 0x1208
+        ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;
     say("FAIL after the fault\n");
