@@ -203,7 +203,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**
   - [ ] The other layouts of the Command Reference's table (ADR-0139).
-  - [ ] Dead keys: the Control Program Reference's `KBD_SETTRANSTABLE` ([cp2/1315](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2/1315_L3H_KBD_SETTRANSTABLE50h.html)) describes them (AccentKey `0Bh`, the `AccentTbl`, the next key's mapping or the `NonAccent` character followed by it) and lists the layout and subcountry IDs (FR 120 / 189, UK 166 / 168, IT 141 / 142 …).
   - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**

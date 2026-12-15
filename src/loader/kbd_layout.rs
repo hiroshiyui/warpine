@@ -8,9 +8,16 @@
 // British keyboards; README Sources). Typed keys are not translated here:
 // they arrive translated by the host's layout.
 //
-// Warpine's own (unverified, `doc/unverified.md`): dead keys give their
-// spacing characters (the KBD reference's interim state is for DBCS input
-// conversion, `bNlsShift`, and says nothing of accent keys); Caps Lock capitalizes a key whose shifted character
+// Dead keys (ADR-0139 addendum 2026-12-16): the *Programming Reference*'s
+// `KbdXlate` takes "several calls to complete a translation because of
+// accent key combinations", its state in `xlatestate1` (`fsShift`), zero at
+// the start; the *Control Program Reference*'s `KBD_SETTRANSTABLE` gives
+// the accent's rules: the next key's accented character, the accent itself
+// for Space, otherwise the accent followed by the key (`xlate_step`).
+//
+// Warpine's own (unverified, `doc/unverified.md`): which accents are dead
+// in each layout; the state's values; the accented letters (Latin-1's);
+// Caps Lock capitalizes a key whose shifted character
 // is its plain one in capitals; the subcountry codes accepted.
 
 #![forbid(unsafe_code)]
@@ -33,6 +40,73 @@ pub struct Layout {
     /// The subcountry codes it answers to; the first is its default.
     pub subcountries: &'static [u16],
     keys: &'static [KeyDef],
+    /// The accents that are dead keys in this layout.
+    dead: &'static [Accent],
+}
+
+/// A dead key's accent; its number is the translation state (`fsShift`)
+/// between the dead key's call and the next key's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Accent {
+    Grave = 1,
+    Acute = 2,
+    Circumflex = 3,
+    Diaeresis = 4,
+    Tilde = 5,
+}
+
+impl Accent {
+    const ALL: [Accent; 5] = [Accent::Grave, Accent::Acute, Accent::Circumflex, Accent::Diaeresis, Accent::Tilde];
+
+    /// The accent of a spacing character.
+    fn of(c: char) -> Option<Accent> {
+        Accent::ALL.into_iter().find(|a| a.spacing() == c)
+    }
+
+    fn from_state(state: u16) -> Option<Accent> {
+        Accent::ALL.into_iter().find(|&a| a as u16 == state)
+    }
+
+    /// The accent's own character: what Space, or a key it does not
+    /// change, gives after it.
+    pub fn spacing(self) -> char {
+        match self {
+            Accent::Grave => '`',
+            Accent::Acute => '´',
+            Accent::Circumflex => '^',
+            Accent::Diaeresis => '¨',
+            Accent::Tilde => '~',
+        }
+    }
+
+    /// `base` with this accent, if Latin-1 has it.
+    pub fn compose(self, base: char) -> Option<char> {
+        let (from, to): (&str, &str) = match self {
+            Accent::Grave => ("aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+            Accent::Acute => ("aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+            Accent::Circumflex => ("aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+            Accent::Diaeresis => ("aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+            Accent::Tilde => ("anoANO", "ãñõÃÑÕ"),
+        };
+        from.chars().position(|c| c == base).and_then(|i| to.chars().nth(i))
+    }
+}
+
+/// `fsShift` after the key that follows an accent it does not change: the
+/// accent was given, the key's own character comes at the next call.
+pub const XLATE_STATE_KEY_FOLLOWS: u16 = 0x0100;
+
+/// One `KbdXlate` call's outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XlateStep {
+    /// The character (`'\0'`: none in this state); `None` for an unknown
+    /// scan code.
+    pub ch: Option<char>,
+    /// The translation is complete (`fsXlate` bit 0).
+    pub complete: bool,
+    /// The state for the next call (`fsShift`).
+    pub state: u16,
 }
 
 /// Keys every layout shares: Esc, Backspace, Tab, Enter, Space.
@@ -188,14 +262,14 @@ const SG: &[KeyDef] = &[
 
 /// The layouts Warpine has, US first (the default).
 pub static LAYOUTS: [Layout; 8] = [
-    Layout { code: "US", subcountries: &[], keys: US },
-    Layout { code: "UK", subcountries: &[166], keys: UK },
-    Layout { code: "GR", subcountries: &[], keys: GR },
-    Layout { code: "FR", subcountries: &[189], keys: FR },
-    Layout { code: "SP", subcountries: &[], keys: SP },
-    Layout { code: "IT", subcountries: &[141], keys: IT },
-    Layout { code: "SV", subcountries: &[], keys: SV },
-    Layout { code: "SG", subcountries: &[], keys: SG },
+    Layout { code: "US", subcountries: &[], keys: US, dead: &[] },
+    Layout { code: "UK", subcountries: &[166], keys: UK, dead: &[] },
+    Layout { code: "GR", subcountries: &[], keys: GR, dead: &[Accent::Circumflex, Accent::Acute, Accent::Grave] },
+    Layout { code: "FR", subcountries: &[189], keys: FR, dead: &[Accent::Circumflex, Accent::Diaeresis] },
+    Layout { code: "SP", subcountries: &[], keys: SP, dead: &[Accent::Grave, Accent::Circumflex, Accent::Acute, Accent::Diaeresis] },
+    Layout { code: "IT", subcountries: &[141], keys: IT, dead: &[] },
+    Layout { code: "SV", subcountries: &[], keys: SV, dead: &[Accent::Acute, Accent::Grave, Accent::Diaeresis, Accent::Circumflex, Accent::Tilde] },
+    Layout { code: "SG", subcountries: &[], keys: SG, dead: &[Accent::Circumflex, Accent::Grave, Accent::Tilde, Accent::Acute, Accent::Diaeresis] },
 ];
 
 /// The default layout (`DEVINFO` absent).
@@ -241,6 +315,35 @@ pub fn from_devinfo(value: &str) -> Option<&'static Layout> {
 }
 
 impl Layout {
+    /// One `KbdXlate` call: scan code `scan` in shift state `shift`, with
+    /// `state` the record's `fsShift` from the call before (0 to start).
+    /// A dead key gives no character and leaves its accent as the state;
+    /// the next key then gives its accented character, Space the accent,
+    /// and any other key the accent, incomplete, with
+    /// [`XLATE_STATE_KEY_FOLLOWS`]: the next call gives the key's own.
+    /// A state Warpine did not set is ignored.
+    pub fn xlate_step(&self, scan: u8, shift: u16, state: u16) -> XlateStep {
+        let ch = self.translate(scan, shift);
+        let done = |ch| XlateStep { ch, complete: true, state: 0 };
+        let pending = Accent::from_state(state & 0xFF).filter(|a| self.dead.contains(a));
+        match (pending, ch) {
+            (_, None) => XlateStep { ch: None, complete: false, state: 0 },
+            (Some(_), Some(_)) if state & XLATE_STATE_KEY_FOLLOWS != 0 => done(ch),
+            (Some(accent), Some(c)) => {
+                if c == ' ' { return done(Some(accent.spacing())); }
+                match accent.compose(c) {
+                    Some(accented) => done(Some(accented)),
+                    None => XlateStep { ch: Some(accent.spacing()), complete: false,
+                                        state: accent as u16 | XLATE_STATE_KEY_FOLLOWS },
+                }
+            }
+            (None, Some(c)) => match Accent::of(c).filter(|a| self.dead.contains(a)) {
+                Some(accent) => XlateStep { ch: Some('\0'), complete: false, state: accent as u16 },
+                None => done(ch),
+            },
+        }
+    }
+
     /// The character of scan code `scan` in shift state `state`: `None`
     /// for a key the layout does not have, `Some('\0')` for one without a
     /// character in that state (Alt, Ctrl on a non-letter).
@@ -285,6 +388,55 @@ mod tests {
         assert_eq!(us.translate(0x1E, KBDSTF_ALT), Some('\0'), "Alt: an extended key");
         assert_eq!(us.translate(0x1C, 0), Some('\r'));
         assert_eq!(us.translate(0x56, 0), None, "no ISO key");
+    }
+
+    /// ADR-0139 addendum 2026-12-16: a dead key over several calls, as
+    /// `KBD_SETTRANSTABLE` describes accent keys.
+    #[test]
+    fn dead_keys_take_several_calls() {
+        let gr = find("GR", None).unwrap();
+        let shift = KBDSTF_LEFTSHIFT;
+        // ^ (0x29) then e: ê.
+        let dead = gr.xlate_step(0x29, 0, 0);
+        assert_eq!(dead, XlateStep { ch: Some('\0'), complete: false, state: Accent::Circumflex as u16 });
+        assert_eq!(gr.xlate_step(0x12, 0, dead.state), XlateStep { ch: Some('ê'), complete: true, state: 0 });
+        // ´ (0x0D) then Shift+E: É; Shift+´ is ` (grave) then a: à.
+        let acute = gr.xlate_step(0x0D, 0, 0).state;
+        assert_eq!(gr.xlate_step(0x12, shift, acute).ch, Some('É'));
+        let grave = gr.xlate_step(0x0D, shift, 0).state;
+        assert_eq!(grave, Accent::Grave as u16);
+        assert_eq!(gr.xlate_step(0x1E, 0, grave).ch, Some('à'));
+        // Space gives the accent itself.
+        assert_eq!(gr.xlate_step(0x39, 0, acute), XlateStep { ch: Some('´'), complete: true, state: 0 });
+        // A key the accent does not change: the accent, then the key.
+        let first = gr.xlate_step(0x31, 0, dead.state);
+        assert_eq!(first, XlateStep { ch: Some('^'), complete: false, state: Accent::Circumflex as u16 | XLATE_STATE_KEY_FOLLOWS });
+        assert_eq!(gr.xlate_step(0x31, 0, first.state), XlateStep { ch: Some('n'), complete: true, state: 0 });
+        // A state Warpine did not set, or an accent not dead in the layout, is ignored.
+        assert_eq!(gr.xlate_step(0x12, 0, 0x7777).ch, Some('e'));
+        assert_eq!(gr.xlate_step(0x12, 0, Accent::Tilde as u16).ch, Some('e'), "~ is not dead on GR");
+        // Layouts without dead keys keep giving the spacing characters.
+        assert_eq!(us().xlate_step(0x07, shift, 0), XlateStep { ch: Some('^'), complete: true, state: 0 });
+        // Tilde on Swedish (AltGr+¨): ñ.
+        let sv = find("SV", None).unwrap();
+        let tilde = sv.xlate_step(0x1B, KBDSTF_RIGHTALT | KBDSTF_ALT, 0).state;
+        assert_eq!(sv.xlate_step(0x31, 0, tilde).ch, Some('ñ'));
+        // Unknown scan codes stay unknown.
+        assert_eq!(gr.xlate_step(0x7F, 0, dead.state), XlateStep { ch: None, complete: false, state: 0 });
+    }
+
+    #[test]
+    fn every_accent_composes_into_latin1() {
+        for accent in Accent::ALL {
+            assert_eq!(Accent::from_state(accent as u16), Some(accent));
+            assert_eq!(Accent::of(accent.spacing()), Some(accent));
+            for c in "aeiouAEIOU".chars().chain("ny".chars()) {
+                if let Some(composed) = accent.compose(c) {
+                    assert!(u32::from(composed) < 0x100, "{composed} is Latin-1");
+                    assert!(encode(composed, 850).is_some(), "{composed} in codepage 850");
+                }
+            }
+        }
     }
 
     #[test]

@@ -429,13 +429,17 @@ impl super::Loader {
     /// (`kbd_layout.rs`, ADR-0139) into the keyboard codepage (`KbdSetCp`'s,
     /// else the process codepage); a key without a character, or one the
     /// codepage lacks, gives 0 and the extended-key status. An unknown scan
-    /// code is translated to 0 and not marked final.
+    /// code is translated to 0 and not marked final. A dead key takes
+    /// several calls (ADR-0139 addendum 2026-12-16): its state is kept in
+    /// `fsShift` (`xlatestate1`), which the caller zeroes to start and
+    /// leaves between calls, `Layout::xlate_step`.
     fn kbd_xlate(&self, p: u32, hkbd: u32) -> u32 {
         const KT_CHAR: u32 = 0;
         const KT_SCAN: u32 = 1;
         const KT_STATUS: u32 = 2;
         const KT_STATE: u32 = 4;
         const KT_XLATE: u32 = 12;
+        const KT_XLATE_STATE: u32 = 14;
         const KBDTRF_FINAL_CHAR_IN: u8 = 0x40;
         /// fbStatus bit 1: an extended key (`KbdCharIn` sets it too).
         const KBDTRF_EXTENDED: u8 = 0x02;
@@ -446,23 +450,27 @@ impl super::Loader {
             if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
             console.kbd.codepage
         };
-        let (Some(scan), Some(state)) = (self.guest_read::<u8>(p.wrapping_add(KT_SCAN)), self.guest_read::<u16>(p.wrapping_add(KT_STATE))) else {
+        let (Some(scan), Some(state), Some(xlate_state)) = (self.guest_read::<u8>(p.wrapping_add(KT_SCAN)),
+            self.guest_read::<u16>(p.wrapping_add(KT_STATE)), self.guest_read::<u16>(p.wrapping_add(KT_XLATE_STATE))) else {
             return ERROR_KBD_PARAMETER;
         };
         let cp = if kbd_cp != 0 { u32::from(kbd_cp) } else { self.shared.active_codepage.load(Ordering::Relaxed) };
-        let translated = self.shared.keyboard_layout().translate(scan, state)
-            .map(|c| super::kbd_layout::encode(c, cp).unwrap_or(0));
-        debug!("  KbdXlate(scan=0x{scan:02X}, state=0x{state:04X}) -> {translated:?}");
+        let step = self.shared.keyboard_layout().xlate_step(scan, state, xlate_state);
+        let translated = step.ch.map(|c| super::kbd_layout::encode(c, cp).unwrap_or(0));
+        debug!("  KbdXlate(scan=0x{scan:02X}, state=0x{state:04X}, from 0x{xlate_state:04X}) -> {translated:?} {step:?}");
         let ch = translated.unwrap_or(0);
         let status = match translated {
+            // A dead key: nothing yet.
+            Some(0) if !step.complete => 0,
             Some(0) => KBDTRF_FINAL_CHAR_IN | KBDTRF_EXTENDED,
             Some(_) => KBDTRF_FINAL_CHAR_IN,
             None => 0,
         };
-        let xlate = if translated.is_some() { XLATE_COMPLETE } else { 0 };
+        let xlate = if step.complete { XLATE_COMPLETE } else { 0 };
         let ok = self.guest_write::<u8>(p.wrapping_add(KT_CHAR), ch).is_some()
             && self.guest_write::<u8>(p.wrapping_add(KT_STATUS), status).is_some()
-            && self.guest_write::<u16>(p.wrapping_add(KT_XLATE), xlate).is_some();
+            && self.guest_write::<u16>(p.wrapping_add(KT_XLATE), xlate).is_some()
+            && self.guest_write::<u16>(p.wrapping_add(KT_XLATE_STATE), step.state).is_some();
         if ok { NO_ERROR } else { ERROR_KBD_PARAMETER }
     }
 

@@ -7,6 +7,12 @@
  * (set 1) in a shift state with KbdXlate and compares the character, in
  * code page 850 (or 437: the letters used are the same there).
  *
+ * Dead keys (ADR-0139 addendum 2026-12-16) take several calls with one
+ * record: the dead key's call is incomplete (fsXlate 0) with its state in
+ * fsShift, the next key's call gives the accented character; Space gives
+ * the accent; a key it does not change gives the accent, incomplete, then
+ * the key.
+ *
  * Each check prints "<name> OK" or "<name> FAILED", then
  * "kbd_layout_test: done passed/checks".
  */
@@ -55,6 +61,29 @@ static void xlate(const char *label, UCHAR scan, USHORT state, UCHAR ch)
     else                                  { print(" FAILED\r\n"); }
 }
 
+/* KbdXlate of the dead key `dead` then of `scan` with one record:
+ * the dead key is incomplete without a character, and `scan` gives `ch`
+ * (complete), or, when `then` is not 0, `ch` incomplete and then `then`. */
+static void xlate_dead(const char *label, UCHAR dead, UCHAR scan, UCHAR ch, UCHAR then)
+{
+    KBDTRANS t;
+    char *p = (char *)&t;
+    int i, ok;
+    for (i = 0; i < (int)sizeof(t); i++) p[i] = 0;
+    t.chScan = dead;
+    ok = KbdXlate(&t, 0) == 0 && t.fsXlate == 0 && t.chChar == 0 && t.fsShift != 0;
+    t.chScan = scan;
+    ok = ok && KbdXlate(&t, 0) == 0 && (UCHAR)t.chChar == ch;
+    if (then) {
+        ok = ok && t.fsXlate == 0 && KbdXlate(&t, 0) == 0 && (UCHAR)t.chChar == then;
+    }
+    ok = ok && t.fsXlate == 1 && t.fsShift == 0;
+    checks++;
+    print(label);
+    if (ok) { print(" OK\r\n"); passed++; }
+    else    { print(" FAILED\r\n"); }
+}
+
 int main(int argc, char **argv)
 {
     const char *layout = argc > 1 ? argv[1] : "US";
@@ -67,6 +96,9 @@ int main(int argc, char **argv)
         xlate("GR: Shift+7 is /", 0x08, SHIFT, '/');
         xlate("GR: AltGr+Q is @", 0x10, ALTGR | ALT, '@');
         xlate("GR: u umlaut", 0x1A, 0, 0x81);
+        xlate_dead("GR: dead ^ then e is e circumflex", 0x29, 0x12, 0x88, 0);
+        xlate_dead("GR: dead ^ then Space is the ^", 0x29, 0x39, (UCHAR)'^', 0);
+        xlate_dead("GR: dead ^ then n is ^ and n", 0x29, 0x31, '^', 'n');
     } else if (layout[0] == 'S' && layout[1] == 'G') {
         xlate("SG: Y and Z swapped (0x15)", 0x15, 0, 'z');
         xlate("SG: u umlaut", 0x1A, 0, 0x81);

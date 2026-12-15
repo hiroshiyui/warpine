@@ -28,3 +28,28 @@ Keystrokes reach Warpine already translated by the host: a terminal sends charac
 
 Spain (SP), Italy (IT, subcountry 141), Sweden (SV) and Switzerland German (SG) join US, UK, GR and FR: Warpine's own tables of the public layouts ([Spanish](https://en.wikipedia.org/wiki/QWERTY#Spanish_(Spain)), [Italian](https://en.wikipedia.org/wiki/QWERTY#Italian), [Swedish](https://en.wikipedia.org/wiki/QWERTY#Swedish), [Swiss German](https://en.wikipedia.org/wiki/QWERTZ#Switzerland), Wikipedia). Two items stay open because no public source describes them: the alternate subcountry keyboards (FR 120, UK 168, IT 142 …), which are refused rather than guessed, and dead keys as an interim state — the KBD reference's interim bits (`fbStatus` bits 7–6, `bNlsShift` kept between calls) belong to DBCS input conversion and say nothing of accent keys, so dead keys keep giving their spacing characters.
 
+
+## Addendum (2026-12-16): dead keys over several calls (round seven K4)
+
+**Context.** The 2026-12-02 addendum left dead keys giving their spacing characters, because the *KBD reference*'s interim bits belong to DBCS conversion. Two public pages describe accent keys after all:
+- The 16-bit *Programming Reference*'s `KbdXlate` ([prcp/545](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/prcp/545_L2_KbdXlate.html)) says that "it may take several calls to complete a translation because of accent key combinations". `xlate` (`fsXlate`) 0 means incomplete. `xlatestate1` / `xlatestate2` (`fsShift`, `sZero`) carry the state between calls: zero to start, kept by the caller until the translation is complete.
+- The *Control Program Reference*'s `KBD_SETTRANSTABLE` remarks ([cp2/1315](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2/1315_L3H_KBD_SETTRANSTABLE50h.html)) give the rules. The key after an accent key gives its accented character when the accent's table has it. Space gives the accent character itself. Any other key gives the accent character, followed by the key's own translation.
+
+**Decision.**
+1. Each layout lists its dead accents (grave, acute, circumflex, diaeresis, tilde). `Layout::xlate_step` takes the scan code, the shift state and the record's `fsShift`:
+   - A dead key gives no character. It is incomplete, and its accent's number (1–5) becomes the state.
+   - The next key gives its accented character, or the accent for Space. The translation is complete and the state 0.
+   - Any other key gives the accent, incomplete, with state bit `0x0100`. The next call then gives the key's own character, complete.
+2. A state Warpine did not set, or an accent that is not dead in the layout, is ignored.
+3. `KbdXlate` reads and writes `fsShift` (offset 14). A dead key's `fbStatus` is 0.
+
+**Warpine's own (unverified):** the dead accents of each layout:
+- GR: `^ ´ \``
+- FR: `^ ¨`
+- SP: `\` ^ ´ ¨`
+- SV and SG: all five
+- US, UK and IT: none
+
+Also Warpine's own: the state's values; the accented letters (Latin-1's: vowels, `y` with acute and diaeresis, `ã ñ õ`); the accent-then-key case taking a further call rather than one; the dead key's `fbStatus` 0. Typed keys still follow the host's layout, dead keys included.
+
+**Tests:** `dead_keys_take_several_calls`, `every_accent_composes_into_latin1` (`kbd_layout.rs`). `kbd_layout_test`'s German checks (`GR done 10/10`): `^` then `e` gives `ê`, `^` then Space gives `^`, `^` then `n` gives `^` and then `n`.
