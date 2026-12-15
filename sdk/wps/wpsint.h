@@ -203,6 +203,17 @@ WPObject *wrp_wps_program_by_name( const char *name );
  * order, into `out` (WPMENUID_OPENAS_MAX of them at most, awake and
  * unlocked): their count (wpdataf.c; ADR-0167 addendum). */
 ULONG wrp_wps_programs_by_name( const char *name, WPObject **out );
+/* A data file's own associations (wpdataf.c, round seven S4): the
+ * programs added on its Menu page, by handle, in order (at most
+ * WPMENUID_OPENAS_MAX), kept with its state (class WPDataFile, key
+ * WRP_WPS_KEY_MENU); set saves them. The program objects stored in the
+ * user profile (at most `max`), their handles and titles (cut at
+ * WRP_WPS_TITLE_SHOWN) taken while each is locked, for the page's list. */
+#define WRP_WPS_KEY_MENU    1UL
+#define WRP_WPS_TITLE_SHOWN 64
+ULONG wrp_wps_menu_programs( WPObject *file, HOBJECT *out );
+BOOL  wrp_wps_set_menu_programs( WPObject *file, const HOBJECT *h, ULONG n );
+ULONG wrp_wps_all_programs( HOBJECT *handles, char ( *titles )[WRP_WPS_TITLE_SHOWN], ULONG max );
 /* The DRAGINFO a view drags from record rec (wpfolder.c): every selected
  * record when rec is selected, else rec alone; NULL if none. */
 PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );
@@ -248,7 +259,8 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_PACKAGE 8UL
 #define WRP_PAGE_SESSION 9UL
 #define WRP_PAGE_ASSOC   10UL
-#define WRP_PAGE_KINDS   11
+#define WRP_PAGE_MENU    11UL
+#define WRP_PAGE_KINDS   12
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );

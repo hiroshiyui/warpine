@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A data file's Menu page and own associations** (ADR-0144 addendum, round seven S4): `WPDataFile`'s Settings notebook gains a Menu page below the File pages (`wpAddFileMenuPage`), where program objects are added to the file's own associations and removed; kept by handle in the file's `WARPINE.WPSTATE` EA, they come first: `wpQueryAssociatedProgram` gives the first of them with `*pulHowMatched` 0 and an empty match string, as the WPS Programming Reference describes, and the Open as submenu lists them before the programs that match by type or name. `wps_object_test`: 498 checks.
+
 - **The pointer takes a keyboard move or size over** (ADR-0089 addendum 2026-12-16, round seven P4): after Alt+F7 / Alt+F8 or the system menu's Move / Size, moving the pointer moves or sizes the frame, the arrows working on after it. A subclassed frame's keyboard size (`WM_TRACKFRAME`) picks its edges by the first arrow, as the built-in frame's does, where it moved the bottom-right corner. Alt+F11 hides a frame with a hide button, as its system menu's Hide item shows.
 
 - **"Open with" for a package's file** (round seven S3, ADR-0167 addendum): `org.warpine.Shell.ChooseOpener(path)` asks the user, in a window of the Workplace Shell naming the package, which of the programs that may open the file opens it; the package only learns that the window was shown.

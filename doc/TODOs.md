@@ -43,8 +43,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Several threads at once, what is left (ADR-0130 addendum 2026-12-11: the profile's lock, one handle allocator and the lists are done; ADR-0191: lock counts, `wpclsQueryObject`'s find-and-lock and one file's object for two threads at once): the details views' field chains, statics linked at each `wpclsQueryDetailsInfo` (their walk is bounded, not per thread).
   - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
   - [ ] `WPDesktop`'s lockup and archive settings and menu items (its Shut down is in, ADR-0190).
-  - [ ] A data file's own associations, chosen on its Menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.
-  - [ ] The other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
+  - [ ] `WPProgramFile` associations, its DOS / WIN-OS/2 types; a folder's Menu page and menu items other than programs on a data file's (ADR-0144 addendum 2026-12-16).
+  - [ ] The other settings pages (Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.

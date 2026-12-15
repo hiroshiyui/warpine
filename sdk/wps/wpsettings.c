@@ -112,6 +112,14 @@
 #define ID_ASC_FILTERS    805
 #define ID_ASC_FILTER_ADD 806
 #define ID_ASC_FILTER_DEL 807
+#define ID_MENU_ALL       900
+#define ID_MENU_OWN       901
+#define ID_MENU_ADD       902
+#define ID_MENU_DEL       903
+/* The most programs the Menu page offers. */
+#define MENU_ALL_MAX      256
+/* Undo keeps the Menu page's handles in a page text. */
+typedef char menu_undo_fits[PAGE_TEXT_MAX >= WPMENUID_OPENAS_MAX * sizeof( HOBJECT ) ? 1 : -1];
 /* A list's height on the Association page, in rows. */
 #define ASSOC_LIST_ROWS   4
 /* The longest subject (TODO(unverified): Warpine's bound). */
@@ -141,6 +149,9 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
      * page's panel, which tells of them (Warpine's choice). */
     { "Session", WRP_WPS_HELP_PAGE_PROGRAM },
     { "Association", WRP_WPS_HELP_PAGE_PROGRAM },
+    /* A data file's Menu page (round seven S4): the File pages' panel
+     * (Warpine's choice). */
+    { "Menu", WRP_WPS_HELP_PAGE_FILE },
 };
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
@@ -596,6 +607,45 @@ static void store_assoc( HWND page, WPProgram *pgm )
     if( join_list( page, ID_ASC_FILTERS, v, sizeof( v ) ) ) _wpSetAssociationFilter( pgm, v );
 }
 
+/* The Menu page's Open as list: the data file's own associations by
+ * title, each item's handle its program's (one gone left out). */
+static void fill_menu( HWND page, WPObject *file )
+{
+    HOBJECT h[WPMENUID_OPENAS_MAX];
+    ULONG   n = wrp_wps_menu_programs( file, h ), i;
+    WinSendDlgItemMsg( page, ID_MENU_OWN, LM_DELETEALL, 0, 0 );
+    for( i = 0; i < n; i++ ) {
+        WPObject *prog = _wpclsQueryObject( _WPObject, h[i] );
+        char      title[WRP_WPS_TITLE_SHOWN];
+        SHORT     at;
+        PSZ       t;
+        if( !prog ) continue;
+        t = _wpQueryTitle( prog );
+        snprintf( title, sizeof( title ), "%s", t ? t : "" );
+        _wpUnlockObject( prog );
+        at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_MENU_OWN, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( title ) ) );
+        if( at >= 0 ) WinSendDlgItemMsg( page, ID_MENU_OWN, LM_SETITEMHANDLE, MPFROMSHORT( at ), MPFROMLONG( h[i] ) );
+    }
+}
+
+/* Add program `add` to the file's own associations (once, at most
+ * WPMENUID_OPENAS_MAX), or take program `del` out of them. */
+static void change_menu( HWND page, WPObject *file, HOBJECT add, HOBJECT del )
+{
+    HOBJECT h[WPMENUID_OPENAS_MAX];
+    ULONG   n = wrp_wps_menu_programs( file, h ), i, k = 0;
+    for( i = 0; i < n; i++ ) {
+        if( h[i] == add ) add = 0;
+        if( h[i] != del ) h[k++] = h[i];
+    }
+    if( add ) {
+        if( k >= WPMENUID_OPENAS_MAX ) { WinAlarm( HWND_DESKTOP, WA_ERROR ); return; }
+        h[k++] = add;
+    }
+    wrp_wps_set_menu_programs( file, h, k );
+    fill_menu( page, file );
+}
+
 /* A list ASSOC_LIST_ROWS rows high at `x`, `cx` wide, its label above. */
 static void list_box( HWND page, LONG *y, LONG x, LONG cx, PSZ label, ULONG id )
 {
@@ -886,6 +936,30 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         session_checks( page, (WPProgram *)obj );
         break;
     }
+    case WRP_PAGE_MENU: {
+        LONG    half = ( cx - 3 * MARGIN ) / 2, row = y;
+        HOBJECT *handles = (HOBJECT *)SOMMalloc( MENU_ALL_MAX * sizeof( HOBJECT ) );
+        char ( *titles )[WRP_WPS_TITLE_SHOWN] = SOMMalloc( MENU_ALL_MAX * WRP_WPS_TITLE_SHOWN );
+        ULONG   n = 0, i;
+        list_box( page, &y, MARGIN, half, "Available programs:", ID_MENU_ALL );
+        y = row;
+        list_box( page, &y, 2 * MARGIN + half, half, "Open as:", ID_MENU_OWN );
+        y -= ROW_CY + MARGIN / 2;
+        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_MENU_ADD );
+        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_MENU_DEL );
+        if( handles && titles ) n = wrp_wps_all_programs( handles, titles, MENU_ALL_MAX );
+        for( i = 0; i < n; i++ ) {
+            SHORT at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_MENU_ALL, LM_INSERTITEM, MPFROMSHORT( LIT_END ),
+                                                               MPFROMP( titles[i] ) ) );
+            if( at >= 0 ) WinSendDlgItemMsg( page, ID_MENU_ALL, LM_SETITEMHANDLE, MPFROMSHORT( at ), MPFROMLONG( handles[i] ) );
+        }
+        if( handles ) SOMFree( handles );
+        if( titles ) SOMFree( titles );
+        /* Undo's: the handles as they were. */
+        p->value[0] = wrp_wps_menu_programs( obj, (HOBJECT *)p->text[0] );
+        fill_menu( page, obj );
+        break;
+    }
     case WRP_PAGE_ASSOC: {
         LONG        half = ( cx - 3 * MARGIN ) / 2, row;
         ULONG       i;
@@ -996,6 +1070,11 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         fill_list( page, ID_ASC_TYPES, undo ? p->text[0] : (PSZ)"" );
         fill_list( page, ID_ASC_FILTERS, undo ? p->text[1] : (PSZ)"" );
         break;
+    case WRP_PAGE_MENU:
+        /* Default: no program of its own. */
+        wrp_wps_set_menu_programs( obj, (const HOBJECT *)p->text[0], undo ? p->value[0] : 0 );
+        fill_menu( page, obj );
+        break;
     }
 }
 
@@ -1062,6 +1141,17 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         }
         session_checks( page, (WPProgram *)obj );
         break;
+    case WRP_PAGE_MENU: {
+        ULONG from = id == ID_MENU_ADD ? ID_MENU_ALL : ID_MENU_OWN;
+        SHORT sel;
+        HOBJECT h;
+        if( code != BN_CLICKED || ( id != ID_MENU_ADD && id != ID_MENU_DEL ) ) return;
+        sel = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, from, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+        if( sel == (SHORT)LIT_NONE ) return;
+        h = (HOBJECT)LONGFROMMR( WinSendDlgItemMsg( page, from, LM_QUERYITEMHANDLE, MPFROMSHORT( sel ), 0 ) );
+        if( h ) change_menu( page, obj, id == ID_MENU_ADD ? h : 0, id == ID_MENU_DEL ? h : 0 );
+        break;
+    }
     case WRP_PAGE_ASSOC: {
         SHORT sel;
         ULONG list;
@@ -1125,8 +1215,8 @@ static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_COMMAND:
         if( p && ( SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO || SHORT1FROMMP( mp1 ) == WPSETTINGS_DEFAULT ) ) {
             reset_page( hwnd, p, SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO );
-        } else if( p && p->kind == WRP_PAGE_ASSOC ) {
-            /* The Association page's push buttons (Add, Remove). */
+        } else if( p && ( p->kind == WRP_PAGE_ASSOC || p->kind == WRP_PAGE_MENU ) ) {
+            /* The Association and Menu pages' push buttons (Add, Remove). */
             page_control( hwnd, p, SHORT1FROMMP( mp1 ), BN_CLICKED );
         }
         return( 0 );

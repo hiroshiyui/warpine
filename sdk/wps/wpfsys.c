@@ -516,7 +516,10 @@ SOM_Scope ULONG SOMLINK wpfs_wpQueryEASupport( WPFileSystem *somSelf )
 SOM_Scope BOOL SOMLINK wpfs_wpAddSettingsPages( WPFileSystem *somSelf, HWND hwndNotebook )
 {
     char name[CCHMAXPATH];
-    BOOL ok = WPFileSystem_parent_WPObject_wpAddSettingsPages( somSelf, hwndNotebook );
+    BOOL  ok = WPFileSystem_parent_WPObject_wpAddSettingsPages( somSelf, hwndNotebook );
+    /* The Menu page, when the class has one, below the File pages
+     * (Warpine's order: each is inserted first). */
+    ok = _wpAddFileMenuPage( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFile3Page( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFile2Page( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFile1Page( somSelf, hwndNotebook ) != 0 && ok;
@@ -538,6 +541,15 @@ SOM_Scope ULONG SOMLINK wpfs_wpAddFile2Page( WPFileSystem *somSelf, HWND hwndNot
 SOM_Scope ULONG SOMLINK wpfs_wpAddFile3Page( WPFileSystem *somSelf, HWND hwndNotebook )
 {
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_FILE3 ) );
+}
+
+/* A file system object has no Menu page of its own; a data file's is in
+ * wpdataf.c (Warpine's choice: the page edits the Open as submenu). */
+SOM_Scope ULONG SOMLINK wpfs_wpAddFileMenuPage( WPFileSystem *somSelf, HWND hwndNotebook )
+{
+    (void)somSelf;
+    (void)hwndNotebook;
+    return( SETTINGS_PAGE_REMOVED );
 }
 
 /* The disk object of the drive its real name is on, found or made in the

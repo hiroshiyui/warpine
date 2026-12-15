@@ -502,6 +502,7 @@ static void launchpad_program_drop( HAB hab, WPObject *prog );
 static void wait_for_runs( HAB hab, WPObject *prog );
 static LONG file_size( const char *name );
 static void open_with_association( HAB hab, WPObject *prog );
+static void menu_page_checks( HAB hab, WPObject *prog );
 
 static BOOL exists( const char *name )
 {
@@ -2471,6 +2472,7 @@ static void view_checks( void )
                a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
         drop_on_program( hab, prog, &set );
         open_with_association( hab, prog );
+        menu_page_checks( hab, prog );
         launchpad_program_drop( hab, prog );
         _wpFree( prog );
     program_done:;
@@ -3213,8 +3215,8 @@ static void package_page_checks( HAB hab )
     if( !pkg ) { check( "settings: a package", FALSE ); return; }
     frame = _wpOpen( pkg, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "a package: a Package page above File (three pages), Window and General",
-           nb && pages( nb ) == 6 && tab_is( nb, 0, "Package" ) && tab_is( nb, 1, "File" ) );
+    check( "a package: a Package page above File (three pages), Menu, Window and General",
+           nb && pages( nb ) == 7 && tab_is( nb, 0, "Package" ) && tab_is( nb, 1, "File" ) && tab_is( nb, 4, "Menu" ) );
     page = nb ? page_window( nb, 0 ) : NULLHANDLE;
     text[0] = '\0';
     if( page ) WinQueryDlgItemText( page, 530, sizeof( text ), text );
@@ -3248,8 +3250,9 @@ static void file_page_checks( HAB hab )
     if( !file ) { check( "settings: a data file", FALSE ); return; }
     frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPDataFile: File (three pages), Window and General pages",
-           nb && pages( nb ) == 5 && tab_is( nb, 0, "File" ) && tab_is( nb, 3, "Window" ) && tab_is( nb, 4, "General" ) );
+    check( "WPDataFile: File (three pages), Menu, Window and General pages",
+           nb && pages( nb ) == 6 && tab_is( nb, 0, "File" ) && tab_is( nb, 3, "Menu" ) && tab_is( nb, 4, "Window" )
+           && tab_is( nb, 5, "General" ) );
     page = nb ? page_window( nb, 0 ) : NULLHANDLE;
     text[0] = '\0';
     if( page ) WinQueryDlgItemText( page, 500, sizeof( text ), text );
@@ -3266,7 +3269,7 @@ static void file_page_checks( HAB hab )
            page && checked( page, 522 ) && !DosQueryPathInfo( full, FIL_STANDARD, &st, sizeof( st ) )
            && ( st.attrFile & FILE_READONLY ) );
     if( page ) { WinSendDlgItemMsg( page, 522, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
-    page = nb ? page_window( nb, 4 ) : NULLHANDLE;
+    page = nb ? page_window( nb, 5 ) : NULLHANDLE;
     if( page ) { WinSendDlgItemMsg( page, 101, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
     check( "General page: Template marks the object a template",
            page && checked( page, 101 ) && ( _wpQueryStyle( file ) & OBJSTYLE_TEMPLATE ) );
@@ -3434,6 +3437,100 @@ static void open_with_association( HAB hab, WPObject *prog )
     _wpSetAssociationType( (WPProgram *)prog, "" );
     _wpDelete( file, 0 );
     _wpDelete( other, 0 );
+}
+
+/* The index of the item with text `t` in list `id` of `page`; -1 when none. */
+static SHORT list_index( HWND page, ULONG id, const char *t )
+{
+    SHORT n = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, id, LM_QUERYITEMCOUNT, 0, 0 ) ), i;
+    char  text[64];
+    for( i = 0; i < n; i++ ) {
+        text[0] = '\0';
+        WinSendDlgItemMsg( page, id, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( text ) ), MPFROMP( text ) );
+        if( strcmp( text, t ) == 0 ) return( i );
+    }
+    return( -1 );
+}
+
+/* Item `t` of list `from` selected, then button `button` pressed. */
+static void menu_pick( HAB hab, HWND page, ULONG from, const char *t, ULONG button )
+{
+    SHORT at = list_index( page, from, t );
+    if( at >= 0 ) WinSendDlgItemMsg( page, from, LM_SELECTITEM, MPFROMSHORT( at ), MPFROMSHORT( TRUE ) );
+    command( hab, page, button );
+}
+
+/* A data file's own associations (*pulHowMatched 0, round seven S4):
+ * programs added on its Menu page, given before a name filter's, listed
+ * first in Open as, kept in its WARPINE.WPSTATE EA; Remove and Default. */
+static void menu_page_checks( HAB hab, WPObject *prog )
+{
+    WPObject      *file, *second;
+    HWND           frame, nb, page, menu;
+    ULONG          how = 9, cb = 0;
+    char           match[64], title[40], hex[16];
+    unsigned char *ea;
+    second = _wpclsNew( _WPProgram, "Second", "EXENAME=C:\\NONE.EXE", NULL, FALSE );
+    make_file( "MENU.QQQ", "x" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "MENU.QQQ" );
+    if( !file || !second ) { check( "Menu page: a data file and a second program", FALSE ); return; }
+    _wpSetAssociationFilter( (WPProgram *)second, "*.QQQ" );
+    frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    page = nb ? page_window( nb, 3 ) : NULLHANDLE;
+    check( "Menu page: every stored program available, none of the file's own yet",
+           page && tab_is( nb, 3, "Menu" ) && list_index( page, 900, "Runner" ) >= 0 && list_index( page, 900, "Second" ) >= 0
+           && (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, 901, LM_QUERYITEMCOUNT, 0, 0 ) ) == 0 );
+    if( page ) menu_pick( hab, page, 900, "Runner", 902 );
+    if( page ) menu_pick( hab, page, 900, "Runner", 902 );
+    strcpy( match, "x" );
+    check( "Menu page: Add (once) makes the program the file's own, *pulHowMatched 0, an empty match",
+           page && list_index( page, 901, "Runner" ) == 0
+           && (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, 901, LM_QUERYITEMCOUNT, 0, 0 ) ) == 1
+           && _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == prog
+           && how == 0 && match[0] == '\0' );
+    menu = _wpDisplayMenu( file, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+    title[0] = '\0';
+    if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_OPENAS_FIRST, sizeof( title ) ), MPFROMP( title ) );
+    check( "Open as: the file's own program first", strcmp( title, "Runner" ) == 0 );
+    title[0] = '\0';
+    if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_OPENAS_FIRST + 1, sizeof( title ) ), MPFROMP( title ) );
+    check( "... then the one its name filter names", strcmp( title, "Second" ) == 0 );
+    if( menu ) WinDestroyWindow( menu );
+    snprintf( hex, sizeof( hex ), "0x%08X", (unsigned)_wpQueryHandle( prog ) );
+    ea = wrp_wps_read_ea( (PSZ)"MENU.QQQ", "WARPINE.WPSTATE", &cb );
+    {
+        ULONG i, n = (ULONG)strlen( hex );
+        BOOL  found = FALSE;
+        for( i = 0; ea && i + n <= cb && !found; i++ ) found = memcmp( ea + i, hex, n ) == 0;
+        check( "... kept by handle in the file's WARPINE.WPSTATE", found );
+    }
+    if( ea ) SOMFree( ea );
+    _wpClose( file );
+    frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    page = nb ? page_window( nb, 3 ) : NULLHANDLE;
+    check( "Menu page: shown again when the notebook opens again", page && list_index( page, 901, "Runner" ) == 0 );
+    if( page ) menu_pick( hab, page, 900, "Second", 902 );
+    if( page ) menu_pick( hab, page, 901, "Runner", 903 );
+    check( "Menu page: Remove takes a program out of the file's own",
+           page && list_index( page, 901, "Runner" ) < 0 && list_index( page, 901, "Second" ) == 0
+           && _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == second
+           && how == 0 );
+    if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 3 ) ), 0 ); press( hab, nb, WPSETTINGS_DEFAULT ); }
+    match[0] = '\0';
+    check( "Menu page: Default leaves the file none of its own, the name filter's program next",
+           page && (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, 901, LM_QUERYITEMCOUNT, 0, 0 ) ) == 0
+           && _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == second
+           && how == 1 && strcmp( match, "*.QQQ" ) == 0 );
+    _wpClose( file );
+    /* What another program wrote there is read as handles, the rest skipped. */
+    _wpSaveString( file, "WPDataFile", 1, "0xZZ,0x123456789,,7" );
+    check( "own associations: malformed handles skipped",
+           _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == second
+           && how == 1 );
+    _wpDelete( file, 0 );
+    _wpDelete( second, 0 );
 }
 
 /* libwps: list `obj` in `folder` as holding a lock the caller took (wpsint.h). */

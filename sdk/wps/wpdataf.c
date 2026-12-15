@@ -8,7 +8,14 @@
  *   program with the file's name (as a file dropped on the program,
  *   wppgm.c); a file with no associated program opens its Settings
  *   notebook instead (unverified).
- * - wpQueryAssociatedProgram looks through the program objects kept in
+ * - Its own associations (the Reference's "a program added to the menu
+ *   page", *pulHowMatched 0): the programs its Settings notebook's Menu
+ *   page lists, kept by handle with its state (class WPDataFile, key
+ *   WRP_WPS_KEY_MENU, a comma-separated list of hexadecimal handles;
+ *   Warpine's own). wpQueryAssociatedProgram gives the first of them that
+ *   is still a program, before any match by type or filter, and Open as
+ *   lists them first (unverified).
+ * - wpQueryAssociatedProgram then looks through the program objects kept in
  *   the user profile: one whose association types (ASSOCTYPE) hold one of
  *   the file's types (its .TYPE, else pszDefaultType: -1 the system
  *   default "Plain Text", NULL none) is matched by type (2); else one whose
@@ -23,12 +30,14 @@
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stdio.h>
 #include <string.h>
 #include "wpdataf.ih"
 #include "wppgm.h"
 #include "wpsint.h"
 
 /* *pulHowMatched (the Reference). */
+#define ASSOC_BY_MENU   0
 #define ASSOC_BY_FILTER 1
 #define ASSOC_BY_TYPE   2
 /* The system default type a file without one has (pszDefaultType -1). */
@@ -140,6 +149,95 @@ static BOOL program_by_filter( WPObject *prog, void *arg )
     return( filter && list_find( filter, ',', wild_match, s->name, s->match, s->cb ) );
 }
 
+/* ---- Its own associations: the Menu page's programs ---- */
+
+/* The class and key they are saved under. */
+#define MENU_CLASS      "WPDataFile"
+/* "0x" and 8 digits a handle, a comma between. */
+#define MENU_TEXT       ( WPMENUID_OPENAS_MAX * 11 + 1 )
+
+ULONG wrp_wps_menu_programs( WPObject *file, HOBJECT *out )
+{
+    char        text[MENU_TEXT];
+    ULONG       cb = sizeof( text ), n = 0;
+    const char *at = text;
+    if( !file || !_wpRestoreString( file, MENU_CLASS, WRP_WPS_KEY_MENU, text, &cb ) || cb == 0 ) return( 0 );
+    text[sizeof( text ) - 1] = '\0';
+    /* Each item "0x" and at most 8 hexadecimal digits; a malformed one
+     * (the EA is the file's, which anything may write) is skipped. */
+    while( *at && n < WPMENUID_OPENAS_MAX ) {
+        HOBJECT h = 0;
+        int     digits = 0, bad = 0;
+        if( at[0] == '0' && ( at[1] == 'x' || at[1] == 'X' ) ) at += 2;
+        for( ; *at && *at != ','; at++ ) {
+            int v = *at >= '0' && *at <= '9' ? *at - '0' : *at >= 'A' && *at <= 'F' ? *at - 'A' + 10
+                  : *at >= 'a' && *at <= 'f' ? *at - 'a' + 10 : -1;
+            if( v < 0 || ++digits > 8 ) bad = 1;
+            else h = h * 16 + (HOBJECT)v;
+        }
+        if( !bad && h ) out[n++] = h;
+        if( *at == ',' ) at++;
+    }
+    return( n );
+}
+
+BOOL wrp_wps_set_menu_programs( WPObject *file, const HOBJECT *h, ULONG n )
+{
+    char  text[MENU_TEXT];
+    ULONG i, len = 0;
+    text[0] = '\0';
+    if( !file || n > WPMENUID_OPENAS_MAX ) return( FALSE );
+    for( i = 0; i < n; i++ ) len += (ULONG)sprintf( text + len, "%s0x%08X", i ? "," : "", (unsigned)h[i] );
+    return( _wpSaveString( file, MENU_CLASS, WRP_WPS_KEY_MENU, text ) && _wpSaveImmediate( file ) );
+}
+
+struct all_programs {
+    HOBJECT *handles;
+    char ( *titles )[WRP_WPS_TITLE_SHOWN];
+    ULONG    max, n;
+};
+
+/* Each program's handle and title, asked while each_program holds it
+ * locked. */
+static BOOL any_program( WPObject *prog, void *arg )
+{
+    struct all_programs *l = (struct all_programs *)arg;
+    PSZ                  title;
+    if( l->n >= l->max ) return( TRUE );
+    title = _wpQueryTitle( prog );
+    l->handles[l->n] = _wpQueryHandle( prog );
+    snprintf( l->titles[l->n], WRP_WPS_TITLE_SHOWN, "%s", title ? title : "" );
+    if( l->handles[l->n] ) l->n++;
+    return( FALSE );
+}
+
+ULONG wrp_wps_all_programs( HOBJECT *handles, char ( *titles )[WRP_WPS_TITLE_SHOWN], ULONG max )
+{
+    struct all_programs l;
+    WPObject           *last;
+    l.handles = handles;
+    l.titles = titles;
+    l.max = max;
+    l.n = 0;
+    /* TRUE ends the walk with that one locked: let go of it. */
+    if( ( last = each_program( any_program, &l ) ) != NULL ) _wpUnlockObject( last );
+    return( l.n );
+}
+
+/* The first of the file's own associations that is still a program,
+ * locked; NULL when none. */
+static WPObject *menu_program( WPDataFile *somSelf )
+{
+    HOBJECT h[WPMENUID_OPENAS_MAX];
+    ULONG   n = wrp_wps_menu_programs( (WPObject *)somSelf, h ), i;
+    for( i = 0; i < n; i++ ) {
+        WPObject *prog = _wpclsQueryObject( _WPObject, h[i] );
+        if( prog && _somIsA( prog, _WPProgram ) ) return( prog );
+        if( prog ) _wpUnlockObject( prog );
+    }
+    return( NULL );
+}
+
 /* The programs associated with a file, collected in order. */
 struct assoc_list {
     struct assoc_search s;
@@ -172,6 +270,19 @@ static ULONG associated_programs( WPDataFile *somSelf, WPObject **out )
     l.s.name = name;
     l.s.match = match;
     l.s.cb = sizeof( match );
+    /* Its own first, in their order (one gone, or no program, left out). */
+    {
+        HOBJECT h[WPMENUID_OPENAS_MAX];
+        ULONG   n = wrp_wps_menu_programs( (WPObject *)somSelf, h ), k, j;
+        for( k = 0; k < n && l.n < WPMENUID_OPENAS_MAX; k++ ) {
+            WPObject *prog = _wpclsQueryObject( _WPObject, h[k] );
+            BOOL      have = FALSE;
+            if( !prog ) continue;
+            for( j = 0; j < l.n; j++ ) have = have || l.progs[j] == prog;
+            if( _somIsA( prog, _WPProgram ) && !have ) l.progs[l.n++] = prog;
+            _wpUnlockObject( prog );
+        }
+    }
     l.match = program_by_type;
     each_program( collect, &l );
     l.match = program_by_filter;
@@ -270,7 +381,11 @@ SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, 
     s.name = name;
     s.match = pszMatchString;
     s.cb = cbMatchString;
-    if( ( prog = each_program( program_by_type, &s ) ) != NULL ) {
+    if( ( prog = menu_program( somSelf ) ) != NULL ) {
+        /* "If pulHowMatched is 0, the first byte is set to NULL." */
+        if( pulHowMatched ) *pulHowMatched = ASSOC_BY_MENU;
+        if( pszMatchString && cbMatchString ) pszMatchString[0] = '\0';
+    } else if( ( prog = each_program( program_by_type, &s ) ) != NULL ) {
         if( pulHowMatched ) *pulHowMatched = ASSOC_BY_TYPE;
     } else if( ( prog = each_program( program_by_filter, &s ) ) != NULL ) {
         if( pulHowMatched ) *pulHowMatched = ASSOC_BY_FILTER;
@@ -279,6 +394,12 @@ SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, 
     }
     _wpUnlockObject( prog );
     return( prog );
+}
+
+/* The Menu page: the programs added to its Open as submenu. */
+SOM_Scope ULONG SOMLINK wpdf_wpAddFileMenuPage( WPDataFile *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( (WPObject *)somSelf, hwndNotebook, WRP_PAGE_MENU ) );
 }
 
 /* The program associated with file `name` by its name alone (ASSOCFILTER,

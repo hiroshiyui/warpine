@@ -52,6 +52,10 @@ interface WPFileSystem : WPObject
     // The disk object (a WPDisk, in the Drives folder) of the drive the
     // object is on; NULL when there is none. Not locked. The Reference
     // types it WPFileSystem *.
+    ULONG wpAddFileMenuPage(in HWND hwndNotebook);
+    // The Menu page (its page id; SETTINGS_PAGE_REMOVED when the class has
+    // none: a data file has one, listing the programs added to its Open as
+    // submenu, wpdataf.idl).
 
 #ifdef __SOMIDL__
     implementation {
@@ -59,7 +63,7 @@ interface WPFileSystem : WPObject
                       wpQueryFileSize, wpQueryEASize, wpQueryCreation, wpQueryLastAccess,
                       wpQueryLastWrite, wpQueryType, wpSetType, wpSetTitleAndRenameFile,
                       wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page,
-                      wpQueryDisk;
+                      wpQueryDisk, wpAddFileMenuPage;
         callstyle = oidl;
         filestem = wpfsys;
         functionprefix = wpfs_;
