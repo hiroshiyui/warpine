@@ -2154,6 +2154,17 @@ impl WindowManager {
         (caret.hwnd == self.focus_hwnd).then_some((caret.face, caret.fg, caret.bg))
     }
 
+    /// What the focused control takes, for the host's input method: a
+    /// password for an `ES_UNREADABLE` entry field, text otherwise (ADR-0197
+    /// addendum 2026-12-16).
+    pub fn text_input_kind(&self) -> crate::desktop::proto::TextKind {
+        use crate::desktop::proto::TextKind;
+        match self.windows.get(&self.focus_hwnd) {
+            Some(w) if super::pm_controls::unreadable(w) => TextKind::Password,
+            _ => TextKind::Text,
+        }
+    }
+
     pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
         let caret = self.text_caret?;
         if caret.hwnd != self.focus_hwnd || !self.windows.contains_key(&caret.hwnd) {

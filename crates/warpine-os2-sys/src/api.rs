@@ -11882,6 +11882,7 @@ pub const ES_RIGHT: ULONG = 0x2;
 pub const ES_READONLY: ULONG = 0x20;
 pub const ES_LEFT: ULONG = 0x0;
 pub const ES_AUTOSCROLL: ULONG = 0x4;
+pub const ES_UNREADABLE: ULONG = 0x80;
 pub const ES_MARGIN: ULONG = 0x8;
 pub const EM_QUERYCHANGED: ULONG = 0x140;
 pub const EM_QUERYSEL: ULONG = 0x141;

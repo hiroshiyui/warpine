@@ -388,6 +388,10 @@ pub const ES_READONLY: u32 = 0x0000_0020;
 /// margin round the text.
 pub const ES_AUTOSCROLL: u32 = 0x0000_0004;
 pub const ES_MARGIN: u32 = 0x0000_0008;
+/// Entry field style: an asterisk is shown for each character (a password;
+/// *PM Reference*, `WC_ENTRYFIELD`), and the host's input method is told
+/// so (ADR-0197 addendum 2026-12-16).
+pub const ES_UNREADABLE: u32 = 0x0000_0080;
 /// MLE style: the text can be selected and copied but not changed.
 pub const MLS_READONLY: u32 = 0x0000_0010;
 /// MLE style: lines wider than the control wrap at word boundaries.

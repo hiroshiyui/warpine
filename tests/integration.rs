@@ -9665,6 +9665,38 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
     assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 69, "20000 quit\n");
 }
 
+/// pm_password_test (ADR-0197 addendum 2026-12-16): the host's input
+/// method is told what the focused control takes as the focus moves (each
+/// dump's `.input` record: a plain entry field's text, an ES_UNREADABLE
+/// field's password, a list box's text again), the password field shows
+/// an asterisk per character (`tests/golden/pm_password_test.sig`), its
+/// EM_COPY leaves the clipboard alone, and a list box still gets its keys.
+#[test]
+fn gui_pm_password_test_tells_the_input_method_what_the_focus_takes() {
+    let sample = "samples/pm_password_test/pm_password_test.exe";
+    if !kvm_available() || !sample_exists(sample) {
+        eprintln!("skipping gui_pm_password_test: KVM or {sample} not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = |i: usize| dir.path().join(format!("desktop{i}.ppm"));
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!(
+        "2000 click 140 336\n2300 text x\n2600 dump {}\n2900 click 140 376\n3200 text abc\n3500 dump {}\n\
+         3800 click 140 500\n4000 key down\n4200 key down\n4500 dump {}\n4800 quit\n",
+        dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
+    let out = run_gui_script(sample, &script, true);
+    assert!(out.contains("pm_password_test: done 4/4") && !out.contains("FAIL"), "{out}");
+    let kinds: Vec<String> = (0..3).map(|i| {
+        let mut record = dump(i).into_os_string();
+        record.push(".input");
+        std::fs::read_to_string(&record).unwrap_or_else(|e| panic!("no record beside dump {i}: {e}")).trim().to_string()
+    }).collect();
+    assert_eq!(kinds, ["text", "password", "text"], "{out}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(dump(1)).unwrap());
+    assert_matches_golden("pm_password_test", w, h, &rgb, true);
+}
+
 /// pm_xclip_test: the clipboard between programs (ADR-0108 addendum
 /// 2026-12-15). A parent and a child, each with an entry field: one puts
 /// text on the clipboard (WinSetClipbrdData(CF_TEXT), a control's EM_COPY)

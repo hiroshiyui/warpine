@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Password fields** (ADR-0197 addendum, round seven P1; desktop protocol 29): an `ES_UNREADABLE` entry field shows an asterisk for each character and copies none, and the host's input method is told a password field has the focus (`PasswordHidden`), through the desktop server too, following the active program (`samples/pm_password_test`).
 - **`we_pm_controls` checks a cross-thread send's `MRESULT` past 32 bits** (round seven W2): the second thread's window procedure returns a pointer above 4 GB, which comes back whole (20 checks). The whole result came with the v0.0.38 release review, untested until now; ADR-0188 and `doc/TODOs.md` no longer call it a gap.
 - **The session's shared-memory, queue and tree tables are fuzzed** (ADR-0112 addendum, round seven K2): their codecs move into `session_records.rs`, so the `session_records` fuzz target round-trips them with the queue requests, thread records and semaphore slots it covered.
 

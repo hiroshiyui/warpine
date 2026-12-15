@@ -379,12 +379,28 @@ fn align_offset(win: &super::pm_types::OS2Window, face: FontSpec, view_w: i32) -
     if align == 0 || win.class_name != CLASS_ENTRYFIELD {
         return 0;
     }
-    let room = view_w - CARET_W - font::text_width(&win.text, face);
+    let shown: String = shown_chars(win, &win.text.chars().collect::<Vec<_>>()).iter().collect();
+    let room = view_w - CARET_W - font::text_width(&shown, face);
     if room <= 0 {
         return 0;
     }
     if align & ES_RIGHT != 0 { room } else { room / 2 }
 }
+
+/// What entry field `win` shows of its characters `chars`: an asterisk for
+/// each with `ES_UNREADABLE` (a password), so they are drawn, scrolled and
+/// hit by the pointer as asterisks; the characters themselves otherwise.
+fn shown_chars(win: &super::pm_types::OS2Window, chars: &[char]) -> Vec<char> {
+    if unreadable(win) { vec![UNREADABLE_CHAR; chars.len()] } else { chars.to_vec() }
+}
+
+/// An `ES_UNREADABLE` entry field (a password).
+pub(super) fn unreadable(win: &super::pm_types::OS2Window) -> bool {
+    win.class_name == CLASS_ENTRYFIELD && win.style & ES_UNREADABLE != 0
+}
+
+/// What an `ES_UNREADABLE` field shows for each character.
+const UNREADABLE_CHAR: char = '*';
 
 /// Inset of a notebook button's picture from its edges.
 const BUTTON_IMAGE_INSET: i32 = 4;
@@ -407,7 +423,7 @@ fn edit_pos_at(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec
         let x = local_x - CONTROL_TEXT_INSET + win.mle.h_offset;
         return buf.pos_in_line(line, pm_edit::caret_from_x(chars, x, &edit_measure(win, true, face)));
     }
-    let chars = &buf.chars()[lines[0].clone()];
+    let chars = &shown_chars(win, &buf.chars()[lines[0].clone()]);
     let first = win.edit_scroll.min(chars.len());
     let shift = align_offset(win, face, win.cx - 2 * CONTROL_TEXT_INSET);
     let col = first + pm_edit::caret_from_x(&chars[first..], local_x - CONTROL_TEXT_INSET - shift, &measure_in(face));
@@ -674,21 +690,22 @@ impl Loader {
     pub(super) fn paint_entry_field(&self, p: &Painter, hwnd: u32,
                                     (x, y, cx, cy): (i32, i32, i32, i32)) {
         let view_w = cx - 2 * CONTROL_TEXT_INSET;
-        let (buf, first, focused, caret_on, hilite, shift) = {
+        let (buf, shown, first, focused, caret_on, hilite, shift) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let focused = wm.focus_hwnd == hwnd;
             // CBM_HILITE shows a combination box's field highlighted.
             let hilite = wm.combo_of(hwnd).and_then(|c| wm.get_window(c)?.combo).is_some_and(|c| c.hilite);
             let Some(win) = wm.get_window_mut(hwnd) else { return };
             let buf = edit_buffer(win, false, p.font());
+            let shown = shown_chars(win, buf.chars());
             let first = pm_edit::scroll_to_caret(
-                buf.chars(), buf.caret(), win.edit_scroll, view_w - CARET_W, &measure_in(p.font()));
+                &shown, buf.caret(), win.edit_scroll, view_w - CARET_W, &measure_in(p.font()));
             store_selection(win, &buf);
             win.edit_scroll = first;
             let shift = align_offset(win, p.font(), view_w);
             let caret_on = focused && !win.caret_off;
             let caret_on = caret_on && !wm.in_tracked_frame(hwnd);
-            (buf, first, focused, caret_on, hilite, shift)
+            (buf, shown, first, focused, caret_on, hilite, shift)
         };
         // The selection shows while the field has the focus.
         let selected = if hilite {
@@ -697,7 +714,7 @@ impl Loader {
         super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
-                                     view_w, &buf.chars()[first..], selected,
+                                     view_w, &shown[first..], selected,
                                      focused.then(|| buf.caret() - first), caret_on, (y + 1, y + cy - 1),
                                      (0, CONTROL_LINE_H));
         self.note_text_caret(p, hwnd, (x, line_y, cx, CONTROL_LINE_H), caret_x);
@@ -1261,7 +1278,9 @@ impl Loader {
             // A read-only control only copies.
             let cmd = if is_read_only(win) && cmd != ClipboardCmd::Copy { return false } else { cmd };
             let mut buf = edit_buffer(win, multiline, face);
-            let copied = matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy)
+            // A password's characters do not leave it (Warpine's choice):
+            // Cut deletes them, Copy does nothing.
+            let copied = (!unreadable(win) && matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy))
                 .then(|| buf.selected_text()).filter(|t| !t.is_empty());
             let before = super::pm_mle::Snapshot::of(win);
             let mut changed = match cmd {
@@ -3148,6 +3167,34 @@ bbbb");
         let texts: Vec<String> = fx.drawn_texts(mle).into_iter()
             .filter(|(_, _, _, c)| *c == CONTROL_SELECT_TEXT_COLOR).map(|t| t.2).collect();
         assert_eq!(texts, ["ne", "tw"]);
+    }
+
+    /// ADR-0197 addendum 2026-12-16: an `ES_UNREADABLE` field draws an
+    /// asterisk per character, keeps its characters, puts none of them on
+    /// the clipboard (Cut deletes them), and tells the input method it
+    /// takes a password while it has the focus.
+    #[test]
+    fn an_unreadable_field_shows_asterisks_and_keeps_its_characters() {
+        use crate::desktop::proto::TextKind;
+        let fx = fixture();
+        let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "secret");
+        let plain = fx.add(CLASS_ENTRYFIELD, ID_ENTRY + 1, (ENTRY_RECT.0, ENTRY_RECT.1 + 40, ENTRY_RECT.2, ENTRY_RECT.3), "open");
+        fx.with(entry, |w| w.style |= ES_UNREADABLE);
+        let kind = || fx.loader.shared.window_mgr.lock_or_recover().text_input_kind();
+        fx.loader.set_focus_window(plain);
+        assert_eq!(kind(), TextKind::Text);
+        fx.loader.set_focus_window(entry);
+        assert_eq!(kind(), TextKind::Password, "the focus on the password");
+        let texts: Vec<String> = fx.drawn_texts(entry).into_iter().map(|t| t.2).collect();
+        assert!(texts.iter().any(|t| t == "******") && !texts.iter().any(|t| t.contains("secret")), "{texts:?}");
+        assert_eq!(fx.text(entry), "secret", "the characters are kept");
+        let clip = || fx.loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
+        fx.loader.shared.window_mgr.lock_or_recover().clipboard_text = "before".into();
+        assert_eq!(fx.send(entry, EM_SETSEL, 6 << 16, 0), 1);
+        fx.send(entry, EM_COPY, 0, 0);
+        assert_eq!(clip(), "before", "Copy leaves the clipboard");
+        fx.send(entry, EM_CUT, 0, 0);
+        assert_eq!((clip().as_str(), fx.text(entry).as_str()), ("before", ""), "Cut deletes, copying nothing");
     }
 
     #[test]

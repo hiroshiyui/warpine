@@ -1439,6 +1439,9 @@ pub struct SdlRenderer {
     /// The host text-input area last given to SDL (`SDL_SetTextInputArea`):
     /// screen rectangle and caret offset.
     ime_area: Option<((i32, i32, i32, i32), i32)>,
+    /// What the host's input method was last told the focused control
+    /// takes (ADR-0197 addendum 2026-12-16).
+    ime_kind: crate::desktop::proto::TextKind,
 }
 
 /// Where an [`SdlRenderer`] shows the desktop.
@@ -2198,6 +2201,7 @@ impl SdlRenderer {
             cursor_hidden_for: None,
             swallow_release: false,
             ime_area: None,
+            ime_kind: Default::default(),
         };
         if !renderer.scripted {
             renderer.caret_next = Some(now + CARET_BLINK);
@@ -3477,7 +3481,8 @@ impl PmRenderer for SdlRenderer {
                     if let (Some(at), Some(img)) = (pointer, l.pointer.current_image()) {
                         super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
                     }
-                    if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h) {
+                    if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h)
+                        .and_then(|()| gui_script::write_input_record(&path, self.ime_kind)) {
                         eprintln!("warpine: cannot write {}: {e}", path.display());
                     }
                 }
@@ -3547,8 +3552,21 @@ impl PmRenderer for SdlRenderer {
         // (SV_MENUROLLDOWNDELAY) is up.
         shared.window_mgr.lock_or_recover().post_due_menu_hover(Instant::now());
 
-        // Host input method: its window goes where the focused text
-        // control's caret is.
+        // Host input method: told what the focused control takes, a
+        // password or text (through the server, which follows the active
+        // program's), and its window goes where the control's caret is.
+        let kind = shared.window_mgr.lock_or_recover().text_input_kind();
+        if kind != self.ime_kind {
+            self.ime_kind = kind;
+            match &self.host {
+                Host::Local(l) => {
+                    if let Err(e) = l.video.text_input().start_with_options(l.desktop.window(), text_input_options(kind)) {
+                        log::warn!("[GUI] cannot tell the input method: {e}");
+                    }
+                }
+                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::TextKind(kind), None); }
+            }
+        }
         let area = shared.window_mgr.lock_or_recover().text_input_area(self.desktop_size().1 as i32);
         if area.is_some() && area != self.ime_area {
             self.ime_area = area;
@@ -4379,6 +4397,19 @@ fn script_mods_to_sdl(mods: gui_script::Mods) -> KeyMod {
 /// The SDL event a real mouse or keyboard produces for one scripted input, so
 /// that scripted sessions exercise the same `handle_sdl_event` paths as a
 /// user. `None` for `Dump`, which is a request to the renderer rather than
+/// The host's input method's options for a control taking `kind` (ADR-0197
+/// addendum 2026-12-16): SDL's password type hides what is typed and keeps
+/// no history.
+pub(crate) fn text_input_options(kind: crate::desktop::proto::TextKind) -> sdl3::keyboard::TextInputOptions {
+    use crate::desktop::proto::TextKind;
+    use sdl3::keyboard::TextInputType;
+    let input_type = match kind {
+        TextKind::Text => TextInputType::Text,
+        TextKind::Password => TextInputType::PasswordHidden,
+    };
+    sdl3::keyboard::TextInputOptions { input_type: Some(input_type), ..Default::default() }
+}
+
 /// input, and for a key SDL has no code for.
 pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> {
     use gui_script::{Button, Input};

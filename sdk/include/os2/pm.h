@@ -640,6 +640,7 @@ typedef struct _MB2INFO {
 #define ES_READONLY       0x0020
 #define ES_LEFT           0x0000
 #define ES_AUTOSCROLL     0x0004
+#define ES_UNREADABLE     0x0080
 #define ES_MARGIN         0x0008
 #define EM_QUERYCHANGED   0x0140
 #define EM_QUERYSEL       0x0141

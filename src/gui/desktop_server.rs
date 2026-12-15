@@ -207,6 +207,8 @@ struct Client {
     pixmaps: HashMap<u32, SharedPixmap>,
     /// Did not read an input event within `INPUT_STALL`.
     unresponsive: bool,
+    /// What its focused control takes (`ClientMsg::TextKind`).
+    text_kind: crate::desktop::proto::TextKind,
     /// Messages the client's queue had no room for yet, oldest first.
     outbox: RefCell<Outbox>,
 }
@@ -221,7 +223,8 @@ struct Outbox {
 
 impl Client {
     fn new(conn: Arc<Conn>, namespace: Option<Namespace>, confined: bool) -> Client {
-        Client { conn, namespace, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default() }
+        Client { conn, namespace, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
+                 text_kind: Default::default() }
     }
 
     /// Send `m` without waiting (ADR-0156): what the client's queue has no
@@ -330,6 +333,9 @@ struct Server {
     services: Services,
     /// The active frame last announced to the clients.
     announced_active: u32,
+    /// What the host's input method was last told the focused control
+    /// takes: the active client's (ADR-0197 addendum 2026-12-16).
+    text_kind: crate::desktop::proto::TextKind,
     /// The work area last told the clients (ADR-0192).
     work_area: Option<((i32, i32, u32, u32), u32)>,
     queue: VecDeque<Input>,
@@ -463,7 +469,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0, work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0, text_kind: Default::default(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
@@ -702,8 +708,19 @@ impl Server {
         if let (Some(at), Some(img)) = (pointer, self.pointer.current_image()) {
             super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
         }
-        if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h) {
+        if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h)
+            .and_then(|()| gui_script::write_input_record(&path, self.text_kind)) {
             eprintln!("warpine: cannot write {}: {e}", path.display());
+        }
+    }
+
+    /// Tell the host's input method what the focused control takes, when
+    /// it changed.
+    fn set_text_kind(&mut self, kind: crate::desktop::proto::TextKind) {
+        if kind == self.text_kind { return; }
+        self.text_kind = kind;
+        if let Err(e) = self.video.text_input().start_with_options(self.comp.window(), super::sdl_renderer::text_input_options(kind)) {
+            warn!("[desktop] cannot tell the input method: {e}");
         }
     }
 
@@ -822,6 +839,11 @@ impl Server {
             // A confined client sets it only while it is active.
             ClientMsg::Clipboard(_) if self.is_confined(slot) && !self.is_active(slot) => {}
             ClientMsg::Clipboard(text) => self.take_clipboard(slot, text),
+            // The active client's focused control is the one typed into.
+            ClientMsg::TextKind(kind) => {
+                if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
+                if self.is_active(slot) { self.set_text_kind(kind); }
+            }
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
             ClientMsg::SysColors { options, pairs } => {
@@ -1009,6 +1031,9 @@ impl Server {
                 && let Some(c) = self.clients.get(&slot).filter(|c| c.confined) {
                 c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
             }
+            // The input method follows the newly active client's control.
+            let kind = self.model.active().and_then(|(s, _)| self.clients.get(&s)).map_or_else(Default::default, |c| c.text_kind);
+            self.set_text_kind(kind);
         }
     }
 

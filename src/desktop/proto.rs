@@ -23,8 +23,42 @@
 /// `Input::Wheel`'s horizontal notches, round six; 27 `SystemModal`,
 /// `MB_SYSTEMMODAL` across programs, round six; 28 `ClipboardSet` /
 /// `ClipboardGet`, the clipboard between programs taken and read by API
-/// calls that wait for the server, ADR-0108 addendum 2026-12-15).
-pub const PROTOCOL_VERSION: u32 = 28;
+/// calls that wait for the server, ADR-0108 addendum 2026-12-15; 29
+/// `TextKind`, what the focused control takes, for the host's input
+/// method, ADR-0197 addendum 2026-12-16).
+pub const PROTOCOL_VERSION: u32 = 29;
+/// What a focused control takes, as the host's input method is told
+/// (ADR-0197 addendum 2026-12-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TextKind {
+    /// Text (an entry field, an MLE, a list box's or VIO window's keys).
+    #[default]
+    Text = 0,
+    /// A password (`ES_UNREADABLE`): an input method shows nothing of it
+    /// and keeps no history.
+    Password = 1,
+}
+
+impl TextKind {
+    /// The kind sent as `byte`; `None` for a byte that names none.
+    pub fn from_wire(byte: u8) -> Option<TextKind> {
+        match byte {
+            0 => Some(TextKind::Text),
+            1 => Some(TextKind::Password),
+            _ => None,
+        }
+    }
+
+    /// Its name in a scripted session's record (`<dump>.input`).
+    pub fn name(self) -> &'static str {
+        match self {
+            TextKind::Text => "text",
+            TextKind::Password => "password",
+        }
+    }
+}
+
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -441,6 +475,11 @@ pub enum ClientMsg {
     /// session's input goes to this program only. Refused for a package's
     /// process.
     SystemModal { frame: u32 },
+    /// What the client's focused control takes, for the host's input
+    /// method: a password (`ES_UNREADABLE`) or text (ADR-0197 addendum
+    /// 2026-12-16). Sent when it changes; the server follows the active
+    /// client's.
+    TextKind(TextKind),
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -911,6 +950,7 @@ mod tag {
     pub const SYS_COLORS: u16 = 14;
     pub const CONFINE: u16 = 15;
     pub const SYSTEM_MODAL: u16 = 16;
+    pub const TEXT_KIND: u16 = 17;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1048,6 +1088,7 @@ impl ClientMsg {
             }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
+            ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
         }
         finish(w)
     }
@@ -1107,6 +1148,7 @@ impl ClientMsg {
             }
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
+            tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1276,6 +1318,8 @@ mod tests {
             ClientMsg::Confine,
             ClientMsg::SystemModal { frame: 0x10_2000 },
             ClientMsg::SystemModal { frame: 0 },
+            ClientMsg::TextKind(TextKind::Password),
+            ClientMsg::TextKind(TextKind::Text),
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },
