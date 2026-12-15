@@ -5,8 +5,9 @@
 // out at a guest address given.
 //
 // `hostent` (TCP/IP 4.0's `netdb.h`, 32-bit pointers):
-//   +0x00 h_name, +0x04 h_aliases, +0x08 h_addrtype (AF_INET),
-//   +0x0C h_length (4), +0x10 h_addr_list,
+//   +0x00 h_name, +0x04 h_aliases, +0x08 h_addrtype (AF_INET, or
+//   AF_INET6 = 24 for `gethostbyname2`'s), +0x0C h_length (4 or 16),
+//   +0x10 h_addr_list,
 // then the alias pointers (NULL-ended), the address pointers (NULL-ended),
 // the addresses, and the strings.
 //
@@ -24,6 +25,8 @@ pub const MAX_HOSTENT_ADDRS: usize = 16;
 pub const MAX_HOSTENT_ALIASES: usize = 8;
 /// The guest's `AF_INET`.
 const AF_INET: u32 = 2;
+/// The guest's `AF_INET6` (Open Watcom's headers, ADR-0181).
+pub const AF_INET6: u32 = 24;
 
 /// A `hostent` for `name`, its `aliases` and IPv4 `addrs`, laid out at
 /// guest address `base` in at most `size` bytes: the addresses first
@@ -31,10 +34,24 @@ const AF_INET: u32 = 2;
 /// aliases that still fit (at most `MAX_HOSTENT_ALIASES`). None when
 /// `size` holds not even one address and an empty name.
 pub fn hostent_image(base: u32, name: &str, aliases: &[String], addrs: &[[u8; 4]], size: usize) -> Option<Vec<u8>> {
-    let addrs = &addrs[..addrs.len().min(MAX_HOSTENT_ADDRS)];
+    let addrs: Vec<&[u8]> = addrs.iter().map(|a| a.as_slice()).collect();
+    hostent_image_of(base, name, aliases, AF_INET, &addrs, size)
+}
+
+/// `hostent_image` for IPv6 addresses (`gethostbyname2(AF_INET6)`):
+/// `h_addrtype` `AF_INET6`, `h_length` 16.
+pub fn hostent_image6(base: u32, name: &str, aliases: &[String], addrs: &[[u8; 16]], size: usize) -> Option<Vec<u8>> {
+    let addrs: Vec<&[u8]> = addrs.iter().map(|a| a.as_slice()).collect();
+    hostent_image_of(base, name, aliases, AF_INET6, &addrs, size)
+}
+
+/// A hostent of `family`'s addresses, each as long as the first.
+fn hostent_image_of(base: u32, name: &str, aliases: &[String], family: u32, addrs: &[&[u8]], size: usize) -> Option<Vec<u8>> {
+    let addr_len = if family == AF_INET6 { 16 } else { 4 };
+    let addrs: Vec<&[u8]> = addrs.iter().copied().filter(|a| a.len() == addr_len).take(MAX_HOSTENT_ADDRS).collect();
     // The fixed part: the record, the address pointers and addresses, the
     // alias list's NULL.
-    let fixed = HOSTENT_LEN + (addrs.len() + 1) * 4 + addrs.len() * 4 + 4;
+    let fixed = HOSTENT_LEN + (addrs.len() + 1) * 4 + addrs.len() * addr_len + 4;
     let room = size.checked_sub(fixed + 1)?;
     let name = &name.as_bytes()[..name.len().min(room)];
     let mut left = room - name.len();
@@ -49,13 +66,13 @@ pub fn hostent_image(base: u32, name: &str, aliases: &[String], addrs: &[[u8; 4]
     let alias_list = HOSTENT_LEN;
     let addr_list = alias_list + (kept.len() + 1) * 4;
     let addr_bytes = addr_list + (addrs.len() + 1) * 4;
-    let mut strings = addr_bytes + addrs.len() * 4;
+    let mut strings = addr_bytes + addrs.len() * addr_len;
     let mut img = Vec::with_capacity(size);
     let word = |img: &mut Vec<u8>, v: u32| img.extend_from_slice(&v.to_le_bytes());
     word(&mut img, at(strings)); // h_name: the first string
     word(&mut img, at(alias_list));
-    word(&mut img, AF_INET);
-    word(&mut img, 4);
+    word(&mut img, family);
+    word(&mut img, addr_len as u32);
     word(&mut img, at(addr_list));
     let mut alias_at = strings + name.len() + 1;
     for a in &kept {
@@ -63,9 +80,9 @@ pub fn hostent_image(base: u32, name: &str, aliases: &[String], addrs: &[[u8; 4]
         alias_at += a.len() + 1;
     }
     word(&mut img, 0);
-    for i in 0..addrs.len() { word(&mut img, at(addr_bytes + i * 4)); }
+    for i in 0..addrs.len() { word(&mut img, at(addr_bytes + i * addr_len)); }
     word(&mut img, 0);
-    for a in addrs { img.extend_from_slice(a); }
+    for a in &addrs { img.extend_from_slice(a); }
     for s in std::iter::once(name).chain(kept.iter().copied()) {
         img.extend_from_slice(s);
         img.push(0);
@@ -192,6 +209,20 @@ mod tests {
 
     /// The addresses come first; the name is cut and aliases left out to
     /// fit; at most MAX_HOSTENT_ADDRS addresses.
+    /// gethostbyname2(AF_INET6)'s hostent: family 24, 16-byte addresses.
+    #[test]
+    fn an_ipv6_hostent_has_16_byte_addresses() {
+        let base = 0x4000;
+        let one = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let img = hostent_image6(base, "localhost", &[], &[one], 0x400).unwrap();
+        assert_eq!((word(&img, 8), word(&img, 12)), (AF_INET6, 16));
+        let list = (word(&img, 16) - base) as usize;
+        let first = (word(&img, list) - base) as usize;
+        assert_eq!(&img[first..first + 16], &one);
+        assert_eq!(word(&img, list + 4), 0, "one address");
+        assert_eq!(string(&img, base, word(&img, 0)), "localhost");
+    }
+
     #[test]
     fn a_hostent_keeps_to_its_size() {
         let addrs = vec![[1, 2, 3, 4]; 40];

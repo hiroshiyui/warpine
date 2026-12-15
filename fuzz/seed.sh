@@ -132,7 +132,8 @@ printf '42 1234 3 7\n' > corpus/session_records/thread
 { head -c 28 /dev/zero; printf 'Title'; head -c 63 /dev/zero; } > corpus/pm_structs/swcntrl
 # resolver: a DNS answer with a compression pointer (kind 0), hosts,
 # networks and resolv.conf lines (1-3), a name (4), services lines (5),
-# protocols lines (6), a RESOLV2 file (7) and socket addresses (8).
+# protocols lines (6), a RESOLV2 file (7), socket addresses (8) and BIND
+# 4.9's network numbers and NSAP addresses (9).
 printf '\x00\x12\x34\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00\x03www\x07example\x03com\x00\x00\x01\x00\x01\xc0\x0c\x00\x01\x00\x01\x00\x00\x0e\x10\x00\x04\x5d\xb8\xd8\x22' > corpus/resolver/answer
 printf '\x01127.0.0.1 localhost lh # c\n::1 ip6-localhost\n10.0.0.2\tbox\n' > corpus/resolver/hosts
 printf '\x06ip 0 IP\r\nicmp 1 ICMP\r\nxns-idp 22\n' > corpus/resolver/protocols
@@ -143,6 +144,8 @@ printf '\x03nameserver 192.0.2.53\nsearch example.com lan\ndomain example.org\n'
 printf '\x08\x10\x10\x02\x00\x50\x7f\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00' > corpus/resolver/sockaddr_in44
 printf '\x08\x1c\x18\x00\x00\x35\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00' > corpus/resolver/sockaddr_in6
 printf '\x04www.example.com.' > corpus/resolver/name
+printf '\x0910.1.2/23' > corpus/resolver/inet_net
+printf '\x090x47.0005.80ff' > corpus/resolver/nsap
 printf '\x08OBJECTIDTITLE=Lunch^;today;TEXT=soup;OBJECTID=<WP_C>;NODELETE=YES' > corpus/wps_setup/create
 printf '\x1c\x00\x00\x00\x00\x00\x00\x00\x00\x04\x03\x00MINE\x00abc\x00\x00\x00\x00\x00\x00\x00' > corpus/fea2_list/one
 # An INF book compiled by Open Watcom's wipfc from Warpine's own source.

@@ -992,8 +992,17 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 
 - **`select` (32)** takes the headers' count-and-array `fd_set` (SO32DLL's `select`); as IBM's TCP/IP 4.21 reference describes it ([`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html): an array, `nfds` unused); bitwiseworks libc names 32 `bsdselect` and passes a bit mask, which is not served.
 - **TCPIP32's own:** `set_errno` (35; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
+- **Step 3** (ADR-0182 addendum 2026-12-16):
+  - `socketpair` (254): two connected `AF_UNIX` sockets of stream or datagram type, an unnamed host pair that reaches no host path; `AF_INET` / `AF_INET6` are `SOCEOPNOTSUPP` (no pairs, as on BSD), other families `SOCEAFNOSUPPORT`.
+  - `accept_and_recv` (256): `accept` on the listening socket, the new socket into `*sock_accex` (which must hold -1: no socket reuse, `SOCEOPNOTSUPP`), the peer's and the local address, then the first block of data; the bytes received.
+  - `send_file` (257): `sf_parms`' header, `file_bytes` of the file (an OS/2 handle) from `file_offset` (-1: to its end), then its trailer; `bytes_sent`, `file_size` and the lengths and offsets left brought up to date as each part goes, so a call a signal stopped (1) may be made again; 0 when all went, -1 for an error (`SOCEINVAL` past the file's end); `MSG_CLOSE` (0x800) closes the socket after and sets it to -1. The file's position is kept.
+  - `os2_ioctl` (200): `SIOSTATAT`, the host interfaces' IPv4 addresses (`statatreq`: address, interface index, netmask, broadcast, packed) after a 2-byte count, as many as fit; other commands `SOCEINVAL`.
+  - `sock_strerror` (255) and `hstrerror` (209): a socket error's text (4.4BSD's wording) and a resolver error's (BIND 4.9's), in buffers the next call overwrites; `herror` (208) writes `s: ` and the last resolver error's text on standard error, as `psock_errno` does the last socket error's.
+  - `gethostbyname2` (245): `gethostbyname` for `AF_INET`, a hostent of 16-byte addresses from the host's resolver for `AF_INET6` (24), NULL with `NETDB_INTERNAL` for any other family.
+  - BIND 4.9's `inet_neta` (247), `inet_net_ntop` / `inet_net_pton` (248 / 249, `AF_INET` only, widths from `/bits` or the address class) and `inet_nsap_addr` / `inet_nsap_ntoa` (252 / 253).
+
 - **Also:** `htonl` / `ntohl` / `htons` / `ntohs` (203–206), `inet_pton` / `inet_ntop` (250 / 251).
-- **Not served** (no public description, or not yet): `soabort`, `cleanupsockets`, `getinetversion`, `mktime`, `gettimeofday`, `dn_find`, the data exports `h_errno` / `_res`, `rexec`, SOCKS's `R*` calls, `os2_ioctl`, `sysctl`, `herror` / `hstrerror`, `gethostbyname2`, BIND 4.9's internals, `socketpair`, `sock_strerror`, `accept_and_recv`, `send_file`, 300–302. They resolve to the unknown-import trap.
+- **Not served** (no public description, or not yet): `soabort`, `cleanupsockets`, `getinetversion`, `mktime`, `gettimeofday`, `dn_find`, the data exports `h_errno` / `_res`, `rexec`, SOCKS's `R*` calls, `conv_sockaddr_parms`, `sysctl`, BIND 4.9's internals (211–244), 300–302. They resolve to the unknown-import trap.
 
 ### WE programs' calls (ADR-0180)
 

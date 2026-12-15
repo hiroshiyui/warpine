@@ -17,10 +17,14 @@
 // ADR-0181) before it runs.
 
 use super::constants::{SO32DLL_BASE, TCP32DLL_BASE, TCPIP32_BASE, STUB_AREA_SIZE};
+use super::inet_names::{self, NetError};
 use super::mutex_ext::MutexExt;
-use super::tcpip::{read_fd_list, OS2_FD_SET_BYTES, SOCBASEERR};
+use super::tcpip::{read_fd_list, OS2_FD_SET_BYTES, SOCBASEERR, SOCK_ERROR, SOCE_AFNOSUPPORT, SOCE_BADF,
+                   SOCE_FAULT, SOCE_INVAL, SOCE_MFILE, SOCE_MSGSIZE, SOCE_NOTSOCK, SOCE_OPNOTSUPP,
+                   SOCE_PROTONOSUPPORT, SOCE_SOCKTNOSUPPORT};
 use super::Loader;
 use log::debug;
+use std::os::fd::{FromRawFd, OwnedFd};
 
 /// Which entry serves a TCPIP32 ordinal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +58,8 @@ use Serve::{Own, So, Tcp};
 /// out (ADR-0182): `soabort` 19, `cleanupsockets` 29, `getinetversion` 31,
 /// `mktime` 33, `winsockcleanupsockets` 38, `gettimeofday` 102, `dn_find`
 /// 134, the data exports `h_errno` 142 and `_res` 143, `rexec` 145, SOCKS's
-/// 156–161, `os2_ioctl` 200, `conv_sockaddr_parms` 202, `sysctl` 207, and
-/// BIND 4.9's internals 208–257 but those below.
+/// 156–161, `conv_sockaddr_parms` 202, `sysctl` 207, BIND 4.9's internals
+/// 211–244, and the kernel's 300–302.
 pub const CALLS: &[Call] = &[
     c(1, "accept", "tcpip32_accept", So(1)),
     c(2, "bind", "tcpip32_bind", So(2)),
@@ -133,15 +137,196 @@ pub const CALLS: &[Call] = &[
     c(152, "__res_search", "tcpip32_res_search", Tcp(52)),
     c(153, "__res_query", "tcpip32_res_query", Tcp(53)),
     c(154, "__res_querydomain", "tcpip32_res_querydomain", Tcp(54)),
+    c(200, "os2_ioctl", "tcpip32_os2_ioctl", Own),
     c(201, "__TCPFDIsSet", "tcpip32_TCPFDIsSet", Own),
     c(203, "htonl", "tcpip32_htonl", Tcp(100)),
     c(204, "ntohl", "tcpip32_ntohl", Tcp(102)),
     c(205, "htons", "tcpip32_htons", Tcp(101)),
     c(206, "ntohs", "tcpip32_ntohs", Tcp(103)),
+    c(208, "herror", "tcpip32_herror", Own),
+    c(209, "hstrerror", "tcpip32_hstrerror", Own),
+    c(245, "gethostbyname2", "tcpip32_gethostbyname2", Own),
     c(246, "inet_aton", "tcpip32_inet_aton", Own),
+    c(247, "inet_neta", "tcpip32_inet_neta", Own),
+    c(248, "inet_net_ntop", "tcpip32_inet_net_ntop", Own),
+    c(249, "inet_net_pton", "tcpip32_inet_net_pton", Own),
     c(250, "inet_pton", "tcpip32_inet_pton", Tcp(108)),
     c(251, "inet_ntop", "tcpip32_inet_ntop", Tcp(109)),
+    c(252, "inet_nsap_addr", "tcpip32_inet_nsap_addr", Own),
+    c(253, "inet_nsap_ntoa", "tcpip32_inet_nsap_ntoa", Own),
+    c(254, "socketpair", "tcpip32_socketpair", Own),
+    c(255, "sock_strerror", "tcpip32_sock_strerror", Own),
+    c(256, "accept_and_recv", "tcpip32_accept_and_recv", Own),
+    c(257, "send_file", "tcpip32_send_file", Own),
 ];
+
+// ── Step 3's calls (ADR-0182): their texts and records ───────────────────────
+
+/// The guest's `AF_UNIX` (`AF_LOCAL`), `AF_INET` and `AF_INET6`.
+const AF_UNIX: u32 = 1;
+const AF_INET: u32 = 2;
+const AF_INET6: u32 = super::netdb_records::AF_INET6;
+
+/// `NETDB_INTERNAL` (<netdb.h>: -1), the `h_errno` of a family
+/// `gethostbyname2` does not know.
+const NETDB_INTERNAL: u32 = u32::MAX;
+
+/// BIND's `errno`s the conversions set, as the socket error they become:
+/// `ENOENT` keeps its number (2), as the low ones do (`errno_to_soce`).
+const SOCE_NOENT: i32 = 2;
+
+/// `send_file`'s `flags`: Open Watcom's `MSG_CLOSE` (sys/socket.h), the
+/// value IBM's example passes (`SF_CLOSE`, closing the socket after the
+/// data went).
+const MSG_CLOSE: u32 = 0x800;
+
+/// `struct sf_parms` (sys/socket.h): `header_data`, `header_length`,
+/// `file_handle`, `file_size`, `file_offset`, `file_bytes`,
+/// `trailer_data`, `trailer_length`, `bytes_sent`, each 4 bytes.
+const SF_PARMS_LEN: usize = 36;
+const SF_HEADER_DATA: usize = 0;
+const SF_HEADER_LENGTH: usize = 4;
+const SF_FILE_HANDLE: usize = 8;
+const SF_FILE_SIZE: usize = 12;
+const SF_FILE_OFFSET: usize = 16;
+const SF_FILE_BYTES: usize = 20;
+const SF_TRAILER_DATA: usize = 24;
+const SF_TRAILER_LENGTH: usize = 28;
+const SF_BYTES_SENT: usize = 32;
+/// `file_bytes` of -1: the file from `file_offset` to its end (AIX's
+/// `send_file`, whose interface IBM's is; unverified for OS/2).
+const SF_TO_END: u32 = u32::MAX;
+/// How much of a header, a file or a trailer `send_file` reads at once.
+const SEND_FILE_CHUNK: usize = 64 * 1024;
+/// `send_file`'s results: done, and stopped by a signal part way.
+const SEND_FILE_DONE: u32 = 0;
+const SEND_FILE_INTERRUPTED: u32 = 1;
+
+/// `os2_ioctl`'s `SIOSTATAT` (sys/ioctlos2.h: `_IOR('n', 49, …)`), matched
+/// by its group and number, as `ioctl`'s commands are.
+const SIOSTAT_GROUP: u32 = b'n' as u32;
+const SIOSTATAT_NUMBER: u32 = 49;
+/// `struct statatreq` (net/if.h, packed): `addr`, `interface` (a short),
+/// `mask`, `broadcast`; the buffer starts with a 2-byte count.
+const STATATREQ_LEN: usize = 14;
+const STATAT_COUNT_LEN: usize = 2;
+
+/// The longest text `sock_strerror` and `hstrerror` give, with its NUL.
+const ERROR_TEXT_BUF: u32 = 64;
+/// `inet_nsap_ntoa`'s text at its longest: `0x`, two digits a byte, a dot
+/// every second byte, the NUL.
+const NSAP_TEXT_BUF: u32 = (2 + inet_names::MAX_NSAP * 2 + inet_names::MAX_NSAP / 2 + 1) as u32;
+
+/// The text of socket error `code` (`SOCBASEERR` plus BSD's number, or
+/// BSD's own): 4.4BSD's `sys_errlist` wording for the numbers OS/2's
+/// <nerrno.h> defines (FreeBSD's lib/libc/gen/errlst.c, BSD licence),
+/// "Unknown error: N" for the others.
+pub fn socket_error_text(code: u32) -> String {
+    let bsd = if code >= SOCBASEERR { code - SOCBASEERR } else { code };
+    let text = match bsd {
+        0 => "No error",
+        1 => "Operation not permitted",
+        2 => "No such file or directory",
+        3 => "No such process",
+        4 => "Interrupted system call",
+        5 => "Input/output error",
+        6 => "Device not configured",
+        7 => "Argument list too long",
+        8 => "Exec format error",
+        9 => "Bad file descriptor",
+        10 => "No child processes",
+        12 => "Cannot allocate memory",
+        13 => "Permission denied",
+        14 => "Bad address",
+        16 => "Device busy",
+        17 => "File exists",
+        19 => "Operation not supported by device",
+        20 => "Not a directory",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        23 => "Too many open files in system",
+        24 => "Too many open files",
+        25 => "Inappropriate ioctl for device",
+        27 => "File too large",
+        28 => "No space left on device",
+        29 => "Illegal seek",
+        30 => "Read-only file system",
+        32 => "Broken pipe",
+        34 => "Result too large",
+        35 => "Resource temporarily unavailable",
+        36 => "Operation now in progress",
+        37 => "Operation already in progress",
+        38 => "Socket operation on non-socket",
+        39 => "Destination address required",
+        40 => "Message too long",
+        41 => "Protocol wrong type for socket",
+        42 => "Protocol not available",
+        43 => "Protocol not supported",
+        44 => "Socket type not supported",
+        45 => "Operation not supported",
+        46 => "Protocol family not supported",
+        47 => "Address family not supported by protocol family",
+        48 => "Address already in use",
+        49 => "Can't assign requested address",
+        50 => "Network is down",
+        51 => "Network is unreachable",
+        52 => "Network dropped connection on reset",
+        53 => "Software caused connection abort",
+        54 => "Connection reset by peer",
+        55 => "No buffer space available",
+        56 => "Socket is already connected",
+        57 => "Socket is not connected",
+        58 => "Can't send after socket shutdown",
+        59 => "Too many references: can't splice",
+        60 => "Operation timed out",
+        61 => "Connection refused",
+        62 => "Too many levels of symbolic links",
+        63 => "File name too long",
+        64 => "Host is down",
+        65 => "No route to host",
+        66 => "Directory not empty",
+        n => return format!("Unknown error: {n}"),
+    };
+    text.to_string()
+}
+
+/// `hstrerror`'s text of resolver error `code` (BIND 4.9's `h_errlist`).
+pub fn resolver_error_text(code: u32) -> &'static str {
+    match code as i32 {
+        n if n < 0 => "Resolver internal error",
+        0 => "Resolver Error 0 (no error)",
+        1 => "Unknown host",
+        2 => "Host name lookup failure",
+        3 => "Unknown server error",
+        4 => "No address associated with name",
+        _ => "Unknown resolver error",
+    }
+}
+
+/// The socket error a BIND conversion's failure sets.
+fn net_error_code(e: NetError) -> i32 {
+    match e {
+        NetError::NotANumber => SOCE_NOENT,
+        NetError::TooLong => SOCE_MSGSIZE,
+        NetError::BadWidth => SOCE_INVAL,
+    }
+}
+
+/// `statatreq` records of `ifaces` (address, interface index, netmask,
+/// broadcast) after their count, as many as `room` bytes hold.
+pub fn statat_image(ifaces: &[(super::netif::Interface, u16)], room: usize) -> Option<Vec<u8>> {
+    let fit = room.checked_sub(STATAT_COUNT_LEN)? / STATATREQ_LEN;
+    let kept = &ifaces[..ifaces.len().min(fit).min(usize::from(u16::MAX))];
+    let mut img = Vec::with_capacity(STATAT_COUNT_LEN + kept.len() * STATATREQ_LEN);
+    img.extend_from_slice(&(kept.len() as u16).to_le_bytes());
+    for (iface, index) in kept {
+        img.extend_from_slice(&iface.addr);
+        img.extend_from_slice(&index.to_le_bytes());
+        img.extend_from_slice(&iface.netmask);
+        img.extend_from_slice(&iface.broadcast.unwrap_or([0; 4]));
+    }
+    Some(img)
+}
 
 /// The export of a TCPIP32 ordinal (relative to its base).
 pub fn call(ordinal: u32) -> Option<&'static Call> {
@@ -172,6 +357,12 @@ pub fn ordinal_by_name(name: &str) -> Option<u32> {
     CALLS.iter().find(|c| c.name.eq_ignore_ascii_case(name) || c.def_name == name).map(|c| c.ordinal)
 }
 
+/// A `send_file` under way: its structure's address, the bytes sent.
+struct SendFile {
+    parms: u32,
+    sent: u32,
+}
+
 impl Loader {
     /// Before a TCPIP32 call: its addresses are BSD 4.4's.
     pub(crate) fn tcpip32_enter(&self) {
@@ -190,6 +381,358 @@ impl Loader {
             Ok(0) | Err(_) => sockets.clear_errno(),
             Ok(n) => sockets.set_errno(n),
         }
+        0
+    }
+
+    /// A text in the process's buffer `slot` (at most `size` bytes with
+    /// its NUL, cut to fit), returned as its address; 0 without memory.
+    fn tcpip32_text(&self, slot: fn(&mut super::tcpip::SocketManager) -> &mut Option<u32>, size: u32, text: &str) -> u32 {
+        let Some(buf) = self.net_buffer(slot, size) else { return 0 };
+        let mut bytes = text.as_bytes()[..text.len().min(size as usize - 1)].to_vec();
+        bytes.push(0);
+        if self.guest_write_bytes(buf, &bytes).is_none() { return 0; }
+        buf
+    }
+
+    /// Record socket error `e` and return -1.
+    fn tcpip32_fail(&self, e: i32) -> u32 {
+        self.shared.socket_mgr.lock_or_recover().set_errno(e);
+        SOCK_ERROR
+    }
+
+    /// sock_strerror (TCPIP32 255): the text of socket error `code`, in
+    /// a buffer of the process's the next call overwrites.
+    pub fn tcpip32_sock_strerror(&self, code: u32) -> u32 {
+        self.tcpip32_text(|s| &mut s.strerror_addr, ERROR_TEXT_BUF, &socket_error_text(code))
+    }
+
+    /// hstrerror (TCPIP32 209): the text of resolver error `code`.
+    pub fn tcpip32_hstrerror(&self, code: u32) -> u32 {
+        self.tcpip32_text(|s| &mut s.hstrerror_addr, ERROR_TEXT_BUF, resolver_error_text(code))
+    }
+
+    /// herror (TCPIP32 208): `s: ` (when `s` is not NULL or empty) and the
+    /// last resolver error's text on standard error.
+    pub fn tcpip32_herror(&self, s: u32) -> u32 {
+        let prefix = if s == 0 { String::new() } else { self.read_guest_string(s) };
+        let code = self.shared.socket_mgr.lock_or_recover().h_errno;
+        self.write_error_line(&prefix, resolver_error_text(code));
+        0
+    }
+
+    /// gethostbyname2 (TCPIP32 245): `gethostbyname` for `AF_INET`; for
+    /// `AF_INET6` (24) a hostent of the name's IPv6 addresses from the
+    /// host's resolver (`%ETC%\HOSTS` holds IPv4 ones only); any other
+    /// family NULL, with `SOCEAFNOSUPPORT` and `NETDB_INTERNAL`.
+    pub fn tcpip32_gethostbyname2(&self, name_ptr: u32, af: u32) -> u32 {
+        match af {
+            AF_INET => self.so_gethostbyname(name_ptr),
+            AF_INET6 => self.gethostbyname6(name_ptr),
+            _ => {
+                let mut sockets = self.shared.socket_mgr.lock_or_recover();
+                sockets.set_errno(SOCE_AFNOSUPPORT);
+                sockets.h_errno = NETDB_INTERNAL;
+                0
+            }
+        }
+    }
+
+    fn gethostbyname6(&self, name_ptr: u32) -> u32 {
+        let hostname = self.read_guest_string(name_ptr);
+        debug!("gethostbyname2(\"{hostname}\", AF_INET6)");
+        let name = hostname.clone();
+        let stop = || self.interrupted() || self.shutting_down();
+        let found = super::resolver::interruptible(move || super::tcpip::host_lookup(&name, libc::AF_INET6, true).ok(), &stop).flatten();
+        let addrs: Vec<[u8; 16]> = found.as_ref().map(|(_, a)| a.iter().filter_map(|ip| match ip {
+            std::net::IpAddr::V6(v6) => Some(v6.octets()),
+            std::net::IpAddr::V4(_) => None,
+        }).collect()).unwrap_or_default();
+        if addrs.is_empty() {
+            let mut sockets = self.shared.socket_mgr.lock_or_recover();
+            sockets.set_errno(super::tcpip::SOCE_HOSTUNREACH);
+            sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+            return 0;
+        }
+        let official = found.and_then(|(c, _)| c).filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
+        let aliases: Vec<String> = if official.eq_ignore_ascii_case(&hostname) { Vec::new() } else { vec![hostname] };
+        self.write_hostent6(&official, &aliases, &addrs)
+    }
+
+    /// inet_neta (TCPIP32 247): host-order network number `src` as text
+    /// into `dst` (`size` bytes); `dst`, or NULL with `SOCEMSGSIZE`.
+    pub fn tcpip32_inet_neta(&self, src: u32, dst: u32, size: u32) -> u32 {
+        match inet_names::net_neta(src, size as usize) {
+            Ok(text) => self.tcpip32_put_text(dst, &text),
+            Err(e) => { self.tcpip32_fail(net_error_code(e)); 0 }
+        }
+    }
+
+    /// `text` and its NUL at `dst`; `dst`, or NULL with `SOCEFAULT`.
+    fn tcpip32_put_text(&self, dst: u32, text: &str) -> u32 {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        if dst == 0 || self.guest_write_bytes(dst, &bytes).is_none() {
+            self.tcpip32_fail(SOCE_FAULT);
+            return 0;
+        }
+        dst
+    }
+
+    /// inet_net_ntop (TCPIP32 248): the `bits`-bit network at `src` as
+    /// text into `dst`; `AF_INET` only (BIND 4.9's), else NULL with
+    /// `SOCEAFNOSUPPORT`.
+    pub fn tcpip32_inet_net_ntop(&self, af: u32, src: u32, bits: u32, dst: u32, size: u32) -> u32 {
+        if af != AF_INET { self.tcpip32_fail(SOCE_AFNOSUPPORT); return 0; }
+        let Some(bytes) = self.guest_read_buffer(src, 4) else { self.tcpip32_fail(SOCE_FAULT); return 0 };
+        let four: [u8; 4] = bytes[..4].try_into().unwrap_or([0; 4]);
+        match inet_names::net_ntop(&four, bits, size as usize) {
+            Ok(text) => self.tcpip32_put_text(dst, &text),
+            Err(e) => { self.tcpip32_fail(net_error_code(e)); 0 }
+        }
+    }
+
+    /// inet_net_pton (TCPIP32 249): the network number text at `src` into
+    /// `dst` (at most `size` octets); its width in bits, or -1 (`ENOENT`
+    /// as 2, `SOCEMSGSIZE`, `SOCEAFNOSUPPORT`).
+    pub fn tcpip32_inet_net_pton(&self, af: u32, src: u32, dst: u32, size: u32) -> u32 {
+        if af != AF_INET { return self.tcpip32_fail(SOCE_AFNOSUPPORT); }
+        let text = self.read_guest_string(src);
+        match inet_names::net_pton(text.as_bytes(), size.min(4) as usize) {
+            Ok((octets, bits)) => {
+                if self.guest_write_bytes(dst, &octets).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
+                bits
+            }
+            Err(e) => self.tcpip32_fail(net_error_code(e)),
+        }
+    }
+
+    /// inet_nsap_addr (TCPIP32 252): the NSAP address text at `ascii`
+    /// into `binary` (at most `maxlen` bytes); how many, 0 for bad text.
+    pub fn tcpip32_inet_nsap_addr(&self, ascii: u32, binary: u32, maxlen: u32) -> u32 {
+        let text = self.read_guest_string(ascii);
+        let max = usize::try_from(maxlen as i32).unwrap_or(0).min(inet_names::MAX_NSAP);
+        let bytes = inet_names::nsap_addr(text.as_bytes(), max);
+        if bytes.is_empty() || self.guest_write_bytes(binary, &bytes).is_none() { return 0; }
+        bytes.len() as u32
+    }
+
+    /// inet_nsap_ntoa (TCPIP32 253): `binlen` bytes at `binary` as NSAP
+    /// text into `ascii`, or a buffer of the process's when it is NULL.
+    pub fn tcpip32_inet_nsap_ntoa(&self, binlen: u32, binary: u32, ascii: u32) -> u32 {
+        let len = usize::try_from(binlen as i32).unwrap_or(0).min(inet_names::MAX_NSAP);
+        let Some(bytes) = self.guest_read_buffer(binary, len) else { return 0 };
+        let text = inet_names::nsap_ntoa(&bytes);
+        if ascii == 0 {
+            return self.tcpip32_text(|s| &mut s.nsap_text_addr, NSAP_TEXT_BUF, &text);
+        }
+        self.tcpip32_put_text(ascii, &text)
+    }
+
+    /// socketpair (TCPIP32 254): two connected local sockets in `sv[0]`,
+    /// `sv[1]`; `AF_UNIX` only, of stream or datagram type, an unnamed
+    /// host pair that reaches no host path (ADR-0182 point 6). Internet
+    /// families are `SOCEOPNOTSUPP` (no pairs, as on BSD), others
+    /// `SOCEAFNOSUPPORT`.
+    pub fn tcpip32_socketpair(&self, domain: u32, sock_type: u32, protocol: u32, sv: u32) -> u32 {
+        debug!("socketpair({domain}, {sock_type}, {protocol}, 0x{sv:X})");
+        if !self.guest_output_ok(sv, 8) { return self.tcpip32_fail(SOCE_FAULT); }
+        match domain {
+            AF_UNIX => {}
+            AF_INET | AF_INET6 => return self.tcpip32_fail(SOCE_OPNOTSUPP),
+            _ => return self.tcpip32_fail(SOCE_AFNOSUPPORT),
+        }
+        if !matches!(sock_type, 1 | 2) { return self.tcpip32_fail(SOCE_SOCKTNOSUPPORT); }
+        if protocol != 0 { return self.tcpip32_fail(SOCE_PROTONOSUPPORT); }
+        let mut fds = [0i32; 2];
+        // SAFETY: `fds` is a live array of two descriptors the kernel fills.
+        if unsafe { libc::socketpair(libc::AF_UNIX, sock_type as i32 | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) } != 0 {
+            let e = super::tcpip::errno_to_soce(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL));
+            return self.tcpip32_fail(e);
+        }
+        let mut sockets = self.shared.socket_mgr.lock_or_recover();
+        let Some(first) = sockets.alloc(fds[0]) else {
+            // SAFETY: the pair's second end, ours alone; `alloc` closed the first.
+            drop(unsafe { OwnedFd::from_raw_fd(fds[1]) });
+            sockets.set_errno(SOCE_MFILE);
+            return SOCK_ERROR;
+        };
+        let Some(second) = sockets.alloc(fds[1]) else {
+            if let Some(fd) = sockets.remove(first) { let _ = super::tcpip::close_socket(fd); }
+            sockets.set_errno(SOCE_MFILE);
+            return SOCK_ERROR;
+        };
+        sockets.clear_errno();
+        drop(sockets);
+        let mut out = first.to_le_bytes().to_vec();
+        out.extend_from_slice(&second.to_le_bytes());
+        if self.guest_write_bytes(sv, &out).is_none() {
+            for h in [first, second] { self.so_close(h); }
+            return self.tcpip32_fail(SOCE_FAULT);
+        }
+        0
+    }
+
+    /// accept_and_recv (TCPIP32 256): `accept` on listening socket `s`,
+    /// the new socket into `*sock_accex` (which must hold -1: no socket
+    /// reuse, `SOCEOPNOTSUPP` otherwise), the peer into `cli_addr`, the
+    /// local address into `local`, then the first block of data into
+    /// `outbuff` (`alloc` bytes); the bytes received, or -1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tcpip32_accept_and_recv(&self, s: u32, sock_accex: u32, cli_addr: u32, cli_len: u32,
+                                   local: u32, local_len: u32, outbuff: u32, alloc: u32) -> u32 {
+        debug!("accept_and_recv(s={s}, alloc={alloc})");
+        // Its outputs, checked before it takes a connection (ADR-0193 rule 6).
+        let Some(wanted) = self.guest_read::<u32>(sock_accex) else { return self.tcpip32_fail(SOCE_FAULT) };
+        if !self.guest_output_ok(sock_accex, 4) || (alloc > 0 && !self.guest_output_ok(outbuff, alloc as usize)) {
+            return self.tcpip32_fail(SOCE_FAULT);
+        }
+        if wanted != SOCK_ERROR { return self.tcpip32_fail(SOCE_OPNOTSUPP); }
+        let new = self.so_accept(s, cli_addr, cli_len);
+        if new == SOCK_ERROR { return SOCK_ERROR; }
+        if self.guest_write::<u32>(sock_accex, new).is_none() {
+            self.so_close(new);
+            return self.tcpip32_fail(SOCE_FAULT);
+        }
+        if local != 0 && local_len != 0 && self.so_getsockname(new, local, local_len) == SOCK_ERROR {
+            return SOCK_ERROR;
+        }
+        self.so_recv(new, outbuff, alloc, 0)
+    }
+
+    /// send_file (TCPIP32 257): `sf_parms`' header, then `file_bytes` of
+    /// its file from `file_offset` (-1: to its end), then its trailer, on
+    /// the connected socket `*socket_ptr`, the structure brought up to date
+    /// as each part goes (`bytes_sent`, the lengths and offsets left), so
+    /// a call a signal stopped (1) may be made again; with `MSG_CLOSE` the
+    /// socket is closed after and `*socket_ptr` set to -1. 0 when all
+    /// went, -1 for an error (`SOCEINVAL` past the file's end); the file's
+    /// position is kept.
+    pub fn tcpip32_send_file(&self, socket_ptr: u32, parms: u32, flags: u32) -> u32 {
+        let Some(s) = self.guest_read::<u32>(socket_ptr) else { return self.tcpip32_fail(SOCE_FAULT) };
+        let Some(raw) = self.guest_read_buffer(parms, SF_PARMS_LEN) else { return self.tcpip32_fail(SOCE_FAULT) };
+        if !self.guest_output_ok(parms, SF_PARMS_LEN) || !self.guest_output_ok(socket_ptr, 4) {
+            return self.tcpip32_fail(SOCE_FAULT);
+        }
+        let field = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+        debug!("send_file(s={s}, file={}, flags=0x{flags:X})", field(SF_FILE_HANDLE));
+        if self.socket_fd(s).is_none() { return SOCK_ERROR; }
+        let target = match self.shared.drive_mgr.lock_or_recover().io_target(field(SF_FILE_HANDLE)) {
+            Ok(t) => t,
+            Err(_) => return self.tcpip32_fail(SOCE_BADF),
+        };
+        use super::vfs::SeekMode;
+        let (Ok(kept), Ok(size)) = (target.seek(0, SeekMode::Current), target.seek(0, SeekMode::End)) else {
+            return self.tcpip32_fail(SOCE_BADF);
+        };
+        let offset = u64::from(field(SF_FILE_OFFSET));
+        let bytes = match field(SF_FILE_BYTES) {
+            SF_TO_END => size.checked_sub(offset),
+            n if offset.checked_add(u64::from(n)).is_some_and(|end| end <= size) => Some(u64::from(n)),
+            _ => None,
+        };
+        let Some(bytes) = bytes else {
+            let _ = target.seek(kept as i64, SeekMode::Begin);
+            return self.tcpip32_fail(SOCE_INVAL);
+        };
+        let mut state = SendFile { parms, sent: 0 };
+        self.sf_put(parms + SF_FILE_SIZE as u32, size as u32);
+        self.sf_put(parms + SF_FILE_BYTES as u32, bytes as u32);
+        let outcome = self.sf_send_memory(&mut state, s, field(SF_HEADER_DATA), field(SF_HEADER_LENGTH), SF_HEADER_DATA)
+            .and_then(|()| self.sf_send_file(&mut state, s, &target, offset, bytes))
+            .and_then(|()| self.sf_send_memory(&mut state, s, field(SF_TRAILER_DATA), field(SF_TRAILER_LENGTH), SF_TRAILER_DATA));
+        let _ = target.seek(kept as i64, SeekMode::Begin);
+        match outcome {
+            Ok(()) => {
+                if flags & MSG_CLOSE != 0 {
+                    self.so_close(s);
+                    self.sf_put(socket_ptr, SOCK_ERROR);
+                }
+                self.shared.socket_mgr.lock_or_recover().clear_errno();
+                SEND_FILE_DONE
+            }
+            Err(rc) => rc,
+        }
+    }
+
+    /// A 4-byte field of `send_file`'s structure.
+    fn sf_put(&self, at: u32, value: u32) { let _ = self.guest_write::<u32>(at, value); }
+
+    /// Send `len` bytes at guest `data` (a header or trailer whose data
+    /// and length fields are at `field`), the fields and `bytes_sent`
+    /// brought up to date; `Err` holds the call's result.
+    fn sf_send_memory(&self, state: &mut SendFile, s: u32, data: u32, len: u32, field: usize) -> Result<(), u32> {
+        let mut done = 0u32;
+        while done < len {
+            let n = ((len - done) as usize).min(SEND_FILE_CHUNK);
+            let at = data.checked_add(done).ok_or_else(|| self.tcpip32_fail(SOCE_FAULT))?;
+            let Some(chunk) = self.guest_read_buffer(at, n) else { return Err(self.tcpip32_fail(SOCE_FAULT)) };
+            let sent = self.sf_send(state, s, &chunk)?;
+            done += sent;
+            self.sf_put(state.parms + field as u32, data.wrapping_add(done));
+            self.sf_put(state.parms + field as u32 + 4, len - done);
+            if (sent as usize) < chunk.len() { return Err(SEND_FILE_INTERRUPTED); }
+        }
+        Ok(())
+    }
+
+    /// Send `bytes` of `target` from `offset`, `file_offset` and
+    /// `file_bytes` brought up to date.
+    fn sf_send_file(&self, state: &mut SendFile, s: u32, target: &super::vfs::IoTarget, offset: u64, bytes: u64) -> Result<(), u32> {
+        use super::vfs::SeekMode;
+        let mut done = 0u64;
+        let mut chunk = vec![0u8; SEND_FILE_CHUNK];
+        while done < bytes {
+            let want = ((bytes - done) as usize).min(SEND_FILE_CHUNK);
+            let at = offset + done;
+            if target.seek(at as i64, SeekMode::Begin).is_err() { return Err(self.tcpip32_fail(SOCE_BADF)); }
+            let got = match target.read(&mut chunk[..want]) {
+                Ok(0) => return Err(self.tcpip32_fail(SOCE_INVAL)),
+                Ok(n) => n,
+                Err(_) => return Err(self.tcpip32_fail(SOCE_BADF)),
+            };
+            let sent = self.sf_send(state, s, &chunk[..got])?;
+            done += u64::from(sent);
+            self.sf_put(state.parms + SF_FILE_OFFSET as u32, (offset + done) as u32);
+            self.sf_put(state.parms + SF_FILE_BYTES as u32, (bytes - done) as u32);
+            if (sent as usize) < got { return Err(SEND_FILE_INTERRUPTED); }
+        }
+        Ok(())
+    }
+
+    /// One send of `data` as `send` makes it, counted in `bytes_sent`.
+    fn sf_send(&self, state: &mut SendFile, s: u32, data: &[u8]) -> Result<u32, u32> {
+        let sent = self.socket_send_bytes(s, data);
+        if sent == SOCK_ERROR {
+            return Err(if state.sent > 0 && self.so_sock_errno() == SOCBASEERR + super::tcpip::SOCE_INTR as u32 {
+                SEND_FILE_INTERRUPTED
+            } else {
+                SOCK_ERROR
+            });
+        }
+        state.sent = state.sent.wrapping_add(sent);
+        self.sf_put(state.parms + SF_BYTES_SENT as u32, state.sent);
+        Ok(sent)
+    }
+
+    /// os2_ioctl (TCPIP32 200): `SIOSTATAT`, every IPv4 address of the
+    /// host's interfaces (`statatreq`: address, interface index, netmask,
+    /// broadcast) after their count, as many as `lendata` bytes hold;
+    /// another command is `SOCEINVAL`, a socket that is none
+    /// `SOCENOTSOCK`, a buffer the program cannot write `SOCEFAULT`.
+    pub fn tcpip32_os2_ioctl(&self, s: u32, cmd: u32, data: u32, lendata: u32) -> u32 {
+        debug!("os2_ioctl(s={s}, cmd=0x{cmd:X}, len={lendata})");
+        if self.shared.socket_mgr.lock_or_recover().lookup(s).is_none() { return self.tcpip32_fail(SOCE_NOTSOCK); }
+        if ((cmd >> 8) & 0xFF, cmd & 0xFF) != (SIOSTAT_GROUP, SIOSTATAT_NUMBER) { return self.tcpip32_fail(SOCE_INVAL); }
+        let room = (lendata as usize).min(super::netif::MAX_INTERFACES * STATATREQ_LEN + STATAT_COUNT_LEN);
+        if !self.guest_output_ok(data, room) { return self.tcpip32_fail(SOCE_FAULT); }
+        let indexes = super::netif::host_interface_indexes();
+        let ifaces: Vec<_> = super::netif::host_interfaces().into_iter().map(|i| {
+            let index = indexes.iter().find(|(n, _)| *n == i.name).map_or(0, |&(_, x)| u16::try_from(x).unwrap_or(0));
+            (i, index)
+        }).collect();
+        let Some(img) = statat_image(&ifaces, room) else { return self.tcpip32_fail(SOCE_FAULT) };
+        if self.guest_write_bytes(data, &img).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
+        self.shared.socket_mgr.lock_or_recover().clear_errno();
         0
     }
 
@@ -296,6 +839,105 @@ mod tests {
         assert_eq!(l.tcpip32_fd_isset(6, 0x9000), 0);
         l.guest_write::<u16>(0x9000, 65).unwrap();
         assert_eq!(l.tcpip32_fd_isset(5, 0x9000), 0, "a count above FD_SETSIZE");
+    }
+
+    #[test]
+    fn error_texts_are_bsds_and_binds() {
+        assert_eq!(socket_error_text(SOCBASEERR + 35), "Resource temporarily unavailable");
+        assert_eq!(socket_error_text(61), "Connection refused", "a BSD number too");
+        assert_eq!(socket_error_text(999), "Unknown error: 999");
+        assert_eq!(resolver_error_text(1), "Unknown host");
+        assert_eq!(resolver_error_text(u32::MAX), "Resolver internal error");
+        assert_eq!(resolver_error_text(9), "Unknown resolver error");
+        let l = Loader::new_mock();
+        let p = l.tcpip32_sock_strerror(SOCBASEERR + 61);
+        assert_eq!(l.read_guest_string(p), "Connection refused");
+        let h = l.tcpip32_hstrerror(2);
+        assert_eq!(l.read_guest_string(h), "Host name lookup failure");
+        assert_ne!(p, h, "each has its own buffer");
+        assert_eq!(l.read_guest_string(l.tcpip32_sock_strerror(0)), "No error");
+        assert_eq!(l.read_guest_string(p), "No error", "the next call overwrites it");
+    }
+
+    #[test]
+    fn bind_conversions_through_guest_memory() {
+        let l = Loader::new_mock();
+        assert_eq!(l.tcpip32_inet_neta(0x0A01, 0x9000, 32), 0x9000);
+        assert_eq!(l.read_guest_string(0x9000), "10.1");
+        assert_eq!(l.tcpip32_inet_neta(0xC0A8_0101, 0x9000, 4), 0);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_MSGSIZE as u32);
+        l.guest_write_bytes(0x9100, b"10.1.2/23\0").unwrap();
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET, 0x9100, 0x9200, 4), 23);
+        assert_eq!(l.guest_read_bytes(0x9200, 3), Some(vec![10, 1, 2]));
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET, 0x9200, 23, 0x9300, 32), 0x9300);
+        assert_eq!(l.read_guest_string(0x9300), "10.1.2/23");
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, 0x9100, 0x9200, 16), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32, "BIND 4.9 knew IPv4 only");
+        l.guest_write_bytes(0x9100, b"10.x\0").unwrap();
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET, 0x9100, 0x9200, 4), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + 2, "ENOENT");
+        l.guest_write_bytes(0x9100, b"0x47.0005\0").unwrap();
+        assert_eq!(l.tcpip32_inet_nsap_addr(0x9100, 0x9200, 16), 3);
+        assert_eq!(l.guest_read_bytes(0x9200, 3), Some(vec![0x47, 0x00, 0x05]));
+        let text = l.tcpip32_inet_nsap_ntoa(3, 0x9200, 0);
+        assert_ne!(text, 0, "a buffer of the process's");
+        assert_eq!(l.read_guest_string(text), "0x47.0005");
+        assert_eq!(l.tcpip32_inet_nsap_ntoa(3, 0x9200, 0x9400), 0x9400);
+        assert_eq!(l.read_guest_string(0x9400), "0x47.0005");
+    }
+
+    #[test]
+    fn socketpair_makes_two_connected_local_sockets() {
+        let l = Loader::new_mock();
+        assert_eq!(l.tcpip32_socketpair(AF_UNIX, 1, 0, 0x9000), 0);
+        let (a, b) = (l.guest_read::<u32>(0x9000).unwrap(), l.guest_read::<u32>(0x9004).unwrap());
+        assert_ne!(a, b);
+        l.guest_write_bytes(0x9100, b"pair").unwrap();
+        assert_eq!(l.so_send(a, 0x9100, 4, 0), 4);
+        assert_eq!(l.so_recv(b, 0x9200, 16, 0), 4);
+        assert_eq!(l.guest_read_bytes(0x9200, 4), Some(b"pair".to_vec()));
+        for h in [a, b] { assert_eq!(l.so_close(h), 0); }
+        assert_eq!(l.tcpip32_socketpair(AF_INET, 1, 0, 0x9000), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_OPNOTSUPP as u32, "no Internet pairs, as on BSD");
+        assert_eq!(l.tcpip32_socketpair(16, 1, 0, 0x9000), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32);
+        assert_eq!(l.tcpip32_socketpair(AF_UNIX, 3, 0, 0x9000), SOCK_ERROR, "no raw pairs");
+        assert_eq!(l.tcpip32_socketpair(AF_UNIX, 1, 0, 0), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_FAULT as u32);
+    }
+
+    #[test]
+    fn gethostbyname2_by_family() {
+        let l = Loader::new_mock();
+        l.guest_write_bytes(0x9000, b"::1\0").unwrap();
+        let h = l.tcpip32_gethostbyname2(0x9000, AF_INET6);
+        if h != 0 {
+            assert_eq!((l.guest_read::<u32>(h + 8), l.guest_read::<u32>(h + 12)), (Some(AF_INET6), Some(16)));
+            let first = l.guest_read::<u32>(l.guest_read::<u32>(h + 16).unwrap()).unwrap();
+            assert_eq!(l.guest_read_bytes(first, 16), Some(std::net::Ipv6Addr::LOCALHOST.octets().to_vec()));
+        } else {
+            eprintln!("skipped: the host resolves no IPv6 address");
+        }
+        assert_eq!(l.tcpip32_gethostbyname2(0x9000, 7), 0);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32);
+        assert_eq!(l.shared.socket_mgr.lock_or_recover().h_errno, NETDB_INTERNAL);
+    }
+
+    #[test]
+    fn statat_records_are_packed_after_their_count() {
+        let lo = super::super::netif::Interface { name: "lo".into(), flags: 0, addr: [127, 0, 0, 1],
+                                                  netmask: [255, 0, 0, 0], broadcast: None, mtu: None };
+        let img = statat_image(&[(lo.clone(), 1), (lo, 1)], 2 + STATATREQ_LEN).unwrap();
+        assert_eq!(img.len(), 2 + STATATREQ_LEN, "as many as fit");
+        assert_eq!(&img[..2], &1u16.to_le_bytes());
+        assert_eq!(&img[2..6], &[127, 0, 0, 1]);
+        assert_eq!(&img[6..8], &1u16.to_le_bytes());
+        assert_eq!(&img[8..12], &[255, 0, 0, 0]);
+        assert_eq!(&img[12..16], &[0; 4]);
+        assert_eq!(statat_image(&[], 1), None);
+        let l = Loader::new_mock();
+        assert_eq!(l.tcpip32_os2_ioctl(99, 0x4000_6E31, 0x9000, 64), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_NOTSOCK as u32);
     }
 
     #[test]

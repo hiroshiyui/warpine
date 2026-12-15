@@ -1,6 +1,6 @@
 # ADR-0182: TCPIP32.DLL, TCP/IP 4.21's socket module, served from SO32DLL / TCP32DLL's code
 
-- **Status:** Accepted (2026-12-10); steps 1 and 2 implemented (2026-12-10): the module, its table (81 ordinals), LIBCx's 13 imports (`ported_libcn_tools_load` without exemption), `samples/socket44_test` linked with `tcpip32.lib` (`select`, `FD_ISSET`, `inet_aton`); def names `tcpip32_<name>` (the def maps each name to one module); the layout becomes BSD 4.4 at each TCPIP32 call (`tcpip32_enter`). Left (`doc/TODOs.md`): step 3 (`gethostbyname2`, `herror` / `hstrerror`, `socketpair`, BIND 4.9's `inet_*` routines, `sock_strerror`, `accept_and_recv`, `send_file`, `os2_ioctl`)
+- **Status:** Accepted (2026-12-10); steps 1 and 2 implemented (2026-12-10): the module, its table (81 ordinals), LIBCx's 13 imports (`ported_libcn_tools_load` without exemption), `samples/socket44_test` linked with `tcpip32.lib` (`select`, `FD_ISSET`, `inet_aton`); def names `tcpip32_<name>` (the def maps each name to one module); the layout becomes BSD 4.4 at each TCPIP32 call (`tcpip32_enter`). step 3 implemented (2026-12-16, addendum below)
 - **Date:** 2026-12-10
 - **Amends:** ADR-0173 (TCP/IP's public ordinals), ADR-0181 (the sockaddr layouts), ADR-0175 (what LIBCx needs)
 - **Sources:**
@@ -67,3 +67,17 @@
 ## Addendum (2026-12-10): ordinal 32 settled by IBM's 4.21 reference
 
 The OS/2 Warp 4.5 Toolkit's *TCP/IP Programming Reference*, which documents TCP/IP 4.21, describes [`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html) on an `fd_set` "made up of an array of integers" with `fd_count` and `fd_array`, and `nfds` as unused, kept for BSD compatibility. This is the count-and-array layout of Open Watcom's headers, so point 4's choice for TCPIP32.32 is IBM's documented behaviour, not Warpine's guess. libc's name `bsdselect` for 32 (and its bit mask) remains unexplained; libc's bit-mask callers stay unserved by 32.
+
+## Addendum (2026-12-16): step 3
+
+Round seven K6 adds TCPIP32's own calls of step 3, thirteen entries, from IBM's *TCP/IP Programming Reference* (TCP/IP 4.21: [`accept_and_recv()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/180_L2_accept_and_recv.html), [`send_file()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/199_L2_send_file.html), [`os2_ioctl()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/189_L2_os2_ioctl.html)), Open Watcom's headers (their prototypes, `struct sf_parms`, `struct statatreq`, `MSG_CLOSE`, `SIOSTATAT`) and BIND's libbind, ISC-licensed, through FreeBSD's copies (ADR-0175):
+
+1. **`socketpair` (254)**, as point 6 decided: `AF_UNIX` only, an unnamed host pair; Internet families `SOCEOPNOTSUPP`.
+2. **`accept_and_recv` (256)** is `accept`, `getsockname` and a blocking `recv` in one call. Socket reuse (a `*sock_accex` other than -1) is refused: Warpine has none.
+3. **`send_file` (257)** reads the file through its handle's backend, without the drive manager's lock (ADR-0168), in 64 KB parts, and sends each as `send` does; the structure is brought up to date after each part, as the reference asks, so a call a signal stopped returns 1 and may be made again. `MSG_CLOSE` (0x800, the flag of IBM's example) closes the socket; `SF_REUSE` has no value in a public header and is not served.
+4. **`os2_ioctl` (200)** serves `SIOSTATAT` only, from the same host interface list as `SIOCGIFCONF`; the reference's other commands (ARP, routing, `ifmib` statistics, `sostats`) need records Warpine does not keep, and are `SOCEINVAL`.
+5. **Texts:** `sock_strerror` uses 4.4BSD's `sys_errlist` wording, `hstrerror` BIND 4.9's `h_errlist`, each in a buffer of the process's; `herror` and `psock_errno` (which only logged) write `s: text` on standard error.
+6. **BIND 4.9's conversions** (`inet_neta`, `inet_net_pton` / `ntop`, `inet_nsap_addr` / `ntoa`) are pure functions in `inet_names.rs`, fuzzed by the `resolver` target; IPv4 only, as BIND 4.9 was. Where they set `errno`, Warpine sets `sock_errno`.
+7. **`gethostbyname2` (245)** is `gethostbyname` for `AF_INET` and a hostent of 16-byte addresses for `AF_INET6` (24, `netdb_records::hostent_image6`).
+
+Consequences: TCPIP32 serves 16 entries of its own; `samples/socket44_test` checks each call; the choices without a public answer are in `doc/unverified.md`.

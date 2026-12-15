@@ -415,6 +415,12 @@ pub struct SocketManager {
     pub addrinfo_chains: std::collections::HashSet<u32>,
     /// `gai_strerror`'s guest buffer, allocated on first use.
     pub gai_text_addr: Option<u32>,
+    /// The guest buffers of `sock_strerror`'s, `hstrerror`'s and
+    /// `inet_nsap_ntoa`'s texts (TCPIP32, ADR-0182 step 3), allocated on
+    /// first use; the next call overwrites each.
+    pub strerror_addr: Option<u32>,
+    pub hstrerror_addr: Option<u32>,
+    pub nsap_text_addr: Option<u32>,
     /// Descriptors `so_cancel` was called for: the next wait on one (a
     /// blocked call, or `select` / `os2_select` holding it) ends with
     /// `SOCEINTR` and clears it.
@@ -448,6 +454,9 @@ impl SocketManager {
             layout: None,
             addrinfo_chains: std::collections::HashSet::new(),
             gai_text_addr: None,
+            strerror_addr: None,
+            hstrerror_addr: None,
+            nsap_text_addr: None,
             cancelled: std::collections::HashSet::new(),
             unlisted: std::collections::HashSet::new(),
         }
@@ -737,13 +746,27 @@ impl super::Loader {
     //
     //   void psock_errno(const char *msg)
     //
-    //   Print a socket error message to VIO (stub: log only).
+    //   "writes a short error message to the standard error device
+    //   describing the last error" (TCP/IP Programming Reference).
 
+    /// psock_errno: `msg: ` (when `msg` is not NULL or empty) and the last
+    /// socket error's text (`sock_strerror`'s) on standard error, as
+    /// `perror` does (its form Warpine's, unverified; it only logged).
     pub fn so_psock_errno(&self, msg_ptr: u32) -> u32 {
-        let msg = self.read_guest_string(msg_ptr);
+        let msg = if msg_ptr == 0 { String::new() } else { self.read_guest_string(msg_ptr) };
         let code = self.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed);
         debug!("psock_errno(\"{}\") errno={}", msg, code);
+        self.write_error_line(&msg, &super::tcpip32::socket_error_text(code as u32));
         SOCK_SUCCESS
+    }
+
+    /// `prefix: text` (or `text` alone) and a line end on the process's
+    /// standard error, encoded in its codepage: `psock_errno`'s and
+    /// `herror`'s output. A write that fails is dropped, as theirs.
+    pub(crate) fn write_error_line(&self, prefix: &str, text: &str) {
+        let line = if prefix.is_empty() { format!("{text}\r\n") } else { format!("{prefix}: {text}\r\n") };
+        let cp = self.shared.active_codepage.load(Ordering::Relaxed);
+        let _ = self.write_handle(super::constants::STDERR_HANDLE, &super::codepage::cp_encode(&line, cp));
     }
 
     // ── socket (ordinal 19) ───────────────────────────────────────────────────
@@ -2102,13 +2125,23 @@ impl super::Loader {
     /// every address up to 16, the name cut and aliases left out to fit)
     /// and return its guest address; 0 with `SOCENOBUFS` without memory.
     pub(crate) fn write_hostent(&self, name: &str, aliases: &[String], addrs: &[[u8; 4]]) -> u32 {
+        self.write_hostent_with(|base, size| super::netdb_records::hostent_image(base, name, aliases, addrs, size))
+    }
+
+    /// `write_hostent` of IPv6 addresses (`gethostbyname2(AF_INET6)`,
+    /// TCPIP32 245).
+    pub(crate) fn write_hostent6(&self, name: &str, aliases: &[String], addrs: &[[u8; 16]]) -> u32 {
+        self.write_hostent_with(|base, size| super::netdb_records::hostent_image6(base, name, aliases, addrs, size))
+    }
+
+    /// The hostent `image` lays out at the region's address in its size.
+    fn write_hostent_with(&self, image: impl FnOnce(u32, usize) -> Option<Vec<u8>>) -> u32 {
         let scratch = self.ensure_hostent_scratch();
         let base = scratch.wrapping_add(SCRATCH_HOSTENT);
-        let image = super::netdb_records::hostent_image(base, name, aliases, addrs, SCRATCH_HOSTENT_SIZE as usize);
-        match image {
+        match image(base, SCRATCH_HOSTENT_SIZE as usize) {
             Some(img) if scratch != 0 && self.guest_write_bytes(base, &img).is_some() => {
                 self.shared.socket_mgr.lock_or_recover().clear_errno();
-                debug!("  → hostent at 0x{:X}: {} address(es), {} alias(es)", base, addrs.len(), aliases.len());
+                debug!("  → hostent at 0x{:X}", base);
                 base
             }
             _ => {

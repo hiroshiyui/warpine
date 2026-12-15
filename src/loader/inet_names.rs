@@ -89,6 +89,154 @@ pub fn dotted(addr: u32) -> String {
     format!("{a}.{b}.{c}.{d}")
 }
 
+// ── BIND 4.9's network numbers and NSAP addresses ───────────────────────────
+//
+// TCPIP32's `inet_neta`, `inet_net_pton` / `inet_net_ntop` and
+// `inet_nsap_addr` / `inet_nsap_ntoa` (ADR-0182 step 3), as BIND's libbind
+// has them (ISC licence; FreeBSD's lib/libc/inet copies, doc/sources.md).
+// IPv4 only: BIND 4.9, TCP/IP 4.21's, knew no other family.
+
+/// Why a BIND conversion failed: what `errno` it sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetError {
+    /// `ENOENT`: the text is no network number.
+    NotANumber,
+    /// `EMSGSIZE`: the result does not fit the buffer.
+    TooLong,
+    /// `EINVAL`: a width above 32.
+    BadWidth,
+}
+
+/// `inet_neta`: a host-order network number as text, every octet but the
+/// zero ones (BIND's choice: `0x0A000001` gives "10.1"), "0.0.0.0" for 0;
+/// `TooLong` when it and its NUL need more than `size` bytes.
+pub fn net_neta(src: u32, size: usize) -> Result<String, NetError> {
+    let octets: Vec<String> = src.to_be_bytes().iter().filter(|&&b| b != 0).map(u8::to_string).collect();
+    let text = if octets.is_empty() { "0.0.0.0".to_string() } else { octets.join(".") };
+    if text.len() + 1 > size { return Err(NetError::TooLong); }
+    Ok(text)
+}
+
+/// `inet_net_pton` for IPv4: the octets of a network number written
+/// dotted (`192.168`, `10.1.2/23`) or in hexadecimal (`0xC0A8`), and its
+/// width in bits: the `/` one, else the class's (A 8, B 16, C 24, D 4,
+/// E 32) widened to the octets given; the octets padded with zeros to
+/// cover the width. `size` is the room for octets.
+pub fn net_pton(src: &[u8], size: usize) -> Result<(Vec<u8>, u32), NetError> {
+    let mut out: Vec<u8> = Vec::new();
+    let push = |out: &mut Vec<u8>, b: u8| {
+        if out.len() >= size { return Err(NetError::TooLong); }
+        out.push(b);
+        Ok(())
+    };
+    let mut rest: &[u8];
+    if let [b'0', b'x' | b'X', d, ..] = src && d.is_ascii_hexdigit() {
+        rest = &src[2..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        for pair in rest[..digits].chunks(2) {
+            let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = pair.get(1).map_or(0, |&d| (d as char).to_digit(16).unwrap_or(0) as u8);
+            push(&mut out, (hi << 4) | lo)?;
+        }
+        rest = &rest[digits..];
+    } else if src.first().is_some_and(u8::is_ascii_digit) {
+        rest = src;
+        loop {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits == 0 { return Err(NetError::NotANumber); }
+            let mut v: u32 = 0;
+            for &d in &rest[..digits] {
+                v = v * 10 + u32::from(d - b'0');
+                if v > 255 { return Err(NetError::NotANumber); }
+            }
+            push(&mut out, v as u8)?;
+            rest = &rest[digits..];
+            match rest.first() {
+                Some(b'.') => rest = &rest[1..],
+                _ => break,
+            }
+        }
+    } else {
+        return Err(NetError::NotANumber);
+    }
+    let mut bits = None;
+    if let [b'/', d, ..] = rest && d.is_ascii_digit() && !out.is_empty() {
+        let digits = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let mut v: u32 = 0;
+        for &d in &rest[1..=digits] {
+            v = v * 10 + u32::from(d - b'0');
+            if v > 32 { return Err(NetError::TooLong); }
+        }
+        bits = Some(v);
+        rest = &rest[1 + digits..];
+    }
+    if !rest.is_empty() || out.is_empty() { return Err(NetError::NotANumber); }
+    let given = out.len() as u32 * 8;
+    let bits = bits.unwrap_or_else(|| {
+        let class = match out[0] {
+            240.. => 32,
+            224.. => 4,
+            192.. => 24,
+            128.. => 16,
+            _ => 8,
+        };
+        class.max(given)
+    });
+    while bits > out.len() as u32 * 8 { push(&mut out, 0)?; }
+    Ok((out, bits))
+}
+
+/// `inet_net_ntop` for IPv4: the network of `bits` bits in `src` as
+/// text, the whole octets dotted, then the partial one masked, then
+/// `/bits` ("0/0" for none); `TooLong` past `size` bytes with its NUL.
+pub fn net_ntop(src: &[u8; 4], bits: u32, size: usize) -> Result<String, NetError> {
+    if bits > 32 { return Err(NetError::BadWidth); }
+    let whole = (bits / 8) as usize;
+    let mut parts: Vec<String> = src[..whole].iter().map(u8::to_string).collect();
+    let partial = bits % 8;
+    if partial > 0 {
+        let mask = (((1u32 << partial) - 1) << (8 - partial)) as u8;
+        parts.push((src[whole] & mask).to_string());
+    }
+    let net = if parts.is_empty() { "0".to_string() } else { parts.join(".") };
+    let text = format!("{net}/{bits}");
+    if text.len() + 1 > size { return Err(NetError::TooLong); }
+    Ok(text)
+}
+
+/// The most bytes `inet_nsap_ntoa` writes (BIND's limit).
+pub const MAX_NSAP: usize = 255;
+
+/// `inet_nsap_addr`: the bytes of an NSAP address written `0x` and hex
+/// pairs, `.`, `+` and `/` between them ignored, at most `maxlen`; empty
+/// (BIND's 0) for anything else, an odd digit too.
+pub fn nsap_addr(ascii: &[u8], maxlen: usize) -> Vec<u8> {
+    let Some(mut rest) = ascii.strip_prefix(b"0x").or_else(|| ascii.strip_prefix(b"0X")) else { return Vec::new() };
+    let mut out = Vec::new();
+    while let Some((&c, after)) = rest.split_first() && out.len() < maxlen {
+        rest = after;
+        if matches!(c, b'.' | b'+' | b'/') { continue; }
+        let (Some(hi), Some((&d, after))) = ((c as char).to_digit(16), rest.split_first()) else { return Vec::new() };
+        let Some(lo) = (d as char).to_digit(16) else { return Vec::new() };
+        rest = after;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    out
+}
+
+/// `inet_nsap_ntoa`: `0x` and each byte's two capital hex digits, a `.`
+/// after the first byte and every second one after it but the last; at
+/// most `MAX_NSAP` bytes.
+pub fn nsap_ntoa(binary: &[u8]) -> String {
+    let mut text = String::from("0x");
+    let binary = &binary[..binary.len().min(MAX_NSAP)];
+    for (i, b) in binary.iter().enumerate() {
+        text.push_str(&format!("{b:02X}"));
+        if i % 2 == 0 && i + 1 < binary.len() { text.push('.'); }
+    }
+    text
+}
+
 // ── Domain names (RFC 1035 packing) ──────────────────────────────────────────
 
 /// The longest domain name `dn_expand` / `dn_comp` handle (RFC 1035).
@@ -164,6 +312,46 @@ pub fn pack_name(name: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_network_numbers() {
+        assert_eq!(net_neta(0x0A01, 32).as_deref(), Ok("10.1"));
+        assert_eq!(net_neta(0x0A00_0001, 32).as_deref(), Ok("10.1"), "zero octets are left out");
+        assert_eq!(net_neta(0, 32).as_deref(), Ok("0.0.0.0"));
+        assert_eq!(net_neta(0xC0A8_0101, 11), Err(NetError::TooLong));
+        assert_eq!(net_pton(b"192.168", 4), Ok((vec![192, 168, 0], 24)), "class C's width, padded");
+        assert_eq!(net_pton(b"10.1.2/23", 4), Ok((vec![10, 1, 2], 23)));
+        assert_eq!(net_pton(b"10", 4), Ok((vec![10], 8)));
+        assert_eq!(net_pton(b"10.1.2.3", 4), Ok((vec![10, 1, 2, 3], 32)), "widened to the octets");
+        assert_eq!(net_pton(b"224.1", 4), Ok((vec![224, 1], 16)), "class D's 4, widened");
+        assert_eq!(net_pton(b"0xC0A8", 4), Ok((vec![192, 168, 0], 24)));
+        assert_eq!(net_pton(b"0xC0A", 4), Ok((vec![192, 160, 0], 24)), "an odd nybble");
+        assert_eq!(net_pton(b"10/0", 4), Ok((vec![10], 0)));
+        assert_eq!(net_pton(b"256", 4), Err(NetError::NotANumber));
+        assert_eq!(net_pton(b"10./8", 4), Err(NetError::NotANumber));
+        assert_eq!(net_pton(b"10/33", 4), Err(NetError::TooLong));
+        assert_eq!(net_pton(b"10.1 ", 4), Err(NetError::NotANumber));
+        assert_eq!(net_pton(b"192.168", 2), Err(NetError::TooLong), "no room for the padding");
+        assert_eq!(net_ntop(&[192, 168, 5, 0], 24, 32).as_deref(), Ok("192.168.5/24"));
+        assert_eq!(net_ntop(&[10, 1, 255, 0], 20, 32).as_deref(), Ok("10.1.240/20"), "the partial octet masked");
+        assert_eq!(net_ntop(&[1, 2, 3, 4], 0, 32).as_deref(), Ok("0/0"));
+        assert_eq!(net_ntop(&[1, 2, 3, 4], 33, 32), Err(NetError::BadWidth));
+        assert_eq!(net_ntop(&[1, 2, 3, 4], 32, 10), Err(NetError::TooLong));
+    }
+
+    #[test]
+    fn nsap_addresses() {
+        assert_eq!(nsap_addr(b"0x47.0005.80ff", 20), vec![0x47, 0x00, 0x05, 0x80, 0xFF]);
+        assert_eq!(nsap_addr(b"0X4a+0b/0c", 20), vec![0x4A, 0x0B, 0x0C]);
+        assert_eq!(nsap_addr(b"0x123", 20), Vec::<u8>::new(), "an odd digit");
+        assert_eq!(nsap_addr(b"4700", 20), Vec::<u8>::new(), "no 0x");
+        assert_eq!(nsap_addr(b"0x47zz", 20), Vec::<u8>::new());
+        assert_eq!(nsap_addr(b"0x010203", 2), vec![1, 2], "at most maxlen");
+        assert_eq!(nsap_ntoa(&[0x47, 0x00, 0x05, 0x80, 0xFF]), "0x47.0005.80FF");
+        assert_eq!(nsap_ntoa(&[]), "0x");
+        assert_eq!(nsap_ntoa(&[0xAB]), "0xAB");
+        assert_eq!(nsap_ntoa(&[0; 300]).len(), 2 + MAX_NSAP * 2 + MAX_NSAP / 2);
+    }
 
     #[test]
     fn inet_addr_forms() {

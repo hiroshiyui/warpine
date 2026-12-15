@@ -1773,7 +1773,8 @@ fn tcpip_database_files_in_etc() {
 /// headers (BSD 4.4: `sin_len`, an 8-bit family) binds, connects and gets
 /// its addresses back in that layout; `AF_INET6` is 24 (ADR-0181). It links
 /// with Open Watcom's `tcpip32.lib`, so every call goes through TCPIP32
-/// (ADR-0182), `select` and `FD_ISSET` on the headers' `fd_set` too.
+/// (ADR-0182), `select` and `FD_ISSET` on the headers' `fd_set` too, and
+/// TCPIP32's own calls of its step 3.
 #[test]
 fn bsd44_sockaddrs_from_open_watcoms_headers() {
     if !kvm_available() || !sample_exists("samples/socket44_test/socket44_test.exe") { return; }
@@ -1783,7 +1784,14 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
                  "ok accept gives the peer in BSD 4.4's layout", "ok select finds the accepted socket readable",
                  "ok data goes through", "ok inet_aton", "ok an AF_UNIX address is refused",
                  "ok IP_TTL set and read back", "ok SO_RCVTIMEO set and read back as a timeval",
-                 "ok ... a recv with nothing to read times out", "ok SIOCGIFCONF lists the loopback in BSD 4.4's layout"] {
+                 "ok ... a recv with nothing to read times out", "ok SIOCGIFCONF lists the loopback in BSD 4.4's layout",
+                 // TCP/IP 4.21's own calls (ADR-0182 step 3).
+                 "ok socketpair(AF_UNIX) gives two connected sockets", "ok socketpair(AF_INET) is refused",
+                 "ok accept_and_recv accepts and gives the first block",
+                 "ok send_file sends the header, the file's part and the trailer", "ok send_file past the file's end is SOCEINVAL",
+                 "ok send_file to the file's end with MSG_CLOSE closes the socket", "ok os2_ioctl(SIOSTATAT) lists the loopback's address",
+                 "ok sock_strerror", "ok hstrerror", "ok gethostbyname2(AF_INET)", "ok gethostbyname2 of another family is NULL",
+                 "ok inet_net_pton and inet_net_ntop", "ok inet_neta", "ok inet_nsap_addr and inet_nsap_ntoa"] {
         assert!(out.contains(line), "missing {line:?}:\n{out}");
     }
     assert!(out.contains(" passed, 0 failed"), "{out}");

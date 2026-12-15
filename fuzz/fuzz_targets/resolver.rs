@@ -10,7 +10,9 @@
 //! expanded back, parsed and printed back), 5 a services file, 6 a protocols
 //! file (`%ETC%\PROTOCOL`), 7 a resolver file (`%ETC%\RESOLV2`), 8 a
 //! guest's socket address (src/loader/sockaddr.rs, ADR-0181: the length
-//! the program gave in the next byte).
+//! the program gave in the next byte), 9 a BIND 4.9 network number or NSAP
+//! address string (ADR-0182 step 3: `inet_net_pton`, printed back by
+//! `inet_net_ntop`; `inet_nsap_addr`, printed back by `inet_nsap_ntoa`).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -118,6 +120,26 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(from_guest(&back, back.len() as u32), Ok((host.clone(), layout)), "round trip");
                 assert_eq!(to_socket_addr(&host).map(|a| from_socket_addr(&a)), Some(host));
             }
+        }
+        9 => {
+            if let Ok((octets, bits)) = net_pton(rest, 4) {
+                assert!(!octets.is_empty() && octets.len() <= 4 && bits <= 32);
+                assert!(octets.len() as u32 * 8 >= bits, "the octets cover the width");
+                let mut four = [0u8; 4];
+                four[..octets.len()].copy_from_slice(&octets);
+                let text = net_ntop(&four, bits, 64).expect("a width of at most 32 prints");
+                let (again, again_bits) = net_pton(text.as_bytes(), 4).expect("its own text parses");
+                assert_eq!(again_bits, bits, "{text}");
+                assert!(again.len() <= 4);
+            }
+            let bytes = nsap_addr(rest, MAX_NSAP);
+            assert!(bytes.len() <= MAX_NSAP);
+            if !bytes.is_empty() {
+                assert_eq!(nsap_addr(nsap_ntoa(&bytes).as_bytes(), MAX_NSAP), bytes, "round trip");
+            }
+            let n = rest.iter().take(4).fold(0u32, |v, &b| (v << 8) | u32::from(b));
+            let neta = net_neta(n, 64).expect("16 bytes hold any");
+            assert!(neta.len() <= 15);
         }
         _ => {}
     }

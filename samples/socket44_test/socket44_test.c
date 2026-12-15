@@ -11,7 +11,11 @@
  * It links with Open Watcom's tcpip32.lib, as its programs do, so its
  * calls name TCPIP32.DLL, TCP/IP 4.21's module (ADR-0182), served by the
  * same code as SO32DLL. select takes the headers' count-and-array fd_set,
- * and FD_ISSET calls __TCPFDIsSet.
+ * and FD_ISSET calls __TCPFDIsSet. TCP/IP 4.21's own calls (ADR-0182 step
+ * 3): socketpair, accept_and_recv, send_file (a header, a file opened with
+ * DosOpen, a trailer), os2_ioctl's SIOSTATAT, sock_strerror, herror /
+ * hstrerror, gethostbyname2 and BIND 4.9's inet_net_* / inet_neta /
+ * inet_nsap_* routines.
  *
  * Build: make -C samples/socket44_test
  * Run:   cargo run -- samples/socket44_test/socket44_test.exe
@@ -30,6 +34,7 @@
 #include <sys/sockio.h>
 #include <sys/ioctl.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <tcpustd.h>
 #include <nerrno.h>
 
@@ -43,6 +48,101 @@ static void check( const char *what, int ok )
 {
     printf( "%s %s\n", ok ? "ok" : "FAIL", what );
     if( ok ) passed++; else failed++;
+}
+
+/* Read exactly len bytes from socket s (a stream may come in parts). */
+static int recv_all( int s, char *buf, int len )
+{
+    int got = 0, n;
+    while( got < len && ( n = recv( s, buf + got, len - got, 0 ) ) > 0 ) got += n;
+    return got;
+}
+
+/* TCP/IP 4.21's own calls, on the listening socket s at address name. */
+static void step_three( int s, struct sockaddr_in *name )
+{
+    int sv[2], c, rc, i, found = 0;
+    long acc = -1, clen, llen;
+    struct sockaddr_in cli, loc;
+    char buf[64], text[32];
+    unsigned char net[4], nsap[8];
+    struct sf_parms sfp;
+    struct hostent *h;
+    HFILE hf;
+    ULONG action, written;
+    short count;
+
+    check( "socketpair(AF_UNIX) gives two connected sockets",
+           socketpair( AF_UNIX, SOCK_STREAM, 0, sv ) == 0 && send( sv[0], "pair", 4, 0 ) == 4
+           && recv_all( sv[1], buf, 4 ) == 4 && memcmp( buf, "pair", 4 ) == 0 );
+    soclose( sv[0] );
+    soclose( sv[1] );
+    check( "socketpair(AF_INET) is refused",
+           socketpair( AF_INET, SOCK_STREAM, 0, sv ) == -1 && sock_errno() == SOCEOPNOTSUPP );
+
+    /* accept_and_recv: the connection and its first block at once. */
+    c = socket( AF_INET, SOCK_STREAM, 0 );
+    connect( c, (struct sockaddr *)name, sizeof( *name ) );
+    send( c, "FIRST", 5, 0 );
+    clen = llen = sizeof( cli );
+    memset( buf, 0, sizeof( buf ) );
+    rc = accept_and_recv( s, &acc, (struct sockaddr *)&cli, &clen, (struct sockaddr *)&loc, &llen, buf, sizeof( buf ) );
+    check( "accept_and_recv accepts and gives the first block", rc == 5 && memcmp( buf, "FIRST", 5 ) == 0 && acc >= 0
+           && cli.sin_addr.s_addr == LOOPBACK && loc.sin_port == name->sin_port );
+
+    /* send_file: a header, the middle of a file, a trailer. */
+    rc = DosOpen( "SENDFILE.TMP", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                  OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL );
+    DosWrite( hf, "xxFILEDATAyy", 12, &written );
+    memset( &sfp, 0, sizeof( sfp ) );
+    sfp.header_data = "HDR:";
+    sfp.header_length = 4;
+    sfp.file_handle = (int)hf;
+    sfp.file_offset = 2;
+    sfp.file_bytes = 8;
+    sfp.trailer_data = ":TRL";
+    sfp.trailer_length = 4;
+    memset( buf, 0, sizeof( buf ) );
+    rc = send_file( &c, &sfp, 0 );
+    check( "send_file sends the header, the file's part and the trailer", rc == 0 && sfp.bytes_sent == 16
+           && sfp.file_size == 12 && recv_all( (int)acc, buf, 16 ) == 16 && memcmp( buf, "HDR:FILEDATA:TRL", 16 ) == 0 );
+    sfp.header_length = sfp.trailer_length = 0;
+    sfp.file_offset = 10;
+    sfp.file_bytes = 8;
+    check( "send_file past the file's end is SOCEINVAL", send_file( &c, &sfp, 0 ) == -1 && sock_errno() == SOCEINVAL );
+    sfp.file_offset = 10;
+    sfp.file_bytes = (size_t)-1;
+    rc = send_file( &c, &sfp, MSG_CLOSE );
+    check( "send_file to the file's end with MSG_CLOSE closes the socket", rc == 0 && c == -1
+           && recv_all( (int)acc, buf, 3 ) == 2 && memcmp( buf, "yy", 2 ) == 0 );
+    DosClose( hf );
+    DosDelete( "SENDFILE.TMP" );
+    soclose( (int)acc );
+
+    /* os2_ioctl's SIOSTATAT: a count, then packed statatreq records. */
+    rc = os2_ioctl( s, SIOSTATAT, buf, sizeof( buf ) );
+    memcpy( &count, buf, 2 );
+    for( i = 0; rc == 0 && i < count && 2 + ( i + 1 ) * 14 <= (int)sizeof( buf ); i++ ) {
+        unsigned long a;
+        memcpy( &a, buf + 2 + i * 14, 4 );
+        if( a == LOOPBACK ) found = 1;
+    }
+    check( "os2_ioctl(SIOSTATAT) lists the loopback's address", found );
+
+    check( "sock_strerror", strcmp( sock_strerror( SOCECONNREFUSED ), "Connection refused" ) == 0 );
+    check( "hstrerror", strcmp( hstrerror( HOST_NOT_FOUND ), "Unknown host" ) == 0 );
+    herror( "socket44_test herror" );
+    h = gethostbyname2( "127.0.0.1", AF_INET );
+    check( "gethostbyname2(AF_INET)", h != NULL && h->h_addrtype == AF_INET && h->h_length == 4
+           && *(unsigned long *)h->h_addr_list[0] == LOOPBACK );
+    check( "gethostbyname2 of another family is NULL", gethostbyname2( "127.0.0.1", 99 ) == NULL );
+
+    check( "inet_net_pton and inet_net_ntop", inet_net_pton( AF_INET, "10.1.2/23", net, sizeof( net ) ) == 23
+           && net[0] == 10 && net[2] == 2 && inet_net_ntop( AF_INET, net, 23, text, sizeof( text ) ) == text
+           && strcmp( text, "10.1.2/23" ) == 0 );
+    check( "inet_neta", inet_neta( 0x0A01UL, text, sizeof( text ) ) == text && strcmp( text, "10.1" ) == 0 );
+    check( "inet_nsap_addr and inet_nsap_ntoa", inet_nsap_addr( "0x47.0005.80ff", nsap, sizeof( nsap ) ) == 5
+           && strcmp( inet_nsap_ntoa( 5, nsap, NULL ), "0x47.0005.80FF" ) == 0 );
 }
 
 int main( void )
@@ -148,6 +248,8 @@ int main( void )
     } else {
         printf( "skipped socket(AF_INET6): error %d\n", sock_errno() );
     }
+
+    step_three( s, &name );
 
     soclose( a );
     soclose( c );
