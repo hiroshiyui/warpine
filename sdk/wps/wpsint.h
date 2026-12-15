@@ -260,7 +260,10 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_SESSION 9UL
 #define WRP_PAGE_ASSOC   10UL
 #define WRP_PAGE_MENU    11UL
-#define WRP_PAGE_KINDS   12
+#define WRP_PAGE_VIEW    12UL
+#define WRP_PAGE_INCLUDE 13UL
+#define WRP_PAGE_BACKGROUND 14UL
+#define WRP_PAGE_KINDS   15
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
@@ -284,6 +287,13 @@ BOOL  wrp_wps_is_session_desktop( WPObject *obj );
 ULONG wrp_wps_sort_fields( PSZ *titles, PULONG offsets, ULONG max );
 void  wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always );
 BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
+/* A folder's include filters (round seven S5): name patterns separated by
+ * commas, "" for every object; set refreshes its views and saves them. */
+void  wrp_wps_folder_include( void *folder, char *out, ULONG cb );
+BOOL  wrp_wps_set_folder_include( void *folder, const char *patterns );
+/* `name` matches one of `patterns` ("*", "?", case ignored, separated by
+ * commas; wpdataf.c). */
+BOOL  wrp_wps_name_matches( const char *patterns, const char *name );
 
 /* A file's EA value (SOMMalloc'd, its size at *len; NULL when it has none)
  * and setting one (len 0 removes it); at most WRP_WPS_MAX_EA_VALUE bytes

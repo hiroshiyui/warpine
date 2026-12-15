@@ -116,6 +116,19 @@
 #define ID_MENU_OWN       901
 #define ID_MENU_ADD       902
 #define ID_MENU_DEL       903
+/* A folder's View, Include and Background pages (round seven S5). */
+#define ID_VIEW_ICON      1000
+#define ID_VIEW_FLOWED    1001
+#define ID_VIEW_NAME      1002
+#define ID_VIEW_NORMAL    1003
+#define ID_VIEW_SMALL     1004
+#define ID_INC_NAMES      1100
+#define ID_BG_NONE        1200
+#define ID_BG_NORMAL      1201
+#define ID_BG_TILED       1202
+#define ID_BG_SCALED      1203
+#define ID_BG_FILE        1204
+#define ID_BG_COLORS      1205
 /* The most programs the Menu page offers. */
 #define MENU_ALL_MAX      256
 /* Undo keeps the Menu page's handles in a page text. */
@@ -152,7 +165,22 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     /* A data file's Menu page (round seven S4): the File pages' panel
      * (Warpine's choice). */
     { "Menu", WRP_WPS_HELP_PAGE_FILE },
+    /* A folder's View, Include and Background pages (round seven S5): the
+     * Sort page's panel (Warpine's choice). */
+    { "View", WRP_WPS_HELP_PAGE_SORT },
+    { "Include", WRP_WPS_HELP_PAGE_SORT },
+    { "Background", WRP_WPS_HELP_PAGE_SORT },
 };
+
+/* The Background page's colours after "System colour": PM's sixteen
+ * (CLR_WHITE … CLR_PALEGRAY), by name, as 0xRRGGBB. */
+static const struct { PSZ name; LONG rgb; } bg_colors[] = {
+    { "White", 0xFFFFFF },      { "Black", 0x000000 },      { "Blue", 0x0000FF },     { "Red", 0xFF0000 },
+    { "Pink", 0xFF00FF },       { "Green", 0x00FF00 },      { "Cyan", 0x00FFFF },     { "Yellow", 0xFFFF00 },
+    { "Dark gray", 0x808080 },  { "Dark blue", 0x000080 },  { "Dark red", 0x800000 }, { "Dark pink", 0x800080 },
+    { "Dark green", 0x008000 }, { "Dark cyan", 0x008080 },  { "Brown", 0x808000 },    { "Pale gray", 0xCCCCCC },
+};
+#define BG_COLORS ( sizeof( bg_colors ) / sizeof( bg_colors[0] ) )
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
 
@@ -607,6 +635,73 @@ static void store_assoc( HWND page, WPProgram *pgm )
     if( join_list( page, ID_ASC_FILTERS, v, sizeof( v ) ) ) _wpSetAssociationFilter( pgm, v );
 }
 
+/* The View page's buttons from the folder's icon view format. */
+static void view_checks( HWND page, WPFolder *folder )
+{
+    ULONG attr = _wpQueryFldrAttr( folder, OPEN_CONTENTS );
+    check( page, ID_VIEW_ICON, ( attr & CV_ICON ) != 0 );
+    check( page, ID_VIEW_FLOWED, ( attr & CV_NAME ) && ( attr & CV_FLOW ) );
+    check( page, ID_VIEW_NAME, ( attr & CV_NAME ) && !( attr & CV_FLOW ) );
+    check( page, ID_VIEW_NORMAL, !( attr & CV_MINI ) );
+    check( page, ID_VIEW_SMALL, ( attr & CV_MINI ) != 0 );
+}
+
+/* The Background page's controls from the folder's background. */
+static void background_controls( HWND page, WPFolder *folder )
+{
+    PSZ   image = NULL;
+    ULONG mode = 0, scale = 1, type = 0, i;
+    LONG  color = USE_GLOBAL_COLOR;
+    SHORT sel = 0;
+    _wpQueryFldrBackground( folder, &image, &mode, &scale, &type, &color );
+    check( page, ID_BG_NONE, type != BACKGROUND_IMAGE );
+    check( page, ID_BG_NORMAL, type == BACKGROUND_IMAGE && mode == BACKGROUND_NORMAL_IMAGE );
+    check( page, ID_BG_TILED, type == BACKGROUND_IMAGE && mode == BACKGROUND_TILED_IMAGE );
+    check( page, ID_BG_SCALED, type == BACKGROUND_IMAGE && mode == BACKGROUND_SCALED_IMAGE );
+    {
+        /* Only when it differs: setting it may send EN_CHANGE, which
+         * applies the page again. */
+        char now[CCHMAXPATH];
+        now[0] = '\0';
+        WinQueryDlgItemText( page, ID_BG_FILE, sizeof( now ), now );
+        if( strcmp( now, image ? image : "" ) != 0 ) WinSetDlgItemText( page, ID_BG_FILE, image ? image : (PSZ)"" );
+    }
+    for( i = 0; i < BG_COLORS; i++ ) if( bg_colors[i].rgb == color ) sel = (SHORT)( i + 1 );
+    /* A colour not in the list (set by a program) selects none. */
+    if( color != USE_GLOBAL_COLOR && sel == 0 ) sel = (SHORT)LIT_NONE;
+    if( sel == (SHORT)LIT_NONE ) {
+        SHORT at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_BG_COLORS, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+        if( at != (SHORT)LIT_NONE ) WinSendDlgItemMsg( page, ID_BG_COLORS, LM_SELECTITEM, MPFROMSHORT( at ), MPFROMSHORT( FALSE ) );
+    } else {
+        WinSendDlgItemMsg( page, ID_BG_COLORS, LM_SELECTITEM, MPFROMSHORT( sel ), MPFROMSHORT( TRUE ) );
+    }
+}
+
+/* The folder's background from the Background page's controls: the image
+ * mode button `button` (0: the checked one), the file, the colour. */
+static void background_apply( HWND page, WPFolder *folder, ULONG button )
+{
+    char  file[CCHMAXPATH];
+    PSZ   image = NULL;
+    ULONG mode = 0, scale = 1, type = 0;
+    LONG  color = USE_GLOBAL_COLOR;
+    SHORT sel;
+    _wpQueryFldrBackground( folder, &image, &mode, &scale, &type, &color );
+    if( !button ) {
+        for( button = ID_BG_NONE; button < ID_BG_SCALED && !LONGFROMMR( WinSendDlgItemMsg( page, button, BM_QUERYCHECK, 0, 0 ) ); button++ ) {}
+    }
+    type = button == ID_BG_NONE ? BACKGROUND_COLOR_ONLY : BACKGROUND_IMAGE;
+    if( button == ID_BG_NORMAL ) mode = BACKGROUND_NORMAL_IMAGE;
+    if( button == ID_BG_TILED ) mode = BACKGROUND_TILED_IMAGE;
+    if( button == ID_BG_SCALED ) mode = BACKGROUND_SCALED_IMAGE;
+    WinQueryDlgItemText( page, ID_BG_FILE, sizeof( file ), file );
+    sel = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_BG_COLORS, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+    if( sel == 0 ) color = USE_GLOBAL_COLOR;
+    else if( sel > 0 && (ULONG)sel <= BG_COLORS ) color = bg_colors[sel - 1].rgb;
+    _wpSetFldrBackground( folder, file, mode, scale, type, color );
+    background_controls( page, folder );
+}
+
 /* The Menu page's Open as list: the data file's own associations by
  * title, each item's handle its program's (one gone left out). */
 static void fill_menu( HWND page, WPObject *file )
@@ -936,6 +1031,47 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         session_checks( page, (WPProgram *)obj );
         break;
     }
+    case WRP_PAGE_VIEW:
+        top = y;
+        radio( page, &y, cx, "Non-grid", ID_VIEW_ICON );
+        radio( page, &y, cx, "Flowed", ID_VIEW_FLOWED );
+        radio( page, &y, cx, "Non-flowed", ID_VIEW_NAME );
+        group( page, top, &y, cx, "Format" );
+        top = y;
+        radio( page, &y, cx, "Normal size", ID_VIEW_NORMAL );
+        radio( page, &y, cx, "Small size", ID_VIEW_SMALL );
+        group( page, top, &y, cx, "Icon display" );
+        p->value[0] = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS );
+        view_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_INCLUDE:
+        entry( page, &y, cx, "Include the objects named (patterns, separated by commas):", ID_INC_NAMES, CCHMAXPATH - 1 );
+        wrp_wps_folder_include( obj, p->text[0], PAGE_TEXT_MAX );
+        WinSetDlgItemText( page, ID_INC_NAMES, p->text[0] );
+        break;
+    case WRP_PAGE_BACKGROUND: {
+        PSZ   image = NULL;
+        ULONG mode = 0, scale = 1, type = 0, i;
+        LONG  color = USE_GLOBAL_COLOR;
+        top = y;
+        radio( page, &y, cx, "Colour only", ID_BG_NONE );
+        radio( page, &y, cx, "Image, normal", ID_BG_NORMAL );
+        radio( page, &y, cx, "Image, tiled", ID_BG_TILED );
+        radio( page, &y, cx, "Image, scaled", ID_BG_SCALED );
+        group( page, top, &y, cx, "Background" );
+        entry( page, &y, cx, "Image file (a .BMP):", ID_BG_FILE, CCHMAXPATH - 1 );
+        list_box( page, &y, MARGIN, cx - 2 * MARGIN, "Colour:", ID_BG_COLORS );
+        WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "System colour" ) );
+        for( i = 0; i < BG_COLORS; i++ )
+            WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( bg_colors[i].name ) );
+        _wpQueryFldrBackground( (WPFolder *)obj, &image, &mode, &scale, &type, &color );
+        /* Undo's: the file, then mode | type << 8 | scale << 16, and the colour. */
+        snprintf( p->text[0], PAGE_TEXT_MAX, "%s", image ? image : "" );
+        p->value[0] = mode | type << 8 | scale << 16;
+        p->value[1] = (ULONG)color;
+        background_controls( page, (WPFolder *)obj );
+        break;
+    }
     case WRP_PAGE_MENU: {
         LONG    half = ( cx - 3 * MARGIN ) / 2, row = y;
         HOBJECT *handles = (HOBJECT *)SOMMalloc( MENU_ALL_MAX * sizeof( HOBJECT ) );
@@ -1070,6 +1206,23 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         fill_list( page, ID_ASC_TYPES, undo ? p->text[0] : (PSZ)"" );
         fill_list( page, ID_ASC_FILTERS, undo ? p->text[1] : (PSZ)"" );
         break;
+    case WRP_PAGE_VIEW:
+        /* Default: non-grid, normal icons. */
+        _wpSetFldrAttr( (WPFolder *)obj, undo ? p->value[0] : CV_ICON, OPEN_CONTENTS );
+        view_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_INCLUDE:
+        /* Default: every object. */
+        wrp_wps_set_folder_include( obj, undo ? p->text[0] : "" );
+        WinSetDlgItemText( page, ID_INC_NAMES, undo ? p->text[0] : (PSZ)"" );
+        break;
+    case WRP_PAGE_BACKGROUND:
+        /* Default: the system's colour, no image. */
+        if( undo ) _wpSetFldrBackground( (WPFolder *)obj, p->text[0], p->value[0] & 0xFF, p->value[0] >> 16,
+                                         ( p->value[0] >> 8 ) & 0xFF, (LONG)p->value[1] );
+        else _wpSetFldrBackground( (WPFolder *)obj, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
+        background_controls( page, (WPFolder *)obj );
+        break;
     case WRP_PAGE_MENU:
         /* Default: no program of its own. */
         wrp_wps_set_menu_programs( obj, (const HOBJECT *)p->text[0], undo ? p->value[0] : 0 );
@@ -1140,6 +1293,35 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         default:            return;
         }
         session_checks( page, (WPProgram *)obj );
+        break;
+    case WRP_PAGE_VIEW: {
+        ULONG attr = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS ), mini = attr & CV_MINI;
+        if( code != BN_CLICKED ) return;
+        switch( id ) {
+        case ID_VIEW_ICON:   attr = CV_ICON | mini; break;
+        case ID_VIEW_FLOWED: attr = CV_NAME | CV_FLOW | mini; break;
+        case ID_VIEW_NAME:   attr = CV_NAME | mini; break;
+        case ID_VIEW_NORMAL: attr &= ~(ULONG)CV_MINI; break;
+        case ID_VIEW_SMALL:  attr |= CV_MINI; break;
+        default:             return;
+        }
+        _wpSetFldrAttr( (WPFolder *)obj, attr, OPEN_CONTENTS );
+        view_checks( page, (WPFolder *)obj );
+        break;
+    }
+    case WRP_PAGE_INCLUDE:
+        if( id != ID_INC_NAMES || code != EN_CHANGE ) return;
+        WinQueryDlgItemText( page, ID_INC_NAMES, sizeof( text ), text );
+        {
+            char now[CCHMAXPATH];
+            wrp_wps_folder_include( obj, now, sizeof( now ) );
+            if( strcmp( now, text ) != 0 ) wrp_wps_set_folder_include( obj, text );
+        }
+        break;
+    case WRP_PAGE_BACKGROUND:
+        if( code == BN_CLICKED && id >= ID_BG_NONE && id <= ID_BG_SCALED ) background_apply( page, (WPFolder *)obj, id );
+        else if( ( id == ID_BG_FILE && code == EN_CHANGE ) || ( id == ID_BG_COLORS && code == LN_SELECT ) )
+            background_apply( page, (WPFolder *)obj, 0 );
         break;
     case WRP_PAGE_MENU: {
         ULONG from = id == ID_MENU_ADD ? ID_MENU_ALL : ID_MENU_OWN;

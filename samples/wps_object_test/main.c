@@ -3008,10 +3008,11 @@ static void sort_page_checks( HAB hab )
     check( "a view sorted by title", view && strcmp( first_record( view ), "a.txt" ) == 0 );
     frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPFolder: Sort, File (three pages), Window and General pages",
-           nb && pages( nb ) == 6 && tab_is( nb, 0, "Sort" ) && tab_is( nb, 1, "File" ) && tab_is( nb, 4, "Window" )
-           && tab_is( nb, 5, "General" ) );
-    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    check( "WPFolder: View, Include, Sort, Background, File (three pages), Window and General pages",
+           nb && pages( nb ) == 9 && tab_is( nb, 0, "View" ) && tab_is( nb, 1, "Include" ) && tab_is( nb, 2, "Sort" )
+           && tab_is( nb, 3, "Background" ) && tab_is( nb, 4, "File" ) && tab_is( nb, 7, "Window" )
+           && tab_is( nb, 8, "General" ) );
+    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
     n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
     item[0] = '\0';
     if( page ) WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( item ) ), MPFROMP( item ) );
@@ -3032,7 +3033,7 @@ static void sort_page_checks( HAB hab )
     if( page ) WinSendDlgItemMsg( page, 401, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
     pump( hab );
     check( "Sort page: always maintain the order", page && checked( page, 401 ) );
-    if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 2 ) ), 0 ); press( hab, nb, WPSETTINGS_DEFAULT ); }
     info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
     check( "Sort page: Default, by title again", info && info->FieldOffset == by_title && !checked( page, 401 )
            && strcmp( first_record( view ), "a.txt" ) == 0 );
@@ -3046,6 +3047,240 @@ static void sort_page_checks( HAB hab )
            _wpSetup( dir, "DEFAULTSORT=0;ALWAYSSORT=YES" ) && strcmp( first_record( view ), "a.txt" ) == 0 );
     _wpClose( dir );
     check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
+}
+
+/* A 4 x 4 .BMP of 24 bits a pel, every pel `rgb` (0xRRGGBB). */
+static BOOL make_bmp( const char *name, ULONG rgb )
+{
+    unsigned char b[14 + 40 + 4 * 12];
+    HFILE         hf;
+    ULONG         action, written, i;
+    memset( b, 0, sizeof( b ) );
+    b[0] = 'B'; b[1] = 'M';
+    b[2] = sizeof( b );
+    b[10] = 54;
+    b[14] = 40;
+    b[18] = 4;
+    b[22] = 4;
+    b[26] = 1;
+    b[28] = 24;
+    for( i = 54; i + 2 < sizeof( b ); i += 3 ) {
+        b[i] = (unsigned char)rgb;
+        b[i + 1] = (unsigned char)( rgb >> 8 );
+        b[i + 2] = (unsigned char)( rgb >> 16 );
+    }
+    if( DosOpen( name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) != NO_ERROR )
+        return( FALSE );
+    DosWrite( hf, b, sizeof( b ), &written );
+    DosClose( hf );
+    return( written == sizeof( b ) );
+}
+
+static ULONG cnr_attr( HWND cnr )
+{
+    CNRINFO ci;
+    memset( &ci, 0, sizeof( ci ) );
+    WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMSHORT( sizeof( ci ) ) );
+    return( ci.flWindowAttr );
+}
+
+static ULONG cnr_records( HWND cnr )
+{
+    CNRINFO ci;
+    memset( &ci, 0, sizeof( ci ) );
+    WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMSHORT( sizeof( ci ) ) );
+    return( ci.cRecords );
+}
+
+/* The pel at (x, y) of window `hwnd`, as 0xRRGGBB. */
+static LONG pel_at( HWND hwnd, LONG x, LONG y )
+{
+    HPS    hps = WinGetPS( hwnd );
+    POINTL p;
+    LONG   c;
+    p.x = x;
+    p.y = y;
+    GpiCreateLogColorTable( hps, 0, LCOLF_RGB, 0, 0, NULL );
+    c = GpiQueryPel( hps, &p );
+    WinReleasePS( hps );
+    return( c );
+}
+
+/* libwps: a folder's include filters (wpsint.h). */
+void wrp_wps_folder_include( void *folder, char *out, ULONG cb );
+
+/* One saved value of a state record: class "WPFolder", `key`, a long. */
+static unsigned char *put_saved_long( unsigned char *p, ULONG key, ULONG value )
+{
+    ULONG w[3];
+    w[0] = 8;
+    memcpy( p, w, 4 );
+    memcpy( p + 4, "WPFolder", 8 );
+    w[0] = key;
+    w[1] = 2;        /* a long (wpobject.c's SAVED_LONG) */
+    w[2] = 4;
+    memcpy( p + 12, w, 12 );
+    memcpy( p + 24, &value, 4 );
+    return( p + 28 );
+}
+
+/* A folder awakened from a state EA whose look is out of range (another
+ * program may write it): those values left at their defaults, the valid
+ * include filter taken. */
+static void junk_look_checks( void )
+{
+    unsigned char rec[12 + 8 + 4 + 4 * 28 + 4 + 8 + 12 + 6], *p = rec;
+    ULONG         w[3] = { 0x4F505757UL, 1, 8 }, count = 5, n;
+    char          full[CCHMAXPATH], inc[64];
+    WPFolder     *dir;
+    PSZ           image = NULL;
+    ULONG         mode = 9, scale = 0, type = 9;
+    LONG          color = 0;
+    memcpy( p, w, 12 );
+    memcpy( p + 12, "WPFolder", 8 );
+    memcpy( p + 20, &count, 4 );
+    p = put_saved_long( p + 24, 4, CV_ICON | CV_NAME );
+    p = put_saved_long( p, 7, 77 );
+    p = put_saved_long( p, 8, 0 );
+    p = put_saved_long( p, 10, 0x7F000000 );
+    n = 8;
+    memcpy( p, &n, 4 );
+    memcpy( p + 4, "WPFolder", 8 );
+    w[0] = 5; w[1] = 1; w[2] = 6;      /* key 5, a string (SAVED_STRING), 6 bytes */
+    memcpy( p + 12, w, 12 );
+    memcpy( p + 24, "*.TXT", 6 );
+    DosCreateDir( "WPSJUNKF", NULL );
+    DosQueryPathInfo( "WPSJUNKF", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    wrp_wps_write_ea( full, "WARPINE.WPSTATE", rec, sizeof( rec ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "look: a folder with junk in its state", FALSE ); DosDeleteDir( "WPSJUNKF" ); return; }
+    inc[0] = '\0';
+    wrp_wps_folder_include( dir, inc, sizeof( inc ) );
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "a folder's look out of range in its state EA: the defaults, the valid filter taken",
+           _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == CV_ICON && mode == BACKGROUND_NORMAL_IMAGE && scale == 1
+           && color == USE_GLOBAL_COLOR && type == BACKGROUND_COLOR_ONLY && strcmp( inc, "*.TXT" ) == 0 );
+    _wpDelete( dir, 0 );
+}
+
+/* A folder's look (round seven S5): the View page and ICONVIEW=
+ * (wpSetFldrAttr / wpQueryFldrAttr), the Include page's name filters, the
+ * Background page and BACKGROUND= (wpSetFldrBackground /
+ * wpQueryFldrBackground), a tiled .BMP drawn behind the icon view, all
+ * kept in the folder's WARPINE.WPSTATE EA, junk there refused. */
+static void folder_look_checks( HAB hab )
+{
+    char           full[CCHMAXPATH], bmp[CCHMAXPATH];
+    WPFolder      *dir;
+    HWND           view, frame, nb, page, cnr;
+    PSZ            image = NULL;
+    ULONG          mode = 9, scale = 0, type = 9, cb = 0, got, n;
+    LONG           color = 0;
+    RECTL          r;
+    unsigned char *ea;
+    DosCreateDir( "WPSLOOK", NULL );
+    make_file( "WPSLOOK\\a.txt", "a" );
+    make_file( "WPSLOOK\\b.doc", "b" );
+    make_file( "WPSLOOK\\c.txt", "c" );
+    make_bmp( "WPSLOOK\\back.bmp", 0xFF0000 );
+    DosQueryPathInfo( "WPSLOOK", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    DosQueryPathInfo( "WPSLOOK\\back.bmp", FIL_QUERYFULLNAME, bmp, sizeof( bmp ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "look: a folder", FALSE ); return; }
+    check( "wpQueryFldrAttr: a non-grid icon view of normal icons, the tree and details views' own",
+           _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == CV_ICON && ( _wpQueryFldrAttr( dir, OPEN_TREE ) & CV_TREE )
+           && ( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CV_DETAIL ) );
+    check( "wpSetFldrAttr: the details view's refused, and a mixed format",
+           !_wpSetFldrAttr( dir, CV_TEXT, OPEN_DETAILS ) && !_wpSetFldrAttr( dir, CV_ICON | CV_NAME, OPEN_CONTENTS ) );
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "wpQueryFldrBackground: the system's colour, no image",
+           image == NULL && type == BACKGROUND_COLOR_ONLY && color == USE_GLOBAL_COLOR && scale == 1 );
+    view = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    cnr = view ? WinWindowFromID( WinWindowFromID( view, FID_CLIENT ), 1 ) : NULLHANDLE;
+    frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    /* View: flowed, small icons. */
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    check( "View page: non-grid and normal size checked", page && checked( page, 1000 ) && checked( page, 1003 ) );
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1001, BN_CLICKED ), 0 );
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1004, BN_CLICKED ), 0 );
+        pump( hab );
+    }
+    check( "View page: flowed with small icons, the open icon view too",
+           page && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_NAME | CV_FLOW | CV_MINI )
+           && ( cnr_attr( cnr ) & ( CV_NAME | CV_FLOW | CV_MINI | CV_ICON ) ) == ( CV_NAME | CV_FLOW | CV_MINI )
+           && checked( page, 1001 ) && checked( page, 1004 ) && !checked( page, 1000 ) );
+    /* Include: the text files only. */
+    n = cnr ? cnr_records( cnr ) : 0;
+    page = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    if( page ) type_text( hab, page, 1100, "*.TXT" );
+    check( "Include page: only the objects named shown", n == 4 && cnr_records( cnr ) == 2 );
+    /* Background: the bitmap tiled, dark cyan around it. */
+    page = nb ? page_window( nb, 3 ) : NULLHANDLE;
+    if( page ) {
+        type_text( hab, page, 1204, bmp );
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1202, BN_CLICKED ), 0 );
+        WinSendDlgItemMsg( page, 1205, LM_SELECTITEM, MPFROMSHORT( 14 ), MPFROMSHORT( TRUE ) );
+        pump( hab );
+    }
+    image = NULL;
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "Background page: a tiled image and a colour",
+           image && stricmp( image, bmp ) == 0 && mode == BACKGROUND_TILED_IMAGE && type == BACKGROUND_IMAGE
+           && color == 0x008080 && page && checked( page, 1202 ) );
+    got = 0;
+    if( cnr ) WinQueryPresParam( cnr, PP_BACKGROUNDCOLOR, 0, NULL, sizeof( got ), &got, QPF_NOINHERIT );
+    check( "... the icon view painting its background (CA_OWNERPAINTBACKGROUND, PP_BACKGROUNDCOLOR)",
+           cnr && ( cnr_attr( cnr ) & CA_OWNERPAINTBACKGROUND ) && got == 0x008080 );
+    if( cnr ) {
+        WinInvalidateRect( cnr, NULL, TRUE );
+        WinUpdateWindow( cnr );
+        pump( hab );
+        WinQueryWindowRect( cnr, &r );
+    }
+    check( "... the bitmap tiled over it", cnr && pel_at( cnr, r.xRight - 3, 2 ) == 0xFF0000 );
+    /* Kept in the folder's EA. */
+    ea = wrp_wps_read_ea( full, "WARPINE.WPSTATE", &cb );
+    {
+        ULONG i, k = (ULONG)strlen( bmp );
+        BOOL  inc = FALSE, img = FALSE;
+        for( i = 0; ea && i + k <= cb; i++ ) {
+            if( !inc && i + 6 <= cb && memcmp( ea + i, "*.TXT", 6 ) == 0 ) inc = TRUE;
+            if( !img && memcmp( ea + i, bmp, k ) == 0 ) img = TRUE;
+        }
+        check( "the look kept in the folder's WARPINE.WPSTATE", inc && img );
+    }
+    if( ea ) SOMFree( ea );
+    /* Default on each page. */
+    if( nb ) {
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 3 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 0 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+    }
+    image = NULL;
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "Default: every object, the system's colour, the non-grid view",
+           cnr_records( cnr ) == 4 && image == NULL && type == BACKGROUND_COLOR_ONLY && color == USE_GLOBAL_COLOR
+           && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == CV_ICON && !( cnr_attr( cnr ) & CA_OWNERPAINTBACKGROUND ) );
+    /* The setup keys. */
+    _wpSetup( dir, "ICONVIEW=NONFLOWED,MINI;BACKGROUND=(none),,,C,0 128 128" );
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "wpSetup: ICONVIEW=NONFLOWED,MINI and BACKGROUND=(none),,,C,0 128 128",
+           _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_NAME | CV_MINI ) && image == NULL
+           && type == BACKGROUND_COLOR_ONLY && color == 0x008080 );
+    _wpSetup( dir, "BACKGROUND=?:\\WPSLOOK\\back.bmp,S,3,I" );
+    _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+    check( "wpSetup: BACKGROUND= with a scaled image on the boot drive",
+           image && stricmp( image, "C:\\WPSLOOK\\back.bmp" ) == 0 && mode == BACKGROUND_SCALED_IMAGE && scale == 3
+           && type == BACKGROUND_IMAGE && color == 0x008080 );
+    _wpClose( dir );
+    check( "wpDelete: the look folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSLOOK" ) );
+    junk_look_checks();
 }
 
 /* A folder's menu bar (MENUBAR=, wpSetMenuBarVisibility): off by default;
@@ -3307,6 +3542,7 @@ static void settings_checks( void )
     own_page_checks( hab );
     program_page_checks( hab );
     sort_page_checks( hab );
+    folder_look_checks( hab );
     file_page_checks( hab );
     package_page_checks( hab );
     disk_page_checks( hab );

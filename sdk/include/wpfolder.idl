@@ -27,6 +27,15 @@ const unsigned long QC_FIRST = 0;
 const unsigned long QC_NEXT  = 1;
 const unsigned long QC_LAST  = 2;
 // wpQueryFldrFlags: how far the folder is populated.
+// wpQuery/SetFldrBackground (the WPS Programming Reference names them;
+// their values are Warpine's own, unverified).
+const unsigned long BACKGROUND_NORMAL_IMAGE = 0;
+const unsigned long BACKGROUND_TILED_IMAGE  = 1;
+const unsigned long BACKGROUND_SCALED_IMAGE = 2;
+const unsigned long BACKGROUND_COLOR_ONLY   = 0;
+const unsigned long BACKGROUND_IMAGE        = 1;
+const long USE_GLOBAL_COLOR = -1;
+
 const unsigned long FOI_POPULATEDWITHALL     = 0x00000001;
 const unsigned long FOI_POPULATEDWITHFOLDERS = 0x00000002;
 
@@ -82,6 +91,31 @@ interface WPFolder : WPFileSystem
     // MENUBAR_ON, MENUBAR_OFF, or MENUBAR_DEFAULT (off); views opened
     // from then on follow it. Kept with the state (MENUBAR=YES / NO).
 
+    // A view's container attributes (round seven S5): the icon view's
+    // format, CV_ICON (non-grid) or CV_NAME (non-flowed, with CV_FLOW
+    // flowed), with CV_MINI for small icons, set by wpSetFldrAttr for
+    // OPEN_CONTENTS (ICONVIEW=, the View page) and applied to its open
+    // views; the tree and details views' are fixed (wpSetFldrAttr refuses
+    // them).
+    BOOL wpSetFldrAttr(in ULONG Attr, in ULONG ulView);
+    ULONG wpQueryFldrAttr(in ULONG ulView);
+    // The background of its icon views (BACKGROUND=, the Background
+    // page): a colour (0xRRGGBB, or USE_GLOBAL_COLOR for the system's) and,
+    // with BACKGROUND_IMAGE, a bitmap file (a .BMP, by its fully qualified
+    // name) drawn as it is in the middle, tiled, or scaled to a 1 / scale
+    // factor of the view and tiled. ppszImageFileName is a PSZ * (NULL
+    // when there is none); the name is the folder's.
+    void wpQueryFldrBackground(in PVOID ppszImageFileName, in PULONG pulImageMode, in PULONG pulScaleFactor,
+                               in PULONG pulBackgroundType, in PLONG plBackgroundColor);
+    void wpSetFldrBackground(in PSZ pszImageFileName, in ULONG ulImageMode, in ULONG ulScaleFactor,
+                             in ULONG ulBackgroundType, in LONG lBackgroundColor);
+    // The View (icon view format and icon size), Include (name filters
+    // of the objects its icon and details views show) and Background
+    // pages; their page ids.
+    ULONG wpAddFolderView1Page(in HWND hwndNotebook);
+    ULONG wpAddFolderIncludePage(in HWND hwndNotebook);
+    ULONG wpAddFolderBackgroundPage(in HWND hwndNotebook);
+
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpPopulate, wpQueryContent, wpAddToContent, wpDeleteFromContent,
@@ -89,7 +123,9 @@ interface WPFolder : WPFileSystem
                       wpInitIconPosData, wpFreeIconPosData, wpStoreIconPosData,
                       wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos,
                       wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage,
-                      wpQueryMenuBarVisibility, wpSetMenuBarVisibility, wpModifyFldrFlags;
+                      wpQueryMenuBarVisibility, wpSetMenuBarVisibility, wpModifyFldrFlags,
+                      wpSetFldrAttr, wpQueryFldrAttr, wpQueryFldrBackground, wpSetFldrBackground,
+                      wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -109,6 +145,9 @@ interface WPFolder : WPFileSystem
         BOOL alwaysSort;
         PVOID sortInfo;
         ULONG menuBar;
+        // Its look (wpfolder.c's WrpFolderLook): icon view format,
+        // include filters, background.
+        PVOID look;
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;

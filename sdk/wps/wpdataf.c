@@ -149,6 +149,11 @@ static BOOL program_by_filter( WPObject *prog, void *arg )
     return( filter && list_find( filter, ',', wild_match, s->name, s->match, s->cb ) );
 }
 
+BOOL wrp_wps_name_matches( const char *patterns, const char *name )
+{
+    return( name && list_find( patterns, ',', wild_match, name, NULL, 0 ) );
+}
+
 /* ---- Its own associations: the Menu page's programs ---- */
 
 /* The class and key they are saved under. */

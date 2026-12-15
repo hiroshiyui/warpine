@@ -14,6 +14,7 @@ typedef long LONG;
 typedef unsigned long BOOL;
 typedef unsigned long PSZ;
 typedef unsigned long PULONG;
+typedef unsigned long PLONG;
 typedef unsigned long PBYTE;
 typedef unsigned long PVOID;
 typedef unsigned long HOBJECT;

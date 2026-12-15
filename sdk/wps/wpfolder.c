@@ -537,6 +537,8 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
     _wpFreeIconPosData( somSelf );
     if( _sortInfo ) SOMFree( _sortInfo );
     _sortInfo = NULL;
+    if( _look ) SOMFree( _look );
+    _look = NULL;
     WPFolder_parent_WPFileSystem_wpUnInitData( somSelf );
 }
 
@@ -1258,14 +1260,21 @@ SOM_Scope ULONG SOMLINK wpfo_wpAddFolderSortPage( WPFolder *somSelf, HWND hwndNo
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_SORT ) );
 }
 
-/* WPObject's pages (through WPFileSystem's), then Sort above them. */
+/* WPObject's pages (through WPFileSystem's), then above them View,
+ * Include, Sort and Background (each inserted first). */
 SOM_Scope BOOL SOMLINK wpfo_wpAddSettingsPages( WPFolder *somSelf, HWND hwndNotebook )
 {
     BOOL ok = WPFolder_parent_WPFileSystem_wpAddSettingsPages( somSelf, hwndNotebook );
-    return( _wpAddFolderSortPage( somSelf, hwndNotebook ) != 0 && ok );
+    ok = _wpAddFolderBackgroundPage( somSelf, hwndNotebook ) != 0 && ok;
+    ok = _wpAddFolderSortPage( somSelf, hwndNotebook ) != 0 && ok;
+    ok = _wpAddFolderIncludePage( somSelf, hwndNotebook ) != 0 && ok;
+    return( _wpAddFolderView1Page( somSelf, hwndNotebook ) != 0 && ok );
 }
 
-/* ALWAYSSORT=YES|NO and DEFAULTSORT=index, after WPFileSystem's keys. */
+static void look_setup( WPFolder *somSelf, PSZ setup );
+
+/* ALWAYSSORT=YES|NO and DEFAULTSORT=index, after WPFileSystem's keys;
+ * ICONVIEW= and BACKGROUND= (look_setup). */
 SOM_Scope BOOL SOMLINK wpfo_wpSetup( WPFolder *somSelf, PSZ pszSetupString )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
@@ -1289,8 +1298,12 @@ SOM_Scope BOOL SOMLINK wpfo_wpSetup( WPFolder *somSelf, PSZ pszSetupString )
         if( !stricmp( value, "YES" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_ON );
         else if( !stricmp( value, "NO" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_OFF );
     }
+    look_setup( somSelf, pszSetupString );
     return( TRUE );
 }
+
+static BOOL save_look( WPFolder *somSelf );
+static void restore_look( WPFolder *somSelf );
 
 SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
 {
@@ -1298,7 +1311,7 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
     return( WPFolder_parent_WPFileSystem_wpSaveState( somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, _sortField )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
-            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) );
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) && save_look( somSelf ) );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved )
@@ -1310,10 +1323,15 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, &v ) && v < sort_count ) _sortField = v;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, &v ) ) _alwaysSort = v != 0;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) ) _menuBar = v == MENUBAR_ON;
+    restore_look( somSelf );
     return( TRUE );
 }
 
 static void store_icons( WPFolder *somSelf, HWND cnr );
+static BOOL icon_layout( HWND cnr );
+static BOOL included( WPFolder *somSelf, WPObject *obj );
+static ULONG view_attr( WPFolder *somSelf, ULONG ulView );
+static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop );
 
 /* The height of a desktop icon's cell (the icon and a line of its title),
  * which a moved icon keeps clear of the view's top (Warpine's own,
@@ -1332,6 +1350,8 @@ static void place_icons( WPFolder *somSelf, HWND cnr )
     char            id[CCHMAXSTRING];
     BOOL            desktop = wrp_wps_is_desktop_view( WinQueryWindow( WinQueryWindow( cnr, QW_PARENT ), QW_PARENT ) );
     BOOL            moved = FALSE;
+    /* Positions mean something in the non-grid format only. */
+    if( !icon_layout( cnr ) ) return;
     _wpInitIconPosData( somSelf );
     WinQueryWindowRect( cnr, &r );
     for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
@@ -1368,6 +1388,7 @@ static void store_icons( WPFolder *somSelf, HWND cnr )
     ULONG           size = 0, at = 0;
     PBYTE           block;
     int             pass;
+    if( !icon_layout( cnr ) ) return;
     /* Two passes: the size, then the entries. */
     for( pass = 0; pass < 2; pass++ ) {
         if( pass == 1 && ( !size || !( block = (PBYTE)SOMMalloc( size ) ) ) ) return;
@@ -1424,6 +1445,7 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
     for( obj = _wpQueryContent( somSelf, NULL, QC_FIRST ); obj; obj = _wpQueryContent( somSelf, obj, QC_NEXT ) ) {
         PMINIRECORDCORE rec;
         if( tree && !_somIsA( obj, _WPFolder ) ) continue;
+        if( !tree && !included( somSelf, obj ) ) continue;
         rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
         if( tree && rec ) wrp_wps_tree_children( cnr, rec );
     }
@@ -1480,11 +1502,12 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
         fl |= wrp_wps_view_buttons( somSelf );
     }
     switch( ulView ) {
-    case OPEN_CONTENTS: attr = CV_ICON; name = desktop ? "Desktop" : "Icon View"; break;
-    case OPEN_TREE:     attr = CV_TREE | CV_ICON | CA_TREELINE; name = "Tree View"; break;
-    case OPEN_DETAILS:  attr = CV_DETAIL | CA_DETAILSVIEWTITLES; name = "Details View"; break;
+    case OPEN_CONTENTS: name = desktop ? "Desktop" : "Icon View"; break;
+    case OPEN_TREE:     name = "Tree View"; break;
+    case OPEN_DETAILS:  name = "Details View"; break;
     default:            return( NULLHANDLE );
     }
+    attr = view_attr( somSelf, ulView );
     WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), FOLDER_VIEW_CLASS, folder_view_proc, CS_SIZEREDRAW,
                       FOLDER_VIEW_WORDS );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FOLDER_VIEW_CLASS, "", 0, NULLHANDLE, 0, &client );
@@ -1521,6 +1544,8 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
         WinSetPresParam( cnr, PP_BACKGROUNDCOLORINDEX, sizeof( bg ), &bg );
         WinSetWindowPos( cnr, HWND_TOP, -1, -1, r.xRight + 2, r.yTop + 2, SWP_MOVE | SWP_SIZE );
     }
+    /* An icon view in the folder's background (round seven S5). */
+    if( ulView == OPEN_CONTENTS ) dress_view( somSelf, cnr, desktop );
     if( ulView == OPEN_DETAILS ) details_columns( cnr );
     fill_view( somSelf, cnr, ulView );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
@@ -1814,4 +1839,567 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 {
     (void)somSelf;
     return( wrp_wps_class_help( WRP_WPS_HELP_FOLDER, HelpPanelId, HelpLibrary ) );
+}
+
+/* ---- Its look: the icon view's format, include filters, background ----
+ * (round seven S5, ADR-0144 addendum 2026-12-16; Warpine's own design
+ * behind the Reference's wpSetFldrAttr / wpQueryFldrAttr and Warp 4's
+ * wpSetFldrBackground / wpQueryFldrBackground, ICONVIEW= and BACKGROUND=,
+ * unverified):
+ * - the icon view's format, CV_ICON (non-grid), CV_NAME (non-flowed) or
+ *   CV_NAME | CV_FLOW (flowed), with CV_MINI for small icons; icon
+ *   positions (.ICONPOS) are placed and stored in the non-grid format
+ *   only;
+ * - include filters: name patterns ("*", "?", case ignored, separated by
+ *   commas) an object's title must match to show in the icon and details
+ *   views; none shows every object;
+ * - the background of the icon views: a colour (0xRRGGBB, or
+ *   USE_GLOBAL_COLOR), and with BACKGROUND_IMAGE a .BMP file read whole
+ *   (at most BG_FILE_MAX bytes, uncompressed, 1, 4, 8 or 24 bits a pel)
+ *   drawn in the middle, tiled, or scaled to 1 / scale factor of the
+ *   view and tiled; the container is subclassed for CM_PAINTBACKGROUND
+ *   (CA_OWNERPAINTBACKGROUND), its bitmap read at the first paint;
+ * - all kept with the folder's state (its WARPINE.WPSTATE EA). */
+#define FLDR_KEY_ICONATTR 4
+#define FLDR_KEY_INCLUDE  5
+#define FLDR_KEY_BGIMAGE  6
+#define FLDR_KEY_BGMODE   7
+#define FLDR_KEY_BGSCALE  8
+#define FLDR_KEY_BGTYPE   9
+#define FLDR_KEY_BGCOLOR  10
+#define ICON_FORMAT_BITS  ( CV_ICON | CV_NAME | CV_FLOW | CV_MINI )
+#define TREE_VIEW_ATTR    ( CV_TREE | CV_ICON | CA_TREELINE )
+#define DETAILS_VIEW_ATTR ( CV_DETAIL | CA_DETAILSVIEWTITLES )
+#define RGB_BITS          0xFFFFFFL
+#define BG_SCALE_MAX      16
+#define BG_FILE_MAX       ( 16UL * 1024 * 1024 )
+/* A bitmap's largest side; the least side of a tile (a smaller image is
+ * tiled into one that size first); the most tiles one paint draws. */
+#define BG_SIDE_MAX       8192
+#define BG_TILE_MIN       128
+#define BG_TILES_MAX      4096
+/* The .BMP file header (OS/2 2.0's BITMAPFILEHEADER2 and Windows' share
+ * it): 'BM', the size, two hot-spot words, the bits' offset; then the
+ * info header, its cbFix first. */
+#define BMP_FILE_HEADER   14
+#define BMP_OFF_BITS      10
+#define BMP_INFO_MIN      12
+
+typedef struct WrpFolderLook {
+    ULONG attr;
+    char  include[CCHMAXPATH];
+    char  image[CCHMAXPATH];
+    ULONG mode, scale, type;
+    LONG  color;
+} WrpFolderLook;
+
+static const WrpFolderLook default_look = { CV_ICON, "", "", BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY,
+                                            USE_GLOBAL_COLOR };
+
+/* The folder's look, made at first need; NULL without memory. */
+static WrpFolderLook *look_of( WPFolder *somSelf )
+{
+    WPFolderData  *somThis = WPFolderGetData( somSelf );
+    WrpFolderLook *made, *l;
+    if( _look ) return( (WrpFolderLook *)_look );
+    if( !( made = (WrpFolderLook *)SOMMalloc( sizeof( *made ) ) ) ) return( NULL );
+    *made = default_look;
+    DosEnterCritSec();
+    if( !_look ) { _look = made; made = NULL; }
+    l = (WrpFolderLook *)_look;
+    DosExitCritSec();
+    if( made ) SOMFree( made );
+    return( l );
+}
+
+/* A copy of the look, taken in a critical section. */
+static void read_look( WPFolder *somSelf, WrpFolderLook *out )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    DosEnterCritSec();
+    *out = _look ? *(WrpFolderLook *)_look : default_look;
+    DosExitCritSec();
+}
+
+static BOOL valid_format( ULONG fmt )
+{
+    return( fmt == CV_ICON || fmt == ( CV_ICON | CV_MINI ) || ( fmt & ~( CV_FLOW | CV_MINI ) ) == CV_NAME );
+}
+
+static BOOL icon_layout( HWND cnr )
+{
+    CNRINFO ci;
+    memset( &ci, 0, sizeof( ci ) );
+    if( !WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMSHORT( sizeof( ci ) ) ) ) return( TRUE );
+    return( ( ci.flWindowAttr & CV_ICON ) && !( ci.flWindowAttr & CV_TREE ) );
+}
+
+static BOOL included( WPFolder *somSelf, WPObject *obj )
+{
+    WrpFolderLook l;
+    PSZ           title;
+    read_look( somSelf, &l );
+    if( !l.include[0] ) return( TRUE );
+    title = _wpQueryTitle( obj );
+    return( title && wrp_wps_name_matches( l.include, title ) );
+}
+
+static ULONG view_attr( WPFolder *somSelf, ULONG ulView )
+{
+    WrpFolderLook l;
+    if( ulView == OPEN_TREE ) return( TREE_VIEW_ATTR );
+    if( ulView == OPEN_DETAILS ) return( DETAILS_VIEW_ATTR );
+    if( ulView != OPEN_CONTENTS ) return( 0 );
+    read_look( somSelf, &l );
+    return( l.attr | ( l.type == BACKGROUND_IMAGE && l.image[0] ? CA_OWNERPAINTBACKGROUND : 0 ) );
+}
+
+/* -- The icon views' backgrounds: their containers, subclassed -- */
+
+typedef struct WrpBgView {
+    struct WrpBgView *next;
+    HWND              cnr;
+    PFNWP             old;
+    HBITMAP           hbm, tile;
+    BOOL              failed;
+    LONG              cx, cy, tcx, tcy;
+    char              image[CCHMAXPATH];
+    ULONG             mode, scale;
+    LONG              color;
+} WrpBgView;
+
+static WrpBgView *bg_views;
+
+static ULONG get_le( const unsigned char *p, int n )
+{
+    ULONG v = 0;
+    while( n-- ) v = ( v << 8 ) | p[n];
+    return( v );
+}
+
+/* A .BMP file read into a bitmap for `hps`; NULLHANDLE when it cannot be
+ * read or is not a bitmap Warpine draws. */
+static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
+{
+    HFILE          f;
+    ULONG          action, got = 0, size, off, fix, cx, cy, planes, bits, row;
+    FILESTATUS3    st;
+    unsigned char *buf;
+    HBITMAP        hbm = NULLHANDLE;
+    if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) return( NULLHANDLE );
+    if( DosQueryFileInfo( f, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || st.cbFile < BMP_FILE_HEADER + BMP_INFO_MIN
+        || st.cbFile > BG_FILE_MAX || !( buf = (unsigned char *)SOMMalloc( st.cbFile ) ) ) {
+        DosClose( f );
+        return( NULLHANDLE );
+    }
+    size = st.cbFile;
+    if( DosRead( f, buf, size, &got ) != NO_ERROR ) got = 0;
+    DosClose( f );
+    off = get_le( buf + BMP_OFF_BITS, 4 );
+    fix = get_le( buf + BMP_FILE_HEADER, 4 );
+    if( got == size && buf[0] == 'B' && buf[1] == 'M' && fix >= BMP_INFO_MIN && fix <= size - BMP_FILE_HEADER
+        && off >= BMP_FILE_HEADER + fix && off < size ) {
+        const unsigned char *h = buf + BMP_FILE_HEADER;
+        BOOL old = fix == BMP_INFO_MIN;
+        cx = old ? get_le( h + 4, 2 ) : get_le( h + 4, 4 );
+        cy = old ? get_le( h + 6, 2 ) : get_le( h + 8, 4 );
+        planes = old ? get_le( h + 8, 2 ) : get_le( h + 12, 2 );
+        bits = old ? get_le( h + 10, 2 ) : get_le( h + 14, 2 );
+        /* Uncompressed only (ulCompression 0, when the header has it). */
+        if( cx && cy && cx <= BG_SIDE_MAX && cy <= BG_SIDE_MAX && planes == 1
+            && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( fix < 20 || get_le( h + 16, 4 ) == 0 ) ) {
+            row = ( cx * bits + 31 ) / 32 * 4;
+            if( row * cy <= size - off ) {
+                hbm = GpiCreateBitmap( hps, (PBITMAPINFOHEADER2)h, CBM_INIT, buf + off, (PBITMAPINFO2)h );
+                if( hbm == GPI_ERROR ) hbm = NULLHANDLE;
+                *pcx = (LONG)cx;
+                *pcy = (LONG)cy;
+            }
+        }
+    }
+    SOMFree( buf );
+    return( hbm );
+}
+
+/* The tiled mode's tile: the image itself, or for one smaller than
+ * BG_TILE_MIN that image tiled into a bitmap of at least that size (in a
+ * memory PS), so a paint draws few tiles. */
+static void make_tile( WrpBgView *v )
+{
+    HAB               hab = WinQueryAnchorBlock( v->cnr );
+    LONG              kx = ( BG_TILE_MIN + v->cx - 1 ) / v->cx, ky = ( BG_TILE_MIN + v->cy - 1 ) / v->cy, i, j;
+    SIZEL             sz = { 0, 0 };
+    BITMAPINFOHEADER2 bmih;
+    HDC               hdc;
+    HPS               hps;
+    POINTL            at;
+    v->tile = v->hbm;
+    v->tcx = v->cx;
+    v->tcy = v->cy;
+    if( kx == 1 && ky == 1 ) return;
+    if( !( hdc = DevOpenDC( hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE ) ) ) return;
+    if( ( hps = GpiCreatePS( hab, hdc, &sz, PU_PELS | GPIT_MICRO | GPIA_ASSOC ) ) != NULLHANDLE ) {
+        HBITMAP big;
+        memset( &bmih, 0, sizeof( bmih ) );
+        bmih.cbFix = sizeof( bmih );
+        bmih.cx = (ULONG)( v->cx * kx );
+        bmih.cy = (ULONG)( v->cy * ky );
+        bmih.cPlanes = 1;
+        bmih.cBitCount = 24;
+        big = GpiCreateBitmap( hps, &bmih, 0, NULL, NULL );
+        if( big && big != GPI_ERROR && GpiSetBitmap( hps, big ) != HBM_ERROR ) {
+            for( j = 0; j < ky; j++ ) {
+                for( i = 0; i < kx; i++ ) {
+                    at.x = i * v->cx;
+                    at.y = j * v->cy;
+                    WinDrawBitmap( hps, v->hbm, NULL, &at, 0, 0, DBM_NORMAL );
+                }
+            }
+            GpiSetBitmap( hps, NULLHANDLE );
+            v->tile = big;
+            v->tcx = v->cx * kx;
+            v->tcy = v->cy * ky;
+        } else if( big && big != GPI_ERROR ) {
+            GpiDeleteBitmap( big );
+        }
+        GpiDestroyPS( hps );
+    }
+    DevCloseDC( hdc );
+}
+
+/* CM_PAINTBACKGROUND: the colour, then the image as its mode says; FALSE
+ * (the container's own background) when there is no image to draw. */
+static BOOL paint_background( WrpBgView *v, POWNERBACKGROUND ob )
+{
+    RECTL  r, fill;
+    POINTL at;
+    LONG   w, h, x, y, n = 0;
+    if( !ob || !ob->hps ) return( FALSE );
+    if( !v->hbm && !v->failed ) {
+        v->hbm = load_bmp( ob->hps, v->image, &v->cx, &v->cy );
+        v->failed = v->hbm == NULLHANDLE;
+    }
+    if( !v->hbm ) return( FALSE );
+    WinQueryWindowRect( v->cnr, &r );
+    w = r.xRight - r.xLeft;
+    h = r.yTop - r.yBottom;
+    fill = ob->rclBackground;
+    if( v->color != USE_GLOBAL_COLOR ) {
+        GpiCreateLogColorTable( ob->hps, 0, LCOLF_RGB, 0, 0, NULL );
+        WinFillRect( ob->hps, &fill, v->color & RGB_BITS );
+    } else {
+        WinFillRect( ob->hps, &fill, SYSCLR_WINDOW );
+    }
+    if( v->mode == BACKGROUND_TILED_IMAGE ) {
+        if( !v->tile ) make_tile( v );
+        /* From the top left, as the view's records are laid out. */
+        for( y = 0; y < h && n < BG_TILES_MAX; y += v->tcy ) {
+            for( x = 0; x < w && n < BG_TILES_MAX; x += v->tcx, n++ ) {
+                at.x = x;
+                at.y = h - y - v->tcy;
+                WinDrawBitmap( ob->hps, v->tile, NULL, &at, 0, 0, DBM_NORMAL );
+            }
+        }
+    } else if( v->mode == BACKGROUND_SCALED_IMAGE ) {
+        LONG k = (LONG)v->scale, i, j;
+        for( j = 0; j < k; j++ ) {
+            for( i = 0; i < k; i++ ) {
+                RECTL dst;
+                dst.xLeft = w * i / k;
+                dst.xRight = w * ( i + 1 ) / k;
+                dst.yBottom = h * j / k;
+                dst.yTop = h * ( j + 1 ) / k;
+                WinDrawBitmap( ob->hps, v->hbm, NULL, (PPOINTL)&dst, 0, 0, DBM_STRETCH );
+            }
+        }
+    } else {
+        at.x = ( w - v->cx ) / 2;
+        at.y = ( h - v->cy ) / 2;
+        WinDrawBitmap( ob->hps, v->hbm, NULL, &at, 0, 0, DBM_NORMAL );
+    }
+    return( TRUE );
+}
+
+static void drop_bitmaps( WrpBgView *v )
+{
+    if( v->tile && v->tile != v->hbm ) GpiDeleteBitmap( v->tile );
+    if( v->hbm ) GpiDeleteBitmap( v->hbm );
+    v->hbm = v->tile = NULLHANDLE;
+}
+
+static WrpBgView *bg_view_locked( HWND cnr )
+{
+    WrpBgView *v;
+    for( v = bg_views; v && v->cnr != cnr; v = v->next ) {}
+    return( v );
+}
+
+static MRESULT EXPENTRY bg_cnr_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    WrpBgView *v, **at;
+    PFNWP      old;
+    MRESULT    mr;
+    DosEnterCritSec();
+    v = bg_view_locked( hwnd );
+    old = v ? v->old : WinDefWindowProc;
+    DosExitCritSec();
+    /* The view's own thread is the only one to paint, change or end it. */
+    if( v && msg == CM_PAINTBACKGROUND ) return( MRFROMLONG( paint_background( v, (POWNERBACKGROUND)PVOIDFROMMP( mp1 ) ) ) );
+    if( v && msg == WM_DESTROY ) {
+        mr = old( hwnd, msg, mp1, mp2 );
+        DosEnterCritSec();
+        for( at = &bg_views; *at && *at != v; at = &( *at )->next ) {}
+        if( *at ) *at = v->next;
+        DosExitCritSec();
+        drop_bitmaps( v );
+        SOMFree( v );
+        return( mr );
+    }
+    return( old( hwnd, msg, mp1, mp2 ) );
+}
+
+/* An icon view's container in the folder's look: its format, colour and
+ * image (the bitmap read again at the next paint when it changed). */
+static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop )
+{
+    WrpFolderLook l;
+    CNRINFO       ci;
+    WrpBgView    *v;
+    BOOL          image;
+    read_look( somSelf, &l );
+    image = l.type == BACKGROUND_IMAGE && l.image[0];
+    memset( &ci, 0, sizeof( ci ) );
+    ci.cb = sizeof( ci );
+    ci.flWindowAttr = view_attr( somSelf, OPEN_CONTENTS );
+    WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    if( l.color != USE_GLOBAL_COLOR ) {
+        ULONG rgb = (ULONG)l.color & RGB_BITS;
+        WinRemovePresParam( cnr, PP_BACKGROUNDCOLORINDEX );
+        WinSetPresParam( cnr, PP_BACKGROUNDCOLOR, sizeof( rgb ), &rgb );
+    } else {
+        WinRemovePresParam( cnr, PP_BACKGROUNDCOLOR );
+        if( desktop ) {
+            ULONG bg = SYSCLR_BACKGROUND;
+            WinSetPresParam( cnr, PP_BACKGROUNDCOLORINDEX, sizeof( bg ), &bg );
+        }
+    }
+    DosEnterCritSec();
+    v = bg_view_locked( cnr );
+    DosExitCritSec();
+    if( !v && image && ( v = (WrpBgView *)SOMMalloc( sizeof( *v ) ) ) != NULL ) {
+        memset( v, 0, sizeof( *v ) );
+        v->cnr = cnr;
+        DosEnterCritSec();
+        v->next = bg_views;
+        bg_views = v;
+        DosExitCritSec();
+        v->old = WinSubclassWindow( cnr, bg_cnr_proc );
+    }
+    if( v ) {
+        if( strcmp( v->image, l.image ) != 0 || !image ) {
+            drop_bitmaps( v );
+            v->failed = FALSE;
+        }
+        strcpy( v->image, image ? l.image : "" );
+        v->mode = l.mode;
+        v->scale = l.scale;
+        v->color = l.color;
+    }
+    WinInvalidateRect( cnr, NULL, TRUE );
+}
+
+/* Every open icon view in the look again, arranged. */
+static void restyle_views( WPFolder *somSelf )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( v->view != OPEN_CONTENTS || !v->hwndCnr ) continue;
+        dress_view( somSelf, v->hwndCnr, wrp_wps_is_desktop_view( v->handle ) );
+        WinSendMsg( v->hwndCnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
+        place_icons( somSelf, v->hwndCnr );
+    }
+}
+
+/* -- The methods -- */
+
+SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrAttr( WPFolder *somSelf, ULONG ulView )
+{
+    WrpFolderLook l;
+    if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) );
+    read_look( somSelf, &l );
+    return( l.attr );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpSetFldrAttr( WPFolder *somSelf, ULONG Attr, ULONG ulView )
+{
+    WrpFolderLook *l;
+    ULONG          fmt = Attr & ICON_FORMAT_BITS;
+    if( ulView != OPEN_CONTENTS || !valid_format( fmt ) || !( l = look_of( somSelf ) ) ) return( FALSE );
+    DosEnterCritSec();
+    l->attr = fmt;
+    DosExitCritSec();
+    restyle_views( somSelf );
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
+}
+
+SOM_Scope void SOMLINK wpfo_wpQueryFldrBackground( WPFolder *somSelf, PVOID ppszImageFileName, PULONG pulImageMode,
+                                                   PULONG pulScaleFactor, PULONG pulBackgroundType, PLONG plBackgroundColor )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    WrpFolderLook l;
+    read_look( somSelf, &l );
+    /* The name is the folder's own (it lives as long as the folder). */
+    if( ppszImageFileName ) *(PSZ *)ppszImageFileName = _look && l.image[0] ? ( (WrpFolderLook *)_look )->image : NULL;
+    if( pulImageMode ) *pulImageMode = l.mode;
+    if( pulScaleFactor ) *pulScaleFactor = l.scale;
+    if( pulBackgroundType ) *pulBackgroundType = l.type;
+    if( plBackgroundColor ) *plBackgroundColor = l.color;
+}
+
+SOM_Scope void SOMLINK wpfo_wpSetFldrBackground( WPFolder *somSelf, PSZ pszImageFileName, ULONG ulImageMode,
+                                                 ULONG ulScaleFactor, ULONG ulBackgroundType, LONG lBackgroundColor )
+{
+    WrpFolderLook *l = look_of( somSelf );
+    const char    *image = pszImageFileName && strlen( pszImageFileName ) < CCHMAXPATH ? pszImageFileName : "";
+    if( !l ) return;
+    DosEnterCritSec();
+    strcpy( l->image, image );
+    l->mode = ulImageMode <= BACKGROUND_SCALED_IMAGE ? ulImageMode : BACKGROUND_NORMAL_IMAGE;
+    l->scale = ulScaleFactor < 1 ? 1 : ulScaleFactor > BG_SCALE_MAX ? BG_SCALE_MAX : ulScaleFactor;
+    l->type = ulBackgroundType == BACKGROUND_IMAGE ? BACKGROUND_IMAGE : BACKGROUND_COLOR_ONLY;
+    l->color = lBackgroundColor == USE_GLOBAL_COLOR ? USE_GLOBAL_COLOR : lBackgroundColor & RGB_BITS;
+    DosExitCritSec();
+    restyle_views( somSelf );
+    _wpSaveDeferred( somSelf );
+}
+
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView1Page( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_VIEW ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderIncludePage( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_INCLUDE ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderBackgroundPage( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_BACKGROUND ) );
+}
+
+void wrp_wps_folder_include( void *folder, char *out, ULONG cb )
+{
+    WrpFolderLook l;
+    read_look( (WPFolder *)folder, &l );
+    if( cb ) snprintf( out, cb, "%s", l.include );
+}
+
+BOOL wrp_wps_set_folder_include( void *folder, const char *patterns )
+{
+    WPFolder      *somSelf = (WPFolder *)folder;
+    WrpFolderLook *l;
+    if( !patterns || strlen( patterns ) >= CCHMAXPATH || !( l = look_of( somSelf ) ) ) return( FALSE );
+    DosEnterCritSec();
+    strcpy( l->include, patterns );
+    DosExitCritSec();
+    refresh_views( somSelf );
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
+}
+
+/* -- Setup and state -- */
+
+/* ICONVIEW=s1,s2,... (GRIDDED / NONGRID, FLOWED / NONFLOWED, MINI /
+ * NORMAL; INVISIBLE is not taken) and BACKGROUND=N,M,S,B,C. */
+static void look_setup( WPFolder *somSelf, PSZ setup )
+{
+    char  value[CCHMAXPATH + 64], *f[5], *t;
+    ULONG cb = sizeof( value ), n, attr;
+    if( _wpScanSetupString( somSelf, setup, "ICONVIEW", value, &cb ) ) {
+        attr = _wpQueryFldrAttr( somSelf, OPEN_CONTENTS );
+        for( t = value; t; ) {
+            char *end = strchr( t, ',' ), *next = end ? end + 1 : NULL;
+            if( end ) *end = '\0';
+            while( *t == ' ' ) t++;
+            if( !stricmp( t, "GRIDDED" ) || !stricmp( t, "NONGRID" ) ) attr = CV_ICON | ( attr & CV_MINI );
+            else if( !stricmp( t, "FLOWED" ) ) attr = CV_NAME | CV_FLOW | ( attr & CV_MINI );
+            else if( !stricmp( t, "NONFLOWED" ) ) attr = CV_NAME | ( attr & CV_MINI );
+            else if( !stricmp( t, "MINI" ) ) attr |= CV_MINI;
+            else if( !stricmp( t, "NORMAL" ) ) attr &= ~(ULONG)CV_MINI;
+            t = next;
+        }
+        _wpSetFldrAttr( somSelf, attr, OPEN_CONTENTS );
+    }
+    cb = sizeof( value );
+    if( _wpScanSetupString( somSelf, setup, "BACKGROUND", value, &cb ) ) {
+        WrpFolderLook l;
+        unsigned      rgb[3];
+        PSZ           image;
+        read_look( somSelf, &l );
+        /* Fields may be empty: split by hand, not by strtok. */
+        for( n = 0, t = value; n < 5; n++ ) {
+            f[n] = t;
+            if( t && ( t = strchr( t, ',' ) ) != NULL ) *t++ = '\0';
+        }
+        image = f[0] && f[0][0] && stricmp( f[0], "(none)" ) != 0 ? f[0] : NULL;
+        /* "?:\" names the boot drive. */
+        if( image && image[0] == '?' && image[1] == ':' ) image[0] = 'C';
+        if( f[1] && f[1][0] ) {
+            char m = (char)( f[1][0] & ~0x20 );
+            l.mode = m == 'T' ? BACKGROUND_TILED_IMAGE : m == 'S' ? BACKGROUND_SCALED_IMAGE : BACKGROUND_NORMAL_IMAGE;
+        }
+        if( f[2] && f[2][0] >= '0' && f[2][0] <= '9' ) l.scale = (ULONG)atol( f[2] );
+        if( f[3] && f[3][0] ) l.type = ( f[3][0] & ~0x20 ) == 'I' ? BACKGROUND_IMAGE : BACKGROUND_COLOR_ONLY;
+        if( f[4] && f[4][0] ) {
+            if( sscanf( f[4], "%u %u %u", &rgb[0], &rgb[1], &rgb[2] ) == 3 && rgb[0] < 256 && rgb[1] < 256 && rgb[2] < 256 )
+                l.color = (LONG)( ( rgb[0] << 16 ) | ( rgb[1] << 8 ) | rgb[2] );
+        } else if( f[4] ) {
+            l.color = USE_GLOBAL_COLOR;
+        }
+        _wpSetFldrBackground( somSelf, image, l.mode, l.scale, l.type, l.color );
+    }
+}
+
+static BOOL save_look( WPFolder *somSelf )
+{
+    WrpFolderLook l;
+    read_look( somSelf, &l );
+    return( _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONATTR, l.attr )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_INCLUDE, l.include )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_BGIMAGE, l.image )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGMODE, l.mode )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, l.scale )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, l.type )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, (ULONG)l.color ) );
+}
+
+/* What save_look kept, each value checked (the EA is the directory's,
+ * which anything may write): one out of range is left at its default. */
+static void restore_look( WPFolder *somSelf )
+{
+    WrpFolderLook *l, got;
+    ULONG          v, cb;
+    BOOL           any = FALSE;
+    got = default_look;
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONATTR, &v ) && valid_format( v ) ) { got.attr = v; any = TRUE; }
+    cb = sizeof( got.include );
+    if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_INCLUDE, got.include, &cb ) ) any = TRUE;
+    else got.include[0] = '\0';
+    cb = sizeof( got.image );
+    if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_BGIMAGE, got.image, &cb ) ) any = TRUE;
+    else got.image[0] = '\0';
+    got.include[sizeof( got.include ) - 1] = got.image[sizeof( got.image ) - 1] = '\0';
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGMODE, &v ) && v <= BACKGROUND_SCALED_IMAGE ) { got.mode = v; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, &v ) && v >= 1 && v <= BG_SCALE_MAX ) { got.scale = v; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, &v ) && v <= BACKGROUND_IMAGE ) { got.type = v; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, &v )
+        && ( (LONG)v == USE_GLOBAL_COLOR || ( v & ~(ULONG)RGB_BITS ) == 0 ) ) { got.color = (LONG)v; any = TRUE; }
+    if( !any || !( l = look_of( somSelf ) ) ) return;
+    DosEnterCritSec();
+    *l = got;
+    DosExitCritSec();
 }
