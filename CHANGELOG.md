@@ -13,7 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **A sort per folder view and the sort class** (ADR-0144 addendum, round seven S6): a folder's details view keeps a sort of its own beside its icon and tree views' (`wpQueryFldrSort` / `wpSetFldrSort` by view); `wpQueryFldrSortClass` / `wpSetFldrSortClass` choose the class whose details fields it sorts by, a field's `pfnSort` comparing its values, objects not of the class after those that are; both kept with the folder's state. `wps_object_test`: 527 checks.
+- **REXXUTIL's SysSaveObject, SysSetIcon, SysWaitNamedPipe and SysGetMessage**, with **`WinSaveObject`** (PMWP.285: the Workplace Shell saves the object it holds, now or deferred) and **`WinSetFileIcon`** (PMWP.210: a file's own `.ICON` EA from an icon file or bytes, or cleared; `ICONINFO` and `ICON_*` in the SDK) (ADR-0084 addendum, round seven K7). `wps_object_test`: 534 checks; `wps_shell_test`: 18 in its main mode.
+
+- **A sort per folder view and the sort class** (ADR-0144 addendum, round seven S6): a folder's details view keeps a sort of its own beside its icon and tree views' (`wpQueryFldrSort` / `wpSetFldrSort` by view); `wpQueryFldrSortClass` / `wpSetFldrSortClass` choose the class whose details fields it sorts by, a field's `pfnSort` comparing its values, objects not of the class after those that are; both kept with the folder's state.
 
 - **A folder's View, Include and Background pages** (ADR-0144 addendum, round seven S5): `WPFolder`'s Settings notebook gains View (the icon view non-grid, flowed or non-flowed, normal or small icons; `wpSetFldrAttr` / `wpQueryFldrAttr`, `ICONVIEW=`), Include (name patterns an object must match to show in the icon and details views) and Background (a colour, and a `.BMP` drawn centred, tiled or scaled behind the icon view; Warp 4's `wpSetFldrBackground` / `wpQueryFldrBackground`, `BACKGROUND=`), kept in the folder's `WARPINE.WPSTATE` EA.
 

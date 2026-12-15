@@ -79,6 +79,47 @@ const DATA_FILE_ICON: &str = "text-x-generic";
 pub const EAT_ICON: u32 = 0xFFF9;
 /// The largest `.ICO` file `WinLoadFileIcon` reads (Warpine's own bound).
 const MAX_FILE_ICON_BYTES: usize = 1 << 20;
+/// `ICONINFO`: `cb`, `fFormat`, `pszFileName`, `hmod`, `resid`,
+/// `cbIconData`, `pIconData`.
+const ICONINFO_SIZE: usize = 28;
+/// `ICONINFO.fFormat`'s values (the PM Reference's names, Open Watcom's
+/// values).
+pub const ICON_FILE: u32 = 1;
+pub const ICON_RESOURCE: u32 = 2;
+pub const ICON_DATA: u32 = 3;
+pub const ICON_CLEAR: u32 = 4;
+/// The most icon bytes an `.ICON` EA holds: an EA's value is at most
+/// 65535 bytes, the type and length words before the data.
+const MAX_ICON_EA_DATA: usize = 65535 - 4;
+
+/// A file's own icon (round seven K7; `WinSetFileIcon`, REXXUTIL's
+/// `SysSetIcon`): `Some` the bytes of an icon or pointer file, which must
+/// decode as `WinLoadFileIcon` reads them, written as its `.ICON` EA
+/// (`EAT_ICON`); `None` the EA removed. Through the drives, as the guest
+/// may change them (`check_guest_change_at`). An OS/2 error:
+/// `ERROR_INVALID_DATA` for bytes that are no icon or too many.
+pub(crate) fn set_file_icon(shared: &super::SharedState, name: &str, icon: Option<&[u8]>) -> Result<(), u32> {
+    if let Some(data) = icon && (data.len() > MAX_ICON_EA_DATA || pointer_from_resource(data).is_none()) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    let dm = shared.drive_mgr.lock_or_recover();
+    let (drive, rel) = dm.resolve_path(name).map_err(|e| e.0)?;
+    let backend = dm.backend(drive).map_err(|e| e.0)?;
+    backend.query_path_info(&rel, 1).map_err(|e| e.0)?;
+    dm.check_guest_change_at(drive, &rel).map_err(|e| e.0)?;
+    let value = match icon {
+        Some(data) => {
+            let mut v = Vec::with_capacity(data.len() + 4);
+            v.extend_from_slice(&(EAT_ICON as u16).to_le_bytes());
+            v.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            v.extend_from_slice(data);
+            v
+        }
+        // An empty value removes the EA.
+        None => Vec::new(),
+    };
+    backend.set_ea(&rel, &super::vfs::EaEntry { name: ".ICON".to_string(), value, flags: 0 }).map_err(|e| e.0)
+}
 /// The largest program `WinLoadFileIcon` reads for its icon (Warpine's
 /// own bound).
 const MAX_PROGRAM_ICON_SOURCE: usize = 16 << 20;
@@ -472,6 +513,46 @@ impl super::Loader {
         match self.shared.pointers.lock_or_recover().create(shape, tid) {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
+    }
+
+    /// WinSetFileIcon(pszFileName, pIcnInfo) -> BOOL (round seven K7): the
+    /// file's own icon, its `.ICON` EA, from the `ICONINFO` (the PM
+    /// Reference's; Open Watcom's layout): an icon or pointer file
+    /// (`ICON_FILE`, read through the drives), the bytes given
+    /// (`ICON_DATA`), or none (`ICON_CLEAR`, the EA removed). FALSE with
+    /// `PMERR_INVALID_PARAMETERS` for a short structure, `ICON_RESOURCE`
+    /// (TODO(unverified): not built) or another format, data that is not an
+    /// icon (it must decode as `WinLoadFileIcon` reads it) or more than an
+    /// EA holds; `PMERR_RESOURCE_NOT_FOUND` when the file or the icon file
+    /// is not there or cannot be changed.
+    pub(super) fn win_set_file_icon(&self, tid: u32, psz: u32, p_info: u32) -> ApiResult {
+        let bad = |l: &Self| l.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        let Some(info) = self.guest_read_bytes(p_info, ICONINFO_SIZE) else { return bad(self) };
+        let word = |i: usize| u32::from_le_bytes(info[i * 4..i * 4 + 4].try_into().unwrap_or_default());
+        if (word(0) as usize) < ICONINFO_SIZE { return bad(self); }
+        let name = self.read_guest_string(psz);
+        let icon = match word(1) {
+            ICON_FILE => {
+                let file = self.read_guest_string(word(2));
+                match super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &file, MAX_FILE_ICON_BYTES) {
+                    Ok(bytes) => Some(bytes),
+                    Err(_) => return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND),
+                }
+            }
+            ICON_DATA => {
+                let len = word(5) as usize;
+                if len == 0 || len > MAX_ICON_EA_DATA { return bad(self); }
+                let Some(bytes) = self.guest_read_bytes(word(6), len) else { return bad(self) };
+                Some(bytes)
+            }
+            ICON_CLEAR => None,
+            _ => return bad(self),
+        };
+        match set_file_icon(&self.shared, &name, icon.as_deref()) {
+            Ok(()) => ApiResult::Normal(1),
+            Err(e) if e == ERROR_INVALID_DATA => bad(self),
+            Err(_) => self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND),
         }
     }
 
@@ -920,6 +1001,55 @@ pub(crate) mod tests {
         assert!(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2], "three different pictures");
         assert_eq!(load("C:\\NONE.TXT"), 0, "not there");
         assert_eq!(load("C:\\X.WAP\\ART\\NONE.ICO"), 0, "not in the package");
+    }
+
+    /// WinSetFileIcon (PMWP.210, round seven K7): an icon file's icon or
+    /// the bytes given become the file's `.ICON` EA, which WinLoadFileIcon
+    /// then shows; ICON_CLEAR removes it; bytes that are no icon, a short
+    /// structure, ICON_RESOURCE, a file not there are refused.
+    #[test]
+    fn win_set_file_icon_writes_the_icon_ea() {
+        use super::super::constants::DYNAMIC_ALLOC_BASE as AT;
+        let dir = tempfile::tempdir().unwrap();
+        let icon = mono_rect(16, 16);
+        std::fs::write(dir.path().join("PIC.ICO"), &icon).unwrap();
+        std::fs::write(dir.path().join("BAD.ICO"), b"not an icon").unwrap();
+        std::fs::write(dir.path().join("NOTE.TXT"), b"note").unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let (name, file, data, info) = (AT, AT + 0x100, AT + 0x200, AT + 0x1000);
+        l.guest_write_bytes(name, b"C:\\NOTE.TXT\0").unwrap();
+        l.guest_write_bytes(data, &icon).unwrap();
+        let set = |format: u32, icon_file: &str, cb: u32, len: u32| -> u32 {
+            l.guest_write_bytes(file, format!("{icon_file}\0").as_bytes()).unwrap();
+            for (i, w) in [cb, format, file, 0, 0, len, data].iter().enumerate() {
+                l.guest_write::<u32>(info + 4 * i as u32, *w).unwrap();
+            }
+            match l.win_set_file_icon(0, name, info) { ApiResult::Normal(v) => v, other => panic!("{other:?}") }
+        };
+        let ea = || {
+            let dm = l.shared.drive_mgr.lock_or_recover();
+            let (drive, rel) = dm.resolve_path("C:\\NOTE.TXT").unwrap();
+            dm.backend(drive).unwrap().get_ea(&rel, ".ICON").ok().map(|e| e.value)
+        };
+        assert_eq!(set(ICON_FILE, "C:\\PIC.ICO", ICONINFO_SIZE as u32, 0), 1);
+        let value = ea().expect("the EA is written");
+        assert_eq!(&value[..4], &[0xF9, 0xFF, icon.len() as u8, (icon.len() >> 8) as u8], "EAT_ICON and the length");
+        assert_eq!(&value[4..], &icon[..]);
+        assert!(l.file_icon_ea("C:\\NOTE.TXT").is_some(), "WinLoadFileIcon reads it");
+        assert_eq!(set(ICON_CLEAR, "", ICONINFO_SIZE as u32, 0), 1);
+        assert_eq!(ea(), None, "cleared");
+        assert_eq!(set(ICON_DATA, "", ICONINFO_SIZE as u32, icon.len() as u32), 1);
+        assert!(ea().is_some_and(|v| v[4..] == icon[..]), "from the bytes given");
+        assert_eq!(set(ICON_FILE, "C:\\BAD.ICO", ICONINFO_SIZE as u32, 0), 0, "not an icon");
+        assert_eq!(set(ICON_FILE, "C:\\NONE.ICO", ICONINFO_SIZE as u32, 0), 0, "no icon file");
+        assert_eq!(set(ICON_FILE, "C:\\PIC.ICO", 8, 0), 0, "a short structure");
+        assert_eq!(set(ICON_RESOURCE, "", ICONINFO_SIZE as u32, 0), 0, "not built");
+        assert_eq!(set(ICON_DATA, "", ICONINFO_SIZE as u32, 0), 0, "no bytes");
+        l.guest_write_bytes(name, b"C:\\NONE.TXT\0").unwrap();
+        assert_eq!(set(ICON_FILE, "C:\\PIC.ICO", ICONINFO_SIZE as u32, 0), 0, "no such file");
+        assert!(ea().is_some_and(|v| v[4..] == icon[..]), "the earlier icon kept");
     }
 
     /// Round six S1: WrpLoadModuleIcon reads icon resource `id` of a

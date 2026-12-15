@@ -887,6 +887,13 @@
     P("HELPINIT.pszHelpWindowTitle", offsetof(HELPINIT, pszHelpWindowTitle));
     P("HELPINIT.fShowPanelId", offsetof(HELPINIT, fShowPanelId));
     P("HELPINIT.pszHelpLibraryName", offsetof(HELPINIT, pszHelpLibraryName));
+    P("ICONINFO", sizeof(ICONINFO));
+    P("ICONINFO.fFormat", offsetof(ICONINFO, fFormat));
+    P("ICONINFO.pszFileName", offsetof(ICONINFO, pszFileName));
+    P("ICONINFO.hmod", offsetof(ICONINFO, hmod));
+    P("ICONINFO.resid", offsetof(ICONINFO, resid));
+    P("ICONINFO.cbIconData", offsetof(ICONINFO, cbIconData));
+    P("ICONINFO.pIconData", offsetof(ICONINFO, pIconData));
     P("SWCNTRL", sizeof(SWCNTRL));
     P("SWCNTRL.hwnd", offsetof(SWCNTRL, hwnd));
     P("SWCNTRL.hwndIcon", offsetof(SWCNTRL, hwndIcon));

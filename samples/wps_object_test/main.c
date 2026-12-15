@@ -3049,6 +3049,55 @@ static void sort_page_checks( HAB hab )
     check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
 }
 
+/* WinSetFileIcon and WinSaveObject (round seven K7): a file's own icon
+ * set from bytes, its .ICON EA (EAT_ICON) read back and shown by
+ * WinLoadFileIcon, cleared; refusals; a file's object saved. */
+static void file_icon_and_save_checks( void )
+{
+    unsigned char icon[160], *ea;
+    ICONINFO      info;
+    ULONG         cb = 0;
+    char          full[CCHMAXPATH];
+    HOBJECT       h;
+    HPOINTER      ptr;
+    memset( icon, 0, sizeof( icon ) );
+    icon[0] = 'I'; icon[1] = 'C';               /* a 16 x 16 monochrome icon */
+    icon[2] = 26;
+    icon[10] = 32;                              /* the bits' offset */
+    icon[14] = 12;
+    icon[18] = 16;
+    icon[20] = 32;                              /* both masks */
+    icon[22] = 1;
+    icon[24] = 1;
+    icon[29] = icon[30] = icon[31] = 0xFF;
+    make_file( "WPSICON.TXT", "icon" );
+    DosQueryPathInfo( "WPSICON.TXT", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    memset( &info, 0, sizeof( info ) );
+    info.cb = sizeof( info );
+    info.fFormat = ICON_DATA;
+    info.cbIconData = sizeof( icon );
+    info.pIconData = icon;
+    check( "WinSetFileIcon: ICON_DATA", WinSetFileIcon( full, &info ) );
+    ea = wrp_wps_read_ea( full, ".ICON", &cb );
+    check( "WinSetFileIcon: the .ICON EA, EAT_ICON and the icon",
+           ea && cb == 4 + sizeof( icon ) && ea[0] == 0xF9 && ea[1] == 0xFF && memcmp( ea + 4, icon, sizeof( icon ) ) == 0 );
+    if( ea ) SOMFree( ea );
+    ptr = WinLoadFileIcon( full, FALSE );
+    check( "WinLoadFileIcon: the file's own icon", ptr != NULLHANDLE );
+    if( ptr ) WinFreeFileIcon( ptr );
+    info.cbIconData = 8;
+    check( "WinSetFileIcon: bytes that are no icon refused", !WinSetFileIcon( full, &info ) );
+    info.fFormat = ICON_RESOURCE;
+    check( "WinSetFileIcon: ICON_RESOURCE refused", !WinSetFileIcon( full, &info ) );
+    info.fFormat = ICON_CLEAR;
+    check( "WinSetFileIcon: ICON_CLEAR removes the EA",
+           WinSetFileIcon( full, &info ) && !wrp_wps_read_ea( full, ".ICON", &cb ) );
+    h = WinQueryObject( full );
+    check( "WinSaveObject: a file's object saved, no object not",
+           h && WinSaveObject( h, FALSE ) && WinSaveObject( h, TRUE ) && !WinSaveObject( NULLHANDLE, FALSE ) );
+    DosDelete( "WPSICON.TXT" );
+}
+
 /* libwps: the sort fields of a folder's sort class (wpsint.h). */
 ULONG wrp_wps_sort_fields( void *folder, PSZ *titles, PULONG offsets, ULONG max );
 extern int note_sorts;
@@ -3690,6 +3739,7 @@ static void settings_checks( void )
     program_page_checks( hab );
     sort_page_checks( hab );
     view_sort_checks();
+    file_icon_and_save_checks();
     folder_look_checks( hab );
     file_page_checks( hab );
     package_page_checks( hab );

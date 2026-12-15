@@ -62,6 +62,9 @@ mod tests {
         /// without objects (the default), else every request succeeds.
         wps_log: Vec<WpsRequest>,
         wps_objects: bool,
+        /// SysSetIcon's, SysWaitNamedPipe's and SysGetMessage's calls, as
+        /// text.
+        k7_log: Vec<String>,
         /// rxSock: the calls made and the replies to give, in turn.
         sock_calls: Vec<SockCall>,
         sock_replies: VecDeque<SockReply>,
@@ -140,6 +143,19 @@ mod tests {
                 WpsRequest::Classes => WpsAnswer::Classes(vec![(b"WPObject".to_vec(), b"PMWP".to_vec()), (b"MyClass".to_vec(), b"MYDLL".to_vec())]),
                 _ => WpsAnswer::Done(true),
             })
+        }
+        fn set_icon(&mut self, name: &[u8], icon: &[u8]) -> bool {
+            self.k7_log.push(format!("icon {} {}", String::from_utf8_lossy(name), String::from_utf8_lossy(icon)));
+            icon.ends_with(b".ICO")
+        }
+        fn wait_pipe(&mut self, name: &[u8], msec: u32) -> u32 {
+            self.k7_log.push(format!("pipe {} {msec}", String::from_utf8_lossy(name)));
+            if name == b"\\PIPE\\BUSY" { 231 } else { 0 }
+        }
+        fn message(&mut self, number: u32, file: &[u8], inserts: &[Vec<u8>]) -> Option<Vec<u8>> {
+            let inserts: Vec<String> = inserts.iter().map(|i| String::from_utf8_lossy(i).into_owned()).collect();
+            self.k7_log.push(format!("message {number} {} [{}]", String::from_utf8_lossy(file), inserts.join("|")));
+            Some(format!("text {number}").into_bytes())
         }
         fn ini(&mut self, req: IniRequest) -> Option<IniAnswer> {
             self.ini_log.push(req.clone());
@@ -531,6 +547,31 @@ mod tests {
         assert_eq!(error("x = SysCreateObject('WPFolder', 'Box', '<WP_DESKTOP>', '', 'keep')").0, 40);
         assert_eq!(error("x = SysOpenObject('<BOX>', 'ICON', 'maybe')").0, 40);
         assert_eq!(error("x = SysMoveObject('<BOX>')").0, 40);
+    }
+
+    /// SysSaveObject, SysSetIcon, SysWaitNamedPipe and SysGetMessage (round
+    /// seven K7) go to the host with their arguments: the save flag, the
+    /// timeout (-1 forever, 0 or none the pipe's default), the message file
+    /// (OSO001.MSG by default) and the insertion strings.
+    #[test]
+    fn rexxutil_save_icon_pipe_and_message() {
+        let src = "say SysSaveObject('<BOX>', 1) SysSaveObject('C:\\F', 'FALSE')\n\
+                   say SysSetIcon('C:\\F', 'C:\\NEW.ICO') SysSetIcon('C:\\F', 'C:\\NOTANICON')\n\
+                   say SysWaitNamedPipe('\\PIPE\\A') SysWaitNamedPipe('\\PIPE\\A', -1) SysWaitNamedPipe('\\PIPE\\BUSY', 500)\n\
+                   say SysGetMessage(34) '/' SysGetMessage(34, 'MY.MSG', 'A:', , 'x')";
+        let mut h = TestHost { wps_objects: true, ..Default::default() };
+        if let Err(e) = run_with(&mut h, src, "") { panic!("{e:?}"); }
+        assert_eq!(h.out, ["1 1", "1 0", "0 0 231", "text 34 / text 34"]);
+        let b = |s: &str| s.as_bytes().to_vec();
+        assert_eq!(h.wps_log, [WpsRequest::Save { name: b("<BOX>"), asynchronous: true },
+                               WpsRequest::Save { name: b("C:\\F"), asynchronous: false }]);
+        assert_eq!(h.k7_log, ["icon C:\\F C:\\NEW.ICO", "icon C:\\F C:\\NOTANICON", "pipe \\PIPE\\A 0",
+                              &format!("pipe \\PIPE\\A {}", u32::MAX), "pipe \\PIPE\\BUSY 500",
+                              "message 34 OSO001.MSG []", "message 34 MY.MSG [A:||x]"]);
+        assert_eq!(error("x = SysSaveObject('<BOX>', 'maybe')").0, 40);
+        assert_eq!(error("x = SysWaitNamedPipe('\\PIPE\\A', -2)").0, 40, "below -1");
+        assert_eq!(error("x = SysGetMessage(1, , 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)").0, 40, "ten insertions");
+        assert_eq!(error("x = SysSetIcon('C:\\F')").0, 40);
     }
 
     /// The screen, keyboard and EA functions go to the host.

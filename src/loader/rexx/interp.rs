@@ -115,6 +115,8 @@ pub enum WpsRequest {
     Deregister { class: Vec<u8> },
     /// The classes, with their modules.
     Classes,
+    /// The object's state saved, at once or soon after (`asynchronous`).
+    Save { name: Vec<u8>, asynchronous: bool },
 }
 
 /// What a Workplace Shell request gave.
@@ -262,6 +264,17 @@ pub trait Host {
     /// A Workplace Shell request (REXXUTIL's object functions); a host
     /// without Workplace objects answers `None`.
     fn wps(&mut self, _req: WpsRequest) -> Option<WpsAnswer> { None }
+    /// File `name`'s own icon from icon file `icon` (SysSetIcon): whether
+    /// it was set.
+    fn set_icon(&mut self, _name: &[u8], _icon: &[u8]) -> bool { false }
+    /// Wait for an instance of named pipe `name` to listen, up to `msec`
+    /// (0: the pipe's default; `u32::MAX`: forever), as DosWaitNPipe: 0 or
+    /// its error code.
+    fn wait_pipe(&mut self, _name: &[u8], _msec: u32) -> u32 { ERROR_FILE_NOT_FOUND }
+    /// Message `number` of message file `file` with `inserts` for `%1` …
+    /// `%9` (SysGetMessage): the text DosGetMessage gives, its failure's
+    /// too. `None`: a host without message files.
+    fn message(&mut self, _number: u32, _file: &[u8], _inserts: &[Vec<u8>]) -> Option<Vec<u8>> { None }
     /// An rxSock socket call (ADR-0153); a host without sockets answers
     /// `ENETDOWN`.
     fn sock(&mut self, _call: SockCall) -> SockReply {

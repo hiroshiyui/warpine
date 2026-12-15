@@ -78,6 +78,7 @@
 #define OP_MOVE       6
 #define OP_COPY       7
 #define OP_SHADOW     8
+#define OP_SAVE       9
 #define OPEN_CONCURRENT 0x80000000UL
 #define WM_WPS_REQUEST  ( WM_USER + 1 )
 #define WM_SHOW_NOTES   ( WM_USER + 2 )
@@ -214,6 +215,12 @@ static ULONG carry_out( REQUEST *r )
     case OP_COPY:
     case OP_SHADOW:
         return( place( r->op, r->a, r->b ) );
+    case OP_SAVE:
+        /* WinSaveObject: now, or (fAsync) with the next deferred saves. */
+        if( !( obj = object( r->a ) ) ) return( 0 );
+        ok = r->b ? _wpSaveDeferred( obj ) : _wpSaveImmediate( obj );
+        _wpUnlockObject( obj );
+        return( ok );
     }
     return( 0 );
 }
@@ -221,10 +228,10 @@ static ULONG carry_out( REQUEST *r )
 /* One line per request: what it was, its answer and the object's title. */
 static void report( const REQUEST *r, ULONG answer )
 {
-    static const char *const names[] = { "?", "create", "set", "destroy", "open", "?", "move", "copy", "shadow" };
-    HOBJECT   h = r->op == OP_CREATE || r->op >= OP_MOVE ? answer : r->a;
+    static const char *const names[] = { "?", "create", "set", "destroy", "open", "?", "move", "copy", "shadow", "save" };
+    HOBJECT   h = r->op == OP_CREATE || ( r->op >= OP_MOVE && r->op <= OP_SHADOW ) ? answer : r->a;
     WPObject *obj = r->op != OP_DESTROY && h ? object( h ) : 0;
-    printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_SHADOW ? r->op : 0],
+    printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_SAVE ? r->op : 0],
             r->op == OP_CREATE ? " " : "", r->op == OP_CREATE ? r->s[0] : "", answer, obj ? " '" : "", obj ? _wpQueryTitle( obj ) : "", obj ? "'" : "" );
     if( obj ) _wpUnlockObject( obj );
     fflush( stdout );

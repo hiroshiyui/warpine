@@ -5808,6 +5808,64 @@ fn rexxutil_screen_eas_and_ini_files_through_cmd() {
     assert!(drive_c.join("OS2/OS2.INI").is_file() && drive_c.join("MY.INI").is_file(), "the profiles were written");
 }
 
+/// A 16 × 16 monochrome OS/2 icon file (`IC`, a 12-byte info header, two
+/// colours, the AND and XOR masks): 160 bytes, small enough for any host's
+/// extended attributes.
+fn small_icon_file() -> Vec<u8> {
+    let mut f = Vec::new();
+    f.extend(0x4349u16.to_le_bytes());        // 'IC'
+    f.extend(26u32.to_le_bytes());
+    f.extend([0u8; 4]);                       // the hot spot
+    f.extend(32u32.to_le_bytes());            // the bits' offset
+    f.extend(12u32.to_le_bytes());
+    f.extend(16u16.to_le_bytes());
+    f.extend(32u16.to_le_bytes());            // both masks
+    f.extend(1u16.to_le_bytes());
+    f.extend(1u16.to_le_bytes());
+    f.extend([0, 0, 0, 0xFF, 0xFF, 0xFF]);
+    f.extend([0u8; 4 * 32]);
+    f
+}
+
+/// REXXUTIL's SysSetIcon, SysWaitNamedPipe, SysGetMessage and
+/// SysSaveObject (round seven K7) in a REXX script CMD.EXE runs: an icon
+/// file's icon made a file's own `.ICON` EA (EAT_ICON) and a file that is
+/// no icon refused; a pipe nobody serves; a message of a file of
+/// `os2msg`'s along DPATH with its insertion, the default OSO001.MSG
+/// missing; a file object saved, an object that is not there not.
+#[test]
+fn rexxutil_icons_pipes_messages_and_saves_through_cmd() {
+    if !kvm_available() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    std::fs::create_dir_all(drive_c.join("MSG")).unwrap();
+    std::fs::write(drive_c.join("F.TXT"), "data").unwrap();
+    std::fs::write(drive_c.join("PIC.ICO"), small_icon_file()).unwrap();
+    std::fs::write(drive_c.join("NOTICON.ICO"), "plain text").unwrap();
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET DPATH=C:\\MSG\r\n").unwrap();
+    let source = dir.path().join("rx.txt");
+    std::fs::write(&source, "RXT\nRXT0001I: Hello from %1.\n").unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_os2msg")).arg(&source).arg("-o").arg(drive_c.join("MSG").join("RX.MSG"))
+        .output().expect("os2msg");
+    assert!(built.status.success(), "os2msg: {}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(drive_c.join("K.CMD"), "/* REXXUTIL, round seven K7 */\r\n\
+        say 'icon:' SysSetIcon('C:\\F.TXT', 'C:\\PIC.ICO') SysSetIcon('C:\\F.TXT', 'C:\\NOTICON.ICO')\r\n\
+        call SysGetEA 'C:\\F.TXT', '.ICON', 'v'\r\n\
+        say 'ea:' c2x(left(v, 2)) (length(v) > 4)\r\n\
+        say 'pipe:' SysWaitNamedPipe('\\PIPE\\NOBODY', 100)\r\n\
+        say 'message:' SysGetMessage(1, 'RX.MSG', 'REXX')\r\n\
+        say 'default:' left(SysGetMessage(34), 7)\r\n\
+        say 'save:' SysSaveObject('C:\\F.TXT', 0) SysSaveObject('<NO_SUCH_OBJECT>', 1)\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg("C:\\K.CMD")
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for want in ["icon: 1 0", "ea: F9FF 1", "pipe: 2", "message: Hello from REXX.", "default: SYS0318", "save: 1 0"] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+}
+
 /// rxSock (ADR-0153) in a REXX script CMD.EXE runs: registered through
 /// RxFuncAdd and SockLoadFuncs, a listening socket on the loopback address
 /// (SockBind with port 0, SockGetSockName), a client connecting to it,
@@ -6208,7 +6266,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 527/527"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 534/534"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6237,7 +6295,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 527/527"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 534/534"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -6468,7 +6526,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "junk:\n{text}");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 16/16"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 18/18"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     // The shell's bus services (ADR-0166, step 4): for a program, then for
     // the package in APPS, which the Shell holds to its data folder and its
     // read grant C:\DOCS (ADR-0167 step 3): a file there, but not one

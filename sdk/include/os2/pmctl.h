@@ -1547,6 +1547,30 @@ BOOL    APIENTRY WinOpenObject(HOBJECT hObject, ULONG ulView, BOOL fFlags);
 HOBJECT APIENTRY WinMoveObject(HOBJECT hObjectofObject, HOBJECT hObjectofDest, ULONG ulReserved);
 HOBJECT APIENTRY WinCopyObject(HOBJECT hObjectofObject, HOBJECT hObjectofDest, ULONG ulReserved);
 HOBJECT APIENTRY WinCreateShadow(HOBJECT hObjectofObject, HOBJECT hObjectofDest, ULONG ulReserved);
+/* The object's state saved, now (fAsync FALSE) or soon: by the Workplace
+ * Shell process that holds it awake; an object no such process holds is
+ * saved already (TRUE for one the profile or a file holds). */
+BOOL    APIENTRY WinSaveObject(HOBJECT hObject, BOOL fAsync);
+
+/* A file's own icon (its .ICON EA, which WinLoadFileIcon reads first): the
+ * icon or pointer file pszFileName of pIcnInfo (ICON_FILE), its
+ * cbIconData bytes at pIconData (ICON_DATA), or none (ICON_CLEAR);
+ * ICON_RESOURCE is refused. FALSE for data that is no icon. The PM
+ * Reference's structure, Open Watcom's layout. */
+#define ICON_FILE     1
+#define ICON_RESOURCE 2
+#define ICON_DATA     3
+#define ICON_CLEAR    4
+typedef struct _ICONINFO {
+    ULONG   cb;
+    ULONG   fFormat;
+    PSZ     pszFileName;
+    HMODULE hmod;
+    ULONG   resid;
+    ULONG   cbIconData;
+    PVOID   pIconData;
+} ICONINFO, *PICONINFO;
+BOOL    APIENTRY WinSetFileIcon(PCSZ pszFileName, PICONINFO pIcnInfo);
 
 /* A folder's saved icon position (wpStoreIconPosData): the icon's place,
  * then the object's identity string (wpIdentify), NUL-terminated. */

@@ -61,6 +61,7 @@ const SHELL_OPEN: u32 = 4;
 const SHELL_MOVE: u32 = 6;
 const SHELL_COPY: u32 = 7;
 const SHELL_SHADOW: u32 = 8;
+const SHELL_SAVE: u32 = 9;
 /// The Workplace Shell program a call that needs a shell starts when none
 /// runs (ADR-0162 addendum; where `make -C apps install` puts it).
 pub const SHELL_PROGRAM: &str = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
@@ -571,6 +572,11 @@ impl Loader {
         self.workplace().create_shadow(h, dest)
     }
 
+    /// WinSaveObject(hObject, fAsync) -> BOOL: as [`Workplace::save_object`].
+    pub fn win_save_object(&self, h: u32, asynchronous: u32) -> u32 {
+        self.workplace().save_object(h, asynchronous != 0) as u32
+    }
+
     /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
     /// ulFlags) -> HOBJECT: as [`Workplace::create_object`].
     pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, p_location: u32, flags: u32) -> u32 {
@@ -951,6 +957,22 @@ impl<S: ShellStarter> Workplace<'_, S> {
         self.with_store(|s| s.destroy(h))
     }
 
+    /// `WinSaveObject` (round seven K7): the object's state saved, at once
+    /// or (`asynchronous`) soon after. The Workplace Shell process, which
+    /// holds objects awake, saves it (`wpSaveImmediate` /
+    /// `wpSaveDeferred`); when none runs, no object is awake outside its
+    /// own programs, and what Warpine's `Win*Object` calls change is in
+    /// the profile already, so the answer is whether the profile records
+    /// the object or the handle names a file (a package's mapped object,
+    /// which its Shell keeps saved, too). TODO(unverified): an object
+    /// awake in the calling program's own libwps is not reached; no shell
+    /// is started for it.
+    pub fn save_object(&self, h: u32, asynchronous: bool) -> bool {
+        if h == 0 { return false; }
+        if let Some(ok) = self.shell_call(SHELL_SAVE, h, asynchronous as u32, [b"", b"", b"", b""]) { return ok != 0; }
+        self.with_store(|s| s.shell_id(h).is_some() || s.stored(h) || s.file_path(h).is_some())
+    }
+
     /// The setup string queued for the stored object; `libwps` applies it
     /// (`wpSetup`) when a process next asks for the object. False when
     /// there is no object.
@@ -1049,6 +1071,7 @@ impl<S: ShellStarter> Workplace<'_, S> {
             WpsRequest::Register { class, module } => done(self.register_class(&class, &module)),
             WpsRequest::Deregister { class } => done(self.deregister_class(&class)),
             WpsRequest::Classes => WpsAnswer::Classes(self.classes()),
+            WpsRequest::Save { name, asynchronous } => done(named(&name).is_some_and(|h| self.save_object(h, asynchronous))),
         }
     }
 }
@@ -1647,8 +1670,15 @@ mod tests {
         std::fs::create_dir(tmp.path().join("Box")).unwrap();
         assert_eq!(w.rexx(WpsRequest::Move { name: b("<R>"), dest: b("C:\\Box") }), WpsAnswer::Done(false));
         assert_eq!(w.rexx(WpsRequest::Open { name: b("<R>"), view: 0, resurface: false }), WpsAnswer::Done(false));
+        // Saving (round seven K7): without a shell, a recorded object and a
+        // file are saved already; no object, nothing.
+        assert_eq!(w.rexx(WpsRequest::Save { name: b("<R>"), asynchronous: false }), WpsAnswer::Done(true));
+        assert_eq!(w.rexx(WpsRequest::Save { name: b("C:\\Box"), asynchronous: true }), WpsAnswer::Done(true), "a file's handle");
+        assert_eq!(w.rexx(WpsRequest::Save { name: b("<NONE>"), asynchronous: false }), WpsAnswer::Done(false));
+        assert!(!w.save_object(0, false));
         assert_eq!(w.rexx(WpsRequest::Destroy { name: b("<R>") }), WpsAnswer::Done(true));
         assert_eq!(w.rexx(WpsRequest::Destroy { name: b("<R>") }), WpsAnswer::Done(false), "already gone");
+        assert_eq!(w.rexx(WpsRequest::Save { name: b("<R>"), asynchronous: false }), WpsAnswer::Done(false), "destroyed");
         // Classes.
         assert_eq!(w.rexx(WpsRequest::Register { class: b("MyClass"), module: b("MYDLL") }), WpsAnswer::Done(true));
         let WpsAnswer::Classes(list) = w.rexx(WpsRequest::Classes) else { panic!("no class list") };

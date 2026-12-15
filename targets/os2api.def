@@ -1203,6 +1203,7 @@ PMWP.205    WinEnumObjectClasses
 PMWP.207    WinStoreWindowPos
 PMWP.208    WinRestoreWindowPos
 PMWP.209    WinLoadFileIcon
+PMWP.210    WinSetFileIcon
 PMWP.216    WinFreeFileIcon
 PMWP.219    WinReplaceObjectClass
 PMWP.250    WinSetObjectData
@@ -1210,6 +1211,7 @@ PMWP.251    WinDestroyObject
 PMWP.252    WinQueryObject
 PMWP.263    WinQueryObjectPath
 PMWP.281    WinCreateObject
+PMWP.285    WinSaveObject
 PMWP.286    WinOpenObject
 PMWP.287    WinMoveObject
 PMWP.288    WinCopyObject

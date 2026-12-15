@@ -144,3 +144,15 @@ R2 adds these.
   - `SysQueryClassList`'s entries as the class's name, a blank and its module's (the reference's example shows only the names);
   - an option other than fail / replace / update, or a flag other than these, being Error 40.
 - **Tests:** `rexx.rs`'s `rexxutil_workplace_objects` (through a test host), `pmwp_objects.rs`'s `rexx_requests_work_on_the_records`, and `rexxwps.cmd` in `workplace_shell_process_carries_out_object_calls` (14 checks: the records without a shell, then `SysOpenObject` starting the shell from CMD.EXE, which moves, copies and shadows).
+
+## Addendum (2026-12-16, round seven K7): SysSaveObject, SysSetIcon, SysWaitNamedPipe, SysGetMessage
+
+The last REXXUTIL functions of the REXX reference that were missing, each over the call it names:
+
+- **SysSaveObject(name, fAsync)** asks `WinSaveObject` (PMWP.285, added for it): the Workplace Shell process saves an object it holds (`wpSaveImmediate`, or `wpSaveDeferred` for `fAsync`; the Shell's request 9 on `\PIPE\WARPINE\WPS`, ADR-0162); without a shell, TRUE for an object the profile records or a file's handle, as Warpine's calls write the profile when they change it.
+- **SysSetIcon(file, iconfile)** reads the icon file through the drives and writes it as the file's `.ICON` EA (`EAT_ICON`), as `WinSetFileIcon`'s `ICON_FILE` (PMWP.210, added with it: `ICON_FILE`, `ICON_DATA`, `ICON_CLEAR`; the data must decode as an icon). The reference names "WinSetIcon"; `WinSetFileIcon` is the PM call of that purpose.
+- **SysWaitNamedPipe(name[, timeout])** is `DosWaitNPipe`, its return code the result; -1 waits until an instance is free, 0 or none uses the pipe's default.
+- **SysGetMessage(num[, file][, str1 … str9])** composes the message as `DosGetMessage` does, from a file in Warpine's own format (ADR-0105; IBM's `MKMSGF` files are not read), `OSO001.MSG` by default, looked for in `C:\`, the current directory and along `DPATH` as the reference says; when there is none, the text `DosGetMessage` gives (`SYS0318: …`). Warpine ships no `OSO001.MSG`: its messages are IBM's.
+
+Warpine's own (unverified): SysWaitNamedPipe's timeout in milliseconds (DosWaitNPipe's unit; the reference says microseconds); TRUE / FALSE / 1 / 0 for `fAsync`; `WinSaveObject` without a shell answering from the profile, and not reaching an object awake in the calling program's libwps; `ICON_RESOURCE` refused; the errors `WinSetFileIcon` gives.
+

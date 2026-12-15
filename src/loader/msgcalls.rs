@@ -131,6 +131,46 @@ fn lookup_in(file: Result<super::msgfile::MsgFile, super::msgfile::FormatError>,
     }
 }
 
+/// A message file's bytes from the drives: `name` as it is when it names
+/// a drive or directory, else in the current directory, then in each of
+/// `dpath`'s directories (with `root_first`, in `C:\` before them all, as
+/// REXXUTIL's SysGetMessage looks).
+pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::vfs::DriveManager>, name: &str, dpath: &str,
+                                     root_first: bool) -> Option<Vec<u8>> {
+    if name.is_empty() || name.chars().any(char::is_control) { return None; }
+    let plain = !name.contains(['\\', '/', ':']);
+    let mut candidates = Vec::new();
+    if plain && root_first { candidates.push(format!("C:\\{name}")); }
+    candidates.push(name.to_string());
+    if plain {
+        candidates.extend(dpath.split(';').map(str::trim).filter(|d| !d.is_empty())
+            .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
+    }
+    // Through the drive: a host folder, or a package's (ADR-0165).
+    candidates.into_iter().find_map(|c| crate::loader::vfs::read_whole_file_unlocked(drives, &c, super::msgfile::MAX_FILE).ok())
+}
+
+/// Message `number` of message file `bytes` (`None`: not found) named
+/// `file`, as DosGetMessage gives it: its id prefix and text with `table`
+/// put in for `%1` … `%9`, or the text saying why there is none; with
+/// `NO_ERROR` or the error.
+pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, table: &[Vec<u8>]) -> (u32, Vec<u8>) {
+    let lookup = match bytes {
+        Some(bytes) => lookup_in(super::msgfile::parse(bytes), number),
+        None => Lookup::NoFile,
+    };
+    log::debug!("  message {number} of {:?}: {lookup:?}", String::from_utf8_lossy(file));
+    match failure_text(&lookup, file, number) {
+        Some((rc, text)) => (rc, text),
+        None => {
+            let Lookup::Found { prefix, text } = lookup else { unreachable!("failure_text covers the rest") };
+            let mut out = prefix;
+            out.extend_from_slice(&insert_strings(&text, table));
+            (NO_ERROR, out)
+        }
+    }
+}
+
 impl super::Loader {
     /// DosGetMessage(pTable, cTable, pBuf, cbBuf, msgNumber, pszFile,
     /// pcbMsg), with the program's bound message segment (0: none) the
@@ -155,23 +195,12 @@ impl super::Loader {
                 else { return ERROR_INVALID_PARAMETER };
             table.push(s);
         }
-        let lookup = match self.bound_message_file(segment, &file) {
-            Some(bytes) => lookup_in(super::msgfile::parse(&bytes), msg_num),
-            None => match self.message_file_on_drive(&file) {
-                Some(bytes) => lookup_in(super::msgfile::parse(&bytes), msg_num),
-                None => Lookup::NoFile,
-            },
-        };
-        log::debug!("  DosGetMessage({:?}, {msg_num}): {lookup:?}", String::from_utf8_lossy(&file));
-        let (mut rc, mut out) = match failure_text(&lookup, &file, msg_num) {
-            Some((rc, text)) => (rc, text),
-            None => {
-                let Lookup::Found { prefix, text } = lookup else { unreachable!("failure_text covers the rest") };
-                let mut out = prefix;
-                out.extend_from_slice(&insert_strings(&text, &table));
-                (NO_ERROR, out)
-            }
-        };
+        let bytes = self.bound_message_file(segment, &file).or_else(|| {
+            let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+            let dpath = self.environment_value("DPATH").unwrap_or_default();
+            message_file_on_drives(&self.shared.drive_mgr, &super::codepage::cp_decode(&file, cp), &dpath, false)
+        });
+        let (mut rc, mut out) = compose_message(bytes.as_deref(), &file, msg_num, &table);
         if out.len() > cb_buf as usize {
             out.truncate(cb_buf as usize);
             if rc == NO_ERROR { rc = ERROR_MR_MSG_TOO_LONG; }
@@ -197,24 +226,6 @@ impl super::Loader {
         })
     }
 
-    /// A message file's bytes from the drives: `file` as it is when it
-    /// names a drive or directory, else in the current directory, then in
-    /// each `DPATH` directory.
-    fn message_file_on_drive(&self, file: &[u8]) -> Option<Vec<u8>> {
-        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let name = super::codepage::cp_decode(file, cp);
-        if name.is_empty() || name.chars().any(char::is_control) { return None; }
-        let mut candidates = vec![name.clone()];
-        if !name.contains(['\\', '/', ':']) {
-            let dpath = self.environment_value("DPATH").unwrap_or_default();
-            candidates.extend(dpath.split(';').map(str::trim).filter(|d| !d.is_empty())
-                .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
-        }
-        // Through the drive: a host folder, or a package's (ADR-0165).
-        candidates.into_iter().find_map(|c| {
-            crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &c, super::msgfile::MAX_FILE).ok()
-        })
-    }
 
     /// The value of `name` (case-insensitive) in the process environment
     /// (`pib_pchenv`), decoded in the process codepage (code review
@@ -449,6 +460,31 @@ mod tests {
         let end = l.shared.guest_mem.size() as u32 - 4;
         l.guest_write_bytes(NAME, b"APP.MSG\0").unwrap();
         assert_eq!(l.dos_get_message(end, TABLE, 1, BUF, 64, 1, NAME, PCB), ERROR_MR_UN_ACC_MSGF);
+    }
+
+    /// REXXUTIL's SysGetMessage (round seven K7): a plain name looked for
+    /// in C:\ first, then the current directory and DPATH; a message
+    /// composed with its inserts, the failure's text without a file.
+    #[test]
+    fn messages_from_the_drives_for_sys_get_message() {
+        use crate::loader::msgfile::{compile, write};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("MSG")).unwrap();
+        let root = write(&compile(b"APP\nAPP0001I: In the root, %1.\n", 0).unwrap()).unwrap();
+        let deep = write(&compile(b"APP\nAPP0001I: Along DPATH.\nAPP0002I: Only here.\n", 0).unwrap()).unwrap();
+        std::fs::write(dir.path().join("APP.MSG"), root).unwrap();
+        std::fs::write(dir.path().join("MSG").join("DEEP.MSG"), deep).unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let found = |name: &str, root_first| message_file_on_drives(&l.shared.drive_mgr, name, "C:\\MSG", root_first);
+        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()]);
+        assert_eq!(compose(found("APP.MSG", true), 1), (NO_ERROR, v("In the root, here.\r\n")));
+        assert_eq!(compose(found("DEEP.MSG", true), 2), (NO_ERROR, v("Only here.\r\n")), "along DPATH");
+        assert!(found("C:\\MSG\\DEEP.MSG", false).is_some(), "a path as it is");
+        assert!(found("NONE.MSG", true).is_none());
+        assert_eq!(compose(None, 3).0, ERROR_MR_UN_ACC_MSGF);
+        assert!(String::from_utf8_lossy(&compose(None, 3).1).contains("X.MSG"));
     }
 
     #[test]

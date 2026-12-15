@@ -657,8 +657,15 @@ int main( int argc, char **argv )
         check( "WinCreateShadow through the shell: a shadow's handle", shadow != NULLHANDLE && shadow != moved && shadow != copy );
         check( "WinDestroyObject: the shadow, the file kept", WinDestroyObject( shadow ) && exists( "C:\\WPSPLACE\\B\\note.txt" ) );
     }
-    check( "WinDestroyObject: the object recorded before the shell started",
-           WinDestroyObject( WinQueryObject( EARLY_ID ) ) && WinQueryObject( EARLY_ID ) == NULLHANDLE );
+    /* WinSaveObject (round seven K7): the shell saves an object it holds,
+     * at once and deferred; a destroyed one is not saved. */
+    {
+        HOBJECT early = WinQueryObject( EARLY_ID );
+        check( "WinSaveObject through the shell: now and soon", early && WinSaveObject( early, FALSE ) && WinSaveObject( early, TRUE ) );
+        check( "WinDestroyObject: the object recorded before the shell started",
+               WinDestroyObject( early ) && WinQueryObject( EARLY_ID ) == NULLHANDLE );
+        check( "WinSaveObject: a destroyed object not", !WinSaveObject( early, FALSE ) );
+    }
     printf( "wps_shell_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );
 }

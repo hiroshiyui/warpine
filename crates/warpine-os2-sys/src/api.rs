@@ -9415,6 +9415,67 @@ unsafe extern "C" {
     pub fn WinCreateShadow(hObjectofObject: HOBJECT, hObjectofDest: HOBJECT, ulReserved: ULONG) -> HOBJECT;
 }
 
+unsafe extern "C" {
+    pub fn WinSaveObject(hObject: HOBJECT, fAsync: BOOL) -> BOOL;
+}
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _ICONINFO {
+    pub cb: ULONG,
+    pub fFormat: ULONG,
+    pub pszFileName: PSZ,
+    pub hmod: HMODULE,
+    pub resid: ULONG,
+    pub cbIconData: ULONG,
+    pub pIconData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_ICONINFO>() == 28);
+    assert!(align_of::<_ICONINFO>() == 2);
+    assert!(offset_of!(_ICONINFO, cb) == 0);
+    assert!(offset_of!(_ICONINFO, fFormat) == 4);
+    assert!(offset_of!(_ICONINFO, pszFileName) == 8);
+    assert!(offset_of!(_ICONINFO, hmod) == 12);
+    assert!(offset_of!(_ICONINFO, resid) == 16);
+    assert!(offset_of!(_ICONINFO, cbIconData) == 20);
+    assert!(offset_of!(_ICONINFO, pIconData) == 24);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _ICONINFO {
+    pub cb: ULONG,
+    pub fFormat: ULONG,
+    pub pszFileName: PSZ,
+    pub hmod: HMODULE,
+    pub resid: ULONG,
+    pub cbIconData: ULONG,
+    pub pIconData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_ICONINFO>() == 36);
+    assert!(align_of::<_ICONINFO>() == 2);
+    assert!(offset_of!(_ICONINFO, cb) == 0);
+    assert!(offset_of!(_ICONINFO, fFormat) == 4);
+    assert!(offset_of!(_ICONINFO, pszFileName) == 8);
+    assert!(offset_of!(_ICONINFO, hmod) == 16);
+    assert!(offset_of!(_ICONINFO, resid) == 20);
+    assert!(offset_of!(_ICONINFO, cbIconData) == 24);
+    assert!(offset_of!(_ICONINFO, pIconData) == 28);
+};
+
+pub type ICONINFO = _ICONINFO;
+
+pub type PICONINFO = *mut _ICONINFO;
+
+unsafe extern "C" {
+    pub fn WinSetFileIcon(pszFileName: PCSZ, pIcnInfo: PICONINFO) -> BOOL;
+}
+
 #[repr(C, align(4))]
 #[derive(Clone, Copy)]
 pub struct _ICONPOS {
@@ -13363,6 +13424,10 @@ pub const NERR_QNotFound: ULONG = 2150;
 pub const CO_FAILIFEXISTS: ULONG = 0;
 pub const CO_REPLACEIFEXISTS: ULONG = 1;
 pub const CO_UPDATEIFEXISTS: ULONG = 2;
+pub const ICON_FILE: ULONG = 1;
+pub const ICON_RESOURCE: ULONG = 2;
+pub const ICON_DATA: ULONG = 3;
+pub const ICON_CLEAR: ULONG = 4;
 pub const CCHMAXSTRING: ULONG = 256;
 pub const USAGE_MEMORY: ULONG = 1;
 pub const USAGE_LINK: ULONG = 2;

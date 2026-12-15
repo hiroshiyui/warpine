@@ -11,8 +11,9 @@
 // keyboard functions, EAs and INI files (ADR-0084 addendum) go through the
 // host too: the text screen, the VFS and the PMSHAPI profiles. So do the
 // Workplace Shell object functions (the PMWP calls of the same purpose).
-// Functions REXXUTIL has that are not here (SysSaveObject, SysSetIcon,
-// named pipes, messages) are Error 43, as unregistered ones are.
+// So do SysSaveObject and SysSetIcon (WinSaveObject, WinSetFileIcon),
+// SysWaitNamedPipe (DosWaitNPipe) and SysGetMessage (DosGetMessage, over
+// Warpine's own message files, ADR-0105).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -28,13 +29,20 @@ use crate::loader::constants::{OS2_VERSION_MAJOR, OS2_VERSION_MINOR};
 const MODULE: &[u8] = b"REXXUTIL";
 
 /// The REXXUTIL functions there are.
-const FUNCTIONS: [&str; 32] = [
+const FUNCTIONS: [&str; 36] = [
     "SYSBOOTDRIVE", "SYSCLS", "SYSCOPYOBJECT", "SYSCREATEOBJECT", "SYSCREATESHADOW", "SYSCURPOS", "SYSCURSTATE",
     "SYSDEREGISTEROBJECTCLASS", "SYSDESTROYOBJECT", "SYSDRIVEMAP", "SYSDROPFUNCS", "SYSFILEDELETE",
-    "SYSFILESEARCH", "SYSFILETREE", "SYSGETEA", "SYSGETKEY", "SYSINI", "SYSLOADFUNCS", "SYSMKDIR", "SYSMOVEOBJECT",
-    "SYSOPENOBJECT", "SYSOS2VER", "SYSPUTEA", "SYSQUERYCLASSLIST", "SYSREGISTEROBJECTCLASS", "SYSRMDIR",
-    "SYSSEARCHPATH", "SYSSETOBJECTDATA", "SYSSLEEP", "SYSTEMPFILENAME", "SYSTEXTSCREENREAD", "SYSTEXTSCREENSIZE",
+    "SYSFILESEARCH", "SYSFILETREE", "SYSGETEA", "SYSGETKEY", "SYSGETMESSAGE", "SYSINI", "SYSLOADFUNCS", "SYSMKDIR",
+    "SYSMOVEOBJECT", "SYSOPENOBJECT", "SYSOS2VER", "SYSPUTEA", "SYSQUERYCLASSLIST", "SYSREGISTEROBJECTCLASS",
+    "SYSRMDIR", "SYSSAVEOBJECT", "SYSSEARCHPATH", "SYSSETICON", "SYSSETOBJECTDATA", "SYSSLEEP", "SYSTEMPFILENAME",
+    "SYSTEXTSCREENREAD", "SYSTEXTSCREENSIZE", "SYSWAITNAMEDPIPE",
 ];
+/// SysGetMessage's default message file (the REXX reference's).
+const DEFAULT_MESSAGE_FILE: &[u8] = b"OSO001.MSG";
+/// The most insertion strings SysGetMessage takes (`%1` … `%9`).
+const MAX_INSERTS: usize = 9;
+/// SysWaitNamedPipe's timeout that waits until the pipe is free.
+const WAIT_FOREVER: i64 = -1;
 /// SysOpenObject's view names (TODO(unverified): the REXX reference
 /// documents only "the view of an object"; the names are the `OPEN_*`
 /// constants' without the prefix, ICON for `OPEN_CONTENTS`).
@@ -85,6 +93,10 @@ pub fn call(interp: &mut Interp, entry: &[u8], args: Args) -> Option<R<Vec<u8>>>
         b"SYSQUERYCLASSLIST" => sys_query_class_list,
         b"SYSREGISTEROBJECTCLASS" => sys_register_object_class,
         b"SYSSETOBJECTDATA" => sys_set_object_data,
+        b"SYSSAVEOBJECT" => sys_save_object,
+        b"SYSSETICON" => sys_set_icon,
+        b"SYSWAITNAMEDPIPE" => sys_wait_named_pipe,
+        b"SYSGETMESSAGE" => sys_get_message,
         b"SYSCURPOS" => sys_cur_pos,
         b"SYSCURSTATE" => sys_cur_state,
         b"SYSGETEA" => sys_get_ea,
@@ -603,6 +615,48 @@ fn sys_create_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
 fn sys_destroy_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
     count(n, a, 1, 1)?;
     Ok(wps_done(i, WpsRequest::Destroy { name: req(a, 0).to_vec() }))
+}
+
+/// SysSaveObject(name, fAsync): 1 when the object was saved, at once or
+/// (fAsync 1) soon after.
+fn sys_save_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 2, 2)?;
+    let flag = req(a, 1).trim_ascii();
+    let asynchronous = if flag.eq_ignore_ascii_case(b"TRUE") || flag == b"1" { true }
+        else if flag.eq_ignore_ascii_case(b"FALSE") || flag == b"0" { false }
+        else { return Err(bad(n, "the flag must be TRUE or FALSE")) };
+    Ok(wps_done(i, WpsRequest::Save { name: req(a, 0).to_vec(), asynchronous }))
+}
+
+/// SysSetIcon(filename, iconfilename): 1 when the icon file's icon became
+/// the file's own (WinSetFileIcon), else 0.
+fn sys_set_icon(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 2, 2)?;
+    Ok(bool_out(i.host.set_icon(req(a, 0), req(a, 1))))
+}
+
+/// SysWaitNamedPipe(name[, timeout]): DosWaitNPipe's return code (0 when
+/// an instance of the pipe is free, 231 when none was in time). The
+/// timeout is DosWaitNPipe's, in milliseconds (TODO(unverified): the REXX
+/// reference says microseconds); omitted or 0 the pipe's default, -1
+/// until one is free.
+fn sys_wait_named_pipe(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 2)?;
+    let timeout = whole_arg(i, n, a, 1, WAIT_FOREVER, 0)?;
+    let msec = if timeout == WAIT_FOREVER { u32::MAX } else { u32::try_from(timeout).unwrap_or(u32::MAX - 1) };
+    Ok(i.host.wait_pipe(req(a, 0), msec).to_string().into_bytes())
+}
+
+/// SysGetMessage(num[, file][, str1, ... str9]): message num of the file
+/// (OSO001.MSG by default; looked for in C:\, the current directory and
+/// along DPATH), its `%1` … `%9` replaced; when it cannot be read, the
+/// text DosGetMessage gives in its place.
+fn sys_get_message(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 2 + MAX_INSERTS)?;
+    let number = u32::try_from(whole_arg(i, n, a, 0, 0, 0)?).map_err(|_| bad(n, "a number is out of range"))?;
+    let file = opt(a, 1).filter(|f| !f.is_empty()).unwrap_or(DEFAULT_MESSAGE_FILE).to_vec();
+    let inserts: Vec<Vec<u8>> = (2..a.len()).map(|k| req(a, k).to_vec()).collect();
+    Ok(i.host.message(number, &file, &inserts).unwrap_or_default())
 }
 
 /// SysSetObjectData(name, setup): 1 when the object was updated.

@@ -16,6 +16,8 @@ use super::SharedState;
 /// The attributes a search matches: files and directories, hidden and
 /// system ones too.
 const ATTR_ALL_ENTRIES: u32 = 0x37;
+/// The largest icon file SysSetIcon reads (an `.ICON` EA holds less).
+const MAX_ICON_FILE: usize = 1 << 20;
 
 /// The process's drives, for an interpreter; names in `codepage`.
 pub struct VfsFiles<'a> {
@@ -235,6 +237,36 @@ impl VfsFiles<'_> {
         if let Err(e) = backend.query_path_info(&rel, 1).and_then(|_| dm.check_guest_change_at(drive, &rel)) { return e.0; }
         let entry = super::vfs::EaEntry { name: String::from_utf8_lossy(ea).into_owned(), value: value.to_vec(), flags: 0 };
         backend.set_ea(&rel, &entry).map_or_else(|e| e.0, |()| 0)
+    }
+
+    // ── Icons, pipes and messages (round seven K7) ──
+
+    /// SysSetIcon: icon file `icon`'s icon made file `name`'s own
+    /// (WinSetFileIcon's `ICON_FILE`, `pm_pointer::set_file_icon`).
+    pub fn set_icon(&self, name: &[u8], icon: &[u8]) -> bool {
+        let Ok(bytes) = super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &self.os2(icon), MAX_ICON_FILE) else { return false };
+        super::pm_pointer::set_file_icon(self.shared, &self.os2(name), Some(&bytes)).is_ok()
+    }
+
+    /// SysWaitNamedPipe: DosWaitNPipe on pipe `name` (`\PIPE\...`), up
+    /// to `msec`; 0 or its error code.
+    pub fn wait_pipe(&self, name: &[u8], msec: u32, stop: &dyn Fn() -> bool) -> u32 {
+        let name = self.os2(name).replace('/', "\\");
+        if !super::npipe::is_pipe_name(&name) { return super::constants::ERROR_BAD_PIPE; }
+        let path = match self.shared.npipes.lock_or_recover().socket_path(&name) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        super::npipe::wait_for_instance(&path, &name, msec, stop).map_or_else(|e| e, |()| 0)
+    }
+
+    /// SysGetMessage: message `number` of `file` (looked for in `C:\`, the
+    /// current directory and `dpath`'s), `inserts` put in, or the text
+    /// DosGetMessage gives when there is none.
+    pub fn message(&self, number: u32, file: &[u8], inserts: &[Vec<u8>], dpath: &[u8]) -> Vec<u8> {
+        let bytes = super::msgcalls::message_file_on_drives(&self.shared.drive_mgr, &self.os2(file), &self.os2(dpath), true);
+        let inserts: Vec<Vec<u8>> = inserts.iter().take(super::msgcalls::MAX_INSERTIONS as usize).cloned().collect();
+        super::msgcalls::compose_message(bytes.as_deref(), file, number, &inserts).1
     }
 
     // ── INI files (SysIni) ──

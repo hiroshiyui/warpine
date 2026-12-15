@@ -132,6 +132,15 @@ impl Host for ShellHost<'_> {
         let start = |p: &str| shell.start_session_program(p);
         Some(crate::loader::pmwp_objects::Workplace { shared: &shell.shared, cp: self.codepage, start }.rexx(req))
     }
+    fn set_icon(&mut self, name: &[u8], icon: &[u8]) -> bool { self.files().set_icon(name, icon) }
+    fn wait_pipe(&mut self, name: &[u8], msec: u32) -> u32 {
+        let stop = || self.interrupted();
+        self.files().wait_pipe(name, msec, &stop)
+    }
+    fn message(&mut self, number: u32, file: &[u8], inserts: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let dpath = self.get_env(b"DPATH").unwrap_or_default();
+        Some(self.files().message(number, file, inserts, &dpath))
+    }
     fn sock(&mut self, call: crate::loader::rexx::interp::SockCall) -> crate::loader::rexx::interp::SockReply {
         let shared = std::sync::Arc::clone(&self.shell.shared);
         crate::loader::rexx_sock::perform(&shared, &|| self.interrupted(), call)

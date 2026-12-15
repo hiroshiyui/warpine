@@ -418,6 +418,15 @@ impl Host for ApiHost {
     fn wps(&mut self, req: crate::loader::rexx::interp::WpsRequest) -> Option<crate::loader::rexx::interp::WpsAnswer> {
         Some(self.loader.workplace().rexx(req))
     }
+    fn set_icon(&mut self, name: &[u8], icon: &[u8]) -> bool { self.files().set_icon(name, icon) }
+    fn wait_pipe(&mut self, name: &[u8], msec: u32) -> u32 {
+        let stop = || self.interrupted();
+        self.files().wait_pipe(name, msec, &stop)
+    }
+    fn message(&mut self, number: u32, file: &[u8], inserts: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let dpath = self.get_env(b"DPATH").unwrap_or_default();
+        Some(self.files().message(number, file, inserts, &dpath))
+    }
     fn sock(&mut self, call: crate::loader::rexx::interp::SockCall) -> crate::loader::rexx::interp::SockReply {
         crate::loader::rexx_sock::perform(&self.loader.shared, &|| self.interrupted(), call)
     }
