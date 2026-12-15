@@ -435,6 +435,39 @@ impl Threads {
     }
 }
 
+/// Why [`Threads::reserve_thread`] made no thread.
+#[derive(Debug)]
+pub enum ReserveError<E> {
+    /// No thread id is left.
+    NoTid,
+    /// The vCPU could not be made: `create`'s error.
+    NoVcpu(E),
+}
+
+impl Threads {
+    /// A new thread's id and a vCPU for it (ADR-0193 rule 5): both taken
+    /// under `table`'s lock, an idle vCPU or the KVM id to make one with.
+    /// The tid and the KVM id are counters, so no other thread is given
+    /// them once the lock lets go, and the vCPU is made by `create` after
+    /// it, as a KVM ioctl is no work to hold the table for. If `create`
+    /// fails, nothing is to undo: the tid and the KVM id stay unused, as
+    /// they did when this held the lock throughout.
+    pub fn reserve_thread<E>(&self, create: impl FnOnce(u64) -> Result<Box<dyn VcpuBackend>, E>)
+        -> Result<(u32, Box<dyn VcpuBackend>), ReserveError<E>>
+    {
+        let (tid, vcpu) = {
+            let mut table = self.table.lock_or_recover();
+            let tid = table.next_tid().ok_or(ReserveError::NoTid)?;
+            (tid, table.take_vcpu())
+        };
+        let vcpu = match vcpu {
+            Ok(v) => v,
+            Err(kvm_id) => create(kvm_id).map_err(ReserveError::NoVcpu)?,
+        };
+        Ok((tid, vcpu))
+    }
+}
+
 impl Threads {
     /// Whether the calling host thread must stop waiting because another
     /// thread runs the exit list.
@@ -584,6 +617,39 @@ mod tests {
     use super::*;
     use crate::loader::vm_backend::mock::MockVcpu;
     use crate::loader::vm_backend::VcpuBackend;
+
+    /// `reserve_thread` (ADR-0193 rule 5): the vCPU is made with the table
+    /// free, a failed make leaves nothing behind and the next thread gets
+    /// fresh ids, and two threads reserving at once get different ones.
+    #[test]
+    fn a_threads_vcpu_is_made_outside_the_table_lock() {
+        let threads = Threads::default();
+        let (tid, _) = threads.reserve_thread(|_| {
+            assert!(threads.table.try_lock().is_ok(), "the table is free while the vCPU is made");
+            Ok::<_, ()>(Box::new(MockVcpu::new()) as Box<dyn VcpuBackend>)
+        }).expect("reserved");
+        let failed = threads.reserve_thread(|_| Err::<Box<dyn VcpuBackend>, _>("no vCPU"));
+        assert!(matches!(failed, Err(ReserveError::NoVcpu("no vCPU"))));
+        let mut seen = Vec::new();
+        let (next, _) = threads.reserve_thread(|kvm_id| { seen.push(kvm_id); Ok::<_, ()>(Box::new(MockVcpu::new()) as Box<dyn VcpuBackend>) })
+            .expect("reserved after a failure");
+        assert!(next > tid + 1, "the failed tid is not handed out again");
+        assert!(!threads.table.lock().unwrap().is_running(next), "reserved, not started");
+        let threads = Arc::new(threads);
+        let ids: Vec<(u32, u64)> = (0..2).map(|_| {
+            let t = Arc::clone(&threads);
+            std::thread::spawn(move || {
+                let mut kvm = 0;
+                let (tid, _) = t.reserve_thread(|id| { kvm = id; std::thread::sleep(Duration::from_millis(20));
+                                                        Ok::<_, ()>(Box::new(MockVcpu::new()) as Box<dyn VcpuBackend>) })
+                    .expect("reserved");
+                (tid, kvm)
+            })
+        }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect();
+        assert_ne!(ids[0].0, ids[1].0, "different tids");
+        assert_ne!(ids[0].1, ids[1].1, "different KVM ids");
+        assert!(!seen.is_empty() && ids.iter().all(|&(_, k)| k > seen[0]), "KVM ids are not reused");
+    }
 
     const MEM: ThreadMemory = ThreadMemory { stack: 0x1000, tib: 0x2000, paging: 0 };
 

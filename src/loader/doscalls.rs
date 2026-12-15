@@ -1764,25 +1764,15 @@ impl super::Loader {
             free_memory();
             return ERROR_NOT_ENOUGH_MEMORY;
         };
-        let (tid, vcpu) = {
-            let mut table = self.shared.threads.table.lock_or_recover();
-            let Some(tid) = table.next_tid() else {
-                drop(table);
+        // The vCPU is made outside the thread table's lock (ADR-0193 rule 5).
+        let (tid, vcpu) = match self.shared.threads.reserve_thread(|kvm_id| self.vm.create_vcpu(kvm_id)) {
+            Ok(reserved) => reserved,
+            Err(e) => {
+                if let super::threads::ReserveError::NoVcpu(e) = &e {
+                    log::warn!("  [VCPU {}] DosCreateThread: no vCPU: {}", vcpu_id, e);
+                }
                 free_memory();
                 return ERROR_MAX_THRDS_REACHED;
-            };
-            let vcpu = match table.take_vcpu() {
-                Ok(v) => Ok(v),
-                Err(kvm_id) => self.vm.create_vcpu(kvm_id),
-            };
-            match vcpu {
-                Ok(v) => (tid, v),
-                Err(e) => {
-                    drop(table);
-                    log::warn!("  [VCPU {}] DosCreateThread: no vCPU: {}", vcpu_id, e);
-                    free_memory();
-                    return ERROR_MAX_THRDS_REACHED;
-                }
             }
         };
         debug!("  [VCPU {}] Creating thread {} (ptid_ptr=0x{:08X}, pfn=0x{:08X}, param=0x{:08X})", vcpu_id, tid, ptid_ptr, pfn, param);

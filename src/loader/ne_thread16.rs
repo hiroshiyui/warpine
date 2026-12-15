@@ -61,17 +61,10 @@ impl super::Loader {
             return ERROR_MAX_THRDS_REACHED;
         };
         let free_memory = || self.release_thread_memory(0, tib, paging);
-        let (tid, mut vcpu) = {
-            let mut table = self.shared.threads.table.lock_or_recover();
-            let Some(tid) = table.next_tid() else { drop(table); free_memory(); return ERROR_MAX_THRDS_REACHED };
-            let vcpu = match table.take_vcpu() {
-                Ok(v) => Ok(v),
-                Err(kvm_id) => self.vm.create_vcpu(kvm_id),
-            };
-            match vcpu {
-                Ok(v) => (tid, v),
-                Err(_) => { drop(table); free_memory(); return ERROR_MAX_THRDS_REACHED }
-            }
+        // The vCPU is made outside the thread table's lock (ADR-0193 rule 5).
+        let Ok((tid, mut vcpu)) = self.shared.threads.reserve_thread(|kvm_id| self.vm.create_vcpu(kvm_id)) else {
+            free_memory();
+            return ERROR_MAX_THRDS_REACHED;
         };
         debug!("  [VCPU {vcpu_id}] 16-bit thread {tid} at {pfn_sel:04X}:{pfn_off:04X}, stack {ss_sel:04X}:{sp:04X}");
         let tib2 = tib + TIB2_FROM_TIB;
