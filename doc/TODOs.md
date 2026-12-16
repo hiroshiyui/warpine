@@ -242,7 +242,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 Open Watcom stays the ABI baseline; a modern toolchain enters only through stable formats (i386 ELF in, LX out, `lx-link` the bridge).
 
 - [ ] **C SDK** (ADR-0095–0100)
-  - [ ] 🚧 `os2rc`: `ASSOCTABLE` and `FONTDIR` (ADR-0099 addendum 2026-12-11): Open Watcom's `wrc` has no OS/2 grammar for them, so there is no oracle for their binary layout, and no public document describes it.
+  - [ ] 🚧 `os2rc`: `ASSOCTABLE` and `FONTDIR` (ADR-0099 addenda 2026-12-11, 2026-12-16): Open Watcom's `wrc` has no OS/2 grammar for them, so there is no oracle for their binary layout. `ASSOCTABLE`'s syntax and meaning are public (the Resource Compiler reference), but neither its compiled layout nor its resource type is; an own layout for Warpine's own readers would need an addendum first.
 - [ ] **CI and C++** (ADR-0101–0110)
   - [ ] C++ exceptions through Warpine's callbacks (ADR-0103: the unwinder ends at a window procedure's return; looked into 2026-12-09, needs an ADR first). What it takes:
     - the SDK's unwinder (`sdk/libcxx/unwind.c`) stepping from a frame returning to `CALLBACK_RET_TRAP` into the frame that called the API, as it steps through `XCPT_RET_TRAP` into a trapping context: Warpine would keep, for each callback it starts, the calling frame's ESP, EIP and callee-saved registers where the unwinder can read them (in the thread's TIB area, a chain like the exception handlers');
