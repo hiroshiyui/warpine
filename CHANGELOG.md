@@ -29,6 +29,7 @@ The fixes of a full review of 0.2.0, which was tagged but not published as a rel
 - **A pull-down with an owner-drawn item** gives its text items rows of their font's height.
 - **The notification window's close box and the Task Bar's Shut down** (Workplace Shell): a closed notification's place is free again at once, and the Task Bar shuts down exactly as the desktop's menu does.
 - **libc++ programs with `std::shared_ptr`, `std::optional::value()`, `std::variant` or `std::any`** link: `$(OS2_LIBSTDCXX)` gains libc++'s sources for them.
+- **GUI scripts** (`WARPINE_GUI_SCRIPT`): a `dump` whose `quit` fell due in the same pass, on a loaded machine, was not written in a text window; a dump takes a pass of its own now.
 - **The SDK's `stdint.h` and `wchar.h`** define every limit for clang 19 as for GCC and later clang.
 - A host font's file is read before the window manager's lock is taken, so a window given a new font does not hold up other threads.
 

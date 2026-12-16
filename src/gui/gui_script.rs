@@ -663,10 +663,27 @@ impl GuiScript {
         }
     }
 
-    /// Events that have become due, in order.
+    /// Events that have become due, in order, up to the next dump; a dump
+    /// comes alone. What is left is due at once ([`next_due`](Self::next_due)
+    /// is past), for the loop's next pass. So a loop that came late, a dump
+    /// and the `quit` after it due together, still writes the dump: the
+    /// text window ended first and lost it, on a loaded machine only
+    /// (2026-12-17).
     pub fn due(&mut self) -> Vec<Input> {
         let elapsed = self.started.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;
-        self.due_at(elapsed)
+        self.pass_at(elapsed)
+    }
+
+    /// [`due`](Self::due)'s events at `elapsed_ms`.
+    fn pass_at(&mut self, elapsed_ms: u64) -> Vec<Input> {
+        let due = self.pending.iter().take_while(|e| e.0 <= elapsed_ms).count();
+        let first_dump = self.pending.iter().take(due).position(|e| matches!(e.1, Input::Dump(..)));
+        let n = match first_dump {
+            Some(0) => 1,
+            Some(before) => before,
+            None => due,
+        };
+        self.pending.drain(..n).map(|e| e.1).collect()
     }
 
     /// When the next event becomes due, so the GUI loop can sleep until
@@ -680,6 +697,8 @@ impl GuiScript {
         })
     }
 
+    /// Everything due at `elapsed_ms`, whatever it is.
+    #[cfg(test)]
     fn due_at(&mut self, elapsed_ms: u64) -> Vec<Input> {
         let mut out = Vec::new();
         while self.pending.front().is_some_and(|e| e.0 <= elapsed_ms) {
@@ -719,6 +738,21 @@ pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop that comes late finds input, a dump and the `quit` due
+    /// together: the dump comes in a pass of its own, after the input
+    /// before it and before what follows.
+    #[test]
+    fn a_late_loop_gets_each_dump_in_a_pass_of_its_own() {
+        let mut s = GuiScript::new(parse("0 key a\n100 dump /tmp/a.ppm\n150 dump /tmp/b.ppm\n200 key b\n300 quit\n900 key c\n").unwrap());
+        let input = s.pass_at(500);
+        assert!(!input.is_empty() && !input.iter().any(|e| matches!(e, Input::Dump(..) | Input::Quit)), "{input:?}");
+        assert_eq!(s.pass_at(500), [Input::Dump("/tmp/a.ppm".into(), None)]);
+        assert_eq!(s.pass_at(500), [Input::Dump("/tmp/b.ppm".into(), None)]);
+        let rest = s.pass_at(500);
+        assert!(rest.len() > 1 && rest.last() == Some(&Input::Quit), "{rest:?}");
+        assert!(s.pass_at(500).is_empty() && !s.pass_at(900).is_empty(), "what is not due waits");
+    }
 
     /// A pdump due during a drag is taken then, with the pointer where the
     /// drag has got to, not after the drag (an animation's frames).
