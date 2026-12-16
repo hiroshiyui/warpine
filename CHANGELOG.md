@@ -99,6 +99,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The session's shared-memory, queue and tree tables are fuzzed** (ADR-0112 addendum, round seven K2): their codecs move into `session_records.rs`, so the `session_records` fuzz target round-trips them with the queue requests, thread records and semaphore slots it covered.
 
 ### Fixed
+
+- **No drive holds Warpine's own host folders** (code review of group S and D1): `warpine --settings map-drive` and the settings file's drives refuse a folder holding the settings file's folder, the state folder, the package keys or the session's runtime folder. A drive is granted read-write to its guests, which could otherwise rewrite the settings and so map any host folder at the next start.
 - A pointer larger than 128 × 128 on the session's desktop is scaled down to fit, its hot spot kept, instead of showing as the arrow.
 - **Settings notebooks drew their pages over their tabs** (round eight S3): a hidden window, or one inside a hidden one, drew into its frame's surface, so a folder's Settings pages turned away (at the notebook's measured size) painted over the top page, the tabs and the notebook's edges, and the built-in controls on them showed through; now neither draws (a frame's client still counts as shown, whatever its `flClientStyle`). Controls on a notebook's page in a frame take the dialog background, as they do in a dialog, where they were filled with the window colour, and the Settings pages' rows start below their group boxes' titles, which covered the first row.
 - A geometric line width (`GpiSetLineWidthGeom`) is in world coordinates: stroked paths and `GpiModifyPath` scale it with the transform, as they do the path.

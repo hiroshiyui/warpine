@@ -103,6 +103,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 /// hand-edited file cannot give one host folder two drives).
 pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, PathBuf, &'a DriveSetting)> {
     let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
+    let kept = kept_from_guests();
     let mut taken = vec![c];
     let mut out = Vec::new();
     for (&drive, d) in &settings.drives {
@@ -119,10 +120,30 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
             log::warn!("[settings] drive {letter}: {} overlaps another drive; not mounted", d.path);
             continue;
         }
+        if let Some(k) = kept.iter().find(|k| k.starts_with(&dir)) {
+            log::warn!("[settings] drive {letter}: {} holds Warpine's own {}; not mounted", d.path, k.display());
+            continue;
+        }
         taken.push(dir.clone());
         out.push((drive, dir, d));
     }
     out
+}
+
+/// Warpine's own host folders, which no drive may hold (a drive inside
+/// one gives its guests only that drive's folder; code
+/// review 2026-12-16: a drive is granted read-write to its guests, which
+/// could then rewrite these settings, so map any host folder at the next
+/// start, or the package keys and the session's sockets): this file's
+/// folder, the state folder (crash dumps) and the package keys beside it,
+/// and the session's runtime folder.
+fn kept_from_guests() -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = file_path().as_deref().and_then(Path::parent) { kept.push(dir.to_path_buf()); }
+    kept.push(crate::loader::crash_dump::crash_dir());
+    if let Some(keys) = crate::loader::vfs_package::package_keys_dir() { kept.push(keys); }
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") { kept.push(PathBuf::from(run)); }
+    kept.into_iter().filter(|p| p.is_absolute()).map(|p| crate::loader::vfs::canonical_as_far_as_exists(&p)).collect()
 }
 
 /// Write `settings` to `path` whole: a temporary file beside it, renamed.
@@ -196,6 +217,9 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             others.drives.remove(&drive);
             let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
             if overlaps(&dir, &c) { return Err(format!("{}: drive C's folder, or inside or around it", dir.display())); }
+            if let Some(k) = kept_from_guests().iter().find(|k| k.starts_with(&dir)) {
+                return Err(format!("{}: holds Warpine's own {}", dir.display(), k.display()));
+            }
             if let Some((d, _)) = others.drives.iter().find(|(_, o)| overlaps(&dir, Path::new(&o.path))) {
                 return Err(format!("{}: drive {}:'s folder, or inside or around it", dir.display(), file::letter(*d)));
             }
@@ -299,6 +323,28 @@ mod tests {
         apply(&mut s, Change::UnmapDrive(3), &c).unwrap();
         assert!(apply(&mut s, Change::UnmapDrive(3), &c).is_err(), "not mapped");
         assert_eq!(read(&root.path().join("none.toml")).unwrap(), None, "no file: none");
+    }
+
+    /// Code review 2026-12-16: no drive holds Warpine's own
+    /// host folders (the state folder under the home folder, the session's
+    /// runtime folder), which its guests could otherwise write.
+    #[test]
+    fn a_drive_over_warpine_s_own_folders_is_refused() {
+        // A drive C outside both (the temporary folders may lie in the
+        // home folder).
+        let c = PathBuf::from("/nonexistent-warpine-drive-c");
+        let mut s = Settings::default();
+        let mut refused = Vec::new();
+        for var in ["HOME", "XDG_RUNTIME_DIR"] {
+            let Some(dir) = std::env::var_os(var).map(PathBuf::from).filter(|d| d.is_dir()) else { continue };
+            let r = apply(&mut s, Change::MapDrive { drive: 3, dir: dir.clone(), label: None, read_only: false }, &c);
+            assert!(r.as_ref().is_err_and(|e| e.contains("Warpine's own")), "{var}: {r:?}");
+            refused.push(dir);
+        }
+        // A hand-edited file mapping them: not mounted either.
+        let text: String = refused.iter().enumerate()
+            .map(|(i, d)| format!("[drive-{}]\npath = \"{}\"\n", (b'D' + i as u8) as char, d.display())).collect();
+        if !text.is_empty() { assert!(usable_drives(&file::parse(&text).unwrap(), &c).is_empty()); }
     }
 
     #[test]
