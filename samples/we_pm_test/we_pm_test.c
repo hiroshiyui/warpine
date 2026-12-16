@@ -134,6 +134,53 @@ static void structure_checks(HAB hab)
     if (help) WinDestroyHelpInstance(help);
 }
 
+/* The pointer structures WE calls convert since round eight W1: a
+ * DEVOPENSTRUC's fields (DevOpenDC, SplQmOpen) as many as the count names,
+ * and GpiPolygons' POLYGONs. */
+static void struct_w1_checks(HAB hab)
+{
+    DEVOPENSTRUC dop;
+    SIZEL sizl = { 0, 0 };
+    BITMAPINFOHEADER2 bmi;
+    POINTL pts[3] = { { 2, 2 }, { 17, 2 }, { 2, 17 } };
+    POLYGON poly;
+    POINTL at = { 4, 4 };
+    HDC hdc, mem;
+    HPS hps;
+    HBITMAP hbm;
+
+    memset(&dop, 0, sizeof dop);
+    dop.pszLogAddress = "LPT9Q";
+    dop.pszDriverName = "PDF";
+    check("DevOpenDC reads a 64-bit DEVOPENSTRUC: another queue is not found",
+          DevOpenDC(hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE) == DEV_ERROR
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
+    dop.pszLogAddress = "PDF";
+    hdc = DevOpenDC(hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE);
+    check("... and the PDF printer's queue opens", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
+    check("SplQmOpen reads a 64-bit DEVOPENSTRUC: no queue",
+          SplQmOpen("*", 2, (PQMOPENDATA)&dop) == NULLHANDLE
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
+    mem = DevOpenDC(hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE);
+    hps = GpiCreatePS(hab, mem, &sizl, PU_PELS | GPIT_MICRO | GPIA_ASSOC);
+    memset(&bmi, 0, sizeof bmi);
+    bmi.cbFix = sizeof bmi;
+    bmi.cx = 20; bmi.cy = 20; bmi.cPlanes = 1; bmi.cBitCount = 24;
+    hbm = GpiCreateBitmap(hps, &bmi, 0, NULL, NULL);
+    GpiSetBitmap(hps, hbm);
+    GpiSetColor(hps, CLR_WHITE);
+    GpiMove(hps, &pts[0]);
+    poly.ulPoints = 2;
+    poly.aPointl = &pts[1];
+    GpiSetColor(hps, CLR_RED);
+    check("GpiPolygons with a 64-bit POLYGON", GpiPolygons(hps, 1, &poly, POLYGON_BOUNDARY, 0) == GPI_OK);
+    check("... fills the triangle", GpiQueryPel(hps, &at) == CLR_RED);
+    GpiSetBitmap(hps, NULLHANDLE);
+    GpiDeleteBitmap(hbm);
+    GpiDestroyPS(hps);
+    DevCloseDC(mem);
+}
+
 /* A pointer past 4 GB outside the high-memory window: no call can pass
  * it, so each is refused before it runs (ADR-0188 addendum 7). */
 #define UNREACHABLE ((void *)0x7f0000000000ULL)
@@ -173,6 +220,7 @@ int main(void)
     check("WM_PAINT drew with GPI", painted >= 1);
     check("WinDestroyWindow calls WM_DESTROY", WinDestroyWindow(frame) && destroyed >= 1);
     structure_checks(hab);
+    struct_w1_checks(hab);
     refused_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);

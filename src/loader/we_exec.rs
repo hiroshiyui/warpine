@@ -243,6 +243,16 @@ static PROGTITLE: Layout = Layout { size64: 20, size32: 16, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
 ] };
 
+/// One `PSZ` of an array of them: `DevOpenDC`'s `PDEVOPENDATA` and
+/// `SplQmOpen`'s `PQMOPENDATA` (a `DEVOPENSTRUC`'s fields, as many as the
+/// call's count names, so no field past them is read; round eight W1).
+static PSZ_ITEM: Layout = Layout { size64: 8, size32: 4, members: &[Member::Pointer { at64: 0, at32: 0 }] };
+/// `POLYGON` (`os2/pm.h`, 4-byte packed): its point count, then the
+/// points' pointer.
+static POLYGON: Layout = Layout { size64: 12, size32: 8, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 4 }, Member::Pointer { at64: 4, at32: 4 },
+] };
+
 /// `VIOMODEINFO` (`os2/sub.h`, 2-byte packed): its length `cb`, the mode's
 /// fields, then `ext_data_addr` (ADR-0180 addendum part 17).
 static VIOMODEINFO: Layout = Layout { size64: 38, size32: 34, members: &[
@@ -335,7 +345,8 @@ impl WideStruct {
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
                                        ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG),
-                                       ("CLASSINFO", &CLASSINFO), ("FILEDLG", &FILEDLG), ("FONTDLG", &FONTDLG), ("HELPINIT", &HELPINIT)];
+                                       ("CLASSINFO", &CLASSINFO), ("FILEDLG", &FILEDLG), ("FONTDLG", &FONTDLG), ("HELPINIT", &HELPINIT),
+                                       ("POLYGON", &POLYGON)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -385,6 +396,10 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
     ("PMWIN", "WinDispatchMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: false, levels: None }]),
     ("PMWIN", "WinQueryClassInfo", &[StructArg { arg: 2, layout: &CLASSINFO, count: None, back: true, levels: None }]),
+    // A printer's open data (round eight W1, ADR-0202).
+    ("PMGPI", "DevOpenDC", &[StructArg { arg: 4, layout: &PSZ_ITEM, count: Some(3), back: false, levels: None }]),
+    ("PMSPL", "SplQmOpen", &[StructArg { arg: 2, layout: &PSZ_ITEM, count: Some(1), back: false, levels: None }]),
+    ("PMGPI", "GpiPolygons", &[StructArg { arg: 2, layout: &POLYGON, count: Some(1), back: false, levels: None }]),
     // The other calls taking a QMSG, and the help manager's and standard
     // dialogs' structures (round six W2).
     ("PMWIN", "WinTranslateAccel", &[StructArg { arg: 3, layout: &QMSG, count: None, back: true, levels: None }]),
@@ -2281,6 +2296,7 @@ mod tests {
             ("HELPINIT", &["cb", "ulReturnCode", "pszTutorialName", "phtHelpTable", "hmodHelpTableModule",
                            "hmodAccelActionBarModule", "idAccelTable", "idActionBar", "pszHelpWindowTitle", "fShowPanelId",
                            "pszHelpLibraryName"]),
+            ("POLYGON", &["ulPoints", "aPointl"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {
