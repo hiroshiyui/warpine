@@ -155,6 +155,12 @@ fn map_aligned(size: usize) -> Option<*mut u8> {
     Some((start + head) as *mut u8)
 }
 
+/// A guest-physical address in the host (ADR-0203): 64 bits, so that a
+/// region past 4 GB (a pool larger than 2 GB, memory past the window) can
+/// be added at the core without changing it. The accessors above it still
+/// take `u32` addresses, which widen into it.
+pub type GuestPhys = u64;
+
 /// A held block of the shared arena: guest addresses `start..end`, and
 /// whether this process may write it.
 pub type HeldBlock = (u32, u32, bool);
@@ -309,9 +315,14 @@ impl GuestMemory {
     /// The end of the guest memory `offset` lies in: the low memory's size,
     /// or a WE process's pool's end (ADR-0187); None outside both.
     pub fn region_end(&self, offset: u32) -> Option<u32> {
-        let off = offset as usize;
-        if off < self.size { return u32::try_from(self.size).ok(); }
-        (self.has_pool() && (WE_POOL_BASE..WE_POOL_END).contains(&offset)).then_some(WE_POOL_END)
+        self.region_end_phys(GuestPhys::from(offset)).and_then(|e| u32::try_from(e).ok())
+    }
+
+    /// [`Self::region_end`] for any guest-physical address (ADR-0203).
+    pub fn region_end_phys(&self, gpa: GuestPhys) -> Option<GuestPhys> {
+        if gpa < self.size as GuestPhys { return Some(self.size as GuestPhys); }
+        (self.has_pool() && (GuestPhys::from(WE_POOL_BASE)..GuestPhys::from(WE_POOL_END)).contains(&gpa))
+            .then_some(GuestPhys::from(WE_POOL_END))
     }
 
     /// Check guest addresses in the shared arena from now on (`guard`):
@@ -391,21 +402,30 @@ impl GuestMemory {
     /// Returns a checked raw pointer at `offset` for an access of `len` bytes,
     /// or `None` if `offset..offset+len` would exceed the allocation bounds.
     pub fn ptr_at(&self, offset: u32, len: usize) -> Option<*mut u8> {
-        let off = tlm_translate(offset, len) as usize;
-        let end = off.checked_add(len)?;
-        if end <= self.size {
-            // SAFETY: `off + len <= self.size` was checked just above, so
-            // the pointer stays inside the mapping `self.ptr` heads.
-            return Some(unsafe { self.ptr.add(off) });
+        self.ptr_at_phys(GuestPhys::from(tlm_translate(offset, len)), len)
+    }
+
+    /// The host pointer to guest-physical `gpa..gpa + len`, wholly inside
+    /// one region (the low memory or a WE process's pool); None otherwise.
+    /// The core every access goes through, at 64 bits (ADR-0203); the
+    /// thread-local page is translated by the caller (`ptr_at`).
+    pub fn ptr_at_phys(&self, gpa: GuestPhys, len: usize) -> Option<*mut u8> {
+        let end = gpa.checked_add(len as GuestPhys)?;
+        if end <= self.size as GuestPhys {
+            // SAFETY: `gpa + len <= self.size` was checked just above (so
+            // `gpa` fits a usize), and the pointer stays inside the mapping
+            // `self.ptr` heads.
+            return Some(unsafe { self.ptr.add(gpa as usize) });
         }
         // A WE process's pool (ADR-0187): wholly inside it.
         let pool = self.pool.get()?;
-        let at = off.checked_sub(WE_POOL_BASE as usize)?;
-        if end > WE_POOL_END as usize { return None; }
-        // SAFETY: `WE_POOL_BASE <= off` and `off + len <= WE_POOL_END` were
-        // checked just above, so the pointer stays inside the pool's
-        // mapping of `WE_POOL_SIZE` bytes that `pool.ptr` heads.
-        Some(unsafe { pool.ptr.add(at) })
+        let at = gpa.checked_sub(GuestPhys::from(WE_POOL_BASE))?;
+        if end > GuestPhys::from(WE_POOL_END) { return None; }
+        // SAFETY: `WE_POOL_BASE <= gpa` and `gpa + len <= WE_POOL_END` were
+        // checked just above, so `at + len <= WE_POOL_SIZE` and the pointer
+        // stays inside the pool's mapping of `WE_POOL_SIZE` bytes that
+        // `pool.ptr` heads.
+        Some(unsafe { pool.ptr.add(at as usize) })
     }
 
     /// Put the first `len` bytes of the file `fd` in place of the guest
@@ -795,6 +815,29 @@ mod tests {
         assert!(!gm.arena_allows(A + 0x1FFE, 4, false), "straddling into a gap");
         gm.set_arena_holds(Vec::new());
         assert!(!gm.arena_allows(A + 4, 4, false), "let go");
+    }
+
+    /// The 64-bit core (ADR-0203): the same pointers as the 32-bit
+    /// accessors, regions looked up by any address, nothing past 4 GB yet,
+    /// and no range wrapping or straddling two regions.
+    #[test]
+    fn guest_physical_addresses_are_looked_up_at_64_bits() {
+        use super::{GuestMemory, GuestPhys};
+        use super::super::constants::{WE_POOL_BASE, WE_POOL_END};
+        let gm = GuestMemory::alloc(0x2000);
+        assert_eq!(gm.ptr_at_phys(0x1000, 4), gm.ptr_at(0x1000, 4));
+        assert_eq!(gm.ptr_at_phys(0x1FFC, 8), None, "past the low memory's end");
+        assert_eq!(gm.ptr_at_phys(GuestPhys::MAX - 1, 4), None, "a range that wraps");
+        assert_eq!(gm.region_end_phys(0x10), Some(0x2000));
+        assert_eq!(gm.region_end_phys(GuestPhys::from(WE_POOL_BASE)), None, "no pool");
+        assert!(gm.enable_pool().is_some());
+        assert_eq!(gm.region_end_phys(GuestPhys::from(WE_POOL_BASE) + 8), Some(GuestPhys::from(WE_POOL_END)));
+        assert_eq!(gm.region_end(WE_POOL_BASE + 8), Some(WE_POOL_END));
+        assert_eq!(gm.ptr_at_phys(GuestPhys::from(WE_POOL_BASE) + 16, 4), gm.ptr_at(WE_POOL_BASE + 16, 4));
+        assert!(gm.ptr_at_phys(GuestPhys::from(WE_POOL_END) - 4, 4).is_some());
+        assert_eq!(gm.ptr_at_phys(GuestPhys::from(WE_POOL_END) - 2, 4), None, "straddling the pool's end");
+        assert_eq!(gm.ptr_at_phys(1 << 32, 4), None, "nothing past 4 GB yet");
+        assert_eq!(gm.region_end_phys(1 << 32), None);
     }
 
     /// Letting a shared block go waits for a host access to it in progress

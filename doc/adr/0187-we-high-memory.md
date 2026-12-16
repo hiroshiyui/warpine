@@ -1,6 +1,6 @@
 # ADR-0187: Memory above 4 GB for WE programs
 
-- **Status:** Accepted (2026-12-11); implemented (2026-12-11); addendum (2026-12-11): `--gdb` above 4 GB.
+- **Status:** Accepted (2026-12-11); implemented (2026-12-11); addendum (2026-12-11): `--gdb` above 4 GB; amended by ADR-0203 (2026-12-16: 64-bit guest-physical addresses in stages).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's memory below 4 GB first, point 3).
 
