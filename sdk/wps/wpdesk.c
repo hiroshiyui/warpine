@@ -44,6 +44,18 @@ SOM_Scope BOOL SOMLINK wpdk_wpIsCurrentDesktop( WPDesktop *somSelf )
     return( wrp_wps_is_session_desktop( (WPObject *)somSelf ) );
 }
 
+/* The folder's pages, then the Archive page (round eight S7). */
+SOM_Scope BOOL SOMLINK wpdk_wpAddSettingsPages( WPDesktop *somSelf, HWND hwndNotebook )
+{
+    BOOL ok = WPDesktop_parent_WPFolder_wpAddSettingsPages( somSelf, hwndNotebook );
+    return( _wpAddDesktopArcRest1Page( somSelf, hwndNotebook ) != 0 && ok );
+}
+
+SOM_Scope ULONG SOMLINK wpdk_wpAddDesktopArcRest1Page( WPDesktop *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( (WPObject *)somSelf, hwndNotebook, WRP_PAGE_ARCHIVE ) );
+}
+
 SOM_Scope HPOINTER SOMLINK wpdkM_wpclsQueryIcon( M_WPDesktop *somSelf )
 {
     (void)somSelf;

@@ -6724,7 +6724,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 586/586"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 595/595"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6753,7 +6753,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 586/586"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 595/595"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -12112,6 +12112,71 @@ fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path:
     std::fs::copy(dir.join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     (home, shell_dir)
+}
+
+/// The desktop's archives (round eight S7): with the Archive page's
+/// choices set in the user profile, each `WPSHELL /DESKTOP` start keeps
+/// the profile in `C:\\OS2\\ARCHIVES\\1` (the older ones one further, three
+/// at most); the recovery choices list them, and the script's Down and
+/// Enter put archive 1 back before the Shell reads the profile; left
+/// alone, they start with the current files when their wait ends.
+#[test]
+fn gui_the_desktop_archives_and_restores_its_profile() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let drive_c = home.join("warpine/drive_c");
+    let profile = drive_c.join("OS2/OS2.INI");
+    std::fs::create_dir_all(drive_c.join("OS2")).unwrap();
+    let settings = |timeout: u32, mark: &str| {
+        format!("; warpine-profile 1\n[\"WrpWPS:Archive\"]\n\"Create\" = \"1\\0\"\n\"Recovery\" = \"1\\0\"\n\
+                 \"Timeout\" = \"{timeout}\\0\"\n[\"WrpTest\"]\n\"Mark\" = \"{mark}\\0\"\n")
+    };
+    std::fs::write(&profile, settings(30, "archived")).unwrap();
+    let script = dir.path().join("recover.script");
+    // The recovery choices' second entry, archive 1, picked.
+    std::fs::write(&script, "5000 key down\n5600 key enter\n").unwrap();
+    let run = |scripted: bool| -> String {
+        let mut c = Command::new(warpine());
+        c.arg(shell_dir.join("WPSHELL.EXE")).args(["/DESKTOP", "/NOLAUNCHPAD", "/NOTASKBAR"])
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut shell = c.spawn().expect("start the shell");
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+        let first = lines.next().and_then(Result::ok).unwrap_or_default();
+        // SAFETY: killpg(2) on the process group this test made (the shell,
+        // its desktop server and bus).
+        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        let _ = shell.wait();
+        first
+    };
+    let archive = |n: u32| drive_c.join(format!("OS2/ARCHIVES/{n}"));
+    // The first start: no archive to choose from; one made.
+    let first = run(false);
+    assert!(first.contains("no recovery choices, archived (0)"), "the shell's first line: {first}");
+    assert!(std::fs::read_to_string(archive(1).join("OS2.INI")).unwrap_or_default().contains(r#""Mark" = "archived\0""#));
+    assert!(std::fs::read_to_string(archive(1).join("WHEN")).unwrap_or_default().starts_with("20"), "its time");
+    // Changed since; the script puts archive 1 back.
+    std::fs::write(&profile, settings(30, "changed")).unwrap();
+    let first = run(true);
+    assert!(first.contains("archive 1 restored (0), archived (0)"), "the shell's first line: {first}");
+    let text = std::fs::read_to_string(&profile).expect("the user profile");
+    assert!(text.contains(r#""Mark" = "archived\0""#), "the archived profile is back: {text}");
+    assert!(archive(2).join("OS2.INI").exists(), "the older archive moved on");
+    // Left alone, a 1-second wait: the current files; never more than
+    // three archives.
+    for _ in 0..2 {
+        std::fs::write(&profile, settings(1, "kept")).unwrap();
+        let first = run(false);
+        assert!(first.contains("the current files kept, archived (0)"), "the shell's first line: {first}");
+        assert!(std::fs::read_to_string(&profile).unwrap_or_default().contains(r#""Mark" = "kept\0""#));
+    }
+    assert!(archive(3).join("OS2.INI").exists() && !archive(4).exists(), "three archives kept");
 }
 
 /// ADR-0190: when the session's desktop closes (its window, here the GUI

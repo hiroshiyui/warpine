@@ -67,6 +67,7 @@
 #include "wrpsvc.ih"
 #include "wrpsvc_bus.h"
 #include "session.h"
+#include "recovery.h"
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
 #define PIPE_BUFFER   32768
@@ -1812,7 +1813,7 @@ int main( int argc, char **argv )
     QMSG qmsg;
     TID  tid;
     ULONG made, apps, packages, removed;
-    const char *on_bus, *shown = "no desktop asked for", *restored = "no session restored";
+    const char *on_bus, *shown = "no desktop asked for", *restored = "no session restored", *archived = "no archives";
     BOOL desktop;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( argc > 2 && stricmp( argv[1], "/RESTORE" ) == 0 ) return( session_set_restore( argv[2] ) );
@@ -1824,8 +1825,10 @@ int main( int argc, char **argv )
     }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
-    /* The session's desktop starts with the colours System Setup saved
-     * (ADR-0204 decision 5). */
+    /* The desktop's archives (round eight S7): a profile put back first,
+     * then the session's desktop starts with the colours System Setup
+     * saved (ADR-0204 decision 5). */
+    if( desktop ) archived = recovery_start( hab );
     if( desktop ) wrp_apply_saved_colors();
     DosCreateEventSem( NULL, &done, 0, FALSE );
     DosCreateEventSem( NULL, &note_wake, 0, FALSE );
@@ -1870,8 +1873,8 @@ int main( int argc, char **argv )
         /* The programs open at the last Shut down (ADR-0199). */
         restored = session_restore( HWND_DESKTOP );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s\n", WPS_PIPE, (unsigned long)made,
-            (unsigned long)apps, (unsigned long)packages, (unsigned long)removed, on_bus, shown, restored );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s, %s\n", WPS_PIPE, (unsigned long)made,
+            (unsigned long)apps, (unsigned long)packages, (unsigned long)removed, on_bus, shown, restored, archived );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

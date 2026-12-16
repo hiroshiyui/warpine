@@ -209,6 +209,20 @@ WPObject *wrp_wps_program_by_name( const char *name );
  * order, into `out` (WPMENUID_OPENAS_MAX of them at most, awake and
  * unlocked): their count (wpdataf.c; ADR-0167 addendum). */
 ULONG wrp_wps_programs_by_name( const char *name, WPObject **out );
+
+/* The desktop's archives (wparchive.c, round eight S7): the Archive
+ * page's settings, an archive made (the oldest of WRP_WPS_ARCHIVES
+ * dropped), the archives' times (1 the newest; their count), and one put
+ * back. Exported from WPSCLS.DLL for WPSHELL /DESKTOP. */
+#define WRP_WPS_ARCHIVES            3
+#define WRP_WPS_ARCHIVE_WHEN        32
+#define WRP_WPS_ARCHIVE_TIMEOUT     10      /* seconds the recovery choices wait */
+#define WRP_WPS_ARCHIVE_TIMEOUT_MAX 600
+void  wrp_wps_archive_settings( BOOL *create, BOOL *recovery, ULONG *timeout );
+BOOL  wrp_wps_set_archive_settings( BOOL create, BOOL recovery, ULONG timeout );
+ULONG wrp_wps_archive_now( void );
+ULONG wrp_wps_archive_list( char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN] );
+ULONG wrp_wps_restore_archive( ULONG n );
 /* A data file's own associations (wpdataf.c, round seven S4): the
  * programs added on its Menu page, by handle, in order (at most
  * WPMENUID_OPENAS_MAX), kept with its state (class WPDataFile, key
@@ -271,7 +285,8 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_BACKGROUND 14UL
 #define WRP_PAGE_VIEW2   15UL   /* the tree view's (round eight S3) */
 #define WRP_PAGE_VIEW3   16UL   /* the details view's */
-#define WRP_PAGE_KINDS   17
+#define WRP_PAGE_ARCHIVE 17UL   /* the desktop's (round eight S7) */
+#define WRP_PAGE_KINDS   18
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );

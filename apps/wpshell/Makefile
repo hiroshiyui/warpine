@@ -23,11 +23,15 @@ $(GEN)/wrpsvc.h $(GEN)/wrpsvc.ih $(GEN)/wrpsvc_bus.h &: $(WARPINE_SDK)/include/w
 	mkdir -p $(GEN)
 	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih,bus -o $(GEN) $<
 
-$(BUILD)/wpshell.o: wpshell.c session.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/wpshell.o: wpshell.c session.h recovery.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The Task Bar (ADR-0192).
 $(BUILD)/taskbar.o: taskbar.c taskbar.h $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# The desktop's archives at its start (round eight S7).
+$(BUILD)/recovery.o: recovery.c recovery.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Session restore (ADR-0199).
@@ -39,14 +43,14 @@ $(BUILD)/session.o: session.c session.h $(wildcard $(WARPINE_SDK)/include/*.h $(
 $(BUILD)/wpshell.res: wpshell.rc taskbar.h brand.bmp brand_mask.bmp
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 
-$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
-	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/recovery.o $(BUILD)/wpshell.res $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/recovery.o $(BUILD)/wpshell.res $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
 
 # The same program as a WE program (round eight W5, ADR-0148 addendum):
 # `make we` builds $(BUILD)/we/wpshell.exe, linked with the SDK's
 # Workplace classes as a WE DLL ($(OS2_WE_WPS_DLL), `make -C ../../sdk we`).
 WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(GEN)
-WE_OBJS   = $(BUILD)/we/wpshell.o $(BUILD)/we/taskbar.o $(BUILD)/we/session.o
+WE_OBJS   = $(BUILD)/we/wpshell.o $(BUILD)/we/taskbar.o $(BUILD)/we/session.o $(BUILD)/we/recovery.o
 
 ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL)),$(wildcard $(OS2_RC))),)
 we:
@@ -55,10 +59,13 @@ else
 we: $(BUILD)/we/wpshell.exe
 endif
 
-$(BUILD)/we/wpshell.o: wpshell.c session.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/we/wpshell.o: wpshell.c session.h recovery.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	mkdir -p $(BUILD)/we
 	$(CC) $(WE_CFLAGS) -c $< -o $@
 $(BUILD)/we/taskbar.o: taskbar.c taskbar.h $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+$(BUILD)/we/recovery.o: recovery.c recovery.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	mkdir -p $(BUILD)/we
 	$(CC) $(WE_CFLAGS) -c $< -o $@
 $(BUILD)/we/session.o: session.c session.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)

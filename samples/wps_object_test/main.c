@@ -3676,6 +3676,71 @@ static void junk_look_checks( void )
 void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
 ULONG wrp_wps_folder_icon_format( void *folder );
 
+/* libwps: the desktop's archives (wpsint.h, round eight S7). */
+void  wrp_wps_archive_settings( BOOL *create, BOOL *recovery, ULONG *timeout );
+ULONG wrp_wps_archive_now( void );
+ULONG wrp_wps_archive_list( char when[3][32] );
+ULONG wrp_wps_restore_archive( ULONG n );
+
+/* Round eight S7: the Desktop's Archive page (wpAddDesktopArcRest1Page)
+ * sets what WPSHELL /DESKTOP does at its start, kept in the user profile;
+ * archives made keep three, the newest first, and one put back restores
+ * the profile it holds. */
+static void archive_checks( HAB hab )
+{
+    WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+    HWND      frame = desk ? _wpOpen( desk, NULLHANDLE, OPEN_SETTINGS, 0 ) : NULLHANDLE;
+    HWND      nb = frame ? notebook_of( frame ) : NULLHANDLE, page = NULLHANDLE;
+    BOOL      create = TRUE, recovery = TRUE;
+    ULONG     timeout = 0, i, n;
+    char      when[3][32], got[16] = "";
+    for( i = 0; nb && i < pages( nb ) && !page; i++ ) {
+        HWND w = page_window( nb, i );
+        if( w && WinWindowFromID( w, 1300 ) ) {
+            page = w;
+            /* On top, where the notebook's buttons go. */
+            WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, i ) ), 0 );
+            pump( hab );
+        }
+    }
+    wrp_wps_archive_settings( &create, &recovery, &timeout );
+    check( "archive settings: none made, no recovery choices, a 10-second wait", !create && !recovery && timeout == 10 );
+    check( "the Desktop's Settings: an Archive page", page && !checked( page, 1300 ) && !checked( page, 1301 ) );
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1300, BN_CLICKED ), 0 );
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1301, BN_CLICKED ), 0 );
+        type_text( hab, page, 1302, "25" );
+        pump( hab );
+        WinQueryDlgItemText( page, 1302, sizeof( got ), got );
+    }
+    wrp_wps_archive_settings( &create, &recovery, &timeout );
+    check( "... its choices clicked and its wait typed, in the profile",
+           create && recovery && timeout == 25 && page && checked( page, 1300 ) && checked( page, 1301 ) && strcmp( got, "25" ) == 0 );
+    if( page ) type_text( hab, page, 1302, "9999" );
+    wrp_wps_archive_settings( NULL, NULL, &timeout );
+    check( "... a wait past 600 s not taken", timeout == 25 );
+    if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    wrp_wps_archive_settings( &create, &recovery, &timeout );
+    check( "... Default: none, no choices, 10 s", !create && !recovery && timeout == 10 && page && !checked( page, 1300 ) );
+    if( nb ) press( hab, nb, WPSETTINGS_UNDO );
+    wrp_wps_archive_settings( &create, &recovery, &timeout );
+    check( "... Undo: as the page found them", !create && !recovery && timeout == 10 );
+    if( frame ) WinDestroyWindow( frame );
+    /* Four archives made: three kept, the newest first. */
+    PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", "Mark", "archived" );
+    for( i = 0, n = 0; i < 4; i++ ) n += wrp_wps_archive_now() == NO_ERROR;
+    check( "wrp_wps_archive_now four times: three archives, each with its time",
+           n == 4 && wrp_wps_archive_list( when ) == 3 && strncmp( when[0], "20", 2 ) == 0 && strncmp( when[2], "20", 2 ) == 0 );
+    PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", "Mark", "changed" );
+    got[0] = '\0';
+    check( "an archive put back: the profile it holds",
+           wrp_wps_restore_archive( 1 ) == NO_ERROR
+           && PrfQueryProfileString( HINI_USERPROFILE, "WrpTest:Archive", "Mark", "", got, sizeof( got ) ) && strcmp( got, "archived" ) == 0 );
+    check( "... none but 1 to 3", wrp_wps_restore_archive( 0 ) == ERROR_INVALID_PARAMETER
+                                  && wrp_wps_restore_archive( 4 ) == ERROR_INVALID_PARAMETER );
+    PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", NULL, NULL );
+}
+
 /* A view's container: the client's child 1. */
 static HWND view_container( HWND view )
 {
@@ -4285,6 +4350,7 @@ static void settings_checks( void )
     file_icon_and_save_checks();
     folder_look_checks( hab );
     background_rle_checks( hab );
+    archive_checks( hab );
     file_page_checks( hab );
     general_icon_checks( hab );
     package_page_checks( hab );

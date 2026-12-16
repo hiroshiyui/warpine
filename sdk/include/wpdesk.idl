@@ -3,7 +3,8 @@
 // wpdesk.idl - WPDesktop, the desktop folder (ADR-0129 addendum): the
 // folder <WP_DESKTOP> names, C:\Desktop, made the first time it is asked
 // for. The methods are the Workplace Shell Programming Reference's; the
-// lockup and archive settings come later. In the Workplace Shell process
+// Archive page's settings are wparchive.c's (round eight S7), the lockup
+// settings come later. In the Workplace Shell process
 // the session's desktop opens as the screen's background (ADR-0190,
 // WPFolder's wpOpen).
 #ifndef wpdesk_idl
@@ -18,16 +19,20 @@ interface WPDesktop : WPFolder
     BOOL wpIsCurrentDesktop();
     // TRUE for the session's desktop (<WP_DESKTOP>); another desktop
     // folder behaves as a plain folder.
+    ULONG wpAddDesktopArcRest1Page(in HWND hwndNotebook);
+    // The Archive page: create an archive at each start, show the
+    // recovery choices, and how long they wait.
 
 #ifdef __SOMIDL__
     implementation {
-        releaseorder: wpIsCurrentDesktop;
+        releaseorder: wpIsCurrentDesktop, wpAddDesktopArcRest1Page;
         callstyle = oidl;
         filestem = wpdesk;
         functionprefix = wpdk_;
         metaclass = M_WPDesktop;
         majorversion = 1;
         minorversion = 2;
+        wpAddSettingsPages: override;
     };
 #endif
 };

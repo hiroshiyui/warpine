@@ -149,6 +149,12 @@
 #define ID_BG_SCALED      1203
 #define ID_BG_FILE        1204
 #define ID_BG_COLORS      1205
+/* The desktop's Archive page (round eight S7): its two choices, the
+ * recovery choices' wait, and a line for each archive kept. */
+#define ID_ARC_CREATE     1300
+#define ID_ARC_RECOVERY   1301
+#define ID_ARC_TIMEOUT    1302
+#define ID_ARC_LIST       1303   /* ... + WRP_WPS_ARCHIVES - 1 */
 /* The most programs the Menu page offers. */
 #define MENU_ALL_MAX      256
 /* Undo keeps the Menu page's handles in a page text. */
@@ -199,6 +205,9 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     /* The tree and details views' View pages, minor under its tab. */
     { NULL, WRP_WPS_HELP_PAGE_SORT },
     { NULL, WRP_WPS_HELP_PAGE_SORT },
+    /* The desktop's Archive page: the General page's panel (Warpine's
+     * choice). */
+    { "Archive", WRP_WPS_HELP_PAGE_GENERAL },
 };
 
 /* The Background page's colours after "System colour": PM's sixteen
@@ -1056,6 +1065,35 @@ static unsigned long long kilobytes( ULONG units, ULONG sectors, USHORT bytes )
 }
 
 /* The page's controls, and the values Undo puts back. */
+/* The Archive page's controls from the settings. */
+static void archive_controls( HWND page )
+{
+    BOOL  create, recovery;
+    ULONG timeout;
+    char  t[16], shown[16];
+    wrp_wps_archive_settings( &create, &recovery, &timeout );
+    check( page, ID_ARC_CREATE, create );
+    check( page, ID_ARC_RECOVERY, recovery );
+    /* Set only when it differs, so the entry's own typing is left. */
+    snprintf( t, sizeof( t ), "%lu", (unsigned long)timeout );
+    WinQueryDlgItemText( page, ID_ARC_TIMEOUT, sizeof( shown ), shown );
+    if( strcmp( t, shown ) ) WinSetDlgItemText( page, ID_ARC_TIMEOUT, t );
+}
+
+/* The recovery choices' wait as typed, in seconds: taken when it is a
+ * number up to the bound. */
+static void archive_timeout_typed( HWND page )
+{
+    char  t[16], *end;
+    BOOL  create, recovery;
+    ULONG was, v;
+    WinQueryDlgItemText( page, ID_ARC_TIMEOUT, sizeof( t ), t );
+    v = strtoul( t, &end, 10 );
+    if( !t[0] || *end || v > WRP_WPS_ARCHIVE_TIMEOUT_MAX ) return;
+    wrp_wps_archive_settings( &create, &recovery, &was );
+    if( v != was ) wrp_wps_set_archive_settings( create, recovery, v );
+}
+
 static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
 {
     WPObject *obj = p->obj;
@@ -1332,6 +1370,30 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         background_controls( page, (WPFolder *)obj );
         break;
     }
+    case WRP_PAGE_ARCHIVE: {
+        char  when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN], line[64];
+        ULONG n, i, timeout;
+        BOOL  create, recovery;
+        control( page, WC_BUTTON, "Create archive at each system restart", BS_CHECKBOX, MARGIN, y - ROW_CY,
+                 cx - 2 * MARGIN, ROW_CY, ID_ARC_CREATE );
+        y -= ROW_CY;
+        control( page, WC_BUTTON, "Display recovery choices at every system restart", BS_CHECKBOX, MARGIN, y - ROW_CY,
+                 cx - 2 * MARGIN, ROW_CY, ID_ARC_RECOVERY );
+        y -= ROW_CY + GROUP_GAP;
+        entry( page, &y, cx, "Recovery choices wait (seconds):", ID_ARC_TIMEOUT, 3 );
+        n = wrp_wps_archive_list( when );
+        text_line( page, &y, cx, n ? "Archives kept:" : "No archive made yet.", 0 );
+        for( i = 0; i < n; i++ ) {
+            snprintf( line, sizeof( line ), "  %lu: %s", (unsigned long)( i + 1 ), when[i] );
+            text_line( page, &y, cx, line, ID_ARC_LIST + i );
+        }
+        /* Undo's: the two choices and the wait. */
+        wrp_wps_archive_settings( &create, &recovery, &timeout );
+        p->value[0] = (ULONG)create | (ULONG)recovery << 1;
+        p->value[1] = timeout;
+        archive_controls( page );
+        break;
+    }
     case WRP_PAGE_MENU: {
         LONG    half = ( cx - 3 * MARGIN ) / 2, row = y;
         HOBJECT *handles = (HOBJECT *)SOMMalloc( MENU_ALL_MAX * sizeof( HOBJECT ) );
@@ -1528,6 +1590,12 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         else _wpSetFldrBackground( (WPFolder *)obj, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
         background_controls( page, (WPFolder *)obj );
         break;
+    case WRP_PAGE_ARCHIVE:
+        /* Default: no archives, no recovery choices, the usual wait. */
+        wrp_wps_set_archive_settings( undo && ( p->value[0] & 1 ), undo && ( p->value[0] & 2 ),
+                                      undo ? p->value[1] : WRP_WPS_ARCHIVE_TIMEOUT );
+        archive_controls( page );
+        break;
     case WRP_PAGE_MENU:
         /* Default: no program of its own. */
         wrp_wps_set_menu_programs( obj, (const HOBJECT *)p->text[0], undo ? p->value[0] : 0 );
@@ -1697,6 +1765,19 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         if( code == BN_CLICKED && id >= ID_BG_NONE && id <= ID_BG_SCALED ) background_apply( page, (WPFolder *)obj, id );
         else if( ( id == ID_BG_FILE && code == EN_CHANGE ) || ( id == ID_BG_COLORS && code == LN_SELECT ) )
             background_apply( page, (WPFolder *)obj, 0 );
+        break;
+    case WRP_PAGE_ARCHIVE:
+        if( code == BN_CLICKED && ( id == ID_ARC_CREATE || id == ID_ARC_RECOVERY ) ) {
+            BOOL  create, recovery;
+            ULONG timeout;
+            wrp_wps_archive_settings( &create, &recovery, &timeout );
+            if( id == ID_ARC_CREATE ) create = !create;
+            else recovery = !recovery;
+            wrp_wps_set_archive_settings( create, recovery, timeout );
+            archive_controls( page );
+        } else if( id == ID_ARC_TIMEOUT && code == EN_CHANGE ) {
+            archive_timeout_typed( page );
+        }
         break;
     case WRP_PAGE_MENU: {
         ULONG from = id == ID_MENU_ADD ? ID_MENU_ALL : ID_MENU_OWN;
