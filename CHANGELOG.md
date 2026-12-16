@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Changed
 
 - **A region's boundary brush is swept by row runs** (round seven P8): one span a row per edge, not a span per edge pel and brush row, so wide brushes along long edges convert where they gave up past `MAX_RASTER_STEPS`, which still bounds them (now counting edge pels walked too). The pictures are unchanged; `pm_bench` measures `GpiPathToRegion`.
