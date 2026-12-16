@@ -144,6 +144,17 @@ pub const MSGF_MESSAGEBOX: u32 = 2;
 /// `msgf`: the tracking loop of `WinTrackRect` (the Toolkit's `pmwin.h`).
 pub const MSGF_TRACK: u32 = 8;
 
+/// Whether a WE program may set hook `kind`: those whose arguments are
+/// values or point to data laid out alike at both widths (a `RECTL`, a
+/// string, a `ULONG`): help, find-word, code page, destroy-window and the
+/// rest Warpine stores without calling. The input, message-filter,
+/// send-message and journal hooks get a `QMSG` or `SMHSTRUCT` at 32-bit
+/// words (round eight W2).
+pub(crate) fn we_hook_kind(kind: i32) -> bool {
+    !matches!(kind, HK_SENDMSG | HK_INPUT | HK_MSGFILTER | HK_JOURNALRECORD | HK_JOURNALPLAYBACK
+                    | HK_CHECKMSGFILTER | HK_MSGINPUT)
+}
+
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
 pub const HMQ_CURRENT: u32 = 1;
 /// `SMHSTRUCT.model`: a 32-bit (OS/2 2.x) message.
@@ -939,6 +950,13 @@ impl Loader {
         if !is_known_hook(kind) || pfn == 0 {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
+        // A WE program's hooks are called System V as its window procedures
+        // are (round eight W2); the kinds given a structure Warpine lays
+        // out in 32-bit words (QMSG, SMHSTRUCT) are refused until it is
+        // given at 64 bits (unverified error code).
+        if self.is_we() && !we_hook_kind(kind) {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if !wm.hooks.set(scope, kind, pfn) {
@@ -1030,6 +1048,15 @@ pub const QMSG_BYTES: usize = 32;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn we_programs_may_set_the_hooks_given_values_only() {
+        use super::*;
+        for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_LOCKUP] { assert!(we_hook_kind(k), "{k}"); }
+        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER, HK_MSGINPUT] {
+            assert!(!we_hook_kind(k), "{k}: a 32-bit structure");
+        }
+    }
+
     #[test]
     fn a_filter_admits_input_when_its_range_holds_some() {
         use super::filter_admits_input;

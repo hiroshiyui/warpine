@@ -181,6 +181,55 @@ static void struct_w1_checks(HAB hab)
     DevCloseDC(mem);
 }
 
+/* Hooks of a WE program (round eight W2): called System V as its window
+ * procedures are; those given a 32-bit QMSG are refused. */
+/* A hook procedure as WinSetHook's PFN (through void (*)(void), which
+ * casts to any function type without a warning). */
+#define HOOK(f) ((PFN)(void (*)(void))(f))
+
+static ULONG cp_seen_old, cp_seen_new;
+static HWND destroy_seen;
+
+/* VOID CodePageChangedHook(HMQ, USHORT usOld, USHORT usNew) (the PM
+ * Reference). */
+static VOID EXPENTRY cp_hook(HMQ hmq, USHORT old_cp, USHORT new_cp)
+{
+    (void)hmq;
+    cp_seen_old = old_cp;
+    cp_seen_new = new_cp;
+}
+
+static BOOL EXPENTRY destroy_hook(HAB hab, HWND hwnd, ULONG reserved)
+{
+    (void)hab; (void)reserved;
+    destroy_seen = hwnd;
+    return FALSE;
+}
+
+static BOOL EXPENTRY input_hook(HAB hab, PQMSG q, ULONG fs)
+{
+    (void)hab; (void)q; (void)fs;
+    return FALSE;
+}
+
+static void hook_checks(HAB hab, HMQ hmq)
+{
+    HWND w;
+    check("WinSetHook HK_CODEPAGECHANGED with a 64-bit procedure",
+          WinSetHook(hab, hmq, HK_CODEPAGECHANGED, HOOK(cp_hook), NULLHANDLE));
+    WinSetCp(hmq, 850);
+    check("... called with the old and new code pages", cp_seen_new == 850 && cp_seen_old != 0);
+    WinReleaseHook(hab, hmq, HK_CODEPAGECHANGED, HOOK(cp_hook), NULLHANDLE);
+    check("WinSetHook HK_DESTROYWINDOW", WinSetHook(hab, hmq, HK_DESTROYWINDOW, HOOK(destroy_hook), NULLHANDLE));
+    w = WinCreateWindow(HWND_DESKTOP, WC_STATIC, "x", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 1, NULL, NULL);
+    WinDestroyWindow(w);
+    check("... called with the window destroyed", w != NULLHANDLE && destroy_seen == w);
+    WinReleaseHook(hab, hmq, HK_DESTROYWINDOW, HOOK(destroy_hook), NULLHANDLE);
+    check("WinSetHook HK_INPUT is refused (a 32-bit QMSG) with PMERR_INVALID_PARAMETERS",
+          !WinSetHook(hab, hmq, HK_INPUT, HOOK(input_hook), NULLHANDLE)
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+}
+
 /* A pointer past 4 GB outside the high-memory window: no call can pass
  * it, so each is refused before it runs (ADR-0188 addendum 7). */
 #define UNREACHABLE ((void *)0x7f0000000000ULL)
@@ -221,6 +270,7 @@ int main(void)
     check("WinDestroyWindow calls WM_DESTROY", WinDestroyWindow(frame) && destroyed >= 1);
     structure_checks(hab);
     struct_w1_checks(hab);
+    hook_checks(hab, hmq);
     refused_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);

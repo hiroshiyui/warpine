@@ -58,6 +58,11 @@ pub const STACK_MODULES: &[&str] = &[];
 /// program's objects below 4 GB).
 pub const NARROW_VALUE_TYPES: &[&str] = &["PFNWP"];
 
+/// The calls whose `PFN` parameter is a procedure Warpine calls back as it
+/// calls a window procedure (narrowed, code below 4 GB): the hooks (round
+/// eight W2; which kinds a WE program may set is the handler's to say).
+pub const NARROW_PFN_CALLS: &[&str] = &["WinSetHook", "WinReleaseHook"];
+
 /// The structures the kernel lays out at the caller's width itself
 /// (ADR-0189), so a pointer to one is passed as any pointer: SOM's `any`
 /// (the bus calls' arguments and results).
@@ -530,7 +535,8 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
             _ => p,
         };
         let array = p.len() != params[i].len();
-        if !array && NARROW_VALUE_TYPES.contains(&ty_words.trim()) {
+        if !array && (NARROW_VALUE_TYPES.contains(&ty_words.trim())
+                      || (ty_words.trim() == "PFN" && NARROW_PFN_CALLS.contains(&name))) {
             spec.narrow_values |= 1 << i;
             return true;
         }

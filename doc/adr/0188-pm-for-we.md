@@ -135,3 +135,11 @@ The container read and wrote its structures at their 32-bit layouts, so a WE pro
 - **Warpine's own (unverified):** `CM_SORTRECORD` / `CM_FILTER` refuse a `pStorage` in the high-memory window with `PMERR_INVALID_PARAMETERS`: the program's function gets it through a chained call, whose arguments are 32 bits (`doc/TODOs.md`).
 - **Tests:** `pm_structs`' `the_containers_structures_widen_their_pointers_in_place` and `widened_words_narrow_back`, `walk_chain`'s 8-byte links; `pm_container`'s `a_we_programs_container_structures_are_at_its_width`; `pm_drag`'s `a_lazy_drop_on_a_container_is_cn_dropnotify` at both widths; `samples/we_cnr_test` (21 checks, GCC and clang).
 
+
+## Addendum 9 (2026-12-16): hooks (round eight W2)
+
+`WinSetHook` and `WinReleaseHook` are WE calls: their `PFN` is a procedure in the program's objects below 4 GB, narrowed as a window procedure is (`NARROW_PFN_CALLS` in the generator). Warpine calls a WE program's hooks through `set_up_guest_call`, System V, as it calls its window procedures, with the arguments it gives a 32-bit program's.
+
+A hook kind is open to WE programs when its arguments are values, or point to data laid out alike at both widths (a `RECTL`, a string, a `ULONG`): the help, find-word, code page changed and destroy-window hooks, and the kinds Warpine stores without calling. The input, message-filter, send-message and journal kinds (`HK_INPUT`, `HK_MSGFILTER`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_SENDMSG`, `HK_JOURNALRECORD`, `HK_JOURNALPLAYBACK`) are given a `QMSG` or `SMHSTRUCT` in 32-bit words, so `WinSetHook` refuses them for a WE program with `PMERR_INVALID_PARAMETERS` (unverified) until those structures are given at 64 bits (doc/TODOs.md).
+
+Tests: `we_pm_test` (27 checks) sets a code page changed hook (called by `WinSetCp` with the old and new code pages) and a destroy-window hook (called with the window), and is refused an input hook.
