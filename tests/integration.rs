@@ -1694,8 +1694,6 @@ fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
     // the relay killed, it ends.
     let mut napping = cmd("C:\\CMDHELP.WAP child nap 30000 0").stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().expect("start CMD");
-    let ours = std::fs::read_link("/proc/self/ns/mnt").unwrap();
-    let mnt = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
     let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
     let mut found = None;
     for _ in 0..200 {
@@ -1703,11 +1701,37 @@ fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
         // CMD.EXE (`timeout`'s child), and the relay: its child naming the
         // package (CMD.EXE's own command line names it too).
         let shell = descendants(napping.id()).first().copied();
+    // START: CMD.EXE ends at once, the package it started still runs in
+    // its namespaces (code review 2026-12-17: the helper ended with the
+    // last program holding it, and the package ran without them).
+    let ours = std::fs::read_link("/proc/self/ns/mnt").unwrap();
+    let mark = format!("XDG_DATA_HOME={}", dir.path().display()).into_bytes();
+    let started = cmd("START C:\\CMDHELP.WAP child nap 4000 0").stdout(Stdio::null()).stderr(Stdio::null())
+        .status().expect("run START");
+    assert!(started.success(), "START: {started:?}");
+    let in_namespace = || std::fs::read_dir("/proc").into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .find(|p| std::fs::read_link(format!("/proc/{p}/ns/mnt")).is_ok_and(|m| m != ours)
+            && std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark)));
+    let mut found = None;
+    for _ in 0..80 {
+        found = in_namespace();
+        if found.is_some() { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(found.is_some(), "START's package runs in namespaces of its own");
+    for _ in 0..200 {
+        if in_namespace().is_none() { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
         let parent_of = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
             .and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<u32>().ok());
         let relay = all.iter().copied().find(|&p| comm(p).trim() == "warpine" && parent_of(p) == shell && shell.is_some()
             && std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| c.windows(11).any(|w| w == b"CMDHELP.WAP")));
-        let inner = all.iter().copied().find(|&p| mnt(p).is_some_and(|m| m != ours));
+        // The helper may be one an earlier command started, and the package
+        // not under this CMD.EXE.
+        let inner = in_namespace();
         if let (Some(r), Some(i)) = (relay, inner) { found = Some((r, i)); break; }
         std::thread::sleep(Duration::from_millis(50));
     }

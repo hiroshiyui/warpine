@@ -52,8 +52,18 @@ const NO_NAMESPACES: &str = "no namespaces can be made here";
 /// How long a relay waits for the helper's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
+/// How the relay's program shows itself, passed on from the relay so that a
+/// package gets its starter's, not those of the program that happened to
+/// start the helper (code review 2026-12-17). They name no host path.
+const SHOWN_ENV: [&str; 3] = ["WARPINE_HEADLESS", crate::desktop::client::DESKTOP_ENV,
+                              crate::gui::vio_window::SESSION_TITLE_ENV];
+/// Test aids of the program that started the helper, never a package's:
+/// each names a host file its policy would grant.
+const NOT_PASSED_ENV: [&str; 2] = [crate::gui::gui_script::SCRIPT_ENV, crate::gui::sdl_renderer::HOST_DUMP_ENV];
+
 /// The variables a relay passes on: those a Warpine parent gives its child
-/// (its OS/2 identity, handles, session), never a setting of Warpine's own.
+/// (its OS/2 identity, handles, session) and [`SHOWN_ENV`], no other
+/// setting of Warpine's own.
 pub fn passed_on_vars() -> Vec<&'static str> {
     use crate::loader::{clock, config_sys, inherit, key_relay, npipe, session_threads, signals};
     let mut vars: Vec<&'static str> = crate::bus::launcher::PROCESS_ENV.into_iter()
@@ -61,6 +71,7 @@ pub fn passed_on_vars() -> Vec<&'static str> {
     vars.extend([inherit::PACKAGE_IDENTITY_ENV, signals::DETACHED_ENV, crate::gui::vio_window::VIO_ENV,
                  npipe::PIPE_DIR_ENV, key_relay::KBD_RELAY_ENV, key_relay::KBD_RELAY_NOECHO_ENV,
                  session_threads::THREAD_DIR_ENV, clock::CLOCK_OFFSET_ENV, config_sys::THREADS_ENV]);
+    vars.extend(SHOWN_ENV);
     vars
 }
 
@@ -100,9 +111,13 @@ static HELD: Mutex<Option<(Conn, std::path::PathBuf)>> = Mutex::new(None);
 const HOLD_WAIT: Duration = Duration::from_secs(2);
 
 /// This process ends: let go of the helper, and wait while it ends, if
-/// this was its last hold, so its files are gone with this process.
-pub fn release() {
+/// this was its last hold, so its files are gone with this process. With
+/// `children` still running (`CMD /C START X.WAP`), one of which may be
+/// about to ask it for a package, the helper ends by its idle rule instead
+/// (code review 2026-12-17: the package then ran without namespaces).
+pub fn release(children: bool) {
     let Some((conn, dir)) = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
+    if children { return; }
     if conn.send(&request::packet(request::RELEASE, b""), None).is_ok() && conn.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
         && let Ok(Some((answer, _))) = conn.recv() && answer == request::packet(request::RELEASE, ENDED) {
         // It ended with its files gone: the services directory goes too
@@ -120,6 +135,9 @@ fn spawn_helper(dir: &Path) {
     for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
     cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
     cmd.arg(STARTER_SWITCH).arg(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    // It outlives this program: a pipe kept open would hold up whoever
+    // reads it to its end, `$(warpine a.exe 2>&1)` (code review 2026-12-17).
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) { cmd.stderr(std::process::Stdio::null()); }
     // Its own process group: the terminal's Ctrl+C is not its.
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     match cmd.spawn() {
@@ -213,6 +231,14 @@ pub fn run_helper(dir: &Path) -> i32 {
             Err(_) => { std::thread::sleep(ACCEPT_BACKOFF); continue; }
         };
         if conn.peer_uid().ok() != Some(own) { continue; }
+        // A package's process reaches the socket too (its namespace holds
+        // the services directory, for the desktop server's): it would get
+        // a package with other grants started outside its own (code review
+        // 2026-12-17).
+        if !outside_packages(&conn) {
+            log::warn!("[package starter] refused: a peer in another mount namespace");
+            continue;
+        }
         if !life.enter() { continue; }
         let spawned = std::thread::Builder::new().name("starter-request".into()).spawn({
             let (life, dir) = (Arc::clone(&life), dir.to_path_buf());
@@ -220,6 +246,31 @@ pub fn run_helper(dir: &Path) -> i32 {
         });
         if spawned.is_err() { life.leave(); }
     }
+}
+
+/// Whether the process at the other end is in this helper's own mount
+/// namespace, so in no package's. One that cannot be looked at, or has
+/// ended, is not.
+fn outside_packages(conn: &Conn) -> bool {
+    use crate::bus::server::namespace_of;
+    let Ok(pid) = conn.peer_pid() else { return false };
+    let peer = match conn.peer_pidfd() {
+        Ok(fd) => Some(fd),
+        // A kernel before 6.5: its process ID alone.
+        Err(e) if e.raw_os_error() == Some(libc::ENOPROTOOPT) => None,
+        Err(_) => return false,
+    };
+    let theirs = namespace_of(pid);
+    // Looked at while the peer still ran, so `pid` was no other's.
+    if peer.is_some_and(|fd| ended(&fd)) { return false; }
+    theirs.is_some() && theirs == namespace_of(std::process::id())
+}
+
+/// Whether the process of `pidfd` has ended (it is readable then).
+fn ended(pidfd: &OwnedFd) -> bool {
+    let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: poll on one valid pollfd, without waiting.
+    unsafe { libc::poll(&mut p, 1, 0) != 0 }
 }
 
 /// One connection: a hold, or a request carried out.
@@ -306,7 +357,7 @@ fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
-    for var in passed_on_vars() { cmd.env_remove(var); }
+    for var in passed_on_vars().into_iter().chain(NOT_PASSED_ENV) { cmd.env_remove(var); }
     cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV).env_remove(STARTER_ENV);
     for (name, value) in &req.vars { cmd.env(name, std::ffi::OsStr::from_bytes(value)); }
     // What the helper itself checked, never the relay's word: the file the
@@ -596,5 +647,56 @@ mod tests {
         std::fs::create_dir(&elsewhere).unwrap();
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(session_vars(&services, &[var(session_threads::THREAD_DIR_ENV, &elsewhere)]).is_err(), "not beside the session");
+    }
+
+    /// Code review 2026-12-17: a package's process holds the services
+    /// directory's way in through what it inherits, so the helper looks at
+    /// the mount namespace of whoever connected.
+    #[test]
+    fn a_process_in_a_package_is_not_served() {
+        use std::os::unix::process::CommandExt;
+        let (ours, _other) = Conn::pair().unwrap();
+        assert!(outside_packages(&ours), "this process itself");
+        if !crate::namespace::can_make() {
+            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required");
+            eprintln!("skipping: no namespaces here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::ffi::CString::new(dir.path().join("s").as_os_str().as_encoded_bytes()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
+        let mut child = std::process::Command::new("sleep");
+        child.arg("30");
+        // SAFETY: only system calls between fork and exec (unshare, socket,
+        // connect), on data made before.
+        unsafe {
+            child.pre_exec(move || {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 { return Err(std::io::Error::last_os_error()); }
+                let mut addr: libc::sockaddr_un = std::mem::zeroed();
+                addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+                for (to, from) in addr.sun_path.iter_mut().zip(path.as_bytes()) { *to = *from as libc::c_char; }
+                // Kept over the exec: no SOCK_CLOEXEC.
+                let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+                if s < 0 || libc::connect(s, (&raw const addr).cast(), len) != 0 { return Err(std::io::Error::last_os_error()); }
+                Ok(())
+            });
+        }
+        let mut child = child.spawn().expect("sleep in a namespace of its own");
+        let conn = Conn::from_fd(listener.accept().unwrap().0.into());
+        let served = outside_packages(&conn);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!served, "in another mount namespace");
+        assert!(!outside_packages(&conn), "ended: not looked at");
+    }
+
+    /// Code review 2026-12-17: how a program shows itself comes from the
+    /// relay, the test aids of whoever started the helper from nobody.
+    #[test]
+    fn a_package_shows_itself_as_its_starter_does() {
+        let passed = passed_on_vars();
+        assert!(SHOWN_ENV.iter().all(|v| passed.contains(v)));
+        assert!(NOT_PASSED_ENV.iter().all(|v| !passed.contains(v)));
     }
 }

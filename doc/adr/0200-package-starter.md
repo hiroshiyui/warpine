@@ -54,10 +54,10 @@ starter is often confined, so it inherits that confinement too.
      runs, and nothing changed for 5 seconds. None is started with
      namespaces or the sandbox off.
    - `WARPINE_PACKAGE_STARTER=off` starts none.
-   - Packages in their namespaces cannot reach the helper: their binds
-     leave the services directory out. A package run without namespaces
-     can (Landlock does not mediate `connect`), which is the same gap as its
-     other sockets (`doc/TODOs.md`).
+   - The helper serves no process in a package's namespaces (addendum
+     2026-12-17). A package run without namespaces can reach it (Landlock
+     does not mediate `connect`), which is the same gap as its other
+     sockets (`doc/TODOs.md`).
 2. **The relay.** The confined child that would otherwise run the package
    without namespaces hands itself over instead. This is the process the
    starter spawned as usual: its host `Child`, its exit-report pipe and its
@@ -157,3 +157,12 @@ starter is often confined, so it inherits that confinement too.
 Left open: a package run without namespaces can reach the helper and ask
 for a start without its restrictions (`WARPINE_GUEST_READ_ONLY` …), which
 the helper cannot tell from a relay outside packages.
+
+## Addendum 2026-12-17: hardened after the full review
+
+- **Who is served.** This record said a package's binds leave the services directory out. They do, but a process may hold a way in through what it inherits, and the helper did not look at who asked. It now compares the mount namespace of the process at the other end with its own (as the bus's broker does) and closes the connection when they differ, or when the process has ended or cannot be looked at. `SO_PEERPIDFD` (Linux 6.5) makes sure the process looked at is the one that connected.
+- **Letting go.** A program that ends while children of its own still run only closes its connection: the helper then ends 5 seconds after nothing is held or running. Before, CMD.EXE's end after `START X.WAP` ended the helper between the relay's start and its request, and the package ran without namespaces. A program without children still waits for the helper to clean up.
+- **How a package shows itself** comes from the relay: `WARPINE_HEADLESS`, `WARPINE_DESKTOP` and the session's title are passed on, where the package got those of the program that happened to start the helper. The test aids naming host files (`WARPINE_GUI_SCRIPT`, the host picture dump) are removed from the helper's environment.
+- **The helper's standard error** goes to `/dev/null` unless it is a terminal: it outlives its starter, and a reader of the starter's pipe waited for it.
+
+**Warpine's choices (unverified):** all of it; the helper is Warpine's own.

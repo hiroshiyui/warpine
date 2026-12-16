@@ -1082,7 +1082,9 @@ impl super::SharedState {
     pub fn leave_thread_session(&self) {
         // The package starter first: the last process's helper removes
         // its files before the session's directories go (ADR-0200).
-        crate::package_starter::release();
+        let children = self.process_mgr.lock_or_recover().children.values_mut()
+            .any(|c| matches!(c.try_wait(), Ok(None)));
+        crate::package_starter::release(children);
         self.record_live_children();
         self.release_shared_arena();
         if let Some(s) = self.shared_sems.get() { s.leave(); }

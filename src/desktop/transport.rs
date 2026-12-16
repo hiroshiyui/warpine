@@ -231,6 +231,23 @@ impl Conn {
         self.peer_cred().map(|c| c.pid as u32)
     }
 
+    /// A pidfd of the peer (`SO_PEERPIDFD`, Linux 6.5), which names it
+    /// alone even once its process ID is used again.
+    pub fn peer_pidfd(&self) -> std::io::Result<OwnedFd> {
+        /// `<asm-generic/socket.h>`'s `SO_PEERPIDFD`.
+        const SO_PEERPIDFD: libc::c_int = 77;
+        let mut fd: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: getsockopt fills at most `len` bytes of `fd`.
+        let r = unsafe {
+            libc::getsockopt(self.fd.as_raw_fd(), libc::SOL_SOCKET, SO_PEERPIDFD,
+                             &mut fd as *mut _ as *mut libc::c_void, &mut len)
+        };
+        if r != 0 || fd < 0 { return Err(last_err()); }
+        // SAFETY: the kernel made this descriptor for this call alone.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
     fn peer_cred(&self) -> std::io::Result<libc::ucred> {
         // SAFETY: ucred is plain old data; getsockopt fills at most `len` bytes.
         let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
