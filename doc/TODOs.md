@@ -207,9 +207,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes.
   - [ ] Cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
 - [ ] **Audio**
-  - [ ] A channel's level changed while a sound plays (its balance follows at the next play).
-  - [ ] Sound in headless runs.
-  - [ ] `MCI_RECORD` from SDL3.
+  - [ ] `MCI_RECORD` from SDL3's recording device, with `MCI_SAVE` writing the element (round eight C10 left it: a recording source for the capture backend, a `WARPINE_AUDIO_SOURCE` WAV, would test it headless; `capability … can record` answers FALSE until then).
   - [ ] MIDI (deferred).
 
 ## Application compatibility

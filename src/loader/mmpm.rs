@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::mutex_ext::MutexExt;
 use log::{debug, warn};
 
-use crate::gui::audio::{AudioService, PcmSpec, SampleFormat, WaitEnd};
+use crate::gui::audio::{AudioService, PcmSpec, SampleFormat, WaitEnd, FULL_LEVELS};
 
 // Values below are from the OS/2 Toolkit headers <mcios2.h> / <meerror.h>.
 
@@ -226,45 +226,6 @@ fn capability(item: &[&str]) -> Result<&'static str, u32> {
     })
 }
 
-/// The gain for a device's channel levels (0–100): the louder channel's.
-fn gain(volume: [u8; 2]) -> f32 {
-    volume[0].max(volume[1]) as f32 / 100.0
-}
-
-/// `pcm` with its first two channels scaled to `volume` relative to the
-/// louder one (the gain plays that one at its level): the left and right
-/// channels of MCI_SET_AUDIO_LEFT / _RIGHT. Mono data, or the same level
-/// on both channels, stays as it is.
-fn balanced(mut pcm: Vec<u8>, spec: PcmSpec, volume: [u8; 2]) -> Vec<u8> {
-    let loud = volume[0].max(volume[1]);
-    if spec.channels < 2 || volume[0] == volume[1] || loud == 0 { return pcm; }
-    let scale = [volume[0] as f32 / loud as f32, volume[1] as f32 / loud as f32];
-    let size = spec.format.bytes() as usize;
-    let frame = size * spec.channels as usize;
-    for f in pcm.chunks_exact_mut(frame) {
-        for (ch, k) in scale.iter().enumerate() {
-            let b = &mut f[ch * size..(ch + 1) * size];
-            match spec.format {
-                // Unsigned, silence at 128.
-                SampleFormat::U8 => b[0] = (128.0 + (b[0] as f32 - 128.0) * k).round() as u8,
-                SampleFormat::S16 => {
-                    let v = i16::from_le_bytes([b[0], b[1]]) as f32 * k;
-                    b.copy_from_slice(&(v.round() as i16).to_le_bytes());
-                }
-                SampleFormat::S32 => {
-                    let v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 * *k as f64;
-                    b.copy_from_slice(&(v.round() as i32).to_le_bytes());
-                }
-                SampleFormat::F32 => {
-                    let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * k;
-                    b.copy_from_slice(&v.to_le_bytes());
-                }
-            }
-        }
-    }
-    pcm
-}
-
 /// Whether a device is playing: it has a voice that has not finished.
 fn device_mode(dev: &MciDevice, audio: &AudioService) -> MciMode {
     match dev.voice {
@@ -391,7 +352,7 @@ pub fn beep_tone(audio: &AudioService, freq_hz: u32, duration_ms: u32, stop: &dy
         return;
     }
     let spec = PcmSpec { freq: BEEP_RATE, channels: 1, format: SampleFormat::S16 };
-    if let Some(voice) = audio.play(spec, beep_pcm(freq_hz, duration_ms), 1.0) {
+    if let Some(voice) = audio.play(spec, beep_pcm(freq_hz, duration_ms), FULL_LEVELS) {
         let limit = std::time::Duration::from_millis(duration_ms as u64 + BEEP_SLACK_MS);
         if matches!(wait_or_stop(audio, voice, limit, stop), WaitEnd::TimedOut | WaitEnd::Cancelled) {
             audio.stop(voice);
@@ -933,7 +894,7 @@ impl super::Loader {
             return MCIERR_SUCCESS; // nothing to play (seeked past end)
         }
         let len = pcm.len() as u64;
-        let Some(voice) = audio.play(spec, balanced(pcm, spec, volume), gain(volume)) else {
+        let Some(voice) = audio.play(spec, pcm, volume) else {
             warn!("mciPlay: no audio output");
             return MCIERR_CANNOT_LOAD_DRIVER;
         };
@@ -1030,8 +991,8 @@ impl super::Loader {
 
     /// Set the volume (0–100) of a device's channel (`MCI_SET_AUDIO_ALL`,
     /// `_LEFT` or `_RIGHT`), and of its playing voice: its gain at once,
-    /// the balance between the channels from its next play
-    /// (TODO(unverified): Warpine's own; queued data is not rescaled).
+    /// the balance between the channels within the backend's
+    /// `FEED_AHEAD` (TODO(unverified): Warpine's own).
     fn mci_set_volume(&self, device_id: u32, channel: u32, level: u32) -> u32 {
         let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else {
@@ -1045,7 +1006,7 @@ impl super::Loader {
             _ => return MCIERR_INVALID_FLAG,
         }
         if let Some(v) = dev.voice {
-            self.shared.audio.set_gain(v, gain(dev.volume));
+            self.shared.audio.set_levels(v, dev.volume);
         }
         debug!("mciSet: device {} volume → {:?}%", device_id, dev.volume);
         MCIERR_SUCCESS
@@ -1202,6 +1163,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::audio::{balanced, gain};
 
     #[test]
     fn test_mmpm_manager_new() {
@@ -1329,7 +1291,7 @@ mod tests {
         let audio = AudioService::default();
         audio.attach(Box::new(|| {}));
         let spec = PcmSpec { freq: BEEP_RATE, channels: 1, format: SampleFormat::S16 };
-        let voice = audio.play(spec, beep_pcm(440, 5000), 1.0).expect("a voice");
+        let voice = audio.play(spec, beep_pcm(440, 5000), FULL_LEVELS).expect("a voice");
         let start = std::time::Instant::now();
         let asked = std::cell::Cell::new(0);
         let end = wait_or_stop(&audio, voice, std::time::Duration::from_secs(10), &|| {
@@ -1532,8 +1494,8 @@ mod tests {
         assert_eq!(loader.mci_seek_to(id, 100), MCIERR_SUCCESS); // 100 ms = 100 bytes
         assert_eq!(loader.mci_play_with_notify(id, 0, 0, 0), MCIERR_SUCCESS);
         let cmds = audio.take_commands();
-        let [AudioCommand::Play { voice, data, gain, .. }] = cmds.as_slice() else { panic!("{cmds:?}") };
-        assert_eq!((data.len(), data[0], *gain), (156, 100, 1.0));
+        let [AudioCommand::Play { voice, data, levels, .. }] = cmds.as_slice() else { panic!("{cmds:?}") };
+        assert_eq!((data.len(), data[0], *levels), (156, 100, FULL_LEVELS));
         let voice = *voice;
         let mode = |l: &super::super::Loader| {
             let mgr = l.shared.mmpm_mgr.lock_or_recover();
@@ -1541,7 +1503,7 @@ mod tests {
         };
         assert_eq!(mode(&loader), MciMode::Playing);
         assert_eq!(loader.mci_set_volume(id, MCI_SET_AUDIO_ALL, 50), MCIERR_SUCCESS);
-        assert_eq!(audio.take_commands(), vec![AudioCommand::SetGain { voice, gain: 0.5 }]);
+        assert_eq!(audio.take_commands(), vec![AudioCommand::SetLevels { voice, levels: [50, 50] }]);
         audio.finish(voice);
         assert_eq!(mode(&loader), MciMode::Stopped, "the voice ended");
         assert_eq!(loader.mci_stop(id), MCIERR_SUCCESS);

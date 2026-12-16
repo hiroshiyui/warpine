@@ -23,6 +23,7 @@ pub mod canvas;
 pub mod assets;
 pub mod clicks;
 pub mod audio;
+pub mod audio_capture;
 pub mod headless;
 pub mod sdl_renderer;
 pub mod desktop_server;

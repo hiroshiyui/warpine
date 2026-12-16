@@ -12,7 +12,15 @@
 // DosBeep) or post a completion message (`MCI_NOTIFY`) wait on the service.
 //
 // Without a main-thread loop (`WARPINE_HEADLESS=1`, where the vCPU runs on
-// the main thread) no backend is attached and `play` returns `None`.
+// the main thread) no backend is attached and `play` returns `None`, unless
+// `WARPINE_AUDIO_CAPTURE` names a directory: then `audio_capture.rs` plays
+// every voice in real time into a WAV file there, in place of a device
+// (round eight C10, for headless runs and tests).
+//
+// A voice carries its channels' levels (MCI_SET_AUDIO_LEFT / _RIGHT): the
+// louder is its gain, the other scaled down to it. The backends feed a
+// voice's data in chunks of [`FEED_AHEAD`], each scaled at the levels of
+// the moment, so a level changed while it plays is heard within that.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -51,12 +59,83 @@ impl PcmSpec {
     }
 }
 
+/// The levels (0–100) of a voice's left and right channels.
+pub type Levels = [u8; 2];
+/// Both channels at full level: as recorded.
+pub const FULL_LEVELS: Levels = [100, 100];
+
+/// How much of a voice a backend queues ahead of what plays: a level
+/// change is heard within it (Warpine's choice).
+pub const FEED_AHEAD: Duration = Duration::from_millis(200);
+
 /// A request from an API thread to the main-thread audio backend.
 #[derive(Debug, PartialEq)]
 pub enum AudioCommand {
-    Play { voice: u32, spec: PcmSpec, data: Vec<u8>, gain: f32 },
+    Play { voice: u32, spec: PcmSpec, data: Vec<u8>, levels: Levels },
     Stop { voice: u32 },
-    SetGain { voice: u32, gain: f32 },
+    SetLevels { voice: u32, levels: Levels },
+}
+
+/// The gain for channel levels: the louder channel's.
+pub fn gain(levels: Levels) -> f32 {
+    f32::from(levels[0].max(levels[1])) / 100.0
+}
+
+/// Each channel's factor for `levels`: the first two relative to the
+/// louder one (the gain plays that one at its level), the others 1; mono
+/// data, or the same level on both channels, all 1. Times the gain when
+/// `with_gain` (a backend without a stream gain of its own).
+pub fn channel_factors(spec: PcmSpec, levels: Levels, with_gain: bool) -> Vec<f32> {
+    let loud = levels[0].max(levels[1]);
+    let g = if with_gain { gain(levels) } else { 1.0 };
+    (0..usize::from(spec.channels.max(1))).map(|ch| {
+        let balance = if spec.channels >= 2 && ch < 2 && loud > 0 { f32::from(levels[ch]) / f32::from(loud) } else { 1.0 };
+        balance * g
+    }).collect()
+}
+
+/// Scale each frame's channels of `pcm` by `factors` (one a channel).
+pub fn scale(pcm: &mut [u8], spec: PcmSpec, factors: &[f32]) {
+    if factors.iter().all(|&k| k == 1.0) { return; }
+    let size = spec.format.bytes() as usize;
+    let frame = size * usize::from(spec.channels.max(1));
+    for f in pcm.chunks_exact_mut(frame) {
+        for (ch, &k) in factors.iter().enumerate() {
+            let b = &mut f[ch * size..(ch + 1) * size];
+            match spec.format {
+                // Unsigned, silence at 128.
+                SampleFormat::U8 => b[0] = (128.0 + (f32::from(b[0]) - 128.0) * k).round().clamp(0.0, 255.0) as u8,
+                SampleFormat::S16 => {
+                    let v = f32::from(i16::from_le_bytes([b[0], b[1]])) * k;
+                    b.copy_from_slice(&(v.round() as i16).to_le_bytes());
+                }
+                SampleFormat::S32 => {
+                    let v = f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) * f64::from(k);
+                    b.copy_from_slice(&(v.round() as i32).to_le_bytes());
+                }
+                SampleFormat::F32 => {
+                    let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * k;
+                    b.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// `pcm` with its first two channels scaled to `levels` relative to the
+/// louder one: the left and right channels of MCI_SET_AUDIO_LEFT / _RIGHT.
+pub fn balanced(mut pcm: Vec<u8>, spec: PcmSpec, levels: Levels) -> Vec<u8> {
+    scale(&mut pcm, spec, &channel_factors(spec, levels, false));
+    pcm
+}
+
+/// The next chunk of a voice's `data` from `fed` on: at most `ahead`'s
+/// worth, whole frames.
+pub fn next_chunk(data: &[u8], fed: usize, spec: PcmSpec, ahead: Duration) -> &[u8] {
+    let frame = spec.bytes_per_frame().max(1) as usize;
+    let want = ((spec.bytes_per_sec() as u128 * ahead.as_millis() / 1000) as usize / frame).max(1) * frame;
+    let rest = data.get(fed..).unwrap_or(&[]);
+    &rest[..want.min(rest.len())]
 }
 
 /// How a wait for a voice ended.
@@ -94,6 +173,8 @@ pub struct AudioService {
     /// without the `sound` grant, or a process it started (ADR-0165
     /// addendum).
     refused: AtomicBool,
+    /// Voices go to the capture backend (`audio_capture.rs`), not a device.
+    captured: AtomicBool,
     wake: Mutex<Option<WakeFn>>,
 }
 
@@ -116,6 +197,16 @@ impl AudioService {
     /// Whether this process's sound is refused ([`AudioService::refuse`]).
     pub fn is_refused(&self) -> bool {
         self.refused.load(Ordering::Acquire)
+    }
+
+    /// Whether the capture backend serves this process.
+    pub fn is_captured(&self) -> bool {
+        self.captured.load(Ordering::Acquire)
+    }
+
+    /// The capture backend takes the voices: no device backend attaches.
+    pub fn capture(&self) {
+        self.captured.store(true, Ordering::Release);
     }
 
     /// Whether a backend is attached, and sound is not refused.
@@ -141,7 +232,7 @@ impl AudioService {
     /// Queue `data` for playback; the voice that plays it, or `None` when
     /// there is no backend or no data, or when [`MAX_VOICES`] play or
     /// [`MAX_QUEUED_COMMANDS`] wait already.
-    pub fn play(&self, spec: PcmSpec, data: Vec<u8>, gain: f32) -> Option<u32> {
+    pub fn play(&self, spec: PcmSpec, data: Vec<u8>, levels: Levels) -> Option<u32> {
         if !self.available() || data.is_empty() { return None; }
         // Lock order: voices, then commands (as in `stop`).
         let mut voices = self.voices.lock_or_recover();
@@ -153,7 +244,7 @@ impl AudioService {
         }
         let voice = self.next_voice.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         voices.insert(voice, data.len() as u32);
-        commands.push_back(AudioCommand::Play { voice, spec, data, gain });
+        commands.push_back(AudioCommand::Play { voice, spec, data, levels });
         drop((commands, voices));
         self.wake();
         Some(voice)
@@ -168,7 +259,7 @@ impl AudioService {
         let was_playing = voices.remove(&voice).is_some();
         let mut commands = self.commands.lock_or_recover();
         let before = commands.len();
-        commands.retain(|c| !matches!(c, AudioCommand::Play { voice: v, .. } | AudioCommand::SetGain { voice: v, .. }
+        commands.retain(|c| !matches!(c, AudioCommand::Play { voice: v, .. } | AudioCommand::SetLevels { voice: v, .. }
                                       if *v == voice));
         let started = commands.len() == before;
         let send = was_playing && started;
@@ -180,19 +271,20 @@ impl AudioService {
         if send { self.wake(); }
     }
 
-    /// Change the volume of a playing voice (1.0 = as recorded). A change
-    /// still queued for the voice is updated instead of another queued.
-    pub fn set_gain(&self, voice: u32, gain: f32) {
+    /// Change the channel levels of a playing voice: its gain at once, the
+    /// balance from the next chunk the backend feeds. A change still queued
+    /// for the voice is updated instead of another queued.
+    pub fn set_levels(&self, voice: u32, levels: Levels) {
         if !self.is_playing(voice) { return; }
         let mut commands = self.commands.lock_or_recover();
         let pending = commands.iter_mut().find_map(|c| match c {
-            AudioCommand::SetGain { voice: v, gain: g } if *v == voice => Some(g),
+            AudioCommand::SetLevels { voice: v, levels: l } if *v == voice => Some(l),
             _ => None,
         });
         match pending {
-            Some(g) => *g = gain,
+            Some(l) => *l = levels,
             None => {
-                commands.push_back(AudioCommand::SetGain { voice, gain });
+                commands.push_back(AudioCommand::SetLevels { voice, levels });
                 drop(commands);
                 self.wake();
             }
@@ -251,7 +343,36 @@ pub const AUDIO_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 /// The SDL3 audio backend, owned by the main-thread loop.
 pub struct SdlAudio {
     audio: Option<sdl3::AudioSubsystem>,
-    streams: HashMap<u32, sdl3::audio::AudioStreamOwner>,
+    streams: HashMap<u32, SdlVoice>,
+}
+
+/// A voice an SDL stream plays: its data, how much was fed, at what levels.
+struct SdlVoice {
+    stream: sdl3::audio::AudioStreamOwner,
+    spec: PcmSpec,
+    data: Vec<u8>,
+    fed: usize,
+    levels: Levels,
+}
+
+impl SdlVoice {
+    /// Queue up to [`FEED_AHEAD`] more, balanced at the levels of now;
+    /// flush once everything is in. The bytes still to play.
+    fn feed(&mut self) -> Result<u32, sdl3::Error> {
+        let ahead = (u128::from(self.spec.bytes_per_sec()) * FEED_AHEAD.as_millis() / 1000) as usize;
+        let mut queued = self.stream.queued_bytes()?.max(0) as usize;
+        while queued < ahead && self.fed < self.data.len() {
+            let chunk = next_chunk(&self.data, self.fed, self.spec, FEED_AHEAD);
+            let n = chunk.len();
+            let mut chunk = chunk.to_vec();
+            scale(&mut chunk, self.spec, &channel_factors(self.spec, self.levels, false));
+            self.stream.put_data(&chunk)?;
+            self.fed += n;
+            queued += n;
+            if self.fed >= self.data.len() { self.stream.flush()?; }
+        }
+        Ok(u32::try_from(queued + (self.data.len() - self.fed)).unwrap_or(u32::MAX))
+    }
 }
 
 impl SdlAudio {
@@ -259,10 +380,11 @@ impl SdlAudio {
     /// `SDL_AUDIO_DRIVER`) playback requests later fail gracefully. A
     /// process whose sound `service` refuses (a package without the `sound`
     /// grant) opens none, so no audio driver reaches for the host's sound
-    /// server or devices (ADR-0169 step 4: its namespace holds neither).
+    /// server or devices (ADR-0169 step 4: its namespace holds neither);
+    /// nor does one whose voices the capture backend takes.
     pub fn new(sdl: &sdl3::Sdl, service: &AudioService) -> Self {
-        if service.is_refused() {
-            log::info!("[audio] sound is not granted: no SDL audio");
+        if service.is_refused() || service.is_captured() {
+            log::info!("[audio] sound is not granted or is captured: no SDL audio");
             return SdlAudio { audio: None, streams: HashMap::new() };
         }
         let audio = sdl.audio()
@@ -282,14 +404,14 @@ impl SdlAudio {
         }
     }
 
-    /// Carry out queued commands and report each voice's progress.
+    /// Carry out queued commands, feed each voice and report its progress.
     pub fn pump(&mut self, service: &AudioService) {
         let Some(audio) = &self.audio else { return };
         for cmd in service.take_commands() {
             match cmd {
-                AudioCommand::Play { voice, spec, data, gain } => {
-                    match open_stream(audio, spec, &data, gain) {
-                        Ok(stream) => { self.streams.insert(voice, stream); }
+                AudioCommand::Play { voice, spec, data, levels } => {
+                    match open_stream(audio, spec, gain(levels)) {
+                        Ok(stream) => { self.streams.insert(voice, SdlVoice { stream, spec, data, fed: 0, levels }); }
                         Err(e) => {
                             warn!("[audio] cannot play voice {voice}: {e}");
                             service.finish(voice);
@@ -297,19 +419,26 @@ impl SdlAudio {
                     }
                 }
                 AudioCommand::Stop { voice } => { self.streams.remove(&voice); }
-                AudioCommand::SetGain { voice, gain } => {
-                    if let Some(s) = self.streams.get(&voice) { let _ = s.set_gain(gain); }
+                AudioCommand::SetLevels { voice, levels } => {
+                    if let Some(v) = self.streams.get_mut(&voice) {
+                        v.levels = levels;
+                        let _ = v.stream.set_gain(gain(levels));
+                    }
                 }
             }
         }
-        self.streams.retain(|&voice, stream| {
-            let queued = stream.queued_bytes().unwrap_or(0);
-            if queued > 0 && service.is_playing(voice) {
-                service.update(voice, queued as u32);
-                true
-            } else {
-                service.finish(voice);
-                false
+        self.streams.retain(|&voice, v| {
+            match v.feed() {
+                Ok(left) if left > 0 && service.is_playing(voice) => {
+                    service.update(voice, left);
+                    true
+                }
+                Ok(_) => { service.finish(voice); false }
+                Err(e) => {
+                    warn!("[audio] voice {voice} stopped: {e}");
+                    service.finish(voice);
+                    false
+                }
             }
         });
     }
@@ -321,7 +450,9 @@ impl SdlAudio {
     }
 }
 
-fn open_stream(audio: &sdl3::AudioSubsystem, spec: PcmSpec, data: &[u8], gain: f32)
+/// A stream for `spec`'s data at `gain`, started; [`SdlVoice::feed`]
+/// queues the data.
+fn open_stream(audio: &sdl3::AudioSubsystem, spec: PcmSpec, gain: f32)
                -> Result<sdl3::audio::AudioStreamOwner, sdl3::Error> {
     use sdl3::audio::{AudioFormat, AudioSpec};
     let format = match spec.format {
@@ -335,8 +466,6 @@ fn open_stream(audio: &sdl3::AudioSubsystem, spec: PcmSpec, data: &[u8], gain: f
     };
     // The stream converts from the data's format to the device's.
     let stream = audio.open_playback_device(&spec)?.open_device_stream(Some(&spec))?;
-    stream.put_data(data)?;
-    stream.flush()?;
     stream.set_gain(gain)?;
     stream.resume()?;
     Ok(stream)
@@ -348,6 +477,22 @@ mod tests {
     use std::sync::Arc;
 
     const SPEC: PcmSpec = PcmSpec { freq: 8000, channels: 1, format: SampleFormat::S16 };
+
+    /// Chunks are whole frames of at most the feed's length; levels scale
+    /// the channels relative to the louder, times the gain on request.
+    #[test]
+    fn chunks_and_channel_factors() {
+        let st = PcmSpec { freq: 1000, channels: 2, format: SampleFormat::S16 };
+        let data = vec![0u8; 4 * 1000];
+        assert_eq!(next_chunk(&data, 0, st, Duration::from_millis(200)).len(), 800);
+        assert_eq!(next_chunk(&data, 3600, st, Duration::from_millis(200)).len(), 400, "the rest");
+        assert!(next_chunk(&data, 4000, st, FEED_AHEAD).is_empty());
+        assert_eq!(channel_factors(st, [50, 100], false), vec![0.5, 1.0]);
+        assert_eq!(channel_factors(st, [50, 100], true), vec![0.5, 1.0]);
+        assert_eq!(channel_factors(st, [40, 40], true), vec![0.4, 0.4]);
+        assert_eq!(channel_factors(SPEC, [0, 100], false), vec![1.0], "mono: as it is");
+        assert_eq!(channel_factors(st, [0, 0], false), vec![1.0, 1.0], "silent: the gain is 0");
+    }
 
     #[test]
     fn spec_sizes() {
@@ -361,7 +506,7 @@ mod tests {
     fn without_a_backend_nothing_plays() {
         let s = AudioService::default();
         assert!(!s.available());
-        assert_eq!(s.play(SPEC, vec![0; 4], 1.0), None);
+        assert_eq!(s.play(SPEC, vec![0; 4], FULL_LEVELS), None);
         assert!(s.take_commands().is_empty());
     }
 
@@ -371,19 +516,19 @@ mod tests {
         let woken = Arc::new(AtomicU32::new(0));
         let w = woken.clone();
         s.attach(Box::new(move || { w.fetch_add(1, Ordering::Relaxed); }));
-        let v = s.play(SPEC, vec![1, 2], 0.5).unwrap();
-        s.set_gain(v, 0.25);
+        let v = s.play(SPEC, vec![1, 2], [50, 50]).unwrap();
+        s.set_levels(v, [25, 25]);
         assert_eq!(woken.load(Ordering::Relaxed), 2);
         assert_eq!(s.take_commands(), vec![
-            AudioCommand::Play { voice: v, spec: SPEC, data: vec![1, 2], gain: 0.5 },
-            AudioCommand::SetGain { voice: v, gain: 0.25 },
+            AudioCommand::Play { voice: v, spec: SPEC, data: vec![1, 2], levels: [50, 50] },
+            AudioCommand::SetLevels { voice: v, levels: [25, 25] },
         ]);
-        assert!(s.play(SPEC, Vec::new(), 1.0).is_none(), "no data, no voice");
+        assert!(s.play(SPEC, Vec::new(), FULL_LEVELS).is_none(), "no data, no voice");
         assert!(s.is_playing(v));
         s.update(v, 1);
         s.finish(v);
         assert!(!s.is_playing(v));
-        s.set_gain(v, 1.0);
+        s.set_levels(v, FULL_LEVELS);
         assert!(s.take_commands().is_empty(), "no commands for finished voices");
     }
 
@@ -394,27 +539,27 @@ mod tests {
         // devices (and queued PCM data) without bound.
         let s = AudioService::default();
         s.attach(Box::new(|| {}));
-        let voices: Vec<u32> = (0..MAX_VOICES).map(|_| s.play(SPEC, vec![0; 8], 1.0).expect("a voice")).collect();
-        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None, "voice {} is refused", MAX_VOICES + 1);
+        let voices: Vec<u32> = (0..MAX_VOICES).map(|_| s.play(SPEC, vec![0; 8], FULL_LEVELS).expect("a voice")).collect();
+        assert_eq!(s.play(SPEC, vec![0; 8], FULL_LEVELS), None, "voice {} is refused", MAX_VOICES + 1);
         // Volume changes coalesce; stopping a voice not started yet takes
         // it out of the queue; stopping it again adds nothing.
-        for g in 0..1000 { s.set_gain(voices[0], g as f32 / 1000.0); }
+        for g in 0..1000 { s.set_levels(voices[0], [(g % 101) as u8, 100]); }
         for _ in 0..1000 { s.stop(voices[1]); }
         let cmds = s.take_commands();
         assert_eq!(cmds.len(), MAX_VOICES - 1 + 1, "the other plays and one volume change: {cmds:?}");
-        assert_eq!(cmds.last(), Some(&AudioCommand::SetGain { voice: voices[0], gain: 0.999 }));
+        assert_eq!(cmds.last(), Some(&AudioCommand::SetLevels { voice: voices[0], levels: [(999 % 101) as u8, 100] }));
         // Started voices (taken by the backend) get one Stop each.
         for _ in 0..3 { s.stop(voices[2]); }
         assert_eq!(s.take_commands(), vec![AudioCommand::Stop { voice: voices[2] }]);
         // Freed slots can be used again.
-        assert!(s.play(SPEC, vec![0; 8], 1.0).is_some());
-        assert!(s.play(SPEC, vec![0; 8], 1.0).is_some());
-        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None);
+        assert!(s.play(SPEC, vec![0; 8], FULL_LEVELS).is_some());
+        assert!(s.play(SPEC, vec![0; 8], FULL_LEVELS).is_some());
+        assert_eq!(s.play(SPEC, vec![0; 8], FULL_LEVELS), None);
         // A backend that never pumps: the queue stays bounded too.
         let playing: Vec<u32> = s.voices.lock_or_recover().keys().copied().collect();
         for v in playing { s.finish(v); }
         for _ in 0..10 * MAX_QUEUED_COMMANDS {
-            if let Some(v) = s.play(SPEC, vec![0; 8], 1.0) { s.finish(v); }
+            if let Some(v) = s.play(SPEC, vec![0; 8], FULL_LEVELS) { s.finish(v); }
         }
         assert!(s.commands.lock_or_recover().len() <= MAX_QUEUED_COMMANDS);
     }
@@ -426,12 +571,12 @@ mod tests {
     fn a_refused_service_plays_nothing() {
         let s = AudioService::default();
         s.attach(Box::new(|| {}));
-        let voice = s.play(SPEC, vec![0; 8], 1.0).expect("a voice before");
+        let voice = s.play(SPEC, vec![0; 8], FULL_LEVELS).expect("a voice before");
         assert!(!s.is_refused());
         s.refuse();
         assert!(s.is_refused(), "SdlAudio::new opens no audio for it");
         assert!(!s.available());
-        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None);
+        assert_eq!(s.play(SPEC, vec![0; 8], FULL_LEVELS), None);
         assert!(!s.is_playing(voice));
         assert_eq!(s.wait(voice, None, Duration::from_millis(10)), WaitEnd::Finished);
     }
@@ -440,7 +585,7 @@ mod tests {
     fn waits_end_on_finish_cancel_or_timeout() {
         let s = Arc::new(AudioService::default());
         s.attach(Box::new(|| {}));
-        let v = s.play(SPEC, vec![0; 8], 1.0).unwrap();
+        let v = s.play(SPEC, vec![0; 8], FULL_LEVELS).unwrap();
         assert_eq!(s.wait(v, None, Duration::from_millis(20)), WaitEnd::TimedOut);
         let cancel = AtomicBool::new(true);
         assert_eq!(s.wait(v, Some(&cancel), Duration::from_secs(5)), WaitEnd::Cancelled);
@@ -449,10 +594,10 @@ mod tests {
         assert_eq!(s.wait(v, None, Duration::from_secs(5)), WaitEnd::Finished);
         t.join().unwrap();
         // Stopping and detaching end voices too.
-        let v = s.play(SPEC, vec![0; 8], 1.0).unwrap();
+        let v = s.play(SPEC, vec![0; 8], FULL_LEVELS).unwrap();
         s.stop(v);
         assert_eq!(s.wait(v, None, Duration::from_secs(1)), WaitEnd::Finished);
-        let v = s.play(SPEC, vec![0; 8], 1.0).unwrap();
+        let v = s.play(SPEC, vec![0; 8], FULL_LEVELS).unwrap();
         s.detach();
         assert!(!s.is_playing(v) && !s.available());
     }

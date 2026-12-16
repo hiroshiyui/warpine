@@ -20,3 +20,10 @@ Warpine uses SDL 3 through the safe `sdl3` crate API only (found through pkg-con
 - No `unsafe` in the front end; the compiler enforces it.
 - Some SDL features are out of reach until the safe API offers them.
 - `libsdl3-dev` is a build requirement.
+
+## Addendum (2026-12-16): voices fed in chunks; the capture backend (round eight C10)
+
+- **Levels, not a gain.** A voice carries its channels' levels (`MCI_SET_AUDIO_LEFT` / `_RIGHT`); the backend scales the channels relative to the louder one and plays that one at its level. It no longer queues a voice's data whole: it feeds it in chunks of 200 ms (`FEED_AHEAD`), each scaled at the levels of the moment, so a level changed while a sound plays is heard within that, not at the next play (`SdlVoice::feed`).
+- **The capture backend.** `WARPINE_AUDIO_CAPTURE=DIR` (an absolute directory, granted by the sandbox policy to programs but not to packages' processes) makes a process play its voices into `DIR/<pid>-<voice>.wav` on a thread of its own, in real time, in place of a device (`gui/audio_capture.rs`); SDL opens no audio then. Headless runs, which have no main-thread loop, get sound this way, `MCI_WAIT` and `DosBeep` last as long as on a device, and tests compare the samples.
+- Recording (`MCI_RECORD`) is left for a later step.
+

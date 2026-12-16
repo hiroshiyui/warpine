@@ -3570,7 +3570,7 @@ impl PmRenderer for SdlRenderer {
                 let alarms = wm.frame_flash.take_alarms();
                 let sound = alarms > 0 && wm.sys_value(crate::loader::constants::SV_ALARM) != 0;
                 if sound && let Some((spec, pcm)) = crate::gui::assets::alarm(crate::loader::constants::WA_NOTE) {
-                    let _ = shared.audio.play(*spec, pcm.clone(), 1.0);
+                    let _ = shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS);
                 }
                 // SV_CURSORRATE (WinSetSysValue) sets the interval.
                 self.caret_next = Some(now + Duration::from_millis(wm.cursor_rate_ms as u64));

@@ -246,6 +246,12 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if !package && let Some(dump) = env(crate::gui::sdl_renderer::HOST_DUMP_ENV) {
         p.read_write.extend(aid_dir(&dump));
     }
+    // Captured sound (round eight C10): the directory itself, as its files
+    // are made there; never the root, nor for a package's process.
+    if !package && let Some(dir) = env(crate::gui::audio_capture::CAPTURE_ENV)
+        && dir.is_absolute() && dir.parent().is_some() {
+        p.read_write.push(dir);
+    }
     if let Some(script) = env(crate::gui::gui_script::SCRIPT_ENV) {
         p.read.push(script.clone());
         if let Ok(text) = std::fs::read_to_string(&script)
@@ -516,6 +522,21 @@ mod tests {
         }
         let p = policy(&[], Some(Program::Package(Path::new("/home/u/x.wap"))), &env("/tmp/t/host.ppm"));
         assert!(!p.read_write.contains(&PathBuf::from("/tmp/t")), "not for a package");
+    }
+
+    /// The capture directory (round eight C10) is granted itself, but
+    /// never the root, a relative one, or to a package's process.
+    #[test]
+    fn the_audio_capture_directory_is_granted_to_programs_only() {
+        let env = |dir: &'static str| move |name: &str| (name == "WARPINE_AUDIO_CAPTURE").then(|| PathBuf::from(dir));
+        let exe = Some(Program::Exe(Path::new("/x/p.exe")));
+        assert!(policy(&[], exe, &env("/tmp/cap")).read_write.contains(&PathBuf::from("/tmp/cap")));
+        for dir in ["/", "cap", "a/b"] {
+            let p = policy(&[], exe, &env(dir));
+            assert!(!p.read_write.contains(&PathBuf::from(dir)), "{dir}: {:?}", p.read_write);
+        }
+        let p = policy(&[], Some(Program::Package(Path::new("/home/u/x.wap"))), &env("/tmp/cap"));
+        assert!(!p.read_write.contains(&PathBuf::from("/tmp/cap")), "not for a package");
     }
 
     #[test]

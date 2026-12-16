@@ -302,7 +302,9 @@ The ordinals are those of Open Watcom's `mmpm2.lib`, which has no MDM 4. `mmpm_e
 
 `MmpmManager` tracks open waveaudio devices (with their alias, decoded PCM, position, volume and playing voice). Constants and parameter-block layouts (`MCI_OPEN_PARMS`, `MCI_PLAY_PARMS`, `MCI_SET_PARMS`, `MCI_STATUS_PARMS`), message numbers, `MM_MCINOTIFY` (0x0500) with its notify codes, and the `MCIERR_*` codes (base 5000) follow the toolkit headers `<mcios2.h>` / `<meerror.h>`. WAV files are decoded in Rust (`parse_wav`: uncompressed 8/16/24/32-bit PCM and 32-bit float; compressed formats are refused).
 
-**Audio output** (`src/gui/audio.rs`). SDL3 audio belongs to the main thread: in the safe sdl3-rs API the `Sdl` context is created there and `AudioSubsystem` / `AudioStream` are neither `Send` nor `Sync`. So the API threads never call SDL: they hand PCM data and a gain to `SharedState::audio` (`AudioService`) and get a voice number back. The main-thread loop (PM desktop or VGA text window) owns an `SdlAudio`, attached at renderer creation, before the guest starts; each loop pass drains the commands into SDL audio streams (which convert to the device format and apply the gain) and reports how much of each voice is still queued. `MCI_WAIT` and `DosBeep` block on the service until the voice ends, `MCI_NOTIFY` watcher threads wait on it with a cancel flag, and `MCI_SET` volume changes reach the playing voice. While voices play, the PM loop waits at most `AUDIO_PUMP_INTERVAL` (10 ms). Without a main-thread loop (`WARPINE_HEADLESS=1`, or a CLI app whose stdout is not a terminal) no backend is attached and audio is silent.
+**Audio output** (`src/gui/audio.rs`). SDL3 audio belongs to the main thread: in the safe sdl3-rs API the `Sdl` context is created there and `AudioSubsystem` / `AudioStream` are neither `Send` nor `Sync`. So the API threads never call SDL: they hand PCM data and its channel levels to `SharedState::audio` (`AudioService`) and get a voice number back. The main-thread loop (PM desktop or VGA text window) owns an `SdlAudio`, attached at renderer creation, before the guest starts; each loop pass drains the commands into SDL audio streams (which convert to the device format and apply the gain) and reports how much of each voice is still queued. `MCI_WAIT` and `DosBeep` block on the service until the voice ends, `MCI_NOTIFY` watcher threads wait on it with a cancel flag, and `MCI_SET` volume changes reach the playing voice. While voices play, the PM loop waits at most `AUDIO_PUMP_INTERVAL` (10 ms). Without a main-thread loop (`WARPINE_HEADLESS=1`, or a CLI app whose stdout is not a terminal) no backend is attached and audio is silent.
+
+A backend feeds each voice in chunks of `FEED_AHEAD` (200 ms), scaled by `channel_factors` at the levels of the moment, so a level change is heard within a chunk (`SdlVoice::feed`). `src/gui/audio_capture.rs` is the capture backend: with `WARPINE_AUDIO_CAPTURE=DIR`, `main.rs`'s `confine` starts a thread running `audio_capture::run`, which marks the service captured (no `SdlAudio` opens a device then), takes its commands every 10 ms and writes what each voice has played by then through a `Sink`, `WavFiles` (`DIR/<pid>-<voice>.wav`, its header kept up to date); `step` is unit-tested with a recording sink and simulated times.
 
 ### PMWIN (src/loader/pm_win.rs)
 
@@ -2058,6 +2060,7 @@ src/
     frame_stats.rs     GUI loop / composite timing statistics (debug log every 5 s)
     renderer.rs        PmRenderer trait + run_pm_loop() (PM/GUI SDL event loop)
     audio.rs           AudioService (thread-safe audio commands) + SdlAudio (main-thread SDL3 streams)
+    audio_capture.rs   The capture backend: voices into WAV files in real time (WARPINE_AUDIO_CAPTURE)
     surface.rs         Shared per-frame drawing surfaces: Surface, DrawOp, Mix (FM_* raster ops), rop3
     headless.rs        HeadlessRenderer: no-op PM backend for CI
     sdl_renderer.rs    SdlRenderer: PM SDL backend (scene, damage, chrome cache, input);
@@ -2372,7 +2375,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3760: 3567 warpine + 37 `gen_api` + 56 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3764: 3571 warpine + 37 `gen_api` + 56 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2749,7 +2752,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3760 unit tests (3567 warpine + 37 gen_api + 56 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 450 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3764 unit tests (3571 warpine + 37 gen_api + 56 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 451 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

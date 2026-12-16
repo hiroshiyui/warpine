@@ -650,7 +650,29 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
     };
     granted.extend(session_dirs(loader));
+    // The capture directory (round eight C10) is made before Landlock,
+    // which leaves out a path that does not exist yet.
+    let capture = audio_capture_dir(program);
+    if let Some(dir) = &capture && let Err(e) = std::fs::create_dir_all(dir) {
+        log::warn!("[audio] cannot make the capture directory {}: {e}", dir.display());
+    }
     sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
+    if let Some(dir) = capture {
+        let shared = loader.get_shared();
+        let _ = std::thread::Builder::new().name("audio-capture".into()).spawn(move || {
+            gui::audio_capture::run(&shared.audio, &mut gui::audio_capture::WavFiles::new(&dir))
+        });
+    }
+}
+
+/// The directory `WARPINE_AUDIO_CAPTURE` names, where this process's
+/// voices are captured in place of a device (`gui/audio_capture.rs`): an
+/// absolute path, never for a package's process (`sandbox::policy` grants
+/// it to the others alone).
+fn audio_capture_dir(program: Option<sandbox::Program>) -> Option<std::path::PathBuf> {
+    if matches!(program, Some(sandbox::Program::Package(_))) { return None; }
+    std::env::var_os(gui::audio_capture::CAPTURE_ENV).map(std::path::PathBuf::from)
+        .filter(|d| d.is_absolute() && d.parent().is_some())
 }
 
 /// The package starter (ADR-0200): a program the host started (no

@@ -8534,6 +8534,51 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 72, &steps);
 }
 
+/// audio_capture_test: sound in a headless run (round eight C10). With
+/// WARPINE_AUDIO_CAPTURE naming a directory, each voice is played in real
+/// time into a WAV file there: the program's 1 s stereo file of constant
+/// samples, its left level halved 0.4 s in while it plays, comes out with
+/// the left channel at 8000 before and 4000 after (within the backend's
+/// tick and the program's timing) and the right at 8000 throughout; its
+/// DosBeep of 100 ms is 100 ms of samples.
+#[test]
+fn audio_is_captured_headless_and_a_level_change_is_heard_at_once() {
+    let sample = "samples/audio_capture_test/audio_capture_test.exe";
+    if !can_run(sample) { return; }
+    let dir = std::env::temp_dir().join(format!("warpine-audio-capture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir_s = dir.to_string_lossy().into_owned();
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_AUDIO_CAPTURE", &dir_s)]);
+    assert!(!out.contains("FAIL") && out.contains("audio_capture_test: done 9/9"), "{out}");
+    assert_eq!(code, 0, "{out}");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).expect("the capture directory")
+        .flatten().map(|e| e.path()).collect();
+    files.sort_by_key(|p| p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('-').next()).and_then(|n| n.parse::<u32>().ok()));
+    assert_eq!(files.len(), 2, "the file and the beep: {files:?}");
+    let wav = |p: &std::path::Path| {
+        let b = std::fs::read(p).unwrap();
+        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        assert_eq!(&b[..4], b"RIFF");
+        assert_eq!(u32_at(40) as usize, b.len() - 44, "the header's length is the data's");
+        (u16_at(22), u32_at(24), b[44..].to_vec())
+    };
+    let (channels, rate, data) = wav(&files[0]);
+    assert_eq!((channels, rate, data.len()), (2, 8000, 32000), "all of the file, in its format");
+    let frames: Vec<(i16, i16)> = data.as_chunks::<4>().0.iter()
+        .map(|f| (i16::from_le_bytes([f[0], f[1]]), i16::from_le_bytes([f[2], f[3]]))).collect();
+    assert!(frames.iter().all(|f| f.1 == 8000), "the right channel stays");
+    let first_half = frames.iter().position(|f| f.0 == 4000).expect("the left channel halves");
+    assert!(frames[..first_half].iter().all(|f| f.0 == 8000) && frames[first_half..].iter().all(|f| f.0 == 4000), "once");
+    // Set 0.4 s in: heard within the program's sleep and the backend's tick.
+    let at_ms = first_half * 1000 / 8000;
+    assert!((380..=700).contains(&at_ms), "the change heard {at_ms} ms in");
+    let (channels, rate, beep) = wav(&files[1]);
+    assert_eq!((channels, rate), (1, 44100));
+    assert_eq!(beep.len(), 44100 / 10 * 2, "100 ms of the beep");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// vio_ps_test: advanced VIO (round eight C9). A PM program's VIO
 /// presentation spaces: VioCreatePS's checks, the VIO calls writing and
 /// reading the space their handle names (not the other space), VioWrtTTY

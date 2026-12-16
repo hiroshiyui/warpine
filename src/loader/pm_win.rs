@@ -2247,7 +2247,7 @@ impl super::Loader {
             return false;
         };
         if self.query_sys_value(SV_ALARM) != 0 {
-            let _ = self.shared.audio.play(*spec, pcm.clone(), 1.0);
+            let _ = self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS);
         }
         true
     }
