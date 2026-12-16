@@ -68,6 +68,9 @@ pub const HELP_PRINT_FILE: &str = "C:\\HELP.TXT";
 /// The most search results listed, and the longest search text read.
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SEARCH_TEXT: usize = 64;
+/// Most panel text, in bytes, one Search decodes (Warpine's bound: a
+/// hostile library's panels may each decode to megabytes).
+const MAX_SEARCH_DECODED: usize = 32 << 20;
 
 /// Which panel `HM_DISPLAY_HELP` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,7 +690,11 @@ impl super::Loader {
             let dict = ipf::parse_dictionary(&data, &header).unwrap_or_default();
             codepage = ipf::text_codepage(&data);
             let text = |i: usize| ipf::panel_lines(&data, &header, &dict, toc.get(i)?).ok().map(|l| ipf::lines_text(&l));
-            let lines = search_lines(&index, &toc, &super::codepage::cp_encode(query, codepage), text);
+            // A query the library's codepage cannot hold matches nothing:
+            // its '?'s would match any '?'.
+            let (query_bytes, lost) = super::codepage::cp_encode_counted(query, codepage);
+            if lost > 0 { continue; }
+            let lines = search_lines(&index, &toc, &query_bytes, text);
             if lines.is_empty() { continue; }
             let panel = Panel::new(HELP_SEARCH_TITLE.to_vec(), lines, codepage);
             return Ok(Panel { library: Some(name.to_string()), ..panel });
@@ -983,10 +990,15 @@ pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::
         listed.insert(e.toc);
         lines.push(line([e.text.as_slice(), b" - ", &t.title].concat(), e.toc));
     }
+    // Panels' text, at most MAX_SEARCH_DECODED bytes of it in all: a hostile
+    // library's panels may each decode to megabytes.
+    let mut decoded = 0usize;
     for (i, t) in toc.iter().enumerate() {
-        if lines.len() == MAX_SEARCH_RESULTS { break; }
+        if lines.len() == MAX_SEARCH_RESULTS || decoded >= MAX_SEARCH_DECODED { break; }
         if t.hidden || listed.contains(&(i as u16)) { continue; }
-        if panel_text(i).is_some_and(|text| holds(&text)) {
+        let Some(text) = panel_text(i) else { continue };
+        decoded = decoded.saturating_add(text.len());
+        if holds(&text) {
             lines.push(line(t.title.clone(), i as u16));
         }
     }
@@ -1319,6 +1331,19 @@ mod tests {
         let got: Vec<Vec<u8>> = search_lines(&index, &toc, b"folder", text).iter().map(|x| x.spans[0].text.clone()).collect();
         assert_eq!(got.len(), 2, "the headings and index entries first, nothing twice, the hidden panel left out");
         assert_eq!(print_text("T", "a\nb\r\n"), b"T\r\n\r\na\r\nb\r\n");
+    }
+
+    /// A library whose panels each decode to much text: the search stops
+    /// after MAX_SEARCH_DECODED bytes rather than decoding them all.
+    #[test]
+    fn full_text_search_decodes_a_bounded_amount() {
+        use super::super::ipf_file::TocEntry;
+        let toc: Vec<TocEntry> = (0..1000).map(|_| TocEntry { level: 1, hidden: false, has_children: false, extended: false,
+                                                             cells: Vec::new(), title: b"T".to_vec() }).collect();
+        let decoded = std::cell::Cell::new(0usize);
+        let big = |_| { decoded.set(decoded.get() + 1); Some(vec![b'x'; 4 << 20]) };
+        assert!(search_lines(&[], &toc, b"needle", big).is_empty());
+        assert_eq!(decoded.get(), MAX_SEARCH_DECODED / (4 << 20), "stopped at the bound");
     }
 
     #[test]

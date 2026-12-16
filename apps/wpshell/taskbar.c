@@ -65,7 +65,7 @@
  * are taskbar.h's. */
 /* Cascaded frames: three quarters of the work area each, one title bar
  * apart (Warpine's own choice). */
-#define CASCADE_SHARE 3 / 4
+#define CASCADE_SHARE( x ) ( ( x ) * 3 / 4 )
 
 static HWND     bar_frame, bar_client;
 static SWENTRY  entries[MAX_ENTRIES];
@@ -337,6 +337,23 @@ static void work_area( LONG *cx, LONG *cy )
 }
 
 /* A frame restored, then placed at (x, y) sized cx by cy, on top. */
+/* The listed frames Tile and Cascade arrange: those still there, shown
+ * and not minimized (a hidden or minimized program stays so; code review
+ * 2026-12-16), into `out`; how many. */
+static ULONG arranged( HWND *out )
+{
+    HAB   hab = WinQueryAnchorBlock( bar_client );
+    ULONG i, n = 0;
+    SWP   swp;
+    for( i = 0; i < wl_n; i++ ) {
+        HWND f = wl_frames[i];
+        if( !WinIsWindow( hab, f ) || !WinIsWindowVisible( f ) ) continue;
+        if( WinQueryWindowPos( f, &swp ) && ( swp.fl & SWP_MINIMIZE ) ) continue;
+        out[n++] = f;
+    }
+    return( n );
+}
+
 static void place( HWND frame, LONG x, LONG y, LONG cx, LONG cy )
 {
     WinSetWindowPos( frame, NULLHANDLE, 0, 0, 0, 0, SWP_RESTORE | SWP_SHOW );
@@ -347,14 +364,16 @@ static void place( HWND frame, LONG x, LONG y, LONG cx, LONG cy )
  * columns as the smallest square takes, the first at the top left. */
 static void tile( void )
 {
-    LONG  wa_cx, wa_cy, cols = 1, rows, i;
+    LONG  wa_cx, wa_cy, cols = 1, rows, i, n;
+    HWND  frames[MAX_ENTRIES];
     work_area( &wa_cx, &wa_cy );
-    if( !wl_n ) return;
-    while( cols * cols < (LONG)wl_n ) cols++;
-    rows = ( (LONG)wl_n + cols - 1 ) / cols;
-    for( i = 0; i < (LONG)wl_n; i++ ) {
+    n = (LONG)arranged( frames );
+    if( !n ) return;
+    while( cols * cols < n ) cols++;
+    rows = ( n + cols - 1 ) / cols;
+    for( i = 0; i < n; i++ ) {
         LONG cx = wa_cx / cols, cy = wa_cy / rows;
-        place( wl_frames[i], ( i % cols ) * cx, wa_cy - ( i / cols + 1 ) * cy, cx, cy );
+        place( frames[i], ( i % cols ) * cx, wa_cy - ( i / cols + 1 ) * cy, cx, cy );
     }
 }
 
@@ -363,15 +382,17 @@ static void tile( void )
  * corner when one would leave the area. */
 static void cascade( void )
 {
-    LONG  wa_cx, wa_cy, cx, cy, step, i, k = 0;
+    LONG  wa_cx, wa_cy, cx, cy, step, i, k = 0, n;
+    HWND  frames[MAX_ENTRIES];
     work_area( &wa_cx, &wa_cy );
-    cx = wa_cx * CASCADE_SHARE;
-    cy = wa_cy * CASCADE_SHARE;
+    n = (LONG)arranged( frames );
+    cx = CASCADE_SHARE( wa_cx );
+    cy = CASCADE_SHARE( wa_cy );
     step = WinQuerySysValue( HWND_DESKTOP, SV_CYTITLEBAR );
     if( step <= 0 ) step = 20;
-    for( i = 0; i < (LONG)wl_n; i++, k++ ) {
+    for( i = 0; i < n; i++, k++ ) {
         if( k * step + cx > wa_cx || wa_cy - cy - k * step < 0 ) k = 0;
-        place( wl_frames[i], k * step, wa_cy - cy - k * step, cx, cy );
+        place( frames[i], k * step, wa_cy - cy - k * step, cx, cy );
     }
 }
 
@@ -382,7 +403,9 @@ static void cascade( void )
 static void wl_command( HWND dlg, ULONG id )
 {
     LONG s = (LONG)WinSendDlgItemMsg( dlg, IDD_WL_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
-    BOOL one = s >= 0 && (ULONG)s < wl_n;
+    /* The entry's frame still there: a frame gone before the list is
+     * refilled is not acted on (code review 2026-12-16). */
+    BOOL one = s >= 0 && (ULONG)s < wl_n && WinIsWindow( WinQueryAnchorBlock( dlg ), wl_frames[s] );
     switch( id ) {
     case IDD_WL_SHOW:
         if( !one ) return;

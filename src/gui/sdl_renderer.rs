@@ -3756,8 +3756,9 @@ fn remote_pointer(shape: Option<super::pointer::PointerShape>) -> crate::desktop
 fn fit_pointer(w: u32, h: u32, hot_x: i32, hot_y: i32, rgba: &[u8], side: u32) -> (u32, u32, i32, i32, Vec<u8>) {
     if w <= side && h <= side { return (w, h, hot_x, hot_y, rgba.to_vec()); }
     let big = w.max(h);
-    let (nw, nh) = ((w * side / big).max(1), (h * side / big).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    let shrink = |v: u32| u32::try_from(u64::from(v) * u64::from(side) / u64::from(big)).unwrap_or(side).max(1);
+    let (nw, nh) = (shrink(w), shrink(h));
+    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
     for y in 0..nh {
         let sy = (u64::from(y) * u64::from(h) / u64::from(nh)) as usize;
         for x in 0..nw {
