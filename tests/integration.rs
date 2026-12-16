@@ -4631,6 +4631,32 @@ fn cxx_exceptions_leave_calls_into_the_program() {
         assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
     }
 }
+/// tests/sdk_macros.c uses every macro the SDK's C headers make from the
+/// compiler's predefined ones, as C and C++ at both widths: which of those
+/// a compiler predefines differs by compiler and version.
+#[test]
+fn sdk_macros_expand_with_gcc_and_clang() {
+    for (cc, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
+        if !compiler_available(cc) || !compiler_available(cxx) {
+            eprintln!("skipping sdk_macros with {cc}: not installed");
+            continue;
+        }
+        for (width, target) in [("-m32", "--target=i386-unknown-none"), ("-m64", "--target=x86_64-unknown-none")] {
+            let include = Command::new(cc).args([width, "-print-file-name=include"]).output().expect("run the compiler");
+            let include = String::from_utf8_lossy(&include.stdout).trim().to_owned();
+            for (compiler, lang, std) in [(cc, "c", "gnu11"), (cc, "c", "gnu17"), (cxx, "c++", "gnu++17"), (cxx, "c++", "gnu++20")] {
+                let mut cmd = Command::new(compiler);
+                cmd.args([width, "-x", lang, &format!("-std={std}"), "-nostdinc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror"]);
+                if cc == "clang" { cmd.arg(target); }
+                if lang == "c++" { cmd.args(["-nostdinc++", "-isystem", "sdk/include/c++"]); } else { cmd.arg("-ffreestanding"); }
+                let out = cmd.args(["-isystem", "sdk/include", "-isystem", &include, "tests/sdk_macros.c"])
+                    .current_dir(env!("CARGO_MANIFEST_DIR")).output().expect("run the compiler");
+                assert!(out.status.success(), "{compiler} {width} -std={std}:\n{}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+}
+
 
 /// ADR-0103: samples/cxx_test, C++ built by g++ and by clang++ with the
 /// SDK's C++ runtime and lx-link's unwind tables: static construction and

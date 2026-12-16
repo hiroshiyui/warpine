@@ -24,10 +24,7 @@ typedef struct { unsigned int count; unsigned int value; } mbstate_t;
 #endif
 
 #define WEOF      ((wint_t)-1)
-#ifndef WCHAR_MIN
-#  define WCHAR_MIN __WCHAR_MIN__
-#  define WCHAR_MAX __WCHAR_MAX__
-#endif
+/* WCHAR_MIN and WCHAR_MAX are <stdint.h>'s. */
 
 size_t wcslen(const wchar_t *s);
 int wcscmp(const wchar_t *a, const wchar_t *b);

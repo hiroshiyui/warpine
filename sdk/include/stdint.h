@@ -61,6 +61,56 @@ typedef __UINTMAX_TYPE__  uintmax_t;
 #define PTRDIFF_MAX __PTRDIFF_MAX__
 #define PTRDIFF_MIN (-PTRDIFF_MAX - 1)
 
+#define INT_LEAST8_MAX   __INT_LEAST8_MAX__
+#define INT_LEAST8_MIN   (-INT_LEAST8_MAX - 1)
+#define UINT_LEAST8_MAX  __UINT_LEAST8_MAX__
+#define INT_LEAST16_MAX   __INT_LEAST16_MAX__
+#define INT_LEAST16_MIN   (-INT_LEAST16_MAX - 1)
+#define UINT_LEAST16_MAX  __UINT_LEAST16_MAX__
+#define INT_LEAST32_MAX   __INT_LEAST32_MAX__
+#define INT_LEAST32_MIN   (-INT_LEAST32_MAX - 1)
+#define UINT_LEAST32_MAX  __UINT_LEAST32_MAX__
+#define INT_LEAST64_MAX   __INT_LEAST64_MAX__
+#define INT_LEAST64_MIN   (-INT_LEAST64_MAX - 1)
+#define UINT_LEAST64_MAX  __UINT_LEAST64_MAX__
+#define INT_FAST8_MAX   __INT_FAST8_MAX__
+#define INT_FAST8_MIN   (-INT_FAST8_MAX - 1)
+#define UINT_FAST8_MAX  __UINT_FAST8_MAX__
+#define INT_FAST16_MAX   __INT_FAST16_MAX__
+#define INT_FAST16_MIN   (-INT_FAST16_MAX - 1)
+#define UINT_FAST16_MAX  __UINT_FAST16_MAX__
+#define INT_FAST32_MAX   __INT_FAST32_MAX__
+#define INT_FAST32_MIN   (-INT_FAST32_MAX - 1)
+#define UINT_FAST32_MAX  __UINT_FAST32_MAX__
+#define INT_FAST64_MAX   __INT_FAST64_MAX__
+#define INT_FAST64_MIN   (-INT_FAST64_MAX - 1)
+#define UINT_FAST64_MAX  __UINT_FAST64_MAX__
+
+/* clang predefines the maxima of wchar_t, wint_t and sig_atomic_t, but not
+ * their minima, which GCC does too; it marks the unsigned types instead. */
+#define WCHAR_MAX   __WCHAR_MAX__
+#if defined(__WCHAR_MIN__)
+#define WCHAR_MIN   __WCHAR_MIN__
+#elif defined(__WCHAR_UNSIGNED__)
+#define WCHAR_MIN   0
+#else
+#define WCHAR_MIN   (-WCHAR_MAX - 1)
+#endif
+#define WINT_MAX    __WINT_MAX__
+#if defined(__WINT_MIN__)
+#define WINT_MIN    __WINT_MIN__
+#elif defined(__WINT_UNSIGNED__)
+#define WINT_MIN    0
+#else
+#define WINT_MIN    (-WINT_MAX - 1)
+#endif
+#define SIG_ATOMIC_MAX  __SIG_ATOMIC_MAX__
+#if defined(__SIG_ATOMIC_MIN__)
+#define SIG_ATOMIC_MIN  __SIG_ATOMIC_MIN__
+#else
+#define SIG_ATOMIC_MIN  (-SIG_ATOMIC_MAX - 1)
+#endif
+
 /* GCC and clang 20 and later predefine __INT32_C and kin; older clang
  * only their suffixes (__INT32_C_SUFFIX__), from which they are made. */
 #define WARPINE_C_PASTE(c, suffix)  c ## suffix
