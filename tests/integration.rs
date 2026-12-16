@@ -10033,7 +10033,11 @@ fn gui_a_killed_starter_takes_its_child_applications_with_it() {
     let ready = lines.any(|l| l.is_ok_and(|l| l.contains("pm_startchild_test: killhost ready")));
     // `timeout` runs warpine as its one child.
     let starter = descendants(host.id()).first().copied();
-    let apps = starter.map(descendants).unwrap_or_default();
+    // Not the session's package starter it started (ADR-0200), which ends
+    // on its own once nothing holds it.
+    let apps: Vec<u32> = starter.map(descendants).unwrap_or_default().into_iter()
+        .filter(|p| !std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| c.windows(17).any(|w| w == b"--package-starter")))
+        .collect();
     if let Some(p) = starter {
         // SAFETY: kill(2) on the warpine process this test started.
         unsafe { libc::kill(p as i32, libc::SIGKILL) };
