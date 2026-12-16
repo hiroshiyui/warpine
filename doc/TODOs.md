@@ -69,9 +69,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The 1.x program list's queries: `PrfAddProgram`, `PrfChangeProgram`, `PrfRemoveProgram` and `PrfDestroyGroup` are a layer over `WPProgram` objects (round eight K4), but `PrfQueryDefinition` and `PrfQueryProgramTitles` still fail with `PMERR_INVALID_PROGRAM_HANDLE`: reading an object's details and a folder's programs needs a query the Workplace Shell's protocol does not have (`SHELL_*` in `pmwp_objects.rs`, `org.warpine.Shell`), and libwps's answers to it.
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
 - [ ] **Compatibility chart** (ADR-0033)
-  - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere).
+  - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
-  - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI (TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
+  - [ ] Chart Open32 (PMWINX): no public export list at hand (OpenGL, DIVE, MMIO, MCIAPI and LIBUNI are charted since round eight K5, from Open Watcom's import libraries; TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
 
 ## Presentation Manager
 
@@ -282,7 +282,7 @@ Kept in their languages:
 Each waits on a permissive public source; where none turns up and the original cannot be rebuilt, a design of Warpine's own may close it, agreed first and recorded in an ADR naming the compatibility given up. Most valuable: the SOM ordinals, then the DIVE / PGL export lists (the IPF format has a route now, ADR-0132).
 
 - **Unpublished formats**: binary OS/2 INI, `ERRINFO`.
-- **Missing export lists**: DIVE, OpenGL / PGL, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
+- **Missing export lists**: Open32 (PMWINX), dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
 - **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED` (only an unofficial source); `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `WinQueryWindowPos` / `WinCreateWindow` errors.
 
 ## Long-term: Warpine as a Wayland compositor

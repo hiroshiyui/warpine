@@ -324,3 +324,636 @@ SOM	-	somVaBuf_destroy	4.0	S64	SOM 2.1 (Warp 4 Toolkit) Reference S64; absent fr
 SOM	-	somVaBuf_get_valist	4.0	S64	SOM 2.1 (Warp 4 Toolkit) Reference S64; absent from SOM 2.0 Quick Reference S62; exporting DLL not confirmed (may not be SOM.DLL)
 SOM	-	somvalistGetTarget	4.0	S64	SOM 2.1 (Warp 4 Toolkit) Reference S64; absent from SOM 2.0 Quick Reference S62; exporting DLL not confirmed (may not be SOM.DLL)
 SOM	-	somvalistSetTarget	4.0	S64	SOM 2.1 (Warp 4 Toolkit) Reference S64; absent from SOM 2.0 Quick Reference S62; exporting DLL not confirmed (may not be SOM.DLL)
+DIVE	1	DiveQueryCaps	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	2	DiveOpen	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	3	DiveClose	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	4	DiveSetupBlitter	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	5	DiveBlitImage	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	6	DiveAcquireFrameBuffer	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	7	DiveSwitchBank	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	8	DiveDeacquireFrameBuffer	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	9	DiveSetDestinationPalette	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	10	DiveSetSourcePalette	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	11	DiveCalcFrameBufferAddress	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	12	DiveAllocImageBuffer	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	13	DiveFreeImageBuffer	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	14	DiveBeginImageBufferAccess	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	15	DiveEndImageBufferAccess	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	16	DiveFullScreenInit	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	17	DiveFullScreenTerm	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	18	DiveSetTransparentBlitMode	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+DIVE	19	DiveBlitImageLines	unknown	S68	DIVE export of mmpm2.lib; no public source found dates DIVE's first release
+MCIAPI	2	mciRxSendString	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	3	mciRxGetErrorString	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	4	mciRxGetDeviceID	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	5	mciRxInit	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	6	mciRxExit	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	10	mciPlayFile	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	11	mciPlayResource	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	12	mciRecordAudioFile	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	13	MCI16PLAYFILE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	14	MCI16PLAYRESOURCE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	15	MCI16RECORDAUDIOFILE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	16	mmioRemoveElement	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	17	MMIO16REMOVEELEMENT	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	18	mmioFindElement	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	19	MMIO16FINDELEMENT	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	20	MCI32PLAYFILE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	21	MCI32PLAYRESOURCE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	22	MCI32RECORDAUDIOFILE	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	23	MMIO32REMOVEELEMENT	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	24	MMIO32FINDELEMENT	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MCIAPI	25	mciCreatePlayFilePalette	3.0	S17;S68	MCIAPI export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	2	mmiohlpCleanupInstance	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	3	mmiohlpListCreate	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	4	mmiohlpListAdd	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	5	mmiohlpListGet	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	6	mmiohlpListFind	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	7	mmiohlpListInsert	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	8	mmiohlpListChange	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	9	mmiohlpListDelete	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	10	mmiohlpListGetHeader	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	11	mmiohlpConvertAddressToHmmio	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	12	mmiohlpConvertHmmioToAddress	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	13	mmiohlpFreeHmmioEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	14	mmiohlpGrowHmmioTable	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	15	mmiohlpGenerateHmmio	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	16	mmiohlpAcquireMmioSem	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	17	mmiohlpDiscardMmioSem	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	18	mmiohlpReadIniFile	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	19	mmiohlpLoadDefIOProcs	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	20	mmiohlpUnloadDefIOProcs	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	21	mmiohlpRestoreInfoState	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	22	mmiohlpAllocateInternalBuffer	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	23	mmiohlpExpandMemFile	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	24	mmioStringToFOURCC	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	25	mmioGetLastError	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	26	mmioInstallIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	27	mmioOpen	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	28	mmioRead	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	29	mmioWrite	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	30	mmioSeek	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	31	mmioFlush	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	32	mmioClose	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	33	DOSIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	34	MEMIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	35	BNDIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	36	mmioAscend	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	37	mmioDescend	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	38	mmioCreateChunk	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	39	mmioGetInfo	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	40	mmioSetInfo	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	41	mmioSendMessage	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	42	mmioAdvance	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	43	mmioSetBuffer	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	44	mmioCFOpen	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	45	mmioCFClose	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	46	mmioCFAddEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	47	mmioCFDeleteEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	48	mmioCFChangeEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	49	mmioCFFindEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	50	mmioCFAddElement	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	51	mmioCFGetInfo	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	52	mmioCFSetInfo	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	53	mmioCFCopy	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	54	mmiohlpBuildCtoc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	55	mmiohlpCreateCtoc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	56	mmiohlpRewriteCtoc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	57	mmiohlpGetHeaderInfo	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	58	mmiohlpUpdateCtocHeader	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	59	mmiohlpChangeCtocHeader	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	60	mmiohlpGetRemainingSize	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	61	mmiohlpFindOpenCtoc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	62	mmiohlpGetFullPathName	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	63	mmiohlpAddCtocInstance	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	64	mmiohlpRemoveCtocInstance	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	65	mmiohlpLastModTime	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	66	mmiohlpOpenTempElement	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	67	mmiohlpCloseTempElement	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	68	mmiohlpTempName	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	69	mmiohlpRemoveSharingEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	70	mmiohlpAddSharingEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	71	mmiohlpCheckSharingMode	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	72	mmiohlpCheckHmmcfSharingMode	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	73	mmiohlpListTransferNode	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	74	mmioQueryFormatCount	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	75	mmioGetFormats	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	76	mmioQueryHeaderLength	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	77	mmioGetHeader	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	78	mmioSetHeader	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	79	mmioIdentifyFile	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	80	mmioGetFormatName	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	81	mmiohlpGetFormatStringLength	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	82	mmiohlpGetFormatString	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	83	mmiohlpGetNLSData	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	84	CFIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	85	mmioIniFileHandler	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	86	mmioIdentifyFileFormat	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	87	mmioIdentifyStorageSystem	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	88	mmioDetermineSSIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	89	mmioDetermineFFIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	90	mmioDetermineLastIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	91	mmiohlpIsFccSS	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	92	mmiohlpIsFccFF	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	93	mmioQueryIOProcModuleHandle	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	94	mmiohlpGetElementStart	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	95	mmiohlpChangeSharingEntry	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	96	mmiohlpLoadNextIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	97	mmiohlpLoadIOProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	98	mmioMigrateIniFile	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	99	mmioIniFileCODEC	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	100	mmioCFCompact	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	101	mmioSet	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	102	mmioQueryCODECName	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	103	mmiohlpCFName	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	104	mmioLoadCODECProc	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	105	mmioQueryCODECNameLength	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+MMIO	106	mmioGetData	3.0	S17;S68	MMIO export of mmpm2.lib; MMPM/2 base from Warp 3 (add-on for 2.1, low), as MDM
+LIBUNI	1	UniQueryXdigit	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	2	UniQuerySpace	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	3	UniQueryPrint	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	4	UniQueryGraph	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	5	UniQueryCntrl	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	6	UniQueryAlpha	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	7	UniFreeAttrObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	8	UniQueryCharAttr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	9	UniQueryUpper	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	10	UniQueryPunct	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	11	UniQueryLower	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	12	UniQueryDigit	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	13	UniQueryBlank	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	14	UniQueryAlnum	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	15	UniScanForAttr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	16	UniCreateAttrObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	17	UniCreateTransformObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	18	UniFreeTransformObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	19	UniQueryLocaleObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	20	UniCreateLocaleObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	21	UniFreeLocaleObject	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	22	UniFreeMem	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	28	UniFreeLocaleInfo	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	29	UniQueryLocaleInfo	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	30	UniQueryLocaleItem	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	31	UniStrcat	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	32	UniStrchr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	33	UniStrcmp	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	34	UniStrcmpi	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	35	UniStrcoll	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	36	UniStrcpy	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	37	UniStrcspn	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	38	UniStrfmon	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	39	UniStrftime	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	40	UniStrlen	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	41	UniStrncat	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	42	UniStrncmp	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	43	UniStrncmpi	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	44	UniStrncpy	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	45	UniStrpbrk	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	46	UniStrptime	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	47	UniStrrchr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	48	UniStrspn	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	49	UniStrstr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	50	UniStrtod	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	51	UniStrtol	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	52	UniStrtoul	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	53	UniStrxfrm	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	54	UniLocaleStrToToken	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	55	UniLocaleTokenToStr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	56	UniTransformStr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	57	UniTransLower	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	58	UniTransUpper	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	59	UniTolower	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	60	UniToupper	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	61	UniStrupr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	62	UniStrlwr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	63	UniStrtok	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	67	UniMapCtryToLocale	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	70	UniMakeKey	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	71	UniQueryChar	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	72	UniGetOverride	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	73	UniGetColval	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	74	UniQueryAttr	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	75	UniQueryStringType	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	76	UniQueryCharType	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	77	UniQueryNumericValue	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	78	UniQueryCharTypeTable	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	80	UniProcessUconv	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	151	Locale	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	152	UniMakeUserLocale	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	153	UniSetUserLocaleItem	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	154	UniDeleteUserLocale	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	155	UniCompleteUserLocale	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	156	UniQueryLocaleValue	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	157	UniQueryLocaleList	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	158	UniQueryLanguageName	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+LIBUNI	159	UniQueryCountryName	4.0	S11;S69	LIBUNI export of libuls.lib; Universal Language Support new in the Warp 4 toolkit (S11)
+OPENGL	1	gluTessBeginContour	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	2	glAreTexturesResident	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	3	gluQuadricOrientation	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	4	pglReleaseFrontBitmap	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	5	glEvalMesh1	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	6	glEvalMesh2	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	7	gluGetNurbsProperty	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	8	glPrioritizeTextures	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	9	glTexImage1D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	10	glTexImage2D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	11	glTexCoord1d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	12	glTexCoord1f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	13	glTexCoord1i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	14	glTexCoord2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	15	glTexCoord2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	16	glTexCoord2i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	17	glTexCoord1s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	18	glTexCoord3d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	19	glTexCoord3f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	20	glTexCoord3i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	21	glTexCoord2s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	22	glTexCoord4d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	23	glTexCoord4f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	24	glTexCoord4i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	25	glTexCoord3s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	26	glMapGrid1d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	27	glMapGrid2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	28	glTexCoord4s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	29	glMapGrid1f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	30	glMapGrid2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	31	glAlphaFunc	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	32	glIsEnabled	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	33	glBlendFunc	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	34	glNormal3bv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	35	glNormal3dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	36	glDepthFunc	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	37	glEdgeFlagv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	38	glNormal3fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	39	glClipPlane	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	40	glNormal3iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	41	glDrawBuffer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	42	glFrontFace	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	43	glTexCoord1dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	44	glTexCoord1fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	45	glTexCoord1iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	46	glTexCoord2dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	47	glTexCoord2fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	48	glTexCoord2iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	49	glTexCoord1sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	50	glTexCoord3dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	51	glDepthMask	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	52	glTexCoord3fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	53	glTexCoord3iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	54	glReadBuffer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	55	glTexCoord2sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	56	glNormal3sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	57	glTexCoord4dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	58	glTexCoord4fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	59	glTexCoord4iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	60	glTexCoord3sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	61	glClearIndex	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	62	glTexCoord4sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	63	glMaterialf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	64	gluDeleteNurbsRenderer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	65	gluEndCurve	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	66	glShadeModel	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	67	glMateriali	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	68	glColorMask	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	69	glPopAttrib	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	70	glDepthRange	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	71	glColor3ubv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	72	glColor4ubv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	73	glVertex2dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	74	glVertex3dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	75	glVertex4dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	76	glGetDoublev	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	77	glVertex2fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	78	glVertex3fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	79	glRenderMode	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	80	glCallLists	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	81	glVertex4fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	82	glColor3uiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	83	glColor4uiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	84	glVertex2iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	85	glVertex3iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	86	glStencilOp	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	87	glVertex4iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	88	glIndexMask	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	89	glGetString	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	90	gluPwlCurve	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	91	glClearAccum	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	92	glGetLightfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	93	glGetFloatv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	94	glInitNames	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	95	glLineWidth	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	96	glClearColor	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	97	glGetLightiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	98	glColor3usv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	99	glIsTexture	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	100	glColor4usv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	101	glPopMatrix	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	102	glPixelZoom	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	103	glVertex2sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	104	glVertex3sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	105	glVertex4sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	106	glDrawArrays	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	107	gluCylinder	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	108	glPushAttrib	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	109	glMatrixMode	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	110	glMaterialfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	111	glEvalCoord1d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	112	glEvalCoord2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	113	glClearDepth	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	114	glEvalPoint1	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	115	glEvalCoord1f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	116	glEvalPoint2	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	117	glEvalCoord2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	118	glPixelMapfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	119	glPointSize	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	120	glMaterialiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	121	glDrawPixels	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	122	glReadPixels	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	123	gluBeginTrim	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	124	glCopyPixels	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	125	gluUnProject	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	126	glTranslated	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	127	glTranslatef	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	128	glPushMatrix	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	129	glGetTexImage	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	130	glGetBooleanv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	131	gluScaleImage	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	132	glStencilMask	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	133	glGetIntegerv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	134	gluDeleteMesh	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	135	pglConfigList	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	136	glLightModelf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	137	gluGetString	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	138	glGetTexGendv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	139	glLightModeli	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	140	glGetTexGenfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	141	glGetTexGeniv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	142	glLoadMatrixd	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	143	glLoadMatrixf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	144	pglIsIndirect	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	145	gluEndSurface	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	146	gluDeleteTess	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	147	glGetPointerv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	148	glStencilFunc	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	149	glDeleteLists	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	150	glRasterPos2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	151	glRasterPos3d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	152	glRasterPos4d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	153	glRasterPos2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	154	glRasterPos3f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	155	glRasterPos4f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	156	glGetTexEnvfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	157	glRasterPos2i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	158	glRasterPos3i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	159	glRasterPos4i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	160	glGetTexEnviv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	161	glGenTextures	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	162	glMultMatrixd	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	163	glPolygonMode	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	164	glMultMatrixf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	165	glLineStipple	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	166	glRasterPos2s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	167	glBindTexture	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	168	glRasterPos3s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	169	glRasterPos4s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	170	gluBeginCurve	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	171	glPixelStoref	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	172	gluEndPolygon	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	173	glPixelStorei	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	174	gluNurbsCurve	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	175	gluPickMatrix	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	176	glPixelMapuiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	177	glPixelMapusv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	178	gluNewQuadric	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	179	gluTessNormal	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	180	glPassThrough	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	181	glEvalCoord1dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	182	glEvalCoord2dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	183	glEvalCoord1fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	184	glEvalCoord2fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	185	gluTessVertex	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	186	pglInternalGetCharBitmap	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	187	glDrawElements	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	188	glClearStencil	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	189	glGetClipPlane	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	190	glSelectBuffer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	191	glGetTexLevelParameterfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	192	glLightModelfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	193	pglSwapBuffers	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	194	glLightModeliv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	195	glArrayElement	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	196	glGetTexLevelParameteriv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	197	glColorPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	198	pglMakeCurrent	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	199	gluLoadSamplingMatrices	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	200	glLoadIdentity	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	201	gluPartialDisk	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	202	glIndexPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	203	glRasterPos2dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	204	glRasterPos3dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	205	glRasterPos4dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	206	glRasterPos2fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	207	glRasterPos3fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	208	glRasterPos4fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	209	glRasterPos2iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	210	glRasterPos3iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	211	glRasterPos4iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	212	glRasterPos2sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	213	glRasterPos3sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	214	glRasterPos4sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	215	gluPerspective	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	216	gluErrorString	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	217	pglCopyContext	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	218	gluNextContour	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	219	glEnd	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	220	glCopyTexImage1D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	221	glCopyTexImage2D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	222	glFeedbackBuffer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	223	glTexSubImage1D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	224	glTexSubImage2D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	225	pglSelectColorIndexPalette	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	226	glColorMaterial	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	227	glFogf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	228	glTexParameterf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	229	glFogi	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	230	glGetMaterialfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	231	glTexParameteri	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	232	pglChooseConfig	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	233	glGetMaterialiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	234	gluNurbsCallback	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	235	glNormalPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	236	gluBeginSurface	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	237	glHint	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	238	glGetPixelMapfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	239	gluNurbsSurface	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	240	glTexParameterfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	241	gluTessCallback	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	242	glTexParameteriv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	243	gluBeginPolygon	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	244	glPolygonOffset	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	245	pglCreateContext	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	246	pglQueryConfigs	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	247	glGetPixelMapuiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	248	glVertexPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	249	pglQueryVersion	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	250	glPixelTransferf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	251	glPixelTransferi	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	252	glDeleteTextures	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	253	gluDeleteQuadric	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	254	glGetPixelMapusv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	255	gluBuild1DMipmaps	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	256	gluBuild2DMipmaps	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	257	gluQuadricNormals	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	258	glEdgeFlagPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	259	glPolygonStipple	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	260	gluNurbsProperty	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	261	gluTessProperty	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	262	pglDestroyContext	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	263	glPopClientAttrib	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	264	gluTessEndContour	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	265	gluQuadricTexture	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	266	glTexCoordPointer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	267	gluTessEndPolygon	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	268	gluQuadricCallback	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	269	glMap1d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	270	glMap2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	271	glMap1f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	272	glMap2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	273	pglGrabFrontBitmap	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	274	glPushClientAttrib	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	275	glBegin	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	276	glClear	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	277	glAccum	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	278	pglUsePMBitmapFont	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	279	pglQueryCapability	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	280	glBitmap	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	281	glFlush	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	282	glEnable	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	283	glRectd	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	284	glFogfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	285	glRectf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	286	glFogiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	287	glRecti	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	288	pglNoop	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	289	glOrtho	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	290	glScaled	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	291	glScalef	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	292	gluDisk	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	293	glFinish	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	294	glRectdv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	295	glRects	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	296	glRectfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	297	glIndexd	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	298	glIndexf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	299	glDisable	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	300	glIndexi	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	301	glLightf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	302	glLighti	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	303	glIsList	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	304	glIndexs	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	305	glRectiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	306	gluGetTessProperty	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	307	glRectsv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	308	glColor3b	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	309	glColor4b	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	310	glColor3d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	311	glColor4d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	312	glLogicOp	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	313	glColor3f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	314	glColor4f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	315	glColor3i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	316	glEndList	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	317	glColor4i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	318	glColor3s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	319	glColor4s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	320	glPopName	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	321	glTexGend	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	322	glTexGenf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	323	glTexGeni	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	324	gluSphere	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	325	glIndexub	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	326	glNewList	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	327	pglWaitGL	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	328	glIndexdv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	329	glIndexfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	330	pglWaitPM	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	331	glIndexiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	332	glLightfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	333	glLightiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	334	glIndexsv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	335	glRotated	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	336	glTexEnvf	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	337	glRotatef	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	338	glTexEnvi	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	339	glFrustum	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	340	gluLookAt	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	341	glScissor	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	342	glCopyTexSubImage1D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	343	glCopyTexSubImage2D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	344	glNormal3b	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	345	glNormal3d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	346	glEdgeFlag	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	347	glNormal3f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	348	glNormal3i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	349	glCullFace	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	350	glNormal3s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	351	glEnableClientState	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	352	glColor3ub	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	353	glColor4ub	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	354	glGetMapdv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	355	glGetMapfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	356	glGetMapiv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	357	glVertex2d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	358	glVertex3d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	359	glLoadName	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	360	glVertex4d	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	361	glVertex2f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	362	glVertex3f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	363	glVertex4f	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	364	glListBase	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	365	glColor3ui	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	366	glColor4ui	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	367	gluOrtho2D	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	368	glVertex2i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	369	glVertex3i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	370	glVertex4i	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	371	glColor3bv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	372	glColor4bv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	373	glColor3dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	374	glColor4dv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	375	glCallList	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	376	glColor3fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	377	glColor4fv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	378	gluQuadricDrawStyle	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	379	glColor3iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	380	glColor4iv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	381	glColor3us	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	382	glColor4us	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	383	pglUseFont	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	384	glGenLists	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	385	glVertex2s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	386	glVertex3s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	387	glColor3sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	388	glColor4sv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	389	glVertex4s	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	390	glDisableClientState	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	391	glPushName	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	392	glGetError	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	393	glTexGendv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	394	glTexGenfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	395	glGetPolygonStipple	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	396	glTexGeniv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	397	glIndexubv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	398	pglGetCurrentWindow	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	399	glGetTexParameterfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	400	glGetTexParameteriv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	401	gluProject	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	402	gluEndTrim	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	403	glTexEnvfv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	404	glTexEnviv	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	405	glInterleavedArrays	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	406	gluNewNurbsRenderer	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	407	gluTessBeginPolygon	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	408	pglGetCurrentContext	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	409	glViewport	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)
+OPENGL	410	gluNewTess	4.0	S11;S70	OPENGL export of opengl.lib; OpenGL new in the Warp 4 toolkit (S11)

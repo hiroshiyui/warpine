@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="1188" viewBox="0 0 760 1188" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="1458" viewBox="0 0 760 1458" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
 <title id="t">Warpine API coverage</title>
-<desc id="d">Share of the charted OS/2 API that Warpine implements: OS/2 2.0 76% (793 of 1049), OS/2 Warp 3 75% (838 of 1122), OS/2 Warp 4 75% (925 of 1230).</desc>
-<rect width="760" height="1188" rx="8" fill="#fcfcfb"/>
+<desc id="d">Share of the charted OS/2 API that Warpine implements: OS/2 2.0 76% (793 of 1049), OS/2 Warp 3 67% (838 of 1248), OS/2 Warp 4 50% (925 of 1844).</desc>
+<rect width="760" height="1458" rx="8" fill="#fcfcfb"/>
 <text x="24" y="34" font-size="17" font-weight="600" fill="#0b0b0b">Warpine API coverage of OS/2 2.0, Warp 3 and Warp 4</text>
 <text x="24" y="55" font-size="12.5" fill="#52514e">Share of each version's API that Warpine implements (stubs not counted)</text>
 <rect x="24" y="72" width="12" height="12" rx="3" fill="#2a78d6"/>
@@ -10,23 +10,23 @@
 <text x="142" y="82.5" font-size="12.5" fill="#0b0b0b">OS/2 Warp 3</text>
 <rect x="245" y="72" width="12" height="12" rx="3" fill="#1baf7a"/>
 <text x="263" y="82.5" font-size="12.5" fill="#0b0b0b">OS/2 Warp 4</text>
-<line x1="214" y1="98" x2="214" y2="1116" stroke="#e4e3df" stroke-width="1"/>
-<text x="214" y="1132" font-size="11" text-anchor="middle" fill="#898781">0%</text>
-<line x1="314" y1="98" x2="314" y2="1116" stroke="#e4e3df" stroke-width="1"/>
-<text x="314" y="1132" font-size="11" text-anchor="middle" fill="#898781">25%</text>
-<line x1="414" y1="98" x2="414" y2="1116" stroke="#e4e3df" stroke-width="1"/>
-<text x="414" y="1132" font-size="11" text-anchor="middle" fill="#898781">50%</text>
-<line x1="514" y1="98" x2="514" y2="1116" stroke="#e4e3df" stroke-width="1"/>
-<text x="514" y="1132" font-size="11" text-anchor="middle" fill="#898781">75%</text>
-<line x1="614" y1="98" x2="614" y2="1116" stroke="#e4e3df" stroke-width="1"/>
-<text x="614" y="1132" font-size="11" text-anchor="middle" fill="#898781">100%</text>
+<line x1="214" y1="98" x2="214" y2="1386" stroke="#e4e3df" stroke-width="1"/>
+<text x="214" y="1402" font-size="11" text-anchor="middle" fill="#898781">0%</text>
+<line x1="314" y1="98" x2="314" y2="1386" stroke="#e4e3df" stroke-width="1"/>
+<text x="314" y="1402" font-size="11" text-anchor="middle" fill="#898781">25%</text>
+<line x1="414" y1="98" x2="414" y2="1386" stroke="#e4e3df" stroke-width="1"/>
+<text x="414" y="1402" font-size="11" text-anchor="middle" fill="#898781">50%</text>
+<line x1="514" y1="98" x2="514" y2="1386" stroke="#e4e3df" stroke-width="1"/>
+<text x="514" y="1402" font-size="11" text-anchor="middle" fill="#898781">75%</text>
+<line x1="614" y1="98" x2="614" y2="1386" stroke="#e4e3df" stroke-width="1"/>
+<text x="614" y="1402" font-size="11" text-anchor="middle" fill="#898781">100%</text>
 <text x="24" y="128" font-size="12.5" font-weight="600" fill="#0b0b0b">All charted APIs</text>
 <path d="M214 104h298a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-298z" fill="#2a78d6"><title>OS/2 2.0: 76% (793 of 1049)</title></path>
 <text x="522" y="114" font-size="11" fill="#52514e">76% · 793/1049</text>
-<path d="M214 118h295a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-295z" fill="#eb6834"><title>OS/2 Warp 3: 75% (838 of 1122)</title></path>
-<text x="519" y="128" font-size="11" fill="#52514e">75% · 838/1122</text>
-<path d="M214 132h297a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-297z" fill="#1baf7a"><title>OS/2 Warp 4: 75% (925 of 1230)</title></path>
-<text x="521" y="142" font-size="11" fill="#52514e">75% · 925/1230</text>
+<path d="M214 118h265a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-265z" fill="#eb6834"><title>OS/2 Warp 3: 67% (838 of 1248)</title></path>
+<text x="489" y="128" font-size="11" fill="#52514e">67% · 838/1248</text>
+<path d="M214 132h197a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-197z" fill="#1baf7a"><title>OS/2 Warp 4: 50% (925 of 1844)</title></path>
+<text x="421" y="142" font-size="11" fill="#52514e">50% · 925/1844</text>
 <text x="24" y="182" font-size="12.5" font-weight="400" fill="#0b0b0b">32-bit os2386.lib APIs</text>
 <path d="M214 158h291a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-291z" fill="#2a78d6"><title>OS/2 2.0: 74% (635 of 862)</title></path>
 <text x="515" y="168" font-size="11" fill="#52514e">74% · 635/862</text>
@@ -122,32 +122,52 @@
 <text x="520" y="884" font-size="11" fill="#52514e">75% · 6/8</text>
 <path d="M214 888h296a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-296z" fill="#1baf7a"><title>OS/2 Warp 4: 75% (6 of 8)</title></path>
 <text x="520" y="898" font-size="11" fill="#52514e">75% · 6/8</text>
-<text x="24" y="938" font-size="12.5" font-weight="400" fill="#0b0b0b">TCP/IP sockets</text>
+<text x="24" y="938" font-size="12.5" font-weight="400" fill="#0b0b0b">Multimedia I/O (MMIO)</text>
 <text x="220" y="924" font-size="11" fill="#52514e">—</text>
-<text x="220" y="938" font-size="11" fill="#52514e">—</text>
-<path d="M214 942h355a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-355z" fill="#1baf7a"><title>OS/2 Warp 4: 90% (71 of 79)</title></path>
-<text x="579" y="952" font-size="11" fill="#52514e">90% · 71/79</text>
-<text x="24" y="992" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit Control Program</text>
-<path d="M214 968h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#2a78d6"><title>OS/2 2.0: 60% (141 of 235)</title></path>
-<text x="460" y="978" font-size="11" fill="#52514e">60% · 141/235</text>
-<path d="M214 982h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#eb6834"><title>OS/2 Warp 3: 60% (141 of 235)</title></path>
-<text x="460" y="992" font-size="11" fill="#52514e">60% · 141/235</text>
-<path d="M214 996h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#1baf7a"><title>OS/2 Warp 4: 60% (141 of 235)</title></path>
-<text x="460" y="1006" font-size="11" fill="#52514e">60% · 141/235</text>
-<text x="24" y="1046" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit video, kbd, mouse</text>
-<path d="M214 1022h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#2a78d6"><title>OS/2 2.0: 84% (92 of 110)</title></path>
-<text x="555" y="1032" font-size="11" fill="#52514e">84% · 92/110</text>
-<path d="M214 1036h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#eb6834"><title>OS/2 Warp 3: 84% (92 of 110)</title></path>
-<text x="555" y="1046" font-size="11" fill="#52514e">84% · 92/110</text>
-<path d="M214 1050h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#1baf7a"><title>OS/2 Warp 4: 84% (92 of 110)</title></path>
-<text x="555" y="1060" font-size="11" fill="#52514e">84% · 92/110</text>
-<text x="24" y="1100" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit shell (PMSHAPI)</text>
-<path d="M214 1076h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#2a78d6"><title>OS/2 2.0: 34% (24 of 70)</title></path>
-<text x="357" y="1086" font-size="11" fill="#52514e">34% · 24/70</text>
-<path d="M214 1090h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#eb6834"><title>OS/2 Warp 3: 34% (24 of 70)</title></path>
-<text x="357" y="1100" font-size="11" fill="#52514e">34% · 24/70</text>
-<path d="M214 1104h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#1baf7a"><title>OS/2 Warp 4: 34% (24 of 70)</title></path>
-<text x="357" y="1114" font-size="11" fill="#52514e">34% · 24/70</text>
-<text x="24" y="1160" font-size="10.5" fill="#898781">1230 dated exports: 912 of the Open Watcom os2386.lib, 318 of the other modules; 44 dated after 4.0 or undated are left out.</text>
-<text x="24" y="1175" font-size="10.5" fill="#898781">16-bit rows: the 415 DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API, in every version. Sources: doc/compat/SOURCES.md; by gen_compat.</text>
+<text x="220" y="938" font-size="11" fill="#52514e">0% · 0/105</text>
+<text x="220" y="952" font-size="11" fill="#52514e">0% · 0/105</text>
+<text x="24" y="992" font-size="12.5" font-weight="400" fill="#0b0b0b">MCI conveniences (MCIAPI)</text>
+<text x="220" y="978" font-size="11" fill="#52514e">—</text>
+<text x="220" y="992" font-size="11" fill="#52514e">0% · 0/21</text>
+<text x="220" y="1006" font-size="11" fill="#52514e">0% · 0/21</text>
+<text x="24" y="1046" font-size="12.5" font-weight="400" fill="#0b0b0b">Direct video (DIVE)</text>
+<text x="220" y="1032" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1046" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1060" font-size="11" fill="#52514e">—</text>
+<text x="24" y="1100" font-size="12.5" font-weight="400" fill="#0b0b0b">Locales (LIBUNI)</text>
+<text x="220" y="1086" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1100" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1114" font-size="11" fill="#52514e">0% · 0/78</text>
+<text x="24" y="1154" font-size="12.5" font-weight="400" fill="#0b0b0b">OpenGL</text>
+<text x="220" y="1140" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1154" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1168" font-size="11" fill="#52514e">0% · 0/410</text>
+<text x="24" y="1208" font-size="12.5" font-weight="400" fill="#0b0b0b">TCP/IP sockets</text>
+<text x="220" y="1194" font-size="11" fill="#52514e">—</text>
+<text x="220" y="1208" font-size="11" fill="#52514e">—</text>
+<path d="M214 1212h355a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-355z" fill="#1baf7a"><title>OS/2 Warp 4: 90% (71 of 79)</title></path>
+<text x="579" y="1222" font-size="11" fill="#52514e">90% · 71/79</text>
+<text x="24" y="1262" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit Control Program</text>
+<path d="M214 1238h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#2a78d6"><title>OS/2 2.0: 60% (141 of 235)</title></path>
+<text x="460" y="1248" font-size="11" fill="#52514e">60% · 141/235</text>
+<path d="M214 1252h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#eb6834"><title>OS/2 Warp 3: 60% (141 of 235)</title></path>
+<text x="460" y="1262" font-size="11" fill="#52514e">60% · 141/235</text>
+<path d="M214 1266h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#1baf7a"><title>OS/2 Warp 4: 60% (141 of 235)</title></path>
+<text x="460" y="1276" font-size="11" fill="#52514e">60% · 141/235</text>
+<text x="24" y="1316" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit video, kbd, mouse</text>
+<path d="M214 1292h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#2a78d6"><title>OS/2 2.0: 84% (92 of 110)</title></path>
+<text x="555" y="1302" font-size="11" fill="#52514e">84% · 92/110</text>
+<path d="M214 1306h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#eb6834"><title>OS/2 Warp 3: 84% (92 of 110)</title></path>
+<text x="555" y="1316" font-size="11" fill="#52514e">84% · 92/110</text>
+<path d="M214 1320h331a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-331z" fill="#1baf7a"><title>OS/2 Warp 4: 84% (92 of 110)</title></path>
+<text x="555" y="1330" font-size="11" fill="#52514e">84% · 92/110</text>
+<text x="24" y="1370" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit shell (PMSHAPI)</text>
+<path d="M214 1346h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#2a78d6"><title>OS/2 2.0: 34% (24 of 70)</title></path>
+<text x="357" y="1356" font-size="11" fill="#52514e">34% · 24/70</text>
+<path d="M214 1360h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#eb6834"><title>OS/2 Warp 3: 34% (24 of 70)</title></path>
+<text x="357" y="1370" font-size="11" fill="#52514e">34% · 24/70</text>
+<path d="M214 1374h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#1baf7a"><title>OS/2 Warp 4: 34% (24 of 70)</title></path>
+<text x="357" y="1384" font-size="11" fill="#52514e">34% · 24/70</text>
+<text x="24" y="1430" font-size="10.5" fill="#898781">1844 dated exports: 912 of the Open Watcom os2386.lib, 932 of the other modules; 63 dated after 4.0 or undated are left out.</text>
+<text x="24" y="1445" font-size="10.5" fill="#898781">16-bit rows: the 415 DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API, in every version. Sources: doc/compat/SOURCES.md; by gen_compat.</text>
 </svg>

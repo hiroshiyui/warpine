@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The compatibility chart covers more of Warp's add-on DLLs** (round eight K5): MMIO, MCIAPI, DIVE, LIBUNI and OpenGL are now charted as rows of their own. Their 633 exports come from Open Watcom's import libraries, read by `scripts/impdef.py`, which `doc/compat/SOURCES.md` already cited but which was missing from the tree. Warpine implements none of them yet, so Warp 4's headline share falls from 76% to 50%. Open32 (PMWINX) stays out: no public export list for it is at hand. EDM/2 gives no dates for the undated exports either.
+
 - **The OS/2 1.x program list over program objects** (round eight K4): `PrfAddProgram` now makes a `WPProgram` object from the `PROGDETAILS` it is given, as `WinCreateObject` would. The object goes on the desktop for `SGH_ROOT`, or into the folder named as the group. `PrfChangeProgram` sets an object's details, and `PrfRemoveProgram` and `PrfDestroyGroup` destroy objects. So an old installer's program now shows up in the Workplace Shell. `PrfQueryDefinition` and `PrfQueryProgramTitles` still fail, as reading an object back needs a Shell query that does not exist yet.
 
 - **Letting one package start another** (ADR-0165 addendum, round eight K3): `warpine --allow-package-start STARTER TARGET` lets package `STARTER` start package `TARGET`, even when `TARGET` is unsigned or signed by a key Warpine does not hold yet. `--forbid-package-start` takes that back. Without an allowance the start is refused as before, and the refusal now names the command. The allowances are kept in the keys directory, which packages may only read.

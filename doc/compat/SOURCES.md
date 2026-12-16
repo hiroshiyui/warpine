@@ -554,5 +554,30 @@ MDM 2/8 (`mciSendCommand`, `mciSendString`), SO32DLL 20/28, TCP32DLL 6/55.
    change note (e.g. `so_cancel`, `readv`/`writev`, `recvmsg`/`sendmsg`)
    would be wrongly dated 4.0.
 6. **Not charted:** TCPIP32.DLL (BSD 4.4, 149 imports in tcpip32.lib), served since
-   ADR-0182 by SO32DLL / TCP32DLL's calls, which the chart counts. **Out of scope:** MCIAPI,
-   MMIO, DIVE, SW (secondary windows), LIBUNI — not mapped by Warpine.
+   ADR-0182 by SO32DLL / TCP32DLL's calls, which the chart counts; Open32 (PMWINX), whose
+   exports no public list at hand gives (os2386.lib holds the name only inside truncated
+   `Win*` names); SW (secondary windows).
+
+### Group `addons`: MMIO, MCIAPI, DIVE, LIBUNI, OPENGL (round eight K5, 2026-12-16)
+
+Each module's whole import-library list, not a documented set: every IMPDEF record
+of its Open Watcom import library, read by `scripts/impdef.py` (checked against
+S40's MDM ordinals, which it gives again). Charted as rows of their own; none is
+mapped by Warpine yet, so each counts 0.
+
+| id | Title | Location | What it gives us |
+|----|-------|----------|------------------|
+| S68 | Local: Open Watcom `lib386/os2/mmpm2.lib` (IMPDEF records) | vendor/watcom/lib386/os2/mmpm2.lib | MMIO 105, MCIAPI 21 and DIVE 19 exports with ordinals. |
+| S69 | Local: Open Watcom `lib386/os2/libuls.lib` (IMPDEF records) | vendor/watcom/lib386/os2/libuls.lib | LIBUNI's 78 exports with ordinals (the locale and character calls beside UCONV's). |
+| S70 | Local: Open Watcom `lib386/os2/opengl.lib` (IMPDEF records) | vendor/watcom/lib386/os2/opengl.lib | OPENGL's 410 exports with ordinals (GL 1.x and the PGL calls). |
+
+Dates: MMIO and MCIAPI 3.0, as MDM (S17: MMPM/2 in the base product from Warp 3;
+an add-on for 2.1, low). LIBUNI and OPENGL 4.0 (S11: Universal Language Support and
+OpenGL new in the Warp 4 toolkit). DIVE `unknown`: no source found dates its first
+release. Weak spot: a library's list may hold exports added after the version a row
+is dated by; no per-function dates were found.
+
+The 29 `unknown` exports were looked up again on EDM/2 (2026-12-16): the pages of
+`GpiCreateEllipticRegion`, `WinSetClipRegion`, `GpiQueryNearestPaletteIndex` and
+`GpiSetMitreLimit` do not exist, and those of `GpiOval` and `DrgQueryFormat` say
+only "undocumented" with no version. They stay `unknown`.
