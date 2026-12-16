@@ -39,3 +39,9 @@ doc/references/
 samples/rust_we_socket/target/
 samples/rust_pm_hello/target/
 samples/rust_pm_controls/target/
+apps/find/target/
+apps/sort/target/
+apps/more/target/
+apps/find/rust-target-find/
+apps/sort/rust-target-sort/
+apps/more/rust-target-more/

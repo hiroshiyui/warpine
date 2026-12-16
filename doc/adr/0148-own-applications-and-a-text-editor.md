@@ -135,3 +135,21 @@ WE (ADR-0179, ADR-0180) is meant for new native programs, Warpine's own first. S
 - **Warpine's side:** two structures a WE program lays out at 64 bits were read at 32-bit places (ADR-0188 addendum 6): `MLE_SEARCHDATA` (Find and Replace) and a help table named by `MAKELONG(id, 0xFFFF)` (F1).
 - **Warpine's own (unverified):** the `_we.exe` names and `install-we` replacing the 32-bit programs; a WE HOST naming no aliases.
 - **Tests.** `text_editor_built_as_we_by_gcc_and_clang_edits_and_saves` runs the 32-bit test's sessions on the WE build from GCC and clang, against the same golden pictures (`textedit_help`, `textedit_edit_menu`); `hostname_and_host_built_as_we_by_gcc_and_clang`, `find_sort_and_more_built_as_we_by_gcc_and_clang` and `ping_built_as_we_by_gcc_and_clang_pings_the_loopback_address` give the WE tools the 32-bit tests' inputs and check the same lines.
+
+## Addendum (2026-12-16): RIIR step 1, FIND, SORT and MORE in Rust
+
+Round eight T1. ADR-0148 makes Warpine's applications C on the SDK. The RIIR evaluation of 2026-12-15 (`doc/TODOs.md`) found three tools small enough to port first, needing only files, the console, VIO and KBD, which the Rust SDK covers at both widths.
+
+- **What changes.** `apps/find`, `apps/sort` and `apps/more` become Rust crates (`Cargo.toml`, `src/main.rs`) on `warpine-os2` and `warpine-os2-rt`. Their C sources and `apps/common/lines.h` are removed.
+- **One behaviour.** The Rust programs keep the C ones' lines and exit codes exactly, at both widths. `find_sort_and_more` and its WE twin check them with the same inputs as before.
+- **Build.** Each tool's Makefile builds it with cargo, the guest crates' pinned nightly (`nightly-2026-11-15`, `-Z build-std`) and the custom targets: `make` gives `<tool>.exe` (`i686-warpine-os2`), `make we` gives `<tool>_we.exe` (`x86_64-warpine-we`), and `install` / `install-we` put them in `C:\WARPINE\BIN` as before.
+  - The linker is this build's `lx-link` (`LX_LINK`), put first on cargo's `PATH`, as the targets name it.
+  - Without that toolchain (`rustup` and its `rust-src`), or without `lx-link`, a tool is skipped with a message, as a missing `lx-link` skips the C tools.
+  - `CC` no longer matters to them: the test builds them once, not once per C compiler.
+- **What the SDK gains, for any Rust program.**
+  - `warpine_os2::file`: `File` (read-only `DosOpen`, `read`, closed on drop), `read_stdin`, `handle_type` (`DosQueryHType`), `stdout_is_screen`, and `Stdout`, the standard output buffered as C's `stdout` (4 KB, `write!`).
+  - `warpine_os2::text::Lines`: lines of any length without their line end, telling whether each had `\r\n`, ended for good by a Ctrl+Z, as `lines.h` read them.
+  - `warpine_os2::process::args`: the program's arguments split as Open Watcom's and the SDK's C runtime split them (spaces, double quotes), and `command_tail`, the raw tail as typed (FIND tells a quoted `"/V"` from the option).
+  - `warpine_os2::vio::mode` (`VioGetMode`'s rows and columns).
+- **The runtime's allocator.** `warpine-os2-rt` gave every allocation its own `DosAllocMem`, a page at least, so a SORT of many short lines would use a page each. Small allocations now come from size classes (16 bytes to 32 KB, powers of two) carved from 1 MB blocks, with a free list for each class behind a spin lock. Larger ones keep their own `DosAllocMem`. Freed blocks go back to their class, never to the system. Warpine's own choice (unverified).
+- **Kept in C:** PING, HOSTNAME and HOST (their 32-bit builds wait on socket bindings outside `os2.h`), the Text Editor, the Workplace Shell and System Setup, as the RIIR evaluation says.

@@ -260,9 +260,8 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 
 ## RIIR: Rewrite It in Rust
 
-Evaluated 2026-12-15. The host (`src/`, about 282k lines) is Rust already; what is left in other languages is mostly guest code, which runs under KVM at ring 3 inside Landlock and seccomp, so a rewrite makes Warpine's own programs sturdier and tests the Rust SDK, but adds nothing to the host's safety. Warpine's applications are C by ADR-0148: porting one needs an ADR-0148 addendum first, and `make -C apps` (`we`, `install`, `install-we`) building it with cargo and the custom targets.
+Evaluated 2026-12-15. The host (`src/`, about 282k lines) is Rust already; what is left in other languages is mostly guest code, which runs under KVM at ring 3 inside Landlock and seccomp, so a rewrite makes Warpine's own programs sturdier and tests the Rust SDK, but adds nothing to the host's safety. Warpine's applications are C by ADR-0148: porting one needs an ADR-0148 addendum first, and `make -C apps` (`we`, `install`, `install-we`) building it with cargo and the custom targets. Step 1 is done (round eight T1, the addendum of 2026-12-16): FIND, SORT and MORE are Rust, built by `apps/common/rust_tool.mk`.
 
-- [ ] **`apps/find`, `apps/sort`, `apps/more`** (about 330 lines): the first step; they need only files, VIO and KBD, which `warpine-os2` wraps for both widths. Keep the checks the C builds have (32-bit against WE lines).
 - [ ] **`apps/ping`, `apps/host`, `apps/hostname`** (about 475 lines): `warpine_os2::net` serves only TCPIP64 (WE programs); the 32-bit builds wait on the socket bindings outside `os2.h` (the Rust SDK item above).
 - [ ] **`apps/textedit`** (about 1.1k lines): waits on the Rust PM wrappers (dialogs from a `.res`, menus, the MLE's messages, fonts, profiles; the Rust SDK item above), and would drive them.
 - [ ] **`assets/src/*.py`** (the icon library, the OS/2 icon writer, the packs; about 700 lines), optional: as `gen_*`-style binaries they would use one pinned toolchain and could share the icon format's code with `src/gui`; only if the Python dependency becomes a problem.

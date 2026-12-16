@@ -6390,21 +6390,22 @@ fn hostname_and_host(we: bool) {
 }
 
 /// FIND.EXE, SORT.EXE and MORE.EXE (apps/find, apps/sort, apps/more;
-/// ADR-0152 addendum), built by GCC and clang and installed in
-/// C:\WARPINE\BIN: CMD.EXE runs them in pipes and with `<` redirection;
+/// ADR-0152 addendum), written in Rust since the ADR-0148 addendum of
+/// 2026-12-16 (RIIR step 1; skipped without the guest crates' nightly)
+/// and installed in C:\WARPINE\BIN: CMD.EXE runs them in pipes and with `<` redirection;
 /// SORT orders without case, in reverse and from a column; FIND's /I /C
 /// /V /N, its file header and exit code 1 when nothing is found; MORE
 /// passes text through to a pipe, and on the screen stops after a
 /// screenful at "--More--" (here the piped keyboard then ends).
 #[test]
-fn find_sort_and_more_built_by_gcc_and_clang() {
+fn find_sort_and_more_built_from_rust() {
     find_sort_and_more(false);
 }
 
 /// FIND.EXE, SORT.EXE and MORE.EXE built as WE programs (`make install-we`,
 /// ADR-0148 addendum): the same inputs and lines as the 32-bit builds'.
 #[test]
-fn find_sort_and_more_built_as_we_by_gcc_and_clang() {
+fn find_sort_and_more_built_from_rust_as_we() {
     find_sort_and_more(true);
 }
 
@@ -6413,21 +6414,27 @@ fn find_sort_and_more(we: bool) {
     use std::io::Write;
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
     let install = if we { "install-we" } else { "install" };
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let compiler_name = compiler;
-        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
+    const TOOLCHAIN: &str = "nightly-2026-11-15";
+    let installed = Command::new("rustup").args(["toolchain", "list"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(TOOLCHAIN)).unwrap_or(false);
+    if !installed {
+        eprintln!("skipping FIND, SORT and MORE: toolchain {TOOLCHAIN} not installed");
+        return;
+    }
+    {
+        let compiler = if we { "Rust (WE)" } else { "Rust" };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
         for tool in ["find", "sort", "more"] {
-            let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                        format!("BUILD={}", dir.path().display()),
+            let vars = [format!("BUILD={}", dir.path().display()),
                         format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                         format!("DRIVE_C={}", drive_c.display())];
             let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), install]).args(&vars)
                 .output().expect("make");
             assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("skipped"), "make {tool}: {}",
+                    String::from_utf8_lossy(&out.stdout));
         }
         std::fs::write(drive_c.join("FRUIT.TXT"), "pear\r\nApple\r\nbanana\r\napple pie\r\nCherry\r\n")
             .expect("write FRUIT.TXT");

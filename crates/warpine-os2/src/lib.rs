@@ -8,6 +8,10 @@
 /// The raw bindings, for what these wrappers do not cover.
 pub use warpine_os2_sys as sys;
 
+extern crate alloc;
+
+pub mod text;
+
 // ── File / I/O ───────────────────────────────────────────────────────────────
 
 pub mod file {
@@ -25,6 +29,133 @@ pub mod file {
     /// Returns `Ok(bytes_written)` or `Err(rc)` on failure.
     pub fn write_stderr(buf: &[u8]) -> Result<usize, u32> {
         write_handle(2, buf)
+    }
+
+    /// The standard input's handle.
+    pub const STDIN: sys::HFILE = 0;
+    /// The standard output's handle.
+    pub const STDOUT: sys::HFILE = 1;
+
+    /// Read from the standard input (handle 0) into `buf`: how much was
+    /// read, 0 at its end.
+    pub fn read_stdin(buf: &mut [u8]) -> Result<usize, u32> {
+        read_handle(STDIN, buf)
+    }
+
+    /// Read from open handle `hfile` into `buf`.
+    pub fn read_handle(hfile: sys::HFILE, buf: &mut [u8]) -> Result<usize, u32> {
+        let mut got: sys::ULONG = 0;
+        let len = sys::ULONG::try_from(buf.len()).unwrap_or(sys::ULONG::MAX);
+        // SAFETY: `buf` is writable for `len` bytes; `got` is a valid place.
+        let rc = unsafe { sys::DosRead(hfile, buf.as_mut_ptr().cast(), len, &mut got) };
+        if rc == 0 { Ok(got as usize) } else { Err(rc) }
+    }
+
+    /// What handle `hfile` is (`DosQueryHType`): its type (`HANDTYPE_*` in
+    /// the low byte) and its device attribute.
+    pub fn handle_type(hfile: sys::HFILE) -> Result<(u32, u32), u32> {
+        let (mut kind, mut attr): (sys::ULONG, sys::ULONG) = (0, 0);
+        // SAFETY: both are valid places for the results.
+        let rc = unsafe { sys::DosQueryHType(hfile, &mut kind, &mut attr) };
+        if rc == 0 { Ok((kind, attr)) } else { Err(rc) }
+    }
+
+    /// The device attribute bit of the console's standard output.
+    const DEVATTR_STDOUT: u32 = 0x0002;
+
+    /// Whether the standard output is the screen (a character device that
+    /// is the console's output), not a file or a pipe.
+    pub fn stdout_is_screen() -> bool {
+        handle_type(STDOUT).is_ok_and(|(kind, attr)| kind & 0xFF == sys::HANDTYPE_DEVICE && attr & DEVATTR_STDOUT != 0)
+    }
+
+    /// The standard output, buffered as C's `stdout` is: written when
+    /// 4 KB are held, at [`Stdout::flush`], and when dropped. It takes
+    /// `write!` (`core::fmt::Write`).
+    pub struct Stdout {
+        buf: [u8; STDOUT_BUFFER],
+        len: usize,
+    }
+
+    const STDOUT_BUFFER: usize = 4096;
+
+    impl Default for Stdout {
+        fn default() -> Self { Self::new() }
+    }
+
+    impl Stdout {
+        pub const fn new() -> Self { Stdout { buf: [0; STDOUT_BUFFER], len: 0 } }
+
+        /// Hold `bytes`, writing what is held when the buffer fills.
+        pub fn write(&mut self, mut bytes: &[u8]) {
+            while !bytes.is_empty() {
+                let n = bytes.len().min(STDOUT_BUFFER - self.len);
+                self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+                self.len += n;
+                bytes = &bytes[n..];
+                if self.len == STDOUT_BUFFER { self.flush(); }
+            }
+        }
+
+        /// Write what is held.
+        pub fn flush(&mut self) {
+            let mut at = 0;
+            while at < self.len {
+                match write_handle(STDOUT, &self.buf[at..self.len]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => at += n,
+                }
+            }
+            self.len = 0;
+        }
+    }
+
+    impl core::fmt::Write for Stdout {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            self.write(s.as_bytes());
+            Ok(())
+        }
+    }
+
+    impl Drop for Stdout {
+        fn drop(&mut self) { self.flush(); }
+    }
+
+    /// A file open for reading, closed when dropped.
+    pub struct File(sys::HFILE);
+
+    impl File {
+        /// Open the existing file `name` (an OS/2 path, without its NUL)
+        /// for reading, others allowed to read and write it too.
+        pub fn open(name: &[u8]) -> Result<File, u32> {
+            let mut path = alloc::vec::Vec::new();
+            path.try_reserve_exact(name.len() + 1).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
+            path.extend_from_slice(name);
+            if path.contains(&0) { return Err(sys::ERROR_INVALID_NAME); }
+            path.push(0);
+            let (mut handle, mut action): (sys::HFILE, sys::ULONG) = (0, 0);
+            // SAFETY: `path` is NUL-terminated; the results' places are
+            // valid; no extended attributes are passed.
+            let rc = unsafe {
+                sys::DosOpen(path.as_ptr().cast(), &mut handle, &mut action, 0, sys::FILE_NORMAL,
+                             sys::OPEN_ACTION_FAIL_IF_NEW | sys::OPEN_ACTION_OPEN_IF_EXISTS,
+                             sys::OPEN_ACCESS_READONLY | sys::OPEN_SHARE_DENYNONE | sys::OPEN_FLAGS_NOINHERIT,
+                             core::ptr::null_mut())
+            };
+            if rc == 0 { Ok(File(handle)) } else { Err(rc) }
+        }
+
+        /// Read into `buf`: how much was read, 0 at the end.
+        pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, u32> {
+            read_handle(self.0, buf)
+        }
+    }
+
+    impl Drop for File {
+        fn drop(&mut self) {
+            // SAFETY: the handle is this file's own, closed once.
+            unsafe { sys::DosClose(self.0) };
+        }
     }
 
     /// Internal helper: write `buf` to any open file handle.
@@ -105,6 +236,31 @@ pub mod process {
         unsafe { sys::DosExit(sys::EXIT_PROCESS, code) };
         loop {}
     }
+
+    /// The program's command line as typed (the PIB's `pib_pchcmd`): its
+    /// name, and the tail after it, quotes still there.
+    pub fn command_line() -> (&'static [u8], &'static [u8]) {
+        let mut tib: sys::PTIB = core::ptr::null_mut();
+        let mut pib: sys::PPIB = core::ptr::null_mut();
+        // SAFETY: both are valid places for the blocks' addresses.
+        if unsafe { sys::DosGetInfoBlocks(&mut tib, &mut pib) } != 0 || pib.is_null() { return (b"", b""); }
+        // SAFETY: the PIB is the process's own, valid for its life.
+        let cmd = unsafe { (*pib).pib_pchcmd };
+        if cmd.is_null() { return (b"", b""); }
+        // SAFETY: the command line is two NUL-terminated strings, the
+        // program's name and its arguments, kept for the process's life.
+        unsafe {
+            let name = core::ffi::CStr::from_ptr(cmd.cast());
+            let tail = core::ffi::CStr::from_ptr(cmd.cast::<core::ffi::c_char>().add(name.to_bytes().len() + 1));
+            (name.to_bytes(), tail.to_bytes())
+        }
+    }
+
+    /// The program's arguments, split as the SDK's C runtime splits them
+    /// ([`crate::text::split_args`]; the name not among them).
+    pub fn args() -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
+        crate::text::split_args(command_line().1)
+    }
 }
 
 // ── Thread ───────────────────────────────────────────────────────────────────
@@ -179,6 +335,17 @@ pub mod vio {
         let mut row: sys::USHORT = 0;
         let mut col: sys::USHORT = 0;
         let rc = unsafe { sys::VioGetCurPos(&mut row, &mut col, 0) };
+        if rc == 0 { Ok((row, col)) } else { Err(u32::from(rc)) }
+    }
+
+    /// The screen's rows and columns (`VioGetMode`).
+    pub fn mode() -> Result<(u16, u16), u32> {
+        // SAFETY: VIOMODEINFO is plain data, valid all zero.
+        let mut info: sys::VIOMODEINFO = unsafe { core::mem::zeroed() };
+        info.cb = core::mem::size_of::<sys::VIOMODEINFO>() as u16;
+        // SAFETY: `info` is a valid VIOMODEINFO of `cb` bytes.
+        let rc = unsafe { sys::VioGetMode(&mut info, 0) };
+        let (row, col) = (info.row, info.col);
         if rc == 0 { Ok((row, col)) } else { Err(u32::from(rc)) }
     }
 
