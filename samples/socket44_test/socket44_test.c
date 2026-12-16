@@ -13,7 +13,8 @@
  * same code as SO32DLL. select takes the headers' count-and-array fd_set,
  * and FD_ISSET calls __TCPFDIsSet. TCP/IP 4.21's own calls (ADR-0182 step
  * 3): socketpair, accept_and_recv, send_file (a header, a file opened with
- * DosOpen, a trailer), os2_ioctl's SIOSTATAT, sock_strerror, herror /
+ * DosOpen, a trailer), os2_ioctl's SIOSTATAT, SIOSTATIF / SIOSTATIF42,
+ * SIOSTATRT and SIOSTATARP (SIOSTATSO refused), inet_net_* of AF_INET6, sock_strerror, herror /
  * hstrerror, gethostbyname2 and BIND 4.9's inet_net_* / inet_neta /
  * inet_nsap_* routines.
  *
@@ -31,6 +32,8 @@
 #include <netinet/in.h>
 #include <sys/time.h>
 #include <net/if.h>
+#include <net/route.h>
+#include <netinet/if_ether.h>
 #include <sys/sockio.h>
 #include <sys/ioctl.h>
 #include <arpa/inet.h>
@@ -59,13 +62,16 @@ static int recv_all( int s, char *buf, int len )
 }
 
 /* TCP/IP 4.21's own calls, on the listening socket s at address name. */
+static void tables_checks( int s );
+
 static void step_three( int s, struct sockaddr_in *name )
 {
     int sv[2], c, rc, i, found = 0;
     long acc = -1, clen, llen;
     struct sockaddr_in cli, loc;
     char buf[64], text[32];
-    unsigned char net[4], nsap[8];
+    unsigned char net[4], nsap[8], net6[16];
+    char text6[48];
     struct sf_parms sfp;
     struct hostent *h;
     HFILE hf;
@@ -128,6 +134,7 @@ static void step_three( int s, struct sockaddr_in *name )
         if( a == LOOPBACK ) found = 1;
     }
     check( "os2_ioctl(SIOSTATAT) lists the loopback's address", found );
+    tables_checks( s );
 
     check( "sock_strerror", strcmp( sock_strerror( SOCECONNREFUSED ), "Connection refused" ) == 0 );
     check( "hstrerror", strcmp( hstrerror( HOST_NOT_FOUND ), "Unknown host" ) == 0 );
@@ -140,9 +147,47 @@ static void step_three( int s, struct sockaddr_in *name )
     check( "inet_net_pton and inet_net_ntop", inet_net_pton( AF_INET, "10.1.2/23", net, sizeof( net ) ) == 23
            && net[0] == 10 && net[2] == 2 && inet_net_ntop( AF_INET, net, 23, text, sizeof( text ) ) == text
            && strcmp( text, "10.1.2/23" ) == 0 );
+    check( "inet_net_pton and inet_net_ntop of AF_INET6", inet_net_pton( AF_INET6, "2001:db8::/32", net6, sizeof( net6 ) ) == 32
+           && net6[1] == 0x01 && net6[3] == 0xb8 && inet_net_ntop( AF_INET6, net6, 32, text6, sizeof( text6 ) ) == text6
+           && strcmp( text6, "2001:db8::/32" ) == 0 );
     check( "inet_neta", inet_neta( 0x0A01UL, text, sizeof( text ) ) == text && strcmp( text, "10.1" ) == 0 );
     check( "inet_nsap_addr and inet_nsap_ntoa", inet_nsap_addr( "0x47.0005.80ff", nsap, sizeof( nsap ) ) == 5
            && strcmp( inet_nsap_ntoa( 5, nsap, NULL ), "0x47.0005.80FF" ) == 0 );
+}
+
+/* os2_ioctl's other tables (round eight C6), in Open Watcom's packed
+ * layouts: the interfaces' statistics, the routing table, the ARP table. */
+static struct ifmib mib;
+static struct rtentries routes;
+static struct oarptab arp[4];
+
+static void tables_checks( int s )
+{
+    int i, found = 0, good = 1;
+    check( "the tables' records have Open Watcom's sizes", sizeof( struct iftable ) == 111
+           && sizeof( struct ortentry ) == 64 && sizeof( struct oarptab ) == 40 );
+    memset( &mib, 0xEE, sizeof( mib ) );
+    if( os2_ioctl( s, SIOSTATIF42, (caddr_t)&mib, sizeof( mib ) ) == 0 ) {
+        for( i = 0; i < mib.ifNumber && i < IFMIB_ENTRIES; i++ ) {
+            if( strcmp( mib.iftable[i].iftDescr, "lo" ) == 0 && mib.iftable[i].iftType == 24 ) found = 1;
+        }
+    }
+    check( "os2_ioctl(SIOSTATIF42) lists the loopback's statistics", found );
+    memset( &mib, 0xEE, sizeof( mib ) );
+    check( "os2_ioctl(SIOSTATIF) fills only the room given", os2_ioctl( s, SIOSTATIF, (caddr_t)&mib, 2 + 111 ) == 0
+           && mib.ifNumber <= 1 && ((unsigned char *)&mib)[2 + 111] == 0xEE );
+    memset( &routes, 0, sizeof( routes ) );
+    if( os2_ioctl( s, SIOSTATRT, (caddr_t)&routes, sizeof( routes ) ) != 0 ) good = 0;
+    for( i = 0; good && i < routes.hostcount + routes.netcount; i++ ) {
+        if( i >= RTENTRY_COUNT || routes.rttable[i].rt_dst.sa_family != AF_INET
+            || routes.rttable[i].rt_gateway.sa_len != 16 ) good = 0;
+    }
+    check( "os2_ioctl(SIOSTATRT) gives IPv4 routes in BSD 4.4's layout", good );
+    check( "os2_ioctl(SIOSTATARP) takes room for one entry", os2_ioctl( s, SIOSTATARP, (caddr_t)arp, 40 ) == 0 );
+    check( "os2_ioctl(SIOSTATARP) without room for an entry is SOCEINVAL",
+           os2_ioctl( s, SIOSTATARP, (caddr_t)arp, 39 ) == -1 && sock_errno() == SOCEINVAL );
+    check( "os2_ioctl(SIOSTATSO) is not served", os2_ioctl( s, SIOSTATSO, (caddr_t)arp, sizeof( arp ) ) == -1
+           && sock_errno() == SOCEINVAL );
 }
 
 int main( void )

@@ -189,6 +189,36 @@ pub fn net_pton(src: &[u8], size: usize) -> Result<(Vec<u8>, u32), NetError> {
 /// `inet_net_ntop` for IPv4: the network of `bits` bits in `src` as
 /// text, the whole octets dotted, then the partial one masked, then
 /// `/bits` ("0/0" for none); `TooLong` past `size` bytes with its NUL.
+/// BIND's IPv6 form of `inet_net_pton` (OpenBSD's libc, ISC licence:
+/// `inet_net_pton_ipv6`): an IPv6 address, then `/bits` (0–128, 128
+/// without it); the octets the width covers, at most `size` of them, and
+/// the width.
+pub fn net_pton6(src: &[u8], size: usize) -> Result<(Vec<u8>, u32), NetError> {
+    let text = std::str::from_utf8(src).map_err(|_| NetError::NotANumber)?;
+    let (addr, bits) = match text.split_once('/') {
+        Some((a, b)) => {
+            if b.is_empty() || b.len() > 3 || !b.bytes().all(|c| c.is_ascii_digit()) { return Err(NetError::BadWidth); }
+            (a, b.parse::<u32>().map_err(|_| NetError::BadWidth)?)
+        }
+        None => (text, 128),
+    };
+    if bits > 128 { return Err(NetError::BadWidth); }
+    let addr: std::net::Ipv6Addr = addr.parse().map_err(|_| NetError::NotANumber)?;
+    let bytes = bits.div_ceil(8) as usize;
+    if bytes > size { return Err(NetError::TooLong); }
+    Ok((addr.octets()[..bytes].to_vec(), bits))
+}
+
+/// BIND's IPv6 form of `inet_net_ntop` (OpenBSD's libc,
+/// `inet_net_ntop_ipv6`): the address as `inet_ntop` writes it, then
+/// `/bits`; `TooLong` when it and its NUL pass `size`.
+pub fn net_ntop6(src: &[u8; 16], bits: u32, size: usize) -> Result<String, NetError> {
+    if bits > 128 { return Err(NetError::BadWidth); }
+    let text = format!("{}/{bits}", std::net::Ipv6Addr::from(*src));
+    if text.len() + 1 > size { return Err(NetError::TooLong); }
+    Ok(text)
+}
+
 pub fn net_ntop(src: &[u8; 4], bits: u32, size: usize) -> Result<String, NetError> {
     if bits > 32 { return Err(NetError::BadWidth); }
     let whole = (bits / 8) as usize;

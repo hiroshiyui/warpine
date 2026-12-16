@@ -167,6 +167,7 @@ pub mod tcpip_util;
 pub mod sockaddr;
 pub mod netdb_records;
 pub mod netif;
+pub mod netstat;
 pub mod tcpip_addrinfo;
 pub mod tcpip64;
 pub mod tcpip32;

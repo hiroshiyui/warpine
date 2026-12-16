@@ -1999,7 +1999,7 @@ fn tcpip_database_files_in_etc() {
 /// its addresses back in that layout; `AF_INET6` is 24 (ADR-0181). It links
 /// with Open Watcom's `tcpip32.lib`, so every call goes through TCPIP32
 /// (ADR-0182), `select` and `FD_ISSET` on the headers' `fd_set` too, and
-/// TCPIP32's own calls of its step 3.
+/// TCPIP32's own calls of its step 3, and `os2_ioctl`'s tables.
 #[test]
 fn bsd44_sockaddrs_from_open_watcoms_headers() {
     if !kvm_available() || !sample_exists("samples/socket44_test/socket44_test.exe") { return; }
@@ -2016,7 +2016,13 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
                  "ok send_file sends the header, the file's part and the trailer", "ok send_file past the file's end is SOCEINVAL",
                  "ok send_file to the file's end with MSG_CLOSE closes the socket", "ok os2_ioctl(SIOSTATAT) lists the loopback's address",
                  "ok sock_strerror", "ok hstrerror", "ok gethostbyname2(AF_INET)", "ok gethostbyname2 of another family is NULL",
-                 "ok inet_net_pton and inet_net_ntop", "ok inet_neta", "ok inet_nsap_addr and inet_nsap_ntoa"] {
+                 "ok inet_net_pton and inet_net_ntop", "ok inet_neta", "ok inet_nsap_addr and inet_nsap_ntoa",
+                 // The kernel's tables and IPv6 networks (round eight C6).
+                 "ok the tables' records have Open Watcom's sizes", "ok os2_ioctl(SIOSTATIF42) lists the loopback's statistics",
+                 "ok os2_ioctl(SIOSTATIF) fills only the room given", "ok os2_ioctl(SIOSTATRT) gives IPv4 routes in BSD 4.4's layout",
+                 "ok os2_ioctl(SIOSTATARP) takes room for one entry",
+                 "ok os2_ioctl(SIOSTATARP) without room for an entry is SOCEINVAL", "ok os2_ioctl(SIOSTATSO) is not served",
+                 "ok inet_net_pton and inet_net_ntop of AF_INET6"] {
         assert!(out.contains(line), "missing {line:?}:\n{out}");
     }
     assert!(out.contains(" passed, 0 failed"), "{out}");

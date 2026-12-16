@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -62,6 +62,12 @@ done < <(find ../samples -type f -iname '*.wap' -size -2048k -print0 2>/dev/null
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/wap_manifest/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples -type f -name 'WAP.TOML' -print0)
+# net_tables: the host's own tables, each after its kind and a room of
+# 4096 bytes.
+for kind in 0:dev 1:arp 2:route; do
+    { printf "\\x0${kind%%:*}\\x00\\x10"; head -c 65536 "/proc/net/${kind#*:}" 2>/dev/null || true; } \
+        > "corpus/net_tables/${kind#*:}"
+done
 # svc_file: the samples' service files.
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/svc_file/$(sha256sum -- "$f" | cut -c1-16)"

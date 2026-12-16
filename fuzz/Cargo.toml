@@ -222,6 +222,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "net_tables"
+path = "fuzz_targets/net_tables.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "svc_file"
 path = "fuzz_targets/svc_file.rs"
 test = false

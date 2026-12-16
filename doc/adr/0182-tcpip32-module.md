@@ -81,3 +81,15 @@ Round seven K6 adds TCPIP32's own calls of step 3, thirteen entries, from IBM's 
 7. **`gethostbyname2` (245)** is `gethostbyname` for `AF_INET` and a hostent of 16-byte addresses for `AF_INET6` (24, `netdb_records::hostent_image6`).
 
 Consequences: TCPIP32 serves 16 entries of its own; `samples/socket44_test` checks each call; the choices without a public answer are in `doc/unverified.md`.
+
+## Addendum (2026-12-16): the kernel's tables and IPv6 networks
+
+Round eight C6 serves the rest of `os2_ioctl`'s documented commands that a public source lays out, and the IPv6 forms of BIND's `inet_net_*`:
+
+1. **The tables come from the host's `/proc/net`** (`dev`, `arp`, `route`) and `/sys/class/net`, read by `loader/netstat.rs`, pure readers and image builders with no other Warpine code, fuzzed as `net_tables`. Point 4's "records Warpine does not keep" holds no longer: the host keeps them, and every process may read `/proc` and `/sys` (ADR-0111's system reads). A package without network sees its own empty network namespace's tables.
+2. **Layouts from Open Watcom's OS/2 headers**, all packed: `SIOSTATIF` (48) and `SIOSTATIF42` (51) an `ifmib` (`net/if.h`: a count and up to 42 `iftable`s of 111 bytes), `SIOSTATARP` (50) `oarptab`s of 40 bytes (`netinet/if_ether.h`), `SIOSTATRT` (45) a `rtentries` (`net/route.h`: host and network counts and up to 512 `ortentry`s of 64 bytes, BSD 4.4 `sockaddr_in`s). Each gives as many entries as `lendata` holds, and room for no count (no entry for ARP) is `SOCEINVAL`, as for `SIOSTATAT`.
+3. **`SIOSTATSO` (44) is not served**: `sostats` is a count and 13 shorts a socket, and no public source says what the 13 are.
+4. **IPv6 networks**: `inet_net_pton(AF_INET6)` takes an IPv6 address and `/bits` (0–128, 128 without it) and writes the octets the width covers; `inet_net_ntop(AF_INET6)` writes the address as `inet_ntop` does, then `/bits`, reading only the width's octets. This is BIND 8's form as OpenBSD's libc keeps it (ISC licence, compatible, ADR-0175), not BIND 4.9's, which had none.
+
+Consequences: the choices no source settles (an interface's type, status and speed; the ARP table's end; host routes first) are in `doc/unverified.md`; `SIOSTATSO` stays in `doc/TODOs.md`.
+

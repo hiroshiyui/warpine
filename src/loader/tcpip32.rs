@@ -207,6 +207,14 @@ const SEND_FILE_INTERRUPTED: u32 = 1;
 /// by its group and number, as `ioctl`'s commands are.
 const SIOSTAT_GROUP: u32 = b'n' as u32;
 const SIOSTATAT_NUMBER: u32 = 49;
+/// The other tables it gives (round eight C6): `SIOSTATRT` 45,
+/// `SIOSTATIF` 48, `SIOSTATARP` 50, `SIOSTATIF42` 51. `SIOSTATSO` (44,
+/// `sostats`: 13 shorts a socket) is not served: no public source says
+/// what the 13 hold.
+const SIOSTATRT_NUMBER: u32 = 45;
+const SIOSTATIF_NUMBER: u32 = 48;
+const SIOSTATARP_NUMBER: u32 = 50;
+const SIOSTATIF42_NUMBER: u32 = 51;
 /// `struct statatreq` (net/if.h, packed): `addr`, `interface` (a short),
 /// `mask`, `broadcast`; the buffer starts with a 2-byte count.
 const STATATREQ_LEN: usize = 14;
@@ -480,9 +488,20 @@ impl Loader {
     }
 
     /// inet_net_ntop (TCPIP32 248): the `bits`-bit network at `src` as
-    /// text into `dst`; `AF_INET` only (BIND 4.9's), else NULL with
-    /// `SOCEAFNOSUPPORT`.
+    /// text into `dst`; `AF_INET` (BIND 4.9's) or `AF_INET6` (BIND's later
+    /// form: the address and `/bits`), else NULL with `SOCEAFNOSUPPORT`.
     pub fn tcpip32_inet_net_ntop(&self, af: u32, src: u32, bits: u32, dst: u32, size: u32) -> u32 {
+        if af == AF_INET6 {
+            // The octets the width covers, the rest zeros (round eight C6).
+            let wanted = bits.min(128).div_ceil(8) as usize;
+            let Some(bytes) = self.guest_read_buffer(src, wanted) else { self.tcpip32_fail(SOCE_FAULT); return 0 };
+            let mut sixteen = [0u8; 16];
+            sixteen[..wanted].copy_from_slice(&bytes[..wanted]);
+            return match inet_names::net_ntop6(&sixteen, bits, size as usize) {
+                Ok(text) => self.tcpip32_put_text(dst, &text),
+                Err(e) => { self.tcpip32_fail(net_error_code(e)); 0 }
+            };
+        }
         if af != AF_INET { self.tcpip32_fail(SOCE_AFNOSUPPORT); return 0; }
         // Only the octets `bits` covers are read, as BIND does (code
         // review 2026-12-16: a 1-octet network at the end of memory).
@@ -498,11 +517,16 @@ impl Loader {
 
     /// inet_net_pton (TCPIP32 249): the network number text at `src` into
     /// `dst` (at most `size` octets); its width in bits, or -1 (`ENOENT`
-    /// as 2, `SOCEMSGSIZE`, `SOCEAFNOSUPPORT`).
+    /// as 2, `SOCEMSGSIZE`, `SOCEAFNOSUPPORT`). `AF_INET6` takes an IPv6
+    /// address and `/bits` (round eight C6).
     pub fn tcpip32_inet_net_pton(&self, af: u32, src: u32, dst: u32, size: u32) -> u32 {
-        if af != AF_INET { return self.tcpip32_fail(SOCE_AFNOSUPPORT); }
+        let parse = match af {
+            AF_INET => |t: &[u8], n: u32| inet_names::net_pton(t, n.min(4) as usize),
+            AF_INET6 => |t: &[u8], n: u32| inet_names::net_pton6(t, n.min(16) as usize),
+            _ => return self.tcpip32_fail(SOCE_AFNOSUPPORT),
+        };
         let text = self.read_guest_string(src);
-        match inet_names::net_pton(text.as_bytes(), size.min(4) as usize) {
+        match parse(text.as_bytes(), size) {
             Ok((octets, bits)) => {
                 if self.guest_write_bytes(dst, &octets).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
                 bits
@@ -730,26 +754,46 @@ impl Loader {
         Ok(sent)
     }
 
-    /// os2_ioctl (TCPIP32 200): `SIOSTATAT`, every IPv4 address of the
-    /// host's interfaces (`statatreq`: address, interface index, netmask,
-    /// broadcast) after their count, as many as `lendata` bytes hold;
-    /// another command or a length with no room for the count is
-    /// `SOCEINVAL`, a socket that is none `SOCENOTSOCK`, a buffer the
-    /// program cannot write `SOCEFAULT`.
+    /// os2_ioctl (TCPIP32 200): the kernel's tables, as many entries as
+    /// `lendata` bytes hold. `SIOSTATAT`: every IPv4 address of the host's
+    /// interfaces (`statatreq`: address, interface index, netmask,
+    /// broadcast) after their count; `SIOSTATIF` / `SIOSTATIF42`: an
+    /// `ifmib` of the interfaces' statistics; `SIOSTATARP`: `oarptab`s,
+    /// zeros after the last; `SIOSTATRT`: a `rtentries` (`netstat.rs`,
+    /// round eight C6). Another command or a length with no room for the
+    /// count (or an ARP entry) is `SOCEINVAL`, a socket that is none
+    /// `SOCENOTSOCK`, a buffer the program cannot write `SOCEFAULT`.
     pub fn tcpip32_os2_ioctl(&self, s: u32, cmd: u32, data: u32, lendata: u32) -> u32 {
+        use super::netstat;
         debug!("os2_ioctl(s={s}, cmd=0x{cmd:X}, len={lendata})");
         if self.shared.socket_mgr.lock_or_recover().lookup(s).is_none() { return self.tcpip32_fail(SOCE_NOTSOCK); }
-        if ((cmd >> 8) & 0xFF, cmd & 0xFF) != (SIOSTAT_GROUP, SIOSTATAT_NUMBER) { return self.tcpip32_fail(SOCE_INVAL); }
-        let room = (lendata as usize).min(super::netif::MAX_INTERFACES * STATATREQ_LEN + STATAT_COUNT_LEN);
+        if (cmd >> 8) & 0xFF != SIOSTAT_GROUP { return self.tcpip32_fail(SOCE_INVAL); }
+        // Each command's largest image bounds what is checked and built.
+        let largest = match cmd & 0xFF {
+            SIOSTATAT_NUMBER => super::netif::MAX_INTERFACES * STATATREQ_LEN + STATAT_COUNT_LEN,
+            SIOSTATIF_NUMBER | SIOSTATIF42_NUMBER => netstat::IFMIB_HEADER_LEN + netstat::IFMIB_ENTRIES * netstat::IFTABLE_LEN,
+            SIOSTATARP_NUMBER => netstat::MAX_ARP_ENTRIES * netstat::OARPTAB_LEN,
+            SIOSTATRT_NUMBER => netstat::RTENTRIES_HEADER_LEN + netstat::RTENTRY_COUNT * netstat::ORTENTRY_LEN,
+            _ => return self.tcpip32_fail(SOCE_INVAL),
+        };
+        let room = (lendata as usize).min(largest);
         if !self.guest_output_ok(data, room) { return self.tcpip32_fail(SOCE_FAULT); }
         let indexes = super::netif::host_interface_indexes();
-        let ifaces: Vec<_> = super::netif::host_interfaces().into_iter().map(|i| {
-            let index = indexes.iter().find(|(n, _)| *n == i.name).map_or(0, |&(_, x)| u16::try_from(x).unwrap_or(0));
-            (i, index)
-        }).collect();
+        let img = match cmd & 0xFF {
+            SIOSTATAT_NUMBER => {
+                let ifaces: Vec<_> = super::netif::host_interfaces().into_iter().map(|i| {
+                    let index = indexes.iter().find(|(n, _)| *n == i.name).map_or(0, |&(_, x)| u16::try_from(x).unwrap_or(0));
+                    (i, index)
+                }).collect();
+                statat_image(&ifaces, room)
+            }
+            SIOSTATIF_NUMBER | SIOSTATIF42_NUMBER => netstat::ifmib_image(&netstat::host_if_stats(), room),
+            SIOSTATARP_NUMBER => netstat::arp_image(&netstat::host_arp(), &indexes, room),
+            _ => netstat::rtentries_image(&netstat::host_routes(), room),
+        };
         // Room for no count is a bad length, not a bad address (code review
         // 2026-12-16).
-        let Some(img) = statat_image(&ifaces, room) else { return self.tcpip32_fail(SOCE_INVAL) };
+        let Some(img) = img else { return self.tcpip32_fail(SOCE_INVAL) };
         if self.guest_write_bytes(data, &img).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         0
@@ -970,6 +1014,78 @@ mod tests {
         let l = Loader::new_mock();
         assert_eq!(l.tcpip32_os2_ioctl(99, 0x4000_6E31, 0x9000, 64), SOCK_ERROR);
         assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_NOTSOCK as u32);
+    }
+
+    /// os2_ioctl's tables (round eight C6): the routing table's counts
+    /// agree with its entries and the host's file, a short buffer gets
+    /// fewer entries, room for no count is SOCEINVAL, SIOSTATSO is not
+    /// served, and nothing is written past `lendata`.
+    #[test]
+    fn os2_ioctl_gives_the_kernels_tables() {
+        use super::super::netstat::*;
+        let l = Loader::new_mock();
+        let s = l.so_socket(2, 2, 0);
+        let cmd = |n: u32| 0x4000_6E00 | n;
+        let buf = 0x10000u32;
+        let routes = host_routes();
+        l.guest_write_bytes(buf, &vec![0xEE; 40000]).unwrap();
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(45), buf, 40000), 0, "SIOSTATRT");
+        let (hosts, nets) = (l.guest_read::<u16>(buf).unwrap(), l.guest_read::<u16>(buf + 2).unwrap());
+        assert_eq!(usize::from(hosts + nets), routes.len().min(RTENTRY_COUNT));
+        let end = buf + (RTENTRIES_HEADER_LEN + routes.len() * ORTENTRY_LEN) as u32;
+        assert_eq!(l.guest_read::<u8>(end), Some(0xEE), "nothing past the entries");
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(45), buf, 4), 0, "room for the counts alone");
+        assert_eq!(l.guest_read::<u32>(buf), Some(0));
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(45), buf, 3), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_INVAL as u32);
+
+        l.guest_write_bytes(buf, &vec![0xEE; 8000]).unwrap();
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(48), buf, (IFMIB_HEADER_LEN + IFTABLE_LEN) as u32), 0, "SIOSTATIF, one entry's room");
+        assert!(l.guest_read::<u16>(buf).unwrap() <= 1);
+        assert_eq!(l.guest_read::<u8>(buf + (IFMIB_HEADER_LEN + IFTABLE_LEN) as u32), Some(0xEE));
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(51), buf, 8000), 0, "SIOSTATIF42");
+        let count = usize::from(l.guest_read::<u16>(buf).unwrap());
+        assert_eq!(count, host_if_stats().len().min(IFMIB_ENTRIES));
+        let names: Vec<String> = (0..count).map(|i| {
+            let at = buf + (IFMIB_HEADER_LEN + i * IFTABLE_LEN + 2) as u32;
+            l.read_guest_string(at)
+        }).collect();
+        assert!(names.iter().any(|n| n == "lo"), "the loopback is listed: {names:?}");
+
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(50), buf, OARPTAB_LEN as u32), 0, "SIOSTATARP, one entry");
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(50), buf, OARPTAB_LEN as u32 - 1), SOCK_ERROR, "room for no entry");
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(44), buf, 4096), SOCK_ERROR, "SIOSTATSO");
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_INVAL as u32);
+        assert_eq!(l.tcpip32_os2_ioctl(s, cmd(45), 0xFFFF_FF00, 4096), SOCK_ERROR, "a buffer past memory");
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_FAULT as u32);
+    }
+
+    /// BIND's IPv6 inet_net_pton / inet_net_ntop (round eight C6, after
+    /// OpenBSD's libc): the octets the width covers, `/128` without one.
+    #[test]
+    fn inet_net_takes_ipv6_networks() {
+        let l = Loader::new_mock();
+        let (src, dst) = (0x9000u32, 0x9100u32);
+        l.guest_write_bytes(dst, &[0xEE; 32]).unwrap();
+        l.guest_write_bytes(src, b"2001:db8::/32\0").unwrap();
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, src, dst, 16), 32);
+        assert_eq!(l.guest_read_bytes(dst, 5), Some(vec![0x20, 0x01, 0x0d, 0xb8, 0xEE]), "four octets written");
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, src, dst, 3), SOCK_ERROR, "no room");
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_MSGSIZE as u32);
+        l.guest_write_bytes(src, b"::1\0").unwrap();
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, src, dst, 16), 128);
+        for bad in [&b"::1/129\0"[..], b"::1/\0", b"::1/+5\0"] {
+            l.guest_write_bytes(src, bad).unwrap();
+            assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, src, dst, 16), SOCK_ERROR, "{bad:?}");
+        }
+        l.guest_write_bytes(src, b"10.0.0.0/8\0").unwrap();
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, src, dst, 16), SOCK_ERROR, "not an IPv6 address");
+        l.guest_write_bytes(src, &[0x20, 0x01, 0x0d, 0xb8, 0xFF, 0xFF]).unwrap();
+        let text = 0x9200u32;
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET6, src, 32, text, 64), text);
+        assert_eq!(l.read_guest_string(text), "2001:db8::/32", "only the width's octets read");
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET6, src, 32, text, 13), 0, "no room for the NUL");
+        assert_eq!(l.tcpip32_inet_net_ntop(AF_INET6, src, 129, text, 64), 0);
     }
 
     #[test]
