@@ -123,6 +123,7 @@
 #define ID_VIEW_NORMAL    1003
 #define ID_VIEW_SMALL     1004
 #define ID_INC_NAMES      1100
+#define ID_INC_CRITERIA   1101
 #define ID_BG_NONE        1200
 #define ID_BG_NORMAL      1201
 #define ID_BG_TILED       1202
@@ -1048,6 +1049,11 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         entry( page, &y, cx, "Include the objects named (patterns, separated by commas):", ID_INC_NAMES, CCHMAXPATH - 1 );
         wrp_wps_folder_include( obj, p->text[0], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_INC_NAMES, p->text[0] );
+        /* Round eight S2: criteria over the details fields. */
+        entry( page, &y, cx, "And only those whose details meet (e.g. Size > 1000 and Last write date >= 2026-01-01):",
+               ID_INC_CRITERIA, CCHMAXPATH - 1 );
+        wrp_wps_folder_criteria( obj, p->text[1], PAGE_TEXT_MAX );
+        WinSetDlgItemText( page, ID_INC_CRITERIA, p->text[1] );
         break;
     case WRP_PAGE_BACKGROUND: {
         PSZ   image = NULL;
@@ -1215,6 +1221,8 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         /* Default: every object. */
         wrp_wps_set_folder_include( obj, undo ? p->text[0] : "" );
         WinSetDlgItemText( page, ID_INC_NAMES, undo ? p->text[0] : (PSZ)"" );
+        wrp_wps_set_folder_criteria( obj, undo ? p->text[1] : "" );
+        WinSetDlgItemText( page, ID_INC_CRITERIA, undo ? p->text[1] : (PSZ)"" );
         break;
     case WRP_PAGE_BACKGROUND:
         /* Default: the system's colour, no image. */
@@ -1310,12 +1318,19 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         break;
     }
     case WRP_PAGE_INCLUDE:
-        if( id != ID_INC_NAMES || code != EN_CHANGE ) return;
-        WinQueryDlgItemText( page, ID_INC_NAMES, sizeof( text ), text );
+        if( ( id != ID_INC_NAMES && id != ID_INC_CRITERIA ) || code != EN_CHANGE ) return;
+        WinQueryDlgItemText( page, id, sizeof( text ), text );
         {
             char now[CCHMAXPATH];
-            wrp_wps_folder_include( obj, now, sizeof( now ) );
-            if( strcmp( now, text ) != 0 ) wrp_wps_set_folder_include( obj, text );
+            if( id == ID_INC_NAMES ) {
+                wrp_wps_folder_include( obj, now, sizeof( now ) );
+                if( strcmp( now, text ) != 0 ) wrp_wps_set_folder_include( obj, text );
+            } else {
+                /* Taken once it reads as criteria (half-typed text is
+                 * left until then). */
+                wrp_wps_folder_criteria( obj, now, sizeof( now ) );
+                if( strcmp( now, text ) != 0 ) wrp_wps_set_folder_criteria( obj, text );
+            }
         }
         break;
     case WRP_PAGE_BACKGROUND:

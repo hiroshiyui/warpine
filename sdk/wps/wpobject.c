@@ -77,7 +77,7 @@ typedef struct WrpWpMem {
 #define SETTINGS_PAGE_CY    150
 
 static void refresh_records( WPObject *somSelf, ULONG what );
-static void fill_details( WPObject *obj, PMINIRECORDCORE rec );
+static void fill_details( WPObject *obj, PMINIRECORDCORE rec, HWND cnr );
 
 /* A change worth saving: once the object is initialized (not while it is
  * set up or restored). */
@@ -2415,7 +2415,7 @@ static void refresh_records( WPObject *somSelf, ULONG what )
         PRECORDITEM r = (PRECORDITEM)( u + 1 );
         r->pRecord->pszIcon = _wpQueryTitle( somSelf );
         r->pRecord->hptrIcon = _wpQueryIcon( somSelf );
-        fill_details( somSelf, r->pRecord );
+        fill_details( somSelf, r->pRecord, r->hwndCnr );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, what ) );
     }
 }
@@ -2438,7 +2438,7 @@ SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpCnrInsertObject( WPObject *somSelf, HW
     rec->hptrIcon = _wpQueryIcon( somSelf );
     if( pptlIcon ) rec->ptlIcon = *pptlIcon;
     OBJECT_FROM_PREC( rec ) = somSelf;
-    fill_details( somSelf, rec );
+    fill_details( somSelf, rec, hwndCnr );
     if( !pRecInsert ) {
         memset( &ri, 0, sizeof( ri ) );
         ri.cb = sizeof( ri );
@@ -2581,15 +2581,23 @@ SOM_Scope BOOL SOMLINK wpobj_wpQueryDetailsData( WPObject *somSelf, PVOID *ppDet
 }
 
 /* The object's details data in record `rec` (after the object), when its
- * class's data fits. */
-static void fill_details( WPObject *obj, PMINIRECORDCORE rec )
+ * class's data fits. In a folder's details view of a class the object is
+ * not of (wpSetFldrDetailsClass) only WPObject's part is kept: the rest
+ * is another class's, which the view's columns would misread. */
+static void fill_details( WPObject *obj, PMINIRECORDCORE rec, HWND cnr )
 {
-    PBYTE base = (PBYTE)rec + WRP_WPS_DETAILS_OFFSET;
-    ULONG size = 0, cb = 0;
-    PVOID at = base;
+    PBYTE     base = (PBYTE)rec + WRP_WPS_DETAILS_OFFSET;
+    ULONG     size = 0, cb = 0, own = 0;
+    PVOID     at = base;
+    SOMClass *shown = wrp_wps_details_class_of( cnr );
     _wpclsQueryDetailsInfo( (M_WPObject *)_somGetClass( obj ), NULL, &size );
     memset( base, 0, WRP_WPS_DETAILS_MAX );
-    if( size <= WRP_WPS_DETAILS_MAX ) _wpQueryDetailsData( obj, &at, &cb );
+    if( size > WRP_WPS_DETAILS_MAX ) return;
+    _wpQueryDetailsData( obj, &at, &cb );
+    if( shown && !_somIsA( obj, shown ) ) {
+        _wpclsQueryDetailsInfo( _WPObject, NULL, &own );
+        if( own < WRP_WPS_DETAILS_MAX ) memset( base + own, 0, WRP_WPS_DETAILS_MAX - own );
+    }
 }
 
 SOM_Scope void SOMLINK wpobj_wpCnrRefreshDetails( WPObject *somSelf )
@@ -2597,7 +2605,7 @@ SOM_Scope void SOMLINK wpobj_wpCnrRefreshDetails( WPObject *somSelf )
     PUSEITEM u = NULL;
     while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
         PRECORDITEM r = (PRECORDITEM)( u + 1 );
-        fill_details( somSelf, r->pRecord );
+        fill_details( somSelf, r->pRecord, r->hwndCnr );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, CMA_TEXTCHANGED ) );
     }
 }

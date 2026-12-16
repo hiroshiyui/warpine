@@ -1629,10 +1629,17 @@ typedef struct _RECORDITEM {
  * field's place in the class's own details data. pfnSort, when set,
  * compares the field's values in a folder sorting by it (called as
  * LONG EXPENTRY fn(PVOID, PVOID): a string field's two strings, else
- * pointers to the two values; ADR-0144 addendum); the owner-draw and
- * comparison (Include criteria) procedures are kept, not called. */
+ * pointers to the two values; ADR-0144 addendum); the owner-draw
+ * procedure draws the field's details cells (called as BOOL EXPENTRY
+ * fn(HWND container, POWNERITEM, PVOID NULL), TRUE when it drew; the
+ * column gets CFA_OWNER), the comparison procedure compares the field's
+ * value with an Include criterion's (LONG EXPENTRY fn(PVOID, PVOID), as
+ * pfnSort's arguments, CMP_EQUAL / CMP_GREATER / CMP_LESS back). */
 typedef PFN PFNOWNDRW;
 typedef PFN PFNCOMPARE;
+#define CMP_EQUAL   0
+#define CMP_GREATER 1
+#define CMP_LESS    2
 typedef struct _CLASSFIELDINFO {
     ULONG                    cb;
     ULONG                    flData;

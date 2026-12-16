@@ -3241,6 +3241,129 @@ static ULONG sort_field( WPFolder *dir, const char *title, PULONG offset )
     return( i );
 }
 
+/* A folder's details class and Include criteria (round eight S2): the
+ * details view shows the class's columns, one drawn by the class
+ * (pfnOwnerDraw), objects of other classes without its data; the criteria
+ * name its fields, compared by a field's pfnCompare or by type, joined by
+ * "and" / "or". */
+extern int note_draws, note_compares;
+BOOL wrp_wps_set_folder_criteria( void *folder, const char *text );
+void wrp_wps_folder_criteria( void *folder, char *out, ULONG cb );
+
+/* Whether details view `frame` has a column titled `title`, and its flags. */
+static BOOL has_column( HWND frame, const char *title, PULONG fl )
+{
+    HWND       cnr = WinWindowFromID( WinWindowFromID( frame, FID_CLIENT ), 1 );
+    PFIELDINFO f;
+    for( f = (PFIELDINFO)WinSendMsg( cnr, CM_QUERYDETAILFIELDINFO, 0, MPFROMSHORT( CMA_FIRST ) );
+         f && f != (PFIELDINFO)-1; f = (PFIELDINFO)WinSendMsg( cnr, CM_QUERYDETAILFIELDINFO, MPFROMP( f ), MPFROMSHORT( CMA_NEXT ) ) ) {
+        if( f->pTitleData && strcmp( (const char *)f->pTitleData, title ) == 0 ) {
+            if( fl ) *fl = f->flData;
+            return( TRUE );
+        }
+    }
+    return( FALSE );
+}
+
+/* Where libwps puts a record's details data: after the record and the
+ * object's pointer (wpsint.h's WRP_WPS_DETAILS_OFFSET). */
+#define DETAILS_AT ( sizeof( MINIRECORDCORE ) + sizeof( PVOID ) )
+
+/* The PSZ at `offset` of the details data of `obj`'s record in view frame. */
+static PSZ record_text( HWND frame, WPObject *obj, ULONG offset )
+{
+    HWND            cnr = WinWindowFromID( WinWindowFromID( frame, FID_CLIENT ), 1 );
+    PMINIRECORDCORE r;
+    for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+        if( (WPObject *)OBJECT_FROM_PREC( r ) == obj ) return( *(PSZ *)( (PBYTE)r + DETAILS_AT + offset ) );
+    }
+    return( (PSZ)"(no record)" );
+}
+
+static void details_class_checks( HAB hab )
+{
+    char      full[CCHMAXPATH], order[128], kept[64];
+    WPFolder *dir;
+    WPObject *alpha, *beta, *drawn;
+    HWND      icons, details;
+    ULONG     fl = 0, text_at = 0, start, now;
+    QMSG      q;
+    int       draws, compares;
+    DosCreateDir( "WPSDCLS", NULL );
+    make_file( "WPSDCLS\\a.txt", "the longest of the two files" );
+    make_file( "WPSDCLS\\b.txt", "short" );
+    DosQueryPathInfo( "WPSDCLS", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "details class: a folder", FALSE ); return; }
+    alpha = (WPObject *)_wpclsNew( _Note, "Alpha", "TEXT=apple", dir, FALSE );
+    beta = (WPObject *)_wpclsNew( _Note, "Beta", "TEXT=pear", dir, FALSE );
+    drawn = (WPObject *)_wpclsNew( _Note, "Gamma", "TEXT=drawn by the class", dir, FALSE );
+    if( alpha ) _wpAddToContent( dir, alpha );
+    if( beta ) _wpAddToContent( dir, beta );
+    if( drawn ) _wpAddToContent( dir, drawn );
+    check( "wpQueryFldrDetailsClass: WPFileSystem at first", _wpQueryFldrDetailsClass( dir ) == _WPFileSystem );
+    check( "wpSetFldrDetailsClass: NULL and a class not below WPObject refused",
+           !_wpSetFldrDetailsClass( dir, NULL ) && !_wpSetFldrDetailsClass( dir, (M_WPObject *)_somGetClass( SOMClassMgrObject ) ) );
+    icons = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    details = _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 );
+    check( "details class: WPFileSystem's columns, no Text", details && has_column( details, "Size", NULL ) && !has_column( details, "Text", NULL ) );
+    check( "DETAILSCLASS=Note: Note's columns in the open details view, Text drawn by the class",
+           _wpSetup( dir, "DETAILSCLASS=Note" ) && _wpQueryFldrDetailsClass( dir ) == (M_WPObject *)_Note
+           && has_column( details, "Text", &fl ) && ( fl & CFA_OWNER ) && !has_column( details, "Size", NULL ) );
+    _wpSetFldrSortClass( dir, (M_WPObject *)_Note );
+    sort_field( dir, "Text", &text_at );
+    check( "details class: a note's record has its text, a file's none of Note's data",
+           alpha && strcmp( record_text( details, alpha, text_at ) ? record_text( details, alpha, text_at ) : "", "apple" ) == 0
+           && record_text( details, (WPObject *)_wpclsQueryObjectFromPath( _WPFileSystem, "WPSDCLS\\a.txt" ), text_at ) == NULL );
+    /* The view paints: the class's procedure is called for its cells. */
+    draws = note_draws;
+    WinSetWindowPos( details, HWND_TOP, 40, 40, 400, 200, SWP_MOVE | SWP_SIZE | SWP_SHOW );
+    WinInvalidateRect( details, NULL, TRUE );
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof( start ) );
+    do {
+        while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+        DosSleep( 20 );
+        DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof( now ) );
+    } while( note_draws == draws && now - start < 3000 );
+    check( "pfnOwnerDraw: called for the Text cells as the view paints", note_draws > draws );
+    /* Criteria: Note's Text compared by its pfnCompare (by length). */
+    compares = note_compares;
+    check( "Include criteria: Text > abcd (by length) shows the longer notes only",
+           wrp_wps_set_folder_criteria( dir, "Text > abcd" ) && note_compares > compares
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "Alpha,Gamma" ) == 0 ) );
+    check( "Include criteria: a field the details class has not, or no comparison, refused and kept",
+           !wrp_wps_set_folder_criteria( dir, "Size > 1" ) && !wrp_wps_set_folder_criteria( dir, "Text" )
+           && !wrp_wps_set_folder_criteria( dir, "Text > a and Nosuch = 1" )
+           && ( wrp_wps_folder_criteria( dir, kept, sizeof( kept ) ), strcmp( kept, "Text > abcd" ) == 0 ) );
+    check( "Include criteria: or, and a WPObject field for every object",
+           wrp_wps_set_folder_criteria( dir, "Text = apple or Title = b*" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "Alpha,b.txt,Beta" ) == 0 ) );
+    /* WPFileSystem's fields again: a number, a pattern, a date. */
+    check( "wpSetFldrDetailsClass: back to WPFileSystem", _wpSetFldrDetailsClass( dir, (M_WPObject *)_WPFileSystem )
+           && has_column( details, "Size", NULL ) && !has_column( details, "Text", NULL ) );
+    check( "Include criteria: Size > 10 and Name = *.txt, the files' only (the notes fail a file's field)",
+           wrp_wps_set_folder_criteria( dir, "size > 10 AND Name = *.txt" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "a.txt" ) == 0 ) );
+    check( "Include criteria: a date before any file shows none, after 2000 every file",
+           wrp_wps_set_folder_criteria( dir, "Last write date < 1999-12-31" )
+           && ( record_order( icons, order, sizeof( order ) ), order[0] == '\0' )
+           && wrp_wps_set_folder_criteria( dir, "Last write date >= 2000-01-01" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "a.txt,b.txt" ) == 0 ) );
+    check( "Include criteria: a bad date or number refused",
+           !wrp_wps_set_folder_criteria( dir, "Last write date < 1999-13-01" ) && !wrp_wps_set_folder_criteria( dir, "Size > -1" )
+           && !wrp_wps_set_folder_criteria( dir, "Last write time = 25:00:00" ) );
+    check( "Include criteria: none again, every object",
+           wrp_wps_set_folder_criteria( dir, "" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "a.txt,Alpha,b.txt,Beta,Gamma" ) == 0 ) );
+    if( alpha ) { _wpDeleteFromContent( dir, alpha ); _wpFree( alpha ); }
+    if( beta ) { _wpDeleteFromContent( dir, beta ); _wpFree( beta ); }
+    if( drawn ) { _wpDeleteFromContent( dir, drawn ); _wpFree( drawn ); }
+    _wpClose( dir );
+    check( "wpDelete: the details class folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSDCLS" ) );
+}
+
 /* One saved value of a WPFolder state record (wpobject.c's format):
  * class "WPFolder", key, kind (1 a string, 2 a long), the data. */
 static unsigned char *put_saved( unsigned char *p, ULONG key, ULONG kind, const void *data, ULONG len )
@@ -3852,6 +3975,7 @@ static void settings_checks( void )
     program_page_checks( hab );
     sort_page_checks( hab );
     view_sort_checks();
+    details_class_checks( hab );
     file_icon_and_save_checks();
     folder_look_checks( hab );
     file_page_checks( hab );

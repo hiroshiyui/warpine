@@ -297,6 +297,8 @@ BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
  * commas, "" for every object; set refreshes its views and saves them. */
 void  wrp_wps_folder_include( void *folder, char *out, ULONG cb );
 BOOL  wrp_wps_set_folder_include( void *folder, const char *patterns );
+void  wrp_wps_folder_criteria( void *folder, char *out, ULONG cb );
+BOOL  wrp_wps_set_folder_criteria( void *folder, const char *text );
 /* `name` matches one of `patterns` ("*", "?", case ignored, separated by
  * commas; wpdataf.c). */
 BOOL  wrp_wps_name_matches( const char *patterns, const char *name );
@@ -315,6 +317,7 @@ WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
  * from the DLL WinRegisterObjectClass recorded for it (somFindClsInFile);
  * NULL when neither has it (wpabstract.c). */
 SOMClass *wrp_wps_find_class( const char *name );
+SOMClass *wrp_wps_details_class_of( HWND cnr );
 
 /* The WPDisk of drive `drive` (1 for A:), found by its object ID
  * <WRP_DRIVE_X> or made in `drives`, locked (wpdisk.c); NULL for a drive

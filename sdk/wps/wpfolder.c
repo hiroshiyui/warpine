@@ -968,6 +968,9 @@ void wrp_wps_forget_view_folder( HWND frame )
 
 static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, WPFolder *folder );
 
+/* A details column's drawing procedure (the Reference's FNOWNDRW). */
+typedef BOOL ( EXPENTRY *OWNDRAWPROC )( HWND, PVOID, PVOID );
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowPtr( hwnd, QW_FOLDER );
@@ -999,6 +1002,18 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         else
             WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
         return( 0 );
+    case WM_DRAWITEM: {
+        /* A details cell of a column its class draws (CLASSFIELDINFO's
+         * pfnOwnerDraw, the Reference's FNOWNDRW: the container, the
+         * OWNERITEM, NULL as no comparison value is drawn); FALSE has the
+         * container draw it. */
+        POWNERITEM       oi = (POWNERITEM)mp2;
+        PCNRDRAWITEMINFO di = oi ? (PCNRDRAWITEMINFO)(PVOID)(ULONG_PTR)oi->hItem : NULL;
+        OWNDRAWPROC      draw;
+        if( !oi || oi->hwnd != view_cnr( hwnd ) || !di || !di->pFieldInfo || !di->pRecord ) return( (MRESULT)FALSE );
+        if( !( draw = (OWNDRAWPROC)(void ( * )( void ))di->pFieldInfo->pUserData ) ) return( (MRESULT)FALSE );
+        return( MRFROMLONG( draw( oi->hwnd, oi, NULL ) != FALSE ) );
+    }
     case WM_CONTROL:
         if( SHORT2FROMMP( mp1 ) == CN_ENTER ) {
             PNOTIFYRECORDENTER ne = (PNOTIFYRECORDENTER)mp2;
@@ -1145,19 +1160,15 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets
     return( n );
 }
 
-static ULONG details_fields( PCLASSFIELDINFO copies, PULONG offsets, ULONG max )
-{
-    return( class_fields( _WPFileSystem, copies, offsets, max ) );
-}
-
-/* The details view's columns. */
-static void details_columns( HWND cnr )
+/* The details view's columns: the details class's (wpSetFldrDetailsClass). */
+static void details_columns( WPFolder *somSelf, HWND cnr )
 {
     CLASSFIELDINFO  head[MAX_DETAILS];
     PCLASSFIELDINFO cf;
     PFIELDINFO      fi, f;
     FIELDINFOINSERT fii;
-    ULONG           offsets[MAX_DETAILS], n = details_fields( head, offsets, MAX_DETAILS ), k;
+    ULONG           offsets[MAX_DETAILS], k;
+    ULONG           n = class_fields( (SOMClass *)_wpQueryFldrDetailsClass( somSelf ), head, offsets, MAX_DETAILS );
     if( !n ) return;
     if( !( fi = (PFIELDINFO)WinSendMsg( cnr, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( n ), 0 ) ) ) return;
     for( k = 0, cf = head, f = fi; k < n && cf && f; k++, cf = cf->pNextFieldInfo, f = f->pNextFieldInfo ) {
@@ -1166,6 +1177,13 @@ static void details_columns( HWND cnr )
         f->pTitleData = cf->pTitleData;
         f->cxWidth = cf->cxWidth;
         f->offStruct = (ULONG)WRP_WPS_DETAILS_OFFSET + offsets[k];
+        /* A column its class draws: the container asks the view
+         * (WM_DRAWITEM), which calls the class's procedure, kept in the
+         * column's user data. */
+        if( cf->pfnOwnerDraw ) {
+            f->flData |= CFA_OWNER;
+            f->pUserData = (PVOID)cf->pfnOwnerDraw;
+        }
     }
     memset( &fii, 0, sizeof( fii ) );
     fii.cb = sizeof( fii );
@@ -1195,6 +1213,7 @@ static void details_columns( HWND cnr )
 #define FLDR_KEY_MENUBAR      3
 #define FLDR_KEY_SORTDETAILS  11
 #define FLDR_KEY_SORTCLASS    12
+#define FLDR_KEY_DETAILSCLASS 14
 #define SORTABLE ( CFA_STRING | CFA_ULONG | CFA_DATE | CFA_TIME )
 /* The sort classes whose fields are known at once. */
 #define SORT_CLASSES_MAX      8
@@ -1208,6 +1227,7 @@ typedef struct {
     ULONG     offset;
     ULONG     type;
     FIELDSORT sort;
+    FIELDSORT compare;   /* CLASSFIELDINFO.pfnCompare: the Include criteria's */
 } SortField;
 
 typedef struct {
@@ -1248,6 +1268,7 @@ static const SortTable *sort_table_of( SOMClass *cls )
         f->offset = offsets[k];
         f->type = cf->flData & SORTABLE;
         f->sort = (FIELDSORT)(void ( * )( void ))cf->pfnSort;
+        f->compare = (FIELDSORT)(void ( * )( void ))cf->pfnCompare;
         found.count++;
     }
     if( !found.count ) return( NULL );
@@ -1293,6 +1314,8 @@ static int compare_text( const char *x, const char *y )
 
 static int compare_ulong( ULONG a, ULONG b ) { return( a < b ? -1 : a > b ); }
 
+static int compare_typed( ULONG type, PBYTE x, PBYTE y );
+
 /* Two values of field f, at x and y in two records' details data. */
 static int compare_field( const SortField *f, PBYTE x, PBYTE y )
 {
@@ -1300,7 +1323,13 @@ static int compare_field( const SortField *f, PBYTE x, PBYTE y )
         LONG r = f->type == CFA_STRING ? f->sort( *(PSZ *)x, *(PSZ *)y ) : f->sort( x, y );
         return( r < 0 ? -1 : r > 0 );
     }
-    switch( f->type ) {
+    return( compare_typed( f->type, x, y ) );
+}
+
+/* Two values of a field of type `type` (CFA_STRING: two PSZs). */
+static int compare_typed( ULONG type, PBYTE x, PBYTE y )
+{
+    switch( type ) {
     case CFA_STRING: return( compare_text( *(PSZ *)x, *(PSZ *)y ) );
     case CFA_ULONG:  return( compare_ulong( *(PULONG)x, *(PULONG)y ) );
     case CFA_DATE: {
@@ -1315,6 +1344,21 @@ static int compare_field( const SortField *f, PBYTE x, PBYTE y )
     }
     }
     return( 0 );
+}
+
+/* The details data of obj into `details` (WRP_WPS_DETAILS_MAX bytes,
+ * zeros past it); FALSE when its class's data does not fit. Read from
+ * the object, not a record: a details view of another class keeps only
+ * WPObject's part in its records (wpobject.c's fill_details). */
+static BOOL object_details( WPObject *obj, PBYTE details )
+{
+    ULONG size = 0, cb = 0;
+    PVOID at = details;
+    memset( details, 0, WRP_WPS_DETAILS_MAX );
+    _wpclsQueryDetailsInfo( (M_WPObject *)_somGetClass( obj ), NULL, &size );
+    if( size > WRP_WPS_DETAILS_MAX ) return( FALSE );
+    _wpQueryDetailsData( obj, &at, &cb );
+    return( TRUE );
 }
 
 /* A container's sort procedure (wpSetFldrSort's pfnCompare is one). */
@@ -1337,9 +1381,11 @@ static SHORT by_view_sort( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage, 
         if( own ) return( ( (SORTPROC)(void ( * )( void ))own )( a, b, storage ) );
         if( index && ( t = sort_table_of( (SOMClass *)_sortClass ) ) != NULL && index < t->count ) {
             BOOL in_x = _somIsA( x, t->cls ), in_y = _somIsA( y, t->cls );
-            if( in_x && in_y )
-                r = compare_field( &t->field[index], (PBYTE)a + WRP_WPS_DETAILS_OFFSET + t->field[index].offset,
-                                   (PBYTE)b + WRP_WPS_DETAILS_OFFSET + t->field[index].offset );
+            BYTE dx[WRP_WPS_DETAILS_MAX], dy[WRP_WPS_DETAILS_MAX];
+            if( in_x && in_y && object_details( x, dx ) && object_details( y, dy ) )
+                r = compare_field( &t->field[index], dx + t->field[index].offset, dy + t->field[index].offset );
+            else if( in_x && in_y )
+                r = 0;
             else
                 r = (int)in_y - (int)in_x;
         }
@@ -1503,6 +1549,50 @@ SOM_Scope BOOL SOMLINK wpfo_wpSetFldrSortClass( WPFolder *somSelf, M_WPObject *C
     return( TRUE );
 }
 
+static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view );
+
+/* ---- The details class (round eight S2; the Reference's
+ * wpQueryFldrDetailsClass / wpSetFldrDetailsClass and DETAILSCLASS=) ---- */
+
+SOM_Scope M_WPObject *SOMLINK wpfo_wpQueryFldrDetailsClass( WPFolder *somSelf )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    return( _detailsClass ? (M_WPObject *)_detailsClass : _WPFileSystem );
+}
+
+/* A class below WPObject: the open details views get its columns, their
+ * records its data. */
+SOM_Scope BOOL SOMLINK wpfo_wpSetFldrDetailsClass( WPFolder *somSelf, M_WPObject *Class )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    PUSEITEM      u = NULL;
+    if( !Class || !_somDescendedFrom( (SOMClass *)Class, _WPObject ) ) return( FALSE );
+    _detailsClass = (SOMClass *)Class == _WPFileSystem ? NULL : (PVOID)Class;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( v->view != OPEN_DETAILS || !v->hwndCnr ) continue;
+        empty_view( somSelf, v->hwndCnr );
+        WinSendMsg( v->hwndCnr, CM_REMOVEDETAILFIELDINFO, 0, MPFROM2SHORT( 0, CMA_FREE | CMA_INVALIDATE ) );
+        details_columns( somSelf, v->hwndCnr );
+        fill_view( somSelf, v->hwndCnr, v->view );
+    }
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
+}
+
+/* The details class of the folder whose details view cnr is, else NULL
+ * (wpobject.c's records: an object not of it keeps WPObject's data only). */
+SOMClass *wrp_wps_details_class_of( HWND cnr )
+{
+    HWND      client = cnr ? WinQueryWindow( cnr, QW_PARENT ) : NULLHANDLE;
+    WPFolder *folder;
+    char      cls[32];
+    if( !client || !WinQueryClassName( client, sizeof( cls ), cls ) || strcmp( cls, FOLDER_VIEW_CLASS ) != 0 ) return( NULL );
+    if( WinQueryWindowULong( client, QW_VIEW ) != OPEN_DETAILS ) return( NULL );
+    if( !( folder = (WPFolder *)WinQueryWindowPtr( client, QW_FOLDER ) ) ) return( NULL );
+    return( (SOMClass *)_wpQueryFldrDetailsClass( folder ) );
+}
+
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderSortPage( WPFolder *somSelf, HWND hwndNotebook )
 {
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_SORT ) );
@@ -1546,6 +1636,13 @@ SOM_Scope BOOL SOMLINK wpfo_wpSetup( WPFolder *somSelf, PSZ pszSetupString )
         if( !stricmp( value, "YES" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_ON );
         else if( !stricmp( value, "NO" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_OFF );
     }
+    {
+        char      name[WP_MAX_TITLE];
+        SOMClass *cls;
+        cb = sizeof( name );
+        if( _wpScanSetupString( somSelf, pszSetupString, "DETAILSCLASS", name, &cb ) && ( cls = wrp_wps_find_class( name ) ) != NULL )
+            _wpSetFldrDetailsClass( somSelf, (M_WPObject *)cls );
+    }
     look_setup( somSelf, pszSetupString );
     return( TRUE );
 }
@@ -1561,6 +1658,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTDETAILS, _sortFieldDetails )
             && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_SORTCLASS,
                               _sortClass ? _somGetName( (SOMClass *)_sortClass ) : "" )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSCLASS,
+                              _detailsClass ? _somGetName( (SOMClass *)_detailsClass ) : "" )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) && save_look( somSelf ) );
 }
@@ -1582,6 +1681,16 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
         name[cb - 1] = '\0';
         cls = name[0] ? wrp_wps_find_class( name ) : NULL;
         if( cls && _somDescendedFrom( cls, _WPObject ) && cls != _WPFileSystem && sort_table_of( cls ) ) _sortClass = cls;
+    }
+    /* The details class the same way, any class below WPObject. */
+    cb = sizeof( name );
+    if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSCLASS, name, &cb ) ) {
+        SOMClass *cls;
+        _detailsClass = NULL;
+        if( !cb || cb > sizeof( name ) ) cb = 1;
+        name[cb - 1] = '\0';
+        cls = name[0] ? wrp_wps_find_class( name ) : NULL;
+        if( cls && _somDescendedFrom( cls, _WPObject ) && cls != _WPFileSystem ) _detailsClass = cls;
     }
     t = folder_sort_table( somSelf );
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, &v ) && t && v < t->count ) _sortField = v;
@@ -1813,7 +1922,7 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
     }
     /* An icon view in the folder's background (round seven S5). */
     if( ulView == OPEN_CONTENTS ) dress_view( somSelf, cnr, desktop );
-    if( ulView == OPEN_DETAILS ) details_columns( cnr );
+    if( ulView == OPEN_DETAILS ) details_columns( somSelf, cnr );
     fill_view( somSelf, cnr, ulView );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
     u->type = USAGE_OPENVIEW;
@@ -2136,6 +2245,7 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define FLDR_KEY_BGSCALE  8
 #define FLDR_KEY_BGTYPE   9
 #define FLDR_KEY_BGCOLOR  10
+#define FLDR_KEY_CRITERIA 13
 #define ICON_FORMAT_BITS  ( CV_ICON | CV_NAME | CV_FLOW | CV_MINI )
 #define TREE_VIEW_ATTR    ( CV_TREE | CV_ICON | CA_TREELINE )
 #define DETAILS_VIEW_ATTR ( CV_DETAIL | CA_DETAILSVIEWTITLES )
@@ -2162,10 +2272,11 @@ typedef struct WrpFolderLook {
     char  image[CCHMAXPATH];
     ULONG mode, scale, type;
     LONG  color;
+    char  criteria[CCHMAXPATH];
 } WrpFolderLook;
 
 static const WrpFolderLook default_look = { CV_ICON, "", "", BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY,
-                                            USE_GLOBAL_COLOR };
+                                            USE_GLOBAL_COLOR, "" };
 
 /* The folder's look, made at first need; NULL without memory. */
 static WrpFolderLook *look_of( WPFolder *somSelf )
@@ -2205,14 +2316,209 @@ static BOOL icon_layout( HWND cnr )
     return( ( ci.flWindowAttr & CV_ICON ) && !( ci.flWindowAttr & CV_TREE ) );
 }
 
+/* ---- Include criteria (round eight S2; Warpine's own design, unverified) ----
+ * The Reference describes CRITERIA records (a details field, CMP_* and
+ * CRITERIA_AND / CRITERIA_OR) but no method that gives a folder its list,
+ * so a folder keeps its criteria as text with its look: terms joined by
+ * " and " / " or " (case ignored), taken left to right with no
+ * precedence, each a details field's title (WPObject's and WPFileSystem's
+ * sortable fields: Title, Class, Name, Size, Last write date / time), a
+ * comparison (=, <>, <, >, <=, >=) and a value: text, a number, a date
+ * YYYY-MM-DD or a time HH:MM:SS by the field's type. A field's
+ * CLASSFIELDINFO pfnCompare compares when it has one (the field's value
+ * and the criterion's: two strings for a string field, else pointers to
+ * the two values; CMP_EQUAL / CMP_GREATER / CMP_LESS back); else by type,
+ * text without case, = and <> on text taking "*" and "?" patterns. A
+ * WPFileSystem field holds for file-system objects only: another object
+ * fails that term. */
+#define CRITERIA_MAX       8
+#define CRITERION_TEXT_MAX 64
+enum { CRIT_EQ, CRIT_NE, CRIT_LT, CRIT_GT, CRIT_LE, CRIT_GE };
+
+typedef struct {
+    ULONG field;    /* index in WPFileSystem's sort table */
+    ULONG op;       /* CRIT_* */
+    BOOL  join_or;  /* joined to the terms before it by "or" */
+    union { ULONG n; CDATE d; CTIME t; } v;
+    char  text[CRITERION_TEXT_MAX];
+} Criterion;
+
+static int skip_blanks( const char *t, int i )
+{
+    while( t[i] == ' ' || t[i] == '\t' ) i++;
+    return( i );
+}
+
+/* Where the next " and " / " or " is in t from i (its start, its length
+ * and whether it is "or"), or -1. */
+static int next_join( const char *t, int i, int *len, BOOL *join_or )
+{
+    for( ; t[i]; i++ ) {
+        if( t[i] != ' ' ) continue;
+        if( strnicmp( t + i, " and ", 5 ) == 0 ) { *len = 5; *join_or = FALSE; return( i ); }
+        if( strnicmp( t + i, " or ", 4 ) == 0 ) { *len = 4; *join_or = TRUE; return( i ); }
+    }
+    return( -1 );
+}
+
+/* A term's value of type `type` into c (FALSE when it is not one). */
+static BOOL criterion_value( Criterion *c, ULONG type, const char *v )
+{
+    unsigned a, b, d;
+    char     rest;
+    size_t   n = strlen( v );
+    if( n >= CRITERION_TEXT_MAX ) return( FALSE );
+    memcpy( c->text, v, n + 1 );
+    switch( type ) {
+    case CFA_STRING: return( TRUE );
+    case CFA_ULONG: {
+        char         *end;
+        unsigned long x;
+        if( !n || v[0] < '0' || v[0] > '9' ) return( FALSE );
+        x = strtoul( v, &end, 10 );
+        if( *end || x > 0xFFFFFFFFUL ) return( FALSE );
+        c->v.n = (ULONG)x;
+        return( TRUE );
+    }
+    case CFA_DATE:
+        if( sscanf( v, "%4u-%2u-%2u%c", &a, &b, &d, &rest ) != 3 || !a || !b || b > 12 || !d || d > 31 ) return( FALSE );
+        c->v.d.year = (USHORT)a;
+        c->v.d.month = (UCHAR)b;
+        c->v.d.day = (UCHAR)d;
+        return( TRUE );
+    case CFA_TIME:
+        if( sscanf( v, "%2u:%2u:%2u%c", &a, &b, &d, &rest ) != 3 || a > 23 || b > 59 || d > 59 ) return( FALSE );
+        c->v.t.hours = (UCHAR)a;
+        c->v.t.minutes = (UCHAR)b;
+        c->v.t.seconds = (UCHAR)d;
+        return( TRUE );
+    }
+    return( FALSE );
+}
+
+/* One term, t[from, to), into c. */
+static BOOL parse_term( const SortTable *t, const char *text, int from, int to, Criterion *c )
+{
+    static const struct { const char *s; ULONG op; } ops[] = {
+        { "<>", CRIT_NE }, { "<=", CRIT_LE }, { ">=", CRIT_GE }, { "=", CRIT_EQ }, { "<", CRIT_LT }, { ">", CRIT_GT },
+    };
+    char  term[CCHMAXPATH], *title_end, *value;
+    int   at = -1, len = 0, i, k;
+    ULONG f;
+    if( to - from <= 0 || to - from >= (int)sizeof( term ) ) return( FALSE );
+    memcpy( term, text + from, (size_t)( to - from ) );
+    term[to - from] = '\0';
+    /* The first comparison sign, the longest form there. */
+    for( i = 0; term[i] && at < 0; i++ ) {
+        for( k = 0; k < (int)( sizeof( ops ) / sizeof( ops[0] ) ); k++ ) {
+            size_t n = strlen( ops[k].s );
+            if( strncmp( term + i, ops[k].s, n ) == 0 ) {
+                at = i;
+                len = (int)n;
+                c->op = ops[k].op;
+                break;
+            }
+        }
+    }
+    if( at <= 0 ) return( FALSE );
+    title_end = term + at;
+    while( title_end > term && ( title_end[-1] == ' ' || title_end[-1] == '\t' ) ) title_end--;
+    *title_end = '\0';
+    value = term + skip_blanks( term, at + len );
+    for( i = (int)strlen( value ); i > 0 && ( value[i - 1] == ' ' || value[i - 1] == '\t' ); i-- ) value[i - 1] = '\0';
+    for( f = 0; f < t->count && stricmp( t->field[f].title ? t->field[f].title : "", term + skip_blanks( term, 0 ) ) != 0; f++ ) {}
+    if( f >= t->count ) return( FALSE );
+    c->field = f;
+    return( criterion_value( c, t->field[f].type, value ) );
+}
+
+/* The terms of criteria text into out (up to max; NULL only checks):
+ * their number, 0 for none, or -1 when the text is not criteria. */
+static int parse_criteria( const SortTable *t, const char *text, Criterion *out, int max )
+{
+    Criterion        c;
+    int              n = 0, i, len = 0, end;
+    BOOL             join_or = FALSE, next_or = FALSE;
+    if( !text ) return( -1 );
+    i = skip_blanks( text, 0 );
+    if( !text[i] ) return( 0 );
+    if( !t ) return( -1 );
+    for( ;; ) {
+        end = next_join( text, i, &len, &next_or );
+        memset( &c, 0, sizeof( c ) );
+        c.join_or = join_or;
+        if( n >= CRITERIA_MAX || !parse_term( t, text, i, end < 0 ? (int)strlen( text ) : end, &c ) ) return( -1 );
+        if( out && n < max ) out[n] = c;
+        n++;
+        if( end < 0 ) return( n );
+        join_or = next_or;
+        i = skip_blanks( text, end + len );
+    }
+}
+
+/* CMP_EQUAL / CMP_GREATER / CMP_LESS (the Reference's FNCOMPARE result). */
+#define CMP_RESULT( r ) ( (r) == CMP_GREATER ? 1 : (r) == CMP_LESS ? -1 : 0 )
+
+/* Whether obj meets term c. */
+static BOOL meets( const SortTable *t, WPObject *obj, const Criterion *c, PBYTE details, ULONG object_size )
+{
+    const SortField *f;
+    PBYTE            at, value;
+    PSZ              text = (PSZ)c->text;
+    int              r;
+    if( !t || c->field >= t->count ) return( FALSE );
+    f = &t->field[c->field];
+    /* The details class's own fields: its objects only. */
+    if( f->offset >= object_size && !_somIsA( obj, t->cls ) ) return( FALSE );
+    at = details + f->offset;
+    value = f->type == CFA_STRING ? (PBYTE)&text : (PBYTE)&c->v;
+    if( f->compare ) {
+        LONG got = f->type == CFA_STRING ? f->compare( *(PSZ *)at, text ) : f->compare( at, value );
+        r = CMP_RESULT( got );
+    } else if( f->type == CFA_STRING && ( c->op == CRIT_EQ || c->op == CRIT_NE ) ) {
+        BOOL same = *(PSZ *)at && wrp_wps_name_matches( text, *(PSZ *)at );
+        return( c->op == CRIT_EQ ? same : !same );
+    } else {
+        r = compare_typed( f->type, at, value );
+    }
+    switch( c->op ) {
+    case CRIT_EQ: return( r == 0 );
+    case CRIT_NE: return( r != 0 );
+    case CRIT_LT: return( r < 0 );
+    case CRIT_GT: return( r > 0 );
+    case CRIT_LE: return( r <= 0 );
+    case CRIT_GE: return( r >= 0 );
+    }
+    return( FALSE );
+}
+
+/* Whether obj meets the criteria text (none: it does). */
+static BOOL meets_criteria( WPFolder *folder, WPObject *obj, const char *text )
+{
+    const SortTable *t = sort_table_of( (SOMClass *)_wpQueryFldrDetailsClass( folder ) );
+    Criterion c[CRITERIA_MAX];
+    BYTE      details[WRP_WPS_DETAILS_MAX];
+    ULONG     object_size = 0;
+    int       n = t ? parse_criteria( t, text, c, CRITERIA_MAX ) : 0, i;
+    BOOL      result;
+    if( n <= 0 ) return( TRUE );
+    _wpclsQueryDetailsInfo( _WPObject, NULL, &object_size );
+    if( !object_details( obj, details ) ) return( FALSE );
+    result = meets( t, obj, &c[0], details, object_size );
+    for( i = 1; i < n; i++ ) {
+        BOOL m = meets( t, obj, &c[i], details, object_size );
+        result = c[i].join_or ? ( result || m ) : ( result && m );
+    }
+    return( result );
+}
+
 static BOOL included( WPFolder *somSelf, WPObject *obj )
 {
     WrpFolderLook l;
     PSZ           title;
     read_look( somSelf, &l );
-    if( !l.include[0] ) return( TRUE );
-    title = _wpQueryTitle( obj );
-    return( title && wrp_wps_name_matches( l.include, title ) );
+    if( l.include[0] && !( ( title = _wpQueryTitle( obj ) ) != NULL && wrp_wps_name_matches( l.include, title ) ) ) return( FALSE );
+    return( meets_criteria( somSelf, obj, l.criteria ) );
 }
 
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView )
@@ -2590,6 +2896,30 @@ BOOL wrp_wps_set_folder_include( void *folder, const char *patterns )
     return( TRUE );
 }
 
+void wrp_wps_folder_criteria( void *folder, char *out, ULONG cb )
+{
+    WrpFolderLook l;
+    read_look( (WPFolder *)folder, &l );
+    if( cb ) snprintf( out, cb, "%s", l.criteria );
+}
+
+/* The folder's Include criteria (FALSE, unchanged, for text that is not
+ * criteria; "" for none). */
+BOOL wrp_wps_set_folder_criteria( void *folder, const char *text )
+{
+    WPFolder      *somSelf = (WPFolder *)folder;
+    WrpFolderLook *l;
+    const SortTable *t = sort_table_of( (SOMClass *)_wpQueryFldrDetailsClass( somSelf ) );
+    if( !text || strlen( text ) >= CCHMAXPATH || !t || parse_criteria( t, text, NULL, 0 ) < 0 || !( l = look_of( somSelf ) ) )
+        return( FALSE );
+    DosEnterCritSec();
+    strcpy( l->criteria, text );
+    DosExitCritSec();
+    refresh_views( somSelf );
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
+}
+
 /* -- Setup and state -- */
 
 /* ICONVIEW=s1,s2,... (GRIDDED / NONGRID, FLOWED / NONFLOWED, MINI /
@@ -2653,7 +2983,8 @@ static BOOL save_look( WPFolder *somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGMODE, l.mode )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, l.scale )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, l.type )
-            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, (ULONG)l.color ) );
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, (ULONG)l.color )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_CRITERIA, l.criteria ) );
 }
 
 /* What save_look kept, each value checked (the EA is the directory's,
@@ -2677,6 +3008,15 @@ static void restore_look( WPFolder *somSelf )
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, &v ) && v <= BACKGROUND_IMAGE ) { got.type = v; any = TRUE; }
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, &v )
         && ( (LONG)v == USE_GLOBAL_COLOR || ( v & ~(ULONG)RGB_BITS ) == 0 ) ) { got.color = (LONG)v; any = TRUE; }
+    cb = sizeof( got.criteria );
+    if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_CRITERIA, got.criteria, &cb ) ) {
+        /* Text that is not criteria (for the details class it names, which
+         * may change) filters nothing (meets_criteria). */
+        got.criteria[sizeof( got.criteria ) - 1] = '\0';
+        any = TRUE;
+    } else {
+        got.criteria[0] = '\0';
+    }
     if( !any || !( l = look_of( somSelf ) ) ) return;
     DosEnterCritSec();
     *l = got;

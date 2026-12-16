@@ -93,6 +93,13 @@ interface WPFolder : WPFileSystem
     // function (CLASSFIELDINFO.pfnSort) compares its values; objects not
     // of the class sort after those that are. Setting it keeps the sort
     // field when the class has it, else sorts by the title.
+    M_WPObject wpQueryFldrDetailsClass();
+    BOOL wpSetFldrDetailsClass(in M_WPObject Class);
+    // The class whose details the details view shows (WPFileSystem by
+    // default; WPObject or a class derived from it; DETAILSCLASS=, kept
+    // with the state): its CLASSFIELDINFO columns, those with a
+    // pfnOwnerDraw drawn by it, for objects of the class (others show
+    // WPObject's fields only), and the fields the Include criteria name.
     ULONG wpAddFolderSortPage(in HWND hwndNotebook);
     // The Sort page: the field to sort by and "Always maintain sort order".
     ULONG wpQueryMenuBarVisibility();
@@ -137,7 +144,8 @@ interface WPFolder : WPFileSystem
                       wpQueryMenuBarVisibility, wpSetMenuBarVisibility, wpModifyFldrFlags,
                       wpSetFldrAttr, wpQueryFldrAttr, wpQueryFldrBackground, wpSetFldrBackground,
                       wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage,
-                      wpQueryFldrSortClass, wpSetFldrSortClass;
+                      wpQueryFldrSortClass, wpSetFldrSortClass,
+                      wpQueryFldrDetailsClass, wpSetFldrDetailsClass;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -159,6 +167,8 @@ interface WPFolder : WPFileSystem
         ULONG sortFieldDetails;
         // The sort class (NULL: WPFileSystem).
         PVOID sortClass;
+        // The details class (NULL: WPFileSystem).
+        PVOID detailsClass;
         BOOL alwaysSort;
         PVOID sortInfo;
         ULONG menuBar;

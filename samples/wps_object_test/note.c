@@ -165,6 +165,32 @@ static LONG EXPENTRY backwards( PVOID a, PVOID b )
     return( strcmp( b ? (const char *)b : "", a ? (const char *)a : "" ) );
 }
 
+/* The Text column drawn by the class (CLASSFIELDINFO.pfnOwnerDraw,
+ * round eight S2): a text starting "draw" is drawn here (a filled
+ * rectangle), any other by the container. */
+int note_draws, note_compares;
+static BOOL EXPENTRY draw_text( HWND hwnd, PVOID item, PVOID value )
+{
+    POWNERITEM       oi = (POWNERITEM)item;
+    PCNRDRAWITEMINFO di = oi ? (PCNRDRAWITEMINFO)(PVOID)(ULONG_PTR)oi->hItem : NULL;
+    WPObject        *obj = di && di->pRecord ? (WPObject *)OBJECT_FROM_PREC( (PMINIRECORDCORE)di->pRecord ) : NULL;
+    (void)hwnd;
+    note_draws++;
+    if( value || !obj || !_somIsA( obj, _Note ) || strncmp( NoteGetData( (Note *)obj )->text ? NoteGetData( (Note *)obj )->text : "", "draw", 4 ) != 0 )
+        return( FALSE );
+    WinFillRect( oi->hps, &oi->rclItem, CLR_BLUE );
+    return( TRUE );
+}
+
+/* The Text field's comparison for the Include criteria
+ * (CLASSFIELDINFO.pfnCompare): by length, not by letters. */
+static LONG EXPENTRY by_length( PVOID a, PVOID b )
+{
+    size_t x = a ? strlen( (const char *)a ) : 0, y = b ? strlen( (const char *)b ) : 0;
+    note_compares++;
+    return( x == y ? CMP_EQUAL : x > y ? CMP_GREATER : CMP_LESS );
+}
+
 /* WPObject's columns, then Text. */
 SOM_Scope ULONG SOMLINK noteM_wpclsQueryDetailsInfo( M_Note *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
 {
@@ -179,6 +205,8 @@ SOM_Scope ULONG SOMLINK noteM_wpclsQueryDetailsInfo( M_Note *somSelf, PCLASSFIEL
     note_field.pTitleData = "Text";
     note_field.ulLenFieldData = sizeof( PSZ );
     note_field.pfnSort = (PFNCOMPARE)(void ( * )( void ))backwards;
+    note_field.pfnOwnerDraw = (PFNOWNDRW)(void ( * )( void ))draw_text;
+    note_field.pfnCompare = (PFNCOMPARE)(void ( * )( void ))by_length;
     if( ppClassFieldInfo ) {
         if( !*ppClassFieldInfo ) *ppClassFieldInfo = &note_field;
         else {
