@@ -38,6 +38,7 @@ const PMGPI_SOURCES: &[&str] = &[
     "src/loader/pm_text.rs", "src/loader/pmspl.rs", "src/loader/pm_coords.rs",
     "src/loader/pm_psstate.rs",
     "src/loader/pm_palette.rs",
+    "src/loader/pm_segment.rs",
 ];
 
 /// The ROM fonts of the cell sizes the screen's Unifont lacks (ADR-0012

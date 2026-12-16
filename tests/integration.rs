@@ -9034,7 +9034,7 @@ fn gui_dev_query_caps_follows_the_display_scale() {
 /// geometric line widths — checked from the guest side.
 #[test]
 fn gui_pm_shapes_test_draws_arcs_patterns_and_wide_lines() {
-    assert_sample_checks_pass("samples/pm_shapes_test/pm_shapes_test.exe", "pm_shapes_test", 39);
+    assert_sample_checks_pass("samples/pm_shapes_test/pm_shapes_test.exe", "pm_shapes_test", 52);
 }
 
 /// The picture half of pm_shapes_test: circle, ellipse, pie wedge, pattern

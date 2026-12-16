@@ -481,6 +481,9 @@ pub struct PresentationSpace {
     pub area: Option<super::pm_area::AreaBracket>,
     /// The path (`GpiBeginPath` … `GpiEndPath`, then used once).
     pub path: Option<super::pm_area::PathState>,
+    /// Retained drawing (ADR-0201, `pm_segment.rs`): the drawing mode
+    /// (`DM_*`), the segments in chain order and the one open.
+    pub segments: super::pm_segment::Segments,
     /// Character attributes of GPI text: angle, shear, direction, extra
     /// spacing, alignment, mode (`pm_text.rs`).
     pub text: super::pm_text::TextAttrs,
@@ -540,6 +543,7 @@ impl PresentationSpace {
             clip: None,
             area: None,
             path: None,
+            segments: super::pm_segment::Segments::default(),
             coords: super::pm_xform::CoordState::default(),
             saved: Vec::new(),
             text: super::pm_text::TextAttrs::default(),

@@ -1049,6 +1049,10 @@ pub const GPIF_SHORT:   u32 = 0x0100;
 pub const GPIF_LONG:    u32 = 0x0200;
 pub const GPIT_NORMAL:  u32 = 0;
 pub const GPIT_MICRO:   u32 = 0x1000;
+/// Drawing modes (`GpiSetDrawingMode`, `<pmgpi.h>`; ADR-0201).
+pub const DM_DRAW:          u32 = 1;
+pub const DM_RETAIN:        u32 = 2;
+pub const DM_DRAWANDRETAIN: u32 = 3;
 pub const GPIA_NOASSOC: u32 = 0;
 pub const PS_UNITS:     u32 = 0x00FC;
 pub const PS_FORMAT:    u32 = 0x0F00;

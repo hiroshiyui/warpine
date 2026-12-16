@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// GPI segments, retained drawing (ADR-0201; the IBM *GPI Guide*'s
+// "Segments" and the PM Reference's calls, `<pmgpi.h>`'s prototypes and
+// `DM_*` values): `GpiSetDrawingMode` (522) / `GpiQueryDrawingMode` (447),
+// `GpiOpenSegment` (408) / `GpiCloseSegment` (361), `GpiDrawSegment`
+// (383), `GpiDrawChain` (380), `GpiDeleteSegment` (376) /
+// `GpiDeleteSegments` (377) and `GpiQuerySegmentNames` (483).
+//
+// A normal presentation space (`GpiCreatePS` without `GPIT_MICRO`; a
+// cached one is a micro PS) keeps, for each segment,
+// the device-level drawing operations its primitives made while the
+// segment was open and the drawing mode retained them (`DM_RETAIN`: kept,
+// not drawn; `DM_DRAWANDRETAIN`: both; `DM_DRAW`: drawn only). Drawing a
+// segment replays them into the PS's current target, clipped as it is
+// now; the chain is the segments in the order they were first opened.
+// What is kept is what the primitives drew, not the calls: a later change
+// of attributes or transforms does not change a kept segment (Warpine's
+// own model, unverified: PM keeps the orders and draws them with the
+// current transforms). Segment attributes, tags, correlation, editing
+// and the segment transforms are not built (doc/TODOs.md).
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+use crate::gui::surface::DrawOp;
+
+/// Most drawing operations one presentation space keeps in its segments
+/// (Warpine's own bound, unverified): past it segments keep no more,
+/// silently (the drawing itself goes on as the mode says).
+pub const MAX_KEPT_OPS: usize = 65_536;
+/// Most segments one presentation space holds (Warpine's bound).
+pub const MAX_SEGMENTS: usize = 4096;
+
+/// `<pmerr.h>`'s segment errors.
+pub const PMERR_ALREADY_IN_SEG: u32 = 0x2004;
+pub const PMERR_CALLED_SEG_IS_CURRENT: u32 = 0x200E;
+pub const PMERR_INV_DRAWING_MODE: u32 = 0x2065;
+pub const PMERR_INV_IN_SEG: u32 = 0x208D;
+pub const PMERR_INV_MICROPS_FUNCTION: u32 = 0x20A1;
+pub const PMERR_INV_SEG_NAME: u32 = 0x20C8;
+pub const PMERR_NOT_IN_SEG: u32 = 0x20E3;
+pub const PMERR_SEG_NOT_FOUND: u32 = 0x2100;
+/// `GpiQueryDrawingMode`'s failure (`DM_ERROR`).
+const DM_ERROR: u32 = 0;
+/// `GpiQuerySegmentNames`' failure.
+const GPI_ALTERROR_U32: u32 = GPI_ALTERROR as u32;
+
+/// A segment: its name and what was drawn into it.
+#[derive(Clone, Debug, Default)]
+pub struct Segment {
+    pub id: u32,
+    pub ops: Vec<DrawOp>,
+}
+
+/// A presentation space's retained drawing.
+#[derive(Clone, Debug)]
+pub struct Segments {
+    /// `DM_DRAW`, `DM_RETAIN` or `DM_DRAWANDRETAIN`.
+    pub mode: u32,
+    /// In chain order.
+    pub list: Vec<Segment>,
+    /// The open segment's name.
+    pub open: Option<u32>,
+    /// Operations kept in every segment.
+    pub kept: usize,
+}
+
+impl Default for Segments {
+    fn default() -> Self {
+        Segments { mode: DM_DRAW, list: Vec::new(), open: None, kept: 0 }
+    }
+}
+
+impl Segments {
+    /// Whether drawing is kept in the open segment, and whether it is
+    /// drawn. Outside a segment it is drawn and not kept, in every mode
+    /// (unverified).
+    pub fn modes(&self) -> (bool, bool) {
+        if self.open.is_none() { return (false, true); }
+        (self.mode != DM_DRAW, self.mode != DM_RETAIN)
+    }
+
+    /// Keep `op` in the open segment, within [`MAX_KEPT_OPS`].
+    pub fn keep(&mut self, op: &DrawOp) {
+        let Some(id) = self.open else { return };
+        if self.kept >= MAX_KEPT_OPS { return; }
+        if let Some(s) = self.list.iter_mut().find(|s| s.id == id) {
+            s.ops.push(op.clone());
+            self.kept += 1;
+        }
+    }
+
+    /// Open segment `id`: one of that name is emptied and keeps its place
+    /// in the chain, otherwise it is added at the chain's end.
+    pub fn open(&mut self, id: u32) -> Result<(), u32> {
+        if id == 0 { return Err(PMERR_INV_SEG_NAME); }
+        if self.open.is_some() { return Err(PMERR_ALREADY_IN_SEG); }
+        let full = self.list.len() >= MAX_SEGMENTS;
+        match self.list.iter_mut().find(|s| s.id == id) {
+            Some(s) => { self.kept -= s.ops.len(); s.ops.clear(); }
+            None if full => return Err(PMERR_INV_SEG_NAME),
+            None => self.list.push(Segment { id, ops: Vec::new() }),
+        }
+        self.open = Some(id);
+        Ok(())
+    }
+
+    /// Delete the segments named `first` ..= `last`; the open one may not be.
+    pub fn delete(&mut self, first: u32, last: u32) -> Result<(), u32> {
+        if first == 0 || last < first { return Err(PMERR_INV_SEG_NAME); }
+        if self.open.is_some_and(|o| (first..=last).contains(&o)) { return Err(PMERR_CALLED_SEG_IS_CURRENT); }
+        self.list.retain(|s| !(first..=last).contains(&s.id));
+        self.kept = self.list.iter().map(|s| s.ops.len()).sum();
+        Ok(())
+    }
+
+    /// The names of the segments in `first` ..= `last`, in chain order.
+    pub fn names(&self, first: u32, last: u32) -> Vec<u32> {
+        self.list.iter().map(|s| s.id).filter(|id| (first..=last).contains(id)).collect()
+    }
+}
+
+impl super::Loader {
+    /// The segment calls; `None` for other ordinals.
+    pub(super) fn handle_segment_call(&self, tid: u32, ordinal: u32, arg: &dyn Fn(u64) -> u32) -> Option<u32> {
+        Some(match ordinal {
+            522 => {
+                // GpiSetDrawingMode(HPS hps, LONG lMode) → BOOL
+                let mode = arg(8);
+                if !(DM_DRAW..=DM_DRAWANDRETAIN).contains(&mode) {
+                    return Some(self.pm_fail_value(tid, PMERR_INV_DRAWING_MODE, GPI_ERROR));
+                }
+                self.with_segments(tid, arg(4), GPI_ERROR, |s| { s.mode = mode; Ok(GPI_OK) })
+            }
+            447 => {
+                // GpiQueryDrawingMode(HPS hps) → LONG
+                self.with_segments(tid, arg(4), DM_ERROR, |s| Ok(s.mode))
+            }
+            408 => {
+                // GpiOpenSegment(HPS hps, LONG lSegment) → BOOL
+                let id = arg(8);
+                self.with_segments(tid, arg(4), GPI_ERROR, |s| s.open(id).map(|()| GPI_OK))
+            }
+            361 => {
+                // GpiCloseSegment(HPS hps) → BOOL
+                self.with_segments(tid, arg(4), GPI_ERROR, |s| s.open.take().map(|_| GPI_OK).ok_or(PMERR_NOT_IN_SEG))
+            }
+            376 => {
+                // GpiDeleteSegment(HPS hps, LONG lSegid) → BOOL
+                let id = arg(8);
+                self.with_segments(tid, arg(4), GPI_ERROR, |s| s.delete(id, id).map(|()| GPI_OK))
+            }
+            377 => {
+                // GpiDeleteSegments(HPS hps, LONG lFirstSegment, LONG lLastSegment) → BOOL
+                let (first, last) = (arg(8), arg(12));
+                self.with_segments(tid, arg(4), GPI_ERROR, |s| s.delete(first, last).map(|()| GPI_OK))
+            }
+            383 => {
+                // GpiDrawSegment(HPS hps, LONG lSegment) → BOOL
+                self.gpi_draw_segments(tid, arg(4), Some(arg(8)))
+            }
+            380 => {
+                // GpiDrawChain(HPS hps) → BOOL
+                self.gpi_draw_segments(tid, arg(4), None)
+            }
+            483 => {
+                // GpiQuerySegmentNames(HPS hps, LONG lFirstSegid, LONG lLastSegid, LONG lMax, PLONG alSegid) → LONG
+                let (hps, first, last, max, out) = (arg(4), arg(8), arg(12), arg(16), arg(20));
+                let Ok(names) = self.with_segments_ok(hps, |s| Ok(s.names(first, last))) else { return Some(GPI_ALTERROR_U32) };
+                let n = names.len().min(max as usize);
+                for (i, id) in names.iter().take(n).enumerate() {
+                    let at = out.wrapping_add(4 * i as u32);
+                    if self.guest_write::<u32>(at, *id).is_none() {
+                        return Some(self.pm_fail_value(tid, PMERR_INVALID_PARAMETERS, GPI_ALTERROR_U32));
+                    }
+                }
+                n as u32
+            }
+            _ => return None,
+        })
+    }
+
+    /// `f` on `hps`'s segments: `fail` with an error recorded for an
+    /// unknown PS, a micro PS (`PMERR_INV_MICROPS_FUNCTION`) or `f`'s error.
+    fn with_segments(&self, tid: u32, hps: u32, fail: u32, f: impl FnOnce(&mut Segments) -> Result<u32, u32>) -> u32 {
+        match self.with_segments_ok(hps, f) {
+            Ok(v) => v,
+            Err(code) => self.pm_fail_value(tid, code, fail),
+        }
+    }
+
+    fn with_segments_ok<T>(&self, hps: u32, f: impl FnOnce(&mut Segments) -> Result<T, u32>) -> Result<T, u32> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { return Err(PMERR_INV_HPS) };
+        // A micro PS: one created so, or a cached one (`WinGetPS`,
+        // `WinBeginPaint`), which the GPI Guide calls micro-PSs.
+        let micro = ps.coords.options & GPIT_MICRO != 0 || ps.origin != super::pm_types::PsOrigin::Created;
+        if micro { return Err(PMERR_INV_MICROPS_FUNCTION); }
+        f(&mut ps.segments)
+    }
+
+    /// GpiDrawSegment (`id`) / GpiDrawChain (`None`): replay the kept
+    /// operations into the PS's current target and clip. Not while a
+    /// segment is open (`PMERR_INV_IN_SEG`, unverified).
+    fn gpi_draw_segments(&self, tid: u32, hps: u32, id: Option<u32>) -> u32 {
+        let ops = self.with_segments_ok(hps, |s| {
+            if s.open.is_some() { return Err(PMERR_INV_IN_SEG); }
+            match id {
+                Some(id) => s.list.iter().find(|x| x.id == id).map(|x| x.ops.clone()).ok_or(PMERR_SEG_NOT_FOUND),
+                None => Ok(s.list.iter().flat_map(|x| x.ops.iter().cloned()).collect()),
+            }
+        });
+        let ops = match ops {
+            Ok(o) => o,
+            Err(code) => return self.pm_fail_value(tid, code, GPI_ERROR),
+        };
+        let Some(t) = self.ps_target(hps) else { return self.pm_fail_value(tid, PMERR_INV_HPS, GPI_ERROR) };
+        for op in ops {
+            self.draw_clipped(t.target, op, t.clip.as_deref());
+        }
+        GPI_OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(x: i32) -> DrawOp {
+        DrawOp::Box { x1: x, y1: 0, x2: x, y2: 0, color: 0, fill: true, mix: crate::gui::surface::Mix::Overpaint }
+    }
+
+    #[test]
+    fn segments_keep_by_mode_and_reopen_in_place() {
+        let mut s = Segments::default();
+        assert_eq!(s.modes(), (false, true), "outside a segment: drawn");
+        assert_eq!(s.open(0), Err(PMERR_INV_SEG_NAME));
+        s.open(1).unwrap();
+        assert_eq!(s.modes(), (false, true), "DM_DRAW keeps nothing");
+        assert_eq!(s.open(2), Err(PMERR_ALREADY_IN_SEG));
+        s.mode = DM_RETAIN;
+        assert_eq!(s.modes(), (true, false));
+        s.keep(&op(1));
+        s.open = None;
+        s.mode = DM_DRAWANDRETAIN;
+        s.open(2).unwrap();
+        assert_eq!(s.modes(), (true, true));
+        s.keep(&op(2));
+        s.keep(&op(3));
+        s.open = None;
+        assert_eq!((s.names(1, 9), s.kept), (vec![1, 2], 3));
+        // Opened again: emptied, its place kept.
+        s.open(1).unwrap();
+        assert!(s.list[0].ops.is_empty());
+        assert_eq!(s.delete(1, 1), Err(PMERR_CALLED_SEG_IS_CURRENT));
+        s.open = None;
+        s.delete(1, 1).unwrap();
+        assert_eq!((s.names(0, u32::MAX), s.kept), (vec![2], 2));
+        assert_eq!(s.delete(3, 2), Err(PMERR_INV_SEG_NAME));
+    }
+
+    #[test]
+    fn kept_operations_are_bounded() {
+        let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+        s.open(1).unwrap();
+        for i in 0..MAX_KEPT_OPS + 10 { s.keep(&op(i as i32)); }
+        assert_eq!((s.kept, s.list[0].ops.len()), (MAX_KEPT_OPS, MAX_KEPT_OPS));
+    }
+}

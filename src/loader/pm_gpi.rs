@@ -46,6 +46,11 @@ const POINTL_SIZE: u32 = 8;
 /// What drawing through a presentation space needs: where it draws and the
 /// current attributes.
 pub(super) struct PsTarget {
+    pub hps: u32,
+    /// Whether its drawing is kept in the open segment, and whether it
+    /// is drawn (ADR-0201: `DM_RETAIN` keeps without drawing).
+    pub retain: bool,
+    pub draw: bool,
     pub target: DrawTarget,
     pub color: u32,
     pub back_color: u32,
@@ -236,6 +241,7 @@ impl super::Loader {
             .or_else(|| self.handle_coords_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_psstate_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_palette_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_segment_call(vcpu_id, ordinal, &arg))
         {
             return ApiResult::Normal(r);
         }
@@ -1121,7 +1127,11 @@ impl super::Loader {
         let target = wm.ps_draw_target(hps)?;
         let ps = wm.ps_map.get(&hps)?;
         let xform = ps.coords.world_to_device();
+        let (retain, draw) = ps.segments.modes();
         Some(PsTarget {
+            hps,
+            retain,
+            draw,
             target,
             color: ps.color,
             back_color: ps.back_color,
@@ -2246,7 +2256,7 @@ mod tests {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs"), include_str!("pm_palette.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 

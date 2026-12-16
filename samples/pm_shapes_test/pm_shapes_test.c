@@ -27,7 +27,7 @@
  * without one the compiler would use its own calling convention. */
 BOOL APIENTRY GpiQueryArcParams( HPS hps, PARCPARAMS parcpArcParams );
 
-#define N_CHECKS_MAX 48
+#define N_CHECKS_MAX 64
 #define LINE_H       16
 #define COLUMN_ROWS  16    /* result lines in the first column */
 #define PICTURE_X    340   /* left edge of the picture and second column */
@@ -258,6 +258,35 @@ static void pattern_set_checks( HPS hps )
     GpiDeleteBitmap( hbm );
 }
 
+/* Segments (round eight P9, ADR-0201): a normal PS of the window keeps a
+ * segment's drawing in DM_RETAIN without drawing it; GpiDrawSegment draws
+ * it; the paint's cached PS is a micro PS and refuses segments. */
+static void segment_checks( HWND hwnd, HPS paint_ps )
+{
+    SIZEL sz = { 0, 0 };
+    HDC   hdc = WinOpenWindowDC( hwnd );
+    HPS   hps = GpiCreatePS( hab, hdc, &sz, PU_PELS | GPIT_NORMAL | GPIA_ASSOC );
+    LONG  names[4];
+
+    check( "a cached PS refuses segments", GpiOpenSegment( paint_ps, 1 ), FALSE );
+    check( "GpiCreatePS normal", hps != NULLHANDLE, TRUE );
+    GpiSetColor( hps, CLR_RED );
+    check( "default drawing mode", GpiQueryDrawingMode( hps ), DM_DRAW );
+    check( "GpiSetDrawingMode DM_RETAIN", GpiSetDrawingMode( hps, DM_RETAIN ), TRUE );
+    check( "GpiOpenSegment", GpiOpenSegment( hps, 7 ), TRUE );
+    check( "a second open is refused", GpiOpenSegment( hps, 8 ), FALSE );
+    box( hps, DRO_FILL, 100, 16, 115, 31 );
+    check( "DM_RETAIN keeps without drawing", pel_at( paint_ps, 108, 20 ), CLR_BACKGROUND );
+    check( "GpiCloseSegment", GpiCloseSegment( hps ), TRUE );
+    check( "GpiQuerySegmentNames", GpiQuerySegmentNames( hps, 1, 100, 4, names ) == 1 && names[0] == 7, TRUE );
+    GpiSetDrawingMode( hps, DM_DRAW );
+    check( "GpiDrawSegment", GpiDrawSegment( hps, 7 ), TRUE );
+    check( "the kept box drawn", pel_at( paint_ps, 108, 20 ), CLR_RED );
+    check( "GpiDeleteSegment", GpiDeleteSegment( hps, 7 ), TRUE );
+    check( "a deleted segment is not found", GpiDrawSegment( hps, 7 ), FALSE );
+    GpiDestroyPS( hps );
+}
+
 static void width_checks( HPS hps )
 {
     LONG y, rows = 0;
@@ -370,6 +399,7 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             char line[64];
             checked = TRUE;
             run_checks( hps );
+            segment_checks( hwnd, hps );
             strcpy( line, "pm_shapes_test: done " );
             append_long( line + strlen( line ), n_passed );
             strcat( line, "/" );

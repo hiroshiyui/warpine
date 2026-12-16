@@ -452,14 +452,19 @@ PMGPI.356     GpiBox
 PMGPI.358     GpiCharString
 PMGPI.359     GpiCharStringAt
 PMGPI.360     GpiCloseFigure
+PMGPI.361     GpiCloseSegment
 PMGPI.362     GpiCombineRegion
 PMGPI.364     GpiConvert
 PMGPI.368     GpiCreateLogFont
 PMGPI.369     GpiCreatePS
 PMGPI.370     GpiCreateRegion
 PMGPI.371     GpiDeleteBitmap
+PMGPI.376     GpiDeleteSegment
+PMGPI.377     GpiDeleteSegments
 PMGPI.378     GpiDeleteSetId
 PMGPI.379     GpiDestroyPS
+PMGPI.380     GpiDrawChain
+PMGPI.383     GpiDrawSegment
 PMGPI.385     GpiEndArea
 PMGPI.387     GpiEndPath
 PMGPI.388     GpiEqualRegion
@@ -475,6 +480,7 @@ PMGPI.403     GpiModifyPath
 PMGPI.404     GpiMove
 PMGPI.405     GpiOffsetClipRegion
 PMGPI.407     GpiOffsetRegion
+PMGPI.408     GpiOpenSegment
 PMGPI.409     GpiPaintRegion
 PMGPI.412     GpiPointArc
 PMGPI.413     GpiPolyFillet
@@ -499,6 +505,7 @@ PMGPI.440     GpiQueryCp
 PMGPI.441     GpiQueryCurrentPosition
 PMGPI.443     GpiQueryDefaultViewMatrix
 PMGPI.445     GpiQueryDeviceBitmapFormats
+PMGPI.447     GpiQueryDrawingMode
 PMGPI.453     GpiQueryFontMetrics
 PMGPI.454     GpiQueryGraphicsField
 PMGPI.457     GpiQueryLineEnd
@@ -516,6 +523,7 @@ PMGPI.475     GpiQueryPatternSet
 PMGPI.476     GpiQueryPel
 PMGPI.479     GpiQueryRGBColor
 PMGPI.481     GpiQueryRegionBox
+PMGPI.483     GpiQuerySegmentNames
 PMGPI.489     GpiQueryTextBox
 PMGPI.490     GpiQueryViewingLimits
 PMGPI.491     GpiQueryViewingTransformMatrix
@@ -540,6 +548,7 @@ PMGPI.516     GpiSetClipRegion
 PMGPI.517     GpiSetColor
 PMGPI.518     GpiSetCp
 PMGPI.520     GpiSetDefaultViewMatrix
+PMGPI.522     GpiSetDrawingMode
 PMGPI.526     GpiSetGraphicsField
 PMGPI.528     GpiSetLineEnd
 PMGPI.529     GpiSetLineJoin

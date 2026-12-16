@@ -5517,6 +5517,42 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiSetDrawingMode(hps: HPS, lMode: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryDrawingMode(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiOpenSegment(hps: HPS, lSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiCloseSegment(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawSegment(hps: HPS, lSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawChain(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeleteSegment(hps: HPS, lSegid: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeleteSegments(hps: HPS, lFirstSegment: LONG, lLastSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySegmentNames(hps: HPS, lFirstSegid: LONG, lLastSegid: LONG, lMax: LONG, alSegid: PLONG) -> LONG;
+}
+
+unsafe extern "C" {
     pub fn GpiQueryPatternSet(hps: HPS) -> LONG;
 }
 
@@ -12496,6 +12532,10 @@ pub const ROP_ONE: ULONG = 0xff;
 pub const BBO_OR: ULONG = 0x0;
 pub const BBO_AND: ULONG = 0x1;
 pub const BBO_IGNORE: ULONG = 0x2;
+pub const DM_ERROR: ULONG = 0;
+pub const DM_DRAW: ULONG = 1;
+pub const DM_RETAIN: ULONG = 2;
+pub const DM_DRAWANDRETAIN: ULONG = 3;
 pub const HBM_ERROR: HBITMAP = 4294967295;
 pub const CRGN_OR: ULONG = 1;
 pub const CRGN_COPY: ULONG = 2;

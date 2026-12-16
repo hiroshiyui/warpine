@@ -1701,10 +1701,10 @@ const MOUCALLS_ORDINALS: u32 = 27;
 /// against their `N => { // WinName(` arms by a test).
 const PMWIN_ORDINALS: u32 = 221;
 /// PMGPI ordinals dispatched by `pm_gpi.rs`, `pm_region.rs`, `pm_area.rs`,
-/// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs` (checked against
+/// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs`, `pm_palette.rs` and `pm_segment.rs` (checked against
 /// their arms by a test), of which `PMGPI_STUBS` are stubs (`GpiLoadFonts`,
 /// `GpiLoadPublicFonts`, `GpiUnloadPublicFonts`).
-const PMGPI_ORDINALS: u32 = 169;
+const PMGPI_ORDINALS: u32 = 178;
 const PMGPI_STUBS: u32 = 3;
 
 /// Ordinals handled by the sub-dispatchers rather than the registry.
@@ -1883,7 +1883,8 @@ mod tests {
         let gpi = dispatched_ordinals(&[include_str!("pm_gpi.rs"), include_str!("pm_region.rs"),
                                         include_str!("pm_area.rs"), include_str!("pm_text.rs"),
                                         include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                                        include_str!("pm_psstate.rs"), include_str!("pm_palette.rs")]);
+                                        include_str!("pm_psstate.rs"), include_str!("pm_palette.rs"),
+                                        include_str!("pm_segment.rs")]);
         assert_eq!(gpi.len() as u32, super::PMGPI_ORDINALS, "PMGPI_ORDINALS is stale");
         // build.rs's name tables (DosQueryProcAddr by name) list the same calls.
         let names = |m| super::super::descriptors::pm_dispatched(m).expect("a PM table")

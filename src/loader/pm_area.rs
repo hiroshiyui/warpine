@@ -946,7 +946,14 @@ impl Loader {
     /// Draw `op` through presentation space target `t`, clipped to its clip
     /// region and clip path.
     pub(super) fn draw_ps(&self, t: &PsTarget, op: DrawOp) {
-        self.draw_clipped(t.target, op, t.clip.as_deref());
+        // Retained drawing (ADR-0201): an open segment keeps the operation.
+        if t.retain {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if let Some(ps) = wm.ps_map.get_mut(&t.hps) { ps.segments.keep(&op); }
+        }
+        if t.draw {
+            self.draw_clipped(t.target, op, t.clip.as_deref());
+        }
     }
 }
 

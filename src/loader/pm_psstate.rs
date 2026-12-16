@@ -617,6 +617,9 @@ fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
         ps.log_fonts = old.log_fonts;
         ps.bitmap_ids = old.bitmap_ids;
     }
+    // GRES_ATTRS keeps the segments and the drawing mode; GRES_SEGMENTS
+    // and GRES_ALL delete them (ADR-0201).
+    if level == GRES_ATTRS { ps.segments = old.segments; }
     ps.refresh_colors();
     wm.refresh_clip(hps);
 }

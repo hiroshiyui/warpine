@@ -1553,6 +1553,20 @@ BOOL    APIENTRY GpiSetLineWidth(HPS hps, FIXED fxLineWidth);
 FIXED   APIENTRY GpiQueryLineWidth(HPS hps);
 BOOL    APIENTRY GpiSetPattern(HPS hps, LONG lPatternSymbol);
 BOOL    APIENTRY GpiSetPatternSet(HPS hps, LONG lSet);
+/* Segments, retained drawing (ADR-0201). */
+#define DM_ERROR         0
+#define DM_DRAW          1
+#define DM_RETAIN        2
+#define DM_DRAWANDRETAIN 3
+BOOL    APIENTRY GpiSetDrawingMode(HPS hps, LONG lMode);
+LONG    APIENTRY GpiQueryDrawingMode(HPS hps);
+BOOL    APIENTRY GpiOpenSegment(HPS hps, LONG lSegment);
+BOOL    APIENTRY GpiCloseSegment(HPS hps);
+BOOL    APIENTRY GpiDrawSegment(HPS hps, LONG lSegment);
+BOOL    APIENTRY GpiDrawChain(HPS hps);
+BOOL    APIENTRY GpiDeleteSegment(HPS hps, LONG lSegid);
+BOOL    APIENTRY GpiDeleteSegments(HPS hps, LONG lFirstSegment, LONG lLastSegment);
+LONG    APIENTRY GpiQuerySegmentNames(HPS hps, LONG lFirstSegid, LONG lLastSegid, LONG lMax, PLONG alSegid);
 LONG    APIENTRY GpiQueryPatternSet(HPS hps);
 BOOL    APIENTRY GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lLcid);
 HBITMAP APIENTRY GpiQueryBitmapHandle(HPS hps, LONG lLcid);
