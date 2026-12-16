@@ -583,6 +583,8 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             39 => "WrpSetTaskbarWindow",
             40 => "WrpLoadModuleIcon",
             41 => "WrpBusEmitTo",
+            42 => "WrpQueryCallbackCaller",
+            43 => "WrpLeaveCallback",
             _ => "?",
         },
 

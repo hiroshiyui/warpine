@@ -1,0 +1,43 @@
+# ADR-0207: C++ exceptions through Warpine's calls into a program
+
+- **Status:** Accepted
+- **Date:** 2026-12-17
+- **Relates to:** ADR-0026 (call chains), ADR-0103 (the C++ runtime and unwinder), ADR-0107 (exceptions across modules), ADR-0110 (`DosUnwindException`, exceptions from traps)
+
+## Context
+
+Warpine calls into a program on its thread: window procedures from `WinDispatchMsg` or `WinSendMsg`, hooks, owner drawing, a DLL's `_DLL_InitTerm`. Each call returns to `CALLBACK_RET_TRAP` (`0x010003FE`), which Warpine catches to finish the API that made the call. No unwind table describes that address, so the SDK's unwinder (`sdk/libcxx/unwind.c`) ended there. A C++ exception thrown in a window procedure ended the program through `std::terminate`, even when the code that called `WinDispatchMsg` had a `catch` for it (ADR-0103: "an exception must not cross a call into Warpine").
+
+Warpine knows each such call's API caller: its frames (`CallbackFrame`, on the vCPU thread's `callback_stack`) hold the caller's return address and stack pointer. The callee-saved registers need nothing more. Warpine makes the call with them as the API's caller left them, and the procedure's own frame restores them, as its unwind table says.
+
+The API being left may have work left half done: windows half destroyed (`WM_DESTROY`), a module half loaded (`_DLL_InitTerm`), a modal dialog's loop, a drag, a send to another program waited for. Each kind of call would have to be undone by its own rule.
+
+## Decision
+
+1. **Two calls of WARPINE, for the unwinder** (32-bit programs):
+   - `WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp)` (WARPINE.42) gives the return address and stack pointer of the API caller of the call whose frame has CFA `ulCfa`. The CFA is the stack pointer just past its `CALLBACK_RET_TRAP`.
+   - `WrpLeaveCallback(ULONG ulCfa)` (WARPINE.43) says the program leaves that call. Its frame, and the frames of every call Warpine made inside it, are dropped, and what they hold is let go, as if the API had returned.
+   - Both are answered in the vCPU loop, which holds `callback_stack` (`loader/callback_leave.rs`, `ApiResult::CallbackFrames`). The call is the innermost one, not an exception handler's, whose API's caller's stack lies above `ulCfa`. None found: `ERROR_INVALID_PARAMETER`.
+2. **The unwinder steps through `CALLBACK_RET_TRAP`.** It steps into the API caller with `WrpQueryCallbackCaller`, in both phases and in `_Unwind_Backtrace`. In phase 2 it calls `WrpLeaveCallback` before going on. Phase 2 has by then run every cleanup in the frames inside the call. Its next landing pad is in the API's caller, or above it.
+3. **Only calls with nothing left to finish can be left.** These are:
+   - a window procedure's call from `WinDispatchMsg`, `WinSendMsg` or `WinCallWindowProc`;
+   - `WM_CREATE` from `WinCreateStdWindow` (the window stays made);
+   - `WM_MINMAXFRAME` (the frame keeps its state);
+   - a chain whose end only returns a value: `WinCallMsgFilter`'s hooks, a broadcast, DDE's sends, a send to another thread's window;
+   - a message another program sent, received while the thread waited for its own messages (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`). The sender's call fails.
+
+   Any other call answers `ERROR_NOT_SUPPORTED`, for the call or any made inside it. Exception and unwind handlers' frames above it are freed as ADR-0110 frees them. The unwinder then stops there as before: the exception reaches no `catch` beyond it and ends the program through `std::terminate`. The refused calls include destroying windows, `_DLL_InitTerm`, dialogs' loops, owner drawing, drags, standard dialogs, SOM's calls, and a message answered during a send of the thread's own.
+4. **WE programs are not covered yet.** Their calls answer `ERROR_NOT_SUPPORTED`, and the SDK declares them for 32-bit programs alone. A WE program's unwinder ends at `CALLBACK_RET_TRAP` as before.
+
+## Consequences
+
+- A C++ program can `throw` in a window procedure or a message-filter hook and `catch` it around `WinDispatchMsg`, `WinSendMsg` or `WinCallMsgFilter`. The destructors of the frames between run, and Warpine's later calls go on as before. Sample: `cxx_callback_test` (12 checks, and a refused `WM_DESTROY`).
+- An exception through a refused call ends the program as before, before any cleanup has run: phase 1 already stops there.
+- The API that was left returns nothing. Its caller's code goes on at its landing pad, as C++ leaves any call an exception passes.
+- Open: WE programs; undoing the refused kinds one by one (finishing a window's destruction, failing a module's load, ending a dialog's loop); a message answered during a send of the thread's own (its batch would be left half made). Recorded in `doc/TODOs.md`.
+
+## Warpine's choices (unverified)
+
+- The interface itself: two calls of WARPINE, taking the frame's CFA. OS/2 has no C++ ABI of its own for this.
+- Which calls can be left (decision 3), and that a sent message left by an exception is answered as failed.
+- That the API left returns nothing, and no `WM_*` notification tells the window.

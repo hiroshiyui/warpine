@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// samples/cxx_callback_test - C++ exceptions through Warpine's calls into
+// the program (ADR-0207): thrown in a window procedure or a hook, caught by
+// the code that called the API (WinSendMsg, WinDispatchMsg,
+// WinCallMsgFilter), destructors of the frames between run, and Warpine's
+// calls go on as before. With the argument "refused", an exception thrown
+// in WM_DESTROY (whose API, WinDestroyWindow, has work left) ends the
+// program through std::terminate.
+#include <os2.h>
+#include <cstdio>
+#include <cstring>
+
+static int passed, total;
+
+static void check(const char *what, bool ok)
+{
+    total++;
+    if (ok) passed++;
+    std::printf("cxx_callback_test: %s %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+struct Thrown { int code; };
+
+// Counts its destructor's runs: frames left by an exception run them.
+static int guards_ended;
+struct Guard { ~Guard() { guards_ended++; } };
+
+static const ULONG UM_THROW = WM_USER + 1;   // throws Thrown{mp1}
+static const ULONG UM_NESTED = WM_USER + 2;  // sends UM_THROW, catches it, returns 42
+static const ULONG UM_PLAIN = WM_USER + 3;   // returns 7
+static bool refuse_destroy;
+
+static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    switch (msg) {
+    case UM_THROW: {
+        Guard g;
+        throw Thrown{(int)(LONG)(ULONG)mp1};
+    }
+    case UM_NESTED:
+        try {
+            WinSendMsg(hwnd, UM_THROW, MPFROMLONG(5), 0);
+        } catch (const Thrown &t) {
+            return MRFROMLONG(t.code == 5 ? 42 : 0);
+        }
+        return MRFROMLONG(0);
+    case UM_PLAIN:
+        return MRFROMLONG(7);
+    case WM_DESTROY:
+        if (refuse_destroy) {
+            std::printf("cxx_callback_test: throwing from WM_DESTROY\n");
+            std::fflush(stdout);
+            throw Thrown{9};
+        }
+        break;
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static BOOL EXPENTRY filter_hook(HAB, PQMSG, ULONG msgf)
+{
+    Guard g;
+    throw Thrown{(int)msgf};
+}
+
+// A hook as WinSetHook takes it (through a function type any converts to).
+static PFN hook_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(filter_hook)); }
+
+int main(int argc, char **argv)
+{
+    refuse_destroy = argc > 1 && std::strcmp(argv[1], "refused") == 0;
+    HAB hab = WinInitialize(0);
+    HMQ hmq = WinCreateMsgQueue(hab, 0);
+    WinRegisterClass(hab, "CxxCallback", client_proc, 0, 0);
+    ULONG flags = FCF_TITLEBAR | FCF_SIZEBORDER;
+    HWND client = NULLHANDLE;
+    HWND frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, "CxxCallback", "cxx_callback_test", 0, NULLHANDLE, 1, &client);
+    check("the window made", frame != NULLHANDLE && client != NULLHANDLE);
+
+    if (refuse_destroy) {
+        WinDestroyWindow(frame);
+        std::printf("cxx_callback_test: FAIL WinDestroyWindow returned\n");
+        return 1;
+    }
+
+    // Thrown in a procedure WinSendMsg called.
+    int caught = 0;
+    guards_ended = 0;
+    try {
+        WinSendMsg(client, UM_THROW, MPFROMLONG(1), 0);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in a window procedure, caught around WinSendMsg", caught == 1);
+    check("the procedure's destructor ran", guards_ended == 1);
+
+    // Thrown in a procedure WinDispatchMsg called.
+    caught = 0;
+    WinPostMsg(client, UM_THROW, MPFROMLONG(2), 0);
+    QMSG qmsg;
+    bool got = WinGetMsg(hab, &qmsg, client, UM_THROW, UM_THROW);
+    try {
+        if (got) WinDispatchMsg(hab, &qmsg);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in a window procedure, caught around WinDispatchMsg", got && caught == 2);
+
+    // Caught inside an outer procedure: its own WinSendMsg returns as usual.
+    check("caught in an outer procedure, which returns its result", LONGFROMMR(WinSendMsg(client, UM_NESTED, 0, 0)) == 42);
+    check("a send after them returns its result", LONGFROMMR(WinSendMsg(client, UM_PLAIN, 0, 0)) == 7);
+
+    // Thrown in a hook WinCallMsgFilter called.
+    caught = 0;
+    guards_ended = 0;
+    check("the message-filter hook set", WinSetHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE));
+    std::memset(&qmsg, 0, sizeof qmsg);
+    try {
+        WinCallMsgFilter(hab, &qmsg, 3);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in a hook, caught around WinCallMsgFilter", caught == 3 && guards_ended == 1);
+    WinReleaseHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE);
+    check("no hook: WinCallMsgFilter returns FALSE", !WinCallMsgFilter(hab, &qmsg, 3));
+
+    // The unwinder's calls outside every call into the program.
+    ULONG eip = 0, esp = 0;
+    check("WrpQueryCallbackCaller outside a callback: ERROR_INVALID_PARAMETER",
+          WrpQueryCallbackCaller(0x1000, &eip, &esp) == ERROR_INVALID_PARAMETER);
+    check("WrpLeaveCallback outside a callback: ERROR_INVALID_PARAMETER", WrpLeaveCallback(0x1000) == ERROR_INVALID_PARAMETER);
+
+    check("the window destroyed", WinDestroyWindow(frame));
+    WinDestroyMsgQueue(hmq);
+    WinTerminate(hab);
+    std::printf("cxx_callback_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}

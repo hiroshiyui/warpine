@@ -62,7 +62,7 @@ _Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-1
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1207 API entry points (`warpine --compat`) in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and WARPINE.DLL; 16-bit OS/2 1.x programs in every memory model.
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1209 API entry points (`warpine --compat`) in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and WARPINE.DLL; 16-bit OS/2 1.x programs in every memory model.
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS, shared memory between a session's processes; Warpine's own UTF-8 codepage (ADR-0184), asynchronous I/O (ADR-0185) and service manager (ADR-0186).
 - **Presentation Manager:** windows and messages, GPI, the built-in controls, menus, dialogs, the standard file and font dialogs, drag and drop, hooks, the clipboard and DDE, on one desktop per session run by a desktop server: Warp 4-style controls in Warp 3's colours, Breeze icons, IBM Plex text, soft window shadows.
 - **Text mode:** VIO, KBD and MOU in a PM window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
@@ -141,7 +141,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3819 unit tests and 459 integration tests (these need /dev/kvm)
+cargo test                                  # 3821 unit tests and 460 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)

@@ -54,7 +54,7 @@ M4's second part: C++ programs from g++ and clang++. Both compilers emit code fo
 ## Warpine's choices (unverified)
 
 - **One runtime per module:** each EXE and DLL links its own copy and unwinds only its own frames. An exception must not leave the module that threw it. (ADR-0107 lifts this: the copies find each other's frames and share the per-thread state.)
-- **API callbacks:** an exception must not cross a call into Warpine either, such as a window procedure called from `WinDispatchMsg`: the unwinder ends there and the program terminates.
+- **API callbacks:** an exception must not cross a call into Warpine either, such as a window procedure called from `WinDispatchMsg`: the unwinder ends there and the program terminates. (ADR-0207 lifts this for 32-bit programs: the unwinder steps through `CALLBACK_RET_TRAP` into the API's caller, for the calls whose API has nothing left to finish.)
 - **OS/2 exceptions do not run C++ destructors:** traps and `DosRaiseException` go through OS/2's handlers only.
 - **Foreign exceptions:** an exception class not thrown by this runtime is caught only by `catch (...)`.
 - **Exception specifications:** a dynamic exception specification that rejects the exception terminates the program (`__cxa_call_unexpected` does not call an unexpected handler).

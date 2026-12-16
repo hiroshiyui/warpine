@@ -121,6 +121,7 @@ impl super::Loader {
                 debug!(handler_addr, "exception_dispatch"); 0
             }
             ApiResult::Unwind(u)               => { debug!(target = u.target, "unwind"); 0 }
+            ApiResult::CallbackFrames(q)       => { debug!(?q, "callback_frames"); 0 }
         };
 
         // A change of the active frame is the desktop server's before the

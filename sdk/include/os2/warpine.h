@@ -317,6 +317,23 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
  * running their destructors, to a catch above it. */
 #define XCPT_RET_TRAP  0x010003FDUL
 
+/* The return address of the other calls Warpine makes into a program: its
+ * window procedures, hooks and the like (ADR-0207). A 32-bit program's
+ * unwinder that reaches it asks WrpQueryCallbackCaller for the frame that
+ * called the API the call was made from, its return address and stack
+ * pointer, and goes on there; in its cleanup phase it tells Warpine with
+ * WrpLeaveCallback that the program leaves the call and every call made
+ * inside it, as if the API had returned. Both take the CFA of the frame
+ * that returns to CALLBACK_RET_TRAP: the stack pointer just past it. They
+ * answer ERROR_NOT_SUPPORTED for a call an exception cannot leave (its API
+ * has work left: destroying windows, loading modules, a dialog's loop),
+ * ERROR_INVALID_PARAMETER when no call is there. Not for WE programs yet. */
+#define CALLBACK_RET_TRAP  0x010003FEUL
+#if !defined(__x86_64__)
+APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp);
+APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -1858,6 +1858,17 @@ impl super::Loader {
                                     }
                                 }
                             }
+                            ApiResult::CallbackFrames(query) => {
+                                // The C++ unwinder asks about (or leaves) a
+                                // call into the program (ADR-0207); returns as
+                                // a plain call.
+                                let rc = self.callback_query(callback_stack, query);
+                                let mut regs = vcpu.get_regs().unwrap();
+                                regs.rax = u64::from(rc);
+                                regs.rip = u64::from(self.guest_read::<u32>(regs.rsp as u32).unwrap_or(0));
+                                regs.rsp += 4;
+                                vcpu.set_regs(&regs).unwrap();
+                            }
                             ApiResult::Unwind(mut unwind) => {
                                 // DosUnwindException: the caller's state, which
                                 // the handlers see and the thread goes on with

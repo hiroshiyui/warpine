@@ -10286,6 +10286,16 @@ unsafe extern "C" {
     pub fn WrpLoadModuleIcon(pszModule: PCSZ, idIcon: ULONG) -> HPOINTER;
 }
 
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    pub fn WrpQueryCallbackCaller(ulCfa: ULONG, pulEip: PULONG, pulEsp: PULONG) -> APIRET;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    pub fn WrpLeaveCallback(ulCfa: ULONG) -> APIRET;
+}
+
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
 pub struct _DLGTEMPLATE { _private: [u8; 0] }
@@ -13726,6 +13736,7 @@ pub const MLM_WRPQUERYUNDOLEVELS: ULONG = 0xfb3;
 pub const MLM_WRPREDO: ULONG = 0xfb4;
 pub const MLM_WRPQUERYREDO: ULONG = 0xfb5;
 pub const XCPT_RET_TRAP: ULONG = 0x10003fd;
+pub const CALLBACK_RET_TRAP: ULONG = 0x10003fe;
 
 // Left out (a type Rust has no spelling for, or a macro that is not a
 // constant):

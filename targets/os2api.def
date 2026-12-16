@@ -948,6 +948,8 @@ WARPINE.38    WrpQueryPipeClient        # NOTE: Warpine extension: the program p
 WARPINE.39    WrpSetTaskbarWindow       # NOTE: Warpine extension: the Workplace Shell's Task Bar, kept above every other frame (ADR-0192)
 WARPINE.40    WrpLoadModuleIcon         # NOTE: Warpine extension: an icon resource read from a module's file without loading it (ICONRESOURCE, ADR-0170 addendum)
 WARPINE.41    WrpBusEmitTo              # NOTE: Warpine extension: a bus signal to one client alone (ADR-0171 addendum)
+WARPINE.42    WrpQueryCallbackCaller    # NOTE: Warpine extension: the API caller of a call into the program, for the C++ unwinder (ADR-0207)
+WARPINE.43    WrpLeaveCallback          # NOTE: Warpine extension: an exception leaves a call into the program (ADR-0207)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

@@ -195,6 +195,7 @@ mod pm_stddlg;
 mod pm_filedlg;
 mod pm_fontdlg;
 mod seh;
+mod callback_leave;
 mod cmd;
 pub mod rexx;
 pub mod rexx_vfs;
@@ -446,6 +447,9 @@ pub(crate) enum ApiResult {
     /// (`vcpu.rs` makes the calls, `seh.rs` the steps), then go on where
     /// it says.
     Unwind(Box<seh::Unwind>),
+    /// `WrpQueryCallbackCaller` / `WrpLeaveCallback` (ADR-0207): answered
+    /// from the thread's calls into the program, which `vcpu.rs` holds.
+    CallbackFrames(callback_leave::CallbackQuery),
     /// Invoke an OS/2 exception handler as a guest callback.
     ///
     /// Emitted by `DosRaiseException` and by the IDT exception dispatch path.

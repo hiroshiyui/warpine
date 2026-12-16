@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! C++ exceptions through Warpine's calls into a program (ADR-0207).
+//!
+//! A window procedure, a hook or another procedure Warpine calls returns
+//! to `CALLBACK_RET_TRAP`, which no unwind table describes, so the SDK's
+//! unwinder used to end there. Two calls of WARPINE let it go on into the
+//! frame that called the API Warpine made the call from:
+//!
+//! - `WrpQueryCallbackCaller(cfa, &eip, &esp)`: the API caller's return
+//!   address and stack pointer for the callback whose frame's CFA (the
+//!   stack pointer just past its `CALLBACK_RET_TRAP`) is `cfa`, both phases;
+//! - `WrpLeaveCallback(cfa)`: in phase 2, the program leaves that callback
+//!   and every call Warpine made inside it: their frames are dropped and
+//!   what they hold let go, as if the API had returned.
+//!
+//! Only calls whose API holds nothing that must be finished can be left
+//! ([`leavable`]); any other answers `ERROR_NOT_SUPPORTED`, and the
+//! unwinder stops there as it did before (`std::terminate`). 32-bit
+//! programs only: a WE program's unwinder does not ask yet.
+
+use super::pm_hook::ChainThen;
+use super::pm_remote::{AfterSent, SentFinish};
+use crate::desktop::proto::WinReply;
+use super::{CallbackFrame, FrameKind, Loader};
+use crate::loader::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NO_ERROR};
+
+/// What the unwinder asks of the thread's calls into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallbackQuery {
+    /// `WrpQueryCallbackCaller(cfa, peip, pesp)`.
+    Caller { cfa: u32, peip: u32, pesp: u32 },
+    /// `WrpLeaveCallback(cfa)`.
+    Leave { cfa: u32 },
+}
+
+/// Whether a frame is an exception or unwind handler's (`XCPT_RET_TRAP`,
+/// which the unwinder steps through on its own, ADR-0110).
+fn is_handler(kind: &FrameKind) -> bool {
+    matches!(kind, FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. })
+}
+
+/// The index of the callback whose frame has CFA `cfa`: the newest call
+/// returning to `CALLBACK_RET_TRAP` made by an API whose caller's stack
+/// lies above `cfa` (calls made inside it were made lower on the stack).
+fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
+    stack.iter().rposition(|f| !is_handler(&f.kind) && f.saved_rsp > cfa)
+}
+
+/// Whether an exception may leave the call of `kind` and its API: one
+/// that only gives a result back, or a message another program sent,
+/// answered as failed while the thread waited for its own messages
+/// (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`: a send of its own it waited in
+/// would be left half made). Destroying windows, loading or freeing modules,
+/// dialogs, drags and SOM's calls have work left that the API must finish.
+fn leavable(kind: &FrameKind) -> bool {
+    match kind {
+        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => true,
+        FrameKind::CallChain { chain, .. } => matches!(chain.then,
+            ChainThen::Return(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
+            | ChainThen::AnswerSent { finish: SentFinish::Reply, after: AfterSent::Rerun(_), .. }),
+        _ => is_handler(kind),
+    }
+}
+
+impl Loader {
+    /// Answer `query` from the thread's calls into the program: an `APIRET`.
+    pub(crate) fn callback_query(&self, stack: &mut Vec<CallbackFrame>, query: CallbackQuery) -> u32 {
+        if self.is_we() { return ERROR_NOT_SUPPORTED; }
+        let cfa = match query { CallbackQuery::Caller { cfa, .. } | CallbackQuery::Leave { cfa } => u64::from(cfa) };
+        let Some(at) = caller_frame(stack, cfa) else { return ERROR_INVALID_PARAMETER };
+        if !stack[at..].iter().all(|f| leavable(&f.kind)) { return ERROR_NOT_SUPPORTED; }
+        match query {
+            CallbackQuery::Caller { peip, pesp, .. } => {
+                let frame = &stack[at];
+                let (eip, esp) = (frame.saved_rip as u32, frame.saved_rsp as u32);
+                if self.guest_write::<u32>(peip, eip).is_none() || self.guest_write::<u32>(pesp, esp).is_none() {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                NO_ERROR
+            }
+            CallbackQuery::Leave { .. } => {
+                for frame in stack.drain(at..).rev() { self.let_go(frame); }
+                NO_ERROR
+            }
+        }
+    }
+
+    /// What a frame the program left holds, let go.
+    fn let_go(&self, frame: CallbackFrame) {
+        match frame.kind {
+            FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
+            FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
+            // The program that sent the message gets no result.
+            FrameKind::CallChain { chain, .. } => {
+                if let ChainThen::AnswerSent { id: Some(id), .. } = chain.then
+                    && let Some(link) = self.shared.desktop_link.get() {
+                    link.answer(id, WinReply::Failed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(saved_rsp: u64, kind: FrameKind) -> CallbackFrame {
+        CallbackFrame { saved_rip: saved_rsp + 0x100, saved_rsp, kind }
+    }
+
+    #[test]
+    fn the_callback_of_a_frame_is_the_innermost_call_above_it() {
+        // An outer window procedure's call (its API's caller at 0x9000),
+        // a send made inside it (0x7000), and a handler call below.
+        let stack = vec![frame(0x9000, FrameKind::PmCallback), frame(0x7000, FrameKind::PmCallback),
+                         frame(0x5000, FrameKind::ExceptionHandler { saved: Box::default(), next_handler: 0, exc_report: 0,
+                                                            ctx_record: 0, guest_allocs: Vec::new() })];
+        assert_eq!(caller_frame(&stack, 0x6F00), Some(1), "the inner send's procedure");
+        assert_eq!(caller_frame(&stack, 0x8F00), Some(0), "the outer procedure, the inner call left");
+        assert_eq!(caller_frame(&stack, 0x4000), Some(1), "a handler's frame is never the callback");
+        assert_eq!(caller_frame(&stack, 0x9100), None, "above every call");
+    }
+
+    #[test]
+    fn only_calls_with_nothing_left_to_finish_are_left() {
+        assert!(leavable(&FrameKind::PmCallback));
+        assert!(leavable(&FrameKind::WmCreate { h_frame: 1 }));
+        assert!(!leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }));
+        assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
+    }
+}

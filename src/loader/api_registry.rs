@@ -1011,6 +1011,10 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.wrp_bus_api(41, &a) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
+    ApiEntry { ordinal: WARPINE_BASE + 42, module: "WARPINE", name: "WrpQueryCallbackCaller", argc: 3,
+               handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Caller { cfa: a[0], peip: a[1], pesp: a[2] }) },
+    ApiEntry { ordinal: WARPINE_BASE + 43, module: "WARPINE", name: "WrpLeaveCallback", argc: 1,
+               handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Leave { cfa: a[0] }) },
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,
                handler: |l,_v,i,a| l.drg_access_draginfo(i,a[0]) },
     ApiEntry { ordinal: PMDRAG_BASE + 33, module: "PMDRAG", name: "DrgAddStrHandle",            argc: 1,

@@ -61,7 +61,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -4555,6 +4555,44 @@ fn sdk_structure_layouts_match_open_watcom() {
             .map(|(a, b)| format!("Open Watcom {a} / {compiler} {b}")).collect();
         assert!(differ.is_empty() && reference.lines().count() == got.lines().count(),
                 "{compiler}: layouts differ from Open Watcom's:\n{}", differ.join("\n"));
+    }
+}
+
+/// ADR-0207: samples/cxx_callback_test, built by g++ and by clang++: a C++
+/// exception thrown in a window procedure (WinSendMsg, WinDispatchMsg, a
+/// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
+/// the code that called the API, the frames between run their destructors
+/// and Warpine's calls go on; one thrown in WM_DESTROY, whose API has work
+/// left, ends the program through std::terminate (exit code 3).
+#[test]
+fn cxx_exceptions_leave_calls_into_the_program() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for (compiler, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
+        if !compiler_available(compiler) || !compiler_available(cxx) {
+            eprintln!("skipping cxx_callback_test with {cxx}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        for target in ["sdk", "samples/cxx_callback_test"] {
+            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
+            assert!(out.status.success(), "make -C {target} ({cxx}):\n{}{}",
+                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        let exe = dir.path().join("cxx_callback_test.exe");
+        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+        assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
+        assert!(out.contains("cxx_callback_test: done 12/12"), "{cxx}:\n{out}");
+        assert_eq!(code, 0, "{cxx}:\n{out}");
+
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
+        assert!(out.contains("cxx_callback_test: throwing from WM_DESTROY"), "{cxx}:\n{out}");
+        assert!(!out.contains("WinDestroyWindow returned"), "{cxx}:\n{out}");
+        assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
     }
 }
 
