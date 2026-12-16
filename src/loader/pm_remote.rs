@@ -850,20 +850,27 @@ impl Loader {
     /// told of the change by other means reads it (ADR-0108 addendum
     /// 2026-12-15); without one the GUI thread puts it on the host's
     /// clipboard. Not under the window manager's lock.
-    pub(super) fn clipboard_put(&self, text: String) {
+    ///
+    /// `handle` is the guest's `CF_TEXT` handle holding it (0: none, a
+    /// control's Copy or Cut). The text and its handle are recorded at
+    /// once, after the server took the text (round eight R4): recorded
+    /// apart, another thread's `WinOpenClipbrd` between them could pair the
+    /// handle with the older text it fetched.
+    pub(super) fn clipboard_put(&self, text: String, handle: u32) {
         // As the desktop protocol carries it (code review: a longer text
         // came back cut and looked changed, dropping the program's handle).
         let text = crate::desktop::proto::cut_text(&text, crate::desktop::proto::MAX_TEXT).to_string();
-        let gui = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.clipboard_text = text.clone();
-            wm.gui_tx.clone()
-        };
         if let Some(link) = self.shared.desktop_link.get() {
             // A package's process that is not active is refused, and keeps
             // the text to itself, as before.
             link.call(SERVER_ADDRESS, WinCall::ClipboardSet { text: text.clone() });
         }
+        let gui = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.clipboard_text = text.clone();
+            wm.clipboard.insert(CF_TEXT, handle);
+            wm.gui_tx.clone()
+        };
         // The GUI thread remembers it as its own (and, without a server,
         // puts it on the host's clipboard).
         if let Some(tx) = gui { let _ = tx.send(GUIMessage::SetClipboardText(text)); }
@@ -1254,10 +1261,37 @@ mod tests {
     #[test]
     fn a_clipboard_text_is_kept_as_the_protocol_carries_it() {
         let (loader, _, _) = setup();
-        loader.clipboard_put("é".repeat(crate::desktop::proto::MAX_TEXT));
+        loader.clipboard_put("é".repeat(crate::desktop::proto::MAX_TEXT), 0);
         let kept = loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
         assert_eq!(kept.len(), crate::desktop::proto::MAX_TEXT);
         assert!(kept.chars().all(|c| c == 'é'), "cut at a character boundary");
+    }
+
+    /// Round eight R4: the text and its CF_TEXT handle are recorded
+    /// together, so a reader never sees the handle beside an older text,
+    /// nor the new text beside the older handle.
+    #[test]
+    fn a_clipboard_text_and_its_handle_are_recorded_together() {
+        let (loader, _, _) = setup();
+        let loader = std::sync::Arc::new(loader);
+        loader.clipboard_put("old".into(), 0x1000);
+        let writer = {
+            let loader = loader.clone();
+            std::thread::spawn(move || for i in 0..500u32 {
+                loader.clipboard_put(format!("t{i}"), 0x2000 + i);
+            })
+        };
+        for _ in 0..2000 {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let (text, handle) = (wm.clipboard_text.clone(), wm.clipboard.get(&CF_TEXT).copied().unwrap_or(0));
+            drop(wm);
+            let paired = match text.strip_prefix('t') {
+                Some(n) => handle == 0x2000 + n.parse::<u32>().unwrap(),
+                None => text == "old" && handle == 0x1000,
+            };
+            assert!(paired, "{text:?} beside handle {handle:#x}");
+        }
+        writer.join().unwrap();
     }
 
     #[test]

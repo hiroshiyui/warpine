@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The session clipboard** (ADR-0108 addendum, round eight R4): `WinSetClipbrdData`'s `CF_TEXT` records the text and its handle at once, after the desktop server took the text, so another thread's `WinOpenClipbrd` between them can no longer pair the handle with an older text; and the desktop server reads the host's clipboard for a program's read only when its copy is over a second old, once the host sends clipboard events (an X11 read could hold its main loop).
+
 - **`WM_INITDLG` is sent, not queued** (round eight R3): `WinDlgBox`, `WinLoadDlg` and `WinCreateDlg` call the dialog procedure with `WM_INITDLG` before they return, as the PM Reference has it sent while the dialog is made; a modeless dialog destroyed at once saw none before. An answer of TRUE (the procedure set the focus) sends no focus notification (`pm_destroy_test`).
 
 - **Extended attributes past the host's limit for one** (ADR-0009 addendum, round eight R2): on a drive that keeps EAs as host extended attributes, one the host refuses as too large (ext4: about 4 KB) is kept in the drive's EA sidecar instead, read and listed with the others and moved and removed with its file; a multi-size icon set with `WinSetFileIcon` / `SysSetIcon` no longer fails with `ERROR_DISK_FULL`.

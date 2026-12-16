@@ -1302,15 +1302,12 @@ impl Loader {
                 win.mle.changed(before, false);
             }
             store_selection(win, &buf);
-            if copied.is_some() {
-                // A guest CF_TEXT handle no longer holds the clipboard text.
-                wm.clipboard.insert(CF_TEXT, 0);
-            }
             copied_out = copied;
             changed
         };
         // Taken by the desktop server outside the window manager's lock.
-        if let Some(text) = copied_out { self.clipboard_put(text); }
+        // A guest CF_TEXT handle no longer holds the clipboard text (0).
+        if let Some(text) = copied_out { self.clipboard_put(text, 0); }
         if multiline && over_limit > 0 {
             if by_key {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {

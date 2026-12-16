@@ -1478,8 +1478,7 @@ impl super::Loader {
                 if fmt == CF_TEXT && data != 0 {
                     let text = self.read_guest_string_cp(data, self.thread_codepage(vcpu_id));
                     debug!("  [VCPU {}] WinSetClipbrdData CF_TEXT: {:?}", vcpu_id, text);
-                    self.clipboard_put(text);
-                    self.shared.window_mgr.lock_or_recover().clipboard.insert(fmt, data);
+                    self.clipboard_put(text, data);
                 } else {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.clipboard.insert(fmt, data);

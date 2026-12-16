@@ -151,8 +151,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `ci/measure_smoothness.sh` on other GPU drivers and X11.
   - [ ] The input-to-present outliers (227–490 ms, likely each scenario's start).
 - [ ] **Round seven's first code review, smaller findings left** (2026-12-16)
-  - [ ] The session clipboard: `WinSetClipbrdData` records the text and the `CF_TEXT` handle under two locks, so another thread's `WinOpenClipbrd` between them can pair the handle with the older text; record both at once after the server answers.
-  - [ ] Each `ClipboardGet` reads the host clipboard on the desktop server's main loop (`sync_clipboard`), which X11 can make wait; skip the read when nothing changed since the last clipboard event, or limit it.
   - [ ] A thread that ends inside a call chain leaves the chain's scratch block (`alloc_kept`: message interest, playback, standard dialogs) to the process; free them through `pending_guest_frees`.
 
 ## Desktop integration

@@ -90,3 +90,9 @@ Otherwise the server answers with `Deactivate` carrying the session's active fra
 - `samples/pm_xclip_test`, with its test `gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once`: two programs, each reading the other's text right after the call that put it there, and the second of two texts set one after the other. Unloaded runs passed before this change too: the race needs load. The test pins what the protocol now guarantees.
 - `proto.rs`: the new calls and reply round-trip, and the reply holds a whole clipboard text (`the_clipboard_reply_holds_a_whole_clipboard_text`).
 - **Found, not fixed:** `WinQueryClipbrdData(CF_TEXT)` gives no handle for another program's text, or for the host's (0, as before): it would have to be placed in memory the reading program holds. Recorded in `doc/TODOs.md`.
+
+## Addendum (2026-12-16): the clipboard's text and handle, and the host's reads, round eight R4
+
+- **Text and handle at once:** `Loader::clipboard_put(text, handle)` records the text and the guest's `CF_TEXT` handle (0 for a control's Copy or Cut) in one hold of the window manager's lock, after the server answered `ClipboardSet`. Recorded apart, a `WinOpenClipbrd` on another thread between the two could fetch the server's older text and leave the new handle beside it (round seven's first code review).
+- **Fewer host reads:** the desktop server reads the host's clipboard on `ClipboardGet` only while the host has sent no clipboard event, or when its last read is over a second old (`CLIPBOARD_REREAD`); a `ClipboardUpdate` event and the window gaining the focus still read it at once. On X11 the read can wait on the selection owner, on the server's main loop. Unverified (`doc/unverified.md`).
+- **Tests:** `a_clipboard_text_and_its_handle_are_recorded_together` (one thread putting, another reading: every text beside its own handle); `gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once`.

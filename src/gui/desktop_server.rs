@@ -172,6 +172,11 @@ type NoteTarget = (u32, u32, u32);
 /// id, where its events go (window 0: nowhere) and its action keys.
 type NoteJob = (u32, u32, NoteTarget, Vec<String>);
 
+/// How old the server's copy of the host clipboard may be before a
+/// program's `ClipboardGet` reads it again, once the host sends clipboard
+/// events (Warpine's own; round eight R4).
+const CLIPBOARD_REREAD: Duration = Duration::from_secs(1);
+
 /// How many of one client's messages wait for the main thread: its reader
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
 #[derive(Default)]
@@ -356,6 +361,13 @@ struct Server {
     next_frame: Instant,
     frame_period: Duration,
     clipboard: String,
+    /// The host clipboard's last read (`sync_clipboard`) and whether the
+    /// host has sent a clipboard event yet: once it has, a program's
+    /// `ClipboardGet` reads the host's text again only when the last read
+    /// is older than [`CLIPBOARD_REREAD`] (round eight R4: X11 can make
+    /// the read wait, on the server's main loop).
+    clipboard_read: Instant,
+    clipboard_events: bool,
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
@@ -473,7 +485,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_read: now, clipboard_events: false, sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -576,7 +588,10 @@ impl Server {
                 _ => {}
             },
             Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => self.full = true,
-            Event::ClipboardUpdate { .. } => self.sync_clipboard(),
+            Event::ClipboardUpdate { .. } => {
+                self.clipboard_events = true;
+                self.sync_clipboard();
+            }
             // Host files dropped on the desktop: one drop of them all, at
             // the pointer, for the program under it (ADR-0068).
             Event::DropBegin { .. } => self.dropped.clear(),
@@ -934,9 +949,12 @@ impl Server {
                         WinReply::Value(1)
                     }
                     // The host's text, should it have changed since its
-                    // last event.
+                    // last event: read again only while the host sends
+                    // none, or after a while.
                     WinCall::ClipboardGet => {
-                        self.sync_clipboard();
+                        if !self.clipboard_events || self.clipboard_read.elapsed() >= CLIPBOARD_REREAD {
+                            self.sync_clipboard();
+                        }
                         WinReply::Clipboard(self.clipboard.clone())
                     }
                     // PM coordinates (bottom-left origin) to the desktop's.
@@ -1177,6 +1195,7 @@ impl Server {
     }
 
     fn sync_clipboard(&mut self) {
+        self.clipboard_read = Instant::now();
         if let Ok(text) = self.video.clipboard().clipboard_text()
             && text != self.clipboard {
             self.clipboard = text;
