@@ -26,12 +26,14 @@ The API being left may have work left half done: windows half destroyed (`WM_DES
    - a chain whose end only returns a value: `WinCallMsgFilter`'s hooks, a broadcast, DDE's sends, a send to another thread's window;
    - a message another program sent, received while the thread waited for its own messages (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`). The sender's call fails.
 
+   Leaving a chain undoes what its start noted: the thread is out of its hooks again (a thread inside a hook calls none) and out of its send (`WinInSendMsg`).
+
    Any other call answers `ERROR_NOT_SUPPORTED`, for the call or any made inside it. Exception and unwind handlers' frames above it are freed as ADR-0110 frees them. The unwinder then stops there as before: the exception reaches no `catch` beyond it and ends the program through `std::terminate`. The refused calls include destroying windows, `_DLL_InitTerm`, dialogs' loops, owner drawing, drags, standard dialogs, SOM's calls, and a message answered during a send of the thread's own.
 4. **WE programs are not covered yet.** Their calls answer `ERROR_NOT_SUPPORTED`, and the SDK declares them for 32-bit programs alone. A WE program's unwinder ends at `CALLBACK_RET_TRAP` as before.
 
 ## Consequences
 
-- A C++ program can `throw` in a window procedure or a message-filter hook and `catch` it around `WinDispatchMsg`, `WinSendMsg` or `WinCallMsgFilter`. The destructors of the frames between run, and Warpine's later calls go on as before. Sample: `cxx_callback_test` (12 checks, and a refused `WM_DESTROY`).
+- A C++ program can `throw` in a window procedure or a message-filter hook and `catch` it around `WinDispatchMsg`, `WinSendMsg` or `WinCallMsgFilter`. The destructors of the frames between run, and Warpine's later calls go on as before. Sample: `cxx_callback_test` (13 checks, the hook called again after a throw out of it among them, and a refused `WM_DESTROY`).
 - An exception through a refused call ends the program as before, before any cleanup has run: phase 1 already stops there.
 - The API that was left returns nothing. Its caller's code goes on at its landing pad, as C++ leaves any call an exception passes.
 - Open: WE programs; undoing the refused kinds one by one (finishing a window's destruction, failing a module's load, ending a dialog's loop); a message answered during a send of the thread's own (its batch would be left half made). Recorded in `doc/TODOs.md`.

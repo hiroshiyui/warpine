@@ -1661,6 +1661,8 @@ impl super::Loader {
             // A WE DLL's _DLL_InitTerm (ADR-0198), as a chain.
             ApiResult::CallGuest { addr, hmod, phmod, object_bases } =>
                 WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases)),
+            // The C++ unwinder's calls (ADR-0207): not for WE programs yet.
+            ApiResult::CallbackFrames(_) => WeCallEnd::Result(ApiResult::Normal(super::constants::ERROR_NOT_SUPPORTED)),
             r @ (ApiResult::Callback { .. } | ApiResult::WmCreateCallback { .. } | ApiResult::MinMaxFrame { .. }
                  | ApiResult::DlgRunLoop { .. } | ApiResult::DestroyWindows { .. }) => WeCallEnd::Result(r),
             _ => {

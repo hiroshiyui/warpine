@@ -705,14 +705,18 @@ impl Loader {
         end
     }
 
+    /// Undo what [`Self::start_chain`] noted for `chain`: its end, or the
+    /// program leaving it by an exception (ADR-0207).
+    pub(crate) fn end_chain_state(&self, chain: &CallChain) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if chain.hooks { wm.hooks.leave_hook(chain.tid); }
+        if chain.inter_thread_send { wm.hooks.leave_send(chain.tid); }
+    }
+
     fn finish_chain_inner(&self, chain: &CallChain) -> ChainEnd {
-        {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            if chain.hooks { wm.hooks.leave_hook(chain.tid); }
-            if chain.inter_thread_send { wm.hooks.leave_send(chain.tid); }
-            if chain.then == ChainThen::SendAgain {
-                wm.hooks.mark_send_hooks_done(chain.tid);
-            }
+        self.end_chain_state(chain);
+        if chain.then == ChainThen::SendAgain {
+            self.shared.window_mgr.lock_or_recover().hooks.mark_send_hooks_done(chain.tid);
         }
         // A window the chain acts on, gone while its calls ran: nothing to
         // do, a defined end (ADR-0191 rule 3, round three).

@@ -121,6 +121,15 @@ int main(int argc, char **argv)
         caught = t.code;
     }
     check("thrown in a hook, caught around WinCallMsgFilter", caught == 3 && guards_ended == 1);
+    // Leaving the hook's chain ended the thread's time in its hooks: the
+    // hook is called again (a thread inside a hook calls none).
+    caught = 0;
+    try {
+        WinCallMsgFilter(hab, &qmsg, 4);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("the hook called again after a throw out of it", caught == 4);
     WinReleaseHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE);
     check("no hook: WinCallMsgFilter returns FALSE", !WinCallMsgFilter(hab, &qmsg, 3));
 
