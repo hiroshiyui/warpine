@@ -152,8 +152,12 @@ impl super::Loader {
                 // template in memory.
                 let pdlgt = read_stack(16);
                 if pdlgt == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
-                ApiResult::Normal(self.load_dialog_template(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
-                                                            pdlgt, read_stack(20)))
+                let pfn_dlg_proc = read_stack(12);
+                let (hwnd_dlg, hmq, focus) = self.make_dialog_template(vcpu_id, read_stack(4), read_stack(8),
+                                                                       pfn_dlg_proc, pdlgt);
+                if hwnd_dlg == 0 { return Some(ApiResult::Normal(0)); }
+                // WM_INITDLG sent before WinCreateDlg returns (round eight R3).
+                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, read_stack(20), false)
             }
             787 => {
                 // WinMapDlgPoints(HWND hwndDlg, PPOINTL prgwptl, ULONG cwpt, BOOL fCalcWindowCoords)

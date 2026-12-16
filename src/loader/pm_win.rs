@@ -1101,14 +1101,12 @@ impl super::Loader {
                     self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
                     return ApiResult::Normal(DID_ERROR);
                 }
-                let (hwnd_dlg, hmq) = self.load_dialog(vcpu_id, read_stack(4), read_stack(8),
-                    pfn_dlg_proc, read_stack(16), read_stack(20), read_stack(24));
+                let (hwnd_dlg, hmq, focus) = self.make_dialog(vcpu_id, read_stack(4), read_stack(8),
+                    pfn_dlg_proc, read_stack(16), read_stack(20));
                 // No dialog made (a parent or owner that is gone): no loop.
                 if hwnd_dlg == 0 { return ApiResult::Normal(DID_ERROR); }
-                // Modal: the owner is disabled until the dialog ends, and
-                // WinDlgBox destroys the dialog before it returns.
-                self.shared.window_mgr.lock_or_recover().begin_modal_dialog(hwnd_dlg, true);
-                ApiResult::DlgRunLoop { dlg_proc: pfn_dlg_proc, hwnd_dlg, hmq }
+                // WM_INITDLG sent, then the modal loop (round eight R3).
+                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, read_stack(24), true)
             }
             733 => {
                 // WinEmptyClipbrd(HAB hab): the owner is posted WM_DESTROYCLIPBOARD
@@ -1191,9 +1189,12 @@ impl super::Loader {
             }
             924 => {
                 // WinLoadDlg(hwndParent, hwndOwner, pfnDlgProc, hmod, idDlg, pCreateParams)
-                let (hwnd_dlg, _) = self.load_dialog(vcpu_id, read_stack(4), read_stack(8),
-                    read_stack(12), read_stack(16), read_stack(20), read_stack(24));
-                ApiResult::Normal(hwnd_dlg)
+                let pfn_dlg_proc = read_stack(12);
+                let (hwnd_dlg, hmq, focus) = self.make_dialog(vcpu_id, read_stack(4), read_stack(8),
+                    pfn_dlg_proc, read_stack(16), read_stack(20));
+                if hwnd_dlg == 0 { return ApiResult::Normal(0); }
+                // WM_INITDLG sent before WinLoadDlg returns (round eight R3).
+                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, read_stack(24), false)
             }
             778 => {
                 // WinLoadMenu(HWND hwndFrame, HMODULE hmod, ULONG idMenu)
@@ -2516,13 +2517,25 @@ impl super::Loader {
         Some(self.shared.window_mgr.lock_or_recover().create_accel_table(entries, codepage))
     }
 
-    /// WinDlgBox / WinLoadDlg: create dialog `id_dlg` (RT_DIALOG) of module
-    /// `hmod` and queue WM_INITDLG (mp1 = the control given the focus, mp2 =
-    /// `p_create_params`) and WM_PAINT for it. Without a usable template the
-    /// dialog is an empty window. Returns `(hwnd_dlg, hmq)`.
+    /// A notebook page's dialog: create dialog `id_dlg` (RT_DIALOG) of
+    /// module `hmod` and queue WM_INITDLG (mp1 = the control given the
+    /// focus, mp2 = `p_create_params`) and WM_PAINT for it. Without a
+    /// usable template the dialog is an empty window. Returns `(hwnd_dlg,
+    /// hmq)`. `WinDlgBox` / `WinLoadDlg` send WM_INITDLG instead
+    /// ([`Self::start_dialog`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                    hmod: u32, id_dlg: u32, p_create_params: u32) -> (u32, u32) {
+        let (hwnd_dlg, hmq, focus) = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
+        if hwnd_dlg != 0 { self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params); }
+        (hwnd_dlg, hmq)
+    }
+
+    /// Create dialog `id_dlg` (RT_DIALOG) of module `hmod`, its first
+    /// messages not yet given: `(hwnd_dlg, hmq, focus control or 0)`, a
+    /// window of 0 when the parent or owner is gone.
+    pub(super) fn make_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
+                   hmod: u32, id_dlg: u32) -> (u32, u32, u32) {
         debug!("  [VCPU {}] load dialog: parent={} owner={} idDlg={} pfnDlgProc=0x{:08X}",
                vcpu_id, hwnd_parent, hwnd_owner, id_dlg, pfn_dlg_proc);
         // A parent or owner that is no window: no dialog (PMERR_INVALID_HWND;
@@ -2531,7 +2544,7 @@ impl super::Loader {
         // check only: the dialog is made in steps that send messages,
         // each looking its parent and owner up again.
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
-            return (0, 0);
+            return (0, 0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_DIALOG, id_dlg as u16);
@@ -2547,8 +2560,7 @@ impl super::Loader {
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd_dlg) {
             w.resource_module = hmod;
         }
-        self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params);
-        (hwnd_dlg, hmq)
+        (hwnd_dlg, hmq, focus)
     }
 
     /// Create a dialog from the `DLGTEMPLATE` at `addr` in guest memory (its
@@ -2557,11 +2569,19 @@ impl super::Loader {
     /// window. An unreadable template gives an empty dialog.
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32, p_create_params: u32) -> u32 {
-        // As load_dialog: no dialog under a parent or owner that is gone.
+        let (hwnd_dlg, hmq, focus) = self.make_dialog_template(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, addr);
+        if hwnd_dlg != 0 { self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params); }
+        hwnd_dlg
+    }
+
+    /// [`Self::make_dialog`] from the `DLGTEMPLATE` at `addr`.
+    pub(super) fn make_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
+                                       addr: u32) -> (u32, u32, u32) {
+        // As make_dialog: no dialog under a parent or owner that is gone.
         // check only: the dialog is made in steps that send messages,
         // each looking its parent and owner up again.
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
-            return 0;
+            return (0, 0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
         let template = self.guest_read::<u16>(addr)
@@ -2570,9 +2590,61 @@ impl super::Loader {
         if template.is_none() {
             warn!("  [VCPU {}] dialog template at 0x{:08X} not usable", vcpu_id, addr);
         }
-        let (hwnd_dlg, hmq, focus) = self.create_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
-        self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params);
-        hwnd_dlg
+        self.create_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template)
+    }
+
+    /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg`: send the new dialog
+    /// WM_INITDLG (mp1 = the control given the focus, mp2 =
+    /// `p_create_params`) through its procedure before the call returns,
+    /// as the PM Reference has it sent while the dialog is made (round
+    /// eight R3; it was queued, so a modeless dialog destroyed at once
+    /// never saw it). Then [`ChainThen::DialogStarted`]: WM_PAINT, the
+    /// focus notification, and the modal loop (`modal`) or the handle.
+    /// `made` is [`Self::make_dialog`]'s `(hwnd_dlg, hmq, focus)`.
+    pub(super) fn start_dialog(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
+                               p_create_params: u32, modal: bool) -> ApiResult {
+        let (hwnd_dlg, hmq, focus) = made;
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        // A WE program's creation parameters above 4 GB were lowered at
+        // its call: its dialog procedure gets them as it gave them
+        // (ADR-0188 addendum 2).
+        let raised = self.we_raise(p_create_params);
+        let step = CallStep::send_whole(pfn_dlg_proc, hwnd_dlg, WM_INITDLG, u64::from(focus), raised);
+        // A modal dialog's owner is disabled before WM_INITDLG, as Warpine
+        // did when it queued it (unverified: the PM Reference describes
+        // WinDlgBox as WinLoadDlg then WinProcessDlg, without saying when
+        // the owner is disabled).
+        let owner = if modal {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.begin_modal_dialog(hwnd_dlg, true);
+            wm.get_window(hwnd_dlg).map_or(0, |w| w.modal_owner)
+        } else { 0 };
+        self.start_chain(CallChain::new(vcpu_id, vec![step], false,
+            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, owner }))
+    }
+
+    /// A dialog's procedure answered WM_INITDLG ([`Self::start_dialog`]):
+    /// its first paint and the focus notification of the control given
+    /// the focus, unless the procedure said (TRUE) it moved the focus
+    /// itself; then a modal dialog's loop, or the handle. A dialog the
+    /// procedure destroyed is no loop: `DID_ERROR` for `WinDlgBox`, the
+    /// handle (now invalid) for the others, as they returned it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dialog_started(&self, hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool,
+                                 owner: u32, answer: u32) -> super::pm_hook::ChainEnd {
+        use super::pm_hook::ChainEnd;
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.is_window(hwnd_dlg) {
+            // The owner a modal dialog disabled is enabled again.
+            if owner != 0 && let Some(f) = wm.get_window_mut(owner) { f.style &= !super::constants::WS_DISABLED; }
+            return ChainEnd::Return(if modal { DID_ERROR } else { hwnd_dlg });
+        }
+        wm.invalidate_window_only(hwnd_dlg);
+        if answer == 0 { wm.notify_focus(focus, true); }
+        if !modal { return ChainEnd::Return(hwnd_dlg); }
+        // Modal (its owner disabled by start_dialog): WinDlgBox destroys
+        // the dialog before it returns.
+        ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None }
     }
 
     /// Queue a new dialog's first messages: WM_INITDLG (mp1 = `focus`, mp2

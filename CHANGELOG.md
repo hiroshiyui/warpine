@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`WM_INITDLG` is sent, not queued** (round eight R3): `WinDlgBox`, `WinLoadDlg` and `WinCreateDlg` call the dialog procedure with `WM_INITDLG` before they return, as the PM Reference has it sent while the dialog is made; a modeless dialog destroyed at once saw none before. An answer of TRUE (the procedure set the focus) sends no focus notification (`pm_destroy_test`).
+
 - **Extended attributes past the host's limit for one** (ADR-0009 addendum, round eight R2): on a drive that keeps EAs as host extended attributes, one the host refuses as too large (ext4: about 4 KB) is kept in the drive's EA sidecar instead, read and listed with the others and moved and removed with its file; a multi-size icon set with `WinSetFileIcon` / `SysSetIcon` no longer fails with `ERROR_DISK_FULL`.
 
 - **Extended attributes are written after the drive manager's lock** (ADR-0168 addendum, round eight R1): `DosSetPathInfo` / `DosSetFileInfo`'s EAs, `WinSetFileIcon` and REXXUTIL's `SysPutEA` / `SysSetIcon` are checked under the lock and written after it (`DriveManager::ea_plan`), so a slow host file system no longer holds every other drive call while an EA is written.

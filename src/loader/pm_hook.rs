@@ -367,6 +367,12 @@ pub(crate) enum ChainThen {
     /// `WinGetMsg` / `WinPeekMsg` (`ordinal`) after the input hooks, the
     /// message in the `QMSG` at `pqmsg`.
     Message { ordinal: u32, pqmsg: u32, remove: bool, peek: bool },
+    /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg` sent dialog `hwnd_dlg`
+    /// WM_INITDLG (`pm_win.rs`, round eight R3): paint it, notify the
+    /// focus `focus` unless the answer was TRUE, then run its modal loop
+    /// (`modal`, procedure `dlg_proc`, `owner` the frame it disabled) or
+    /// return its handle.
+    DialogStarted { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, owner: u32 },
     /// The message-filter hooks of a modal loop saw the message in the
     /// `QMSG` at `pqmsg`: dispatch it (unless swallowed) and go on with
     /// the loop.
@@ -686,6 +692,8 @@ impl Loader {
             ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(hwnd, job, ret, keep, chain.last),
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
+            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc, modal, owner } =>
+                self.dialog_started(hwnd_dlg, hmq, focus, dlg_proc, modal, owner, chain.last),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);

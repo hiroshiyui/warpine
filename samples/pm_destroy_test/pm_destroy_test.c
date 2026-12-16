@@ -152,8 +152,20 @@ MRESULT EXPENTRY ChildProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* WM_INITDLG seen by modeless dialogs, and the last one's mp2: sent while
+ * WinLoadDlg makes the dialog, before it returns (round eight R3). */
+static int    modeless_inits;
+static HWND   modeless_init_hwnd;
+static MPARAM modeless_init_mp2;
+
 MRESULT EXPENTRY ModelessProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_INITDLG ) {
+        modeless_inits++;
+        modeless_init_hwnd = hwnd;
+        modeless_init_mp2 = mp2;
+        return 0;
+    }
     if( msg == WM_DESTROY ) {
         record( hwnd );
         return 0;
@@ -197,6 +209,19 @@ static void destroy_tree( void )
     modeless = WinLoadDlg( HWND_DESKTOP, tclient, ModelessProc, NULLHANDLE, ID_DLG, NULL );
     check( "the windows were created",
            tframe && tclient && child1 && grand && child2 && owned && modeless, TRUE );
+    check( "WM_INITDLG came before WinLoadDlg returned",
+           modeless_inits == 1 && modeless_init_hwnd == modeless, TRUE );
+    {
+        /* A modeless dialog destroyed at once still saw WM_INITDLG, with
+         * its creation parameters. */
+        static ULONG tag = 0x5A5A;
+        HWND brief = WinLoadDlg( HWND_DESKTOP, tclient, ModelessProc, NULLHANDLE, ID_DLG, &tag );
+        BOOL gone = WinDestroyWindow( brief );
+        check( "a dialog destroyed at once saw WM_INITDLG",
+               gone && modeless_inits == 2 && modeless_init_hwnd == brief, TRUE );
+        check( "WM_INITDLG's mp2 is the creation parameters", (LONG)modeless_init_mp2, (LONG)&tag );
+        n_destroyed = 0;
+    }
     hps = WinGetPS( child1 );
 
     rc = WinDestroyWindow( tframe );
