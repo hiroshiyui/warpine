@@ -259,7 +259,7 @@ fn spawn_child_app(mut cmd: Command) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
     type Request = (Command, mpsc::Sender<std::io::Result<std::process::Child>>);
-    static SPAWNER: std::sync::OnceLock<mpsc::Sender<Request>> = std::sync::OnceLock::new();
+    static SPAWNER: std::sync::Mutex<Option<mpsc::Sender<Request>>> = std::sync::Mutex::new(None);
     let parent = std::process::id();
     // SAFETY: the closure runs in the forked child before exec and makes
     // only async-signal-safe calls (prctl, getppid, _exit) on plain values.
@@ -273,19 +273,25 @@ fn spawn_child_app(mut cmd: Command) -> std::io::Result<std::process::Child> {
             Ok(())
         });
     }
-    let spawner = SPAWNER.get_or_init(|| {
+    // The thread, started at the first child application and again when it
+    // could not be (code review of round eight: a failure once refused
+    // every later one).
+    let mut spawner = SPAWNER.lock_or_recover();
+    if spawner.is_none() {
         let (tx, rx) = mpsc::channel::<Request>();
         // Never joined: it ends with the process, which is what the
         // children's death signal follows.
-        let spawned = std::thread::Builder::new().name("child-apps".into()).spawn(move || {
+        std::thread::Builder::new().name("child-apps".into()).spawn(move || {
             for (mut cmd, answer) in rx { let _ = answer.send(cmd.spawn()); }
-        });
-        if let Err(e) = spawned { warn!("WinStartApp: no thread for child applications: {e}"); }
-        tx
-    });
+        })?;
+        *spawner = Some(tx);
+    }
     let (answer, result) = mpsc::channel();
-    spawner.send((cmd, answer))
-        .map_err(|_| std::io::Error::other("no thread for child applications"))?;
+    let sent = spawner.as_ref().is_some_and(|s| s.send((cmd, answer)).is_ok());
+    // A thread that has gone is started again next time.
+    if !sent { *spawner = None; }
+    drop(spawner);
+    if !sent { return Err(std::io::Error::other("no thread for child applications")); }
     result.recv().map_err(|_| std::io::Error::other("no thread for child applications"))?
 }
 
