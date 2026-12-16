@@ -2,7 +2,8 @@
 /*
  * pm_stddlg_test.c - the standard file and font dialogs (PMCTLS) and the
  * printing calls (PMSPL, DevOpenDC / DevEscape / DevPostDeviceModes)
- * under Warpine, which has no printer.
+ * under Warpine, whose one printer is its PDF printer (ADR-0202): another
+ * queue is not found.
  *
  * main() first creates C:\STDDLG with ALPHA.TXT, BETA.TXT and NOTES.DOC,
  * checks the structure sizes against <pmstddlg.h> and the spooler and
@@ -169,7 +170,7 @@ static void check_printing( void )
     dos.pszDriverName = "IBMNULL";
     hdc = DevOpenDC( hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)&dos, NULLHANDLE );
     check( "DevOpenDC OD_QUEUED", hdc, DEV_ERROR );
-    check( "DevOpenDC error", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_DRIVER_NOT_FOUND );
+    check( "DevOpenDC error", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_SPL_QUEUE_NOT_FOUND );
     check( "DevOpenDC OD_DIRECT", DevOpenDC( hab, OD_DIRECT, "*", 2, (PDEVOPENDATA)&dos, NULLHANDLE ), DEV_ERROR );
 
     mem = DevOpenDC( hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE );

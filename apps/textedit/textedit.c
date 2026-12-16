@@ -655,7 +655,6 @@ static LONG fit_chars( HPS hps, const char *text, LONG len, LONG width )
  * names the file the job left in C:\SPOOL. */
 static void print( void )
 {
-    DEVOPENSTRUC dop;
     SIZEL        sizl = { 0, 0 };
     HDC          hdc;
     HPS          hps;
@@ -669,13 +668,12 @@ static void print( void )
     base = base ? base + 1 : *file_name ? file_name : "Untitled";
     strncpy( doc, base, sizeof( doc ) - 1 );
     doc[sizeof( doc ) - 1] = '\0';
-    memset( &dop, 0, sizeof( dop ) );
-    dop.pszLogAddress = "PDF";
-    dop.pszDriverName = "PDF";
     text = malloc( len + 1 );
     if( !text ) return;
     WinQueryWindowText( mle, len + 1, text );
-    hdc = DevOpenDC( WinQueryAnchorBlock( frame ), OD_QUEUED, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE );
+    /* No queue named: the default printer, Warpine's PDF printer (and no
+     * DEVOPENSTRUC, which a WE program cannot pass yet). */
+    hdc = DevOpenDC( WinQueryAnchorBlock( frame ), OD_QUEUED, "*", 0, NULL, NULLHANDLE );
     hps = hdc != DEV_ERROR ? GpiCreatePS( WinQueryAnchorBlock( frame ), hdc, &sizl, PU_PELS | GPIA_ASSOC ) : NULLHANDLE;
     ok = hps != NULLHANDLE && DevQueryCaps( hdc, CAPS_WIDTH, 2, caps ) && GpiQueryFontMetrics( hps, sizeof( fm ), &fm )
          && DevEscape( hdc, DEVESC_STARTDOC, (LONG)strlen( doc ) + 1, (PBYTE)doc, NULL, NULL ) == DEV_OK;
