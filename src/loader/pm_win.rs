@@ -493,7 +493,8 @@ impl super::Loader {
                 let playing = self.shared.window_mgr.lock_or_recover().hooks.playback().is_some();
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
                                               read_stack(20), PM_REMOVE, !playing, hooks.is_empty() && recorders.is_empty());
-                if found.is_none() && playing && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
+                if found.is_none() && playing && super::pm_hook::filter_admits_input(read_stack(16), read_stack(20))
+                    && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
                     return chain;
                 }
                 if found.is_none() && playing {
@@ -539,7 +540,8 @@ impl super::Loader {
                     if mine { wm.playback.peek_played = None; }
                     mine
                 };
-                if found.is_none() && !played && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
+                if found.is_none() && !played && super::pm_hook::filter_admits_input(read_stack(16), read_stack(20))
+                    && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
                     return chain;
                 }
                 let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };

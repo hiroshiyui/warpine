@@ -649,7 +649,12 @@ impl Loader {
                         let y = -(r as i32) * h;
                         Some([x, y - h, x + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), y])
                     }
-                    (false, &[r]) => Some([0, top - (r as i32 + 1) * MENU_DROPDOWN_ITEM_H, w.cx, top - r as i32 * MENU_DROPDOWN_ITEM_H]),
+                    (false, &[r]) => {
+                        // A pop-up's rows grow with its font, as drawn
+                        // (code review 2026-12-16).
+                        let row = crate::gui::popup_menu::popup_row_h(wm.popup_menu_face(menu));
+                        Some([0, top - (r as i32 + 1) * row, w.cx, top - r as i32 * row])
+                    }
                     (true, &[i, ref rows @ ..]) => {
                         // A cascade's row: where the cascades along the path
                         // open (pm_menubar's placement), from the pull-down's

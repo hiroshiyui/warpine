@@ -126,6 +126,16 @@ pub(crate) fn is_input_msg(msg: u32) -> bool {
     (WM_MOUSEMOVE..=WM_BUTTON3DBLCLK).contains(&msg) || msg == WM_CHAR
 }
 
+/// Whether a message filter `first`..=`last` admits input messages (no
+/// filter, 0 and 0, admits all): a journal playback plays only for a call
+/// that could take what it plays (code review 2026-12-16).
+pub(crate) fn filter_admits_input(first: u32, last: u32) -> bool {
+    use super::constants::{WM_BUTTON3DBLCLK, WM_CHAR, WM_MOUSEMOVE};
+    (first == 0 && last == 0)
+        || (first <= WM_BUTTON3DBLCLK && last >= WM_MOUSEMOVE)
+        || (first..=last).contains(&WM_CHAR)
+}
+
 /// `msgf` of a message-filter hook (`<pmwin.h>`): the modal loop of a
 /// dialog (`WinDlgBox`, `WinProcessDlg`).
 pub const MSGF_DIALOGBOX: u32 = 1;
@@ -1020,6 +1030,17 @@ pub const QMSG_BYTES: usize = 32;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_filter_admits_input_when_its_range_holds_some() {
+        use super::filter_admits_input;
+        use crate::loader::constants::{WM_BUTTON1DOWN, WM_CHAR, WM_QUIT};
+        assert!(filter_admits_input(0, 0), "no filter");
+        assert!(filter_admits_input(WM_BUTTON1DOWN, WM_BUTTON1DOWN));
+        assert!(filter_admits_input(WM_CHAR, WM_CHAR));
+        assert!(!filter_admits_input(WM_QUIT, WM_QUIT), "a WM_QUIT filter plays nothing");
+        assert!(!filter_admits_input(0x1000, 0xFFFF));
+    }
+
     use super::*;
 
     /// ADR-0191 addendum (round four): a chain holding something for a

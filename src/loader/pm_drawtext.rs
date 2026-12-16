@@ -158,6 +158,11 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn win_draw_text(&self, tid: u32, hps: u32, cch: i32, pch: u32, prcl: u32,
                                 fore: u32, back: u32, flags: u32) -> ApiResult {
+        // The find-word hooks' answer is for this call alone, the rerun of
+        // the one that called them: taken first, so a rerun that fails
+        // early leaves none for an unrelated later call (code review
+        // 2026-12-16).
+        let answer = self.shared.window_mgr.lock_or_recover().find_word.remove(&tid);
         if flags & !DT_ALL_FLAGS != 0 {
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
         }
@@ -178,11 +183,12 @@ impl super::Loader {
         let avail = rc.x_right.saturating_sub(rc.x_left).saturating_add(1);
         let mut layout = layout_line(&bytes, flags & DT_WORDBREAK != 0, avail, measure);
         if flags & DT_WORDBREAK != 0 {
-            let answer = self.shared.window_mgr.lock_or_recover().find_word.remove(&tid);
             match answer {
-                // The hooks broke the line before the word at `start`.
-                Some(Some(start)) => layout = LineLayout { drawn: start, count: start },
-                Some(None) => {}
+                // The hooks broke the line before the word at `start`,
+                // within the line as it reads now (a hook may have
+                // changed the string).
+                Some(Some(start)) if start <= layout.drawn => layout = LineLayout { drawn: start, count: start },
+                Some(_) => {}
                 None => if let Some(hit) = right_edge_char(&bytes, layout, avail, measure)
                     && let Some(chain) = self.find_word_hooks(tid, cp, pch, cch, hit) {
                     return chain;
@@ -432,6 +438,23 @@ mod tests {
         assert_eq!(drawn[0].1, 100 - m.ascent, "top row at yTop");
         // An explicit count.
         assert_eq!(draw(&loader, hps, 2, DT_LEFT), 2);
+    }
+
+    /// A find-word answer past the string as it now reads (a hook changed
+    /// it) keeps the default break, and an answer is taken by the next
+    /// call even when that call fails early (code review 2026-12-16).
+    #[test]
+    fn a_stale_find_word_answer_is_never_used() {
+        let loader = Loader::new_mock();
+        let (hps, surface) = window_ps(&loader);
+        put_text(&loader, b"Hi");
+        assert!(loader.write_rectl(RC, Rectl::new(0, 0, 199, 99)));
+        loader.shared.window_mgr.lock().unwrap().find_word.insert(0, Some(1000));
+        assert_eq!(draw(&loader, hps, -1, DT_LEFT | DT_WORDBREAK), 2, "no panic, the default break");
+        assert_eq!(texts(&surface).last().map(|t| t.2.clone()), Some("Hi".to_string()));
+        loader.shared.window_mgr.lock().unwrap().find_word.insert(0, Some(1));
+        assert_eq!(draw(&loader, 0xBAD, -1, DT_LEFT | DT_WORDBREAK), 0, "an unknown PS");
+        assert!(loader.shared.window_mgr.lock().unwrap().find_word.is_empty(), "the answer taken");
     }
 
     #[test]

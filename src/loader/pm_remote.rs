@@ -914,18 +914,29 @@ impl Loader {
         bytes.push(0);
         let Ok(len) = u32::try_from(bytes.len()) else { return 0 };
         let Some(buf) = self.shared.mem_mgr.lock_or_recover().alloc_kept(len) else { return 0 };
-        let kept = self.guest_write_bytes(buf, &bytes).is_some() && {
+        // Recorded unless another thread recorded a block for the same text
+        // meanwhile: then that one is the handle (code review 2026-12-16:
+        // the second reader answered 0, an empty clipboard).
+        let recorded = if self.guest_write_bytes(buf, &bytes).is_none() { Err(0) } else {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let same = wm.clipboard.get(&CF_TEXT) == Some(&0) && wm.clipboard_text == text;
-            if same {
+            let now = wm.clipboard.get(&CF_TEXT).copied();
+            if now == Some(0) && wm.clipboard_text == text {
                 wm.clipboard.insert(CF_TEXT, buf);
                 wm.clipboard_given = Some(buf);
+                Ok(buf)
+            } else {
+                match now {
+                    Some(h) if h != 0 && wm.clipboard_given == Some(h) && wm.clipboard_text == text => Err(h),
+                    _ => Err(0),
+                }
             }
-            same
         };
-        if kept { buf } else {
-            self.shared.mem_mgr.lock_or_recover().free(buf);
-            0
+        match recorded {
+            Ok(buf) => buf,
+            Err(other) => {
+                self.shared.mem_mgr.lock_or_recover().free(buf);
+                other
+            }
         }
     }
 

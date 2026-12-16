@@ -64,6 +64,10 @@ pub(crate) struct DestroyChain {
     /// The destroy-window hooks still to call, (window, hook procedure),
     /// once every `WM_DESTROY` has returned (round eight P2); `None` before.
     hooks: Option<VecDeque<(u32, u32)>>,
+    /// The thread marked as running hooks while the destroy-window hooks
+    /// run, so that what they do calls no hooks again (code review
+    /// 2026-12-16).
+    hook_tid: Option<u32>,
 }
 
 impl DestroyChain {
@@ -76,6 +80,7 @@ impl DestroyChain {
             removals: vec![root],
             sent: Vec::new(),
             hooks: None,
+            hook_tid: None,
         }
     }
 
@@ -216,15 +221,37 @@ impl WindowManager {
     /// `chain` sent `WM_DESTROY`, in that order, each its queue's hooks
     /// (round eight P2: "sent after the WM_DESTROY message has been sent and
     /// just before the window becomes invalid", the PM Reference).
-    fn destroy_hooks(&self, chain: &DestroyChain) -> VecDeque<(u32, u32)> {
+    fn destroy_hooks(&mut self, chain: &mut DestroyChain) -> VecDeque<(u32, u32)> {
         let mut calls = VecDeque::new();
+        // The windows' thread: none while it already runs hooks.
+        let hmq = chain.sent.iter().find_map(|&h| self.get_window(h).map(|w| w.hmq));
+        let tid = hmq.and_then(|q| self.tid_to_hmq.iter().find(|(_, m)| **m == q).map(|(t, _)| *t));
+        if tid.is_some_and(|t| self.hooks.in_hook(t)) { return calls; }
         for &h in &chain.sent {
             let Some(w) = self.get_window(h) else { continue };
             for p in self.hooks.procs(w.hmq, super::pm_hook::HK_DESTROYWINDOW) {
                 calls.push_back((h, p));
             }
         }
+        if let Some(t) = tid && !calls.is_empty() {
+            self.hooks.enter_hook(t);
+            chain.hook_tid = Some(t);
+        }
         calls
+    }
+
+    /// The next destroy-window hook of `chain` still registered (one a
+    /// hook released before its turn is not called); the thread's hook
+    /// mark taken off when none is left.
+    fn next_destroy_hook(&mut self, chain: &mut DestroyChain) -> Option<(u32, u32)> {
+        while let Some((hwnd, hook)) = chain.hooks.as_mut().and_then(VecDeque::pop_front) {
+            let hmq = self.get_window(hwnd).map(|w| w.hmq);
+            if hmq.is_some_and(|q| self.hooks.procs(q, super::pm_hook::HK_DESTROYWINDOW).contains(&hook)) {
+                return Some((hwnd, hook));
+            }
+        }
+        if let Some(t) = chain.hook_tid.take() { self.hooks.leave_hook(t); }
+        None
     }
 
     /// End `chain`: remove the destroyed windows. Returns the frames that
@@ -295,9 +322,11 @@ impl Loader {
         }
         // Then the destroy-window hooks, while the windows still exist.
         if chain.hooks.is_none() {
-            chain.hooks = Some(self.shared.window_mgr.lock_or_recover().destroy_hooks(chain));
+            let hooks = self.shared.window_mgr.lock_or_recover().destroy_hooks(chain);
+            chain.hooks = Some(hooks);
         }
-        if let Some((hwnd, hook)) = chain.hooks.as_mut().and_then(VecDeque::pop_front) {
+        let next = self.shared.window_mgr.lock_or_recover().next_destroy_hook(chain);
+        if let Some((hwnd, hook)) = next {
             log::debug!("HK_DESTROYWINDOW hwnd={hwnd:#x} → 0x{hook:08X}");
             return Some((hwnd, hook));
         }
