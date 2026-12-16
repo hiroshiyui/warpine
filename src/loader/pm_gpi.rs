@@ -21,6 +21,8 @@ const FONT_MATCH:   u32 = 2; // a font matching the FATTRS was selected
 /// The local identifiers a logical font may take (`GpiCreateLogFont`).
 const LCID_FIRST: u32 = 1;
 const LCID_LAST:  u32 = 254;
+/// `LCID_ALL` (-1, `<pmgpi.h>`): `GpiDeleteSetId` deletes every set id.
+const LCID_ALL: u32 = u32::MAX;
 
 // FATTRS byte offsets (OS/2 Warp 4 pmgpi.h)
 const FATTRS_OFF_SELECTION:      u32 = 2;  // USHORT fsSelection
@@ -587,6 +589,13 @@ impl super::Loader {
                     self.pm_error(vcpu_id, PMERR_INV_SETID);
                     return ApiResult::Normal(GPI_ERROR);
                 }
+                // An id tagging a bitmap is in use (code review 2026-12-16).
+                let tags_bitmap = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
+                    .is_some_and(|ps| ps.bitmap_ids.contains_key(&lcid));
+                if tags_bitmap {
+                    self.pm_error(vcpu_id, PMERR_SETID_IN_USE);
+                    return ApiResult::Normal(GPI_ERROR);
+                }
                 let (spec, ret) = if pfat != 0 {
                     let selection = self.guest_read::<u16>(pfat.wrapping_add(FATTRS_OFF_SELECTION)).unwrap_or(0);
                     let face_bytes: Vec<u8> = (0..FACESIZE as u32)
@@ -617,10 +626,16 @@ impl super::Loader {
                 let lcid = read_stack(8);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if let Some(ps) = wm.ps_map.get_mut(&hps) {
-                    ps.log_fonts.remove(&lcid);
-                    ps.bitmap_ids.remove(&lcid);
-                    if ps.char_set == lcid { ps.char_set = 0; }
-                    if ps.pattern_set == lcid { ps.pattern_set = 0; }
+                    // LCID_ALL (-1, <pmgpi.h>) deletes every set id.
+                    if lcid == LCID_ALL {
+                        ps.log_fonts.clear();
+                        ps.bitmap_ids.clear();
+                    } else {
+                        ps.log_fonts.remove(&lcid);
+                        ps.bitmap_ids.remove(&lcid);
+                    }
+                    if lcid == LCID_ALL || ps.char_set == lcid { ps.char_set = 0; }
+                    if lcid == LCID_ALL || ps.pattern_set == lcid { ps.pattern_set = 0; }
                 }
                 ApiResult::Normal(1)
             }
@@ -696,7 +711,7 @@ impl super::Loader {
                 // (round eight P7).
                 let (hps, hbm, lcid) = (read_stack(4), read_stack(8), read_stack(12));
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let known = wm.bitmaps.contains_key(&hbm);
+                let known = wm.bitmaps.contains_key(&hbm) && !wm.is_printer_page(hbm);
                 let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let error = if !known { Some(PMERR_INV_HBITMAP) }
                     else if !(LCID_FIRST..=LCID_LAST).contains(&lcid) { Some(PMERR_INV_SETID) }

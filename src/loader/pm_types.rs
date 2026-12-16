@@ -2520,6 +2520,13 @@ impl WindowManager {
     }
 
     /// Bitmap `hbm`, no longer registered.
+    /// Whether `hbm` is a printer DC's page (ADR-0202): a bitmap of
+    /// Warpine's, never selected, deleted or tagged by a program (code
+    /// review 2026-12-16).
+    pub fn is_printer_page(&self, hbm: u32) -> bool {
+        self.dcs.values().any(|dc| *dc == DeviceContext::Printer(hbm))
+    }
+
     pub fn remove_bitmap(&mut self, hbm: u32) -> Option<Bitmap> {
         let b = self.bitmaps.remove(&hbm)?;
         self.bitmap_pels -= b.pels;

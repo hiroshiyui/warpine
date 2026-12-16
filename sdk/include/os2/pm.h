@@ -1404,6 +1404,7 @@ HPOINTER APIENTRY WinCreatePointerIndirect(HWND hwndDesktop, PPOINTERINFO pptri)
 #define FATTR_SEL_BOLD         0x0020
 #define FATTR_FONTUSE_OUTLINE  0x0004
 #define LCID_DEFAULT           0x0000
+#define LCID_ALL               (-1L)
 #define FACESIZE               0x0020
 
 /* Raster operations */

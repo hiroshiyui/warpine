@@ -16,7 +16,7 @@ Every GPI primitive draws through one funnel, `Loader::draw_ps`, as a device-lev
 2. **Drawing a segment replays its operations** into the PS's current target, clipped as the PS is now (`GpiDrawSegment`; `GpiDrawChain` replays every segment in chain order, the order they were first opened). A change of transform or attributes after a segment was kept does not change it.
 3. **Names and the chain.** Names are positive; opening an existing segment empties it and keeps its place in the chain; the open segment cannot be deleted (`PMERR_CALLED_SEG_IS_CURRENT`), nor a segment drawn while one is open (`PMERR_INV_IN_SEG`); a second open is `PMERR_ALREADY_IN_SEG`, closing none `PMERR_NOT_IN_SEG`, a missing one `PMERR_SEG_NOT_FOUND`.
 4. **Micro PSs refuse segments** (`PMERR_INV_MICROPS_FUNCTION`): `GPIT_MICRO` ones and the cached PSs of `WinGetPS` / `WinBeginPaint`, which the GPI Guide calls micro-PSs.
-5. **Bounds** (Warpine's own): 65 536 kept operations and 4096 segments a PS; past the first, segments keep no more, silently.
+5. **Bounds** (Warpine's own): 65 536 kept operations, 64 MB of them (a kept blit holds its source's pels; code review 2026-12-16) and 4096 segments a PS; past the first two, segments keep no more, silently.
 6. `GpiResetPS(GRES_ATTRS)` keeps the segments and the drawing mode; `GRES_SEGMENTS` and `GRES_ALL` delete them.
 
 ## Consequences

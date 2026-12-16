@@ -95,6 +95,11 @@ pub const PAGE_CY: u32 = 1123;
 /// Most pages, and compressed bytes, a job holds (Warpine's bounds).
 pub const MAX_JOB_PAGES: usize = 1000;
 pub const MAX_JOB_BYTES: usize = 64 << 20;
+/// Most compressed pages all of a process's jobs hold together.
+pub const MAX_PROCESS_JOB_BYTES: usize = 256 << 20;
+/// Most spool file numbers tried for a new file (job numbers are
+/// `USHORT`s).
+const MAX_SPOOL_TRIES: u32 = u16::MAX as u32;
 /// Longest document name kept.
 const MAX_DOC_NAME: usize = 255;
 /// White, a page's colour.
@@ -157,9 +162,12 @@ fn clear_page(wm: &mut super::pm_types::WindowManager, page: u32) {
 
 /// Printer page bitmap `page`'s pels as RGB rows, top first; `None` when
 /// the bitmap is gone.
-fn page_rgb(wm: &super::pm_types::WindowManager, page: u32) -> Option<Vec<u8>> {
+fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page: u32) -> Option<Vec<u8>> {
     use super::mutex_ext::MutexExt;
-    let surface = wm.bitmaps.get(&page)?.surface.lock_or_recover();
+    // The page's surface, read after the window manager's lock: 2.7 MB of
+    // pels are copied (code review 2026-12-16).
+    let shared = wm.lock_or_recover().bitmaps.get(&page)?.surface.clone();
+    let surface = shared.lock_or_recover();
     let mut out = Vec::with_capacity((PAGE_CX * PAGE_CY * 3) as usize);
     for y in (0..surface.height as i32).rev() {
         for p in surface.row_pels(y)? {
@@ -320,11 +328,8 @@ impl Loader {
             }
             DEVESC_ENDDOC => {
                 // The last page, unless it is blank after others.
-                let blank = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    let some = wm.print_jobs.get(&hdc).is_some_and(|j| !j.pages.is_empty());
-                    some && page_rgb(&wm, page).is_none_or(|rgb| rgb.iter().all(|&b| b == 0xFF))
-                };
+                let some = self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc).is_some_and(|j| !j.pages.is_empty());
+                let blank = some && page_rgb(&self.shared.window_mgr, page).is_none_or(|rgb| rgb.iter().all(|&b| b == 0xFF));
                 if !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
                 let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
                 let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
@@ -369,9 +374,12 @@ impl Loader {
     /// false past the job's bounds.
     fn finish_page(&self, hdc: u32, page: u32) -> bool {
         use super::mutex_ext::MutexExt;
-        let Some(rgb) = page_rgb(&self.shared.window_mgr.lock_or_recover(), page) else { return false };
+        let Some(rgb) = page_rgb(&self.shared.window_mgr, page) else { return false };
         let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // The process's jobs together are bounded too: a job a DC.
+        let held: usize = wm.print_jobs.values().map(|j| j.bytes).sum();
+        if held.saturating_add(zlib_rgb.len()) > MAX_PROCESS_JOB_BYTES { return false; }
         let Some(job) = wm.print_jobs.get_mut(&hdc) else { return false };
         if job.pages.len() >= MAX_JOB_PAGES || job.bytes.saturating_add(zlib_rgb.len()) > MAX_JOB_BYTES { return false; }
         job.bytes += zlib_rgb.len();
@@ -390,27 +398,44 @@ impl Loader {
         let doc = job.doc.clone().unwrap_or_default();
         let bytes = super::print_pdf::document(&doc, &job.pages, PRINTER_DPI);
         let base = spool_name(&doc);
-        let (handle, target, id) = {
+        let (handle, target, id, name) = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
             let _ = dm.create_dir(SPOOL_DIR);
             let mut found = None;
-            for _ in 0..MAX_JOB_PAGES {
+            // Numbers already taken in the folder (other processes' jobs)
+            // are passed over, so a file is never replaced.
+            for _ in 0..MAX_SPOOL_TRIES {
                 let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed).max(1);
                 let name = format!("{SPOOL_DIR}\\{base}-{id}.PDF");
                 match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyNone,
                                    OpenFlags::from_raw(SPOOL_OPEN_FLAGS), FileAttribute::NORMAL) {
-                    Ok((h, _)) => { found = Some((h, id)); break; }
+                    Ok((h, _)) => { found = Some((h, id, name)); break; }
                     Err(e) if e == super::vfs::Os2Error::OPEN_FAILED || e == super::vfs::Os2Error::FILE_EXISTS => continue,
                     Err(e) => { log::warn!("  PDF printer: {name}: {e:?}"); return None; }
                 }
             }
-            let (h, id) = found?;
+            let (h, id, name) = found?;
             let target = dm.io_target(h);
-            (h, target, id)
+            (h, target, id, name)
         };
-        let written = target.and_then(|t| t.write(&bytes));
-        let _ = self.shared.drive_mgr.lock_or_recover().close_file(handle);
-        written.ok().map(|_| id)
+        // Every byte, or the file goes (a short write on a full disk).
+        let written = target.is_ok_and(|t| {
+            let mut at = 0;
+            while at < bytes.len() {
+                match t.write(&bytes[at..]) {
+                    Ok(n) if n > 0 => at += n,
+                    _ => return false,
+                }
+            }
+            true
+        });
+        let mut dm = self.shared.drive_mgr.lock_or_recover();
+        let _ = dm.close_file(handle);
+        if !written {
+            let _ = dm.delete_file(&name);
+            return None;
+        }
+        Some(id)
     }
 }
 

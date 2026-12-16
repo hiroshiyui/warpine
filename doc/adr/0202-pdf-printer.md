@@ -21,8 +21,8 @@ Warpine had no printer: `DevOpenDC(OD_QUEUED / OD_DIRECT)` failed with `PMERR_DR
    - `DEVESC_ABORTDOC` drops the job.
    - `DEVESC_QUERYESCSUPPORT` answers `DEV_OK` for these five escapes; other escapes are `DEVESC_NOTIMPLEMENTED`.
    - `DevCloseDC` drops an unfinished job.
-4. **Jobs are PDF 1.4 files in `C:\SPOOL`**, OS/2's spool path, named `<DOCUMENT>-<n>.PDF` (the document's name in letters, digits, `-` and `_`, at most 32 characters, else `JOB`; `n` the job's number, counted per process from 1, and a file never replaced). Each page is one image (DeviceRGB, FlateDecode) filling a page of the picture's size at 96 dpi (`src/loader/print_pdf.rs`). The file goes through the drive manager, so a package's process writes it into its own drive view.
-5. **Bounds** (Warpine's own): 1000 pages and 64 MB of compressed pages a job; a page past them makes `DEVESC_NEWFRAME` / `DEVESC_ENDDOC` fail with `DEVESC_ERROR`.
+4. **Jobs are PDF 1.4 files in `C:\SPOOL`**, OS/2's spool path, named `<DOCUMENT>-<n>.PDF` (the document's name in letters, digits, `-` and `_`, at most 32 characters, else `JOB`; `n` the job's number, counted per process from 1 and passing over the numbers files in the folder already have, so a file is never replaced). Each page is one image (DeviceRGB, FlateDecode) filling a page of the picture's size at 96 dpi (`src/loader/print_pdf.rs`). The file goes through the drive manager, so a package's process writes it into its own drive view.
+5. **Bounds** (Warpine's own): 1000 pages and 64 MB of compressed pages a job, 256 MB for all of a process's jobs; a page past them makes `DEVESC_NEWFRAME` / `DEVESC_ENDDOC` fail with `DEVESC_ERROR`. A spool file is written whole or removed. Printer pages are Warpine's: `GpiSetBitmap`, `GpiDeleteBitmap` and `GpiSetBitmapId` refuse them (code review 2026-12-16).
 6. **The Text Editor prints** (File > Print): the text's lines down each page inside half-inch margins, a long line broken at the page's width, and a message naming the job.
 
 ## Consequences

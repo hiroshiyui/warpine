@@ -272,8 +272,14 @@ impl super::Loader {
     /// GpiDeleteBitmap: fails while the bitmap is selected into a PS.
     pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.bitmap_owner(hbm).is_some() { return GPI_ERROR; }
-        wm.remove_bitmap(hbm).map_or(GPI_ERROR, |_| GPI_OK)
+        if wm.bitmap_owner(hbm).is_some() || wm.is_printer_page(hbm) { return GPI_ERROR; }
+        let removed = wm.remove_bitmap(hbm).is_some();
+        // Its set ids go with it, so GpiQueryBitmapHandle never gives a
+        // deleted bitmap (code review 2026-12-16).
+        if removed {
+            for ps in wm.ps_map.values_mut() { ps.bitmap_ids.retain(|_, &mut b| b != hbm); }
+        }
+        if removed { GPI_OK } else { GPI_ERROR }
     }
 
     /// GpiSetBitmap: select `hbm` (0 deselects) into a PS associated with a
@@ -284,7 +290,7 @@ impl super::Loader {
         let Some(hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return HBM_ERROR };
         if wm.dcs.get(&hdc) != Some(&DeviceContext::Memory) { return HBM_ERROR; }
         if hbm != 0 {
-            if !wm.bitmaps.contains_key(&hbm) { return HBM_ERROR; }
+            if !wm.bitmaps.contains_key(&hbm) || wm.is_printer_page(hbm) { return HBM_ERROR; }
             if wm.bitmap_owner(hbm).is_some_and(|o| o != hps) { return HBM_ERROR; }
         }
         let Some(ps) = wm.ps_map.get_mut(&hps) else { return HBM_ERROR };

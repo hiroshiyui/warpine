@@ -634,6 +634,21 @@ static BOOL load_file( const char *name )
 
 #define PRINT_MARGIN 48   /* pels: half an inch at the printer's 96 dpi */
 
+/* How many of the `len` characters at `text` fit in `width` pels on
+ * `hps`, at least one (none for an empty line). */
+static LONG fit_chars( HPS hps, const char *text, LONG len, LONG width )
+{
+    LONG lo = 1, hi = len;
+    if( len <= 1 ) return( len );
+    while( lo < hi ) {
+        LONG   mid = lo + ( hi - lo + 1 ) / 2;
+        POINTL box[TXTBOX_COUNT];
+        if( GpiQueryTextBox( hps, mid, (PCH)text, TXTBOX_COUNT, box ) && box[TXTBOX_CONCAT].x <= width ) lo = mid;
+        else hi = mid - 1;
+    }
+    return( lo );
+}
+
 /* Print the text on Warpine's PDF printer (ADR-0202): its lines down
  * each page inside the margins, a line wider than the page broken at the
  * last character that fits, a new page when one is full; the message
@@ -671,11 +686,9 @@ static void print( void )
         for( at = text; ok && *at; ) {
             LONG n;
             for( end = at; *end && *end != '\n' && *end != '\r'; end++ ) ;
-            /* As many characters as fit, at least one. */
-            for( n = (LONG)( end - at ); n > 1; n-- ) {
-                POINTL box[TXTBOX_COUNT];
-                if( !GpiQueryTextBox( hps, n, (PCH)at, TXTBOX_COUNT, box ) || box[TXTBOX_CONCAT].x <= width ) break;
-            }
+            /* As many characters as fit, at least one: a binary search,
+             * so a long line costs a few measures, not one a character. */
+            n = fit_chars( hps, at, (LONG)( end - at ), width );
             if( y < PRINT_MARGIN ) {
                 ok = DevEscape( hdc, DEVESC_NEWFRAME, 0, NULL, NULL, NULL ) == DEV_OK;
                 y = caps[1] - PRINT_MARGIN - fm.lMaxAscender;

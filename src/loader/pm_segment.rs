@@ -30,6 +30,28 @@ use crate::gui::surface::DrawOp;
 pub const MAX_KEPT_OPS: usize = 65_536;
 /// Most segments one presentation space holds (Warpine's bound).
 pub const MAX_SEGMENTS: usize = 4096;
+/// Most bytes the kept operations of one presentation space hold
+/// (Warpine's bound; a kept blit holds its source's pels: code review
+/// 2026-12-16).
+pub const MAX_KEPT_BYTES: usize = 64 << 20;
+
+/// About how many bytes `op` holds, itself and what it points to (shared
+/// host images not counted).
+pub fn op_bytes(op: &DrawOp) -> usize {
+    use std::mem::size_of;
+    let heap = match op {
+        DrawOp::Text { text, .. } | DrawOp::TextFont { text, .. } => text.len(),
+        DrawOp::GlyphRun { glyphs, .. } => glyphs.len() * size_of::<(char, i32, i32)>(),
+        DrawOp::Shape { points, .. } => points.len() * size_of::<(i32, i32)>(),
+        DrawOp::Fine { shape, points } => op_bytes(shape)
+            + points.iter().map(|p| p.len() * size_of::<(f32, f32)>()).sum::<usize>(),
+        DrawOp::Figures { figures, .. } => figures.iter().map(|(p, _)| p.len() * size_of::<(i32, i32)>()).sum(),
+        DrawOp::Blit { src, .. } => src.as_ref().map_or(0, |v| v.len() * size_of::<Option<u32>>()),
+        DrawOp::BlitAlpha { argb, .. } => argb.len() * size_of::<u32>(),
+        _ => 0,
+    };
+    size_of::<DrawOp>() + heap
+}
 
 /// `<pmerr.h>`'s segment errors.
 pub const PMERR_ALREADY_IN_SEG: u32 = 0x2004;
@@ -63,11 +85,13 @@ pub struct Segments {
     pub open: Option<u32>,
     /// Operations kept in every segment.
     pub kept: usize,
+    /// Their bytes ([`op_bytes`]).
+    pub kept_bytes: usize,
 }
 
 impl Default for Segments {
     fn default() -> Self {
-        Segments { mode: DM_DRAW, list: Vec::new(), open: None, kept: 0 }
+        Segments { mode: DM_DRAW, list: Vec::new(), open: None, kept: 0, kept_bytes: 0 }
     }
 }
 
@@ -80,14 +104,23 @@ impl Segments {
         (self.mode != DM_DRAW, self.mode != DM_RETAIN)
     }
 
-    /// Keep `op` in the open segment, within [`MAX_KEPT_OPS`].
+    /// Keep `op` in the open segment, within [`MAX_KEPT_OPS`] and
+    /// [`MAX_KEPT_BYTES`].
     pub fn keep(&mut self, op: &DrawOp) {
         let Some(id) = self.open else { return };
-        if self.kept >= MAX_KEPT_OPS { return; }
+        let bytes = op_bytes(op);
+        if self.kept >= MAX_KEPT_OPS || self.kept_bytes.saturating_add(bytes) > MAX_KEPT_BYTES { return; }
         if let Some(s) = self.list.iter_mut().find(|s| s.id == id) {
             s.ops.push(op.clone());
             self.kept += 1;
+            self.kept_bytes += bytes;
         }
+    }
+
+    /// Count the kept operations and their bytes again.
+    fn recount(&mut self) {
+        self.kept = self.list.iter().map(|s| s.ops.len()).sum();
+        self.kept_bytes = self.list.iter().flat_map(|s| &s.ops).map(op_bytes).sum();
     }
 
     /// Open segment `id`: one of that name is emptied and keeps its place
@@ -97,10 +130,11 @@ impl Segments {
         if self.open.is_some() { return Err(PMERR_ALREADY_IN_SEG); }
         let full = self.list.len() >= MAX_SEGMENTS;
         match self.list.iter_mut().find(|s| s.id == id) {
-            Some(s) => { self.kept -= s.ops.len(); s.ops.clear(); }
+            Some(s) => s.ops.clear(),
             None if full => return Err(PMERR_INV_SEG_NAME),
             None => self.list.push(Segment { id, ops: Vec::new() }),
         }
+        self.recount();
         self.open = Some(id);
         Ok(())
     }
@@ -110,7 +144,7 @@ impl Segments {
         if first == 0 || last < first { return Err(PMERR_INV_SEG_NAME); }
         if self.open.is_some_and(|o| (first..=last).contains(&o)) { return Err(PMERR_CALLED_SEG_IS_CURRENT); }
         self.list.retain(|s| !(first..=last).contains(&s.id));
-        self.kept = self.list.iter().map(|s| s.ops.len()).sum();
+        self.recount();
         Ok(())
     }
 
@@ -166,8 +200,12 @@ impl super::Loader {
             483 => {
                 // GpiQuerySegmentNames(HPS hps, LONG lFirstSegid, LONG lLastSegid, LONG lMax, PLONG alSegid) → LONG
                 let (hps, first, last, max, out) = (arg(4), arg(8), arg(12), arg(16), arg(20));
-                let Ok(names) = self.with_segments_ok(hps, |s| Ok(s.names(first, last))) else { return Some(GPI_ALTERROR_U32) };
-                let n = names.len().min(max as usize);
+                let names = match self.with_segments_ok(hps, |s| Ok(s.names(first, last))) {
+                    Ok(names) => names,
+                    Err(code) => return Some(self.pm_fail_value(tid, code, GPI_ALTERROR_U32)),
+                };
+                // A negative lMax asks for none.
+                let n = names.len().min(usize::try_from(max as i32).unwrap_or(0));
                 for (i, id) in names.iter().take(n).enumerate() {
                     let at = out.wrapping_add(4 * i as u32);
                     if self.guest_write::<u32>(at, *id).is_none() {
@@ -265,5 +303,12 @@ mod tests {
         s.open(1).unwrap();
         for i in 0..MAX_KEPT_OPS + 10 { s.keep(&op(i as i32)); }
         assert_eq!((s.kept, s.list[0].ops.len()), (MAX_KEPT_OPS, MAX_KEPT_OPS));
+        // Bytes too: a big blit's pels count.
+        let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+        s.open(1).unwrap();
+        let blit = DrawOp::Blit { x: 0, y: 0, w: 1024, h: 1024, src: Some(vec![Some(0); 1024 * 1024]), rop: 0xCC,
+                                  pattern: crate::gui::surface::Pattern::solid(0), hi_src: None };
+        for _ in 0..100 { s.keep(&blit); }
+        assert!(s.kept_bytes <= MAX_KEPT_BYTES && s.kept == MAX_KEPT_BYTES / op_bytes(&blit), "{} kept", s.kept);
     }
 }
