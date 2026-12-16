@@ -117,9 +117,18 @@ pub fn cross_table_invariants(shared: &super::SharedState) -> Result<(), String>
     let held = shared.sem_mgr.lock_or_recover().held_mutexes();
     if !held.is_empty() {
         let threads = shared.threads.table.lock_or_recover();
-        if let Some((h, v)) = held.iter().find(|&&(_, v)| !threads.is_running(super::threads::tid_of_vcpu(v))) {
-            return Err(format!("mutex {h:#x} held by thread {} (vCPU {v}), which is not running",
-                               super::threads::tid_of_vcpu(*v)));
+        let stale: Vec<(u32, u32)> = held.into_iter()
+            .filter(|&(_, v)| !threads.is_running(super::threads::tid_of_vcpu(v))).collect();
+        drop(threads);
+        // A thread that ended between the two looks gave up its mutexes
+        // before the thread table said so (`owner_ended` first): looked at
+        // again, only one still held is broken.
+        if !stale.is_empty() {
+            let now = shared.sem_mgr.lock_or_recover().held_mutexes();
+            if let Some((h, v)) = stale.iter().find(|p| now.contains(p)) {
+                return Err(format!("mutex {h:#x} held by thread {} (vCPU {v}), which is not running",
+                                   super::threads::tid_of_vcpu(*v)));
+            }
         }
     }
     let pipes = shared.handle_mgr.lock_or_recover().numbers();
