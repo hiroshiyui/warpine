@@ -1318,6 +1318,9 @@ pub const ERROR_VIO_NO_POPUP: u32 = 405;
 pub const ERROR_VIO_EXISTING_POPUP: u32 = 406;
 pub const ERROR_VIO_LOCK: u32 = 434;
 pub const ERROR_VIO_INVALID_HANDLE: u32 = 436;
+/// `VioAssociate` / `VioDestroyPS`: the presentation space or device
+/// context is associated already (Control Program Reference).
+pub const ERROR_VIO_ASSOCIATED_DC: u32 = 499;
 pub const ERROR_VIO_INVALID_LENGTH: u32 = 438;
 pub const ERROR_VIO_FONT: u32 = 467; // <bseerr.h>: no font of the cell size
 /// `VIOFONTINFO.type` (`bsesub.h`): the current font, the screen's own.

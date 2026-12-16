@@ -1015,6 +1015,8 @@ OS/2 text-mode applications use two subsystems: **VIOCALLS** (Video I/O) for scr
 
 `vio_fullscreen.rs` is the full-screen protocol: `FsWaits` (in `VioManager`) holds each wait's owner and whether it waits; `vio_fs_wait` blocks on `SharedState::vio_cond` with the console lock, looking at the exit and kill flags every 50 ms, until `vio_fs_undo` sets the answer (`ERROR_VIO_RETURN`) or flags the thread killed (`UNDOK_TERMINATE`, ended at its return as by `DosKillThread`).
 
+`avio.rs` is advanced VIO (round eight C9): `AvioTable` holds a process's presentation spaces (`SharedState::avio`, never held with `console_mgr`), each a `VioManager` of its own in SDL mode; `Loader::vio_of(hvio)` gives the VIO handlers the screen or the space as a `VioTarget` guard, and `viocalls_with` calls `avio_after_call` with each call's last parameter, its handle, so an associated space is blitted into its window (`cell_pels`, `WindowManager::window_draw_target`).
+
 `vio_font.rs` is `VioGetFont` / `VioSetFont`: `read_font_info` reads a `VIOFONTINFO` and turns its 16:16 `pbData` into a flat address (`ldt_flat`); `rom_font_of` gives the ROM font of 8 × 8 or 8 × 14 cells from `build.rs`'s `font_rom.rs` (`ROM_8X8` from `vendor/unscii/unscii-8.hex`, `ROM_8X14` from `vendor/terminus/ter-u14n.bdf`; a missing character Unifont's reduced), and `rom_font` builds the 256 glyphs the screen draws for a code page's bytes from Unifont (DBCS lead bytes blank). A program's font goes into `VioManager::font` (an `Arc<[u8]>`, 4096 bytes); `VgaTextBuffer::snapshot` copies the `Arc`, and `render_cells_sized` draws a single-byte cell from it by the cell's raw byte, DBCS pairs still from Unifont (`dbcs_cell_glyph`). The snapshot also carries the attribute colours (`VioState::palette` through `ega_color`) and the blink mode (`VioState::intensity` 0: bit 7 blinks the character in the cursor's phase); `VioManager::set_codepage` (`VioSetCp`, `DosSetProcessCp`) decodes every cell's raw byte again. The VIO window's `Shown` compares the raw bytes, font, palette and blink phase too, so a change to any of them redraws.
 
 ### Rendering modes
@@ -2370,7 +2372,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3758: 3565 warpine + 37 `gen_api` + 56 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3760: 3567 warpine + 37 `gen_api` + 56 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2747,7 +2749,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3758 unit tests (3565 warpine + 37 gen_api + 56 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 449 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3760 unit tests (3567 warpine + 37 gen_api + 56 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 450 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

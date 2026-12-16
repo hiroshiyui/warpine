@@ -2929,6 +2929,98 @@ unsafe extern "C" {
     pub fn _os2p_VioSetFont(hvio: ULONG, pviofi: PVIOFONTINFO) -> APIRET16;
 }
 
+pub type HVPS = USHORT;
+
+pub type PHVPS = *mut USHORT;
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioCreatePS"]
+    pub fn _os2p_VioCreatePS(hvpsReserved: ULONG, sAttrs: LONG, sFormat: LONG, sWidth: LONG, sDepth: LONG, phvps: PHVPS) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioCreatePS"]
+    pub fn _os2p_VioCreatePS(hvpsReserved: ULONG, sAttrs: LONG, sFormat: LONG, sWidth: LONG, sDepth: LONG, phvps: PHVPS) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioDestroyPS"]
+    pub fn _os2p_VioDestroyPS(hvps: ULONG) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioDestroyPS"]
+    pub fn _os2p_VioDestroyPS(hvps: ULONG) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioAssociate"]
+    pub fn _os2p_VioAssociate(hvps: ULONG, hdc: LHANDLE) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioAssociate"]
+    pub fn _os2p_VioAssociate(hvps: ULONG, hdc: LHANDLE) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioShowPS"]
+    pub fn _os2p_VioShowPS(hvps: ULONG, soffCell: LONG, sWidth: LONG, sDepth: LONG) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioShowPS"]
+    pub fn _os2p_VioShowPS(hvps: ULONG, soffCell: LONG, sWidth: LONG, sDepth: LONG) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioGetOrg"]
+    pub fn _os2p_VioGetOrg(hvps: ULONG, psColumn: PSHORT, psRow: PSHORT) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioGetOrg"]
+    pub fn _os2p_VioGetOrg(hvps: ULONG, psColumn: PSHORT, psRow: PSHORT) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioSetOrg"]
+    pub fn _os2p_VioSetOrg(hvps: ULONG, sColumn: LONG, sRow: LONG) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioSetOrg"]
+    pub fn _os2p_VioSetOrg(hvps: ULONG, sColumn: LONG, sRow: LONG) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioGetDeviceCellSize"]
+    pub fn _os2p_VioGetDeviceCellSize(hvps: ULONG, psWidth: PSHORT, psHeight: PSHORT) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioGetDeviceCellSize"]
+    pub fn _os2p_VioGetDeviceCellSize(hvps: ULONG, psWidth: PSHORT, psHeight: PSHORT) -> APIRET16;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "stdcall" {
+    #[link_name = "VioSetDeviceCellSize"]
+    pub fn _os2p_VioSetDeviceCellSize(hvps: ULONG, sWidth: LONG, sHeight: LONG) -> APIRET16;
+}
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "VioSetDeviceCellSize"]
+    pub fn _os2p_VioSetDeviceCellSize(hvps: ULONG, sWidth: LONG, sHeight: LONG) -> APIRET16;
+}
+
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _KBDKEYINFO {
@@ -10600,6 +10692,16 @@ pub unsafe fn MouSynch(fWait: USHORT) -> APIRET16 {
     unsafe { _os2p_MouSynch(fWait as _) }
 }
 
+/// `VioAssociate` in its documented order, through its import `_os2p_VioAssociate`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioAssociate(hdc: LHANDLE, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioAssociate(hvps as _, hdc as _) }
+}
+
 /// `VioCheckCharType` in its documented order, through its import `_os2p_VioCheckCharType`
 /// (declared reversed, `os2/sub.h`).
 ///
@@ -10608,6 +10710,26 @@ pub unsafe fn MouSynch(fWait: USHORT) -> APIRET16 {
 #[inline]
 pub unsafe fn VioCheckCharType(pType: PUSHORT, usRow: USHORT, usColumn: USHORT, hvio: HVIO) -> APIRET16 {
     unsafe { _os2p_VioCheckCharType(hvio as _, usColumn as _, usRow as _, pType as _) }
+}
+
+/// `VioCreatePS` in its documented order, through its import `_os2p_VioCreatePS`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioCreatePS(phvps: PHVPS, sDepth: SHORT, sWidth: SHORT, sFormat: SHORT, sAttrs: SHORT, hvpsReserved: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioCreatePS(hvpsReserved as _, sAttrs as _, sFormat as _, sWidth as _, sDepth as _, phvps as _) }
+}
+
+/// `VioDestroyPS` in its documented order, through its import `_os2p_VioDestroyPS`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioDestroyPS(hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioDestroyPS(hvps as _) }
 }
 
 /// `VioEndPopUp` in its documented order, through its import `_os2p_VioEndPopUp`
@@ -10680,6 +10802,16 @@ pub unsafe fn VioGetCurType(pvioCursorInfo: PVIOCURSORINFO, hvio: HVIO) -> APIRE
     unsafe { _os2p_VioGetCurType(hvio as _, pvioCursorInfo as _) }
 }
 
+/// `VioGetDeviceCellSize` in its documented order, through its import `_os2p_VioGetDeviceCellSize`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioGetDeviceCellSize(psHeight: PSHORT, psWidth: PSHORT, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioGetDeviceCellSize(hvps as _, psWidth as _, psHeight as _) }
+}
+
 /// `VioGetFont` in its documented order, through its import `_os2p_VioGetFont`
 /// (declared reversed, `os2/sub.h`).
 ///
@@ -10698,6 +10830,16 @@ pub unsafe fn VioGetFont(pviofi: PVIOFONTINFO, hvio: HVIO) -> APIRET16 {
 #[inline]
 pub unsafe fn VioGetMode(pvioModeInfo: PVIOMODEINFO, hvio: HVIO) -> APIRET16 {
     unsafe { _os2p_VioGetMode(hvio as _, pvioModeInfo as _) }
+}
+
+/// `VioGetOrg` in its documented order, through its import `_os2p_VioGetOrg`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioGetOrg(psRow: PSHORT, psColumn: PSHORT, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioGetOrg(hvps as _, psColumn as _, psRow as _) }
 }
 
 /// `VioGetPhysBuf` in its documented order, through its import `_os2p_VioGetPhysBuf`
@@ -10910,6 +11052,16 @@ pub unsafe fn VioSetCurType(pvioCursorInfo: PVIOCURSORINFO, hvio: HVIO) -> APIRE
     unsafe { _os2p_VioSetCurType(hvio as _, pvioCursorInfo as _) }
 }
 
+/// `VioSetDeviceCellSize` in its documented order, through its import `_os2p_VioSetDeviceCellSize`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioSetDeviceCellSize(sHeight: SHORT, sWidth: SHORT, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioSetDeviceCellSize(hvps as _, sWidth as _, sHeight as _) }
+}
+
 /// `VioSetFont` in its documented order, through its import `_os2p_VioSetFont`
 /// (declared reversed, `os2/sub.h`).
 ///
@@ -10930,6 +11082,16 @@ pub unsafe fn VioSetMode(pvioModeInfo: PVIOMODEINFO, hvio: HVIO) -> APIRET16 {
     unsafe { _os2p_VioSetMode(hvio as _, pvioModeInfo as _) }
 }
 
+/// `VioSetOrg` in its documented order, through its import `_os2p_VioSetOrg`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioSetOrg(sRow: SHORT, sColumn: SHORT, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioSetOrg(hvps as _, sColumn as _, sRow as _) }
+}
+
 /// `VioSetState` in its documented order, through its import `_os2p_VioSetState`
 /// (declared reversed, `os2/sub.h`).
 ///
@@ -10948,6 +11110,16 @@ pub unsafe fn VioSetState(pState: PVOID, hvio: HVIO) -> APIRET16 {
 #[inline]
 pub unsafe fn VioShowBuf(offLVB: USHORT, cb: USHORT, hvio: HVIO) -> APIRET16 {
     unsafe { _os2p_VioShowBuf(hvio as _, cb as _, offLVB as _) }
+}
+
+/// `VioShowPS` in its documented order, through its import `_os2p_VioShowPS`
+/// (declared reversed, `os2/sub.h`).
+///
+/// # Safety
+/// As the call's reference requires of its arguments.
+#[inline]
+pub unsafe fn VioShowPS(sDepth: SHORT, sWidth: SHORT, soffCell: SHORT, hvps: HVPS) -> APIRET16 {
+    unsafe { _os2p_VioShowPS(hvps as _, soffCell as _, sWidth as _, sDepth as _) }
 }
 
 /// `VioWrtCellStr` in its documented order, through its import `_os2p_VioWrtCellStr`
@@ -11415,10 +11587,12 @@ pub const ERROR_MOUSE_DEREGISTER: ULONG = 416;
 pub const ERROR_NLS_TABLE_TRUNCATED: ULONG = 399;
 pub const ERROR_VIO_SMG_ONLY: ULONG = 402;
 pub const ERROR_VIO_INVALID_PARMS: ULONG = 421;
+pub const ERROR_VIO_INVALID_HANDLE: ULONG = 436;
 pub const ERROR_VIO_INVALID_LENGTH: ULONG = 438;
 pub const ERROR_VIO_FONT: ULONG = 467;
 pub const ERROR_INVALID_CODE_PAGE: ULONG = 472;
 pub const ERROR_CPLIST_TOO_SMALL: ULONG = 473;
+pub const ERROR_VIO_ASSOCIATED_DC: ULONG = 499;
 pub const ERROR_CRITSEC_OVERFLOW: ULONG = 484;
 pub const ERROR_CRITSEC_UNDERFLOW: ULONG = 485;
 pub const ERROR_INVALID_ADDRESS: ULONG = 487;

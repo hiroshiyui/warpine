@@ -2374,18 +2374,23 @@ impl WindowManager {
         Some(if ps.bitmap != 0 {
             DrawTarget::Bitmap(ps.bitmap)
         } else if ps.hwnd != 0 {
-            match self.client_to_frame(ps.hwnd) {
-                frame if frame != ps.hwnd => DrawTarget::Client(frame),
-                _ if self.frame_to_client.contains_key(&ps.hwnd) => DrawTarget::Frame(ps.hwnd),
-                _ => match self.find_frame_for_hwnd(ps.hwnd) {
-                    frame if frame != ps.hwnd && self.windows.contains_key(&frame) =>
-                        DrawTarget::Child { frame, hwnd: ps.hwnd },
-                    _ => DrawTarget::Frame(ps.hwnd),
-                },
-            }
+            self.window_draw_target(ps.hwnd)
         } else {
             DrawTarget::None
         })
+    }
+
+    /// Where drawing in window `hwnd`'s coordinates goes: its frame's
+    /// surface as a client, a frame or a window inside a frame.
+    pub fn window_draw_target(&self, hwnd: u32) -> DrawTarget {
+        match self.client_to_frame(hwnd) {
+            frame if frame != hwnd => DrawTarget::Client(frame),
+            _ if self.frame_to_client.contains_key(&hwnd) => DrawTarget::Frame(hwnd),
+            _ => match self.find_frame_for_hwnd(hwnd) {
+                frame if frame != hwnd && self.windows.contains_key(&frame) => DrawTarget::Child { frame, hwnd },
+                _ => DrawTarget::Frame(hwnd),
+            },
+        }
     }
 
     /// The surface behind `target` (a frame's is created on first use).

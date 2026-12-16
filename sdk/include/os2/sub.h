@@ -277,6 +277,35 @@ OS2_PASCAL_API(APIRET16, VioGetFont, (PVIOFONTINFO pviofi, HVIO hvio),
 OS2_PASCAL_API(APIRET16, VioSetFont, (PVIOFONTINFO pviofi, HVIO hvio),
                (ULONG hvio, PVIOFONTINFO pviofi), (hvio, pviofi))
 
+/* Advanced VIO (pmavio.h): VIO presentation spaces drawn into a window's
+ * device context (WinOpenWindowDC). Only the VGA-compatible format, 0,
+ * with one attribute byte; cells of 8 x 16 pels. */
+typedef USHORT HVPS, *PHVPS;
+
+OS2_PASCAL_API(APIRET16, VioCreatePS, (PHVPS phvps, SHORT sDepth, SHORT sWidth, SHORT sFormat, SHORT sAttrs, HVPS hvpsReserved),
+               (ULONG hvpsReserved, LONG sAttrs, LONG sFormat, LONG sWidth, LONG sDepth, PHVPS phvps),
+               (hvpsReserved, sAttrs, sFormat, sWidth, sDepth, phvps))
+
+OS2_PASCAL_API(APIRET16, VioDestroyPS, (HVPS hvps), (ULONG hvps), (hvps))
+
+OS2_PASCAL_API(APIRET16, VioAssociate, (LHANDLE hdc, HVPS hvps),
+               (ULONG hvps, LHANDLE hdc), (hvps, hdc))
+
+OS2_PASCAL_API(APIRET16, VioShowPS, (SHORT sDepth, SHORT sWidth, SHORT soffCell, HVPS hvps),
+               (ULONG hvps, LONG soffCell, LONG sWidth, LONG sDepth), (hvps, soffCell, sWidth, sDepth))
+
+OS2_PASCAL_API(APIRET16, VioGetOrg, (PSHORT psRow, PSHORT psColumn, HVPS hvps),
+               (ULONG hvps, PSHORT psColumn, PSHORT psRow), (hvps, psColumn, psRow))
+
+OS2_PASCAL_API(APIRET16, VioSetOrg, (SHORT sRow, SHORT sColumn, HVPS hvps),
+               (ULONG hvps, LONG sColumn, LONG sRow), (hvps, sColumn, sRow))
+
+OS2_PASCAL_API(APIRET16, VioGetDeviceCellSize, (PSHORT psHeight, PSHORT psWidth, HVPS hvps),
+               (ULONG hvps, PSHORT psWidth, PSHORT psHeight), (hvps, psWidth, psHeight))
+
+OS2_PASCAL_API(APIRET16, VioSetDeviceCellSize, (SHORT sHeight, SHORT sWidth, HVPS hvps),
+               (ULONG hvps, LONG sWidth, LONG sHeight), (hvps, sWidth, sHeight))
+
 
 /* ── KBD ────────────────────────────────────────────────────────────── */
 

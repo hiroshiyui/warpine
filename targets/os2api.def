@@ -672,6 +672,14 @@ VIOCALLS.50   VioPrtScToggle
 VIOCALLS.51   VioSetState
 VIOCALLS.52   VioWrtNCell
 VIOCALLS.53   VioWrtNChar
+VIOCALLS.55   VioAssociate
+VIOCALLS.56   VioCreatePS
+VIOCALLS.58   VioGetDeviceCellSize
+VIOCALLS.59   VioGetOrg
+VIOCALLS.61   VioDestroyPS
+VIOCALLS.63   VioSetOrg
+VIOCALLS.65   VioSetDeviceCellSize
+VIOCALLS.66   VioShowPS
 VIOCALLS.75   VioCheckCharType
 
 # ── NLS (ordinal relative to module, linker uses NLS.N) ──────────────────────

@@ -8534,6 +8534,22 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 72, &steps);
 }
 
+/// vio_ps_test: advanced VIO (round eight C9). A PM program's VIO
+/// presentation spaces: VioCreatePS's checks, the VIO calls writing and
+/// reading the space their handle names (not the other space), VioWrtTTY
+/// moving its cursor, VioAssociate with a window's device context (twice,
+/// a second space, a DC of no window refused), the cells drawn into the
+/// client in their colours from the origin VioSetOrg names, VioShowPS,
+/// VioGetDeviceCellSize, and VioDestroyPS refused while associated.
+#[test]
+fn avio_presentation_spaces_draw_into_their_window() {
+    let sample = "samples/vio_ps_test/vio_ps_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    assert!(!out.contains("FAIL") && out.contains("vio_ps_test: done 30/30"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// pm_box_test: GpiBox's rounded corners (quarter ellipses of lHRound ×
 /// lVRound; none when either is 0; a negative one refused), drawn into a
 /// memory presentation space and read back by GpiQueryPel.

@@ -125,6 +125,14 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 51, "pw"), // VioSetState
     (Sub::Vio, 52, "pwwww"), // VioWrtNCell
     (Sub::Vio, 53, "pwwww"), // VioWrtNChar
+    (Sub::Vio, 55, "dw"), // VioAssociate
+    (Sub::Vio, 56, "pwwwww"), // VioCreatePS
+    (Sub::Vio, 58, "ppw"), // VioGetDeviceCellSize
+    (Sub::Vio, 59, "ppw"), // VioGetOrg
+    (Sub::Vio, 61, "w"), // VioDestroyPS
+    (Sub::Vio, 63, "www"), // VioSetOrg
+    (Sub::Vio, 65, "www"), // VioSetDeviceCellSize
+    (Sub::Vio, 66, "wwww"), // VioShowPS
     (Sub::Vio, 70, "ppddd"), // VioGlobalReg
     (Sub::Vio, 75, "pwww"), // VioCheckCharType
 ];

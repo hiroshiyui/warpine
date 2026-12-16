@@ -120,6 +120,7 @@ pub mod segment_share;
 pub mod shared_sem;
 mod warpine_api;
 pub(crate) mod bus_api;
+pub mod avio;
 pub mod console;
 pub mod ansi;
 mod kbdcalls;
@@ -557,6 +558,9 @@ pub struct SharedState {
     /// Profiles opened with `PrfOpenProfile` (taken before `drive_mgr`).
     pub profiles: mutex_ext::Ordered<pmshapi::ProfileTable>,
     pub console_mgr: Mutex<console::VioManager>,
+    /// The process's VIO presentation spaces (`VioCreatePS`, `avio.rs`);
+    /// never held with `console_mgr`.
+    pub avio: Mutex<avio::AvioTable>,
     pub mmpm_mgr: Mutex<mmpm::MmpmManager>,
     /// Audio output, played by the main-thread loop (`gui::audio`).
     pub audio: crate::gui::audio::AudioService,
@@ -823,6 +827,7 @@ impl Loader {
             pointers: mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
             drive_mgr: mutex_ext::Ordered::new(drive_mgr, LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
             console_mgr: Mutex::new(console_mgr),
+            avio: Mutex::default(),
             mmpm_mgr: Mutex::new(mmpm::MmpmManager::new()),
             // A process a package without `sound` started plays nothing
             // either (ADR-0165 addendum).
@@ -976,6 +981,7 @@ impl Loader {
             drive_mgr:    mutex_ext::Ordered::new(DriveManager::with_drive_c(
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C)), LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
             console_mgr:  Mutex::new(console::VioManager::new()),
+            avio: Mutex::default(),
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),
             dll_mgr:      Mutex::new(DllManager::new()),

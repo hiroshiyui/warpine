@@ -201,8 +201,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **VIO**
   - [ ] Screens of other cell sizes: `VioSetMode`'s rows choosing 8 × 8 or 8 × 14 cells (43 or 50 rows) and the renderer drawing them, so `VioSetFont` takes those sizes too (the ROM fonts exist since round eight C8; the text renderer, the cursor, the VIO window's size and the input method's placement assume 16-pel rows, `text_renderer::CELL_H`).
   - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), once there is a spooler.
-  - [ ] Several VIO sessions on one desktop.
-  - [ ] Advanced VIO (`VioCreatePS`, `VioAssociate`).
+  - [ ] Advanced VIO's rest (round eight C9 built the presentation spaces, `avio.rs`): the cursor drawn in an associated window (`VioSetCurType` on a space), the attribute formats past the VGA one, `VioCreateLogFont` / `VioQueryFonts` / `VioQuerySetIds` / `VioDeleteSetId` (VIOCALLS 60, 64, 62, 57), and `WinDefAVioWindowProc`.
 - [ ] **DBCS code pages**
   - [ ] IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available.
   - [ ] 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes.

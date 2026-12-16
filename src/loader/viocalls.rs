@@ -35,6 +35,9 @@ impl super::Loader {
         let rc = self.viocalls_dispatch(vcpu_id, ordinal, read_stack);
         // The logical video buffer follows what the call did to the screen.
         self.lvb_sync();
+        // An associated presentation space shows it in its window: every
+        // VIO call's last parameter, at offset 4, is its handle.
+        self.avio_after_call(read_stack(4));
         rc
     }
 
@@ -73,7 +76,7 @@ impl super::Loader {
             // VioScrollDn(ulr, ulc, lrr, lrc, n, pCell, hvio) — same layout as VioScrollUp
             47 => self.vio_scroll_dn(read_stack(28), read_stack(24), read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioWrtCharStrAtt(pStr, len, row, col, pAttr, hvio) → ESP+4=hvio, +8=pAttr, +12=col, +16=row, +20=len, +24=pStr
-            48 => self.vio_wrt_char_str_att(read_stack(24), read_stack(20), read_stack(16), read_stack(12), read_stack(8)),
+            48 => self.vio_wrt_char_str_att(read_stack(24), read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioWrtNCell(pCell, n, row, col, hvio) → ESP+4=hvio, +8=col, +12=row, +16=n, +20=pCell
             52 => self.vio_wrt_n_cell(read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioWrtNAttr(pAttr, len, row, col, hvio) → ESP+4=hvio, +8=col, +12=row, +16=len, +20=pAttr
@@ -119,14 +122,14 @@ impl super::Loader {
             // VioWrtCellStr(pchCells, cb, usRow, usCol, hvio) → ESP+4=hvio, +8=col, +12=row, +16=cb, +20=pchCells
             10 => self.vio_wrt_cell_str(read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioScrollLf / VioScrollRt(ulr, ulc, lrr, lrc, n, pCell, hvio) — VioScrollUp's layout
-            44 => self.vio_scroll(ScrollDir::Left, [read_stack(28), read_stack(24), read_stack(20), read_stack(16), read_stack(12)], read_stack(8)),
-            12 => self.vio_scroll(ScrollDir::Right, [read_stack(28), read_stack(24), read_stack(20), read_stack(16), read_stack(12)], read_stack(8)),
+            44 => self.vio_scroll(ScrollDir::Left, [read_stack(28), read_stack(24), read_stack(20), read_stack(16), read_stack(12)], read_stack(8), read_stack(4)),
+            12 => self.vio_scroll(ScrollDir::Right, [read_stack(28), read_stack(24), read_stack(20), read_stack(16), read_stack(12)], read_stack(8), read_stack(4)),
             // VioWrtCharStr(pch, cb, row, col, hvio) → ESP+4=hvio, +8=col, +12=row, +16=cb, +20=pch
-            13 => self.vio_wrt_char_str(read_stack(20), read_stack(16), read_stack(12), read_stack(8)),
+            13 => self.vio_wrt_char_str(read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioWrtNChar(pch, n, row, col, hvio) — the same layout
-            53 => self.vio_wrt_n_char(read_stack(20), read_stack(16), read_stack(12), read_stack(8)),
+            53 => self.vio_wrt_n_char(read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioReadCharStr(pch, pcb, row, col, hvio) — the same layout
-            30 => self.vio_read_char_str(read_stack(20), read_stack(16), read_stack(12), read_stack(8)),
+            30 => self.vio_read_char_str(read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // VioGetCp(reserved, pIdCodePage, hvio) → ESP+4=hvio, +8=pIdCodePage, +12=reserved
             40 => self.vio_get_cp(read_stack(12), read_stack(8)),
             // VioPopUp(pfWait, hvio) → ESP+4=hvio, +8=pfWait
@@ -140,20 +143,36 @@ impl super::Loader {
             // VioGetState(pState, hvio) → ESP+4=hvio, +8=pState
             49 => self.vio_get_state(read_stack(8)),
             29 => self.vio_get_font(read_stack(8)),
+            // Advanced VIO (avio.rs): VioAssociate(hdc, hvps)
+            55 => self.vio_associate(read_stack(8), read_stack(4)),
+            // VioCreatePS(phvps, sDepth, sWidth, sFormat, sAttrs, hvpsReserved)
+            56 => self.vio_create_ps(read_stack(24), read_stack(20), read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
+            // VioGetDeviceCellSize(psHeight, psWidth, hvps)
+            58 => self.vio_get_device_cell_size(read_stack(12), read_stack(8), read_stack(4)),
+            // VioGetOrg(psRow, psColumn, hvps)
+            59 => self.vio_get_org(read_stack(12), read_stack(8), read_stack(4)),
+            // VioDestroyPS(hvps)
+            61 => self.vio_destroy_ps(read_stack(4)),
+            // VioSetOrg(sRow, sColumn, hvps)
+            63 => self.vio_set_org(read_stack(12), read_stack(8), read_stack(4)),
+            // VioSetDeviceCellSize(sHeight, sWidth, hvps)
+            65 => self.vio_set_device_cell_size(read_stack(12), read_stack(8), read_stack(4)),
+            // VioShowPS(sDepth, sWidth, soffCell, hvps)
+            66 => self.vio_show_ps(read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             33 => self.vio_set_font(read_stack(8)),
             _ => { warn!("Warning: Unknown VIOCALLS Ordinal {}", ordinal); NO_ERROR }
         }
     }
 
     /// VioWrtTTY (ordinal 19): write string to display at current cursor position.
-    fn vio_wrt_tty(&self, psz: u32, cb: u32, _hvio: u32) -> u32 {
+    fn vio_wrt_tty(&self, psz: u32, cb: u32, hvio: u32) -> u32 {
         debug!("  VioWrtTTY(psz=0x{:08X}, cb={})", psz, cb);
         if cb == 0 || psz == 0 { return NO_ERROR; }
         // cb is a USHORT (code review 2026-12-03: the whole stack word let
         // a call copy 256 MB).
         let data = self.vio_bytes(psz, cb);
         let cp = self.vio_codepage();
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         console.write_tty(&data, cp);
         NO_ERROR
     }
@@ -174,14 +193,15 @@ impl super::Loader {
             40 => 12, 11 => 8, 1 => 4, 23 => 12, 18 => 4, 49 => 8,
             8 | 50 => 4, // VioPrtSc / VioPrtScToggle(hvio)
             29 | 33 => 8, // VioGetFont / VioSetFont
+            55 => 8, 56 => 24, 58 | 59 | 63 | 65 => 12, 61 => 4, 66 => 16, // AVIO (avio.rs)
             _ => 0,
         }
     }
 
     /// VioGetMode (ordinal 21): get screen mode (rows/cols).
-    fn vio_get_mode(&self, p_mode: u32, _hvio: u32) -> u32 {
-        debug!("  VioGetMode(p_mode=0x{:08X}, hvio={})", p_mode, _hvio);
-        let console = self.shared.console_mgr.lock_or_recover();
+    fn vio_get_mode(&self, p_mode: u32, hvio: u32) -> u32 {
+        debug!("  VioGetMode(p_mode=0x{:08X}, hvio={})", p_mode, hvio);
+        let console = self.vio_of(hvio);
         if p_mode != 0 {
             // VIOMODEINFO struct (minimal): length=12, type=1 (text), color=4
             // (16 colours), col, row, hres, vres.
@@ -229,9 +249,9 @@ impl super::Loader {
     }
 
     /// VioGetCurPos (ordinal 9): get cursor position.
-    fn vio_get_cur_pos(&self, p_row: u32, p_col: u32, _hvio: u32) -> u32 {
+    fn vio_get_cur_pos(&self, p_row: u32, p_col: u32, hvio: u32) -> u32 {
         debug!("  VioGetCurPos");
-        let console = self.shared.console_mgr.lock_or_recover();
+        let console = self.vio_of(hvio);
         // Both outputs checked before either is written (ADR-0193 rule 6).
         if (p_row != 0 && !self.guest_output_ok(p_row, 2)) || (p_col != 0 && !self.guest_output_ok(p_col, 2)) {
             return ERROR_VIO_INVALID_PARMS;
@@ -242,33 +262,33 @@ impl super::Loader {
     }
 
     /// VioSetCurPos (ordinal 15): set cursor position.
-    fn vio_set_cur_pos(&self, row: u32, col: u32, _hvio: u32) -> u32 {
+    fn vio_set_cur_pos(&self, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioSetCurPos({}, {})", row, col);
         // Outside the screen is ERROR_VIO_ROW / ERROR_VIO_COL (code review
         // 2026-12-03: it was clamped and answered NO_ERROR).
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
+        let mut console = self.vio_of(hvio);
         console.set_cursor_pos(row, col);
         NO_ERROR
     }
 
     /// VioScrollUp (ordinal 7): scroll an area up.
     #[allow(clippy::too_many_arguments)]
-    fn vio_scroll_up(&self, top: u32, left: u32, bottom: u32, right: u32, lines: u32, p_cell: u32, _hvio: u32) -> u32 {
-        self.vio_scroll(ScrollDir::Up, [top, left, bottom, right, lines], p_cell)
+    fn vio_scroll_up(&self, top: u32, left: u32, bottom: u32, right: u32, lines: u32, p_cell: u32, hvio: u32) -> u32 {
+        self.vio_scroll(ScrollDir::Up, [top, left, bottom, right, lines], p_cell, hvio)
     }
 
     /// VioScrollDn (ordinal 47): scroll an area down.
     #[allow(clippy::too_many_arguments)]
-    fn vio_scroll_dn(&self, top: u32, left: u32, bottom: u32, right: u32, lines: u32, p_cell: u32, _hvio: u32) -> u32 {
-        self.vio_scroll(ScrollDir::Down, [top, left, bottom, right, lines], p_cell)
+    fn vio_scroll_dn(&self, top: u32, left: u32, bottom: u32, right: u32, lines: u32, p_cell: u32, hvio: u32) -> u32 {
+        self.vio_scroll(ScrollDir::Down, [top, left, bottom, right, lines], p_cell, hvio)
     }
 
     /// The four `VioScroll*` calls: scroll the area `[top, left, bottom,
     /// right]` by `lines` (each a USHORT; beyond the screen is its edge, 0
     /// lines scroll nothing), filling with the (char, attr) cell at
     /// `p_cell` (NULL: a light grey blank).
-    fn vio_scroll(&self, dir: ScrollDir, [top, left, bottom, right, lines]: [u32; 5], p_cell: u32) -> u32 {
+    fn vio_scroll(&self, dir: ScrollDir, [top, left, bottom, right, lines]: [u32; 5], p_cell: u32, hvio: u32) -> u32 {
         debug!("  VioScroll{dir:?}(top={top}, left={left}, bottom={bottom}, right={right}, lines={lines}, p_cell=0x{p_cell:08X})");
         let (fill_cell, fill_raw) = if p_cell != 0 {
             let ch_byte = self.guest_read::<u8>(p_cell).unwrap_or(b' ');
@@ -279,42 +299,42 @@ impl super::Loader {
             ((' ', 0x07), b' ')
         };
         let word = |v: u32| v as u16;
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         console.scroll_rect((word(top), word(left), word(bottom), word(right)), dir, word(lines), fill_cell, fill_raw);
         NO_ERROR
     }
 
     /// VioWrtCharStrAtt (ordinal 48): write attributed character string.
-    fn vio_wrt_char_str_att(&self, psz: u32, cb: u32, row: u32, col: u32, p_attr: u32) -> u32 {
+    fn vio_wrt_char_str_att(&self, psz: u32, cb: u32, row: u32, col: u32, p_attr: u32, hvio: u32) -> u32 {
         debug!("  VioWrtCharStrAtt(cb={}, row={}, col={})", cb, row, col);
         let attr = if p_attr != 0 { self.guest_read::<u8>(p_attr).unwrap_or(0x07) } else { 0x07 };
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let data = self.vio_bytes(psz, cb);
         let cp = self.vio_codepage();
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         console.write_char_str_att(row, col, &data, attr, cp);
         NO_ERROR
     }
 
     /// VioWrtNCell (ordinal 52): write a cell (char+attr) N times.
-    fn vio_wrt_n_cell(&self, p_cell: u32, count: u32, row: u32, col: u32, _hvio: u32) -> u32 {
+    fn vio_wrt_n_cell(&self, p_cell: u32, count: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioWrtNCell(count={}, row={}, col={})", count, row, col);
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let ch_byte = self.guest_read::<u8>(p_cell).unwrap_or(b' ');
         let attr = self.guest_read::<u8>(p_cell.wrapping_add(1)).unwrap_or(0x07);
         let cp = self.vio_codepage();
         let ch = super::console::VioManager::decode_vio_byte(ch_byte, cp);
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         console.write_n_cell(row, col, ch_byte, (ch, attr), count as u16);
         NO_ERROR
     }
 
     /// VioWrtNAttr (ordinal 26): write an attribute N times.
-    fn vio_wrt_n_attr(&self, p_attr: u32, count: u32, row: u32, col: u32, _hvio: u32) -> u32 {
+    fn vio_wrt_n_attr(&self, p_attr: u32, count: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioWrtNAttr(count={}, row={}, col={})", count, row, col);
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let attr = self.guest_read::<u8>(p_attr).unwrap_or(0x07);
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         console.write_n_attr(row, col, attr, count as u16);
         NO_ERROR
     }
@@ -325,10 +345,10 @@ impl super::Loader {
     /// and it stops at the end of the screen (CP Reference); a start outside
     /// the screen is `ERROR_VIO_ROW` / `ERROR_VIO_COL`. Cells are 2 bytes
     /// (the text modes Warpine has); an odd last byte is ignored.
-    fn vio_wrt_cell_str(&self, p_cells: u32, cb: u32, row: u32, col: u32, _hvio: u32) -> u32 {
+    fn vio_wrt_cell_str(&self, p_cells: u32, cb: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioWrtCellStr(cb={}, row={}, col={})", cb, row, col);
         let cp = self.vio_codepage();
-        let mut console = self.shared.console_mgr.lock_or_recover();
+        let mut console = self.vio_of(hvio);
         let (rows, cols) = (console.rows as u32, console.cols as u32);
         if row >= rows { return ERROR_VIO_ROW; }
         if col >= cols { return ERROR_VIO_COL; }
@@ -351,11 +371,11 @@ impl super::Loader {
     /// (code review 2026-12-08: it was re-encoded per cell, giving the lead
     /// cell `?` and the trail cell the character's first byte, and a row
     /// past the screen was not refused).
-    fn vio_read_cell_str(&self, p_buf: u32, pcb: u32, row: u32, col: u32, _hvio: u32) -> u32 {
+    fn vio_read_cell_str(&self, p_buf: u32, pcb: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioReadCellStr(row={}, col={})", row, col);
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let Some(max_len) = self.guest_read::<u16>(pcb) else { return ERROR_VIO_INVALID_PARMS };
-        let cells = self.shared.console_mgr.lock_or_recover().read_raw_cells(row, col, usize::from(max_len / 2));
+        let cells = self.vio_of(hvio).read_raw_cells(row, col, usize::from(max_len / 2));
         let bytes: Vec<u8> = cells.iter().flat_map(|&(ch, attr)| [ch, attr]).collect();
         if !bytes.is_empty() && self.guest_write_bytes(p_buf, &bytes).is_none() { return ERROR_VIO_INVALID_PARMS; }
         if self.guest_write::<u16>(pcb, bytes.len() as u16).is_none() { return ERROR_VIO_INVALID_PARMS; }
@@ -454,8 +474,8 @@ impl super::Loader {
 
     /// Check a (row, col) start against the screen (`ERROR_VIO_ROW` /
     /// `ERROR_VIO_COL`), giving it as USHORTs.
-    fn vio_cell(&self, row: u32, col: u32) -> Result<(u16, u16), u32> {
-        let console = self.shared.console_mgr.lock_or_recover();
+    fn vio_cell(&self, row: u32, col: u32, hvio: u32) -> Result<(u16, u16), u32> {
+        let console = self.vio_of(hvio);
         if row >= u32::from(console.rows) { return Err(ERROR_VIO_ROW); }
         if col >= u32::from(console.cols) { return Err(ERROR_VIO_COL); }
         Ok((row as u16, col as u16))
@@ -468,36 +488,36 @@ impl super::Loader {
 
     /// VioWrtCharStr (ordinal 13): write characters from (row, col) on,
     /// keeping the attributes, wrapping and stopping at the end of the screen.
-    fn vio_wrt_char_str(&self, pch: u32, cb: u32, row: u32, col: u32) -> u32 {
+    fn vio_wrt_char_str(&self, pch: u32, cb: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioWrtCharStr(cb={cb}, row={row}, col={col})");
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let data = self.vio_bytes(pch, cb);
         let cp = self.vio_codepage();
-        self.shared.console_mgr.lock_or_recover().write_chars(row, col, &data, cp);
+        self.vio_of(hvio).write_chars(row, col, &data, cp);
         NO_ERROR
     }
 
     /// VioWrtNChar (ordinal 53): write the character at `pch` `n` times
     /// from (row, col) on, keeping the attributes.
-    fn vio_wrt_n_char(&self, pch: u32, n: u32, row: u32, col: u32) -> u32 {
+    fn vio_wrt_n_char(&self, pch: u32, n: u32, row: u32, col: u32, hvio: u32) -> u32 {
         debug!("  VioWrtNChar(n={n}, row={row}, col={col})");
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let Some(ch) = self.guest_read::<u8>(pch) else { return ERROR_VIO_INVALID_PARMS };
         let data = vec![ch; (n & 0xFFFF) as usize];
         let cp = self.vio_codepage();
-        self.shared.console_mgr.lock_or_recover().write_chars(row, col, &data, cp);
+        self.vio_of(hvio).write_chars(row, col, &data, cp);
         NO_ERROR
     }
 
     /// VioReadCharStr (ordinal 30): read up to `*pcb` characters from
     /// (row, col) on; `*pcb` becomes the number read.
-    fn vio_read_char_str(&self, pch: u32, pcb: u32, row: u32, col: u32) -> u32 {
-        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+    fn vio_read_char_str(&self, pch: u32, pcb: u32, row: u32, col: u32, hvio: u32) -> u32 {
+        let (row, col) = match self.vio_cell(row, col, hvio) { Ok(rc) => rc, Err(e) => return e };
         let Some(max) = self.guest_read::<u16>(pcb) else { return ERROR_VIO_INVALID_PARMS };
         // The count is written back: checked as an output first.
         if !self.guest_output_ok(pcb, 2) { return ERROR_VIO_INVALID_PARMS; }
         debug!("  VioReadCharStr(cb={max}, row={row}, col={col})");
-        let data = self.shared.console_mgr.lock_or_recover().read_chars(row, col, max as usize);
+        let data = self.vio_of(hvio).read_chars(row, col, max as usize);
         if self.guest_write_bytes(pch, &data).is_none() { return ERROR_VIO_INVALID_PARMS; }
         self.write_out::<u16>(pcb, data.len() as u16);
         NO_ERROR
@@ -694,7 +714,7 @@ mod tests {
     fn test_vio_strings_at_the_top_of_memory() {
         let loader = Loader::new_mock();
         assert_eq!(loader.vio_wrt_tty(u32::MAX - 1, u32::MAX, 0), 0);
-        assert_eq!(loader.vio_wrt_char_str_att(u32::MAX - 1, 16, 0, 0, 0), 0);
+        assert_eq!(loader.vio_wrt_char_str_att(u32::MAX - 1, 16, 0, 0, 0, 0), 0);
     }
 
     /// Write `args` to the Pascal call stack at `esp`: last arg at esp+4,
@@ -1287,7 +1307,7 @@ mod tests {
         let pcb = buf + 0x100;
         loader.shared.console_mgr.lock_or_recover().write_chars(0, 0, b"abc", 437);
         loader.guest_write::<u16>(pcb, 3).unwrap();
-        assert_eq!(loader.vio_read_char_str(buf, pcb, 0, 0), NO_ERROR);
+        assert_eq!(loader.vio_read_char_str(buf, pcb, 0, 0, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u16>(pcb), Some(3));
         assert_eq!((0..3).map(|i| loader.guest_read::<u8>(buf + i).unwrap()).collect::<Vec<_>>(), b"abc");
         loader.guest_write::<u16>(buf, 0x0004).unwrap();
