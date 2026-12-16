@@ -160,12 +160,16 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
     let anchor = std::process::id();
-    // SAFETY: the hook makes only system calls (fcntl on a descriptor this
+    // The window's keys beside a data stdin (round eight C3): the variable
+    // goes on in the environment, the descriptor with it.
+    let relay = crate::loader::key_relay::beside_fd();
+    // SAFETY: the hook makes only system calls (fcntl on descriptors this
     // process keeps open until the child ends, then `enter`'s, then prctl
     // and getppid) on what was prepared before the fork.
     unsafe {
         cmd.pre_exec(move || {
             if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            if let Some(fd) = relay && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             enter(&prepared)?;
             // The program ends with its anchor: what ends the anchor
             // (WinTerminateApp, a SAF_STARTCHILDAPP starter's end) ends

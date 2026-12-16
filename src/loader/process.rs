@@ -121,7 +121,12 @@ impl super::Loader {
     /// window's keys as records on a pipe while it runs (ADR-0014
     /// addendum): the relay returned, dropped once the child ended. A child
     /// of a process that gets such records itself shares them.
-    fn set_child_stdio(&self, cmd: &mut Command, give_keys: bool) -> Option<super::key_relay::Relay> {
+    ///
+    /// `beside`: a child whose input is a file or pipe gets them on a
+    /// descriptor beside it, only when it is waited for (code review of
+    /// round eight group C: an asynchronous child with a pipe for its input
+    /// took every key from its parent while it ran).
+    fn set_child_stdio(&self, cmd: &mut Command, give_keys: bool, beside: bool) -> Option<super::key_relay::Relay> {
         use std::process::Stdio;
         use super::key_relay::{KBD_RELAY_ENV, KBD_RELAY_STDIN};
         let mut relay = None;
@@ -135,7 +140,7 @@ impl super::Loader {
                 cmd.stdin(s);
                 // Data on handle 0, the window's keys beside it (round
                 // eight C3).
-                if give_keys && super::key_relay::wanted(&self.shared) && !super::key_relay::relaying(&self.shared)
+                if give_keys && beside && super::key_relay::wanted(&self.shared) && !super::key_relay::relaying(&self.shared)
                     && let Some((read, mut r)) = super::key_relay::start(&self.shared) {
                     // Held by the relay until the child is spawned.
                     r.pass_beside(cmd, read);
@@ -271,7 +276,7 @@ impl super::Loader {
                 // headless mode automatically — no env var required.
                 // Standard handles the parent redirected go to the same file
                 // or pipe instead.
-                let mut relay = self.set_child_stdio(&mut cmd, true);
+                let mut relay = self.set_child_stdio(&mut cmd, true, true);
 
                 let spawned = cmd.spawn();
                 if let Some(r) = relay.as_mut() { r.spawned(); }
@@ -332,7 +337,7 @@ impl super::Loader {
                 // The window's keys go to a child not waited for too, while
                 // it runs (round four, ADR-0014 addendum); its relay ends by
                 // itself with the child. A detached one has no keyboard.
-                let relay = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND);
+                let relay = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND, false);
                 // A detached process is in no screen group: it never takes
                 // the terminal's signal focus (signals.rs).
                 if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
@@ -1000,7 +1005,7 @@ mod tests {
         // The child writes into the file through the inherited descriptor.
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "printf child"]);
-        loader.set_child_stdio(&mut cmd, false);
+        loader.set_child_stdio(&mut cmd, false, false);
         assert!(cmd.status().unwrap().success());
         loader.shared.drive_mgr.lock_or_recover().close_file(hf).unwrap();
         assert_eq!(std::fs::read(dir.path().join("child.txt")).unwrap(), b"child");

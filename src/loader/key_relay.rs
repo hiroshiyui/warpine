@@ -35,8 +35,6 @@ use super::{KbdKeyInfo, SharedState};
 pub const KBD_RELAY_ENV: &str = "WARPINE_KBD_RELAY";
 /// Its value: the records come on handle 0.
 pub const KBD_RELAY_STDIN: &str = "0";
-/// The highest descriptor the records may come on beside standard input.
-const MAX_RELAY_FD: i32 = 1023;
 /// The descriptor this process reads its key records from.
 static RELAY_FD: AtomicI32 = AtomicI32::new(libc::STDIN_FILENO);
 /// Set for a child whose output feeds another program (a pipeline's first
@@ -254,7 +252,16 @@ pub fn from_env() -> bool {
 /// standard three.
 fn relay_fd(value: &str) -> Option<i32> {
     let fd: i32 = value.parse().ok()?;
-    (fd == libc::STDIN_FILENO || (3..=MAX_RELAY_FD).contains(&fd)).then_some(fd)
+    (fd == libc::STDIN_FILENO || fd > libc::STDERR_FILENO).then_some(fd)
+}
+
+/// The descriptor beside standard input this process reads key records
+/// from, if any: the namespace re-exec passes it on to the package's
+/// process (code review of round eight group C: it was close-on-exec, so
+/// the inner process read another descriptor of that number, or none).
+pub fn beside_fd() -> Option<i32> {
+    let fd = RELAY_FD.load(Ordering::Relaxed);
+    (fd > libc::STDERR_FILENO).then_some(fd)
 }
 
 /// Whether this process's key records come on its standard input (else
@@ -317,7 +324,9 @@ mod tests {
     fn the_relay_descriptor_is_stdin_or_one_of_its_own() {
         assert_eq!(relay_fd("0"), Some(0));
         assert_eq!(relay_fd("7"), Some(7));
-        for bad in ["1", "2", "-3", "1024", "x", ""] { assert_eq!(relay_fd(bad), None, "{bad:?}"); }
+        // Any number of the parent's (code review: one past 1023 gave no keys).
+        assert_eq!(relay_fd("4096"), Some(4096));
+        for bad in ["1", "2", "-3", "x", ""] { assert_eq!(relay_fd(bad), None, "{bad:?}"); }
     }
 
     #[test]
