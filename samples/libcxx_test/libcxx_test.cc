@@ -6,6 +6,7 @@
 // libc++ throws (std::out_of_range from at(), std::bad_function_call),
 // caught by this runtime's unwinder.
 #include <algorithm>
+#include <any>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -116,6 +117,24 @@ int main()
         cast_failed = true;
     }
     check("std::bad_cast from a failed dynamic_cast, caught", cast_failed);
+
+    ended = 0;
+    std::weak_ptr<Counted> weak;
+    {
+        std::shared_ptr<Counted> one = std::make_shared<Counted>(6), two = one;
+        weak = two;
+        one.reset();
+        check("std::shared_ptr shared, std::weak_ptr locked", ended == 0 && two.use_count() == 1 && weak.lock()->v == 6);
+    }
+    check("... its object destroyed with the last", ended == 1 && weak.expired() && !weak.lock());
+
+    int thrown = 0;
+    try { (void)none.value(); } catch (const std::bad_optional_access &) { thrown++; }
+    try { (void)std::get<int>(var); } catch (const std::bad_variant_access &) { thrown++; }
+    std::any any = 7;
+    try { (void)std::any_cast<std::string>(any); } catch (const std::bad_any_cast &) { thrown++; }
+    check("an empty optional, a wrong variant and a wrong any cast thrown and caught",
+          thrown == 3 && std::any_cast<int>(any) == 7);
 
     std::printf("libcxx_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

@@ -74,11 +74,12 @@ $(OS2_LIBCXX): $(CXX_OBJS)
 	$(AR) rcs $@ $^
 
 # libc++'s compiled parts its headers need (round eight T5): the explicit
-# instantiations of std::string and std::sort, std::bad_function_call and
-# the hash tables' primes,
+# instantiations of std::string and std::sort, std::bad_function_call, the
+# hash tables' primes, std::shared_ptr's counts and the exceptions of
+# std::optional, std::variant and std::any,
 # from the pinned sources (./vendor/setup_libcxx.sh), built as libc++'s own
 # build does with no ABI library (this runtime is one). clang only so far.
-STDCXX_SRCS = algorithm string functional hash
+STDCXX_SRCS = algorithm string functional hash memory optional variant any
 STDCXX_OBJS = $(STDCXX_SRCS:%=$(OS2_BUILD)/stdcxx/%.o) $(OS2_BUILD)/stdcxx/libcxx_abi.o
 
 # The exception classes' members libc++ declares out of line and leaves to
@@ -176,7 +177,7 @@ ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK))),)
 all: $(OS2_WPS_DLL)
 wps: $(OS2_WPS_DLL)
 endif
-WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive
+WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_close_programs,wrp_wps_shut_down,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive
 $(OS2_WPS_DLL): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_DLL0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections --dll --initinstance --terminstance --export $(WPS_EXPORTS) \
 		$(OS2_DLL0) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_LIBC) -o $@
@@ -280,4 +281,4 @@ $(OS2_BUILD):
 clean:
 	rm -rf build
 
-.PHONY: all clean wps checked somir stdcxx we-wps we-wps-checked we-somir
+.PHONY: all clean wps checked somir stdcxx we-wps we-wps-checked we-somir we-wps-dll we-somir-dll
