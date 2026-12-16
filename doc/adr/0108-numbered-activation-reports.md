@@ -96,3 +96,16 @@ Otherwise the server answers with `Deactivate` carrying the session's active fra
 - **Text and handle at once:** `Loader::clipboard_put(text, handle)` records the text and the guest's `CF_TEXT` handle (0 for a control's Copy or Cut) in one hold of the window manager's lock, after the server answered `ClipboardSet`. Recorded apart, a `WinOpenClipbrd` on another thread between the two could fetch the server's older text and leave the new handle beside it (round seven's first code review).
 - **Fewer host reads:** the desktop server reads the host's clipboard on `ClipboardGet` only while the host has sent no clipboard event, or when its last read is over a second old (`CLIPBOARD_REREAD`); a `ClipboardUpdate` event and the window gaining the focus still read it at once. On X11 the read can wait on the selection owner, on the server's main loop. Unverified (`doc/unverified.md`).
 - **Tests:** `a_clipboard_text_and_its_handle_are_recorded_together` (one thread putting, another reading: every text beside its own handle); `gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once`.
+
+## Addendum (2026-12-16): another program's text for `WinQueryClipbrdData`, round eight P4
+
+**Context.** The 2026-12-15 addendum found `WinQueryClipbrdData(CF_TEXT)` answering 0 for text another program or the host put on the clipboard: the session's text reached the process, but no memory of the reader held it, and the writer's handle means nothing in another process.
+
+**Decision.**
+1. A `CF_TEXT` entry of 0 beside a session text (what `clipboard_fetch` and the GUI thread record) is made into a handle when the program asks for it: a block Warpine allocates in the reader's process (`MemoryManager::alloc_kept`, so the program's `DosFreeMem` cannot take it), holding the text NUL-terminated in the calling thread's code page (`Loader::clipboard_text_handle`, `pm_remote.rs`). It stands for the `CFI_POINTER` object a reader is given on OS/2.
+2. The block is recorded as the `CF_TEXT` handle, so the next query gives the same one, and in `WindowManager::clipboard_given`; it is freed when another block replaces it. A text that changed while the block was made is not recorded: the call answers 0.
+3. The program's own handle (it set the text) and an emptied clipboard (no `CF_TEXT` entry) are answered as before.
+
+**Warpine's choices (unverified):** memory of the process rather than a shared, giveable object; one such block at a time, freed at the next one, not when the clipboard is emptied; the thread's code page, with no line-end conversion; the block made at the query, not at `WinOpenClipbrd`.
+
+**Consequences.** `samples/pm_xclip_test` (9 checks): after B's Copy, A's `WinQueryClipbrdData(CF_TEXT)` gives a handle holding B's text. Unit test `another_programs_clipboard_text_is_given_in_a_block_of_the_readers`.

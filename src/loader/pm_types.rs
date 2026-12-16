@@ -821,6 +821,10 @@ pub struct WindowManager {
     pub playback: super::pm_journal::Playback,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
     pub clipboard_text: String,
+    /// The block Warpine last made to hold `clipboard_text` for
+    /// `WinQueryClipbrdData(CF_TEXT)` (round eight P4), freed when another
+    /// replaces it.
+    pub clipboard_given: Option<u32>,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
     pub(super) window_accel: HashMap<u32, u32>, // hwnd → haccel
     /// Codepage of each accelerator table (`ACCELTABLE.codepage`, pm_accel.rs).
@@ -1134,6 +1138,7 @@ impl WindowManager {
             playback: Default::default(),
             tracks: HashMap::new(),
             clipboard_text: String::new(),
+            clipboard_given: None,
             accel_tables: HashMap::new(),
             window_accel: HashMap::new(),
             accel_codepages: HashMap::new(),
@@ -3174,7 +3179,7 @@ mod tests {
             // of handle, settings, counters, values.
             classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,
             clipboard_info: _, clipboard_changed: _, error_infos: _, user_msgs: _, user_datatypes: _,
-            clipboard_open: _, clipboard_opener: _, clipboard_text: _, accel_tables: _, accel_codepages: _,
+            clipboard_open: _, clipboard_opener: _, clipboard_text: _, clipboard_given: _, accel_tables: _, accel_codepages: _,
             next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,

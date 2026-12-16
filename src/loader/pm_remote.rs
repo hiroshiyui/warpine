@@ -892,6 +892,43 @@ impl Loader {
         }
     }
 
+    /// `WinQueryClipbrdData(CF_TEXT)` on thread `tid`: the program's own
+    /// handle when it put the text there; for text another program or the
+    /// host put there (a `CF_TEXT` handle of 0), a block of this process's
+    /// holding it, NUL-terminated in the thread's code page, as OS/2 hands
+    /// a `CFI_POINTER` object to its reader (round eight P4, ADR-0108
+    /// addendum). The block is Warpine's (the program cannot free it) and
+    /// is freed when the next one replaces it. 0 for an empty clipboard,
+    /// or when the text changed while the block was made.
+    pub(crate) fn clipboard_text_handle(&self, tid: u32) -> u32 {
+        let (text, old) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            match wm.clipboard.get(&CF_TEXT) {
+                Some(&0) if !wm.clipboard_text.is_empty() => (wm.clipboard_text.clone(), wm.clipboard_given.take()),
+                Some(&h) => return h,
+                None => return 0,
+            }
+        };
+        if let Some(b) = old { self.shared.mem_mgr.lock_or_recover().free(b); }
+        let mut bytes = super::codepage::cp_encode(&text, self.thread_codepage(tid));
+        bytes.push(0);
+        let Ok(len) = u32::try_from(bytes.len()) else { return 0 };
+        let Some(buf) = self.shared.mem_mgr.lock_or_recover().alloc_kept(len) else { return 0 };
+        let kept = self.guest_write_bytes(buf, &bytes).is_some() && {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let same = wm.clipboard.get(&CF_TEXT) == Some(&0) && wm.clipboard_text == text;
+            if same {
+                wm.clipboard.insert(CF_TEXT, buf);
+                wm.clipboard_given = Some(buf);
+            }
+            same
+        };
+        if kept { buf } else {
+            self.shared.mem_mgr.lock_or_recover().free(buf);
+            0
+        }
+    }
+
     /// The slots of the other programs on the session's desktop (none
     /// without a desktop server).
     pub(super) fn other_programs(&self) -> Vec<u32> {
@@ -1270,6 +1307,45 @@ mod tests {
     /// Round eight R4: the text and its CF_TEXT handle are recorded
     /// together, so a reader never sees the handle beside an older text,
     /// nor the new text beside the older handle.
+    /// Round eight P4: another program's text (a `CF_TEXT` handle of 0) is
+    /// given to the reader in a block of its own, in its code page, which
+    /// the program cannot free and which the next text's replaces; the
+    /// program's own handle and an emptied clipboard are answered as they
+    /// are.
+    #[test]
+    fn another_programs_clipboard_text_is_given_in_a_block_of_the_readers() {
+        use crate::loader::constants::CF_TEXT;
+        let loader = Loader::new_mock();
+        assert_eq!(loader.clipboard_text_handle(0), 0, "nothing there");
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.clipboard_text = "héllo".into();
+            wm.clipboard.insert(CF_TEXT, 0);
+        }
+        let h = loader.clipboard_text_handle(0);
+        assert_ne!(h, 0);
+        let cp = loader.thread_codepage(0);
+        let mut want = crate::loader::codepage::cp_encode("héllo", cp);
+        want.push(0);
+        assert_eq!(loader.guest_read_bytes(h, want.len()).as_deref(), Some(&want[..]));
+        assert_eq!(loader.clipboard_text_handle(0), h, "the same block while the text stays");
+        assert!(!loader.shared.mem_mgr.lock_or_recover().begin_program_free(h), "Warpine's block");
+        // Another text arrives: a new block, the old one freed.
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.clipboard_text = "next".into();
+            wm.clipboard.insert(CF_TEXT, 0);
+        }
+        let h2 = loader.clipboard_text_handle(0);
+        assert_ne!(h2, 0, "a block for the new text (perhaps at the freed one's address)");
+        assert_eq!(loader.guest_read_bytes(h2, 5).as_deref(), Some(&b"next\0"[..]));
+        // The program's own handle, and an emptied clipboard.
+        loader.shared.window_mgr.lock_or_recover().clipboard.insert(CF_TEXT, 0x4000);
+        assert_eq!(loader.clipboard_text_handle(0), 0x4000);
+        loader.shared.window_mgr.lock_or_recover().clipboard.clear();
+        assert_eq!(loader.clipboard_text_handle(0), 0);
+    }
+
     #[test]
     fn a_clipboard_text_and_its_handle_are_recorded_together() {
         let (loader, _, _) = setup();

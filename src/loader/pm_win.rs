@@ -1379,6 +1379,9 @@ impl super::Loader {
                 // WinQueryClipbrdData(HAB hab, ULONG fmt)
                 let _hab = read_stack(4);
                 let fmt = read_stack(8);
+                // Another program's or the host's text: in a block of the
+                // reader's (pm_remote.rs).
+                if fmt == CF_TEXT { return ApiResult::Normal(self.clipboard_text_handle(vcpu_id)); }
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let data = wm.clipboard.get(&fmt).copied().unwrap_or(0);
                 ApiResult::Normal(data)

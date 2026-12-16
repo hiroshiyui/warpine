@@ -10468,7 +10468,7 @@ fn gui_pm_password_test_tells_the_input_method_what_the_focus_takes() {
 /// stuck run.
 #[test]
 fn gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once() {
-    assert_scripted_checks_pass("samples/pm_xclip_test/pm_xclip_test.exe", "pm_xclip_test", 7, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xclip_test/pm_xclip_test.exe", "pm_xclip_test", 9, "20000 quit\n");
 }
 
 /// pm_xshell_test: the session's shell services (ADR-0056). A parent and a

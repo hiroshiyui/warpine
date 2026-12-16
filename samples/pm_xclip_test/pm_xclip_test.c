@@ -13,7 +13,8 @@
  *   - A: WinSetClipbrdData(CF_TEXT); its own WinQueryClipbrdData gives
  *     its handle back. B: EM_PASTE gives A's text.
  *   - B: EM_COPY of its entry field's text. A: EM_PASTE gives it, and
- *     WinQueryClipbrdData no longer gives A's old handle.
+ *     WinQueryClipbrdData no longer gives A's old handle, but one holding
+ *     B's text (round eight P4).
  *   - A: two texts one after the other. B: EM_PASTE gives the second.
  *
  * Each check is written to stdout:
@@ -147,6 +148,22 @@ static ULONG query_text( void )
     return h;
 }
 
+/* The text WinQueryClipbrdData(CF_TEXT)'s handle holds ("" for none),
+ * read while the clipboard is open. */
+static ULONG query_string( char *out )
+{
+    ULONG h;
+    out[0] = '\0';
+    if( !WinOpenClipbrd( hab ) ) return 0;
+    h = WinQueryClipbrdData( hab, CF_TEXT );
+    if( h != 0 ) {
+        strncpy( out, (const char *)h, TEXT_MAX - 1 );
+        out[TEXT_MAX - 1] = '\0';
+    }
+    WinCloseClipbrd( hab );
+    return h;
+}
+
 /* The entry field's text after pasting into it, emptied first. */
 static void paste_into_entry( char *out )
 {
@@ -186,6 +203,9 @@ static void parent_poll( void )
         check_str( "EM_PASTE right after the other program's EM_COPY gives its text", text, TEXT_B );
         check( "  WinQueryClipbrdData no longer gives this program's old handle",
                query_text() != a_handle, TRUE );
+        check( "  WinQueryClipbrdData gives a handle for the other program's text",
+               query_string( text ) != 0, TRUE );
+        check_str( "  which holds it", text, TEXT_B );
         check( "two texts one after the other", put_text( TEXT_ONE ) != 0 && put_text( TEXT_TWO ) != 0, TRUE );
         sh->a_set = 2;
         step = 3; waited = 0;
