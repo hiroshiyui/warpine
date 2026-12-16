@@ -153,9 +153,9 @@ impl SwitchList {
     }
 
     /// The entry of a `FCF_TASKLIST` frame.
-    pub fn add_frame(&mut self, frame: u32, title: Vec<u8>) -> SwitchResult<u32> {
+    pub fn add_frame(&mut self, frame: u32, title: Vec<u8>, prog_type: u32) -> SwitchResult<u32> {
         self.add(SwControl { hwnd: frame, visibility: SWL_VISIBLE, jump: SWL_JUMPABLE, title,
-                             prog_type: PROG_PM, ..Default::default() }, true)
+                             prog_type, ..Default::default() }, true)
     }
 
     pub fn remove(&mut self, h: u32) -> SwitchResult<()> {
@@ -337,16 +337,22 @@ impl WindowManager {
     /// thread's codepage (this process's list) or as text (the session's,
     /// told without waiting). A full list leaves the frame without one.
     pub fn add_frame_switch(&mut self, frame: u32, title: Vec<u8>, text: String) {
+        self.add_frame_switch_of(frame, title, text, PROG_PM);
+    }
+
+    /// [`Self::add_frame_switch`] for a session of program type `prog_type`
+    /// (a VIO window's is `PROG_WINDOWABLEVIO`, round eight C1).
+    pub fn add_frame_switch_of(&mut self, frame: u32, title: Vec<u8>, text: String, prog_type: u32) {
         match &self.session_link {
             Some(_) => {
                 let entry = SwitchEntry {
-                    hwnd: frame, visibility: SWL_VISIBLE, jump: SWL_JUMPABLE, prog_type: PROG_PM,
+                    hwnd: frame, visibility: SWL_VISIBLE, jump: SWL_JUMPABLE, prog_type,
                     process: self.switch_list.own_process, title: text, ..Default::default()
                 };
                 self.switch_list.notes.push(WinCall::SwitchAdd { entry, auto: true });
                 self.switch_list.auto_frames.insert(frame);
             }
-            None => { let _ = self.switch_list.add_frame(frame, title); }
+            None => { let _ = self.switch_list.add_frame(frame, title, prog_type); }
         }
     }
 
@@ -771,7 +777,7 @@ mod tests {
     #[test]
     fn frame_entries_go_with_their_frame() {
         let mut list = SwitchList::default();
-        let auto = list.add_frame(0x1000, b"Frame".to_vec()).unwrap();
+        let auto = list.add_frame(0x1000, b"Frame".to_vec(), PROG_PM).unwrap();
         let own = list.add(ctl(0x1000, "Own"), false).unwrap();
         assert_eq!(list.query(auto).unwrap().prog_type, PROG_PM);
         list.forget_windows(&[0x1000]);

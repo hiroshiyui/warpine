@@ -583,7 +583,8 @@ fn main() {
                 let shared = loader.get_shared();
                 *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
                 // CMD.EXE runs windowed or full screen on OS/2.
-                run_vio_session(shared, "Warpine — CMD.EXE", lx::header::AppType::WindowCompatible, move || {
+                let responder: Arc<dyn desktop::client::Responder> = loader.clone();
+                run_vio_session(shared, "Warpine — CMD.EXE", lx::header::AppType::WindowCompatible, responder, move || {
                     std::thread::spawn(move || loader.run_builtin_cmd_sdl(host_args));
                 });
             }
@@ -817,13 +818,16 @@ fn headless_requested(env_set: bool, stdout_is_terminal: bool) -> bool {
 /// context, while the guest, its VIO buffer and keyboard queue carry on.
 /// Never returns.
 fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::header::AppType,
-                   start: impl FnOnce()) -> ! {
+                   responder: Arc<dyn desktop::client::Responder>, start: impl FnOnce()) -> ! {
     use std::sync::atomic::Ordering;
     use gui::vio_window::{choose_display, VioDisplay, VIO_ENV};
     use gui::vio_switch::{alt_home_target, take_switch_request, Parked};
     shared.console_mgr.lock_or_recover().enable_sdl_mode();
     shared.use_sdl_text.store(true, Ordering::Relaxed);
 
+    // CMD's `START "title"` names the window (round eight C1).
+    let title = gui::vio_window::session_title(std::env::var(gui::vio_window::SESSION_TITLE_ENV).ok().as_deref(), title);
+    let title = title.as_str();
     let env = std::env::var(VIO_ENV).ok();
     let (mut display, warning) = choose_display(app_type, env.as_deref());
     if let Some(warning) = warning {
@@ -846,11 +850,22 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::
                 renderer.park(&mut parked);
             }
             VioDisplay::Window => {
-                let mut renderer = gui::SdlRenderer::open(&sdl, &shared.audio, &mut parked);
+                // On the session's desktop with its other programs, as a PM
+                // program is (round eight C1), else on a desktop of its own.
+                let link = shared.desktop_link.get().cloned().or_else(|| desktop_link(&shared));
+                let mut renderer = match link {
+                    Some(link) => {
+                        // Other programs' calls on the window (the Window
+                        // List, the Task Bar) are answered.
+                        link.set_responder(responder.clone());
+                        gui::SdlRenderer::new_remote_parked(&sdl, &shared.audio, link, &mut parked)
+                    }
+                    None => gui::SdlRenderer::open(&sdl, &shared.audio, &mut parked),
+                };
                 renderer.attach_vio_window(&shared, title);
                 if let Some(start) = start.take() { start(); }
                 gui::run_pm_loop(&mut renderer, shared.clone(), &gui_rx);
-                renderer.park(&mut parked);
+                renderer.park(&mut parked, &shared);
             }
         }
         let switch = take_switch_request(&shared);
@@ -1434,7 +1449,8 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
             let title = format!("Warpine — {exe_title}");
             let app_type = lx_file.header.app_type();
             let loader = Arc::new(loader);
-            run_vio_session(shared, &title, app_type, move || {
+            let responder: Arc<dyn desktop::client::Responder> = loader.clone();
+            run_vio_session(shared, &title, app_type, responder, move || {
                 loader.clone().setup_and_spawn_vcpu(&lx_file);
             });
         }

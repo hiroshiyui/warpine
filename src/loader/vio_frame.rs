@@ -294,7 +294,7 @@ impl WindowManager {
         let frame = self.vio_frame;
         let Some(text) = self.get_window(frame).map(|w| w.text.clone()) else { return };
         let bytes = super::codepage::cp_encode(&text, codepage);
-        self.add_frame_switch(frame, bytes, text);
+        self.add_frame_switch_of(frame, bytes, text, super::pm_startapp::PROG_WINDOWABLEVIO);
     }
 
     /// Whether `hwnd` is the VIO frame or its client.

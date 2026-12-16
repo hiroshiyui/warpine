@@ -93,6 +93,21 @@ use super::vio_view::{follow_cursor, mark_key, paste_keys, rect_text, BarHit, Ce
 /// `window` (the default) or `fullscreen`.
 pub const VIO_ENV: &str = "WARPINE_VIO";
 
+/// The title CMD's `START "title"` gives a session's window (round eight
+/// C1): its own variable, dropped for the session's children.
+pub const SESSION_TITLE_ENV: &str = "WARPINE_SESSION_TITLE";
+
+/// The most characters of a START title kept (the switch list's
+/// `MAXNAMEL`, 60).
+const MAX_SESSION_TITLE: usize = 60;
+
+/// The window title of a session: START's, when it gave a usable one
+/// (control characters dropped, at most 60 characters), else `default`.
+pub fn session_title(given: Option<&str>, default: &str) -> String {
+    let title: String = given.unwrap_or("").chars().filter(|c| !c.is_control()).take(MAX_SESSION_TITLE).collect();
+    if title.trim().is_empty() { default.to_string() } else { title }
+}
+
 /// Half period of the cursor blink, as in the text window.
 pub const CURSOR_BLINK: Duration = Duration::from_millis(500);
 
@@ -1070,6 +1085,18 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
 
 #[cfg(test)]
 mod tests {
+
+    /// START's title names the window (round eight C1): control characters
+    /// dropped, at most 60 characters kept, and none or a blank one gives
+    /// the program's own title.
+    #[test]
+    fn a_start_title_names_the_session_window() {
+        assert_eq!(super::session_title(Some("Build log"), "Warpine — X.EXE"), "Build log");
+        assert_eq!(super::session_title(Some("a\x1b[2Jb\n"), "d"), "a[2Jb");
+        assert_eq!(super::session_title(Some(&"t".repeat(80)), "d").len(), 60);
+        assert_eq!(super::session_title(Some("  "), "d"), "d");
+        assert_eq!(super::session_title(None, "d"), "d");
+    }
 
     /// The font at a display scale (ADR-0178): Plex Mono at fractional
     /// scales by default, at every scale above 1 with `plex`, never with

@@ -47,7 +47,6 @@ A windowed VIO session, CMD.EXE included, opens its own SDL renderer: its own de
 - A built-in in a pipeline still holds its output in memory.
 - Without `/I`, START gives Warpine's default environment.
 - `/F`, `/B`, `/MAX`, `/MIN` and the title have no effect.
-- A START session shows as its own window until several VIO sessions share one desktop.
 - START writes nothing when it succeeds.
 
 ## Consequences
@@ -58,3 +57,7 @@ A windowed VIO session, CMD.EXE included, opens its own SDL renderer: its own de
   - `parse.rs`: `parentheses_group_commands`;
   - `cmd.rs`: `groups_run_as_one_command`, `start_refuses_what_it_cannot_start`;
   - `tests/integration.rs`: `test_cmd_pipeline_stages_run_together` (`cmd_tool yes` into a built-in that does not read, three programs in a row, a group into a program), `test_cmd_start_begins_sessions`.
+
+## Addendum 2026-12-16: START's sessions on the session's desktop
+
+A windowed VIO session (a START `/WIN` session, or a VIO program or CMD.EXE run on a terminal) now joins the session's desktop server as a PM program does, so START's sessions are windows on one desktop with the session's other programs (round eight C1). Its switch entry is a `PROG_WINDOWABLEVIO` one. While Alt+Home has the session full screen, its window is hidden on that desktop. `START "title"` titles the session's window through `WARPINE_SESSION_TITLE`, which the session does not pass on. `/F`, `/B`, `/MAX`, `/MIN` and `/PM` still have no effect. `samples/start_session_test`; `gui_start_sessions_share_the_sessions_desktop`.

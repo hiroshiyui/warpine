@@ -1507,6 +1507,8 @@ impl SdlRenderer {
             let mut wm = shared.window_mgr.lock_or_recover();
             let existing = wm.vio_frame;
             if existing != 0 && wm.get_window(existing).is_some() {
+                // Hidden on the session's desktop while full screen.
+                wm.show_window(existing, true);
                 wm.z_push_top(existing);
                 wm.claim_activation(existing);
                 existing
@@ -1521,14 +1523,22 @@ impl SdlRenderer {
 
     /// Hide the desktop and leave its window, audio output and GUI script in
     /// `parked` for the next display of a VIO session (Alt+Home).
-    pub fn park(self, parked: &mut super::vio_switch::Parked) {
+    pub fn park(mut self, parked: &mut super::vio_switch::Parked, shared: &Arc<SharedState>) {
+        // On the session's desktop the window stays among the others':
+        // it is hidden there while the session is full screen.
+        if let (Host::Remote(_), Some(vio)) = (&self.host, &self.vio)
+            && !shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) {
+            shared.window_mgr.lock_or_recover().show_window(vio.frame(), false);
+            self.composite_and_present(shared);
+        }
         let SdlRenderer { host, audio, script, .. } = self;
         if let Host::Local(l) = host {
             l.desktop.window().clone().hide();
             parked.desktop = Some(ParkedDesktop(l.desktop));
+            // A remote desktop's script is the server's.
+            parked.script = Some(script);
         }
         parked.audio = Some(audio);
-        parked.script = Some(script);
     }
 
     /// Whether the active window is the VIO window, which takes the keys.
@@ -2154,9 +2164,20 @@ impl SdlRenderer {
     /// comes from the server.
     pub fn new_remote(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
                       link: Arc<crate::desktop::client::DesktopLink>) -> Self {
+        Self::new_remote_parked(sdl, audio, link, &mut super::vio_switch::Parked::default())
+    }
+
+    /// [`Self::new_remote`] for a VIO session's window (round eight C1),
+    /// taking the audio output a full-screen stretch left in `parked`
+    /// (Alt+Home).
+    pub fn new_remote_parked(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
+                             link: Arc<crate::desktop::client::DesktopLink>,
+                             parked: &mut super::vio_switch::Parked) -> Self {
         let host = Host::Remote(Box::new(compositor::RemoteDesktop::new(link)));
+        // The desktop server plays a GUI script; one a full-screen stretch
+        // was playing stays parked for the next.
         let scripted = std::env::var_os(gui_script::SCRIPT_ENV).is_some();
-        Self::with_host(sdl, audio, &mut super::vio_switch::Parked::default(), host, false, None, scripted)
+        Self::with_host(sdl, audio, parked, host, false, None, scripted)
     }
 
     fn with_host(sdl: &sdl3::Sdl, audio: &super::audio::AudioService, parked: &mut super::vio_switch::Parked,

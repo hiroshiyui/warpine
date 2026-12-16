@@ -1174,6 +1174,57 @@ fn test_cmd_start_begins_sessions() {
     assert!(touched("TWO.TXT"), "the command run by a new CMD.EXE");
 }
 
+/// START's window sessions share the session's desktop (round eight C1):
+/// a CMD.EXE on a terminal starts `START "First"` and `START "Second"`,
+/// then a third session that finds both in the session's switch list (the
+/// desktop server's) as windowed VIO sessions of their own processes, with
+/// START's titles.
+#[test]
+fn gui_start_sessions_share_the_sessions_desktop() {
+    let sample = "samples/start_session_test/start_session_test.exe";
+    let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !sample_exists(sample) || !has_script {
+        eprintln!("skipping: KVM, {sample} or util-linux script not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(sample_path(sample), drive_c.join("SST.EXE")).unwrap();
+    let line = "START \"First\" /N SST hold & START \"Second\" /N SST hold & START /N SST list C:\\LIST.OUT & SST wait";
+    let status = Command::new("script")
+        .args(["-qec", &format!("timeout 60 {} CMD.EXE /C '{line}'", warpine())])
+        .arg("/dev/null")
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .env_remove("WARPINE_VIO").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
+        .env_remove("WARPINE_GUI_SCRIPT")
+        .stdin(Stdio::null()).stdout(Stdio::null())
+        .status().expect("run script");
+    // The session's desktop server ends after its programs; one still
+    // there after that is this test's to end.
+    let marker = dir.path().display().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let left = loop {
+        let left: Vec<i32> = std::fs::read_dir("/proc").expect("/proc").filter_map(Result::ok).filter_map(|e| {
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).replace('\0', " ");
+            (cmd.contains("--desktop-server") && cmd.contains(&marker)).then_some(pid)
+        }).collect();
+        if left.is_empty() || std::time::Instant::now() > deadline { break left; }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    for &pid in &left {
+        // SAFETY: kill(2) on the desktop server this test's programs started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert_session_closed(status, "CMD.EXE");
+    let out = std::fs::read_to_string(drive_c.join("LIST.OUT")).expect("the listing session's results");
+    assert!(!out.contains("FAIL") && out.contains("start_session_test: 0 failed"), "{out}");
+    assert_eq!(out.matches("ok ").count(), 6, "{out}");
+}
+
 /// Program stages of a pipeline run at the same time: a program writing
 /// without end into a pipe stops when the command after it is done with
 /// the pipe; three programs pass bytes through; a group feeds a program
@@ -7929,7 +7980,10 @@ fn vio_program_runs_in_a_pm_window_by_default() {
 /// full screen reach it.
 #[test]
 fn alt_home_switches_a_vio_program_between_window_and_full_screen() {
-    let Some(frames) = run_cmd_script(None, &["window", "full", "back"], |d| format!(
+    // On a desktop of its own: on the session's, the desktop server plays
+    // the window's part of a GUI script and the full-screen display its
+    // own (round eight C1).
+    let Some(frames) = run_vio_script_env("CMD.EXE", None, &[("WARPINE_DESKTOP", "local")], &["window", "full", "back"], |d| format!(
         "1500 text ver\n1700 key enter\n2800 dump {}\n3000 key alt+home\n\
          4000 text ver\n4200 key enter\n5000 dump {}\n5500 key alt+home\n6500 dump {}\n6600 quit\n",
         d[0].display(), d[1].display(), d[2].display())) else { return };
@@ -7981,6 +8035,11 @@ fn run_cmd_windowed(steps: &str, dumps: usize) -> Option<WindowedSession> {
 /// [`run_cmd_windowed`] with `files` (host paths) copied to drive C:'s root
 /// first; `None` also when one of them is missing.
 fn run_cmd_windowed_with(steps: &str, dumps: usize, files: &[&str]) -> Option<WindowedSession> {
+    run_cmd_windowed_env(steps, dumps, files, &[])
+}
+
+/// [`run_cmd_windowed_with`] with `env` set too.
+fn run_cmd_windowed_env(steps: &str, dumps: usize, files: &[&str], env: &[(&str, &str)]) -> Option<WindowedSession> {
     let sample = "CMD.EXE";
     let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_script || files.iter().any(|f| !sample_exists(f)) {
@@ -8020,6 +8079,7 @@ fn run_cmd_windowed_with(steps: &str, dumps: usize, files: &[&str]) -> Option<Wi
         .env_remove("WARPINE_DESKTOP")
         .env_remove("WARPINE_DESKTOP_W")
         .env_remove("WARPINE_DESKTOP_H")
+        .envs(env.iter().copied())
         .stdout(Stdio::null())
         .status()
         .expect("run script");
@@ -8248,7 +8308,9 @@ fn vio_window_keyboard_mark_font_size_hide_and_window_list() {
         4800 key ctrl+esc\n4900 key enter\n\
         5200 dump {dump2}\n\
         5300 quit\n";
-    let Some((shots, drive_c, _dir)) = run_cmd_windowed(steps, 3) else { return };
+    // On a desktop of its own: on the session's, Ctrl+Esc opens the
+    // session's Window List, not the window's own (round eight C1).
+    let Some((shots, drive_c, _dir)) = run_cmd_windowed_env(steps, 3, &[], &[("WARPINE_DESKTOP", "local")]) else { return };
     assert!(has_dir(&drive_c, "Kb7"), "the keyboard-marked, pasted `md Kb7` ran");
     // 8 × 8 cells: the 25 rows take 200 pels, so below them is the desktop.
     let below = VIO_CELLS_Y + 25 * 8 + 40;

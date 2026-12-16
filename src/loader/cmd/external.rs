@@ -243,20 +243,25 @@ impl CmdShell {
     /// - `/C command`, or a command that is not a program: CMD.EXE runs it
     ///   and the session ends.
     /// - A program (or `/N`, `/PGM`): the program itself.
-    /// - `/FS` full screen, `/WIN` (default) in a window on the desktop;
-    ///   the session keeps the console, so on a terminal it opens its own
-    ///   window. `/I`: the shell's environment, else Warpine's default.
-    /// - `/F`, `/B`, `/MAX`, `/MIN`, `/PM` and the title are accepted and
-    ///   not acted on (unverified).
+    /// - `/FS` full screen, `/WIN` (default) in a window on the session's
+    ///   desktop, among its other programs' (round eight C1); the title
+    ///   names that window. `/I`: the shell's environment, else Warpine's
+    ///   default.
+    /// - `/F`, `/B`, `/MAX`, `/MIN` and `/PM` are accepted and not acted on
+    ///   (unverified).
     pub(super) fn cmd_start(&self, rest: &str) {
         let mut rest = rest.trim_start();
         let mut keep = None; // Some(true) /K, Some(false) /C
         let (mut direct, mut inherit_env, mut fullscreen) = (false, false, false);
+        let mut title = None;
         loop {
-            if rest.starts_with('"') {
-                // The title.
-                match rest[1..].find('"') {
-                    Some(end) => rest = rest[end + 2..].trim_start(),
+            if let Some(quoted) = rest.strip_prefix('"') {
+                // The title: the session window's.
+                match quoted.find('"') {
+                    Some(end) => {
+                        title = Some(quoted[..end].to_string());
+                        rest = quoted[end + 1..].trim_start();
+                    }
                     None => rest = "",
                 }
                 continue;
@@ -314,6 +319,7 @@ impl CmdShell {
         // Nor writes its host-pixel dump (code review 2026-12-09).
         cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
         cmd.env(crate::gui::vio_window::VIO_ENV, if fullscreen { "fullscreen" } else { "window" });
+        if let Some(title) = &title { cmd.env(crate::gui::vio_window::SESSION_TITLE_ENV, title); }
         cmd.stdin(std::process::Stdio::null());
         let _ = self.start_in_background(cmd, slot, word);
     }

@@ -186,7 +186,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 ## Console and multimedia
 
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)
-  - [ ] START's sessions on the shared desktop.
+  - [ ] A VIO window on the session's desktop (round eight C1): Ctrl+Esc's window list there does not bring back a window hidden with Alt+F11 (it does on a desktop of its own, `vio_window_keyboard_mark_font_size_hide_and_window_list`), and Alt+Home under a GUI script is tested on a desktop of its own only (the server plays the window's part of the script).
   - [ ] `XCOPY /P`, `/T` and `/O`.
   - [ ] Further OS/2 commands, case by case.
   - [ ] MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
