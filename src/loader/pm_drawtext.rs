@@ -45,6 +45,10 @@ const DT_ALL_FLAGS: u32 = DT_LEFT | DT_QUERYEXTENT | DT_UNDERSCORE | DT_STRIKEOU
 const CCH_NUL_TERMINATED: i32 = -1;
 /// Most characters one call reads from the guest.
 const MAX_DRAW_TEXT_CHARS: usize = 4096;
+/// `WinDrawText`'s ordinal (PMWIN), run again after its find-word hooks.
+const ORD_WIN_DRAW_TEXT: u32 = 913;
+/// The find-word hooks' `pichStart`, `pichEnd`, `pichNext`.
+const FIND_WORD_BLOCK_BYTES: u32 = 12;
 /// Pels between the bottom of the line box and an underline.
 const UNDERLINE_RISE: i32 = 2;
 
@@ -90,6 +94,21 @@ pub fn layout_line(bytes: &[u8], word_break: bool, max_width: i32, width: impl F
     let rest_blank = bytes[drawn..line_end].iter().all(|&b| b == SPACE);
     let count = if rest_blank { line_end + terminator } else { drawn };
     LineLayout { drawn, count }
+}
+
+/// The index of the character crossing the right edge (`max_width` pels)
+/// of a `DT_WORDBREAK` line that `layout` broke before its end, the
+/// find-word hook's `ich`; `None` when the whole line was drawn.
+fn right_edge_char(bytes: &[u8], layout: LineLayout, max_width: i32, width: impl Fn(&[u8]) -> i32) -> Option<usize> {
+    let line_end = bytes.iter().position(|&b| b == CR || b == LF).unwrap_or(bytes.len());
+    if layout.count >= line_end { return None; }
+    // Widths grow with the prefix: the first prefix too wide ends at it.
+    let (mut lo, mut hi) = (layout.drawn, line_end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if width(&bytes[..=mid]) > max_width { hi = mid; } else { lo = mid + 1; }
+    }
+    Some(lo.min(line_end - 1))
 }
 
 /// `text` without its mnemonic prefix, and the character index the prefix
@@ -156,8 +175,20 @@ impl super::Loader {
         };
         let measure = |b: &[u8]| font::text_width(&shown(b).0, font);
 
-        let layout = layout_line(&bytes, flags & DT_WORDBREAK != 0,
-                                 rc.x_right.saturating_sub(rc.x_left).saturating_add(1), measure);
+        let avail = rc.x_right.saturating_sub(rc.x_left).saturating_add(1);
+        let mut layout = layout_line(&bytes, flags & DT_WORDBREAK != 0, avail, measure);
+        if flags & DT_WORDBREAK != 0 {
+            let answer = self.shared.window_mgr.lock_or_recover().find_word.remove(&tid);
+            match answer {
+                // The hooks broke the line before the word at `start`.
+                Some(Some(start)) => layout = LineLayout { drawn: start, count: start },
+                Some(None) => {}
+                None => if let Some(hit) = right_edge_char(&bytes, layout, avail, measure)
+                    && let Some(chain) = self.find_word_hooks(tid, cp, pch, cch, hit) {
+                    return chain;
+                },
+            }
+        }
         let (text, mark) = shown(&bytes[..layout.drawn]);
         let m = font::metrics(font);
         let text_w = font::text_width(&text, font);
@@ -212,6 +243,42 @@ impl super::Loader {
         ApiResult::Normal(layout.count as u32)
     }
 
+    /// The find-word hooks (`HK_FINDWORD`, `BOOL FindWordHook(USHORT
+    /// usCodepage, PSZ pszText, ULONG cb, ULONG ich, PULONG pichStart,
+    /// PULONG pichEnd, PULONG pichNext)`) of thread `tid`'s queue for a
+    /// `DT_WORDBREAK` line broken at character `ich`: "called from within
+    /// WinDrawText" (the PM Reference); `None` without hooks. The first
+    /// returning TRUE decides; `WinDrawText` is then made again.
+    fn find_word_hooks(&self, tid: u32, cp: u32, pch: u32, cch: i32, ich: usize) -> Option<ApiResult> {
+        use super::pm_hook::{CallChain, CallStep, ChainThen, HK_FINDWORD};
+        let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid)?;
+        let procs = self.hooks_to_call(tid, hmq, HK_FINDWORD);
+        if procs.is_empty() { return None; }
+        let buf = self.shared.mem_mgr.lock_or_recover().alloc_kept(FIND_WORD_BLOCK_BYTES)?;
+        if self.guest_write_bytes(buf, &[0; FIND_WORD_BLOCK_BYTES as usize]).is_none() {
+            self.shared.mem_mgr.lock_or_recover().free(buf);
+            return None;
+        }
+        // cb: 0 for a NUL-terminated string (the PM Reference).
+        let cb = if cch == CCH_NUL_TERMINATED { 0 } else { cch as u32 };
+        let args = vec![cp & 0xFFFF, pch, cb, ich as u32, buf, buf + 4, buf + 8];
+        let steps = procs.into_iter().map(|p| CallStep::hook(p, args.clone(), true)).collect();
+        let then = ChainThen::FindWord { ordinal: ORD_WIN_DRAW_TEXT, buf, len: ich as u32 };
+        Some(self.start_chain(CallChain::new(tid, steps, true, then)))
+    }
+
+    /// The find-word hooks returned (`stopped`: one returned TRUE): note
+    /// where the line breaks for the call made again, the hook's
+    /// `*pichStart` ("draws the string only up to, but not including, the
+    /// specified word"); a start of 0 or past the right edge's character
+    /// `ich` keeps the default (unverified), as does FALSE.
+    pub(crate) fn find_word_done(&self, tid: u32, stopped: bool, buf: u32, ich: u32) {
+        let start = self.guest_read::<u32>(buf).unwrap_or(0);
+        self.shared.mem_mgr.lock_or_recover().free(buf);
+        let answer = (stopped && start > 0 && start <= ich).then_some(start as usize);
+        self.shared.window_mgr.lock_or_recover().find_word.insert(tid, answer);
+    }
+
     /// The string of a WinDrawText call: `cch` bytes, or up to the NUL for
     /// -1, at most `MAX_DRAW_TEXT_CHARS`; `None` for a count below -1 or an
     /// unreadable string.
@@ -244,6 +311,19 @@ mod tests {
         assert_eq!(layout_line(b"one\r\ntwo", false, 999, w), LineLayout { drawn: 3, count: 8 });
         assert_eq!(layout_line(b"one\ntwo", false, 999, w).drawn, 3);
         assert_eq!(layout_line(b"", false, 999, w), LineLayout { drawn: 0, count: 0 });
+    }
+
+    #[test]
+    fn the_right_edge_character_is_the_first_past_the_width() {
+        // "aa bb cc" in 45 pels: "aa bb" ends at 50, so byte 4 crosses.
+        let l = layout_line(b"aa bb cc", true, 45, w);
+        assert_eq!(right_edge_char(b"aa bb cc", l, 45, w), Some(4));
+        // The whole line fits: no hook.
+        let l = layout_line(b"aa bb", true, 999, w);
+        assert_eq!(right_edge_char(b"aa bb", l, 999, w), None);
+        // Only the first line counts.
+        let l = layout_line(b"aa\nbb cc dd", true, 25, w);
+        assert_eq!(right_edge_char(b"aa\nbb cc dd", l, 25, w), None);
     }
 
     #[test]

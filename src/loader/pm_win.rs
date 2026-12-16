@@ -531,6 +531,17 @@ impl super::Loader {
                 let recorders = if fl & PM_REMOVE != 0 { self.journal_record_hooks(vcpu_id, pqmsg) } else { Vec::new() };
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
                                               read_stack(20), fl, false, hooks.is_empty() && recorders.is_empty());
+                // A journal-playback hook plays once a call (pm_journal.rs):
+                // not again when this call is the one made after it.
+                let played = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let mine = wm.playback.peek_played == Some(vcpu_id);
+                    if mine { wm.playback.peek_played = None; }
+                    mine
+                };
+                if found.is_none() && !played && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
+                    return chain;
+                }
                 let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
                 if let Some(Got::Sent(s)) = found {
                     return self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal));
@@ -1085,7 +1096,7 @@ impl super::Loader {
                 let cp  = read_stack(8);
                 debug!("  [VCPU {}] WinSetCp hmq={} cp={}", vcpu_id, hmq, cp);
                 match self.win_set_cp(hmq, cp) {
-                    Ok(()) => ApiResult::Normal(1),
+                    Ok(old) => self.codepage_changed_hooks(vcpu_id, hmq, old, cp),
                     Err(code) => self.pm_fail(vcpu_id, code),
                 }
             }
@@ -2315,11 +2326,27 @@ impl super::Loader {
     /// of them and is refused like any other (`PMERR_RESOURCE_NOT_FOUND`;
     /// the Reference gives 0 no meaning, unverified). An unknown queue is
     /// `PMERR_INVALID_HMQ`.
-    fn win_set_cp(&self, hmq: u32, cp: u32) -> Result<(), u32> {
+    /// Returns the queue's code page before the call.
+    fn win_set_cp(&self, hmq: u32, cp: u32) -> Result<u32, u32> {
         let mq = self.shared.window_mgr.lock_or_recover().get_mq(hmq).ok_or(PMERR_INVALID_HMQ)?;
         if !super::stubs::is_pm_codepage(cp) { return Err(PMERR_RESOURCE_NOT_FOUND); }
-        mq.lock_or_recover().codepage = cp;
-        Ok(())
+        Ok(std::mem::replace(&mut mq.lock_or_recover().codepage, cp))
+    }
+
+    /// `WinSetCp`'s end: the code-page changed hooks (`HK_CODEPAGECHANGED`,
+    /// `VOID CodePageChangedHook(HMQ, USHORT usOld, USHORT usNew)`) of
+    /// queue `hmq`, "after setting the new code page" (the PM Reference),
+    /// every one of them (their result is not looked at), then TRUE.
+    fn codepage_changed_hooks(&self, tid: u32, hmq: u32, old: u32, new: u32) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen, HK_CODEPAGECHANGED};
+        let procs = self.hooks_to_call(tid, hmq, HK_CODEPAGECHANGED);
+        if procs.is_empty() {
+            return ApiResult::Normal(1);
+        }
+        let steps = procs.into_iter()
+            .map(|p| CallStep::hook(p, vec![hmq, old & 0xFFFF, new & 0xFFFF], false))
+            .collect();
+        self.start_chain(CallChain::new(tid, steps, true, ChainThen::Return(1)))
     }
 
     /// WinQueryCp: codepage of message queue `hmq`, or 0 for an unknown queue.
@@ -3151,6 +3178,36 @@ mod tests {
     use super::super::mutex_ext::MutexExt;
     use std::sync::atomic::Ordering;
     use super::super::pm_hook::CallStep;
+
+    /// `WinSetCp` calls the queue's code-page changed hooks after setting
+    /// it, with `(hmq, old, new)`, every hook, then returns TRUE; without
+    /// hooks it returns TRUE at once (round eight P2).
+    #[test]
+    fn win_set_cp_calls_the_codepage_changed_hooks_after_setting_it() {
+        use super::super::pm_hook::{ChainThen, HK_CODEPAGECHANGED};
+        let loader = Loader::new_mock();
+        let hmq = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            hmq
+        };
+        assert!(matches!(loader.codepage_changed_hooks(0, hmq, 437, 850), ApiResult::Normal(1)), "no hook");
+        for p in [0x7100, 0x7200] {
+            assert!(loader.shared.window_mgr.lock_or_recover().hooks.set(hmq, HK_CODEPAGECHANGED, p));
+        }
+        let old = loader.win_set_cp(hmq, 850).expect("850 is a PM codepage");
+        assert_eq!(old, 437);
+        assert_eq!(loader.win_query_cp(hmq), 850, "set before the hooks run");
+        let ApiResult::CallChain(c) = loader.codepage_changed_hooks(0, hmq, old, 850) else { panic!("a chain") };
+        let calls: Vec<(u32, Vec<u32>, bool)> = c.steps.iter().map(|s| match s {
+            CallStep::Guest { proc_addr, args, stop_on_true, .. } => (*proc_addr, args.clone(), *stop_on_true),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(calls, [(0x7200, vec![hmq, 437, 850], false), (0x7100, vec![hmq, 437, 850], false)],
+                   "the hook set last first; none stops the chain");
+        assert_eq!(c.then, ChainThen::Return(1));
+    }
 
     /// Round eight K2: the kernel's tables are held to each other. A mutex
     /// held by a thread that is not running, and a pipe-table number the

@@ -20,7 +20,9 @@
 //! a delay of 0 posts it as input (`WM_CHAR` as a key, the pointer messages
 //! at the `QMSG`'s point, others not played) and the call reads again; a
 //! longer delay waits up to [`PLAYBACK_POLL_MS`] and asks again. One thread
-//! plays at a time; `WinPeekMsg` does not play.
+//! plays at a time. `WinPeekMsg` (round eight P2), which never waits, plays
+//! once a call: a due message is posted and the queue read again without
+//! playing; a delay returns FALSE at once.
 
 #![forbid(unsafe_code)]
 
@@ -35,12 +37,17 @@ use super::ApiResult;
 pub const PLAYBACK_POLL_MS: u32 = 50;
 
 /// The process's playback: whether the message last played is to be
-/// skipped past, and the thread playing now.
+/// skipped past, the thread playing now, and the thread whose
+/// `WinPeekMsg` played already (it reads again without playing).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Playback {
     pub advance: bool,
     pub playing: Option<u32>,
+    pub peek_played: Option<u32>,
 }
+
+/// `WinPeekMsg`'s ordinal (PMWIN).
+pub const ORD_WIN_PEEK_MSG: u32 = 918;
 
 /// The input event a played-back message stands for: `WM_CHAR` a key,
 /// `WM_MOUSEMOVE` / `WM_BUTTONn*` a pointer message at `(x, y)`; others
@@ -92,6 +99,7 @@ impl super::Loader {
         let (x, y) = (field(QMSG_PTL_X) as i32, field(QMSG_PTL_Y) as i32);
         self.shared.mem_mgr.lock_or_recover().free(buf);
         let delay = chain.last;
+        let peek = ordinal == ORD_WIN_PEEK_MSG;
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.playback.playing = None;
@@ -99,6 +107,12 @@ impl super::Loader {
                 wm.playback.advance = true;
                 if let Some(ev) = played_event(msg, mp1, mp2, x, y) { wm.post_played_input(ev); }
             }
+            if peek { wm.playback.peek_played = Some(chain.tid); }
+        }
+        // A peek never waits: nothing due is nothing there.
+        if peek && delay != 0 {
+            self.shared.window_mgr.lock_or_recover().playback.peek_played = None;
+            return ChainEnd::Return(0);
         }
         if delay != 0 {
             std::thread::sleep(std::time::Duration::from_millis(u64::from(delay.min(PLAYBACK_POLL_MS))));
@@ -158,5 +172,36 @@ mod tests {
         l.shared.window_mgr.lock_or_recover().playback.playing = None;
         assert!(l.playback_chain(0, 915).is_none());
         assert_eq!(l.shared.window_mgr.lock_or_recover().playback, Playback::default());
+    }
+
+    /// `WinPeekMsg` plays once a call: a due message is noted for the
+    /// call made again, and a delay answers FALSE at once (round eight P2).
+    #[test]
+    fn a_peek_plays_once_and_never_waits() {
+        use crate::loader::Loader;
+        use crate::loader::pm_hook::HK_JOURNALPLAYBACK;
+        let l = Loader::new_mock();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            assert!(wm.hooks.set(0, HK_JOURNALPLAYBACK, 0x7400));
+        }
+        let ask = |delay: u32| {
+            let Some(ApiResult::CallChain(mut c)) = l.playback_chain(0, ORD_WIN_PEEK_MSG) else { panic!("a chain") };
+            let buf = match c.steps.back() { Some(CallStep::Guest { args, .. }) => args[2], _ => panic!() };
+            for (off, v) in [(QMSG_MSG, WM_CHAR), (QMSG_MP1, 1), (QMSG_MP2, 2)] { l.guest_write::<u32>(buf + off, v).unwrap(); }
+            c.steps.clear();
+            c.last = delay;
+            l.finish_chain(&c)
+        };
+        let started = std::time::Instant::now();
+        assert!(matches!(ask(5000), ChainEnd::Return(0)), "not due: FALSE");
+        assert!(started.elapsed() < std::time::Duration::from_millis(PLAYBACK_POLL_MS.into()), "no wait");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().playback.peek_played, None);
+        assert!(matches!(ask(0), ChainEnd::Rerun(ORD_WIN_PEEK_MSG)), "due: read again");
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.pending_input(), 1, "played as input");
+        assert_eq!(wm.playback.peek_played, Some(0), "the call made again does not play");
     }
 }

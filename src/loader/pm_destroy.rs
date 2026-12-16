@@ -37,7 +37,7 @@
 //! `WM_DESTROY` already (walking on to their children), so no window gets
 //! the message twice.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use super::pm_types::WindowManager;
 use super::{ApiResult, Loader, MutexExt};
@@ -59,6 +59,11 @@ pub(crate) struct DestroyChain {
     /// The roots of the subtrees removed at the end: the window itself and
     /// the windows owned by destroyed frames.
     removals: Vec<u32>,
+    /// The windows this chain sent `WM_DESTROY`, in that order.
+    sent: Vec<u32>,
+    /// The destroy-window hooks still to call, (window, hook procedure),
+    /// once every `WM_DESTROY` has returned (round eight P2); `None` before.
+    hooks: Option<VecDeque<(u32, u32)>>,
 }
 
 impl DestroyChain {
@@ -69,6 +74,20 @@ impl DestroyChain {
             current: 0,
             visited: HashSet::new(),
             removals: vec![root],
+            sent: Vec::new(),
+            hooks: None,
+        }
+    }
+
+    /// The arguments of the call of `proc_addr` for `hwnd` that the chain
+    /// makes next: a destroy-window hook's `(hab, hwnd, ulReserved)` once
+    /// the hooks are being called, else `WM_DESTROY` to the window
+    /// procedure.
+    pub(crate) fn call_args(&self, hwnd: u32) -> Vec<u32> {
+        if self.hooks.is_some() {
+            vec![super::constants::MOCK_HAB, hwnd, 0]
+        } else {
+            vec![hwnd, super::constants::WM_DESTROY, 0, 0]
         }
     }
 }
@@ -138,6 +157,7 @@ impl WindowManager {
                 self.set_focus(if self.is_window(parent) { parent } else { 0 });
             }
             chain.current = h;
+            chain.sent.push(h);
             return Some((h, self.destroy_proc(h)));
         }
     }
@@ -182,13 +202,29 @@ impl WindowManager {
     /// standard frame that has not been subclassed — Warpine gives a frame
     /// its client's class procedure, but a frame's messages belong to the
     /// frame control, whose default is Warpine's.
-    fn destroy_proc(&self, hwnd: u32) -> u32 {
+    /// Also what a broadcast reaches a frame with (round eight P2).
+    pub(crate) fn destroy_proc(&self, hwnd: u32) -> u32 {
         let Some(w) = self.get_window(hwnd) else { return 0 };
         if self.frame_to_client.contains_key(&hwnd)
             && self.get_class(&w.class_name).is_some_and(|c| c.pfn_wp == w.pfn_wp) {
             return 0;
         }
         w.pfn_wp
+    }
+
+    /// The destroy-window hooks (`HK_DESTROYWINDOW`) for the windows
+    /// `chain` sent `WM_DESTROY`, in that order, each its queue's hooks
+    /// (round eight P2: "sent after the WM_DESTROY message has been sent and
+    /// just before the window becomes invalid", the PM Reference).
+    fn destroy_hooks(&self, chain: &DestroyChain) -> VecDeque<(u32, u32)> {
+        let mut calls = VecDeque::new();
+        for &h in &chain.sent {
+            let Some(w) = self.get_window(h) else { continue };
+            for p in self.hooks.procs(w.hmq, super::pm_hook::HK_DESTROYWINDOW) {
+                calls.push_back((h, p));
+            }
+        }
+        calls
     }
 
     /// End `chain`: remove the destroyed windows. Returns the frames that
@@ -257,6 +293,14 @@ impl Loader {
                 None => break,
             }
         }
+        // Then the destroy-window hooks, while the windows still exist.
+        if chain.hooks.is_none() {
+            chain.hooks = Some(self.shared.window_mgr.lock_or_recover().destroy_hooks(chain));
+        }
+        if let Some((hwnd, hook)) = chain.hooks.as_mut().and_then(VecDeque::pop_front) {
+            log::debug!("HK_DESTROYWINDOW hwnd={hwnd:#x} → 0x{hook:08X}");
+            return Some((hwnd, hook));
+        }
         let bare = self.shared.window_mgr.lock_or_recover().destroy_finish(chain);
         self.free_pending_guest_blocks();
         for frame in bare {
@@ -315,6 +359,47 @@ mod tests {
         let b = wm.create_window("App".into(), client, hmq);
         let button = wm.create_window("WC_BUTTON".into(), a, hmq);
         (frame, client, a, b, button)
+    }
+
+    /// The destroy-window hooks are called after the last `WM_DESTROY`,
+    /// once per window sent it and in that order, with `(hab, hwnd, 0)`,
+    /// while every window still exists (round eight P2).
+    #[test]
+    fn destroy_window_hooks_follow_the_last_wm_destroy_before_the_windows_go() {
+        use crate::loader::pm_hook::HK_DESTROYWINDOW;
+        const HOOK: u32 = 0x7700;
+        let loader = Loader::new_mock();
+        let (frame, client, a, b, button) = tree(&loader);
+        assert!(loader.shared.window_mgr.lock_or_recover().hooks.set(0, HK_DESTROYWINDOW, HOOK));
+        let mut r = loader.win_destroy_window(0, client);
+        let (mut destroys, mut hooks) = (Vec::new(), Vec::new());
+        loop {
+            match r {
+                ApiResult::Normal(v) => { assert_eq!(v, 1); break; }
+                ApiResult::DestroyWindows { mut chain, hwnd, wnd_proc } => {
+                    let args = chain.call_args(hwnd);
+                    if wnd_proc == HOOK {
+                        assert_eq!(args, [MOCK_HAB, hwnd, 0]);
+                        let wm = loader.shared.window_mgr.lock_or_recover();
+                        for w in [client, a, b, button] { assert!(wm.is_window(w), "{w:#x} exists in the hook"); }
+                        hooks.push(hwnd);
+                    } else {
+                        assert!(hooks.is_empty(), "every WM_DESTROY before the hooks");
+                        assert_eq!(args, [hwnd, WM_DESTROY, 0, 0]);
+                        destroys.push(hwnd);
+                    }
+                    r = match loader.advance_destroy(&mut chain) {
+                        Some((hwnd, wnd_proc)) => ApiResult::DestroyWindows { chain, hwnd, wnd_proc },
+                        None => ApiResult::Normal(chain.result),
+                    };
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(destroys, [client, a, b], "the button has no procedure");
+        assert_eq!(hooks, [client, a, button, b], "a hook per window sent WM_DESTROY, in that order");
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(wm.is_window(frame) && !wm.is_window(client) && !wm.is_window(button));
     }
 
     #[test]

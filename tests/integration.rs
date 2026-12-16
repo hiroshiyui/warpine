@@ -9312,7 +9312,7 @@ fn gui_pm_frame_state_test_dialogs_flags_activation_and_zorder() {
 /// focus window, waiting as it asks.
 #[test]
 fn gui_pm_playback_test_message_interest_and_journal_playback() {
-    assert_sample_checks_pass("samples/pm_playback_test/pm_playback_test.exe", "pm_playback_test", 13);
+    assert_sample_checks_pass("samples/pm_playback_test/pm_playback_test.exe", "pm_playback_test", 19);
 }
 
 /// pm_destroy_test: WinDestroyWindow sends WM_DESTROY to the window and then
@@ -11304,11 +11304,13 @@ fn gui_pm_combo_spin_test_drops_picks_spins_and_owner_draws() {
 
 /// pm_msg_hook_test: input, send, message-filter and help hooks on the
 /// calling queue (a swallowed, a changed message; SMHSTRUCT; an inter-task
-/// send from a second thread seen by WinInSendMsg), WinPostQueueMsg,
-/// WinBroadcastMsg, WinWaitMsg, WinWaitEventSem and WinRequestMutexSem.
+/// send from a second thread seen by WinInSendMsg), the destroy-window,
+/// code-page changed and find-word hooks (round eight P2), WinPostQueueMsg,
+/// WinBroadcastMsg (BMSG_FRAMEONLY through the frame's own procedure),
+/// WinWaitMsg, WinWaitEventSem and WinRequestMutexSem.
 #[test]
 fn gui_pm_msg_hook_test_calls_hooks_and_broadcasts() {
-    assert_sample_checks_pass("samples/pm_msg_hook_test/pm_msg_hook_test.exe", "pm_msg_hook_test", 68);
+    assert_sample_checks_pass("samples/pm_msg_hook_test/pm_msg_hook_test.exe", "pm_msg_hook_test", 94);
 }
 
 /// pm_combo_spin_test after the session: "Green" picked and the list

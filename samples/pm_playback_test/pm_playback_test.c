@@ -16,7 +16,10 @@
  *   - a journal-playback hook (HK_JOURNALPLAYBACK, on the system queue)
  *     plays "abc" as WM_CHAR to the focus window, the second key after a
  *     30 ms wait it asks for, each key once (fSkip moving past a and b);
- *     then the program releases it.
+ *     then the program releases it;
+ *   - WinPeekMsg plays too (round eight P2): a key due now is played and
+ *     peeked at once, and one due later makes WinPeekMsg return FALSE
+ *     without waiting.
  *
  * Each check is written to stdout:
  *
@@ -59,6 +62,8 @@ static int   n_typed = 0;
 static const char script[] = "abc";
 static int   played = 0;          /* the current message of the script */
 static ULONG asked_at = 0;        /* when the hook first asked to wait */
+static ULONG peek_delay = 0;      /* what PeekHook asks to wait */
+static int   peek_skips = 0;
 
 static void write_stdout( const char *s )
 {
@@ -118,6 +123,18 @@ static ULONG EXPENTRY PlaybackHook( HAB h, BOOL fSkip, PQMSG pqmsg )
     return 0;
 }
 
+/* Plays 'x' again and again, due after peek_delay ms. */
+static ULONG EXPENTRY PeekHook( HAB h, BOOL fSkip, PQMSG pqmsg )
+{
+    (void)h;
+    if( fSkip ) { peek_skips++; return 0; }
+    memset( pqmsg, 0, sizeof( QMSG ) );
+    pqmsg->msg = WM_CHAR;
+    pqmsg->mp1 = MPFROMSH2CH( KC_CHAR, 1, 0 );
+    pqmsg->mp2 = MPFROM2SHORT( 'x', 0 );
+    return peek_delay;
+}
+
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
@@ -149,8 +166,7 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         /* Skipped past a and b, each once (c is the current message
          * when the hook is released). */
         check( "  each key once, waiting as it asked", played, 2 );
-        sprintf( line, "pm_playback_test: done %d/%d\r\n", n_passed, n_checks );
-        write_stdout( line );
+        (void)line;
         WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         return 0;
     }
@@ -195,6 +211,25 @@ int main( void )
         if( qmsg.msg == WM_DROPPED ) loop_dropped++;
         if( qmsg.msg == WM_AUTO ) loop_auto++;
         WinDispatchMsg( hab, &qmsg );
+    }
+
+    /* WinPeekMsg plays a journal too. */
+    {
+        char  line[64];
+        ULONG start;
+        check( "WinSetHook(HK_JOURNALPLAYBACK) for WinPeekMsg",
+               WinSetHook( hab, NULLHANDLE, HK_JOURNALPLAYBACK, (PFN)PeekHook, NULLHANDLE ), 1 );
+        check( "WinPeekMsg plays a key due now",
+               WinPeekMsg( hab, &qmsg, NULLHANDLE, WM_CHAR, WM_CHAR, PM_REMOVE ), 1 );
+        check( "  the played key", SHORT1FROMMP( qmsg.mp2 ), 'x' );
+        peek_delay = 5000;
+        start = WinGetCurrentTime( hab );
+        check( "WinPeekMsg with a key due later", WinPeekMsg( hab, &qmsg, NULLHANDLE, WM_CHAR, WM_CHAR, PM_REMOVE ), 0 );
+        check( "  returns at once", WinGetCurrentTime( hab ) - start < 1000, 1 );
+        check( "  moved past the key it played", peek_skips, 1 );
+        WinReleaseHook( hab, NULLHANDLE, HK_JOURNALPLAYBACK, (PFN)PeekHook, NULLHANDLE );
+        sprintf( line, "pm_playback_test: done %d/%d\r\n", n_passed, n_checks );
+        write_stdout( line );
     }
 
     WinDestroyWindow( frame );

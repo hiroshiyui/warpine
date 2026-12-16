@@ -12,6 +12,12 @@
  *     procedure; fInterTask for a send from another thread
  *   - HK_MSGFILTER through WinCallMsgFilter
  *   - HK_HELP through WM_HELP and WinDefWindowProc
+ *   - HK_DESTROYWINDOW after WM_DESTROY, while the window still exists;
+ *     HK_CODEPAGECHANGED after WinSetCp has set the code page;
+ *     HK_FINDWORD from WinDrawText(DT_WORDBREAK), which breaks the line
+ *     where the hook says
+ *   - WinBroadcastMsg(BMSG_FRAMEONLY) reaching a frame, not its client's
+ *     procedure with the frame's handle
  *   - WinInSendMsg in a window procedure sent a message by this thread and
  *     by another thread (while this one waits in WinWaitEventSem)
  *   - WinPostQueueMsg (a message for no window), WinBroadcastMsg
@@ -81,6 +87,15 @@ static BOOL  help_rect_given;
 
 /* What the window procedure saw. */
 static int   bcast_calls;
+static int   destroy_calls, destroy_msgs;
+static HWND  destroy_hwnd;
+static BOOL  destroy_alive;
+static int   cp_calls;
+static ULONG cp_old, cp_new, cp_queried;
+static HMQ   cp_hmq;
+static int   word_calls;
+static ULONG word_cb, word_ich;
+static BOOL  word_break = TRUE;
 static HWND  bcast_hwnd;
 static BOOL  in_send_same = 99, in_send_other = 99;
 
@@ -178,9 +193,44 @@ static BOOL EXPENTRY HelpHook( HAB h, ULONG usMode, ULONG idTopic, ULONG idSubTo
 
 /* ---------- the window procedure ---------- */
 
+static BOOL EXPENTRY DestroyHook( HAB h, HWND hwnd, ULONG ulReserved )
+{
+    (void)h; (void)ulReserved;
+    destroy_calls++;
+    destroy_hwnd  = hwnd;
+    destroy_alive = WinIsWindow( hab, hwnd );
+    return TRUE;
+}
+
+static VOID EXPENTRY CodePageHook( HMQ h, USHORT usOld, USHORT usNew )
+{
+    cp_calls++;
+    cp_hmq     = h;
+    cp_old     = usOld;
+    cp_new     = usNew;
+    cp_queried = WinQueryCp( h );
+}
+
+/* Breaks "aaaa bbbb cccc" after its second character. */
+static BOOL EXPENTRY FindWordHook( USHORT usCodepage, PSZ pszText, ULONG cb, ULONG ich,
+                                   PULONG pichStart, PULONG pichEnd, PULONG pichNext )
+{
+    (void)usCodepage; (void)pszText;
+    word_calls++;
+    word_cb  = cb;
+    word_ich = ich;
+    *pichStart = 2;
+    *pichEnd   = 4;
+    *pichNext  = 5;
+    return word_break;
+}
+
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
+    case WM_DESTROY:
+        destroy_msgs++;
+        break;
     case MSG_SENT:
         return MRFROMLONG( LONGFROMMP( mp1 ) + LONGFROMMP( mp2 ) );
     case MSG_SAME:
@@ -341,6 +391,64 @@ int main( void )
     check( "WM_HELP from a menu", help_mode, HLPM_MENU );
     check( "-> the item", help_subtopic, 0x123 );
     WinReleaseHook( hab, HMQ_CURRENT, HK_HELP, (PFN)HelpHook, NULLHANDLE );
+
+    /* ---- the destroy-window hook ---- */
+    {
+        HWND child = WinCreateWindow( client, "MsgHookTest", "", 0, 0, 0, 10, 10, client, HWND_TOP, 7, NULL, NULL );
+        check( "WinSetHook(HK_DESTROYWINDOW)", WinSetHook( hab, HMQ_CURRENT, HK_DESTROYWINDOW, (PFN)DestroyHook, NULLHANDLE ), TRUE );
+        destroy_msgs = 0;
+        check( "WinDestroyWindow with a destroy-window hook", WinDestroyWindow( child ), TRUE );
+        check( "-> the hook was called once", destroy_calls, 1 );
+        check( "-> for the window", destroy_hwnd, child );
+        check( "-> after its WM_DESTROY", destroy_msgs, 1 );
+        check( "-> while it still exists", destroy_alive, TRUE );
+        check( "-> gone afterwards", WinIsWindow( hab, child ), FALSE );
+        WinReleaseHook( hab, HMQ_CURRENT, HK_DESTROYWINDOW, (PFN)DestroyHook, NULLHANDLE );
+    }
+
+    /* ---- the code-page changed hook ---- */
+    {
+        ULONG before = WinQueryCp( hmq );
+        check( "WinSetHook(HK_CODEPAGECHANGED)", WinSetHook( hab, HMQ_CURRENT, HK_CODEPAGECHANGED, (PFN)CodePageHook, NULLHANDLE ), TRUE );
+        check( "WinSetCp(850)", WinSetCp( hmq, 850 ), TRUE );
+        check( "-> the hook was called", cp_calls, 1 );
+        check( "-> for the queue", cp_hmq, hmq );
+        check( "-> with the old code page", cp_old, before );
+        check( "-> and the new one", cp_new, 850 );
+        check( "-> set before the hook", cp_queried, 850 );
+        WinReleaseHook( hab, HMQ_CURRENT, HK_CODEPAGECHANGED, (PFN)CodePageHook, NULLHANDLE );
+        WinSetCp( hmq, before );
+        check( "-> not called once released", cp_calls, 1 );
+    }
+
+    /* ---- the find-word hook ---- */
+    {
+        static CHAR text[] = "aaaa bbbb cccc";
+        HPS   hps = WinGetPS( client );
+        RECTL rc;
+        rc.xLeft = 0; rc.yBottom = 0; rc.xRight = 0; rc.yTop = 40;
+        check( "WinDrawText(DT_WORDBREAK), one pel wide", WinDrawText( hps, 14, text, &rc, 0, 0, DT_WORDBREAK ), 4 );
+        check( "WinSetHook(HK_FINDWORD)", WinSetHook( hab, HMQ_CURRENT, HK_FINDWORD, (PFN)FindWordHook, NULLHANDLE ), TRUE );
+        check( "-> WinDrawText breaks where the hook says", WinDrawText( hps, 14, text, &rc, 0, 0, DT_WORDBREAK ), 2 );
+        check( "-> the hook was called once", word_calls, 1 );
+        check( "-> with the length", word_cb, 14 );
+        check( "-> and the character at the right edge", word_ich, 4 );
+        check( "-> NUL-terminated: cb 0", WinDrawText( hps, -1, text, &rc, 0, 0, DT_WORDBREAK ) == 2 && word_cb == 0, TRUE );
+        word_break = FALSE;
+        check( "-> FALSE: the default break", WinDrawText( hps, 14, text, &rc, 0, 0, DT_WORDBREAK ), 4 );
+        word_calls = 0;
+        rc.xRight = 999;
+        WinDrawText( hps, 14, text, &rc, 0, 0, DT_WORDBREAK );
+        check( "-> not called when the line fits", word_calls, 0 );
+        WinReleaseHook( hab, HMQ_CURRENT, HK_FINDWORD, (PFN)FindWordHook, NULLHANDLE );
+        WinReleasePS( hps );
+    }
+
+    /* ---- a broadcast to frames only ---- */
+    bcast_calls = 0;
+    check( "WinBroadcastMsg(BMSG_SEND | BMSG_FRAMEONLY)",
+           WinBroadcastMsg( HWND_DESKTOP, MSG_BCAST, 0, 0, BMSG_SEND | BMSG_FRAMEONLY ), TRUE );
+    check( "-> the client's procedure not called with the frame", bcast_calls, 0 );
 
     /* ---- bad arguments ---- */
     check( "WinSetHook(bad hmq)", WinSetHook( hab, (HMQ)0xDEAD, HK_INPUT, (PFN)InputHook, NULLHANDLE ), FALSE );

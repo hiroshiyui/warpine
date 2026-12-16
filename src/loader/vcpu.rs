@@ -2678,7 +2678,8 @@ fn finish_dlg_loop(
 }
 
 /// Go on with a window destruction (`pm_destroy.rs`): with `next` =
-/// `Some((hwnd, wnd_proc))`, call `wnd_proc(hwnd, WM_DESTROY, 0, 0)` under a
+/// `Some((hwnd, wnd_proc))`, call `wnd_proc(hwnd, WM_DESTROY, 0, 0)` (or a
+/// destroy-window hook, `DestroyChain::call_args`) under a
 /// `FrameKind::DestroyWindows` frame that resumes the chain on return;
 /// with `None` (the chain has ended and the windows are gone), return the
 /// chain's result to the caller at `saved_rip` / `saved_rsp`. Every call
@@ -2695,13 +2696,14 @@ fn continue_destroy(
     let mut regs = vcpu.get_regs().unwrap();
     match next {
         Some((hwnd, wnd_proc)) => {
+            // WM_DESTROY to the window procedure, or a destroy-window hook.
+            let args = chain.call_args(hwnd);
             let made = push_frame(callback_stack, CallbackFrame {
                 saved_rip,
                 saved_rsp,
                 kind: FrameKind::DestroyWindows { chain },
             });
-            // The window procedure: its return address and 4 arguments.
-            set_up_guest_call(vcpu, loader, &mut regs, saved_rsp, wnd_proc, &[hwnd, WM_DESTROY, 0, 0], CALLBACK_RET_TRAP);
+            set_up_guest_call(vcpu, loader, &mut regs, saved_rsp, wnd_proc, &args, CALLBACK_RET_TRAP);
             skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
         }
         None => {

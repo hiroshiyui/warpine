@@ -109,8 +109,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
-  - [ ] The other hook types (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_FINDWORD`, `HK_CODEPAGECHANGED`, `HK_DESTROYWINDOW` …: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process); `WinPeekMsg` does not play back.
-  - [ ] `BMSG_FRAMEONLY` reaching the client with the frame's handle.
+  - [ ] 🚧 `HK_LOADER` (its `LHK_*` contexts have no public values: neither the PM Reference's page nor Open Watcom's headers give them) and `HK_REGISTERUSERMSG` (its page types `arRMP` "PULONG/PUSHORT" and leaves its entries unclear): stored, never called.
+  - [ ] The other hook types (`HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process).
+  - [ ] A frame that is not subclassed still gets posted messages, `WinSendMsg` and `WinDispatchMsg` through its client's class procedure with the frame's handle (sent broadcasts go through the frame control since round eight P2).
 - [ ] **Windows and colours**
   - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
   - [ ] Direct messages to subclassed controls passing their subclass.

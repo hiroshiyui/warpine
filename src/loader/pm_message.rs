@@ -220,7 +220,9 @@ impl Loader {
         for h in targets {
             let (pfn_wp, target) = {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                (wm.get_window(h).map_or(0, |w| w.pfn_wp), wm.own_queue(h))
+                // A frame's own procedure: Warpine's frame control unless
+                // it was subclassed, never its client's (round eight P2).
+                (wm.destroy_proc(h), wm.own_queue(h))
             };
             if target != 0 {
                 let inter_thread = target != caller;
@@ -487,6 +489,21 @@ mod tests {
         }).collect();
         assert_eq!(windows, vec![frame, client]);
         assert_eq!(c.then, ChainThen::Return(1));
+    }
+
+    /// A sent broadcast reaches a frame through the frame control, not its
+    /// client's class procedure with the frame's handle; a subclassed
+    /// frame through its subclass (round eight P2).
+    #[test]
+    fn a_frame_gets_a_sent_broadcast_through_its_own_procedure() {
+        let (loader, _, frame, _) = setup();
+        let c = chain(loader.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, 8, BMSG_SEND | BMSG_FRAMEONLY));
+        assert_eq!(c.steps.iter().cloned().collect::<Vec<_>>(), vec![CallStep::Builtin { hwnd: frame, msg: WM_USER, mp1: 7, mp2: 8 }]);
+        const SUBCLASS: u32 = 0x5600;
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp = SUBCLASS;
+        let c = chain(loader.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, 8, BMSG_SEND | BMSG_FRAMEONLY));
+        assert_eq!(c.steps.len(), 1);
+        assert!(matches!(&c.steps[0], CallStep::Guest { proc_addr: SUBCLASS, args, .. } if args[0] == frame));
     }
 
     #[test]

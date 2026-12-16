@@ -49,11 +49,23 @@
 //!
 //! * `HK_JOURNALRECORD` — by `WinGetMsg` / `WinPeekMsg` for an input
 //!   message, before the input hooks (below); `HK_JOURNALPLAYBACK` — by
-//!   `WinGetMsg` with nothing to read, within the process
+//!   `WinGetMsg` and `WinPeekMsg` with nothing to read, within the process
 //!   (`pm_journal.rs`); `HK_MSGCONTROL` — by `WinSetMsgInterest` /
 //!   `WinSetClassMsgInterest` (`pm_interest.rs`).
+//! * `HK_DESTROYWINDOW` — `BOOL DestroyWindowHook(HAB, HWND, ULONG)`: by a
+//!   window destruction for each window sent `WM_DESTROY`, after the last
+//!   `WM_DESTROY` and before the windows go (`pm_destroy.rs`; its result
+//!   is not looked at). `HK_CODEPAGECHANGED` — `VOID
+//!   CodePageChangedHook(HMQ, USHORT, USHORT)`: by `WinSetCp` after the
+//!   queue's code page is set, every hook. `HK_FINDWORD` — `BOOL
+//!   FindWordHook(USHORT, PSZ, ULONG, ULONG, PULONG ×3)`: by
+//!   `WinDrawText(DT_WORDBREAK)` for a line that does not fit
+//!   (`pm_drawtext.rs`). The pages: the PM Reference's hook pages (round
+//!   eight P2, `doc/sources.md`).
 //!
-//! Other hook types are accepted and kept, but Warpine never calls them.
+//! Other hook types are accepted and kept, but Warpine never calls them:
+//! `HK_LOADER`'s `LHK_*` contexts have no public values, and
+//! `HK_REGISTERUSERMSG`'s arguments are not clear from its page.
 //!
 //! While a thread runs hook procedures, no hook is called for what they do
 //! (a send hook that sends a message would otherwise call itself without
@@ -350,6 +362,10 @@ pub(crate) enum ChainThen {
     /// message-control hooks: `fSuccess` at `buf` says whether the interest
     /// changes (`pm_interest.rs`).
     MsgInterest { buf: u32 },
+    /// `WinDrawText`'s find-word hooks returned: their break (in the
+    /// 3-ULONG block `buf`) is noted for the thread, and the call made
+    /// again (`pm_drawtext.rs`).
+    FindWord { ordinal: u32, buf: u32, len: u32 },
     /// A message to be auto-dispatched was sent (`pm_interest.rs`): the API
     /// `ordinal` runs again.
     Again { ordinal: u32 },
@@ -502,7 +518,8 @@ impl ChainThen {
     /// SOM's blocks are on its own heap, freed with the process.
     pub(crate) fn scratch_block(&self) -> Option<u32> {
         match *self {
-            ChainThen::MsgInterest { buf } | ChainThen::Playback { buf, .. } | ChainThen::StdDialog { buf, .. } => Some(buf),
+            ChainThen::MsgInterest { buf } | ChainThen::Playback { buf, .. } | ChainThen::StdDialog { buf, .. }
+            | ChainThen::FindWord { buf, .. } => Some(buf),
             ChainThen::LoadLibrary { scratch, .. } => Some(scratch),
             _ => None,
         }.filter(|&b| b != 0)
@@ -674,6 +691,10 @@ impl Loader {
             ChainThen::Return(v) => ChainEnd::Return(v),
             ChainThen::MsgInterest { buf } => ChainEnd::Return(self.msg_interest_done(chain.tid, buf)),
             ChainThen::Again { ordinal } => ChainEnd::Rerun(ordinal),
+            ChainThen::FindWord { ordinal, buf, len } => {
+                self.find_word_done(chain.tid, chain.stopped, buf, len);
+                ChainEnd::Rerun(ordinal)
+            }
             ChainThen::Playback { ordinal, buf } => self.playback_done(chain, ordinal, buf),
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();

@@ -813,6 +813,10 @@ pub struct WindowManager {
     /// The interest change a thread's message-control hooks are asked
     /// about: target, message class, control.
     pub interest_asked: HashMap<u32, (super::pm_interest::InterestTarget, u32, u32)>,
+    /// A thread's find-word hooks' answer for the `WinDrawText` call it
+    /// makes again (`pm_drawtext.rs`): where the line breaks, or `None`
+    /// for the default formatting.
+    pub find_word: HashMap<u32, Option<usize>>,
     /// The process's journal playback (`pm_journal.rs`).
     pub playback: super::pm_journal::Playback,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
@@ -1126,6 +1130,7 @@ impl WindowManager {
             mult_minmax: HashMap::new(),
             msg_interest: Default::default(),
             interest_asked: HashMap::new(),
+            find_word: HashMap::new(),
             playback: Default::default(),
             tracks: HashMap::new(),
             clipboard_text: String::new(),
@@ -1408,7 +1413,9 @@ impl WindowManager {
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
         self.interest_asked.remove(&vcpu);
+        self.find_word.remove(&vcpu);
         if self.playback.playing == Some(vcpu) { self.playback.playing = None; }
+        if self.playback.peek_played == Some(vcpu) { self.playback.peek_played = None; }
         let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
         for a in &ended { self.error_infos.remove(a); }
         self.pending_guest_frees.extend(ended);
@@ -3150,7 +3157,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
