@@ -6782,6 +6782,18 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// shell (ADR-0163); a private session does not.
 #[test]
 fn workplace_shell_process_carries_out_object_calls() {
+    workplace_shell_process(false);
+}
+
+/// The same with WPSHELL.EXE, WPSCLS.DLL and WPSMEMO.DLL built as WE
+/// modules (round eight W5): the Shell's containers, drag structures,
+/// help and bus calls at 64 bits, serving 32-bit programs.
+#[test]
+fn workplace_shell_process_as_a_we_program() {
+    workplace_shell_process(true);
+}
+
+fn workplace_shell_process(we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
@@ -6790,9 +6802,15 @@ fn workplace_shell_process_carries_out_object_calls() {
                 format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
                 format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
     for d in ["samples/wps_dll_test", "apps/wpshell", "samples/wps_shell_test"] {
-        let out = Command::new("make").args(["-s", "-C", d]).args(&vars).output().expect("run make");
+        let targets: &[&str] = if we && d != "samples/wps_shell_test" { &["all", "we"] } else { &["all"] };
+        let out = Command::new("make").args(["-s", "-C", d]).args(targets).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make {d}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
+    // The shell's modules, at the width asked for.
+    let w = if we { "we/" } else { "" };
+    let shell_files = [(format!("{w}wpshell.exe"), "WPSHELL.EXE"), (format!("{w}wpscls.dll"), "WPSCLS.DLL"),
+                       (format!("{w}wpsmemo.dll"), "WPSMEMO.DLL")];
+    let shell_files = &shell_files;
     // One session: both processes share the pipe directory.
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -6874,7 +6892,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     let install_shell = |drive_c: &std::path::Path| -> std::path::PathBuf {
         let shell_dir = drive_c.join("WARPINE/SHELL");
         std::fs::create_dir_all(&shell_dir).unwrap();
-        for (from, to) in [("wpshell.exe", "WPSHELL.EXE"), ("wpscls.dll", "WPSCLS.DLL"), ("wpsmemo.dll", "WPSMEMO.DLL")] {
+        for (from, to) in shell_files {
             std::fs::copy(dir.path().join(from), shell_dir.join(to)).unwrap();
         }
         shell_dir.join("WPSHELL.EXE")
@@ -7072,7 +7090,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     // which outlives the program and WPSHELL /Q stops.
     let shell_dir = home.join("warpine/drive_c/WARPINE/SHELL");
     std::fs::create_dir_all(&shell_dir).unwrap();
-    for (from, to) in [("wpshell.exe", "WPSHELL.EXE"), ("wpscls.dll", "WPSCLS.DLL"), ("wpsmemo.dll", "WPSMEMO.DLL")] {
+    for (from, to) in shell_files {
         std::fs::copy(dir.path().join(from), shell_dir.join(to)).unwrap();
     }
     // The shell it starts, stopped whatever happens.
@@ -11943,12 +11961,19 @@ fn independent_programs_get_their_own_process_ids() {
 /// `C:\WARPINE\SHELL` of a home directory of its own there (with a
 /// `C:\Desktop`): the home and the shell's folder.
 fn install_the_shell(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    install_the_shell_at(dir, false)
+}
+
+/// [`install_the_shell`] with WPSHELL.EXE and WPSCLS.DLL built as WE
+/// modules when `we` (round eight W5).
+fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path::PathBuf) {
     let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.join("sdk").display()),
                 format!("BUILD={}", dir.display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                 format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
                 format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-    let out = Command::new("make").args(["-s", "-C", "apps/wpshell"]).args(&vars).output().expect("run make");
+    let target = if we { "we" } else { "all" };
+    let out = Command::new("make").args(["-s", "-C", "apps/wpshell", target]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let home = dir.join("home");
     std::fs::create_dir(&home).unwrap();
@@ -11956,8 +11981,9 @@ fn install_the_shell(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let drive_c = home.join("warpine/drive_c");
     let shell_dir = drive_c.join("WARPINE/SHELL");
     std::fs::create_dir_all(&shell_dir).unwrap();
-    std::fs::copy(dir.join("wpshell.exe"), shell_dir.join("WPSHELL.EXE")).unwrap();
-    std::fs::copy(dir.join("sdk/wpscls.dll"), shell_dir.join("WPSCLS.DLL")).unwrap();
+    let (exe, dll) = if we { ("we/wpshell.exe", "sdk/we/wpscls.dll") } else { ("wpshell.exe", "sdk/wpscls.dll") };
+    std::fs::copy(dir.join(exe), shell_dir.join("WPSHELL.EXE")).unwrap();
+    std::fs::copy(dir.join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     (home, shell_dir)
 }
@@ -12274,10 +12300,22 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
 /// running program, and the clock.
 #[test]
 fn gui_the_shells_task_bar_lists_the_programs() {
+    shells_task_bar(false);
+}
+
+/// The same with the Shell built as a WE program (round eight W5): its
+/// desktop's icon view, Task Bar, Window List window and LaunchPad at
+/// 64 bits.
+#[test]
+fn gui_the_we_shells_task_bar_lists_the_programs() {
+    shells_task_bar(true);
+}
+
+fn shells_task_bar(we: bool) {
     const PM: &str = "samples/pm_font_test/pm_font_test.exe";
     if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let (home, shell_dir) = install_the_shell(dir.path());
+    let (home, shell_dir) = install_the_shell_at(dir.path(), we);
     let drive_c = home.join("warpine/drive_c");
     // Enough files for the icons' first row to run past the program's
     // frame, so the picture shows the desktop's view.

@@ -7,9 +7,10 @@ APPS = textedit ping hostname host find sort more wpshell
 all:
 	@for a in $(APPS); do $(MAKE) -C $$a || exit 1; done
 
-# Each application (but the Workplace Shell) as a WE program too
-# (64-bit, ADR-0148 addendum): `make we` builds <name>_we.exe beside it.
-WE_APPS = textedit ping hostname host find sort more
+# Each application as a WE program too (64-bit, ADR-0148 addendum):
+# `make we` builds <name>_we.exe beside it, the Workplace Shell
+# we/wpshell.exe with the WE WPSCLS.DLL (round eight W5).
+WE_APPS = textedit ping hostname host find sort more wpshell
 
 we:
 	@for a in $(WE_APPS); do $(MAKE) -C $$a we || exit 1; done

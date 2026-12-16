@@ -170,7 +170,7 @@ int session_record( const char *program, const char *params, const char *pos )
      * MAX_PER_PROGRAM of them, so none can take every slot (code review
      * 2026-12-16). */
     for( i = 0; i < MAX_ENTRIES; i++ ) {
-        snprintf( key, sizeof( key ), "S%lu", i );
+        snprintf( key, sizeof( key ), "S%lu", (unsigned long)i );
         len = MAX_RECORD;
         if( PrfQueryProfileData( HINI_USERPROFILE, SESSION_APP, key, old, &len ) ) {
             if( decode( old, len, &o ) && stricmp( o.program, e.program ) == 0 ) {
@@ -182,7 +182,7 @@ int session_record( const char *program, const char *params, const char *pos )
         }
     }
     if( slot == MAX_ENTRIES || same >= MAX_PER_PROGRAM ) return( 0 );
-    snprintf( key, sizeof( key ), "S%lu", slot );
+    snprintf( key, sizeof( key ), "S%lu", (unsigned long)slot );
     return( PrfWriteProfileData( HINI_USERPROFILE, SESSION_APP, key, rec, (ULONG)n ) != FALSE );
 }
 
@@ -235,7 +235,7 @@ const char *session_restore( HWND owner )
     PrfWriteProfileData( HINI_USERPROFILE, SESSION_APP, SESSION_MARK, NULL, 0 );
     /* The programs' own records, P<n>, then the packages' by the Shell, S<n>. */
     for( i = 0; i < 2 * MAX_ENTRIES; i++ ) {
-        snprintf( key, sizeof( key ), "%c%lu", i < MAX_ENTRIES ? 'P' : 'S', i % MAX_ENTRIES );
+        snprintf( key, sizeof( key ), "%c%lu", i < MAX_ENTRIES ? 'P' : 'S', (unsigned long)( i % MAX_ENTRIES ) );
         len = MAX_RECORD;
         if( PrfQueryProfileData( HINI_USERPROFILE, SESSION_APP, key, rec, &len ) ) {
             if( decode( rec, len, &entries[n] ) ) n++;
@@ -245,15 +245,15 @@ const char *session_restore( HWND owner )
     if( !n ) return( "no session to restore" );
     PrfQueryProfileString( HINI_USERPROFILE, SESSION_APP, SESSION_SETTING, "ask", how, sizeof( how ) );
     if( stricmp( how, "never" ) == 0 ) {
-        snprintf( status, sizeof( status ), "%lu programs of the last session not restored (Restore=never)", n );
+        snprintf( status, sizeof( status ), "%lu programs of the last session not restored (Restore=never)", (unsigned long)n );
         return( status );
     }
     if( stricmp( how, "always" ) != 0 ) {
-        snprintf( status, sizeof( status ), "Start the %lu program%s open when the last session was shut down again?", n,
+        snprintf( status, sizeof( status ), "Start the %lu program%s open when the last session was shut down again?", (unsigned long)n,
                   n == 1 ? "" : "s" );
         if( WinMessageBox( HWND_DESKTOP, owner, status, "Restore the session", 0, MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE )
             != MBID_YES ) {
-            snprintf( status, sizeof( status ), "%lu programs of the last session not restored", n );
+            snprintf( status, sizeof( status ), "%lu programs of the last session not restored", (unsigned long)n );
             return( status );
         }
     }
@@ -261,6 +261,6 @@ const char *session_restore( HWND owner )
         if( start_entry( &entries[i] ) ) started++;
         else printf( "wpshell: %s not restored\n", entries[i].program );
     }
-    snprintf( status, sizeof( status ), "%lu of %lu programs of the last session restored", started, n );
+    snprintf( status, sizeof( status ), "%lu of %lu programs of the last session restored", (unsigned long)started, (unsigned long)n );
     return( status );
 }

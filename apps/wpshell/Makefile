@@ -42,6 +42,41 @@ $(BUILD)/wpshell.res: wpshell.rc taskbar.h brand.bmp brand_mask.bmp
 $(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
 
+# The same program as a WE program (round eight W5, ADR-0148 addendum):
+# `make we` builds $(BUILD)/we/wpshell.exe, linked with the SDK's
+# Workplace classes as a WE DLL ($(OS2_WE_WPS_DLL), `make -C ../../sdk we`).
+WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(GEN)
+WE_OBJS   = $(BUILD)/we/wpshell.o $(BUILD)/we/taskbar.o $(BUILD)/we/session.o
+
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL)),$(wildcard $(OS2_RC))),)
+we:
+	@echo "wpshell: WE build skipped, lx-link, somidl or os2rc not built"
+else
+we: $(BUILD)/we/wpshell.exe
+endif
+
+$(BUILD)/we/wpshell.o: wpshell.c session.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+$(BUILD)/we/taskbar.o: taskbar.c taskbar.h $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+$(BUILD)/we/session.o: session.c session.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	mkdir -p $(BUILD)/we
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+
+$(BUILD)/we/wpshell.exe: $(WE_OBJS) $(BUILD)/wpshell.res $(OS2_WE_CRT0) $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(WE_OBJS) $(BUILD)/wpshell.res $(OS2_WE_WPS_DLL) $(OS2_WE_LIBC) -o $@
+
+# `make install-we`: the WE program and the WE WPSCLS.DLL in the 32-bit
+# ones' places.
+install-we: $(BUILD)/we/wpshell.exe
+	mkdir -p "$(INSTALL_DIR)"
+	cp $(BUILD)/we/wpshell.exe "$(INSTALL_DIR)/WPSHELL.EXE"
+	cp $(OS2_WE_WPS_DLL) "$(INSTALL_DIR)/WPSCLS.DLL"
+	mkdir -p "$(SERVICES_DIR)"
+	cp WPSHELL.SVC "$(SERVICES_DIR)/WPSHELL.SVC"
+
 # `make install` (ADR-0162): C:\WARPINE\SHELL on Warpine's drive C, with
 # WPSCLS.DLL beside it, and WPSHELL.SVC in C:\WARPINE\SERVICES, which
 # starts it with the session showing the desktop (ADR-0190).
@@ -58,6 +93,6 @@ install: $(BUILD)/wpshell.exe
 	cp WPSHELL.SVC "$(SERVICES_DIR)/WPSHELL.SVC"
 
 clean:
-	rm -rf *.o *.res *.exe gen
+	rm -rf *.o *.res *.exe gen we
 
-.PHONY: all clean install
+.PHONY: all clean install we install-we

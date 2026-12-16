@@ -232,7 +232,7 @@ static void report( const REQUEST *r, ULONG answer )
     HOBJECT   h = r->op == OP_CREATE || ( r->op >= OP_MOVE && r->op <= OP_SHADOW ) ? answer : r->a;
     WPObject *obj = r->op != OP_DESTROY && h ? object( h ) : 0;
     printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_SAVE ? r->op : 0],
-            r->op == OP_CREATE ? " " : "", r->op == OP_CREATE ? r->s[0] : "", answer, obj ? " '" : "", obj ? _wpQueryTitle( obj ) : "", obj ? "'" : "" );
+            r->op == OP_CREATE ? " " : "", r->op == OP_CREATE ? r->s[0] : "", (unsigned long)answer, obj ? " '" : "", obj ? _wpQueryTitle( obj ) : "", obj ? "'" : "" );
     if( obj ) _wpUnlockObject( obj );
     fflush( stdout );
 }
@@ -581,7 +581,7 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
         /* One of its own, the first free. */
         ULONG k;
         for( k = 1; k <= PKG_OBJECTS * 2; k++ ) {
-            snprintf( id, ID_MAX, PKG_ID_PREFIX "%s_OBJECT%lu>", pkg, k );
+            snprintf( id, ID_MAX, PKG_ID_PREFIX "%s_OBJECT%lu>", pkg, (unsigned long)k );
             if( !WinQueryObject( id ) ) break;
         }
     }
@@ -623,7 +623,7 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
         h = WinCreateObject( className, title, setup, location, flags );
         if( h && ( obj = object( h ) ) ) _wpUnlockObject( obj );
         if( at ) snprintf( id, sizeof( id ), "%.*s", (int)strcspn( at + 9, ";" ), at + 9 );
-        printf( "wpshell: bus create %s -> %lu\n", className, h );
+        printf( "wpshell: bus create %s -> %lu\n", className, (unsigned long)h );
         fflush( stdout );
         return( answer_string( h ? id : "" ) );
     }
@@ -644,7 +644,7 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
         PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, id, (PSZ)pkg );
         if( ( obj = object( h ) ) ) _wpUnlockObject( obj );
     }
-    printf( "wpshell: bus create %s %s for %s -> %lu [%s]\n", className, id, pkg, h, made_setup );
+    printf( "wpshell: bus create %s %s for %s -> %lu [%s]\n", className, id, pkg, (unsigned long)h, made_setup );
     fflush( stdout );
     return( answer_string( h ? id : "" ) );
 }
@@ -669,7 +669,7 @@ SOM_Scope boolean SOMLINK wrpshl_SetObjectData( org_warpine_Shell *somSelf, Envi
     }
     ok = h && WinSetObjectData( h, setup );
     if( ok && ( obj = object( h ) ) ) _wpUnlockObject( obj );
-    printf( "wpshell: bus set %s -> %lu\n", id, ok );
+    printf( "wpshell: bus set %s -> %lu\n", id, (unsigned long)ok );
     fflush( stdout );
     return( ok );
 }
@@ -694,7 +694,7 @@ SOM_Scope boolean SOMLINK wrpshl_DestroyObject( org_warpine_Shell *somSelf, Envi
         }
     }
     if( ok ) PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, id, NULL );
-    printf( "wpshell: bus destroy %s -> %lu\n", id, ok );
+    printf( "wpshell: bus destroy %s -> %lu\n", id, (unsigned long)ok );
     fflush( stdout );
     return( ok );
 }
@@ -815,7 +815,7 @@ SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environ
     } else {
         ok = open_default( h );
     }
-    printf( "wpshell: bus open object %s -> %lu\n", id, ok );
+    printf( "wpshell: bus open object %s -> %lu\n", id, (unsigned long)ok );
     fflush( stdout );
     return( ok != 0 );
 }
@@ -832,7 +832,7 @@ SOM_Scope boolean SOMLINK wrpshl_OpenFile( org_warpine_Shell *somSelf, Environme
         if( r < 0 ) return( FALSE );
         ok = (ULONG)r;
     } else if( full[0] ) ok = open_default( WinQueryObject( full ) );
-    printf( "wpshell: bus open file %s -> %lu\n", full[0] ? full : path, ok );
+    printf( "wpshell: bus open file %s -> %lu\n", full[0] ? full : path, (unsigned long)ok );
     fflush( stdout );
     return( ok != 0 );
 }
@@ -877,7 +877,7 @@ SOM_Scope boolean SOMLINK wrpshl_OpenFileWith( org_warpine_Shell *somSelf, Envir
     if( !why && !( prog = opener( pkg, full, program ) ) ) why = "not a program that may open this file";
     if( why ) { refuse_file( ev, pkg, full, why ); return( FALSE ); }
     ok = wrp_wps_start_with_file( prog, full ) != NULLHANDLE;
-    printf( "wpshell: bus open file %s with %s -> %lu\n", full, program, ok );
+    printf( "wpshell: bus open file %s with %s -> %lu\n", full, program, (unsigned long)ok );
     fflush( stdout );
     return( ok != 0 );
 }
@@ -915,7 +915,7 @@ static void chooser_open( HWND hwnd, CHOOSER *c )
     prog = object( WinQueryObject( c->ids[i] ) );
     if( prog && ( !c->pkg[0] || program_for_packages( prog ) ) ) ok = wrp_wps_start_with_file( prog, c->full ) != NULLHANDLE;
     if( prog ) _wpUnlockObject( prog );
-    printf( "wpshell: chooser opened %s with %s for %s -> %lu\n", c->full, c->ids[i], c->pkg[0] ? c->pkg : "a program", ok );
+    printf( "wpshell: chooser opened %s with %s for %s -> %lu\n", c->full, c->ids[i], c->pkg[0] ? c->pkg : "a program", (unsigned long)ok );
     fflush( stdout );
     WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
 }
@@ -1016,7 +1016,7 @@ SOM_Scope boolean SOMLINK wrpshl_ChooseOpener( org_warpine_Shell *somSelf, Envir
             snprintf( c->ids[c->n++], CHOOSER_ID, "%s", id );
         }
     }
-    printf( "wpshell: bus chooser for %s for %s: %lu programs", full, pkg ? pkg : "a program", c->n );
+    printf( "wpshell: bus chooser for %s for %s: %lu programs", full, pkg ? pkg : "a program", (unsigned long)c->n );
     for( i = 0; i < c->n; i++ ) printf( "%s%s", i ? " " : ": ", c->ids[i] );
     printf( "\n" );
     fflush( stdout );
@@ -1218,7 +1218,7 @@ static void APIENTRY host_notes( ULONG unused )
                 DosReleaseMutexSem( note_lock );
             }
             printf( "wpshell: notification '%s'%s %s (%lu)\n", note.summary, note.wap[0] ? " with its icon" : "",
-                    rc == NO_ERROR ? "on the host" : rc == ERROR_NOT_SUPPORTED ? "on Warpine's desktop" : "not shown", rc );
+                    rc == NO_ERROR ? "on the host" : rc == ERROR_NOT_SUPPORTED ? "on Warpine's desktop" : "not shown", (unsigned long)rc );
             fflush( stdout );
         }
     }
@@ -1334,7 +1334,7 @@ SOM_Scope unsigned long SOMLINK wrpnot_NotifyEx( org_warpine_Notifications *somS
         const char *a = actions._buffer[i];
         size_t      n = a ? strlen( a ) : NOTE_ACTION;
         if( n >= NOTE_ACTION || n == 0 || ( i % 2 == 0 && !action_key( a ) ) ) {
-            printf( "wpshell: bus notifyex refused: action %lu\n", i );
+            printf( "wpshell: bus notifyex refused: action %lu\n", (unsigned long)i );
             fflush( stdout );
             return( 0 );
         }
@@ -1347,7 +1347,7 @@ SOM_Scope unsigned long SOMLINK wrpnot_NotifyEx( org_warpine_Notifications *somS
     id = next_id;
     DosReleaseMutexSem( note_lock );
     if( !queue_note( title, text, list, id, keys ) ) return( 0 );
-    printf( "wpshell: bus notifyex %lu with %lu actions for %s\n", id, actions._length / 2, bus_msg ? bus_msg->szSender : "?" );
+    printf( "wpshell: bus notifyex %lu with %lu actions for %s\n", (unsigned long)id, (unsigned long)( actions._length / 2 ), bus_msg ? bus_msg->szSender : "?" );
     fflush( stdout );
     return( id );
 }
@@ -1383,10 +1383,10 @@ static void note_event( ULONG id, USHORT kind, USHORT value )
     if( !caller[0] ) return;
     if( kind == WRPNOTE_ACTION ) {
         rc = org_warpine_Notifications_BusEmitTo_ActionInvoked( bus, caller, NOTE_OBJECT, id, key );
-        printf( "wpshell: notification %lu action %s to %s (%lu)\n", id, key, caller, rc );
+        printf( "wpshell: notification %lu action %s to %s (%lu)\n", (unsigned long)id, key, caller, (unsigned long)rc );
     } else if( kind == WRPNOTE_CLOSED ) {
         rc = org_warpine_Notifications_BusEmitTo_Closed( bus, caller, NOTE_OBJECT, id, value );
-        printf( "wpshell: notification %lu closed (%u) to %s (%lu)\n", id, value, caller, rc );
+        printf( "wpshell: notification %lu closed (%u) to %s (%lu)\n", (unsigned long)id, value, caller, (unsigned long)rc );
     }
     fflush( stdout );
 }
@@ -1816,8 +1816,8 @@ int main( int argc, char **argv )
         /* The programs open at the last Shut down (ADR-0199). */
         restored = session_restore( HWND_DESKTOP );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s\n", WPS_PIPE, made,
-            apps, packages, removed, on_bus, shown, restored );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s\n", WPS_PIPE, (unsigned long)made,
+            (unsigned long)apps, (unsigned long)packages, (unsigned long)removed, on_bus, shown, restored );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

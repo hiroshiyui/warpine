@@ -314,7 +314,7 @@ static ULONG    wl_n;
 static void wl_fill( HWND dlg )
 {
     HWND    lb = WinWindowFromID( dlg, IDD_WL_LIST );
-    LONG    s = (LONG)WinSendMsg( lb, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
+    LONG    s = LONGFROMMR( WinSendMsg( lb, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
     HSWITCH was = ( s >= 0 && (ULONG)s < wl_n ) ? wl_listed[s] : NULLHANDLE;
     ULONG   i, pick = 0;
     read_entries();
@@ -402,7 +402,7 @@ static void cascade( void )
  * (DID_CANCEL) too. */
 static void wl_command( HWND dlg, ULONG id )
 {
-    LONG s = (LONG)WinSendDlgItemMsg( dlg, IDD_WL_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
+    LONG s = LONGFROMMR( WinSendDlgItemMsg( dlg, IDD_WL_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
     /* The entry's frame still there: a frame gone before the list is
      * refilled is not acted on (code review 2026-12-16). */
     BOOL one = s >= 0 && (ULONG)s < wl_n && WinIsWindow( WinQueryAnchorBlock( dlg ), wl_frames[s] );
