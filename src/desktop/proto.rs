@@ -26,7 +26,7 @@
 /// calls that wait for the server, ADR-0108 addendum 2026-12-15; 29
 /// `TextKind`, what the focused control takes, for the host's input
 /// method, ADR-0197 addendum 2026-12-16).
-pub const PROTOCOL_VERSION: u32 = 29;
+pub const PROTOCOL_VERSION: u32 = 30;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -257,7 +257,9 @@ pub const MAX_NOTE_ACTION_TEXT: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WinCall {
     /// `WinPostMsg`: queue the message for the window.
-    Post { msg: u32, mp1: u32, mp2: u32 },
+    /// Message parameters of 64 bits (protocol 30, ADR-0188 addendum 10):
+    /// a WE program's whole, which a 32-bit receiver gets narrowed.
+    Post { msg: u32, mp1: u64, mp2: u64 },
     /// Describe the window ([`WindowInfo`]).
     Describe,
     /// Read a window word of `size` (2 or 4) bytes at `index`.
@@ -277,7 +279,7 @@ pub enum WinCall {
     Report { active: Activation, raised: Vec<u32>, lowered: Vec<u32> },
     /// `WinSendMsg`: the window's thread runs its window procedure; the
     /// answer is the procedure's result. Waits for as long as that takes.
-    Send { msg: u32, mp1: u32, mp2: u32 },
+    Send { msg: u32, mp1: u64, mp2: u64 },
     /// `WinSetWindowText`.
     SetText { text: String },
     /// The window's children, top first (at a [`slot_address`]: the
@@ -296,7 +298,7 @@ pub enum WinCall {
     ClipboardGet,
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` to the program's windows (at a
     /// [`slot_address`]); `fl` holds the `BMSG_*` flags.
-    Broadcast { msg: u32, mp1: u32, mp2: u32, fl: u32 },
+    Broadcast { msg: u32, mp1: u64, mp2: u64, fl: u32 },
     /// The slots of the connected programs (at [`SERVER_ADDRESS`]).
     Clients,
     /// The session's frames, top first (at [`SERVER_ADDRESS`]).
@@ -647,7 +649,7 @@ impl Writer {
     }
     fn call(&mut self, c: &WinCall) {
         match c {
-            WinCall::Post { msg, mp1, mp2 } => { self.u8(tag::CALL_POST); self.u32(*msg); self.u32(*mp1); self.u32(*mp2); }
+            WinCall::Post { msg, mp1, mp2 } => { self.u8(tag::CALL_POST); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); }
             WinCall::Describe => self.u8(tag::CALL_DESCRIBE),
             WinCall::Word { index, size } => { self.u8(tag::CALL_WORD); self.i32(*index); self.u8(*size); }
             WinCall::Query { code } => { self.u8(tag::CALL_QUERY); self.i32(*code); }
@@ -660,13 +662,13 @@ impl Writer {
             WinCall::Report { active, raised, lowered } => {
                 self.u8(tag::CALL_REPORT); self.activation(active); self.handles(raised); self.handles(lowered);
             }
-            WinCall::Send { msg, mp1, mp2 } => { self.u8(tag::CALL_SEND); self.u32(*msg); self.u32(*mp1); self.u32(*mp2); }
+            WinCall::Send { msg, mp1, mp2 } => { self.u8(tag::CALL_SEND); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); }
             WinCall::SetText { text } => { self.u8(tag::CALL_SETTEXT); self.text(text); }
             WinCall::Children => self.u8(tag::CALL_CHILDREN),
             WinCall::ClipboardSet { text } => { self.u8(tag::CALL_CLIPBOARD_SET); self.text(text); }
             WinCall::ClipboardGet => self.u8(tag::CALL_CLIPBOARD_GET),
             WinCall::Broadcast { msg, mp1, mp2, fl } => {
-                self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u32(*mp1); self.u32(*mp2); self.u32(*fl);
+                self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); self.u32(*fl);
             }
             WinCall::Clients => self.u8(tag::CALL_CLIENTS),
             WinCall::Stacking => self.u8(tag::CALL_STACKING),
@@ -826,7 +828,7 @@ impl<'a> Reader<'a> {
     }
     fn call(&mut self) -> Result<WinCall, DecodeError> {
         Ok(match self.u8()? {
-            tag::CALL_POST => WinCall::Post { msg: self.u32()?, mp1: self.u32()?, mp2: self.u32()? },
+            tag::CALL_POST => WinCall::Post { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()? },
             tag::CALL_DESCRIBE => WinCall::Describe,
             tag::CALL_WORD => {
                 let index = self.i32()?;
@@ -840,12 +842,12 @@ impl<'a> Reader<'a> {
             tag::CALL_SHOW => WinCall::Show { show: self.bool()? },
             tag::CALL_ACTIVATE => WinCall::Activate,
             tag::CALL_REPORT => WinCall::Report { active: self.activation()?, raised: self.handles()?, lowered: self.handles()? },
-            tag::CALL_SEND => WinCall::Send { msg: self.u32()?, mp1: self.u32()?, mp2: self.u32()? },
+            tag::CALL_SEND => WinCall::Send { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()? },
             tag::CALL_SETTEXT => WinCall::SetText { text: self.text()? },
             tag::CALL_CHILDREN => WinCall::Children,
             tag::CALL_CLIPBOARD_SET => WinCall::ClipboardSet { text: self.text()? },
             tag::CALL_CLIPBOARD_GET => WinCall::ClipboardGet,
-            tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u32()?, mp2: self.u32()?,
+            tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()?,
                                                         fl: self.u32()? },
             tag::CALL_CLIENTS => WinCall::Clients,
             tag::CALL_STACKING => WinCall::Stacking,
@@ -1341,6 +1343,8 @@ mod tests {
             ClientMsg::Call { id: 8, hwnd: 0x20_1000, call: WinCall::SetText { text: "Größe".into() } },
             ClientMsg::Call { id: 9, hwnd: 0x20_0000, call: WinCall::Children },
             ClientMsg::Call { id: 10, hwnd: 0x20_0000, call: WinCall::Broadcast { msg: 1, mp1: 2, mp2: 3, fl: 4 } },
+            ClientMsg::Call { id: 11, hwnd: 0x20_1000, call: WinCall::Send { msg: 0x1002, mp1: 0x1_2345_6789, mp2: u64::MAX } },
+            ClientMsg::Call { id: 12, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 0x7_0000_0000, mp2: 1 } },
             ClientMsg::Call { id: 11, hwnd: SERVER_ADDRESS, call: WinCall::Clients },
             ClientMsg::Call { id: 12, hwnd: SERVER_ADDRESS, call: WinCall::Stacking },
             ClientMsg::Call { id: 13, hwnd: 0x20_0000, call: WinCall::DdeTargets },

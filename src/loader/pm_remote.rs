@@ -83,6 +83,7 @@ use super::pm_minmax::{minmax_swp, WinRect, SWP_STRUCT_SIZE};
 use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DM_DROPHELP, DOR_NEVERDROP};
 use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
+use super::we_exec::mparam;
 use crate::gui::GUIMessage;
 use super::pm_win::bound_window_geometry;
 use super::{ApiResult, Loader};
@@ -137,7 +138,7 @@ const REMOTE_CALLS: [(u32, u64); 18] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentKind {
     /// Run the window procedure for a sent message.
-    Message { msg: u32, mp1: u32, mp2: u32 },
+    Message { msg: u32, mp1: u64, mp2: u64 },
     /// Ask the frame's client `WM_MINMAXFRAME`, then change the frame's
     /// state (`op`) to `target` unless it answers TRUE.
     MinMax { op: u32, target: WinRect },
@@ -168,7 +169,9 @@ pub struct SentMessage {
 
 impl SentMessage {
     /// Message `msg` sent to `hwnd` by call `id`.
-    pub fn message(id: Option<u64>, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> SentMessage {
+    /// Its parameters whole: a WE program's (protocol 30), which a 32-bit
+    /// window procedure gets the low halves of.
+    pub fn message(id: Option<u64>, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> SentMessage {
         SentMessage { id, hwnd, kind: SentKind::Message { msg, mp1, mp2 } }
     }
 }
@@ -365,7 +368,7 @@ impl Loader {
     fn remote_call(&self, tid: u32, ordinal: u32, hwnd: u32, arg: &dyn Fn(u64) -> u32) -> ApiResult {
         let done = |ok: bool| ApiResult::Normal(ok as u32);
         match ordinal {
-            ORD_SEND_MSG => match self.remote_wait(tid, ORD_SEND_MSG, hwnd, WinCall::Send { msg: arg(8), mp1: arg(12), mp2: arg(16) }) {
+            ORD_SEND_MSG => match self.remote_wait(tid, ORD_SEND_MSG, hwnd, WinCall::Send { msg: arg(8), mp1: mparam(2, arg(12)), mp2: mparam(3, arg(16)) }) {
                 Err(r) => r,
                 Ok(Some(WinReply::Value(v))) => ApiResult::Normal(v),
                 Ok(_) => self.pm_fail(tid, PMERR_INVALID_HWND),
@@ -376,7 +379,7 @@ impl Loader {
                 ApiResult::Normal(self.value_remote(tid, hwnd, WinCall::SetText { text }))
             }
             ORD_POST_MSG => {
-                let call = WinCall::Post { msg: arg(8), mp1: arg(12), mp2: arg(16) };
+                let call = WinCall::Post { msg: arg(8), mp1: mparam(2, arg(12)), mp2: mparam(3, arg(16)) };
                 ApiResult::Normal(self.value_remote(tid, hwnd, call))
             }
             // WinIsWindow sets no error.
@@ -573,12 +576,14 @@ impl Loader {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     wm.get_window(s.hwnd).map_or((0, 0), |w| (w.pfn_wp, w.hmq))
                 };
+                // Send hooks are a 32-bit program's only (a WE program's
+                // are refused, pm_hook.rs `we_hook_kind`): the low halves.
                 let mut steps = if hmq != 0 {
-                    self.send_hook_steps(tid, hmq, [s.hwnd, msg, mp1, mp2], true)
+                    self.send_hook_steps(tid, hmq, [s.hwnd, msg, mp1 as u32, mp2 as u32], true)
                 } else {
                     Vec::new()
                 };
-                steps.push(CallStep::send(proc_addr, s.hwnd, msg, mp1, mp2));
+                steps.push(CallStep::send_whole(proc_addr, s.hwnd, msg, mp1, mp2));
                 (steps, SentFinish::Reply)
             }
             SentKind::MinMax { op, target } => {
@@ -792,7 +797,7 @@ impl Loader {
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` from another program on this
     /// program's windows (module comment): posted, or queued for their
     /// threads without an answer.
-    fn broadcast_for_other(&self, msg: u32, mp1: u32, mp2: u32, fl: u32) -> WinReply {
+    fn broadcast_for_other(&self, msg: u32, mp1: u64, mp2: u64, fl: u32) -> WinReply {
         use super::pm_message::{BMSG_ALL, BMSG_DESCENDANTS, BMSG_FRAMEONLY, BMSG_POSTQUEUE, BMSG_SEND};
         if fl & !BMSG_ALL != 0 {
             return WinReply::Failed;
@@ -801,7 +806,7 @@ impl Loader {
         if fl & BMSG_POSTQUEUE != 0 {
             let queues: Vec<u32> = wm.msg_queues.keys().copied().collect();
             for q in queues {
-                wm.post_queue_msg(q, msg, mp1, mp2);
+                wm.post_wide_to_queue(q, 0, msg, mp1, mp2);
             }
             return WinReply::Value(1);
         }
@@ -812,8 +817,8 @@ impl Loader {
                 if q != 0 {
                     wm.queue_sent(q, SentMessage::message(None, h, msg, mp1, mp2));
                 }
-            } else {
-                wm.post_msg(h, msg, mp1, mp2);
+            } else if let Some(q) = wm.find_hmq_for_hwnd(h) {
+                wm.post_wide_to_queue(q, h, msg, mp1, mp2);
             }
         }
         WinReply::Value(1)
@@ -952,7 +957,7 @@ impl Loader {
 
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` (or `BMSG_POSTQUEUE`) to the other
     /// programs' windows (module comment).
-    pub(super) fn broadcast_to_others(&self, msg: u32, mp1: u32, mp2: u32, fl: u32) {
+    pub(super) fn broadcast_to_others(&self, msg: u32, mp1: u64, mp2: u64, fl: u32) {
         let Some(link) = self.shared.desktop_link.get() else { return };
         for slot in self.other_programs() {
             link.call(slot_address(slot), WinCall::Broadcast { msg, mp1, mp2, fl });
@@ -1093,7 +1098,7 @@ impl Loader {
                 } else {
                     hwnd
                 };
-                value(wm.post_msg(to, msg, mp1, mp2))
+                value(wm.find_hmq_for_hwnd(to).is_some_and(|q| wm.post_wide_to_queue(q, to, msg, mp1, mp2)))
             }
             WinCall::Describe => self.describe_window(hwnd).map_or(WinReply::Failed, |i| WinReply::Info(Box::new(i))),
             WinCall::Word { index, size } => {
@@ -1195,6 +1200,27 @@ mod tests {
 
     fn send(msg: u32) -> WinCall {
         WinCall::Send { msg, mp1: 1, mp2: 2 }
+    }
+
+    #[test]
+    fn another_programs_parameters_past_32_bits_arrive_whole() {
+        // Protocol 30 (ADR-0188 addendum 10): a WE program's procedure gets
+        // them whole; a 32-bit one reads the low halves.
+        const WIDE: u64 = 0x1_0000_0042;
+        let (loader, hmq, frame) = setup();
+        assert_eq!(loader.answer(1, frame, &WinCall::Post { msg: 0x1001, mp1: WIDE, mp2: 5 }), Some(WinReply::Value(1)));
+        let posted = {
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            let m = mq.lock_or_recover().messages.pop_front().unwrap();
+            (m.mp1, m.mp2, m.wide)
+        };
+        assert_eq!(posted, (0x42, 5, Some([WIDE, 5])), "posted: low halves and whole");
+        assert_eq!(loader.answer(2, frame, &WinCall::Send { msg: 0x1002, mp1: 7, mp2: WIDE }), None);
+        let sent = loader.shared.window_mgr.lock_or_recover().take_sent(hmq).unwrap();
+        assert_eq!(sent, SentMessage::message(Some(2), frame, 0x1002, 7, WIDE));
+        let c = chain(loader.run_sent(TID, sent, AfterSent::Rerun(1)));
+        let Some(CallStep::Guest { args, wide, .. }) = c.steps.back() else { panic!("a guest call") };
+        assert_eq!((args[3], *wide), (0x42, Some([7, WIDE])), "the procedure's call: whole for a WE program");
     }
 
     #[test]

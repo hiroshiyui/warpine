@@ -168,18 +168,14 @@ impl Loader {
     /// A WE program's parameters past 32 bits (ADR-0188 addendum 5) go
     /// whole to its own windows' procedures, posted or sent, a pointer
     /// above 4 GB lowered for a built-in window (any other wide value its
-    /// low half there); a broadcast that would
-    /// reach other programs (the desktop's children, `BMSG_POSTQUEUE`), or
-    /// a send hook, takes none (`PMERR_PARAMETER_OUT_OF_RANGE`).
+    /// low half there), and whole to other programs (protocol 30, ADR-0188
+    /// addendum 10; a 32-bit one's procedures get the low halves); a send
+    /// hook takes none (`PMERR_PARAMETER_OUT_OF_RANGE`).
     pub(crate) fn win_broadcast_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64, fl: u32) -> ApiResult {
         if fl & !BMSG_ALL != 0 {
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
         }
         let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
-        // An address of one process means nothing in another.
-        if wide && (fl & BMSG_POSTQUEUE != 0 || is_desktop(hwnd)) {
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-        }
         let (mp1_32, mp2_32) = (mp1 as u32, mp2 as u32);
         // What Warpine's own handling reads: a pointer above 4 GB lowered;
         // any other wide value its low half (a frame's descendants always
@@ -189,14 +185,16 @@ impl Loader {
         // The desktop's children and the queues of the session include
         // other programs' (pm_remote.rs).
         if fl & BMSG_POSTQUEUE != 0 || is_desktop(hwnd) {
-            self.broadcast_to_others(msg, mp1_32, mp2_32, fl);
+            // Whole (protocol 30, ADR-0188 addendum 10): a WE receiver's
+            // window procedures get them so, a 32-bit one's the low halves.
+            self.broadcast_to_others(msg, mp1, mp2, fl);
         }
         if fl & BMSG_POSTQUEUE != 0 {
             // Within each queue's bound (code review 2026-12-04).
             let wm = self.shared.window_mgr.lock_or_recover();
             let queues: Vec<u32> = wm.msg_queues.keys().copied().collect();
             for hmq in queues {
-                wm.post_to_queue(hmq, 0, msg, mp1_32, mp2_32);
+                wm.post_wide_to_queue(hmq, 0, msg, mp1, mp2);
             }
             return ApiResult::Normal(1);
         }
@@ -441,12 +439,15 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(wides, vec![Some([WIDE, 3])], "sent whole to the client's procedure");
-        for fl in [BMSG_POSTQUEUE, BMSG_POST] {
-            let hwnd = if fl == BMSG_POSTQUEUE { 0 } else { HWND_DESKTOP };
-            assert!(matches!(loader.win_broadcast_msg(TID, hwnd, WM_USER, WIDE, 0, fl), ApiResult::Normal(0)),
-                    "to other programs: refused");
-            assert_eq!(loader.shared.pm_errors.take(TID) & 0xFFFF, PMERR_PARAMETER_OUT_OF_RANGE);
-        }
+        // Past the program (protocol 30, ADR-0188 addendum 10): whole too,
+        // its own queue's message too.
+        assert!(matches!(loader.win_broadcast_msg(TID, 0, WM_USER, WIDE, 0, BMSG_POSTQUEUE), ApiResult::Normal(1)));
+        let queued: Vec<_> = {
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            let mut q = mq.lock_or_recover();
+            q.messages.drain(..).map(|m| (m.hwnd, m.wide)).collect()
+        };
+        assert_eq!(queued, vec![(0, Some([WIDE, 0]))], "to the queue, whole");
     }
 
     #[test]

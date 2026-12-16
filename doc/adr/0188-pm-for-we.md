@@ -143,3 +143,11 @@ The container read and wrote its structures at their 32-bit layouts, so a WE pro
 A hook kind is open to WE programs when its arguments are values, or point to data laid out alike at both widths (a `RECTL`, a string, a `ULONG`): the help, find-word, code page changed and destroy-window hooks, and the kinds Warpine stores without calling. The input, message-filter, send-message and journal kinds (`HK_INPUT`, `HK_MSGFILTER`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_SENDMSG`, `HK_JOURNALRECORD`, `HK_JOURNALPLAYBACK`) are given a `QMSG` or `SMHSTRUCT` in 32-bit words, so `WinSetHook` refuses them for a WE program with `PMERR_INVALID_PARAMETERS` (unverified) until those structures are given at 64 bits (doc/TODOs.md).
 
 Tests: `we_pm_test` (27 checks) sets a code page changed hook (called by `WinSetCp` with the old and new code pages) and a destroy-window hook (called with the window), and is refused an input hook.
+
+## Addendum 10 (2026-12-16): message parameters between programs (round eight W4)
+
+The desktop protocol's `Post`, `Send` and `Broadcast` calls carry `mp1` and `mp2` in 64 bits (protocol 30). A WE program's call takes them whole from its call boundary (`we_exec::mparam`). The receiving program queues them whole (`post_wide_to_queue`, `OS2Message::wide`) or runs a sent one through `CallStep::send_whole`. A WE receiver's window procedure gets them as they were sent, and a 32-bit one gets the low halves, as before. `WinBroadcastMsg` no longer refuses wide values for the desktop or `BMSG_POSTQUEUE`: an address of one process means nothing in another at any width, and a value past 32 bits may be an integer.
+
+Left open: a remote send's result (`WinReply::Value`) stays 32 bits, and the send hooks, which WE programs cannot set (addendum 9), get the low halves.
+
+Tests: `pm_remote.rs`'s `another_programs_parameters_past_32_bits_arrive_whole`, the protocol's round trip, `pm_message.rs`'s broadcast test; `we_xproc_test` (GCC and clang, 6 checks): two WE programs, the parent's send, post and broadcast reaching the child's procedure whole.

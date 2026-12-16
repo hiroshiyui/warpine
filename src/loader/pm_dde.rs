@@ -157,7 +157,7 @@ impl super::Loader {
             };
             for h in hwnds {
                 if let Ok(init) = self.shared_ddeinit(app, topic, context, pid) {
-                    calls.push((h, WinCall::Send { msg: WM_DDE_INITIATE, mp1: client, mp2: init }));
+                    calls.push((h, WinCall::Send { msg: WM_DDE_INITIATE, mp1: client.into(), mp2: init.into() }));
                 }
             }
         }
@@ -336,7 +336,7 @@ impl super::Loader {
                 self.shared_ddeinit(&app, &topic, context.as_ref(), pid)
             })();
             match r {
-                Ok(init) => vec![(client, WinCall::Send { msg: WM_DDE_INITIATEACK, mp1: server, mp2: init })],
+                Ok(init) => vec![(client, WinCall::Send { msg: WM_DDE_INITIATEACK, mp1: server.into(), mp2: init.into() })],
                 Err(code) => return self.pm_fail(tid, code),
             }
         };
@@ -360,7 +360,7 @@ impl super::Loader {
         if pddes != 0 && self.arena_give(pddes, info.pid, PAG_READ | PAG_WRITE) != Some(NO_ERROR) {
             return self.pm_fail(tid, PMERR_INVALID_PARM);
         }
-        let posted = matches!(self.shared.desktop_link.get().and_then(|l| l.call(to, WinCall::Post { msg, mp1: from, mp2: pddes })),
+        let posted = matches!(self.shared.desktop_link.get().and_then(|l| l.call(to, WinCall::Post { msg, mp1: from.into(), mp2: pddes.into() })),
                               Some(WinReply::Value(1)));
         if !posted {
             // The receiver never learns of the block: its hold goes again
