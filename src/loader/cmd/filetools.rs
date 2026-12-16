@@ -360,12 +360,16 @@ impl CmdShell {
             // A read-only, hidden or system target is overwritten only
             // with /O, which clears those attributes first.
             let existing = self.shared.drive_mgr.lock_or_recover().query_path_info(&dest, 1).ok();
+            // The protected target's status, put back if the copy fails
+            // (code review of round eight group C).
+            let mut unprotected = None;
             if let Some(mut st) = existing.filter(|st| st.attributes.0 & PROTECTED != 0) {
                 if !o.overlay {
                     tally.failed += 1;
                     self.error(&format!("Cannot overwrite {dest}: it is read-only, hidden or system (/O overwrites it)."));
                     continue;
                 }
+                unprotected = Some(st.clone());
                 st.attributes.0 &= !PROTECTED;
                 let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&dest, 1, &st);
             }
@@ -388,7 +392,13 @@ impl CmdShell {
                         let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&path, 1, &st);
                     }
                 }
-                Err(e) => { tally.failed += 1; self.error(&format!("Cannot copy {path}: {e:?}")); }
+                Err(e) => {
+                    tally.failed += 1;
+                    if let Some(st) = &unprotected {
+                        let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&dest, 1, st);
+                    }
+                    self.error(&format!("Cannot copy {path}: {e:?}"));
+                }
             }
         }
         if !o.subdirs || depth >= MAX_DEPTH { return; }
