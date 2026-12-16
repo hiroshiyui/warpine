@@ -615,6 +615,7 @@ fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
         ps.color_table = old.color_table;
         ps.rgb_mode = old.rgb_mode;
         ps.log_fonts = old.log_fonts;
+        ps.bitmap_ids = old.bitmap_ids;
     }
     ps.refresh_colors();
     wm.refresh_clip(hps);

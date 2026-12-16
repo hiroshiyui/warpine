@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **No package runs without namespaces unless asked** (ADR-0169 addendum, round seven K1): where the host refuses user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, a container), a package started from the host is refused, saying which setting is at fault, where it ran without them with one line in its log; `WARPINE_NAMESPACES=off` runs it so anyway. A package started by a confined Warpine program (CMD.EXE, `DosExecPgm`, `WinStartApp`) still runs without them, as it cannot make them.
 
 ### Added
+- Bitmap pattern sets: `GpiSetBitmapId`, `GpiQueryBitmapHandle`, `GpiSetPatternSet` and `GpiQueryPatternSet` (PMGPI 508, 427, 543, 475); a tagged bitmap's 8 × 8 corner fills areas and patterned blits (`pm_shapes_test` 40 checks).
 - The Workplace Shell's Window List window: Ctrl+Esc (or a system menu's Window list) opens it centred, listing the session's programs to show, hide or close, with Tile and Cascade for them all (ADR-0192 addendum).
 - The help viewer's Search finds the panels whose text holds the search text too, after the headings and index entries (ADR-0146 addendum).
 - `WinQueryClipbrdData(CF_TEXT)` gives a handle for another program's or the host's clipboard text: a block of the reading program holding it in its code page (ADR-0108 addendum, `pm_xclip_test` 9 checks). It answered 0 before.

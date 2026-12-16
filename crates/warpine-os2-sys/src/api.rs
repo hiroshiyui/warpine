@@ -5513,6 +5513,22 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiSetPatternSet(hps: HPS, lSet: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryPatternSet(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetBitmapId(hps: HPS, hbm: HBITMAP, lLcid: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryBitmapHandle(hps: HPS, lLcid: LONG) -> HBITMAP;
+}
+
+unsafe extern "C" {
     pub fn GpiQueryPattern(hps: HPS) -> LONG;
 }
 

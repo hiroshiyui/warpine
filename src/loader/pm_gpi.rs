@@ -93,6 +93,18 @@ impl PsTarget {
 
 /// Pels of a cosmetic line width (FIXED; `LINEWIDTH_DEFAULT` is normal):
 /// rounded to whole pels, at least one, at most `MAX_STROKE_WIDTH`.
+/// The pattern of a bitmap pattern set (`GpiSetPatternSet`, round eight
+/// P7): its lower-left 8 × 8 pels, row 0 the bottom one, a pel set (drawn
+/// in the foreground colour) where it is not black, as a 1-bit bitmap's
+/// 1s are with its default colour table; past a smaller bitmap's edge the
+/// bits are clear (Warpine's choice, unverified: the reference describes
+/// 8 × 8 bitmaps).
+pub(super) fn bitmap_pattern_rows(surface: &crate::gui::surface::Surface) -> [u8; 8] {
+    std::array::from_fn(|y| (0..8).fold(0u8, |row, x| {
+        if surface.pel(x, y as i32).is_some_and(|p| p != 0) { row | 0x80 >> x } else { row }
+    }))
+}
+
 fn cosmetic_pels(width: u32) -> u32 {
     if width == LINEWIDTH_DEFAULT { return 1; }
     (pm_shapes::fixed(width).round().max(1.0) as u32).min(MAX_STROKE_WIDTH)
@@ -600,7 +612,9 @@ impl super::Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if let Some(ps) = wm.ps_map.get_mut(&hps) {
                     ps.log_fonts.remove(&lcid);
+                    ps.bitmap_ids.remove(&lcid);
                     if ps.char_set == lcid { ps.char_set = 0; }
+                    if ps.pattern_set == lcid { ps.pattern_set = 0; }
                 }
                 ApiResult::Normal(1)
             }
@@ -669,6 +683,56 @@ impl super::Loader {
                 let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
                 ps.pattern = symbol;
                 ApiResult::Normal(GPI_OK)
+            }
+            508 => {
+                // GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lcid) → BOOL
+                // Tags a bitmap with a local identifier, for a pattern set
+                // (round eight P7).
+                let (hps, hbm, lcid) = (read_stack(4), read_stack(8), read_stack(12));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let known = wm.bitmaps.contains_key(&hbm);
+                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let error = if !known { Some(PMERR_INV_HBITMAP) }
+                    else if !(LCID_FIRST..=LCID_LAST).contains(&lcid) { Some(PMERR_INV_SETID) }
+                    else if ps.log_fonts.contains_key(&lcid) || ps.bitmap_ids.contains_key(&lcid) { Some(PMERR_SETID_IN_USE) }
+                    else { None };
+                if let Some(code) = error {
+                    drop(wm);
+                    self.pm_error(vcpu_id, code);
+                    return ApiResult::Normal(GPI_ERROR);
+                }
+                ps.bitmap_ids.insert(lcid, hbm);
+                ApiResult::Normal(GPI_OK)
+            }
+            427 => {
+                // GpiQueryBitmapHandle(HPS hps, LONG lcid) → HBITMAP
+                let (hps, lcid) = (read_stack(4), read_stack(8));
+                let h = self.shared.window_mgr.lock_or_recover()
+                    .ps_map.get(&hps).and_then(|ps| ps.bitmap_ids.get(&lcid).copied()).unwrap_or(0);
+                ApiResult::Normal(h)
+            }
+            543 => {
+                // GpiSetPatternSet(HPS hps, LONG lcid) → BOOL
+                // LCID_DEFAULT (the PATSYM_* symbols) or a tagged bitmap,
+                // whose lower-left 8 × 8 pels become the pattern; a font's
+                // local identifier is refused (not drawn yet).
+                let (hps, lcid) = (read_stack(4), read_stack(8));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
+                if lcid != 0 && !ps.bitmap_ids.contains_key(&lcid) {
+                    drop(wm);
+                    self.pm_error(vcpu_id, PMERR_INV_PATTERN_SET_ATTR);
+                    return ApiResult::Normal(GPI_ERROR);
+                }
+                ps.pattern_set = lcid;
+                ApiResult::Normal(GPI_OK)
+            }
+            475 => {
+                // GpiQueryPatternSet(HPS hps) → LONG
+                let hps = read_stack(4);
+                let p = self.shared.window_mgr.lock_or_recover()
+                    .ps_map.get(&hps).map_or(GPI_ALTERROR as u32, |ps| ps.pattern_set);
+                ApiResult::Normal(p)
             }
             473 => {
                 // GpiQueryPattern(HPS hps) → LONG
@@ -1067,7 +1131,9 @@ impl super::Loader {
             line_type: ps.line_type,
             line_width: cosmetic_pels(ps.line_width),
             pattern: Pattern {
-                rows: pm_shapes::pattern_rows(ps.pattern).unwrap_or(Pattern::SOLID_ROWS),
+                rows: ps.bitmap_ids.get(&ps.pattern_set).and_then(|h| wm.bitmaps.get(h))
+                    .map(|b| bitmap_pattern_rows(&b.surface.lock_or_recover()))
+                    .or_else(|| pm_shapes::pattern_rows(ps.pattern)).unwrap_or(Pattern::SOLID_ROWS),
                 fg: ps.color,
                 bg: ps.back_color,
                 // The reference point is in world coordinates.
@@ -1755,6 +1821,47 @@ mod tests {
         assert_eq!(call_gpi(&loader, 355, &[hps, 0, 2, apt, ROP_PATCOPY, 0]), GPI_OK);
         assert_eq!(rgb(&surface, 41, 0), Some(RED), "solid pattern");
         assert_eq!(call_gpi(&loader, 541, &[0xBAD, PATSYM_SOLID]), GPI_ERROR);
+    }
+
+    /// Round eight P7: GpiSetBitmapId tags a bitmap with a local
+    /// identifier, GpiQueryBitmapHandle gives it back, GpiSetPatternSet
+    /// takes it, and fills draw its lower-left 8 × 8 pels: black ones
+    /// clear, the rest in the foreground colour. GpiDeleteSetId drops it
+    /// and the default set returns.
+    #[test]
+    fn a_bitmap_pattern_set_fills_with_its_pels() {
+        use super::super::mutex_ext::MutexExt;
+        use crate::gui::surface::{DrawOp, Mix, Surface};
+        let loader = Loader::new_mock();
+        let (hps, surface) = shapes_ps(&loader);
+        // A white bitmap with a black lower-left 4 × 8 half.
+        let mut bm = Surface::new(8, 8);
+        bm.draw(DrawOp::Box { x1: 0, y1: 0, x2: 7, y2: 7, color: 0x00FF_FFFF, fill: true, mix: Mix::Overpaint });
+        bm.draw(DrawOp::Box { x1: 0, y1: 0, x2: 3, y2: 7, color: 0, fill: true, mix: Mix::Overpaint });
+        let hbm = loader.shared.window_mgr.lock_or_recover().create_bitmap(bm, 1, 1);
+        assert_eq!(call_gpi(&loader, 543, &[hps, 5]), GPI_ERROR, "no bitmap holds 5 yet");
+        assert_eq!(call_gpi(&loader, 508, &[hps, hbm, 255]), GPI_ERROR, "LCIDs end at 254");
+        assert_eq!(call_gpi(&loader, 508, &[hps, 0xBAD, 5]), GPI_ERROR, "no such bitmap");
+        assert_eq!(call_gpi(&loader, 508, &[hps, hbm, 5]), GPI_OK);
+        assert_eq!(call_gpi(&loader, 508, &[hps, hbm, 5]), GPI_ERROR, "5 is in use");
+        assert_eq!(call_gpi(&loader, 427, &[hps, 5]), hbm);
+        assert_eq!(call_gpi(&loader, 475, &[hps]), 0, "LCID_DEFAULT");
+        assert_eq!(call_gpi(&loader, 543, &[hps, 5]), GPI_OK);
+        assert_eq!(call_gpi(&loader, 475, &[hps]), 5);
+        let blank = rgb(&surface, 2, 2);
+        move_to(&loader, hps, (0, 0));
+        write_point(&loader, PPT, (15, 15));
+        assert_eq!(call_gpi(&loader, 356, &[hps, DRO_FILL, PPT, 0, 0]), GPI_OK);
+        assert_eq!(rgb(&surface, 2, 2), blank, "a black pel: clear");
+        assert_eq!(rgb(&surface, 5, 2), Some(RED), "a white pel: the foreground");
+        assert_eq!(rgb(&surface, 13, 2), Some(RED), "repeated every 8 pels");
+        assert_eq!(rgb(&surface, 10, 2), blank);
+        assert_eq!(call_gpi(&loader, 378, &[hps, 5]), 1);
+        assert_eq!((call_gpi(&loader, 475, &[hps]), call_gpi(&loader, 427, &[hps, 5])), (0, 0), "deleted");
+        move_to(&loader, hps, (20, 0));
+        write_point(&loader, PPT, (35, 15));
+        call_gpi(&loader, 356, &[hps, DRO_FILL, PPT, 0, 0]);
+        assert_eq!(rgb(&surface, 22, 2), Some(RED), "the default solid pattern again");
     }
 
     /// GpiSetLineWidth widens lines, box outlines and arcs; the geometric

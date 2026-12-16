@@ -27,7 +27,7 @@
  * without one the compiler would use its own calling convention. */
 BOOL APIENTRY GpiQueryArcParams( HPS hps, PARCPARAMS parcpArcParams );
 
-#define N_CHECKS_MAX 32
+#define N_CHECKS_MAX 48
 #define LINE_H       16
 #define COLUMN_ROWS  16    /* result lines in the first column */
 #define PICTURE_X    340   /* left edge of the picture and second column */
@@ -220,6 +220,44 @@ static void pattern_checks( HPS hps )
     GpiSetBackColor( hps, CLR_BACKGROUND );
 }
 
+/* A bitmap pattern set (round eight P7): an 8 x 8 bitmap, black on its
+ * left half and white on its right, tagged with a local identifier, fills
+ * with its white pels in the foreground colour; deleting the identifier
+ * brings the default set back. */
+static void pattern_set_checks( HPS hps )
+{
+    struct { BITMAPINFOHEADER2 h; RGB2 c[2]; } bmi;
+    BYTE    bits[8 * 4];
+    HBITMAP hbm;
+    int     i;
+
+    memset( &bmi, 0, sizeof( bmi ) );
+    bmi.h.cbFix = sizeof( BITMAPINFOHEADER2 );
+    bmi.h.cx = 8;
+    bmi.h.cy = 8;
+    bmi.h.cPlanes = 1;
+    bmi.h.cBitCount = 1;
+    bmi.c[1].bRed = bmi.c[1].bGreen = bmi.c[1].bBlue = 0xFF;
+    memset( bits, 0, sizeof( bits ) );
+    for( i = 0; i < 8; i++ ) bits[i * 4] = 0x0F;
+    hbm = GpiCreateBitmap( hps, &bmi.h, CBM_INIT, bits, (PBITMAPINFO2)&bmi );
+    check( "GpiCreateBitmap for a pattern", hbm != NULLHANDLE, TRUE );
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    check( "GpiQueryPatternSet default", GpiQueryPatternSet( hps ), LCID_DEFAULT );
+    check( "GpiSetPatternSet rejects an unused id", GpiSetPatternSet( hps, 5 ), FALSE );
+    check( "GpiSetBitmapId", GpiSetBitmapId( hps, hbm, 5 ), TRUE );
+    check( "GpiQueryBitmapHandle", GpiQueryBitmapHandle( hps, 5 ) == hbm, TRUE );
+    check( "GpiSetPatternSet takes the bitmap", GpiSetPatternSet( hps, 5 ), TRUE );
+    check( "GpiQueryPatternSet", GpiQueryPatternSet( hps ), 5 );
+    box( hps, DRO_FILL, 64, 16, 79, 31 );
+    check( "a black pel of the pattern is clear", pel_at( hps, 66, 18 ), CLR_BACKGROUND );
+    check( "a white pel takes the colour", pel_at( hps, 69, 18 ), CLR_RED );
+    GpiDeleteSetId( hps, 5 );
+    check( "GpiDeleteSetId ends the pattern set", GpiQueryPatternSet( hps ), LCID_DEFAULT );
+    GpiDeleteBitmap( hbm );
+}
+
 static void width_checks( HPS hps )
 {
     LONG y, rows = 0;
@@ -246,6 +284,7 @@ static void run_checks( HPS hps )
 {
     arc_checks( hps );
     pattern_checks( hps );
+    pattern_set_checks( hps );
     width_checks( hps );
 }
 

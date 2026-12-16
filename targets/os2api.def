@@ -485,6 +485,7 @@ PMGPI.419     GpiPtInRegion
 PMGPI.422     GpiQueryArcParams
 PMGPI.424     GpiQueryBackColor
 PMGPI.425     GpiQueryBackMix
+PMGPI.427     GpiQueryBitmapHandle
 PMGPI.429     GpiQueryCharAngle
 PMGPI.430     GpiQueryCharBox
 PMGPI.431     GpiQueryCharDirection
@@ -511,6 +512,7 @@ PMGPI.471     GpiQueryPS
 PMGPI.472     GpiQueryPageViewport
 PMGPI.473     GpiQueryPattern
 PMGPI.474     GpiQueryPatternRefPoint
+PMGPI.475     GpiQueryPatternSet
 PMGPI.476     GpiQueryPel
 PMGPI.479     GpiQueryRGBColor
 PMGPI.481     GpiQueryRegionBox
@@ -526,6 +528,7 @@ PMGPI.502     GpiSetArcParams
 PMGPI.504     GpiSetBackColor
 PMGPI.505     GpiSetBackMix
 PMGPI.506     GpiSetBitmap
+PMGPI.508     GpiSetBitmapId
 PMGPI.509     GpiSetCharAngle
 PMGPI.510     GpiSetCharBox
 PMGPI.511     GpiSetCharDirection
@@ -549,6 +552,7 @@ PMGPI.539     GpiSetPS
 PMGPI.540     GpiSetPageViewport
 PMGPI.541     GpiSetPattern
 PMGPI.542     GpiSetPatternRefPoint
+PMGPI.543     GpiSetPatternSet
 PMGPI.544     GpiSetPel
 PMGPI.546     GpiSetRegion
 PMGPI.552     GpiSetViewingLimits

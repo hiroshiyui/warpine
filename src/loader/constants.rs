@@ -2753,6 +2753,14 @@ pub const PMERR_HRGN_BUSY:             u32 = 0x2034;
 pub const PMERR_INSUFFICIENT_MEMORY:   u32 = 0x203E;
 /// A local identifier outside 1–254 (`GpiCreateLogFont`).
 pub const PMERR_INV_SETID:             u32 = 0x20CA;
+/// `PMERR_INV_HBITMAP` (`<pmerr.h>`): no such bitmap.
+pub const PMERR_INV_HBITMAP:           u32 = 0x207B;
+/// `PMERR_INV_PATTERN_SET_ATTR` (`<pmerr.h>`): a pattern set that is no
+/// tagged bitmap's local identifier.
+pub const PMERR_INV_PATTERN_SET_ATTR:  u32 = 0x20B2;
+/// `PMERR_SETID_IN_USE` (`<pmerr.h>`): a local identifier a font or a
+/// bitmap holds already.
+pub const PMERR_SETID_IN_USE:          u32 = 0x2102;
 pub const PMERR_INVALID_PARAMETERS:    u32 = 0x1208;
 pub const PMERR_INVALID_SESSION_ID:    u32 = 0x120B;
 pub const PMERR_INV_AREA_CONTROL:      u32 = 0x2041;

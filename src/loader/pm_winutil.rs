@@ -67,8 +67,6 @@ fn drawn_pointer(img: &crate::gui::pointer::PointerImage, mini: Option<&crate::g
 }
 const DTYP_USER: i32 = 16384;
 use super::pm_records::{encode_window_pos, parse_window_pos};
-/// `<pmerr.h>`: a bitmap handle that is no bitmap.
-const PMERR_INV_HBITMAP: u32 = 0x207B;
 
 impl super::Loader {
     /// A PMWIN utility call, or `None` when `ordinal` is not one.

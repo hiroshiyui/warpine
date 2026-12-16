@@ -451,6 +451,12 @@ pub struct PresentationSpace {
     pub char_box_fx: Option<(i32, i32)>,
     /// Logical fonts created by `GpiCreateLogFont`, keyed by LCID.
     pub log_fonts: HashMap<u32, FontSpec>,
+    /// Bitmaps tagged with a local identifier (`GpiSetBitmapId`), keyed by
+    /// LCID; a pattern set may name one (round eight P7).
+    pub bitmap_ids: HashMap<u32, u32>,
+    /// The area pattern set (`GpiSetPatternSet`): `LCID_DEFAULT` (0), the
+    /// `PATSYM_*` symbols, or the LCID of a tagged bitmap.
+    pub pattern_set: u32,
     pub current_pos: (i32, i32),
     /// Codepage of the text this PS draws (`GpiSetCp` / `GpiQueryCp`):
     /// its window's message-queue codepage when created, 0 = not known
@@ -523,6 +529,8 @@ impl PresentationSpace {
             char_box: (0, 0),
             char_box_fx: None,
             log_fonts: HashMap::new(),
+            bitmap_ids: HashMap::new(),
+            pattern_set: 0,
             current_pos: (0, 0),
             codepage,
             sys_colors,

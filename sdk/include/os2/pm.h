@@ -1552,6 +1552,10 @@ LONG    APIENTRY GpiQueryLineType(HPS hps);
 BOOL    APIENTRY GpiSetLineWidth(HPS hps, FIXED fxLineWidth);
 FIXED   APIENTRY GpiQueryLineWidth(HPS hps);
 BOOL    APIENTRY GpiSetPattern(HPS hps, LONG lPatternSymbol);
+BOOL    APIENTRY GpiSetPatternSet(HPS hps, LONG lSet);
+LONG    APIENTRY GpiQueryPatternSet(HPS hps);
+BOOL    APIENTRY GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lLcid);
+HBITMAP APIENTRY GpiQueryBitmapHandle(HPS hps, LONG lLcid);
 LONG    APIENTRY GpiQueryPattern(HPS hps);
 LONG    APIENTRY GpiQueryRGBColor(HPS hps, ULONG flOptions, LONG lColorIndex);
 BOOL    APIENTRY GpiCreateLogColorTable(HPS hps, ULONG flOptions, LONG lFormat, LONG lStart, LONG lCount,
