@@ -100,6 +100,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Workplace Shell fixes from the code review of group S and D1:**
+  - The oldest archive's folder is emptied whole, so a file left in it no longer stops every later archive. A missing archive no longer hides the older ones in the Recovery Choices list.
+  - Restoring an archive tries its delete and move again, as a program saving the profile in between makes it anew.
+  - The Trash Bin refuses another process's objects, as folders refuse moving them.
+  - Folders saved before S9 follow the system-wide menu bar setting. The three states are saved under a key of their own.
+  - A folder background whose colour table is shorter than 2^bits (`cclrUsed`) is shown.
+  - A `.KEYPHRASES`-style multi-valued EA of 6 or 7 bytes is no longer read past its end.
 - **System Setup never writes a CONFIG.SYS it could not read** (code review of group S and D1): a CONFIG.SYS over 256 KB, or one whose read failed, was written back as the `COUNTRY=` and `CODEPAGE=` lines alone. Now it is left as it is and the save reports an error; a new one is written beside it (`CONFIG.NEW`) and then put in its place.
 - **No drive holds Warpine's own host folders** (code review of group S and D1): `warpine --settings map-drive` and the settings file's drives refuse a folder holding the settings file's folder, the state folder, the package keys or the session's runtime folder. A drive is granted read-write to its guests, which could otherwise rewrite the settings and so map any host folder at the next start.
 - A pointer larger than 128 × 128 on the session's desktop is scaled down to fit, its hot spot kept, instead of showing as the arrow.

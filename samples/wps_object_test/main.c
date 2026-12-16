@@ -3549,11 +3549,12 @@ static BOOL make_bmp( const char *name, ULONG rgb )
 
 /* A 4 x 4 run-length encoded .BMP (Windows' 40-byte header): `bits` 8
  * (BCA_RLE8) or 4 (BCA_RLE4), every pel colour index 1, whose colour is
- * `rgb`; `image` the cbImage written (the stream is 18 bytes). */
-static BOOL make_rle_bmp( const char *name, ULONG bits, ULONG rgb, ULONG image )
+ * `rgb`; `image` the cbImage written (the stream is 18 bytes); `used`
+ * the colour table's cclrUsed (0: a whole table). */
+static BOOL make_rle_bmp( const char *name, ULONG bits, ULONG rgb, ULONG image, ULONG used )
 {
     unsigned char b[14 + 40 + 256 * 4 + 18];
-    ULONG         colors = 1UL << bits, off = 14 + 40 + colors * 4, size = off + 18, i, action, written;
+    ULONG         colors = used ? used : 1UL << bits, off = 14 + 40 + colors * 4, size = off + 18, i, action, written;
     HFILE         hf;
     memset( b, 0, sizeof( b ) );
     b[0] = 'B'; b[1] = 'M';
@@ -3566,6 +3567,7 @@ static BOOL make_rle_bmp( const char *name, ULONG bits, ULONG rgb, ULONG image )
     b[28] = (unsigned char)bits;
     b[30] = bits == 8 ? 1 : 2;              /* BCA_RLE8 / BCA_RLE4 */
     memcpy( b + 34, &image, 4 );
+    memcpy( b + 46, &used, 4 );
     b[14 + 40 + 4] = (unsigned char)rgb;    /* index 1: blue, green, red */
     b[14 + 40 + 5] = (unsigned char)( rgb >> 8 );
     b[14 + 40 + 6] = (unsigned char)( rgb >> 16 );
@@ -3840,6 +3842,14 @@ static void foreign_drag_checks( HAB hab )
                                         && content_titled( b, "Far program" ) && _wpQueryFolder( prog ) == a );
     pdi->usOperation = DO_LINK;
     check( "... shadowed", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+    {
+        /* The Trash Bin takes no other process's object either. */
+        WPObject *bin = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
+        pdi->usOperation = DO_MOVE;
+        check( "... nor put in the Trash Bin", bin && SHORT1FROMMR( _wpDragOver( bin, NULLHANDLE, pdi ) ) == DOR_NODROP
+                                              && (LONG)_wpDrop( bin, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR
+                                              && _wpQueryFolder( prog ) == a );
+    }
     /* From this process (a window of its own): moved, as before. */
     view = _wpViewObject( (WPObject *)a, NULLHANDLE, OPEN_CONTENTS, 0 );
     pdi->hwndSource = view;
@@ -3892,9 +3902,10 @@ static void background_rle_checks( HAB hab )
     HWND      icons, tree, details;
     DosCreateDir( "WPSRLE", NULL );
     make_file( "WPSRLE\\a.txt", "a" );
-    make_rle_bmp( "WPSRLE\\rle8.bmp", 8, 0x00FF00, 18 );
-    make_rle_bmp( "WPSRLE\\rle4.bmp", 4, 0x0000FF, 18 );
-    make_rle_bmp( "WPSRLE\\long.bmp", 8, 0xFF00FF, 4096 );
+    make_rle_bmp( "WPSRLE\\rle8.bmp", 8, 0x00FF00, 18, 0 );
+    make_rle_bmp( "WPSRLE\\rle4.bmp", 4, 0x0000FF, 18, 0 );
+    make_rle_bmp( "WPSRLE\\long.bmp", 8, 0xFF00FF, 4096, 0 );
+    make_rle_bmp( "WPSRLE\\short.bmp", 8, 0xFFFF00, 18, 2 );
     DosQueryPathInfo( "WPSRLE", FIL_QUERYFULLNAME, full, sizeof( full ) );
     dir = _wpclsQueryFolder( _WPObject, full, FALSE );
     if( !dir ) { check( "RLE backgrounds: a folder", FALSE ); return; }
@@ -3916,6 +3927,9 @@ static void background_rle_checks( HAB hab )
     snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\long.bmp,T,1,I,0 128 128", full );
     _wpSetup( dir, setup );
     check( "an RLE stream said to run past its file refused: the colour alone", corner_pel( hab, details ) == 0x008080 );
+    snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\short.bmp,T,1,I,0 128 128", full );
+    _wpSetup( dir, setup );
+    check( "a colour table shorter than 2^bits (cclrUsed) taken", corner_pel( hab, details ) == 0xFFFF00 );
     _wpSetup( dir, "BACKGROUND=(none),,,C,0 128 128" );
     check( "no image: the tree view leaves its background to the container",
            tree && !( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND ) );

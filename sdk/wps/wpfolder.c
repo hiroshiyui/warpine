@@ -1213,7 +1213,8 @@ static void details_columns( WPFolder *somSelf, HWND cnr )
 #define FLDR_CLASS            "WPFolder"
 #define FLDR_KEY_SORTFIELD    1
 #define FLDR_KEY_ALWAYSSORT   2
-#define FLDR_KEY_MENUBAR      3
+#define FLDR_KEY_MENUBAR      3    /* before round eight S9: 1 shown, 0 not set */
+#define FLDR_KEY_MENUBAR3     21   /* MENUBAR_ON / OFF / DEFAULT */
 /* The instance's menuBar: 0, as SOM starts it, the system's setting. */
 #define MENU_BAR_SYSTEM       0UL
 #define MENU_BAR_SHOWN        1UL
@@ -1671,7 +1672,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
             && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSCLASS,
                               _detailsClass ? _somGetName( (SOMClass *)_detailsClass ) : "" )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
-            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, wrp_wps_folder_menu_bar_setting( somSelf ) )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar == MENU_BAR_SHOWN )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR3, wrp_wps_folder_menu_bar_setting( somSelf ) )
             && save_look( somSelf ) );
 }
 
@@ -1709,10 +1711,14 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
     _sortFieldDetails = _sortField;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTDETAILS, &v ) && t && v < t->count ) _sortFieldDetails = v;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, &v ) ) _alwaysSort = v != 0;
-    /* Saved as MENUBAR_ON / OFF / DEFAULT (a state saved before round
-     * eight S9 held 1 or 0, on or off). */
-    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) )
+    /* Saved as MENUBAR_ON / OFF / DEFAULT under its own key. A state saved
+     * before round eight S9 holds only the old key, 1 or 0, and every
+     * folder never set saved 0 then: 0 follows the system-wide setting, or
+     * no folder saved before would (code review 2026-12-16). */
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR3, &v ) )
         _menuBar = v == MENUBAR_ON ? MENU_BAR_SHOWN : v == MENUBAR_DEFAULT ? MENU_BAR_SYSTEM : MENU_BAR_HIDDEN;
+    else if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) )
+        _menuBar = v ? MENU_BAR_SHOWN : MENU_BAR_SYSTEM;
     restore_look( somSelf );
     return( TRUE );
 }
@@ -2326,6 +2332,8 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define BMP_COMPRESSION   16
 #define BMP_IMAGE_LEN     20
 #define BMP_INFO_RLE      24
+#define BMP_CLR_USED      32   /* cclrUsed, in headers of 36 bytes and more */
+#define BMP_TABLE_MAX     ( 256 * 4 )   /* the longest colour table */
 
 typedef struct WrpFolderLook {
     ULONG attr;
@@ -2733,11 +2741,15 @@ static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
     if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                  OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) return( NULLHANDLE );
     if( DosQueryFileInfo( f, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || st.cbFile < BMP_FILE_HEADER + BMP_INFO_MIN
-        || st.cbFile > BG_FILE_MAX || !( buf = (unsigned char *)SOMMalloc( st.cbFile ) ) ) {
+        || st.cbFile > BG_FILE_MAX || !( buf = (unsigned char *)SOMMalloc( st.cbFile + BMP_TABLE_MAX ) ) ) {
         DosClose( f );
         return( NULLHANDLE );
     }
     size = st.cbFile;
+    /* GpiCreateBitmap reads a whole table's bytes after the header, even
+     * when cclrUsed names fewer: zeros past the file keep that read in
+     * the block. */
+    memset( buf + size, 0, BMP_TABLE_MAX );
     if( DosRead( f, buf, size, &got ) != NO_ERROR ) got = 0;
     DosClose( f );
     off = get_le( buf + BMP_OFF_BITS, 4 );
@@ -2762,11 +2774,13 @@ static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
         BOOL  rle = ( comp == BCA_RLE8 && bits == 8 ) || ( comp == BCA_RLE4 && bits == 4 );
         if( cx && cy && cx <= BG_SIDE_MAX && cy <= BG_SIDE_MAX && planes == 1
             && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( comp == 0 || rle ) ) {
-            /* GpiCreateBitmap reads a whole colour table, 2^bits entries
-             * after the header (3 bytes each in the old one, else 4):
-             * it must lie in the file, before the bits (code review
-             * 2026-12-16). */
-            ULONG table = bits <= 8 ? ( 1UL << bits ) * ( old ? 3 : 4 ) : 0;
+            /* The colour table after the header, before the bits (code
+             * review 2026-12-16): 2^bits entries (3 bytes each in the old
+             * header, else 4), or cclrUsed when it names fewer, as
+             * GpiCreateBitmap takes it. */
+            ULONG used = fix >= BMP_CLR_USED + 4 ? get_le( h + BMP_CLR_USED, 4 ) : 0;
+            ULONG entries = bits <= 8 ? ( used && used < ( 1UL << bits ) ? used : 1UL << bits ) : 0;
+            ULONG table = entries * ( old ? 3 : 4 );
             row = ( cx * bits + 31 ) / 32 * 4;
             /* The pels lie in the file: all rows, or the compressed
              * stream's cbImage bytes (GpiCreateBitmap reads that many). */

@@ -895,7 +895,9 @@ static void ea_text( WPObject *obj, const char *name, char *out, ULONG cap )
     if( !file_path( obj, path ) || !( v = wrp_wps_read_ea( path, name, &len ) ) ) return;
     if( len >= 2 ) {
         memcpy( &type, v, 2 );
-        if( type == EAT_MVMT && len >= 6 ) at = 6, memcpy( &type, v + 6, 2 );
+        /* The first entry's type is 2 bytes at 6 (code review 2026-12-16:
+         * a value of 6 or 7 bytes read past it). */
+        if( type == EAT_MVMT && len >= 8 ) at = 6, memcpy( &type, v + 6, 2 );
         if( type == EAT_ASCII && at + 4 <= len ) {
             USHORT l;
             memcpy( &l, v + at + 2, 2 );

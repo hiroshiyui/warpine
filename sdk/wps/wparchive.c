@@ -84,19 +84,43 @@ BOOL wrp_wps_set_archive_settings( BOOL create, BOOL recovery, ULONG timeout )
             && PrfWriteProfileString( HINI_USERPROFILE, ARCHIVE_APP, ARCHIVE_TIMEOUT, t ) );
 }
 
-/* Archive n and its files deleted (n's files are only those it keeps). */
+/* Archive n deleted with every file in it: a file someone else put there
+ * would otherwise keep its folder, and the next archive could not take
+ * its place (code review 2026-12-16). Folders in it are not looked into;
+ * one left keeps the archive, and archive_now reports it. */
 static void remove_archive( ULONG n )
 {
-    char  path[CCHMAXPATH];
-    ULONG i;
-    for( i = 0; i < KEPT; i++ ) {
-        archive_path( path, n, kept[i].name );
-        DosDelete( path );
+    char         path[CCHMAXPATH], file[CCHMAXPATH];
+    HDIR         hdir = HDIR_CREATE;
+    FILEFINDBUF3 found;
+    ULONG        count = 1;
+    archive_path( path, n, "*" );
+    if( DosFindFirst( path, &hdir, FILE_NORMAL | FILE_READONLY | FILE_HIDDEN | FILE_SYSTEM | FILE_ARCHIVED, &found,
+                      sizeof( found ), &count, FIL_STANDARD ) == NO_ERROR ) {
+        do {
+            archive_path( file, n, found.achName );
+            DosDelete( file );
+            count = 1;
+        } while( DosFindNext( hdir, &found, sizeof( found ), &count ) == NO_ERROR );
+        DosFindClose( hdir );
     }
-    archive_path( path, n, ARCHIVE_WHEN );
-    DosDelete( path );
     archive_path( path, n, NULL );
     DosDeleteDir( path );
+}
+
+/* file replaced by fresh: deleted, then fresh moved into its place, tried
+ * again a few times, as a program saving the profile between the two
+ * makes it anew (code review 2026-12-16). fresh is kept on a failure. */
+static APIRET replace_file( const char *fresh, const char *file )
+{
+    APIRET rc = NO_ERROR;
+    int    tries;
+    for( tries = 0; tries < 5; tries++ ) {
+        DosDelete( (PSZ)file );
+        if( ( rc = DosMove( (PSZ)fresh, (PSZ)file ) ) == NO_ERROR ) break;
+        DosSleep( 20 );
+    }
+    return( rc );
 }
 
 ULONG wrp_wps_archive_now( void )
@@ -148,7 +172,8 @@ ULONG wrp_wps_archive_list( char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN] )
         ULONG  action, got = 0;
         when[n - 1][0] = '\0';
         archive_path( path, n, NULL );
-        if( !exists( path ) ) break;
+        /* A hole (a folder removed by hand) hides none older. */
+        if( !exists( path ) ) { snprintf( when[n - 1], WRP_WPS_ARCHIVE_WHEN, "(none)" ); continue; }
         archive_path( path, n, ARCHIVE_WHEN );
         if( DosOpen( path, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                      OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) {
@@ -179,8 +204,7 @@ ULONG wrp_wps_restore_archive( ULONG n )
         snprintf( to, sizeof( to ), "%c:%s", boot_drive(), kept[i].path );
         snprintf( fresh, sizeof( fresh ), "%s" NEW_SUFFIX, to );
         if( ( rc = DosCopy( from, fresh, DCPY_EXISTING ) ) != NO_ERROR ) return( rc );
-        DosDelete( to );
-        if( ( rc = DosMove( fresh, to ) ) != NO_ERROR ) return( rc );
+        if( ( rc = replace_file( fresh, to ) ) != NO_ERROR ) return( rc );
     }
     return( NO_ERROR );
 }

@@ -411,7 +411,11 @@ SOM_Scope MRESULT SOMLINK wptr_wpDragOver( WPTrashBin *somSelf, HWND hwndCnr, PD
     for( i = 0; i < n; i++ ) {
         BOOL      awoken;
         WPObject *obj = wrp_wps_drag_object( pdrgInfo, DrgQueryDragitemPtr( pdrgInfo, i ), &awoken );
-        BOOL      no = !obj || obj == (WPObject *)somSelf || wrp_wps_in_trash( obj );
+        /* Another process's object is never moved here: that process keeps
+         * its own awake copy, whose next save would undo it (code review
+         * 2026-12-16; as folders refuse its moves, wpfolder.c). */
+        BOOL      no = !obj || obj == (WPObject *)somSelf || wrp_wps_in_trash( obj )
+                       || wrp_wps_drag_is_foreign( pdrgInfo, DrgQueryDragitemPtr( pdrgInfo, i ) );
         if( obj && awoken ) _wpUnlockObject( obj );
         if( no ) return( MRFROM2SHORT( DOR_NODROP, DO_MOVE ) );
     }
@@ -424,7 +428,7 @@ SOM_Scope MRESULT SOMLINK wptr_wpDrop( WPTrashBin *somSelf, HWND hwndCnr, PDRAGI
     WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
     (void)somSelf; (void)hwndCnr;
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
-    ok = wrp_wps_trash_object( obj );
+    ok = !wrp_wps_drag_is_foreign( pdrgInfo, pdrgItem ) && wrp_wps_trash_object( obj );
     if( awoken ) _wpUnlockObject( obj );
     return( (MRESULT)( ok ? RC_DROP_DROPCOMPLETE : RC_DROP_ERROR ) );
 }
