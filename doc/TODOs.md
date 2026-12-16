@@ -195,7 +195,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] 🚧 TCPIP32's `os2_ioctl` `SIOSTATSO` (`sostats`: no public source says what its 13 shorts a socket hold) and `send_file`'s `SF_REUSE` (no value in a public header).
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**
-  - [ ] The other layouts of the Command Reference's table (ADR-0139).
+  - [ ] The rest of the Command Reference's table (ADR-0139 addendum, round eight C7): the Latin-2 and Baltic ones (SQ, BA, HR, CZ, EE, HU, LV, LT, PL 214 / 457, RO, SK, SL, TR) need accents beyond the five dead keys (caron, ogonek, breve, double acute, dot above) and their codepages' encodings; the Cyrillic, Greek, Hebrew, Arabic and Thai ones (BG, MK, RU 441 / 443, SR, GK, HE, AR, TH) need a second (national) shift state; TW a DBCS input method; IS and CF a description of OS/2's own keyboard (Canada's French one has several).
   - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**

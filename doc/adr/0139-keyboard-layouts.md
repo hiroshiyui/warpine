@@ -53,3 +53,10 @@ Spain (SP), Italy (IT, subcountry 141), Sweden (SV) and Switzerland German (SG) 
 Also Warpine's own: the state's values; the accented letters (Latin-1's: vowels, `y` with acute and diaeresis, `ã ñ õ`); the accent-then-key case taking a further call rather than one; the dead key's `fbStatus` 0. Typed keys still follow the host's layout, dead keys included.
 
 **Tests:** `dead_keys_take_several_calls`, `every_accent_composes_into_latin1` (`kbd_layout.rs`). `kbd_layout_test`'s German checks (`GR done 10/10`): `^` then `e` gives `ê`, `^` then Space gives `^`, `^` then `n` gives `^` and then `n`.
+
+## Addendum (2026-12-16): more of the Command Reference's table (round eight C7)
+
+The Command Reference's KEYB examples list 41 layouts ("Keyboard Layout Table") and five countries with an alternate subcountry ("Enhanced keyboard Table": FR 189 / 120, IT 141 / 142, PL 214 / 457, RU 441 / 443, UK 166 / 168). Nine more Latin-1 layouts join the eight: Finland (SU, Sweden's keys), Denmark (DK), Norway (NO), the Netherlands (NL), Belgium (BE), Portugal (PO), Switzerland French (SF), Latin America (LA) and Brazil (BR, ABNT2 with its extra key at scan code 0x73). Their tables are Warpine's own, from the public descriptions of the national layouts ([Danish, Norwegian, Dutch, Portuguese, Latin American, Brazilian](https://en.wikipedia.org/wiki/QWERTY), [Belgian](https://en.wikipedia.org/wiki/AZERTY#Belgium), [Swiss French](https://en.wikipedia.org/wiki/QWERTZ#Switzerland), Wikipedia); every accent key of theirs is one of the five dead accents of the 2026-12-16 addendum, all dead.
+
+Left for later, in `doc/TODOs.md`: the Latin-2, Baltic and Turkish layouts need accents beyond the five and their codepages; the Cyrillic, Greek, Hebrew, Arabic and Thai ones a national shift state; TW an input method; Iceland and Canada French a description of OS/2's own keyboards.
+

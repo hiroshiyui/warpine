@@ -104,6 +104,16 @@ int main(int argc, char **argv)
         xlate("SG: u umlaut", 0x1A, 0, 0x81);
         xlate("SG: Shift+u umlaut is e grave", 0x1A, SHIFT, 0x8A);
         xlate("SG: AltGr+2 is @", 0x03, ALTGR | ALT, '@');
+    } else if (layout[0] == 'D' && layout[1] == 'K') {
+        xlate("DK: ae beside L", 0x27, 0, 0x91);
+        xlate("DK: Shift+3 is #", 0x04, SHIFT, '#');
+        xlate("DK: AltGr+8 is [", 0x09, ALTGR | ALT, '[');
+        xlate_dead("DK: dead acute then e is e acute", 0x0D, 0x12, 0x82, 0);
+    } else if (layout[0] == 'B' && layout[1] == 'R') {
+        xlate("BR: c cedilla beside L", 0x27, 0, 0x87);
+        xlate("BR: the ABNT2 key is /", 0x73, 0, '/');
+        xlate("BR: Shift+2 is @", 0x03, SHIFT, '@');
+        xlate_dead("BR: dead acute then a is a acute", 0x1A, 0x1E, 0xA0, 0);
     } else if (layout[0] == 'F') {
         xlate("FR: A and Q swapped", 0x10, 0, 'a');
         xlate("FR: e acute on 2", 0x03, 0, 0x82);
