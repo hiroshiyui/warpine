@@ -486,11 +486,13 @@ pub fn start_allowed(dir: &std::path::Path, starter: &str, id: &str) -> bool {
 /// Record (`allow`) or take back the user's allowance for `starter` to
 /// start `id`, under the keys directory's lock, the file replaced whole.
 pub fn set_start_allowed(dir: &std::path::Path, starter: &str, id: &str, allow: bool) -> Result<(), String> {
+    // IDs are lower case; the user may type them otherwise.
+    let (starter, id) = (&starter.to_ascii_lowercase(), &id.to_ascii_lowercase());
     for i in [starter, id] { crate::wap::manifest::check_id(i)?; }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let pair = (starter.to_string(), id.to_string());
+    let pair = (starter.clone(), id.clone());
     let mut all: Vec<(String, String)> = allowed_starts(dir).into_iter().filter(|p| *p != pair).collect();
     if allow {
         if all.len() >= MAX_ALLOWED_STARTS { return Err(format!("at most {MAX_ALLOWED_STARTS} allowances")); }
@@ -1521,7 +1523,9 @@ mod tests {
         assert!(start_allowed(&keys, "ORG.EXAMPLE.A", "org.example.v"), "case ignored");
         assert!(!start_allowed(&keys, "org.example.v", "org.example.a"), "one way only");
         assert_eq!(std::fs::read_to_string(keys.join(ALLOWED_STARTS)).unwrap().lines().count(), 2, "kept once");
-        set_start_allowed(&keys, "org.example.a", "org.example.v", false).unwrap();
+        set_start_allowed(&keys, "ORG.Example.A", "org.example.v", true).unwrap();
+        assert_eq!(std::fs::read_to_string(keys.join(ALLOWED_STARTS)).unwrap().lines().count(), 2, "case ignored when kept");
+        set_start_allowed(&keys, "Org.Example.A", "org.example.v", false).unwrap();
         assert!(!start_allowed(&keys, "org.example.a", "org.example.v"), "taken back");
         assert!(start_allowed(&keys, "org.example.b", "org.example.v"), "the other kept");
         assert!(set_start_allowed(&keys, "../x", "org.example.v", true).is_err(), "not an ID");
