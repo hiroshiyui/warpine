@@ -583,6 +583,19 @@ impl Layout {
             }
         }
         if tabbed {
+            // No minor tabs: pages without a tab of their own (or with a
+            // status line) are reached by the page buttons at the page's
+            // bottom right, beside the status line ("Page 1 of 3"), as in
+            // Warp 4's Settings notebooks (Warpine's reading, unverified).
+            if s.pages.iter().any(|p| p.minor() || p.style & BKA_STATUSTEXTON != 0) {
+                let (bw, bh) = s.page_button;
+                let next_button = Some((r - MARGIN - bw, b + MARGIN, bw, bh));
+                let prev_button = Some((r - MARGIN - 2 * bw - 2, b + MARGIN, bw, bh));
+                let status = Some((l + MARGIN, b + MARGIN, (r - l - 3 * MARGIN - 2 * bw - 2).max(0), bh));
+                b += bh + 2 * MARGIN;
+                let page = (l + 1, b, (r - l - 2).max(0), (t - b - 1).max(0));
+                return Layout { page, major: major_band, minor: TabBand::default(), status, prev_button, next_button, buttons };
+            }
             let page = (l + 1, b + 1, (r - l - 2).max(0), (t - b - 2).max(0));
             return Layout { page, major: major_band, minor: TabBand::default(), status: None,
                             prev_button: None, next_button: None, buttons };
@@ -1364,13 +1377,23 @@ mod tests {
         let (bx, by, _, _) = lay.next_button.unwrap();
         assert_eq!(lay.hit((bx + 1, by + 1)), Some(Hit::Next));
         assert_eq!(lay.hit((px + 5, py + 5)), None);
-        // A tabbed dialog: tabs in a row on top, no buttons or minor tabs.
+        // A tabbed dialog: tabs in a row on top, no minor tabs; its minor
+        // page is reached by the page buttons below the page, beside the
+        // status line.
         let lay = Layout::new(&s, BKS_TABBEDDIALOG, 400, 300, &w);
-        assert!(lay.minor.tabs.is_empty() && lay.next_button.is_none() && lay.status.is_none());
+        assert!(lay.minor.tabs.is_empty());
+        let ((nx, ny, _, _), st) = (lay.next_button.unwrap(), lay.status.unwrap());
+        assert!(nx > lay.prev_button.unwrap().0 && ny == st.1 && ny < lay.page.1);
+        assert_eq!(lay.hit((nx + 1, ny + 1)), Some(Hit::Next));
         let (t0, t1) = (lay.major.tabs[0].1, lay.major.tabs[1].1);
         assert_eq!((t0.1, t1.1), (t1.1, 300 - MARGIN - t0.3));
         assert_eq!(t1.0, t0.0 + t0.2);
         assert_eq!(lay.page.1 + lay.page.3, t0.1 - 1);
+        // Major pages alone, no status line: no page buttons.
+        let majors = book(&[BKA_MAJOR, BKA_MAJOR]);
+        let lay = Layout::new(&majors, BKS_TABBEDDIALOG, 400, 300, &w);
+        assert!(lay.next_button.is_none() && lay.status.is_none());
+        assert_eq!(lay.page.1, MARGIN + 1);
     }
 
     #[test]

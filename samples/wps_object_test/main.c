@@ -4013,9 +4013,36 @@ static void package_page_checks( HAB hab )
     _wpUnlockObject( pkg );
 }
 
+/* Page `n`'s status line text into `buf` (cap bytes). */
+static void status_of( HWND nb, ULONG n, char *buf, ULONG cap )
+{
+    BOOKTEXT bt;
+    bt.pString = buf;
+    bt.textLen = cap;
+    buf[0] = '\0';
+    WinSendMsg( nb, BKM_QUERYSTATUSLINETEXT, MPFROMLONG( page_at( nb, n ) ), MPFROMP( &bt ) );
+}
+
+/* The .HISTORY of the Guide's example: an EAT_MVMT of two EAT_ASCII
+ * entries. */
+static const unsigned char file_history[] = {
+    0xDF, 0xFF, 0, 0, 2, 0,
+    0xFD, 0xFF, 23, 0, 'J', 'o', 'e', ' ', ' ', ' ', ' ', 'C', 'r', 'e', 'a', 't', 'e', 'd', ' ', ' ', '2', '/', '1', '0', '/', '8', '8',
+    0xFD, 0xFF, 23, 0, 'H', 'a', 'r', 'r', 'y', ' ', ' ', 'C', 'h', 'a', 'n', 'g', 'e', 'd', ' ', ' ', '2', '/', '1', '1', '/', '8', '8',
+};
+
+/* The key phrases "ABC Inc." and "Salesman A" as libwps writes them: an
+ * EAT_MVST naming EAT_ASCII once. */
+static const unsigned char file_keys[] = {
+    0xDE, 0xFF, 0, 0, 2, 0, 0xFD, 0xFF,
+    8, 0, 'A', 'B', 'C', ' ', 'I', 'n', 'c', '.',
+    10, 0, 'S', 'a', 'l', 'e', 's', 'm', 'a', 'n', ' ', 'A',
+};
+
 /* A data file's File pages (physical name and subject; dates and sizes;
- * comments and flags, kept in .SUBJECT, .COMMENTS and the attributes) and
- * the General page's Template box. */
+ * comments, key phrases, history and flags, kept in .SUBJECT, .COMMENTS,
+ * .KEYPHRASES, .HISTORY and the attributes), their page numbers, and the
+ * General page's Template box. */
 static void file_page_checks( HAB hab )
 {
     char      full[CCHMAXPATH], text[80];
@@ -4026,11 +4053,18 @@ static void file_page_checks( HAB hab )
     DosQueryPathInfo( "WPSFILE.TXT", FIL_QUERYFULLNAME, full, sizeof( full ) );
     file = _wpclsQueryObjectFromPath( _WPFileSystem, full );
     if( !file ) { check( "settings: a data file", FALSE ); return; }
+    wrp_wps_write_ea( full, ".HISTORY", file_history, sizeof( file_history ) );
     frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
     check( "WPDataFile: File (three pages), Menu, Window and General pages",
            nb && pages( nb ) == 6 && tab_is( nb, 0, "File" ) && tab_is( nb, 3, "Menu" ) && tab_is( nb, 4, "Window" )
            && tab_is( nb, 5, "General" ) );
+    {
+        char a[24], b[24], c[24];
+        if( nb ) { status_of( nb, 0, a, sizeof( a ) ); status_of( nb, 2, b, sizeof( b ) ); status_of( nb, 5, c, sizeof( c ) ); }
+        check( "page numbers: File's \"Page 1 of 3\" ... \"Page 3 of 3\", none for General alone",
+               nb && !strcmp( a, "Page 1 of 3" ) && !strcmp( b, "Page 3 of 3" ) && !c[0] );
+    }
     page = nb ? page_window( nb, 0 ) : NULLHANDLE;
     text[0] = '\0';
     if( page ) WinQueryDlgItemText( page, 500, sizeof( text ), text );
@@ -4047,6 +4081,21 @@ static void file_page_checks( HAB hab )
            page && checked( page, 522 ) && !DosQueryPathInfo( full, FIL_STANDARD, &st, sizeof( st ) )
            && ( st.attrFile & FILE_READONLY ) );
     if( page ) { WinSendDlgItemMsg( page, 522, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+    {
+        char item[40] = "";
+        HWND list = page ? WinWindowFromID( page, 526 ) : NULLHANDLE;
+        if( list ) WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 1, sizeof( item ) ), MPFROMP( item ) );
+        check( "File page 3: the history's entries, read only",
+               list && (LONG)WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) == 2 && !strcmp( item, "Harry  Changed  2/11/88" ) );
+    }
+    if( page ) type_text( hab, page, 525, " ABC Inc.;Salesman A ; " );
+    {
+        ULONG          cb = 0;
+        unsigned char *v = wrp_wps_read_ea( full, ".KEYPHRASES", &cb );
+        check( "File page 3: key phrases written to .KEYPHRASES, an EAT_MVST, trimmed",
+               v && cb == sizeof( file_keys ) && !memcmp( v, file_keys, cb ) );
+        if( v ) SOMFree( v );
+    }
     page = nb ? page_window( nb, 5 ) : NULLHANDLE;
     if( page ) { WinSendDlgItemMsg( page, 101, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
     check( "General page: Template marks the object a template",
@@ -4062,12 +4111,64 @@ static void file_page_checks( HAB hab )
     text[0] = '\0';
     if( nb && ( page = page_window( nb, 2 ) ) ) WinQueryDlgItemText( page, 520, sizeof( text ), text );
     check( "the comments kept in .COMMENTS", strcmp( text, "for Friday" ) == 0 );
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 525, sizeof( text ), text );
+    check( "the key phrases read back from .KEYPHRASES", strcmp( text, "ABC Inc.; Salesman A" ) == 0 );
+    {
+        ULONG cb = 0;
+        if( page ) {
+            WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 2 ) ), 0 );
+            press( hab, nb, WPSETTINGS_DEFAULT );
+        }
+        check( "File page 3: Default clears the key phrases, the history stays",
+               page && !wrp_wps_read_ea( full, ".KEYPHRASES", &cb ) && wrp_wps_read_ea( full, ".HISTORY", &cb ) );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 0 ) ), 0 );
+    }
     if( nb && ( page = page_window( nb, 0 ) ) ) press( hab, nb, WPSETTINGS_DEFAULT );
     text[0] = 'x';
     if( page ) WinQueryDlgItemText( page, 501, sizeof( text ), text );
     check( "File page 1: Default clears the subject", text[0] == '\0' && !( _wpQueryStyle( file ) & OBJSTYLE_TEMPLATE ) );
     _wpClose( file );
     check( "wpDelete: the data file", _wpDelete( file, 0 ) == OK_DELETE && !exists( "WPSFILE.TXT" ) );
+}
+
+/* The General page's icon file (round eight S4): a name typed into its
+ * entry (as Find... puts it there) gives the object that file's icon, a
+ * name without one is not taken, Undo puts the class's icon back. */
+static void general_icon_checks( HAB hab )
+{
+    WPObject *card = (WPObject *)_wpclsNew( _Card, "Pictured", "", NULL, FALSE );
+    HWND      frame, nb, page = NULLHANDLE;
+    HPOINTER  plain;
+    ULONG     i;
+    char      text[40];
+    make_file( "C:\\ICONPICK.TXT", "x" );
+    if( !card ) { check( "the General page's icon: a card", FALSE ); return; }
+    /* The class's icon (a .TXT file's may look the same: told apart by
+     * handle and by OBJSTYLE_NOTDEFAULTICON). */
+    plain = _wpclsQueryIcon( (M_WPObject *)_somGetClass( card ) );
+    frame = _wpOpen( card, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    for( i = 0; nb && i < pages( nb ); i++ ) if( tab_is( nb, i, "General" ) ) break;
+    if( nb && i < pages( nb ) ) {
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, i ) ), 0 );
+        page = page_window( nb, i );
+    }
+    check( "General page: Find... beside the icon, an empty icon file",
+           page && WinWindowFromID( page, 104 ) && WinQueryDlgItemText( page, 103, sizeof( text ), text ) == 0 );
+    if( page ) type_text( hab, page, 103, "C:\\NOSUCH.ICO" );
+    check( "... a file with no icon not taken",
+           _wpQueryIcon( card ) == plain && !( _wpQueryStyle( card ) & OBJSTYLE_NOTDEFAULTICON ) );
+    if( page ) type_text( hab, page, 103, "C:\\ICONPICK.TXT" );
+    check( "... a file's icon taken when it is typed",
+           _wpQueryIcon( card ) != plain && ( _wpQueryStyle( card ) & OBJSTYLE_NOTDEFAULTICON ) );
+    if( nb ) press( hab, nb, WPSETTINGS_UNDO );
+    text[0] = 'x';
+    if( page ) WinQueryDlgItemText( page, 103, sizeof( text ), text );
+    check( "... Undo: the class's icon and no file again",
+           _wpQueryIcon( card ) == plain && !( _wpQueryStyle( card ) & OBJSTYLE_NOTDEFAULTICON ) && !text[0] );
+    _wpClose( card );
+    _wpFree( card );
 }
 
 static void settings_checks( void )
@@ -4090,6 +4191,7 @@ static void settings_checks( void )
     file_icon_and_save_checks();
     folder_look_checks( hab );
     file_page_checks( hab );
+    general_icon_checks( hab );
     package_page_checks( hab );
     disk_page_checks( hab );
     menu_bar_checks( hab );

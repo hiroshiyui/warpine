@@ -331,6 +331,10 @@ WPObject *wrp_wps_disk_object( ULONG drive, WPFolder *drives );
 /* Check disk's report of drive `drive` (1 for A:) into `buf`: its space,
  * its directories and files; FALSE when the drive is not there. */
 BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
+/* The General page's icon file (ICONFILE=): the one the icon came from,
+ * "" when none; set, or "" for the class's icon again. */
+PSZ  wrp_wps_icon_file( WPObject *obj );
+BOOL wrp_wps_set_icon_file( WPObject *obj, const char *file );
 
 /* A folder's menu bar and its pull-downs (wpobject.c): the items of
  * `type` (MENU_FOLDERMENUBAR, or one of the pull-downs) into `menu`. The

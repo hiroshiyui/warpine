@@ -189,6 +189,33 @@ static BOOL set_icon_file( WPObject *somSelf, const char *file )
     return( TRUE );
 }
 
+/* The icon file the object's icon came from (ICONFILE=), "" when none:
+ * the General page's entry. */
+PSZ wrp_wps_icon_file( WPObject *obj )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    return( _iconFile ? _iconFile : (PSZ)"" );
+}
+
+/* The General page's icon file: `file`'s icon for the object, kept with
+ * its state (FALSE when the file gives none: the icon stays); "" its
+ * class's icon again (round eight S4). */
+BOOL wrp_wps_set_icon_file( WPObject *obj, const char *file )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    if( file[0] ) {
+        if( !set_icon_file( obj, file ) ) return( FALSE );
+    } else {
+        if( !_iconFile && !( _style & OBJSTYLE_NOTDEFAULTICON ) ) return( TRUE );
+        _wpSetIcon( obj, NULLHANDLE );
+        _style &= ~OBJSTYLE_NOTDEFAULTICON;
+        if( _iconFile ) { SOMFree( _iconFile ); _iconFile = NULL; }
+        if( _iconResource ) { SOMFree( _iconResource ); _iconResource = NULL; }
+    }
+    CHANGED( obj );
+    return( TRUE );
+}
+
 /* ICONRESOURCE=id,module: the object's icon from icon resource id of
  * module (a module name, or a path: one inside a .WAP too), read from the
  * module's file without loading it (WrpLoadModuleIcon, round six), kept

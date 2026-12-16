@@ -52,6 +52,8 @@
 #define LABEL_CY          18
 #define GROUP_GAP         6
 #define ICON_CX           40
+/* The General page's Find... button. */
+#define FIND_CX           80
 /* The longest text a built-in page keeps for Undo, its NUL included. */
 #define PAGE_TEXT_MAX     512
 
@@ -59,6 +61,8 @@
 #define ID_GEN_TITLE      100
 #define ID_GEN_TEMPLATE   101
 #define ID_GEN_PACKAGE    102
+#define ID_GEN_ICONFILE   103
+#define ID_GEN_FIND       104
 /* Where the Workplace Shell records which package made an object
  * (ADR-0170: apps/wpshell, by object ID). */
 #define OWNERS_APP        "WrpWPS:Owners"
@@ -95,6 +99,8 @@
 #define ID_PKG_PROGRAM    532
 #define ID_PKG_SIGNER     533
 #define ID_FILE_SYSTEM    524
+#define ID_FILE_KEYS      525
+#define ID_FILE_HISTORY   526
 /* The Session page (round six): the session type and the start state. */
 #define ID_SES_PM         700
 #define ID_SES_WINDOW     701
@@ -151,6 +157,12 @@ typedef char menu_undo_fits[PAGE_TEXT_MAX >= WPMENUID_OPENAS_MAX * sizeof( HOBJE
 #define ASSOC_LIST_ROWS   4
 /* The longest subject (TODO(unverified): Warpine's bound). */
 #define SUBJECT_MAX       40
+/* Key phrases in the File page's entry, separated by this; the history's
+ * list box shows these many rows. */
+#define KEY_SEPARATOR     ';'
+#define HISTORY_ROWS      3
+/* At most these many entries of a multi-value EA are read or written. */
+#define EA_ENTRIES_MAX    64
 
 /* WinDrawPointer's plain drawing (DP_NORMAL). */
 #define DRAW_NORMAL       0
@@ -421,6 +433,35 @@ WPObject *wrp_wps_views_dead_locked( void )
     return( NULL );
 }
 
+/* Page numbers (PAGEINFO's SETTINGS_PAGE_NUMBERS, the Reference): each
+ * page of a section with minor pages that asked for them shows "Page n of
+ * m" on its status line; a section of one page shows none. Sections start
+ * at major pages; counted again after each insertion. */
+#define NUMBERED_PAGES_MAX 64
+
+static void number_pages( HWND nb )
+{
+    ULONG  ids[NUMBERED_PAGES_MAX], id;
+    USHORT styles[NUMBERED_PAGES_MAX];
+    int    n = 0, i, start, end;
+    char   text[32];
+    id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEID, 0, MPFROM2SHORT( BKA_FIRST, 0 ) ) );
+    while( id && n < NUMBERED_PAGES_MAX ) {
+        ids[n] = id;
+        styles[n++] = (USHORT)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGESTYLE, MPFROMLONG( id ), 0 ) );
+        id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEID, MPFROMLONG( id ), MPFROM2SHORT( BKA_NEXT, 0 ) ) );
+    }
+    for( start = 0; start < n; start = end ) {
+        for( end = start + 1; end < n && !( styles[end] & BKA_MAJOR ); end++ );
+        for( i = start; i < end; i++ ) {
+            if( !( styles[i] & BKA_STATUSTEXTON ) ) continue;
+            if( end - start > 1 ) snprintf( text, sizeof( text ), "Page %d of %d", i - start + 1, end - start );
+            else text[0] = '\0';
+            WinSendMsg( nb, BKM_SETSTATUSLINETEXT, MPFROMLONG( ids[i] ), MPFROMP( text ) );
+        }
+    }
+}
+
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )
 {
     USHORT how = BKA_FIRST, style;
@@ -436,6 +477,7 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )
      * shows only those). */
     style = pi->usPageStyleFlags;
     if( !( style & ( BKA_MAJOR | BKA_MINOR ) ) ) style |= BKA_MAJOR;
+    if( pi->usSettingsFlags & SETTINGS_PAGE_NUMBERS ) style |= BKA_STATUSTEXTON;
     if( !( id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_INSERTPAGE, MPFROMLONG( near ), MPFROM2SHORT( style, how ) ) ) ) ) return( 0 );
     page = pi->hwndPage;
     if( !page && pi->dlgid ) page = WinLoadDlg( nb, nb, pi->pfnwp, (HMODULE)pi->resid, pi->dlgid, pi->pCreateParams );
@@ -446,6 +488,7 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )
     WinSendMsg( nb, BKM_SETPAGEWINDOWHWND, MPFROMLONG( id ), MPFROMHWND( page ) );
     if( pi->pszName ) WinSendMsg( nb, BKM_SETTABTEXT, MPFROMLONG( id ), MPFROMP( pi->pszName ) );
     remember_help( obj, page, pi->idDefaultHelpPanel, pi->pszHelpLibraryName );
+    number_pages( nb );
     return( id );
 }
 
@@ -869,6 +912,116 @@ static BOOL set_ea_text( WPObject *obj, const char *name, const char *text, BOOL
     return( wrp_wps_write_ea( path, name, v, at + 4u + n ) );
 }
 
+/* The ASCII entries of EA `name` (an EAT_MVMT, an EAT_MVST, or a single
+ * EAT_ASCII), each given to `fn` with its length; FALSE when there is no
+ * such EA. Entries of other types are passed over; a short value ends the
+ * walk. */
+static BOOL ea_entries( WPObject *obj, const char *name, void ( *fn )( void *, const char *, USHORT ), void *arg )
+{
+    char           path[CCHMAXPATH];
+    ULONG          len = 0, at, k;
+    USHORT         type, count = 1, etype, l;
+    unsigned char *v;
+    if( !file_path( obj, path ) || !( v = wrp_wps_read_ea( path, name, &len ) ) ) return( FALSE );
+    if( len < 2 ) { SOMFree( v ); return( TRUE ); }
+    memcpy( &type, v, 2 );
+    at = 0;
+    if( type == EAT_MVMT || type == EAT_MVST ) {
+        if( len < 6 ) { SOMFree( v ); return( TRUE ); }
+        memcpy( &count, v + 4, 2 );
+        at = 6;
+        /* A single-typed field names its type once (Control Program
+         * Guide, "Multi-Valued, Single-Typed"). */
+        if( type == EAT_MVST ) {
+            if( at + 2 > len ) { SOMFree( v ); return( TRUE ); }
+            memcpy( &etype, v + at, 2 );
+            at += 2;
+        }
+    }
+    for( k = 0; k < count && k < EA_ENTRIES_MAX; k++ ) {
+        if( type != EAT_MVST ) {
+            if( at + 2 > len ) break;
+            memcpy( &etype, v + at, 2 );
+            at += 2;
+        }
+        if( at + 2 > len ) break;
+        memcpy( &l, v + at, 2 );
+        at += 2;
+        if( l > len - at ) break;
+        if( etype == EAT_ASCII ) fn( arg, (const char *)v + at, l );
+        at += l;
+    }
+    SOMFree( v );
+    return( TRUE );
+}
+
+/* Joining entries into one text with separators, at most `cap` bytes. */
+typedef struct { char *out; ULONG cap, n; char sep; } Joined;
+
+static void join_entry( void *arg, const char *text, USHORT l )
+{
+    Joined *j = (Joined *)arg;
+    ULONG   room;
+    if( j->n && j->n + 2 < j->cap ) { j->out[j->n++] = j->sep; j->out[j->n++] = ' '; }
+    room = j->cap - 1 - j->n;
+    if( l > room ) l = (USHORT)room;
+    memcpy( j->out + j->n, text, l );
+    j->n += l;
+    j->out[j->n] = '\0';
+}
+
+/* The key phrases, "a; b; c". */
+static void key_phrases( WPObject *obj, char *out, ULONG cap )
+{
+    Joined j;
+    j.out = out; j.cap = cap; j.n = 0; j.sep = KEY_SEPARATOR;
+    out[0] = '\0';
+    ea_entries( obj, ".KEYPHRASES", join_entry, &j );
+}
+
+/* `text`'s phrases, separated by KEY_SEPARATOR and trimmed, as the
+ * .KEYPHRASES EA: an EAT_MVST of EAT_ASCII entries (the Guide's example);
+ * none removes it. */
+static BOOL set_key_phrases( WPObject *obj, const char *text )
+{
+    char          path[CCHMAXPATH];
+    unsigned char v[8 + 2 * EA_ENTRIES_MAX + PAGE_TEXT_MAX];
+    USHORT        w, count = 0, l;
+    ULONG         at = 8;
+    const char   *p = text, *end, *a, *b;
+    if( !file_path( obj, path ) || strlen( text ) >= PAGE_TEXT_MAX ) return( FALSE );
+    while( *p && count < EA_ENTRIES_MAX ) {
+        end = strchr( p, KEY_SEPARATOR );
+        if( !end ) end = p + strlen( p );
+        for( a = p; a < end && *a == ' '; a++ );
+        for( b = end; b > a && b[-1] == ' '; b-- );
+        if( b > a ) {
+            l = (USHORT)( b - a );
+            memcpy( v + at, &l, 2 );
+            memcpy( v + at + 2, a, l );
+            at += 2u + l;
+            count++;
+        }
+        p = *end ? end + 1 : end;
+    }
+    if( !count ) return( wrp_wps_write_ea( path, ".KEYPHRASES", NULL, 0 ) );
+    w = EAT_MVST;  memcpy( v, &w, 2 );
+    w = 0;         memcpy( v + 2, &w, 2 );   /* the codepage: the default */
+    memcpy( v + 4, &count, 2 );
+    w = EAT_ASCII; memcpy( v + 6, &w, 2 );
+    return( wrp_wps_write_ea( path, ".KEYPHRASES", v, at ) );
+}
+
+/* One .HISTORY entry into the list box. */
+static void history_item( void *arg, const char *text, USHORT l )
+{
+    char line[PAGE_TEXT_MAX];
+    if( l >= sizeof( line ) ) l = sizeof( line ) - 1;
+    memcpy( line, text, l );
+    line[l] = '\0';
+    WinSendMsg( *(HWND *)arg, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
+}
+
 /* A file date and time as "YYYY-MM-DD HH:MM:SS" (TODO(unverified): the
  * country's format is not followed). */
 static void date_text( char *out, size_t cap, PSZ label, FDATE d, FTIME t )
@@ -916,8 +1069,16 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         WinSetDlgItemText( page, ID_GEN_TITLE, p->text[0] );
         y -= LABEL_CY;
         control( page, WC_STATIC, "Icon:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
-        /* Below the icon (drawn in WM_PAINT). */
-        y -= GROUP_GAP + ICON_CX + GROUP_GAP + ROW_CY;
+        /* The icon (drawn in WM_PAINT), Find... beside it to pick an icon
+         * file, and the file's name below it (empty: the class's icon). */
+        y -= GROUP_GAP + ICON_CX;
+        control( page, WC_BUTTON, "Find...", BS_PUSHBUTTON, MARGIN + 2 * ICON_CX + MARGIN, y + ( ICON_CX - ROW_CY ) / 2,
+                 FIND_CX, ROW_CY, ID_GEN_FIND );
+        y -= GROUP_GAP;
+        entry( page, &y, cx, "Icon file:", ID_GEN_ICONFILE, CCHMAXPATH - 1 );
+        strncpy( p->text[1], wrp_wps_icon_file( obj ), PAGE_TEXT_MAX - 1 );
+        WinSetDlgItemText( page, ID_GEN_ICONFILE, p->text[1] );
+        y -= GROUP_GAP + ROW_CY;
         control( page, WC_BUTTON, "Template", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY, ID_GEN_TEMPLATE );
         p->value[0] = ( _wpQueryStyle( obj ) & OBJSTYLE_TEMPLATE ) != 0;
         check( page, ID_GEN_TEMPLATE, p->value[0] );
@@ -1019,6 +1180,18 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         entry( page, &y, cx, "Comments:", ID_FILE_COMMENTS, PAGE_TEXT_MAX - 1 );
         ea_text( obj, ".COMMENTS", p->text[0], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_FILE_COMMENTS, p->text[0] );
+        entry( page, &y, cx, "Key phrases (separated by ;):", ID_FILE_KEYS, PAGE_TEXT_MAX - 1 );
+        key_phrases( obj, p->text[1], PAGE_TEXT_MAX );
+        WinSetDlgItemText( page, ID_FILE_KEYS, p->text[1] );
+        /* The history, as the file's programs wrote it (.HISTORY: "PERSON
+         * ACTION DATE" entries); libwps adds none. */
+        y -= LABEL_CY;
+        control( page, WC_STATIC, "History:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        y -= HISTORY_ROWS * LABEL_CY + 4;
+        {
+            HWND list = control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, HISTORY_ROWS * LABEL_CY + 4, ID_FILE_HISTORY );
+            if( list ) ea_entries( obj, ".HISTORY", history_item, &list );
+        }
         y -= GROUP_GAP;
         top = group_start( &y );
         y -= ROW_CY;
@@ -1233,6 +1406,22 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     }
 }
 
+/* The standard file dialog over icon files: the name chosen into `name`
+ * (PAGE_TEXT_MAX), FALSE when cancelled. */
+static BOOL pick_icon_file( HWND page, char *name )
+{
+    FILEDLG fd;
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FDS_CENTER | FDS_OPEN_DIALOG;
+    fd.pszTitle = "Find an icon";
+    strcpy( fd.szFullFile, "*.ICO" );
+    if( !WinFileDlg( HWND_DESKTOP, page, &fd ) || fd.lReturn != DID_OK ) return( FALSE );
+    strncpy( name, fd.szFullFile, PAGE_TEXT_MAX - 1 );
+    name[PAGE_TEXT_MAX - 1] = '\0';
+    return( TRUE );
+}
+
 /* Undo (`undo`) or Default. */
 static void reset_page( HWND page, WrpPage *p, BOOL undo )
 {
@@ -1245,6 +1434,13 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         WinSetDlgItemText( page, ID_GEN_TITLE, _wpQueryTitle( obj ) );
         _wpSetStyle( obj, undo && p->value[0] ? style | OBJSTYLE_TEMPLATE : style );
         check( page, ID_GEN_TEMPLATE, undo && p->value[0] );
+        /* The icon file it started with (an icon not from a file, as from
+         * ICONRESOURCE=, kept when the file did not change), or the
+         * class's icon; the entry after it, so its EN_CHANGE finds the
+         * file set. */
+        if( !undo || strcmp( wrp_wps_icon_file( obj ), p->text[1] ) ) wrp_wps_set_icon_file( obj, undo ? p->text[1] : "" );
+        WinSetDlgItemText( page, ID_GEN_ICONFILE, wrp_wps_icon_file( obj ) );
+        WinInvalidateRect( page, NULL, FALSE );
         break;
     }
     case WRP_PAGE_FILE1:
@@ -1254,9 +1450,12 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
     case WRP_PAGE_FILE2:
         break;
     case WRP_PAGE_FILE3:
-        /* Default clears the comments; the flags stay as they are. */
+        /* Default clears the comments and key phrases; the flags and the
+         * history stay as they are. */
         set_ea_text( obj, ".COMMENTS", undo ? p->text[0] : "", TRUE );
         WinSetDlgItemText( page, ID_FILE_COMMENTS, undo ? p->text[0] : "" );
+        set_key_phrases( obj, undo ? p->text[1] : "" );
+        WinSetDlgItemText( page, ID_FILE_KEYS, undo ? p->text[1] : "" );
         if( undo ) _wpSetAttr( (WPFileSystem *)obj, p->value[0] );
         attr_checks( page, obj );
         break;
@@ -1360,6 +1559,19 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
             check( page, ID_GEN_TEMPLATE, ( style & OBJSTYLE_TEMPLATE ) != 0 );
             return;
         }
+        /* Find... picks an icon file into the entry; the entry's name is
+         * taken when it names a file with an icon (or is emptied). */
+        if( id == ID_GEN_FIND && code == BN_CLICKED ) {
+            if( pick_icon_file( page, text ) ) WinSetDlgItemText( page, ID_GEN_ICONFILE, text );
+            return;
+        }
+        if( id == ID_GEN_ICONFILE && code == EN_CHANGE ) {
+            WinQueryDlgItemText( page, ID_GEN_ICONFILE, sizeof( text ), text );
+            if( strcmp( text, wrp_wps_icon_file( obj ) ) && wrp_wps_set_icon_file( obj, text ) ) {
+                WinInvalidateRect( page, NULL, FALSE );
+            }
+            return;
+        }
         if( id != ID_GEN_TITLE || code != EN_CHANGE ) return;
         WinQueryDlgItemText( page, ID_GEN_TITLE, sizeof( text ), text );
         if( text[0] && strcmp( text, _wpQueryTitle( obj ) ? _wpQueryTitle( obj ) : "" ) ) _wpSetTitle( obj, text );
@@ -1371,6 +1583,9 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         if( ( id == ID_FILE_SUBJECT || id == ID_FILE_COMMENTS ) && code == EN_CHANGE ) {
             WinQueryDlgItemText( page, id, sizeof( text ), text );
             set_ea_text( obj, id == ID_FILE_SUBJECT ? ".SUBJECT" : ".COMMENTS", text, id == ID_FILE_COMMENTS );
+        } else if( id == ID_FILE_KEYS && code == EN_CHANGE ) {
+            WinQueryDlgItemText( page, id, sizeof( text ), text );
+            set_key_phrases( obj, text );
         } else if( id >= ID_FILE_ARCHIVED && id <= ID_FILE_SYSTEM && code == BN_CLICKED ) {
             static const ULONG bits[] = { FILE_ARCHIVED, FILE_READONLY, FILE_HIDDEN, FILE_SYSTEM };
             _wpSetAttr( (WPFileSystem *)obj, _wpQueryAttr( (WPFileSystem *)obj ) ^ bits[id - ID_FILE_ARCHIVED] );
@@ -1623,6 +1838,7 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
     pi.usPageStyleFlags = ( kind == WRP_PAGE_FILE2 || kind == WRP_PAGE_FILE3 || kind == WRP_PAGE_VIEW2 || kind == WRP_PAGE_VIEW3
                             ? BKA_MINOR : BKA_MAJOR ) | BKA_AUTOPAGESIZE;
     pi.usPageInsertFlags = BKA_FIRST;
+    pi.usSettingsFlags = SETTINGS_PAGE_NUMBERS;
     pi.pszName = kinds[kind].name;
     pi.idDefaultHelpPanel = (USHORT)kinds[kind].help;
     pi.pszHelpLibraryName = WRP_WPS_HELP_LIBRARY;
