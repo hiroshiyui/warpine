@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The OS/2 1.x program list over program objects** (round eight K4): `PrfAddProgram` now makes a `WPProgram` object from the `PROGDETAILS` it is given, as `WinCreateObject` would. The object goes on the desktop for `SGH_ROOT`, or into the folder named as the group. `PrfChangeProgram` sets an object's details, and `PrfRemoveProgram` and `PrfDestroyGroup` destroy objects. So an old installer's program now shows up in the Workplace Shell. `PrfQueryDefinition` and `PrfQueryProgramTitles` still fail, as reading an object back needs a Shell query that does not exist yet.
+
 - **Letting one package start another** (ADR-0165 addendum, round eight K3): `warpine --allow-package-start STARTER TARGET` lets package `STARTER` start package `TARGET`, even when `TARGET` is unsigned or signed by a key Warpine does not hold yet. `--forbid-package-start` takes that back. Without an allowance the start is refused as before, and the refusal now names the command. The allowances are kept in the keys directory, which packages may only read.
 
 - **Kernel tables checked against each other** (ADR-0193 addendum, round eight K2): debug builds now hold every mutex with requests to a running owner, and the pipe table to the numbers the drive manager reserved for it. The check runs after a DOSCALLS or QUECALLS call made while the calling thread is the process's only one, and again at the process's end. A program with several threads is not checked between those quiet points, where a thread ending mid-look would make a sound state look broken.

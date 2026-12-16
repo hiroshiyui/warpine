@@ -212,7 +212,11 @@ int main(int argc, char **argv)
         }
         check("PROGDETAILS is 96 bytes", sizeof(PROGDETAILS) == 96);
         check("WinStartApp with a 64-bit PROGDETAILS starts the program", happ != NULLHANDLE && found);
-        check("PrfAddProgram takes a PROGDETAILS (the list stays empty)", PrfAddProgram(HINI_USERPROFILE, &pd, SGH_ROOT) == NULLHANDLE);
+        {
+            HPROGRAM hprog = PrfAddProgram(HINI_USERPROFILE, &pd, SGH_ROOT);
+            check("PrfAddProgram takes a 64-bit PROGDETAILS", hprog != NULLHANDLE);
+            check("PrfRemoveProgram removes it", PrfRemoveProgram(HINI_USERPROFILE, hprog));
+        }
         DosDelete("C:\\WESTRUCT.APP");
     }
 

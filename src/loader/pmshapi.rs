@@ -17,6 +17,16 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::profile::{self, Profile, StoreError, MAX_PROFILE_VALUE};
 use super::vfs::DriveManager;
+use super::pm_switch::PROG_PM;
+use super::pm_startapp::{PROG_FULLSCREEN, PROG_WINDOWABLEVIO};
+
+// PROGDETAILS field offsets (<pmwin.h>), as `pm_startapp.rs` reads them.
+const PD_PROGC: u32 = 4;
+const PD_TITLE: u32 = 12;
+const PD_EXECUTABLE: u32 = 16;
+const PD_PARAMETERS: u32 = 20;
+const PD_STARTUP_DIR: u32 = 24;
+
 
 /// OS/2 path of the user profile (`HINI_USERPROFILE`).
 pub const USER_PROFILE_PATH: &str = "C:\\OS2\\OS2.INI";
@@ -390,15 +400,101 @@ impl super::Loader {
         self.prf_result(tid, r)
     }
 
-    /// The program list of OS/2 1.x's Desktop Manager (`PrfAddProgram`,
-    /// `PrfChangeProgram`, `PrfDestroyGroup`, `PrfQueryDefinition`,
-    /// `PrfQueryProgramTitles`, `PrfRemoveProgram`): no public description
-    /// says how it behaves, so Warpine's list is empty and cannot be
-    /// changed — each call returns 0 (NULLHANDLE / FALSE / no bytes, no
-    /// titles) with `PMERR_INVALID_PROGRAM_HANDLE` (unverified). Program
-    /// objects are to come from the Workplace Shell side (`WPProgram`).
+    /// `PrfQueryDefinition` and `PrfQueryProgramTitles` of OS/2 1.x's
+    /// program list: reading a program object's details back needs a
+    /// query the Workplace Shell's protocol does not have yet, so they
+    /// return 0 (no bytes, no titles) with `PMERR_INVALID_PROGRAM_HANDLE`
+    /// (unverified; round eight K4 left them open).
     pub fn prf_program_list_stub(&self, tid: u32) -> u32 {
         self.prf_result(tid, Err(PMERR_INVALID_PROGRAM_HANDLE))
+    }
+
+    /// The program list is the user profile's: `HINI_PROFILE` or
+    /// `HINI_USERPROFILE` (TODO(unverified): another handle is
+    /// `PMERR_INVALID_INI_FILE_HANDLE`).
+    fn program_list_profile(hini: u32) -> PrfResult<()> {
+        if hini == HINI_PROFILE || hini == HINI_USERPROFILE { Ok(()) } else { Err(PMERR_INVALID_INI_FILE_HANDLE) }
+    }
+
+    /// The setup string and title of a `WPProgram` for `PROGDETAILS` at
+    /// `p`: `EXENAME`, `PARAMETERS`, `STARTUPDIR` and `PROGTYPE` (the
+    /// types `WPProgram` knows: PM, windowable VIO, full screen), each
+    /// escaped. No executable is `PMERR_INVALID_PARM`.
+    fn program_setup(&self, p: u32) -> PrfResult<(Vec<u8>, Vec<u8>)> {
+        if p == 0 { return Err(PMERR_INVALID_PARM); }
+        let word = |off: u32| self.guest_read::<u32>(p.wrapping_add(off)).ok_or(PMERR_INVALID_PARM);
+        let text = |off: u32| -> PrfResult<Option<Vec<u8>>> { self.prf_string(word(off)?) };
+        let exe = text(PD_EXECUTABLE)?.filter(|e| !e.is_empty()).ok_or(PMERR_INVALID_PARM)?;
+        let mut setup = Vec::new();
+        let mut item = |key: &[u8], value: &[u8]| {
+            if !setup.is_empty() { setup.push(b';'); }
+            setup.extend_from_slice(key);
+            setup.push(b'=');
+            setup.extend(super::wps_setup::escape(value));
+        };
+        item(b"EXENAME", &exe);
+        if let Some(v) = text(PD_PARAMETERS)?.filter(|v| !v.is_empty()) { item(b"PARAMETERS", &v); }
+        if let Some(v) = text(PD_STARTUP_DIR)?.filter(|v| !v.is_empty()) { item(b"STARTUPDIR", &v); }
+        let progtype: &[u8] = match word(PD_PROGC)? {
+            PROG_PM => b"PM",
+            PROG_WINDOWABLEVIO => b"WINDOWABLEVIO",
+            PROG_FULLSCREEN => b"FULLSCREEN",
+            _ => b"",
+        };
+        if !progtype.is_empty() { item(b"PROGTYPE", progtype); }
+        setup.push(b';');
+        Ok((setup, text(PD_TITLE)?.unwrap_or_default()))
+    }
+
+    /// PrfAddProgram(hini, pDetails, hprogGroup) → HPROGRAM: a `WPProgram`
+    /// object made from the details, in the group: `SGH_ROOT` (or
+    /// NULLHANDLE) is the desktop, another handle a folder object it is
+    /// moved into. The handle is the object's (TODO(unverified): 1.x's
+    /// program handles are Warpine's object handles; a group that is no
+    /// folder fails with `PMERR_INVALID_PROGRAM_HANDLE`, the object made
+    /// for it destroyed).
+    pub fn prf_add_program(&self, tid: u32, hini: u32, p_details: u32, group: u32) -> u32 {
+        let r = (|| {
+            Self::program_list_profile(hini)?;
+            let (setup, title) = self.program_setup(p_details)?;
+            let wp = self.workplace();
+            let h = wp.create_object(b"WPProgram", &title, &setup, b"<WP_DESKTOP>", super::pmwp_objects::CO_FAILIFEXISTS);
+            if h == 0 { return Err(PMERR_INVALID_PROGRAM_HANDLE); }
+            if group == SGH_ROOT || group == 0 { return Ok(h); }
+            match wp.move_object(h, group) {
+                0 => { wp.destroy_object(h); Err(PMERR_INVALID_PROGRAM_HANDLE) }
+                moved => Ok(moved),
+            }
+        })();
+        self.prf_result(tid, r)
+    }
+
+    /// PrfChangeProgram(hini, hprog, pDetails) → BOOL: the program object's
+    /// title and details set from `pDetails` (`WinSetObjectData`).
+    pub fn prf_change_program(&self, tid: u32, hini: u32, hprog: u32, p_details: u32) -> u32 {
+        let r = (|| {
+            Self::program_list_profile(hini)?;
+            let (mut setup, title) = self.program_setup(p_details)?;
+            if !title.is_empty() {
+                setup.extend_from_slice(b"TITLE=");
+                setup.extend(super::wps_setup::title_value(&title));
+                setup.push(b';');
+            }
+            if self.workplace().set_object_data(hprog, &setup) { Ok(1) } else { Err(PMERR_INVALID_PROGRAM_HANDLE) }
+        })();
+        self.prf_result(tid, r)
+    }
+
+    /// PrfRemoveProgram(hini, hprog) and PrfDestroyGroup(hini, hprogGroup)
+    /// → BOOL: the object destroyed (`WinDestroyObject`); a group with what
+    /// it holds. `SGH_ROOT` is never destroyed.
+    pub fn prf_remove_program(&self, tid: u32, hini: u32, h: u32) -> u32 {
+        let r = (|| {
+            Self::program_list_profile(hini)?;
+            if h == 0 || h == SGH_ROOT || !self.workplace().destroy_object(h) { return Err(PMERR_INVALID_PROGRAM_HANDLE); }
+            Ok(1)
+        })();
+        self.prf_result(tid, r)
     }
 
     /// PrfReset(hab, pPrfProfile) → BOOL: make `pszUserName` the user

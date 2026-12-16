@@ -112,8 +112,10 @@ typedef struct _PROGDETAILS {
 } PROGDETAILS, *PPROGDETAILS;
 
 /* ── The program list (OS/2 1.x's Desktop Manager) ─────────────────────
-   Declared for source compatibility; Warpine's list is empty and cannot
-   be changed (every call fails with PMERR_INVALID_PROGRAM_HANDLE). */
+   A layer over WPProgram objects: PrfAddProgram makes one (HPROGRAM is
+   its HOBJECT), PrfChangeProgram sets it, PrfRemoveProgram and
+   PrfDestroyGroup destroy objects. PrfQueryDefinition and
+   PrfQueryProgramTitles still fail with PMERR_INVALID_PROGRAM_HANDLE. */
 typedef LHANDLE HPROGRAM, *PHPROGRAM;
 #define SGH_ROOT ((HPROGRAM)-1)
 

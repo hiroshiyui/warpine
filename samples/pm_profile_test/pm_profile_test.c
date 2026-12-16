@@ -324,26 +324,40 @@ static void reset_checks( HAB hab )
     check( "-> its data is back", n, 6 );
 }
 
-/* The 1.x program list: Warpine's is empty and cannot be changed; every
-   call fails with PMERR_INVALID_PROGRAM_HANDLE (unverified). */
+/* The 1.x program list (round eight K4): a layer over WPProgram objects.
+   PrfAddProgram makes one (here in the profile's store: no shell runs),
+   PrfChangeProgram sets its details, PrfRemoveProgram destroys it; the
+   queries are still stubs (PMERR_INVALID_PROGRAM_HANDLE, unverified). */
 static void program_list_checks( HAB hab )
 {
     PROGDETAILS pd;
     PROGTITLE   titles[2];
     ULONG       count = 7;
+    HPROGRAM    hprog;
 
     memset( &pd, 0, sizeof( pd ) );
     pd.Length = sizeof( pd );
     pd.pszTitle = "Test";
+    check( "PrfAddProgram without an executable -> NULLHANDLE", PrfAddProgram( HINI_USERPROFILE, &pd, SGH_ROOT ), 0 );
+    check_error( hab, "-> PMERR_INVALID_PARM", PMERR_INVALID_PARM );
     pd.pszExecutable = "C:\\TEST.EXE";
-    check( "PrfAddProgram -> NULLHANDLE", PrfAddProgram( HINI_USERPROFILE, &pd, SGH_ROOT ), 0 );
-    check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
+    pd.pszParameters = "a;b";
+    pd.progt.progc = PROG_PM;
+    check( "PrfAddProgram(another profile) -> NULLHANDLE", PrfAddProgram( HINI_SYSTEMPROFILE, &pd, SGH_ROOT ), 0 );
+    check_error( hab, "-> PMERR_INVALID_INI_FILE_HANDLE", PMERR_INVALID_INI_FILE_HANDLE );
+    hprog = PrfAddProgram( HINI_USERPROFILE, &pd, SGH_ROOT );
+    check( "PrfAddProgram -> a program object", hprog != NULLHANDLE, TRUE );
+    check( "-> WinSetObjectData reaches it", WinSetObjectData( hprog, "NOAUTOCLOSE=YES;" ), TRUE );
+    pd.pszTitle = "Changed";
+    check( "PrfChangeProgram -> TRUE", PrfChangeProgram( HINI_USERPROFILE, hprog, &pd ), TRUE );
     check( "PrfQueryProgramTitles -> 0", PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, titles, sizeof( titles ), &count ), 0 );
     check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
-    check( "PrfQueryDefinition -> 0", PrfQueryDefinition( HINI_USERPROFILE, 1, &pd, sizeof( pd ) ), 0 );
-    check( "PrfChangeProgram -> FALSE", PrfChangeProgram( HINI_USERPROFILE, 1, &pd ), FALSE );
-    check( "PrfRemoveProgram -> FALSE", PrfRemoveProgram( HINI_USERPROFILE, 1 ), FALSE );
-    check( "PrfDestroyGroup -> FALSE", PrfDestroyGroup( HINI_USERPROFILE, 1 ), FALSE );
+    check( "PrfQueryDefinition -> 0", PrfQueryDefinition( HINI_USERPROFILE, hprog, &pd, sizeof( pd ) ), 0 );
+    check( "PrfRemoveProgram -> TRUE", PrfRemoveProgram( HINI_USERPROFILE, hprog ), TRUE );
+    check( "-> gone: PrfRemoveProgram again -> FALSE", PrfRemoveProgram( HINI_USERPROFILE, hprog ), FALSE );
+    check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
+    check( "PrfChangeProgram of no program -> FALSE", PrfChangeProgram( HINI_USERPROFILE, hprog, &pd ), FALSE );
+    check( "PrfDestroyGroup(SGH_ROOT) -> FALSE", PrfDestroyGroup( HINI_USERPROFILE, SGH_ROOT ), FALSE );
     check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
 }
 
