@@ -4,8 +4,9 @@
 // TREE and XCOPY, all through the VFS so that they stay inside the drives.
 //
 // Unverified (Warpine's own): ATTRIB's and TREE's output layout; XCOPY's
-// messages, and /P, /T, /O and /F accepted without effect (it always copies
-// extended attributes, as COPY does).
+// messages and prompt, /R and /O as the Command Reference's examples word
+// them (round eight C2), and /V and /F accepted without effect (it always
+// copies extended attributes, as COPY does).
 
 use super::*;
 use crate::loader::vfs::{FileAttribute, FileStatus};
@@ -21,7 +22,11 @@ const ALL: FileAttribute = FileAttribute(0x37);
 pub const XCOPY_OK: u32 = 0;
 pub const XCOPY_NONE_FOUND: u32 = 1;
 pub const XCOPY_SOME_FAILED: u32 = 2;
+pub const XCOPY_ENDED_BY_USER: u32 = 3;
 pub const XCOPY_ERROR: u32 = 4;
+
+/// The attributes a target must not have to be overwritten without `/O`.
+const PROTECTED: u32 = FileAttribute::READONLY.0 | FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0;
 
 /// `dir` joined with `name`.
 fn join(dir: &str, name: &str) -> String {
@@ -72,8 +77,17 @@ pub struct XcopyOptions {
     pub empty: bool,
     pub archive_only: bool,
     pub reset_archive: bool,
+    /// `/H`: hidden files too.
     pub hidden: bool,
+    /// `/T`: files with the system attribute too.
+    pub system: bool,
+    /// `/R`: a copy keeps its source's read-only attribute (else it is
+    /// cleared on the copy).
     pub read_only: bool,
+    /// `/O`: a read-only, hidden or system target may be overwritten.
+    pub overlay: bool,
+    /// `/P`: ask (Y/N) before each file.
+    pub prompt: bool,
     /// `/D:date`: files written on or after it, as a DOS date (`FDATE`).
     pub since: Option<u16>,
 }
@@ -98,7 +112,10 @@ pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, X
                 "M" => { o.archive_only = true; o.reset_archive = true; }
                 "H" => o.hidden = true,
                 "R" => o.read_only = true,
-                "V" | "P" | "T" | "O" | "F" => {}
+                "T" => o.system = true,
+                "O" => o.overlay = true,
+                "P" => o.prompt = true,
+                "V" | "F" => {}
                 _ if up.starts_with("D:") => {
                     let (y, m, d) = super::system::parse_date(&sw[2..], fmt).ok_or_else(|| format!("Invalid date: {}", &sw[2..]))?;
                     o.since = Some(fdate(y, m, d));
@@ -115,6 +132,16 @@ pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, X
         2 => { let t = paths.pop(); Ok((paths.remove(0), t, o)) }
         _ => Err("The syntax of the command is incorrect.".to_string()),
     }
+}
+
+/// What an XCOPY did: files copied, failed and asked about (`/P`), and
+/// whether the user ended it.
+#[derive(Debug, Default, Clone, Copy)]
+struct XcopyTally {
+    copied: usize,
+    failed: usize,
+    asked: usize,
+    ended: bool,
 }
 
 impl CmdShell {
@@ -242,9 +269,12 @@ impl CmdShell {
         }
     }
 
-    /// `XCOPY source [target] [/S] [/E] [/A] [/M] [/H] [/R] [/D:date]`:
-    /// copy files, with `/S` the directories below too (creating them on
-    /// the target; `/E` empty ones as well). Returns its return code.
+    /// `XCOPY source [target] [/S] [/E] [/A] [/M] [/H] [/T] [/R] [/O] [/P]
+    /// [/D:date]`: copy files, with `/S` the directories below too (creating
+    /// them on the target; `/E` empty ones as well). `/H` takes hidden
+    /// files, `/T` system ones; `/R` keeps a copy read-only; `/O` overwrites
+    /// a read-only, hidden or system target; `/P` asks before each file
+    /// (no answer left ends it, return code 3). Returns its return code.
     pub(super) fn cmd_xcopy(&self, args: &[&str]) -> u32 {
         let (source, target, o) = match parse_xcopy(args, self.shared.locale.date_fmt) {
             Ok(p) => p,
@@ -262,12 +292,13 @@ impl CmdShell {
             self.error(&format!("Cannot create {target}: {e:?}"));
             return XCOPY_ERROR;
         }
-        let (mut copied, mut failed) = (0usize, 0usize);
-        self.xcopy_dir(&dir, &pattern, &target, &o, 0, &mut copied, &mut failed);
-        self.writeln(&format!("{copied:>9} file(s) copied."));
-        match (copied, failed) {
-            (0, 0) => XCOPY_NONE_FOUND,
-            (_, 0) => XCOPY_OK,
+        let mut tally = XcopyTally::default();
+        self.xcopy_dir(&dir, &pattern, &target, &o, 0, &mut tally);
+        self.writeln(&format!("{:>9} file(s) copied.", tally.copied));
+        match tally {
+            XcopyTally { ended: true, .. } => XCOPY_ENDED_BY_USER,
+            XcopyTally { copied: 0, failed: 0, asked: 0, .. } => XCOPY_NONE_FOUND,
+            XcopyTally { failed: 0, .. } => XCOPY_OK,
             _ => XCOPY_SOME_FAILED,
         }
     }
@@ -280,36 +311,84 @@ impl CmdShell {
             .is_ok_and(|s| s.attributes.contains(FileAttribute::DIRECTORY))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// XCOPY /P's answer for `path`: whether to copy it, `None` when the
+    /// input ended (the user ends XCOPY). A byte of a pipe or file read as
+    /// input, else a key; other answers ask again.
+    fn xcopy_ask(&self, path: &str) -> Option<bool> {
+        loop {
+            self.write_text(&format!("{path} (Y/N)?"), ATTR_NORMAL);
+            self.drain_pipe_input();
+            let from_data = match &mut *self.input_source.borrow_mut() {
+                InputSource::Data(data) => Some(data.pop_front()),
+                InputSource::Kbd | InputSource::Pipe(_) => None,
+            };
+            let answer = match from_data {
+                Some(byte) => byte?,
+                None => self.read_key()?.ch,
+            };
+            self.writeln(&char::from(answer).to_string());
+            match answer.to_ascii_uppercase() {
+                b'Y' => return Some(true),
+                b'N' => return Some(false),
+                _ => {}
+            }
+        }
+    }
+
     fn xcopy_dir(&self, dir: &str, pattern: &str, target: &str, o: &XcopyOptions, depth: usize,
-                 copied: &mut usize, failed: &mut usize) {
+                 tally: &mut XcopyTally) {
         let mut files = Vec::new();
         self.files_matching(dir, pattern, false, 0, &mut files);
+        // In name order, as /P asks.
+        files.sort_by_key(|(n, _)| n.to_uppercase());
         for (path, status) in files {
+            if tally.ended { return; }
             let a = status.attributes.0;
-            if !o.hidden && a & (FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0) != 0 { continue; }
+            if !o.hidden && a & FileAttribute::HIDDEN.0 != 0 { continue; }
+            if !o.system && a & FileAttribute::SYSTEM.0 != 0 { continue; }
             if o.archive_only && a & FileAttribute::ARCHIVE.0 == 0 { continue; }
             if o.since.is_some_and(|d| status.last_write_date < d) { continue; }
             let dest = join(target, split_dir(&path).1);
-            if o.read_only {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                if let Ok(mut st) = dm.query_path_info(&dest, 1) && st.attributes.contains(FileAttribute::READONLY) {
-                    st.attributes.0 &= !FileAttribute::READONLY.0;
-                    let _ = dm.set_path_info(&dest, 1, &st);
+            if o.prompt {
+                tally.asked += 1;
+                match self.xcopy_ask(&path) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => { tally.ended = true; return; }
                 }
             }
-            self.writeln(&path);
+            // A read-only, hidden or system target is overwritten only
+            // with /O, which clears those attributes first.
+            let existing = self.shared.drive_mgr.lock_or_recover().query_path_info(&dest, 1).ok();
+            if let Some(mut st) = existing.filter(|st| st.attributes.0 & PROTECTED != 0) {
+                if !o.overlay {
+                    tally.failed += 1;
+                    self.error(&format!("Cannot overwrite {dest}: it is read-only, hidden or system (/O overwrites it)."));
+                    continue;
+                }
+                st.attributes.0 &= !PROTECTED;
+                let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&dest, 1, &st);
+            }
+            if !o.prompt { self.writeln(&path); }
             let result = crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &path, &dest);
             match result {
                 Ok(()) => {
-                    *copied += 1;
+                    tally.copied += 1;
+                    // Without /R the copy is not read-only.
+                    if !o.read_only && a & FileAttribute::READONLY.0 != 0 {
+                        let dm = self.shared.drive_mgr.lock_or_recover();
+                        if let Ok(mut st) = dm.query_path_info(&dest, 1) {
+                            st.attributes.0 &= !FileAttribute::READONLY.0;
+                            let _ = dm.set_path_info(&dest, 1, &st);
+                        }
+                    }
                     if o.reset_archive {
                         let mut st = status.clone();
                         st.attributes.0 &= !FileAttribute::ARCHIVE.0;
                         let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&path, 1, &st);
                     }
                 }
-                Err(e) => { *failed += 1; self.error(&format!("Cannot copy {path}: {e:?}")); }
+                Err(e) => { tally.failed += 1; self.error(&format!("Cannot copy {path}: {e:?}")); }
             }
         }
         if !o.subdirs || depth >= MAX_DEPTH { return; }
@@ -317,15 +396,16 @@ impl CmdShell {
             if !st.attributes.contains(FileAttribute::DIRECTORY) { continue; }
             if !o.hidden && st.attributes.0 & FileAttribute::HIDDEN.0 != 0 { continue; }
             let (from, to) = (join(dir, &name), join(target, &name));
-            let before = *copied;
+            if tally.ended { return; }
+            let before = tally.copied;
             if !self.is_dir_path(&to) && let Err(e) = self.shared.drive_mgr.lock_or_recover().create_dir(&to) {
-                *failed += 1;
+                tally.failed += 1;
                 self.error(&format!("Cannot create {to}: {e:?}"));
                 continue;
             }
-            self.xcopy_dir(&from, pattern, &to, o, depth + 1, copied, failed);
+            self.xcopy_dir(&from, pattern, &to, o, depth + 1, tally);
             // Without /E a directory nothing was copied into goes again.
-            if !o.empty && *copied == before {
+            if !o.empty && tally.copied == before {
                 let _ = self.shared.drive_mgr.lock_or_recover().delete_dir(&to);
             }
         }
@@ -356,5 +436,7 @@ mod tests {
         assert!(parse_xcopy(&["A", "/Q"], 0).is_err());
         assert!(parse_xcopy(&[], 0).is_err());
         assert_eq!(parse_xcopy(&["A"], 0).unwrap().1, None);
+        let o = parse_xcopy(&["A", "/t", "/O", "/p", "/H", "/R"], 0).unwrap().2;
+        assert!(o.system && o.overlay && o.prompt && o.hidden && o.read_only && !o.subdirs);
     }
 }

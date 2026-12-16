@@ -1341,6 +1341,51 @@ mod tests {
         assert_eq!(shell.last_rc.get(), 4, "/E without /S");
     }
 
+    /// XCOPY's attributes and prompt (round eight C2): a system file only
+    /// with /T, a hidden one only with /H; a read-only copy only with /R;
+    /// a read-only target overwritten only with /O; /P copies what is
+    /// answered Y, skips N, asks again after another key, and an input that
+    /// runs out ends XCOPY with return code 3.
+    #[test]
+    fn xcopy_takes_attributes_overlays_and_asks() {
+        use crate::loader::vfs::FileAttribute;
+        let (_loader, drive, mut shell) = shell_with(&[("SRC/A.TXT", "a"), ("SRC/S.SYS", "s"), ("SRC/H.TXT", "h"),
+                                                       ("SRC/R.TXT", "r")]);
+        let set = |shell: &CmdShell, path: &str, attrs: u32| {
+            let dm = shell.shared.drive_mgr.lock_or_recover();
+            let mut st = dm.query_path_info(path, 1).unwrap();
+            st.attributes.0 |= attrs;
+            dm.set_path_info(path, 1, &st).unwrap();
+        };
+        let attrs = |shell: &CmdShell, path: &str| shell.shared.drive_mgr.lock_or_recover().query_path_info(path, 1).unwrap().attributes.0;
+        set(&shell, "C:\\SRC\\S.SYS", FileAttribute::SYSTEM.0);
+        set(&shell, "C:\\SRC\\H.TXT", FileAttribute::HIDDEN.0);
+        set(&shell, "C:\\SRC\\R.TXT", FileAttribute::READONLY.0);
+        shell.execute_line("XCOPY C:\\SRC C:\\D1");
+        assert_eq!(shell.last_rc.get(), 0);
+        assert!(drive.path().join("D1/A.TXT").exists() && drive.path().join("D1/R.TXT").exists());
+        assert!(!drive.path().join("D1/S.SYS").exists() && !drive.path().join("D1/H.TXT").exists());
+        assert_eq!(attrs(&shell, "C:\\D1\\R.TXT") & FileAttribute::READONLY.0, 0, "not read-only without /R");
+        shell.execute_line("XCOPY C:\\SRC C:\\D2 /T /H /R");
+        assert!(drive.path().join("D2/S.SYS").exists() && drive.path().join("D2/H.TXT").exists());
+        assert_ne!(attrs(&shell, "C:\\D2\\R.TXT") & FileAttribute::READONLY.0, 0, "/R keeps it read-only");
+        // D2's R.TXT is read-only: overwritten with /O only.
+        shell.execute_line("XCOPY C:\\SRC\\R.TXT C:\\D2");
+        assert_eq!(shell.last_rc.get(), 2, "a read-only target without /O");
+        shell.execute_line("XCOPY C:\\SRC\\R.TXT C:\\D2 /O");
+        assert_eq!(shell.last_rc.get(), 0, "/O overwrites it");
+        // /P: N for A.TXT, x then Y for R.TXT.
+        *shell.input_source.borrow_mut() = InputSource::Data(b"NxY".iter().copied().collect());
+        shell.execute_line("XCOPY C:\\SRC C:\\D3 /P");
+        assert_eq!(shell.last_rc.get(), 0);
+        assert!(!drive.path().join("D3/A.TXT").exists() && drive.path().join("D3/R.TXT").exists());
+        assert!(buffered(&shell).contains("C:\\SRC\\A.TXT (Y/N)?N"));
+        *shell.input_source.borrow_mut() = InputSource::Data(b"Y".iter().copied().collect());
+        shell.execute_line("XCOPY C:\\SRC C:\\D4 /P");
+        assert_eq!(shell.last_rc.get(), 3, "the answers ran out");
+        assert!(drive.path().join("D4/A.TXT").exists() && !drive.path().join("D4/R.TXT").exists());
+    }
+
     /// PATH shows, sets and clears the search path.
     #[test]
     fn path_shows_sets_and_clears() {

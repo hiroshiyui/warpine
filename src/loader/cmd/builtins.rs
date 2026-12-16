@@ -76,7 +76,7 @@ impl CmdShell {
         self.writeln("  COPY src[+src] [dst]  Copy (or join) files");
         self.writeln("  REN old new        Rename files in place");
         self.writeln("  MOVE src [dst]     Move files or a directory on one drive");
-        self.writeln("  XCOPY src [dst] [/S /E /A /M /H /R /D:date]  Copy files and directory trees");
+        self.writeln("  XCOPY src [dst] [/S /E /A /M /H /T /R /O /P /D:date]  Copy files and directory trees");
         self.writeln("  ATTRIB [+-R +-A +-S +-H] [files] [/S]  Show or change file attributes");
         self.writeln("  TREE [d:][path] [/F]  Show the directories (and files)");
         self.writeln("  VOL [d: ...]       Show the volume label and serial number");

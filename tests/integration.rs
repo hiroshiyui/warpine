@@ -6002,6 +6002,33 @@ fn cmd_system_and_file_tools() {
     assert_eq!(std::fs::read_to_string(drive_c.join("DST/SUB/B.TXT")).unwrap(), "b");
 }
 
+/// XCOPY's /T, /H, /R, /O and /P (round eight C2, as IBM's Command
+/// Reference describes them): a system file copied only with /T, a hidden
+/// one only with /H, a read-only target overwritten only with /O, and /P
+/// asking before each file, its answers from the shell's piped input (N,
+/// then Y), and return code 3 when the answers run out.
+#[test]
+fn cmd_xcopy_attributes_overlays_and_prompts() {
+    let line = "ATTRIB +S C:\\SRC\\S.SYS & ATTRIB +H C:\\SRC\\H.TXT & ATTRIB +R C:\\SRC\\R.TXT & \
+                XCOPY C:\\SRC C:\\D1 & XCOPY C:\\SRC C:\\D2 /T /H /R & \
+                XCOPY C:\\SRC\\R.TXT C:\\D2 & IF ERRORLEVEL 2 ECHO not-overwritten & \
+                XCOPY C:\\SRC\\R.TXT C:\\D2 /O & IF NOT ERRORLEVEL 1 ECHO overwritten & \
+                XCOPY C:\\SRC C:\\D3 /P & XCOPY C:\\SRC C:\\D4 /P & IF ERRORLEVEL 3 ECHO ended-by-user";
+    let Some((_code, out, dir)) = run_cmd_headless(&["/C", line], b"NYY", |c| {
+        std::fs::create_dir_all(c.join("SRC")).unwrap();
+        for (name, text) in [("A.TXT", "a"), ("H.TXT", "h"), ("R.TXT", "r"), ("S.SYS", "s")] {
+            std::fs::write(c.join("SRC").join(name), text).unwrap();
+        }
+    }) else { return };
+    let c = dir.path().join("warpine/drive_c");
+    assert!(c.join("D1/A.TXT").exists() && !c.join("D1/S.SYS").exists() && !c.join("D1/H.TXT").exists(), "{out}");
+    assert!(c.join("D2/S.SYS").exists() && c.join("D2/H.TXT").exists(), "/T and /H:\n{out}");
+    assert_in_order(&out, &["not-overwritten", "overwritten", "C:\\SRC\\A.TXT (Y/N)?N", "C:\\SRC\\R.TXT (Y/N)?Y",
+                            "C:\\SRC\\A.TXT (Y/N)?Y", "ended-by-user"]);
+    assert!(!c.join("D3/A.TXT").exists() && c.join("D3/R.TXT").exists(), "/P: N then Y:\n{out}");
+    assert!(c.join("D4/A.TXT").exists() && !c.join("D4/R.TXT").exists(), "the answers ran out:\n{out}");
+}
+
 /// REXXUTIL's screen, EA and INI functions (ADR-0084 addendum) in a REXX
 /// script CMD.EXE runs: SysPutEA / SysGetEA on a file of drive C,
 /// SysIni writing and reading the user profile (C:\OS2\OS2.INI) and a
