@@ -60,6 +60,8 @@ fn search(out: &mut Stdout, read: impl FnMut(&mut [u8]) -> Result<usize, u32>, n
         out.write(name);
         out.write(b"\r\n");
     }
+    // Typed lines get their answer at once, not at the end of the input.
+    let live = name.is_none() && file::stdin_is_device();
     let mut lines = Lines::new(read);
     for line in lines.by_ref() {
         number = number.wrapping_add(1);
@@ -69,6 +71,7 @@ fn search(out: &mut Stdout, read: impl FnMut(&mut [u8]) -> Result<usize, u32>, n
                 if o.number { let _ = write!(out, "[{number}]"); }
                 out.write(&line.text);
                 out.write(if line.crlf { b"\r\n" } else { b"\n" });
+                if live { out.flush(); }
             }
         }
     }

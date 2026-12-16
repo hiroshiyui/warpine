@@ -69,9 +69,16 @@ pub mod file {
         handle_type(STDOUT).is_ok_and(|(kind, attr)| kind & 0xFF == sys::HANDTYPE_DEVICE && attr & DEVATTR_STDOUT != 0)
     }
 
-    /// The standard output, buffered as C's `stdout` is: written when
-    /// 4 KB are held, at [`Stdout::flush`], and when dropped. It takes
-    /// `write!` (`core::fmt::Write`).
+    /// Whether the standard input is a device (the keyboard), not a file
+    /// or a pipe.
+    pub fn stdin_is_device() -> bool {
+        handle_type(STDIN).is_ok_and(|(kind, _)| kind & 0xFF == sys::HANDTYPE_DEVICE)
+    }
+
+    /// The standard output, buffered (the SDK's C `stdout` is not): written
+    /// when 4 KB are held, at [`Stdout::flush`], and when dropped. A tool
+    /// reading the keyboard flushes as it answers. It takes `write!`
+    /// (`core::fmt::Write`).
     pub struct Stdout {
         buf: [u8; STDOUT_BUFFER],
         len: usize,

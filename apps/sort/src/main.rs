@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use warpine_os2::file::{self, Stdout};
 use warpine_os2::process;
-use warpine_os2::text::{Line, Lines};
+use warpine_os2::text::{Line, Lines, Stop};
 
 const EXIT_OK: u32 = 0;
 const EXIT_ERROR: u32 = 2;
@@ -66,7 +66,8 @@ fn run(out: &mut Stdout) -> u32 {
         }
         all.push(line);
     }
-    if lines.stopped().is_some() {
+    // A failed read sorts what was read, as the C version did.
+    if lines.stopped() == Some(Stop::OutOfMemory) {
         out.write(b"SORT: not enough memory\r\n");
         return EXIT_ERROR;
     }
