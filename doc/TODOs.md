@@ -133,8 +133,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 Elliptic, rounded and polygon regions (`GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion`, PMGPI 662 / 661 / 663): only their declarations are public; EDM/2 lists them as not documented (S13).
   - [ ] Segments.
   - [ ] 🚧 `GpiTabbedCharStringAt` (PMGPI 659) and `GpiQueryTabbedTextExtent`: only their declarations are public (Open Watcom's `pmgpi.h`); EDM/2 lists them as not documented (doc/compat/SOURCES.md S13).
-  - [ ] Char-box width scaling; outline text in paths and areas; GPOS pair kerning.
-  - [ ] Transforms for geometric line widths, glyphs, the char box and blits.
+  - [ ] Char-box width scaling (a horizontal scale in `FontSpec`, through the rasterizer, measuring and the glyph caches); outline text in paths and areas; GPOS pair kerning.
+  - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix; window origins for child-window PSs.
 - [ ] **Printing**: printer and metafile DCs (only `OD_MEMORY` / `OD_INFO` now), a real spooler (PostScript / PDF).
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.

@@ -741,7 +741,7 @@ impl Loader {
         let (width, end, join) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-            (geom_width(ps.line_width_geom), ps.line_end, ps.line_join)
+            (geom_width(ps.coords.world_to_device().width(ps.line_width_geom)), ps.line_end, ps.line_join)
         };
         match self.take_path(hps, id) {
             Ok(PathState::Defined(f, exact)) => {
@@ -1272,6 +1272,35 @@ mod tests {
         assert_eq!(gpi(&l, STROKE_PATH, &[hps, 1, 0]), GPI_OK);
         assert_eq!(pel(&l, hps, 17, 20), CLR_RED, "a square end, past the start");
         assert_eq!(pel(&l, hps, 40, 26), CLR_BACKGROUND, "four pels either side");
+    }
+
+    /// Round eight P8: a geometric line width is in world coordinates, so a
+    /// model transform scaling by 2 doubles it in pels as it does the path.
+    #[test]
+    fn a_geometric_width_scales_with_the_transform() {
+        const SET_MODEL: u32 = 538;
+        const MATRIX: u32 = 0x5000;
+        let (l, _, hps) = setup();
+        gpi(&l, SET_COLOR, &[hps, CLR_RED]);
+        // MATRIXLF: fxM11, fxM12, lM13, fxM21, fxM22, lM23, lM31, lM32, lM33.
+        for (i, v) in [2 << 16, 0, 0, 0, 2 << 16, 0, 0, 0, 1].into_iter().enumerate() {
+            l.guest_write::<i32>(MATRIX + 4 * i as u32, v).unwrap();
+        }
+        assert_eq!(gpi(&l, SET_MODEL, &[hps, 9, MATRIX, 0]), GPI_OK);
+        gpi(&l, 532, &[hps, 4]); // GpiSetLineWidthGeom: 4 world units
+        gpi(&l, BEGIN_PATH, &[hps, 1]);
+        move_to(&l, hps, (10, 10));
+        poly_line(&l, hps, &[(30, 10)]);
+        gpi(&l, END_PATH, &[hps]);
+        assert_eq!(gpi(&l, STROKE_PATH, &[hps, 1, 0]), GPI_OK);
+        assert_eq!(pel(&l, hps, 20, 10), CLR_RED, "the line's middle, in world units");
+        // Read back in device pels: the identity again.
+        for (i, v) in [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1].into_iter().enumerate() {
+            l.guest_write::<i32>(MATRIX + 4 * i as u32, v).unwrap();
+        }
+        gpi(&l, SET_MODEL, &[hps, 9, MATRIX, 0]);
+        assert_eq!(pel(&l, hps, 40, 23), CLR_RED, "8 pels wide: 3 above the middle");
+        assert_eq!(pel(&l, hps, 40, 26), CLR_BACKGROUND, "not 12");
     }
 
     #[test]

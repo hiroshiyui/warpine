@@ -1140,7 +1140,8 @@ impl super::Loader {
                 origin: xform.pt(ps.pattern_ref),
             },
             arc_params: ps.arc_params,
-            line_width_geom: ps.line_width_geom,
+            // In world coordinates: the path is in device pels.
+            line_width_geom: xform.width(ps.line_width_geom),
             line_end: ps.line_end,
             line_join: ps.line_join,
             clip: match (wm.sibling_clip(ps.hwnd).filter(|_| ps.bitmap == 0), &ps.clip) {

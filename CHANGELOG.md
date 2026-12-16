@@ -77,6 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The session's shared-memory, queue and tree tables are fuzzed** (ADR-0112 addendum, round seven K2): their codecs move into `session_records.rs`, so the `session_records` fuzz target round-trips them with the queue requests, thread records and semaphore slots it covered.
 
 ### Fixed
+- A geometric line width (`GpiSetLineWidthGeom`) is in world coordinates: stroked paths and `GpiModifyPath` scale it with the transform, as they do the path.
 - A subclassed built-in control was painted over by Warpine's own drawing whenever its parent painted, whatever its subclass drew; it is now sent `WM_PAINT` through its queue, so the subclass paints it (`pm_subclass_test`, 41 checks). A dismissed dialog stayed `WS_VISIBLE`: `WinDismissDlg` hides it, and `WinProcessDlg` shows a hidden one as its loop starts (`pm_sendnest_test`, 13).
 - `WinBroadcastMsg(BMSG_SEND)` to a frame reached its client's class procedure with the frame's handle; it now goes through the frame control (or the frame's subclass).
 

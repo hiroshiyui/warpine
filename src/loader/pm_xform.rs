@@ -268,6 +268,17 @@ impl Xform {
         Xform { m, identity: m.is_identity() }
     }
 
+    /// A width of `w` world units in device pels (round eight P8: a
+    /// geometric line width under the transform), scaled by the square
+    /// root of the transform's area factor: exact for a uniform scale,
+    /// the geometric mean of the two for a non-uniform one (Warpine's
+    /// choice, unverified: PM widens the line along its direction).
+    pub fn width(&self, w: i32) -> i32 {
+        if self.identity || w <= 0 { return w; }
+        let pels = f64::from(w) * self.m.det().abs().sqrt();
+        if pels.is_finite() { pels.round().min(f64::from(i32::MAX)) as i32 } else { w }
+    }
+
     /// A world point in device pels.
     pub fn pt(&self, p: (i32, i32)) -> (i32, i32) {
         if self.identity { return p; }
