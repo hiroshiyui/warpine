@@ -1019,7 +1019,7 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
  * data (after WRP_WPS_DETAILS_OFFSET), each column's offset there into
  * offsets. Their number, at most max (0: none, more data than a record
  * holds). */
-static ULONG copy_fields( SOMClass *cls, PCLASSFIELDINFO copies, PCLASSFIELDINFO *from, ULONG max, PULONG total )
+static ULONG copy_fields( SOMClass *cls, PCLASSFIELDINFO copies, ULONG max, PULONG total )
 {
     PCLASSFIELDINFO head = NULL, cf;
     ULONG           n, k;
@@ -1028,17 +1028,16 @@ static ULONG copy_fields( SOMClass *cls, PCLASSFIELDINFO copies, PCLASSFIELDINFO
     n = _wpclsQueryDetailsInfo( (M_WPObject *)cls, &head, total );
     for( k = 0, cf = head; k < n && k < max && cf; k++, cf = cf->pNextFieldInfo ) {
         copies[k] = *cf;
-        from[k] = cf;
     }
     wrp_wps_details_unlock();
-    return( k < n ? 0 : k );
+    /* At most max: the columns past it are left out, as before. */
+    return( k );
 }
 
 static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets, ULONG max )
 {
     SOMClass       *chain[MAX_CLASS_DEPTH], *c;
     ULONG           counts[MAX_CLASS_DEPTH], sizes[MAX_CLASS_DEPTH], total = 0, n, k;
-    PCLASSFIELDINFO from[MAX_DETAILS];
     int             depth = 0, i;
     if( max > MAX_DETAILS ) max = MAX_DETAILS;
     /* The classes from the details class up to WPObject; then, from
@@ -1052,7 +1051,7 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets
         sizes[i] = 0;
         counts[i] = _wpclsQueryDetailsInfo( (M_WPObject *)chain[i], NULL, &sizes[i] );
     }
-    n = copy_fields( cls, copies, from, max, &total );
+    n = copy_fields( cls, copies, max, &total );
     if( !n || total > WRP_WPS_DETAILS_MAX ) return( 0 );
     for( k = 0; k < n; k++ ) {
         /* The class this column is of: the first (from WPObject) whose
