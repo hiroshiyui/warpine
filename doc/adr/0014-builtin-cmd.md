@@ -50,3 +50,7 @@ A `DosExecPgm` child of a program in an SDL window gets none of its keyboard inp
 - **Warpine's own (unverified):** no echo for an output not shown.
 - **Tests:** `kbd_relay_test` runs `C:\KRT.EXE line | C:\KRT.EXE copy > C:\PIPE.TXT` in its first CMD.EXE and types `piped` into it; the file holds the line once (`gui_a_child_gets_its_parents_window_keys`).
 
+
+## Addendum 2026-12-16: keys beside a standard input of data
+
+A child whose handle 0 is a pipe or a file got no keys: `TYPE file | MORE` in CMD.EXE's window read its "key" from its used-up input and ended at once. Such a child now gets the window's key records on a descriptor of its own beside its standard input, its number in `WARPINE_KBD_RELAY` (3–1023; `0` still means records on handle 0). The child reads the data on handle 0 and the keys with `KbdCharIn` and the other KBD calls; it makes the descriptor close-on-exec, so its own children do not share it. The relay holds the descriptor until the child is spawned (`Relay::spawned`), so the relay sees the child's end. Separately, a window's program whose host standard input is a regular file or a pipe (`warpine more.exe < file` on a terminal) reads that data on handle 0, where it read the window's keys; a terminal or `/dev/null` still gives the keys (round eight C3).

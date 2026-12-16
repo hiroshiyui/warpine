@@ -385,13 +385,25 @@ impl CmdShell {
         // input, which then ends; they are used up either way. The output
         // of a program before it in the pipeline is its input directly.
         cmd.env_remove(crate::loader::key_relay::KBD_RELAY_NOECHO_ENV);
+        // Data on its standard input, the window's keys beside it (round
+        // eight C3): MORE reads the one and waits for the other.
+        let mut keys_beside = |cmd: &mut std::process::Command| {
+            use crate::loader::key_relay;
+            if !feeds_next && key_relay::wanted(&self.shared) && !key_relay::relaying(&self.shared)
+                && let Some((read, mut r)) = key_relay::start(&self.shared) {
+                r.pass_beside(cmd, read);
+                relay = Some(r);
+            }
+        };
         let input = match std::mem::replace(&mut *self.input_source.borrow_mut(), InputSource::Kbd) {
             InputSource::Data(data) => {
                 cmd.stdin(std::process::Stdio::piped());
+                keys_beside(&mut cmd);
                 Some(Vec::from(data))
             }
             InputSource::Pipe(pipe) => {
                 cmd.stdin(std::process::Stdio::from(pipe));
+                keys_beside(&mut cmd);
                 None
             }
             InputSource::Kbd => {
@@ -419,6 +431,7 @@ impl CmdShell {
         let to_vio = matches!(&*self.output_sink.borrow(), OutputSink::Vio);
 
         let spawned = cmd.spawn();
+        if let Some(r) = relay.as_mut() { r.spawned(); }
         // The write ends are the program's alone now, so the next command
         // sees the pipe end when it does.
         drop((cmd, pipe_write));

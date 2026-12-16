@@ -188,7 +188,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)
   - [ ] A VIO window on the session's desktop (round eight C1): Ctrl+Esc's window list there does not bring back a window hidden with Alt+F11 (it does on a desktop of its own, `vio_window_keyboard_mark_font_size_hide_and_window_list`), and Alt+Home under a GUI script is tested on a desktop of its own only (the server plays the window's part of the script).
   - [ ] Further OS/2 commands, case by case.
-  - [ ] MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
   - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.

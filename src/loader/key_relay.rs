@@ -15,11 +15,17 @@
 // child's `KbdCharIn`, `KbdStringIn` and console reads take those records
 // in place of terminal bytes; the end of the pipe is the end of input.
 //
+// When the child's standard input is a pipe or a file of its own (data),
+// the records come on another descriptor instead, its number the
+// variable's value (round eight C3): a program such as MORE reads the data
+// on handle 0 and the keys with `KbdCharIn`, where headless both were one
+// stream.
+//
 // Warpine's own (unverified): the record, the variable.
 
 use std::io::Write;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
 use super::mutex_ext::MutexExt;
@@ -29,6 +35,10 @@ use super::{KbdKeyInfo, SharedState};
 pub const KBD_RELAY_ENV: &str = "WARPINE_KBD_RELAY";
 /// Its value: the records come on handle 0.
 pub const KBD_RELAY_STDIN: &str = "0";
+/// The highest descriptor the records may come on beside standard input.
+const MAX_RELAY_FD: i32 = 1023;
+/// The descriptor this process reads its key records from.
+static RELAY_FD: AtomicI32 = AtomicI32::new(libc::STDIN_FILENO);
 /// Set for a child whose output feeds another program (a pipeline's first
 /// program, round five): its `DosRead` of the keys echoes nothing, which
 /// would go into that program's input.
@@ -89,6 +99,9 @@ pub struct Relay {
     counted: Arc<AtomicBool>,
     /// Left running for a child not waited for: it ends with the child.
     detached: bool,
+    /// The child's end passed beside its standard input, held until the
+    /// child is spawned ([`Relay::spawned`]).
+    child_end: Option<OwnedFd>,
 }
 
 /// The relay no longer holds the window's keys: the parent's own readers
@@ -101,6 +114,20 @@ fn uncount(shared: &SharedState, counted: &AtomicBool) {
 }
 
 impl Relay {
+    /// The child is spawned (or failed to be): its end passed beside its
+    /// standard input is its own now, and closed here, so the relay sees
+    /// the child's end when it goes.
+    pub fn spawned(&mut self) {
+        self.child_end = None;
+    }
+
+    /// Give the child the relay's end beside its standard input (round
+    /// eight C3; [`pass_beside_stdin`]), held until [`Relay::spawned`].
+    pub fn pass_beside(&mut self, cmd: &mut std::process::Command, read: OwnedFd) {
+        pass_beside_stdin(cmd, &read);
+        self.child_end = Some(read);
+    }
+
     /// Leave the relay running for an asynchronous child (round four): it
     /// stops by itself when the child closes its standard input or ends.
     pub fn detach(mut self) {
@@ -180,7 +207,7 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
         }
     });
     match thread {
-        Ok(t) => Some((read, Relay { shared: Arc::clone(shared), stop, thread: Some(t), counted, detached: false })),
+        Ok(t) => Some((read, Relay { shared: Arc::clone(shared), stop, thread: Some(t), counted, detached: false, child_end: None })),
         Err(e) => {
             log::warn!("no thread to give a child the window's keys: {e}");
             shared.kbd_relays.fetch_sub(1, Ordering::Relaxed);
@@ -213,14 +240,53 @@ fn write_record(pipe: &mut std::fs::File, rec: &[u8; RECORD_SIZE], stop: &Atomic
 }
 
 pub fn from_env() -> bool {
-    std::env::var(KBD_RELAY_ENV).is_ok_and(|v| v == KBD_RELAY_STDIN)
+    let Some(fd) = std::env::var(KBD_RELAY_ENV).ok().and_then(|v| relay_fd(&v)) else { return false };
+    if fd != libc::STDIN_FILENO {
+        // Its own (open, and not passed on to what this process starts).
+        // SAFETY: F_SETFD on a descriptor number; it fails when not open.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 { return false; }
+    }
+    RELAY_FD.store(fd, Ordering::Relaxed);
+    true
+}
+
+/// The descriptor a `WARPINE_KBD_RELAY` value names: 0, or one above the
+/// standard three.
+fn relay_fd(value: &str) -> Option<i32> {
+    let fd: i32 = value.parse().ok()?;
+    (fd == libc::STDIN_FILENO || (3..=MAX_RELAY_FD).contains(&fd)).then_some(fd)
+}
+
+/// Whether this process's key records come on its standard input (else
+/// beside it, its standard input being data).
+pub fn on_stdin() -> bool {
+    RELAY_FD.load(Ordering::Relaxed) == libc::STDIN_FILENO
+}
+
+/// Give a child the relay's read end `read` beside its standard input
+/// (round eight C3): the child inherits it under its own number, which the
+/// variable names. `read` must stay open until the child is spawned.
+fn pass_beside_stdin(cmd: &mut std::process::Command, read: &OwnedFd) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let fd = read.as_raw_fd();
+    cmd.env(KBD_RELAY_ENV, fd.to_string());
+    // SAFETY: the hook runs in the forked child before `exec` and only
+    // calls fcntl (async-signal-safe) on a descriptor kept open meanwhile.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        });
+    }
 }
 
 /// Child side: the next key record of standard input, waiting at most
 /// `wait_ms` for one.
 pub fn read_record(wait_ms: i32) -> super::console::KeyInput {
     use super::console::KeyInput;
-    let mut poll = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    let fd = RELAY_FD.load(Ordering::Relaxed);
+    let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one valid pollfd for the duration of the call.
     let ready = unsafe { libc::poll(&mut poll, 1, wait_ms) };
     if ready <= 0 { return KeyInput::Empty; }
@@ -228,7 +294,7 @@ pub fn read_record(wait_ms: i32) -> super::console::KeyInput {
     let mut got = 0;
     while got < RECORD_SIZE {
         // SAFETY: reads at most the record's remaining bytes into it.
-        let n = unsafe { libc::read(libc::STDIN_FILENO, rec[got..].as_mut_ptr().cast(), RECORD_SIZE - got) };
+        let n = unsafe { libc::read(fd, rec[got..].as_mut_ptr().cast(), RECORD_SIZE - got) };
         match n {
             0 => return KeyInput::End,
             n if n < 0 => {
@@ -244,6 +310,15 @@ pub fn read_record(wait_ms: i32) -> super::console::KeyInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The variable names standard input or a descriptor above the
+    /// standard three, nothing else (round eight C3).
+    #[test]
+    fn the_relay_descriptor_is_stdin_or_one_of_its_own() {
+        assert_eq!(relay_fd("0"), Some(0));
+        assert_eq!(relay_fd("7"), Some(7));
+        for bad in ["1", "2", "-3", "1024", "x", ""] { assert_eq!(relay_fd(bad), None, "{bad:?}"); }
+    }
 
     #[test]
     fn records_keep_the_character_scan_code_and_shift_state() {

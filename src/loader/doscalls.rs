@@ -481,6 +481,14 @@ impl super::Loader {
             }
         }
 
+        // A window's program started with a file or a pipe as its host
+        // standard input (`warpine more.exe < file` on a terminal): handle
+        // 0 is that data, the window's keys are read by the KBD calls
+        // (round eight C3).
+        if self.shared.use_sdl_text.load(Ordering::Relaxed) && super::console::host_stdin_is_data() {
+            return self.dos_read_redirected_stdin(buf_ptr, len, actual_ptr);
+        }
+
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // SDL path: block on kbd_queue, delivering one character per call.
             // Loops for characters that must be silently discarded (e.g. backspace
@@ -538,7 +546,7 @@ impl super::Loader {
 
         // A parent's window's keys, as key records on standard input
         // (ADR-0014 addendum): typed at the console, so cooked as there.
-        if self.shared.console_mgr.lock_or_recover().key_relay {
+        if self.shared.console_mgr.lock_or_recover().key_relay && super::key_relay::on_stdin() {
             return self.dos_read_relayed_keys(buf_ptr, actual_ptr);
         }
 

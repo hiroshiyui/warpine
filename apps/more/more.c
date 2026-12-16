@@ -27,7 +27,7 @@
 #define DEFAULT_COLUMNS 80
 /* A character device's attribute bit for the standard output (console). */
 #define DEVATTR_STDOUT  0x0002
-#define MORE_PROMPT     "-- More --"
+#define MORE_PROMPT     "--More--"
 
 /* Whether the standard output is the screen. */
 static int output_is_screen(void)
@@ -46,7 +46,7 @@ static void pause_for_key(void)
     fputs(MORE_PROMPT, stdout);
     fflush(stdout);
     KbdCharIn(&key, IO_WAIT, 0);
-    fputs("\r          \r", stdout);
+    fputs("\r        \r", stdout);
 }
 
 int main(int argc, char **argv)

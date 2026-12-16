@@ -880,7 +880,8 @@ impl VioManager {
     /// One byte of the host's standard input, as it comes; with key
     /// records on it, a character key's character (extended keys have none).
     fn read_host_byte(&self) -> HostInput {
-        if self.key_relay {
+        // Records beside a standard input of data: that is read as data.
+        if self.key_relay && super::key_relay::on_stdin() {
             return match super::key_relay::read_record(KEY_RELAY_WAIT_MS) {
                 KeyInput::Key(k) if !k.is_ext() => HostInput::Byte(k.ch),
                 KeyInput::Key(_) | KeyInput::Empty => HostInput::Empty,
@@ -892,6 +893,18 @@ impl VioManager {
         let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
         classify_read(n, buf[0], std::io::IsTerminal::is_terminal(&std::io::stdin()))
     }
+}
+
+/// Whether the host's standard input is data, a regular file or a pipe,
+/// rather than a terminal or a device such as `/dev/null` (a program a
+/// desktop starts): a window's program reads it on handle 0 then (round
+/// eight C3).
+pub fn host_stdin_is_data() -> bool {
+    // SAFETY: fstat(2) on descriptor 0 into a zeroed local stat buffer.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::fstat(libc::STDIN_FILENO, &mut st) } != 0 { return false; }
+    matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFIFO)
 }
 
 /// What a read of the host's standard input found.

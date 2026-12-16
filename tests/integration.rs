@@ -6256,7 +6256,7 @@ fn hostname_and_host(we: bool) {
 /// SORT orders without case, in reverse and from a column; FIND's /I /C
 /// /V /N, its file header and exit code 1 when nothing is found; MORE
 /// passes text through to a pipe, and on the screen stops after a
-/// screenful at "-- More --" (here the piped keyboard then ends).
+/// screenful at "--More--" (here the piped keyboard then ends).
 #[test]
 fn find_sort_and_more_built_by_gcc_and_clang() {
     find_sort_and_more(false);
@@ -6331,9 +6331,66 @@ fn find_sort_and_more(we: bool) {
         child.stdin.take().expect("stdin").write_all(numbers.as_bytes()).expect("feed MORE");
         let out = child.wait_with_output().expect("MORE");
         let text = String::from_utf8_lossy(&out.stdout);
-        let expected: String = (1..=24).map(|n| format!("{n}\n")).collect::<String>() + "-- More --";
+        let expected: String = (1..=24).map(|n| format!("{n}\n")).collect::<String>() + "--More--";
         assert!(text.starts_with(&expected) && !text.contains("25\n"), "{compiler}: MORE's pause:\n{text}");
+        more_waits_for_a_key_in_a_window(&home, &drive_c, compiler);
     }
+}
+
+/// In CMD.EXE's window, `TYPE file | MORE` (round eight C3): MORE reads the
+/// text on its standard input and the window's keys beside it, so it waits
+/// at "--More--" until a key is typed, and then goes on to its end, where
+/// the next command runs. Headless, both were one stream: MORE read its
+/// "key" from the used-up input and ended at once.
+fn more_waits_for_a_key_in_a_window(home: &Path, drive_c: &Path, compiler: &str) {
+    if !Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success()) { return; }
+    let numbers: String = (1..=30).map(|n| format!("{n}\r\n")).collect();
+    std::fs::write(drive_c.join("NUMBERS.TXT"), numbers).expect("write NUMBERS.TXT");
+    let done = drive_c.join("DONE.TXT");
+    let _ = std::fs::remove_file(&done);
+    let waiting = home.join("waiting.ppm");
+    let _ = std::fs::remove_file(&waiting);
+    let session = home.join("more.script");
+    std::fs::write(&session, format!("1500 text TYPE C:\\NUMBERS.TXT | MORE & ECHO done > C:\\DONE.TXT\n\
+                                      1700 key enter\n4000 dump {}\n4500 key space\n7000 quit\n", waiting.display()))
+        .expect("write the script");
+    let mut child = Command::new("script")
+        .args(["-qec", &format!("timeout 40 {} CMD.EXE", warpine())]).arg("/dev/null")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_GUI_SCRIPT", &session)
+        .env("WARPINE_DESKTOP", "local")
+        .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .env_remove("WARPINE_VIO").env_remove("WARPINE_HEADLESS")
+        .stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("run script");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !waiting.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done_before_the_key = done.exists();
+    let status = child.wait().expect("wait for script");
+    assert_session_closed(status, "CMD.EXE");
+    assert!(waiting.exists(), "{compiler}: the window was dumped while MORE waited");
+    assert!(!done_before_the_key, "{compiler}: MORE waits at --More-- for a key");
+    assert!(done.exists(), "{compiler}: after the key MORE went on to its end");
+
+    // `warpine MORE.EXE < file` on a terminal: in its window, handle 0 is
+    // the file (round eight C3; it read the window's keys), so the text
+    // is on the screen while MORE waits.
+    let shown = home.join("shown.ppm");
+    let _ = std::fs::remove_file(&shown);
+    std::fs::write(&session, format!("4000 dump {}\n4500 key space\n9000 quit\n", shown.display())).expect("write the script");
+    let more = drive_c.join("WARPINE/BIN/MORE.EXE");
+    let status = Command::new("script")
+        .args(["-qec", &format!("timeout 40 {} {} < {}", warpine(), more.display(), drive_c.join("NUMBERS.TXT").display())])
+        .arg("/dev/null")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_GUI_SCRIPT", &session)
+        .env("WARPINE_DESKTOP", "local")
+        .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .env_remove("WARPINE_VIO").env_remove("WARPINE_HEADLESS")
+        .stdin(Stdio::null()).stdout(Stdio::null()).status().expect("run script");
+    assert_session_closed(status, "MORE.EXE");
+    let (_, _, rgb) = parse_ppm(&std::fs::read(&shown).expect("the dump of MORE's window"));
+    let lit = light_grey_pels(&rgb);
+    assert!(lit > MIN_TEXT_PELS, "{compiler}: only {lit} light-grey pels: the file's text is not on the screen");
 }
 
 /// Whether this host lets an unprivileged process send ICMP echo requests

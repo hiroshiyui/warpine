@@ -131,7 +131,18 @@ impl super::Loader {
         cmd.env_remove(KBD_RELAY_ENV);
         cmd.env_remove(super::key_relay::KBD_RELAY_NOECHO_ENV);
         match self.child_stdio(0) {
-            ChildStdio::Host(s) => { cmd.stdin(s); }
+            ChildStdio::Host(s) => {
+                cmd.stdin(s);
+                // Data on handle 0, the window's keys beside it (round
+                // eight C3).
+                if give_keys && super::key_relay::wanted(&self.shared) && !super::key_relay::relaying(&self.shared)
+                    && let Some((read, mut r)) = super::key_relay::start(&self.shared) {
+                    // Held by the relay until the child is spawned.
+                    r.pass_beside(cmd, read);
+                    relay = Some(r);
+                    gets_keys = true;
+                }
+            }
             ChildStdio::Closed => { cmd.stdin(Stdio::null()); }
             // One relay at a time: a child started while another has the
             // keys reads the host's input, so no two split them (round four).
@@ -144,7 +155,7 @@ impl super::Loader {
                 }
             }
             ChildStdio::Console => {
-                if self.shared.console_mgr.lock_or_recover().key_relay {
+                if self.shared.console_mgr.lock_or_recover().key_relay && super::key_relay::on_stdin() {
                     cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
                     gets_keys = true;
                 }
@@ -260,9 +271,10 @@ impl super::Loader {
                 // headless mode automatically — no env var required.
                 // Standard handles the parent redirected go to the same file
                 // or pipe instead.
-                let relay = self.set_child_stdio(&mut cmd, true);
+                let mut relay = self.set_child_stdio(&mut cmd, true);
 
                 let spawned = cmd.spawn();
+                if let Some(r) = relay.as_mut() { r.spawned(); }
                 drop(child_handles);
                 self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
                 match spawned {
@@ -320,13 +332,15 @@ impl super::Loader {
                 // The window's keys go to a child not waited for too, while
                 // it runs (round four, ADR-0014 addendum); its relay ends by
                 // itself with the child. A detached one has no keyboard.
-                if let Some(relay) = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND) {
-                    relay.detach();
-                }
+                let relay = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND);
                 // A detached process is in no screen group: it never takes
                 // the terminal's signal focus (signals.rs).
                 if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
                 let spawned = cmd.spawn();
+                if let Some(mut relay) = relay {
+                    relay.spawned();
+                    relay.detach();
+                }
                 drop(child_handles);
                 self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
                 match spawned {
