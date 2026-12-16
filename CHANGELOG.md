@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **EA sidecars on several threads** (code review of round eight's first group): since EA writes run after the drive manager's lock, two threads changing one file's `.os2ea` sidecar could each write back what they had read, losing the other's EA, and a reader could see it half written. A sidecar's read, change and write now hold the backend's sidecar lock, and it is written beside itself and renamed over. A value too large for an xattr is stored in the sidecar before the xattr goes, so a failed write keeps the old value, and a file renamed over another no longer takes the replaced file's sidecar.
+
 - **Child applications of a killed starter** (round eight R7): a program started with `SAF_STARTCHILDAPP` ran on when its starter was killed (`SIGKILL`) or ended by a fault, as only the normal end ended it. Such a program is now forked by one thread that lives as long as its starter and asks the kernel to kill it when its parent goes (`PR_SET_PDEATHSIG`, ending at once if the starter had already gone), so its own child applications follow it too (`gui_a_killed_starter_takes_its_child_applications_with_it`).
 
 - **Details columns on several threads** (ADR-0191 addendum, round eight R6): libwps's `WPObject` and `WPFileSystem` link their static `CLASSFIELDINFO` chains under a details lock (a mutex that nests), and libwps's own walks (a details view's columns, a sort class's fields) hold it across the query and copy the columns before using them, so a view opened on one thread no longer reads a chain another thread is relinking (`wps_object_test`: two threads opening details views at once, 536 checks).

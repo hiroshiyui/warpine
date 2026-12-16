@@ -286,8 +286,21 @@ fn sidecar_write_eas(root: &RootDir, host_path: &Path, eas: &[EaEntry]) -> VfsRe
     if let Some(ea_dir) = ea_path.parent() {
         root.ensure_dir(ea_dir, 0o777).map_err(|_| Os2Error::ACCESS_DENIED)?;
     }
-    root.write_small(&ea_path, &data, SIDECAR_EA_MAX).map_err(|_| Os2Error::ACCESS_DENIED)
+    // Written whole beside it, then renamed over it (code review of round
+    // eight): a reader never sees it cut short, so never writes back a
+    // shortened list.
+    let mut new_name = ea_path.file_name().ok_or(Os2Error::ACCESS_DENIED)?.to_os_string();
+    new_name.push(SIDECAR_NEW_SUFFIX);
+    let new_path = ea_path.with_file_name(new_name);
+    root.write_small(&new_path, &data, SIDECAR_EA_MAX).map_err(|_| Os2Error::ACCESS_DENIED)?;
+    root.rename(&new_path, &ea_path).map_err(|_| {
+        let _ = root.unlink(&new_path, false);
+        Os2Error::ACCESS_DENIED
+    })
 }
+
+/// The suffix of an EA sidecar being written, renamed over the sidecar.
+const SIDECAR_NEW_SUFFIX: &str = ".new";
 
 // ── Case-insensitive path resolution ──
 
@@ -566,6 +579,12 @@ pub struct HostDirBackend {
     /// True if the root filesystem supports xattrs. When false, use sidecar `.os2ea/` files.
     xattr_supported: AtomicBool,
     next_id: AtomicU64,
+    /// Held across a sidecar's read, change and write (code review of
+    /// round eight: since EA writes run after the drive manager's lock,
+    /// ADR-0168 addendum, two threads changing one file's sidecar would
+    /// each write back what they read, losing the other's EA). Never held
+    /// while another lock is taken.
+    sidecar_lock: Mutex<()>,
 }
 
 impl HostDirBackend {
@@ -601,6 +620,7 @@ impl HostDirBackend {
             kernel_casefold: AtomicBool::new(has_casefold),
             xattr_supported: AtomicBool::new(has_xattr),
             next_id: AtomicU64::new(1),
+            sidecar_lock: Mutex::new(()),
         })
     }
 
@@ -813,19 +833,25 @@ impl HostDirBackend {
         if self.xattr_supported.load(Ordering::Relaxed) { [ea, None] } else { [ea, attrs] }
     }
 
-    /// Move `old`'s sidecars to `new` (a rename), when they are files.
+    /// Move `old`'s sidecars to `new` (a rename), when they are files; a
+    /// sidecar `new` had of a file the rename replaced goes (code review of
+    /// round eight: the new file would show the old one's EAs).
     fn move_sidecars(&self, old: &Path, new: &Path) {
+        let _held = self.sidecar_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (from, to) in self.live_sidecars(old).into_iter().zip(self.live_sidecars(new)) {
-            if let (Some(from), Some(to)) = (from, to)
-                && self.beneath.symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+            let (Some(from), Some(to)) = (from, to) else { continue };
+            if self.beneath.symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
                 if let Some(dir) = to.parent() && self.beneath.ensure_dir(dir, 0o777).is_err() { continue; }
                 let _ = self.beneath.rename(&from, &to);
+            } else if self.beneath.symlink_metadata(&to).is_ok_and(|m| m.is_file()) {
+                let _ = self.beneath.unlink(&to, false);
             }
         }
     }
 
     /// Remove `host`'s sidecars (a delete).
     fn remove_sidecars(&self, host: &Path) {
+        let _held = self.sidecar_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for side in self.live_sidecars(host).into_iter().flatten() {
             if self.beneath.symlink_metadata(&side).is_ok() { let _ = self.beneath.unlink(&side, false); }
         }
@@ -833,6 +859,7 @@ impl HostDirBackend {
 
     /// Replace EA `name` in `host`'s sidecar with `ea` (`None`: remove it).
     fn sidecar_put(&self, host: &Path, ea: Option<&EaEntry>, name: &str) -> VfsResult<()> {
+        let _held = self.sidecar_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut eas = sidecar_read_eas(&self.beneath, host)?;
         eas.retain(|e| e.name != name);
         eas.extend(ea.cloned());
@@ -1427,9 +1454,12 @@ impl VfsBackend for HostDirBackend {
                     // (ext4: one block, about 4 KB): kept in the sidecar
                     // instead, the xattr of that name removed (round eight
                     // R2; unverified: OS/2's own limit is 64 KB a file).
+                    // The sidecar is written first, so a failure there
+                    // leaves the old value in place (code review of round
+                    // eight).
                     Err(e) if e == Os2Error::DISK_FULL => {
-                        Self::xattr_remove_ea(node.as_fd(), &ea.name)?;
-                        return self.sidecar_put(&host_path, Some(ea), &ea.name);
+                        self.sidecar_put(&host_path, Some(ea), &ea.name)?;
+                        return Self::xattr_remove_ea(node.as_fd(), &ea.name);
                     }
                     other => other,
                 }
@@ -2533,6 +2563,47 @@ mod tests {
     /// Round eight R2: an EA past the host's limit for one extended
     /// attribute (ext4: about 4 KB) is kept in the sidecar, read back,
     /// listed, replaced by a small one, and moved and removed with its file.
+    /// Two threads setting EAs of one file's sidecar at once keep every
+    /// one (code review of round eight: the read, change and write of a
+    /// sidecar ran unlocked after the drive manager's lock).
+    #[test]
+    fn sidecar_writes_on_two_threads_keep_every_ea() {
+        let (_tmp, b) = create_temp_backend();
+        b.xattr_supported.store(false, Ordering::Relaxed);
+        let flags = OpenFlags::from_raw(0x10);
+        let (h, _) = b.open("f.txt", OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute(0)).unwrap();
+        b.close(h).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..2 {
+                let b = &b;
+                s.spawn(move || for i in 0..25 {
+                    b.set_ea("f.txt", &EaEntry { name: format!("T{t}.{i}"), value: vec![t as u8; 100], flags: 0 }).unwrap();
+                });
+            }
+        });
+        assert_eq!(b.enum_ea("f.txt").unwrap().len(), 50, "no EA lost");
+    }
+
+    /// A file renamed over another does not take the replaced file's
+    /// sidecar EAs (code review of round eight).
+    #[test]
+    fn a_rename_over_a_file_leaves_none_of_its_eas() {
+        let (tmp, b) = create_temp_backend();
+        b.xattr_supported.store(false, Ordering::Relaxed);
+        let flags = OpenFlags::from_raw(0x10);
+        for name in ["a.txt", "b.txt"] {
+            let (h, _) = b.open(name, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute(0)).unwrap();
+            b.close(h).unwrap();
+        }
+        b.set_ea("b.txt", &EaEntry { name: ".ICON".into(), value: vec![1; 10], flags: 0 }).unwrap();
+        // The backend may refuse a rename onto an existing name, as
+        // DosMove does; the host may still replace one (a save through
+        // a temporary file), which move_sidecars sees the same way.
+        std::fs::rename(tmp.path().join("a.txt"), tmp.path().join("b.txt")).unwrap();
+        b.move_sidecars(&tmp.path().canonicalize().unwrap().join("a.txt"), &tmp.path().canonicalize().unwrap().join("b.txt"));
+        assert!(b.enum_ea("b.txt").unwrap().is_empty(), "the replaced file's EAs went with it");
+    }
+
     #[test]
     fn eas_past_the_xattr_limit_go_to_the_sidecar() {
         let (tmp, b) = create_temp_backend();
