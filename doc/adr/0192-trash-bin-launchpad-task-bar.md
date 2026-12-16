@@ -85,3 +85,13 @@ The Task Bar's Warpine button draws its label in IBM Plex Serif Bold Italic, one
 - **Elsewhere:** the same script cuts the mark (the seed alone, from its own drawing `doc/warpine_brand.png`, scaled in linear light) at 16–512 pels (`assets/brand/`), embedded at 32–128 for the host (`assets::set_window_icon` gives the desktop's and VIO windows their icon; the Workplace Shell's menu entry shows it), the README's wordmarks (one for light and dark themes alike: the logo's white outline keeps it readable on both), and the social preview.
 - **Left:** at display scale 2 the button's picture is its pels enlarged (a 2× copy would need the program to know the scale).
 - **Tests:** `gui_the_shells_task_bar_lists_the_programs` finds the seed's browns and the wordmark's dark grey on the button.
+
+## Addendum (2026-12-16): the Window List window, round eight P6
+
+**Context.** Ctrl+Esc (and a system menu's Window list) showed the Task Bar's Window List menu: the programs to switch to, and nothing else. OS/2's Window List is a window of its own, from which a program is also hidden or closed and the windows tiled or cascaded.
+
+**Decision.** For `WM_WRPWINDOWLIST` the Shell opens the Window List window (`apps/wpshell/taskbar.c`, a dialog `ID_WINLIST` in `wpshell.rc`), centred on the screen, or fills it again and activates it when it is open: a list box of the switch list's visible programs (`WinQuerySwitchList`, the Shell's own left out; refilled on `WM_WRPSWITCHCHANGED`, the selection kept), and the buttons Show (also Enter or a double click: `WinSwitchToProgram`), Hide (`SWP_HIDE`), Close (`WM_CLOSE` posted), Tile (a grid of as many columns as the smallest square takes, filling the work area below the bar, the first at its top left) and Cascade (three quarters of the work area each, a title bar apart from the top left, starting again at the corner when one would leave the area); each frame is restored before it is placed. Every button but Hide closes the window, as Esc does. The Window List button on the bar keeps its menu, and without the Shell Warpine's own pop-up menu (`pm_switch.rs`) stays.
+
+**Warpine's choices (unverified):** the window's layout and buttons, that it closes after an action, the tiling grid and the cascade's sizes, that minimized frames are restored to be arranged.
+
+**Tests.** `gui_the_shells_task_bar_lists_the_programs`: Ctrl+Esc shows the window centred, Tile gives the program's frame the whole work area, Hide hides it so the desktop is reached again (the pictures looked at).

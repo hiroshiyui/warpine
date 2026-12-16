@@ -27,15 +27,16 @@ $(BUILD)/wpshell.o: wpshell.c session.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(O
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The Task Bar (ADR-0192).
-$(BUILD)/taskbar.o: taskbar.c $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/taskbar.o: taskbar.c taskbar.h $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Session restore (ADR-0199).
 $(BUILD)/session.o: session.c session.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# The Task Bar's Warpine button picture (assets/src/brand.sh cuts it).
-$(BUILD)/wpshell.res: wpshell.rc brand.bmp brand_mask.bmp
+# The Task Bar's Warpine button picture (assets/src/brand.sh cuts it) and
+# its Window List window.
+$(BUILD)/wpshell.res: wpshell.rc taskbar.h brand.bmp brand_mask.bmp
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 
 $(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)

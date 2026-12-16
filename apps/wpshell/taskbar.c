@@ -6,7 +6,10 @@
  *
  * - **Warpine**: a menu of the Productivity folder's objects, the Drives
  *   folder, the Trash Bin, the LaunchPad and Shut down;
- * - **Window List**: the session's programs, one to switch to;
+ * - **Window List**: the session's programs, one to switch to; Ctrl+Esc in
+ *   any program (or a system menu's Window list) opens the Window List
+ *   window instead: the programs in a list, to show, hide or close one, or
+ *   to tile or cascade them all (round eight P6);
  * - a button for each program in the switch list (the active one shown
  *   pressed): a click switches to it, or minimizes it when it is active;
  *   button 2 offers Restore, Minimize and Close;
@@ -29,6 +32,7 @@
 #include <string.h>
 #include <wpobject.h>
 #include <wpfolder.h>
+#include "taskbar.h"
 
 #define BAR_CLASS     "WrpTaskBar"
 #define BAR_CY        28
@@ -57,9 +61,11 @@
 /* The button's picture (ADR-0192 addendum 2026-12-13): the Warpine logo,
  * 76 x 20, cut by assets/src/brand.sh into WPSHELL.EXE's resources
  * (wpshell.rc), with a mask for its transparent blit. The text in
- * BRAND_FACE is only the fallback when they cannot be loaded. */
-#define ID_BRAND      100
-#define ID_BRAND_MASK 101
+ * BRAND_FACE is only the fallback when they cannot be loaded. The ids
+ * are taskbar.h's. */
+/* Cascaded frames: three quarters of the work area each, one title bar
+ * apart (Warpine's own choice). */
+#define CASCADE_SHARE 3 / 4
 
 static HWND     bar_frame, bar_client;
 static SWENTRY  entries[MAX_ENTRIES];
@@ -279,9 +285,7 @@ static void warpine_menu( HWND hwnd )
     popup_below( hwnd, menu, GAP );
 }
 
-/* The Window List: from its button, or for Ctrl+Esc in any program
- * (WM_WRPWINDOWLIST), when the bar is made active first so that the keys
- * reach the menu. */
+/* The Window List button's menu of the programs. */
 static void window_list( HWND hwnd )
 {
     HWND  menu = WinCreateMenu( HWND_DESKTOP, NULL );
@@ -294,6 +298,147 @@ static void window_list( HWND hwnd )
     }
     n_listed = n_entries;
     popup_below( hwnd, menu, GAP + MENU_CX + GAP );
+}
+
+/* The Window List window (round eight P6): open while wl_dialog is, its
+ * list box showing wl_frames' programs, kept when it is filled, so that a
+ * change of the switch list meanwhile never turns a choice into another
+ * program's. */
+static HWND     wl_dialog;
+static HSWITCH  wl_listed[MAX_ENTRIES];
+static HWND     wl_frames[MAX_ENTRIES];
+static ULONG    wl_n;
+
+/* The list box filled from the switch list, the program selected before
+ * selected again (else the first). */
+static void wl_fill( HWND dlg )
+{
+    HWND    lb = WinWindowFromID( dlg, IDD_WL_LIST );
+    LONG    s = (LONG)WinSendMsg( lb, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
+    HSWITCH was = ( s >= 0 && (ULONG)s < wl_n ) ? wl_listed[s] : NULLHANDLE;
+    ULONG   i, pick = 0;
+    read_entries();
+    WinSendMsg( lb, LM_DELETEALL, 0, 0 );
+    for( i = 0; i < n_entries; i++ ) {
+        wl_listed[i] = entries[i].hswitch;
+        wl_frames[i] = entries[i].swctl.hwnd;
+        if( wl_listed[i] == was ) pick = i;
+        WinSendMsg( lb, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( entries[i].swctl.szSwtitle ) );
+    }
+    wl_n = n_entries;
+    if( wl_n ) WinSendMsg( lb, LM_SELECTITEM, MPFROMSHORT( pick ), MPFROMSHORT( TRUE ) );
+}
+
+/* The work area the frames are arranged in: the screen below the bar. */
+static void work_area( LONG *cx, LONG *cy )
+{
+    *cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
+    *cy = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) - BAR_CY;
+}
+
+/* A frame restored, then placed at (x, y) sized cx by cy, on top. */
+static void place( HWND frame, LONG x, LONG y, LONG cx, LONG cy )
+{
+    WinSetWindowPos( frame, NULLHANDLE, 0, 0, 0, 0, SWP_RESTORE | SWP_SHOW );
+    WinSetWindowPos( frame, HWND_TOP, x, y, cx, cy, SWP_MOVE | SWP_SIZE | SWP_ZORDER | SWP_SHOW );
+}
+
+/* Tile: the frames side by side in a grid filling the work area, as many
+ * columns as the smallest square takes, the first at the top left. */
+static void tile( void )
+{
+    LONG  wa_cx, wa_cy, cols = 1, rows, i;
+    work_area( &wa_cx, &wa_cy );
+    if( !wl_n ) return;
+    while( cols * cols < (LONG)wl_n ) cols++;
+    rows = ( (LONG)wl_n + cols - 1 ) / cols;
+    for( i = 0; i < (LONG)wl_n; i++ ) {
+        LONG cx = wa_cx / cols, cy = wa_cy / rows;
+        place( wl_frames[i], ( i % cols ) * cx, wa_cy - ( i / cols + 1 ) * cy, cx, cy );
+    }
+}
+
+/* Cascade: the frames overlapping from the work area's top left, each a
+ * title bar lower and further right, the last listed on top; back at the
+ * corner when one would leave the area. */
+static void cascade( void )
+{
+    LONG  wa_cx, wa_cy, cx, cy, step, i, k = 0;
+    work_area( &wa_cx, &wa_cy );
+    cx = wa_cx * CASCADE_SHARE;
+    cy = wa_cy * CASCADE_SHARE;
+    step = WinQuerySysValue( HWND_DESKTOP, SV_CYTITLEBAR );
+    if( step <= 0 ) step = 20;
+    for( i = 0; i < (LONG)wl_n; i++, k++ ) {
+        if( k * step + cx > wa_cx || wa_cy - cy - k * step < 0 ) k = 0;
+        place( wl_frames[i], k * step, wa_cy - cy - k * step, cx, cy );
+    }
+}
+
+/* A button of the Window List (or Enter on its list): Show switches to the
+ * program selected, Hide and Close act on its frame, Tile and Cascade on
+ * all; each but Hide then closes the window (Warpine's own choice), Esc
+ * (DID_CANCEL) too. */
+static void wl_command( HWND dlg, ULONG id )
+{
+    LONG s = (LONG)WinSendDlgItemMsg( dlg, IDD_WL_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 );
+    BOOL one = s >= 0 && (ULONG)s < wl_n;
+    switch( id ) {
+    case IDD_WL_SHOW:
+        if( !one ) return;
+        WinSwitchToProgram( wl_listed[s] );
+        break;
+    case IDD_WL_HIDE:
+        if( one ) WinSetWindowPos( wl_frames[s], NULLHANDLE, 0, 0, 0, 0, SWP_HIDE );
+        return;
+    case IDD_WL_CLOSE:
+        if( !one ) return;
+        WinPostMsg( wl_frames[s], WM_CLOSE, 0, 0 );
+        break;
+    case IDD_WL_TILE:    tile(); break;
+    case IDD_WL_CASCADE: cascade(); break;
+    case DID_CANCEL:     break;
+    default:             return;
+    }
+    WinDestroyWindow( dlg );
+}
+
+static MRESULT EXPENTRY wl_proc( HWND dlg, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_INITDLG: {
+        SWP swp;
+        /* Centred on the screen. */
+        WinQueryWindowPos( dlg, &swp );
+        WinSetWindowPos( dlg, HWND_TOP, ( WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ) - swp.cx ) / 2,
+                         ( WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) - swp.cy ) / 2, 0, 0, SWP_MOVE | SWP_ZORDER );
+        wl_fill( dlg );
+        WinSetFocus( HWND_DESKTOP, WinWindowFromID( dlg, IDD_WL_LIST ) );
+        return( (MRESULT)TRUE );
+    }
+    case WM_CONTROL:
+        if( SHORT1FROMMP( mp1 ) == IDD_WL_LIST && SHORT2FROMMP( mp1 ) == LN_ENTER ) wl_command( dlg, IDD_WL_SHOW );
+        return( 0 );
+    case WM_COMMAND:
+        wl_command( dlg, SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    case WM_CLOSE:
+        WinDestroyWindow( dlg );
+        return( 0 );
+    case WM_DESTROY:
+        if( wl_dialog == dlg ) wl_dialog = NULLHANDLE;
+        break;
+    }
+    return( WinDefDlgProc( dlg, msg, mp1, mp2 ) );
+}
+
+/* The Window List window opened (or, open already, filled again and made
+ * active) for Ctrl+Esc. */
+static void window_list_window( void )
+{
+    if( !wl_dialog ) wl_dialog = WinLoadDlg( HWND_DESKTOP, bar_frame, wl_proc, NULLHANDLE, ID_WINLIST, NULL );
+    else wl_fill( wl_dialog );
+    if( wl_dialog ) WinSetActiveWindow( HWND_DESKTOP, wl_dialog );
 }
 
 /* The program button under x, or -1. */
@@ -341,11 +486,11 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         paint( hwnd );
         return( 0 );
     case WM_WRPWINDOWLIST:
-        WinSetActiveWindow( HWND_DESKTOP, bar_frame );
-        window_list( bar_client );
+        window_list_window();
         return( 0 );
     case WM_TIMER:
     case WM_WRPSWITCHCHANGED:
+        if( msg == WM_WRPSWITCHCHANGED && wl_dialog ) wl_fill( wl_dialog );
         read_entries();
         WinInvalidateRect( hwnd, NULL, FALSE );
         return( 0 );

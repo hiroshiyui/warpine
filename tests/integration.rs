@@ -12245,14 +12245,21 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     // Then its pop-up menu's Shut down, by its mnemonic, confirmed: the
     // program and the shell end.
     // First Ctrl+Esc in the program: the Task Bar, another program, shows
-    // its Window List (ADR-0192); Esc closes it.
+    // its Window List window (ADR-0192, round eight P6), centred; Esc
+    // closes it.
     let list = home.join("list.ppm");
     // Then the LaunchPad, which has no title bar, dragged by its grip
     // (its left end, centred near the bottom of the screen) up and right.
+    // After the desktop's dump, the Window List's Tile gives the program's
+    // frame the whole work area; its Hide then hides the frame, and the
+    // desktop is reached again.
+    let tiled = home.join("tiled.ppm");
     std::fs::write(&script, format!("4000 key ctrl+esc\n4800 dump {}\n5000 key esc\n5200 drag 468 738 768 638 300\n\
                                      5900 click 1000 740\n6500 dump {}\n\
-                                     7000 rclick 1000 740\n7600 text h\n8600 key enter\n",
-                                    list.display(), dump.display())).unwrap();
+                                     6700 key ctrl+esc\n7300 click 580 478\n8000 dump {}\n\
+                                     8200 key ctrl+esc\n8800 click 442 478\n\
+                                     9600 rclick 1000 740\n10200 text h\n11200 key enter\n",
+                                    list.display(), dump.display(), tiled.display())).unwrap();
     let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
         let mut c = Command::new(warpine());
         c.arg(program).args(args)
@@ -12319,17 +12326,26 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     for y in BAR_CY..BAR_CY + 8 {
         assert!((700..w).all(|x| pel(x, y) == below), "row {y} under the bar holds only the desktop's colour");
     }
-    // Ctrl+Esc in the program showed the Task Bar's Window List, hanging
-    // below the bar from its Window List button (round five S2: its top on
-    // the bar's bottom edge; the shell's menu, not the program's).
+    // Ctrl+Esc in the program showed the Shell's Window List window,
+    // centred on the screen (round eight P6): its buttons' row below the
+    // middle, where the desktop's dump shows the program's frame or the
+    // desktop.
     if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
         let _ = std::fs::copy(&list, Path::new(&keep).join("wps_taskbar_window_list.ppm"));
         let _ = std::fs::copy(&dump, Path::new(&keep).join("wps_taskbar.ppm"));
+        let _ = std::fs::copy(&tiled, Path::new(&keep).join("wps_taskbar_tiled.ppm"));
     }
     let (lw, _, lrgb) = parse_ppm(&std::fs::read(&list).expect("the Window List's dump"));
     let lpel = |x: usize, y: usize| { let i = (y * lw + x) * 3; (lrgb[i], lrgb[i + 1], lrgb[i + 2]) };
-    let changed = (BAR_CY..BAR_CY + 16).flat_map(|y| (110..250).map(move |x| (x, y))).filter(|&(x, y)| lpel(x, y) != pel(x, y)).count();
-    assert!(changed > 500, "the Window List below the bar after Ctrl+Esc ({changed} pels changed)");
+    let changed = (h / 2 + 80..h / 2 + 105).flat_map(|y| (w / 2 - 160..w / 2 + 160).map(move |x| (x, y))).filter(|&(x, y)| lpel(x, y) != pel(x, y)).count();
+    assert!(changed > 4000, "the Window List window's buttons below the screen's middle after Ctrl+Esc ({changed} pels changed)");
+    // Its Tile: the program's frame alone fills the work area below the
+    // bar, the desktop's colour gone from its corners.
+    let (tw, th, trgb) = parse_ppm(&std::fs::read(&tiled).expect("the tiled dump"));
+    let tpel = |x: usize, y: usize| { let i = (y * tw + x) * 3; (trgb[i], trgb[i + 1], trgb[i + 2]) };
+    for (x, y) in [(tw - 20, th - 20), (tw - 20, BAR_CY + 60), (20, th - 20)] {
+        assert_ne!(tpel(x, y), below, "the tiled frame covers ({x}, {y})");
+    }
     // The LaunchPad: before the drag, its face at the bottom centre; after
     // it, the desktop there and its face 300 pels right, 100 up.
     let face_at = |p: (u8, u8, u8)| p == face;

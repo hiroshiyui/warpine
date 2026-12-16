@@ -1,7 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* wpshell.rc - WPSHELL.EXE's resources: the Task Bar's Warpine button
- * picture and its mask (ADR-0192 addendum 2026-12-13), cut from
- * doc/warpine_logo.png (CC-BY-SA-4.0) by assets/src/brand.sh. The ids are
- * taskbar.c's ID_BRAND / ID_BRAND_MASK. */
-BITMAP 100 "brand.bmp"
-BITMAP 101 "brand_mask.bmp"
+/* wpshell.rc - WPSHELL.EXE's resources (ids in taskbar.h): the Task Bar's
+ * Warpine button picture and its mask (ADR-0192 addendum 2026-12-13), cut
+ * from doc/warpine_logo.png (CC-BY-SA-4.0) by assets/src/brand.sh, and the
+ * Window List window (round eight P6; its layout is Warpine's own). */
+#include <os2.h>
+#include "taskbar.h"
+
+BITMAP ID_BRAND      "brand.bmp"
+BITMAP ID_BRAND_MASK "brand_mask.bmp"
+
+/* The session's programs, and what to do with them: Show switches to the
+ * one selected (Enter, or a double click, too), Hide and Close act on it,
+ * Tile and Cascade arrange them all. Esc closes the window. */
+DLGTEMPLATE ID_WINLIST
+BEGIN
+    DIALOG "Window List", ID_WINLIST, 0, 0, 236, 120, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        LISTBOX       IDD_WL_LIST,                6, 26, 224, 80, WS_TABSTOP
+        DEFPUSHBUTTON "~Show",    IDD_WL_SHOW,     6,  6,  40, 14, WS_TABSTOP
+        PUSHBUTTON    "~Hide",    IDD_WL_HIDE,    52,  6,  40, 14, WS_TABSTOP
+        PUSHBUTTON    "~Close",   IDD_WL_CLOSE,   98,  6,  40, 14, WS_TABSTOP
+        PUSHBUTTON    "~Tile",    IDD_WL_TILE,   144,  6,  40, 14, WS_TABSTOP
+        PUSHBUTTON    "C~ascade", IDD_WL_CASCADE, 190, 6,  40, 14, WS_TABSTOP
+    END
+END

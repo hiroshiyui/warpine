@@ -129,7 +129,7 @@ cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by default). The shell shows the desktop (`C:\Desktop`) with the Task Bar at the top (the Warpine menu, the Window List, a button per program, the clock) and the LaunchPad at the bottom ([ADR-0190](doc/adr/0190-the-shells-desktop.md), [ADR-0192](doc/adr/0192-trash-bin-launchpad-task-bar.md)).
 
 - **Other ways to start it:** `cargo run -- --install-desktop-entries` adds a "Workplace Shell" entry to the host's menus. Because `WPSHELL.SVC` is in `C:\WARPINE\SERVICES`, starting any OS/2 program starts the desktop too, and restarts it if it fails (`WARPINE_SERVICES=off` stops that).
-- **Things to try:** open the Drives, System and Trash Bin folders; drag files between folder views; open an object's Settings; press Ctrl+Esc for the Window List; drag the LaunchPad by its grip at its left end. Files put in `C:\Desktop` show up on the desktop.
+- **Things to try:** open the Drives, System and Trash Bin folders; drag files between folder views; open an object's Settings; press Ctrl+Esc for the Window List (show, hide or close a program, tile or cascade them); drag the LaunchPad by its grip at its left end. Files put in `C:\Desktop` show up on the desktop.
 - **Ending the session:** the desktop's pop-up menu (a right click on an empty spot) has **Shut down**, which closes the session's programs and ends the shell. The next desktop starts the programs again, as its Restore setting says (`WPSHELL /RESTORE ALWAYS|ASK|NEVER`).
 - **Screen size:** `WARPINE_DESKTOP_W` / `WARPINE_DESKTOP_H` set the desktop's size.
 
