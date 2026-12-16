@@ -430,7 +430,9 @@ impl super::Loader {
             if !setup.is_empty() { setup.push(b';'); }
             setup.extend_from_slice(key);
             setup.push(b'=');
-            setup.extend(super::wps_setup::escape(value));
+            // Escaped, and without carets at its end, which would join
+            // the next item to it.
+            setup.extend(super::wps_setup::title_value(value));
         };
         item(b"EXENAME", &exe);
         if let Some(v) = text(PD_PARAMETERS)?.filter(|v| !v.is_empty()) { item(b"PARAMETERS", &v); }
