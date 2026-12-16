@@ -1962,9 +1962,32 @@ impl super::Loader {
         let hostname = self.read_guest_string(name_ptr);
         debug!("gethostbyname(\"{}\")", hostname);
 
+        let etc_hosts = || self.etc_file(super::tcpip_util::ETC_HOSTS)
+            .and_then(|text| super::resolver::hosts_entry_v4(&text, &hostname));
+
+        // With %ETC%\RESOLV2's name servers: they answer first, then
+        // %ETC%\HOSTS, or the other way round with USE_HOSTS_FIRST=1, as
+        // IBM's TCP/IP reference describes gethostbyname.
+        if let Some((servers, search)) = self.own_resolver() {
+            let mut error = super::tcpip_util::HOST_NOT_FOUND;
+            let mut dns = || match self.dns_ask(&servers, &search, &hostname, super::resolver::TYPE_A) {
+                Ok((asked, records)) => super::resolver::host_from_answers(&asked, &records),
+                Err(e) => { error = e; None }
+            };
+            let found = if self.hosts_first() { etc_hosts().or_else(dns) } else { dns().or_else(etc_hosts) };
+            return match found {
+                Some((name, aliases, addrs)) => self.write_hostent(&name, &aliases, &addrs),
+                None => {
+                    let mut sockets = self.shared.socket_mgr.lock_or_recover();
+                    sockets.set_errno(SOCE_HOSTUNREACH);
+                    sockets.h_errno = error;
+                    0
+                }
+            };
+        }
+
         // The program's own %ETC%\HOSTS first, as OS/2 TCP/IP reads it.
-        if let Some(text) = self.etc_file(super::tcpip_util::ETC_HOSTS)
-            && let Some((name, aliases, addrs)) = super::resolver::hosts_entry_v4(&text, &hostname) {
+        if let Some((name, aliases, addrs)) = etc_hosts() {
             return self.write_hostent(&name, &aliases, &addrs);
         }
 
@@ -2007,8 +2030,25 @@ impl super::Loader {
         // %ETC%\HOSTS first, then the host's resolver (/etc/hosts, then
         // DNS); an address nothing names is not found, as BSD's
         // gethostbyaddr says.
-        let own = self.etc_file(super::tcpip_util::ETC_HOSTS)
+        let etc_hosts = || self.etc_file(super::tcpip_util::ETC_HOSTS)
             .and_then(|text| super::resolver::hosts_names_by_addr(&text, ip));
+        // %ETC%\RESOLV2's name servers (a PTR query, RFC 1035 §3.5), in
+        // gethostbyname's order.
+        if let Some((servers, _)) = self.own_resolver() {
+            let asked = super::resolver::reverse_query_name(ip);
+            let dns = || self.dns_ask(&servers, &[], &format!("{asked}."), super::resolver::TYPE_PTR).ok()
+                .and_then(|(_, records)| records.ptrs.into_iter().find(|(owner, _)| owner.eq_ignore_ascii_case(asked.as_bytes())))
+                .map(|(_, name)| (String::from_utf8_lossy(&name).into_owned(), Vec::new()));
+            let found = if self.hosts_first() { etc_hosts().or_else(dns) } else { dns().or_else(etc_hosts) };
+            return match found {
+                Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
+                None => {
+                    self.shared.socket_mgr.lock_or_recover().h_errno = super::tcpip_util::HOST_NOT_FOUND;
+                    0
+                }
+            };
+        }
+        let own = etc_hosts();
         let stop = || self.interrupted() || self.shutting_down();
         let host = || super::resolver::interruptible(move || reverse_name(ip), &stop).flatten().map(|n| (n, Vec::new()));
         match own.or_else(host) {

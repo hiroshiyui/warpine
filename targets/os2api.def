@@ -769,6 +769,7 @@ TCP32DLL.30   gethostent
 TCP32DLL.31   dn_expand
 TCP32DLL.32   dn_comp
 TCP32DLL.33   dn_skipname
+TCP32DLL.34   dn_find
 TCP32DLL.35   _getshort
 TCP32DLL.36   _getlong
 TCP32DLL.37   putshort
@@ -1311,6 +1312,7 @@ TCPIP32.130  tcpip32_gethostent
 TCPIP32.131  tcpip32_dn_expand
 TCPIP32.132  tcpip32_dn_comp
 TCPIP32.133  tcpip32_dn_skipname
+TCPIP32.134  tcpip32_dn_find
 TCPIP32.135  tcpip32_getshort
 TCPIP32.136  tcpip32_getlong
 TCPIP32.137  tcpip32_putshort

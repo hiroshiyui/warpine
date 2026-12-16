@@ -32,7 +32,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
-use super::inet_names::{pack_name, parse_inet_network};
+use super::inet_names::{expand_name, pack_name, parse_inet_network, skip_name};
 
 /// Most bytes of a host database file read.
 pub const MAX_DB_FILE: usize = 256 * 1024;
@@ -59,8 +59,147 @@ const FLAG_TC_BYTE2: u8 = 0x02;
 const RCODE_MASK: u8 = 0x0F;
 pub const RCODE_SERVFAIL: u8 = 2;
 pub const RCODE_NXDOMAIN: u8 = 3;
-/// `res_mkquery`'s only op Warpine builds.
+/// `res_mkquery`'s ops Warpine builds: a standard query, and an inverse
+/// query (RFC 1035 §4.1.1's OPCODE 1, §6.4).
 pub const QUERY: u32 = 0;
+pub const IQUERY: u32 = 1;
+/// OPCODE's place in the header's third byte.
+const OPCODE_SHIFT: u8 = 3;
+/// Record types and the Internet class (RFC 1035 §3.2.2, §3.2.4).
+pub const TYPE_A: u16 = 1;
+const TYPE_CNAME: u16 = 5;
+pub const TYPE_PTR: u16 = 12;
+pub const CLASS_IN: u16 = 1;
+/// QR, "response": the header's third byte's top bit.
+const FLAG_QR_BYTE2: u8 = 0x80;
+/// The most questions and answer records read from one message.
+const MAX_RECORDS: usize = 64;
+/// A resource record's fixed part after its name: type, class, TTL and
+/// data length (RFC 1035 §4.1.3).
+const RR_FIXED: usize = 10;
+/// The longest CNAME chain followed.
+const MAX_CNAME_CHAIN: usize = 16;
+/// The highest message offset a compression pointer reaches (14 bits).
+const MAX_POINTER_OFFSET: usize = 0x3FFF;
+const POINTER_BITS: u8 = 0xC0;
+
+/// The records of an answer Warpine uses (RFC 1035 §4.1): the Internet
+/// class's addresses, canonical names and domain-name pointers, each with
+/// its owner name.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Answers {
+    pub rcode: u8,
+    pub addrs: Vec<(Vec<u8>, [u8; 4])>,
+    pub cnames: Vec<(Vec<u8>, Vec<u8>)>,
+    pub ptrs: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// An inverse query (RFC 1035 §6.4.1): header `id`, no question, one
+/// answer record with the root as its name, `qtype` / `qclass`, TTL 0 and
+/// `data` as its data. None when it would not fit a UDP message.
+pub fn make_inverse_query(id: u16, qclass: u16, qtype: u16, data: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(data.len()).ok()?;
+    let mut q = Vec::with_capacity(HEADER_LEN + 1 + RR_FIXED + data.len());
+    q.extend(id.to_be_bytes());
+    q.push((IQUERY as u8) << OPCODE_SHIFT);
+    q.push(0);
+    q.extend([0, 0, 0, 1, 0, 0, 0, 0]);
+    q.push(0);
+    q.extend(qtype.to_be_bytes());
+    q.extend(qclass.to_be_bytes());
+    q.extend([0, 0, 0, 0]);
+    q.extend(len.to_be_bytes());
+    q.extend(data);
+    (q.len() <= MAX_UDP_MESSAGE).then_some(q)
+}
+
+/// The answer records of message `msg`, an answer to query `id`; None for
+/// no answer to it or a message cut short (every name and length checked
+/// against the message, at most 64 records read).
+pub fn parse_answers(msg: &[u8], id: u16) -> Option<Answers> {
+    let be = |at: usize| -> Option<u16> { Some(u16::from_be_bytes([*msg.get(at)?, *msg.get(at + 1)?])) };
+    if msg.len() < HEADER_LEN || be(0)? != id || msg[2] & FLAG_QR_BYTE2 == 0 { return None; }
+    let mut out = Answers { rcode: msg[3] & RCODE_MASK, ..Answers::default() };
+    let mut pos = HEADER_LEN;
+    for _ in 0..usize::from(be(4)?).min(MAX_RECORDS) {
+        pos = pos.checked_add(skip_name(msg, pos)?)?.checked_add(4)?;
+        if pos > msg.len() { return None; }
+    }
+    for _ in 0..usize::from(be(6)?).min(MAX_RECORDS) {
+        let (owner, used) = expand_name(msg, pos)?;
+        pos = pos.checked_add(used)?;
+        let (kind, class, len) = (be(pos)?, be(pos + 2)?, usize::from(be(pos + 8)?));
+        let data_at = pos.checked_add(RR_FIXED)?;
+        let data = msg.get(data_at..data_at.checked_add(len)?)?;
+        if class == CLASS_IN {
+            match kind {
+                TYPE_A if len == 4 => out.addrs.push((owner, [data[0], data[1], data[2], data[3]])),
+                TYPE_CNAME => out.cnames.push((owner, expand_name(msg, data_at)?.0)),
+                TYPE_PTR => out.ptrs.push((owner, expand_name(msg, data_at)?.0)),
+                _ => {}
+            }
+        }
+        pos = data_at + len;
+    }
+    Some(out)
+}
+
+/// A host entry from an answer to an address query for `asked`: the
+/// official name at the end of its CNAME chain, the names before it as
+/// aliases, and that name's addresses (any address of the answer when none
+/// is the official name's). None without an address.
+pub fn host_from_answers(asked: &str, a: &Answers) -> Option<(String, Vec<String>, Vec<[u8; 4]>)> {
+    let text = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    let mut name = asked.trim_end_matches('.').as_bytes().to_vec();
+    let mut aliases = Vec::new();
+    for _ in 0..MAX_CNAME_CHAIN {
+        let Some((_, target)) = a.cnames.iter().find(|(owner, _)| owner.eq_ignore_ascii_case(&name)) else { break };
+        aliases.push(text(&name));
+        name = target.clone();
+    }
+    let own: Vec<[u8; 4]> = a.addrs.iter().filter(|(o, _)| o.eq_ignore_ascii_case(&name)).map(|(_, ip)| *ip).collect();
+    let addrs = if own.is_empty() { a.addrs.iter().map(|(_, ip)| *ip).collect() } else { own };
+    if addrs.is_empty() { return None; }
+    Some((text(&name), aliases, addrs))
+}
+
+/// The name a reverse query for `ip` asks (RFC 1035 §3.5).
+pub fn reverse_query_name(ip: [u8; 4]) -> String {
+    format!("{}.{}.{}.{}.in-addr.arpa", ip[3], ip[2], ip[1], ip[0])
+}
+
+/// The offset in `msg` of a name among those at offsets `ptrs` that is
+/// `name` (dotted, letters' case ignored), as `dn_find` gives it.
+pub fn find_name(name: &[u8], msg: &[u8], ptrs: &[usize]) -> Option<usize> {
+    let name = name.strip_suffix(b".").unwrap_or(name);
+    ptrs.iter().copied().find(|&p| expand_name(msg, p).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name)))
+}
+
+/// `name` packed for offset `at` of a message whose earlier bytes are
+/// `msg` (RFC 1035 §4.1.4): its longest suffix that is a name of `ptrs`
+/// replaced by a pointer to it. Also the offsets of the labels written,
+/// which later names may point to (those a pointer reaches). None for a
+/// name that cannot be packed.
+pub fn compress_name(name: &[u8], msg: &[u8], at: usize, ptrs: &[usize]) -> Option<(Vec<u8>, Vec<usize>)> {
+    pack_name(name)?;
+    let name = name.strip_suffix(b".").unwrap_or(name);
+    let labels: Vec<&[u8]> = if name.is_empty() { Vec::new() } else { name.split(|&b| b == b'.').collect() };
+    let (mut out, mut written) = (Vec::new(), Vec::new());
+    for i in 0..labels.len() {
+        let suffix = labels[i..].join(&b'.');
+        if let Some(off) = find_name(&suffix, msg, ptrs).filter(|&o| o <= MAX_POINTER_OFFSET) {
+            out.push(POINTER_BITS | (off >> 8) as u8);
+            out.push(off as u8);
+            return Some((out, written));
+        }
+        let here = at.checked_add(out.len())?;
+        if here <= MAX_POINTER_OFFSET { written.push(here); }
+        out.push(labels[i].len() as u8);
+        out.extend_from_slice(labels[i]);
+    }
+    out.push(0);
+    Some((out, written))
+}
 
 /// The lines of `text` without comments, split into fields.
 fn fields(text: &[u8]) -> impl Iterator<Item = Vec<&[u8]>> {
@@ -442,6 +581,81 @@ pub fn read_bounded(path: impl AsRef<std::path::Path>) -> Vec<u8> {
 
 /// How long one server is waited for.
 pub fn server_wait() -> Duration { SERVER_WAIT }
+
+#[cfg(test)]
+mod dns_tests {
+    use super::*;
+
+    /// An answer to query 0x1234 for `www.example.org`: a CNAME to
+    /// `web.example.org`, its two addresses, and another name's address.
+    fn answer() -> Vec<u8> {
+        let mut m = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 4, 0, 0, 0, 0];
+        m.extend(pack_name(b"www.example.org").unwrap());
+        m.extend([0, 1, 0, 1]);
+        let rr = |m: &mut Vec<u8>, owner: &[u8], kind: u16, data: &[u8]| {
+            m.extend(owner);
+            m.extend(kind.to_be_bytes());
+            m.extend([0, 1, 0, 0, 0, 60]);
+            m.extend((data.len() as u16).to_be_bytes());
+            m.extend(data);
+        };
+        // The question's name is at offset 12; `web` + a pointer to `example.org` (16).
+        rr(&mut m, &[0xC0, 12], TYPE_CNAME, &[3, b'w', b'e', b'b', 0xC0, 16]);
+        let web = pack_name(b"web.example.org").unwrap();
+        rr(&mut m, &web, TYPE_A, &[10, 0, 0, 1]);
+        rr(&mut m, &web, TYPE_A, &[10, 0, 0, 2]);
+        rr(&mut m, &pack_name(b"other.example.org").unwrap(), TYPE_A, &[10, 9, 9, 9]);
+        m
+    }
+
+    #[test]
+    fn answers_give_the_cname_chain_and_its_addresses() {
+        let a = parse_answers(&answer(), 0x1234).expect("an answer");
+        assert_eq!(a.rcode, 0);
+        assert_eq!(a.cnames, vec![(b"www.example.org".to_vec(), b"web.example.org".to_vec())]);
+        assert_eq!(a.addrs.len(), 3);
+        let (name, aliases, addrs) = host_from_answers("WWW.example.org.", &a).unwrap();
+        assert_eq!((name.as_str(), aliases), ("web.example.org", vec!["WWW.example.org".to_string()]));
+        assert_eq!(addrs, vec![[10, 0, 0, 1], [10, 0, 0, 2]]);
+        assert_eq!(parse_answers(&answer(), 0x4321), None, "another query's");
+        let m = answer();
+        for cut in 12..m.len() { let _ = parse_answers(&m[..cut], 0x1234); }
+        assert!(parse_answers(&m[..m.len() - 1], 0x1234).is_none(), "cut short");
+    }
+
+    #[test]
+    fn an_inverse_query_carries_its_record() {
+        let q = make_inverse_query(7, CLASS_IN, TYPE_A, &[192, 0, 2, 1]).unwrap();
+        assert_eq!(q, vec![0, 7, 0x08, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1]);
+        assert_eq!(answer_status(&q, 7), None, "a query is no answer");
+        assert!(make_inverse_query(7, CLASS_IN, TYPE_A, &[0; 500]).is_none(), "past 512 bytes");
+    }
+
+    #[test]
+    fn a_reverse_name_reverses_the_address() {
+        assert_eq!(reverse_query_name([192, 0, 2, 7]), "7.2.0.192.in-addr.arpa");
+    }
+
+    /// dn_comp (the TCP/IP reference: the longest suffix already in the
+    /// message replaced by a pointer) and dn_find.
+    #[test]
+    fn names_compress_against_earlier_ones() {
+        let mut msg = vec![0u8; 12];
+        let (first, labels) = compress_name(b"www.example.com", &msg, 12, &[]).unwrap();
+        assert_eq!(first, pack_name(b"www.example.com").unwrap(), "nothing earlier: in full");
+        assert_eq!(labels, vec![12, 16, 24]);
+        msg.extend(&first);
+        let (second, more) = compress_name(b"mail.EXAMPLE.com", &msg, msg.len(), &labels).unwrap();
+        assert_eq!(second, vec![4, b'm', b'a', b'i', b'l', 0xC0, 16], "example.com is at 16");
+        assert_eq!(more, vec![29]);
+        assert_eq!(find_name(b"example.com.", &msg, &labels), Some(16));
+        assert_eq!(find_name(b"example.net", &msg, &labels), None);
+        let (same, none) = compress_name(b"www.example.com", &msg, msg.len(), &labels).unwrap();
+        assert_eq!((same, none), (vec![0xC0, 12], Vec::new()), "the whole name is a pointer");
+        assert_eq!(compress_name(b"", &msg, 40, &labels).unwrap().0, vec![0]);
+        assert!(compress_name(&[b'a'; 64], &msg, 40, &labels).is_none(), "a label too long");
+    }
+}
 
 #[cfg(test)]
 mod tests {

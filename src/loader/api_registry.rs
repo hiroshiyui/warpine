@@ -754,6 +754,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.net_dn_comp(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: TCP32DLL_BASE + 33, module: "TCP32DLL", name: "dn_skipname", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.net_dn_skipname(a[0],a[1])) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 34, module: "TCP32DLL", name: "dn_find", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_dn_find(a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: TCP32DLL_BASE + 35, module: "TCP32DLL", name: "_getshort", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.net_get_be(a[0], 2)) },
     ApiEntry { ordinal: TCP32DLL_BASE + 36, module: "TCP32DLL", name: "_getlong", argc: 1,

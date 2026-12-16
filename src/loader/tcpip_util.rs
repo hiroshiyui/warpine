@@ -456,20 +456,77 @@ impl super::Loader {
         super::resolver::host_resolver()
     }
 
+    /// `%ETC%\RESOLV2`'s name servers and search list, when it names a
+    /// server (None otherwise: the host's resolver answers).
+    pub(crate) fn own_resolver(&self) -> Option<(Vec<std::net::SocketAddr>, Vec<String>)> {
+        let own = super::resolver::resolver_of(&self.etc_file(ETC_RESOLV2)?);
+        (!own.0.is_empty()).then_some(own)
+    }
+
+    /// Whether `SET USE_HOSTS_FIRST=1` asks for `%ETC%\HOSTS` before the
+    /// name servers (IBM's TCP/IP reference, `gethostbyname`).
+    pub(crate) fn hosts_first(&self) -> bool {
+        self.environment_value("USE_HOSTS_FIRST").is_some_and(|v| v.trim() == "1")
+    }
+
+    /// One query of `qtype` for each name of the search list in turn to
+    /// `servers`: the name asked and the records of the first answer with
+    /// records of that type, or the `h_errno` of the last answer.
+    pub(crate) fn dns_ask(&self, servers: &[std::net::SocketAddr], search: &[String], name: &str, qtype: u16)
+        -> Result<(String, super::resolver::Answers), u32> {
+        let stop = || self.interrupted() || self.shutting_down();
+        let mut error = HOST_NOT_FOUND;
+        for candidate in super::resolver::search_names(name, search) {
+            let id = super::resolver::random_query_id();
+            let Some(q) = super::resolver::make_query(id, candidate.as_bytes(), super::resolver::CLASS_IN, qtype) else {
+                error = NO_RECOVERY;
+                continue;
+            };
+            let Some(a) = super::resolver::exchange(&q, servers, super::resolver::server_wait(), &stop) else {
+                error = TRY_AGAIN;
+                continue;
+            };
+            let Some(records) = super::resolver::parse_answers(&a, id) else { error = TRY_AGAIN; continue };
+            let count = (records.addrs.len() + records.ptrs.len()) as u16;
+            match answer_error(Some((records.rcode, count))) {
+                None => return Ok((candidate, records)),
+                Some(e) => error = e,
+            }
+        }
+        Err(error)
+    }
+
     /// res_init: nothing to read ahead (every resolver call reads
     /// `/etc/resolv.conf`, or `%ETC%\RESOLV2`); 0.
     pub fn net_res_init(&self) -> u32 { 0 }
 
     /// res_mkquery(op, dname, class, type, data, datalen, newrr, buf,
-    /// buflen): a standard query for `dname` in `buf`; its length, or -1
-    /// (another op than QUERY, a bad name, a buffer too small).
+    /// buflen): a standard query for `dname` (QUERY), or an inverse query
+    /// for the record data at `data` (IQUERY, RFC 1035 §6.4), in `buf`; its
+    /// length, or -1 (another op, a bad name, a buffer too small).
     pub fn net_res_mkquery(&self, a: &[u32; 10]) -> u32 {
         const FAIL: u32 = u32::MAX;
-        let (op, dname, class, qtype, buf, buflen) = (a[0], a[1], a[2], a[3], a[7], a[8]);
-        if op != super::resolver::QUERY { return FAIL; }
-        let name = self.read_guest_string(dname);
+        let (op, dname, class, qtype, data, datalen, buf, buflen) = (a[0], a[1], a[2], a[3], a[4], a[5], a[7], a[8]);
         let id = super::resolver::random_query_id();
-        let Some(q) = super::resolver::make_query(id, name.as_bytes(), class as u16, qtype as u16) else { return FAIL };
+        let q = match op {
+            super::resolver::QUERY => {
+                // A single label gets the default domain (RES_DEFNAMES, on
+                // by default: the reference's res_mkquery).
+                let mut name = self.read_guest_string(dname);
+                if !name.contains('.') && !name.is_empty()
+                    && let Some(domain) = self.resolver_config().1.first() {
+                    name = format!("{name}.{domain}");
+                }
+                super::resolver::make_query(id, name.as_bytes(), class as u16, qtype as u16)
+            }
+            super::resolver::IQUERY => {
+                if datalen as usize > super::resolver::MAX_UDP_MESSAGE { return FAIL; }
+                let Some(bytes) = self.guest_read_buffer(data, datalen as usize) else { return FAIL };
+                super::resolver::make_inverse_query(id, class as u16, qtype as u16, &bytes)
+            }
+            _ => None,
+        };
+        let Some(q) = q else { return FAIL };
         if q.len() > buflen as usize || self.guest_write_bytes(buf, &q).is_none() { return FAIL; }
         q.len() as u32
     }
@@ -557,37 +614,100 @@ impl super::Loader {
         skip_name(&bytes, 0).map_or(u32::MAX, |n| n as u32)
     }
 
+    /// The names a `dnptrs` list points to, from `first` (a slot's
+    /// address) up to its NULL or `lastdnptr` (at most `MAX_DNPTRS`, with
+    /// checked arithmetic, security audit 2026-11-25): the entries, and the
+    /// address of the NULL slot when one is there before `lastdnptr`.
+    fn dnptrs_entries(&self, first: u32, lastdnptr: u32) -> (Vec<u32>, Option<u32>) {
+        let mut entries = Vec::new();
+        let mut slot = Some(first);
+        for _ in 0..MAX_DNPTRS {
+            let Some(at) = slot.filter(|&s| s < lastdnptr) else { break };
+            match self.guest_read::<u32>(at) {
+                Some(0) => return (entries, Some(at)),
+                Some(p) => { entries.push(p); slot = at.checked_add(4); }
+                None => break,
+            }
+        }
+        (entries, None)
+    }
+
+    /// The bytes of a message from `msg` up to `end` (at most
+    /// `MAX_MESSAGE`), or None.
+    fn dns_message(&self, msg: u32, end: u32) -> Option<Vec<u8>> {
+        let len = end.checked_sub(msg)?;
+        if len > super::tcpip::MAX_MESSAGE { return None; }
+        self.guest_read_buffer(msg, len as usize)
+    }
+
     /// dn_comp: pack the dotted name at `exp` into `comp` (at most `length`
-    /// bytes); the packed length, or -1. Warpine does not compress: the
-    /// name is written in full (valid RFC 1035), and with a `dnptrs` list
-    /// it is added there when it begins with a label and room is left.
+    /// bytes); the packed length, or -1. With a `dnptrs` list (its first
+    /// entry the message's start, then earlier names, NULL-ended before
+    /// `lastdnptr`), the longest suffix of the name that is one of those
+    /// names becomes a pointer to it, and the labels written are added to
+    /// the list as room allows (none with `lastdnptr` NULL), as IBM's
+    /// TCP/IP reference describes it (round eight C4).
     pub fn net_dn_comp(&self, exp: u32, comp: u32, length: u32, dnptrs: u32, lastdnptr: u32) -> u32 {
-        let Some(packed) = self.net_string(exp).and_then(|s| pack_name(&s)) else { return u32::MAX };
-        if packed.len() > length as usize || self.guest_write_bytes(comp, &packed).is_none() { return u32::MAX; }
-        if dnptrs != 0 && packed.len() > 1 {
-            // Append comp before the first NULL entry, if that is before
-            // lastdnptr; at most MAX_DNPTRS entries looked at, with checked
-            // arithmetic (security audit 2026-11-25).
-            let mut slot = dnptrs.checked_add(4);
-            for _ in 0..MAX_DNPTRS {
-                let Some(at) = slot.filter(|&s| s < lastdnptr) else { break };
-                match self.guest_read::<u32>(at) {
-                    Some(0) => {
-                        // The slot and its end marker are checked first, so
-                        // the list is never left without its NULL.
-                        let next = at.checked_add(4).filter(|&n| n < lastdnptr);
-                        if self.guest_output_ok(at, 4) && next.is_none_or(|n| self.guest_output_ok(n, 4)) {
-                            self.write_out::<u32>(at, comp);
-                            if let Some(next) = next { self.write_out::<u32>(next, 0); }
-                        }
-                        break;
-                    }
-                    Some(_) => slot = at.checked_add(4),
-                    None => break,
-                }
+        const FAIL: u32 = u32::MAX;
+        let Some(name) = self.net_string(exp) else { return FAIL };
+        // The message (its start the list's first entry) and its earlier
+        // names; none without a list.
+        let start = if dnptrs == 0 { None } else { self.guest_read::<u32>(dnptrs).filter(|&m| m != 0 && m <= comp) };
+        let (msg, entries, null_slot) = match start {
+            Some(m) => {
+                let (entries, null_slot) = match dnptrs.checked_add(4) {
+                    Some(first) if lastdnptr != 0 => self.dnptrs_entries(first, lastdnptr),
+                    _ => (Vec::new(), None),
+                };
+                (self.dns_message(m, comp).map(|b| (m, b)), entries, null_slot)
+            }
+            None => (None, Vec::new(), None),
+        };
+        let packed = match &msg {
+            Some((m, bytes)) => {
+                let ptrs: Vec<usize> = entries.iter().filter_map(|&p| p.checked_sub(*m).map(|o| o as usize)).collect();
+                super::resolver::compress_name(&name, bytes, bytes.len(), &ptrs)
+            }
+            None => pack_name(&name).map(|p| (p, Vec::new())),
+        };
+        let Some((packed, labels)) = packed else { return FAIL };
+        if packed.len() > length as usize || self.guest_write_bytes(comp, &packed).is_none() { return FAIL; }
+        // The labels written join the list, before its end marker.
+        if let (Some((m, _)), Some(mut slot)) = (msg, null_slot) {
+            for off in labels {
+                let Some(next) = slot.checked_add(4).filter(|&n| n < lastdnptr) else { break };
+                let Some(addr) = m.checked_add(off as u32) else { break };
+                if !self.guest_output_ok(slot, 8) { break; }
+                self.write_out::<u32>(slot, addr);
+                self.write_out::<u32>(next, 0);
+                slot = next;
             }
         }
         packed.len() as u32
+    }
+
+    /// dn_find(exp_dn, msg, dnptrs, lastdnptr): the offset from `msg` of
+    /// the name among those `dnptrs` lists (from its first name, NULL-ended
+    /// before `lastdnptr`) that is `exp_dn`, letters' case ignored; -1 for
+    /// none (round eight C4).
+    pub fn net_dn_find(&self, exp: u32, msg: u32, dnptrs: u32, lastdnptr: u32) -> u32 {
+        const FAIL: u32 = u32::MAX;
+        let Some(name) = self.net_string(exp) else { return FAIL };
+        if dnptrs == 0 { return FAIL; }
+        let (entries, _) = self.dnptrs_entries(dnptrs, lastdnptr);
+        // The message up to the last name, then as much of that name as
+        // can be read (a name takes at most MAX_DNAME + 1 bytes; its
+        // pointers lead only to earlier bytes).
+        let Some(last) = entries.iter().copied().filter(|&p| p >= msg).max() else { return FAIL };
+        let Some(mut bytes) = self.dns_message(msg, last) else { return FAIL };
+        for i in 0..=MAX_DNAME as u32 {
+            match last.checked_add(i).and_then(|at| self.guest_read::<u8>(at)) {
+                Some(b) => bytes.push(b),
+                None => break,
+            }
+        }
+        let ptrs: Vec<usize> = entries.iter().filter_map(|&p| p.checked_sub(msg).map(|o| o as usize)).collect();
+        super::resolver::find_name(&name, &bytes, &ptrs).map_or(FAIL, |o| o as u32)
     }
 
     /// _getshort / _getlong: a big-endian 16- / 32-bit value at `p`.
@@ -835,6 +955,119 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name server on 127.0.0.1 answering `count` queries: `www.example.org`
+    /// with a CNAME to `web.example.org` and its address 10.0.0.1, the
+    /// reverse name of 10.0.0.1 with that name, every other name NXDOMAIN.
+    fn test_name_server(count: usize) -> (std::net::SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+        use super::super::resolver::{CLASS_IN, TYPE_A, TYPE_PTR};
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("a local port");
+        let addr = sock.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            let mut buf = [0u8; 512];
+            for _ in 0..count {
+                let Ok((n, from)) = sock.recv_from(&mut buf) else { break };
+                let q = &buf[..n];
+                let (name, used) = expand_name(q, 12).expect("a question");
+                let name = String::from_utf8(name).unwrap().to_ascii_lowercase();
+                asked.push(name.clone());
+                let question = &q[12..12 + used + 4];
+                let mut a = vec![q[0], q[1], 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+                a.extend(question);
+                let mut answers = 0u16;
+                let mut rr = |a: &mut Vec<u8>, kind: u16, data: &[u8]| {
+                    a.extend([0xC0, 12]);
+                    a.extend(kind.to_be_bytes());
+                    a.extend(CLASS_IN.to_be_bytes());
+                    a.extend([0, 0, 0, 60]);
+                    a.extend((data.len() as u16).to_be_bytes());
+                    a.extend(data);
+                    answers += 1;
+                };
+                match name.as_str() {
+                    "www.example.org" => {
+                        rr(&mut a, 5, &pack_name(b"web.example.org").unwrap());
+                        let web = pack_name(b"web.example.org").unwrap();
+                        a.extend(&web);
+                        a.extend(TYPE_A.to_be_bytes());
+                        a.extend(CLASS_IN.to_be_bytes());
+                        a.extend([0, 0, 0, 60, 0, 4, 10, 0, 0, 1]);
+                        answers += 1;
+                    }
+                    "1.0.0.10.in-addr.arpa" => rr(&mut a, TYPE_PTR, &pack_name(b"web.example.org").unwrap()),
+                    _ => a[3] = 0x83,
+                }
+                a[6..8].copy_from_slice(&answers.to_be_bytes());
+                let _ = sock.send_to(&a, from);
+            }
+            asked
+        });
+        (addr, server)
+    }
+
+    /// gethostbyname's and gethostbyaddr's queries to `%ETC%\RESOLV2`'s
+    /// servers (round eight C4): the search list tried in order, the CNAME
+    /// chain followed, a PTR answer read, NXDOMAIN as HOST_NOT_FOUND.
+    #[test]
+    fn name_server_queries_follow_the_search_list() {
+        use super::super::resolver::{host_from_answers, TYPE_A, TYPE_PTR};
+        let l = super::super::Loader::new_mock();
+        let (server, asked) = test_name_server(4);
+        let search = vec!["none.test".to_string(), "example.org".to_string()];
+        let (name, records) = l.dns_ask(&[server], &search, "www", TYPE_A).expect("found through the search list");
+        assert_eq!(name, "www.example.org");
+        let (official, aliases, addrs) = host_from_answers(&name, &records).unwrap();
+        assert_eq!((official.as_str(), aliases, addrs), ("web.example.org", vec!["www.example.org".to_string()], vec![[10, 0, 0, 1]]));
+        let (_, records) = l.dns_ask(&[server], &[], "1.0.0.10.in-addr.arpa.", TYPE_PTR).expect("a PTR answer");
+        assert_eq!(records.ptrs[0].1, b"web.example.org".to_vec());
+        assert_eq!(l.dns_ask(&[server], &[], "nothing.test.", TYPE_A).err(), Some(HOST_NOT_FOUND));
+        assert_eq!(asked.join().unwrap(), ["www.none.test", "www.example.org", "1.0.0.10.in-addr.arpa", "nothing.test"]);
+    }
+
+    /// dn_comp compresses against the names its dnptrs list holds and adds
+    /// the labels it wrote; dn_find finds a name among them (round eight
+    /// C4, IBM's TCP/IP reference).
+    #[test]
+    fn dn_comp_compresses_and_dn_find_finds() {
+        let l = super::super::Loader::new_mock();
+        let (msg, exp, ptrs) = (0x9000u32, 0x9800u32, 0x9A00u32);
+        let last = ptrs + 4 * 8;
+        l.guest_write_bytes(msg, &[0; 12]).unwrap();
+        l.guest_write::<u32>(ptrs, msg).unwrap();
+        l.guest_write::<u32>(ptrs + 4, 0).unwrap();
+        l.guest_write_bytes(exp, b"www.example.com\0").unwrap();
+        assert_eq!(l.net_dn_comp(exp, msg + 12, 64, ptrs, last), 17, "in full the first time");
+        let listed: Vec<u32> = (1..5).map(|i| l.guest_read::<u32>(ptrs + 4 * i).unwrap()).collect();
+        assert_eq!(listed, vec![msg + 12, msg + 16, msg + 24, 0], "its three labels listed");
+        l.guest_write_bytes(exp, b"mail.example.com\0").unwrap();
+        assert_eq!(l.net_dn_comp(exp, msg + 29, 64, ptrs, last), 7);
+        assert_eq!(l.guest_read_buffer(msg + 29, 7).unwrap(), vec![4, b'm', b'a', b'i', b'l', 0xC0, 16]);
+        l.guest_write_bytes(exp, b"EXAMPLE.com\0").unwrap();
+        assert_eq!(l.net_dn_find(exp, msg, ptrs + 4, last), 16);
+        l.guest_write_bytes(exp, b"mail.example.com.\0").unwrap();
+        assert_eq!(l.net_dn_find(exp, msg, ptrs + 4, last), 29, "the name just written");
+        l.guest_write_bytes(exp, b"example.net\0").unwrap();
+        assert_eq!(l.net_dn_find(exp, msg, ptrs + 4, last), u32::MAX);
+        // No list: in full; a NULL lastdnptr: compressed, the list kept.
+        l.guest_write_bytes(exp, b"www.example.com\0").unwrap();
+        assert_eq!(l.net_dn_comp(exp, msg + 64, 64, 0, 0), 17);
+        assert_eq!(l.net_dn_comp(exp, msg + 64, 64, ptrs, 0), 17, "nothing listed to point to");
+    }
+
+    /// res_mkquery's IQUERY: one answer record holding the data.
+    #[test]
+    fn res_mkquery_builds_an_inverse_query() {
+        let l = super::super::Loader::new_mock();
+        let (data, buf) = (0x9000u32, 0x9100u32);
+        l.guest_write_bytes(data, &[192, 0, 2, 1]).unwrap();
+        let a = [1, 0, 1, 1, data, 4, 0, buf, 64, 0];
+        assert_eq!(l.net_res_mkquery(&a), 27);
+        let q = l.guest_read_buffer(buf, 27).unwrap();
+        assert_eq!((q[2], &q[4..8], &q[23..]), (0x08, &[0u8, 0, 0, 1][..], &[192u8, 0, 2, 1][..]));
+        assert_eq!(l.net_res_mkquery(&[1, 0, 1, 1, data, 4, 0, buf, 20, 0]), u32::MAX, "a buffer too small");
+        assert_eq!(l.net_res_mkquery(&[4, 0, 1, 1, data, 4, 0, buf, 64, 0]), u32::MAX, "another op");
+    }
 
     /// The interface list through ioctl (ADR-0181): SIOCGIFCONF lists the
     /// loopback's ifreq, SIOCGIFFLAGS and SIOCGIFNETMASK answer for it by

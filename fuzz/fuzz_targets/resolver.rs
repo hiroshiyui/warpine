@@ -5,7 +5,8 @@
 //! program's `%ETC%\HOSTS`, `NETWORKS` and `SERVICES` are its own, and
 //! the names and address strings come from the program. The first byte picks
 //! the input's kind: 0 a DNS message (every name in it expanded and skipped,
-//! the header checked), 1 a hosts file (with all its names, looked up), 2 a
+//! the header checked, its answer records read, names compressed against
+//! it and found in it), 1 a hosts file (with all its names, looked up), 2 a
 //! networks file, 3 `resolv.conf`, 4 a name or address string (packed and
 //! expanded back, parsed and printed back), 5 a services file, 6 a protocols
 //! file (`%ETC%\PROTOCOL`), 7 a resolver file (`%ETC%\RESOLV2`), 8 a
@@ -35,6 +36,33 @@ use loader::resolver::*;
 fn message(msg: &[u8]) {
     if let Some((rcode, _count)) = answer_status(msg, u16::from_be_bytes([msg[0], msg[1]])) {
         assert!(rcode <= 0x0F);
+    }
+    // The answer records (gethostbyname through RESOLV2's servers): every
+    // name and record within the message, a host entry's addresses its own.
+    let id = u16::from_be_bytes([msg[0], msg[1]]);
+    if let Some(answers) = parse_answers(msg, id) {
+        assert!(answers.addrs.len() + answers.cnames.len() + answers.ptrs.len() <= 64);
+        assert!(answers.rcode <= 0x0F);
+        if let Some((name, aliases, addrs)) = host_from_answers("www.example.org", &answers) {
+            assert!(!addrs.is_empty() && aliases.len() <= 16 && name.len() <= MAX_DNAME);
+            assert!(addrs.iter().all(|a| answers.addrs.iter().any(|(_, b)| b == a)));
+        }
+    }
+    // dn_comp / dn_find against the message's names at every offset.
+    let ptrs: Vec<usize> = (12..msg.len()).step_by(7).collect();
+    for name in [&b"www.example.org"[..], b"a", b"", b"x.y.z."] {
+        if let Some((packed, labels)) = compress_name(name, msg, msg.len(), &ptrs) {
+            let mut whole = msg.to_vec();
+            whole.extend(&packed);
+            let base = name.strip_suffix(b".").unwrap_or(name);
+            let (back, used) = expand_name(&whole, msg.len()).expect("a compressed name expands");
+            assert!(back.eq_ignore_ascii_case(base), "compression keeps the name");
+            assert_eq!(used, packed.len());
+            assert!(labels.iter().all(|&l| l >= msg.len() && l < whole.len()));
+        }
+        if let Some(at) = find_name(name, msg, &ptrs) {
+            assert!(ptrs.contains(&at));
+        }
     }
     for pos in 0..msg.len() {
         let skipped = skip_name(msg, pos);

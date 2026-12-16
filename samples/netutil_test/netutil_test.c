@@ -9,12 +9,12 @@
  *
  * TCP32DLL: inet_addr, inet_network, inet_ntoa, inet_makeaddr, inet_lnaof,
  * inet_netof, htonl / htons / ntohl / ntohs, bswap / lswap, dn_comp,
- * dn_expand, dn_skipname, _getshort / putshort, _getlong / putlong,
+ * dn_expand, dn_skipname, dn_find, _getshort / putshort, _getlong / putlong,
  * getprotobyname / getprotobynumber, setprotoent / getprotoent /
  * endprotoent, setservent / getservent / endservent, tcp_h_errno, the
  * host and network databases (sethostent / gethostent / endhostent,
  * setnetent / getnetent / endnetent, getnetbyname / getnetbyaddr) and the
- * resolver's res_init, res_mkquery and res_send (no query leaves the
+ * resolver's res_init, res_mkquery (QUERY, IQUERY) and res_send (no query leaves the
  * machine).  SO32DLL: ioctl (FIONBIO, FIONREAD), writev and readv on a
  * loopback UDP socket connected to itself.
  *
@@ -60,6 +60,7 @@ typedef u_long (_System *PFN_1)(u_long);
 typedef int    (_System *PFN_COMP)(const char *, unsigned char *, int, unsigned char **, unsigned char **);
 typedef int    (_System *PFN_EXPAND)(const unsigned char *, const unsigned char *, const unsigned char *, char *, int);
 typedef int    (_System *PFN_SKIP)(const unsigned char *, const unsigned char *);
+typedef int    (_System *PFN_FIND)(const char *, unsigned char *, unsigned char **, unsigned char **);
 typedef u_long (_System *PFN_GET)(const unsigned char *);
 typedef void   (_System *PFN_PUT)(u_long, unsigned char *);
 typedef struct protoent *(_System *PFN_PNAME)(const char *);
@@ -142,16 +143,31 @@ static void resolver_checks(void)
     PFN_GET getlong = (PFN_GET)find(tcp, "_getlong");
     PFN_PUT putshort = (PFN_PUT)find(tcp, "putshort");
     PFN_PUT putlong = (PFN_PUT)find(tcp, "putlong");
-    unsigned char msg[64];
+    PFN_FIND dn_find = (PFN_FIND)find(tcp, "dn_find");
+    unsigned char msg[64], packet[96];
+    unsigned char *ptrs[8];
     char name[64];
-    int n;
-    if (!dn_comp || !dn_expand || !dn_skipname || !getshort || !getlong || !putshort || !putlong) return;
+    int n, m;
+    if (!dn_comp || !dn_expand || !dn_skipname || !getshort || !getlong || !putshort || !putlong || !dn_find) return;
 
     n = dn_comp("www.example.com", msg, sizeof(msg), NULL, NULL);
     check("dn_comp", n == 17 && msg[0] == 3 && msg[4] == 7 && msg[16] == 0);
     check("dn_expand", dn_expand(msg, msg + n, msg, name, sizeof(name)) == 17 && strcmp(name, "www.example.com") == 0);
     check("dn_skipname", dn_skipname(msg, msg + n) == 17);
     check("dn_expand refuses a short buffer", dn_expand(msg, msg + n, msg, name, 4) == -1);
+
+    /* Compression: dnptrs[0] the message, then the names written. */
+    memset(packet, 0, sizeof(packet));
+    memset(ptrs, 0, sizeof(ptrs));
+    ptrs[0] = packet;
+    n = dn_comp("www.example.com", packet + 12, 80, ptrs, ptrs + 8);
+    m = dn_comp("mail.example.com", packet + 12 + n, 80 - n, ptrs, ptrs + 8);
+    check("dn_comp: a suffix becomes a pointer", n == 17 && m == 7 && packet[34] == 0xC0 && packet[35] == 16);
+    check("dn_comp: the labels written are listed", ptrs[1] == packet + 12 && ptrs[2] == packet + 16 && ptrs[4] == packet + 29);
+    check("dn_expand follows the pointer", dn_expand(packet, packet + 36, packet + 29, name, sizeof(name)) == 7
+          && strcmp(name, "mail.example.com") == 0);
+    check("dn_find", dn_find("EXAMPLE.com", packet, ptrs + 1, ptrs + 8) == 16
+          && dn_find("example.net", packet, ptrs + 1, ptrs + 8) == -1);
     putshort(0x1234, msg);
     putlong(0x89ABCDEFUL, msg + 2);
     check("putshort / putlong are big-endian", msg[0] == 0x12 && msg[1] == 0x34 && msg[2] == 0x89 && msg[5] == 0xEF);
@@ -291,7 +307,9 @@ static void database_checks(void)
     memset(q, 0xEE, sizeof(q));
     check("res_mkquery: a standard query", res_mkquery(0, "a.bc", 1, 1, NULL, 0, NULL, q, sizeof(q)) == 22
           && q[2] == 0x01 && q[5] == 1 && memcmp(q + 12, want, sizeof(want)) == 0);
-    check("res_mkquery: only QUERY", res_mkquery(5, "a.bc", 1, 1, NULL, 0, NULL, q, sizeof(q)) == -1);
+    check("res_mkquery: QUERY and IQUERY only", res_mkquery(5, "a.bc", 1, 1, NULL, 0, NULL, q, sizeof(q)) == -1);
+    check("res_mkquery: an inverse query", res_mkquery(1, NULL, 1, 1, "\xC0\x00\x02\x01", 4, NULL, q, sizeof(q)) == 27
+          && q[2] == 0x08 && q[5] == 0 && q[7] == 1 && q[23] == 0xC0 && q[26] == 0x01);
     check("res_mkquery: a buffer too small", res_mkquery(0, "a.bc", 1, 1, NULL, 0, NULL, q, 10) == -1);
     memset(big, 0, sizeof(big));
     check("res_send: a message over 512 bytes", res_send(big, sizeof(big), q, sizeof(q)) == -1);

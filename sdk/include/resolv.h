@@ -13,6 +13,7 @@ extern "C" {
 int APIENTRY dn_comp(u_char *exp_dn, u_char *comp_dn, int length, u_char **dnptrs, u_char **lastdnptr);
 int APIENTRY dn_expand(u_char *msg, u_char *eomorig, u_char *comp_dn, u_char *exp_dn, int length);
 int APIENTRY dn_skipname(u_char *comp_dn, u_char *eom);
+int APIENTRY dn_find(u_char *exp_dn, u_char *msg, u_char **dnptrs, u_char **lastdnptr);
 u_short APIENTRY _getshort(u_char *msgp);
 u_long APIENTRY _getlong(u_char *msgp);
 void APIENTRY putshort(u_short s, u_char *msgp);

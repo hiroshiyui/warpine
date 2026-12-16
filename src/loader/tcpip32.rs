@@ -56,8 +56,8 @@ use Serve::{Own, So, Tcp};
 /// TCPIP32's exports that Warpine serves, by ordinal (Open Watcom's
 /// `tcpip32.lib`, agreeing with bitwiseworks libc's `socket.imp`). Left
 /// out (ADR-0182): `soabort` 19, `cleanupsockets` 29, `getinetversion` 31,
-/// `mktime` 33, `winsockcleanupsockets` 38, `gettimeofday` 102, `dn_find`
-/// 134, the data exports `h_errno` 142 and `_res` 143, `rexec` 145, SOCKS's
+/// `mktime` 33, `winsockcleanupsockets` 38, `gettimeofday` 102, the data
+/// exports `h_errno` 142 and `_res` 143, `rexec` 145, SOCKS's
 /// 156–161, `conv_sockaddr_parms` 202, `sysctl` 207, BIND 4.9's internals
 /// 211–244, and the kernel's 300–302.
 pub const CALLS: &[Call] = &[
@@ -125,6 +125,7 @@ pub const CALLS: &[Call] = &[
     c(131, "__dn_expand", "tcpip32_dn_expand", Tcp(31)),
     c(132, "__dn_comp", "tcpip32_dn_comp", Tcp(32)),
     c(133, "__dn_skipname", "tcpip32_dn_skipname", Tcp(33)),
+    c(134, "dn_find", "tcpip32_dn_find", Tcp(34)),
     c(135, "_getshort", "tcpip32_getshort", Tcp(35)),
     c(136, "_getlong", "tcpip32_getlong", Tcp(36)),
     c(137, "__putshort", "tcpip32_putshort", Tcp(37)),

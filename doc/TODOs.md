@@ -189,7 +189,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] A VIO window on the session's desktop (round eight C1): Ctrl+Esc's window list there does not bring back a window hidden with Alt+F11 (it does on a desktop of its own, `vio_window_keyboard_mark_font_size_hide_and_window_list`), and Alt+Home under a GUI script is tested on a desktop of its own only (the server plays the window's part of the script).
   - [ ] Further OS/2 commands, case by case.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
-  - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
+  - [ ] The resolver's `_res` state and options: they need its data export (TCPIP32 143, below); until then the default options hold.
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
   - [ ] TCPIP32's `os2_ioctl` commands but `SIOSTATAT` (ADR-0182 addendum 2026-12-16: the ARP and routing tables, `ifmib` statistics, `sostats`), `send_file`'s `SF_REUSE` (no value in a public header) and BIND's IPv6 forms of `inet_net_*`.
