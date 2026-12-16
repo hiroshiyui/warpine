@@ -210,6 +210,13 @@ WPObject *wrp_wps_program_by_name( const char *name );
  * unlocked): their count (wpdataf.c; ADR-0167 addendum). */
 ULONG wrp_wps_programs_by_name( const char *name, WPObject **out );
 
+/* The folder menu bar (wpfolder.c, round eight S9): the system-wide
+ * setting (the user profile's WrpWPS:Folders MenuBar), and a folder's own,
+ * MENUBAR_ON, MENUBAR_OFF or MENUBAR_DEFAULT (the system's). */
+BOOL  wrp_wps_folder_menu_bars( void );
+BOOL  wrp_wps_set_folder_menu_bars( BOOL on );
+ULONG wrp_wps_folder_menu_bar_setting( WPFolder *folder );
+
 /* An abstract object's dragged item names its handle in its container
  * name, this prefix and eight hexadecimal digits (round eight S8):
  * another process awakens it from the user profile; such an item from
@@ -295,7 +302,8 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_VIEW2   15UL   /* the tree view's (round eight S3) */
 #define WRP_PAGE_VIEW3   16UL   /* the details view's */
 #define WRP_PAGE_ARCHIVE 17UL   /* the desktop's (round eight S7) */
-#define WRP_PAGE_KINDS   18
+#define WRP_PAGE_FOLDERMENU 18UL   /* a folder's Menu page (round eight S9) */
+#define WRP_PAGE_KINDS   19
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );

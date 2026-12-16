@@ -47,8 +47,8 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 | **HiDPI at 2×** (ADR-0159): programs work in pels, windows are drawn in display pixels. | **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono. |
 | ![System Setup's Colours page: six system colours as RRGGBB values, with Save, Apply and Warp 3 colours buttons, in a notebook with Drives, Country, Colours, Screen and Packages tabs](doc/screenshots/system_setup.png) | ![A folder's tree view beside its Settings notebook turned to the tree view's View page: line display and icon size choices, and a font entry](doc/screenshots/wps_tree_view_page.png) |
 | **System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions. | **Workplace Shell folder settings:** the tree view's View page, lines, icon size and font, "Page 2 of 3" (round eight S3, S4). |
-| ![A notification from a package on Warpine's desktop, "choose one", with Open it and Later buttons](doc/screenshots/wps_notification_actions.png) | |
-| **Notifications with actions** (ADR-0171 addendum): without a host notification server, the Shell's window shows a `NotifyEx` call's actions as buttons. | |
+| ![A notification from a package on Warpine's desktop, "choose one", with Open it and Later buttons](doc/screenshots/wps_notification_actions.png) | ![A folder's Settings notebook turned to its Menu page: the menu bar as all folders, displayed or not, and a choice for all folders](doc/screenshots/wps_folder_menu_page.png) |
+| **Notifications with actions** (ADR-0171 addendum): without a host notification server, the Shell's window shows a `NotifyEx` call's actions as buttons. | **A folder's Menu page** (round eight S9): its menu bar as all folders, shown or hidden, and the setting for all folders. |
 
 ### Work in progress
 

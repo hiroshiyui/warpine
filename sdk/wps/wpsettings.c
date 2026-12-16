@@ -155,6 +155,12 @@
 #define ID_ARC_RECOVERY   1301
 #define ID_ARC_TIMEOUT    1302
 #define ID_ARC_LIST       1303   /* ... + WRP_WPS_ARCHIVES - 1 */
+/* A folder's Menu page (round eight S9): its menu bar, and every
+ * folder's. */
+#define ID_FMENU_SYSTEM   1400
+#define ID_FMENU_ON       1401
+#define ID_FMENU_OFF      1402
+#define ID_FMENU_ALL      1403
 /* The most programs the Menu page offers. */
 #define MENU_ALL_MAX      256
 /* Undo keeps the Menu page's handles in a page text. */
@@ -208,6 +214,8 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     /* The desktop's Archive page: the General page's panel (Warpine's
      * choice). */
     { "Archive", WRP_WPS_HELP_PAGE_GENERAL },
+    /* A folder's Menu page: the Sort page's panel, as its other pages. */
+    { "Menu", WRP_WPS_HELP_PAGE_SORT },
 };
 
 /* The Background page's colours after "System colour": PM's sixteen
@@ -1065,6 +1073,17 @@ static unsigned long long kilobytes( ULONG units, ULONG sectors, USHORT bytes )
 }
 
 /* The page's controls, and the values Undo puts back. */
+/* The folder Menu page's controls from the folder's and the system's
+ * settings. */
+static void folder_menu_controls( HWND page, WPFolder *folder )
+{
+    ULONG v = wrp_wps_folder_menu_bar_setting( folder );
+    check( page, ID_FMENU_SYSTEM, v == MENUBAR_DEFAULT );
+    check( page, ID_FMENU_ON, v == MENUBAR_ON );
+    check( page, ID_FMENU_OFF, v == MENUBAR_OFF );
+    check( page, ID_FMENU_ALL, wrp_wps_folder_menu_bars() );
+}
+
 /* The Archive page's controls from the settings. */
 static void archive_controls( HWND page )
 {
@@ -1370,6 +1389,20 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         background_controls( page, (WPFolder *)obj );
         break;
     }
+    case WRP_PAGE_FOLDERMENU:
+        top = group_start( &y );
+        radio( page, &y, cx, "As all folders", ID_FMENU_SYSTEM );
+        radio( page, &y, cx, "Display", ID_FMENU_ON );
+        radio( page, &y, cx, "Do not display", ID_FMENU_OFF );
+        group( page, top, &y, cx, "Menu bar" );
+        control( page, WC_BUTTON, "Display a menu bar in all folders", BS_CHECKBOX, MARGIN, y - ROW_CY, cx - 2 * MARGIN,
+                 ROW_CY, ID_FMENU_ALL );
+        y -= ROW_CY;
+        /* Undo's: the folder's setting and every folder's. */
+        p->value[0] = wrp_wps_folder_menu_bar_setting( (WPFolder *)obj );
+        p->value[1] = wrp_wps_folder_menu_bars();
+        folder_menu_controls( page, (WPFolder *)obj );
+        break;
     case WRP_PAGE_ARCHIVE: {
         char  when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN], line[64];
         ULONG n, i, timeout;
@@ -1590,6 +1623,12 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         else _wpSetFldrBackground( (WPFolder *)obj, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
         background_controls( page, (WPFolder *)obj );
         break;
+    case WRP_PAGE_FOLDERMENU:
+        /* Default: as all folders, which show none. */
+        _wpSetMenuBarVisibility( (WPFolder *)obj, undo ? p->value[0] : MENUBAR_DEFAULT );
+        wrp_wps_set_folder_menu_bars( undo && p->value[1] );
+        folder_menu_controls( page, (WPFolder *)obj );
+        break;
     case WRP_PAGE_ARCHIVE:
         /* Default: no archives, no recovery choices, the usual wait. */
         wrp_wps_set_archive_settings( undo && ( p->value[0] & 1 ), undo && ( p->value[0] & 2 ),
@@ -1765,6 +1804,17 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         if( code == BN_CLICKED && id >= ID_BG_NONE && id <= ID_BG_SCALED ) background_apply( page, (WPFolder *)obj, id );
         else if( ( id == ID_BG_FILE && code == EN_CHANGE ) || ( id == ID_BG_COLORS && code == LN_SELECT ) )
             background_apply( page, (WPFolder *)obj, 0 );
+        break;
+    case WRP_PAGE_FOLDERMENU:
+        if( code != BN_CLICKED ) return;
+        switch( id ) {
+        case ID_FMENU_SYSTEM: _wpSetMenuBarVisibility( (WPFolder *)obj, MENUBAR_DEFAULT ); break;
+        case ID_FMENU_ON:     _wpSetMenuBarVisibility( (WPFolder *)obj, MENUBAR_ON ); break;
+        case ID_FMENU_OFF:    _wpSetMenuBarVisibility( (WPFolder *)obj, MENUBAR_OFF ); break;
+        case ID_FMENU_ALL:    wrp_wps_set_folder_menu_bars( !wrp_wps_folder_menu_bars() ); break;
+        default:              return;
+        }
+        folder_menu_controls( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_ARCHIVE:
         if( code == BN_CLICKED && ( id == ID_ARC_CREATE || id == ID_ARC_RECOVERY ) ) {

@@ -3159,10 +3159,10 @@ static void sort_page_checks( HAB hab )
     check( "a view sorted by title", view && strcmp( first_record( view ), "a.txt" ) == 0 );
     frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPFolder: View (three pages), Include, Sort, Background, File (three pages), Window and General pages",
-           nb && pages( nb ) == 11 && tab_is( nb, 0, "View" ) && tab_is( nb, 3, "Include" ) && tab_is( nb, 4, "Sort" )
-           && tab_is( nb, 5, "Background" ) && tab_is( nb, 6, "File" ) && tab_is( nb, 9, "Window" )
-           && tab_is( nb, 10, "General" ) );
+    check( "WPFolder: View (three pages), Include, Sort, Background, Menu, File (three pages), Window and General pages",
+           nb && pages( nb ) == 12 && tab_is( nb, 0, "View" ) && tab_is( nb, 3, "Include" ) && tab_is( nb, 4, "Sort" )
+           && tab_is( nb, 5, "Background" ) && tab_is( nb, 6, "Menu" ) && tab_is( nb, 7, "File" ) && tab_is( nb, 10, "Window" )
+           && tab_is( nb, 11, "General" ) );
     page = nb ? page_window( nb, 4 ) : NULLHANDLE;
     n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
     item[0] = '\0';
@@ -3740,6 +3740,59 @@ static void archive_checks( HAB hab )
     check( "... none but 1 to 3", wrp_wps_restore_archive( 0 ) == ERROR_INVALID_PARAMETER
                                   && wrp_wps_restore_archive( 4 ) == ERROR_INVALID_PARAMETER );
     PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", NULL, NULL );
+}
+
+/* libwps: the folder menu bar (wpsint.h, round eight S9). */
+BOOL  wrp_wps_folder_menu_bars( void );
+ULONG wrp_wps_folder_menu_bar_setting( void *folder );
+
+/* Round eight S9: a folder's menu bar follows the system-wide setting
+ * unless it has its own (MENUBAR_DEFAULT), set on its Menu page
+ * (wpAddFolderMenu2Page), and its views follow. */
+static void folder_menu_checks( HAB hab )
+{
+    WPFolder *dir;
+    HWND      frame, nb, page = NULLHANDLE, view;
+    ULONG     i;
+    DosCreateDir( "WPSMENU", NULL );
+    dir = _wpclsQueryFolder( _WPObject, "WPSMENU", FALSE );
+    if( !dir ) { check( "folder menu: a folder", FALSE ); return; }
+    check( "a new folder: the system's setting, no menu bar",
+           wrp_wps_folder_menu_bar_setting( dir ) == MENUBAR_DEFAULT && !wrp_wps_folder_menu_bars()
+           && _wpQueryMenuBarVisibility( dir ) == MENUBAR_OFF );
+    frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    for( i = 0; nb && i < pages( nb ) && !page; i++ ) {
+        HWND w = page_window( nb, i );
+        if( w && WinWindowFromID( w, 1403 ) ) {
+            page = w;
+            WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, i ) ), 0 );
+            pump( hab );
+        }
+    }
+    check( "its Menu page: as all folders, which show none", page && checked( page, 1400 ) && !checked( page, 1403 ) );
+    if( page ) WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1403, BN_CLICKED ), 0 );
+    check( "... every folder's menu bar shown: this one's too",
+           wrp_wps_folder_menu_bars() && _wpQueryMenuBarVisibility( dir ) == MENUBAR_ON && page && checked( page, 1403 ) );
+    view = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    check( "... its view has one", view && WinWindowFromID( view, FID_MENU ) );
+    if( view ) WinDestroyWindow( view );
+    if( page ) WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1402, BN_CLICKED ), 0 );
+    view = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    check( "... Do not display: its own, the system's ignored",
+           _wpQueryMenuBarVisibility( dir ) == MENUBAR_OFF && wrp_wps_folder_menu_bar_setting( dir ) == MENUBAR_OFF
+           && view && !WinWindowFromID( view, FID_MENU ) && page && checked( page, 1402 ) && !checked( page, 1400 ) );
+    if( view ) WinDestroyWindow( view );
+    if( nb ) press( hab, nb, WPSETTINGS_UNDO );
+    check( "... Undo: as the page found them",
+           wrp_wps_folder_menu_bar_setting( dir ) == MENUBAR_DEFAULT && !wrp_wps_folder_menu_bars() );
+    _wpSetup( dir, "MENUBAR=YES" );
+    check( "MENUBAR=YES: its own", wrp_wps_folder_menu_bar_setting( dir ) == MENUBAR_ON );
+    if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    check( "... Default: as all folders again", wrp_wps_folder_menu_bar_setting( dir ) == MENUBAR_DEFAULT
+                                                && page && checked( page, 1400 ) );
+    if( frame ) WinDestroyWindow( frame );
+    pump( hab );
 }
 
 /* The first object titled `title` in `folder`'s content, or NULL. */
@@ -4421,6 +4474,7 @@ static void settings_checks( void )
     background_rle_checks( hab );
     archive_checks( hab );
     foreign_drag_checks( hab );
+    folder_menu_checks( hab );
     file_page_checks( hab );
     general_icon_checks( hab );
     package_page_checks( hab );

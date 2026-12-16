@@ -1214,6 +1214,10 @@ static void details_columns( WPFolder *somSelf, HWND cnr )
 #define FLDR_KEY_SORTFIELD    1
 #define FLDR_KEY_ALWAYSSORT   2
 #define FLDR_KEY_MENUBAR      3
+/* The instance's menuBar: 0, as SOM starts it, the system's setting. */
+#define MENU_BAR_SYSTEM       0UL
+#define MENU_BAR_SHOWN        1UL
+#define MENU_BAR_HIDDEN       2UL
 #define FLDR_KEY_SORTDETAILS  11
 #define FLDR_KEY_SORTCLASS    12
 #define FLDR_KEY_DETAILSCLASS 14
@@ -1606,6 +1610,7 @@ SOM_Scope ULONG SOMLINK wpfo_wpAddFolderSortPage( WPFolder *somSelf, HWND hwndNo
 SOM_Scope BOOL SOMLINK wpfo_wpAddSettingsPages( WPFolder *somSelf, HWND hwndNotebook )
 {
     BOOL ok = WPFolder_parent_WPFileSystem_wpAddSettingsPages( somSelf, hwndNotebook );
+    ok = _wpAddFolderMenu2Page( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFolderBackgroundPage( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFolderSortPage( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFolderIncludePage( somSelf, hwndNotebook ) != 0 && ok;
@@ -1666,7 +1671,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
             && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSCLASS,
                               _detailsClass ? _somGetName( (SOMClass *)_detailsClass ) : "" )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
-            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) && save_look( somSelf ) );
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, wrp_wps_folder_menu_bar_setting( somSelf ) )
+            && save_look( somSelf ) );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved )
@@ -1703,7 +1709,10 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
     _sortFieldDetails = _sortField;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTDETAILS, &v ) && t && v < t->count ) _sortFieldDetails = v;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, &v ) ) _alwaysSort = v != 0;
-    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) ) _menuBar = v == MENUBAR_ON;
+    /* Saved as MENUBAR_ON / OFF / DEFAULT (a state saved before round
+     * eight S9 held 1 or 0, on or off). */
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) )
+        _menuBar = v == MENUBAR_ON ? MENU_BAR_SHOWN : v == MENUBAR_DEFAULT ? MENU_BAR_SYSTEM : MENU_BAR_HIDDEN;
     restore_look( somSelf );
     return( TRUE );
 }
@@ -1983,17 +1992,45 @@ static void refresh_views( WPFolder *somSelf )
  * folder's first open view). */
 /* ---- The menu bar (MENUBAR=, wpSetMenuBarVisibility) ---- */
 
-/* Off unless set (TODO(unverified): OS/2 Warp 4 follows a system-wide
- * setting; Warpine keeps Warp 3's views without one). */
+/* The system-wide setting (round eight S9): the user profile's
+ * WrpWPS:Folders MenuBar, "1" for menu bars; off when unset, Warp 3's
+ * views (unverified: Warp 4 set it on its own page). */
+#define FOLDERS_APP      "WrpWPS:Folders"
+#define FOLDERS_MENU_BAR "MenuBar"
+
+BOOL wrp_wps_folder_menu_bars( void )
+{
+    return( PrfQueryProfileInt( HINI_USERPROFILE, FOLDERS_APP, FOLDERS_MENU_BAR, 0 ) != 0 );
+}
+
+BOOL wrp_wps_set_folder_menu_bars( BOOL on )
+{
+    return( PrfWriteProfileString( HINI_USERPROFILE, FOLDERS_APP, FOLDERS_MENU_BAR, on ? "1" : "0" ) );
+}
+
+/* The folder's own setting: MENUBAR_ON, MENUBAR_OFF, or MENUBAR_DEFAULT
+ * (the system's; a folder never set has it). */
+ULONG wrp_wps_folder_menu_bar_setting( WPFolder *somSelf )
+{
+    ULONG v = WPFolderGetData( somSelf )->menuBar;
+    return( v == MENU_BAR_SHOWN ? MENUBAR_ON : v == MENU_BAR_HIDDEN ? MENUBAR_OFF : MENUBAR_DEFAULT );
+}
+
+/* MENUBAR_ON or MENUBAR_OFF, as the Reference gives it: the folder's
+ * own setting, or the system's for MENUBAR_DEFAULT. */
 SOM_Scope ULONG SOMLINK wpfo_wpQueryMenuBarVisibility( WPFolder *somSelf )
 {
-    return( WPFolderGetData( somSelf )->menuBar ? MENUBAR_ON : MENUBAR_OFF );
+    ULONG v = wrp_wps_folder_menu_bar_setting( somSelf );
+    if( v == MENUBAR_DEFAULT ) v = wrp_wps_folder_menu_bars() ? MENUBAR_ON : MENUBAR_OFF;
+    return( v );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpSetMenuBarVisibility( WPFolder *somSelf, ULONG ulVisibility )
 {
     if( ulVisibility != MENUBAR_ON && ulVisibility != MENUBAR_OFF && ulVisibility != MENUBAR_DEFAULT ) return( FALSE );
-    WPFolderGetData( somSelf )->menuBar = ulVisibility == MENUBAR_ON;
+    WPFolderGetData( somSelf )->menuBar = ulVisibility == MENUBAR_ON    ? MENU_BAR_SHOWN
+                                          : ulVisibility == MENUBAR_OFF ? MENU_BAR_HIDDEN
+                                                                        : MENU_BAR_SYSTEM;
     _wpSaveDeferred( somSelf );
     return( TRUE );
 }
@@ -3055,6 +3092,11 @@ SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView2Page( WPFolder *somSelf, HWND hwndN
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView3Page( WPFolder *somSelf, HWND hwndNotebook )
 {
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_VIEW3 ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderMenu2Page( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( (WPObject *)somSelf, hwndNotebook, WRP_PAGE_FOLDERMENU ) );
 }
 
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderBackgroundPage( WPFolder *somSelf, HWND hwndNotebook )

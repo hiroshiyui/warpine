@@ -106,8 +106,9 @@ interface WPFolder : WPFileSystem
     // MENUBAR_ON when the folder's views show a menu bar (Folder, Edit,
     // View, Selected, Help), else MENUBAR_OFF.
     BOOL wpSetMenuBarVisibility(in ULONG ulVisibility);
-    // MENUBAR_ON, MENUBAR_OFF, or MENUBAR_DEFAULT (off); views opened
-    // from then on follow it. Kept with the state (MENUBAR=YES / NO).
+    // MENUBAR_ON, MENUBAR_OFF, or MENUBAR_DEFAULT (the system-wide
+    // setting, the folder Menu page's; off unless set); views opened from
+    // then on follow it. Kept with the state (MENUBAR=YES / NO).
 
     // A view's container attributes (round seven S5): the icon view's
     // format, CV_ICON (non-grid) or CV_NAME (non-flowed, with CV_FLOW
@@ -141,6 +142,9 @@ interface WPFolder : WPFileSystem
     // the View tab after the icon view's (round eight S3).
     ULONG wpAddFolderView2Page(in HWND hwndNotebook);
     ULONG wpAddFolderView3Page(in HWND hwndNotebook);
+    // The Menu page (round eight S9): the folder's menu bar shown, hidden
+    // or as the system's setting, and that setting for every folder.
+    ULONG wpAddFolderMenu2Page(in HWND hwndNotebook);
 
 #ifdef __SOMIDL__
     implementation {
@@ -154,7 +158,7 @@ interface WPFolder : WPFileSystem
                       wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage,
                       wpQueryFldrSortClass, wpSetFldrSortClass,
                       wpQueryFldrDetailsClass, wpSetFldrDetailsClass,
-                      wpAddFolderView2Page, wpAddFolderView3Page;
+                      wpAddFolderView2Page, wpAddFolderView3Page, wpAddFolderMenu2Page;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -181,6 +185,7 @@ interface WPFolder : WPFileSystem
         BOOL alwaysSort;
         PVOID sortInfo;
         ULONG menuBar;
+        // 0 the system's menu bar setting, 1 shown, 2 hidden (wpfolder.c).
         // Its look (wpfolder.c's WrpFolderLook): icon view format,
         // include filters, background.
         PVOID look;
