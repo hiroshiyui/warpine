@@ -754,6 +754,12 @@ mod tests {
     fn a_pull_downs_rows_take_the_tallest_measure() {
         let mut b = bar();
         assert_eq!(pulldown_row_h(&b, 11, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "not measured yet");
+        // A measured height below a large font's row does not cut the text
+        // items beside it (code review 2026-12-17).
+        let large = crate::gui::font::FontSpec { px: 48, ..crate::gui::font::FontSpec::system() };
+        let measured_small = MenuItem { row_h: MENU_DROPDOWN_ITEM_H + 1, ..b[0].clone() };
+        assert_eq!(measured_small.row_h(large), super::super::pm_types::pulldown_row_h(large));
+        assert!(measured_small.row_h(large) > MENU_DROPDOWN_ITEM_H + 1);
         measured(&mut b, 11, 30, 0);
         measured(&mut b, 12, 24, 0);
         assert_eq!(pulldown_row_h(&b, 12, crate::gui::font::FontSpec::system()), 30, "every row of the pull-down");

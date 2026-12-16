@@ -643,11 +643,11 @@ pub use super::res_templates::{AccelEntry, MenuItem};
 
 impl MenuItem {
     /// The height of this item's pull-down rows in `face`, the menu's:
-    /// their measured height (owner drawing), else a row of `face`'s
-    /// text, at least `MENU_DROPDOWN_ITEM_H` (round eight P1: a larger
+    /// their measured height (owner drawing), never less than a row of
+    /// `face`'s text, itself at least `MENU_DROPDOWN_ITEM_H` (round eight P1: a larger
     /// `PP_FONTNAMESIZE` grows them).
     pub fn row_h(&self, face: crate::gui::font::FontSpec) -> i32 {
-        if self.row_h > 0 { self.row_h } else { pulldown_row_h(face) }
+        self.row_h.max(pulldown_row_h(face))
     }
 }
 
@@ -781,6 +781,10 @@ pub(super) fn next_free_handle(next: &mut u32, first: u32, in_use: impl Fn(u32) 
     }
 }
 
+/// A state change `WinSetMultWindowPos` asked a client about: the frame,
+/// the client, the operation and the target.
+pub type AskedMinMax = (u32, u32, u32, super::pm_minmax::WinRect);
+
 pub struct WindowManager {
     classes: HashMap<String, WindowClass>,
     windows: HashMap<u32, OS2Window>,
@@ -822,7 +826,7 @@ pub struct WindowManager {
     /// The state changes a thread's `WinSetMultWindowPos` asked the clients
     /// about, `(frame, client, op, target)`, finished as its chain ends
     /// (`ChainThen::MultMinMax`).
-    pub mult_minmax: HashMap<u32, Vec<(u32, u32, u32, super::pm_minmax::WinRect)>>,
+    pub mult_minmax: HashMap<u32, Vec<Vec<AskedMinMax>>>,
     /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
     /// (`pm_interest.rs`).
     pub msg_interest: super::pm_interest::InterestTable,
@@ -2560,7 +2564,6 @@ impl WindowManager {
         px
     }
 
-    /// Bitmap `hbm`, no longer registered.
     /// Whether `hbm` is a printer DC's page (ADR-0202): a bitmap of
     /// Warpine's, never selected, deleted or tagged by a program (code
     /// review 2026-12-16).
@@ -2568,6 +2571,7 @@ impl WindowManager {
         self.dcs.values().any(|dc| *dc == DeviceContext::Printer(hbm))
     }
 
+    /// Bitmap `hbm`, no longer registered.
     pub fn remove_bitmap(&mut self, hbm: u32) -> Option<Bitmap> {
         let b = self.bitmaps.remove(&hbm)?;
         self.bitmap_pels -= b.pels;
@@ -2850,7 +2854,7 @@ impl WindowManager {
         self.interest_asked.retain(|_, (t, ..)| !matches!(t, super::pm_interest::InterestTarget::Window(h) if gone(h)));
         // A state change asked about keeps neither a frame nor a client gone.
         // Marked, not removed: the answers pair with them by position.
-        for asked in self.mult_minmax.values_mut() {
+        for asked in self.mult_minmax.values_mut().flatten() {
             for e in asked.iter_mut().filter(|e| gone(&e.0) || gone(&e.1)) { e.0 = 0; }
         }
         for slot in [&mut self.session_active, &mut self.vio_frame, &mut self.activation_sent.frame] {
@@ -3271,9 +3275,9 @@ mod tests {
         wm.owner_calls.push(super::super::pm_owner::OwnerCall { control: doomed, kind: super::super::pm_owner::OwnerCallKind::MenuEnd { id: 1 } });
         wm.track_held.insert(3, super::OS2Message { hwnd: doomed, msg: 2, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
         let r = super::super::pm_minmax::WinRect { x: 0, y: 0, cx: 1, cy: 1 };
-        wm.mult_minmax.insert(3, vec![(doomed, 77, 0, r), (78, 79, 0, r)]);
+        wm.mult_minmax.insert(3, vec![vec![(doomed, 77, 0, r), (78, 79, 0, r)]]);
         assert!(wm.destroy_window(doomed));
-        assert_eq!(wm.mult_minmax[&3].iter().map(|e| e.0).collect::<Vec<_>>(), [0, 78],
+        assert_eq!(wm.mult_minmax[&3][0].iter().map(|e| e.0).collect::<Vec<_>>(), [0, 78],
                    "the change for the destroyed frame forgotten, its place kept");
         assert!(wm.reported_raised.is_empty() && wm.reported_lowered.is_empty());
         assert_eq!((wm.session_active, wm.vio_frame, wm.activation_sent.frame), (0, 0, 0));

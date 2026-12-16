@@ -68,7 +68,7 @@ pub(super) enum Taken {
     Sent(SentMessage),
     HitTest(super::pm_input::HitAsk),
     /// As [`Got::AutoDispatch`]: taken out of the queue, to be sent.
-    AutoDispatch([u32; 4]),
+    AutoDispatch([u32; 4], Option<[u64; 2]>),
 }
 
 /// What [`super::Loader::next_message`] found.
@@ -84,7 +84,7 @@ pub(super) enum Got {
     /// A message to be dispatched to its window procedure at once
     /// (`SMI_AUTODISPATCH`, `pm_interest.rs`): `[hwnd, msg, mp1, mp2]`,
     /// taken from the queue; the thread sends it, then reads again.
-    AutoDispatch([u32; 4]),
+    AutoDispatch([u32; 4], Option<[u64; 2]>),
 }
 
 /// Whether queued message `m` is `read`, the copy a peek returned: the
@@ -509,7 +509,7 @@ impl super::Loader {
                 match found {
                     // A message from another program runs first (pm_remote.rs).
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal)),
-                    Some(Got::AutoDispatch(m)) => self.auto_dispatch(vcpu_id, m, ordinal),
+                    Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal)),
                     Some(_) if !hooks.is_empty() || !recorders.is_empty() =>
                         self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, PM_REMOVE, false),
@@ -551,8 +551,8 @@ impl super::Loader {
                 if let Some(Got::HitTest(a)) = found {
                     return self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal));
                 }
-                if let Some(Got::AutoDispatch(m)) = found {
-                    return self.auto_dispatch(vcpu_id, m, ordinal);
+                if let Some(Got::AutoDispatch(m, wide)) = found {
+                    return self.auto_dispatch(vcpu_id, m, wide, ordinal);
                 }
                 if found.is_some() && (!hooks.is_empty() || !recorders.is_empty()) {
                     return self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, fl, true);
@@ -2513,7 +2513,7 @@ impl super::Loader {
             }
             Taken::Sent(s) => Got::Sent(s),
             Taken::HitTest(a) => Got::HitTest(a),
-            Taken::AutoDispatch(m) => Got::AutoDispatch(m),
+            Taken::AutoDispatch(m, wide) => Got::AutoDispatch(m, wide),
         })
     }
 
@@ -2530,11 +2530,18 @@ impl super::Loader {
     /// Send an auto-dispatched message `[hwnd, msg, mp1, mp2]` to its
     /// window procedure (the built-in handling for a window without one),
     /// then run API `ordinal` again (`SMI_AUTODISPATCH`, pm_interest.rs).
-    pub(super) fn auto_dispatch(&self, tid: u32, m: [u32; 4], ordinal: u32) -> ApiResult {
+    /// `wide`: a WE program's parameters past 32 bits, whole for its own
+    /// procedure (code review 2026-12-17).
+    pub(super) fn auto_dispatch(&self, tid: u32, m: [u32; 4], wide: Option<[u64; 2]>, ordinal: u32) -> ApiResult {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let [hwnd, msg, mp1, mp2] = m;
         let pfn = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
-        let mut step = CallStep::send(pfn, hwnd, msg, mp1, mp2);
+        let mut step = match wide {
+            Some([w1, w2]) if pfn != 0 => CallStep::send_whole(pfn, hwnd, msg, w1, w2),
+            // A built-in control: a pointer lowered, as WinSendMsg does.
+            Some([w1, w2]) => CallStep::send(0, hwnd, msg, self.builtin_mparam(w1).unwrap_or(mp1), self.builtin_mparam(w2).unwrap_or(mp2)),
+            None => CallStep::send(pfn, hwnd, msg, mp1, mp2),
+        };
         if let CallStep::Guest { window, .. } = &mut step { *window = hwnd; }
         self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::Again { ordinal }))
     }
@@ -2581,7 +2588,7 @@ impl super::Loader {
                 if matches!(interest, SMI_NOINTEREST | SMI_AUTODISPATCH)
                     && (remove || self.shared.window_mgr.lock_or_recover().next_queued(hmq, true, |_, m| same_queued(m, &raw)).is_some()) {
                     if interest == SMI_AUTODISPATCH {
-                        return Some(Taken::AutoDispatch([msg.hwnd, msg.msg, msg.mp1, msg.mp2]));
+                        return Some(Taken::AutoDispatch([msg.hwnd, msg.msg, msg.mp1, msg.mp2], msg.wide));
                     }
                     continue;
                 }
@@ -2771,6 +2778,9 @@ impl super::Loader {
     pub(super) fn create_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                      template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
+        for (id, v) in template.iter().flat_map(|t| t.dialog.pres_params.iter().chain(t.items.iter().flat_map(|i| &i.pres_params))) {
+            super::pm_presparam::warm_font(*id, v);
+        }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
         // A dialog whose parent is another window is embedded in it

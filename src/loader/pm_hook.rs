@@ -740,7 +740,10 @@ impl Loader {
             ChainThen::Playback { ordinal, buf } => self.playback_done(chain, ordinal, buf),
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let asked = wm.mult_minmax.remove(&chain.tid).unwrap_or_default();
+                // The innermost call's: a client asked may make the call
+                // itself (code review 2026-12-17).
+                let asked = wm.mult_minmax.get_mut(&chain.tid).and_then(Vec::pop).unwrap_or_default();
+                wm.mult_minmax.retain(|_, calls| !calls.is_empty());
                 // A result per step (a positional chain); a frame or client
                 // gone is marked (frame 0), not removed, so no answer goes
                 // to another frame (code review).

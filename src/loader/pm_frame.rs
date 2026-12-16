@@ -327,14 +327,14 @@ impl FlashState {
         self.frames.contains(&frame)
     }
 
-    /// Whether `frame`'s title bar is drawn active, given whether the
-    /// frame is the active one: a flashing frame swaps the two in one
-    /// phase of the flash.
     /// Whether `frame` flashes and is in the inverted phase of its flash.
     pub fn highlighted(&self, frame: u32) -> bool {
         self.inverted && self.frames.contains(&frame)
     }
 
+    /// Whether `frame`'s title bar is drawn active, given whether the
+    /// frame is the active one: a flashing frame swaps the two in one
+    /// phase of the flash.
     pub fn title_active(&self, frame: u32, active: bool) -> bool {
         active ^ (self.inverted && self.frames.contains(&frame))
     }
@@ -972,7 +972,7 @@ impl Loader {
             asked.push((s.hwnd, client, op, target));
         }
         if steps.is_empty() { return ApiResult::Normal(1); }
-        self.shared.window_mgr.lock_or_recover().mult_minmax.insert(tid, asked);
+        self.shared.window_mgr.lock_or_recover().mult_minmax.entry(tid).or_default().push(asked);
         self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::MultMinMax).positional())
     }
 }
@@ -1448,6 +1448,33 @@ mod tests {
         assert!(wm.get_window(frame).unwrap().style & WS_MAXIMIZED != 0);
         assert_eq!(wm.get_window(f2).unwrap().style & WS_MINIMIZED, 0, "the client said TRUE");
         assert!(wm.mult_minmax.is_empty());
+    }
+
+    /// Code review 2026-12-17: a client asked by one WinSetMultWindowPos
+    /// makes another; each call finishes with its own frames.
+    #[test]
+    fn set_mult_window_pos_inside_another_keeps_both() {
+        use super::super::pm_hook::ChainEnd;
+        let loader = Loader::new_mock();
+        let frames = [0x7000, 0x7100].map(|proc| {
+            let (frame, client) = std_frame(&loader, FCF_TITLEBAR | FCF_MINBUTTON | FCF_MAXBUTTON);
+            loader.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().pfn_wp = proc;
+            frame
+        });
+        let maximize = |hwnd: u32| {
+            assert!(loader.write_swp(BUF, 0, &Swp { fl: SWP_MAXIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd }));
+            let ApiResult::CallChain(mut chain) = loader.win_set_mult_window_pos(0, BUF, 1) else { panic!("a chain") };
+            chain.steps.clear();
+            chain.results = vec![0];
+            chain
+        };
+        let (outer, inner) = (maximize(frames[0]), maximize(frames[1]));
+        let maximized = |i: usize| loader.shared.window_mgr.lock_or_recover().get_window(frames[i]).unwrap().style & WS_MAXIMIZED != 0;
+        assert!(matches!(loader.finish_chain(&inner), ChainEnd::Return(1)));
+        assert_eq!((maximized(0), maximized(1)), (false, true), "the inner call's frame");
+        assert!(matches!(loader.finish_chain(&outer), ChainEnd::Return(1)));
+        assert!(maximized(0), "the outer call's is not lost");
+        assert!(loader.shared.window_mgr.lock_or_recover().mult_minmax.is_empty());
     }
 
     /// Code review: a frame destroyed by another client's WM_MINMAXFRAME

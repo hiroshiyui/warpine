@@ -155,7 +155,7 @@ impl super::Loader {
                 // Nothing sends to Warpine's own box; nothing waits for it.
                 Some(super::pm_win::Taken::Sent(_)) => {}
                 // No interest is set for Warpine's own box.
-                Some(super::pm_win::Taken::AutoDispatch(_)) => {}
+                Some(super::pm_win::Taken::AutoDispatch(..)) => {}
                 None => {
                     // Wait for input as WinGetMsg does, a little at a time.
                     let mq = self.shared.window_mgr.lock_or_recover().get_mq(hmq);

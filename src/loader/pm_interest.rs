@@ -270,7 +270,7 @@ mod tests {
             for m in [0x1001, 0x1002, 0x1003] { assert!(wm.post_msg(win, m, 7, 8)); }
         }
         let got = l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true);
-        assert_eq!(got, Some(Got::AutoDispatch([win, 0x1002, 7, 8])), "0x1001 dropped, 0x1002 to dispatch");
+        assert_eq!(got, Some(Got::AutoDispatch([win, 0x1002, 7, 8], None)), "0x1001 dropped, 0x1002 to dispatch");
         assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::Message(0x1003)));
         // A peek takes out the very message it drops or hands back, and
         // leaves the rest (code review: a second take removed whatever
@@ -282,7 +282,7 @@ mod tests {
             wm.post_queue_msg(hmq, WM_QUIT, 0, 0);
         }
         let peek = || l.next_message(0, 0, 0, 0, 0, 0, false, true);
-        assert_eq!(peek(), Some(Got::AutoDispatch([win, 0x1002, 7, 8])));
+        assert_eq!(peek(), Some(Got::AutoDispatch([win, 0x1002, 7, 8], None)));
         assert_eq!(peek(), Some(Got::Message(0x1003)), "a peek leaves it");
         assert_eq!(peek(), Some(Got::Message(0x1003)));
         assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::Message(0x1003)));
@@ -290,6 +290,21 @@ mod tests {
         // WinWaitMsg sends an auto-dispatched message, then waits again.
         assert!(l.shared.window_mgr.lock_or_recover().post_msg(win, 0x1002, 1, 2));
         assert!(matches!(l.win_wait_msg(0, 0, 0), ApiResult::CallChain(_)), "sent, not lost");
+        // What a WE program posted whole is dispatched whole (code review
+        // 2026-12-17: the upper halves were lost).
+        assert!(l.shared.window_mgr.lock_or_recover().post_msg(win, 0x1002, 1, 2));
+        let whole = [0x1_0000_0001u64, 0xFEDC_BA98_0000_0002];
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(hmq).unwrap();
+            mq.lock_or_recover().messages.back_mut().unwrap().wide = Some(whole);
+        }
+        assert_eq!(l.next_message(0, 0, 0, 0, 0, PM_REMOVE, false, true), Some(Got::AutoDispatch([win, 0x1002, 1, 2], Some(whole))));
+        l.shared.window_mgr.lock_or_recover().get_window_mut(win).unwrap().pfn_wp = 0x7400;
+        let ApiResult::CallChain(c) = l.auto_dispatch(0, [win, 0x1002, 1, 2], Some(whole), 1) else { panic!("a chain") };
+        let mut want = CallStep::send_whole(0x7400, win, 0x1002, whole[0], whole[1]);
+        if let CallStep::Guest { window, .. } = &mut want { *window = win; }
+        assert_eq!(c.steps.front(), Some(&want));
         // A destroyed window's settings go.
         assert!(l.shared.window_mgr.lock_or_recover().destroy_window(win));
         assert!(!l.shared.window_mgr.lock_or_recover().msg_interest.has_window(win));

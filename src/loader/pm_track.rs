@@ -405,7 +405,7 @@ impl super::Loader {
             match taken {
                 Some(Taken::Sent(m)) => { resume(&mut s); return self.run_sent(vcpu, m, AfterSent::Rerun(ordinal)); }
                 Some(Taken::HitTest(a)) => { resume(&mut s); return self.hit_test_chain(vcpu, a, AfterSent::Rerun(ordinal)); }
-                Some(Taken::AutoDispatch(m)) => { resume(&mut s); return self.auto_dispatch(vcpu, m, ordinal); }
+                Some(Taken::AutoDispatch(m, wide)) => { resume(&mut s); return self.auto_dispatch(vcpu, m, wide, ordinal); }
                 // Interrupted (the call is made again) or the process ends.
                 None => { resume(&mut s); return ApiResult::Normal(0); }
                 Some(Taken::Message(m)) => {

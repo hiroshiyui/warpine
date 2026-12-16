@@ -1662,7 +1662,10 @@ impl super::Loader {
             ApiResult::CallGuest { addr, hmod, phmod, object_bases } =>
                 WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases)),
             // The C++ unwinder's calls (ADR-0207): not for WE programs yet.
-            ApiResult::CallbackFrames(_) => WeCallEnd::Result(ApiResult::Normal(super::constants::ERROR_NOT_SUPPORTED)),
+            // Answered here: a result left to the 32-bit return pops a
+            // 4-byte address (code review 2026-12-17).
+            ApiResult::CallbackFrames(_) =>
+                self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(super::constants::ERROR_NOT_SUPPORTED)),
             r @ (ApiResult::Callback { .. } | ApiResult::WmCreateCallback { .. } | ApiResult::MinMaxFrame { .. }
                  | ApiResult::DlgRunLoop { .. } | ApiResult::DestroyWindows { .. }) => WeCallEnd::Result(r),
             _ => {
@@ -2354,5 +2357,21 @@ mod tests {
                 assert!(inside, "{name}.{f} at {at}, {len} bytes, is not in the table");
             }
         }
+    }
+
+    /// Code review 2026-12-17: the C++ unwinder's calls answer a WE
+    /// program ERROR_NOT_SUPPORTED, its 8-byte return address popped.
+    #[test]
+    fn the_unwinders_calls_return_to_64_bit_code() {
+        use crate::loader::callback_leave::CallbackQuery;
+        use crate::loader::vm_backend::mock::MockVcpu;
+        let l = crate::loader::Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        const STACK: u32 = 0x2000;
+        l.guest_write::<u64>(STACK, 0x0001_2345).unwrap();
+        vcpu.regs.rsp = u64::from(STACK);
+        let end = l.we_return(&mut vcpu, 0, 20523, ApiResult::CallbackFrames(CallbackQuery::Leave { cfa: 0x9000 }));
+        assert!(matches!(end, WeCallEnd::Continue));
+        assert_eq!((vcpu.regs.rax, vcpu.regs.rip, vcpu.regs.rsp), (50, 0x0001_2345, u64::from(STACK) + 8));
     }
 }

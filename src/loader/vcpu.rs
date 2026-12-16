@@ -625,6 +625,9 @@ impl super::Loader {
             self.shared.window_mgr.lock_or_recover().pending_guest_frees.extend(left);
             self.free_pending_guest_blocks();
         }
+        // Another program's message it was answering gets its answer, or
+        // the sender would wait for ever (code review 2026-12-17).
+        for frame in callback_stack.into_iter().rev() { self.let_go(frame); }
         end
     }
 

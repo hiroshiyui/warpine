@@ -51,7 +51,8 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
 /// answered as failed while the thread waited for its own messages
 /// (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`: a send of its own it waited in
 /// would be left half made). Destroying windows, loading or freeing modules,
-/// dialogs, drags and SOM's calls have work left that the API must finish.
+/// dialogs and drags have work left that the API must finish; a chain of
+/// SOM's that only gives its result back is left as any other such chain.
 fn leavable(kind: &FrameKind) -> bool {
     match kind {
         FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => true,
@@ -86,7 +87,8 @@ impl Loader {
     }
 
     /// What a frame the program left holds, let go.
-    fn let_go(&self, frame: CallbackFrame) {
+    /// Also those of a thread that ends inside calls (`vcpu_loop`).
+    pub(super) fn let_go(&self, frame: CallbackFrame) {
         match frame.kind {
             FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
@@ -131,5 +133,33 @@ mod tests {
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1 }));
         assert!(!leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }));
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
+    }
+
+    /// Code review 2026-12-17: the program waiting for the answer to a
+    /// message this thread was running when it left the call (or ended)
+    /// gets one.
+    #[test]
+    fn a_send_left_unanswered_is_refused() {
+        use crate::desktop::client::DesktopLink;
+        use crate::desktop::proto::{ClientMsg, ServerMsg, PROTOCOL_VERSION};
+        use crate::desktop::transport::Conn;
+        use crate::loader::pm_hook::CallChain;
+        let (client, server) = Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv().unwrap().unwrap(); // Hello
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600,
+                                              frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+            server
+        });
+        let link = DesktopLink::handshake(client).unwrap();
+        let server = t.join().unwrap();
+        server.set_recv_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let l = Loader::new_mock();
+        let _ = l.shared.desktop_link.set(link);
+        let then = ChainThen::AnswerSent { id: Some(77), hwnd: 1, after: AfterSent::Rerun(1), finish: SentFinish::Reply, calls: 1 };
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, then));
+        l.let_go(frame(0x9000, FrameKind::CallChain { chain, stops: false }));
+        let (p, _) = server.recv().unwrap().unwrap();
+        assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Answer { id: 77, reply: WinReply::Failed }));
     }
 }

@@ -28,7 +28,7 @@ The API being left may have work left half done: windows half destroyed (`WM_DES
 
    Leaving a chain undoes what its start noted: the thread is out of its hooks again (a thread inside a hook calls none) and out of its send (`WinInSendMsg`).
 
-   Any other call answers `ERROR_NOT_SUPPORTED`, for the call or any made inside it. Exception and unwind handlers' frames above it are freed as ADR-0110 frees them. The unwinder then stops there as before: the exception reaches no `catch` beyond it and ends the program through `std::terminate`. The refused calls include destroying windows, `_DLL_InitTerm`, dialogs' loops, owner drawing, drags, standard dialogs, SOM's calls, and a message answered during a send of the thread's own.
+   Any other call answers `ERROR_NOT_SUPPORTED`, for the call or any made inside it. Exception and unwind handlers' frames above it are freed as ADR-0110 frees them. The unwinder then stops there as before: the exception reaches no `catch` beyond it and ends the program through `std::terminate`. The refused calls include destroying windows, `_DLL_InitTerm`, dialogs' loops, owner drawing, drags, standard dialogs, SOM's calls with work after the method, and a message answered during a send of the thread's own.
 4. **WE programs are not covered yet.** Their calls answer `ERROR_NOT_SUPPORTED`, and the SDK declares them for 32-bit programs alone. A WE program's unwinder ends at `CALLBACK_RET_TRAP` as before.
 
 ## Consequences
@@ -43,3 +43,8 @@ The API being left may have work left half done: windows half destroyed (`WM_DES
 - The interface itself: two calls of WARPINE, taking the frame's CFA. OS/2 has no C++ ABI of its own for this.
 - Which calls can be left (decision 3), and that a sent message left by an exception is answered as failed.
 - That the API left returns nothing, and no `WM_*` notification tells the window.
+
+## Addendum 2026-12-17: after the full review
+
+- A WE program that makes the two calls gets `ERROR_NOT_SUPPORTED` on the 64-bit return path (`we_exec.rs`). It went through the 32-bit one, which takes 4 bytes of the 8-byte return address. `we_pm_test` makes both calls.
+- A thread that ends inside calls (`DosExit` from a window procedure) lets go of their frames as an exception leaving them does, so a program whose message it was answering gets a failed answer rather than waiting for ever.
