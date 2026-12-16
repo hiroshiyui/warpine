@@ -1909,11 +1909,44 @@ SOM_Scope BOOL SOMLINK wpobj_wpDroppedOnObject( WPObject *somSelf, WPObject *Dro
     return( FALSE );
 }
 
+/* Whether drag `pdrgInfo` did not start in this process (its source
+ * window's process, or none known). */
+static BOOL drag_from_elsewhere( PDRAGINFO pdrgInfo )
+{
+    PID  pid;
+    TID  tid;
+    PPIB ppib;
+    PTIB ptib;
+    if( DosGetInfoBlocks( &ptib, &ppib ) != NO_ERROR ) return( TRUE );
+    return( !WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) || pid != ppib->pib_ulpid );
+}
+
+/* The handle an abstract object's item names (WRP_WPS_DRAG_HANDLE), or 0. */
+static HOBJECT drag_handle( PDRAGITEM pdrgItem )
+{
+    char   name[WRP_WPS_DRAG_HANDLE_LEN], *end;
+    size_t k = sizeof( WRP_WPS_DRAG_HANDLE ) - 1;
+    ULONG  h;
+    if( !pdrgItem->hstrContainerName || !DrgQueryStrName( pdrgItem->hstrContainerName, sizeof( name ), name ) ) return( 0 );
+    if( strncmp( name, WRP_WPS_DRAG_HANDLE, k ) != 0 || strlen( name + k ) != 8 ) return( 0 );
+    h = strtoul( name + k, &end, 16 );
+    return( *end ? 0 : (HOBJECT)h );
+}
+
+/* An abstract object's item from another process (a file's crosses by
+ * its path and moves as before). */
+BOOL wrp_wps_drag_is_foreign( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    return( pdrgInfo && pdrgItem && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" ) && drag_handle( pdrgItem )
+            && drag_from_elsewhere( pdrgInfo ) );
+}
+
 /* The object a dragged item stands for: a <DRM_OBJECT,DRF_OBJECT> item
  * whose drag started in this process (its ulItemID is an object here), or
- * a <DRM_OS2FILE,...> item from anywhere (the file system object of its
- * container and source names, awakened: *awoken set, the caller unlocks it
- * when done); NULL for any other. */
+ * from another process an abstract object's, by the handle it names
+ * (round eight S8), or a <DRM_OS2FILE,...> item from anywhere (the file
+ * system object of its container and source names); awakened: *awoken
+ * set, the caller unlocks it when done; NULL for any other. */
 WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awoken )
 {
     PID   pid, mine;
@@ -1924,8 +1957,15 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
     ULONG n;
     *awoken = FALSE;
     if( !pdrgInfo || !pdrgItem ) return( NULL );
-    if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
-        && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
+    if( wrp_wps_drag_is_foreign( pdrgInfo, pdrgItem ) ) {
+        HOBJECT   h = drag_handle( pdrgItem );
+        WPObject *obj = h ? _wpclsQueryObject( _WPObject, h ) : NULL;
+        if( obj ) {
+            *awoken = TRUE;
+            return( obj );
+        }
+    } else if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
+               && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
         mine = ppib->pib_ulpid;
         /* The item names an object by pointer: used only while it is still
          * an awake object, and locked for the caller (ADR-0191 rule 8). */

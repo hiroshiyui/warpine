@@ -129,6 +129,23 @@ SOM_Scope HOBJECT SOMLINK wpab_wpQueryHandle( WPAbstract *somSelf )
     return( WPAbstractGetData( somSelf )->handle );
 }
 
+/* As WPObject's, its handle in the container name too (round eight S8):
+ * a view in another process, which cannot use the object's pointer,
+ * awakens it from the user profile by that handle (wrp_wps_drag_object),
+ * so it is saved first. */
+SOM_Scope BOOL SOMLINK wpab_wpFormatDragItem( WPAbstract *somSelf, PDRAGITEM pdrgItem )
+{
+    char   name[WRP_WPS_DRAG_HANDLE_LEN];
+    HOBJECT h = _wpQueryHandle( somSelf );
+    if( !WPAbstract_parent_WPObject_wpFormatDragItem( somSelf, pdrgItem ) ) return( FALSE );
+    if( h ) {
+        _wpSaveImmediate( somSelf );
+        snprintf( name, sizeof( name ), WRP_WPS_DRAG_HANDLE "%08lX", (unsigned long)h );
+        pdrgItem->hstrContainerName = DrgAddStrHandle( name );
+    }
+    return( TRUE );
+}
+
 /* The class name, then the handle in hexadecimal (Warpine's own part). */
 SOM_Scope BOOL SOMLINK wpab_wpIdentify( WPAbstract *somSelf, PSZ pszIdentity )
 {

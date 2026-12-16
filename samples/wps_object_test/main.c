@@ -55,6 +55,7 @@
 #include <os2.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <wptrans.h>
@@ -3741,6 +3742,74 @@ static void archive_checks( HAB hab )
     PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", NULL, NULL );
 }
 
+/* The first object titled `title` in `folder`'s content, or NULL. */
+static WPObject *content_titled( WPFolder *folder, const char *title )
+{
+    WPObject *o;
+    for( o = _wpQueryContent( folder, NULL, QC_FIRST ); o; o = _wpQueryContent( folder, o, QC_NEXT ) )
+        if( strcmp( _wpQueryTitle( o ), title ) == 0 ) return( o );
+    return( NULL );
+}
+
+/* Round eight S8: an abstract object dragged from another process (no
+ * source window of this one) is found by the handle its item names, and
+ * awakened from the user profile; copied or shadowed, never moved. */
+static void foreign_drag_checks( HAB hab )
+{
+    WPFolder *a, *b;
+    WPObject *prog;
+    PDRAGINFO pdi;
+    DRAGITEM  it;
+    char      name[64] = "";
+    HWND      view;
+    DosCreateDir( "WPSXDRAG", NULL );
+    DosCreateDir( "WPSXDRAG\\A", NULL );
+    DosCreateDir( "WPSXDRAG\\B", NULL );
+    a = _wpclsQueryFolder( _WPObject, "WPSXDRAG\\A", FALSE );
+    b = _wpclsQueryFolder( _WPObject, "WPSXDRAG\\B", FALSE );
+    prog = a ? (WPObject *)_wpclsNew( _WPProgram, "Far program", "EXENAME=C:\\FAR.EXE", a, FALSE ) : NULL;
+    pdi = DrgAllocDraginfo( 1 );
+    if( !a || !b || !prog || !pdi ) { check( "foreign drag: folders, a program object", FALSE ); return; }
+    memset( &it, 0, sizeof( it ) );
+    _wpFormatDragItem( prog, &it );
+    DrgQueryStrName( it.hstrContainerName, sizeof( name ), name );
+    check( "an abstract object's item names its handle", strncmp( name, "WRPHOBJECT:", 11 ) == 0
+                                                          && strtoul( name + 11, NULL, 16 ) == _wpQueryHandle( prog ) );
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    pdi->hwndSource = NULLHANDLE;
+    pdi->usOperation = DO_MOVE;
+    check( "from another process: not moved", SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_NODROPOP
+                                              && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR
+                                              && _wpQueryFolder( prog ) == a );
+    pdi->usOperation = DO_COPY;
+    check( "... copied, by its handle", SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_DROP
+                                        && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+                                        && content_titled( b, "Far program" ) && _wpQueryFolder( prog ) == a );
+    pdi->usOperation = DO_LINK;
+    check( "... shadowed", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+    /* From this process (a window of its own): moved, as before. */
+    view = _wpViewObject( (WPObject *)a, NULLHANDLE, OPEN_CONTENTS, 0 );
+    pdi->hwndSource = view;
+    pdi->usOperation = DO_MOVE;
+    check( "from this process: moved", view && SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_DROP
+                                       && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+                                       && _wpQueryFolder( prog ) == b );
+    DrgDeleteDraginfoStrHandles( pdi );
+    /* A handle that names nothing. */
+    memset( &it, 0, sizeof( it ) );
+    it.hstrRMF = DrgAddStrHandle( "<DRM_OBJECT,DRF_OBJECT>" );
+    it.hstrContainerName = DrgAddStrHandle( "WRPHOBJECT:0002FFFF" );
+    it.ulItemID = 1;
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    pdi->hwndSource = NULLHANDLE;
+    pdi->usOperation = DO_COPY;
+    check( "... an item naming no object's handle refused", SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_NEVERDROP );
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+    if( view ) _wpClose( (WPObject *)a );
+    pump( hab );
+}
+
 /* A view's container: the client's child 1. */
 static HWND view_container( HWND view )
 {
@@ -4351,6 +4420,7 @@ static void settings_checks( void )
     folder_look_checks( hab );
     background_rle_checks( hab );
     archive_checks( hab );
+    foreign_drag_checks( hab );
     file_page_checks( hab );
     general_icon_checks( hab );
     package_page_checks( hab );

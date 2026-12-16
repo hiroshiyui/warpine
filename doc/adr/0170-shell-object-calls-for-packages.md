@@ -136,3 +136,11 @@ Tests: `wps_shell_test buspkg` (6 more checks: a program object of `BIN\TOOL.EXE
   - `DIR` lists inside a package through round six's listings, the package made ready outside the lock.
   - A program named by its path through a `.WAP` is found as `DosExecPgm` finds it: `process::program_in_package_at` (shared by both), its file's identity checked. CMD starts it through `ProgramFile` (`command_arg`, and `package_env` set again after `inherit::admit_child`).
 - **Tests:** `cmd.rs`'s `type_copy_dir_and_programs_inside_a_wap_file`.
+
+## Addendum 2026-12-16: abstract objects dragged between processes (round eight S8)
+
+A folder view in one process could take only files from another: a dragged object's item names it by its pointer (`ulItemID`), which means nothing elsewhere. Abstract objects (program objects, shadows, a class's own) live in the user profile, so any process may awaken one by its handle.
+
+**Decision.** `WPAbstract`'s `wpFormatDragItem` saves the object and names its handle in the item's container name (`WRPHOBJECT:` and eight hexadecimal digits). A folder in another process (the drag's source window not its own, or none) awakens the object by that handle and copies or shadows it. It refuses a move: the source process keeps its awake copy, which would later save its old folder over the move.
+
+**Left open.** Moving one: the awake object would need one owner, the Shell, reached through `org.warpine.Shell` by the other processes. Its views would then follow changes made elsewhere.

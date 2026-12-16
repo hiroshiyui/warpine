@@ -37,6 +37,7 @@ interface WPAbstract : WPObject
         wpSetObjectID: override;
         wpIdentify: override;
         wpMoveObject: override;
+        wpFormatDragItem: override;
     };
 #endif
 };

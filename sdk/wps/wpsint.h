@@ -210,6 +210,15 @@ WPObject *wrp_wps_program_by_name( const char *name );
  * unlocked): their count (wpdataf.c; ADR-0167 addendum). */
 ULONG wrp_wps_programs_by_name( const char *name, WPObject **out );
 
+/* An abstract object's dragged item names its handle in its container
+ * name, this prefix and eight hexadecimal digits (round eight S8):
+ * another process awakens it from the user profile; such an item from
+ * another process is copied or shadowed, never moved, as the process it
+ * came from keeps its own awake copy (wrp_wps_drag_is_foreign). */
+#define WRP_WPS_DRAG_HANDLE     "WRPHOBJECT:"
+#define WRP_WPS_DRAG_HANDLE_LEN 24
+BOOL wrp_wps_drag_is_foreign( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem );
+
 /* The desktop's archives (wparchive.c, round eight S7): the Archive
  * page's settings, an archive made (the oldest of WRP_WPS_ARCHIVES
  * dropped), the archives' times (1 the newest; their count), and one put

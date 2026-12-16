@@ -801,6 +801,8 @@ SOM_Scope MRESULT SOMLINK wpfo_wpDragOver( WPFolder *somSelf, HWND hwndCnr, PDRA
         USHORT    reply = DOR_DROP;
         if( !obj ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
         if( obj == (WPObject *)somSelf ) reply = DOR_NODROP;
+        /* Another process's object: copied or shadowed (round eight S8). */
+        else if( op == DO_MOVE && wrp_wps_drag_is_foreign( pdrgInfo, it ) ) reply = DOR_NODROPOP;
         else if( ( op == DO_MOVE && !( it->fsSupportedOps & DO_MOVEABLE ) )
                  || ( op == DO_COPY && !( it->fsSupportedOps & DO_COPYABLE ) ) ) reply = DOR_NODROPOP;
         if( awoken ) _wpUnlockObject( obj );
@@ -835,6 +837,7 @@ SOM_Scope MRESULT SOMLINK wpfo_wpDrop( WPFolder *somSelf, HWND hwndCnr, PDRAGINF
         return( (MRESULT)RC_DROP_ERROR );
     }
     op = drag_operation( pdrgInfo );
+    if( op == DO_MOVE && wrp_wps_drag_is_foreign( pdrgInfo, pdrgItem ) ) op = 0;
     switch( op ) {
     case DO_MOVE: result = _wpMoveObject( obj, somSelf ) ? obj : NULL; break;
     case DO_COPY: result = _wpCopyObject( obj, somSelf, FALSE ); break;
