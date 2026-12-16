@@ -4590,7 +4590,7 @@ fn libcxx_from_clang() {
     let (out, code) = run_sample(exe.to_str().unwrap(), 30);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{failures:?}\n{out}");
-    assert!(out.contains("libcxx_test: done 12/12"), "{out}");
+    assert!(out.contains("libcxx_test: done 15/15"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

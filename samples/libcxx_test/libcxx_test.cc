@@ -14,6 +14,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,6 +31,9 @@ static void check(const char *what, bool ok)
 
 // Counts its destructor's runs: a unique_ptr and a vector free what they hold.
 static int ended;
+struct Base { virtual ~Base() {} };
+struct Derived : Base {};
+
 struct Counted { int v; explicit Counted(int x) : v(x) {} ~Counted() { ended++; } };
 
 int main()
@@ -90,6 +95,27 @@ int main()
         through = std::string(e.what()) == "through std::function";
     }
     check("an exception thrown through std::function, caught by its base", through);
+
+    std::string message;
+    try {
+        throw std::runtime_error(std::string("from a ") + "std::string");
+    } catch (const std::runtime_error &e) {
+        message = e.what();
+    }
+    check("std::runtime_error made from a std::string", message == "from a std::string");
+
+    std::unordered_map<std::string, int> hashed;
+    for (int i = 0; i < 100; i++) hashed[std::to_string(i)] = i * i;
+    check("std::unordered_map grows through its primes", hashed.size() == 100 && hashed["42"] == 1764);
+
+    bool cast_failed = false;
+    Base base;
+    try {
+        (void)dynamic_cast<Derived &>(base);
+    } catch (const std::bad_cast &) {
+        cast_failed = true;
+    }
+    check("std::bad_cast from a failed dynamic_cast, caught", cast_failed);
 
     std::printf("libcxx_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

@@ -74,11 +74,18 @@ $(OS2_LIBCXX): $(CXX_OBJS)
 	$(AR) rcs $@ $^
 
 # libc++'s compiled parts its headers need (round eight T5): the explicit
-# instantiations of std::string and std::sort, and std::bad_function_call,
+# instantiations of std::string and std::sort, std::bad_function_call and
+# the hash tables' primes,
 # from the pinned sources (./vendor/setup_libcxx.sh), built as libc++'s own
 # build does with no ABI library (this runtime is one). clang only so far.
-STDCXX_SRCS = algorithm string functional
-STDCXX_OBJS = $(STDCXX_SRCS:%=$(OS2_BUILD)/stdcxx/%.o)
+STDCXX_SRCS = algorithm string functional hash
+STDCXX_OBJS = $(STDCXX_SRCS:%=$(OS2_BUILD)/stdcxx/%.o) $(OS2_BUILD)/stdcxx/libcxx_abi.o
+
+# The exception classes' members libc++ declares out of line and leaves to
+# its ABI library (this runtime).
+$(OS2_BUILD)/stdcxx/libcxx_abi.o: libcxx/libcxx_abi.cc $(wildcard libcxx/config/*) $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(OS2_CXX) $(OS2_STDCXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
 
 $(OS2_BUILD)/stdcxx/%.o: $(OS2_LIBCXX_SRC)/src/%.cpp $(wildcard libcxx/config/*) $(HEADERS)
 	@mkdir -p $(dir $@)

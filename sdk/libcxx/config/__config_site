@@ -30,11 +30,6 @@
 // "NonUnique" comparison.
 #define _LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION 2
 
-// None of libc++'s compiled library is built yet: its class templates
-// (basic_string …) are instantiated where they are used, not declared
-// extern for a library to provide.
-#define _LIBCPP_DISABLE_EXTERN_TEMPLATE
-
 #define _LIBCPP_PSTL_BACKEND_SERIAL
 #define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
 

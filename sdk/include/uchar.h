@@ -7,6 +7,7 @@
 #ifndef WARPINE_UCHAR_H
 #define WARPINE_UCHAR_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* As <wchar.h> declares it (not included: libc++'s <wchar.h> refuses
