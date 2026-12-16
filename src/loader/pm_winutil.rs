@@ -997,7 +997,12 @@ mod tests {
         // GpiQueryFonts writes neither output when one is unwritable.
         const REQ: u32 = 0x3000;
         l.guest_write::<i32>(REQ, 5).unwrap();
-        assert_eq!(gpi(&l, 586, &[hps, 0, 0, REQ, 64, RO]), 0, "GpiQueryFonts");
+        // Public fonts asked for, so there are records to write (ADR-0205:
+        // the result is GPI_ALTERROR on an error, the count of fonts not
+        // returned otherwise).
+        const QF_PUBLIC: u32 = 1;
+        assert_eq!(gpi(&l, 586, &[hps, QF_PUBLIC, 0, REQ, 64, RO]), GPI_ALTERROR as u32, "GpiQueryFonts");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
         assert_eq!(l.guest_read::<i32>(REQ), Some(5), "its count untouched");
         assert_eq!(gpi(&l, 453, &[hps, 64, 0x3100]), 1, "a writable one still works");
     }
