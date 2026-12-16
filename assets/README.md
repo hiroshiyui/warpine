@@ -1,9 +1,9 @@
 # Warpine's assets pack
 
 The default icons, pointers and sounds Warpine shows and plays (ADR-0141),
-and its built-in help library (ADR-0143).
-Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
-`include_bytes!`); nothing is read from disk at run time.
+its built-in help library (ADR-0143) and its wallpapers.
+Every file here but the wallpapers is embedded in the `warpine` binary
+(`src/gui/assets.rs`, `include_bytes!`); nothing is read from disk at run time.
 
 ## Licence
 
@@ -43,12 +43,22 @@ Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
   `../apps/wpshell/brand.bmp` / `brand_mask.bmp`, the mark's sizes in `brand/` and the README's sizes, by `src/brand.sh`): the
   maintainer's own art, under the Creative Commons Attribution-ShareAlike
   4.0 International licence (`LICENSES/CC-BY-SA-4.0.txt`).
+- **The wallpapers** (`wallpapers/wallpaper-01.png` … `wallpaper-07.png`):
+  **made with the help of artificial intelligence**: the maintainer's own
+  drawings, generated and modified with Black Forest Labs' FLUX 3 Image
+  Klein, and marked so in each file's metadata (IPTC `DigitalSourceType`
+  `compositeWithTrainedAlgorithmicMedia`; `wallpapers/README.md`), dedicated
+  to the public domain under
+  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+  (`LICENSES/CC0-1.0.txt`).
 - **Everything else** (the sounds, the help library and the scripts' own
   work): Warpine's own, under the
   [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
   licence (`LICENSES/CC-BY-SA-4.0.txt`), © the Warpine contributors.
 
-Nothing here is taken, traced or derived from IBM's artwork. Third-party files
+Nothing here is taken, traced or derived from IBM's artwork. The wallpapers
+are the only files made with the help of artificial intelligence, and are
+marked as such. Third-party files
 join only under a licence the GPL-3.0-or-later binary can carry (CC0, CC-BY,
 CC-BY-SA 4.0, LGPL-3.0-or-later), pinned to a commit or a dated download with
 its SHA-256, and listed below with their source.
@@ -84,6 +94,7 @@ its SHA-256, and listed below with their source.
 | `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |
 | `help/wphelp.ipf` | `WPHELP.HLP`'s source: the Workplace classes' help panels (100–140), our own text | written by hand |
 | `help/wphelp.hlp` | `WPHELP.HLP`, the built-in help library | `src/help.sh` (Open Watcom's `wipfc`; a test checks it matches its source) |
+| `wallpapers/wallpaper-01.png` … `wallpaper-07.png` | Wallpapers (1920 × 1072), **AI-assisted** | the maintainer, with FLUX 3 Image Klein (AI) |
 
 The icons are 32 × 32 RGBA PNGs whose pels are opaque or transparent. The
 pointers are 32 × 32 RGBA PNGs with their alpha; each one's hot spot is in
