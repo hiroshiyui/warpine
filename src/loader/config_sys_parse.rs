@@ -37,6 +37,14 @@ pub const MAX_LIBPATH_ENTRIES: usize = 64;
 pub const MAX_LIBPATH_DIR: usize = 260;
 /// `LIBPATH` without a `LIBPATH=` statement: the system DLL directory.
 pub const DEFAULT_LIBPATH: &[u8] = b"C:\\OS2\\DLL";
+/// The number before the first comma of a statement's value
+/// (`COUNTRY=049,C:\OS2\SYSTEM\COUNTRY.SYS`, `CODEPAGE=850,437`): 1 to
+/// 65535, else `None`.
+fn first_number(value: &[u8]) -> Option<u32> {
+    let first = value.split(|&b| b == b',').next()?.trim_ascii();
+    std::str::from_utf8(first).ok()?.parse::<u32>().ok().filter(|n| (1..=65535).contains(n))
+}
+
 /// The environment before CONFIG.SYS's `SET` statements (Warpine's).
 pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\;C:\\WARPINE\\BIN", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
 
@@ -60,6 +68,11 @@ pub struct ConfigSys {
     /// The `RUN=` statements in order: a program and its arguments, which
     /// the service manager starts as session services (ADR-0186).
     pub run: Vec<String>,
+    /// The last `COUNTRY=nnn,path` statement's country code (ADR-0204;
+    /// the `COUNTRY.SYS` path is not read).
+    pub country: Option<u32>,
+    /// The last `CODEPAGE=ppp[,sss]` statement's first code page.
+    pub codepage: Option<u32>,
 }
 
 impl ConfigSys {
@@ -88,6 +101,10 @@ impl ConfigSys {
             } else if key.eq_ignore_ascii_case(b"RUN") {
                 let value = String::from_utf8_lossy(value.trim_ascii()).into_owned();
                 if !value.is_empty() && cfg.run.len() < MAX_RUN { cfg.run.push(value); }
+            } else if key.eq_ignore_ascii_case(b"COUNTRY") {
+                if let Some(n) = first_number(value) { cfg.country = Some(n); }
+            } else if key.eq_ignore_ascii_case(b"CODEPAGE") {
+                if let Some(n) = first_number(value) { cfg.codepage = Some(n); }
             } else if key.eq_ignore_ascii_case(b"DEVINFO") {
                 let value = String::from_utf8_lossy(value.trim_ascii());
                 let device = value.split(',').next().unwrap_or("").trim();

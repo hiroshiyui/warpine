@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * apps/config/config.h - System Setup's resource IDs (ADR-0204). */
+#ifndef CONFIG_H
+#define CONFIG_H
+
+#define ID_CONFIG          1
+
+/* The pages, dialog templates shown in the notebook. */
+#define ID_PAGE_DRIVES     100
+#define ID_PAGE_COUNTRY    200
+#define ID_PAGE_COLORS     300
+#define ID_PAGE_SCREEN     400
+#define ID_PAGE_PACKAGES   500
+
+#define IDD_DRIVE_LIST     101
+#define IDD_DRIVE_NOTE     102
+
+#define IDD_COUNTRY        201
+#define IDD_CODEPAGE       202
+#define IDD_COUNTRY_SAVE   203
+#define IDD_COUNTRY_STATUS 204
+#define IDD_COUNTRY_LABEL  205
+#define IDD_CODEPAGE_LABEL 206
+#define IDD_COUNTRY_NOTE   207
+
+/* One entry field per colour, IDD_COLOR_FIRST + its row; its label at
+ * IDD_COLOR_LABEL + the row. */
+#define IDD_COLOR_FIRST    301
+#define IDD_COLOR_LABEL    321
+#define IDD_COLOR_ROWS     6
+#define IDD_COLOR_APPLY    341
+#define IDD_COLOR_SAVE     342
+#define IDD_COLOR_RESET    343
+#define IDD_COLOR_STATUS   344
+
+#define IDD_SCREEN_SIZE    401
+#define IDD_SCREEN_NOTE    402
+#define IDD_SOUND_NOTE     403
+
+#define IDD_PACKAGE_LIST   501
+#define IDD_PACKAGE_PERMS  502
+
+#endif

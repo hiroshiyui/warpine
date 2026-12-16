@@ -50,6 +50,7 @@
  * length and its bytes; the answer is one 32-bit number.
  */
 #include <os2.h>
+#include "../common/syscolors.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1773,6 +1774,9 @@ int main( int argc, char **argv )
     }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
+    /* The session's desktop starts with the colours System Setup saved
+     * (ADR-0204 decision 5). */
+    if( desktop ) wrp_apply_saved_colors();
     DosCreateEventSem( NULL, &done, 0, FALSE );
     DosCreateEventSem( NULL, &note_wake, 0, FALSE );
     DosCreateMutexSem( NULL, &note_lock, 0, FALSE );

@@ -585,6 +585,9 @@ pub struct HostDirBackend {
     /// each write back what they read, losing the other's EA). Never held
     /// while another lock is taken.
     sidecar_lock: Mutex<()>,
+    /// The label without a `.vol_label` file: "OS2", or the host
+    /// settings' (ADR-0204, `with_label`).
+    default_label: String,
 }
 
 impl HostDirBackend {
@@ -621,7 +624,15 @@ impl HostDirBackend {
             xattr_supported: AtomicBool::new(has_xattr),
             next_id: AtomicU64::new(1),
             sidecar_lock: Mutex::new(()),
+            default_label: "OS2".to_string(),
         })
+    }
+
+    /// The backend with `label` as its label while no `.vol_label` file
+    /// names another (a drive of the host settings, ADR-0204).
+    pub fn with_label(mut self, label: &str) -> Self {
+        self.default_label = label.to_string();
+        self
     }
 
     /// Allocate a new unique handle ID.
@@ -1502,7 +1513,7 @@ impl VfsBackend for HostDirBackend {
         let label = self.beneath.read_small(&label_path, VOL_LABEL_MAX).ok()
             .and_then(|b| String::from_utf8(b).ok())
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "OS2".to_string());
+            .unwrap_or_else(|| self.default_label.clone());
 
         // Generate a serial number from the root path
         let serial = {

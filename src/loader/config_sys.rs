@@ -234,6 +234,20 @@ mod tests {
 
     /// DEVINFO=KBD chooses the starting layout; other devices and unknown
     /// layouts leave US.
+    /// `COUNTRY=` and `CODEPAGE=` in the Command Reference's forms give
+    /// their first numbers (ADR-0204); the last statement wins.
+    #[test]
+    fn country_and_codepage_statements_are_read() {
+        let cfg = ConfigSys::parse(b"COUNTRY=001,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=437,850\r\ncountry = 049,X\r\n");
+        assert_eq!((cfg.country, cfg.codepage), (Some(49), Some(437)));
+        assert_eq!((ConfigSys::parse(b"COUNTRY=abc\n").country, ConfigSys::parse(b"CODEPAGE=0\n").codepage), (None, None));
+        let l = super::super::locale::Os2Locale::from_host_and_config(Some(49), Some(850));
+        // The variables come first, so only check without them.
+        if std::env::var_os(super::super::locale::COUNTRY_VAR).is_none() && std::env::var_os(super::super::locale::CODEPAGE_VAR).is_none() {
+            assert_eq!((l.country, l.codepage), (49, 850));
+        }
+    }
+
     #[test]
     fn devinfo_kbd_chooses_the_layout() {
         let cfg = ConfigSys::parse(b"DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\nDEVINFO = KBD,GR,C:\\OS2\\KEYBOARD.DCP\r\n");

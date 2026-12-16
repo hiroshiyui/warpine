@@ -2,7 +2,7 @@
 # apps/Makefile - Warpine's own applications (ADR-0148, ADR-0150), built with the
 # SDK by GCC (or `make CC=clang`). Build the tools first:
 # cargo build --bin lx_link --bin os2rc.
-APPS = textedit ping hostname host find sort more wpshell
+APPS = textedit ping hostname host find sort more wpshell config
 
 all:
 	@for a in $(APPS); do $(MAKE) -C $$a || exit 1; done
@@ -10,7 +10,7 @@ all:
 # Each application as a WE program too (64-bit, ADR-0148 addendum):
 # `make we` builds <name>_we.exe beside it, the Workplace Shell
 # we/wpshell.exe with the WE WPSCLS.DLL (round eight W5).
-WE_APPS = textedit ping hostname host find sort more wpshell
+WE_APPS = textedit ping hostname host find sort more wpshell config
 
 we:
 	@for a in $(WE_APPS); do $(MAKE) -C $$a we || exit 1; done

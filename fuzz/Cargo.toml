@@ -210,6 +210,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "host_settings"
+path = "fuzz_targets/host_settings.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wap_manifest"
 path = "fuzz_targets/wap_manifest.rs"
 test = false

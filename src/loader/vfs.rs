@@ -1080,6 +1080,8 @@ impl DriveManager {
     /// canonicalized as far as it exists, so another drive, another case
     /// or `..` reaches the same answer.
     pub(crate) fn check_guest_change_at(&self, drive: u8, rel: &str) -> VfsResult<()> {
+        // A drive the host settings map read-only (ADR-0204).
+        if self.drive_config(drive).is_some_and(|c| c.read_only) { return Err(Os2Error::WRITE_PROTECT); }
         if self.guest_read_only.is_empty() { return Ok(()); }
         let Ok(backend) = self.backend(drive) else { return Ok(()) };
         let Some(host) = backend.to_host_path(rel).or_else(|| backend.to_host_path_for_create(rel)) else { return Ok(()) };
@@ -1138,6 +1140,27 @@ impl DriveManager {
         });
 
         dm
+    }
+
+    /// Mount the drives the host settings map (ADR-0204): each usable one
+    /// (an existing directory overlapping no other drive) gets its
+    /// configuration and a host directory backend; the rest are left out
+    /// with a warning.
+    pub fn mount_settings_drives(&mut self, settings: &crate::settings::Settings) {
+        let Some(c) = self.drive_config(2).map(|c| c.host_path.clone()) else { return };
+        for (drive, dir, d) in crate::settings::usable_drives(settings, &c) {
+            if self.drive_config(drive).is_some() { continue; }
+            let label = d.label.clone().unwrap_or_else(|| crate::settings::file::letter(drive).to_string());
+            match super::vfs_hostdir::HostDirBackend::new(dir.clone()) {
+                Ok(backend) => {
+                    let backend = backend.with_label(&label);
+                    self.set_drive_config(drive, DriveConfig { host_path: dir.clone(), label, read_only: d.read_only });
+                    self.mount(drive, Box::new(backend));
+                    log::info!("Mounted {}: → {}", crate::settings::file::letter(drive), dir.display());
+                }
+                Err(e) => log::warn!("[settings] drive {}: {}: {e:?}", crate::settings::file::letter(drive), dir.display()),
+            }
+        }
     }
 
     /// Mount a backend on a drive letter (0=A, 1=B, ..., 25=Z).
@@ -2567,6 +2590,28 @@ mod tests {
         assert_eq!(dm.current_disk_os2(), 3);
         assert_eq!(dm.logical_drive_map(), 0);
         assert!(dm.drive_config(2).is_none()); // no config set
+    }
+
+    /// The host settings' drives (ADR-0204): mounted with their labels,
+    /// a read-only one refusing changes with ERROR_WRITE_PROTECT, one
+    /// inside drive C's directory left out.
+    #[test]
+    fn the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let (c, d, e) = (root.path().join("c"), root.path().join("d"), root.path().join("e"));
+        for p in [&c, &d, &e, &c.join("inner")] { std::fs::create_dir_all(p).unwrap(); }
+        let mut dm = DriveManager::with_drive_c(c.clone());
+        let text = format!("[drive-D]\npath = \"{}\"\nlabel = \"DATA\"\nread-only = true\n[drive-E]\npath = \"{}\"\n\
+                            [drive-F]\npath = \"{}\"\n", d.display(), e.display(), c.join("inner").display());
+        dm.mount_settings_drives(&crate::settings::file::parse(&text).unwrap());
+        assert_eq!(dm.drive_config(3).map(|c| (c.label.clone(), c.read_only)), Some(("DATA".into(), true)));
+        assert_eq!(dm.drive_config(4).map(|c| c.label.clone()).as_deref(), Some("E"));
+        assert!(dm.drive_config(5).is_none(), "inside drive C");
+        assert_eq!(dm.backend(3).unwrap().query_fs_info_volume().unwrap().label, "DATA", "DosQueryFSInfo's label");
+        assert_eq!(dm.create_dir("D:\\NEW"), Err(Os2Error::WRITE_PROTECT));
+        assert!(!d.join("NEW").exists());
+        assert_eq!(dm.create_dir("E:\\NEW"), Ok(()));
+        assert!(e.join("NEW").is_dir());
     }
 
     #[test]

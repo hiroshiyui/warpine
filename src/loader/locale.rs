@@ -142,6 +142,13 @@ pub struct Os2Locale {
 impl Os2Locale {
     /// Detect locale from the host environment.
     pub fn from_host() -> Self {
+        Self::from_host_and_config(None, None)
+    }
+
+    /// The locale for the host's, unless `WARPINE_COUNTRY` /
+    /// `WARPINE_CODEPAGE` or else CONFIG.SYS's `COUNTRY=` / `CODEPAGE=`
+    /// (`config_country`, `config_codepage`; ADR-0204) say otherwise.
+    pub fn from_host_and_config(config_country: Option<u32>, config_codepage: Option<u32>) -> Self {
         let lang = std::env::var("LC_ALL")
             .or_else(|_| std::env::var("LC_CTYPE"))
             .or_else(|_| std::env::var("LANG"))
@@ -156,13 +163,14 @@ impl Os2Locale {
             (locale_part, "")
         };
         // WARPINE_COUNTRY decides the formats too, not only the code.
-        let country_var = std::env::var(COUNTRY_VAR).ok();
+        let country_var = std::env::var(COUNTRY_VAR).ok().or_else(|| config_country.map(|c| c.to_string()));
+        let codepage_var = std::env::var(CODEPAGE_VAR).ok().or_else(|| config_codepage.map(|c| c.to_string()));
         let (language, territory) = format_locale(host_language, host_territory, country_var.as_deref());
 
         // Also read libc locale for numeric/monetary formatting
         let lconv = Self::read_lconv();
 
-        let (country, codepage) = Self::map_country(language, territory);
+        let (country, codepage) = resolve_country(language, territory, country_var.as_deref(), codepage_var.as_deref());
         let date_fmt = Self::map_date_format(language, territory);
         let currency = Self::map_currency(language, territory, &lconv);
         let time_fmt = Self::map_time_format(language, territory);
@@ -185,18 +193,6 @@ impl Os2Locale {
             locale.country, locale.codepage, locale.date_fmt, locale.time_fmt,
             locale.date_sep as char, locale.time_sep as char);
         locale
-    }
-
-    /// The OS/2 country code and process codepage for a host locale, unless
-    /// `WARPINE_COUNTRY` / `WARPINE_CODEPAGE` override them (see
-    /// [`resolve_country`]).
-    fn map_country(lang: &str, territory: &str) -> (u32, u32) {
-        resolve_country(
-            lang,
-            territory,
-            std::env::var(COUNTRY_VAR).ok().as_deref(),
-            std::env::var(CODEPAGE_VAR).ok().as_deref(),
-        )
     }
 
     /// Map to OS/2 date format: 0=MDY, 1=DMY, 2=YMD.

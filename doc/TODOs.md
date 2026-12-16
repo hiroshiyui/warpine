@@ -112,7 +112,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The other hook types (`HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process).
   - [ ] A frame that is not subclassed still gets posted messages, `WinSendMsg` and `WinDispatchMsg` through its client's class procedure with the frame's handle (sent broadcasts go through the frame control since round eight P2).
 - [ ] **Windows and colours**
-  - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
   - [ ] Direct messages to subclassed controls passing their subclass: repaints do since round eight P3; a dialog pressing a button (mnemonics, Enter, the default button) and the state changes Warpine makes on a control (`BM_SETCHECK` from a radio group, an entry field's text) still go to the built-in control directly.
 - [ ] **Presentation parameters**
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
@@ -166,7 +165,12 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Input methods as OS/2 programs** (optional, after the above): a framework for guest-side input method engines.
 
 **Host and session**
-- [ ] **A configuration program**: a PM program for drive mappings, codepage and country, theme, sound, the desktop window size and per-application permissions, in place of environment variables and text files; needs an ADR for where the settings live.
+- [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
+  - [ ] The keyboard layout (`DEVINFO=KBD`), the user's fonts and the pointer on pages of their own.
+  - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
+  - [ ] A country or code page change for the programs already running (`org.warpine.Settings`, round eight S10); today the programs started afterwards take it.
+  - [ ] Saved colours applied when a session starts without the Workplace Shell's desktop; the desktop server could read them.
+  - [ ] A drive's file system name and read-only state on the Drives page: `FSQBUFFER2` (`DosQueryFSAttach`) is not in the SDK yet.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts**: fontconfig's fonts offered to PM programs, read-only through the sandbox policy (ADR-0012, 0111, 0119).

@@ -20,6 +20,9 @@ use std::time::Duration;
 /// (ADR-0151), so a program that traps on purpose does not wait for a click.
 const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"),
                                        ("WARPINE_CRASH_DIALOG", "off"),
+                                       // ADR-0204: never the host settings of whoever
+                                       // runs the tests (a file that does not exist).
+                                       ("WARPINE_SETTINGS_FILE", "/nonexistent/warpine-settings.toml"),
                                        // ADR-0171: notifications never reach the
                                        // desktop of whoever runs the tests.
                                        ("WARPINE_NOTIFICATIONS", "desktop"),
@@ -5860,6 +5863,82 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
 #[test]
 fn text_editor_built_as_we_by_gcc_and_clang_edits_and_saves() {
     text_editor_session(true);
+}
+
+/// System Setup (`apps/config`, ADR-0204), built by GCC and clang at both
+/// widths, against host settings mapping a read-only drive D: and an
+/// 800 x 600 desktop:
+/// - `CONFIG /LIST` shows drive D: with its label and the desktop size;
+/// - on the Country page, keys type a country and a code page and Enter
+///   saves them in CONFIG.SYS, which the next program's
+///   `DosQueryCtryInfo` reports;
+/// - on the Colours page, a desktop colour typed and saved reaches the
+///   next process with `/APPLY` (as the Workplace Shell's desktop applies
+///   it at a session's start);
+/// - the installed Text Editor package's permissions are listed.
+#[test]
+fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for (compiler, we) in [("gcc", false), ("clang", false), ("gcc", true), ("clang", true)] {
+        if !compiler_available(compiler) { eprintln!("skipping config with {compiler}: not installed"); continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+        let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
+        let out = Command::new("make").args(["-s", "-C", "apps/config", target]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}, we {we}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let home = dir.path().join("home");
+        let drive_d = dir.path().join("drive_d");
+        let apps = home.join("warpine/drive_c/WARPINE/APPS");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(&drive_d).unwrap();
+        let package = std::path::Path::new("apps/textedit/textedit.wap");
+        if package.exists() { std::fs::copy(package, apps.join("TEXTEDIT.WAP")).unwrap(); }
+        let settings = dir.path().join("settings.toml");
+        std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\nlabel = \"DATA\"\nread-only = true\n\
+                                           [desktop]\nsize = \"800x600\"\n", drive_d.display())).unwrap();
+        let run = |args: &[&str], steps: Option<&str>| {
+            let mut cmd = Command::new("timeout");
+            cmd.arg("30").arg(warpine()).arg(dir.path().join(program)).args(args)
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+                // The country and code page come from CONFIG.SYS here.
+                .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE")))
+                .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE")
+                .env("WARPINE_SETTINGS_FILE", &settings)
+                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")
+                .env_remove("WARPINE_HEADLESS").stdin(Stdio::null()).stderr(Stdio::null());
+            if let Some(steps) = steps {
+                let script = dir.path().join("session.script");
+                std::fs::write(&script, steps).unwrap();
+                cmd.env("WARPINE_GUI_SCRIPT", &script);
+            }
+            let out = cmd.output().expect("run warpine");
+            assert_eq!(out.status.code(), Some(0), "{compiler} (we {we}): CONFIG {args:?} ended by itself");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let what = format!("{compiler} (we {we})");
+        let list = run(&["/LIST"], None);
+        assert!(list.contains("config: drive C: OS2") && list.contains("config: drive D: DATA"), "{what}:\n{list}");
+        assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
+        if package.exists() {
+            assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
+        }
+        let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+        let config_sys = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+        assert!(config_sys.contains("COUNTRY=049,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=850\r\n"), "{what}:\n{config_sys}");
+        let list = run(&["/LIST"], None);
+        assert!(list.contains("config: country 49 codepage 850"), "{what}: CONFIG.SYS's country for the next program:\n{list}");
+        let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: colours saved"), "{what}:\n{out}");
+        let list = run(&["/APPLY", "/LIST"], None);
+        assert!(list.contains("config: colours saved") && list.contains("config: colour -24 102030"), "{what}:\n{list}");
+        assert!(!drive_d.read_dir().unwrap().any(|_| true), "{what}: nothing written to the read-only drive");
+    }
 }
 
 /// The Text Editor's sessions, for its 32-bit build or (`we`) its WE one.

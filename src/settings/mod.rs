@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Warpine's host settings (ADR-0204): drives D to Z, the desktop size and
+//! sound, in `$XDG_CONFIG_HOME/warpine/settings.toml`, read once by every
+//! Warpine process before it confines itself, written only by
+//! `warpine --settings` on the host. No guest reaches the file: it lies
+//! outside every drive and every sandbox policy.
+
+pub(crate) use crate::wap::manifest;
+
+pub mod file;
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub use file::{DriveSetting, Settings};
+
+/// The host command that shows and changes the settings.
+pub const SETTINGS_SWITCH: &str = "--settings";
+/// A settings file of its own for a run (tests, scripts), in place of
+/// `$XDG_CONFIG_HOME/warpine/settings.toml`.
+pub const SETTINGS_FILE_ENV: &str = "WARPINE_SETTINGS_FILE";
+/// The desktop size's variables, which override the file.
+pub const DESKTOP_W_ENV: &str = "WARPINE_DESKTOP_W";
+pub const DESKTOP_H_ENV: &str = "WARPINE_DESKTOP_H";
+/// The largest settings file read, in bytes.
+const MAX_FILE: u64 = 64 * 1024;
+
+/// The settings file: `WARPINE_SETTINGS_FILE`, else
+/// `$XDG_CONFIG_HOME/warpine/settings.toml` (`~/.config` without it).
+pub fn file_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(SETTINGS_FILE_ENV) { return Some(PathBuf::from(p)); }
+    // Unit tests never read the settings of whoever runs them.
+    if cfg!(test) { return None; }
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("warpine/settings.toml"))
+}
+
+/// Read the settings at `path`: `Ok(None)` without a file.
+pub fn read(path: &Path) -> Result<Option<Settings>, String> {
+    let text = match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(m) if m.len() > MAX_FILE => return Err(format!("{}: larger than {MAX_FILE} bytes", path.display())),
+        Ok(_) => std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    };
+    file::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+static CURRENT: OnceLock<Settings> = OnceLock::new();
+
+/// This process's settings, read at the first call (main's first step,
+/// before any confinement): a missing file gives the defaults, a bad one
+/// the defaults with a warning, so a broken file never keeps a program
+/// from starting.
+pub fn current() -> &'static Settings {
+    CURRENT.get_or_init(|| {
+        let Some(path) = file_path() else { return Settings::default() };
+        match read(&path) {
+            Ok(s) => s.unwrap_or_default(),
+            Err(e) => {
+                log::warn!("[settings] {e}; using the defaults");
+                Settings::default()
+            }
+        }
+    })
+}
+
+/// Read the settings now, and keep this process and those it starts from
+/// sound when they say so. Main's first step.
+pub fn load() {
+    if current().sound == Some(false) { crate::loader::inherit::keep_from_sound(); }
+}
+
+/// The desktop size the file gives, unless `WARPINE_DESKTOP_W` / `_H` say
+/// otherwise (`constants::desktop_size` reads those first).
+pub fn desktop_size() -> Option<(u32, u32)> {
+    current().desktop_size
+}
+
+/// What a process run again inside a package's namespaces (ADR-0169)
+/// cannot read itself, the file being outside them: the desktop size and
+/// sound off, as variables.
+pub fn pass_to(cmd: &mut std::process::Command) {
+    let s = current();
+    if let Some((w, h)) = s.desktop_size
+        && std::env::var_os(DESKTOP_W_ENV).is_none() && std::env::var_os(DESKTOP_H_ENV).is_none()
+    {
+        cmd.env(DESKTOP_W_ENV, w.to_string()).env(DESKTOP_H_ENV, h.to_string());
+    }
+    if s.sound == Some(false) { cmd.env(crate::loader::inherit::NO_SOUND_ENV, "1"); }
+}
+
+/// Whether host directory `a` is `b` or inside it, or `b` inside `a`.
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// The drives the settings map that may be mounted, with their canonical
+/// directories: those that exist, are directories, and overlap neither
+/// drive C (`drive_c`) nor an earlier drive (refused with a warning, so a
+/// hand-edited file cannot give one host folder two drives).
+pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, PathBuf, &'a DriveSetting)> {
+    let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
+    let mut taken = vec![c];
+    let mut out = Vec::new();
+    for (&drive, d) in &settings.drives {
+        let letter = file::letter(drive);
+        let Ok(dir) = Path::new(&d.path).canonicalize() else {
+            log::warn!("[settings] drive {letter}: {} does not exist; not mounted", d.path);
+            continue;
+        };
+        if !dir.is_dir() {
+            log::warn!("[settings] drive {letter}: {} is not a directory; not mounted", d.path);
+            continue;
+        }
+        if taken.iter().any(|t| overlaps(&dir, t)) {
+            log::warn!("[settings] drive {letter}: {} overlaps another drive; not mounted", d.path);
+            continue;
+        }
+        taken.push(dir.clone());
+        out.push((drive, dir, d));
+    }
+    out
+}
+
+/// Write `settings` to `path` whole: a temporary file beside it, renamed.
+pub fn write(path: &Path, settings: &Settings) -> Result<(), String> {
+    let dir = path.parent().ok_or("the settings file has no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension(format!("toml.{}", std::process::id()));
+    std::fs::write(&tmp, file::render(settings)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// A change `warpine --settings` makes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    MapDrive { drive: u8, dir: PathBuf, label: Option<String>, read_only: bool },
+    UnmapDrive(u8),
+    DesktopSize(Option<(u32, u32)>),
+    Sound(bool),
+}
+
+const USAGE: &str = "usage: warpine --settings [map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
+                     | desktop-size WxH|default | sound on|off]";
+
+/// Parse `warpine --settings`'s arguments (after the switch): `Ok(None)`
+/// shows the settings.
+pub fn parse_command(args: &[String]) -> Result<Option<Change>, String> {
+    let bad = |why: &str| Err(format!("{why}\n{USAGE}"));
+    let drive = |s: &str| file::drive_of_letter(s).ok_or_else(|| format!("{s}: not a drive from D: to Z:\n{USAGE}"));
+    match args {
+        [] => Ok(None),
+        [cmd, d, dir, rest @ ..] if cmd == "map-drive" => {
+            let drive = drive(d)?;
+            let (mut label, mut read_only) = (None, false);
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--read-only" => read_only = true,
+                    "--label" => {
+                        let Some(l) = it.next().filter(|l| file::is_label(l)) else { return bad("--label needs a volume label of 1 to 11 characters") };
+                        label = Some(l.clone());
+                    }
+                    other => return bad(&format!("{other}: not an option of map-drive")),
+                }
+            }
+            Ok(Some(Change::MapDrive { drive, dir: PathBuf::from(dir), label, read_only }))
+        }
+        [cmd, d] if cmd == "unmap-drive" => Ok(Some(Change::UnmapDrive(drive(d)?))),
+        [cmd, s] if cmd == "desktop-size" && s == "default" => Ok(Some(Change::DesktopSize(None))),
+        [cmd, s] if cmd == "desktop-size" => match file::parse_size(s) {
+            Some(size) => Ok(Some(Change::DesktopSize(Some(size)))),
+            None => bad(&format!("{s}: not WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE)),
+        },
+        [cmd, s] if cmd == "sound" && (s == "on" || s == "off") => Ok(Some(Change::Sound(s == "on"))),
+        _ => bad("unknown settings command"),
+    }
+}
+
+/// Apply `change` to `settings`, checking a drive's directory against
+/// drive C (`drive_c`) and the other drives.
+pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<String, String> {
+    Ok(match change {
+        Change::MapDrive { drive, dir, label, read_only } => {
+            let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+            if !dir.is_dir() { return Err(format!("{}: not a directory", dir.display())); }
+            let text = dir.to_str().filter(|t| file::is_host_dir(t))
+                .ok_or_else(|| format!("{}: not a directory a drive can map", dir.display()))?.to_string();
+            let mut others = settings.clone();
+            others.drives.remove(&drive);
+            let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
+            if overlaps(&dir, &c) { return Err(format!("{}: drive C's folder, or inside or around it", dir.display())); }
+            if let Some((d, _)) = others.drives.iter().find(|(_, o)| overlaps(&dir, Path::new(&o.path))) {
+                return Err(format!("{}: drive {}:'s folder, or inside or around it", dir.display(), file::letter(*d)));
+            }
+            settings.drives.insert(drive, DriveSetting { path: text.clone(), label, read_only });
+            format!("drive {}: maps {text}{}", file::letter(drive), if read_only { ", read-only" } else { "" })
+        }
+        Change::UnmapDrive(drive) => match settings.drives.remove(&drive) {
+            Some(_) => format!("drive {}: unmapped", file::letter(drive)),
+            None => return Err(format!("drive {}: is not mapped", file::letter(drive))),
+        },
+        Change::DesktopSize(size) => {
+            settings.desktop_size = size;
+            match size { Some((w, h)) => format!("the desktop is {w}x{h} from the next session"), None => "the desktop size is the default".into() }
+        }
+        Change::Sound(on) => {
+            settings.sound = (!on).then_some(false);
+            format!("sound is {}", if on { "on" } else { "off" })
+        }
+    })
+}
+
+/// The settings as `warpine --settings` shows them.
+pub fn describe(settings: &Settings, path: &Path) -> String {
+    let mut out = format!("settings file: {}\n", path.display());
+    out.push_str("drive C: Warpine's own drive C\n");
+    for (drive, d) in &settings.drives {
+        out.push_str(&format!("drive {}: {}{}{}\n", file::letter(*drive), d.path,
+            d.label.as_ref().map(|l| format!(", label {l}")).unwrap_or_default(),
+            if d.read_only { ", read-only" } else { "" }));
+    }
+    match settings.desktop_size {
+        Some((w, h)) => out.push_str(&format!("desktop: {w}x{h}\n")),
+        None => out.push_str("desktop: the default size\n"),
+    }
+    out.push_str(&format!("sound: {}\n", if settings.sound == Some(false) { "off" } else { "on" }));
+    out
+}
+
+/// `warpine --settings [...]`: the exit code.
+pub fn run_command(args: &[String], drive_c: &Path) -> i32 {
+    let Some(path) = file_path() else {
+        eprintln!("warpine: no configuration folder (set XDG_CONFIG_HOME or HOME)");
+        return 1;
+    };
+    let change = match parse_command(args) {
+        Ok(c) => c,
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
+    let mut settings = match read(&path) {
+        Ok(s) => s.unwrap_or_default(),
+        // A broken file is shown, not overwritten.
+        Err(e) => { eprintln!("warpine: {e}"); return 1; }
+    };
+    let Some(change) = change else {
+        print!("{}", describe(&settings, &path));
+        return 0;
+    };
+    match apply(&mut settings, change, drive_c).and_then(|said| write(&path, &settings).map(|()| said)) {
+        Ok(said) => { println!("{said}"); 0 }
+        Err(e) => { eprintln!("warpine: {e}"); 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &str) -> Vec<String> { s.split_whitespace().map(str::to_string).collect() }
+
+    #[test]
+    fn the_commands_parse() {
+        assert_eq!(parse_command(&[]).unwrap(), None);
+        assert_eq!(parse_command(&args("map-drive e: /srv --read-only --label DATA")).unwrap(),
+                   Some(Change::MapDrive { drive: 4, dir: "/srv".into(), label: Some("DATA".into()), read_only: true }));
+        assert_eq!(parse_command(&args("unmap-drive Z:")).unwrap(), Some(Change::UnmapDrive(25)));
+        assert_eq!(parse_command(&args("desktop-size 1280x800")).unwrap(), Some(Change::DesktopSize(Some((1280, 800)))));
+        assert_eq!(parse_command(&args("desktop-size default")).unwrap(), Some(Change::DesktopSize(None)));
+        assert_eq!(parse_command(&args("sound off")).unwrap(), Some(Change::Sound(false)));
+        for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3"] {
+            assert!(parse_command(&args(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_drive_is_mapped_written_and_read_back() {
+        let root = tempfile::tempdir().unwrap();
+        let (c, d, inner) = (root.path().join("c"), root.path().join("d"), root.path().join("d/inner"));
+        for p in [&c, &inner] { std::fs::create_dir_all(p).unwrap(); }
+        let file = root.path().join("cfg/settings.toml");
+        let mut s = Settings::default();
+        apply(&mut s, Change::MapDrive { drive: 3, dir: d.clone(), label: None, read_only: true }, &c).unwrap();
+        apply(&mut s, Change::Sound(false), &c).unwrap();
+        write(&file, &s).unwrap();
+        assert_eq!(read(&file).unwrap(), Some(s.clone()));
+        // A folder inside another drive's, or drive C's, is refused.
+        assert!(apply(&mut s, Change::MapDrive { drive: 4, dir: inner, label: None, read_only: false }, &c).is_err());
+        assert!(apply(&mut s, Change::MapDrive { drive: 4, dir: c.clone(), label: None, read_only: false }, &c).is_err());
+        // Mapping D: again replaces it.
+        apply(&mut s, Change::MapDrive { drive: 3, dir: d.join("inner"), label: None, read_only: false }, &c).unwrap();
+        assert_eq!(usable_drives(&s, &c).len(), 1);
+        apply(&mut s, Change::UnmapDrive(3), &c).unwrap();
+        assert!(apply(&mut s, Change::UnmapDrive(3), &c).is_err(), "not mapped");
+        assert_eq!(read(&root.path().join("none.toml")).unwrap(), None, "no file: none");
+    }
+
+    #[test]
+    fn a_hand_edited_overlap_or_missing_folder_is_not_mounted() {
+        let root = tempfile::tempdir().unwrap();
+        let c = root.path().join("c");
+        std::fs::create_dir_all(c.join("os2")).unwrap();
+        std::fs::create_dir_all(root.path().join("e")).unwrap();
+        let s = file::parse(&format!("[drive-D]\npath = \"{}\"\n[drive-E]\npath = \"{}\"\n[drive-F]\npath = \"{}\"\n",
+            c.join("os2").display(), root.path().join("e").display(), root.path().join("gone").display())).unwrap();
+        let usable = usable_drives(&s, &c);
+        assert_eq!(usable.iter().map(|u| u.0).collect::<Vec<_>>(), vec![4], "only E: (D: is inside C:, F: is missing)");
+    }
+}

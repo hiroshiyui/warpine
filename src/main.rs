@@ -16,6 +16,7 @@ pub mod package_starter;
 // `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
 pub mod services;
+pub mod settings;
 pub mod host_entries;
 
 use std::env;
@@ -290,6 +291,9 @@ fn main() {
     end_on_panic();
     // The pipe a Warpine parent gave for this process's exit code (ADR-0090).
     loader::exit_report::adopt_from_env();
+    // The host settings (ADR-0204), read before any confinement leaves
+    // their file out.
+    settings::load();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);
@@ -298,6 +302,12 @@ fn main() {
         eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
         eprintln!("       {} {} guest|desktop-server|bus-server  Filter system calls as that role would, then report", args[0], syscall_filter::CHECK_SWITCH);
         std::process::exit(1);
+    }
+
+    // `warpine --settings [...]`: show or change the host settings
+    // (ADR-0204), on the host only.
+    if args[1] == settings::SETTINGS_SWITCH {
+        std::process::exit(settings::run_command(&args[2..], &loader::vfs::DriveManager::default_drive_c_path()));
     }
 
     // The session's desktop server (ADR-0052), started by the first PM

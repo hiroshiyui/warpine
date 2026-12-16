@@ -774,10 +774,16 @@ impl Loader {
                 }
             }
         }
+        // Drives D: to Z: of the host settings (ADR-0204); none inside a
+        // package's namespaces, which hold only its grants.
+        if !crate::namespace::inside() { drive_mgr.mount_settings_drives(crate::settings::current()); }
         // The host locale (or WARPINE_COUNTRY / WARPINE_CODEPAGE) chooses the
         // country and the starting process codepage, which the VIO screen and
         // the PM CJK face preference follow (as DosSetProcessCp does later).
-        let locale = locale::Os2Locale::from_host();
+        // CONFIG.SYS's COUNTRY= / CODEPAGE= come after the variables
+        // (ADR-0204).
+        let config = config_sys::read_config_sys(&drive_mgr).map(|t| config_sys_parse::ConfigSys::parse(&t)).unwrap_or_default();
+        let locale = locale::Os2Locale::from_host_and_config(config.country, config.codepage);
         let mut console_mgr = console::VioManager::new();
         console_mgr.codepage = locale.codepage as u16;
         // A parent's window gives this process its keys (ADR-0014 addendum).

@@ -1,0 +1,487 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * apps/config/config.c - System Setup, Warpine's configuration program
+ * (ADR-0204): a notebook of five pages.
+ * - Drives: the session's drives and their labels; drives D: to Z: are
+ *   mapped on the host (`warpine --settings map-drive`), never here.
+ * - Country: the country code and code page, saved in C:\CONFIG.SYS as
+ *   COUNTRY= and CODEPAGE= lines for the programs started afterwards.
+ * - Colours: the main system colours, applied to the session
+ *   (WinSetSysColors), saved in the user profile for the next one
+ *   (../common/syscolors.h), or reset to Warp 3's.
+ * - Screen: the desktop size, and how the host changes it and sound.
+ * - Packages: each .WAP in C:\WARPINE\APPS, and its manifest's
+ *   [permissions], read through the package's path.
+ *
+ * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES opens on a page;
+ * CONFIG /LIST prints what the pages show and ends; CONFIG /APPLY applies
+ * the saved colours first (what the Workplace Shell's desktop does when a
+ * session starts). */
+#define INCL_DOS
+#define INCL_WIN
+#include <os2.h>
+#include <os2/warpine.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config.h"
+#include "syscolors.h"
+
+#define APP_TITLE    "System Setup"
+#define CLIENT_CLASS "WrpConfig"
+#define CONFIG_SYS   "C:\\CONFIG.SYS"
+#define APPS_DIR     "C:\\WARPINE\\APPS"
+#define MAX_CONFIG   (256 * 1024)
+#define MAX_MANIFEST (64 * 1024)
+#define MAX_PACKAGES 64
+#define FIRST_DRIVE  2 /* C: */
+#define DRIVES       26
+
+static HWND frame, client, notebook;
+
+/* The colours the Colours page shows, in its rows. */
+static const struct { LONG index; const char *name; } colors[IDD_COLOR_ROWS] = {
+    { SYSCLR_BACKGROUND,       "Desktop background:" },
+    { SYSCLR_WINDOW,           "Window:" },
+    { SYSCLR_WINDOWTEXT,       "Window text:" },
+    { SYSCLR_ACTIVETITLE,      "Active title bar:" },
+    { SYSCLR_INACTIVETITLE,    "Inactive title bar:" },
+    { SYSCLR_DIALOGBACKGROUND, "Dialog background:" },
+};
+
+/* The pages, in the notebook's order. */
+static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
+    { ID_PAGE_DRIVES,   "Drives",   "DRIVES" },
+    { ID_PAGE_COUNTRY,  "Country",  "COUNTRY" },
+    { ID_PAGE_COLORS,   "Colours",  "COLORS" },
+    { ID_PAGE_SCREEN,   "Screen",   "SCREEN" },
+    { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
+};
+#define N_PAGES (sizeof( pages ) / sizeof( pages[0] ))
+
+/* ---- the facts the pages show ---- */
+
+/* Drive d's (0 for A:) label, empty without one; FALSE for no drive. */
+static BOOL drive_label( ULONG d, char *label, size_t cb )
+{
+    ULONG  cur, map;
+    FSINFO fi;
+    if( DosQueryCurrentDisk( &cur, &map ) || !( map & ( 1UL << d ) ) ) return( FALSE );
+    label[0] = 0;
+    if( DosQueryFSInfo( d + 1, FSIL_VOLSER, &fi, sizeof( fi ) ) == NO_ERROR )
+        snprintf( label, cb, "%.*s", (int)fi.vol.cch, fi.vol.szVolLabel );
+    return( TRUE );
+}
+
+/* The country code and code page programs started now get. */
+static void country_now( ULONG *country, ULONG *codepage )
+{
+    COUNTRYCODE cc = { 0, 0 };
+    COUNTRYINFO ci;
+    ULONG       cb = 0;
+    *country = 0;
+    *codepage = 0;
+    if( DosQueryCtryInfo( sizeof( ci ), &cc, &ci, &cb ) == NO_ERROR ) {
+        *country = ci.country;
+        *codepage = ci.codepage;
+    }
+}
+
+/* Read file path whole (at most max bytes) into a new NUL-terminated
+ * buffer; NULL when it cannot be read. */
+static char *read_file( const char *path, ULONG max, ULONG *len )
+{
+    HFILE       hf;
+    ULONG       action, got = 0;
+    FILESTATUS3 fs;
+    char       *buf;
+    *len = 0;
+    if( DosOpen( (PCSZ)path, &hf, &action, 0, 0, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) ) return( NULL );
+    if( DosQueryFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ) || fs.cbFile > max
+        || !( buf = malloc( fs.cbFile + 1 ) ) ) {
+        DosClose( hf );
+        return( NULL );
+    }
+    if( fs.cbFile && DosRead( hf, buf, fs.cbFile, &got ) ) got = 0;
+    DosClose( hf );
+    buf[got] = 0;
+    *len = got;
+    return( buf );
+}
+
+/* Write len bytes of text to path, replacing it. */
+static APIRET write_file( const char *path, const char *text, ULONG len )
+{
+    HFILE  hf;
+    ULONG  action, done = 0;
+    APIRET rc = DosOpen( (PCSZ)path, &hf, &action, 0, FILE_NORMAL,
+                         OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                         OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL );
+    if( rc ) return( rc );
+    if( len ) rc = DosWrite( hf, text, len, &done );
+    DosClose( hf );
+    return( rc ? rc : ( done == len ? NO_ERROR : ERROR_DISK_FULL ) );
+}
+
+/* Whether line (len bytes) is a `keyword=` statement, case and leading
+ * blanks ignored. */
+static BOOL is_statement( const char *line, size_t len, const char *keyword )
+{
+    size_t k = strlen( keyword ), i = 0;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( len - i <= k ) return( FALSE );
+    if( strnicmp( line + i, keyword, k ) ) return( FALSE );
+    i += k;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    return( i < len && line[i] == '=' );
+}
+
+/* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
+ * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
+ * CODEPAGE=ppp), the rest kept as it was. */
+static APIRET save_country( ULONG country, ULONG codepage )
+{
+    ULONG  len, at = 0, i;
+    char  *old = read_file( CONFIG_SYS, MAX_CONFIG, &len );
+    char  *out = malloc( len + 128 );
+    APIRET rc;
+    if( !out ) { free( old ); return( ERROR_NOT_ENOUGH_MEMORY ); }
+    for( i = 0; old && i < len; ) {
+        ULONG end = i;
+        while( end < len && old[end] != '\n' ) end++;
+        if( end < len ) end++;
+        if( !is_statement( old + i, end - i, "COUNTRY" ) && !is_statement( old + i, end - i, "CODEPAGE" ) ) {
+            memcpy( out + at, old + i, end - i );
+            at += end - i;
+        }
+        i = end;
+    }
+    if( at && out[at - 1] != '\n' ) { out[at++] = '\r'; out[at++] = '\n'; }
+    at += (ULONG)snprintf( out + at, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu\r\n",
+                           (unsigned long)country, (unsigned long)codepage );
+    rc = write_file( CONFIG_SYS, out, at );
+    free( out );
+    free( old );
+    return( rc );
+}
+
+/* The [permissions] lines of package wap's manifest, one per line, into
+ * buf; "(none)" without the table. */
+static void package_permissions( const char *wap, char *buf, size_t cb )
+{
+    char  path[CCHMAXPATH + 16];
+    ULONG len;
+    char *text, *line;
+    BOOL  in = FALSE;
+    size_t at = 0;
+    buf[0] = 0;
+    snprintf( path, sizeof( path ), "%s\\WAP.TOML", wap );
+    if( !( text = read_file( path, MAX_MANIFEST, &len ) ) ) {
+        snprintf( buf, cb, "(its manifest cannot be read)" );
+        return;
+    }
+    for( line = strtok( text, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) {
+        while( *line == ' ' || *line == '\t' ) line++;
+        if( *line == '[' ) { in = !strncmp( line, "[permissions]", 13 ); continue; }
+        if( in && *line && *line != '#' && at + strlen( line ) + 3 < cb ) {
+            at += (size_t)snprintf( buf + at, cb - at, "%s\r\n", line );
+        }
+    }
+    if( !at ) snprintf( buf, cb, "(none: no files, no network, no devices)" );
+    free( text );
+}
+
+/* The packages in C:\WARPINE\APPS: their paths into paths (at most max). */
+static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
+{
+    HDIR         hdir = HDIR_CREATE;
+    FILEFINDBUF3 ff;
+    ULONG        n = 1, found = 0;
+    if( DosFindFirst( (PCSZ)APPS_DIR "\\*.WAP", &hdir, FILE_NORMAL | FILE_READONLY, &ff, sizeof( ff ), &n, FIL_STANDARD ) )
+        return( 0 );
+    do {
+        if( found < max ) snprintf( paths[found++], CCHMAXPATH, "%s\\%s", APPS_DIR, ff.achName );
+        n = 1;
+    } while( DosFindNext( hdir, &ff, sizeof( ff ), &n ) == NO_ERROR );
+    DosFindClose( hdir );
+    return( found );
+}
+
+/* ---- the pages ---- */
+
+static void set_text( HWND page, ULONG id, const char *text )
+{
+    WinSetWindowText( WinWindowFromID( page, id ), (PCSZ)text );
+}
+
+static ULONG number_of( HWND page, ULONG id, int base, BOOL *ok )
+{
+    char  text[32];
+    char *end;
+    unsigned long v;
+    WinQueryWindowText( WinWindowFromID( page, id ), sizeof( text ), (PCH)text );
+    v = strtoul( text, &end, base );
+    *ok = text[0] && !*end;
+    return( (ULONG)v );
+}
+
+static void fill_drives( HWND page )
+{
+    HWND  list = WinWindowFromID( page, IDD_DRIVE_LIST );
+    ULONG d;
+    char  label[16], line[64];
+    for( d = FIRST_DRIVE; d < DRIVES; d++ ) {
+        if( !drive_label( d, label, sizeof( label ) ) ) continue;
+        snprintf( line, sizeof( line ), "%c:   %s", (char)( 'A' + d ), label[0] ? label : "(no label)" );
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
+    }
+}
+
+static void fill_country( HWND page )
+{
+    ULONG country, codepage;
+    char  text[16];
+    country_now( &country, &codepage );
+    snprintf( text, sizeof( text ), "%lu", (unsigned long)country );
+    set_text( page, IDD_COUNTRY, text );
+    snprintf( text, sizeof( text ), "%lu", (unsigned long)codepage );
+    set_text( page, IDD_CODEPAGE, text );
+}
+
+static void fill_colors( HWND page )
+{
+    ULONG i;
+    char  text[16];
+    for( i = 0; i < IDD_COLOR_ROWS; i++ ) {
+        set_text( page, IDD_COLOR_LABEL + i, colors[i].name );
+        snprintf( text, sizeof( text ), "%06lX", (unsigned long)( WinQuerySysColor( HWND_DESKTOP, colors[i].index, 0 ) & 0xFFFFFF ) );
+        set_text( page, IDD_COLOR_FIRST + i, text );
+    }
+}
+
+static void fill_screen( HWND page )
+{
+    char text[64];
+    snprintf( text, sizeof( text ), "The desktop is %ld x %ld pels.",
+              (long)WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), (long)WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) );
+    set_text( page, IDD_SCREEN_SIZE, text );
+}
+
+static char package_paths[MAX_PACKAGES][CCHMAXPATH];
+static ULONG package_count;
+
+static void fill_packages( HWND page )
+{
+    HWND  list = WinWindowFromID( page, IDD_PACKAGE_LIST );
+    ULONG i;
+    package_count = find_packages( package_paths, MAX_PACKAGES );
+    for( i = 0; i < package_count; i++ ) {
+        WRPPACKAGEINFO info;
+        char line[400];
+        if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) == NO_ERROR )
+            snprintf( line, sizeof( line ), "%s (%s %s)", info.szName, info.szId, info.szVersion );
+        else
+            snprintf( line, sizeof( line ), "%s (not a valid package)", strrchr( package_paths[i], '\\' ) + 1 );
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
+    }
+    if( !package_count ) WinSetWindowText( WinWindowFromID( page, IDD_PACKAGE_PERMS ), (PCSZ)"No packages are installed." );
+    else WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
+}
+
+/* Apply the Colours page's values to the session: FALSE when one is no
+ * RRGGBB value (its row named in the status line). */
+static BOOL apply_colors( HWND page )
+{
+    LONG  pairs[IDD_COLOR_ROWS * 2];
+    ULONG i;
+    for( i = 0; i < IDD_COLOR_ROWS; i++ ) {
+        BOOL  ok;
+        ULONG rgb = number_of( page, IDD_COLOR_FIRST + i, 16, &ok );
+        if( !ok || rgb > 0xFFFFFF ) {
+            char text[80];
+            snprintf( text, sizeof( text ), "%s is no RRGGBB value.", colors[i].name );
+            set_text( page, IDD_COLOR_STATUS, text );
+            return( FALSE );
+        }
+        pairs[i * 2] = colors[i].index;
+        pairs[i * 2 + 1] = (LONG)rgb;
+    }
+    return( WinSetSysColors( HWND_DESKTOP, 0, LCOLF_INDRGB, 0, IDD_COLOR_ROWS * 2, pairs ) );
+}
+
+static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_INITDLG:
+        switch( WinQueryWindowUShort( page, QWS_ID ) ) {
+        case ID_PAGE_DRIVES:   fill_drives( page ); break;
+        case ID_PAGE_COUNTRY:  fill_country( page ); break;
+        case ID_PAGE_COLORS:   fill_colors( page ); break;
+        case ID_PAGE_SCREEN:   fill_screen( page ); break;
+        case ID_PAGE_PACKAGES: fill_packages( page ); break;
+        }
+        return( (MRESULT)FALSE );
+    case WM_CONTROL:
+        /* An entry field selects its text as it gets the focus, so what is
+         * typed replaces it. */
+        if( SHORT2FROMMP( mp1 ) == EN_SETFOCUS )
+            WinSendMsg( HWNDFROMMP( mp2 ), EM_SETSEL, MPFROM2SHORT( 0, 0x7FFF ), 0 );
+        if( SHORT1FROMMP( mp1 ) == IDD_PACKAGE_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
+            SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+            static char perms[4096];
+            if( i >= 0 && (ULONG)i < package_count ) {
+                package_permissions( package_paths[i], perms, sizeof( perms ) );
+                set_text( page, IDD_PACKAGE_PERMS, perms );
+            }
+        }
+        return( 0 );
+    case WM_COMMAND:
+        switch( SHORT1FROMMP( mp1 ) ) {
+        case IDD_COUNTRY_SAVE: {
+            BOOL   ok1, ok2;
+            ULONG  country = number_of( page, IDD_COUNTRY, 10, &ok1 );
+            ULONG  codepage = number_of( page, IDD_CODEPAGE, 10, &ok2 );
+            char   text[96];
+            APIRET rc;
+            if( !ok1 || !ok2 || !country || country > 999 || !codepage || codepage > 65535 ) {
+                set_text( page, IDD_COUNTRY_STATUS, "The country code or the code page is no number." );
+            } else if( ( rc = save_country( country, codepage ) ) != NO_ERROR ) {
+                snprintf( text, sizeof( text ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
+                set_text( page, IDD_COUNTRY_STATUS, text );
+            } else {
+                snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
+                set_text( page, IDD_COUNTRY_STATUS, text );
+                printf( "config: saved country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
+            }
+            return( 0 );
+        }
+        case IDD_COLOR_APPLY:
+            if( apply_colors( page ) ) set_text( page, IDD_COLOR_STATUS, "Applied to this session." );
+            return( 0 );
+        case IDD_COLOR_SAVE:
+            if( !apply_colors( page ) ) return( 0 );
+            if( wrp_save_colors() ) {
+                set_text( page, IDD_COLOR_STATUS, "Applied, and saved for the next sessions." );
+                printf( "config: colours saved\n" );
+            } else {
+                set_text( page, IDD_COLOR_STATUS, "The colours could not be saved." );
+            }
+            return( 0 );
+        case IDD_COLOR_RESET:
+            WinSetSysColors( HWND_DESKTOP, LCOL_RESET, LCOLF_INDRGB, 0, 0, NULL );
+            wrp_forget_colors();
+            fill_colors( page );
+            set_text( page, IDD_COLOR_STATUS, "Warp 3's colours, for this session and the next." );
+            return( 0 );
+        }
+        return( 0 );
+    }
+    return( WinDefDlgProc( page, msg, mp1, mp2 ) );
+}
+
+static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_SIZE:
+        if( notebook ) WinSetWindowPos( notebook, NULLHANDLE, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
+        return( 0 );
+    case WM_ERASEBACKGROUND:
+        return( (MRESULT)TRUE );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* ---- CONFIG /LIST ---- */
+
+static void list_facts( void )
+{
+    ULONG d, country, codepage, i;
+    char  label[16];
+    static char perms[4096];
+    for( d = FIRST_DRIVE; d < DRIVES; d++ )
+        if( drive_label( d, label, sizeof( label ) ) ) printf( "config: drive %c: %s\n", (char)( 'A' + d ), label );
+    country_now( &country, &codepage );
+    printf( "config: country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
+    printf( "config: desktop %ldx%ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ),
+            (long)WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) );
+    printf( "config: colours %s\n", wrp_saved_colors( NULL ) ? "saved" : "not saved" );
+    for( i = 0; i < IDD_COLOR_ROWS; i++ )
+        printf( "config: colour %ld %06lX\n", (long)colors[i].index,
+                (unsigned long)( WinQuerySysColor( HWND_DESKTOP, colors[i].index, 0 ) & 0xFFFFFF ) );
+    package_count = find_packages( package_paths, MAX_PACKAGES );
+    for( i = 0; i < package_count; i++ ) {
+        WRPPACKAGEINFO info;
+        char *line;
+        if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) ) continue;
+        printf( "config: package %s\n", info.szId );
+        package_permissions( package_paths[i], perms, sizeof( perms ) );
+        for( line = strtok( perms, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) printf( "config:   %s\n", line );
+    }
+}
+
+int main( int argc, char **argv )
+{
+    HAB   hab;
+    HMQ   hmq;
+    QMSG  qmsg;
+    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST;
+    ULONG i, first = 0, page_ids[N_PAGES];
+    BOOL  list = FALSE;
+    int   a;
+
+    hab = WinInitialize( 0 );
+    hmq = WinCreateMsgQueue( hab, 0 );
+    for( a = 1; a < argc; a++ ) {
+        if( !stricmp( argv[a], "/APPLY" ) ) wrp_apply_saved_colors();
+        else if( !stricmp( argv[a], "/LIST" ) ) list = TRUE;
+        else if( !stricmp( argv[a], "/PAGE" ) && a + 1 < argc ) {
+            a++;
+            for( i = 0; i < N_PAGES; i++ ) if( !stricmp( argv[a], pages[i].name ) ) first = i;
+        }
+    }
+    if( list ) {
+        list_facts();
+        WinDestroyMsgQueue( hmq );
+        WinTerminate( hab );
+        return( 0 );
+    }
+    WinRegisterClass( hab, CLIENT_CLASS, ClientWndProc, CS_SIZEREDRAW, 0 );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, APP_TITLE, 0, NULLHANDLE, ID_CONFIG, &client );
+    if( !frame ) return( 1 );
+    {
+        HPOINTER icon = WrpLoadIcon( (PCSZ)"preferences-system", 0 );
+        if( icon ) WinSendMsg( frame, WM_SETICON, MPFROMLONG( icon ), 0 );
+    }
+    WinSetWindowPos( frame, HWND_TOP, 80, 80, 540, 380, SWP_MOVE | SWP_SIZE );
+    {
+        RECTL r;
+        WinQueryWindowRect( client, &r );
+        notebook = WinCreateWindow( client, WC_NOTEBOOK, "", WS_VISIBLE | BKS_TABBEDDIALOG, 0, 0, r.xRight, r.yTop,
+                                    client, HWND_TOP, 1, NULL, NULL );
+    }
+    for( i = 0; i < N_PAGES; i++ ) {
+        HWND page;
+        page_ids[i] = (ULONG)LONGFROMMR( WinSendMsg( notebook, BKM_INSERTPAGE, 0, MPFROM2SHORT( BKA_MAJOR | BKA_AUTOPAGESIZE, BKA_LAST ) ) );
+        page = WinLoadDlg( notebook, notebook, PageProc, NULLHANDLE, pages[i].id, NULL );
+        WinSendMsg( notebook, BKM_SETPAGEWINDOWHWND, MPFROMLONG( page_ids[i] ), MPFROMHWND( page ) );
+        WinSendMsg( notebook, BKM_SETTABTEXT, MPFROMLONG( page_ids[i] ), MPFROMP( pages[i].tab ) );
+    }
+    WinSendMsg( notebook, BKM_TURNTOPAGE, MPFROMLONG( page_ids[first] ), 0 );
+    WinShowWindow( frame, TRUE );
+    WinSetActiveWindow( HWND_DESKTOP, frame );
+    {
+        /* The page's first field takes the keys. */
+        HWND page = (HWND)LONGFROMMR( WinSendMsg( notebook, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( page_ids[first] ), 0 ) );
+        HWND field = WinEnumDlgItem( page, 0, EDI_FIRSTTABITEM );
+        if( field ) WinSetFocus( HWND_DESKTOP, field );
+    }
+
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+        WinDispatchMsg( hab, &qmsg );
+
+    WinDestroyWindow( frame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( 0 );
+}

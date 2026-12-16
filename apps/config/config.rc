@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * apps/config/config.rc - System Setup's pages (ADR-0204), compiled by
+ * os2rc. Each page is a dialog without a frame, shown in the notebook. */
+#include <os2.h>
+#include "config.h"
+
+
+DLGTEMPLATE ID_PAGE_DRIVES
+BEGIN
+    DIALOG "", ID_PAGE_DRIVES, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT    "The drives of this session:", -1, 8, 136, 240, 8
+        LISTBOX  IDD_DRIVE_LIST, 8, 60, 244, 72, WS_TABSTOP
+        LTEXT    "Drives D: to Z: are mapped on the host, not here:", -1, 8, 42, 244, 8
+        LTEXT    "warpine --settings map-drive D: DIRECTORY [--read-only]", IDD_DRIVE_NOTE, 8, 30, 244, 8
+        LTEXT    "Programs started afterwards see them.", -1, 8, 18, 244, 8
+    END
+END
+
+DLGTEMPLATE ID_PAGE_COUNTRY
+BEGIN
+    DIALOG "", ID_PAGE_COUNTRY, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT         "~Country code:", IDD_COUNTRY_LABEL, 8, 124, 70, 8
+        ENTRYFIELD    "", IDD_COUNTRY, 82, 124, 40, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "C~ode page:", IDD_CODEPAGE_LABEL, 8, 106, 70, 8
+        ENTRYFIELD    "", IDD_CODEPAGE, 82, 106, 40, 8, ES_MARGIN | WS_TABSTOP
+        DEFPUSHBUTTON "~Save", IDD_COUNTRY_SAVE, 8, 80, 50, 14, WS_TABSTOP
+        LTEXT         "Saved in C:\\CONFIG.SYS (COUNTRY= and CODEPAGE=),", IDD_COUNTRY_NOTE, 8, 56, 244, 8
+        LTEXT         "for the programs started afterwards.", -1, 8, 46, 244, 8
+        LTEXT         "", IDD_COUNTRY_STATUS, 8, 24, 244, 8
+    END
+END
+
+DLGTEMPLATE ID_PAGE_COLORS
+BEGIN
+    DIALOG "", ID_PAGE_COLORS, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT         "", IDD_COLOR_LABEL + 0, 8, 134, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 0, 112, 134, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "", IDD_COLOR_LABEL + 1, 8, 120, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 1, 112, 120, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "", IDD_COLOR_LABEL + 2, 8, 106, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 2, 112, 106, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "", IDD_COLOR_LABEL + 3, 8, 92, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 3, 112, 92, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "", IDD_COLOR_LABEL + 4, 8, 78, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 4, 112, 78, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "", IDD_COLOR_LABEL + 5, 8, 64, 100, 8
+        ENTRYFIELD    "", IDD_COLOR_FIRST + 5, 112, 64, 44, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "(RRGGBB, hex)", -1, 164, 134, 90, 8
+        DEFPUSHBUTTON "~Save", IDD_COLOR_SAVE, 8, 38, 50, 14, WS_TABSTOP
+        PUSHBUTTON    "~Apply", IDD_COLOR_APPLY, 62, 38, 50, 14, WS_TABSTOP
+        PUSHBUTTON    "~Warp 3 colours", IDD_COLOR_RESET, 116, 38, 76, 14, WS_TABSTOP
+        LTEXT         "", IDD_COLOR_STATUS, 8, 20, 244, 8
+    END
+END
+
+DLGTEMPLATE ID_PAGE_SCREEN
+BEGIN
+    DIALOG "", ID_PAGE_SCREEN, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT    "", IDD_SCREEN_SIZE, 8, 132, 244, 8
+        LTEXT    "Set on the host, for the next session:", -1, 8, 116, 244, 8
+        LTEXT    "warpine --settings desktop-size WIDTHxHEIGHT", IDD_SCREEN_NOTE, 8, 104, 244, 8
+        LTEXT    "Sound is turned on or off on the host:", -1, 8, 80, 244, 8
+        LTEXT    "warpine --settings sound on|off", IDD_SOUND_NOTE, 8, 68, 244, 8
+        LTEXT    "warpine --settings shows the host settings.", -1, 8, 44, 244, 8
+    END
+END
+
+DLGTEMPLATE ID_PAGE_PACKAGES
+BEGIN
+    DIALOG "", ID_PAGE_PACKAGES, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT    "Packages in C:\\WARPINE\\APPS:", -1, 8, 136, 240, 8
+        LISTBOX  IDD_PACKAGE_LIST, 8, 82, 244, 50, WS_TABSTOP
+        LTEXT    "What the selected package may reach:", -1, 8, 70, 240, 8
+        MLE      "", IDD_PACKAGE_PERMS, 8, 8, 244, 58, MLS_READONLY | MLS_VSCROLL | MLS_BORDER | WS_TABSTOP
+    END
+END

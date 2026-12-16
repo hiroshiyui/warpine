@@ -1,0 +1,84 @@
+# ADR-0204: Where the session's settings live, and the configuration program
+
+- **Status:** Accepted
+- **Date:** 2026-12-16
+
+## Context
+
+Warpine's settings live in several places, and some of them are not kept at all:
+
+- **Drives.** Only drive C exists, at `$XDG_DATA_HOME/warpine/drive_c` (`DriveManager::with_drive_c`). Other drives cannot be mapped, though `sandbox::policy` already takes a list of drives.
+- **Country and code page.** They come from the host's locale, unless `WARPINE_COUNTRY` / `WARPINE_CODEPAGE` override them (`locale.rs`).
+- **Sound.** It is on unless `WARPINE_NO_SOUND` is set.
+- **The desktop size.** It is 1024 × 768 unless `WARPINE_DESKTOP_W` / `_H` say otherwise.
+- **The system colours.** They are the session's (ADR-0154) and are lost when it ends.
+- **Packages' permissions.** They are in each `.WAP`'s manifest, and nothing shows them.
+
+Environment variables do not suit a desktop user. They also say nothing to the menu entries of ADR-0196, which start Warpine without a shell. `doc/TODOs.md` asks for a configuration program.
+
+Some of these settings decide what a guest can reach on the host. A drive maps a host directory, and sound opens the host's audio devices. The guest must never be able to change those settings, or it could widen its own sandbox (ADR-0066, ADR-0111). Other settings, such as the country, the code page and the colours, change only how the guest behaves. On OS/2 they live in `CONFIG.SYS` and the user profile.
+
+## Decision
+
+1. **Two kinds of settings, kept in two places.**
+   - **Host settings** are read by the host before any guest code runs: drives, sound and the desktop size. They live in `$XDG_CONFIG_HOME/warpine/settings.toml` (by default `~/.config/warpine/settings.toml`). The file is outside every drive and outside the sandbox policy, so no guest can read or write it.
+   - **Guest settings** live where OS/2 keeps them:
+     - the country and code page in `C:\CONFIG.SYS`, as `COUNTRY=` and `CODEPAGE=` lines;
+     - the system colours in the user profile (`OS2.INI`).
+
+     Any program may change them, as on OS/2. A package's process cannot reach `C:\CONFIG.SYS` or the shared profile anyway (ADR-0165 step 6).
+2. **`settings.toml`.** It uses the TOML subset of the package manifest (`wap::manifest::parse_document`), with this schema:
+   ```toml
+   [settings]
+   format = "1"
+   [drive-D]                 # D to Z; C stays $XDG_DATA_HOME/warpine/drive_c
+   path = "/home/me/os2data" # an absolute host directory
+   label = "DATA"            # optional, 1 to 11 characters; the letter without it
+   read-only = true          # optional, false by default
+   [desktop]
+   size = "1280x800"         # optional
+   [sound]
+   enabled = false           # optional, true by default
+   ```
+   - A table or key outside the schema is refused with its line number.
+   - A missing or malformed file leaves Warpine's defaults, with a warning. A bad file must never stop a program from starting.
+   - The environment variables still override the file, so tests and scripts keep working. `WARPINE_SETTINGS_FILE` names another file (the integration tests name one that does not exist, so they never read the developer's).
+   - A package's process inside its namespaces cannot read the file: its anchor passes the desktop size and sound off as variables, and it mounts no settings drive, as it reaches only its grants.
+   - The reader is a parser of file-supplied data, so it gets the fuzz target `host_settings` (ADR-0112).
+3. **Only the host writes `settings.toml`, through `warpine --settings`:**
+   - `warpine --settings` shows the file's settings and the drives they give;
+   - `--settings map-drive D: DIR [--read-only] [--label NAME]` maps a drive;
+   - `--settings unmap-drive D:` unmaps one;
+   - `--settings desktop-size WxH|default` sets the desktop size;
+   - `--settings sound on|off` turns sound on or off.
+
+   The file is written whole, through a temporary file and a rename. A drive's directory must exist, and `map-drive` refuses C:, a drive's directory inside another drive's, and the reverse. Loading checks the same, so a hand-edited file cannot give one host folder two drives. A mapped drive is a drive as C: is: listed in `sandbox::policy` (read-only for Landlock when it is read-only), walked beneath its root (ADR-0009), and given its EA sidecar. A read-only drive refuses every change with `ERROR_WRITE_PROTECT` (`DriveManager::check_guest_change_at`).
+4. **`COUNTRY=` and `CODEPAGE=` in `C:\CONFIG.SYS`.** The syntax is the Command Reference's: `COUNTRY=nnn,drive:\path\COUNTRY.SYS` and `CODEPAGE=ppp[,sss]`.
+   - The country number and the first code page are taken; the `COUNTRY.SYS` path is not read.
+   - The order is the environment variable first, then `CONFIG.SYS`, then the host's locale.
+   - A code page Warpine does not support is ignored with a warning, as `WARPINE_CODEPAGE` is.
+   - A change takes effect when the next program starts. On OS/2 it takes effect at the next boot.
+5. **The system colours, saved.** A program saves the session's colours in the user profile under application `WrpPM:Colors`, key `Table`: `SYSCLR_CSYSCOLORS` LONGs from `SYSCLR_SHADOWHILITEBGND` up. They are applied when the session starts, by the Workplace Shell's desktop (`WPSHELL /DESKTOP`, with `WinSetSysColors`). A session without the Shell starts from Warp 3's colours, as before.
+6. **The configuration program**, `apps/config` (`CONFIG.EXE`, "System Setup", in `C:\WARPINE\APPS\CONFIG`). It is a PM program on the C SDK, with a notebook of five pages:
+   - **Drives:** each drive's letter and label (`DosQueryCurrentDisk`, `DosQueryFSInfo`), with the `warpine --settings` line that maps them. Host paths are not shown, as guests never learn them.
+   - **Country:** the country and the code page, written to `CONFIG.SYS`, for the next program.
+   - **Colours:** the main system colours as RGB values: Apply (`WinSetSysColors`), Save (decision 5) and Warp 3's colours (`LCOL_RESET`).
+   - **Screen:** the desktop size (`SV_CXSCREEN` / `SV_CYSCREEN`) and whether sound is on, with the host lines that change them.
+   - **Packages:** each `.WAP` in `C:\WARPINE\APPS`, with its name, ID and version (`WrpQueryPackageInfo`), and the manifest's `[permissions]`, read through the `.WAP` path (ADR-0170 addendum).
+
+   `CONFIG /PAGE NAME` opens on a page, `CONFIG /LIST` prints what the pages show, and `CONFIG /APPLY` applies the saved colours, so the program can be checked without a screen. It is built at both widths (`make we`).
+
+## Consequences
+
+- Drives D to Z can now be mapped, and these settings are kept from session to session, without environment variables.
+- A guest can change nothing that reaches the host. Even the configuration program can only show the drives, sound and the desktop size; changing them needs the host's command line.
+- The settings file is new trusted-path input on the host side. It is fuzzed, and a broken file falls back to the defaults.
+- A program already running keeps its country and code page. The new ones apply to the programs started after the change.
+- Colours saved by one program in a session without the Shell are applied at the next session only if the Shell runs then.
+- **Warpine's own (unverified):**
+  - the settings file, its schema and its location;
+  - the `warpine --settings` commands;
+  - the order of the environment, `CONFIG.SYS` and the host locale;
+  - the profile application `WrpPM:Colors` and its layout;
+  - the Shell as the program that applies the colours;
+  - the configuration program's pages.
