@@ -46,6 +46,9 @@ const REQUEST_WAIT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 64;
 /// The pause after a failed accept.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// The refusal when this host keeps namespaces from being made: the relay
+/// then runs the package without them.
+const NO_NAMESPACES: &str = "no namespaces can be made here";
 /// How long a relay waits for the helper's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
@@ -272,6 +275,9 @@ fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: 
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     let path = Path::new(std::ffi::OsStr::from_bytes(&req.args[0]));
+    // Where the host keeps namespaces from being made, the relay runs the
+    // package without them, as before the starter (ADR-0200 addendum).
+    if !crate::namespace::can_make() { return Err(NO_NAMESPACES.into()); }
     // The relay proves it could read the package: a descriptor opened for
     // reading (Landlock checks that; it does not check `O_PATH`).
     let opened = std::fs::File::from(package.ok_or("no package descriptor")?);

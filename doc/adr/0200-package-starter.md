@@ -145,10 +145,14 @@ starter is often confined, so it inherits that confinement too.
 - **The helper's end.** The package's anchor gets `PR_SET_PDEATHSIG`
   (SIGKILL) and inherits nothing but the descriptors placed
   (`close_range` with `CLOSE_RANGE_CLOEXEC`).
-- **Hosts without namespaces.** Where a host setting keeps them from being
-  made (`namespace::blocking_setting`), the confined child runs the package
-  without them, as before, rather than handing it to a helper that would
-  refuse it.
+- **Hosts without namespaces.** Where they cannot be made, the confined
+  child runs the package without them, as before. The helper tries to make
+  them in a child of its own (`namespace::can_make`) and refuses the
+  request when it cannot; the relay then goes on without them. The host's
+  settings alone do not tell: on GitHub's runners
+  `kernel.apparmor_restrict_unprivileged_userns` is 1 while the CI
+  container may still make them, and a check of that setting sent every
+  package there down the fallback (CI of 6ebfb042).
 
 Left open: a package run without namespaces can reach the helper and ask
 for a start without its restrictions (`WARPINE_GUEST_READ_ONLY` …), which

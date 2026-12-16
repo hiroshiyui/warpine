@@ -206,6 +206,31 @@ pub fn started_confined() -> bool {
         && std::fs::read_to_string("/proc/self/status").is_ok_and(|s| seccomp_filtered(&s))
 }
 
+/// Whether this process can make the user and mount namespaces a package
+/// runs in: tried in a child of its own, which ends at once. The host's
+/// settings alone do not tell (a container's runtime may allow them where
+/// the host's AppArmor setting would not; CI, round eight K).
+pub fn can_make() -> bool {
+    // SAFETY: fork(2); the child makes only system calls (unshare, _exit),
+    // as is safe after a fork in a process with other threads.
+    let pid = unsafe { libc::fork() };
+    match pid {
+        0 => {
+            // SAFETY: as above.
+            let made = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } == 0;
+            // SAFETY: as above.
+            unsafe { libc::_exit(if made { 0 } else { 1 }) }
+        }
+        p if p > 0 => {
+            let mut status = 0;
+            // SAFETY: waitpid on the child just made.
+            let waited = unsafe { libc::waitpid(p, &mut status, 0) } == p;
+            waited && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+        }
+        _ => false,
+    }
+}
+
 /// [`started_confined`] for a `/proc/<pid>/status` text.
 fn seccomp_filtered(status: &str) -> bool {
     status.lines().any(|l| l.strip_prefix("Seccomp:").is_some_and(|v| v.trim() == "2"))

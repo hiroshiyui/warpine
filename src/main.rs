@@ -1026,11 +1026,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // Started by a confined program, it could make no namespaces: the
     // session's package starter starts it in them (ADR-0200), and this
     // process only relays, ending as it ends. Back here only without one.
-    // Not where the host's settings keep namespaces from being made: it
-    // runs without them, as before (review of round eight K1).
+    // Where the host keeps namespaces from being made, the starter says so
+    // and the package runs without them, as before (review of round eight K1).
     if namespace::started_confined() && !namespace::inside() && namespace::wanted() && gdb_port.is_none()
-        && !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref())
-        && namespace::blocking_setting(&|f| std::fs::read_to_string(f).ok()).is_none() {
+        && !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
         package_starter::hand_over(file_path, args);
     }
 
