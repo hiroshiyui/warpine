@@ -251,6 +251,17 @@ SOMEXTERN int             SOMLINK somPrintf( zString fmt, ... );
 SOMEXTERN int             SOMLINK somLPrintf( int level, zString fmt, ... );
 #endif
 SOMEXTERN void            SOMLINK somPrefixLevel( long level );
+
+/* A class's data structure begins with its class object, and a class init
+ * routine takes the parent class and the metaclass (IBM's OS/2 2.0 Toolkit
+ * SOMTYPES.H / SOM.H). somConstructClass makes building a class atomic:
+ * "called by the generated <class name>NewClass routine" (SOM.H). */
+typedef struct {
+    SOMClass *classObject;
+} somClassDataStructure;
+typedef void SOMLINK somTD_classInitRoutine( SOMClass *parentClass, SOMClass *metaClass );
+SOMEXTERN void            SOMLINK somConstructClass( somTD_classInitRoutine *classInitRoutine, SOMClass *parentClass,
+                                                     SOMClass *metaClass, somClassDataStructure *cds );
 SOMEXTERN SOMObject     * SOMLINK somTestCls( SOMObject *obj, SOMClass *cls, zString fileName, int lineNum );
 SOMEXTERN void            SOMLINK somTest( int condition, int severity, zString fileName, int lineNum, zString msg );
 SOMEXTERN void            SOMLINK somAssert( int condition, int ecode, zString fileName, int lineNum, zString msg );

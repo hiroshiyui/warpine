@@ -113,4 +113,9 @@ static __inline__ void WrpSomDestructAncestors( SOMObject *self, somDestructCtrl
         if( doFree ) _somDeallocate( _somGetClass( somSelf ), somSelf ); \
     } while( 0 )
 
+/* The -som* flags among a program's arguments set SOM_TraceLevel,
+ * SOM_AssertLevel and SOM_WarnLevel (IBM's OS/2 2.0 Toolkit SOMCDEV.H;
+ * the flags' levels ADR-0072). */
+SOMEXTERN void SOMLINK somCheckArgs( int argc, zString argv[] );
+
 #endif

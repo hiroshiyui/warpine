@@ -88,3 +88,11 @@ The 64-bit interface is the 32-bit one carried to LP64, as ADR-0109 carries OS/2
 - **WE DLLs of the SDK's class libraries**: `$(OS2_WE_WPS_DLL)` (`WPSCLS.DLL`, `make -C sdk we-wps-dll`) and `$(OS2_WE_SOMIR_DLL)` (`SOMIR.DLL`, `we-somir-dll`), linked by `lx-link --we --dll --initinstance --terminstance` from the `$(OS2_WE_LIBWPS)` / `$(OS2_WE_LIBSOMIR)` objects with the 32-bit DLLs' export lists (`WPS_EXPORTS`, `SOMIR_EXPORTS`; their class data too, which WE code reaches RIP-relative through the import's fixup). The module names are the 32-bit DLLs', so a WE program finds its own beside it or on a LIBPATH directory of WE DLLs (a DLL of the other width is `ERROR_BAD_EXE_FORMAT`, ADR-0198).
 - **Tests**: `wps_dll_test`'s `make we` builds the program, `WPSMEMO.DLL` (Memo, registered from its `SOMInitModule`) and the WE `WPSCLS.DLL` into `$(BUILD)/we` (8 checks); `som_ir_test`'s `make we` adds `som_ir_dyn_we.exe`, the Interface Repository's classes from the WE `SOMIR.DLL` on the LIBPATH (5 checks); both in `som_in_we_programs_from_gcc_and_clang`.
 - **Warpine's own (unverified)**: WE DLLs keeping the 32-bit DLLs' module names (one name for both widths, told apart by format).
+
+## Addendum (2026-12-16): somCheckArgs and somConstructClass (round eight W6)
+
+The SDK declares `somCheckArgs` (`somcdev.h`) and `somConstructClass` with `somClassDataStructure` and `somTD_classInitRoutine` (`somapi.h`), after IBM's OS/2 2.0 Toolkit `SOMCDEV.H`, `SOM.H` and `SOMTYPES.H`, so `classify_som` serves them to WE programs as to 32-bit ones. The kernel reads `argv`'s entries and `cds->classObject` at the caller's width (`som_word_at`, `som_word`). `somConstructClass`'s init routine is narrowed as a procedure, and the two classes it gets are given back raised (a chain step's `raised` bits). The generator's type parser took a function typedef whose parameters hold a `*` (`typedef void F(SOMClass *p)`) for a pointer; it now calls one a pointer only for `(*NAME)(…)`.
+
+The metrics calls (`somSaveMetrics`, `somWriteMetrics`) have no prototype in any public header and stay undeclared (`doc/TODOs.md`).
+
+Tests: `c_som_test` (39 checks at both widths): `-somw` sets `SOM_WarnLevel`, an unknown flag nothing; the init routine called once with the parent class and the metaclass; a built class left alone. `gen_api`'s `som_calls_are_classified_by_their_types`.

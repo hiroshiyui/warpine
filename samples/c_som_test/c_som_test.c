@@ -174,6 +174,40 @@ static const char *run( SOMClass *cls )
     return( trail );
 }
 
+/* somConstructClass (round eight W6, both widths): the class init
+ * routine is called once, with the parent class and the metaclass; a
+ * class whose data structure holds its class object is built. */
+static somClassDataStructure constructed;
+static SOMClass *init_parent, *init_meta;
+static int init_calls;
+
+static void SOMLINK constructInit( SOMClass *parentClass, SOMClass *metaClass )
+{
+    init_calls++;
+    init_parent = parentClass;
+    init_meta = metaClass;
+    constructed.classObject = parentClass;
+}
+
+static void kernel_checks( void )
+{
+    SOMClass *object = SOMObjectClassData.classObject, *meta = SOMClassClassData.classObject;
+    zString argv[3];
+
+    argv[0] = "c_som_test";
+    argv[1] = "-somx";
+    argv[2] = "-somw";
+    somCheckArgs( 3, argv );
+    check( "somCheckArgs: -somw sets SOM_WarnLevel, -somx nothing",
+           SOM_WarnLevel == 1 && SOM_TraceLevel == 0 && SOM_AssertLevel == 0 );
+    SOM_WarnLevel = 0;
+    somConstructClass( constructInit, object, meta, &constructed );
+    check( "somConstructClass: the init routine with the parent class and the metaclass",
+           init_calls == 1 && init_parent == object && init_meta == meta && constructed.classObject == object );
+    somConstructClass( constructInit, object, meta, &constructed );
+    check( "somConstructClass: a built class is left alone", init_calls == 1 );
+}
+
 #define ONE( p ) ( one[0] = (p), one )
 #define TWO( p, q ) ( two[0] = (p), two[1] = (q), two )
 
@@ -187,6 +221,7 @@ int main( void )
     check( "SOMObjectClassData", object != 0 && strcmp( _somGetName( object ), "SOMObject" ) == 0 );
     check( "SOMClassClassData", strcmp( _somGetClassName( SOMClassClassData.classObject ), "SOMClass" ) == 0 );
     check( "SOM_TraceLevel", SOM_TraceLevel == 0 );
+    kernel_checks();
 
     Base   = make( "Base", ONE( object ), 1, (somMethodProc *)baseInit, (somMethodProc *)baseDestruct );
     Left   = make( "Left", ONE( Base ), 1, (somMethodProc *)leftInit, (somMethodProc *)leftDestruct );

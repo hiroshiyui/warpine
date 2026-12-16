@@ -321,8 +321,11 @@ impl Types {
         if let Some((before, after)) = rest.split_once('(') {
             // `(*NAME)` or `(APIENTRY *NAME)`: a pointer; else `NAME(…)`, a
             // function type.
-            let inner = after.split(')').next().unwrap_or("");
-            let pointer = inner.contains('*');
+            // A pointer only when a parameter list follows the first
+            // group: `typedef void F(SOMClass *p)` is a function type,
+            // though its parameters hold a `*`.
+            let (inner, past) = after.split_once(')').unwrap_or((after, ""));
+            let pointer = inner.contains('*') && past.trim_start().starts_with('(');
             let name = if pointer {
                 inner.rsplit_once('*').map(|(_, n)| ident(n.trim_start()))
             } else {
@@ -752,6 +755,9 @@ typedef void SOMLINK somTP_SOMClass_somInitMIClass( SOMClass *, long, zString, S
 typedef SOMObject *SOMLINK somTP_SOMClass_somRenew( SOMClass *, void * );
 typedef somTP_SOMClass_somRenew *somTD_SOMClass_somRenewNoInit;
 typedef void * SOMLINK somTD_SOMMalloc( unsigned long size );
+typedef struct { SOMClass *classObject; } somClassDataStructure;
+typedef void SOMLINK somTD_classInitRoutine( SOMClass *parentClass, SOMClass *metaClass );
+SOMEXTERN void SOMLINK somConstructClass( somTD_classInitRoutine *init, SOMClass *parent, SOMClass *meta, somClassDataStructure *cds );
 "#;
         let text = strip(SOM);
         let mut types = Types::default();
@@ -769,6 +775,9 @@ typedef void * SOMLINK somTD_SOMMalloc( unsigned long size );
         assert_eq!((c["WrpSomMalloc"].args, c["WrpSomMalloc"].ret), (1, RetKind::Pointer), "SOMMalloc's procedure");
         assert_eq!(ret_kind("unsigned long", &types), RetKind::Plain);
         assert_eq!(ret_kind("integer4", &types), RetKind::Signed);
+        // A function type whose parameters hold a `*` is no pointer: a
+        // pointer to it is a procedure, narrowed (round eight W6).
+        assert_eq!((c["somConstructClass"].pointers, c["somConstructClass"].narrow_values), (0b1110, 0b0001));
     }
 
     /// A window procedure and message parameters are 64-bit values that
