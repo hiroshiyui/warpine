@@ -45,8 +45,8 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 | **Text Editor** (`apps/textedit`, ADR-0148), Warpine's own. | **Pictures in help:** `:artwork.` bitmaps, fitted or inline. |
 | ![The Buttons dialog drawn at a display scale of 2](doc/screenshots/hidpi_buttons.png) | ![CMD.EXE in its window at a display scale of 1.5](doc/screenshots/hidpi_cmd.png) |
 | **HiDPI at 2×** (ADR-0159): programs work in pels, windows are drawn in display pixels. | **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono. |
-| ![System Setup's Colours page: six system colours as RRGGBB values, with Save, Apply and Warp 3 colours buttons, in a notebook with Drives, Country, Colours, Screen and Packages tabs](doc/screenshots/system_setup.png) | |
-| **System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions. | |
+| ![System Setup's Colours page: six system colours as RRGGBB values, with Save, Apply and Warp 3 colours buttons, in a notebook with Drives, Country, Colours, Screen and Packages tabs](doc/screenshots/system_setup.png) | | ![A folder's tree view beside its Settings notebook turned to the tree view's View page: line display and icon size choices, and a font entry](doc/screenshots/wps_tree_view_page.png) |
+| **System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions. | **Workplace Shell folder settings:** the tree view's View page, lines, icon size and font (round eight S3). |
 
 ### Work in progress
 
