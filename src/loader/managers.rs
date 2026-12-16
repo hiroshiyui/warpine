@@ -421,6 +421,13 @@ impl HandleManager {
         self.handles.remove(&h).is_some()
     }
 
+    /// The numbers it holds, sorted.
+    pub fn numbers(&self) -> Vec<u32> {
+        let mut n: Vec<u32> = self.handles.keys().copied().collect();
+        n.sort_unstable();
+        n
+    }
+
     /// Every open handle, for passing to a child process.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &PipeHandle)> {
         self.handles.iter().map(|(h, e)| (*h, e))

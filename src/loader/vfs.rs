@@ -1660,6 +1660,13 @@ impl DriveManager {
         self.pipe_handles.insert(h);
     }
 
+    /// The numbers reserved for the pipe table, sorted.
+    pub fn pipe_handle_numbers(&self) -> Vec<u32> {
+        let mut n: Vec<u32> = self.pipe_handles.iter().copied().collect();
+        n.sort_unstable();
+        n
+    }
+
     /// The pipe table no longer holds `h`.
     pub fn release_pipe_handle(&mut self, h: u32) {
         self.pipe_handles.remove(&h);

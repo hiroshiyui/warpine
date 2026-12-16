@@ -252,6 +252,9 @@ impl super::Loader {
         self.run_vcpu(vcpu, super::threads::MAIN_VCPU_ID, tib_base);
         // Thread 1 may end by itself while other threads still run.
         self.wait_for_process_end();
+        // Every thread has ended: the kernel's tables against each other
+        // (debug builds, round eight K2).
+        super::pm_win::check_tables_at_end(&self.shared);
         // Restore terminal before process::exit() which skips all destructors.
         // Must restore termios FIRST so OPOST is active, then emit ANSI reset.
         self.shared.npipes.lock_or_recover().close_all();
@@ -284,6 +287,9 @@ impl super::Loader {
         self.run_vcpu(vcpu, super::threads::MAIN_VCPU_ID, tib_base);
         // Thread 1 may end by itself while other threads still run.
         self.wait_for_process_end();
+        // Every thread has ended: the kernel's tables against each other
+        // (debug builds, round eight K2).
+        super::pm_win::check_tables_at_end(&self.shared);
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).

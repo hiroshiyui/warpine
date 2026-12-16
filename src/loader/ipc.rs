@@ -512,6 +512,19 @@ impl SemaphoreManager {
         Ok(())
     }
 
+    /// The process's own mutexes held now (requests above 0), with the
+    /// vCPU of each owner: what the cross-table check holds to the live
+    /// threads (round eight K2).
+    pub fn held_mutexes(&self) -> Vec<(u32, u32)> {
+        self.sems.iter().filter_map(|(&h, e)| match &e.object {
+            SemObject::Mutex(m) => {
+                let m = m.0.lock_or_recover();
+                m.owner_vcpu.filter(|_| m.request_count > 0).map(|v| (h, v))
+            }
+            _ => None,
+        }).collect()
+    }
+
     /// `DosClose*Sem`: one use less; the last one deletes the semaphore.
     /// `ERROR_SEM_BUSY` while another thread is blocked on it.
     pub fn close(&mut self, kind: SemKind, h: u32) -> u32 {

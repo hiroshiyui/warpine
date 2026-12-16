@@ -107,6 +107,40 @@ const MENU_TEMPLATE_MIN: u32 = 10;
 const MENU_TEMPLATE_GUESS: u32 = 4096;
 const MAX_MENU_TEMPLATE: u32 = 64 * 1024;
 
+/// The kernel's tables against each other (round eight K2, ADR-0193
+/// rule 8): every mutex held is held by a running thread, and the pipe
+/// table holds exactly the numbers the drive manager reserved for it.
+/// Sound only where no other thread runs: after a call while this one
+/// is the process's only thread, and at the process's end. Each lock
+/// is taken alone, `handle_mgr` before `drive_mgr`.
+pub fn cross_table_invariants(shared: &super::SharedState) -> Result<(), String> {
+    let held = shared.sem_mgr.lock_or_recover().held_mutexes();
+    if !held.is_empty() {
+        let threads = shared.threads.table.lock_or_recover();
+        if let Some((h, v)) = held.iter().find(|&&(_, v)| !threads.is_running(super::threads::tid_of_vcpu(v))) {
+            return Err(format!("mutex {h:#x} held by thread {} (vCPU {v}), which is not running",
+                               super::threads::tid_of_vcpu(*v)));
+        }
+    }
+    let pipes = shared.handle_mgr.lock_or_recover().numbers();
+    let reserved = shared.drive_mgr.lock_or_recover().pipe_handle_numbers();
+    if pipes != reserved {
+        return Err(format!("the pipe table holds {pipes:?}, the drive manager reserved {reserved:?}"));
+    }
+    Ok(())
+}
+
+/// At the process's end, after its threads ended (round eight K2): the
+/// cross-table checks in debug builds; a broken one panics.
+pub fn check_tables_at_end(shared: &super::SharedState) {
+    if !cfg!(debug_assertions) { return; }
+    // Mutexes of threads that ended went to the owner-died state, so
+    // none is held now; pipes as after any call.
+    if let Err(e) = cross_table_invariants(shared) {
+        panic!("the process ended with its kernel tables inconsistent with each other: {e}");
+    }
+}
+
 /// PMWIN calls that make windows: WinLoadMenu (778), WinMessageBox (789),
 /// WinCreateMenu (907), WinCreateStdWindow (908), WinCreateWindow (909),
 /// WinCreateDlg (922), WinDlgBox (923), WinLoadDlg (924), WinMessageBox2
@@ -159,7 +193,17 @@ impl super::Loader {
                           ("critical section", crit), ("file handle", files)] {
             if let Err(e) = r { panic!("DOSCALLS.{ordinal} left the {what} table inconsistent: {e}"); }
         }
+        // Across tables, only while this thread is the process's only one
+        // (round eight K2): with others, one ending between the two looks
+        // would make a sound state look broken.
+        // Spaced by the semaphore table's size, as the walks above are.
+        let alone = self.shared.threads.table.try_lock().is_ok_and(|t| t.running_count() == 1);
+        let sems = self.shared.sem_mgr.lock_or_recover().table_size();
+        if alone && due(sems) && let Err(e) = cross_table_invariants(&self.shared) {
+            panic!("DOSCALLS.{ordinal} left the kernel's tables inconsistent with each other: {e}");
+        }
     }
+
 
     /// In debug builds, the window manager's invariants after a call
     /// (ADR-0191 rule 5): a broken one panics, naming the call.
@@ -3097,6 +3141,40 @@ mod tests {
     use super::super::mutex_ext::MutexExt;
     use std::sync::atomic::Ordering;
     use super::super::pm_hook::CallStep;
+
+    /// Round eight K2: the kernel's tables are held to each other. A mutex
+    /// held by a thread that is not running, and a pipe-table number the
+    /// drive manager did not reserve (or one reserved for nothing), are
+    /// caught; a sound state passes.
+    #[test]
+    fn cross_table_checks_catch_a_dead_owner_and_unreserved_pipes() {
+        use super::super::threads::MAIN_VCPU_ID;
+        let loader = Loader::new_mock();
+        let shared = &loader.shared;
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // Thread 1 holds a mutex: sound while it runs.
+        let h = shared.sem_mgr.lock_or_recover().create_mutex(None, 0, Some(MAIN_VCPU_ID)).expect("mutex");
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // Held by vCPU 7, a thread that never started.
+        let other = shared.sem_mgr.lock_or_recover().create_mutex(None, 0, Some(7)).expect("mutex");
+        let e = super::cross_table_invariants(shared).expect_err("a mutex of a thread not running");
+        assert!(e.contains("not running"), "{e}");
+        let _ = (h, other);
+        let loader = Loader::new_mock();
+        let shared = &loader.shared;
+        // A pipe number reserved, but the pipe table empty.
+        let n = shared.drive_mgr.lock_or_recover().reserve_pipe_handle();
+        assert!(super::cross_table_invariants(shared).expect_err("reserved, no pipe").contains("pipe table"));
+        // The pipe put there: sound again.
+        let (r, _w) = std::io::pipe().expect("pipe");
+        let file = std::fs::File::from(std::os::fd::OwnedFd::from(r));
+        shared.handle_mgr.lock_or_recover().replace(n, super::super::managers::PipeHandle {
+            obj: super::super::managers::PipeObject::Host(std::sync::Arc::new(file)), fh_state: 0 });
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // The reservation dropped while the pipe stays.
+        shared.drive_mgr.lock_or_recover().release_pipe_handle(n);
+        assert!(super::cross_table_invariants(shared).is_err());
+    }
 
     /// ADR-0191 addendum (rule 5 enforced): two threads drive the same
     /// windows from a seeded sequence (painted, timers started and stopped,
