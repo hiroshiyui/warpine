@@ -247,6 +247,52 @@ impl AppTable {
     }
 }
 
+/// Spawn a `SAF_STARTCHILDAPP` application so that it ends however this
+/// process does (round eight R7): killed, or ended by a fault, as well as
+/// at the normal end, where [`end_child_apps`] ends it. The child asks the
+/// kernel for `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and as
+/// that follows the thread that forked it, not the process, every child
+/// application is forked by one thread that lives as long as the process;
+/// a child whose parent had already gone before it asked ends at once. Its
+/// own child applications follow it the same way.
+fn spawn_child_app(mut cmd: Command) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    type Request = (Command, mpsc::Sender<std::io::Result<std::process::Child>>);
+    static SPAWNER: std::sync::OnceLock<mpsc::Sender<Request>> = std::sync::OnceLock::new();
+    let parent = std::process::id();
+    // SAFETY: the closure runs in the forked child before exec and makes
+    // only async-signal-safe calls (prctl, getppid, _exit) on plain values.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent went before the request was made: end now.
+            if u32::try_from(libc::getppid()).ok() != Some(parent) { libc::_exit(KILLED_EXIT); }
+            Ok(())
+        });
+    }
+    let spawner = SPAWNER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Request>();
+        // Never joined: it ends with the process, which is what the
+        // children's death signal follows.
+        let spawned = std::thread::Builder::new().name("child-apps".into()).spawn(move || {
+            for (mut cmd, answer) in rx { let _ = answer.send(cmd.spawn()); }
+        });
+        if let Err(e) = spawned { warn!("WinStartApp: no thread for child applications: {e}"); }
+        tx
+    });
+    let (answer, result) = mpsc::channel();
+    spawner.send((cmd, answer))
+        .map_err(|_| std::io::Error::other("no thread for child applications"))?;
+    result.recv().map_err(|_| std::io::Error::other("no thread for child applications"))?
+}
+
+/// The host exit status of a child application whose starter had gone
+/// before it could ask to follow it.
+const KILLED_EXIT: i32 = 137;
+
 /// This process ends: the applications it started with `SAF_STARTCHILDAPP`
 /// are killed and reaped, after the window manager's lock is let go (round
 /// seven P6); those started without it run on. How many were ended.
@@ -433,13 +479,13 @@ impl super::Loader {
         // (ADR-0093 addendum 2026-12-10); the terminal's Ctrl+C is not its.
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
-        let spawned = cmd.spawn();
+        let child_app = start.options & SAF_STARTCHILDAPP != 0;
+        let spawned = if child_app { spawn_child_app(cmd) } else { cmd.spawn() };
         self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
         let child = spawned.map_err(|e| {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START
         })?;
-        let child_app = start.options & SAF_STARTCHILDAPP != 0;
         let happ = self.shared.window_mgr.lock_or_recover().apps.insert(child, notify, child_app);
         let shared = Arc::clone(&self.shared);
         std::thread::Builder::new().name(format!("app-{happ:x}")).spawn(move || loop {

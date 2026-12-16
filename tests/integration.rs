@@ -9863,6 +9863,60 @@ fn gui_pm_startchild_test_icons_and_ends_child_applications() {
                                 9, "60000 quit\n");
 }
 
+/// The host processes below `pid` (its children, theirs …).
+fn descendants(pid: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut todo = vec![pid];
+    while let Some(p) = todo.pop() {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue };
+        for task in tasks.flatten() {
+            let kids = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            for kid in kids.split_whitespace().filter_map(|k| k.parse::<u32>().ok()) {
+                if !found.contains(&kid) { found.push(kid); todo.push(kid); }
+            }
+        }
+    }
+    found
+}
+
+/// pm_startchild_test's `killhost` copy (round eight R7): a starter killed
+/// by SIGKILL, so never reaching its normal end, still takes its
+/// SAF_STARTCHILDAPP application with it, and that one's own child
+/// application too.
+#[test]
+fn gui_a_killed_starter_takes_its_child_applications_with_it() {
+    use std::io::BufRead;
+    let sample = "samples/pm_startchild_test/pm_startchild_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut host = Command::new("timeout").arg("60").arg(warpine()).arg(sample_path(sample)).arg("killhost")
+        .env("WARPINE_HEADLESS", "1").env("WARPINE_DESKTOP", "local")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("run warpine");
+    let mut lines = std::io::BufReader::new(host.stdout.take().unwrap()).lines();
+    let ready = lines.any(|l| l.is_ok_and(|l| l.contains("pm_startchild_test: killhost ready")));
+    // `timeout` runs warpine as its one child.
+    let starter = descendants(host.id()).first().copied();
+    let apps = starter.map(descendants).unwrap_or_default();
+    if let Some(p) = starter {
+        // SAFETY: kill(2) on the warpine process this test started.
+        unsafe { libc::kill(p as i32, libc::SIGKILL) };
+    }
+    let ended: Vec<bool> = apps.iter().map(|&p| process_ends_within(p as i32, Duration::from_secs(5))).collect();
+    for &p in &apps {
+        // SAFETY: as above, the processes it started (left over on failure).
+        unsafe { libc::kill(p as i32, libc::SIGKILL) };
+    }
+    let _ = host.kill();
+    let _ = host.wait();
+    assert!(ready, "the starter's two copies opened their pipes");
+    assert!(apps.len() >= 2, "the child application and its own: {apps:?}");
+    assert!(ended.iter().all(|&e| e), "every child application ended with its killed starter: {apps:?} {ended:?}");
+}
+
 #[test]
 fn gui_pm_switch_dde_test_checks_switch_list_atoms_dde_and_start_app() {
     assert_scripted_checks_pass("samples/pm_switch_dde_test/pm_switch_dde_test.exe", "pm_switch_dde_test",

@@ -17,7 +17,14 @@
  *     its pipe still connected, until this copy closes it.
  *   - "frame": the first frame and its icon, as above.
  *   - "host": starts the two lingering copies and ends.
- *   - "linger N": opens \PIPE\STARTCH\N and reads it until it is closed.
+ *   - "linger N": opens \PIPE\STARTCH\N and reads it until it is closed;
+ *     "linger 3" first starts "linger 4" with SAF_STARTCHILDAPP, and those
+ *     two sleep once they have opened their pipes, ended only from outside.
+ *   - "killhost" (round eight R7; run by the integration test, which kills
+ *     it): makes pipes 3 and 4, starts "linger 3" with SAF_STARTCHILDAPP,
+ *     waits until both copies have opened them, prints
+ *     "pm_startchild_test: killhost ready" and sleeps. Killed from outside,
+ *     it never reaches its normal end, and both copies must end anyway.
  * Each check prints
  *   pm_startchild_test: <name>: ok
  *   pm_startchild_test: <name>: FAIL got <value> want <value>
@@ -37,6 +44,8 @@
 #define START_DIR   "STCHDIR"  /* the started copy's own folder */
 #define PIPE_1     "\\PIPE\\STARTCH\\1"
 #define PIPE_2     "\\PIPE\\STARTCH\\2"
+#define PIPE_3     "\\PIPE\\STARTCH\\3"
+#define PIPE_4     "\\PIPE\\STARTCH\\4"
 /* How long the first lingering copy may outlive its starter, in ms. */
 #define END_WAIT   8000
 
@@ -154,15 +163,42 @@ static int linger_main( const char *pipe )
     ULONG action, got;
     char  c;
     int   i;
+    if( pipe == PIPE_3 ) {
+        HAB hab = WinInitialize( 0 );
+        (void)hab;
+        if( start_self( NULLHANDLE, "linger 4", SAF_STARTCHILDAPP ) == NULLHANDLE ) return 5;
+    }
     for( i = 0; i < 100; i++ ) {
         if( DosOpen( (PSZ)pipe, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
                      OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) break;
         DosSleep( 100 );
     }
     if( i == 100 ) return 4;
+    /* The killed starter's copies must not end by their pipes breaking:
+     * they sleep, so only the end of their starter can end them. */
+    if( pipe == PIPE_3 || pipe == PIPE_4 ) for( ;; ) DosSleep( 1000 );
     /* Read until the starter closes its end (it never writes). */
     while( DosRead( h, &c, 1, &got ) == NO_ERROR && got > 0 ) ;
     DosClose( h );
+    return 0;
+}
+
+/* Two pipes, a child application that starts one of its own, and a wait
+ * to be killed. */
+static int killhost_main( void )
+{
+    HAB   hab = WinInitialize( 0 );
+    HPIPE p[2];
+    int   k;
+    for( k = 0; k < 2; k++ ) {
+        if( DosCreateNPipe( (PSZ)( k ? PIPE_4 : PIPE_3 ), &p[k], NP_ACCESS_DUPLEX,
+                            NP_WAIT | NP_TYPE_BYTE | NP_READMODE_BYTE | 1, 64, 64, 0 ) != NO_ERROR ) return 6;
+    }
+    if( start_self( NULLHANDLE, "linger 3", SAF_STARTCHILDAPP ) == NULLHANDLE ) return 7;
+    for( k = 0; k < 2; k++ ) if( DosConnectNPipe( p[k] ) != NO_ERROR ) return 8;
+    DosWrite( 1, PREFIX "killhost ready\r\n", sizeof( PREFIX "killhost ready\r\n" ) - 1, (PULONG)&k );
+    for( ;; ) DosSleep( 1000 );
+    WinTerminate( hab );
     return 0;
 }
 
@@ -263,9 +299,10 @@ int main( void )
     DosQueryModuleName( ppib->pib_hmte, sizeof( exe_path ), exe_path );
     if( starts_with_word( args, "frame" ) ) return frame_main();
     if( starts_with_word( args, "host" ) ) return host_main();
+    if( starts_with_word( args, "killhost" ) ) return killhost_main();
     if( starts_with_word( args, "linger" ) ) {
         while( *args == ' ' ) args++;
-        return linger_main( args[7] == '1' ? PIPE_1 : PIPE_2 );
+        return linger_main( args[7] == '1' ? PIPE_1 : args[7] == '2' ? PIPE_2 : args[7] == '3' ? PIPE_3 : PIPE_4 );
     }
 
     hab = WinInitialize( 0 );
