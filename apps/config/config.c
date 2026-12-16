@@ -30,6 +30,7 @@
 #define APP_TITLE    "System Setup"
 #define CLIENT_CLASS "WrpConfig"
 #define CONFIG_SYS   "C:\\CONFIG.SYS"
+#define CONFIG_SYS_NEW "C:\\CONFIG.NEW"
 #define APPS_DIR     "C:\\WARPINE\\APPS"
 #define MAX_CONFIG   (256 * 1024)
 #define MAX_MANIFEST (64 * 1024)
@@ -103,7 +104,13 @@ static char *read_file( const char *path, ULONG max, ULONG *len )
         DosClose( hf );
         return( NULL );
     }
-    if( fs.cbFile && DosRead( hf, buf, fs.cbFile, &got ) ) got = 0;
+    /* Read whole, or not at all (code review 2026-12-16: a short read
+     * was taken as the file's text, and a save wrote that back). */
+    if( fs.cbFile && ( DosRead( hf, buf, fs.cbFile, &got ) || got != fs.cbFile ) ) {
+        DosClose( hf );
+        free( buf );
+        return( NULL );
+    }
     DosClose( hf );
     buf[got] = 0;
     *len = got;
@@ -139,14 +146,19 @@ static BOOL is_statement( const char *line, size_t len, const char *keyword )
 
 /* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
  * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
- * CODEPAGE=ppp), the rest kept as it was. */
+ * CODEPAGE=ppp), the rest kept as it was. A CONFIG.SYS that exists but
+ * cannot be read whole (past MAX_CONFIG, or a failed read) is left alone,
+ * and the new one is written beside it before it takes its place, so a
+ * failed write never leaves half of one (code review 2026-12-16). */
 static APIRET save_country( ULONG country, ULONG codepage )
 {
-    ULONG  len, at = 0, i;
-    char  *old = read_file( CONFIG_SYS, MAX_CONFIG, &len );
-    char  *out = malloc( len + 128 );
-    APIRET rc;
-    if( !out ) { free( old ); return( ERROR_NOT_ENOUGH_MEMORY ); }
+    ULONG       len, at = 0, i;
+    char       *old = read_file( CONFIG_SYS, MAX_CONFIG, &len );
+    char       *out;
+    FILESTATUS3 fs;
+    APIRET      rc;
+    if( !old && DosQueryPathInfo( (PCSZ)CONFIG_SYS, FIL_STANDARD, &fs, sizeof( fs ) ) == NO_ERROR ) return( ERROR_BUFFER_OVERFLOW );
+    if( !( out = malloc( len + 128 ) ) ) { free( old ); return( ERROR_NOT_ENOUGH_MEMORY ); }
     for( i = 0; old && i < len; ) {
         ULONG end = i;
         while( end < len && old[end] != '\n' ) end++;
@@ -160,7 +172,14 @@ static APIRET save_country( ULONG country, ULONG codepage )
     if( at && out[at - 1] != '\n' ) { out[at++] = '\r'; out[at++] = '\n'; }
     at += (ULONG)snprintf( out + at, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu\r\n",
                            (unsigned long)country, (unsigned long)codepage );
-    rc = write_file( CONFIG_SYS, out, at );
+    /* A failed write leaves no new file; a failed move keeps it, as the
+     * old one may be gone by then. */
+    rc = write_file( CONFIG_SYS_NEW, out, at );
+    if( rc != NO_ERROR ) DosDelete( (PCSZ)CONFIG_SYS_NEW );
+    else {
+        DosDelete( (PCSZ)CONFIG_SYS );
+        rc = DosMove( (PCSZ)CONFIG_SYS_NEW, (PCSZ)CONFIG_SYS );
+    }
     free( out );
     free( old );
     return( rc );
@@ -349,6 +368,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             } else if( ( rc = save_country( country, codepage ) ) != NO_ERROR ) {
                 snprintf( text, sizeof( text ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
                 set_text( page, IDD_COUNTRY_STATUS, text );
+                printf( "config: country not saved (%lu)\n", (unsigned long)rc );
             } else {
                 snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
                 set_text( page, IDD_COUNTRY_STATUS, text );
