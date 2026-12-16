@@ -6881,7 +6881,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 611/611"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 617/617"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6910,7 +6910,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 611/611"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 617/617"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -7175,6 +7175,13 @@ fn workplace_shell_process(we: bool) {
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 69/69"), "buspkg:\n{text}");
+    // Session records (ADR-0199 addendum), the profile marked as at Shut
+    // down: one package's programs share its 4 places.
+    assert!(run("wps_shell_test.exe", Some("mark")).status().expect("mark the profile").success());
+    let out = run_at(&apps.join("Shell.wap"), Some("busrecord")).output().expect("session records from a package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "busrecord:\n{text}");
+    assert!(run("wps_shell_test.exe", Some("mark off")).status().expect("take the mark away").success());
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     // OpenFile takes the first program that opens the type, either

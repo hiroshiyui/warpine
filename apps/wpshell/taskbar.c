@@ -336,7 +336,6 @@ static void work_area( LONG *cx, LONG *cy )
     *cy = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) - BAR_CY;
 }
 
-/* A frame restored, then placed at (x, y) sized cx by cy, on top. */
 /* The listed frames Tile and Cascade arrange: those still there, shown
  * and not minimized (a hidden or minimized program stays so; code review
  * 2026-12-16), into `out`; how many. */
@@ -354,6 +353,7 @@ static ULONG arranged( HWND *out )
     return( n );
 }
 
+/* A frame restored, then placed at (x, y) sized cx by cy, on top. */
 static void place( HWND frame, LONG x, LONG y, LONG cx, LONG cy )
 {
     WinSetWindowPos( frame, NULLHANDLE, 0, 0, 0, 0, SWP_RESTORE | SWP_SHOW );
@@ -482,25 +482,8 @@ static void switch_or_minimize( ULONG i )
     else WinSwitchToProgram( entries[i].hswitch );
 }
 
-/* Shut down, as the desktop's menu does (ADR-0190): once confirmed, the
- * session marked for recording (ADR-0199, WPSCLS.DLL), every other program
- * is asked to save and close, then the shell ends. */
-extern void wrp_wps_mark_session( void );
-extern void wrp_wps_quit_after_programs( HWND frame );
-static void shut_down( HWND hwnd )
-{
-    ULONG i;
-    if( WinMessageBox( HWND_DESKTOP, hwnd, "Close every program and end the session's desktop?", "Shut down", 0,
-                       MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES ) return;
-    wrp_wps_mark_session();
-    read_entries();
-    for( i = 0; i < n_entries; i++ ) {
-        WinPostMsg( entries[i].swctl.hwnd, WM_SAVEAPPLICATION, 0, 0 );
-        WinPostMsg( entries[i].swctl.hwnd, WM_CLOSE, 0, 0 );
-    }
-    /* Once they have closed: the shell answers them meanwhile. */
-    wrp_wps_quit_after_programs( hwnd );
-}
+/* Shut down, the desktop's own (ADR-0190, WPSCLS.DLL). */
+extern void wrp_wps_shut_down( HWND frame );
 
 static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -543,7 +526,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             WPObject *o = _wpclsQueryObject( _WPObject, menu_objects[id - MID_OBJECT] );
             if( o ) { _wpViewObject( o, NULLHANDLE, OPEN_DEFAULT, 0 ); _wpUnlockObject( o ); }
         } else if( id == MID_SHUTDOWN ) {
-            shut_down( hwnd );
+            wrp_wps_shut_down( hwnd );
         } else if( id >= MID_ENTRY && id < MID_ENTRY + n_listed ) {
             WinSwitchToProgram( listed[id - MID_ENTRY] );
         } else if( picked_frame && WinIsWindow( WinQueryAnchorBlock( hwnd ), picked_frame ) ) {

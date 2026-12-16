@@ -25,6 +25,10 @@
  *   wps_shell_test pose    not the installed shell: its pipe, its folder
  *                          and the desktop window refused (ADR-0162
  *                          addendum, ADR-0190)
+ *   wps_shell_test mark    marks the user profile as Shut down does ("mark
+ *                          off" takes the mark away), then
+ *   wps_shell_test busrecord  as the package: at most 4 session records of
+ *                          all its programs together
  *   wps_shell_test buspkg  as a package (org.warpine.tests.shell, read
  *                          grant C:\DOCS): the Shell's bus services
  *                          refuse its objects and open its files only in
@@ -449,6 +453,33 @@ static int bus_checks( int package )
     return( passed == total ? 0 : 1 );
 }
 
+/* As the test's package, while the profile is marked as at Shut down: its
+ * programs' records counted together (code review 2026-12-17: each of its
+ * programs had a count of its own, so one package took every place). */
+static int record_checks( void )
+{
+    static const struct { const char *program, *params; int taken; } records[] = {
+        { "TEST.EXE", "1", 1 }, { "BIN\\TOOL.EXE", "2", 1 }, { "TEST.EXE", "3", 1 }, { "BIN\\TOOL.EXE", "4", 1 },
+        { "BIN\\TOOL.EXE", "5", 0 }, { "TEST.EXE", "6", 0 }, { "TEST.EXE", "1", 1 },
+    };
+    HBUS bus = 0;
+    size_t  i;
+    boolean taken;
+    char    what[64];
+    if( WrpBusOpen( &bus ) != NO_ERROR ) { printf( "wps_shell_test: no bus\n" ); return( 1 ); }
+    for( i = 0; i < sizeof( records ) / sizeof( records[0] ); i++ ) {
+        taken = !records[i].taken;
+        snprintf( what, sizeof( what ), "RecordSession %s %s: %s", records[i].program, records[i].params,
+                  records[i].taken ? "recorded" : "no place left" );
+        check( what, org_warpine_Shell_BusCall_RecordSession( bus, SHELL_NAME, SHELL_PATH, 0, (string)records[i].program,
+                                                              (string)records[i].params, "0,0,100,100,0", &taken ) == NO_ERROR
+                     && !taken == !records[i].taken );
+    }
+    WrpBusClose( bus );
+    printf( "wps_shell_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 int main( int argc, char **argv )
 {
     HOBJECT h;
@@ -543,6 +574,10 @@ int main( int argc, char **argv )
     }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
+    if( argc > 1 && strcmp( argv[1], "busrecord" ) == 0 ) return( record_checks() );
+    /* As Shut down marks the user profile, and the mark taken away. */
+    if( argc > 1 && strcmp( argv[1], "mark" ) == 0 )
+        return( PrfWriteProfileString( HINI_USERPROFILE, "WrpWPS:Session", "Recording", argc > 2 ? NULL : "1" ) ? 0 : 1 );
     /* As the package (ADR-0167 addendum 2026-12-16): the Shell asks the
      * user which program opens its file; the test's script answers. */
     if( argc > 1 && strcmp( argv[1], "buschoose" ) == 0 ) {

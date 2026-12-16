@@ -388,6 +388,10 @@ void wrp_wps_mark_session( void );
  * entry is gone, or after 10 s (ADR-0199 addendum). */
 #define SHUTDOWN_THREAD_STACK 16384
 void wrp_wps_quit_after_programs( HWND frame );
+/* Every other program asked to save and close; the whole Shut down, the
+ * desktop's and the Task Bar's alike. */
+void wrp_wps_close_programs( HWND frame );
+void wrp_wps_shut_down( HWND frame );
 /* The Trash Bin (ADR-0192, wptrash.c): an object's Restore, the Trash
  * Bin's Empty Trash Bin (Warpine's own ids). */
 #define WRP_WPS_MENUID_RESTORE    0x4E01UL

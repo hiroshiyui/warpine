@@ -12,7 +12,10 @@
  * profile's WrpWPS:Archive (Create, Recovery, Timeout in seconds), and
  * each archive a folder C:\OS2\ARCHIVES\<n>, 1 the newest, holding copies
  * of the user and system profiles and CONFIG.SYS with a WHEN file naming
- * the time it was made.
+ * the time it was made. A new archive is made in ...\NEW, its WHEN file
+ * written last, and takes its place as 1 only once it is whole, so one that
+ * fails (a full disk) costs none of the others; one without its WHEN file is
+ * not put back (code review 2026-12-17).
  */
 #define INCL_DOSFILEMGR
 #define INCL_DOSMISC
@@ -52,11 +55,29 @@ static char boot_drive( void )
     return( (char)( 'A' + d - 1 ) );
 }
 
+/* The archive being made, in the folder NEW. */
+#define ARCHIVE_NEW 0
+
 /* `out` (CCHMAXPATH): archive n's folder, or with `name` a file in it. */
 static void archive_path( char *out, ULONG n, const char *name )
 {
-    if( name ) snprintf( out, CCHMAXPATH, "%c:" ARCHIVE_FOLDER "\\%lu\\%s", boot_drive(), (unsigned long)n, name );
-    else snprintf( out, CCHMAXPATH, "%c:" ARCHIVE_FOLDER "\\%lu", boot_drive(), (unsigned long)n );
+    char folder[12];
+    if( n == ARCHIVE_NEW ) strcpy( folder, "NEW" );
+    else snprintf( folder, sizeof( folder ), "%lu", (unsigned long)n );
+    snprintf( out, CCHMAXPATH, "%c:" ARCHIVE_FOLDER "\\%s%s%s", boot_drive(), folder, name ? "\\" : "", name ? name : "" );
+}
+
+/* Delete `file`, a read-only one too (a copy of a read-only CONFIG.SYS is
+ * one, and DosDelete refuses it: code review 2026-12-17). */
+static APIRET delete_file( const char *file )
+{
+    FILESTATUS3 st;
+    APIRET      rc = DosDelete( (PSZ)file );
+    if( rc != ERROR_ACCESS_DENIED || DosQueryPathInfo( (PSZ)file, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR
+        || !( st.attrFile & FILE_READONLY ) ) return( rc );
+    st.attrFile &= ~FILE_READONLY;
+    DosSetPathInfo( (PSZ)file, FIL_STANDARD, &st, sizeof( st ), 0 );
+    return( DosDelete( (PSZ)file ) );
 }
 
 static BOOL exists( const char *path )
@@ -99,7 +120,7 @@ static void remove_archive( ULONG n )
                       sizeof( found ), &count, FIL_STANDARD ) == NO_ERROR ) {
         do {
             archive_path( file, n, found.achName );
-            DosDelete( file );
+            delete_file( file );
             count = 1;
         } while( DosFindNext( hdir, &found, sizeof( found ), &count ) == NO_ERROR );
         DosFindClose( hdir );
@@ -110,56 +131,69 @@ static void remove_archive( ULONG n )
 
 /* file replaced by fresh: deleted, then fresh moved into its place, tried
  * again a few times, as a program saving the profile between the two
- * makes it anew (code review 2026-12-16). fresh is kept on a failure. */
+ * makes it anew (code review 2026-12-16). fresh goes on a failure. */
 static APIRET replace_file( const char *fresh, const char *file )
 {
     APIRET rc = NO_ERROR;
     int    tries;
     for( tries = 0; tries < 5; tries++ ) {
-        DosDelete( (PSZ)file );
-        if( ( rc = DosMove( (PSZ)fresh, (PSZ)file ) ) == NO_ERROR ) break;
+        delete_file( file );
+        if( ( rc = DosMove( (PSZ)fresh, (PSZ)file ) ) == NO_ERROR ) return( rc );
         DosSleep( 20 );
     }
+    delete_file( fresh );
     return( rc );
 }
 
-ULONG wrp_wps_archive_now( void )
+/* The kept files and the time into ARCHIVE_NEW, an empty folder. */
+static APIRET fill_new_archive( void )
 {
-    char       from[CCHMAXPATH], to[CCHMAXPATH], when[32];
-    ULONG      n, i, written;
-    DATETIME   dt;
-    HFILE      hf;
-    ULONG      action;
-    APIRET     rc;
-    snprintf( to, sizeof( to ), "%c:\\OS2", boot_drive() );
-    DosCreateDir( to, NULL );
-    snprintf( to, sizeof( to ), "%c:" ARCHIVE_FOLDER, boot_drive() );
-    DosCreateDir( to, NULL );
-    /* The oldest dropped, the others one older. */
-    remove_archive( WRP_WPS_ARCHIVES );
-    for( n = WRP_WPS_ARCHIVES - 1; n >= 1; n-- ) {
-        archive_path( from, n, NULL );
-        archive_path( to, n + 1, NULL );
-        if( exists( from ) && ( rc = DosMove( from, to ) ) != NO_ERROR ) return( rc );
-    }
-    archive_path( to, 1, NULL );
-    if( ( rc = DosCreateDir( to, NULL ) ) != NO_ERROR ) return( rc );
+    char     from[CCHMAXPATH], to[CCHMAXPATH], when[32];
+    ULONG    i, written = 0, action;
+    DATETIME dt;
+    HFILE    hf;
+    APIRET   rc, closed;
     /* The profiles are saved whole (written to a new file and renamed),
      * so a copy is never half of one. */
     for( i = 0; i < KEPT; i++ ) {
         snprintf( from, sizeof( from ), "%c:%s", boot_drive(), kept[i].path );
-        archive_path( to, 1, kept[i].name );
+        archive_path( to, ARCHIVE_NEW, kept[i].name );
         if( exists( from ) && ( rc = DosCopy( from, to, DCPY_EXISTING ) ) != NO_ERROR ) return( rc );
     }
     DosGetDateTime( &dt );
     snprintf( when, sizeof( when ), "%04u-%02u-%02u %02u:%02u:%02u", dt.year, dt.month, dt.day, dt.hours, dt.minutes,
               dt.seconds );
-    archive_path( to, 1, ARCHIVE_WHEN );
+    archive_path( to, ARCHIVE_NEW, ARCHIVE_WHEN );
     if( ( rc = DosOpen( to, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
                         OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL ) ) != NO_ERROR )
         return( rc );
     rc = DosWrite( hf, when, (ULONG)strlen( when ), &written );
-    DosClose( hf );
+    if( rc == NO_ERROR && written != strlen( when ) ) rc = ERROR_DISK_FULL;
+    closed = DosClose( hf );
+    return( rc != NO_ERROR ? rc : closed );
+}
+
+ULONG wrp_wps_archive_now( void )
+{
+    char   from[CCHMAXPATH], to[CCHMAXPATH];
+    ULONG  n;
+    APIRET rc;
+    snprintf( to, sizeof( to ), "%c:\\OS2", boot_drive() );
+    DosCreateDir( to, NULL );
+    snprintf( to, sizeof( to ), "%c:" ARCHIVE_FOLDER, boot_drive() );
+    DosCreateDir( to, NULL );
+    remove_archive( ARCHIVE_NEW );      /* one a start left unfinished */
+    archive_path( to, ARCHIVE_NEW, NULL );
+    if( ( rc = DosCreateDir( to, NULL ) ) != NO_ERROR ) return( rc );
+    rc = fill_new_archive();
+    /* Whole: the oldest dropped, the others one older. */
+    if( rc == NO_ERROR ) remove_archive( WRP_WPS_ARCHIVES );
+    for( n = WRP_WPS_ARCHIVES; rc == NO_ERROR && n >= 1; n-- ) {
+        archive_path( from, n - 1, NULL );      /* 1's from ARCHIVE_NEW */
+        archive_path( to, n, NULL );
+        if( exists( from ) ) rc = DosMove( from, to );
+    }
+    if( rc != NO_ERROR ) remove_archive( ARCHIVE_NEW );
     return( rc );
 }
 
@@ -195,16 +229,25 @@ ULONG wrp_wps_restore_archive( ULONG n )
     if( n < 1 || n > WRP_WPS_ARCHIVES ) return( ERROR_INVALID_PARAMETER );
     archive_path( from, n, NULL );
     if( !exists( from ) ) return( ERROR_PATH_NOT_FOUND );
-    /* Each kept file the archive holds: copied beside its place, then put
-     * there, so a reader finds it whole or not at all (a file the archive
-     * lacks stays as it is). */
-    for( i = 0; i < KEPT; i++ ) {
+    /* Without its WHEN file it was never finished. */
+    archive_path( from, n, ARCHIVE_WHEN );
+    if( !exists( from ) ) return( ERROR_FILE_NOT_FOUND );
+    /* Each kept file the archive holds copied beside its place, every one
+     * before any is put there, so a full disk changes nothing and a reader
+     * finds each whole or not at all (a file the archive lacks stays as it
+     * is). */
+    for( i = 0, rc = NO_ERROR; i < KEPT && rc == NO_ERROR; i++ ) {
         archive_path( from, n, kept[i].name );
-        if( !exists( from ) ) continue;
+        snprintf( fresh, sizeof( fresh ), "%c:%s" NEW_SUFFIX, boot_drive(), kept[i].path );
+        delete_file( fresh );
+        if( exists( from ) ) rc = DosCopy( from, fresh, DCPY_EXISTING );
+    }
+    for( i = 0; i < KEPT; i++ ) {
         snprintf( to, sizeof( to ), "%c:%s", boot_drive(), kept[i].path );
         snprintf( fresh, sizeof( fresh ), "%s" NEW_SUFFIX, to );
-        if( ( rc = DosCopy( from, fresh, DCPY_EXISTING ) ) != NO_ERROR ) return( rc );
-        if( ( rc = replace_file( fresh, to ) ) != NO_ERROR ) return( rc );
+        if( !exists( fresh ) ) continue;
+        if( rc == NO_ERROR ) rc = replace_file( fresh, to );
+        else delete_file( fresh );
     }
-    return( NO_ERROR );
+    return( rc );
 }

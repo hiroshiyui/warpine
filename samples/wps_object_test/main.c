@@ -3689,6 +3689,44 @@ ULONG wrp_wps_restore_archive( ULONG n );
  * sets what WPSHELL /DESKTOP does at its start, kept in the user profile;
  * archives made keep three, the newest first, and one put back restores
  * the profile it holds. */
+static void set_read_only( const char *file, BOOL on )
+{
+    FILESTATUS3 st;
+    if( DosQueryPathInfo( file, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR ) return;
+    st.attrFile = on ? st.attrFile | FILE_READONLY : st.attrFile & ~FILE_READONLY;
+    DosSetPathInfo( file, FIL_STANDARD, &st, sizeof( st ), 0 );
+}
+
+/* Archives that fail cost none of the others, an unfinished one is not put
+ * back, and a read-only CONFIG.SYS is archived, dropped and put back (code
+ * review 2026-12-17). */
+static void archive_failure_checks( void )
+{
+    char  when[3][32], before[32];
+    ULONG i, n;
+    BOOL  made = !exists( "C:\\CONFIG.SYS" );
+    wrp_wps_archive_list( when );
+    strcpy( before, when[0] );
+    /* A file where the new archive's folder goes: it cannot be made. */
+    make_file( "C:\\OS2\\ARCHIVES\\NEW", "in the way" );
+    check( "an archive that cannot be made: an error, the three others kept",
+           wrp_wps_archive_now() != NO_ERROR && wrp_wps_archive_list( when ) == 3 && strcmp( when[0], before ) == 0
+           && strncmp( when[2], "20", 2 ) == 0 );
+    DosDelete( "C:\\OS2\\ARCHIVES\\NEW" );
+    if( made ) make_file( "C:\\CONFIG.SYS", "REM archived\r\n" );
+    set_read_only( "C:\\CONFIG.SYS", TRUE );
+    for( i = 0, n = 0; i < 5; i++ ) n += wrp_wps_archive_now() == NO_ERROR;
+    check( "a read-only CONFIG.SYS: five archives made, the old ones dropped",
+           n == 5 && wrp_wps_archive_list( when ) == 3 && exists( "C:\\OS2\\ARCHIVES\\3\\CONFIG.SYS" ) );
+    check( "... and put back over the read-only one",
+           wrp_wps_restore_archive( 2 ) == NO_ERROR && exists( "C:\\CONFIG.SYS" ) && !exists( "C:\\CONFIG.SYS.NEW" ) );
+    DosDelete( "C:\\OS2\\ARCHIVES\\1\\WHEN" );
+    check( "an archive without its time, never finished: not put back",
+           wrp_wps_restore_archive( 1 ) == ERROR_FILE_NOT_FOUND );
+    set_read_only( "C:\\CONFIG.SYS", FALSE );
+    if( made ) DosDelete( "C:\\CONFIG.SYS" );
+}
+
 static void archive_checks( HAB hab )
 {
     WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
@@ -3742,6 +3780,7 @@ static void archive_checks( HAB hab )
     check( "... none but 1 to 3", wrp_wps_restore_archive( 0 ) == ERROR_INVALID_PARAMETER
                                   && wrp_wps_restore_archive( 4 ) == ERROR_INVALID_PARAMETER );
     PrfWriteProfileString( HINI_USERPROFILE, "WrpTest:Archive", NULL, NULL );
+    archive_failure_checks();
 }
 
 /* libwps: the folder menu bar (wpsint.h, round eight S9). */
@@ -4427,6 +4466,64 @@ static void file_page_checks( HAB hab )
     check( "wpDelete: the data file", _wpDelete( file, 0 ) == OK_DELETE && !exists( "WPSFILE.TXT" ) );
 }
 
+/* Key phrases the page cannot hold whole (an entry that is no text, a
+ * phrase with the separator in it) are shown and never written back (code
+ * review 2026-12-17). */
+static void kept_phrases_checks( HAB hab )
+{
+    static const unsigned char mixed[] = {
+        0xDF, 0xFF, 0, 0, 3, 0, 0xFD, 0xFF, 3, 0, 'o', 'n', 'e', 0xFE, 0xFF, 2, 0, 1, 2, 0xFD, 0xFF, 3, 0, 'a', ';', 'b',
+    };
+    char           full[CCHMAXPATH], text[40] = "";
+    WPObject      *file;
+    HWND           frame, nb, page;
+    ULONG          cb = 0;
+    unsigned char *v;
+    make_file( "WPSKEYS.TXT", "x" );
+    DosQueryPathInfo( "WPSKEYS.TXT", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, full );
+    if( !file ) { check( "kept key phrases: a data file", FALSE ); return; }
+    wrp_wps_write_ea( full, ".KEYPHRASES", mixed, sizeof( mixed ) );
+    frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
+    if( page ) {
+        WinQueryDlgItemText( page, 525, sizeof( text ), text );
+        type_text( hab, page, 525, "typed" );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 2 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+        press( hab, nb, WPSETTINGS_UNDO );
+    }
+    v = wrp_wps_read_ea( full, ".KEYPHRASES", &cb );
+    check( "key phrases the page cannot hold whole: shown, the EA kept through typing, Default and Undo",
+           page && strcmp( text, "one; a;b" ) == 0 && v && cb == sizeof( mixed ) && !memcmp( v, mixed, cb ) );
+    if( v ) SOMFree( v );
+    _wpClose( file );
+    _wpDelete( file, 0 );
+}
+
+/* Answers the file dialog Find... opens: the message posts itself again
+ * until the dialog's own loop dispatches it with the dialog there. */
+#define WM_PICK   ( WM_USER + 77 )
+#define MAX_PICKS 1000
+static ULONG picked;
+static MRESULT EXPENTRY pick_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_PICK ) {
+        HWND dlg = WinQueryActiveWindow( HWND_DESKTOP );
+        if( dlg && WinWindowFromID( dlg, DID_FILENAME_ED ) ) {
+            picked++;
+            WinSetDlgItemText( dlg, DID_FILENAME_ED, "C:\\ICONPICK.TXT" );
+            WinPostMsg( dlg, WM_COMMAND, MPFROMSHORT( DID_OK ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
+        } else if( LONGFROMMP( mp1 ) < MAX_PICKS ) {
+            DosSleep( 5 );
+            WinPostMsg( hwnd, WM_PICK, MPFROMLONG( LONGFROMMP( mp1 ) + 1 ), 0 );
+        }
+        return( 0 );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
 /* The General page's icon file (round eight S4): a name typed into its
  * entry (as Find... puts it there) gives the object that file's icon, a
  * name without one is not taken, Undo puts the class's icon back. */
@@ -4457,6 +4554,17 @@ static void general_icon_checks( HAB hab )
     if( page ) type_text( hab, page, 103, "C:\\ICONPICK.TXT" );
     check( "... a file's icon taken when it is typed",
            _wpQueryIcon( card ) != plain && ( _wpQueryStyle( card ) & OBJSTYLE_NOTDEFAULTICON ) );
+    if( page ) type_text( hab, page, 103, "" );
+    if( page && _wpQueryIcon( card ) == plain ) {
+        HWND helper;
+        WinRegisterClass( hab, "WpsPick", pick_proc, 0, 0 );
+        helper = WinCreateWindow( HWND_OBJECT, "WpsPick", "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 1, NULL, NULL );
+        WinPostMsg( helper, WM_PICK, 0, 0 );
+        press( hab, page, 104 );
+        WinDestroyWindow( helper );
+    }
+    check( "... Find... clicked: the file picked in its dialog taken",
+           picked == 1 && _wpQueryIcon( card ) != plain && ( _wpQueryStyle( card ) & OBJSTYLE_NOTDEFAULTICON ) );
     if( nb ) press( hab, nb, WPSETTINGS_UNDO );
     text[0] = 'x';
     if( page ) WinQueryDlgItemText( page, 103, sizeof( text ), text );
@@ -4491,6 +4599,7 @@ static void settings_checks( void )
     folder_menu_checks( hab );
     file_page_checks( hab );
     general_icon_checks( hab );
+    kept_phrases_checks( hab );
     package_page_checks( hab );
     disk_page_checks( hab );
     menu_bar_checks( hab );

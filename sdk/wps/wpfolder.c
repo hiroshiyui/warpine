@@ -2157,47 +2157,54 @@ void wrp_wps_quit_after_programs( HWND frame )
     if( DosCreateThread( &tid, quit_when_closed, 0, 0, SHUTDOWN_THREAD_STACK ) != NO_ERROR ) WinPostMsg( frame, WM_QUIT, 0, 0 );
 }
 
-/* The desktop's Shut down (ADR-0190, Warpine's own session shut-down; the
- * host machine's power is not the shell's): once confirmed, the session
- * marked for recording (ADR-0199), every other
- * program with a switch-list entry is asked to save its state and close
- * (WM_SAVEAPPLICATION, WM_CLOSE to its frame: a program may still ask
- * first, as at a close), then the shell ends, with
- * code 0, so its service is not started again, once the others have
- * closed (wrp_wps_quit_after_programs). */
-static BOOL shut_down( HWND frame )
+/* Every other program with a switch-list entry, one not shown in the
+ * Window List too, asked to save its state and close (WM_SAVEAPPLICATION,
+ * WM_CLOSE to its frame: a program may still ask first, as at a close). */
+void wrp_wps_close_programs( HWND frame )
 {
     HAB      hab = WinQueryAnchorBlock( frame );
     PID      me = 0;
     TID      tid = 0;
     ULONG    n, i, size;
     PSWBLOCK sw;
-    if( WinMessageBox( HWND_DESKTOP, frame, "Close every program and end the session's desktop?", "Shut down", 0,
-                       MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES )
-        return( TRUE );
-    wrp_wps_mark_session();
     WinQueryWindowProcess( frame, &me, &tid );
     n = WinQuerySwitchList( hab, NULL, 0 );
     size = sizeof( SWBLOCK ) + n * sizeof( SWENTRY );
-    if( n && ( sw = (PSWBLOCK)malloc( size ) ) != NULL ) {
-        n = WinQuerySwitchList( hab, sw, size );
-        for( i = 0; i < n && i < sw->cswentry; i++ ) {
-            HWND h = sw->aswentry[i].swctl.hwnd;
-            if( !h || sw->aswentry[i].swctl.idProcess == me ) continue;
-            WinPostMsg( h, WM_SAVEAPPLICATION, 0, 0 );
-            WinPostMsg( h, WM_CLOSE, 0, 0 );
-        }
-        free( sw );
+    if( !n || ( sw = (PSWBLOCK)malloc( size ) ) == NULL ) return;
+    n = WinQuerySwitchList( hab, sw, size );
+    for( i = 0; i < n && i < sw->cswentry; i++ ) {
+        HWND h = sw->aswentry[i].swctl.hwnd;
+        if( !h || sw->aswentry[i].swctl.idProcess == me ) continue;
+        WinPostMsg( h, WM_SAVEAPPLICATION, 0, 0 );
+        WinPostMsg( h, WM_CLOSE, 0, 0 );
     }
+    free( sw );
+}
+
+/* Shut down (ADR-0190, Warpine's own session shut-down; the host machine's
+ * power is not the shell's), the desktop's and the Task Bar's: once
+ * confirmed, the session marked for recording (ADR-0199), every other
+ * program asked to close, then the shell ends, with code 0, so its service
+ * is not started again, once the others have closed
+ * (wrp_wps_quit_after_programs). */
+void wrp_wps_shut_down( HWND frame )
+{
+    if( WinMessageBox( HWND_DESKTOP, frame, "Close every program and end the session's desktop?", "Shut down", 0,
+                       MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES )
+        return;
+    wrp_wps_mark_session();
+    wrp_wps_close_programs( frame );
     wrp_wps_quit_after_programs( frame );
-    return( TRUE );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
     HWND            cnr;
     PMINIRECORDCORE r;
-    if( ulMenuId == WRP_WPS_MENUID_SHUTDOWN && hwndFrame && hwndFrame == desktop_view ) return( shut_down( hwndFrame ) );
+    if( ulMenuId == WRP_WPS_MENUID_SHUTDOWN && hwndFrame && hwndFrame == desktop_view ) {
+        wrp_wps_shut_down( hwndFrame );
+        return( TRUE );
+    }
     switch( ulMenuId ) {
     case WPMENUID_ICON:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_CONTENTS, 0 ) != NULLHANDLE );
     case WPMENUID_TREE:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_TREE, 0 ) != NULLHANDLE );

@@ -149,12 +149,23 @@ static int decode( char *rec, ULONG len, ENTRY *e )
     return( 1 );
 }
 
+/* How much of `program` names what it belongs to: up to the end of its
+ * .WAP for a package's program (X.WAP, X.WAP\BIN\TOOL.EXE), else all. */
+static size_t owner_length( const char *program )
+{
+    const char *p;
+    for( p = program; *p; p++ )
+        if( strnicmp( p, ".WAP", 4 ) == 0 && ( !p[4] || p[4] == '\\' ) ) return( (size_t)( p - program ) + 4 );
+    return( (size_t)( p - program ) );
+}
+
 int session_record( const char *program, const char *params, const char *pos )
 {
     static char rec[MAX_RECORD + 1], old[MAX_RECORD + 1];
     char        mark[4], key[16];
     ENTRY       e, o;
     ULONG       i, len, slot = MAX_ENTRIES, same = 0;
+    size_t      owner;
     int         n;
     PrfQueryProfileString( HINI_USERPROFILE, SESSION_APP, SESSION_MARK, "", mark, sizeof( mark ) );
     if( strcmp( mark, "1" ) != 0 ) return( 0 );
@@ -166,15 +177,17 @@ int session_record( const char *program, const char *params, const char *pos )
     /* This program once, and at most MAX_ENTRIES, under keys S<n> of the
      * Shell's own: the programs' own P<n> are written under the profile's
      * lock, held across their search for a free key, which the Shell
-     * cannot take. A package (its .WAP is the program) has at most
-     * MAX_PER_PROGRAM of them, so none can take every slot (code review
-     * 2026-12-16). */
+     * cannot take. A package has at most MAX_PER_PROGRAM of them, all its
+     * programs together, so none can take every slot (code reviews
+     * 2026-12-16, 2026-12-17). */
+    owner = owner_length( e.program );
     for( i = 0; i < MAX_ENTRIES; i++ ) {
         snprintf( key, sizeof( key ), "S%lu", (unsigned long)i );
         len = MAX_RECORD;
         if( PrfQueryProfileData( HINI_USERPROFILE, SESSION_APP, key, old, &len ) ) {
-            if( decode( old, len, &o ) && stricmp( o.program, e.program ) == 0 ) {
-                if( strcmp( o.params, e.params ) == 0 ) return( 1 );
+            if( decode( old, len, &o ) && owner_length( o.program ) == owner
+                && strnicmp( o.program, e.program, owner ) == 0 ) {
+                if( stricmp( o.program, e.program ) == 0 && strcmp( o.params, e.params ) == 0 ) return( 1 );
                 same++;
             }
         } else if( slot == MAX_ENTRIES ) {

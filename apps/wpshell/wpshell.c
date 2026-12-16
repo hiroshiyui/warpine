@@ -1430,7 +1430,7 @@ static void note_event( ULONG id, USHORT kind, USHORT value )
     }
     snprintf( caller, sizeof( caller ), "%s", watched[slot].caller );
     if( kind == WRPNOTE_ACTION ) snprintf( key, sizeof( key ), "%s", watched[slot].keys[value - 1] );
-    if( kind == WRPNOTE_CLOSED ) watched[slot].id = 0;
+    if( kind == WRPNOTE_CLOSED ) watched[slot].id = watched[slot].at = 0;   /* the first slot taken again */
     DosReleaseMutexSem( note_lock );
     if( !caller[0] ) return;
     if( kind == WRPNOTE_ACTION ) {

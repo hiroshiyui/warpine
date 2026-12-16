@@ -100,6 +100,8 @@
 #define ID_PKG_SIGNER     533
 #define ID_FILE_SYSTEM    524
 #define ID_FILE_KEYS      525
+/* File 3's value[]: its key phrases are only shown (key_phrases). */
+#define KEYS_KEPT         2
 #define ID_FILE_HISTORY   526
 /* The Session page (round six): the session type and the start state. */
 #define ID_SES_PM         700
@@ -935,13 +937,15 @@ static BOOL set_ea_text( WPObject *obj, const char *name, const char *text, BOOL
  * EAT_ASCII), each given to `fn` with its length; FALSE when there is no
  * such EA. Entries of other types are passed over; a short value ends the
  * walk. */
-static BOOL ea_entries( WPObject *obj, const char *name, void ( *fn )( void *, const char *, USHORT ), void *arg )
+static BOOL ea_entries( WPObject *obj, const char *name, void ( *fn )( void *, const char *, USHORT ), void *arg, BOOL *all )
 {
     char           path[CCHMAXPATH];
     ULONG          len = 0, at, k;
     USHORT         type, count = 1, etype, l;
     unsigned char *v;
+    if( all ) *all = TRUE;
     if( !file_path( obj, path ) || !( v = wrp_wps_read_ea( path, name, &len ) ) ) return( FALSE );
+    if( all ) *all = FALSE;
     if( len < 2 ) { SOMFree( v ); return( TRUE ); }
     memcpy( &type, v, 2 );
     at = 0;
@@ -957,6 +961,7 @@ static BOOL ea_entries( WPObject *obj, const char *name, void ( *fn )( void *, c
             at += 2;
         }
     }
+    if( all ) *all = count <= EA_ENTRIES_MAX;
     for( k = 0; k < count && k < EA_ENTRIES_MAX; k++ ) {
         if( type != EAT_MVST ) {
             if( at + 2 > len ) break;
@@ -968,34 +973,43 @@ static BOOL ea_entries( WPObject *obj, const char *name, void ( *fn )( void *, c
         at += 2;
         if( l > len - at ) break;
         if( etype == EAT_ASCII ) fn( arg, (const char *)v + at, l );
+        else if( all ) *all = FALSE;
         at += l;
     }
+    if( all && k < count ) *all = FALSE;
     SOMFree( v );
     return( TRUE );
 }
 
 /* Joining entries into one text with separators, at most `cap` bytes. */
-typedef struct { char *out; ULONG cap, n; char sep; } Joined;
+typedef struct { char *out; ULONG cap, n; char sep; BOOL whole; } Joined;
 
 static void join_entry( void *arg, const char *text, USHORT l )
 {
     Joined *j = (Joined *)arg;
     ULONG   room;
+    if( memchr( text, j->sep, l ) || memchr( text, '\0', l ) ) j->whole = FALSE;
     if( j->n && j->n + 2 < j->cap ) { j->out[j->n++] = j->sep; j->out[j->n++] = ' '; }
+    else if( j->n ) j->whole = FALSE;
     room = j->cap - 1 - j->n;
-    if( l > room ) l = (USHORT)room;
+    if( l > room ) { l = (USHORT)room; j->whole = FALSE; }
     memcpy( j->out + j->n, text, l );
     j->n += l;
     j->out[j->n] = '\0';
 }
 
-/* The key phrases, "a; b; c". */
-static void key_phrases( WPObject *obj, char *out, ULONG cap )
+/* The key phrases, "a; b; c": whether that is all the EA holds. One with
+ * more (too long, entries other than text, a phrase with the separator in
+ * it) is shown but not changed, as writing the text back would lose the
+ * rest (code review 2026-12-17). */
+static BOOL key_phrases( WPObject *obj, char *out, ULONG cap )
 {
     Joined j;
-    j.out = out; j.cap = cap; j.n = 0; j.sep = KEY_SEPARATOR;
+    BOOL   all = TRUE;
+    j.out = out; j.cap = cap; j.n = 0; j.sep = KEY_SEPARATOR; j.whole = TRUE;
     out[0] = '\0';
-    ea_entries( obj, ".KEYPHRASES", join_entry, &j );
+    ea_entries( obj, ".KEYPHRASES", join_entry, &j, &all );
+    return( all && j.whole );
 }
 
 /* `text`'s phrases, separated by KEY_SEPARATOR and trimmed, as the
@@ -1074,7 +1088,6 @@ static unsigned long long kilobytes( ULONG units, ULONG sectors, USHORT bytes )
     return( (unsigned long long)units * sectors * bytes / 1024 );
 }
 
-/* The page's controls, and the values Undo puts back. */
 /* The folder Menu page's controls from the folder's and the system's
  * settings. */
 static void folder_menu_controls( HWND page, WPFolder *folder )
@@ -1115,6 +1128,7 @@ static void archive_timeout_typed( HWND page )
     if( v != was ) wrp_wps_set_archive_settings( create, recovery, v );
 }
 
+/* The page's controls, and the values Undo puts back. */
 static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
 {
     WPObject *obj = p->obj;
@@ -1240,8 +1254,9 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         ea_text( obj, ".COMMENTS", p->text[0], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_FILE_COMMENTS, p->text[0] );
         entry( page, &y, cx, "Key phrases (separated by ;):", ID_FILE_KEYS, PAGE_TEXT_MAX - 1 );
-        key_phrases( obj, p->text[1], PAGE_TEXT_MAX );
+        p->value[KEYS_KEPT] = !key_phrases( obj, p->text[1], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_FILE_KEYS, p->text[1] );
+        WinSendDlgItemMsg( page, ID_FILE_KEYS, EM_SETREADONLY, MPFROMSHORT( (SHORT)p->value[KEYS_KEPT] ), 0 );
         /* The history, as the file's programs wrote it (.HISTORY: "PERSON
          * ACTION DATE" entries); libwps adds none. */
         y -= LABEL_CY;
@@ -1249,7 +1264,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         y -= HISTORY_ROWS * LABEL_CY + 4;
         {
             HWND list = control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, HISTORY_ROWS * LABEL_CY + 4, ID_FILE_HISTORY );
-            if( list ) ea_entries( obj, ".HISTORY", history_item, &list );
+            if( list ) ea_entries( obj, ".HISTORY", history_item, &list, NULL );
         }
         y -= GROUP_GAP;
         top = group_start( &y );
@@ -1551,8 +1566,10 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
          * history stay as they are. */
         set_ea_text( obj, ".COMMENTS", undo ? p->text[0] : "", TRUE );
         WinSetDlgItemText( page, ID_FILE_COMMENTS, undo ? p->text[0] : "" );
-        set_key_phrases( obj, undo ? p->text[1] : "" );
-        WinSetDlgItemText( page, ID_FILE_KEYS, undo ? p->text[1] : "" );
+        if( !p->value[KEYS_KEPT] ) {
+            set_key_phrases( obj, undo ? p->text[1] : "" );
+            WinSetDlgItemText( page, ID_FILE_KEYS, undo ? p->text[1] : "" );
+        }
         if( undo ) _wpSetAttr( (WPFileSystem *)obj, p->value[0] );
         attr_checks( page, obj );
         break;
@@ -1671,8 +1688,11 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         /* Find... picks an icon file into the entry; the entry's name is
          * taken when it names a file with an icon (or is emptied). */
         if( id == ID_GEN_FIND && code == BN_CLICKED ) {
-            if( pick_icon_file( page, text ) ) WinSetDlgItemText( page, ID_GEN_ICONFILE, text );
-            return;
+            if( !pick_icon_file( page, text ) ) return;
+            WinSetDlgItemText( page, ID_GEN_ICONFILE, text );
+            /* Taken as if typed: setting the text sends no EN_CHANGE. */
+            id = ID_GEN_ICONFILE;
+            code = EN_CHANGE;
         }
         if( id == ID_GEN_ICONFILE && code == EN_CHANGE ) {
             WinQueryDlgItemText( page, ID_GEN_ICONFILE, sizeof( text ), text );
@@ -1692,7 +1712,7 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         if( ( id == ID_FILE_SUBJECT || id == ID_FILE_COMMENTS ) && code == EN_CHANGE ) {
             WinQueryDlgItemText( page, id, sizeof( text ), text );
             set_ea_text( obj, id == ID_FILE_SUBJECT ? ".SUBJECT" : ".COMMENTS", text, id == ID_FILE_COMMENTS );
-        } else if( id == ID_FILE_KEYS && code == EN_CHANGE ) {
+        } else if( id == ID_FILE_KEYS && code == EN_CHANGE && !p->value[KEYS_KEPT] ) {
             WinQueryDlgItemText( page, id, sizeof( text ), text );
             set_key_phrases( obj, text );
         } else if( id >= ID_FILE_ARCHIVED && id <= ID_FILE_SYSTEM && code == BN_CLICKED ) {
@@ -1905,8 +1925,9 @@ static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_COMMAND:
         if( p && ( SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO || SHORT1FROMMP( mp1 ) == WPSETTINGS_DEFAULT ) ) {
             reset_page( hwnd, p, SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO );
-        } else if( p && ( p->kind == WRP_PAGE_ASSOC || p->kind == WRP_PAGE_MENU ) ) {
-            /* The Association and Menu pages' push buttons (Add, Remove). */
+        } else if( p && ( p->kind == WRP_PAGE_ASSOC || p->kind == WRP_PAGE_MENU || p->kind == WRP_PAGE_GENERAL ) ) {
+            /* The Association and Menu pages' push buttons (Add, Remove),
+             * the General page's Find... */
             page_control( hwnd, p, SHORT1FROMMP( mp1 ), BN_CLICKED );
         }
         return( 0 );
