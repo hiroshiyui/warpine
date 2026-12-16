@@ -1333,8 +1333,10 @@ impl Loader {
                         self.paint_message_box_icon(&d, hwnd);
                         let controls = self.shared.window_mgr.lock_or_recover()
                             .builtin_control_descendants(hwnd);
+                        // A subclassed control through its subclass (round
+                        // eight P3).
                         for control in controls {
-                            self.dispatch_builtin_control(control, WM_PAINT, 0, 0);
+                            self.repaint_control(control);
                         }
                         // Dialogs embedded in this one paint over it again.
                         let mut wm = self.shared.window_mgr.lock_or_recover();

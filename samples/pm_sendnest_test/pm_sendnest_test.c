@@ -194,7 +194,10 @@ int main( void )
         HWND dlg = make_dialog();
         WinPostMsg( dlg, WM_DISMISS, 0, 0 );
         check( "a modal dialog at the top level is dismissed by its procedure", (LONG)WinProcessDlg( dlg ), DISMISSED );
-        WinDestroyWindow( dlg );
+        /* "It does not destroy the dialog window" (WinDismissDlg). */
+        check( "WinProcessDlg leaves the dialog to its caller", WinIsWindow( hab, dlg ), TRUE );
+        check( "... hidden", WinIsWindowVisible( dlg ), FALSE );
+        check( "WinDestroyWindow then destroys it", WinDestroyWindow( dlg ), TRUE );
     }
 
     WinDestroyWindow( hwnd );

@@ -22,9 +22,11 @@
 //! (`WARPINE.5`, [`super::Loader::builtin_window_proc`]): `WinSubclassWindow`,
 //! `WinQueryWindowPtr(QWP_PFNWP)` and `WinQueryClassInfo` hand it out, a
 //! subclass procedure calls it to pass a message on, and setting it back
-//! restores the plain built-in window. Messages Warpine gives a control
-//! directly (repainting controls after `WinEndPaint`, `WinDefDlgProc` pressing
-//! a button) do not pass through a subclass procedure.
+//! restores the plain built-in window. A subclassed control Warpine
+//! repaints is sent `WM_PAINT` through its queue (`repaint_control`, round
+//! eight P3); other messages Warpine gives a control directly
+//! (`WinDefDlgProc` pressing a button) do not pass through a subclass
+//! procedure.
 //!
 //! Unverified (no source): an `HWND_OBJECT` ancestor makes a window not
 //! visible (object windows are never shown); `WinSetParent` with a
@@ -234,7 +236,10 @@ impl super::Loader {
     /// host's procedure of built-in window `hwnd`, as `WinDispatchMsg`
     /// runs it for a window that is not subclassed.
     pub(crate) fn wrp_builtin_window_proc(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
-        if msg == super::constants::WM_PAINT && self.repaint_control(hwnd) {
+        if msg == super::constants::WM_PAINT && self.paint_builtin_control(hwnd) {
+            // Painted: nothing left to paint (a subclass passing WM_PAINT
+            // on would otherwise be sent it again and again).
+            self.shared.window_mgr.lock_or_recover().validate(hwnd, None, false);
             return ApiResult::Normal(0);
         }
         self.dispatch_builtin_control(hwnd, msg, mp1, mp2)

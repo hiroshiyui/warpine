@@ -455,10 +455,32 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, code, data);
     }
 
-    /// Repaint built-in control `hwnd` into its frame's buffer and present it.
-    /// Returns `false` (doing nothing) when `hwnd` is not a built-in `WC_*`
-    /// control.
+    /// Repaint built-in control `hwnd`: a subclassed one is sent `WM_PAINT`
+    /// through its queue, so its subclass procedure paints it (passing the
+    /// message on to `WrpBuiltinWindowProc` for the built-in look, round
+    /// eight P3); any other is painted on the spot
+    /// ([`Self::paint_builtin_control`]). Returns `false` (doing nothing)
+    /// when `hwnd` is not a built-in `WC_*` control.
     pub(crate) fn repaint_control(&self, hwnd: u32) -> bool {
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            match wm.get_window(hwnd) {
+                Some(w) if w.class_name.starts_with("WC_") && w.pfn_wp != 0 => {
+                    wm.invalidate_window_only(hwnd);
+                    return true;
+                }
+                Some(w) if w.class_name.starts_with("WC_") => {}
+                _ => return false,
+            }
+        }
+        self.paint_builtin_control(hwnd)
+    }
+
+    /// Paint built-in control `hwnd` into its frame's buffer and present
+    /// it, as its built-in procedure does, whether or not it is
+    /// subclassed. Returns `false` (doing nothing) when `hwnd` is not a
+    /// built-in `WC_*` control.
+    pub(crate) fn paint_builtin_control(&self, hwnd: u32) -> bool {
         let frame = {
             let wm = self.shared.window_mgr.lock_or_recover();
             match wm.get_window(hwnd) {
@@ -1777,6 +1799,29 @@ mod tests {
         client: u32,
         hmq: u32,
         frame: u32,
+    }
+
+    /// Round eight P3: a subclassed control is repainted through its queue
+    /// (a WM_PAINT its subclass gets), a plain one on the spot; the
+    /// built-in procedure's paint leaves nothing to paint.
+    #[test]
+    fn a_subclassed_control_is_repainted_through_its_subclass() {
+        let f = fixture();
+        let label = f.add("WC_STATIC", 7, (10, 10, 60, 20), "Label");
+        let queued = |h: u32| {
+            let mq = f.loader.shared.window_mgr.lock_or_recover().get_mq(f.hmq).unwrap();
+            mq.lock_or_recover().messages.iter().filter(|m| m.hwnd == h && m.msg == WM_PAINT).count()
+        };
+        assert!(f.loader.repaint_control(label));
+        assert_eq!(queued(label), 0, "plain: painted on the spot");
+        f.with(label, |w| w.pfn_wp = 0x5500);
+        assert!(f.loader.repaint_control(label));
+        assert_eq!(queued(label), 1, "subclassed: a WM_PAINT for its subclass");
+        assert!(!f.loader.shared.window_mgr.lock_or_recover().update_region(label).is_empty());
+        // The subclass passes it on to WrpBuiltinWindowProc.
+        let _ = f.loader.wrp_builtin_window_proc(label, WM_PAINT, 0, 0);
+        assert!(f.loader.shared.window_mgr.lock_or_recover().update_region(label).is_empty(), "validated");
+        assert!(!f.loader.repaint_control(f.client), "no built-in control");
     }
 
     /// A std window (frame + client with a guest window procedure) whose

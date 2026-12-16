@@ -762,9 +762,10 @@ impl super::Loader {
                 };
                 // Child controls share the window's FrameBuffer, so whatever the
                 // window just painted (typically a full background fill) has
-                // covered them. Repaint them on top before presenting.
+                // covered them. Repaint them on top before presenting (a
+                // subclassed one through its subclass, round eight P3).
                 for hwnd_ctl in controls {
-                    self.dispatch_builtin_control(hwnd_ctl, WM_PAINT, 0, 0);
+                    self.repaint_control(hwnd_ctl);
                 }
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 // Dialogs embedded in the window (ADR-0042) paint over it again.
@@ -1354,6 +1355,14 @@ impl super::Loader {
                 let hmq = wm.find_hmq_for_hwnd(hwnd_dlg).unwrap_or(0);
                 if pfn_wp == 0 || hmq == 0 {
                     return ApiResult::Normal(DID_CANCEL);
+                }
+                // "This function shows the window, if it is hidden" (the PM
+                // Reference; here as the loop starts, round eight P3): a
+                // dialog loaded without WS_VISIBLE, or dismissed and run
+                // again.
+                if !wm.get_window(hwnd_dlg).is_some_and(|w| w.visible) {
+                    wm.show_window(hwnd_dlg, true);
+                    if wm.is_top_dialog(hwnd_dlg) { wm.z_push_top(hwnd_dlg); }
                 }
                 // Modal until dismissed; the dialog stays for WinDestroyWindow.
                 wm.begin_modal_dialog(hwnd_dlg, false);

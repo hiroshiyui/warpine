@@ -88,7 +88,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
 
 **Dialogs, menus, message boxes**
-- [ ] **Dialogs**: confirm `WinProcessDlg` leaves its dialog to the caller.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Standard dialogs**
   - [ ] 🚧 `FNTM_COLORCHANGED`: only its parameters are public (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`), not when it is sent.
@@ -114,8 +113,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A frame that is not subclassed still gets posted messages, `WinSendMsg` and `WinDispatchMsg` through its client's class procedure with the frame's handle (sent broadcasts go through the frame control since round eight P2).
 - [ ] **Windows and colours**
   - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
-  - [ ] Direct messages to subclassed controls passing their subclass.
-  - [ ] Dialogs under a client placed frame-relative.
+  - [ ] Direct messages to subclassed controls passing their subclass: repaints do since round eight P3; a dialog pressing a button (mnemonics, Enter, the default button) and the state changes Warpine makes on a control (`BM_SETCHECK` from a radio group, an entry field's text) still go to the built-in control directly.
 - [ ] **Presentation parameters**
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] Locking one window (`SS_ICON` / `SS_BITMAP` from the dialog's module are done, round seven P5).

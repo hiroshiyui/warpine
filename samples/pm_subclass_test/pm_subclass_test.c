@@ -15,6 +15,9 @@
  *   WinSubclassWindow on an entry field returns the built-in procedure
  *   (also reported by WinQueryClassInfo), which the subclass passes
  *   messages on to: a WM_CHAR typed through the subclass reaches the field;
+ *   a subclassed control is repainted through its subclass when its parent
+ *   paints (a static label the subclass paints pink, the field's subclass
+ *   passing WM_PAINT on), once (round eight P3);
  *   a subclassed frame answers WM_QUERYFRAMECTLCOUNT and WM_FORMATFRAME
  *   when it is sized, and the tool bar it places above the client stays
  *   there;
@@ -48,7 +51,9 @@
 #define TOOL_H 24
 
 static HAB   hab;
-static HWND  frame, client, kid, field, toolbar;
+static HWND  frame, client, kid, field, toolbar, label;
+static PFNWP old_label;
+static int   n_field_paint = 0, n_label_paint = 0;
 static int   n_checks = 0;
 static int   n_passed = 0;
 static LONG  paint_color = CLR_YELLOW;
@@ -148,7 +153,23 @@ static MRESULT EXPENTRY KidProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 static MRESULT EXPENTRY FieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_CHAR ) n_field_char++;
+    if( msg == WM_PAINT ) n_field_paint++;
     return old_field( hwnd, msg, mp1, mp2 );
+}
+
+/* The label's subclass: paints the label itself, pink. */
+static MRESULT EXPENTRY LabelProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_PAINT ) {
+        RECTL r;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, NULL );
+        WinQueryWindowRect( hwnd, &r );
+        WinFillRect( hps, &r, CLR_PINK );
+        WinEndPaint( hps );
+        n_label_paint++;
+        return 0;
+    }
+    return old_label( hwnd, msg, mp1, mp2 );
 }
 
 /* The frame's subclass: one more frame control, a tool bar above the client. */
@@ -314,6 +335,26 @@ static void run_checks( void )
     WinQueryWindowText( field, sizeof( text ), text );
     check( "... and passed it on to the field", strcmp( text, "A" ), 0 );
 
+    /* Subclassed controls are repainted through their subclass. */
+    {
+        QMSG q;
+        old_label = WinSubclassWindow( label, LabelProc );
+        n_field_paint = n_label_paint = 0;
+        paint_color = CLR_YELLOW;
+        WinInvalidateRect( client, NULL, FALSE );
+        WinUpdateWindow( client );
+        WinUpdateWindow( label );
+        WinUpdateWindow( field );
+        check( "the client's paint repaints a subclassed label through its subclass", n_label_paint, 1 );
+        check( "... which painted it pink", client_pel( 310, 40 ), CLR_PINK );
+        check( "the field's subclass got WM_PAINT", n_field_paint, 1 );
+        check( "... and passed it on: the field is drawn", client_pel( 155, 35 ) != CLR_YELLOW, TRUE );
+        check( "no WM_PAINT left for the label",
+               WinPeekMsg( hab, &q, label, WM_PAINT, WM_PAINT, PM_NOREMOVE ), FALSE );
+        check( "... nor for the field",
+               WinPeekMsg( hab, &q, field, WM_PAINT, WM_PAINT, PM_NOREMOVE ), FALSE );
+    }
+
     /* Built-in controls answer the dialog's questions. */
     check( "WM_QUERYDLGCODE of an entry field",
            (LONG)WinSendMsg( field, WM_QUERYDLGCODE, 0, 0 ) & DLGC_ENTRYFIELD, DLGC_ENTRYFIELD );
@@ -365,6 +406,8 @@ int main( void )
     kid = WinCreateWindow( client, "Kid", "", WS_VISIBLE, 20, 30, 60, 40, client, HWND_TOP, 10, NULL, NULL );
     field = WinCreateWindow( client, WC_ENTRYFIELD, "", WS_VISIBLE | ES_MARGIN, 150, 30, 120, 20,
                              client, HWND_TOP, 11, NULL, NULL );
+    label = WinCreateWindow( client, WC_STATIC, "Label", SS_TEXT | DT_LEFT | WS_VISIBLE, 300, 30, 60, 20,
+                             client, HWND_TOP, 12, NULL, NULL );
     toolbar = WinCreateWindow( frame, WC_STATIC, "Tools", SS_TEXT | DT_LEFT | DT_VCENTER | WS_VISIBLE,
                                0, 0, 10, 10, frame, HWND_TOP, 0x7F00, NULL, NULL );
     run_checks();

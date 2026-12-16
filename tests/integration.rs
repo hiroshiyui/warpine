@@ -11031,7 +11031,7 @@ fn gui_pm_subclass_test_paints_subclasses_and_formats() {
     }
     let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2500 drag 497 565 200 300 1500\n\
                          {keys}{} click 150 538\n{} key alt+o\n{} quit\n", at + 400, at + 800, at + 3000);
-    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 35, &steps);
+    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 41, &steps);
 }
 
 /// pm_subclass_test's picture: the frame with the subclass's "Tools" bar
@@ -12618,7 +12618,7 @@ fn somidl_parses_open_watcom_s_som_samples() {
 /// review 2026-12-08).
 #[test]
 fn gui_pm_sendnest_test_stops_runaway_nesting() {
-    assert_sample_checks_pass("samples/pm_sendnest_test/pm_sendnest_test.exe", "pm_sendnest_test", 10);
+    assert_sample_checks_pass("samples/pm_sendnest_test/pm_sendnest_test.exe", "pm_sendnest_test", 13);
 }
 
 // ── Code review 2026-12-08: links in a drive (findings 3, 4, 21; 37b) ──

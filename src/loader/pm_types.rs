@@ -2961,6 +2961,11 @@ impl WindowManager {
     /// window below becomes active) and, if one of its controls has the
     /// focus, the focus is released.
     pub fn close_dialog(&mut self, dialog: u32) {
+        // "hides the dialog window without destroying it" (WinDismissDlg's
+        // remarks; round eight P3: it stayed WS_VISIBLE).
+        if self.get_window(dialog).is_some_and(|w| w.visible) {
+            self.show_window(dialog, false);
+        }
         self.z_remove(dialog);
         if self.find_frame_for_hwnd(self.focus_hwnd) == dialog {
             self.focus_hwnd = 0;
@@ -3341,6 +3346,24 @@ mod tests {
         wm.get_window_mut(ctl).unwrap().owner = other;
         assert_eq!(wm.notify_target(ctl), other);
         assert_eq!(wm.notify_target(0xDEAD), 0);
+    }
+
+    /// "hides the dialog window without destroying it" (WinDismissDlg):
+    /// a modal loop's end leaves a WinProcessDlg dialog, hidden (round
+    /// eight P3).
+    #[test]
+    fn a_dismissed_dialog_is_hidden_not_destroyed() {
+        let mut wm = WindowManager::new();
+        let hmq = wm.create_mq(437);
+        let dlg = wm.create_window(WindowManager::DIALOG_CLASS.to_string(), 0, hmq);
+        wm.get_window_mut(dlg).unwrap().visible = true;
+        wm.z_push_top(dlg);
+        wm.begin_modal_dialog(dlg, false);
+        let (_, destroy) = wm.end_modal_dialog(dlg);
+        assert!(!destroy, "left to the caller");
+        assert!(wm.is_window(dlg));
+        assert!(!wm.get_window(dlg).unwrap().visible, "hidden");
+        assert!(!wm.z_order.contains(&dlg));
     }
 
     #[test]
