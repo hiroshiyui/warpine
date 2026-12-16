@@ -1152,7 +1152,7 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| l.som_call(i,26,&a) },
     ApiEntry { ordinal: SOM_BASE + 27, module: "SOM", name: "somCompareIds", argc: 2,
                handler: |l,_v,i,a| l.som_call(i,27,&a) },
-    ApiEntry { ordinal: SOM_BASE + 28, module: "SOM", name: "somConstructClass", argc: 0,
+    ApiEntry { ordinal: SOM_BASE + 28, module: "SOM", name: "somConstructClass", argc: 4,
                handler: |l,_v,i,a| l.som_call(i,28,&a) },
     ApiEntry { ordinal: SOM_BASE + 29, module: "SOM", name: "somEndPersistentIds", argc: 0,
                handler: |l,_v,i,a| l.som_call(i,29,&a) },

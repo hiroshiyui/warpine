@@ -2741,7 +2741,7 @@ impl Loader {
         drop(som);
         // Both class objects the program's own (a WE program's lowered
         // when above 4 GB): given back raised (round eight W6).
-        let step = CallStep::hook_raised(init, vec![parent, meta], 0b11);
+        let step = CallStep::hook_raised(init, vec![parent, meta], 0b11, false);
         self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomConstructed { cds }))
     }
 

@@ -522,6 +522,9 @@ fn som_special_args(name: &str, registers: [u64; REGISTER_ARGS], stack: impl Fn(
 
 /// Structures one argument converts, at most (`DosListIO`'s entries).
 const MAX_STRUCTS: u32 = 1024;
+/// DEVOPENSTRUC's fields (`pszLogAddress` … `pszQueueProcParams`): the most
+/// `PSZ`s a `DevOpenDC` / `SplQmOpen` open data is read for.
+const DEVOPENSTRUC_FIELDS: u32 = 9;
 
 /// The structure arguments of call `module.name`, if it has any.
 fn struct_args(module: &str, name: &str) -> &'static [StructArg] {
@@ -1541,10 +1544,21 @@ impl super::Loader {
             if at == 0 || std::ptr::eq(s.layout, &WIDE) { continue; }
             if s.levels.is_some_and(|(l, levels)| !levels.contains(&args[l])) { continue; }
             let n = s.count.map_or(1, |c| args[c]);
+            // An open data's count is a LONG of at most DEVOPENSTRUC's
+            // fields: a count past them reads no further than a 32-bit
+            // caller's handler would, and 0 or less leaves the data to the
+            // handler (code review: they read past the structure, or
+            // refused a garbage field the handler never reads).
+            let n = if std::ptr::eq(s.layout, &PSZ_ITEM) {
+                if n as i32 <= 0 { 0 } else { n.min(DEVOPENSTRUC_FIELDS) }
+            } else {
+                n
+            };
             // None (a list of none) leaves it to the handler; too many is
-            // refused.
+            // refused, past what the handler takes (GpiPolygons' 4096).
             if n == 0 { continue; }
-            if n > MAX_STRUCTS { free(&copies); return Err(Refusal::Arguments); }
+            let max = if std::ptr::eq(s.layout, &POLYGON) { super::pm_area::MAX_POLYGONS } else { MAX_STRUCTS };
+            if n > max { free(&copies); return Err(Refusal::Arguments); }
             let Some(bytes) = narrow(&read, &|p| self.we_lower(p), s.layout, at, n) else {
                 free(&copies);
                 return Err(Refusal::Arguments);

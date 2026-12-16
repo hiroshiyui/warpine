@@ -2136,6 +2136,16 @@ pub(crate) fn step_args(args: &[u32], wide: Option<[u64; 2]>, block_arg: usize, 
     out
 }
 
+/// A WE procedure's arguments of `raised`'s bits, the program's own
+/// pointers that came lowered, raised back (`raise`, `Loader::we_raise`);
+/// never the step's block (`block`, its argument when it has one), which
+/// is Warpine's (round eight W3; code review: argument 0 was never raised).
+pub(crate) fn raise_step_args(args: &mut [u64], raised: u8, block: Option<usize>, raise: impl Fn(u32) -> u64) {
+    for (i, a) in args.iter_mut().enumerate().take(8) {
+        if raised & (1 << i) != 0 && block != Some(i) { *a = raise(*a as u32); }
+    }
+}
+
 /// Set up in `regs` a guest call of `target(args)` returning to `trap`,
 /// its frame just below `top`: for a 32-bit procedure (`_System`) the
 /// return address and the arguments there; for a WE one (ADR-0188) a
@@ -2863,9 +2873,7 @@ fn continue_call_chain(
                 });
                 let mut args = step_args(&args, wide, block_arg, loader.is_we());
                 if loader.is_we() {
-                    for (i, a) in args.iter_mut().enumerate().take(8) {
-                        if raised & (1 << i) != 0 && i != block_arg { *a = loader.we_raise(*a as u32); }
-                    }
+                    raise_step_args(&mut args, raised, (words > 0).then_some(block_arg), |v| loader.we_raise(v));
                 }
                 let mut regs = vcpu.get_regs().unwrap();
                 set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), proc_addr, &args, CALLBACK_RET_TRAP);
@@ -3054,6 +3062,19 @@ pub(super) mod tests {
         assert_eq!(super::step_args(&args, Some([WIDE, 3]), 0, false), vec![7, 0x100, 0x42, 3], "32-bit: low halves");
         assert_eq!(super::step_args(&args, None, 0, true), vec![7, 0x100, 0x42, 3]);
         assert_eq!(super::step_args(&args, Some([WIDE, 3]), 3, true), vec![7, 0x100, 0x42, 3], "the block's place kept");
+    }
+
+    /// A raised argument is given back through `raise`, argument 0 too
+    /// (code review: it never was), but never the step's block.
+    #[test]
+    fn raised_arguments_are_raised_but_the_block() {
+        let raise = |v: u32| 0x1_0000_0000 + u64::from(v);
+        let mut args = vec![0x10, 0x20, 0x30];
+        super::raise_step_args(&mut args, 0b011, None, raise);
+        assert_eq!(args, vec![0x1_0000_0010, 0x1_0000_0020, 0x30], "argument 0 raised");
+        let mut args = vec![0x10, 0x20, 0x30];
+        super::raise_step_args(&mut args, 0b111, Some(1), raise);
+        assert_eq!(args, vec![0x1_0000_0010, 0x20, 0x1_0000_0030], "the block left alone");
     }
 
     /// Code review 2026-12-12: the deepest frame Warpine builds below a

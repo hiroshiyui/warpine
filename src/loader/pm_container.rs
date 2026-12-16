@@ -1057,7 +1057,7 @@ const STORAGE_ARG_FILTER: u8 = 1 << 1;
 /// The chain asking sort `job`'s comparison function `pfn` about `(a, b)`:
 /// `SHORT pfnCompare(PRECORDCORE p1, PRECORDCORE p2, PVOID pStorage)`.
 fn sort_chain(hwnd: u32, job: u32, pfn: u32, storage: u32, (a, b): (u32, u32), ret: u32, keep: bool) -> CallChain {
-    CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT)], false,
+    CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT, false)], false,
                    ChainThen::ContainerSort { hwnd, job, ret, keep })
 }
 
@@ -3069,7 +3069,7 @@ impl Loader {
             self.repaint_control(hwnd);
             return ApiResult::Normal(1);
         }
-        let steps = recs.iter().map(|&r| CallStep::hook_raised(pfn, vec![r, storage], STORAGE_ARG_FILTER)).collect();
+        let steps = recs.iter().map(|&r| CallStep::hook_raised(pfn, vec![r, storage], STORAGE_ARG_FILTER, false)).collect();
         self.start_chain(CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), steps, false,
                                         ChainThen::ContainerFilter { hwnd, job: id }))
     }
@@ -4567,7 +4567,7 @@ mod tests {
         let c = sort_chain(1, 2, 0x5000, 0x0700_0000, (10, 11), 1, false);
         let Some(CallStep::Guest { args, raised, .. }) = c.steps.front() else { panic!("a call") };
         assert_eq!((args[2], *raised), (0x0700_0000, STORAGE_ARG_SORT), "pStorage is the third argument");
-        let CallStep::Guest { raised, .. } = CallStep::hook_raised(0x5000, vec![10, 0x0700_0000], STORAGE_ARG_FILTER)
+        let CallStep::Guest { raised, .. } = CallStep::hook_raised(0x5000, vec![10, 0x0700_0000], STORAGE_ARG_FILTER, false)
             else { panic!("a call") };
         assert_eq!(raised, 0b10, "the filter's second");
     }

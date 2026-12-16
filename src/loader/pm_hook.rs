@@ -144,15 +144,17 @@ pub const MSGF_MESSAGEBOX: u32 = 2;
 /// `msgf`: the tracking loop of `WinTrackRect` (the Toolkit's `pmwin.h`).
 pub const MSGF_TRACK: u32 = 8;
 
-/// Whether a WE program may set hook `kind`: those whose arguments are
-/// values or point to data laid out alike at both widths (a `RECTL`, a
-/// string, a `ULONG`): help, find-word, code page, destroy-window and the
-/// rest Warpine stores without calling. The input, message-filter,
-/// send-message and journal hooks get a `QMSG` or `SMHSTRUCT` at 32-bit
-/// words (round eight W2).
+/// Whether a WE program may set hook `kind` (round eight W2): only the
+/// kinds Warpine calls with arguments that are values, the program's own
+/// pointers given back raised, or Warpine's buffers below 4 GB laid out
+/// alike at both widths: help (a `RECTL`), find-word (the text raised),
+/// code page, destroy-window, message control. An allow-list (code
+/// review): a kind Warpine comes to call later stays refused until its
+/// arguments are checked at 64 bits; the input, message-filter,
+/// send-message and journal kinds get a `QMSG` or `SMHSTRUCT` in 32-bit
+/// words.
 pub(crate) fn we_hook_kind(kind: i32) -> bool {
-    !matches!(kind, HK_SENDMSG | HK_INPUT | HK_MSGFILTER | HK_JOURNALRECORD | HK_JOURNALPLAYBACK
-                    | HK_CHECKMSGFILTER | HK_MSGINPUT)
+    matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL)
 }
 
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
@@ -345,8 +347,8 @@ impl CallStep {
     /// [`Self::hook`] whose arguments of `raised`'s bits are the program's
     /// own pointers, lowered when they reached Warpine, given back raised to
     /// a WE procedure.
-    pub fn hook_raised(proc_addr: u32, args: Vec<u32>, raised: u8) -> Self {
-        let mut step = Self::hook(proc_addr, args, false);
+    pub fn hook_raised(proc_addr: u32, args: Vec<u32>, raised: u8, stop_on_true: bool) -> Self {
+        let mut step = Self::hook(proc_addr, args, stop_on_true);
         if let CallStep::Guest { raised: r, .. } = &mut step { *r = raised; }
         step
     }
@@ -1065,9 +1067,13 @@ mod tests {
     #[test]
     fn we_programs_may_set_the_hooks_given_values_only() {
         use super::*;
-        for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_LOCKUP] { assert!(we_hook_kind(k), "{k}"); }
+        for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(we_hook_kind(k), "{k}"); }
         for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER, HK_MSGINPUT] {
             assert!(!we_hook_kind(k), "{k}: a 32-bit structure");
+        }
+        // Kinds Warpine does not call (yet): refused, not left unchecked.
+        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF] {
+            assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
     }
 

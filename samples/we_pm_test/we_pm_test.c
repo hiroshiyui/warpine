@@ -158,6 +158,8 @@ static void struct_w1_checks(HAB hab)
     dop.pszLogAddress = "PDF";
     hdc = DevOpenDC(hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE);
     check("... and the PDF printer's queue opens", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
+    hdc = DevOpenDC(hab, OD_QUEUED, "*", 12, (PDEVOPENDATA)&dop, NULLHANDLE);
+    check("... a count past DEVOPENSTRUC's 9 fields reads no further", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
     check("SplQmOpen reads a 64-bit DEVOPENSTRUC: no queue",
           SplQmOpen("*", 2, (PQMOPENDATA)&dop) == NULLHANDLE
           && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
@@ -206,6 +208,20 @@ static BOOL EXPENTRY destroy_hook(HAB hab, HWND hwnd, ULONG reserved)
     return FALSE;
 }
 
+static PSZ word_text, word_seen;
+static int word_calls;
+
+/* BOOL FindWordHook(USHORT usCodepage, PSZ pszText, ULONG cb, ULONG ich,
+ * PULONG pichStart, PULONG pichEnd, PULONG pichNext) (the PM Reference):
+ * the program's text, whole above 4 GB. FALSE: the default break. */
+static BOOL EXPENTRY word_hook(USHORT cp, PSZ text, ULONG cb, ULONG ich, PULONG start, PULONG end, PULONG next)
+{
+    (void)cp; (void)cb; (void)ich; (void)start; (void)end; (void)next;
+    word_calls++;
+    word_seen = text;
+    return FALSE;
+}
+
 static BOOL EXPENTRY input_hook(HAB hab, PQMSG q, ULONG fs)
 {
     (void)hab; (void)q; (void)fs;
@@ -225,6 +241,25 @@ static void hook_checks(HAB hab, HMQ hmq)
     WinDestroyWindow(w);
     check("... called with the window destroyed", w != NULLHANDLE && destroy_seen == w);
     WinReleaseHook(hab, hmq, HK_DESTROYWINDOW, HOOK(destroy_hook), NULLHANDLE);
+    {
+        PVOID mem = NULL;
+        HPS hps;
+        RECTL rc = { 0, 0, 0, 40 };
+        w = WinCreateWindow(HWND_DESKTOP, WC_STATIC, "", 0, 0, 0, 10, 40, NULLHANDLE, HWND_TOP, 2, NULL, NULL);
+        if (DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) == 0) {
+            word_text = (PSZ)mem;
+            strcpy((char *)word_text, "aaaa bbbb cccc");
+        }
+        hps = WinGetPS(w);
+        WinSetHook(hab, hmq, HK_FINDWORD, HOOK(word_hook), NULLHANDLE);
+        WinDrawText(hps, 14, word_text, &rc, 0, 0, DT_WORDBREAK);
+        check("HK_FINDWORD gets the program's text above 4 GB whole",
+              (ULONG_PTR)word_text > 0xFFFFFFFFUL && word_calls > 0 && word_seen == word_text);
+        WinReleaseHook(hab, hmq, HK_FINDWORD, HOOK(word_hook), NULLHANDLE);
+        WinReleasePS(hps);
+        WinDestroyWindow(w);
+        if (mem) DosFreeMem(mem);
+    }
     check("WinSetHook HK_INPUT is refused (a 32-bit QMSG) with PMERR_INVALID_PARAMETERS",
           !WinSetHook(hab, hmq, HK_INPUT, HOOK(input_hook), NULLHANDLE)
           && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);

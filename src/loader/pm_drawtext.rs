@@ -49,6 +49,8 @@ const MAX_DRAW_TEXT_CHARS: usize = 4096;
 const ORD_WIN_DRAW_TEXT: u32 = 913;
 /// The find-word hooks' `pichStart`, `pichEnd`, `pichNext`.
 const FIND_WORD_BLOCK_BYTES: u32 = 12;
+/// `pszText` among a find-word hook's arguments, as `raised` bits.
+const FIND_WORD_TEXT_ARG: u8 = 1 << 1;
 /// Pels between the bottom of the line box and an underline.
 const UNDERLINE_RISE: i32 = 2;
 
@@ -268,7 +270,10 @@ impl super::Loader {
         // cb: 0 for a NUL-terminated string (the PM Reference).
         let cb = if cch == CCH_NUL_TERMINATED { 0 } else { cch as u32 };
         let args = vec![cp & 0xFFFF, pch, cb, ich as u32, buf, buf + 4, buf + 8];
-        let steps = procs.into_iter().map(|p| CallStep::hook(p, args.clone(), true)).collect();
+        // The text is the program's (a WE program's lowered when above
+        // 4 GB): given back raised (code review); the rest are values and
+        // Warpine's block.
+        let steps = procs.into_iter().map(|p| CallStep::hook_raised(p, args.clone(), FIND_WORD_TEXT_ARG, true)).collect();
         let then = ChainThen::FindWord { ordinal: ORD_WIN_DRAW_TEXT, buf, len: ich as u32 };
         Some(self.start_chain(CallChain::new(tid, steps, true, then)))
     }
