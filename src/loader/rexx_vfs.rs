@@ -232,11 +232,14 @@ impl VfsFiles<'_> {
     pub fn ea_put(&self, name: &[u8], ea: &[u8], value: &[u8]) -> u32 {
         let Ok((drive, rel)) = self.ea_path(name) else { return Os2Error::FILE_NOT_FOUND.0 };
         if ea.is_empty() || ea.len() > 255 { return Os2Error::INVALID_PARAMETER.0; }
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let Ok(backend) = dm.backend(drive) else { return Os2Error::INVALID_DRIVE.0 };
-        if let Err(e) = backend.query_path_info(&rel, 1).and_then(|_| dm.check_guest_change_at(drive, &rel)) { return e.0; }
+        // Checked under the drive lock, written after it (round eight R1).
+        let plan = match self.shared.drive_mgr.lock_or_recover().ea_plan(drive, &rel) {
+            Ok(p) => p,
+            Err(e) => return e.0,
+        };
+        if let Err(e) = plan.query_path_info(1) { return e.0; }
         let entry = super::vfs::EaEntry { name: String::from_utf8_lossy(ea).into_owned(), value: value.to_vec(), flags: 0 };
-        backend.set_ea(&rel, &entry).map_or_else(|e| e.0, |()| 0)
+        plan.set_ea(&entry).map_or_else(|e| e.0, |()| 0)
     }
 
     // ── Icons, pipes and messages (round seven K7) ──

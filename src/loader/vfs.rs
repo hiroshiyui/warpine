@@ -815,6 +815,27 @@ impl ReadPlan {
     }
 }
 
+/// A file's extended-attribute writes, checked under the drive manager's
+/// lock ([`DriveManager::ea_plan`]) and made after it, as a file's I/O
+/// is (ADR-0168 addendum 2026-12-16, round eight R1): a slow host file
+/// system then holds only the writer, not every other drive call.
+pub struct EaPlan {
+    backend: std::sync::Arc<dyn VfsBackend>,
+    rel: String,
+}
+
+impl EaPlan {
+    /// The file's status (that it exists, before its EAs change).
+    pub fn query_path_info(&self, level: u32) -> VfsResult<FileStatus> {
+        self.backend.query_path_info(&self.rel, level)
+    }
+
+    /// Set one EA (an empty value removes it).
+    pub fn set_ea(&self, ea: &EaEntry) -> VfsResult<()> {
+        self.backend.set_ea(&self.rel, ea)
+    }
+}
+
 /// An open directory search tracked by DriveManager.
 struct FindEntry {
     drive: u8,
@@ -2064,6 +2085,16 @@ impl DriveManager {
         Ok(ReadPlan { backend, rel, max })
     }
 
+    /// The EA writes of file `rel` on `drive`, checked here: a guest may
+    /// change it (`check_guest_change_at`), and nothing inside a `.WAP`
+    /// is written. The writes are [`EaPlan::set_ea`], made after this lock.
+    pub fn ea_plan(&self, drive: u8, rel: &str) -> VfsResult<EaPlan> {
+        if self.package_part(drive, rel).is_some() { return Err(Os2Error::WRITE_PROTECT); }
+        self.check_guest_change_at(drive, rel)?;
+        let backend = self.slot(drive).cloned().ok_or(Os2Error::INVALID_DRIVE)?;
+        Ok(EaPlan { backend, rel: rel.to_string() })
+    }
+
     /// Query file status by open handle.
     pub fn query_file_info(&self, handle: u32, level: u32) -> VfsResult<FileStatus> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
@@ -2406,7 +2437,12 @@ mod tests {
             Ok(())
         }
         fn get_ea(&self, _path: &str, _name: &str) -> VfsResult<EaEntry> { Err(Os2Error::EA_NOT_FOUND) }
-        fn set_ea(&self, _path: &str, _ea: &EaEntry) -> VfsResult<()> { Ok(()) }
+        /// Waits for the test as `read` does (round eight R1).
+        fn set_ea(&self, _path: &str, _ea: &EaEntry) -> VfsResult<()> {
+            let _ = self.entered.send(());
+            let _ = self.gate.lock().unwrap().recv();
+            Ok(())
+        }
         fn enum_ea(&self, _path: &str) -> VfsResult<Vec<EaEntry>> { Ok(Vec::new()) }
         fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> {
             Ok(FsAllocate { id_filesystem: 0, sectors_per_unit: 1, total_units: 1000, available_units: 500, bytes_per_sector: 512 })
@@ -2418,6 +2454,31 @@ mod tests {
         fn fs_name(&self) -> &str { "HPFS" }
         fn set_file_locks(&self, _handle: VfsFileHandle, _unlock: &[FileLockRange],
                           _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> { Ok(()) }
+    }
+
+    /// Round eight R1 (ADR-0168 addendum 2026-12-16): an EA is written
+    /// after the drive manager's lock, so a slow write holds no other
+    /// drive call.
+    #[test]
+    fn ea_writes_run_outside_the_drive_managers_lock() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(GateBackend { entered: entered_tx, gate: Mutex::new(gate), next: 1.into() }));
+        let dm = Arc::new(crate::loader::mutex_ext::Ordered::new(dm, crate::loader::LOCK_LEVEL_DRIVE_MGR, "drive_mgr"));
+        let writer = {
+            let dm = dm.clone();
+            std::thread::spawn(move || {
+                let plan = dm.lock().unwrap().ea_plan(2, "A.DAT")?;
+                plan.set_ea(&EaEntry { name: ".ICON".into(), value: vec![1], flags: 0 })
+            })
+        };
+        entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the write started");
+        let free = dm.try_lock().is_some_and(|g| g.query_path_info("C:\\B.DAT", 1).is_ok());
+        assert!(free, "another drive call runs while the EA is written");
+        release.send(()).unwrap();
+        assert_eq!(writer.join().unwrap(), Ok(()));
     }
 
     /// ADR-0168, step 2: a whole file's read and a copy run without the

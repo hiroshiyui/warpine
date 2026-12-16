@@ -65,3 +65,9 @@ So one thread's long read stalls every other thread of the process that opens, c
 - **Through them:** `DosCopy`, a file dropped from the host (`pm_drag.rs`), CMD's `COPY` and `XCOPY`, `< file`, CMD scripts, REXX sources and external routines, help libraries, message files, `WrpQueryPackageInfo`'s package, and DLLs read through the drives (`lx_loader::ModuleFile::Drive`).
 - **Step 3** needed no work of its own (step 1's addendum): the 16-bit calls reach the same functions.
 - **Tests:** `whole_reads_and_copies_run_outside_the_drive_managers_lock` (a backend whose copy and read wait: the drive manager is free meanwhile; the read's bound still holds). No sample of its own: the step-1 sample covers a thread's I/O beside another's; a copy that waits on a host FIFO is not portable to the backends' own copy.
+
+## Addendum (2026-12-16): extended attributes, round eight R1
+
+- **The gap:** EA writes (`ea_put` in `rexx_vfs.rs`, `pm_pointer::set_file_icon`, `apply_eas` for `DosSetPathInfo` / `DosSetFileInfo` level 2) still ran under the drive manager's lock, so a slow host file system (an xattr on a network mount, a sidecar rewrite) held every other drive call meanwhile (code review of round seven's second push).
+- **Decision:** a third plan beside `copy_plan` and `read_plan`. `DriveManager::ea_plan(drive, rel)` makes the checks under the lock: nothing inside a `.WAP` is written (`ERROR_WRITE_PROTECT`, as `copy_plan`), and the guest may change the file (`check_guest_change_at`). It returns an `EaPlan` holding the backend's `Arc`; `EaPlan::set_ea` (and `query_path_info`, for the callers that check the file first) run after the lock. The backend keeps its own locks short (this ADR's rule).
+- **Tests:** `ea_writes_run_outside_the_drive_managers_lock` (a backend whose EA write waits: another drive call runs meanwhile).

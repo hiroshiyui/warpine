@@ -105,11 +105,13 @@ pub(crate) fn set_file_icon(shared: &super::SharedState, name: &str, icon: Optio
     // No name is no file: it would resolve to the current directory
     // (code review 2026-12-16).
     if name.trim().is_empty() { return Err(ERROR_INVALID_NAME); }
-    let dm = shared.drive_mgr.lock_or_recover();
-    let (drive, rel) = dm.resolve_path(name).map_err(|e| e.0)?;
-    let backend = dm.backend(drive).map_err(|e| e.0)?;
-    backend.query_path_info(&rel, 1).map_err(|e| e.0)?;
-    dm.check_guest_change_at(drive, &rel).map_err(|e| e.0)?;
+    // Checked under the drive lock, written after it (round eight R1).
+    let plan = {
+        let dm = shared.drive_mgr.lock_or_recover();
+        let (drive, rel) = dm.resolve_path(name).map_err(|e| e.0)?;
+        dm.ea_plan(drive, &rel).map_err(|e| e.0)?
+    };
+    plan.query_path_info(1).map_err(|e| e.0)?;
     let value = match icon {
         Some(data) => {
             let mut v = Vec::with_capacity(data.len() + 4);
@@ -121,7 +123,7 @@ pub(crate) fn set_file_icon(shared: &super::SharedState, name: &str, icon: Optio
         // An empty value removes the EA.
         None => Vec::new(),
     };
-    backend.set_ea(&rel, &super::vfs::EaEntry { name: ".ICON".to_string(), value, flags: 0 }).map_err(|e| e.0)
+    plan.set_ea(&super::vfs::EaEntry { name: ".ICON".to_string(), value, flags: 0 }).map_err(|e| e.0)
 }
 /// The largest program `WinLoadFileIcon` reads for its icon (Warpine's
 /// own bound).

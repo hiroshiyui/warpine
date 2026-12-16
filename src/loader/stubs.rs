@@ -822,15 +822,15 @@ impl super::Loader {
     pub(crate) fn apply_eas(&self, target: Option<(u8, String)>, eas: Vec<super::ea_list::Fea2>, p_info: u32) -> u32 {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         if let Some((drive, rel)) = target {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            let backend = match dm.check_guest_change_at(drive, &rel).and_then(|()| dm.backend(drive)) {
-                Ok(b) => b,
+            // Checked under the drive lock, written after it (round eight R1).
+            let plan = match self.shared.drive_mgr.lock_or_recover().ea_plan(drive, &rel) {
+                Ok(p) => p,
                 Err(e) => return e.0,
             };
             for ea in eas {
                 let flags = if ea.value.is_empty() { 0 } else { ea.flags };
                 let entry = super::vfs::EaEntry { name: super::codepage::cp_decode(&ea.name, cp), value: ea.value, flags };
-                if let Err(e) = backend.set_ea(&rel, &entry) { return e.0; }
+                if let Err(e) = plan.set_ea(&entry) { return e.0; }
             }
         }
         self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), 0);
