@@ -921,8 +921,11 @@ mod tests {
         l.shared.io_pool.state.lock_or_recover().held = MAX_HELD_BYTES - 16;
         assert_eq!(l.wrp_io_open_queue(OUT + 8, 8, 0), NO_ERROR);
         let q = l.guest_read::<u32>(OUT + 8).unwrap();
+        // The second is past the budget whether or not the first has
+        // completed meanwhile (a pipe the cancelled write left empty takes
+        // it at once, under load).
         put_request(&l, 0, [WRPIO_WRITE, w, BUF, 16, WRPIO_POSITION as u32, 2]);
-        put_request(&l, 1, [WRPIO_WRITE, w, BUF, 16, WRPIO_POSITION as u32, 3]);
+        put_request(&l, 1, [WRPIO_WRITE, w, BUF, 32, WRPIO_POSITION as u32, 3]);
         assert_eq!(l.wrp_io_submit(q, REQS, 2, OUT + 12), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!(l.guest_read::<u32>(OUT + 12), Some(1), "the first one taken");
     }
