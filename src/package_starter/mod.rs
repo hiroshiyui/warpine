@@ -39,6 +39,13 @@ pub const LOCK_NAME: &str = "package-starter.lock";
 /// program take the hold, short enough that a session's (and a test's)
 /// helper is gone soon after its programs.
 pub const IDLE: Duration = Duration::from_secs(5);
+/// How long a request may take to come whole.
+const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// Connections served at once (holds and running packages); more are
+/// closed at once.
+const MAX_CONNECTIONS: usize = 64;
+/// The pause after a failed accept.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// How long a relay waits for the helper's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
@@ -138,11 +145,13 @@ impl Life {
     fn lock(&self) -> std::sync::MutexGuard<'_, LifeState> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    /// A connection taken; false once it is ending.
+    /// A connection taken; false once it is ending, or with
+    /// [`MAX_CONNECTIONS`] taken.
     fn enter(&self) -> bool {
         let mut s = self.lock();
-        if !s.ending { s.busy += 1; }
-        !s.ending
+        let taken = !s.ending && s.busy < MAX_CONNECTIONS;
+        if taken { s.busy += 1; }
+        taken
     }
     fn leave(&self) {
         let mut s = self.lock();
@@ -169,6 +178,15 @@ pub fn run_helper(dir: &Path) -> i32 {
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW).open(dir.join(LOCK_NAME)) else { return 1 };
     // SAFETY: flock on a descriptor this function owns.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 { return 0; }
+    // Requests hold descriptors until they start: as many as the host allows.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit / setrlimit on a struct owned here.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
     let listener = match Listener::bind_named(dir, SOCKET_NAME) {
         Ok(l) => l,
         Err(e) => { log::warn!("[package starter] cannot listen: {e}"); return 1; }
@@ -186,19 +204,25 @@ pub fn run_helper(dir: &Path) -> i32 {
     }
     let own = crate::desktop::transport::own_uid();
     loop {
-        let Ok(conn) = listener.accept() else { continue };
+        let conn = match listener.accept() {
+            Ok(c) => c,
+            // Out of descriptors, say: not a busy loop.
+            Err(_) => { std::thread::sleep(ACCEPT_BACKOFF); continue; }
+        };
         if conn.peer_uid().ok() != Some(own) { continue; }
         if !life.enter() { continue; }
         let spawned = std::thread::Builder::new().name("starter-request".into()).spawn({
-            let life = Arc::clone(&life);
-            move || { serve(&conn, &life); life.leave(); }
+            let (life, dir) = (Arc::clone(&life), dir.to_path_buf());
+            move || { serve(&conn, &life, &dir); life.leave(); }
         });
         if spawned.is_err() { life.leave(); }
     }
 }
 
 /// One connection: a hold, or a request carried out.
-fn serve(conn: &Conn, life: &Life) {
+fn serve(conn: &Conn, life: &Life, dir: &Path) {
+    // A request comes whole within this; a hold then waits without it.
+    let _ = conn.set_recv_timeout(Some(REQUEST_WAIT));
     let allowed = passed_on_vars();
     let mut reader = Reader::new(&allowed);
     let mut fds: Vec<(u32, OwnedFd)> = Vec::new();
@@ -211,7 +235,7 @@ fn serve(conn: &Conn, life: &Life) {
         if packet.first() == Some(&request::HOLD) && fds.is_empty() && package.is_none() {
             // Held until the holder ends: it says so (`RELEASE`), or its
             // connection closes.
-            if conn.send(&request::packet(request::HOLD, b""), None).is_err() { return; }
+            if conn.send(&request::packet(request::HOLD, b""), None).is_err() || conn.set_recv_timeout(None).is_err() { return; }
             while let Ok(Some((p, _))) = conn.recv() {
                 if p.first() != Some(&request::RELEASE) { continue; }
                 // The last hold, nothing running: end with it.
@@ -230,8 +254,8 @@ fn serve(conn: &Conn, life: &Life) {
             Err(why) => { refuse(conn, why); return; }
         }
     };
-    match start(&request, fds, package) {
-        Ok((child, handle)) => run(conn, child, handle),
+    match start(dir, &request, fds, package) {
+        Ok((child, handle, report)) => run(conn, child, handle, report),
         Err(why) => refuse(conn, &why),
     }
 }
@@ -242,18 +266,26 @@ fn refuse(conn: &Conn, why: &str) {
 }
 
 /// Start the request's package: checked to be the file the relay opened.
-fn start(req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<OwnedFd>)
-         -> Result<(std::process::Child, crate::loader::host_signal::ProcessHandle), String> {
+fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<OwnedFd>)
+         -> Result<(std::process::Child, crate::loader::host_signal::ProcessHandle, std::fs::File), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     let path = Path::new(std::ffi::OsStr::from_bytes(&req.args[0]));
-    let opened = package.ok_or("no package descriptor")?;
-    let theirs = std::fs::File::from(opened).metadata().map_err(|e| e.to_string())?;
+    // The relay proves it could read the package: a descriptor opened for
+    // reading (Landlock checks that; it does not check `O_PATH`).
+    let opened = std::fs::File::from(package.ok_or("no package descriptor")?);
+    // SAFETY: F_GETFL on a descriptor owned here.
+    let mode = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFL) };
+    if mode < 0 || mode & libc::O_PATH != 0 || mode & libc::O_ACCMODE == libc::O_WRONLY {
+        return Err(format!("{}: the relay did not open it for reading", path.display()));
+    }
+    let theirs = opened.metadata().map_err(|e| e.to_string())?;
     let ours = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !ours.is_file() || (ours.dev(), ours.ino()) != (theirs.dev(), theirs.ino()) {
         return Err(format!("{}: not the file the starter opened", path.display()));
     }
+    let session_vars = session_vars(dir, &req.vars)?;
     // The descriptors, first moved above every number they go to, so that
     // placing one never closes another still to be placed.
     let above = fds.iter().map(|(t, _)| *t).max().map_or(0, |m| m + 1);
@@ -271,6 +303,12 @@ fn start(req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<Owned
     for var in passed_on_vars() { cmd.env_remove(var); }
     cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV).env_remove(STARTER_ENV);
     for (name, value) in &req.vars { cmd.env(name, std::ffi::OsStr::from_bytes(value)); }
+    // What the helper itself checked, never the relay's word: the file the
+    // package must be when it is opened again (a file swapped in since is
+    // refused), and the session's directories.
+    cmd.env(crate::loader::inherit::PACKAGE_IDENTITY_ENV,
+            crate::loader::inherit::package_identity_value((theirs.dev(), theirs.ino())));
+    for (name, value) in session_vars { cmd.env(name, value); }
     cmd.args(req.args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
     let raws: Vec<(libc::c_int, libc::c_int)> = placed.iter().map(|(t, fd)| (*t, fd.as_raw_fd())).collect();
     let group = req.process_group;
@@ -279,6 +317,10 @@ fn start(req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<Owned
     // until the child started.
     unsafe {
         cmd.pre_exec(move || {
+            // Ends with the helper (it forks from the thread that waits for
+            // it), and inherits nothing but what is placed below.
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 { return Err(std::io::Error::last_os_error()); }
+            libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
             for &(target, raw) in &raws {
                 if libc::dup2(raw, target) < 0 { return Err(std::io::Error::last_os_error()); }
             }
@@ -288,17 +330,52 @@ fn start(req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<Owned
             Ok(())
         });
     }
+    // Its whole exit code, as a Warpine parent gets it (ADR-0090): the
+    // relay's parent gets it through the relay. After the hook above, which
+    // leaves only what it placed open.
+    let report = crate::loader::exit_report::ExitPipe::new_at_least(above as i32 + 1).map_err(|e| e.to_string())?;
+    report.pass_to(&mut cmd);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     drop(placed);
+    let crate::loader::exit_report::ExitPipe { read: report, .. } = report;
     let handle = crate::loader::host_signal::ProcessHandle::open(child.id()).ok_or("no pidfd for the package")?;
     log::info!("[package starter] started {} as {} (descriptors {:?}, {} variables)", path.display(), child.id(),
                req.fds, req.vars.len());
-    Ok((child, handle))
+    Ok((child, handle, report))
+}
+
+/// The session's directories for the started package: the pipe session the
+/// helper serves (its services directory's), and a thread directory of
+/// this user beside it, named as Warpine names them. A relay asking for
+/// others is refused: the package's grants and binds take them (review of
+/// round eight K1: `$HOME` passed as a session directory).
+fn session_vars(dir: &Path, vars: &[(String, Vec<u8>)]) -> Result<Vec<(&'static str, std::ffi::OsString)>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use crate::loader::{npipe, session_threads};
+    let pipes = npipe::session_of_services_dir(dir).ok_or("the helper serves no session")?;
+    let given = |name: &str| vars.iter().find(|(n, _)| n == name).map(|(_, v)| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(v)));
+    if given(npipe::PIPE_DIR_ENV).is_some_and(|p| p != pipes) {
+        return Err("a pipe session not the helper's".into());
+    }
+    let mut out = vec![(npipe::PIPE_DIR_ENV, pipes.clone().into_os_string())];
+    if let Some(threads) = given(session_threads::THREAD_DIR_ENV) {
+        let uid = crate::desktop::transport::own_uid();
+        let login = format!("{}{uid}", session_threads::SESSION_PREFIX);
+        let named = threads.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n == login || n.strip_prefix(&login).and_then(|r| r.strip_prefix('-')).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        });
+        let beside = threads.parent().is_some_and(|p| Some(p) == pipes.parent());
+        let own = std::fs::symlink_metadata(&threads).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0);
+        if !(named && beside && own) { return Err("a thread directory not of this session".into()); }
+        out.push((session_threads::THREAD_DIR_ENV, threads.into_os_string()));
+    }
+    Ok(out)
 }
 
 /// The started package: signals passed on, killed when the relay goes,
 /// its end told.
-fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_signal::ProcessHandle) {
+fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_signal::ProcessHandle, report: std::fs::File) {
     if conn.send(&request::packet(request::STARTED, &child.id().to_le_bytes()), None).is_err() {
         handle.send(libc::SIGKILL);
     }
@@ -326,9 +403,13 @@ fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_
     let status = child.wait();
     ended.store(true, Ordering::SeqCst);
     use std::os::unix::process::ExitStatusExt;
-    let raw = status.map(|s| s.into_raw()).unwrap_or(libc::SIGKILL);
+    let raw = status.as_ref().map(|s| s.into_raw()).unwrap_or(libc::SIGKILL);
     log::info!("[package starter] {} ended: wait status {raw:#x}", child.id());
-    let _ = conn.send(&request::packet(request::EXITED, &raw.to_le_bytes()), None);
+    let mut body = raw.to_le_bytes().to_vec();
+    if let Some(code) = status.ok().and_then(|s| crate::loader::exit_report::full_code(Some(report), s)) {
+        body.extend_from_slice(&code.to_le_bytes());
+    }
+    let _ = conn.send(&request::packet(request::EXITED, &body), None);
     conn.shutdown();
     if let Ok(t) = listener { let _ = t.join(); }
 }
@@ -373,7 +454,7 @@ pub fn hand_over(file: &str, args: &[&str]) {
     }
     let _ = conn.set_recv_timeout(None);
     // The end, waited for on a thread; signals passed on here.
-    let status = Arc::new(Mutex::new(None::<i32>));
+    let status = Arc::new(Mutex::new(None::<(i32, Option<u32>)>));
     let done = Arc::new(AtomicBool::new(false));
     {
         let (status, done) = (Arc::clone(&status), Arc::clone(&done));
@@ -382,7 +463,7 @@ pub fn hand_over(file: &str, args: &[&str]) {
             if let Ok(reader) = reader {
                 while let Ok(Some((p, _))) = reader.recv() {
                     if let Some((request::EXITED, raw)) = request::answer(&p) {
-                        *status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(raw as i32);
+                        *status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((raw as i32, request::exit_code(&p)));
                         break;
                     }
                 }
@@ -405,7 +486,9 @@ pub fn hand_over(file: &str, args: &[&str]) {
             let _ = conn.send(&request::packet(request::SIGNAL, &body), None);
         }
     }
-    let raw = status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or(libc::SIGKILL);
+    let (raw, code) = status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or((libc::SIGKILL, None));
+    // The whole code for this process's Warpine parent, then the same end.
+    if let Some(code) = code { crate::loader::exit_report::report(code); }
     end_as(raw, &mask);
 }
 
@@ -462,9 +545,50 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
         conn.send(&packet(request::FD, &(fd as u32).to_le_bytes()), Some(borrowed))?;
         sent += 1;
     }
-    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(file)?;
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open(file)?;
     conn.send(&packet(request::PACKAGE, b""), Some(opened.as_fd()))?;
     // SAFETY: getpgrp takes nothing and cannot fail.
     let group = unsafe { libc::getpgrp() };
     conn.send(&packet(request::GO, &group.to_le_bytes()), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Review of round eight K1: a relay may name only the helper's own
+    /// pipe session and a thread directory of this user beside it, else
+    /// the package's grants would take what it named (`$HOME`, say).
+    #[test]
+    fn a_relay_names_only_its_session_directories() {
+        use crate::loader::{npipe, session_threads};
+        let runtime = tempfile::tempdir().unwrap();
+        let uid = crate::desktop::transport::own_uid();
+        let pipes = runtime.path().join(format!("warpine-pipes-{uid}"));
+        let services = npipe::services_dir(&pipes);
+        let threads = runtime.path().join(format!("{}{uid}", session_threads::SESSION_PREFIX));
+        let private = runtime.path().join(format!("{}{uid}-42", session_threads::SESSION_PREFIX));
+        let home = runtime.path().join("home");
+        for d in [&threads, &private, &home] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let var = |name: &str, p: &Path| (name.to_string(), p.as_os_str().as_encoded_bytes().to_vec());
+        // Nothing named: the helper's pipe session.
+        let got = session_vars(&services, &[]).unwrap();
+        assert_eq!(got, vec![(npipe::PIPE_DIR_ENV, pipes.clone().into_os_string())]);
+        assert!(session_vars(&services, &[var(npipe::PIPE_DIR_ENV, &pipes), var(session_threads::THREAD_DIR_ENV, &threads)]).is_ok());
+        assert!(session_vars(&services, &[var(session_threads::THREAD_DIR_ENV, &private)]).is_ok(), "a private session's");
+        assert!(session_vars(&services, &[var(npipe::PIPE_DIR_ENV, &home)]).is_err(), "another pipe session");
+        assert!(session_vars(&services, &[var(session_threads::THREAD_DIR_ENV, &home)]).is_err(), "not a thread directory's name");
+        let open = runtime.path().join(format!("{}{uid}-7", session_threads::SESSION_PREFIX));
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(session_vars(&services, &[var(session_threads::THREAD_DIR_ENV, &open)]).is_err(), "open to others");
+        let elsewhere = home.join(format!("{}{uid}", session_threads::SESSION_PREFIX));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(session_vars(&services, &[var(session_threads::THREAD_DIR_ENV, &elsewhere)]).is_err(), "not beside the session");
+    }
 }

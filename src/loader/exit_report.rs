@@ -53,6 +53,17 @@ impl ExitPipe {
         Ok(ExitPipe { read, write })
     }
 
+    /// A new pipe whose write end has a number of `min` or more, so that
+    /// placing other descriptors below it never closes it.
+    pub fn new_at_least(min: i32) -> std::io::Result<ExitPipe> {
+        let pipe = Self::new()?;
+        // SAFETY: F_DUPFD_CLOEXEC on a descriptor this pipe owns.
+        let moved = unsafe { libc::fcntl(pipe.write.as_raw_fd(), libc::F_DUPFD_CLOEXEC, min) };
+        if moved < 0 { return Err(std::io::Error::last_os_error()); }
+        // SAFETY: fcntl made a descriptor owned by no one else.
+        Ok(ExitPipe { read: pipe.read, write: unsafe { OwnedFd::from_raw_fd(moved) } })
+    }
+
     /// Give the write end to the child `cmd` starts.
     pub fn pass_to(&self, cmd: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;

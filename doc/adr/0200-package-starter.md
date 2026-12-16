@@ -54,8 +54,10 @@ starter is often confined, so it inherits that confinement too.
      runs, and nothing changed for 5 seconds. None is started with
      namespaces or the sandbox off.
    - `WARPINE_PACKAGE_STARTER=off` starts none.
-   - Packages' Landlock rules leave the services directory out, so a
-     package cannot reach the helper.
+   - Packages in their namespaces cannot reach the helper: their binds
+     leave the services directory out. A package run without namespaces
+     can (Landlock does not mediate `connect`), which is the same gap as its
+     other sockets (`doc/TODOs.md`).
 2. **The relay.** The confined child that would otherwise run the package
    without namespaces hands itself over instead. This is the process the
    starter spawned as usual: its host `Child`, its exit-report pipe and its
@@ -120,3 +122,34 @@ starter is often confined, so it inherits that confinement too.
   inherited variables. What it starts confines itself as any package does.
 - **Unverified (Warpine's own design):** the protocol, the variable
   allowlist and the lifetime rule.
+
+## Addendum 2026-12-16: hardened after review (round eight K group)
+
+- **The session's directories are the helper's.** A relay's
+  `WARPINE_PIPE_DIR` must be the pipe session whose services directory the
+  helper serves, and its `WARPINE_THREAD_DIR` a thread directory of this
+  user beside it, named as Warpine names them (`warpine-threads-<uid>` or
+  `-<uid>-<pid>`), a real directory closed to others; else the request is
+  refused. These become the package's grants and binds, so a relay naming
+  `$HOME` would have granted it.
+- **The package is proved readable.** The relay sends a descriptor opened
+  for reading (Landlock checks that, not `O_PATH`), and the helper sets
+  `WARPINE_PACKAGE_IDENTITY` itself from it, so a file swapped in before
+  the anchor opens the path is refused.
+- **The whole exit code.** The helper gives the anchor an exit-report pipe
+  of its own (ADR-0090) and sends the code back with the wait status; the
+  relay reports it to its parent before it ends the same way.
+- **Limits.** At most 64 connections at once, a request whole within 10 s,
+  a pause of 100 ms after a failed accept, and the descriptor limit raised
+  to the hard limit.
+- **The helper's end.** The package's anchor gets `PR_SET_PDEATHSIG`
+  (SIGKILL) and inherits nothing but the descriptors placed
+  (`close_range` with `CLOSE_RANGE_CLOEXEC`).
+- **Hosts without namespaces.** Where a host setting keeps them from being
+  made (`namespace::blocking_setting`), the confined child runs the package
+  without them, as before, rather than handing it to a helper that would
+  refuse it.
+
+Left open: a package run without namespaces can reach the helper and ask
+for a start without its restrictions (`WARPINE_GUEST_READ_ONLY` …), which
+the helper cannot tell from a relay outside packages.

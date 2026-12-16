@@ -146,10 +146,19 @@ pub fn answer(packet: &[u8]) -> Option<(u8, i64)> {
     let (&kind, body) = packet.split_first()?;
     match kind {
         STARTED => Some((kind, i64::from(u32::from_le_bytes(body.try_into().ok()?)))),
-        EXITED => Some((kind, i64::from(i32::from_le_bytes(body.try_into().ok()?)))),
+        // The wait status, and the whole code when the package reported one.
+        EXITED if matches!(body.len(), 4 | 8) => Some((kind, i64::from(i32::from_le_bytes(body[..4].try_into().ok()?)))),
         REFUSED => Some((kind, 0)),
         _ => None,
     }
+}
+
+/// `EXITED`'s whole OS/2 exit code, when the package reported one (four
+/// bytes after the wait status).
+pub fn exit_code(packet: &[u8]) -> Option<u32> {
+    let (&kind, body) = packet.split_first()?;
+    if kind != EXITED || body.len() != 8 { return None; }
+    Some(u32::from_le_bytes(body[4..].try_into().ok()?))
 }
 
 /// A forwarded signal, read: its number and value.
@@ -218,6 +227,12 @@ mod tests {
     fn answers_and_signals_read_back() {
         assert_eq!(answer(&packet(STARTED, &42u32.to_le_bytes())), Some((STARTED, 42)));
         assert_eq!(answer(&packet(EXITED, &(-1i32).to_le_bytes())), Some((EXITED, -1)));
+        let mut both = 0x2F00i32.to_le_bytes().to_vec();
+        both.extend_from_slice(&303u32.to_le_bytes());
+        assert_eq!(answer(&packet(EXITED, &both)), Some((EXITED, 0x2F00)));
+        assert_eq!(exit_code(&packet(EXITED, &both)), Some(303), "the whole code");
+        assert_eq!(exit_code(&packet(EXITED, &0i32.to_le_bytes())), None, "none reported");
+        assert_eq!(answer(&packet(EXITED, &[0; 6])), None, "neither length");
         assert_eq!(answer(&packet(REFUSED, b"why")), Some((REFUSED, 0)));
         assert_eq!(answer(&packet(STARTED, b"x")), None);
         let mut body = 15i32.to_le_bytes().to_vec();
