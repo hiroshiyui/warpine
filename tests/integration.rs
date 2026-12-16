@@ -5891,6 +5891,10 @@ fn rexxutil_icons_pipes_messages_and_saves_through_cmd() {
     std::fs::write(drive_c.join("F.TXT"), "data").unwrap();
     std::fs::write(drive_c.join("PIC.ICO"), small_icon_file()).unwrap();
     std::fs::write(drive_c.join("NOTICON.ICO"), "plain text").unwrap();
+    // A multi-size icon past ext4's limit for one extended attribute (about
+    // 4 KB), kept in the drive's sidecar (round eight R2).
+    std::fs::write(drive_c.join("G.TXT"), "data").unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/apps/textedit/textedit.ico"), drive_c.join("BIG.ICO")).unwrap();
     std::fs::write(drive_c.join("CONFIG.SYS"), "SET DPATH=C:\\MSG\r\n").unwrap();
     let source = dir.path().join("rx.txt");
     std::fs::write(&source, "RXT\nRXT0001I: Hello from %1.\n").unwrap();
@@ -5901,6 +5905,9 @@ fn rexxutil_icons_pipes_messages_and_saves_through_cmd() {
         say 'icon:' SysSetIcon('C:\\F.TXT', 'C:\\PIC.ICO') SysSetIcon('C:\\F.TXT', 'C:\\NOTICON.ICO')\r\n\
         call SysGetEA 'C:\\F.TXT', '.ICON', 'v'\r\n\
         say 'ea:' c2x(left(v, 2)) (length(v) > 4)\r\n\
+        say 'big:' SysSetIcon('C:\\G.TXT', 'C:\\BIG.ICO') (stream('C:\\BIG.ICO', 'c', 'query size') + 4)\r\n\
+        call SysGetEA 'C:\\G.TXT', '.ICON', 'w'\r\n\
+        say 'bigea:' length(w)\r\n\
         say 'pipe:' SysWaitNamedPipe('\\PIPE\\NOBODY', 100)\r\n\
         say 'message:' SysGetMessage(1, 'RX.MSG', 'REXX')\r\n\
         say 'default:' left(SysGetMessage(34), 7)\r\n\
@@ -5910,6 +5917,12 @@ fn rexxutil_icons_pipes_messages_and_saves_through_cmd() {
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
+    let big = std::fs::metadata(concat!(env!("CARGO_MANIFEST_DIR"), "/apps/textedit/textedit.ico")).unwrap().len() + 4;
+    let big_set = format!("big: 1 {big}");
+    let big_read = format!("bigea: {big}");
+    for want in [big_set.as_str(), big_read.as_str()] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
     for want in ["icon: 1 0", "ea: F9FF 1", "pipe: 2", "message: Hello from REXX.", "default: SYS0318", "save: 1 0"] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }

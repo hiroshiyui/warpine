@@ -225,7 +225,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] System-wide queues and registrations; `RxFuncAdd` of DLL packages.
   - [ ] rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153).
   - [ ] REXXUTIL's `SysGetKey` under RexxStart; `WinSetFileIcon`'s `ICON_RESOURCE` (an icon resource of a module by its handle) and `WinSetFileIconN`; `WinSaveObject` of an object awake in the calling program's own libwps (round seven K7).
-  - [ ] Extended attributes past the host's limit for one extended attribute (ext4: one block, about 4 KB) on a host directory that keeps them as xattrs give `ERROR_DISK_FULL`: a sidecar for those (an `.ICON` of a multi-size icon is larger; found in round seven K7).
   - [ ] `TRACE ?`; a separate error output.
 
 ## WE (Warpine Executable), a 64-bit platform with an OS/2-style API

@@ -800,16 +800,22 @@ impl HostDirBackend {
         });
     }
 
-    /// The sidecar files of `host` (its EAs and its attributes; only used
-    /// without extended attributes).
+    /// The sidecar files of `host` (its EAs and its attributes).
     fn sidecars(host: &Path) -> [Option<PathBuf>; 2] {
         [sidecar_ea_path(host), super::file_attrs::sidecar_path(host)]
     }
 
+    /// The sidecars `host` may have: both without extended attributes;
+    /// with them only the EA sidecar, which holds EAs past the host's
+    /// limit for one xattr (round eight R2).
+    fn live_sidecars(&self, host: &Path) -> [Option<PathBuf>; 2] {
+        let [ea, attrs] = Self::sidecars(host);
+        if self.xattr_supported.load(Ordering::Relaxed) { [ea, None] } else { [ea, attrs] }
+    }
+
     /// Move `old`'s sidecars to `new` (a rename), when they are files.
     fn move_sidecars(&self, old: &Path, new: &Path) {
-        if self.xattr_supported.load(Ordering::Relaxed) { return; }
-        for (from, to) in Self::sidecars(old).into_iter().zip(Self::sidecars(new)) {
+        for (from, to) in self.live_sidecars(old).into_iter().zip(self.live_sidecars(new)) {
             if let (Some(from), Some(to)) = (from, to)
                 && self.beneath.symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
                 if let Some(dir) = to.parent() && self.beneath.ensure_dir(dir, 0o777).is_err() { continue; }
@@ -820,10 +826,17 @@ impl HostDirBackend {
 
     /// Remove `host`'s sidecars (a delete).
     fn remove_sidecars(&self, host: &Path) {
-        if self.xattr_supported.load(Ordering::Relaxed) { return; }
-        for side in Self::sidecars(host).into_iter().flatten() {
+        for side in self.live_sidecars(host).into_iter().flatten() {
             if self.beneath.symlink_metadata(&side).is_ok() { let _ = self.beneath.unlink(&side, false); }
         }
+    }
+
+    /// Replace EA `name` in `host`'s sidecar with `ea` (`None`: remove it).
+    fn sidecar_put(&self, host: &Path, ea: Option<&EaEntry>, name: &str) -> VfsResult<()> {
+        let mut eas = sidecar_read_eas(&self.beneath, host)?;
+        eas.retain(|e| e.name != name);
+        eas.extend(ea.cloned());
+        sidecar_write_eas(&self.beneath, host, &eas)
     }
 
     /// Convert a std::io::Error to an Os2Error.
@@ -1387,7 +1400,13 @@ impl VfsBackend for HostDirBackend {
     fn get_ea(&self, path: &str, name: &str) -> VfsResult<EaEntry> {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
-            Self::xattr_get_ea(self.node(&host_path)?.as_fd(), name)
+            // An EA past the host's limit for one xattr is in the sidecar
+            // (round eight R2).
+            match Self::xattr_get_ea(self.node(&host_path)?.as_fd(), name) {
+                Err(e) if e == Os2Error::EA_NOT_FOUND => sidecar_read_eas(&self.beneath, &host_path)?
+                    .into_iter().find(|e| e.name == name).ok_or(Os2Error::EA_NOT_FOUND),
+                other => other,
+            }
         } else {
             // Sidecar fallback
             let eas = sidecar_read_eas(&self.beneath, &host_path)?;
@@ -1399,26 +1418,43 @@ impl VfsBackend for HostDirBackend {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
             let node = self.node(&host_path)?;
-            if ea.value.is_empty() && ea.flags == 0 {
+            let removing = ea.value.is_empty() && ea.flags == 0;
+            let result = if removing {
                 Self::xattr_remove_ea(node.as_fd(), &ea.name)
             } else {
-                Self::xattr_set_ea(node.as_fd(), ea)
+                match Self::xattr_set_ea(node.as_fd(), ea) {
+                    // Past the host's limit for one extended attribute
+                    // (ext4: one block, about 4 KB): kept in the sidecar
+                    // instead, the xattr of that name removed (round eight
+                    // R2; unverified: OS/2's own limit is 64 KB a file).
+                    Err(e) if e == Os2Error::DISK_FULL => {
+                        Self::xattr_remove_ea(node.as_fd(), &ea.name)?;
+                        return self.sidecar_put(&host_path, Some(ea), &ea.name);
+                    }
+                    other => other,
+                }
+            };
+            // A value kept in the sidecar before goes with this one.
+            if result.is_ok() && sidecar_read_eas(&self.beneath, &host_path)?.iter().any(|e| e.name == ea.name) {
+                self.sidecar_put(&host_path, None, &ea.name)?;
             }
+            result
         } else {
             // Sidecar fallback
-            let mut eas = sidecar_read_eas(&self.beneath, &host_path)?;
-            eas.retain(|e| e.name != ea.name);
-            if !ea.value.is_empty() || ea.flags != 0 {
-                eas.push(ea.clone());
-            }
-            sidecar_write_eas(&self.beneath, &host_path, &eas)
+            let keep = !ea.value.is_empty() || ea.flags != 0;
+            self.sidecar_put(&host_path, keep.then_some(ea), &ea.name)
         }
     }
 
     fn enum_ea(&self, path: &str) -> VfsResult<Vec<EaEntry>> {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
-            Self::xattr_list_eas(self.node(&host_path)?.as_fd())
+            // The xattrs, then those past the host's limit (round eight R2).
+            let mut eas = Self::xattr_list_eas(self.node(&host_path)?.as_fd())?;
+            for side in sidecar_read_eas(&self.beneath, &host_path)? {
+                if !eas.iter().any(|e| e.name == side.name) { eas.push(side); }
+            }
+            Ok(eas)
         } else {
             sidecar_read_eas(&self.beneath, &host_path)
         }
@@ -2493,6 +2529,40 @@ mod tests {
     }
 
     // ── Sidecar EA fallback ──
+
+    /// Round eight R2: an EA past the host's limit for one extended
+    /// attribute (ext4: about 4 KB) is kept in the sidecar, read back,
+    /// listed, replaced by a small one, and moved and removed with its file.
+    #[test]
+    fn eas_past_the_xattr_limit_go_to_the_sidecar() {
+        let (tmp, b) = create_temp_backend();
+        if !b.xattr_supported.load(Ordering::Relaxed) { return; }   // sidecars only: covered below
+        b.create_dir("d").unwrap();
+        let flags = OpenFlags::from_raw(0x10); // create if new
+        let (h, _) = b.open("d/big.ico", OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute(0)).unwrap();
+        b.close(h).unwrap();
+        let big: Vec<u8> = (0..30_000u32).map(|i| i as u8).collect();
+        b.set_ea("d/big.ico", &EaEntry { name: ".ICON".into(), value: big.clone(), flags: 0 }).unwrap();
+        b.set_ea("d/big.ico", &EaEntry { name: ".TYPE".into(), value: b"Icon".to_vec(), flags: 0 }).unwrap();
+        assert_eq!(b.get_ea("d/big.ico", ".ICON").unwrap().value, big, "the large EA reads back");
+        let mut names: Vec<_> = b.enum_ea("d/big.ico").unwrap().into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, [".ICON", ".TYPE"], "both are listed once");
+        let side = tmp.path().join("d/.os2ea/big.ico.ea");
+        let in_sidecar = side.exists();
+        b.rename("d/big.ico", "d/moved.ico").unwrap();
+        assert_eq!(b.get_ea("d/moved.ico", ".ICON").unwrap().value, big, "it goes with a rename");
+        assert_eq!(tmp.path().join("d/.os2ea/moved.ico.ea").exists(), in_sidecar);
+        // A small value replaces it as an xattr, and the sidecar's copy goes.
+        b.set_ea("d/moved.ico", &EaEntry { name: ".ICON".into(), value: vec![7], flags: 0 }).unwrap();
+        assert_eq!(b.get_ea("d/moved.ico", ".ICON").unwrap().value, [7]);
+        assert!(!tmp.path().join("d/.os2ea/moved.ico.ea").exists(), "no sidecar left");
+        b.set_ea("d/moved.ico", &EaEntry { name: ".ICON".into(), value: big.clone(), flags: 0 }).unwrap();
+        b.delete("d/moved.ico").unwrap();
+        assert!(!tmp.path().join("d/.os2ea/moved.ico.ea").exists(), "a delete leaves no sidecar");
+        let names: Vec<_> = b.find_first("d/*", FileAttribute(0x37)).map(|(_, e)| e.name).into_iter().collect();
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case(".os2ea")), "the sidecar folder is never listed");
+    }
 
     #[test]
     fn test_ea_sidecar_set_get() {

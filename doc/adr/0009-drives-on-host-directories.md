@@ -72,3 +72,9 @@ The bus launcher's scan of `C:\WARPINE\APPS` (`package_files`, `provider_in`) li
 - **Not done, and why:** passing the opened descriptor itself (`/proc/self/fd/N`) would need the package's namespace binds and Landlock rules to follow a descriptor rather than a path; the identity check gives the same guarantee for what the child runs. The Landlock and namespace grants are made for the path, and a swapped file at it may be granted, but the child ends before guest code runs.
 - **Tests:** `process.rs`'s package test (the identity found and passed, read back); `wap_packages_built_by_gcc_and_clang_verify` runs a package with a wrong identity and sees it refused.
 
+
+## Addendum (2026-12-16): EAs past the host's xattr limit, round eight R2
+
+- **The gap:** a drive that keeps EAs as host extended attributes refused an EA past the host's limit for one (ext4 keeps one block, about 4 KB; XFS and btrfs more) with `ERROR_DISK_FULL`, so a multi-size icon could not be a file's `.ICON` (round seven K7).
+- **Decision:** such an EA goes to the file's EA sidecar (`.os2ea/<name>.ea`, the format the drives without xattrs use, its 64 KB cap kept), and an xattr of that name is removed. `get_ea` looks in the sidecar when the xattr is not there, `enum_ea` lists both (a name once), a later value that fits goes back to the xattr and leaves the sidecar, and renames and deletes carry or remove the EA sidecar with xattrs on too (the attribute sidecar stays a drive-without-xattrs thing). Unverified (`doc/unverified.md`).
+- **Tests:** `eas_past_the_xattr_limit_go_to_the_sidecar`; `rexxutil_icons_pipes_messages_and_saves_through_cmd` sets the Text Editor's 17.7 KB icon.
