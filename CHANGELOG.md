@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
 The fixes of a full review of 0.2.0, which was tagged but not published as a release.
 
 ### Security
