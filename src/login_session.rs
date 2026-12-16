@@ -43,9 +43,17 @@ fn display_pels() -> Option<((u32, u32), f32)> {
 }
 
 /// The variables the session's program gets: the desktop's size and scale
-/// where the environment (`env`) does not give them, and full screen.
+/// where the environment (`env`) does not give them, full screen, and a
+/// Warpine session of its own (`WARPINE_SESSION=private`: its pipes,
+/// services, desktop server and shared tables) unless the environment
+/// names one, so it never joins a desktop server the user runs on another
+/// seat or VT, whose windows would open there (code review of group D).
 pub fn session_env(display: Option<((u32, u32), f32)>, env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    use crate::loader::npipe::{PIPE_DIR_ENV, SESSION_ENV, SESSION_PRIVATE};
     let mut out = vec![(FULLSCREEN_ENV.to_string(), "1".to_string())];
+    if env(SESSION_ENV).is_none() && env(PIPE_DIR_ENV).is_none() {
+        out.push((SESSION_ENV.to_string(), SESSION_PRIVATE.to_string()));
+    }
     if let Some(((w, h), dp)) = display {
         let (w, h) = (w.clamp(crate::settings::file::MIN_DESKTOP_SIDE, crate::settings::file::MAX_DESKTOP_SIDE),
                       h.clamp(crate::settings::file::MIN_DESKTOP_SIDE, crate::settings::file::MAX_DESKTOP_SIDE));
@@ -63,9 +71,12 @@ fn shell_command(drive_c: &Path) -> Option<Vec<String>> {
     shell.is_file().then(|| vec![shell.display().to_string(), "/DESKTOP".into()])
 }
 
-/// Run the session: `program` (else the installed Shell's desktop) in a
-/// Warpine process of its own, with [`session_env`]; its exit code.
+/// Run the session: `program` (else the installed Shell's desktop) in this
+/// process's place, with [`session_env`], so the display manager's signals
+/// reach it and its exit code is the session's (code review of group D: a
+/// waiting parent passed no signal on); 1 when it cannot be started.
 pub fn run(program: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
     let command = if program.is_empty() {
         match shell_command(&crate::loader::vfs::DriveManager::default_drive_c_path()) {
             Some(c) => c,
@@ -78,13 +89,9 @@ pub fn run(program: &[String]) -> i32 {
     } else { program.to_vec() };
     let vars = session_env(display_pels(), &|n| std::env::var(n).ok());
     let Ok(exe) = std::env::current_exe() else { return 1 };
-    match std::process::Command::new(exe).args(&command).envs(vars).status() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("warpine {LOGIN_SESSION_SWITCH}: {}: {e}", PathBuf::from(&command[0]).display());
-            1
-        }
-    }
+    let e = std::process::Command::new(exe).args(&command).envs(vars).exec();
+    eprintln!("warpine {LOGIN_SESSION_SWITCH}: {}: {e}", PathBuf::from(&command[0]).display());
+    1
 }
 
 #[cfg(test)]
@@ -95,11 +102,14 @@ mod tests {
     fn the_display_s_size_and_scale_unless_given() {
         let none = |_: &str| None;
         let got = session_env(Some(((1920, 1080), 1.5)), &none);
-        assert_eq!(got, [(FULLSCREEN_ENV.into(), "1".into()), ("WARPINE_DESKTOP_W".into(), "1920".into()),
+        assert_eq!(got, [(FULLSCREEN_ENV.into(), "1".into()), ("WARPINE_SESSION".into(), "private".into()),
+                         ("WARPINE_DESKTOP_W".into(), "1920".into()),
                          ("WARPINE_DESKTOP_H".into(), "1080".into()), ("WARPINE_SCALE".into(), "1.5".into())]);
         let given = |n: &str| (n == "WARPINE_DESKTOP_W").then(|| "800".to_string());
         assert!(!session_env(Some(((1920, 1080), 1.0)), &given).iter().any(|(n, _)| n == "WARPINE_DESKTOP_W"));
-        assert_eq!(session_env(None, &none), [(FULLSCREEN_ENV.into(), "1".into())], "no display: full screen alone");
+        assert_eq!(session_env(None, &none).len(), 2, "no display: full screen and a session alone");
+        let joined = |n: &str| (n == "WARPINE_PIPE_DIR").then(|| "/run/x".to_string());
+        assert!(!session_env(None, &joined).iter().any(|(n, _)| n == "WARPINE_SESSION"), "a session named is kept");
     }
 
     #[test]
