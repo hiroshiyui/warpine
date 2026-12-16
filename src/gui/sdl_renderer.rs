@@ -225,6 +225,18 @@ enum ButtonGlyph { Close, Maximize, Restore, Minimize, Hide, SysMenu }
 /// The frame flags a frame in `state` is drawn and hit-tested with: a
 /// minimized frame is an icon on the desktop, all title, without a
 /// border, whatever its own flags.
+/// The input method's area (round eight D4): an active VIO window's cursor
+/// cell (`vio`: `Some` while one is active, its cell `None` while the
+/// cursor is out of view, which leaves the area as it was), else `pm`'s
+/// text caret; desktop pels from the top, and the caret's offset in it.
+fn ime_area(vio: Option<Option<(i32, i32, i32, i32)>>, pm: impl FnOnce() -> Option<((i32, i32, i32, i32), i32)>)
+            -> Option<((i32, i32, i32, i32), i32)> {
+    match vio {
+        Some(cell) => cell.map(|c| (c, 0)),
+        None => pm(),
+    }
+}
+
 fn display_flags(frame_flags: u32, state: u32) -> u32 {
     if state & WS_MINIMIZED != 0 { FCF_TITLEBAR } else { frame_flags }
 }
@@ -1555,6 +1567,15 @@ impl SdlRenderer {
     }
 
     /// Whether the active window is the VIO window, which takes the keys.
+    /// Where the host's input method places its candidate window (round
+    /// eight D4): the active VIO window's cursor cell, else the focused text
+    /// control's caret; desktop pels from the top, and the caret's offset.
+    fn ime_target(&self, shared: &SharedState) -> Option<((i32, i32, i32, i32), i32)> {
+        let dh = self.desktop_size().1 as i32;
+        let vio = self.vio_active(shared).then(|| self.vio.as_ref().and_then(|v| v.cursor_area(shared, dh)));
+        ime_area(vio, || shared.window_mgr.lock_or_recover().text_input_area(dh))
+    }
+
     fn vio_active(&self, shared: &SharedState) -> bool {
         self.vio.as_ref().is_some_and(|v| shared.window_mgr.lock_or_recover().focused_hwnd == v.frame())
     }
@@ -3626,7 +3647,7 @@ impl PmRenderer for SdlRenderer {
                 Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::TextKind(kind), None); }
             }
         }
-        let area = shared.window_mgr.lock_or_recover().text_input_area(self.desktop_size().1 as i32);
+        let area = self.ime_target(shared);
         if area.is_some() && area != self.ime_area {
             self.ime_area = area;
             if let Some(((x, y, w, h), cursor)) = area {
@@ -4610,6 +4631,18 @@ fn sdl_keycode_to_char(kc: Keycode) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The input method goes to the active VIO window's cursor cell, not to
+    /// a PM control's caret left behind; out of view, nowhere new.
+    #[test]
+    fn the_input_method_follows_the_vio_cursor() {
+        let pm = || Some(((10, 20, 100, 16), 7));
+        assert_eq!(ime_area(Some(Some((40, 50, 8, 16))), pm), Some(((40, 50, 8, 16), 0)));
+        assert_eq!(ime_area(Some(None), pm), None);
+        assert_eq!(ime_area(None, pm), pm());
+    }
+
     use crate::loader::constants::MENU_DROPDOWN_W;
     use super::{sdl_keycode_to_char, sdl_keycode_to_vk, sdl_scancode_to_os2, build_wm_char,
         kc_modifiers, mouse_mp2};

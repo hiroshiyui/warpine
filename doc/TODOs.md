@@ -158,7 +158,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
 - [ ] **Per-control switching**: the input method on in text controls, off in password fields, other controls and programs reading raw keys (start and stop on focus changes).
-- [ ] **Candidate placement everywhere**: VIO windows, the out-of-process desktop server, scrolled controls, HiDPI, several monitors.
+- [ ] **Candidate placement on several monitors** (VIO windows, the desktop server, scrolled controls and HiDPI place it since round eight D4); the area is seen by no GUI script yet, so only unit tests check where it goes.
 - [ ] 🚧 **An input method API for programs**: query and switch the input mode, as OS/2's DBCS editions offered; public documentation first, otherwise Warpine's own calls in `WARPINE.DLL` (an ADR).
 - [ ] **Input methods as OS/2 programs** (optional, after the above): a framework for guest-side input method engines.
 

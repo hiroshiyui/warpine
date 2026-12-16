@@ -102,6 +102,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The input method's candidate window over a VIO window** (round eight D4): it went to the caret of the PM text control that last had the focus; it now follows the active VIO window's cursor cell, as its composition already did. Through the desktop server too.
 - **Workplace Shell fixes from the code review of group S and D1:**
   - The oldest archive's folder is emptied whole, so a file left in it no longer stops every later archive. A missing archive no longer hides the older ones in the Recovery Choices list.
   - Restoring an archive tries its delete and move again, as a program saving the profile in between makes it anew.
