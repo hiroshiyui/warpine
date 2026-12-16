@@ -947,8 +947,12 @@ mod tests {
         assert_eq!(l.guest_read_bytes(0x9200, 3), Some(vec![10, 1, 2]));
         assert_eq!(l.tcpip32_inet_net_ntop(AF_INET, 0x9200, 23, 0x9300, 32), 0x9300);
         assert_eq!(l.read_guest_string(0x9300), "10.1.2/23");
+        // AF_INET6 is BIND's later form (round eight C6): an IPv4 network
+        // is no IPv6 one; another family is refused.
         assert_eq!(l.tcpip32_inet_net_pton(AF_INET6, 0x9100, 0x9200, 16), SOCK_ERROR);
-        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32, "BIND 4.9 knew IPv4 only");
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + 2, "not an IPv6 network: ENOENT");
+        assert_eq!(l.tcpip32_inet_net_pton(AF_INET6 + 1, 0x9100, 0x9200, 16), SOCK_ERROR);
+        assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32, "another family");
         l.guest_write_bytes(0x9100, b"10.x\0").unwrap();
         assert_eq!(l.tcpip32_inet_net_pton(AF_INET, 0x9100, 0x9200, 4), SOCK_ERROR);
         assert_eq!(l.so_sock_errno(), SOCBASEERR + 2, "ENOENT");

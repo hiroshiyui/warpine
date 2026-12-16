@@ -645,7 +645,8 @@ impl super::Loader {
     /// entry the message's start, then earlier names, NULL-ended before
     /// `lastdnptr`), the longest suffix of the name that is one of those
     /// names becomes a pointer to it, and the labels written are added to
-    /// the list as room allows (none with `lastdnptr` NULL), as IBM's
+    /// the list as room allows (searched but not added to with `lastdnptr`
+    /// NULL), as IBM's
     /// TCP/IP reference describes it (round eight C4).
     pub fn net_dn_comp(&self, exp: u32, comp: u32, length: u32, dnptrs: u32, lastdnptr: u32) -> u32 {
         const FAIL: u32 = u32::MAX;
@@ -655,9 +656,13 @@ impl super::Loader {
         let start = if dnptrs == 0 { None } else { self.guest_read::<u32>(dnptrs).filter(|&m| m != 0 && m <= comp) };
         let (msg, entries, null_slot) = match start {
             Some(m) => {
+                // With `lastdnptr` NULL the list is still searched, up to
+                // its NULL, and only not added to, as BIND's dn_comp does
+                // (code review of round eight group C).
                 let (entries, null_slot) = match dnptrs.checked_add(4) {
                     Some(first) if lastdnptr != 0 => self.dnptrs_entries(first, lastdnptr),
-                    _ => (Vec::new(), None),
+                    Some(first) => (self.dnptrs_entries(first, u32::MAX).0, None),
+                    None => (Vec::new(), None),
                 };
                 (self.dns_message(m, comp).map(|b| (m, b)), entries, null_slot)
             }
@@ -1049,10 +1054,15 @@ mod tests {
         assert_eq!(l.net_dn_find(exp, msg, ptrs + 4, last), 29, "the name just written");
         l.guest_write_bytes(exp, b"example.net\0").unwrap();
         assert_eq!(l.net_dn_find(exp, msg, ptrs + 4, last), u32::MAX);
-        // No list: in full; a NULL lastdnptr: compressed, the list kept.
+        // No list: in full; a NULL lastdnptr: compressed against the list
+        // up to its NULL, the list kept as it is.
         l.guest_write_bytes(exp, b"www.example.com\0").unwrap();
         assert_eq!(l.net_dn_comp(exp, msg + 64, 64, 0, 0), 17);
-        assert_eq!(l.net_dn_comp(exp, msg + 64, 64, ptrs, 0), 17, "nothing listed to point to");
+        let before: Vec<u32> = (1..7).map(|i| l.guest_read::<u32>(ptrs + 4 * i).unwrap()).collect();
+        assert_eq!(l.net_dn_comp(exp, msg + 64, 64, ptrs, 0), 2, "a pointer to the listed name");
+        assert_eq!(l.guest_read_buffer(msg + 64, 2).unwrap(), vec![0xC0, 12]);
+        let after: Vec<u32> = (1..7).map(|i| l.guest_read::<u32>(ptrs + 4 * i).unwrap()).collect();
+        assert_eq!(before, after, "nothing added");
     }
 
     /// res_mkquery's IQUERY: one answer record holding the data.

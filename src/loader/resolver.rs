@@ -146,8 +146,9 @@ pub fn parse_answers(msg: &[u8], id: u16) -> Option<Answers> {
 
 /// A host entry from an answer to an address query for `asked`: the
 /// official name at the end of its CNAME chain, the names before it as
-/// aliases, and that name's addresses (any address of the answer when none
-/// is the official name's). None without an address.
+/// aliases, and that name's addresses alone: records of other owners are
+/// skipped, as BIND's `getanswer` does (code review of round eight group
+/// C: a reply's unrelated A records were taken). None without an address.
 pub fn host_from_answers(asked: &str, a: &Answers) -> Option<(String, Vec<String>, Vec<[u8; 4]>)> {
     let text = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
     let mut name = asked.trim_end_matches('.').as_bytes().to_vec();
@@ -157,10 +158,22 @@ pub fn host_from_answers(asked: &str, a: &Answers) -> Option<(String, Vec<String
         aliases.push(text(&name));
         name = target.clone();
     }
-    let own: Vec<[u8; 4]> = a.addrs.iter().filter(|(o, _)| o.eq_ignore_ascii_case(&name)).map(|(_, ip)| *ip).collect();
-    let addrs = if own.is_empty() { a.addrs.iter().map(|(_, ip)| *ip).collect() } else { own };
+    let addrs: Vec<[u8; 4]> = a.addrs.iter().filter(|(o, _)| o.eq_ignore_ascii_case(&name)).map(|(_, ip)| *ip).collect();
     if addrs.is_empty() { return None; }
     Some((text(&name), aliases, addrs))
+}
+
+/// `name` as an address when it is one in dotted-decimal form, four parts
+/// each 0–255, no trailing dot: such a name is its own host.
+pub fn dotted_quad(name: &str) -> Option<[u8; 4]> {
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.len() != 4 { return None; }
+    let mut ip = [0u8; 4];
+    for (slot, part) in ip.iter_mut().zip(&parts) {
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        *slot = part.parse().ok()?;
+    }
+    Some(ip)
 }
 
 /// The name a reverse query for `ip` asks (RFC 1035 §3.5).
@@ -168,11 +181,28 @@ pub fn reverse_query_name(ip: [u8; 4]) -> String {
     format!("{}.{}.{}.{}.in-addr.arpa", ip[3], ip[2], ip[1], ip[0])
 }
 
-/// The offset in `msg` of a name among those at offsets `ptrs` that is
-/// `name` (dotted, letters' case ignored), as `dn_find` gives it.
-pub fn find_name(name: &[u8], msg: &[u8], ptrs: &[usize]) -> Option<usize> {
+/// The labels of dotted `name` (a trailing dot dropped).
+fn dotted_labels(name: &[u8]) -> Vec<&[u8]> {
     let name = name.strip_suffix(b".").unwrap_or(name);
-    ptrs.iter().copied().find(|&p| expand_name(msg, p).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name)))
+    if name.is_empty() { Vec::new() } else { name.split(|&b| b == b'.').collect() }
+}
+
+/// Whether label sequences `a` and `b` are one name, letters' case ignored.
+fn same_labels(a: &[&[u8]], b: &[Vec<u8>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+/// The names at offsets `ptrs` of `msg`, expanded once, by offset.
+fn names_at(msg: &[u8], ptrs: &[usize]) -> Vec<(usize, Vec<Vec<u8>>)> {
+    ptrs.iter().filter_map(|&p| Some((p, super::inet_names::expand_labels(msg, p)?.0))).collect()
+}
+
+/// The offset in `msg` of a name among those at offsets `ptrs` that is
+/// `name` (dotted, letters' case ignored, compared label by label), as
+/// `dn_find` gives it.
+pub fn find_name(name: &[u8], msg: &[u8], ptrs: &[usize]) -> Option<usize> {
+    let want = dotted_labels(name);
+    names_at(msg, ptrs).into_iter().find(|(_, labels)| same_labels(&want, labels)).map(|(p, _)| p)
 }
 
 /// `name` packed for offset `at` of a message whose earlier bytes are
@@ -182,12 +212,14 @@ pub fn find_name(name: &[u8], msg: &[u8], ptrs: &[usize]) -> Option<usize> {
 /// name that cannot be packed.
 pub fn compress_name(name: &[u8], msg: &[u8], at: usize, ptrs: &[usize]) -> Option<(Vec<u8>, Vec<usize>)> {
     pack_name(name)?;
-    let name = name.strip_suffix(b".").unwrap_or(name);
-    let labels: Vec<&[u8]> = if name.is_empty() { Vec::new() } else { name.split(|&b| b == b'.').collect() };
+    let labels = dotted_labels(name);
+    // Each candidate expanded once, not once a suffix (code review of
+    // round eight group C).
+    let known = names_at(msg, ptrs);
     let (mut out, mut written) = (Vec::new(), Vec::new());
     for i in 0..labels.len() {
-        let suffix = labels[i..].join(&b'.');
-        if let Some(off) = find_name(&suffix, msg, ptrs).filter(|&o| o <= MAX_POINTER_OFFSET) {
+        let found = known.iter().find(|(o, l)| *o <= MAX_POINTER_OFFSET && same_labels(&labels[i..], l)).map(|(o, _)| *o);
+        if let Some(off) = found {
             out.push(POINTER_BITS | (off >> 8) as u8);
             out.push(off as u8);
             return Some((out, written));
@@ -585,6 +617,32 @@ pub fn server_wait() -> Duration { SERVER_WAIT }
 #[cfg(test)]
 mod dns_tests {
     use super::*;
+
+    /// Code review of round eight group C: names compare label by label,
+    /// a long pointer chain is refused, and another owner's addresses are
+    /// not the host's.
+    #[test]
+    fn names_compare_by_label_and_pointer_chains_are_bounded() {
+        // One label "a.b" at 0, the two labels "a", "b" at 5.
+        let msg = [3, b'a', b'.', b'b', 0, 1, b'a', 1, b'b', 0];
+        assert_eq!(find_name(b"a.b", &msg, &[0, 5]), Some(5), "the two-label name, not the dotted label");
+        let (packed, _) = compress_name(b"x.a.b", &msg, 20, &[0]).unwrap();
+        assert_eq!(packed, vec![1, b'x', 1, b'a', 1, b'b', 0], "no pointer to a one-label name");
+        // A label at 0, then 200 pointers each to the one before.
+        let mut chain = vec![1, b'z', 0];
+        for i in 0..200usize {
+            let to = if i == 0 { 0 } else { 3 + (i - 1) * 2 };
+            chain.extend([0xC0 | (to >> 8) as u8, to as u8]);
+        }
+        assert_eq!(crate::loader::inet_names::expand_name(&chain, 3 + 10 * 2).map(|n| n.0), Some(b"z".to_vec()), "a short chain");
+        assert_eq!(crate::loader::inet_names::expand_name(&chain, 3 + 199 * 2), None, "past the hop bound");
+        assert_eq!(dotted_quad("127.0.0.1"), Some([127, 0, 0, 1]));
+        for name in ["127.0.0.1.", "1.2.3", "256.0.0.1", "a.b.c.d", "1..2.3", "1.2.3.4.5"] {
+            assert_eq!(dotted_quad(name), None, "{name}");
+        }
+        let stray = Answers { addrs: vec![(b"other.org".to_vec(), [9, 9, 9, 9])], ..Answers::default() };
+        assert_eq!(host_from_answers("www.example.org", &stray), None, "another owner's address");
+    }
 
     /// An answer to query 0x1234 for `www.example.org`: a CNAME to
     /// `web.example.org`, its two addresses, and another name's address.

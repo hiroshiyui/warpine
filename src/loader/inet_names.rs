@@ -214,7 +214,14 @@ pub fn net_pton6(src: &[u8], size: usize) -> Result<(Vec<u8>, u32), NetError> {
 /// `/bits`; `TooLong` when it and its NUL pass `size`.
 pub fn net_ntop6(src: &[u8; 16], bits: u32, size: usize) -> Result<String, NetError> {
     if bits > 128 { return Err(NetError::BadWidth); }
-    let text = format!("{}/{bits}", std::net::Ipv6Addr::from(*src));
+    // The host part zeroed, as the IPv4 form and ISC's inet_net_ntop do
+    // (code review of round eight group C).
+    let mut net = *src;
+    for (i, byte) in net.iter_mut().enumerate() {
+        let kept = bits.saturating_sub(8 * i as u32).min(8);
+        *byte &= !(0xFFu16 >> kept) as u8;
+    }
+    let text = format!("{}/{bits}", std::net::Ipv6Addr::from(net));
     if text.len() + 1 > size { return Err(NetError::TooLong); }
     Ok(text)
 }
@@ -275,14 +282,30 @@ pub const MAX_DNAME: usize = 255;
 const POINTER_BITS: u8 = 0xC0;
 const MAX_LABEL: usize = 63;
 
+/// Most compression pointers one name follows: a name has at most 127
+/// labels, and a chain of pointers longer than that is a crafted one (code
+/// review of round eight group C: a chain of 2-byte pointers through a
+/// 64 KB message made each expansion 32 K hops).
+const MAX_POINTER_HOPS: usize = 128;
+
 /// `dn_expand`: the name packed at `pos` of `msg` as dotted text, and how
 /// many bytes it takes at `pos` (a pointer ends it there).
 pub fn expand_name(msg: &[u8], pos: usize) -> Option<(Vec<u8>, usize)> {
-    let mut out = Vec::new();
+    let (labels, used) = expand_labels(msg, pos)?;
+    Some((labels.join(&b'.'), used))
+}
+
+/// The labels of the name packed at `pos` of `msg`, and how many bytes it
+/// takes at `pos`: names compared label by label, so a label holding a
+/// dot is not two.
+pub fn expand_labels(msg: &[u8], pos: usize) -> Option<(Vec<Vec<u8>>, usize)> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut text_len = 0usize;
     let mut at = pos;
     let mut consumed = None;
+    let mut hops = 0;
     // Each pointer must go backwards, so a loop cannot run forever; the
-    // hop count bounds it anyway.
+    // hop counts bound it anyway.
     for _ in 0..msg.len().max(1) {
         let len = *msg.get(at)?;
         match len & POINTER_BITS {
@@ -291,12 +314,14 @@ pub fn expand_name(msg: &[u8], pos: usize) -> Option<(Vec<u8>, usize)> {
             }
             0 => {
                 let label = msg.get(at + 1..at + 1 + len as usize)?;
-                if !out.is_empty() { out.push(b'.'); }
-                out.extend_from_slice(label);
-                if out.len() > MAX_DNAME { return None; }
+                text_len += label.len() + usize::from(!out.is_empty());
+                if text_len > MAX_DNAME { return None; }
+                out.push(label.to_vec());
                 at += 1 + len as usize;
             }
             POINTER_BITS => {
+                hops += 1;
+                if hops > MAX_POINTER_HOPS { return None; }
                 let target = usize::from(u16::from_be_bytes([len & !POINTER_BITS, *msg.get(at + 1)?]));
                 if target >= at { return None; }
                 consumed.get_or_insert_with(|| at + 2 - pos);
@@ -342,6 +367,18 @@ pub fn pack_name(name: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review of round eight group C: the bits past the width are
+    /// not printed.
+    #[test]
+    fn net_ntop6_zeroes_the_host_part() {
+        let mut src = [0u8; 16];
+        src[..4].copy_from_slice(&[0x20, 0x01, 0x0D, 0xB9]);
+        src[15] = 1;
+        assert_eq!(net_ntop6(&src, 31, 64).unwrap(), "2001:db8::/31");
+        assert_eq!(net_ntop6(&src, 128, 64).unwrap(), "2001:db9::1/128");
+        assert_eq!(net_ntop6(&src, 0, 64).unwrap(), "::/0");
+    }
 
     #[test]
     fn bind_network_numbers() {

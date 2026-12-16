@@ -1969,6 +1969,12 @@ impl super::Loader {
         // %ETC%\HOSTS, or the other way round with USE_HOSTS_FIRST=1, as
         // IBM's TCP/IP reference describes gethostbyname.
         if let Some((servers, search)) = self.own_resolver() {
+            // A dotted-decimal address is its own host, asked of no server,
+            // as BIND's gethostbyname gives it (code review of round eight
+            // group C: it went to the servers and was not found).
+            if let Some(ip) = super::resolver::dotted_quad(&hostname) {
+                return self.write_hostent(&hostname, &[], &[ip]);
+            }
             let mut error = super::tcpip_util::HOST_NOT_FOUND;
             let mut dns = || match self.dns_ask(&servers, &search, &hostname, super::resolver::TYPE_A) {
                 Ok((asked, records)) => super::resolver::host_from_answers(&asked, &records),
@@ -2036,14 +2042,19 @@ impl super::Loader {
         // gethostbyname's order.
         if let Some((servers, _)) = self.own_resolver() {
             let asked = super::resolver::reverse_query_name(ip);
-            let dns = || self.dns_ask(&servers, &[], &format!("{asked}."), super::resolver::TYPE_PTR).ok()
-                .and_then(|(_, records)| records.ptrs.into_iter().find(|(owner, _)| owner.eq_ignore_ascii_case(asked.as_bytes())))
-                .map(|(_, name)| (String::from_utf8_lossy(&name).into_owned(), Vec::new()));
+            // The servers' error kept, as gethostbyname keeps it (code
+            // review: a timeout read as no such host).
+            let mut error = super::tcpip_util::HOST_NOT_FOUND;
+            let mut dns = || match self.dns_ask(&servers, &[], &format!("{asked}."), super::resolver::TYPE_PTR) {
+                Ok((_, records)) => records.ptrs.into_iter().find(|(owner, _)| owner.eq_ignore_ascii_case(asked.as_bytes()))
+                    .map(|(_, name)| (String::from_utf8_lossy(&name).into_owned(), Vec::new())),
+                Err(e) => { error = e; None }
+            };
             let found = if self.hosts_first() { etc_hosts().or_else(dns) } else { dns().or_else(etc_hosts) };
             return match found {
                 Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
                 None => {
-                    self.shared.socket_mgr.lock_or_recover().h_errno = super::tcpip_util::HOST_NOT_FOUND;
+                    self.shared.socket_mgr.lock_or_recover().h_errno = error;
                     0
                 }
             };
