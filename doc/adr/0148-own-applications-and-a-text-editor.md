@@ -146,6 +146,7 @@ Round eight T1. ADR-0148 makes Warpine's applications C on the SDK. The RIIR eva
   - The linker is this build's `lx-link` (`LX_LINK`), put first on cargo's `PATH`, as the targets name it.
   - Without that toolchain (`rustup` and its `rust-src`), or without `lx-link`, a tool is skipped with a message, as a missing `lx-link` skips the C tools.
   - `CC` no longer matters to them: the test builds them once, not once per C compiler.
+  - Nightly is needed for the build, not for the code: only nightly reads a custom target from a file (`-Z json-target-spec`) and builds `core` / `alloc` for one (`-Z build-std`). The developer guide's Rust guests section explains it (*Why nightly*).
 - **What the SDK gains, for any Rust program.**
   - `warpine_os2::file`: `File` (read-only `DosOpen`, `read`, closed on drop), `read_stdin`, `handle_type` (`DosQueryHType`), `stdout_is_screen`, and `Stdout`, the standard output buffered as C's `stdout` (4 KB, `write!`).
   - `warpine_os2::text::Lines`: lines of any length without their line end, telling whether each had `\r\n`, ended for good by a Ctrl+Z, as `lines.h` read them.

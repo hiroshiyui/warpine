@@ -2919,6 +2919,13 @@ cargo build \
   --target ../../targets/i686-warpine-os2.json
 ```
 
+**Why nightly.** The Rust code of the guest crates, the samples and Warpine's Rust tools (FIND, SORT, MORE) needs no unstable language feature: stable Rust would compile it. The build is what needs nightly:
+
+- **Custom targets.** `i686-warpine-os2` and `x86_64-warpine-we` are not targets Rust ships. They are described by `targets/*.json`, and only nightly reads a target from a file (`-Z json-target-spec`).
+- **A standard library built from source.** Rust ships prebuilt `core` and `alloc` only for its own targets. For Warpine's they are compiled with the program (`-Z build-std`, from the toolchain's `rust-src` component), which is nightly-only too.
+
+The risk is held down by a dated nightly (`nightly-2026-11-15` in each guest crate's `rust-toolchain.toml`), changed only on purpose. The CI image installs it with `rust-src`, so CI builds and tests the Rust guests. Without it, `make -C apps` skips the Rust tools with a message, and their tests skip. Registering Warpine's targets in Rust itself, with a prebuilt standard library, is not realistic. If both flags become stable, the pin can move to a stable toolchain.
+
 ### Pascal calling-convention trick for VIO/KBD
 
 OS/2 VIOCALLS and KBDCALLS use Pascal convention: arguments are pushed left-to-right so the **last** argument ends up at ESP+4. Warpine's vcpu.rs does callee-cleanup (pops args after returning via `viocalls_arg_bytes`/`kbdcalls_arg_bytes`).
