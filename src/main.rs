@@ -346,6 +346,27 @@ fn main() {
         std::process::exit(bus::launcher::run(&session, conn));
     }
 
+    // `warpine --allow-package-start STARTER TARGET` (or
+    // `--forbid-package-start`): the user lets one package start another,
+    // signed or not (round eight K3).
+    if args[1] == loader::vfs_package::ALLOW_START_SWITCH || args[1] == loader::vfs_package::FORBID_START_SWITCH {
+        let allow = args[1] == loader::vfs_package::ALLOW_START_SWITCH;
+        let (Some(starter), Some(target), None) = (args.get(2), args.get(3), args.get(4)) else {
+            eprintln!("usage: warpine {} STARTER-ID TARGET-ID", args[1]);
+            std::process::exit(2);
+        };
+        let Some(keys) = loader::vfs_package::package_keys_dir() else {
+            eprintln!("no state directory (set XDG_STATE_HOME or HOME)");
+            std::process::exit(1);
+        };
+        match loader::vfs_package::set_start_allowed(&keys, starter, target, allow) {
+            Ok(()) if allow => println!("package {starter} may start package {target}"),
+            Ok(()) => println!("package {starter} may no longer start package {target}, but one signed by a key Warpine knows"),
+            Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+        }
+        std::process::exit(0);
+    }
+
     // The package starter (ADR-0200): `warpine --package-starter <services
     // dir>`, started by a program the host started, before it confines
     // itself. Unconfined: it starts packages that confined programs start,
@@ -1032,7 +1053,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // (code review 2026-12-06).
     let starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok()
         .and_then(|folders| loader::vfs_package::starter_package(&folders));
-    loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before)
+    let allowed = starter.as_deref().is_some_and(|s| loader::vfs_package::start_allowed(&keys, s, &package.manifest.id));
+    loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before, allowed)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
     // Warpine saves there, so the guest is kept from changing it in the

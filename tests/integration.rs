@@ -1331,6 +1331,61 @@ fn test_whole_exit_codes_and_signals_between_processes() {
 /// parent, answers ERROR_INVALID_PROCID where Landlock scopes signals
 /// (ABI 6), and nothing arrives; a sleeper the package started still gets
 /// its signal, and an ordinary child still reaches the parent.
+/// Round eight K3: a package may start another, unsigned package of
+/// another ID only once the user allowed it
+/// (`warpine --allow-package-start STARTER TARGET`); refused before, with
+/// the refusal naming that command, and again once taken back.
+#[test]
+fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(drive_c.join("OTHER")).unwrap();
+    for (id, name, extra, out) in [
+        ("org.warpine.tests.starter", "Starter", "[permissions]\nread = [\"C:\\\\OTHER\"]\n", drive_c.join("STARTER.WAP")),
+        ("org.warpine.tests.started", "Started", "", drive_c.join("OTHER/STARTED.WAP")),
+    ] {
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nid = \"{id}\"\nname = \"{name}\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n{extra}")).unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&out).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    }
+    let env = |c: &mut Command| {
+        c.env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null());
+    };
+    let run = || {
+        let mut c = Command::new("timeout");
+        c.arg("60").arg(warpine()).arg(drive_c.join("STARTER.WAP")).args(["child", "runwap", "C:\\OTHER\\STARTED.WAP"]);
+        env(&mut c);
+        let out = c.output().expect("run warpine");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let set = |switch: &str| {
+        let mut c = Command::new(warpine());
+        c.args([switch, "org.warpine.tests.starter", "org.warpine.tests.started"]);
+        env(&mut c);
+        let out = c.output().expect("run warpine");
+        assert!(out.status.success(), "{switch}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let (text, err) = run();
+    assert!(!text.contains("code=7"), "not started before the user allowed it:\n{text}\n{err}");
+    assert!(err.contains("--allow-package-start org.warpine.tests.starter org.warpine.tests.started"),
+            "the refusal names the way to allow it:\n{err}");
+    set("--allow-package-start");
+    let (text, err) = run();
+    assert!(text.contains("proc_test: runwap rc=0 code=7"), "started once allowed:\n{text}\n{err}");
+    set("--forbid-package-start");
+    let (text, err) = run();
+    assert!(!text.contains("code=7"), "refused again once taken back:\n{text}\n{err}");
+}
+
 #[test]
 fn a_package_signals_only_processes_in_its_domain() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";

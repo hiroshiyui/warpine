@@ -219,6 +219,23 @@ static int package_parent(const char *wap)
     return passed == total ? 0 : 1;
 }
 
+/* "runwap PATH": start the package PATH ("child exit 7") and print its
+ * DosExecPgm result and exit code (a package starting another, K3). */
+static int run_package(const char *wap)
+{
+    RESULTCODES res;
+    char args[CCHMAXPATH + 32], *p;
+    APIRET rc;
+    memset(args, 0, sizeof(args));
+    memset(&res, 0, sizeof(res));
+    strcpy(args, wap);
+    p = args + strlen(wap) + 1;
+    strcpy(p, "child exit 7");
+    rc = DosExecPgm(NULL, 0, EXEC_SYNC, (PSZ)args, NULL, &res, (PSZ)wap);
+    printf("proc_test: runwap rc=%lu code=%lu\n", rc, res.codeResult);
+    return 0;
+}
+
 static int child_main(const char *mode, PPIB ppib)
 {
     EXCEPTIONREGISTRATIONRECORD rec;
@@ -268,6 +285,7 @@ static int child_main(const char *mode, PPIB ppib)
         return 0;
     }
     if (strncmp(mode, "pkgparent ", 10) == 0) return package_parent(mode + 10);
+    if (strncmp(mode, "runwap ", 7) == 0) return run_package(mode + 7);
     return 99;
 }
 

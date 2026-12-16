@@ -439,13 +439,67 @@ pub fn starter_package(folders: &str) -> Option<String> {
 /// must be the starter's own ID, or signed by the key its ID was already
 /// held to (`pinned_before`, [`keep_package_key`]), which only the
 /// package's author holds.
-pub fn may_start_from(starter: Option<&str>, id: &str, status: &crate::wap::sig::Status, pinned_before: bool) -> Result<(), String> {
+/// `allowed`: the user allowed `starter` to start `id` whatever its
+/// signature (`start_allowed`, round eight K3).
+pub fn may_start_from(starter: Option<&str>, id: &str, status: &crate::wap::sig::Status, pinned_before: bool,
+                      allowed: bool) -> Result<(), String> {
     match starter {
-        Some(s) if !s.eq_ignore_ascii_case(id)
+        Some(s) if !s.eq_ignore_ascii_case(id) && !allowed
             && !(pinned_before && matches!(status, crate::wap::sig::Status::Signed(_))) => Err(format!(
-            "started by package {s}: another package may only start one signed by a key Warpine knows (run it once yourself first)")),
+            "started by package {s}: another package may only start one signed by a key Warpine knows (run it \
+             once yourself first), or one you allowed it to start: warpine {ALLOW_START_SWITCH} {} {id}",
+            s.to_ascii_lowercase())),
         _ => Ok(()),
     }
+}
+
+/// `warpine --allow-package-start STARTER TARGET`: the user lets package
+/// `STARTER` start package `TARGET`, signed or not (round eight K3).
+pub const ALLOW_START_SWITCH: &str = "--allow-package-start";
+/// `warpine --forbid-package-start STARTER TARGET`: takes it back.
+pub const FORBID_START_SWITCH: &str = "--forbid-package-start";
+/// The user's allowances, one `STARTER TARGET` line each, in the keys
+/// directory (read only to packages' processes); not an ID's name, as
+/// IDs start with a letter.
+const ALLOWED_STARTS: &str = ".allowed-starts";
+/// The most allowances kept (a longer file is read up to here).
+const MAX_ALLOWED_STARTS: usize = 1024;
+
+/// The allowances recorded in `dir`, lower-cased pairs; a line that is
+/// not two IDs is left out.
+fn allowed_starts(dir: &std::path::Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(dir.join(ALLOWED_STARTS)) else { return Vec::new() };
+    text.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        let (a, b) = (w.next()?.to_ascii_lowercase(), w.next()?.to_ascii_lowercase());
+        (w.next().is_none() && crate::wap::manifest::check_id(&a).is_ok() && crate::wap::manifest::check_id(&b).is_ok())
+            .then_some((a, b))
+    }).take(MAX_ALLOWED_STARTS).collect()
+}
+
+/// Whether the user allowed package `starter` to start package `id`.
+pub fn start_allowed(dir: &std::path::Path, starter: &str, id: &str) -> bool {
+    let pair = (starter.to_ascii_lowercase(), id.to_ascii_lowercase());
+    allowed_starts(dir).contains(&pair)
+}
+
+/// Record (`allow`) or take back the user's allowance for `starter` to
+/// start `id`, under the keys directory's lock, the file replaced whole.
+pub fn set_start_allowed(dir: &std::path::Path, starter: &str, id: &str, allow: bool) -> Result<(), String> {
+    for i in [starter, id] { crate::wap::manifest::check_id(i)?; }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let pair = (starter.to_string(), id.to_string());
+    let mut all: Vec<(String, String)> = allowed_starts(dir).into_iter().filter(|p| *p != pair).collect();
+    if allow {
+        if all.len() >= MAX_ALLOWED_STARTS { return Err(format!("at most {MAX_ALLOWED_STARTS} allowances")); }
+        all.push(pair);
+    }
+    let text: String = all.iter().map(|(a, b)| format!("{a} {b}\n")).collect();
+    let tmp = dir.join(format!("{ALLOWED_STARTS}.new"));
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(ALLOWED_STARTS)))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 fn parse_key_hex(hex: &str) -> Option<[u8; 32]> {
@@ -1444,11 +1498,36 @@ mod tests {
         assert_eq!(starter_package(r"C:\OS2"), None, "no package started it");
         let starter = starter_package(folders);
         let key = Status::Signed([5; 32]);
-        assert!(may_start_from(None, "org.example.v", &Status::Unsigned, false).is_ok(), "started by the user");
-        assert!(may_start_from(starter.as_deref(), "ORG.example.A", &Status::Unsigned, false).is_ok(), "its own ID");
-        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false).is_err(), "unsigned, another ID");
-        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, false).is_err(), "a key first seen now");
-        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, true).is_ok(), "signed by the key held");
+        assert!(may_start_from(None, "org.example.v", &Status::Unsigned, false, false).is_ok(), "started by the user");
+        assert!(may_start_from(starter.as_deref(), "ORG.example.A", &Status::Unsigned, false, false).is_ok(), "its own ID");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, false).is_err(), "unsigned, another ID");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, false, false).is_err(), "a key first seen now");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, true, false).is_ok(), "signed by the key held");
+        let e = may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, false).unwrap_err();
+        assert!(e.contains("--allow-package-start org.example.a org.example.v"), "the refusal names the way: {e}");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, true).is_ok(), "allowed by the user");
+    }
+
+    /// Round eight K3: the user's allowances for one package to start
+    /// another, kept per pair, taken back, IDs checked, case ignored.
+    #[test]
+    fn allowances_to_start_a_package_are_kept_per_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        assert!(!start_allowed(&keys, "org.example.a", "org.example.v"), "none recorded");
+        set_start_allowed(&keys, "org.example.a", "org.example.v", true).unwrap();
+        set_start_allowed(&keys, "org.example.a", "org.example.v", true).unwrap();
+        set_start_allowed(&keys, "org.example.b", "org.example.v", true).unwrap();
+        assert!(start_allowed(&keys, "ORG.EXAMPLE.A", "org.example.v"), "case ignored");
+        assert!(!start_allowed(&keys, "org.example.v", "org.example.a"), "one way only");
+        assert_eq!(std::fs::read_to_string(keys.join(ALLOWED_STARTS)).unwrap().lines().count(), 2, "kept once");
+        set_start_allowed(&keys, "org.example.a", "org.example.v", false).unwrap();
+        assert!(!start_allowed(&keys, "org.example.a", "org.example.v"), "taken back");
+        assert!(start_allowed(&keys, "org.example.b", "org.example.v"), "the other kept");
+        assert!(set_start_allowed(&keys, "../x", "org.example.v", true).is_err(), "not an ID");
+        // A line that is not two IDs is left out.
+        std::fs::write(keys.join(ALLOWED_STARTS), "junk\norg.example.c org.example.d extra\norg.example.e org.example.f\n").unwrap();
+        assert_eq!(allowed_starts(&keys), vec![("org.example.e".to_string(), "org.example.f".to_string())]);
     }
 }
 
