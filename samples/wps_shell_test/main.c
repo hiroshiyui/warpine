@@ -558,6 +558,45 @@ int main( int argc, char **argv )
         printf( "wps_shell_test: done %d/%d\n", passed, total );
         return( passed == total ? 0 : 1 );
     }
+    /* As the package, its notification with actions alone, shown in the
+     * Shell's own window (WARPINE_NOTIFICATIONS=desktop), whose first
+     * button the test's script presses (round eight S6). */
+    if( argc > 1 && strcmp( argv[1], "busaction" ) == 0 ) {
+        HBUS bus;
+        check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
+        action_checks( bus );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
+    /* Its notification closed by the window's close box: dismissed (2),
+     * no action, and the Shell still serving (round eight S6). */
+    if( argc > 1 && strcmp( argv[1], "busclose" ) == 0 ) {
+        static string        pairs[] = { "open", "Open it" };
+        _IDL_SEQUENCE_string seq = { 2, 2, pairs };
+        HBUS                 bus;
+        WRPBUSMSG            m;
+        any                  args;
+        unsigned long        id = 0, closed_id = 0, reason = 0, acted = 0, t;
+        check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
+        org_warpine_Notifications_BusSubscribe( bus, NOTE_NAME );
+        check( "NotifyEx: an id", org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Close me", "x", seq, &id )
+                                  == NO_ERROR && id != 0 );
+        for( t = 0; t < 300 && !closed_id; t++ ) {
+            if( WrpBusReceive( bus, &m, &args, 100 ) != NO_ERROR ) continue;
+            if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 && args._value ) {
+                if( strcmp( m.szMember, "ActionInvoked" ) == 0 ) acted++;
+                if( strcmp( m.szMember, "Closed" ) == 0 ) {
+                    org_warpine_Notifications_Closed_BusArgs *c = args._value;
+                    closed_id = c->id;
+                    reason = c->reason;
+                }
+            }
+            WrpBusFreeAny( &args );
+        }
+        check( "closed by its close box: dismissed (2), no action", closed_id == id && reason == 2 && !acted );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     /* Started by buspkg's action_checks: subscribed to the Shell's
      * notification signals, it must hear none of those meant for its
      * starter (ADR-0171 addendum); 0 when it heard none. */

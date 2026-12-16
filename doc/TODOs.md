@@ -49,7 +49,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
-  - [ ] Actions on Warpine's own desktop: the Workplace Shell's notification window shows no buttons, so a package's `NotifyEx` there only hears `Closed` (expired) (ADR-0171 addendum 2026-12-16).
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).

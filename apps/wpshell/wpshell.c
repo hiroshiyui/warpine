@@ -97,6 +97,12 @@
 #define NOTE_ACTION     64         /* bytes of an action's key or label, with its NUL */
 #define NOTE_WATCHED    16         /* NotifyEx notifications whose events are awaited */
 #define REASON_EXPIRED   1         /* Closed's reasons (the specification's) */
+#define REASON_DISMISSED 2
+#define NOTE_BUTTON_ID  100        /* the first action button's ID */
+#define NOTE_BUTTON_CX  96
+#define NOTE_BUTTON_CY  24
+#define NOTE_BUTTON_GAP 4
+#define NOTE_ROW_CY     ( NOTE_BUTTON_CY + 2 * NOTE_BUTTON_GAP )   /* the buttons' row */
 #define REASON_UNDEFINED 4
 #define NOTE_OBJECT     "/org/warpine/Notifications"   /* the signals' object */
 #define SENDER_LIMIT    5          /* notifications one sender shows ... */
@@ -1058,14 +1064,19 @@ SOM_Scope boolean SOMLINK wrpshl_RecordSession( org_warpine_Shell *somSelf, Envi
     return( ok != 0 );
 }
 
-/* What a notification's window shows: its text, and its NotifyEx id
- * (0 for Notify's), whose caller hears when it ends. */
+/* What a notification's window shows: its text, its NotifyEx id (0 for
+ * Notify's), whose caller hears when it ends, and that call's action
+ * labels, a button each (round eight S6). */
 typedef struct {
     ULONG id;
     char  text[NOTE_TEXT + 1];
+    ULONG labels;
+    char  label[NOTE_ACTIONS][NOTE_ACTION];
 } NOTEWIN;
 
-/* A notification's window: its text, until its timer ends it. */
+/* A notification's window: its text and its action buttons, until its
+ * timer ends it (expired) or a button is pressed (that action, then
+ * dismissed, as a host's server tells it; ADR-0171 addendum). */
 static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     NOTEWIN *win = WinQueryWindowPtr( hwnd, QWL_USER );
@@ -1077,6 +1088,7 @@ static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
         WinQueryWindowRect( hwnd, &rcl );
         WinFillRect( hps, &rcl, SYSCLR_WINDOW );
         rcl.xLeft += 6; rcl.xRight -= 6; rcl.yTop -= 4;
+        if( win && win->labels ) rcl.yBottom += NOTE_ROW_CY;
         if( text ) WinDrawText( hps, -1, text, &rcl, SYSCLR_WINDOWTEXT, SYSCLR_WINDOW, DT_LEFT | DT_TOP | DT_WORDBREAK );
         WinEndPaint( hps );
         return( 0 );
@@ -1084,14 +1096,35 @@ static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_TIMER:
         if( SHORT1FROMMP( mp1 ) == NOTE_TIMER ) {
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, NOTE_TIMER );
-            /* Warpine's desktop shows no actions: a NotifyEx caller hears
-             * that it expired (ADR-0171 addendum). */
+            /* Its time ran out: a NotifyEx caller hears that it expired. */
             if( win && win->id ) WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( win->id ),
                                              MPFROM2SHORT( WRPNOTE_CLOSED, REASON_EXPIRED ) );
             WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
             return( 0 );
         }
         break;
+    case WM_COMMAND: {
+        USHORT n = SHORT1FROMMP( mp1 );
+        if( win && n >= NOTE_BUTTON_ID && n < NOTE_BUTTON_ID + win->labels ) {
+            WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, NOTE_TIMER );
+            if( win->id ) {
+                WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( win->id ),
+                            MPFROM2SHORT( WRPNOTE_ACTION, n - NOTE_BUTTON_ID + 1 ) );
+                WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( win->id ),
+                            MPFROM2SHORT( WRPNOTE_CLOSED, REASON_DISMISSED ) );
+            }
+            WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+        }
+        return( 0 );
+    }
+    case WM_CLOSE:
+        /* Its title bar's close box: dismissed (WinDefWindowProc would
+         * post WM_QUIT, ending the Shell). */
+        WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, NOTE_TIMER );
+        if( win && win->id ) WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( win->id ),
+                                         MPFROM2SHORT( WRPNOTE_CLOSED, REASON_DISMISSED ) );
+        WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+        return( 0 );
     case WM_DESTROY:
         free( win );
         if( notes_shown ) notes_shown--;
@@ -1161,14 +1194,31 @@ static void show_notes( void )
         HWND  frame, client;
         char *body;
         if( notes_shown >= NOTE_MAX || !( body = malloc( sizeof( NOTEWIN ) ) ) ) break;
-        ( ( NOTEWIN * )body )->id = shown[i].id;
-        snprintf( ( ( NOTEWIN * )body )->text, NOTE_TEXT + 1, "%s", shown[i].text );
+        NOTEWIN    *w = ( NOTEWIN * )body;
+        const char *a = shown[i].actions;
+        ULONG       k;
+        memset( w, 0, sizeof( *w ) );
+        w->id = shown[i].id;
+        snprintf( w->text, NOTE_TEXT + 1, "%s", shown[i].text );
+        /* Its actions' key and label pairs, ended by an empty key. */
+        while( *a && w->labels < NOTE_ACTIONS ) {
+            a += strlen( a ) + 1;
+            snprintf( w->label[w->labels++], NOTE_ACTION, "%s", a );
+            a += strlen( a ) + 1;
+        }
         frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, shown[i].caption, 0, NULLHANDLE, 0, &client );
         if( !frame ) { free( body ); break; }
         WinSetWindowPtr( client, QWL_USER, body );
+        for( k = 0; k < w->labels; k++ ) {
+            WinCreateWindow( client, WC_BUTTON, w->label[k], WS_VISIBLE | BS_PUSHBUTTON | BS_NOPOINTERFOCUS,
+                             NOTE_BUTTON_GAP + ( LONG )k * ( NOTE_BUTTON_CX + NOTE_BUTTON_GAP ), NOTE_BUTTON_GAP,
+                             NOTE_BUTTON_CX, NOTE_BUTTON_CY, client, HWND_TOP, NOTE_BUTTON_ID + k, NULL, NULL );
+        }
         notes_shown++;
-        WinSetWindowPos( frame, HWND_TOP, cx - NOTE_CX - 8, 8 + ( LONG )( notes_shown - 1 ) * ( NOTE_CY + 4 ), NOTE_CX, NOTE_CY,
-                         SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
+        /* Each a row of buttons taller than Notify's, so that stacked
+         * ones never overlap. */
+        WinSetWindowPos( frame, HWND_TOP, cx - NOTE_CX - 8, 8 + ( LONG )( notes_shown - 1 ) * ( NOTE_CY + NOTE_ROW_CY + 4 ),
+                         NOTE_CX, NOTE_CY + ( w->labels ? NOTE_ROW_CY : 0 ), SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
         WinStartTimer( WinQueryAnchorBlock( client ), client, NOTE_TIMER, NOTE_SHOWN_MS );
     }
 }

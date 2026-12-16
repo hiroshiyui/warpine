@@ -7142,6 +7142,53 @@ fn workplace_shell_process(we: bool) {
     assert_eq!(chosen, second, "and it noted the file in its own data folder\n{log}");
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
 
+    // NotifyEx in the Shell's own window (round eight S6): no host asked,
+    // the package's notification shows its actions as buttons; the script
+    // presses the first (the window sits at the 1024 x 768 desktop's bottom
+    // right, its buttons along its bottom from its left), which the caller
+    // alone hears as that action, then as dismissed (2).
+    let script = dir.path().join("action.script");
+    let clicks: String = (0..60).map(|i| format!("{} click 750 742\n", 2000 + i * 500)).collect();
+    std::fs::write(&script, clicks).unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).env("WARPINE_NOTIFICATIONS", "desktop")
+        .stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&apps.join("Shell.wap"), Some("busaction")).env("WARPINE_NOTIFICATIONS", "desktop").output()
+        .expect("NotifyEx from the package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 8/8"), "busaction:\n{text}\n{log}");
+    for want in ["on Warpine's desktop", "notification 1 action open to :", "notification 1 closed (2) to :"] {
+        assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
+    }
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    // Its title bar's close box: dismissed, and the Shell goes on (the
+    // default WM_CLOSE would have posted it WM_QUIT).
+    let clicks: String = (0..60).map(|i| format!("{} click 1005 642\n", 2000 + i * 500)).collect();
+    std::fs::write(&script, clicks).unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).env("WARPINE_NOTIFICATIONS", "desktop")
+        .stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&apps.join("Shell.wap"), Some("busclose")).env("WARPINE_NOTIFICATIONS", "desktop").output()
+        .expect("NotifyEx from the package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"), "the Shell ended early");
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 3/3"), "busclose:\n{text}\n{log}");
+    assert!(log.contains("notification 1 closed (2) to :") && !log.contains("notification 1 action"), "{log}");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+
     // The application and the package uninstalled: the next shell's start
     // removes their program objects, and makes no other; the package's two
     // shadows it left (<TWO>, <OBJECT1>) go too (ADR-0170 step 4).
