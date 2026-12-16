@@ -3473,7 +3473,9 @@ fn build_rust_sample(name: &str, target: &str) -> Option<String> {
 /// dialog come from its resources (`controls.rc`, compiled by `os2rc` in
 /// its build.rs, round seven D2). The script picks the File menu's Dialog
 /// item from the keyboard, types a name in the dialog and ends it with
-/// Enter (its default button, OK), which ends the program.
+/// Enter (its default button, OK), which ends the program. Round eight
+/// T2: a list box, an MLE and the entry field through `pm`'s wrappers of
+/// their own messages, a font, and the user profile.
 #[test]
 fn rust_pm_controls_run_as_lx_and_we() {
     if !kvm_available() { return; }
@@ -3484,7 +3486,7 @@ fn rust_pm_controls_run_as_lx_and_we() {
         std::fs::write(&script, "1500 key f10\n1700 key enter\n1900 key enter\n2700 text Rust\n3300 key enter\n15000 quit\n").unwrap();
         let out = run_gui_script_env(&exe, &script, true, &[]);
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
-        assert_eq!(out.matches("rust_pm_controls: ok").count(), 24, "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_controls: ok").count(), 40, "{target}:\n{out}");
         assert!(out.contains("rust_pm_controls: done"), "{target}:\n{out}");
     }
 }

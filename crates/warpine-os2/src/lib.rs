@@ -769,6 +769,174 @@ pub mod pm {
         unsafe { sys::WinSendDlgItemMsg(dialog, id, msg, mp1, mp2) }
     }
 
+    // ── The controls' own messages (round eight T2) ──────────────────────
+
+    /// `mp` as a signed 32-bit result (a list box's index, `LIT_NONE`).
+    fn long_result(mr: sys::MRESULT) -> i32 {
+        mr as usize as u32 as i32
+    }
+
+    /// A pointer as a message parameter.
+    fn mp_from_ptr<T>(p: *const T) -> sys::MPARAM {
+        p.cast_mut().cast()
+    }
+
+    /// A multi-line entry field (`WC_MLE`) and its `MLM_*` messages.
+    /// Insertion points count characters from 0.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Mle(pub sys::HWND);
+
+    impl Mle {
+        /// `MLM_INSERT`: `text` in place of the selection, at the cursor;
+        /// how many characters went in.
+        pub fn insert(self, text: &CStr) -> u32 {
+            long_from_mp(send(self.0, sys::MLM_INSERT, mp_from_ptr(text.as_ptr()), core::ptr::null_mut()))
+        }
+
+        /// `MLM_QUERYTEXTLENGTH`: how many characters it holds.
+        pub fn text_length(self) -> u32 {
+            long_from_mp(send(self.0, sys::MLM_QUERYTEXTLENGTH, core::ptr::null_mut(), core::ptr::null_mut()))
+        }
+
+        /// `MLM_SETSEL`: the selection from `anchor` to `cursor`.
+        pub fn set_selection(self, anchor: u32, cursor: u32) -> bool {
+            send(self.0, sys::MLM_SETSEL, mp_from_long(anchor), mp_from_long(cursor)) as usize != 0
+        }
+
+        /// `MLM_QUERYSEL`: the selection's start and end (`MLFQS_MINSEL`,
+        /// `MLFQS_MAXSEL`).
+        pub fn selection(self) -> (u32, u32) {
+            let at = |which| long_from_mp(send(self.0, sys::MLM_QUERYSEL, mp_from_long(which), core::ptr::null_mut()));
+            (at(sys::MLFQS_MINSEL), at(sys::MLFQS_MAXSEL))
+        }
+
+        /// `MLM_SETREADONLY`; whether it was read-only before.
+        pub fn set_read_only(self, on: bool) -> bool {
+            send(self.0, sys::MLM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `MLM_QUERYREADONLY`.
+        pub fn is_read_only(self) -> bool {
+            send(self.0, sys::MLM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `MLM_DELETE`: `count` characters from `at`; how many went.
+        pub fn delete(self, at: u32, count: u32) -> u32 {
+            long_from_mp(send(self.0, sys::MLM_DELETE, mp_from_long(at), mp_from_long(count)))
+        }
+    }
+
+    /// A list box (`WC_LISTBOX`) and its `LM_*` messages. Items count from
+    /// 0; `None` for `LIT_NONE` or an error.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ListBox(pub sys::HWND);
+
+    impl ListBox {
+        /// An index as `LM_*`'s `SHORT`, or `None` past it.
+        fn index(i: u32) -> Option<sys::MPARAM> {
+            u16::try_from(i).ok().filter(|&i| i <= i16::MAX as u16).map(|i| mp_from_long(u32::from(i)))
+        }
+
+        /// `LM_INSERTITEM`: `text` at the end (`LIT_END`); its index.
+        pub fn push(self, text: &CStr) -> Option<u32> {
+            let i = long_result(send(self.0, sys::LM_INSERTITEM, mp_from_long(sys::LIT_END as u32), mp_from_ptr(text.as_ptr())));
+            u32::try_from(i).ok()
+        }
+
+        /// `LM_QUERYITEMCOUNT`.
+        pub fn count(self) -> u32 {
+            long_from_mp(send(self.0, sys::LM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
+        }
+
+        /// `LM_QUERYITEMTEXT`: item `i`'s text, in `buf`.
+        pub fn item_text<'b>(self, i: u32, buf: &'b mut [u8]) -> &'b [u8] {
+            let Some(cch) = u16::try_from(buf.len()).ok().filter(|&n| n > 0) else { return &[] };
+            let Ok(i) = u16::try_from(i) else { return &[] };
+            let n = long_from_mp(send(self.0, sys::LM_QUERYITEMTEXT, mp_from_2short(i, cch), mp_from_ptr(buf.as_mut_ptr())));
+            &buf[..(n as usize).min(buf.len())]
+        }
+
+        /// `LM_SELECTITEM`: item `i` selected (or not).
+        pub fn select(self, i: u32, on: bool) -> bool {
+            Self::index(i).is_some_and(|i| send(self.0, sys::LM_SELECTITEM, i, mp_from_long(u32::from(on))) as usize != 0)
+        }
+
+        /// `LM_QUERYSELECTION` from the first (`LIT_FIRST`): the first
+        /// selected item.
+        pub fn selection(self) -> Option<u32> {
+            u32::try_from(long_result(send(self.0, sys::LM_QUERYSELECTION, mp_from_long(sys::LIT_FIRST as u32),
+                                           core::ptr::null_mut()))).ok()
+        }
+
+        /// `LM_DELETEITEM`: item `i` removed; how many are left.
+        pub fn remove(self, i: u32) -> Option<u32> {
+            Self::index(i).map(|i| long_from_mp(send(self.0, sys::LM_DELETEITEM, i, core::ptr::null_mut())))
+        }
+
+        /// `LM_DELETEALL`.
+        pub fn clear(self) -> bool {
+            send(self.0, sys::LM_DELETEALL, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+        }
+    }
+
+    /// An entry field (`WC_ENTRYFIELD`) and its `EM_*` messages; its text
+    /// is the window's ([`set_text`], [`text`]).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct EntryField(pub sys::HWND);
+
+    impl EntryField {
+        /// `EM_SETTEXTLIMIT`: at most `limit` characters.
+        pub fn set_limit(self, limit: u16) -> bool {
+            send(self.0, sys::EM_SETTEXTLIMIT, mp_from_long(u32::from(limit)), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `EM_SETSEL`: characters `start` to `end` selected.
+        pub fn set_selection(self, start: u16, end: u16) -> bool {
+            send(self.0, sys::EM_SETSEL, mp_from_2short(start, end), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `EM_QUERYSEL`: the selection's start and end.
+        pub fn selection(self) -> (u16, u16) {
+            let r = send(self.0, sys::EM_QUERYSEL, core::ptr::null_mut(), core::ptr::null_mut());
+            (short1_from_mp(r), short2_from_mp(r))
+        }
+
+        /// `EM_SETREADONLY`; whether it was read-only before.
+        pub fn set_read_only(self, on: bool) -> bool {
+            send(self.0, sys::EM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `EM_QUERYREADONLY`.
+        pub fn is_read_only(self) -> bool {
+            send(self.0, sys::EM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `EM_QUERYCHANGED`: whether its text changed since last asked.
+        pub fn changed(self) -> bool {
+            send(self.0, sys::EM_QUERYCHANGED, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+        }
+    }
+
+    /// A window's font (`PP_FONTNAMESIZE`, `"10.Helv"`): set it.
+    pub fn set_font(hwnd: sys::HWND, font: &CStr) -> bool {
+        let bytes = font.to_bytes_with_nul();
+        let Ok(len) = u32::try_from(bytes.len()) else { return false };
+        // SAFETY: `bytes` is readable for `len` bytes.
+        unsafe { sys::WinSetPresParam(hwnd, sys::PP_FONTNAMESIZE, len, bytes.as_ptr().cast_mut().cast()) != 0 }
+    }
+
+    /// A window's own font (`PP_FONTNAMESIZE`, not its owner's), in `buf`
+    /// without its NUL; empty when it has none.
+    pub fn font<'b>(hwnd: sys::HWND, buf: &'b mut [u8]) -> &'b [u8] {
+        let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let mut id: sys::ULONG = 0;
+        // SAFETY: `buf` is writable for `len` bytes; `id` is a valid place.
+        let n = unsafe { sys::WinQueryPresParam(hwnd, sys::PP_FONTNAMESIZE, 0, &mut id, len, buf.as_mut_ptr().cast(),
+                                                sys::QPF_NOINHERIT) } as usize;
+        let got = &buf[..n.min(buf.len())];
+        got.split(|&b| b == 0).next().unwrap_or(&[])
+    }
+
     // ── Drawing (GPI) ────────────────────────────────────────────────────
 
     /// Drawing on a presentation space (inside [`paint`]): the current
@@ -805,6 +973,55 @@ pub mod pm {
             // SAFETY: as in `move_to`.
             unsafe { sys::GpiBox(hps, control as sys::LONG, &mut corner, 0, 0) != sys::GPI_ERROR as sys::LONG }
         }
+    }
+}
+
+// ── Profiles ─────────────────────────────────────────────────────────────────
+
+/// The user profile (`HINI_USERPROFILE`, `OS2.INI`) and the system profile
+/// (`HINI_SYSTEMPROFILE`), for 32-bit (LX) and WE programs alike (round
+/// eight T2): strings and binary data under an application's name and a
+/// key. A key or value with a NUL in it cannot be named.
+pub mod profile {
+    use super::sys;
+    use core::ffi::CStr;
+
+    pub use sys::{HINI_SYSTEMPROFILE as SYSTEM, HINI_USERPROFILE as USER};
+
+    /// `PrfWriteProfileString`: `value` under `app` and `key`, or (`None`)
+    /// the key deleted.
+    pub fn write_string(hini: sys::HINI, app: &CStr, key: &CStr, value: Option<&CStr>) -> bool {
+        let value = value.map_or(core::ptr::null(), |v| v.as_ptr().cast());
+        // SAFETY: the strings are NUL-terminated (the value may be NULL).
+        unsafe { sys::PrfWriteProfileString(hini, app.as_ptr().cast(), key.as_ptr().cast(), value) != 0 }
+    }
+
+    /// `PrfQueryProfileString`: the string under `app` and `key`, in `buf`
+    /// without its NUL, or `None` when there is none.
+    pub fn read_string<'b>(hini: sys::HINI, app: &CStr, key: &CStr, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+        let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // SAFETY: the names are NUL-terminated; `buf` is writable for `len`.
+        let n = unsafe { sys::PrfQueryProfileString(hini, app.as_ptr().cast(), key.as_ptr().cast(), core::ptr::null(),
+                                                    buf.as_mut_ptr().cast(), len) } as usize;
+        if n == 0 { return None; }
+        let got = &buf[..n.min(buf.len())];
+        Some(got.split(|&b| b == 0).next().unwrap_or(&[]))
+    }
+
+    /// `PrfWriteProfileData`: `data` under `app` and `key`.
+    pub fn write_data(hini: sys::HINI, app: &CStr, key: &CStr, data: &[u8]) -> bool {
+        let Ok(len) = u32::try_from(data.len()) else { return false };
+        // SAFETY: the names are NUL-terminated; `data` is readable for `len`.
+        unsafe { sys::PrfWriteProfileData(hini, app.as_ptr().cast(), key.as_ptr().cast(), data.as_ptr().cast_mut().cast(), len) != 0 }
+    }
+
+    /// `PrfQueryProfileData`: the data under `app` and `key`, in `buf`, or
+    /// `None` when there is none (or it does not fit).
+    pub fn read_data<'b>(hini: sys::HINI, app: &CStr, key: &CStr, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+        let mut len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // SAFETY: the names are NUL-terminated; `buf` is writable for `len`.
+        let ok = unsafe { sys::PrfQueryProfileData(hini, app.as_ptr().cast(), key.as_ptr().cast(), buf.as_mut_ptr().cast(), &mut len) };
+        (ok != 0).then(|| &buf[..(len as usize).min(buf.len())])
     }
 }
 

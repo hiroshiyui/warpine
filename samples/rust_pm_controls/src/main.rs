@@ -25,12 +25,15 @@
 extern crate warpine_os2_rt;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use warpine_os2::pm::{self, gpi, Class, Menu, Place};
+use warpine_os2::pm::{self, gpi, Class, EntryField, ListBox, Menu, Mle, Place};
+use warpine_os2::profile;
 use warpine_os2::sys;
 
 const ID_BUTTON: u32 = 10;
 const ID_ENTRY: u32 = 11;
 const ID_LABEL: u32 = 12;
+const ID_LIST: u32 = 13;
+const ID_MLE: u32 = 14;
 /// A fallback: the program ends by itself if nobody picks the menu item.
 const QUIT_TIMER: sys::ULONG = 1;
 const QUIT_AFTER_MS: sys::ULONG = 20_000;
@@ -168,6 +171,52 @@ fn modeless_checks(frame: sys::HWND) {
     report("WinDestroyWindow (the modeless dialog)", pm::destroy(dialog));
 }
 
+/// The controls' own messages through `pm`'s wrappers (round eight T2):
+/// a list box's items and selection, an MLE's text and selection, an
+/// entry field's limit, selection and read-only state, a font set and read
+/// back, and the user profile's strings and data.
+fn control_checks(client: sys::HWND, entry: Option<sys::HWND>) {
+    let mut buf = [0u8; 64];
+    let list = pm::create_child(client, Class::BuiltIn(sys::WC_LISTBOX), c"", sys::WS_VISIBLE,
+                                Place { x: 320, y: 20, cx: 120, cy: 100 }, ID_LIST).map(ListBox);
+    let mle = pm::create_child(client, Class::BuiltIn(sys::WC_MLE), c"", sys::MLS_BORDER | sys::WS_VISIBLE,
+                               Place { x: 20, y: 150, cx: 280, cy: 60 }, ID_MLE).map(Mle);
+    report("WinCreateWindow (list box, MLE)", list.is_some() && mle.is_some());
+    if let Some(list) = list {
+        report("LM_INSERTITEM at the end, LM_QUERYITEMCOUNT",
+               list.push(c"pear") == Some(0) && list.push(c"apple") == Some(1) && list.count() == 2);
+        report("LM_QUERYITEMTEXT", list.item_text(1, &mut buf) == b"apple");
+        report("LM_QUERYSELECTION: none, then the one selected",
+               list.selection().is_none() && list.select(1, true) && list.selection() == Some(1));
+        report("LM_DELETEITEM, LM_DELETEALL", list.remove(0) == Some(1) && list.clear() && list.count() == 0);
+    }
+    if let Some(mle) = mle {
+        report("MLM_INSERT, MLM_QUERYTEXTLENGTH", mle.insert(c"Hello, Rust") == 11 && mle.text_length() == 11);
+        report("MLM_SETSEL / MLM_QUERYSEL", mle.set_selection(7, 11) && mle.selection() == (7, 11));
+        report("MLM_DELETE", mle.delete(5, 6) == 6 && mle.text_length() == 5);
+        report("MLM_SETREADONLY / MLM_QUERYREADONLY", !mle.set_read_only(true) && mle.is_read_only());
+    }
+    if let Some(entry) = entry.map(EntryField) {
+        // Whether a limit also cuts WinSetWindowText's text short is not
+        // documented: only the message's result is checked.
+        report("EM_SETTEXTLIMIT", entry.set_limit(64));
+        report("EM_SETSEL / EM_QUERYSEL", entry.set_selection(1, 3) && entry.selection() == (1, 3));
+        report("EM_SETREADONLY / EM_QUERYREADONLY", !entry.set_read_only(true) && entry.is_read_only()
+               && entry.set_read_only(false));
+        report("PP_FONTNAMESIZE set and read back", pm::set_font(entry.0, c"12.Courier") && pm::font(entry.0, &mut buf) == b"12.Courier");
+    }
+    let (app, key) = (c"RustPmControls", c"Greeting");
+    report("PrfWriteProfileString / PrfQueryProfileString",
+           profile::write_string(profile::USER, app, key, Some(c"hello"))
+           && profile::read_string(profile::USER, app, key, &mut buf) == Some(&b"hello"[..]));
+    report("PrfWriteProfileData / PrfQueryProfileData",
+           profile::write_data(profile::USER, app, c"Bytes", &[1, 0, 2])
+           && profile::read_data(profile::USER, app, c"Bytes", &mut buf) == Some(&[1u8, 0, 2][..]));
+    report("a profile key deleted reads as none",
+           profile::write_string(profile::USER, app, key, None) && profile::write_string(profile::USER, app, c"Bytes", None)
+           && profile::read_string(profile::USER, app, key, &mut buf).is_none());
+}
+
 /// Entry point, called by `warpine-os2-rt::_start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn os2_main() -> u32 {
@@ -193,6 +242,7 @@ pub extern "C" fn os2_main() -> u32 {
     if let Some(b) = button { pm::send(b, sys::BM_CLICK, pm::mp_from_long(1), core::ptr::null_mut()); }
     menu_checks(frame);
     modeless_checks(frame);
+    control_checks(client, entry);
     // SAFETY: plain values; the client is this program's.
     unsafe { sys::WinSetFocus(sys::HWND_DESKTOP, client) };
     anchor.run(&queue);
