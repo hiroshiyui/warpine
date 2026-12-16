@@ -206,7 +206,8 @@ fn test_licenses_switch_prints_the_built_in_font_notices() {
     assert!(text.starts_with(&format!("Warpine {}", env!("CARGO_PKG_VERSION"))), "{text}");
     assert!(text.contains("IBM Corp. with Reserved Font Name \"Plex\""), "IBM Plex notice");
     assert!(text.contains("GNU Unifont 17.0.03"), "Unifont notice");
-    assert_eq!(text.matches("SIL OPEN FONT LICENSE Version 1.1").count(), 2, "the OFL for each font");
+    assert!(text.contains("Terminus Font 4.49.1"), "Terminus notice (the 8 x 14 ROM font)");
+    assert_eq!(text.matches("SIL OPEN FONT LICENSE Version 1.1").count(), 3, "the OFL for each font");
 }
 
 /// hello: DosWrite to stdout, clean exit.
@@ -8097,10 +8098,12 @@ fn alt_home_switches_a_vio_program_between_window_and_full_screen() {
 }
 
 /// WARPINE_VIO=fullscreen starts full screen; Alt+Home then opens the PM
-/// desktop with the program's screen in a window, and switches back.
+/// desktop with the program's screen in a window, and switches back. On a
+/// desktop of its own, as the server would play the script's window part
+/// (round eight C1, recorded in the TODOs).
 #[test]
 fn alt_home_from_full_screen_opens_the_pm_window() {
-    let Some(frames) = run_cmd_script(Some("fullscreen"), &["full", "window", "again"], |d| format!(
+    let Some(frames) = run_vio_script_env("CMD.EXE", Some("fullscreen"), &[("WARPINE_DESKTOP", "local")], &["full", "window", "again"], |d| format!(
         "1500 text ver\n1700 key enter\n2800 dump {}\n3000 key alt+home\n4000 dump {}\n\
          4200 key alt+home\n5200 dump {}\n5300 quit\n",
         d[0].display(), d[1].display(), d[2].display())) else { return };
