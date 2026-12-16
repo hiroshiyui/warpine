@@ -1347,30 +1347,35 @@ fn main() {
         // write crates/warpine-os2-sys/src/api.rs, or check it is current.
         "gen-rust-sys" | "check-rust-sys" => {
             let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".to_owned());
-            let source = rust_sys::generate(&clang, &cfg.headers).unwrap_or_else(|e| {
-                eprintln!("error: {e}");
-                process::exit(1);
-            });
-            let current = fs::read_to_string(rust_sys::OUTPUT).unwrap_or_default();
             let summary = |s: &str| format!("{} calls, {} structures, {} constants",
                                            s.matches("    pub fn ").count() + s.matches("\npub unsafe fn ").count(),
                                            s.matches("\npub struct ").count() + s.matches("\npub union ").count(),
                                            s.matches("\npub const ").count());
-            if cfg.command == "gen-rust-sys" {
-                if let Err(e) = fs::write(rust_sys::OUTPUT, &source) {
-                    eprintln!("error: cannot write {}: {e}", rust_sys::OUTPUT);
+            let mut stale = false;
+            // os2.h's bindings, then the headers outside it (round eight T3).
+            for unit in &rust_sys::UNITS {
+                let source = rust_sys::generate_unit(&clang, &cfg.headers, unit).unwrap_or_else(|e| {
+                    eprintln!("error: {}: {e}", unit.output);
                     process::exit(1);
+                });
+                let current = fs::read_to_string(unit.output).unwrap_or_default();
+                if cfg.command == "gen-rust-sys" {
+                    if let Err(e) = fs::write(unit.output, &source) {
+                        eprintln!("error: cannot write {}: {e}", unit.output);
+                        process::exit(1);
+                    }
+                    println!("wrote {} ({})", unit.output, summary(&source));
+                } else if current != source {
+                    // Another clang may print types otherwise: say so.
+                    let (made, this) = (rust_sys::recorded_major(&current), rust_sys::clang_major(&clang));
+                    if made != this { eprintln!("note: {} was made with clang {made:?}, this is clang {this:?}", unit.output); }
+                    eprintln!("✗  {} is stale: cargo run --bin gen_api -- gen-rust-sys", unit.output);
+                    stale = true;
+                } else {
+                    println!("✓  {} is current ({})", unit.output, summary(&source));
                 }
-                println!("wrote {} ({})", rust_sys::OUTPUT, summary(&source));
-            } else if current != source {
-                // Another clang may print types otherwise: say so.
-                let (made, this) = (rust_sys::recorded_major(&current), rust_sys::clang_major(&clang));
-                if made != this { eprintln!("note: {} was made with clang {made:?}, this is clang {this:?}", rust_sys::OUTPUT); }
-                eprintln!("✗  {} is stale: cargo run --bin gen_api -- gen-rust-sys", rust_sys::OUTPUT);
-                process::exit(1);
-            } else {
-                println!("✓  {} is current ({})", rust_sys::OUTPUT, summary(&source));
             }
+            if stale { process::exit(1); }
         }
 
         other => {
