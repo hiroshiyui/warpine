@@ -1499,8 +1499,9 @@ fn a_package_without_namespaces_is_refused_unless_asked() {
 }
 
 /// A package started by a confined Warpine process (CMD.EXE here), whose
-/// seccomp filter and Landlock domain it inherits, cannot make namespaces,
-/// so it runs without them, as before, rather than being refused (ADR-0169
+/// seccomp filter and Landlock domain it inherits, cannot make namespaces:
+/// without the package starter (`WARPINE_PACKAGE_STARTER=off`, ADR-0200)
+/// it runs without them, as before, rather than being refused (ADR-0169
 /// addendum 2026-12-15); `WARPINE_NAMESPACES_FAIL` makes it so where the
 /// host would let it make them.
 #[test]
@@ -1518,6 +1519,7 @@ fn a_package_started_by_a_confined_program_runs_without_namespaces() {
     let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", "C:\\CMDNS.WAP child exit 7"])
         .env("WARPINE_NAMESPACES", "on")
         .env("WARPINE_NAMESPACES_FAIL", "1")
+        .env("WARPINE_PACKAGE_STARTER", "off")
         .env("WARPINE_HEADLESS", "1")
         .envs(PINNED_ENV.iter().copied())
         .env("RUST_LOG", "warn")
@@ -1529,6 +1531,82 @@ fn a_package_started_by_a_confined_program_runs_without_namespaces() {
     assert!(err.contains("started by a confined process, the package runs without them"), "the fallback:\n{err}");
     assert!(!err.contains("A package does not run without them"), "not refused:\n{err}");
     assert_eq!(out.status.code(), Some(7), "the package ran and ended with 7 (CMD /C's code):\n{text}\n{err}");
+}
+
+/// The package starter (ADR-0200): a package CMD.EXE starts is handed to
+/// the session's unconfined helper, which starts it in its namespaces (its
+/// mount namespace is not this test's), and its exit code comes back
+/// through CMD; killing the relay CMD.EXE started ends the package too.
+#[test]
+fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pkg, drive_c) = (dir.path().join("pkg"), dir.path().join("warpine/drive_c"));
+    for d in [&pkg, &drive_c] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.cmdhelp\"\nname = \"CmdHelp\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n").unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(drive_c.join("CMDHELP.WAP"))
+        .output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let cmd = |line: &str| {
+        let mut c = Command::new("timeout");
+        c.arg("60").arg(warpine()).args(["CMD.EXE", "/C", line])
+            .env("WARPINE_NAMESPACES", "on")
+            .env("WARPINE_HEADLESS", "1")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "info")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null());
+        c
+    };
+    let out = cmd("C:\\CMDHELP.WAP child exit 7").output().expect("run warpine");
+    let err = String::from_utf8_lossy(&out.stderr);
+    if err.contains("no namespaces here") {
+        // CI sets this, so a skip there fails rather than passes unseen.
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+        eprintln!("skipping: no namespaces here");
+        return;
+    }
+    assert!(err.contains("runs in its namespaces"), "handed to the starter:\n{err}");
+    assert!(!err.contains("runs without them"), "not without namespaces:\n{err}");
+    assert_eq!(out.status.code(), Some(7), "its exit code back through CMD:\n{err}");
+
+    // A napping one: its program inside in a mount namespace of its own;
+    // the relay killed, it ends.
+    let mut napping = cmd("C:\\CMDHELP.WAP child nap 30000 0").stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("start CMD");
+    let ours = std::fs::read_link("/proc/self/ns/mnt").unwrap();
+    let mnt = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
+    let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let mut found = None;
+    for _ in 0..200 {
+        let all = descendants(napping.id());
+        // CMD.EXE (`timeout`'s child), and the relay: its child naming the
+        // package (CMD.EXE's own command line names it too).
+        let shell = descendants(napping.id()).first().copied();
+        let parent_of = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+            .and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<u32>().ok());
+        let relay = all.iter().copied().find(|&p| comm(p).trim() == "warpine" && parent_of(p) == shell && shell.is_some()
+            && std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| c.windows(11).any(|w| w == b"CMDHELP.WAP")));
+        let inner = all.iter().copied().find(|&p| mnt(p).is_some_and(|m| m != ours));
+        if let (Some(r), Some(i)) = (relay, inner) { found = Some((r, i)); break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Some((relay, inner)) = found else {
+        let _ = napping.kill();
+        let _ = napping.wait();
+        panic!("no program in a namespace of its own under CMD.EXE");
+    };
+    // SAFETY: kill(2) on the relay this test's CMD.EXE started.
+    unsafe { libc::kill(relay as i32, libc::SIGKILL) };
+    let gone = process_ends_within(inner as i32, Duration::from_secs(5));
+    // SAFETY: as above, the processes this test started.
+    if !gone { unsafe { libc::kill(inner as i32, libc::SIGKILL) }; }
+    let _ = napping.kill();
+    let _ = napping.wait();
+    assert!(gone, "the package outlived its killed relay");
 }
 
 /// shmem_test as a package: its copy, a program of the package, shares

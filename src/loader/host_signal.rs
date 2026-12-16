@@ -293,17 +293,24 @@ impl ProcessHandle {
     /// flag signal queued with its value. False once it has ended.
     pub fn flag(&self, flag: u32, arg: u16) -> bool {
         if flag >= PROCESS_FLAGS { return false; }
+        self.queue(flag_signal(), flag_value(flag, arg))
+    }
+
+    /// Queue host signal `sig` with `value` to the process (as
+    /// `sigqueue(3)` does): how the package starter passes on what its
+    /// relay received (ADR-0200). False once it has ended.
+    pub fn queue(&self, sig: i32, value: usize) -> bool {
         let info = QueuedInfo {
-            signo: flag_signal(), errno: 0, code: libc::SI_QUEUE, _pad: 0,
+            signo: sig, errno: 0, code: libc::SI_QUEUE, _pad: 0,
             // SAFETY: plain calls without arguments.
             pid: unsafe { libc::getpid() }, uid: unsafe { libc::getuid() },
-            value: flag_value(flag, arg), _rest: [0; 128 - 32],
+            value, _rest: [0; 128 - 32],
         };
         // SAFETY: plain values; the pidfd is open; `info` is a whole
         // siginfo_t-sized record living for the call, which the kernel
         // only reads.
         unsafe {
-            libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), flag_signal(),
+            libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), sig,
                           (&info as *const QueuedInfo).cast::<libc::siginfo_t>(), 0) == 0
         }
     }
@@ -382,6 +389,15 @@ fn wake_listener(fd: libc::c_int) {
     unsafe { libc::write(fd, (&byte as *const u8).cast(), 1); }
     // SAFETY: as above.
     unsafe { *libc::__errno_location() = saved; }
+}
+
+/// The host signals Warpine sends between its processes and takes from
+/// the host: the requests, `SIGINT`, `SIGQUIT`, `SIGTERM`, and the flag
+/// signal, which the package starter's relay passes on (ADR-0200).
+pub fn passed_on_signals() -> Vec<i32> {
+    let mut sigs = request_host_signals();
+    sigs.push(flag_signal());
+    sigs
 }
 
 /// The host signals the listener takes.

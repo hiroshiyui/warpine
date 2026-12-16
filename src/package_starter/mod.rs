@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The package starter (ADR-0200): an unconfined helper per login session
+//! that starts, in their namespaces, the packages a confined Warpine
+//! process starts, for which the confined child that would run them
+//! without namespaces is only a relay.
+//!
+//! - [`hold`]: a program the host started starts the helper if none runs,
+//!   before it confines itself, and keeps a connection to it while it
+//!   runs, which keeps the helper alive.
+//! - [`run_helper`]: `warpine --package-starter <services dir>`, listening
+//!   in the services directory (packages' Landlock rules leave it out).
+//! - [`hand_over`]: in the relay, the confined child started for a
+//!   package: sends its command line, its passed-on variables, its
+//!   inherited descriptors and the package file's descriptor, passes on
+//!   the signals it gets and ends as the package ends.
+
+pub mod request;
+
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::desktop::transport::{Conn, Listener};
+use request::{Reader, Step};
+
+/// `warpine --package-starter <services dir>`.
+pub const STARTER_SWITCH: &str = "--package-starter";
+/// `off`: no helper is started or asked; packages that confined programs
+/// start run without namespaces.
+pub const STARTER_ENV: &str = "WARPINE_PACKAGE_STARTER";
+/// The helper's socket and lock in the services directory.
+pub const SOCKET_NAME: &str = "package-starter.sock";
+pub const LOCK_NAME: &str = "package-starter.lock";
+/// How long the helper stays with nothing held or running: long enough
+/// for a program that started a package and ended to have its next
+/// program take the hold, short enough that a session's (and a test's)
+/// helper is gone soon after its programs.
+pub const IDLE: Duration = Duration::from_secs(5);
+/// How long a relay waits for the helper's answer.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
+
+/// The variables a relay passes on: those a Warpine parent gives its child
+/// (its OS/2 identity, handles, session), never a setting of Warpine's own.
+pub fn passed_on_vars() -> Vec<&'static str> {
+    use crate::loader::{clock, config_sys, inherit, key_relay, npipe, session_threads, signals};
+    let mut vars: Vec<&'static str> = crate::bus::launcher::PROCESS_ENV.into_iter()
+        .filter(|v| *v != crate::namespace::INSIDE_ENV && *v != crate::bus::client::LINK_FD_ENV).collect();
+    vars.extend([inherit::PACKAGE_IDENTITY_ENV, signals::DETACHED_ENV, crate::gui::vio_window::VIO_ENV,
+                 npipe::PIPE_DIR_ENV, key_relay::KBD_RELAY_ENV, key_relay::KBD_RELAY_NOECHO_ENV,
+                 session_threads::THREAD_DIR_ENV, clock::CLOCK_OFFSET_ENV, config_sys::THREADS_ENV]);
+    vars
+}
+
+fn wanted() -> bool {
+    std::env::var_os(STARTER_ENV).is_none_or(|v| v != "off")
+}
+
+// ---------- the holder ----------
+
+/// Start the session's helper when none runs (`dir`: the services
+/// directory), and hold a connection to it for this process's life. Called
+/// by a program the host started, before it confines itself.
+pub fn hold(dir: &Path) {
+    if !wanted() { return; }
+    // A hold counts once the helper has answered it: one that is ending
+    // answers none.
+    let connect = || Conn::connect_named(dir, SOCKET_NAME).ok().filter(|c| {
+        c.send(&request::packet(request::HOLD, b""), None).is_ok()
+            && c.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
+            && matches!(c.recv(), Ok(Some((p, _))) if p.first() == Some(&request::HOLD))
+            && c.set_recv_timeout(None).is_ok()
+    });
+    // Until one listens (it binds within a moment); started again while
+    // an ending one still holds the lock.
+    let conn = connect().or_else(|| (0..40).find_map(|i| {
+        if i % 10 == 0 { spawn_helper(dir); }
+        std::thread::sleep(Duration::from_millis(50));
+        connect()
+    }));
+    if conn.is_none() { log::warn!("[package starter] no helper: packages started by programs run without namespaces"); }
+    *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = conn.map(|c| (c, dir.to_path_buf()));
+}
+
+/// This process's hold on the helper.
+static HELD: Mutex<Option<(Conn, std::path::PathBuf)>> = Mutex::new(None);
+/// How long a holder waits for the helper's answer.
+const HOLD_WAIT: Duration = Duration::from_secs(2);
+
+/// This process ends: let go of the helper, and wait while it ends, if
+/// this was its last hold, so its files are gone with this process.
+pub fn release() {
+    let Some((conn, dir)) = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
+    if conn.send(&request::packet(request::RELEASE, b""), None).is_ok() && conn.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
+        && let Ok(Some((answer, _))) = conn.recv() && answer == request::packet(request::RELEASE, ENDED) {
+        // It ended with its files gone: the services directory goes too
+        // when nothing else is in it (a failure is harmless).
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+/// `RELEASE`'s answer when the helper ends with it.
+const ENDED: &[u8] = b"ended";
+
+fn spawn_helper(dir: &Path) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = std::process::Command::new(exe);
+    for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+    cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
+    cmd.arg(STARTER_SWITCH).arg(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    // Its own process group: the terminal's Ctrl+C is not its.
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    match cmd.spawn() {
+        Ok(mut child) => { let _ = std::thread::Builder::new().name("starter-reaper".into()).spawn(move || { let _ = child.wait(); }); }
+        Err(e) => log::warn!("[package starter] the helper did not start: {e}"),
+    }
+}
+
+// ---------- the helper ----------
+
+/// What keeps the helper alive: connections held and packages running.
+struct Life {
+    state: Mutex<LifeState>,
+    /// The socket and lock, removed as it ends.
+    files: [std::path::PathBuf; 2],
+}
+
+struct LifeState {
+    busy: usize,
+    last: Instant,
+    /// It is ending: no connection is taken any more.
+    ending: bool,
+}
+
+impl Life {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LifeState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// A connection taken; false once it is ending.
+    fn enter(&self) -> bool {
+        let mut s = self.lock();
+        if !s.ending { s.busy += 1; }
+        !s.ending
+    }
+    fn leave(&self) {
+        let mut s = self.lock();
+        s.last = Instant::now();
+        s.busy = s.busy.saturating_sub(1);
+    }
+    /// End now if only `held` connections keep it (0 for the idle check,
+    /// 1 for a holder that releases): its files removed while it still
+    /// holds the lock, so a new helper starts only after.
+    fn end_if_idle(&self, held: usize, after: Duration) -> bool {
+        let mut s = self.lock();
+        if s.ending || s.busy != held || s.last.elapsed() < after { return false; }
+        s.ending = true;
+        for f in &self.files { let _ = std::fs::remove_file(f); }
+        true
+    }
+}
+
+/// `warpine --package-starter <dir>`: serve until nothing has been held or
+/// running for [`IDLE`]. Its exit code: 0, or 1 when it cannot listen.
+pub fn run_helper(dir: &Path) -> i32 {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW).open(dir.join(LOCK_NAME)) else { return 1 };
+    // SAFETY: flock on a descriptor this function owns.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 { return 0; }
+    let listener = match Listener::bind_named(dir, SOCKET_NAME) {
+        Ok(l) => l,
+        Err(e) => { log::warn!("[package starter] cannot listen: {e}"); return 1; }
+    };
+    let life = Arc::new(Life {
+        state: Mutex::new(LifeState { busy: 0, last: Instant::now(), ending: false }),
+        files: [dir.join(SOCKET_NAME), dir.join(LOCK_NAME)],
+    });
+    {
+        let life = Arc::clone(&life);
+        let _ = std::thread::Builder::new().name("starter-idle".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if life.end_if_idle(0, IDLE) { std::process::exit(0); }
+        });
+    }
+    let own = crate::desktop::transport::own_uid();
+    loop {
+        let Ok(conn) = listener.accept() else { continue };
+        if conn.peer_uid().ok() != Some(own) { continue; }
+        if !life.enter() { continue; }
+        let spawned = std::thread::Builder::new().name("starter-request".into()).spawn({
+            let life = Arc::clone(&life);
+            move || { serve(&conn, &life); life.leave(); }
+        });
+        if spawned.is_err() { life.leave(); }
+    }
+}
+
+/// One connection: a hold, or a request carried out.
+fn serve(conn: &Conn, life: &Life) {
+    let allowed = passed_on_vars();
+    let mut reader = Reader::new(&allowed);
+    let mut fds: Vec<(u32, OwnedFd)> = Vec::new();
+    let mut package = None;
+    let request = loop {
+        let (packet, fd) = match conn.recv() {
+            Ok(Some(p)) => p,
+            _ => return,
+        };
+        if packet.first() == Some(&request::HOLD) && fds.is_empty() && package.is_none() {
+            // Held until the holder ends: it says so (`RELEASE`), or its
+            // connection closes.
+            if conn.send(&request::packet(request::HOLD, b""), None).is_err() { return; }
+            while let Ok(Some((p, _))) = conn.recv() {
+                if p.first() != Some(&request::RELEASE) { continue; }
+                // The last hold, nothing running: end with it.
+                let ending = life.end_if_idle(1, Duration::ZERO);
+                let _ = conn.send(&request::packet(request::RELEASE, if ending { ENDED } else { b"" }), None);
+                if ending { std::process::exit(0); }
+                return;
+            }
+            return;
+        }
+        match reader.push(&packet, fd.is_some()) {
+            Ok(Step::More(None)) => {}
+            Ok(Step::More(Some(u32::MAX))) => package = fd,
+            Ok(Step::More(Some(target))) => if let Some(fd) = fd { fds.push((target, fd)) },
+            Ok(Step::Done(r)) => break r,
+            Err(why) => { refuse(conn, why); return; }
+        }
+    };
+    match start(&request, fds, package) {
+        Ok((child, handle)) => run(conn, child, handle),
+        Err(why) => refuse(conn, &why),
+    }
+}
+
+fn refuse(conn: &Conn, why: &str) {
+    log::warn!("[package starter] refused: {why}");
+    let _ = conn.send(&request::packet(request::REFUSED, why.as_bytes()), None);
+}
+
+/// Start the request's package: checked to be the file the relay opened.
+fn start(req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: Option<OwnedFd>)
+         -> Result<(std::process::Child, crate::loader::host_signal::ProcessHandle), String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(&req.args[0]));
+    let opened = package.ok_or("no package descriptor")?;
+    let theirs = std::fs::File::from(opened).metadata().map_err(|e| e.to_string())?;
+    let ours = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !ours.is_file() || (ours.dev(), ours.ino()) != (theirs.dev(), theirs.ino()) {
+        return Err(format!("{}: not the file the starter opened", path.display()));
+    }
+    // The descriptors, first moved above every number they go to, so that
+    // placing one never closes another still to be placed.
+    let above = fds.iter().map(|(t, _)| *t).max().map_or(0, |m| m + 1);
+    let mut placed = Vec::with_capacity(fds.len());
+    for (target, fd) in fds {
+        // SAFETY: fcntl F_DUPFD_CLOEXEC on a descriptor owned here.
+        let raw = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, above as libc::c_int) };
+        if raw < 0 { return Err(std::io::Error::last_os_error().to_string()); }
+        // SAFETY: fcntl returned a new descriptor owned by nobody else.
+        placed.push((target as libc::c_int, unsafe { OwnedFd::from_raw_fd(raw) }));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+    for var in passed_on_vars() { cmd.env_remove(var); }
+    cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV).env_remove(STARTER_ENV);
+    for (name, value) in &req.vars { cmd.env(name, std::ffi::OsStr::from_bytes(value)); }
+    cmd.args(req.args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
+    let raws: Vec<(libc::c_int, libc::c_int)> = placed.iter().map(|(t, fd)| (*t, fd.as_raw_fd())).collect();
+    let group = req.process_group;
+    // SAFETY: the hook runs in the forked child before exec and makes only
+    // async-signal-safe calls (dup2, setpgid) on descriptors kept open here
+    // until the child started.
+    unsafe {
+        cmd.pre_exec(move || {
+            for &(target, raw) in &raws {
+                if libc::dup2(raw, target) < 0 { return Err(std::io::Error::last_os_error()); }
+            }
+            // The relay's process group, where the kernel lets it join
+            // (the same session); its own otherwise.
+            if group > 0 { libc::setpgid(0, group); }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    drop(placed);
+    let handle = crate::loader::host_signal::ProcessHandle::open(child.id()).ok_or("no pidfd for the package")?;
+    log::info!("[package starter] started {} as {} (descriptors {:?}, {} variables)", path.display(), child.id(),
+               req.fds, req.vars.len());
+    Ok((child, handle))
+}
+
+/// The started package: signals passed on, killed when the relay goes,
+/// its end told.
+fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_signal::ProcessHandle) {
+    if conn.send(&request::packet(request::STARTED, &child.id().to_le_bytes()), None).is_err() {
+        handle.send(libc::SIGKILL);
+    }
+    let handle = Arc::new(handle);
+    let ended = Arc::new(AtomicBool::new(false));
+    let listener = {
+        let (handle, ended) = (Arc::clone(&handle), Arc::clone(&ended));
+        let conn = conn.as_fd().try_clone_to_owned().map(Conn::from_fd);
+        std::thread::Builder::new().name("starter-relay".into()).spawn(move || {
+            let Ok(conn) = conn else { return };
+            let passed = crate::loader::host_signal::passed_on_signals();
+            loop {
+                match conn.recv() {
+                    Ok(Some((packet, _))) => if let Some((sig, value)) = request::signal(&packet)
+                        && passed.contains(&sig) {
+                        handle.queue(sig, value as usize);
+                    },
+                    // The relay went: so does the package (its program
+                    // inside follows its anchor).
+                    _ => { if !ended.load(Ordering::SeqCst) { handle.send(libc::SIGKILL); } return; }
+                }
+            }
+        })
+    };
+    let status = child.wait();
+    ended.store(true, Ordering::SeqCst);
+    use std::os::unix::process::ExitStatusExt;
+    let raw = status.map(|s| s.into_raw()).unwrap_or(libc::SIGKILL);
+    log::info!("[package starter] {} ended: wait status {raw:#x}", child.id());
+    let _ = conn.send(&request::packet(request::EXITED, &raw.to_le_bytes()), None);
+    conn.shutdown();
+    if let Ok(t) = listener { let _ = t.join(); }
+}
+
+// ---------- the relay ----------
+
+/// In the confined child started for package `file` (a host path) with
+/// `args`: hand it to the session's helper, which starts it in its
+/// namespaces, and end as it ends. Returns only when there is no helper or
+/// it refused, before anything was started; the caller runs the package
+/// without namespaces then.
+pub fn hand_over(file: &str, args: &[&str]) {
+    if !wanted() { return; }
+    // The session's directory as every Warpine process finds it (a
+    // parent's `WARPINE_PIPE_DIR`, else the login's).
+    let Some(session) = crate::loader::npipe::PipeDir::from_env().path().cloned() else { return };
+    let dir = crate::loader::npipe::services_dir(&session);
+    let Ok(conn) = Conn::connect_named(&dir, SOCKET_NAME) else { return };
+    let Ok(absolute) = std::fs::canonicalize(file) else { return };
+    match send_request(&conn, &absolute, args) {
+        Ok(()) => {}
+        Err(e) => { log::warn!("[package starter] the request did not go: {e}"); return; }
+    }
+    // Signals blocked before the answer, so none is lost between: this
+    // thread is the process's only one here.
+    let passed = crate::loader::host_signal::passed_on_signals();
+    let mask = sigset(&passed);
+    // SAFETY: pthread_sigmask on a valid set; the old mask is not needed.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()); }
+    let unblock = || {
+        // SAFETY: as above.
+        unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut()); }
+    };
+    let _ = conn.set_recv_timeout(Some(ANSWER_WAIT));
+    match conn.recv().ok().flatten().and_then(|(p, _)| request::answer(&p)) {
+        Some((request::STARTED, pid)) => log::info!("[package starter] {} runs in its namespaces as {pid}", absolute.display()),
+        other => {
+            if other.is_none() { log::warn!("[package starter] no answer"); }
+            unblock();
+            return;
+        }
+    }
+    let _ = conn.set_recv_timeout(None);
+    // The end, waited for on a thread; signals passed on here.
+    let status = Arc::new(Mutex::new(None::<i32>));
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (status, done) = (Arc::clone(&status), Arc::clone(&done));
+        let reader = conn.as_fd().try_clone_to_owned().map(Conn::from_fd);
+        let _ = std::thread::Builder::new().name("relay-end".into()).spawn(move || {
+            if let Ok(reader) = reader {
+                while let Ok(Some((p, _))) = reader.recv() {
+                    if let Some((request::EXITED, raw)) = request::answer(&p) {
+                        *status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(raw as i32);
+                        break;
+                    }
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+    }
+    let timeout = libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+    while !done.load(Ordering::SeqCst) {
+        // SAFETY: siginfo_t is plain old data; sigtimedwait fills it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid set, siginfo and timeout, all living for the call.
+        let sig = unsafe { libc::sigtimedwait(&mask, &mut info, &timeout) };
+        if sig > 0 {
+            // SAFETY: si_value is valid for queued signals, and zero for
+            // others (the structure was zeroed).
+            let value = unsafe { info.si_value().sival_ptr } as usize as i64;
+            let mut body = sig.to_le_bytes().to_vec();
+            body.extend_from_slice(&value.to_le_bytes());
+            let _ = conn.send(&request::packet(request::SIGNAL, &body), None);
+        }
+    }
+    let raw = status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or(libc::SIGKILL);
+    end_as(raw, &mask);
+}
+
+/// End this process as a process with wait status `raw` ended.
+fn end_as(raw: i32, mask: &libc::sigset_t) -> ! {
+    if libc::WIFEXITED(raw) { std::process::exit(libc::WEXITSTATUS(raw)); }
+    let sig = if libc::WIFSIGNALED(raw) { libc::WTERMSIG(raw) } else { libc::SIGKILL };
+    // SAFETY: plain calls: the signal's default action, then raised with
+    // it unblocked, so this process ends by it as the package did.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, mask, std::ptr::null_mut());
+        libc::raise(sig);
+    }
+    std::process::exit(128 + sig);
+}
+
+fn sigset(sigs: &[i32]) -> libc::sigset_t {
+    // SAFETY: sigset_t is plain old data; sigemptyset initialises it.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: valid set and signal numbers.
+    unsafe {
+        libc::sigemptyset(&mut set);
+        for &s in sigs { libc::sigaddset(&mut set, s); }
+    }
+    set
+}
+
+fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use request::packet;
+    conn.send(&packet(request::ARG, file.as_os_str().as_bytes()), None)?;
+    for a in args { conn.send(&packet(request::ARG, a.as_bytes()), None)?; }
+    let allowed = passed_on_vars();
+    for (name, value) in std::env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        if !allowed.contains(&name) { continue; }
+        let mut body = format!("{name}=").into_bytes();
+        body.extend_from_slice(value.as_bytes());
+        conn.send(&packet(request::VAR, &body), None)?;
+    }
+    // The descriptors this process inherited: open, not close-on-exec.
+    let own = conn.as_fd().as_raw_fd();
+    let mut sent = 0;
+    for fd in 0..request::MAX_TARGET_FD as libc::c_int {
+        if fd == own || sent >= request::MAX_FDS { continue; }
+        // SAFETY: F_GETFD on a number; -1 when nothing is open there.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || flags & libc::FD_CLOEXEC != 0 { continue; }
+        // SAFETY: the descriptor is open (F_GETFD succeeded) and is only
+        // borrowed for the send.
+        let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        conn.send(&packet(request::FD, &(fd as u32).to_le_bytes()), Some(borrowed))?;
+        sent += 1;
+    }
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(file)?;
+    conn.send(&packet(request::PACKAGE, b""), Some(opened.as_fd()))?;
+    // SAFETY: getpgrp takes nothing and cannot fail.
+    let group = unsafe { libc::getpgrp() };
+    conn.send(&packet(request::GO, &group.to_le_bytes()), None)
+}

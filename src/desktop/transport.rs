@@ -164,6 +164,12 @@ pub struct Conn {
     fd: OwnedFd,
 }
 
+impl std::os::fd::AsFd for Conn {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self.fd)
+    }
+}
+
 impl Conn {
     /// Connect to the server listening in `dir`.
     pub fn connect(dir: &Path) -> std::io::Result<Conn> {

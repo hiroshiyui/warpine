@@ -11,6 +11,7 @@ pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
 pub mod namespace;
+pub mod package_starter;
 // The `.WAP` format (ADR-0165), shared with the `wap` utility; what only
 // `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
@@ -345,6 +346,18 @@ fn main() {
         std::process::exit(bus::launcher::run(&session, conn));
     }
 
+    // The package starter (ADR-0200): `warpine --package-starter <services
+    // dir>`, started by a program the host started, before it confines
+    // itself. Unconfined: it starts packages that confined programs start,
+    // which make their namespaces and confine themselves.
+    if args[1] == package_starter::STARTER_SWITCH {
+        let Some(dir) = args.get(2).filter(|d| loader::npipe::session_of_services_dir(std::path::Path::new(d)).is_some()) else {
+            eprintln!("{} needs a services directory", package_starter::STARTER_SWITCH);
+            std::process::exit(1);
+        };
+        std::process::exit(package_starter::run_helper(std::path::Path::new(dir)));
+    }
+
     // `warpine --services <services dir> [--start NAME]`: the session's
     // service manager (ADR-0186), or a request to the one that runs.
     // Unconfined, as the launcher: what it starts confines itself.
@@ -601,12 +614,25 @@ fn nx_for(format: &ExeFormat) -> bool {
 /// code runs.
 fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
     start_session_services(loader);
+    hold_package_starter(loader);
     let mut granted: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
     };
     granted.extend(session_dirs(loader));
     sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
+}
+
+/// The package starter (ADR-0200): a program the host started (no
+/// parent's, no package's) holds the session's helper, starting it first
+/// when none runs, before it confines itself.
+fn hold_package_starter(loader: &loader::Loader) {
+    if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() || namespace::started_confined()
+        || !namespace::wanted() || sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
+        return;
+    }
+    let Some(dir) = loader.shared.npipes.lock_or_recover().services_dir() else { return };
+    package_starter::hold(&dir);
 }
 
 /// The session's services (ADR-0186): a program started from outside
@@ -976,6 +1002,13 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     }
     file.take(MAX_PACKAGE + 1).read_to_end(&mut data).unwrap_or_else(|e| fail(e.to_string()));
     if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
+    // Started by a confined program, it could make no namespaces: the
+    // session's package starter starts it in them (ADR-0200), and this
+    // process only relays, ending as it ends. Back here only without one.
+    if namespace::started_confined() && !namespace::inside() && namespace::wanted() && gdb_port.is_none()
+        && !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
+        package_starter::hand_over(file_path, args);
+    }
 
     let loader = loader::Loader::new();
     // Another of its programs, when a program of the package started it.

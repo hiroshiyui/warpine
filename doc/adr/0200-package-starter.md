@@ -1,0 +1,122 @@
+# ADR-0200: The package starter
+
+## Status
+
+Accepted (2026-12-16)
+
+## Context
+
+A package runs in namespaces of its own (ADR-0169). Only those namespaces
+close two gaps that Landlock and seccomp leave open:
+
+- Landlock does not mediate `connect`, so a package outside its namespaces
+  can reach any Unix socket it can name, such as the host's session bus
+  and agents.
+- The desktop server knows a package outside its namespaces only by its
+  own `Confine` message (ADR-0169 addendum).
+
+A package that a confined Warpine process starts (CMD.EXE, `DosExecPgm`,
+`WinStartApp`, the Workplace Shell) inherits that process's seccomp filter
+and Landlock domain. Inside that domain no namespace or mount can be made.
+Since the ADR-0169 addendum of 2026-12-15, such a package runs without
+namespaces rather than being refused. That leaves both gaps open for the
+most common way packages are started.
+
+`doc/TODOs.md` asked for an unconfined helper that makes the namespaces
+and still gives the starter what `DosExecPgm` gives:
+
+- the exit code and result codes;
+- the standard handles and inherited handles;
+- `DosWaitChild` and `DosKillProcess`;
+- the session.
+
+The session's bus launcher (ADR-0167 step 2) cannot be that helper. Its
+starter is often confined, so it inherits that confinement too.
+
+## Decision
+
+1. **A helper per login session.** `warpine --package-starter <services
+   dir> <pid>` is started by a Warpine program that the host started (not
+   a package, not a child of another Warpine process). It starts before
+   that program confines itself, so it runs unconfined, as the services
+   manager does (ADR-0186).
+   - It holds `package-starter.lock` in the services directory and listens
+     on `package-starter.sock` there (mode 0600, peers of its own user
+     only).
+   - A second helper finds the lock taken and ends.
+   - Every such program holds a connection to it while it runs, counted
+     once the helper answers the hold (an ending helper answers none, and
+     the program starts another). A program that ends says so and waits
+     for the answer: when it held the last connection and no package runs,
+     the helper removes its socket and lock and ends before answering, so
+     the session's directories go with their last process. Otherwise the
+     helper ends when no program holds one, no package it started still
+     runs, and nothing changed for 5 seconds. None is started with
+     namespaces or the sandbox off.
+   - `WARPINE_PACKAGE_STARTER=off` starts none.
+   - Packages' Landlock rules leave the services directory out, so a
+     package cannot reach the helper.
+2. **The relay.** The confined child that would otherwise run the package
+   without namespaces hands itself over instead. This is the process the
+   starter spawned as usual: its host `Child`, its exit-report pipe and its
+   admitted OS/2 identity stay the starter's. It sends the helper:
+   - its command line from the package on (no switches);
+   - its environment, filtered to Warpine's inherited variables (below);
+   - every descriptor it inherited, each with its number, one per packet
+     (`SCM_RIGHTS`);
+   - an `O_PATH` descriptor of the package file, opened under its own
+     Landlock domain;
+   - its process group.
+
+   Then it waits:
+   - The signals Warpine sends between processes (the request signals,
+     the flag signal, `SIGINT`, `SIGQUIT`, `SIGTERM`) are forwarded to the
+     helper with their values.
+   - At the package's end it ends the same way: the same exit code, or the
+     same signal.
+   - The package writes its OS/2 exit report into the same pipe, so
+     `DosWaitChild` and `WM_APPTERMINATENOTIFY` see its whole return
+     code.
+3. **What the helper checks and starts.**
+   - The first argument must be a host path to a `.WAP` file, and the same
+     file (device and inode) as the descriptor the relay opened. So it can
+     start only what the relay could read.
+   - It starts `warpine <package> <arguments>` on that path, with its own
+     environment, which is the session's. It drops the variables a Warpine
+     parent passes (the bus launcher's `PROCESS_ENV`) and
+     `WARPINE_STARTED_CONFINED`. It adds back only the relay's values of
+     those inherited variables, never another setting such as
+     `WARPINE_SANDBOX` or `WARPINE_NAMESPACES`.
+   - The relay's descriptors are placed at their numbers. The process joins
+     the relay's process group where the kernel allows it.
+   - The started process is an ordinary anchor: it makes the package's
+     namespaces and confines itself by its manifest.
+   - When the relay's connection closes (the relay was killed: by
+     `WinTerminateApp`, by a `SAF_STARTCHILDAPP` starter's end, or by
+     `SIGKILL`), the helper kills the anchor, and the program inside ends
+     with it (`PR_SET_PDEATHSIG`).
+4. **Fallback.** With no helper (`off`, none running, a refusal, or no
+   answer within 15 s), the package runs without namespaces as before, and
+   says so.
+5. **Limits:**
+   - 64 arguments, 64 variables and 64 descriptors a request, descriptor
+     numbers below 1024, each value one packet (128 KB), 1 MB a request;
+   - a request that breaks them, or arrives in any other order, is refused
+     and its connection closed;
+   - the request reader is pure and fuzzed (`package_starter`).
+
+## Consequences
+
+- **Gains:** packages started by CMD.EXE, `DosExecPgm`, `WinStartApp` and
+  the Workplace Shell run in their namespaces. This closes the `connect`
+  gap and the server's second-connection gap for them.
+- **Costs:** a package start from a confined process costs one more
+  process (the relay) and a round trip.
+- **Limit of the lifetime rule:** a confined program that outlives every
+  program the host started (an `EXEC_BACKGROUND` child) may find no helper
+  5 s later. Its packages then run without namespaces, as before.
+- **The helper is a new unconfined process.** It trusts only its own
+  environment, a `.WAP` path the relay proved it could open, and the
+  inherited variables. What it starts confines itself as any package does.
+- **Unverified (Warpine's own design):** the protocol, the variable
+  allowlist and the lifetime rule.

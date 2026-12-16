@@ -216,6 +216,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "package_starter"
+path = "fuzz_targets/package_starter.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "svc_file"
 path = "fuzz_targets/svc_file.rs"
 test = false

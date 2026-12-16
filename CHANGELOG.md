@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The package starter** (ADR-0200, round eight K1): a package that a confined Warpine program starts (CMD.EXE, `DosExecPgm`, `WinStartApp`, the Workplace Shell) now runs in its namespaces, as one started from the host does, rather than without them. A program the host starts runs an unconfined helper per login session, `warpine --package-starter`, before it confines itself, and holds it while it runs. The confined child that could make no namespaces hands its command line, its inherited variables and descriptors and its package file to the helper, passes on the signals it gets, and ends as the package ends. The starter keeps the child's exit code, exit report and handles, and killing the child ends the package. Without a helper (`WARPINE_PACKAGE_STARTER=off`) the package runs without namespaces as before. The request reader is fuzzed (`package_starter`).
+
 - **Menus and dialogs from resources in Rust's `pm` module**: a standard window with its menu (`create_std_window_from`), `Menu` (item texts, check marks, enabling), dialogs (`dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, item texts and messages); a program's `os2rc` script compiled by its `build.rs` and linked by `lx-link` (ADR-0015 addendum, round seven D2). `rust_pm_controls` runs its dialog from its menu, scripted, at both widths (24 checks).
 
 - **`printf`'s `%a` and `%A`** in the SDK's C runtime, at both widths: hexadecimal floating point as glibc prints it, exact or rounded to nearest even (ADR-0098 addendum, round seven D1; `c_sdk_test`, `we_hello`).
