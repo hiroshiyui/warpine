@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// __config_site - LLVM libc++'s configuration for Warpine's SDK (ADR-0103
+// addendum 2026-12-11, round eight T5). libc++'s CMake build writes this
+// file from include/__config_site.in; the SDK builds with its own
+// Makefiles, so it is written here, for libc++ 19.1.7 (vendor/libcxx).
+//
+// The ABI library is this SDK's own runtime (LIBCXX_CXX_ABI=none): the
+// __cxa_* functions, type_info and the standard exception classes are
+// sdk/libcxx's, laid out as libc++ declares them. What the C runtime lacks
+// is turned off and comes back as its C part does.
+#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
+
+#define _LIBCPP_ABI_VERSION 1
+#define _LIBCPP_ABI_NAMESPACE __1
+
+// No C11 threads or pthreads: OS/2 threads through <__thread/support> later.
+#define _LIBCPP_HAS_NO_THREADS
+#define _LIBCPP_HAS_NO_MONOTONIC_CLOCK
+#define _LIBCPP_HAS_NO_FILESYSTEM
+#define _LIBCPP_HAS_NO_RANDOM_DEVICE
+#define _LIBCPP_HAS_NO_LOCALIZATION
+#define _LIBCPP_HAS_NO_WIDE_CHARACTERS
+#define _LIBCPP_HAS_NO_STD_MODULES
+#define _LIBCPP_HAS_NO_TIME_ZONE_DATABASE
+#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS
+
+// type_info compares names (sdk/libcxx/typeinfo.cc), so a type's
+// type_info from a DLL equals the program's (ADR-0107): libc++'s
+// "NonUnique" comparison.
+#define _LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION 2
+
+// None of libc++'s compiled library is built yet: its class templates
+// (basic_string …) are instantiated where they are used, not declared
+// extern for a library to provide.
+#define _LIBCPP_DISABLE_EXTERN_TEMPLATE
+
+#define _LIBCPP_PSTL_BACKEND_SERIAL
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+
+#endif // _LIBCPP___CONFIG_SITE

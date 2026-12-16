@@ -101,6 +101,23 @@ OS2_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
                -isystem $(WARPINE_SDK)/include -isystem $(OS2_COMPILER_INCLUDE) \
                -std=gnu++17 -fexceptions -frtti
 
+# LLVM's libc++ as the standard library (ADR-0103 addendum, round eight
+# T5): its headers from the pinned release (./vendor/setup_libcxx.sh),
+# configured for this runtime by $(WARPINE_SDK)/libcxx/config, in place of
+# include/c++. `$(OS2_CXX) $(OS2_STDCXXFLAGS)`, linked with
+# $(OS2_LIBSTDCXX) (the few compiled parts its headers need, built by
+# `make -C $(WARPINE_SDK) stdcxx`) before $(OS2_LIBCXX) and $(OS2_LIBC).
+# clang only so far: g++ needs <stdio.h>'s fscanf, freopen, tmpfile and
+# tmpnam first. The host compiler's OS macros are taken away: an OS/2
+# program is not a Linux one, and libc++ would look for glibc.
+OS2_LIBCXX_SRC ?= $(abspath $(WARPINE_SDK)/../vendor/libcxx/libcxx-19.1.7.src)
+OS2_STDCXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
+                  -U__linux__ -U__gnu_linux__ -U__unix__ -Ulinux -Uunix \
+                  -nostdinc -nostdinc++ -isystem $(WARPINE_SDK)/libcxx/config \
+                  -isystem $(OS2_LIBCXX_SRC)/include -isystem $(WARPINE_SDK)/include \
+                  -isystem $(OS2_COMPILER_INCLUDE) -std=gnu++17 -fexceptions -frtti
+OS2_LIBSTDCXX = $(OS2_BUILD)/libos2stdcxx.a
+
 # WE programs (Warpine's 64-bit format, ADR-0179 / ADR-0180): x86-64 code,
 # not position-independent, the small code model (everything below 2 GB),
 # the SDK's headers; linked with `$(LX_LINK) --we --gc-sections

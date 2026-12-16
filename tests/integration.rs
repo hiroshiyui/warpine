@@ -61,7 +61,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -4556,6 +4556,42 @@ fn sdk_structure_layouts_match_open_watcom() {
         assert!(differ.is_empty() && reference.lines().count() == got.lines().count(),
                 "{compiler}: layouts differ from Open Watcom's:\n{}", differ.join("\n"));
     }
+}
+
+/// ADR-0103 addendum (round eight T5): samples/libcxx_test, LLVM's libc++
+/// (the pinned release, ./vendor/setup_libcxx.sh) as the standard library,
+/// configured by sdk/libcxx/config, built by clang++ with libc++'s compiled
+/// parts (`make -C sdk stdcxx`): containers, strings, algorithms, smart
+/// pointers, optional, variant, function and libc++'s exceptions caught.
+/// Skips without the fetched release or clang (CI's watcom entry fetches it).
+#[test]
+fn libcxx_from_clang() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !root.join("vendor/libcxx/libcxx-19.1.7.src/include/__config").exists() {
+        eprintln!("skipping libcxx_test: libc++ not fetched (./vendor/setup_libcxx.sh)");
+        return;
+    }
+    if !compiler_available("clang") || !compiler_available("clang++") {
+        eprintln!("skipping libcxx_test: clang not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = ["CC=clang".to_owned(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    for (target, goal) in [("sdk", "stdcxx"), ("samples/libcxx_test", "all")] {
+        let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && !text.contains("skipped"), "make -C {target} {goal}:\n{text}");
+    }
+    let exe = dir.path().join("libcxx_test.exe");
+    let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{failures:?}\n{out}");
+    assert!(out.contains("libcxx_test: done 12/12"), "{out}");
+    assert_eq!(code, 0, "{out}");
 }
 
 /// ADR-0207: samples/cxx_callback_test, built by g++ and by clang++: a C++

@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// samples/libcxx_test - LLVM's libc++ as the SDK's standard library (ADR-0103
+// addendum, round eight T5), built by clang++ against the pinned release
+// with Warpine's configuration: containers, strings, algorithms, smart
+// pointers, optional / variant / function, and the standard exceptions
+// libc++ throws (std::out_of_range from at(), std::bad_function_call),
+// caught by this runtime's unwinder.
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <numeric>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+static int passed, total;
+
+static void check(const char *what, bool ok)
+{
+    total++;
+    if (ok) passed++;
+    std::printf("libcxx_test: %s %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+// Counts its destructor's runs: a unique_ptr and a vector free what they hold.
+static int ended;
+struct Counted { int v; explicit Counted(int x) : v(x) {} ~Counted() { ended++; } };
+
+int main()
+{
+    std::vector<int> v{5, 3, 9, 1, 7};
+    std::sort(v.begin(), v.end());
+    check("std::vector and std::sort", v == std::vector<int>({1, 3, 5, 7, 9}));
+    check("std::accumulate", std::accumulate(v.begin(), v.end(), 0) == 25);
+
+    std::string s = "OS/2";
+    s += " Warp";
+    s.insert(0, "IBM ");
+    check("std::string append, insert and find", s == "IBM OS/2 Warp" && s.find("Warp") == 9);
+    check("std::to_string", std::to_string(1996) == "1996");
+
+    std::map<std::string, int> m{{"three", 3}, {"one", 1}};
+    m["two"] = 2;
+    check("std::map ordered by key", m.size() == 3 && m.begin()->first == "one" && m["two"] == 2);
+
+    ended = 0;
+    {
+        auto p = std::make_unique<Counted>(4);
+        std::vector<std::unique_ptr<Counted>> owned;
+        owned.push_back(std::move(p));
+        owned.push_back(std::make_unique<Counted>(5));
+        check("std::unique_ptr moved into a vector", !p && owned[1]->v == 5);
+    }
+    check("their objects destroyed with the vector", ended == 2);
+
+    std::optional<int> none, some = 42;
+    std::variant<int, std::string> var = std::string("variant");
+    check("std::optional and std::variant", !none && *some == 42 && std::get<std::string>(var) == "variant");
+
+    std::function<int(int)> twice = [](int x) { return 2 * x; };
+    check("std::function", twice(21) == 42);
+
+    const char *what = "";
+    try {
+        (void)v.at(10);
+    } catch (const std::out_of_range &e) {
+        what = e.what();
+    }
+    check("std::out_of_range from at(), caught", what[0] != '\0');
+
+    bool caught = false;
+    try {
+        std::function<void()> empty;
+        empty();
+    } catch (const std::bad_function_call &) {
+        caught = true;
+    }
+    check("std::bad_function_call from an empty function, caught", caught);
+
+    bool through = false;
+    try {
+        std::function<void()> thrower = [] { throw std::runtime_error("through std::function"); };
+        thrower();
+    } catch (const std::exception &e) {
+        through = std::string(e.what()) == "through std::function";
+    }
+    check("an exception thrown through std::function, caught by its base", through);
+
+    std::printf("libcxx_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}

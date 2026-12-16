@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// __assertion_handler - what a failed libc++ check does, for Warpine's SDK
+// (round eight T5; libc++'s CMake build writes this file from its
+// vendor/llvm/default_assertion_handler.in). The hardening mode is none
+// (__config_site), so libc++ checks nothing by default; a check a program
+// turns on traps (an OS/2 trap: the program ends with its report), which
+// needs none of libc++'s compiled library.
+#ifndef _LIBCPP___ASSERTION_HANDLER
+#define _LIBCPP___ASSERTION_HANDLER
+
+#include <__config>
+
+#if !defined(_LIBCPP_HAS_NO_PRAGMA_SYSTEM_HEADER)
+#  pragma GCC system_header
+#endif
+
+#define _LIBCPP_ASSERTION_HANDLER(message) ((void)(message), __builtin_trap())
+
+#endif // _LIBCPP___ASSERTION_HANDLER

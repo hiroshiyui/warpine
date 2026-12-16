@@ -215,6 +215,12 @@ ldiv_t ldiv(long num, long den)
     return r;
 }
 
+lldiv_t lldiv(long long num, long long den)
+{
+    lldiv_t r = { num / den, num % den };
+    return r;
+}
+
 static int digit_value(int c)
 {
     if (isdigit(c)) return c - '0';

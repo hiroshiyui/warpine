@@ -92,6 +92,9 @@ case "$MODE" in
         # (ADR-0175 addendum), so that ported_libcn_tools_load does not skip.
         step "ported software (pinned packages)"
         ./vendor/setup_ported.sh
+        # LLVM's libc++ (pinned release), so libcxx_from_clang does not skip.
+        step "libc++ (pinned release)"
+        ./vendor/setup_libcxx.sh
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS"
         ;;

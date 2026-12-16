@@ -15,6 +15,7 @@ extern "C" {
 
 typedef struct { int quot; int rem; } div_t;
 typedef struct { long quot; long rem; } ldiv_t;
+typedef struct { long long quot; long long rem; } lldiv_t;
 
 void  *malloc(size_t size);
 void  *calloc(size_t count, size_t size);
@@ -34,6 +35,7 @@ long   labs(long n);
 long long llabs(long long n);
 div_t  div(int num, int den);
 ldiv_t ldiv(long num, long den);
+lldiv_t lldiv(long long num, long long den);
 double atof(const char *s);
 double strtod(const char *s, char **end);
 float  strtof(const char *s, char **end);

@@ -26,6 +26,8 @@ extern "C" {
 #define _IONBF   2
 
 typedef struct _WARPINE_FILE FILE;
+/* A position fgetpos records (a byte offset: no multibyte state). */
+typedef struct { long offset; } fpos_t;
 
 extern FILE *stdin;
 extern FILE *stdout;
@@ -47,14 +49,18 @@ int    fputs(const char *s, FILE *f);
 int    puts(const char *s);
 int    fflush(FILE *f);
 int    setvbuf(FILE *f, char *buf, int mode, size_t size);
+void   setbuf(FILE *f, char *buf);
 int    fseek(FILE *f, long offset, int whence);
 long   ftell(FILE *f);
 void   rewind(FILE *f);
+int    fgetpos(FILE *f, fpos_t *pos);
+int    fsetpos(FILE *f, const fpos_t *pos);
 int    feof(FILE *f);
 int    ferror(FILE *f);
 void   clearerr(FILE *f);
 int    remove(const char *path);
 int    rename(const char *from, const char *to);
+void   perror(const char *s);
 
 int    printf(const char *fmt, ...) __attribute__((__format__(__printf__, 1, 2)));
 int    fprintf(FILE *f, const char *fmt, ...) __attribute__((__format__(__printf__, 2, 3)));

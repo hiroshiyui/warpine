@@ -73,6 +73,32 @@ $(OS2_LIBCXX): $(CXX_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# libc++'s compiled parts its headers need (round eight T5): the explicit
+# instantiations of std::string and std::sort, and std::bad_function_call,
+# from the pinned sources (./vendor/setup_libcxx.sh), built as libc++'s own
+# build does with no ABI library (this runtime is one). clang only so far.
+STDCXX_SRCS = algorithm string functional
+STDCXX_OBJS = $(STDCXX_SRCS:%=$(OS2_BUILD)/stdcxx/%.o)
+
+$(OS2_BUILD)/stdcxx/%.o: $(OS2_LIBCXX_SRC)/src/%.cpp $(wildcard libcxx/config/*) $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(OS2_CXX) $(OS2_STDCXXFLAGS) -std=gnu++23 -D_LIBCPP_BUILDING_LIBRARY -D_LIBCPP_BUILDING_HAS_NO_ABI_LIBRARY \
+	    -I $(OS2_LIBCXX_SRC)/src -c $< -o $@
+
+$(OS2_LIBSTDCXX): $(STDCXX_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+ifeq ($(findstring clang,$(notdir $(CC))),)
+stdcxx:
+	@echo "stdcxx: skipped, libc++ builds with clang only so far (CC=clang)"
+else ifeq ($(wildcard $(OS2_LIBCXX_SRC)/include/__config),)
+stdcxx:
+	@echo "stdcxx: skipped, libc++ not fetched (./vendor/setup_libcxx.sh)"
+else
+stdcxx: $(OS2_CRT0) $(OS2_LIBC) $(OS2_LIBCXX) $(OS2_LIBSTDCXX)
+endif
+
 # The C++ runtime for WE programs (ADR-0109 addendum 2026-12-11): the same
 # sources as x86-64 code.
 WE_CXX_OBJS = $(WE_BUILD)/unwind.o $(CXX_SRCS:%.cc=$(WE_BUILD)/%.o)
@@ -247,4 +273,4 @@ $(OS2_BUILD):
 clean:
 	rm -rf build
 
-.PHONY: all clean wps checked somir we-wps we-wps-checked we-somir
+.PHONY: all clean wps checked somir stdcxx we-wps we-wps-checked we-somir

@@ -400,6 +400,8 @@ static int compare_ints(const void *a, const void *b)
 static void test_numbers(void)
 {
     char *end;
+    lldiv_t q = lldiv(-7000000000LL, 3);
+    check(q.quot == -2333333333LL && q.rem == -1, "lldiv truncates toward zero");
     check(strtol("  -1234xyz", &end, 10) == -1234 && *end == 'x', "strtol stops at the first non-digit");
     check(strtol("0x1F", NULL, 0) == 31 && strtol("017", NULL, 0) == 15 && strtoul("z", NULL, 36) == 35,
           "strtol bases 0 and 36");
@@ -555,6 +557,34 @@ static void test_system_calls(void)
 }
 
 /* ── Streams on OS/2 files ──────────────────────────────────────────── */
+/* perror's line, read back: standard error sent to a file for the call. */
+static void test_perror(void)
+{
+    const char *path = "C:\\SDKERR.TXT";
+    FILE *f = fopen(path, "w");
+    HFILE saved = (HFILE)-1, two = 2;
+    int ok = f != NULL && DosDupHandle(2, &saved) == NO_ERROR;
+    if (f) fclose(f);
+    HFILE out = 0;
+    ULONG action;
+    ok = ok && DosOpen(path, &out, &action, 0, FILE_NORMAL, OPEN_ACTION_REPLACE_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW,
+                       OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+         && DosDupHandle(out, &two) == NO_ERROR;
+    if (ok) {
+        errno = ENOENT;
+        perror("c_sdk_test");
+        DosDupHandle(saved, &two);
+        DosClose(out);
+    }
+    if (saved != (HFILE)-1) DosClose(saved);
+    char line[64] = "";
+    f = ok ? fopen(path, "r") : NULL;
+    ok = f != NULL && fgets(line, sizeof line, f) != NULL;
+    if (f) fclose(f);
+    check(ok && !strcmp(line, "c_sdk_test: No such file or directory\n"), "perror writes its prefix and errno's message");
+    remove(path);
+}
+
 static void test_files(void)
 {
     const char *path = "C:\\SDKTEST.TXT";
@@ -577,7 +607,11 @@ static void test_files(void)
     ok = ok && fseek(f, at, SEEK_SET) == 0 && fgetc(f) == 'l' && ungetc('L', f) == 'L'
          && fread(line, 1, 6, f) == 6 && !memcmp(line, "Line 3", 6);
     check(ok, "fseek, fgetc, ungetc, fread");
-    if (f) fclose(f);
+    fpos_t mark;
+    ok = ok && fgetpos(f, &mark) == 0 && fgets(line, sizeof line, f) && fsetpos(f, &mark) == 0
+         && fgetc(f) == '\n';
+    check(ok, "fgetpos and fsetpos come back to the same place");
+    if (f) { setbuf(f, NULL); fclose(f); }
 
     f = fopen(path, "a");
     if (f) { fputs("!", f); fclose(f); }
@@ -758,6 +792,7 @@ int main(int argc, char **argv, char **envp)
     test_numbers();
     test_heap();
     test_files();
+    test_perror();
     test_threads();
     test_exceptions();
     test_vio();

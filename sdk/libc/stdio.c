@@ -251,6 +251,12 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size)
     return (mode == _IOFBF || mode == _IOLBF || mode == _IONBF) ? 0 : -1;
 }
 
+/* setvbuf with a buffer of BUFSIZ bytes, or none (C99 7.19.5.5). */
+void setbuf(FILE *f, char *buf)
+{
+    setvbuf(f, buf, buf ? _IOFBF : _IONBF, BUFSIZ);
+}
+
 int fflush(FILE *f)
 {
     (void)f;   /* nothing is ever buffered for output */
@@ -279,6 +285,30 @@ long ftell(FILE *f)
 }
 
 void rewind(FILE *f)     { fseek(f, 0, SEEK_SET); f->flags &= ~F_ERR; }
+
+/* The position as ftell gives it, and back (C99 7.19.9.1, 7.19.9.3). */
+int fgetpos(FILE *f, fpos_t *pos)
+{
+    long at = ftell(f);
+    if (at < 0) return -1;
+    pos->offset = at;
+    return 0;
+}
+
+int fsetpos(FILE *f, const fpos_t *pos)
+{
+    return fseek(f, pos->offset, SEEK_SET);
+}
+
+/* "s: " (when s is neither NULL nor empty), errno's message and a new
+ * line, on stderr (C99 7.19.10.4). */
+void perror(const char *s)
+{
+    const char *msg = strerror(errno);
+    if (s && *s) { fputs(s, stderr); fputs(": ", stderr); }
+    fputs(msg, stderr);
+    fputc('\n', stderr);
+}
 int feof(FILE *f)        { return (f->flags & F_EOF) != 0; }
 int ferror(FILE *f)      { return (f->flags & F_ERR) != 0; }
 void clearerr(FILE *f)   { f->flags &= ~(F_EOF | F_ERR); }

@@ -16,8 +16,12 @@ extern "C" {
 #endif
 
 typedef __WINT_TYPE__ wint_t;
-/* The state of a multibyte conversion (no conversion uses it yet). */
+/* The state of a multibyte conversion (no conversion uses it yet); also
+ * <uchar.h>'s. */
+#ifndef WARPINE_MBSTATE_T
+#define WARPINE_MBSTATE_T
 typedef struct { unsigned int count; unsigned int value; } mbstate_t;
+#endif
 
 #define WEOF      ((wint_t)-1)
 #ifndef WCHAR_MIN
