@@ -659,6 +659,10 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
     sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
     if let Some(dir) = capture {
         let shared = loader.get_shared();
+        // Marked before the thread starts, so the main loop's SDL backend,
+        // made meanwhile, never attaches too (code review of round eight
+        // group C: the two then took voices from one queue at random).
+        shared.audio.capture();
         let _ = std::thread::Builder::new().name("audio-capture".into()).spawn(move || {
             gui::audio_capture::run(&shared.audio, &mut gui::audio_capture::WavFiles::new(&dir))
         });

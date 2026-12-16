@@ -48,10 +48,11 @@ struct Voice {
 }
 
 /// Serve `service` until the process ends: play each voice into `sink` in
-/// real time.
+/// real time. The caller marks it captured first ([`AudioService::capture`]),
+/// before any other backend may be made.
 pub fn run(service: &AudioService, sink: &mut dyn Sink) -> ! {
     let me = std::thread::current();
-    service.capture();
+    debug_assert!(service.is_captured(), "marked captured before the capture backend starts");
     service.attach(Box::new(move || me.unpark()));
     let mut voices: HashMap<u32, Voice> = HashMap::new();
     loop {
