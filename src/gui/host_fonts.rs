@@ -70,12 +70,15 @@ pub fn directories(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Path
     if let Some(dirs) = env(HOST_FONT_DIRS_ENV) {
         return std::env::split_paths(&dirs).filter(|d| d.is_absolute()).collect();
     }
-    let mut dirs: Vec<PathBuf> = SYSTEM_DIRS.iter().map(PathBuf::from).collect();
+    // The user's own first: past the walk's bounds the system's are left
+    // out, not theirs (code review of group D).
+    let mut dirs = Vec::new();
     let home = env("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
     let data = env("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute())
         .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
     dirs.extend(data.map(|d| d.join("fonts")));
     dirs.extend(home.map(|h| h.join(".fonts")));
+    dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
     dirs
 }
 
@@ -128,13 +131,26 @@ impl Index {
     }
 
     /// The face of family `family` nearest the style: the same weight and
-    /// slant, else the same slant, else the same weight, else its first.
+    /// slant, else the same slant, else the same weight, else its first;
+    /// of several of that style, the one of the normal width nearest a
+    /// regular (or bold) weight (code review of group D: a typographic
+    /// family's Condensed and Black faces came first).
     pub fn face_of(&self, family: usize, bold: bool, italic: bool) -> Option<usize> {
         let fam = self.families.get(family)?;
         let style = |b: bool, i: bool| fam.faces.iter().copied()
-            .find(|&f| self.faces[f].info.bold == b && self.faces[f].info.italic == i);
+            .filter(|&f| self.faces[f].info.bold == b && self.faces[f].info.italic == i)
+            .min_by_key(|&f| {
+                let info = &self.faces[f].info;
+                let target = if b { sfnt_names::WEIGHT_BOLD_FACE } else { sfnt_names::WEIGHT_REGULAR };
+                (info.width.abs_diff(sfnt_names::WIDTH_NORMAL), info.weight.abs_diff(target))
+            });
         style(bold, italic).or_else(|| style(!bold, italic)).or_else(|| style(bold, !italic))
             .or_else(|| fam.faces.first().copied())
+    }
+
+    /// Whether face `id`'s file was read and parsed already.
+    pub fn is_read(&self, id: usize) -> bool {
+        self.faces.get(id).is_some_and(|f| f.loaded.get().is_some_and(Option::is_some))
     }
 
     /// Face `id` parsed, its file read whole the first time (`None` when
@@ -147,16 +163,26 @@ impl Index {
 
 /// Face `index` of the file at `path`, read whole and kept for the
 /// process's life (faces are `'static`, as the embedded ones are).
+/// The file is opened once and read no further than the size it had then
+/// (code review of group D: a file grown or swapped since, or a link to a
+/// device, was read without bound); the budget taken for a file that does
+/// not load is given back.
 fn load(path: &Path, index: u32) -> Option<Face> {
-    let len = std::fs::metadata(path).ok()?.len();
-    if len > MAX_FILE { return None; }
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    if !meta.is_file() || len > MAX_FILE { return None; }
     if LOADED_BYTES.fetch_add(len, Ordering::Relaxed).saturating_add(len) > MAX_LOADED {
         LOADED_BYTES.fetch_sub(len, Ordering::Relaxed);
         log::warn!("[fonts] {}: past the {} MB of host fonts read; not drawn", path.display(), MAX_LOADED >> 20);
         return None;
     }
-    let data = std::fs::read(path).ok().filter(|d| d.len() as u64 <= MAX_FILE)?;
-    Face::from_index(Box::leak(data.into_boxed_slice()), index)
+    let mut data = Vec::new();
+    let read = file.take(len.saturating_add(1)).read_to_end(&mut data).is_ok() && data.len() as u64 == len;
+    let face = read.then(|| Face::from_index(Box::leak(data.into_boxed_slice()), index)).flatten();
+    if face.is_none() { LOADED_BYTES.fetch_sub(len, Ordering::Relaxed); }
+    face
 }
 
 /// Up to `len` bytes at `at` (fewer at the end, none on an error).
@@ -222,8 +248,8 @@ mod tests {
         assert!(directories(&env(&[(HOST_FONTS_ENV, "off"), ("HOME", "/h")])).is_empty());
         assert_eq!(directories(&env(&[(HOST_FONT_DIRS_ENV, "/a:rel:/b")])), [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(directories(&env(&[("HOME", "/h")])),
-                   ["/usr/share/fonts", "/usr/local/share/fonts", "/h/.local/share/fonts", "/h/.fonts"].map(PathBuf::from));
-        assert_eq!(directories(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")]))[2], PathBuf::from("/d/fonts"));
+                   ["/h/.local/share/fonts", "/h/.fonts", "/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
+        assert_eq!(directories(&env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")]))[0], PathBuf::from("/d/fonts"));
     }
 
     #[test]
@@ -245,13 +271,16 @@ mod tests {
 
     #[test]
     fn styles_are_matched_nearest_first() {
-        let info = |bold, italic| FaceInfo { index: 0, family: "F".into(), bold, italic, fixed: false };
-        let faces = [(false, false), (true, false), (false, true)].map(|(b, i)| HostFace {
-            path: PathBuf::new(), info: info(b, i), loaded: OnceLock::new() });
-        let index = Index { faces: faces.into(), families: vec![HostFamily { name: "F".into(), fixed: false, faces: vec![0, 1, 2] }] };
-        assert_eq!(index.face_of(0, true, true), Some(2), "bold italic: the italic (same slant)");
-        assert_eq!(index.face_of(0, true, false), Some(1));
-        assert_eq!(index.face_of(0, false, false), Some(0));
+        let info = |bold, italic, weight, width| FaceInfo { index: 0, family: "F".into(), bold, italic, fixed: false, weight, width };
+        // In path order, as a typographic family's files sort: Black and
+        // Condensed before the regular faces.
+        let faces = [(true, false, 900, 5), (false, false, 400, 3), (false, false, 400, 5), (true, false, 700, 5),
+                     (false, true, 400, 5)]
+            .map(|(b, i, w, wd)| HostFace { path: PathBuf::new(), info: info(b, i, w, wd), loaded: OnceLock::new() });
+        let index = Index { faces: faces.into(), families: vec![HostFamily { name: "F".into(), fixed: false, faces: vec![0, 1, 2, 3, 4] }] };
+        assert_eq!(index.face_of(0, true, true), Some(4), "bold italic: the italic (same slant)");
+        assert_eq!(index.face_of(0, true, false), Some(3), "the 700 bold, not the Black");
+        assert_eq!(index.face_of(0, false, false), Some(2), "the normal width, not the Condensed");
         assert_eq!(index.face_of(1, false, false), None);
     }
 }

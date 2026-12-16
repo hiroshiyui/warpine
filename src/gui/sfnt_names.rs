@@ -42,6 +42,10 @@ const LANG_EN_US: u16 = 0x0409;
 const FS_ITALIC: u16 = 0x0001;
 const FS_BOLD: u16 = 0x0020;
 const WEIGHT_BOLD: u16 = 600;
+/// The weights and width a face without an `OS/2` table is taken to have.
+pub const WEIGHT_REGULAR: u16 = 400;
+pub const WEIGHT_BOLD_FACE: u16 = 700;
+pub const WIDTH_NORMAL: u16 = 5;
 
 /// One face of a font file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +58,11 @@ pub struct FaceInfo {
     pub italic: bool,
     /// Fixed pitch (`post`'s `isFixedPitch`).
     pub fixed: bool,
+    /// `OS/2`'s `usWeightClass` (100 to 900) and `usWidthClass` (1 to 9,
+    /// 5 normal): of the faces of one style, the one nearest a regular or
+    /// bold weight at the normal width is drawn (code review of group D).
+    pub weight: u16,
+    pub width: u16,
 }
 
 fn be16(b: &[u8], at: usize) -> Option<u16> {
@@ -103,21 +112,28 @@ fn face(read: &mut dyn FnMut(u64, usize) -> Vec<u8>, index: u32, at: u64) -> Opt
     let (name_at, name_len) = table(TAG_NAME)?;
     if name_len > MAX_NAME_TABLE { return None; }
     let name = read_exact(read, name_at, name_len as usize)?;
-    let family = english_name(&name, NAME_TYPO_FAMILY).or_else(|| english_name(&name, NAME_FAMILY))?;
+    // The family of at most four styles first, as OS/2's face names are
+    // (a typographic family holds widths and weights an OS/2 program could
+    // not tell apart); the typographic one when that is too long.
+    let family = english_name(&name, NAME_FAMILY).or_else(|| english_name(&name, NAME_TYPO_FAMILY))?;
     let subfamily = english_name(&name, NAME_SUBFAMILY).unwrap_or_default().to_ascii_lowercase();
     // The style from OS/2 (its first 64 bytes hold the weight at 4 and
     // fsSelection at 62), else from the subfamily's words.
     let os2 = table(TAG_OS2).and_then(|(at, len)| (len >= 64).then_some(at)).and_then(|at| read_exact(read, at, 64));
-    let (bold, italic) = match os2 {
+    let (bold, italic, weight, width) = match os2 {
         Some(t) => {
-            let (weight, sel) = (be16(&t, 4)?, be16(&t, 62)?);
-            (sel & FS_BOLD != 0 || weight >= WEIGHT_BOLD, sel & FS_ITALIC != 0)
+            let (weight, width, sel) = (be16(&t, 4)?, be16(&t, 6)?, be16(&t, 62)?);
+            (sel & FS_BOLD != 0 || weight >= WEIGHT_BOLD, sel & FS_ITALIC != 0, weight, width)
         }
-        None => (subfamily.contains("bold"), subfamily.contains("italic") || subfamily.contains("oblique")),
+        None => {
+            let bold = subfamily.contains("bold");
+            (bold, subfamily.contains("italic") || subfamily.contains("oblique"),
+             if bold { WEIGHT_BOLD_FACE } else { WEIGHT_REGULAR }, WIDTH_NORMAL)
+        }
     };
     let fixed = table(TAG_POST).and_then(|(at, len)| (len >= 16).then_some(at))
         .and_then(|at| read_exact(read, at, 16)).and_then(|t| be32(&t, 12)).is_some_and(|f| f != 0);
-    Some(FaceInfo { index, family, bold, italic, fixed })
+    Some(FaceInfo { index, family, bold, italic, fixed, weight, width })
 }
 
 /// Name `id`'s English text: Windows' US English (UTF-16BE) first, else a
@@ -204,6 +220,7 @@ mod tests {
     fn os2(weight: u16, selection: u16) -> Vec<u8> {
         let mut t = vec![0; 64];
         t[4..6].copy_from_slice(&weight.to_be_bytes());
+        t[6..8].copy_from_slice(&WIDTH_NORMAL.to_be_bytes());
         t[62..64].copy_from_slice(&selection.to_be_bytes());
         t
     }
@@ -225,21 +242,28 @@ mod tests {
     fn a_face_s_family_style_and_pitch_are_read() {
         let file = face_file("Test Mono", 700, FS_ITALIC, true, 0);
         assert_eq!(faces(&mut reader(&file)),
-                   [FaceInfo { index: 0, family: "Test Mono".into(), bold: true, italic: true, fixed: true }]);
+                   [FaceInfo { index: 0, family: "Test Mono".into(), bold: true, italic: true, fixed: true, weight: 700, width: WIDTH_NORMAL }]);
         let file = face_file("Test Sans", 400, 0, false, 0);
         let f = &faces(&mut reader(&file))[0];
         assert_eq!((f.family.as_str(), f.bold, f.italic, f.fixed), ("Test Sans", false, false, false));
     }
 
     #[test]
-    fn the_typographic_family_and_the_subfamily_without_os2() {
-        let file = sfnt(&[(b"cmap", vec![0; 4]), (b"CFF ", vec![0; 4]),
-                          (b"name", name_table(&[(PLATFORM_WINDOWS, LANG_EN_US, 1, "Fam Light"),
+    fn the_four_style_family_first_and_the_subfamily_without_os2() {
+        let file = |family: &str| sfnt(&[(b"cmap", vec![0; 4]), (b"CFF ", vec![0; 4]),
+                          (b"name", name_table(&[(PLATFORM_WINDOWS, LANG_EN_US, 1, family),
                                                  (PLATFORM_WINDOWS, LANG_EN_US, 2, "Bold Oblique"),
                                                  (PLATFORM_WINDOWS, LANG_EN_US, 16, "Fam"),
                                                  (PLATFORM_MAC, 0, 1, "Mac")]))], 0);
-        assert_eq!(faces(&mut reader(&file)),
-                   [FaceInfo { index: 0, family: "Fam".into(), bold: true, italic: true, fixed: false }]);
+        assert_eq!(faces(&mut reader(&file("Fam Condensed"))),
+                   [FaceInfo { index: 0, family: "Fam Condensed".into(), bold: true, italic: true, fixed: false,
+                               weight: WEIGHT_BOLD_FACE, width: WIDTH_NORMAL }]);
+        let long = "Fam Extra Condensed SemiBold Narrow";
+        assert_eq!(faces(&mut reader(&file(long)))[0].family, "Mac", "too long: Macintosh's family, still of four styles");
+        let only_typo = sfnt(&[(b"cmap", vec![0; 4]), (b"CFF ", vec![0; 4]),
+                               (b"name", name_table(&[(PLATFORM_WINDOWS, LANG_EN_US, 1, long),
+                                                      (PLATFORM_WINDOWS, LANG_EN_US, 16, "Fam")]))], 0);
+        assert_eq!(faces(&mut reader(&only_typo))[0].family, "Fam", "no other: the typographic family");
     }
 
     #[test]

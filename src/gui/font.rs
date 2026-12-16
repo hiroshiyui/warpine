@@ -90,11 +90,31 @@ impl FontFamily {
     }
 
     /// Every family a program may choose: IBM Plex's three, then the
-    /// host's, sorted by name.
+    /// host's, sorted by name, but those whose name Warpine draws with IBM
+    /// Plex (an installed IBM Plex, Arial, Courier New …), which a program
+    /// could list but not choose (code review of group D).
     pub fn all() -> Vec<FontFamily> {
-        let host = super::host_fonts::index().families().len().min(usize::from(u16::MAX));
+        let families = super::host_fonts::index().families();
+        let host = families.len().min(usize::from(u16::MAX));
         [FontFamily::Mono, FontFamily::Sans, FontFamily::Serif].into_iter()
-            .chain((0..host).map(|i| FontFamily::Host(i as u16))).collect()
+            .chain((0..host).filter(|&i| !is_plex_name(&families[i].name)).map(|i| FontFamily::Host(i as u16))).collect()
+    }
+}
+
+/// The face whose metrics `GpiQueryFonts` lists for `spec`: its own once
+/// its file is read, else IBM Plex of its pitch, so listing every font
+/// reads no font file whole (code review of group D: a listing read each
+/// one into memory, up to the budget, and later faces fell back).
+pub fn listed(spec: FontSpec) -> FontSpec {
+    match spec.family {
+        FontFamily::Host(i) => {
+            let index = super::host_fonts::index();
+            let read = index.face_of(usize::from(i), spec.bold, spec.italic).is_some_and(|f| index.is_read(f));
+            if read { spec } else {
+                FontSpec { family: if spec.family.fixed() { FontFamily::Mono } else { FontFamily::Sans }, ..spec }
+            }
+        }
+        _ => spec,
     }
 }
 
@@ -214,9 +234,12 @@ impl FontSpec {
             FontFamily::Serif => 2,
             FontFamily::Host(i) => {
                 let index = super::host_fonts::index();
+                // A face that cannot be drawn falls back to IBM Plex of the
+                // family's pitch, which FONTMETRICS reports (review of D).
+                let plex = if self.family.fixed() { 1 } else { 0 };
                 return index.face_of(usize::from(i), self.bold, self.italic)
                     .filter(|&f| index.face(f).is_some())
-                    .map_or(usize::from(self.bold) + 2 * usize::from(self.italic), |f| FACE_COUNT + f);
+                    .map_or(plex * 4 + usize::from(self.bold) + 2 * usize::from(self.italic), |f| FACE_COUNT + f);
             }
         };
         family * 4 + usize::from(self.bold) + 2 * usize::from(self.italic)

@@ -1417,7 +1417,10 @@ impl super::Loader {
     /// [`Self::write_font_metrics`] with `lMatch` (`GpiQueryFonts` numbers
     /// its fonts from 1; 0 for the selected font's metrics).
     fn write_font_metrics_matched(&self, addr: u32, cb: u32, spec: FontSpec, matched: i32) -> bool {
-        let m = font::metrics(spec);
+        // A listing (`GpiQueryFonts`, `matched` its number) reads no host
+        // font file whole: a face not drawn yet lists IBM Plex's metrics of
+        // its pitch (`font::listed`).
+        let m = font::metrics(if matched != 0 { font::listed(spec) } else { spec });
         let name = spec.family.name();
         let face = name.as_bytes();
         // Zero the entire region first so unwritten fields default to 0.

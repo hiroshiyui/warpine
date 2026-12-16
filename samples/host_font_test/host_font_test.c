@@ -48,7 +48,7 @@ int main( int argc, char **argv )
     HMQ         hmq = WinCreateMsgQueue( hab, 0 );
     HPS         hps = WinGetScreenPS( HWND_DESKTOP );
     BOOL        host = argc > 1 && strcmp( argv[1], "host" ) == 0;
-    LONG        n, rest, want = 0, i, found = -1, all;
+    LONG        n, rest, want = 0, i, found = -1, all, plex_mono = 0;
     FATTRS      fat;
     FONTMETRICS mine;
     char        line[64];
@@ -61,6 +61,7 @@ int main( int argc, char **argv )
     for( i = 0; i < n; i++ ) {
         if( fm[i].lMatch != i + 1 ) break;
         if( strcmp( fm[i].szFamilyname, HOST_FACE ) == 0 ) found = i;
+        if( strcmp( fm[i].szFamilyname, "IBM Plex Mono" ) == 0 ) plex_mono++;
     }
     check( "each family numbered by lMatch from 1", i == n );
     check( "IBM Plex's three first", n >= 3 && strcmp( fm[0].szFamilyname, "IBM Plex Mono" ) == 0
@@ -80,6 +81,9 @@ int main( int argc, char **argv )
     n = query( hps, QF_PUBLIC, HOST_FACE, &rest );
     if( host ) {
         check( "the host's family listed", found >= 3 );
+        /* The test's font directory holds IBM Plex Mono too: it is drawn
+           with the embedded face, so listed once, as Warpine's. */
+        check( "an installed IBM Plex listed once", plex_mono == 1 );
         check( "... by its name, fixed pitch", n == 1 && strcmp( fm[0].szFamilyname, HOST_FACE ) == 0
                                                && ( fm[0].fsType & FM_TYPE_FIXED ) );
     } else {

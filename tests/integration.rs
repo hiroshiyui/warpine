@@ -9169,10 +9169,12 @@ fn host_fonts_are_listed_and_drawn_by_their_names() {
     if !can_run(SAMPLE) { return; }
     let fonts = tempfile::tempdir().unwrap();
     std::fs::write(fonts.path().join("wrptest.ttf"), renamed_plex_mono("WRP Test Mono")).unwrap();
+    // An installed IBM Plex, which only the embedded face may answer for.
+    std::fs::copy("vendor/ibm-plex/IBMPlexMono-Regular.ttf", fonts.path().join("plexmono.ttf")).unwrap();
     let dirs = fonts.path().to_str().unwrap();
     let (out, code) = run_sample_args(SAMPLE, &["host"], 30, &[("WARPINE_HOST_FONTS", "on"), ("WARPINE_HOST_FONT_DIRS", dirs)]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("host_font_test: done 12/12"), "{out}");
+    assert!(out.contains("host_font_test: done 13/13"), "{out}");
     let (out, code) = run_sample_args(SAMPLE, &[], 30, &[("WARPINE_HOST_FONT_DIRS", dirs)]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("host_font_test: done 11/11"), "host fonts off:\n{out}");
