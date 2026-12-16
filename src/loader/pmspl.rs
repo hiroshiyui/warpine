@@ -337,6 +337,8 @@ impl Loader {
                 if pout_count != 0 && self.guest_read::<i32>(pout_count).is_some_and(|n| n >= 2)
                     && out_data != 0 && self.guest_write::<u16>(out_data, id).is_some()
                 {
+                    // A best effort: the count was just read there, and the
+                    // job is written whatever the program's memory holds.
                     let _ = self.guest_write::<i32>(pout_count, 2);
                 }
                 DEV_OK_ESC
