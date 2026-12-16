@@ -588,7 +588,7 @@ impl Loader {
         if let Some(rgb) = wm.pres_color(hwnd, super::pm_presparam::PP_BACKGROUNDCOLOR, false) {
             return rgb;
         }
-        let clr = if wm.in_dialog(hwnd) { SYSCLR_DIALOGBACKGROUND } else { SYSCLR_WINDOW };
+        let clr = if wm.on_dialog_surface(hwnd) { SYSCLR_DIALOGBACKGROUND } else { SYSCLR_WINDOW };
         wm.sys_colors.get(clr).unwrap_or(CONTROL_FIELD_COLOR)
     }
 

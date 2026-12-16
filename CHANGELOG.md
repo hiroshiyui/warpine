@@ -94,6 +94,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - A pointer larger than 128 × 128 on the session's desktop is scaled down to fit, its hot spot kept, instead of showing as the arrow.
+- **Settings notebooks drew their pages over their tabs** (round eight S3): a hidden window, or one inside a hidden one, drew into its frame's surface, so a folder's Settings pages turned away (at the notebook's measured size) painted over the top page, the tabs and the notebook's edges; now it draws nothing (a frame's client still counts as shown, whatever its `flClientStyle`). Controls on a notebook's page in a frame take the dialog background, as they do in a dialog, where they were filled with the window colour, and the Settings pages' rows start below their group boxes' titles, which covered the first row.
 - A geometric line width (`GpiSetLineWidthGeom`) is in world coordinates: stroked paths and `GpiModifyPath` scale it with the transform, as they do the path.
 - A subclassed built-in control was painted over by Warpine's own drawing whenever its parent painted, whatever its subclass drew; it is now sent `WM_PAINT` through its queue, so the subclass paints it (`pm_subclass_test`, 41 checks). A dismissed dialog stayed `WS_VISIBLE`: `WinDismissDlg` hides it, and `WinProcessDlg` shows a hidden one as its loop starts (`pm_sendnest_test`, 13).
 - `WinBroadcastMsg(BMSG_SEND)` to a frame reached its client's class procedure with the frame's handle; it now goes through the frame control (or the frame's subclass).

@@ -1584,6 +1584,22 @@ impl WindowManager {
         self.is_dialog(hwnd) && !self.is_embedded_dialog(hwnd)
     }
 
+    /// Whether `hwnd` lies on a dialog's surface: in a dialog, or on a
+    /// notebook's page (a page window is the notebook's child and paints
+    /// the dialog background, as the Workplace Shell's Settings pages do in
+    /// a frame of their own; Warpine's reading, unverified).
+    pub fn on_dialog_surface(&self, hwnd: u32) -> bool {
+        if self.in_dialog(hwnd) { return true; }
+        let mut h = hwnd;
+        for _ in 0..=self.windows.len() {
+            let Some(w) = self.windows.get(&h) else { return false };
+            if h != hwnd && w.class_name == super::pm_notebook::CLASS_NOTEBOOK { return true; }
+            if w.parent == h || !self.windows.contains_key(&w.parent) { return false; }
+            h = w.parent;
+        }
+        false
+    }
+
     /// Whether `hwnd` lies in a dialog: it is one, or one is among its
     /// ancestors.
     pub fn in_dialog(&self, hwnd: u32) -> bool {
@@ -2471,6 +2487,11 @@ impl WindowManager {
         match target {
             DrawTarget::Client(_) => self.target_view(target).1.map(|(cx, cy)| RRect::new(0, 0, cx, cy)),
             DrawTarget::Child { hwnd, frame } => {
+                // A hidden window, or one inside a hidden one, draws
+                // nothing (a notebook's pages turned away kept painting
+                // over the top one and its tabs). Warpine's own
+                // pseudo-windows (`#Menu` …) are never marked visible.
+                if self.hidden_below_frame(hwnd, frame) { return Some(RRect::new(0, 0, 0, 0)); }
                 let (x, y, cx, cy) = self.get_abs_rect_in_frame(hwnd);
                 let (mut x0, mut y0, mut x1, mut y1) = (x, y, x.saturating_add(cx.max(0)), y.saturating_add(cy.max(0)));
                 let mut p = self.get_window(hwnd).map_or(0, |w| w.parent);
@@ -2487,6 +2508,25 @@ impl WindowManager {
             }
             _ => None,
         }
+    }
+
+    /// Whether `hwnd` or one of its ancestors below `frame` is hidden;
+    /// windows of Warpine's own `#` classes and the frame's client count
+    /// as shown.
+    fn hidden_below_frame(&self, hwnd: u32, frame: u32) -> bool {
+        let mut h = hwnd;
+        for _ in 0..MAX_CLIP_ANCESTORS {
+            if h == 0 || h == frame || h == super::constants::HWND_DESKTOP { return false; }
+            let Some(w) = self.get_window(h) else { return false };
+            // A frame's client is drawn with its frame whatever its own
+            // flag says (as Warpine always has: clients made without
+            // WS_VISIBLE in flClientStyle still show).
+            let client = w.parent == frame && w.id == super::constants::FID_CLIENT;
+            if !w.visible && !client && !w.class_name.starts_with('#') { return true; }
+            if w.parent == h { return false; }
+            h = w.parent;
+        }
+        false
     }
 
     /// Register a bitmap of `width` × `height` pels and return its handle.
@@ -3905,6 +3945,54 @@ mod tests {
         wm.dirty.clear();
         wm.z_remove(f1);
         assert!(!wm.dirty.is_empty(), "z_remove must mark dirty");
+    }
+
+    /// Controls on a notebook's page in a frame (the Workplace Shell's
+    /// Settings pages) are on a dialog's surface, as those in a dialog are;
+    /// a frame's client and its other children are not, nor the notebook.
+    #[test]
+    fn a_notebook_page_in_a_frame_is_a_dialog_surface() {
+        let mut wm = WindowManager::new();
+        let hmq = wm.create_mq(438);
+        let frame = wm.create_window("WC_FRAME".into(), HWND_DESKTOP, hmq);
+        let client = wm.create_window("MyClient".into(), frame, hmq);
+        let button = wm.create_window("WC_BUTTON".into(), client, hmq);
+        let nb = wm.create_window("WC_NOTEBOOK".into(), client, hmq);
+        let page = wm.create_window("WrpPage".into(), nb, hmq);
+        let radio = wm.create_window("WC_BUTTON".into(), page, hmq);
+        assert!(wm.on_dialog_surface(radio) && wm.on_dialog_surface(page));
+        assert!(!wm.on_dialog_surface(button) && !wm.on_dialog_surface(client) && !wm.on_dialog_surface(nb));
+        let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), HWND_DESKTOP, hmq);
+        let label = wm.create_window("WC_STATIC".into(), dlg, hmq);
+        assert!(wm.on_dialog_surface(label), "a dialog's control as before");
+    }
+
+    /// A hidden window, or one inside a hidden one, draws nothing; the
+    /// frame's client counts as shown whatever its flag, and so do
+    /// Warpine's `#` pseudo-windows.
+    #[test]
+    fn hidden_windows_below_their_frame_draw_nothing() {
+        use super::super::constants::FID_CLIENT;
+        let mut wm = WindowManager::new();
+        let hmq = wm.create_mq(439);
+        let make = |wm: &mut WindowManager, class: &str, parent: u32, visible: bool| {
+            let h = wm.create_window(class.into(), parent, hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.visible, w.cx, w.cy) = (visible, 50, 20);
+            h
+        };
+        let frame = make(&mut wm, "WC_FRAME", HWND_DESKTOP, true);
+        let client = make(&mut wm, "MyClient", frame, false);
+        wm.get_window_mut(client).unwrap().id = FID_CLIENT;
+        let shown = make(&mut wm, "WrpPage", client, true);
+        let turned = make(&mut wm, "WrpPage", client, false);
+        let inside = make(&mut wm, "WC_BUTTON", turned, true);
+        let menu = make(&mut wm, "#Menu", frame, false);
+        assert!(!wm.hidden_below_frame(shown, frame), "a client made without WS_VISIBLE still shows");
+        assert!(wm.hidden_below_frame(turned, frame) && wm.hidden_below_frame(inside, frame));
+        assert!(!wm.hidden_below_frame(menu, frame));
+        let target = super::DrawTarget::Child { hwnd: inside, frame };
+        assert_eq!(wm.target_visible(target).map(|r| (r.x1 - r.x0, r.y1 - r.y0)), Some((0, 0)));
     }
 
     /// Tab crosses into and out of a dialog embedded in a dialog (a

@@ -480,6 +480,16 @@ static void radio( HWND page, LONG *y, LONG cx, PSZ text, ULONG id )
     control( page, WC_BUTTON, text, BS_RADIOBUTTON, 2 * MARGIN, *y, cx - 4 * MARGIN, ROW_CY, id );
 }
 
+/* Where a group box starts: its top, with *y lowered past the band its
+ * title takes (the group box erases that band, so the first row goes
+ * below it). */
+static LONG group_start( LONG *y )
+{
+    LONG top = *y;
+    *y -= LABEL_CY;
+    return( top );
+}
+
 /* A group box around the rows from `top` down to *y. */
 static void group( HWND page, LONG top, LONG *y, LONG cx, PSZ title )
 {
@@ -1010,7 +1020,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         ea_text( obj, ".COMMENTS", p->text[0], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_FILE_COMMENTS, p->text[0] );
         y -= GROUP_GAP;
-        top = y;
+        top = group_start( &y );
         y -= ROW_CY;
         control( page, WC_BUTTON, "Archived", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_ARCHIVED );
         y -= ROW_CY;
@@ -1024,16 +1034,16 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         attr_checks( page, obj );
         break;
     case WRP_PAGE_WINDOW:
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Hide button", ID_WIN_HIDEBTN );
         radio( page, &y, cx, "Minimize button", ID_WIN_MINBTN );
         group( page, top, &y, cx, "Button appearance" );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Hide window", ID_WIN_MINHIDE );
         radio( page, &y, cx, "Minimize window to viewer", ID_WIN_MINVIEWER );
         radio( page, &y, cx, "Minimize window to desktop", ID_WIN_MINDESKTOP );
         group( page, top, &y, cx, "Minimize button behavior" );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Display existing window", ID_WIN_EXISTING );
         radio( page, &y, cx, "Create new window", ID_WIN_NEW );
         group( page, top, &y, cx, "Object open behavior" );
@@ -1060,12 +1070,12 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     }
     case WRP_PAGE_SESSION: {
         PPROGDETAILS pd = prog_details( (WPProgram *)obj );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "OS/2 Presentation Manager program", ID_SES_PM );
         radio( page, &y, cx, "OS/2 window", ID_SES_WINDOW );
         radio( page, &y, cx, "OS/2 full screen", ID_SES_FULL );
         group( page, top, &y, cx, "Session type" );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Start as opened", ID_SES_NORMAL );
         radio( page, &y, cx, "Start minimized", ID_SES_MIN );
         radio( page, &y, cx, "Start maximized", ID_SES_MAX );
@@ -1077,12 +1087,12 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         break;
     }
     case WRP_PAGE_VIEW:
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Non-grid", ID_VIEW_ICON );
         radio( page, &y, cx, "Flowed", ID_VIEW_FLOWED );
         radio( page, &y, cx, "Non-flowed", ID_VIEW_NAME );
         group( page, top, &y, cx, "Format" );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Normal size", ID_VIEW_NORMAL );
         radio( page, &y, cx, "Small size", ID_VIEW_SMALL );
         radio( page, &y, cx, "Invisible", ID_VIEW_HIDDEN );
@@ -1094,11 +1104,11 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         view_checks( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_VIEW2:
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Lines", ID_TREE_LINES );
         radio( page, &y, cx, "No lines", ID_TREE_NOLINES );
         group( page, top, &y, cx, "Tree view: line display" );
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Normal size", ID_TREE_NORMAL );
         radio( page, &y, cx, "Small size", ID_TREE_SMALL );
         radio( page, &y, cx, "Invisible", ID_TREE_HIDDEN );
@@ -1108,7 +1118,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         tree_checks( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_VIEW3:
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Normal size", ID_DET_NORMAL );
         radio( page, &y, cx, "Small size", ID_DET_SMALL );
         group( page, top, &y, cx, "Details view: icon display" );
@@ -1130,7 +1140,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         PSZ   image = NULL;
         ULONG mode = 0, scale = 1, type = 0, i;
         LONG  color = USE_GLOBAL_COLOR;
-        top = y;
+        top = group_start( &y );
         radio( page, &y, cx, "Colour only", ID_BG_NONE );
         radio( page, &y, cx, "Image, normal", ID_BG_NORMAL );
         radio( page, &y, cx, "Image, tiled", ID_BG_TILED );
@@ -1206,7 +1216,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         BOOL  always;
         y -= LABEL_CY;
         control( page, WC_STATIC, "Sort by:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
-        top = y;
+        top = group_start( &y );
         y -= ROW_CY * 5;
         control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, top - y, ID_SORT_LIST );
         for( i = 0; i < n; i++ ) {
