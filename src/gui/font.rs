@@ -63,7 +63,54 @@ pub enum FontFamily {
     Mono,
     /// IBM Plex Serif — (Tms Rmn, Times New Roman, …).
     Serif,
+    /// The host's family of this index in `host_fonts::index()`'s families
+    /// (ADR-0205), named by its own name only.
+    Host(u16),
 }
+
+impl FontFamily {
+    /// The family's name, as `GpiQueryFonts` and the font dialog give it.
+    pub fn name(self) -> String {
+        match self {
+            FontFamily::Sans => "IBM Plex Sans".into(),
+            FontFamily::Mono => "IBM Plex Mono".into(),
+            FontFamily::Serif => "IBM Plex Serif".into(),
+            FontFamily::Host(i) => super::host_fonts::index().families().get(usize::from(i))
+                .map_or_else(|| "IBM Plex Sans".into(), |f| f.name.clone()),
+        }
+    }
+
+    /// Whether the family is fixed pitch.
+    pub fn fixed(self) -> bool {
+        match self {
+            FontFamily::Mono => true,
+            FontFamily::Sans | FontFamily::Serif => false,
+            FontFamily::Host(i) => super::host_fonts::index().families().get(usize::from(i)).is_some_and(|f| f.fixed),
+        }
+    }
+
+    /// Every family a program may choose: IBM Plex's three, then the
+    /// host's, sorted by name.
+    pub fn all() -> Vec<FontFamily> {
+        let host = super::host_fonts::index().families().len().min(usize::from(u16::MAX));
+        [FontFamily::Mono, FontFamily::Sans, FontFamily::Serif].into_iter()
+            .chain((0..host).map(|i| FontFamily::Host(i as u16))).collect()
+    }
+}
+
+/// Whether face name `name` is one Warpine draws with IBM Plex on purpose
+/// ([`PLEX_NAMES`] or IBM Plex's own, alone or with style words after).
+pub fn is_plex_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name.starts_with("ibm plex") || PLEX_NAMES.iter().any(|n| name == *n || name.starts_with(&format!("{n} ")))
+}
+
+/// The face names Warpine maps to IBM Plex (ADR-0012), whatever host font
+/// carries the name: OS/2's own faces and the PostScript ones it aliases,
+/// so a program's look does not depend on the host's fonts.
+const PLEX_NAMES: &[&str] = &["system proportional", "system monospaced", "system vio", "helv", "helvetica",
+    "tms rmn", "times new roman", "times", "courier", "courier new", "warpsans", "roman", "swiss", "arial",
+    "workplace sans", "mono", "sans", "serif", "symbol set"];
 
 /// A concrete font selection: family, style and line height in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,6 +175,14 @@ impl FontSpec {
     /// names fall back to Sans.
     pub fn from_facename(facename: &str, bold: bool, italic: bool, px: u32) -> FontSpec {
         let name = facename.to_ascii_lowercase();
+        let px_of = |px: u32| if px == 0 { SYSTEM_FONT_PX } else { clamp_px(px) };
+        // A host family by its own name (ADR-0205), but never one of the
+        // names Warpine draws with IBM Plex, and only once Warpine's own
+        // names are ruled out (no walk of the host's fonts for them).
+        if !is_plex_name(&name) && let Some((family, b, i)) = host_family(facename) {
+            return FontSpec { family: FontFamily::Host(family), bold: bold || b, italic: italic || i, px: px_of(px),
+                              cjk: CjkRegion::Auto };
+        }
         let family = if name.contains("sans") {
             FontFamily::Sans
         } else if ["courier", "mono", "system vio", "fixed", "typewriter"]
@@ -149,12 +204,20 @@ impl FontSpec {
         }
     }
 
-    /// Index of this spec's Latin face in [`FONT_DATA`].
+    /// Index of this spec's Latin face: in [`FONT_DATA`], or for a host
+    /// family `FACE_COUNT` past its face's in the host index (IBM Plex
+    /// Sans's when the host face cannot be read).
     fn latin_face(self) -> usize {
         let family = match self.family {
             FontFamily::Sans => 0,
             FontFamily::Mono => 1,
             FontFamily::Serif => 2,
+            FontFamily::Host(i) => {
+                let index = super::host_fonts::index();
+                return index.face_of(usize::from(i), self.bold, self.italic)
+                    .filter(|&f| index.face(f).is_some())
+                    .map_or(usize::from(self.bold) + 2 * usize::from(self.italic), |f| FACE_COUNT + f);
+            }
         };
         family * 4 + usize::from(self.bold) + 2 * usize::from(self.italic)
     }
@@ -217,9 +280,25 @@ static FACES: [OnceLock<Option<Face>>; FACE_COUNT] =
     [const { OnceLock::new() }; FACE_COUNT];
 
 fn face(id: usize) -> Option<&'static Face> {
-    FACES[id]
-        .get_or_init(|| Face::new(FONT_DATA[id]))
-        .as_ref()
+    match FACES.get(id) {
+        Some(f) => f.get_or_init(|| Face::new(FONT_DATA[id])).as_ref(),
+        None => super::host_fonts::index().face(id - FACE_COUNT),
+    }
+}
+
+/// The host family `facename` names (its name, or its name and style
+/// words: "Family Bold Italic"), with the style the words add.
+fn host_family(facename: &str) -> Option<(u16, bool, bool)> {
+    let index = super::host_fonts::index();
+    let mut name = facename.trim();
+    let (mut bold, mut italic) = (false, false);
+    loop {
+        if let Some(i) = index.family(name) { return u16::try_from(i).ok().map(|i| (i, bold, italic)); }
+        let lower = name.to_ascii_lowercase();
+        let word = ["bold", "italic", "oblique"].into_iter().find(|w| lower.ends_with(&format!(" {w}")))?;
+        if word == "bold" { bold = true } else { italic = true }
+        name = name[..name.len() - word.len() - 1].trim_end();
+    }
 }
 
 // ── CJK face preference ──────────────────────────────────────────────────────

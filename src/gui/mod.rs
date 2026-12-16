@@ -6,6 +6,8 @@
 
 pub mod face;
 pub mod font;
+pub mod host_fonts;
+pub mod sfnt_names;
 pub mod glyph_transform;
 pub mod damage;
 pub mod shadow;

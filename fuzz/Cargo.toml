@@ -216,6 +216,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "host_font"
+path = "fuzz_targets/host_font.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wap_manifest"
 path = "fuzz_targets/wap_manifest.rs"
 test = false

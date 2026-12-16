@@ -76,9 +76,18 @@ pub struct Face {
 impl Face {
     /// The face in `data`, or `None` if it cannot be read.
     pub fn new(data: &'static [u8]) -> Option<Face> {
-        let font = skrifa::FontRef::new(data).ok()?;
+        Face::from_index(data, 0)
+    }
+
+    /// Face `index` of a collection in `data` (0 for a single face's
+    /// file), or `None` if it cannot be read or its metrics could not
+    /// scale it (a host font's: ADR-0205; no em, no height, not finite).
+    pub fn from_index(data: &'static [u8], index: u32) -> Option<Face> {
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
         let m = font.metrics(Size::unscaled(), LocationRef::default());
-        Some(Face { charmap: font.charmap(), upem: f32::from(m.units_per_em), ascent: m.ascent, descent: m.descent, font })
+        let face = Face { charmap: font.charmap(), upem: f32::from(m.units_per_em), ascent: m.ascent, descent: m.descent, font };
+        let height = face.height_unscaled();
+        (face.upem > 0.0 && height.is_finite() && height > 0.0).then_some(face)
     }
 
     /// The `skrifa` view of the face.

@@ -278,6 +278,12 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if let Some(home) = env("HOME") {
         p.read.extend(home_read.iter().map(|f| home.join(f)));
     }
+    // The host's font directories (ADR-0205), read only. A package's
+    // process gets the system's alone (under `/usr`, read already): the
+    // user's own fonts stay out of its namespace.
+    if !package {
+        p.read.extend(crate::gui::host_fonts::directories(&|n| env(n).map(PathBuf::into_os_string)));
+    }
     if !package || display { p.read.extend(env("XAUTHORITY")); }
     match program {
         Some(Program::Exe(program)) => {
@@ -435,6 +441,13 @@ mod tests {
                 "a read-only drive is read only");
         assert!(p.read.contains(&PathBuf::from("/home/u/apps")), "the program's directory, for its DLLs");
         assert!(p.read.contains(&PathBuf::from("/home/u/.Xauthority")));
+        for fonts in ["/home/u/.local/share/fonts", "/home/u/.fonts"] {
+            assert!(p.read.contains(&PathBuf::from(fonts)) && !p.read_write.contains(&PathBuf::from(fonts)),
+                    "{fonts}: the user's fonts read only (ADR-0205)");
+        }
+        let package = policy(&[], Some(Program::Package(Path::new("/home/u/x.wap"))), &env);
+        assert!(!package.read.iter().any(|d| d.ends_with(".fonts") || d.ends_with("share/fonts") && d.starts_with("/home")),
+                "a package gets the system's fonts alone");
         assert!(!p.read.iter().chain(&p.read_write).any(|d| d == Path::new("/home/u")),
                 "never the whole home directory");
         assert!(p.execute.contains(&PathBuf::from("/usr/lib")));

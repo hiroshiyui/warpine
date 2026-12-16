@@ -1511,6 +1511,12 @@ typedef struct _FONTMETRICS {
     PANOSE panose;
 } FONTMETRICS, *PFONTMETRICS;
 
+/* FONTMETRICS' fsType, fsDefn and fsSelection bits. */
+#define FM_TYPE_FIXED   0x0001
+#define FM_DEFN_OUTLINE 0x0001
+#define FM_SEL_ITALIC   0x0001
+#define FM_SEL_BOLD     0x0020
+
 /* What DevOpenDC and SplQmOpen are given (lCount of the fields). */
 typedef struct _DEVOPENSTRUC {
     PSZ   pszLogAddress;

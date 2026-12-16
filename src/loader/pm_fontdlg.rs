@@ -170,21 +170,15 @@ const GROUP_PAD: i32 = 8;
 const COMBO_DROP_H: i32 = 6 * super::CONTROL_LINE_H + 4;
 
 /// The family name Warpine reports for `f` (as `GpiQueryFontMetrics`).
-pub fn family_name(f: FontFamily) -> &'static str {
-    match f {
-        FontFamily::Sans => "IBM Plex Sans",
-        FontFamily::Mono => "IBM Plex Mono",
-        FontFamily::Serif => "IBM Plex Serif",
-    }
+pub fn family_name(f: FontFamily) -> String {
+    f.name()
 }
 
-/// The families the dialog offers under `fl`, in list order.
+/// The families the dialog offers under `fl`, in list order: IBM Plex's,
+/// then the host's (ADR-0205).
 pub fn families(fl: u32) -> Vec<FontFamily> {
-    [FontFamily::Mono, FontFamily::Sans, FontFamily::Serif].into_iter()
-        .filter(|f| match f {
-            FontFamily::Mono => fl & FNTS_PROPORTIONALONLY == 0,
-            _ => fl & FNTS_FIXEDWIDTHONLY == 0,
-        })
+    FontFamily::all().into_iter()
+        .filter(|f| if f.fixed() { fl & FNTS_PROPORTIONALONLY == 0 } else { fl & FNTS_FIXEDWIDTHONLY == 0 })
         .collect()
 }
 
@@ -574,8 +568,8 @@ impl Loader {
                 tag: StdTag::FontFilter { id, text },
             });
             for &f in &offered {
-                let pitch = if f == FontFamily::Mono { FNTI_FIXEDWIDTHFONT } else { FNTI_PROPORTIONALFONT };
-                filter(DID_NAME, family_name(f).to_string(), FNTI_FAMILYNAME, FNTI_VECTORFONT | pitch);
+                let pitch = if f.fixed() { FNTI_FIXEDWIDTHFONT } else { FNTI_PROPORTIONALFONT };
+                filter(DID_NAME, family_name(f), FNTI_FAMILYNAME, FNTI_VECTORFONT | pitch);
             }
             // Warpine's styles are faces of their own, never synthesized.
             for style in STYLES {
@@ -707,7 +701,7 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(s) = wm.std_dialogs.font_mut(hwnd) else { return };
             let families: Vec<FontFamily> = s.families.iter().copied()
-                .filter(|&f| !refused(DID_NAME, family_name(f))).collect();
+                .filter(|&f| !refused(DID_NAME, &family_name(f))).collect();
             // A list may not end up empty (unverified: what PM does).
             if !families.is_empty() {
                 s.families = families;
@@ -850,7 +844,7 @@ impl Loader {
         let Some(fd) = self.guest_read_bytes(p, FONTDLG_SIZE).as_deref().and_then(parse_fontdlg) else { return };
         let c = s.choice;
         if fd.psz_familyname != 0 && fd.family_buf_len > 0 {
-            self.std_write_string(fd.psz_familyname, fd.family_buf_len as usize, family_name(c.family), s.cp);
+            self.std_write_string(fd.psz_familyname, fd.family_buf_len as usize, &family_name(c.family), s.cp);
         }
         let m = font::metrics(c.spec());
         self.write_out::<u32>(p.wrapping_add(FN_FX_POINT_SIZE as u32), c.points << 16);

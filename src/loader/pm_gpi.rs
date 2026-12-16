@@ -162,6 +162,24 @@ const FM_OFF_LASTCHAR:       u32 = 132; // SHORT
 const FM_OFF_DEFAULTCHAR:    u32 = 134; // SHORT
 const FM_OFF_BREAKCHAR:      u32 = 136; // SHORT
 const FM_OFF_NOMINALPOINTSIZE: u32 = 138; // SHORT
+const FM_OFF_WEIGHTCLASS:    u32 = 122; // USHORT
+const FM_OFF_WIDTHCLASS:     u32 = 124; // USHORT
+const FM_OFF_TYPE:           u32 = 144; // USHORT fsType
+const FM_OFF_DEFN:           u32 = 146; // USHORT fsDefn
+const FM_OFF_SELECTION:      u32 = 148; // USHORT fsSelection
+const FM_OFF_MATCH:          u32 = 204; // LONG lMatch
+/// `fsType`, `fsDefn` and `fsSelection` bits (Open Watcom's `os2def.h`).
+const FM_TYPE_FIXED: u16 = 0x0001;
+const FM_DEFN_OUTLINE: u16 = 0x0001;
+const FM_SEL_ITALIC: u16 = 0x0001;
+const FM_SEL_BOLD: u16 = 0x0020;
+/// `usWeightClass` / `usWidthClass` (1 to 9): normal and bold weights,
+/// normal width (Open Watcom's `pmgpi.h`).
+const FWEIGHT_NORMAL: i16 = 5;
+const FWEIGHT_BOLD: i16 = 7;
+const FWIDTH_NORMAL: i16 = 5;
+/// `GpiQueryFonts`' option for public fonts.
+const QF_PUBLIC: u32 = 0x0001;
 /// The whole structure: after sFamilyClass and lMatch (204) come
 /// FamilyNameAtom, FaceNameAtom and a 12-byte PANOSE, which Warpine leaves
 /// zero (no atoms, no PANOSE classification).
@@ -833,22 +851,38 @@ impl super::Loader {
                 //               PLONG plReqFonts, LONG lMetricsLength, PFONTMETRICS afmMetrics)
                 // → LONG (count of matching fonts)
                 let hps        = read_stack(4);
-                let _fl_opts   = read_stack(8);
-                let _psz_face  = read_stack(12);
-                let pl_req     = read_stack(16); // PLONG — in: requested count; out: remaining
+                let fl_opts    = read_stack(8);
+                let psz_face   = read_stack(12);
+                let pl_req     = read_stack(16); // PLONG — in: fonts wanted; out: fonts returned
                 let cb         = read_stack(20);
                 let afm        = read_stack(24); // first entry in caller's array
-                debug!("  GpiQueryFonts(hps={}, afm=0x{:08X}, cb={})", hps, afm, cb);
-                // Report one system font.
-                // Both outputs checked before either is written (ADR-0193
-                // rule 6).
-                let afm_ok = afm == 0 || cb == 0 || self.guest_output_ok(afm, cb.min(FM_SIZE) as usize);
-                if (pl_req != 0 && !self.guest_output_ok(pl_req, 4)) || !afm_ok {
-                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                debug!("  GpiQueryFonts(hps={}, fl=0x{:X}, afm=0x{:08X}, cb={})", hps, fl_opts, afm, cb);
+                // The PM Reference: plReqFonts in is how many the caller
+                // wants (afmMetrics holds that many records of
+                // lMetricsLength bytes), out how many it got; the result is
+                // how many it did not get, GPI_ALTERROR on an error.
+                // Warpine's fonts are all public (ADR-0205).
+                let fonts = if fl_opts & QF_PUBLIC == 0 { Vec::new() } else {
+                    let name = (psz_face != 0).then(|| self.read_guest_string_cp(psz_face, self.ps_codepage(hps)));
+                    query_fonts(name.as_deref())
+                };
+                if pl_req == 0 || !self.guest_output_ok(pl_req, 4) {
+                    return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_INVALID_PARAMETERS, GPI_ALTERROR as u32));
                 }
-                if pl_req != 0 { self.write_out::<i32>(pl_req, 0); } // 0 remaining
-                if afm != 0 && cb > 0 { self.write_font_metrics(afm, cb, FontSpec::system()); }
-                ApiResult::Normal(1) // 1 font matches
+                let wanted = self.guest_read::<i32>(pl_req).unwrap_or(0).max(0) as usize;
+                let n = wanted.min(fonts.len());
+                let record = cb.min(FM_SIZE) as usize;
+                // Every record checked before any is written (ADR-0193 rule 6).
+                if n > 0 && (cb == 0 || afm == 0 || n.checked_mul(cb as usize).is_none_or(|all| {
+                    !self.guest_output_ok(afm, all.saturating_sub(cb as usize).saturating_add(record))
+                })) {
+                    return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_INVALID_PARAMETERS, GPI_ALTERROR as u32));
+                }
+                for (i, &(spec, matched)) in fonts.iter().take(n).enumerate() {
+                    self.write_font_metrics_matched(afm.wrapping_add((i * cb as usize) as u32), cb, spec, matched);
+                }
+                self.write_out::<i32>(pl_req, n as i32);
+                ApiResult::Normal((fonts.len() - n) as u32)
             }
 
             489 => {
@@ -1377,12 +1411,15 @@ impl super::Loader {
     /// False, nothing written, when those bytes cannot take it (ADR-0193
     /// rule 6: checked first, then written).
     fn write_font_metrics(&self, addr: u32, cb: u32, spec: FontSpec) -> bool {
+        self.write_font_metrics_matched(addr, cb, spec, 0)
+    }
+
+    /// [`Self::write_font_metrics`] with `lMatch` (`GpiQueryFonts` numbers
+    /// its fonts from 1; 0 for the selected font's metrics).
+    fn write_font_metrics_matched(&self, addr: u32, cb: u32, spec: FontSpec, matched: i32) -> bool {
         let m = font::metrics(spec);
-        let face: &[u8] = match spec.family {
-            FontFamily::Sans  => b"IBM Plex Sans",
-            FontFamily::Mono  => b"IBM Plex Mono",
-            FontFamily::Serif => b"IBM Plex Serif",
-        };
+        let name = spec.family.name();
+        let face = name.as_bytes();
         // Zero the entire region first so unwritten fields default to 0.
         let len = cb.min(FM_SIZE) as usize;
         if len > 0 && !self.guest_output_ok(addr, len) { return false; }
@@ -1430,6 +1467,13 @@ impl super::Loader {
         write_i16(FM_OFF_DEFAULTCHAR,    63);   // '?'
         write_i16(FM_OFF_BREAKCHAR,      32);   // ' '
         write_i16(FM_OFF_NOMINALPOINTSIZE, 100); // 10pt × 10
+        // Outline faces; their pitch and style (ADR-0205).
+        write_i16(FM_OFF_WEIGHTCLASS, if spec.bold { FWEIGHT_BOLD } else { FWEIGHT_NORMAL });
+        write_i16(FM_OFF_WIDTHCLASS, FWIDTH_NORMAL);
+        write_i16(FM_OFF_TYPE, if spec.family.fixed() { FM_TYPE_FIXED } else { 0 } as i16);
+        write_i16(FM_OFF_DEFN, FM_DEFN_OUTLINE as i16);
+        write_i16(FM_OFF_SELECTION, (if spec.bold { FM_SEL_BOLD } else { 0 } | if spec.italic { FM_SEL_ITALIC } else { 0 }) as i16);
+        write_i32(FM_OFF_MATCH, matched);
         true
     }
 }
@@ -2348,5 +2392,53 @@ mod tests {
     fn test_pmwin_dispatch_ordinals_match_ordinal_table() {
         let source = [include_str!("pm_win.rs"), include_str!("pm_winutil.rs")].concat();
         assert_arms_match_ordinal_table(&source, "Win", &[]);
+    }
+}
+
+/// The fonts `GpiQueryFonts` reports for face name `name` (all with
+/// `None`), each with its `lMatch`: IBM Plex's three families, then the
+/// host's (ADR-0205), each family once, at the system size. A name of an
+/// OS/2 face Warpine draws with IBM Plex ("Helv") reports that family.
+fn query_fonts(name: Option<&str>) -> Vec<(FontSpec, i32)> {
+    let all: Vec<FontSpec> = FontFamily::all().into_iter()
+        .map(|family| FontSpec { family, ..FontSpec::system() }).collect();
+    let numbered = |specs: Vec<FontSpec>| specs.into_iter().map(|s| {
+        let i = all.iter().position(|a| a.family == s.family).unwrap_or(0);
+        (s, i32::try_from(i + 1).unwrap_or(i32::MAX))
+    }).collect();
+    match name.map(str::trim) {
+        None => numbered(all.clone()),
+        Some("") => Vec::new(),
+        Some(n) => {
+            let spec = FontSpec::from_facename(n, false, false, 0);
+            let named = spec.family.name().eq_ignore_ascii_case(n) || !matches!(spec.family, FontFamily::Host(_))
+                && known_plex_name(n);
+            if named { numbered(vec![FontSpec { family: spec.family, ..FontSpec::system() }]) } else { Vec::new() }
+        }
+    }
+}
+
+/// Whether `name` is one Warpine draws with IBM Plex on purpose (an OS/2
+/// face or its family's own name), not a name it only falls back for.
+fn known_plex_name(name: &str) -> bool {
+    font::is_plex_name(name)
+}
+
+#[cfg(test)]
+mod query_fonts_tests {
+    use super::*;
+
+    /// `GpiQueryFonts`' list (ADR-0205; unit tests see no host fonts):
+    /// every family once, numbered from 1, a name choosing its family.
+    #[test]
+    fn fonts_are_listed_and_chosen_by_name() {
+        let all = query_fonts(None);
+        assert_eq!(all.iter().map(|(s, m)| (s.family, *m)).collect::<Vec<_>>(),
+                   [(FontFamily::Mono, 1), (FontFamily::Sans, 2), (FontFamily::Serif, 3)]);
+        let helv = query_fonts(Some("Helv"));
+        assert_eq!(helv.iter().map(|(s, m)| (s.family, *m)).collect::<Vec<_>>(), [(FontFamily::Sans, 2)]);
+        assert_eq!(query_fonts(Some("ibm plex serif"))[0].0.family, FontFamily::Serif);
+        assert!(query_fonts(Some("No Such Face")).is_empty(), "a name Warpine only falls back for");
+        assert!(query_fonts(Some("")).is_empty());
     }
 }
