@@ -3698,9 +3698,8 @@ fn test_we_dlls_from_gcc_and_clang() {
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
-/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (a hook's,
-/// with a callback other than a window procedure) returns
-/// ERROR_INVALID_FUNCTION, and a
+/// ERROR_INVALID_PARAMETER, a PM call WE programs cannot make (the
+/// variadic WinSetErrorInfo) fails with PMERR_INVALID_PARAMETERS, and a
 /// fault ends the
 /// program as a trap, its report naming the page fault
 /// (ADR-0180 addendum): built from a small source here.
@@ -3713,15 +3712,16 @@ fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
 typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
-ULONG WinSetHook(ULONG hab, ULONG hmq, ULONG type, void *proc, ULONG hmod);
+ULONG WinSetErrorInfo(ULONG err, ULONG flags);
 ULONG WinGetLastError(ULONG hab);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    // A PM call WE programs may not make fails as PM calls do: FALSE,
-    // with PMERR_INVALID_PARAMETERS (ADR-0188 addendum 7).
-    say(WinSetHook(0, 0, 0, 0, 0) == 0 && (WinGetLastError(0) & 0xFFFF) == 0x1208
+    // A PM call WE programs may not make (a variadic one; WinSetHook was
+    // until round eight W2) fails as PM calls do: 0, with
+    // PMERR_INVALID_PARAMETERS (ADR-0188 addendum 7).
+    say(WinSetErrorInfo(0x1001, 0) == 0 && (WinGetLastError(0) & 0xFFFF) == 0x1208
         ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;
