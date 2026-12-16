@@ -111,10 +111,13 @@ interface WPFolder : WPFileSystem
 
     // A view's container attributes (round seven S5): the icon view's
     // format, CV_ICON (non-grid) or CV_NAME (non-flowed, with CV_FLOW
-    // flowed), with CV_MINI for small icons, set by wpSetFldrAttr for
+    // flowed), with CV_MINI for small icons, or CV_TEXT (with CV_FLOW)
+    // for no icons (the format kept), set by wpSetFldrAttr for
     // OPEN_CONTENTS (ICONVIEW=, the View page) and applied to its open
-    // views; the tree and details views' are fixed (wpSetFldrAttr refuses
-    // them).
+    // views; the tree view's (CV_TREE with CV_ICON, CV_ICON | CV_MINI or
+    // CV_TEXT, and CA_TREELINE; TREEVIEW=) and the details view's
+    // (CV_DETAIL | CA_DETAILSVIEWTITLES, CV_MINI; DETAILSVIEW=) too
+    // (round eight S3).
     BOOL wpSetFldrAttr(in ULONG Attr, in ULONG ulView);
     ULONG wpQueryFldrAttr(in ULONG ulView);
     // The background of its icon views (BACKGROUND=, the Background
@@ -133,6 +136,11 @@ interface WPFolder : WPFileSystem
     ULONG wpAddFolderView1Page(in HWND hwndNotebook);
     ULONG wpAddFolderIncludePage(in HWND hwndNotebook);
     ULONG wpAddFolderBackgroundPage(in HWND hwndNotebook);
+    // The tree view's page (lines; normal, small or no icons; its font)
+    // and the details view's (normal or small icons; its font), under
+    // the View tab after the icon view's (round eight S3).
+    ULONG wpAddFolderView2Page(in HWND hwndNotebook);
+    ULONG wpAddFolderView3Page(in HWND hwndNotebook);
 
 #ifdef __SOMIDL__
     implementation {
@@ -145,7 +153,8 @@ interface WPFolder : WPFileSystem
                       wpSetFldrAttr, wpQueryFldrAttr, wpQueryFldrBackground, wpSetFldrBackground,
                       wpAddFolderView1Page, wpAddFolderIncludePage, wpAddFolderBackgroundPage,
                       wpQueryFldrSortClass, wpSetFldrSortClass,
-                      wpQueryFldrDetailsClass, wpSetFldrDetailsClass;
+                      wpQueryFldrDetailsClass, wpSetFldrDetailsClass,
+                      wpAddFolderView2Page, wpAddFolderView3Page;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;

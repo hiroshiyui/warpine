@@ -122,6 +122,19 @@
 #define ID_VIEW_NAME      1002
 #define ID_VIEW_NORMAL    1003
 #define ID_VIEW_SMALL     1004
+#define ID_VIEW_HIDDEN    1005
+/* A font name's longest (wpfolder.c's FONT_NAME_MAX less its NUL). */
+#define FONT_ENTRY_MAX    63
+#define ID_VIEW_FONT      1006
+#define ID_TREE_LINES     1010
+#define ID_TREE_NOLINES   1011
+#define ID_TREE_NORMAL    1012
+#define ID_TREE_SMALL     1013
+#define ID_TREE_HIDDEN    1014
+#define ID_TREE_FONT      1015
+#define ID_DET_NORMAL     1020
+#define ID_DET_SMALL      1021
+#define ID_DET_FONT       1022
 #define ID_INC_NAMES      1100
 #define ID_INC_CRITERIA   1101
 #define ID_BG_NONE        1200
@@ -171,6 +184,9 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     { "View", WRP_WPS_HELP_PAGE_SORT },
     { "Include", WRP_WPS_HELP_PAGE_SORT },
     { "Background", WRP_WPS_HELP_PAGE_SORT },
+    /* The tree and details views' View pages, minor under its tab. */
+    { NULL, WRP_WPS_HELP_PAGE_SORT },
+    { NULL, WRP_WPS_HELP_PAGE_SORT },
 };
 
 /* The Background page's colours after "System colour": PM's sixteen
@@ -639,12 +655,40 @@ static void store_assoc( HWND page, WPProgram *pgm )
 /* The View page's buttons from the folder's icon view format. */
 static void view_checks( HWND page, WPFolder *folder )
 {
-    ULONG attr = _wpQueryFldrAttr( folder, OPEN_CONTENTS );
+    ULONG attr = wrp_wps_folder_icon_format( folder );
+    BOOL  hidden = ( _wpQueryFldrAttr( folder, OPEN_CONTENTS ) & CV_TEXT ) != 0;
     check( page, ID_VIEW_ICON, ( attr & CV_ICON ) != 0 );
     check( page, ID_VIEW_FLOWED, ( attr & CV_NAME ) && ( attr & CV_FLOW ) );
     check( page, ID_VIEW_NAME, ( attr & CV_NAME ) && !( attr & CV_FLOW ) );
-    check( page, ID_VIEW_NORMAL, !( attr & CV_MINI ) );
-    check( page, ID_VIEW_SMALL, ( attr & CV_MINI ) != 0 );
+    check( page, ID_VIEW_NORMAL, !hidden && !( attr & CV_MINI ) );
+    check( page, ID_VIEW_SMALL, !hidden && ( attr & CV_MINI ) != 0 );
+    check( page, ID_VIEW_HIDDEN, hidden );
+}
+
+/* The tree and details pages' buttons from the folder's attributes. */
+static void tree_checks( HWND page, WPFolder *folder )
+{
+    ULONG attr = _wpQueryFldrAttr( folder, OPEN_TREE );
+    check( page, ID_TREE_LINES, ( attr & CA_TREELINE ) != 0 );
+    check( page, ID_TREE_NOLINES, !( attr & CA_TREELINE ) );
+    check( page, ID_TREE_NORMAL, ( attr & CV_ICON ) && !( attr & CV_MINI ) );
+    check( page, ID_TREE_SMALL, ( attr & CV_ICON ) && ( attr & CV_MINI ) );
+    check( page, ID_TREE_HIDDEN, ( attr & CV_TEXT ) != 0 );
+}
+
+static void details_checks( HWND page, WPFolder *folder )
+{
+    ULONG attr = _wpQueryFldrAttr( folder, OPEN_DETAILS );
+    check( page, ID_DET_NORMAL, !( attr & CV_MINI ) );
+    check( page, ID_DET_SMALL, ( attr & CV_MINI ) != 0 );
+}
+
+/* A View page's font entry: "points.face", empty for the system's. */
+static void font_entry( HWND page, LONG *y, LONG cx, WPObject *obj, ULONG view, ULONG id, char *undo )
+{
+    entry( page, y, cx, "Font (points.face, e.g. 10.Helv; empty for the system's):", id, FONT_ENTRY_MAX );
+    wrp_wps_folder_font( obj, view, undo, PAGE_TEXT_MAX );
+    WinSetDlgItemText( page, id, undo );
 }
 
 /* The Background page's controls from the folder's background. */
@@ -1041,9 +1085,36 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         top = y;
         radio( page, &y, cx, "Normal size", ID_VIEW_NORMAL );
         radio( page, &y, cx, "Small size", ID_VIEW_SMALL );
+        radio( page, &y, cx, "Invisible", ID_VIEW_HIDDEN );
         group( page, top, &y, cx, "Icon display" );
-        p->value[0] = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS );
+        font_entry( page, &y, cx, obj, OPEN_CONTENTS, ID_VIEW_FONT, p->text[0] );
+        /* Undo's: the format, and whether the icons were hidden. */
+        p->value[0] = wrp_wps_folder_icon_format( obj );
+        p->value[1] = ( _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS ) & CV_TEXT ) != 0;
         view_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_VIEW2:
+        top = y;
+        radio( page, &y, cx, "Lines", ID_TREE_LINES );
+        radio( page, &y, cx, "No lines", ID_TREE_NOLINES );
+        group( page, top, &y, cx, "Tree view: line display" );
+        top = y;
+        radio( page, &y, cx, "Normal size", ID_TREE_NORMAL );
+        radio( page, &y, cx, "Small size", ID_TREE_SMALL );
+        radio( page, &y, cx, "Invisible", ID_TREE_HIDDEN );
+        group( page, top, &y, cx, "Tree view: icon display" );
+        font_entry( page, &y, cx, obj, OPEN_TREE, ID_TREE_FONT, p->text[0] );
+        p->value[0] = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_TREE );
+        tree_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_VIEW3:
+        top = y;
+        radio( page, &y, cx, "Normal size", ID_DET_NORMAL );
+        radio( page, &y, cx, "Small size", ID_DET_SMALL );
+        group( page, top, &y, cx, "Details view: icon display" );
+        font_entry( page, &y, cx, obj, OPEN_DETAILS, ID_DET_FONT, p->text[0] );
+        p->value[0] = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_DETAILS );
+        details_checks( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_INCLUDE:
         entry( page, &y, cx, "Include the objects named (patterns, separated by commas):", ID_INC_NAMES, CCHMAXPATH - 1 );
@@ -1213,9 +1284,26 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         fill_list( page, ID_ASC_FILTERS, undo ? p->text[1] : (PSZ)"" );
         break;
     case WRP_PAGE_VIEW:
-        /* Default: non-grid, normal icons. */
+        /* Default: non-grid, normal icons, the system's font. */
         _wpSetFldrAttr( (WPFolder *)obj, undo ? p->value[0] : CV_ICON, OPEN_CONTENTS );
+        if( undo && p->value[1] ) _wpSetFldrAttr( (WPFolder *)obj, CV_TEXT | ( p->value[0] & CV_FLOW ), OPEN_CONTENTS );
+        wrp_wps_set_folder_font( obj, OPEN_CONTENTS, undo ? p->text[0] : "" );
+        WinSetDlgItemText( page, ID_VIEW_FONT, undo ? p->text[0] : (PSZ)"" );
         view_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_VIEW2:
+        /* Default: lines, normal icons (the Reference's TREEVIEW=). */
+        _wpSetFldrAttr( (WPFolder *)obj, undo ? p->value[0] : CV_TREE | CV_ICON | CA_TREELINE, OPEN_TREE );
+        wrp_wps_set_folder_font( obj, OPEN_TREE, undo ? p->text[0] : "" );
+        WinSetDlgItemText( page, ID_TREE_FONT, undo ? p->text[0] : (PSZ)"" );
+        tree_checks( page, (WPFolder *)obj );
+        break;
+    case WRP_PAGE_VIEW3:
+        /* Default: small icons (the Reference's DETAILSVIEW=). */
+        _wpSetFldrAttr( (WPFolder *)obj, undo ? p->value[0] : CV_DETAIL | CA_DETAILSVIEWTITLES | CV_MINI, OPEN_DETAILS );
+        wrp_wps_set_folder_font( obj, OPEN_DETAILS, undo ? p->text[0] : "" );
+        WinSetDlgItemText( page, ID_DET_FONT, undo ? p->text[0] : (PSZ)"" );
+        details_checks( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_INCLUDE:
         /* Default: every object. */
@@ -1237,6 +1325,15 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         fill_menu( page, obj );
         break;
     }
+}
+
+/* A View page's font typed: taken once it is a font name (or empty). */
+static void font_changed( HWND page, WPObject *obj, ULONG view, ULONG id )
+{
+    char text[FONT_ENTRY_MAX + 1], now[FONT_ENTRY_MAX + 1];
+    WinQueryDlgItemText( page, id, sizeof( text ), text );
+    wrp_wps_folder_font( obj, view, now, sizeof( now ) );
+    if( strcmp( now, text ) != 0 ) wrp_wps_set_folder_font( obj, view, text );
 }
 
 static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
@@ -1303,18 +1400,56 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         session_checks( page, (WPProgram *)obj );
         break;
     case WRP_PAGE_VIEW: {
-        ULONG attr = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS ), mini = attr & CV_MINI;
+        ULONG attr = wrp_wps_folder_icon_format( obj ), mini = attr & CV_MINI;
+        BOOL  hidden = ( _wpQueryFldrAttr( (WPFolder *)obj, OPEN_CONTENTS ) & CV_TEXT ) != 0;
+        if( id == ID_VIEW_FONT ) {
+            if( code == EN_CHANGE ) font_changed( page, obj, OPEN_CONTENTS, id );
+            return;
+        }
         if( code != BN_CLICKED ) return;
         switch( id ) {
         case ID_VIEW_ICON:   attr = CV_ICON | mini; break;
         case ID_VIEW_FLOWED: attr = CV_NAME | CV_FLOW | mini; break;
         case ID_VIEW_NAME:   attr = CV_NAME | mini; break;
-        case ID_VIEW_NORMAL: attr &= ~(ULONG)CV_MINI; break;
-        case ID_VIEW_SMALL:  attr |= CV_MINI; break;
+        case ID_VIEW_NORMAL: attr &= ~(ULONG)CV_MINI; hidden = FALSE; break;
+        case ID_VIEW_SMALL:  attr |= CV_MINI; hidden = FALSE; break;
+        case ID_VIEW_HIDDEN: hidden = TRUE; break;
         default:             return;
         }
+        /* The format kept while the icons are hidden. */
         _wpSetFldrAttr( (WPFolder *)obj, attr, OPEN_CONTENTS );
+        if( hidden ) _wpSetFldrAttr( (WPFolder *)obj, CV_TEXT | ( attr & CV_FLOW ), OPEN_CONTENTS );
         view_checks( page, (WPFolder *)obj );
+        break;
+    }
+    case WRP_PAGE_VIEW2: {
+        ULONG attr = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_TREE );
+        if( id == ID_TREE_FONT ) {
+            if( code == EN_CHANGE ) font_changed( page, obj, OPEN_TREE, id );
+            return;
+        }
+        if( code != BN_CLICKED ) return;
+        switch( id ) {
+        case ID_TREE_LINES:   attr |= CA_TREELINE; break;
+        case ID_TREE_NOLINES: attr &= ~(ULONG)CA_TREELINE; break;
+        case ID_TREE_NORMAL:  attr = ( attr & ~(ULONG)( CV_TEXT | CV_MINI ) ) | CV_ICON; break;
+        case ID_TREE_SMALL:   attr = ( attr & ~(ULONG)CV_TEXT ) | CV_ICON | CV_MINI; break;
+        case ID_TREE_HIDDEN:  attr = ( attr & ~(ULONG)( CV_ICON | CV_MINI ) ) | CV_TEXT; break;
+        default:              return;
+        }
+        _wpSetFldrAttr( (WPFolder *)obj, attr, OPEN_TREE );
+        tree_checks( page, (WPFolder *)obj );
+        break;
+    }
+    case WRP_PAGE_VIEW3: {
+        ULONG attr = _wpQueryFldrAttr( (WPFolder *)obj, OPEN_DETAILS );
+        if( id == ID_DET_FONT ) {
+            if( code == EN_CHANGE ) font_changed( page, obj, OPEN_DETAILS, id );
+            return;
+        }
+        if( code != BN_CLICKED || ( id != ID_DET_NORMAL && id != ID_DET_SMALL ) ) return;
+        _wpSetFldrAttr( (WPFolder *)obj, id == ID_DET_SMALL ? attr | CV_MINI : attr & ~(ULONG)CV_MINI, OPEN_DETAILS );
+        details_checks( page, (WPFolder *)obj );
         break;
     }
     case WRP_PAGE_INCLUDE:
@@ -1474,8 +1609,9 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
     memset( &pi, 0, sizeof( pi ) );
     pi.cb = sizeof( pi );
     pi.hwndPage = page;
-    /* File's pages 2 and 3 go under its tab. */
-    pi.usPageStyleFlags = ( kind == WRP_PAGE_FILE2 || kind == WRP_PAGE_FILE3 ? BKA_MINOR : BKA_MAJOR ) | BKA_AUTOPAGESIZE;
+    /* File's pages 2 and 3 go under its tab, as do View's. */
+    pi.usPageStyleFlags = ( kind == WRP_PAGE_FILE2 || kind == WRP_PAGE_FILE3 || kind == WRP_PAGE_VIEW2 || kind == WRP_PAGE_VIEW3
+                            ? BKA_MINOR : BKA_MAJOR ) | BKA_AUTOPAGESIZE;
     pi.usPageInsertFlags = BKA_FIRST;
     pi.pszName = kinds[kind].name;
     pi.idDefaultHelpPanel = (USHORT)kinds[kind].help;

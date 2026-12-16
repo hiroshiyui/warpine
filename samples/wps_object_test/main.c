@@ -1961,6 +1961,43 @@ static void drag_checks( void )
     WinTerminate( hab );
 }
 
+/* `viewpage`: a folder with two folders inside, its tree view and its
+ * Settings notebook turned to page N (default 1, the tree view's View
+ * page), kept up for six
+ * seconds (a picture of them for the README, round eight S3). */
+static HWND  notebook_of( HWND frame );
+static ULONG page_at( HWND nb, ULONG n );
+static int viewpage_mode( ULONG at )
+{
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    WPFolder *f;
+    HWND      tree, settings, nb;
+    QMSG      q;
+    ULONG     start, now;
+    DosCreateDir( "Projects", NULL );
+    DosCreateDir( "Projects\\Letters", NULL );
+    DosCreateDir( "Projects\\Pictures", NULL );
+    DosCreateDir( "Projects\\Pictures\\Holidays", NULL );
+    f = _wpclsQueryFolder( _WPObject, "Projects", FALSE );
+    if( !f ) return( 1 );
+    tree = _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_TREE, 0 );
+    settings = _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_SETTINGS, 0 );
+    WinSetWindowPos( tree, HWND_TOP, 20, 330, 250, 220, SWP_MOVE | SWP_SIZE | SWP_SHOW );
+    if( settings ) WinSetWindowPos( settings, HWND_TOP, 290, 150, 0, 0, SWP_MOVE | SWP_SHOW | SWP_ACTIVATE );
+    nb = settings ? notebook_of( settings ) : NULLHANDLE;
+    if( nb ) WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, at ) ), 0 );
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof( start ) );
+    do {
+        while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+        DosSleep( 20 );
+        DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof( now ) );
+    } while( now - start < 6000 );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( 0 );
+}
+
 /* `dragview`: folder A (one file) and folder B in icon views side by
  * side, frames at (40, 200) and (340, 200), 260 x 200; for four seconds the
  * user (the integration test's script) may drag the file from A to B;
@@ -3121,11 +3158,11 @@ static void sort_page_checks( HAB hab )
     check( "a view sorted by title", view && strcmp( first_record( view ), "a.txt" ) == 0 );
     frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPFolder: View, Include, Sort, Background, File (three pages), Window and General pages",
-           nb && pages( nb ) == 9 && tab_is( nb, 0, "View" ) && tab_is( nb, 1, "Include" ) && tab_is( nb, 2, "Sort" )
-           && tab_is( nb, 3, "Background" ) && tab_is( nb, 4, "File" ) && tab_is( nb, 7, "Window" )
-           && tab_is( nb, 8, "General" ) );
-    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
+    check( "WPFolder: View (three pages), Include, Sort, Background, File (three pages), Window and General pages",
+           nb && pages( nb ) == 11 && tab_is( nb, 0, "View" ) && tab_is( nb, 3, "Include" ) && tab_is( nb, 4, "Sort" )
+           && tab_is( nb, 5, "Background" ) && tab_is( nb, 6, "File" ) && tab_is( nb, 9, "Window" )
+           && tab_is( nb, 10, "General" ) );
+    page = nb ? page_window( nb, 4 ) : NULLHANDLE;
     n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
     item[0] = '\0';
     if( page ) WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( item ) ), MPFROMP( item ) );
@@ -3146,7 +3183,7 @@ static void sort_page_checks( HAB hab )
     if( page ) WinSendDlgItemMsg( page, 401, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
     pump( hab );
     check( "Sort page: always maintain the order", page && checked( page, 401 ) );
-    if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 2 ) ), 0 ); press( hab, nb, WPSETTINGS_DEFAULT ); }
+    if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 4 ) ), 0 ); press( hab, nb, WPSETTINGS_DEFAULT ); }
     info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
     check( "Sort page: Default, by title again", info && info->FieldOffset == by_title && !checked( page, 401 )
            && strcmp( first_record( view ), "a.txt" ) == 0 );
@@ -3601,6 +3638,9 @@ static void junk_look_checks( void )
  * Background page and BACKGROUND= (wpSetFldrBackground /
  * wpQueryFldrBackground), a tiled .BMP drawn behind the icon view, all
  * kept in the folder's WARPINE.WPSTATE EA, junk there refused. */
+void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
+ULONG wrp_wps_folder_icon_format( void *folder );
+
 static void folder_look_checks( HAB hab )
 {
     char           full[CCHMAXPATH], bmp[CCHMAXPATH];
@@ -3644,13 +3684,50 @@ static void folder_look_checks( HAB hab )
            page && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_NAME | CV_FLOW | CV_MINI )
            && ( cnr_attr( cnr ) & ( CV_NAME | CV_FLOW | CV_MINI | CV_ICON ) ) == ( CV_NAME | CV_FLOW | CV_MINI )
            && checked( page, 1001 ) && checked( page, 1004 ) && !checked( page, 1000 ) );
+    /* Round eight S3: no icons, a font of the view's own. */
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1005, BN_CLICKED ), 0 );
+        pump( hab );
+    }
+    check( "View page: Invisible, the icon view a flowed text view, its format kept",
+           page && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_TEXT | CV_FLOW )
+           && ( cnr_attr( cnr ) & ( CV_TEXT | CV_FLOW | CV_ICON | CV_NAME ) ) == ( CV_TEXT | CV_FLOW )
+           && wrp_wps_folder_icon_format( dir ) == ( CV_NAME | CV_FLOW | CV_MINI ) && checked( page, 1005 ) && !checked( page, 1004 ) );
+    {
+        char font[64] = "";
+        if( page ) type_text( hab, page, 1006, "12.Helv" );
+        if( cnr ) WinQueryPresParam( cnr, PP_FONTNAMESIZE, 0, NULL, sizeof( font ), font, QPF_NOINHERIT );
+        check( "View page: a font, the open icon view in it", strcmp( font, "12.Helv" ) == 0 );
+        if( page ) type_text( hab, page, 1006, "Helv" );
+        wrp_wps_folder_font( dir, OPEN_CONTENTS, font, sizeof( font ) );
+        check( "View page: a name that is no font not taken", strcmp( font, "12.Helv" ) == 0 );
+    }
+    /* The tree view's page: lines and normal icons at first (the
+     * Reference's TREEVIEW= default). */
+    page = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    check( "View page 2: the tree view's, lines and normal size checked",
+           page && checked( page, 1010 ) && checked( page, 1012 ) && _wpQueryFldrAttr( dir, OPEN_TREE ) == ( CV_TREE | CV_ICON | CA_TREELINE ) );
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1011, BN_CLICKED ), 0 );
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1013, BN_CLICKED ), 0 );
+        pump( hab );
+    }
+    check( "View page 2: no lines, small icons", _wpQueryFldrAttr( dir, OPEN_TREE ) == ( CV_TREE | CV_ICON | CV_MINI ) );
+    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
+    check( "View page 3: the details view's, small size checked (DETAILSVIEW='s default)",
+           page && checked( page, 1021 ) && ( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CV_MINI ) );
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1020, BN_CLICKED ), 0 );
+        pump( hab );
+    }
+    check( "View page 3: normal size", !( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CV_MINI ) && checked( page, 1020 ) );
     /* Include: the text files only. */
     n = cnr ? cnr_records( cnr ) : 0;
-    page = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    page = nb ? page_window( nb, 3 ) : NULLHANDLE;
     if( page ) type_text( hab, page, 1100, "*.TXT" );
     check( "Include page: only the objects named shown", n == 4 && cnr_records( cnr ) == 2 );
     /* Background: the bitmap tiled, dark cyan around it. */
-    page = nb ? page_window( nb, 3 ) : NULLHANDLE;
+    page = nb ? page_window( nb, 5 ) : NULLHANDLE;
     if( page ) {
         type_text( hab, page, 1204, bmp );
         WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 1202, BN_CLICKED ), 0 );
@@ -3687,11 +3764,15 @@ static void folder_look_checks( HAB hab )
     if( ea ) SOMFree( ea );
     /* Default on each page. */
     if( nb ) {
-        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 );
-        press( hab, nb, WPSETTINGS_DEFAULT );
         WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 3 ) ), 0 );
         press( hab, nb, WPSETTINGS_DEFAULT );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 5 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
         WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 0 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 );
+        press( hab, nb, WPSETTINGS_DEFAULT );
+        WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 2 ) ), 0 );
         press( hab, nb, WPSETTINGS_DEFAULT );
     }
     image = NULL;
@@ -3699,12 +3780,42 @@ static void folder_look_checks( HAB hab )
     check( "Default: every object, the system's colour, the non-grid view",
            cnr_records( cnr ) == 4 && image == NULL && type == BACKGROUND_COLOR_ONLY && color == USE_GLOBAL_COLOR
            && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == CV_ICON && !( cnr_attr( cnr ) & CA_OWNERPAINTBACKGROUND ) );
+    {
+        char font[64] = "x";
+        wrp_wps_folder_font( dir, OPEN_CONTENTS, font, sizeof( font ) );
+        check( "Default: the system's font, the tree view's lines and normal icons, the details view's small ones",
+               font[0] == '\0' && _wpQueryFldrAttr( dir, OPEN_TREE ) == ( CV_TREE | CV_ICON | CA_TREELINE )
+               && ( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CV_MINI ) );
+    }
     /* The setup keys. */
     _wpSetup( dir, "ICONVIEW=NONFLOWED,MINI;BACKGROUND=(none),,,C,0 128 128" );
     _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
     check( "wpSetup: ICONVIEW=NONFLOWED,MINI and BACKGROUND=(none),,,C,0 128 128",
            _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_NAME | CV_MINI ) && image == NULL
            && type == BACKGROUND_COLOR_ONLY && color == 0x008080 );
+    {
+        HWND    tree;
+        CNRINFO ci;
+        char    font[64] = "";
+        _wpSetup( dir, "TREEVIEW=NOLINES,INVISIBLE;DETAILSVIEW=NORMAL;ICONVIEW=FLOWED,INVISIBLE;TREEFONT=9.WarpSans" );
+        tree = _wpOpen( dir, NULLHANDLE, OPEN_TREE, 0 );
+        wrp_wps_folder_font( dir, OPEN_TREE, font, sizeof( font ) );
+        check( "wpSetup: TREEVIEW=NOLINES,INVISIBLE, DETAILSVIEW=NORMAL, ICONVIEW=FLOWED,INVISIBLE, TREEFONT=",
+               _wpQueryFldrAttr( dir, OPEN_TREE ) == ( CV_TREE | CV_TEXT ) && !( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CV_MINI )
+               && _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == ( CV_TEXT | CV_FLOW ) && strcmp( font, "9.WarpSans" ) == 0 );
+        _wpSetup( dir, "TREEVIEW=LINES,NORMAL" );
+        memset( &ci, 0, sizeof( ci ) );
+        if( tree ) WinSendMsg( WinWindowFromID( WinWindowFromID( tree, FID_CLIENT ), 1 ), CM_QUERYCNRINFO, MPFROMP( &ci ),
+                               MPFROMSHORT( sizeof( ci ) ) );
+        font[0] = '\0';
+        if( tree ) WinQueryPresParam( WinWindowFromID( WinWindowFromID( tree, FID_CLIENT ), 1 ), PP_FONTNAMESIZE, 0, NULL,
+                                      sizeof( font ), font, QPF_NOINHERIT );
+        check( "TREEVIEW=LINES,NORMAL: the open tree view with lines, normal-size icons and its font",
+               tree && ( ci.flWindowAttr & CA_TREELINE ) && ( ci.flWindowAttr & CV_ICON ) && ci.slTreeBitmapOrIcon.cx == 32
+               && strcmp( font, "9.WarpSans" ) == 0 );
+        _wpSetup( dir, "ICONVIEW=NONGRID,NORMAL;TREEFONT=" );
+        check( "ICONVIEW=NORMAL shows the icons again", _wpQueryFldrAttr( dir, OPEN_CONTENTS ) == CV_ICON );
+    }
     _wpSetup( dir, "BACKGROUND=?:\\WPSLOOK\\back.bmp,S,3,I" );
     _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
     check( "wpSetup: BACKGROUND= with a scaled image on the boot drive",
@@ -4243,6 +4354,7 @@ int main( int argc, char **argv )
     if( argc > 2 && strcmp( argv[1], "race" ) == 0 ) return( race_mode( argv[2] ) );
     if( argc > 1 && strcmp( argv[1], "racecheck" ) == 0 ) return( race_check_mode() );
     if( argc > 1 && strcmp( argv[1], "dragview" ) == 0 ) return( dragview_mode() );
+    if( argc > 1 && strcmp( argv[1], "viewpage" ) == 0 ) return( viewpage_mode( argc > 2 && argv[2][0] >= '0' && argv[2][0] <= '9' ? (ULONG)( argv[2][0] - '0' ) : 1 ) );
     if( argc > 1 && strcmp( argv[1], "load" ) == 0 ) return( load_mode() );
     /* A break on purpose (ADR-0191 addendum, enforcement part 2): an
      * object listed as holding a lock it was never given (a freed one is

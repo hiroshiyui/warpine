@@ -269,7 +269,9 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_VIEW    12UL
 #define WRP_PAGE_INCLUDE 13UL
 #define WRP_PAGE_BACKGROUND 14UL
-#define WRP_PAGE_KINDS   15
+#define WRP_PAGE_VIEW2   15UL   /* the tree view's (round eight S3) */
+#define WRP_PAGE_VIEW3   16UL   /* the details view's */
+#define WRP_PAGE_KINDS   17
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
@@ -298,6 +300,9 @@ BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
 void  wrp_wps_folder_include( void *folder, char *out, ULONG cb );
 BOOL  wrp_wps_set_folder_include( void *folder, const char *patterns );
 void  wrp_wps_folder_criteria( void *folder, char *out, ULONG cb );
+void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
+BOOL  wrp_wps_set_folder_font( void *folder, ULONG ulView, const char *font );
+ULONG wrp_wps_folder_icon_format( void *folder );
 BOOL  wrp_wps_set_folder_criteria( void *folder, const char *text );
 /* `name` matches one of `patterns` ("*", "?", case ignored, separated by
  * commas; wpdataf.c). */

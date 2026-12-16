@@ -1606,6 +1606,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpAddSettingsPages( WPFolder *somSelf, HWND hwndNote
     ok = _wpAddFolderBackgroundPage( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFolderSortPage( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFolderIncludePage( somSelf, hwndNotebook ) != 0 && ok;
+    ok = _wpAddFolderView3Page( somSelf, hwndNotebook ) != 0 && ok;
+    ok = _wpAddFolderView2Page( somSelf, hwndNotebook ) != 0 && ok;
     return( _wpAddFolderView1Page( somSelf, hwndNotebook ) != 0 && ok );
 }
 
@@ -1707,6 +1709,7 @@ static void store_icons( WPFolder *somSelf, HWND cnr );
 static BOOL icon_layout( HWND cnr );
 static BOOL included( WPFolder *somSelf, WPObject *obj );
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView );
+static void view_font_and_size( WPFolder *somSelf, HWND cnr, ULONG ulView );
 static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop );
 
 /* The height of a desktop icon's cell (the icon and a line of its title),
@@ -1923,6 +1926,7 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
     /* An icon view in the folder's background (round seven S5). */
     if( ulView == OPEN_CONTENTS ) dress_view( somSelf, cnr, desktop );
     if( ulView == OPEN_DETAILS ) details_columns( somSelf, cnr );
+    view_font_and_size( somSelf, cnr, ulView );
     fill_view( somSelf, cnr, ulView );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
     u->type = USAGE_OPENVIEW;
@@ -2249,6 +2253,17 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define ICON_FORMAT_BITS  ( CV_ICON | CV_NAME | CV_FLOW | CV_MINI )
 #define TREE_VIEW_ATTR    ( CV_TREE | CV_ICON | CA_TREELINE )
 #define DETAILS_VIEW_ATTR ( CV_DETAIL | CA_DETAILSVIEWTITLES )
+#define TREE_ATTR_BITS    ( CV_TREE | CV_ICON | CV_TEXT | CV_MINI | CA_TREELINE )
+#define DETAILS_ATTR_BITS ( CV_DETAIL | CA_DETAILSVIEWTITLES | CV_MINI )
+/* A presentation font, "points.face" (PP_FONTNAMESIZE), with its NUL. */
+#define FONT_NAME_MAX     64
+/* A normal-size icon in the tree view (the container's own size for its
+ * other views); TREEVIEW=MINI leaves the container's small one. */
+#define TREE_NORMAL_ICON  32
+#define FLDR_KEY_ICONHIDDEN  15
+#define FLDR_KEY_TREEATTR    16
+#define FLDR_KEY_DETAILSATTR 17
+#define FLDR_KEY_FONT        18   /* 18, 19, 20: the icon, tree, details views' */
 #define RGB_BITS          0xFFFFFFL
 #define BG_SCALE_MAX      16
 #define BG_FILE_MAX       ( 16UL * 1024 * 1024 )
@@ -2273,10 +2288,18 @@ typedef struct WrpFolderLook {
     ULONG mode, scale, type;
     LONG  color;
     char  criteria[CCHMAXPATH];
+    /* Round eight S3: the icon view's icons hidden (ICONVIEW=INVISIBLE),
+     * the tree and details views' attributes (TREEVIEW=, DETAILSVIEW=),
+     * each view's font (ICONFONT=, TREEFONT=, DETAILSFONT=; "" the
+     * system's). */
+    BOOL  hidden;
+    ULONG tree_attr, details_attr;
+    char  font[3][FONT_NAME_MAX];
 } WrpFolderLook;
 
 static const WrpFolderLook default_look = { CV_ICON, "", "", BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY,
-                                            USE_GLOBAL_COLOR, "" };
+                                            USE_GLOBAL_COLOR, "", FALSE, TREE_VIEW_ATTR, DETAILS_VIEW_ATTR | CV_MINI,
+                                            { "", "", "" } };
 
 /* The folder's look, made at first need; NULL without memory. */
 static WrpFolderLook *look_of( WPFolder *somSelf )
@@ -2521,14 +2544,105 @@ static BOOL included( WPFolder *somSelf, WPObject *obj )
     return( meets_criteria( somSelf, obj, l.criteria ) );
 }
 
+/* The icon view's attributes as its container takes them: the format,
+ * or with its icons hidden the text view (flowed when the format is). */
+static ULONG icon_attr( const WrpFolderLook *l )
+{
+    return( l->hidden ? CV_TEXT | ( l->attr & CV_FLOW ) : l->attr );
+}
+
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView )
 {
     WrpFolderLook l;
-    if( ulView == OPEN_TREE ) return( TREE_VIEW_ATTR );
-    if( ulView == OPEN_DETAILS ) return( DETAILS_VIEW_ATTR );
-    if( ulView != OPEN_CONTENTS ) return( 0 );
     read_look( somSelf, &l );
-    return( l.attr | ( l.type == BACKGROUND_IMAGE && l.image[0] ? CA_OWNERPAINTBACKGROUND : 0 ) );
+    if( ulView == OPEN_TREE ) return( l.tree_attr );
+    if( ulView == OPEN_DETAILS ) return( l.details_attr );
+    if( ulView != OPEN_CONTENTS ) return( 0 );
+    return( icon_attr( &l ) | ( l.type == BACKGROUND_IMAGE && l.image[0] ? CA_OWNERPAINTBACKGROUND : 0 ) );
+}
+
+/* The icon view's format, kept while its icons are hidden (the View
+ * page's format buttons). */
+ULONG wrp_wps_folder_icon_format( void *folder )
+{
+    WrpFolderLook l;
+    read_look( (WPFolder *)folder, &l );
+    return( l.attr );
+}
+
+/* Which of the look's fonts view ulView has (-1: none). */
+static int font_slot( ULONG ulView )
+{
+    return( ulView == OPEN_CONTENTS ? 0 : ulView == OPEN_TREE ? 1 : ulView == OPEN_DETAILS ? 2 : -1 );
+}
+
+/* A view's container in the look's font for it (none: the system's) and,
+ * a tree view, with its icon size. */
+static void view_font_and_size( WPFolder *somSelf, HWND cnr, ULONG ulView )
+{
+    WrpFolderLook l;
+    int           slot = font_slot( ulView );
+    read_look( somSelf, &l );
+    if( slot < 0 ) return;
+    if( l.font[slot][0] ) WinSetPresParam( cnr, PP_FONTNAMESIZE, (ULONG)strlen( l.font[slot] ) + 1, l.font[slot] );
+    else WinRemovePresParam( cnr, PP_FONTNAMESIZE );
+    if( ulView == OPEN_TREE ) {
+        CNRINFO ci;
+        memset( &ci, 0, sizeof( ci ) );
+        ci.cb = sizeof( ci );
+        ci.flWindowAttr = l.tree_attr;
+        if( !( l.tree_attr & CV_MINI ) ) ci.slTreeBitmapOrIcon.cx = ci.slTreeBitmapOrIcon.cy = TREE_NORMAL_ICON;
+        WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR | CMA_SLTREEBITMAPORICON ) );
+    } else if( ulView == OPEN_DETAILS ) {
+        CNRINFO ci;
+        memset( &ci, 0, sizeof( ci ) );
+        ci.cb = sizeof( ci );
+        ci.flWindowAttr = l.details_attr;
+        WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    }
+}
+
+/* A font name a view takes: "points.face", at most FONT_NAME_MAX - 1
+ * characters ("" for the system's). */
+static BOOL valid_font( const char *font )
+{
+    size_t n = strlen( font ), i = 0;
+    if( !n ) return( TRUE );
+    if( n >= FONT_NAME_MAX ) return( FALSE );
+    while( font[i] >= '0' && font[i] <= '9' ) i++;
+    if( !i || font[i] != '.' || !font[i + 1] ) return( FALSE );
+    for( ; i < n; i++ ) {
+        if( (unsigned char)font[i] < ' ' ) return( FALSE );
+    }
+    return( TRUE );
+}
+
+/* The font of view ulView (OPEN_CONTENTS, OPEN_TREE, OPEN_DETAILS) into
+ * out; "" for the system's. */
+void wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb )
+{
+    WrpFolderLook l;
+    int           slot = font_slot( ulView );
+    read_look( (WPFolder *)folder, &l );
+    if( cb ) snprintf( out, cb, "%s", slot >= 0 ? l.font[slot] : "" );
+}
+
+static void restyle_views( WPFolder *somSelf );
+
+/* A view's font (ICONFONT= / TREEFONT= / DETAILSFONT=, the View pages),
+ * applied to its open views at once; FALSE for a name that is not one. */
+BOOL wrp_wps_set_folder_font( void *folder, ULONG ulView, const char *font )
+{
+    WPFolder      *somSelf = (WPFolder *)folder;
+    WrpFolderLook *l;
+    int            slot = font_slot( ulView );
+    if( slot < 0 || !font || !valid_font( font ) || !( l = look_of( somSelf ) ) ) return( FALSE );
+    DosEnterCritSec();
+    strcpy( l->font[slot], font );
+    DosExitCritSec();
+    restyle_views( somSelf );
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
 }
 
 /* -- The icon views' backgrounds: their containers, subclassed -- */
@@ -2794,13 +2908,15 @@ static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop )
     WinInvalidateRect( cnr, NULL, TRUE );
 }
 
-/* Every open icon view in the look again, arranged. */
+/* Every open view in the look again, an icon view arranged. */
 static void restyle_views( WPFolder *somSelf )
 {
     PUSEITEM u = NULL;
     while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
         PVIEWITEM v = (PVIEWITEM)( u + 1 );
-        if( v->view != OPEN_CONTENTS || !v->hwndCnr ) continue;
+        if( !v->hwndCnr ) continue;
+        view_font_and_size( somSelf, v->hwndCnr, v->view );
+        if( v->view != OPEN_CONTENTS ) continue;
         dress_view( somSelf, v->hwndCnr, wrp_wps_is_desktop_view( v->handle ) );
         WinSendMsg( v->hwndCnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
         place_icons( somSelf, v->hwndCnr );
@@ -2814,16 +2930,49 @@ SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrAttr( WPFolder *somSelf, ULONG ulView )
     WrpFolderLook l;
     if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) );
     read_look( somSelf, &l );
-    return( l.attr );
+    return( icon_attr( &l ) );
 }
 
+/* Whether tree view attributes a are some: the tree with lines or none,
+ * normal, small (CV_MINI) or no icons (CV_TEXT). */
+static BOOL valid_tree_attr( ULONG a )
+{
+    return( !( a & ~(ULONG)TREE_ATTR_BITS ) && ( a & CV_TREE ) && ( ( a & CV_ICON ) != 0 ) != ( ( a & CV_TEXT ) != 0 )
+            && !( ( a & CV_TEXT ) && ( a & CV_MINI ) ) );
+}
+
+static BOOL valid_details_attr( ULONG a )
+{
+    return( !( a & ~(ULONG)DETAILS_ATTR_BITS ) && ( a & CV_DETAIL ) );
+}
+
+/* OPEN_CONTENTS: a format (CV_ICON, CV_NAME, CV_NAME | CV_FLOW, with
+ * CV_MINI), or CV_TEXT (with CV_FLOW) hiding the icons and keeping the
+ * format; OPEN_TREE and OPEN_DETAILS: their attributes (round eight S3). */
 SOM_Scope BOOL SOMLINK wpfo_wpSetFldrAttr( WPFolder *somSelf, ULONG Attr, ULONG ulView )
 {
     WrpFolderLook *l;
-    ULONG          fmt = Attr & ICON_FORMAT_BITS;
-    if( ulView != OPEN_CONTENTS || !valid_format( fmt ) || !( l = look_of( somSelf ) ) ) return( FALSE );
+    ULONG          fmt = Attr & ( ICON_FORMAT_BITS | CV_TEXT );
+    BOOL           text = ( fmt & CV_TEXT ) != 0;
+    if( ulView == OPEN_TREE || ulView == OPEN_DETAILS ) {
+        if( !( ulView == OPEN_TREE ? valid_tree_attr( Attr ) : valid_details_attr( Attr ) ) || !( l = look_of( somSelf ) ) )
+            return( FALSE );
+        DosEnterCritSec();
+        if( ulView == OPEN_TREE ) l->tree_attr = Attr;
+        else l->details_attr = Attr;
+        DosExitCritSec();
+        restyle_views( somSelf );
+        _wpSaveDeferred( somSelf );
+        return( TRUE );
+    }
+    if( ulView != OPEN_CONTENTS || ( text ? ( fmt & ~(ULONG)( CV_TEXT | CV_FLOW ) ) != 0 : !valid_format( fmt ) )
+        || !( l = look_of( somSelf ) ) )
+        return( FALSE );
     DosEnterCritSec();
-    l->attr = fmt;
+    if( !text ) l->attr = fmt;
+    else if( fmt & CV_FLOW ) l->attr = CV_NAME | CV_FLOW | ( l->attr & CV_MINI );
+    else if( l->attr & CV_FLOW ) l->attr = CV_NAME | ( l->attr & CV_MINI );
+    l->hidden = text;
     DosExitCritSec();
     restyle_views( somSelf );
     _wpSaveDeferred( somSelf );
@@ -2869,6 +3018,18 @@ SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView1Page( WPFolder *somSelf, HWND hwndN
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderIncludePage( WPFolder *somSelf, HWND hwndNotebook )
 {
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_INCLUDE ) );
+}
+
+/* The tree view's and the details view's View pages (round eight S3;
+ * the Reference names them View 2 and View 3, Warpine's reading). */
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView2Page( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_VIEW2 ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfo_wpAddFolderView3Page( WPFolder *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_VIEW3 ) );
 }
 
 SOM_Scope ULONG SOMLINK wpfo_wpAddFolderBackgroundPage( WPFolder *somSelf, HWND hwndNotebook )
@@ -2923,13 +3084,22 @@ BOOL wrp_wps_set_folder_criteria( void *folder, const char *text )
 /* -- Setup and state -- */
 
 /* ICONVIEW=s1,s2,... (GRIDDED / NONGRID, FLOWED / NONFLOWED, MINI /
- * NORMAL; INVISIBLE is not taken) and BACKGROUND=N,M,S,B,C. */
+ * NORMAL / INVISIBLE), TREEVIEW= (LINES / NOLINES, MINI / NORMAL /
+ * INVISIBLE), DETAILSVIEW= (MINI / NORMAL), ICONFONT= / TREEFONT= /
+ * DETAILSFONT= (points.face) and BACKGROUND=N,M,S,B,C. */
 static void look_setup( WPFolder *somSelf, PSZ setup )
 {
-    char  value[CCHMAXPATH + 64], *f[5], *t;
-    ULONG cb = sizeof( value ), n, attr;
+    static const struct { PSZ key; ULONG view; } fonts[3] = {
+        { "ICONFONT", OPEN_CONTENTS }, { "TREEFONT", OPEN_TREE }, { "DETAILSFONT", OPEN_DETAILS },
+    };
+    char          value[CCHMAXPATH + 64], *f[5], *t;
+    ULONG         cb = sizeof( value ), n, attr;
+    WrpFolderLook now;
     if( _wpScanSetupString( somSelf, setup, "ICONVIEW", value, &cb ) ) {
-        attr = _wpQueryFldrAttr( somSelf, OPEN_CONTENTS );
+        BOOL hidden;
+        read_look( somSelf, &now );
+        attr = now.attr;
+        hidden = now.hidden;
         for( t = value; t; ) {
             char *end = strchr( t, ',' ), *next = end ? end + 1 : NULL;
             if( end ) *end = '\0';
@@ -2937,11 +3107,40 @@ static void look_setup( WPFolder *somSelf, PSZ setup )
             if( !stricmp( t, "GRIDDED" ) || !stricmp( t, "NONGRID" ) ) attr = CV_ICON | ( attr & CV_MINI );
             else if( !stricmp( t, "FLOWED" ) ) attr = CV_NAME | CV_FLOW | ( attr & CV_MINI );
             else if( !stricmp( t, "NONFLOWED" ) ) attr = CV_NAME | ( attr & CV_MINI );
-            else if( !stricmp( t, "MINI" ) ) attr |= CV_MINI;
-            else if( !stricmp( t, "NORMAL" ) ) attr &= ~(ULONG)CV_MINI;
+            else if( !stricmp( t, "MINI" ) ) { attr |= CV_MINI; hidden = FALSE; }
+            else if( !stricmp( t, "NORMAL" ) ) { attr &= ~(ULONG)CV_MINI; hidden = FALSE; }
+            else if( !stricmp( t, "INVISIBLE" ) ) hidden = TRUE;
             t = next;
         }
         _wpSetFldrAttr( somSelf, attr, OPEN_CONTENTS );
+        if( hidden ) _wpSetFldrAttr( somSelf, CV_TEXT | ( attr & CV_FLOW ), OPEN_CONTENTS );
+    }
+    cb = sizeof( value );
+    if( _wpScanSetupString( somSelf, setup, "TREEVIEW", value, &cb ) ) {
+        attr = _wpQueryFldrAttr( somSelf, OPEN_TREE );
+        for( t = value; t; ) {
+            char *end = strchr( t, ',' ), *next = end ? end + 1 : NULL;
+            if( end ) *end = '\0';
+            while( *t == ' ' ) t++;
+            if( !stricmp( t, "LINES" ) ) attr |= CA_TREELINE;
+            else if( !stricmp( t, "NOLINES" ) ) attr &= ~(ULONG)CA_TREELINE;
+            else if( !stricmp( t, "MINI" ) ) attr = ( attr & ~(ULONG)CV_TEXT ) | CV_ICON | CV_MINI;
+            else if( !stricmp( t, "NORMAL" ) ) attr = ( attr & ~(ULONG)( CV_TEXT | CV_MINI ) ) | CV_ICON;
+            else if( !stricmp( t, "INVISIBLE" ) ) attr = ( attr & ~(ULONG)( CV_ICON | CV_MINI ) ) | CV_TEXT;
+            t = next;
+        }
+        _wpSetFldrAttr( somSelf, attr, OPEN_TREE );
+    }
+    cb = sizeof( value );
+    if( _wpScanSetupString( somSelf, setup, "DETAILSVIEW", value, &cb ) ) {
+        attr = _wpQueryFldrAttr( somSelf, OPEN_DETAILS );
+        if( !stricmp( value, "MINI" ) ) attr |= CV_MINI;
+        else if( !stricmp( value, "NORMAL" ) ) attr &= ~(ULONG)CV_MINI;
+        _wpSetFldrAttr( somSelf, attr, OPEN_DETAILS );
+    }
+    for( n = 0; n < 3; n++ ) {
+        cb = sizeof( value );
+        if( _wpScanSetupString( somSelf, setup, fonts[n].key, value, &cb ) ) wrp_wps_set_folder_font( somSelf, fonts[n].view, value );
     }
     cb = sizeof( value );
     if( _wpScanSetupString( somSelf, setup, "BACKGROUND", value, &cb ) ) {
@@ -2984,7 +3183,13 @@ static BOOL save_look( WPFolder *somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, l.scale )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, l.type )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, (ULONG)l.color )
-            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_CRITERIA, l.criteria ) );
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_CRITERIA, l.criteria )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONHIDDEN, l.hidden )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_TREEATTR, l.tree_attr )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSATTR, l.details_attr )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_FONT, l.font[0] )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_FONT + 1, l.font[1] )
+            && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_FONT + 2, l.font[2] ) );
 }
 
 /* What save_look kept, each value checked (the EA is the directory's,
@@ -2992,7 +3197,7 @@ static BOOL save_look( WPFolder *somSelf )
 static void restore_look( WPFolder *somSelf )
 {
     WrpFolderLook *l, got;
-    ULONG          v, cb;
+    ULONG          v, cb, n;
     BOOL           any = FALSE;
     got = default_look;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONATTR, &v ) && valid_format( v ) ) { got.attr = v; any = TRUE; }
@@ -3016,6 +3221,19 @@ static void restore_look( WPFolder *somSelf )
         any = TRUE;
     } else {
         got.criteria[0] = '\0';
+    }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONHIDDEN, &v ) && v <= 1 ) { got.hidden = v != 0; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_TREEATTR, &v ) && valid_tree_attr( v ) ) { got.tree_attr = v; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_DETAILSATTR, &v ) && valid_details_attr( v ) ) { got.details_attr = v; any = TRUE; }
+    for( n = 0; n < 3; n++ ) {
+        cb = sizeof( got.font[n] );
+        if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_FONT + n, got.font[n], &cb ) ) {
+            got.font[n][sizeof( got.font[n] ) - 1] = '\0';
+            if( valid_font( got.font[n] ) ) any = TRUE;
+            else got.font[n][0] = '\0';
+        } else {
+            got.font[n][0] = '\0';
+        }
     }
     if( !any || !( l = look_of( somSelf ) ) ) return;
     DosEnterCritSec();
