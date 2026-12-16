@@ -61,6 +61,41 @@ typedef __UINTMAX_TYPE__  uintmax_t;
 #define PTRDIFF_MAX __PTRDIFF_MAX__
 #define PTRDIFF_MIN (-PTRDIFF_MAX - 1)
 
+/* GCC and clang 20 and later predefine __INT32_C and kin; older clang
+ * only their suffixes (__INT32_C_SUFFIX__), from which they are made. */
+#define WARPINE_C_PASTE(c, suffix)  c ## suffix
+#define WARPINE_C_WITH(c, suffix)   WARPINE_C_PASTE(c, suffix)
+#ifndef __INT8_C
+#define __INT8_C(c) WARPINE_C_WITH(c, __INT8_C_SUFFIX__)
+#endif
+#ifndef __INT16_C
+#define __INT16_C(c) WARPINE_C_WITH(c, __INT16_C_SUFFIX__)
+#endif
+#ifndef __INT32_C
+#define __INT32_C(c) WARPINE_C_WITH(c, __INT32_C_SUFFIX__)
+#endif
+#ifndef __INT64_C
+#define __INT64_C(c) WARPINE_C_WITH(c, __INT64_C_SUFFIX__)
+#endif
+#ifndef __UINT8_C
+#define __UINT8_C(c) WARPINE_C_WITH(c, __UINT8_C_SUFFIX__)
+#endif
+#ifndef __UINT16_C
+#define __UINT16_C(c) WARPINE_C_WITH(c, __UINT16_C_SUFFIX__)
+#endif
+#ifndef __UINT32_C
+#define __UINT32_C(c) WARPINE_C_WITH(c, __UINT32_C_SUFFIX__)
+#endif
+#ifndef __UINT64_C
+#define __UINT64_C(c) WARPINE_C_WITH(c, __UINT64_C_SUFFIX__)
+#endif
+#ifndef __INTMAX_C
+#define __INTMAX_C(c) WARPINE_C_WITH(c, __INTMAX_C_SUFFIX__)
+#endif
+#ifndef __UINTMAX_C
+#define __UINTMAX_C(c) WARPINE_C_WITH(c, __UINTMAX_C_SUFFIX__)
+#endif
+
 #define INT8_C(c)    __INT8_C(c)
 #define INT16_C(c)   __INT16_C(c)
 #define INT32_C(c)   __INT32_C(c)
