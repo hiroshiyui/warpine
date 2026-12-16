@@ -358,8 +358,8 @@ impl WindowManager {
         Some(FrameShape {
             cx: w.cx,
             cy: w.cy,
-            title_h: if w.frame_flags & FCF_TITLEBAR != 0 { chrome_title_height() } else { 0 },
-            menu_h: if w.menu_hwnd != 0 { menu_bar_height() as i32 } else { 0 },
+            title_h: self.frame_title_h(frame),
+            menu_h: self.frame_menu_h(frame),
             border: frame_border_width(w.frame_flags),
             vscroll: self.frame_control(frame, FID_VERTSCROLL).is_some(),
             hscroll: self.frame_control(frame, FID_HORZSCROLL).is_some(),

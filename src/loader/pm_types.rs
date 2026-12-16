@@ -626,10 +626,22 @@ impl PresentationSpace {
 pub use super::res_templates::{AccelEntry, MenuItem};
 
 impl MenuItem {
-    /// The height of this item's pull-down rows.
-    pub fn row_h(&self) -> i32 {
-        if self.row_h > 0 { self.row_h } else { super::constants::MENU_DROPDOWN_ITEM_H }
+    /// The height of this item's pull-down rows in `face`, the menu's:
+    /// their measured height (owner drawing), else a row of `face`'s
+    /// text, at least `MENU_DROPDOWN_ITEM_H` (round eight P1: a larger
+    /// `PP_FONTNAMESIZE` grows them).
+    pub fn row_h(&self, face: crate::gui::font::FontSpec) -> i32 {
+        if self.row_h > 0 { self.row_h } else { pulldown_row_h(face) }
     }
+}
+
+/// A pull-down row's height for items in `face`: `MENU_DROPDOWN_ITEM_H`
+/// (the system font's row, at any text scale), and as much more as
+/// `face`'s line is taller than the system font's.
+pub fn pulldown_row_h(face: crate::gui::font::FontSpec) -> i32 {
+    use crate::gui::font::{metrics, FontSpec};
+    let taller = metrics(face).line_height - metrics(FontSpec { px: FontSpec::system().px, ..face }).line_height;
+    super::constants::MENU_DROPDOWN_ITEM_H + taller.max(0)
 }
 
 /// Width of an owner-drawn pull-down item: the pull-down less its edges.
@@ -688,26 +700,20 @@ pub fn menu_bar_item_width(text: &str, face: crate::gui::font::FontSpec) -> i32 
 }
 
 /// The face a menu's items are drawn and measured in: its
-/// `PP_FONTNAMESIZE` face (`pres`, inherited) no higher than a pull-down
-/// row, as the menu bar and its rows keep their height (Warpine's own);
+/// `PP_FONTNAMESIZE` face (`pres`, inherited), the menu bar and its rows
+/// growing with it (round eight P1) up to [`super::constants::MAX_BAR_HEIGHT`];
 /// else the system font.
 pub fn menu_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
     use crate::gui::font::FontSpec;
-    pres.map_or(FontSpec::system(), |f| FontSpec { px: f.px.min(super::constants::MENU_DROPDOWN_ITEM_H as u16), ..f })
+    pres.map_or(FontSpec::system(), |f| FontSpec { px: f.px.min(super::constants::max_bar_text_px()), ..f })
 }
 
 /// The face a title bar's text is drawn in: its `PP_FONTNAMESIZE` face
-/// (`pres`, inherited) no higher than the bar's text room, as the bar
-/// keeps its height (Warpine's own); else the bold system font.
+/// (`pres`, inherited), the bar growing with it (round eight P1) up to
+/// [`super::constants::MAX_BAR_HEIGHT`]; else the bold system font.
 pub fn title_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
     use crate::gui::font::FontSpec;
-    pres.map_or(FontSpec::system_bold(), |f| FontSpec { px: f.px.min(title_text_max_px()), ..f })
-}
-
-/// The highest title text: the title bar less a pel above and below.
-/// The largest title text that fits the title bar.
-fn title_text_max_px() -> u16 {
-    (super::constants::chrome_title_height() - 2) as u16
+    pres.map_or(FontSpec::system_bold(), |f| FontSpec { px: f.px.min(super::constants::max_bar_text_px()), ..f })
 }
 
 /// Bits of a window handle above the local number: the desktop slot plus
@@ -2241,12 +2247,8 @@ impl WindowManager {
     /// Height of the chrome stacked above a frame's client area: the title bar
     /// (when `FCF_TITLEBAR` is set) plus the menu bar (when a menu is attached).
     pub fn frame_chrome_top_h(&self, frame: u32) -> i32 {
-        use super::constants::{chrome_title_height, FCF_TITLEBAR, menu_bar_height};
-        self.windows.get(&frame).map_or(0, |w| {
-            let title_h = if w.frame_flags & FCF_TITLEBAR != 0 { chrome_title_height() } else { 0 };
-            let menu_h = if w.menu_hwnd != 0 { menu_bar_height() as i32 } else { 0 };
-            title_h + menu_h
-        })
+        // Each bar as its font makes it (round eight P1).
+        self.frame_title_h(frame) + self.frame_menu_h(frame)
     }
 
     /// Re-derive the menu-bar, frame scroll-bar and client rectangles of
@@ -3570,6 +3572,24 @@ mod tests {
         assert_eq!(wm.get_window(client).unwrap().cy, 480 - chrome_title_height());
     }
 
+    /// Round eight P1: a pull-down's rows and a menu bar grow with the
+    /// menu's font; a measured row keeps its height.
+    #[test]
+    fn pulldown_rows_and_bars_grow_with_the_font() {
+        use crate::gui::font::FontSpec;
+        use crate::loader::constants::{menu_bar_height, menu_bar_height_for, MENU_DROPDOWN_ITEM_H};
+        let sys = FontSpec::system();
+        let big = super::menu_face(Some(FontSpec::from_facename("Helv", false, false, 32)));
+        assert_eq!(super::pulldown_row_h(sys), MENU_DROPDOWN_ITEM_H);
+        assert!(super::pulldown_row_h(big) > MENU_DROPDOWN_ITEM_H, "a taller row");
+        assert_eq!(menu_bar_height_for(sys.px), i32::from(menu_bar_height()));
+        assert!(menu_bar_height_for(big.px) > i32::from(menu_bar_height()), "a taller bar");
+        let mut item = super::MenuItem { id: 1, style: 0, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+        assert_eq!(item.row_h(big), super::pulldown_row_h(big));
+        item.row_h = 40;
+        assert_eq!(item.row_h(big), 40, "the owner's measure");
+    }
+
     #[test]
     fn menu_bar_item_width_ignores_mnemonic_marker() {
         use super::{menu_bar_item_width, menu_label};
@@ -3581,7 +3601,13 @@ mod tests {
         assert_eq!(super::menu_face(None), sys);
         assert_eq!(super::title_face(None), crate::gui::font::FontSpec::system_bold());
         let big = crate::gui::font::FontSpec::from_facename("Helv", false, false, 40);
-        assert_eq!(super::title_face(Some(big)).px, (crate::loader::constants::chrome_title_height() - 2) as u16);
+        // The bar grows with the face, up to MAX_BAR_HEIGHT (round eight P1).
+        assert_eq!(super::title_face(Some(big)).px, 40);
+        let huge = crate::gui::font::FontSpec::from_facename("Helv", false, false, 400);
+        assert_eq!(super::title_face(Some(huge)).px, crate::loader::constants::max_bar_text_px());
+        assert_eq!(crate::loader::constants::title_bar_height_for(super::title_face(Some(huge)).px),
+                   crate::loader::constants::MAX_BAR_HEIGHT);
+        assert_eq!(crate::loader::constants::title_bar_height_for(sys.px), crate::loader::constants::chrome_title_height());
         let menu_bar_item_width = |t: &str| menu_bar_item_width(t, sys);
         assert_eq!(menu_bar_item_width("~File"), menu_bar_item_width("File"));
         // Label width in the proportional system font, plus the fixed padding.

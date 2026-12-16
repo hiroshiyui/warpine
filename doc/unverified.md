@@ -147,6 +147,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - frames moved under windows not drawn;
   - `WinQueryWindowTextLength` not sending `WM_QUERYWINDOWPARAMS`.
 - **Menu cascades**: three levels below a pull-down at most; a cascade opening as soon as the pointer rests on its row (no delay); moving to another row closing the levels below it.
+- **Bars growing with their fonts** (round eight P1, Warpine's own): a title or menu bar keeps the system font's room around a taller face's text, at most 96 pels (`MAX_BAR_HEIGHT`); its buttons grow in height only; `SV_CYTITLEBAR` / `SV_CYMENU` stay the system font's; a pull-down's rows are 16 pels and as much more as its face's line is taller than the system font's, unless the owner measured them; embedded dialogs, message boxes, the standard dialogs and VIO windows keep the system font's bars.
 - **Title-bar look** (ADR-0140): the Warp 4-style pictograms' sizes, the system menu's mini-icon and the close button's X are Warpine's own drawing of the public look; frame icons: `WM_SETICON` refusing a handle that is no pointer, a system pointer kept but drawn as the default mini-icon, a missing `FCF_ICON` resource leaving no icon, the icon scaled by nearest pel into the system menu and beside a minimized frame's title; the controls' two-pel bevels and their colours; anti-aliasing the controls' and title bar's pictograms (OS/2 draws them pel-exact).
 - **Window lookups and colours**:
   - `WinWindowFromPoint` skipping hidden, not disabled, windows;

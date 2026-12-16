@@ -254,8 +254,8 @@ pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32
     let dx = if at.0 + right + sub_w <= frame.0 || at.0 < left { right } else { -left };
     // Its rows, the pad below them and the bottom edge (the renderer's
     // pull-down height).
-    let h = sub.children.len() as i32 * sub.row_h() + MENU_BOTTOM_PAD + 1;
-    let top = at.1 + row as i32 * parent.row_h();
+    let h = sub.children.len() as i32 * sub.row_h(face) + MENU_BOTTOM_PAD + 1;
+    let top = at.1 + row as i32 * parent.row_h(face);
     let dy = top.min(frame.1 - h).max(at.1) - at.1;
     (dx, dy)
 }
@@ -759,7 +759,7 @@ impl Loader {
                               (px, py): (i32, i32)) -> Option<(usize, Option<usize>)> {
         let face = self.shared.window_mgr.lock_or_recover().menu_face(menu);
         let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<Option<usize>> {
-            let h = p.row_h();
+            let h = p.row_h(face);
             let bottom = top - p.children.len() as i32 * h;
             if h <= 0 || px < left || px >= left + super::pm_types::pulldown_w(p, face) || py >= top || py < bottom {
                 return None;
@@ -1113,7 +1113,7 @@ mod tests {
         let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480), crate::gui::font::FontSpec::system());
         let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
         assert_eq!(places.iter().map(|(at, m)| (*at, m.id)).collect::<Vec<_>>(),
-                   vec![((50 + w, 40 + view.row_h()), 42), ((50 + 2 * w, 40 + view.row_h() + 2 * view.children[1].row_h()), 45)]);
+                   vec![((50 + w, 40 + view.row_h(crate::gui::font::FontSpec::system())), 42), ((50 + 2 * w, 40 + view.row_h(crate::gui::font::FontSpec::system()) + 2 * view.children[1].row_h(crate::gui::font::FontSpec::system())), 45)]);
         assert_eq!(menu_at(view, &deep(&[2, 1]).chain(), 2).map(|m| m.id), Some(45));
     }
 
@@ -1130,11 +1130,11 @@ mod tests {
     fn a_cascade_opens_beside_its_row_inside_the_frame() {
         let b = cascading();
         let view = &b[1];
-        let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h());
+        let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h(crate::gui::font::FontSpec::system()));
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (w, rh), "right, level with its row");
         assert_eq!(cascade_offset((500, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (-w, rh), "left without room on the right");
         // Its height: two rows, the pad below them and the bottom edge.
-        let h = 2 * view.children[1].row_h() + MENU_BOTTOM_PAD + 1;
+        let h = 2 * view.children[1].row_h(crate::gui::font::FontSpec::system()) + MENU_BOTTOM_PAD + 1;
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5), crate::gui::font::FontSpec::system()), (w, rh - 5),
                    "moved up to stay inside the frame");
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 41), crate::gui::font::FontSpec::system()), (w, 0), "but never above the pull-down");

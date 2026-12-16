@@ -55,6 +55,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **`WinStartApp`'s icon and child applications** (round seven P6): the started program's first frame takes `PROGDETAILS.pszIcon`'s `.ICO` file as its icon, and a program started with `SAF_STARTCHILDAPP` ends when its starter ends, where it ran on (`samples/pm_startchild_test`, 9 checks).
 
+- **Title and menu bars grow with their fonts** (round eight P1): a frame's title bar, its menu bar and the menu bar's pull-down rows are as high as their `PP_FONTNAMESIZE` faces need (at most 96 pels a bar), where the faces were shrunk to the bars; a font's change lays the frame out again, its client below the bars, and its layout, hit tests, `MM_QUERYITEMRECT`, `WM_MEASUREITEM`'s default row and the drawing all follow (`samples/pm_chrome_font_test`, 15 checks). Setting a font on a top-level frame no longer sizes it as a pop-up menu.
+
 - **A pop-up menu's rows grow with its font** (round seven P5): a `WinPopupMenu` menu in a `PP_FONTNAMESIZE` taller than its 16-pel rows draws its rows as high as the face's line, where the face was shrunk to the rows; a desktop pop-up's window size follows a change of its font (`samples/pm_chrome_font_test`, 8 checks).
 
 - **A DLL's dialog draws the DLL's pictures** (round seven P5): an `SS_ICON` / `SS_BITMAP` control takes its resource from the module its dialog was loaded from (`WinLoadDlg` / `WinDlgBox`'s `hmod`), where it always took the executable's (`samples/pm_dlgres_test`).

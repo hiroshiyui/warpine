@@ -272,6 +272,22 @@ impl WindowManager {
         }
     }
 
+    /// Frame `frame`'s title bar height with `FCF_TITLEBAR` (else 0): it
+    /// grows with the title's font (round eight P1).
+    pub fn frame_title_h(&self, frame: u32) -> i32 {
+        let Some(w) = self.get_window(frame) else { return 0 };
+        if w.frame_flags & FCF_TITLEBAR == 0 { return 0; }
+        super::constants::title_bar_height_for(self.chrome_pres_fonts(frame).title.px)
+    }
+
+    /// Frame `frame`'s menu bar height with a menu (else 0): it grows with
+    /// the menu's font (round eight P1).
+    pub fn frame_menu_h(&self, frame: u32) -> i32 {
+        let Some(w) = self.get_window(frame) else { return 0 };
+        if w.menu_hwnd == 0 { return 0; }
+        super::constants::menu_bar_height_for(self.menu_face(w.menu_hwnd).px)
+    }
+
     /// The face pop-up menu `menu` (`WinPopupMenu`) draws its items in:
     /// its `PP_FONTNAMESIZE` face, inherited, the rows growing with it
     /// (`gui::popup_menu::popup_row_h`, round seven P5); else the system
@@ -373,6 +389,25 @@ impl WindowManager {
         out
     }
 
+    /// The frames whose bars a font change on `hwnd` sizes (round eight
+    /// P1): the frames among `hwnd` and the windows inheriting from it, and
+    /// those of the title bars and menu bars among them.
+    pub fn font_frames(&self, hwnd: u32) -> Vec<u32> {
+        let mut frames = Vec::new();
+        for h in self.pres_param_audience(hwnd, PP_FONTNAMESIZE) {
+            let Some(w) = self.get_window(h) else { continue };
+            let frame = if self.is_frame(h) && !self.is_dialog(h) {
+                h
+            } else if (w.id == FID_TITLEBAR || w.id == FID_MENU) && self.is_frame(w.parent) {
+                w.parent
+            } else {
+                continue
+            };
+            if !frames.contains(&frame) { frames.push(frame); }
+        }
+        frames
+    }
+
     /// Tell `hwnd` and the windows inheriting from it that attribute `id`
     /// changed: repaint built-in controls and dialogs, recomposite frames,
     /// and return those with a window procedure (not frames: their client
@@ -421,9 +456,11 @@ impl Loader {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         let told = wm.announce_pres_param(hwnd, id);
-        // A pop-up menu's rows follow its font (round seven P5).
-        if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); }
+        // A pop-up menu's rows follow its font (round seven P5), a frame's
+        // bars too (round eight P1).
+        let frames = if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); wm.font_frames(hwnd) } else { Vec::new() };
         drop(wm);
+        for frame in frames { self.relayout_frame(frame); }
         self.pres_param_changed(tid, id, told, 1)
     }
 
@@ -485,9 +522,11 @@ impl Loader {
         let removed = wm.get_window_mut(hwnd).is_some_and(|w| w.pres_params.remove(id));
         if !removed { return ApiResult::Normal(0); }
         let told = wm.announce_pres_param(hwnd, id);
-        // A pop-up menu's rows follow its font (round seven P5).
-        if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); }
+        // A pop-up menu's rows follow its font (round seven P5), a frame's
+        // bars too (round eight P1).
+        let frames = if id == PP_FONTNAMESIZE { wm.size_popup_menu(hwnd); wm.font_frames(hwnd) } else { Vec::new() };
         drop(wm);
+        for frame in frames { self.relayout_frame(frame); }
         self.pres_param_changed(tid, id, told, 1)
     }
 
@@ -689,7 +728,7 @@ mod tests {
     #[test]
     fn a_frames_chrome_takes_its_fonts_and_a_menu_its_colours() {
         let loader = Loader::new_mock();
-        let (frame, menu, popup) = {
+        let (frame, menu, popup, title) = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.create_mq(437);
             let frame = wm.create_window("F".into(), HWND_DESKTOP, hmq);
@@ -699,7 +738,7 @@ mod tests {
             let menu = wm.create_window("#Menu".into(), frame, hmq);
             wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
             let popup = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
-            (frame, menu, popup)
+            (frame, menu, popup, title)
         };
         let wm = || loader.shared.window_mgr.lock_or_recover();
         let f = wm().chrome_pres_fonts(frame);
@@ -709,7 +748,17 @@ mod tests {
         let f = wm().chrome_pres_fonts(frame);
         assert_eq!((f.title.family, f.title.px, f.title.bold), (FontFamily::Serif, 13, false), "8 points");
         assert_eq!((f.menu.family, f.menu.bold), (FontFamily::Mono, true));
-        assert_eq!(f.menu.px, MENU_DROPDOWN_ITEM_H as u16, "no higher than a menu row");
+        // The bars grow with their fonts (round eight P1).
+        assert!(f.menu.px > MENU_DROPDOWN_ITEM_H as u16, "24 points: {}", f.menu.px);
+        let menu_h = wm().frame_menu_h(frame);
+        assert_eq!(menu_h, menu_bar_height_for(f.menu.px));
+        assert!(wm().frame_menu_h(frame) > i32::from(menu_bar_height()), "a taller menu bar");
+        wm().get_window_mut(frame).unwrap().frame_flags |= FCF_TITLEBAR;
+        assert_eq!(wm().frame_title_h(frame), chrome_title_height(), "an 8-point title keeps the bar");
+        wm().get_window_mut(title).unwrap().pres_params.set(PP_FONTNAMESIZE, b"30.Helv\0");
+        assert!(wm().frame_title_h(frame) > chrome_title_height(), "a 30-point title grows it");
+        let (top, title_h, menu_h) = { let w = wm(); (w.frame_chrome_top_h(frame), w.frame_title_h(frame), w.frame_menu_h(frame)) };
+        assert_eq!(top, title_h + menu_h);
         assert_eq!(wm().menu_pres_colors(popup), ChromePresColors::default());
         wm().get_window_mut(popup).unwrap().pres_params.set(PP_MENUBACKGROUNDCOLOR, &0x00_C000u32.to_le_bytes());
         assert_eq!(wm().menu_pres_colors(popup).menu_bg, Some(0x00_C000));

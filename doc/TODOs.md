@@ -116,7 +116,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Direct messages to subclassed controls passing their subclass.
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
-  - [ ] Title and menu bars, and a menu bar's pull-downs' rows, growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' and rows' heights). The bars' heights are one session-wide measure (`chrome_title_height`, `menu_bar_height`) that the frame's layout, hit tests, the renderer and the standard dialogs read in some 80 places: a frame's own height needs it carried through all of them. `WinPopupMenu` menus' rows grow (round seven P5).
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] Locking one window (`SS_ICON` / `SS_BITMAP` from the dialog's module are done, round seven P5).
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.

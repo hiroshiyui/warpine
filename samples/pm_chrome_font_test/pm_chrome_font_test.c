@@ -3,7 +3,8 @@
  * colours of a pop-up menu, from presentation parameters: PP_FONTNAMESIZE
  * on the frame (its title bar inherits it) and on its menu, whose items
  * are then laid out in that font (MM_QUERYITEMRECT); then a WinPopupMenu
- * menu with its own PP_MENUBACKGROUNDCOLOR and PP_FONTNAMESIZE. Prints one ok / FAIL line per
+ * menu with its own PP_MENUBACKGROUNDCOLOR and PP_FONTNAMESIZE, and the
+ * title and menu bars growing with a 24-point font. Prints one ok / FAIL line per
  * check, then "pm_chrome_font_test: done <passed>/<total>"; the
  * integration test dumps the screen while the pop-up is open and counts
  * its green pels. */
@@ -128,6 +129,34 @@ int main( void )
         check( "a pop-up's rows grow with a larger PP_FONTNAMESIZE", a.cy > 0 && b.cy > a.cy + 2 * 8 );
         WinDestroyWindow( plain );
         WinDestroyWindow( large );
+    }
+
+    /* Round eight P1: a title bar and a menu bar grow with a larger
+     * PP_FONTNAMESIZE, and the client is laid out below them. */
+    {
+        SWP  ts, ms, cs, fs;
+        RECTL ir;
+        LONG cy_title = WinQuerySysValue( HWND_DESKTOP, SV_CYTITLEBAR );
+        LONG cy_menu = WinQuerySysValue( HWND_DESKTOP, SV_CYMENU );
+        WinSetPresParam( title, PP_FONTNAMESIZE, strlen( large_font ) + 1, large_font );
+        WinSetPresParam( menu, PP_FONTNAMESIZE, strlen( large_font ) + 1, large_font );
+        WinQueryWindowPos( title, &ts );
+        WinQueryWindowPos( menu, &ms );
+        WinQueryWindowPos( client, &cs );
+        WinQueryWindowPos( frame, &fs );
+        check( "a 24-point title grows the title bar", ts.cy > cy_title );
+        check( "a 24-point menu grows the menu bar", ms.cy > cy_menu );
+        check( "the menu bar sits below the title bar", ms.y + ms.cy == ts.y );
+        check( "the client sits below the menu bar", cs.y + cs.cy == ms.y && cs.cy > 0 );
+        ir = item_rect( menu, ID_FILE );
+        check( "a bar item is as high as the bar", ir.yTop - ir.yBottom == ms.cy );
+        check( "a frame given a font keeps its size", fs.cx == 420 && fs.cy == 240 );
+        /* The title bar then inherits the frame's 12-point font; without
+         * it too, the system font's bar. */
+        WinRemovePresParam( title, PP_FONTNAMESIZE );
+        WinRemovePresParam( frame, PP_FONTNAMESIZE );
+        WinQueryWindowPos( title, &ts );
+        check( "removing the fonts gives the bar its own height back", ts.cy == cy_title );
     }
 
     printf( "pm_chrome_font_test: done %d/%d\n", passed, total );

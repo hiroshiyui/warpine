@@ -3103,7 +3103,8 @@ impl super::Loader {
                 // its client (frame_to_client),
                 // so WM_BUTTON1DOWN arrives with hwnd = client_hwnd.  We must also
                 // check the frame window (via client_to_frame) for menu_hwnd.
-                let (menu_hwnd, frame_cy) = {
+                // The menu and its bar's bottom edge in the frame.
+                let (menu_hwnd, menu_y1) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     // First try hwnd directly, then its frame ancestor.
                     let mut mh = wm.get_window(hwnd).map(|w| w.menu_hwnd).unwrap_or(0);
@@ -3115,16 +3116,16 @@ impl super::Loader {
                         }
                     }
                     let cy = wm.get_window(frame_h).map(|w| w.cy).unwrap_or(0);
-                    (mh, cy)
+                    // The frame's own bars, which its fonts size (round eight P1).
+                    (mh, cy - wm.frame_title_h(frame_h) - wm.frame_menu_h(frame_h))
                 };
                 // The second press of a double click acts as a press.
                 if menu_hwnd != 0 && msg != WM_BUTTON1UP {
                     let click_y = ((mp1 >> 16) & 0xFFFF) as i32;
                     // Check if click is in the menu bar or open dropdown.
-                    // Title bar occupies [frame_cy-chrome_title_height(), frame_cy).
-                    // Menu bar occupies [frame_cy-chrome_title_height()-menu_bar_height(), frame_cy-chrome_title_height()).
-                    // Dropdown is further below; we forward any click at or below menu bar top edge.
-                    let menu_y1 = frame_cy - chrome_title_height() - menu_bar_height() as i32;
+                    // The menu bar lies below the title bar; the dropdown
+                    // further below: any click at or above the menu bar's
+                    // bottom edge is forwarded.
                     // Only intercept clicks that are at or above menu_y1 (in bar),
                     // or check if there's an open dropdown covering the click area.
                     let open_item = {

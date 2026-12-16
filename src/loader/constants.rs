@@ -1753,6 +1753,34 @@ pub fn default_frame_pos(n: usize, cx: i32, cy: i32, area: (i32, i32, i32, i32))
 pub fn chrome_title_height() -> i32 {
     i32::from(crate::gui::font::text_scaled(20))
 }
+/// The tallest a title or menu bar grows for its font (Warpine's bound,
+/// round eight P1): a font of a larger `PP_FONTNAMESIZE` is drawn no
+/// higher than it allows.
+pub const MAX_BAR_HEIGHT: i32 = 96;
+
+/// The height of a bar whose text is `text_px` high, `default` with the
+/// system font: the same room around the text, at least `default`.
+fn bar_height_for(text_px: u16, default: i32) -> i32 {
+    let room = default - i32::from(crate::gui::font::FontSpec::system().px);
+    (i32::from(text_px) + room).clamp(default, MAX_BAR_HEIGHT.max(default))
+}
+
+/// A title bar's height for its text's face of `text_px` (round eight P1:
+/// a larger `PP_FONTNAMESIZE` grows the bar; the system font gives
+/// [`chrome_title_height`]).
+pub fn title_bar_height_for(text_px: u16) -> i32 { bar_height_for(text_px, chrome_title_height()) }
+
+/// A menu bar's height for its items' face of `text_px` (round eight P1;
+/// the system font gives [`menu_bar_height`]).
+pub fn menu_bar_height_for(text_px: u16) -> i32 { bar_height_for(text_px, i32::from(menu_bar_height())) }
+
+/// The highest text a bar holds: [`MAX_BAR_HEIGHT`] less the room a
+/// title bar keeps around its text.
+pub fn max_bar_text_px() -> u16 {
+    let room = chrome_title_height() - i32::from(crate::gui::font::FontSpec::system().px);
+    (MAX_BAR_HEIGHT - room).max(1) as u16
+}
+
 /// Width of each title-bar button (close / min / max / system menu).
 pub const CHROME_BTN_W: i32 = 16;
 /// Offset of the system-menu icon from the frame's left edge.

@@ -109,17 +109,18 @@ fn list_of<'a>(items: &'a mut Vec<MenuItem>, path: &[usize]) -> Option<(&'a mut 
     Some((list, last))
 }
 
-/// The height of the pull-down rows item `id` sits in: its parent's
-/// [`MenuItem::row_h`]; the default height for a bar item or an unknown id.
-pub fn pulldown_row_h(items: &[MenuItem], id: u16) -> i32 {
-    fn parent_row_h(items: &[MenuItem], id: u16) -> Option<i32> {
+/// The height of the pull-down rows item `id` sits in, its menu's items
+/// in `face`: its parent's [`MenuItem::row_h`]; a row of `face` for a bar
+/// item or an unknown id.
+pub fn pulldown_row_h(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> i32 {
+    fn parent_row_h(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> Option<i32> {
         items.iter().find_map(|item| if item.children.iter().any(|c| c.id == id) {
-            Some(item.row_h())
+            Some(item.row_h(face))
         } else {
-            parent_row_h(&item.children, id)
+            parent_row_h(&item.children, id, face)
         })
     }
-    parent_row_h(items, id).unwrap_or(MENU_DROPDOWN_ITEM_H)
+    parent_row_h(items, id, face).unwrap_or_else(|| super::pm_types::pulldown_row_h(face))
 }
 
 /// The pull-down item `id` sits in (its parent item), if any.
@@ -145,7 +146,7 @@ pub fn owner_item_w(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpe
 pub fn measured(items: &mut [MenuItem], id: u16, h: i32, w: i32) {
     for item in items.iter_mut() {
         if item.children.iter().any(|c| c.id == id) {
-            item.row_h = item.row_h().max(h).clamp(MENU_DROPDOWN_ITEM_H, MAX_MENU_ROW_H);
+            item.row_h = item.row_h.max(h).clamp(MENU_DROPDOWN_ITEM_H, MAX_MENU_ROW_H);
             // Its width, as wide as the widest owner-drawn item measured.
             item.col_w = item.col_w.max(w.clamp(0, crate::gui::surface::MAX_SURFACE_DIM as i32));
             return;
@@ -218,8 +219,9 @@ impl WindowManager {
     pub fn size_popup_menu(&mut self, menu: u32) {
         let Some(w) = self.get_window(menu) else { return };
         // WinCreateMenu names every menu FID_MENU: a pop-up is told by its
-        // parent, the desktop.
-        if w.style & MS_ACTIONBAR != 0 || w.parent != HWND_DESKTOP { return; }
+        // parent, the desktop. Only a menu (round eight P1: a top-level
+        // frame given a font was sized as a pop-up).
+        if w.class_name != "#Menu" || w.style & MS_ACTIONBAR != 0 || w.parent != HWND_DESKTOP { return; }
         let items = crate::gui::system_menu::menu_popup_items(&w.menu_items, None);
         let face = self.popup_menu_face(menu);
         let (dw, dh) = self.screen_size();
@@ -632,7 +634,9 @@ impl Loader {
                 let path = item_path(&w.menu_items, id, deep)?;
                 // A frame's menu bar is one, whatever its style.
                 let bar = w.style & MS_ACTIONBAR != 0 || w.id == FID_MENU;
-                let top = if bar { menu_bar_height() as i32 } else { w.cy };
+                // A bar as its font makes it (round eight P1).
+                let bar_h = super::constants::menu_bar_height_for(wm.menu_face(menu).px);
+                let top = if bar { bar_h } else { w.cy };
                 match (bar, path.as_slice()) {
                     (true, &[i]) => {
                         let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
@@ -641,7 +645,7 @@ impl Loader {
                     }
                     (true, &[i, r]) => {
                         let parent = &w.menu_items[i];
-                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu)), parent.row_h());
+                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu)), parent.row_h(wm.menu_face(menu)));
                         let y = -(r as i32) * h;
                         Some([x, y - h, x + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), y])
                     }
@@ -652,14 +656,14 @@ impl Loader {
                         // corner below the bar.
                         let frame = wm.get_window(w.parent).map_or((w.cx, w.cy), |f| (f.cx, f.cy));
                         let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
-                        let below_bar = frame.1 - (w.y + w.cy) + menu_bar_height() as i32;
+                        let below_bar = frame.1 - (w.y + w.cy) + bar_h;
                         let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
                         for &r in &rows[..rows.len() - 1] {
                             let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame, wm.menu_face(menu));
                             corner = (corner.0 + dx, corner.1 + dy);
                             parent = parent.children.get(r)?;
                         }
-                        let (h, r) = (parent.row_h(), *rows.last()? as i32);
+                        let (h, r) = (parent.row_h(wm.menu_face(menu)), *rows.last()? as i32);
                         let (left, top) = (corner.0 - w.x, -(corner.1 - below_bar) - r * h);
                         Some([left, top - h, left + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), top])
                     }
@@ -744,15 +748,15 @@ mod tests {
     #[test]
     fn a_pull_downs_rows_take_the_tallest_measure() {
         let mut b = bar();
-        assert_eq!(pulldown_row_h(&b, 11), MENU_DROPDOWN_ITEM_H, "not measured yet");
+        assert_eq!(pulldown_row_h(&b, 11, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "not measured yet");
         measured(&mut b, 11, 30, 0);
         measured(&mut b, 12, 24, 0);
-        assert_eq!(pulldown_row_h(&b, 12), 30, "every row of the pull-down");
-        assert_eq!(pulldown_row_h(&b, 21), MENU_DROPDOWN_ITEM_H, "another pull-down keeps its own");
+        assert_eq!(pulldown_row_h(&b, 12, crate::gui::font::FontSpec::system()), 30, "every row of the pull-down");
+        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "another pull-down keeps its own");
         measured(&mut b, 21, 4, 0);
-        assert_eq!(pulldown_row_h(&b, 21), MENU_DROPDOWN_ITEM_H, "never below the font's");
+        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "never below the font's");
         measured(&mut b, 21, 10_000, 0);
-        assert_eq!(pulldown_row_h(&b, 21), MAX_MENU_ROW_H);
+        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MAX_MENU_ROW_H);
     }
 
     #[test]

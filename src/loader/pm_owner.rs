@@ -537,7 +537,7 @@ impl Loader {
         }
         let face = wm.menu_face(menu);
         let (w, h) = (super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, face),
-                      super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id));
+                      super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id, face));
         let mut surface = Surface::new(w as u32, h as u32);
         surface.draw(DrawOp::Box { x1: 0, y1: 0, x2: w - 1, y2: h - 1, color: super::CONTROL_FACE_COLOR,
                                    fill: true, mix: Mix::Overpaint });
@@ -563,7 +563,7 @@ impl Loader {
     fn menu_item_finish(&self, menu: u32, id: u16, hps: u32, result: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hbm = wm.ps_map.remove(&hps).map_or(0, |ps| ps.bitmap);
-        let h = super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id);
+        let h = super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id, wm.menu_face(menu));
         let image = wm.remove_bitmap(hbm).and_then(|b| {
             let s = b.surface.lock_or_recover();
             let rows: Option<Vec<Vec<u32>>> = (0..h).rev().map(|y| s.row_pels(y)).collect();
@@ -587,8 +587,11 @@ impl Loader {
         let wnd_proc = wm.get_window(owner).map_or(0, |o| o.pfn_wp);
         let menu_id = wm.get_window(menu).map_or(0, |m| m.id);
         if wnd_proc == 0 { return OwnerSetup::Skip; }
-        let w = super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, wm.menu_face(menu));
-        let block = vec![menu, 0, 0, 0, 0, 0, 0, 0, w as u32, MENU_DROPDOWN_ITEM_H as u32, id as u32, 0];
+        let face = wm.menu_face(menu);
+        let w = super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, face);
+        // The default row in the menu's font (round eight P1).
+        let h = super::pm_types::pulldown_row_h(face);
+        let block = vec![menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32, 0];
         OwnerSetup::Call { wnd_proc, owner, msg: WM_MEASUREITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps: 0 }
     }
 
@@ -1042,7 +1045,7 @@ mod tests {
         assert_eq!(order, vec![WM_MEASUREITEM, WM_DRAWITEM], "measured first");
         let wm = fx.loader.shared.window_mgr.lock_or_recover();
         let file = &wm.get_window(menu).unwrap().menu_items[0];
-        assert_eq!(file.row_h(), 30, "every row of the pull-down is 30 pels");
+        assert_eq!(file.row_h(crate::gui::font::FontSpec::system()), 30, "every row of the pull-down is 30 pels");
         let image = file.children[0].image.as_ref().expect("drawn");
         assert_eq!(image.len(), (owner_menu_item_w() * 30) as usize, "a picture of the measured row");
         drop(wm);
