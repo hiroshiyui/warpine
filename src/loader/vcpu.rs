@@ -602,7 +602,29 @@ impl super::Loader {
     /// Run thread `vcpu_id` until it ends. `initial_esp` is where its
     /// stack started (exit-list routines start there); `resumed`: the loop
     /// goes on after the thread's own end to run the exit list.
+    ///
+    /// A thread that ends inside call chains (`DosExit` from a window
+    /// procedure a chain called) leaves their scratch blocks (message
+    /// interest, playback, standard dialogs, `WinLoadLibrary`); they are
+    /// freed with the thread's other leftovers (`pending_guest_frees`,
+    /// round eight R5).
     fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
+        let mut callback_stack: Vec<CallbackFrame> = Vec::new();
+        let end = self.vcpu_loop_with(vcpu, vcpu_id, initial_esp, resumed, &mut callback_stack);
+        let left: Vec<u32> = callback_stack.iter().filter_map(|f| match &f.kind {
+            FrameKind::CallChain { chain, .. } => chain.then.scratch_block(),
+            _ => None,
+        }).collect();
+        if !left.is_empty() {
+            self.shared.window_mgr.lock_or_recover().pending_guest_frees.extend(left);
+            self.free_pending_guest_blocks();
+        }
+        end
+    }
+
+    /// [`Self::vcpu_loop`]'s loop, on `callback_stack`.
+    fn vcpu_loop_with(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool,
+                      callback_stack: &mut Vec<CallbackFrame>) -> ThreadEnd {
         let tid = tid_of_vcpu(vcpu_id);
         // The segment state an exit-list routine can run with after a fault
         // (`end_by_fault`): a 32-bit thread's, or a WE thread's long mode
@@ -628,7 +650,6 @@ impl super::Loader {
             }
         }
 
-        let mut callback_stack: Vec<CallbackFrame> = Vec::new();
         // The TLB epoch this vCPU's TLB is clean for (ADR-0114 addendum).
         let tlb = self.shared.tlb.register();
         let mut tlb_epoch = self.shared.tlb.current();
@@ -666,8 +687,8 @@ impl super::Loader {
             match self.signal_action(&*vcpu, vcpu_id) {
                 SignalAction::None => {}
                 SignalAction::Dispatch(dispatch) => {
-                    if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                    if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -685,7 +706,7 @@ impl super::Loader {
                 SignalAction::We(signal) if self.we_signal_to_handlers(&mut *vcpu, vcpu_id, signal) => continue,
                 SignalAction::EndProcess | SignalAction::We(_) => {
                     match self.begin_exit_list(&mut *vcpu, vcpu_id, SIGNAL_EXIT_CODE, TC_KILLPROCESS,
-                                               initial_esp, &mut callback_stack) {
+                                               initial_esp, callback_stack) {
                         ExitListStart::Running => continue,
                         ExitListStart::Finished => return ThreadEnd::Process,
                         ExitListStart::NotStarted => {}
@@ -699,7 +720,7 @@ impl super::Loader {
                     // list with `tc` (a closed session, the end of piped input,
                     // a fault on another thread).
                     if exit_list {
-                        match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, tc, initial_esp, &mut callback_stack) {
+                        match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, tc, initial_esp, callback_stack) {
                             ExitListStart::Running => continue,
                             ExitListStart::Finished => return ThreadEnd::Process,
                             ExitListStart::NotStarted => {}
@@ -753,7 +774,7 @@ impl super::Loader {
                     );
                     self.dump_crash_report(&report);
                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                            &mut callback_stack, TC_HARDERROR) {
+                                            callback_stack, TC_HARDERROR) {
                         Some(end) => return end,
                         None => continue,
                     }
@@ -774,7 +795,7 @@ impl super::Loader {
                 // this vCPU with its starting segment state put back; if it
                 // fails again, `end_by_fault` ends the process.
                 match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                        &mut callback_stack, TC_HARDERROR) {
+                                        callback_stack, TC_HARDERROR) {
                     Some(end) => return end,
                     None => continue,
                 }
@@ -795,7 +816,7 @@ impl super::Loader {
                     self.dump_crash_report(&report);
                     finish_mmio(&mut *vcpu);
                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                            &mut callback_stack, TC_TRAP) {
+                                            callback_stack, TC_TRAP) {
                         Some(end) => return end,
                         None => continue,
                     }
@@ -890,7 +911,7 @@ impl super::Loader {
                         let report = self.collect_crash_report(&*vcpu, vcpu_id, context);
                         self.dump_crash_report(&report);
                         match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                &mut callback_stack, TC_TRAP) {
+                                                callback_stack, TC_TRAP) {
                             Some(end) => return end,
                             None => continue,
                         }
@@ -907,7 +928,7 @@ impl super::Loader {
                                 });
                                 self.dump_crash_report(&report);
                                 match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                        &mut callback_stack, TC_TRAP) {
+                                                        callback_stack, TC_TRAP) {
                                     Some(end) => return end,
                                     None => continue,
                                 }
@@ -1103,8 +1124,8 @@ impl super::Loader {
                                         self.chain_dispatch(vcpu_id, fault_ctx.clone(), XCPT_GUARD_PAGE_VIOLATION, 0, &[access, addr])
                                     } else { None };
                                     if let Some(exc_dispatch) = dispatch {
-                                        if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, exc_dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                        if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, exc_dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -1121,8 +1142,8 @@ impl super::Loader {
                                         self.chain_dispatch(vcpu_id, fault_ctx.clone(), XCPT_UNABLE_TO_GROW_STACK, 0, &[])
                                     } else { None };
                                     if let Some(exc_dispatch) = dispatch {
-                                        if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, exc_dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                        if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, exc_dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -1134,7 +1155,7 @@ impl super::Loader {
                                     });
                                     let path = self.dump_crash_report(&report);
                                     self.show_crash_box(&report, &path);
-                                    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
                                         Some(end) => return end,
                                         None => continue,
                                     }
@@ -1162,8 +1183,8 @@ impl super::Loader {
                                 // We reuse the IDT-stub frame area; the pre-fault ESP
                                 // is carried in saved.esp and will be used on
                                 // XCPT_CONTINUE_EXECUTION.
-                                if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, exc_dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, exc_dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -1184,7 +1205,7 @@ impl super::Loader {
                                 );
                                 let path = self.dump_crash_report(&report);
                                 self.show_crash_box(&report, &path);
-                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
                                     Some(end) => return end,
                                     None => continue,
                                 }
@@ -1291,7 +1312,7 @@ impl super::Loader {
                             }
                             if tid == MAIN_TID {
                                 info!("  [VCPU {}] Main thread returned; the process ends.", vcpu_id);
-                                match self.begin_exit_list(&mut *vcpu, vcpu_id, NO_ERROR, TC_EXIT, initial_esp, &mut callback_stack) {
+                                match self.begin_exit_list(&mut *vcpu, vcpu_id, NO_ERROR, TC_EXIT, initial_esp, callback_stack) {
                                     ExitListStart::Running => continue,
                                     ExitListStart::Finished => return ThreadEnd::Process,
                                     ExitListStart::NotStarted => {}
@@ -1315,7 +1336,7 @@ impl super::Loader {
                                         self.dump_crash_report(&report);
                                     }
                                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                            &mut callback_stack, tc) {
+                                                            callback_stack, tc) {
                                         Some(end) => return end,
                                         None => continue,
                                     }
@@ -1328,7 +1349,7 @@ impl super::Loader {
                             // a trap on a stack above where they were made
                             // ends them (ADR-0110).
                             let trap_esp = vcpu.get_regs().map_or(0, |r| r.rsp);
-                            drop_abandoned_handler_frames(self, &mut callback_stack, trap_esp);
+                            drop_abandoned_handler_frames(self, callback_stack, trap_esp);
                             if let Some(frame) = callback_stack.pop() {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let result = regs.rax as u32;
@@ -1370,14 +1391,14 @@ impl super::Loader {
                                             // enabled again, destroyed (with WM_DESTROY)
                                             // for WinDlgBox; then back to the caller.
                                             finish_dlg_loop(
-                                                &mut *vcpu, self, &mut callback_stack,
+                                                &mut *vcpu, self, callback_stack,
                                                 hwnd_dlg, frame.saved_rip, frame.saved_rsp,
                                             );
                                             continue;
                                         } else {
                                             // Not yet dismissed: dispatch the next queued message.
                                             if setup_dlg_dispatch(
-                                                &mut *vcpu, self, &mut callback_stack,
+                                                &mut *vcpu, self, callback_stack,
                                                 dlg_proc, hwnd_dlg, hmq,
                                                 frame.saved_rip, frame.saved_rsp,
                                             ) {
@@ -1396,7 +1417,7 @@ impl super::Loader {
                                             .collect();
                                         self.owner_call_finish(&call, hps, result, &block);
                                         continue_owner_draw(
-                                            &mut *vcpu, self, &mut callback_stack,
+                                            &mut *vcpu, self, callback_stack,
                                             chain, frame.saved_rip, frame.saved_rsp,
                                         );
                                         continue;
@@ -1406,7 +1427,7 @@ impl super::Loader {
                                         // with the chain (pm_hook.rs).
                                         chain.returned_wide(if self.is_we() { regs.rax } else { u64::from(result) }, stops);
                                         continue_call_chain(
-                                            &mut *vcpu, self, &mut callback_stack,
+                                            &mut *vcpu, self, callback_stack,
                                             chain, frame.saved_rip, frame.saved_rsp,
                                         );
                                         continue;
@@ -1416,7 +1437,7 @@ impl super::Loader {
                                         // or back to the caller when all are done.
                                         let next = self.advance_destroy(&mut chain);
                                         continue_destroy(
-                                            &mut *vcpu, self, &mut callback_stack,
+                                            &mut *vcpu, self, callback_stack,
                                             chain, next, frame.saved_rip, frame.saved_rsp,
                                         );
                                         continue;
@@ -1445,7 +1466,7 @@ impl super::Loader {
                                         regs.rax = NO_ERROR as u64;
                                     }
                                     FrameKind::UnwindHandler { unwind } => {
-                                        drive_unwind(&mut *vcpu, self, vcpu_id, &mut callback_stack, unwind);
+                                        drive_unwind(&mut *vcpu, self, vcpu_id, callback_stack, unwind);
                                         continue;
                                     }
                                     FrameKind::ExceptionHandler {
@@ -1493,7 +1514,7 @@ impl super::Loader {
                                                 self.report_passed_on(&*vcpu, vcpu_id, exc_report, ctx_record);
                                                 self.free_exception_records(guest_allocs);
                                                 let tc = self.termination_code(exc_report);
-                                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, tc) {
+                                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, tc) {
                                                     Some(end) => return end,
                                                     None => continue,
                                                 }
@@ -1508,7 +1529,7 @@ impl super::Loader {
                                                 warn!("  [VCPU {}] SEH: null handler at 0x{:08X}, giving up", vcpu_id, next_handler);
                                                 self.free_exception_records(guest_allocs);
                                                 let tc = self.termination_code(exc_report);
-                                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, tc) {
+                                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, tc) {
                                                     Some(end) => return end,
                                                     None => continue,
                                                 }
@@ -1524,8 +1545,8 @@ impl super::Loader {
                                                 next_handler: next_next,
                                                 guest_allocs,
                                             };
-                                            if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, exc_dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                            if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, exc_dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -1564,7 +1585,7 @@ impl super::Loader {
                         if !room {
                             log::warn!("[VCPU {}] API call {} with ESP 0x{:08X} outside the usable stack: ending the process",
                                        vcpu_id, ordinal, esp);
-                            match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                            match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
                                 Some(end) => return end,
                                 None => continue,
                             }
@@ -1588,7 +1609,7 @@ impl super::Loader {
                                         let chain = Box::new(super::pm_owner::OwnerChain {
                                             hmq, then: super::pm_owner::OwnerThen::Return(regs.rax as u32),
                                         });
-                                        continue_owner_draw(&mut *vcpu, self, &mut callback_stack, chain, regs.rip, regs.rsp);
+                                        continue_owner_draw(&mut *vcpu, self, callback_stack, chain, regs.rip, regs.rsp);
                                     }
                                     continue;
                                 }
@@ -1603,7 +1624,7 @@ impl super::Loader {
                                     if self.exit_on_thread_1(vcpu_id, rc) {
                                         return ThreadEnd::Process;
                                     }
-                                    match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, TC_EXIT, initial_esp, &mut callback_stack) {
+                                    match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, TC_EXIT, initial_esp, callback_stack) {
                                         ExitListStart::Running => continue,
                                         ExitListStart::Finished => return ThreadEnd::Process,
                                         ExitListStart::NotStarted => {}
@@ -1619,7 +1640,7 @@ impl super::Loader {
                                 // as after a fault (ADR-0180 addendum, part 9).
                                 super::we_exec::WeCallEnd::Unhandled(tc) => {
                                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                            &mut callback_stack, tc) {
+                                                            callback_stack, tc) {
                                         Some(end) => return end,
                                         None => continue,
                                     }
@@ -1656,7 +1677,7 @@ impl super::Loader {
                                 if self.exit_on_thread_1(vcpu_id, rc) {
                                     return ThreadEnd::Process;
                                 }
-                                match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, TC_EXIT, initial_esp, &mut callback_stack) {
+                                match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, TC_EXIT, initial_esp, callback_stack) {
                                     ExitListStart::Running => continue,
                                     ExitListStart::Finished => return ThreadEnd::Process,
                                     ExitListStart::NotStarted => {}
@@ -1687,7 +1708,7 @@ impl super::Loader {
                                     let chain = Box::new(super::pm_owner::OwnerChain {
                                         hmq, then: super::pm_owner::OwnerThen::Return(res),
                                     });
-                                    continue_owner_draw(&mut *vcpu, self, &mut callback_stack,
+                                    continue_owner_draw(&mut *vcpu, self, callback_stack,
                                                         chain, regs.rip, regs.rsp);
                                 }
                             }
@@ -1696,7 +1717,7 @@ impl super::Loader {
                                 // Save current state; saved_rsp is past the return address.
                                 // The caller will clean up its own args (_System is caller-cleanup).
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
-                                let made = push_frame(&mut callback_stack, CallbackFrame {
+                                let made = push_frame(callback_stack, CallbackFrame {
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::PmCallback,
@@ -1711,7 +1732,7 @@ impl super::Loader {
                                 // FrameKind::MinMaxFrame finishes the change.
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
-                                let made = push_frame(&mut callback_stack, CallbackFrame {
+                                let made = push_frame(callback_stack, CallbackFrame {
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::MinMaxFrame { frame, op, target, ret },
@@ -1733,7 +1754,7 @@ impl super::Loader {
                                 // h_frame into EAX as WinCreateStdWindow's return value.
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
-                                let made = push_frame(&mut callback_stack, CallbackFrame {
+                                let made = push_frame(callback_stack, CallbackFrame {
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::WmCreate { h_frame },
@@ -1755,13 +1776,13 @@ impl super::Loader {
                                 // box (no procedure) runs on the host; a message
                                 // for a guest procedure ends it the same way
                                 // (`dispatch_dlg_message`), with MBID_ERROR.
-                                if dlg_proc != 0 && !frames_allow_a_call(&callback_stack) {
-                                    end_dlg_loop_too_deep(&mut *vcpu, self, &mut callback_stack,
+                                if dlg_proc != 0 && !frames_allow_a_call(callback_stack) {
+                                    end_dlg_loop_too_deep(&mut *vcpu, self, callback_stack,
                                                           hwnd_dlg, saved_rip, saved_rsp);
                                     continue;
                                 }
                                 if setup_dlg_dispatch(
-                                    &mut *vcpu, self, &mut callback_stack,
+                                    &mut *vcpu, self, callback_stack,
                                     dlg_proc, hwnd_dlg, hmq,
                                     saved_rip, saved_rsp,
                                 ) {
@@ -1774,7 +1795,7 @@ impl super::Loader {
                                 let regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 continue_destroy(
-                                    &mut *vcpu, self, &mut callback_stack,
+                                    &mut *vcpu, self, callback_stack,
                                     chain, Some((hwnd, wnd_proc)),
                                     return_addr, saved_rsp,
                                 );
@@ -1783,7 +1804,7 @@ impl super::Loader {
                                 let regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 continue_call_chain(
-                                    &mut *vcpu, self, &mut callback_stack,
+                                    &mut *vcpu, self, callback_stack,
                                     chain, return_addr, saved_rsp,
                                 );
                             }
@@ -1823,8 +1844,8 @@ impl super::Loader {
                                         handler_addr, exc_report, reg_rec, ctx_record,
                                         saved, next_handler, guest_allocs,
                                     };
-                                    if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, dispatch) {
-                                        match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                                    if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, dispatch) {
+                                        match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
                                             Some(end) => return end,
                                             None => continue,
                                         }
@@ -1852,7 +1873,7 @@ impl super::Loader {
                                 }
                                 let target_ip = unwind.target_ip;
                                 unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
-                                drive_unwind(&mut *vcpu, self, vcpu_id, &mut callback_stack, unwind);
+                                drive_unwind(&mut *vcpu, self, vcpu_id, callback_stack, unwind);
                             }
                             ApiResult::CallGuest { addr, hmod, phmod, object_bases } => {
                                 let mut regs = vcpu.get_regs().unwrap();
@@ -1865,7 +1886,7 @@ impl super::Loader {
                                 } else {
                                     (FrameKind::InitTermUnload { hmod, object_bases }, 1u32)
                                 };
-                                let made = push_frame(&mut callback_stack, CallbackFrame {
+                                let made = push_frame(callback_stack, CallbackFrame {
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind,
@@ -1904,8 +1925,8 @@ impl super::Loader {
                         } else { None };
                         if let Some(exc_dispatch) = dispatch {
                             debug!("  [VCPU {}] INT3 at 0x{:08X}: XCPT_BREAKPOINT", vcpu_id, rip);
-                            if !setup_exception_dispatch(&mut *vcpu, self, &mut callback_stack, exc_dispatch) {
-    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                            if !setup_exception_dispatch(&mut *vcpu, self, callback_stack, exc_dispatch) {
+    match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
         Some(end) => return end,
         None => continue,
     }
@@ -1914,7 +1935,7 @@ impl super::Loader {
                         }
                         let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnexpectedBreakpoint);
                         self.dump_crash_report(&report);
-                        match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
+                        match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
                             Some(end) => return end,
                             None => continue,
                         }
@@ -1941,7 +1962,7 @@ impl super::Loader {
                         // code.
                         if self.is_we() {
                             match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                    &mut callback_stack, TC_TRAP) {
+                                                    callback_stack, TC_TRAP) {
                                 Some(end) => return end,
                                 None => continue,
                             }
@@ -1958,7 +1979,7 @@ impl super::Loader {
                     // list runs as after any other (TC_TRAP).
                     info!("  [VCPU {}] Guest HLT.", vcpu_id);
                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                            &mut callback_stack, TC_TRAP) {
+                                            callback_stack, TC_TRAP) {
                         Some(end) => return end,
                         None => continue,
                     }
@@ -1989,7 +2010,7 @@ impl super::Loader {
                     // The guest's own fault: its exit list runs (TC_TRAP),
                     // on this vCPU with its starting segment state put back.
                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                            &mut callback_stack, TC_TRAP) {
+                                            callback_stack, TC_TRAP) {
                         Some(end) => return end,
                         None => continue,
                     }
@@ -2003,7 +2024,7 @@ impl super::Loader {
                     // An exit the guest caused that Warpine cannot handle
                     // (port I/O …): like a trap.
                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                            &mut callback_stack, TC_TRAP) {
+                                            callback_stack, TC_TRAP) {
                         Some(end) => return end,
                         None => continue,
                     }

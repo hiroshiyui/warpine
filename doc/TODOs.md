@@ -150,8 +150,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **The desktop server's GPU path on other drivers** (ADR-0161; measured on the developer's Wayland / OpenGL desktop, ADR-0161 addendum)
   - [ ] `ci/measure_smoothness.sh` on other GPU drivers and X11.
   - [ ] The input-to-present outliers (227–490 ms, likely each scenario's start).
-- [ ] **Round seven's first code review, smaller findings left** (2026-12-16)
-  - [ ] A thread that ends inside a call chain leaves the chain's scratch block (`alloc_kept`: message interest, playback, standard dialogs) to the process; free them through `pending_guest_frees`.
 
 ## Desktop integration
 
