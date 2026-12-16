@@ -156,6 +156,19 @@ pub enum SentKind {
     LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32, op: u16 },
 }
 
+/// Another program's message parameters for window `hwnd` of this one
+/// (protocol 30): whole for a window procedure, the low halves for a
+/// built-in window, which reads 32 bits; they are no pointers of this
+/// process, so none is lowered (code review: a wide value posted to a
+/// built-in control failed at its dispatch).
+fn for_window(wm: &WindowManager, hwnd: u32, mp1: u64, mp2: u64) -> (u64, u64) {
+    if wm.get_window(hwnd).is_some_and(|w| w.pfn_wp == 0) {
+        (u64::from(mp1 as u32), u64::from(mp2 as u32))
+    } else {
+        (mp1, mp2)
+    }
+}
+
 /// A message another program sent to one of this program's windows, waiting
 /// for the window's thread (module comment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -818,7 +831,8 @@ impl Loader {
                     wm.queue_sent(q, SentMessage::message(None, h, msg, mp1, mp2));
                 }
             } else if let Some(q) = wm.find_hmq_for_hwnd(h) {
-                wm.post_wide_to_queue(q, h, msg, mp1, mp2);
+                let (a, b) = for_window(&wm, h, mp1, mp2);
+                wm.post_wide_to_queue(q, h, msg, a, b);
             }
         }
         WinReply::Value(1)
@@ -1098,7 +1112,8 @@ impl Loader {
                 } else {
                     hwnd
                 };
-                value(wm.find_hmq_for_hwnd(to).is_some_and(|q| wm.post_wide_to_queue(q, to, msg, mp1, mp2)))
+                let (a, b) = for_window(&wm, to, mp1, mp2);
+                value(wm.find_hmq_for_hwnd(to).is_some_and(|q| wm.post_wide_to_queue(q, to, msg, a, b)))
             }
             WinCall::Describe => self.describe_window(hwnd).map_or(WinReply::Failed, |i| WinReply::Info(Box::new(i))),
             WinCall::Word { index, size } => {
@@ -1221,6 +1236,15 @@ mod tests {
         let c = chain(loader.run_sent(TID, sent, AfterSent::Rerun(1)));
         let Some(CallStep::Guest { args, wide, .. }) = c.steps.back() else { panic!("a guest call") };
         assert_eq!((args[3], *wide), (0x42, Some([7, WIDE])), "the procedure's call: whole for a WE program");
+        // A built-in window reads 32 bits: the low halves, nothing lowered.
+        let button = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), frame, hmq);
+        assert_eq!(loader.answer(3, button, &WinCall::Post { msg: 0x1003, mp1: WIDE, mp2: 5 }), Some(WinReply::Value(1)));
+        let posted = {
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            let m = mq.lock_or_recover().messages.pop_front().unwrap();
+            (m.hwnd, m.mp1, m.wide)
+        };
+        assert_eq!(posted, (button, 0x42, None), "a built-in control's: the low halves");
     }
 
     #[test]

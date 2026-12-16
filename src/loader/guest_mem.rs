@@ -409,7 +409,7 @@ impl GuestMemory {
     /// one region (the low memory or a WE process's pool); None otherwise.
     /// The core every access goes through, at 64 bits (ADR-0203); the
     /// thread-local page is translated by the caller (`ptr_at`).
-    pub fn ptr_at_phys(&self, gpa: GuestPhys, len: usize) -> Option<*mut u8> {
+    pub(crate) fn ptr_at_phys(&self, gpa: GuestPhys, len: usize) -> Option<*mut u8> {
         let end = gpa.checked_add(len as GuestPhys)?;
         if end <= self.size as GuestPhys {
             // SAFETY: `gpa + len <= self.size` was checked just above (so

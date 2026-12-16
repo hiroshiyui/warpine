@@ -373,9 +373,10 @@ impl CallStep {
     }
 
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
-    /// a guest procedure gets them whole (ADR-0188 addendum 5). The caller
-    /// lowers them for a window without one (the built-in handling reads
-    /// 32 bits, `Loader::builtin_mparam`).
+    /// a guest procedure gets them whole (ADR-0188 addendum 5). A window
+    /// without one gets the low halves (`Self::send`): a caller of the
+    /// program's own lowers a pointer for it first (`Loader::builtin_mparam`);
+    /// another program's values are no pointers here.
     pub fn send_whole(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Self {
         let mut step = Self::send(wnd_proc, hwnd, msg, mp1 as u32, mp2 as u32);
         if let CallStep::Guest { wide, .. } = &mut step

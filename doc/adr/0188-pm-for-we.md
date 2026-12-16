@@ -77,7 +77,7 @@ Stage 1 carried `MPARAM`s and `MRESULT`s as 32 bits, so a WE program could pass 
 
 **Warpine's own (unverified):** the whole design; a value past 32 bits to a built-in window taken as a pointer; the refusals of point 5.
 
-**Tests:** `whole_mparams_reach_the_pm_handlers_of_the_call_that_passed_them`, `message_parameters_past_32_bits_reach_the_programs_own_window_whole`, `a_qmsg_carries_its_mparams_low_halves_to_the_handler`, gen_api's `window_procedures_are_narrowed_and_mparams_taken_whole`, and `we_pm_controls` (17 checks: `WinSendMsg` with a 64-bit integer and a pointer above 4 GB and an `MRESULT` above 4 GB, `WinPostMsg` through the loop, list box text above 4 GB in and out, `WinDlgBox`'s creation parameters above 4 GB, `WinBroadcastMsg` refusing them).
+**Tests:** `whole_mparams_reach_the_pm_handlers_of_the_call_that_passed_them`, `message_parameters_past_32_bits_reach_the_programs_own_window_whole`, `a_qmsg_carries_its_mparams_low_halves_to_the_handler`, gen_api's `window_procedures_are_narrowed_and_mparams_taken_whole`, and `we_pm_controls` (17 checks: `WinSendMsg` with a 64-bit integer and a pointer above 4 GB and an `MRESULT` above 4 GB, `WinPostMsg` through the loop, list box text above 4 GB in and out, `WinDlgBox`'s creation parameters above 4 GB, `WinBroadcastMsg` refusing them (since addendum 10, carrying them to the desktop)).
 
 ## Addendum 3 (2026-12-11): calls of up to 16 arguments
 

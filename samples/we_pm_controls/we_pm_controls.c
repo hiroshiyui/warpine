@@ -12,7 +12,8 @@
  * parameters of 64 bits (ADR-0188 addendum 2): sent and posted to the
  * program's own window whole, an MRESULT past 32 bits, list box text
  * above 4 GB lowered for the built-in control, WinDlgBox's creation
- * parameters above 4 GB, and a broadcast refusing them. Each check prints
+ * parameters above 4 GB, and a broadcast to the desktop carrying them
+ * (protocol 30, ADR-0188 addendum 10). Each check prints
  * an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_WIN
 #define INCL_GPI
@@ -216,8 +217,8 @@ int main(void)
           WinSetWindowPtr(client, QWL_USER, high) && WinQueryWindowPtr(client, QWL_USER) == high);
     check("WinSendMsg: MPARAMs and the MRESULT past 32 bits, whole",
           WinSendMsg(client, WM_USER + 1, (MPARAM)WIDE_VALUE, MPFROMP(high)) == (MRESULT)(high + 1) && sent_wide_ok);
-    check("WinBroadcastMsg refuses an MPARAM past 32 bits to other programs",
-          !WinBroadcastMsg(HWND_DESKTOP, WM_USER + 3, (MPARAM)WIDE_VALUE, 0, BMSG_POST));
+    check("WinBroadcastMsg carries an MPARAM past 32 bits to other programs (protocol 30)",
+          WinBroadcastMsg(HWND_DESKTOP, WM_USER + 3, (MPARAM)WIDE_VALUE, 0, BMSG_POST));
     check("WinBroadcastMsg within the program: MPARAMs past 32 bits, whole",
           WinBroadcastMsg(frame, WM_USER + 4, (MPARAM)WIDE_VALUE, MPFROMP(high), BMSG_SEND | BMSG_DESCENDANTS)
           && broadcast_ok);
