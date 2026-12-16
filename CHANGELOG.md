@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **No package runs without namespaces unless asked** (ADR-0169 addendum, round seven K1): where the host refuses user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`, `kernel.unprivileged_userns_clone=0`, a container), a package started from the host is refused, saying which setting is at fault, where it ran without them with one line in its log; `WARPINE_NAMESPACES=off` runs it so anyway. A package started by a confined Warpine program (CMD.EXE, `DosExecPgm`, `WinStartApp`) still runs without them, as it cannot make them.
 
 ### Added
+- The help viewer's Search finds the panels whose text holds the search text too, after the headings and index entries (ADR-0146 addendum).
 - `WinQueryClipbrdData(CF_TEXT)` gives a handle for another program's or the host's clipboard text: a block of the reading program holding it in its code page (ADR-0108 addendum, `pm_xclip_test` 9 checks). It answered 0 before.
 - PM hooks: `HK_DESTROYWINDOW` is called for each destroyed window after its `WM_DESTROY`, while the window still exists; `HK_CODEPAGECHANGED` by `WinSetCp` once the code page is set; `HK_FINDWORD` by `WinDrawText(DT_WORDBREAK)`, which breaks the line where the hook says. `WinPeekMsg` plays a journal-playback hook too, once a call and without waiting. `pm_msg_hook_test` (94 checks) and `pm_playback_test` (19) test them. `HK_LOADER` and `HK_REGISTERUSERMSG` stay uncalled: their pages leave the contexts' values and the arguments unclear.
 

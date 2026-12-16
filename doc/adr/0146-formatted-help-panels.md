@@ -100,3 +100,7 @@ Warpine's choices (unverified): hot spots in the bitmap's pels from its lower-le
 - **Warpine's own (unverified):** the row instead of IBM's menu bar (Services: Search, Print; Options: Previous …), whose layout and dialogs the public references describe only in outline; the search covering headings and index entries, not the panels' full text; Print as a file at a fixed path; the buttons' size and labels.
 - **Tests:** `helpmgr.rs`'s `the_help_windows_row_goes_back_searches_and_prints` and `search_lines_match_titles_then_index_entries`; `gui_help_viewer_searches_and_goes_back` (goldens `pm_help_search`, `pm_help_previous`, looked at); the viewer's goldens regenerated for the row.
 
+
+## Addendum (2026-12-16): full-text search, round eight P5
+
+The help window's Search lists, after the headings and the index entries that hold the search text, every visible panel not listed yet whose text holds it (`search_lines`, `helpmgr.rs`: each panel's lines decoded with `ipf_file::panel_lines` and flattened by `lines_text`, the match ASCII-case-insensitive in the library's code page, at most 200 results), as links. Unverified: the order (headings, index, text), and that text matches are titled by the panel's heading. The menu bar (Services, Options, Help) and `HM_TUTORIAL` are not built yet (`doc/TODOs.md`).

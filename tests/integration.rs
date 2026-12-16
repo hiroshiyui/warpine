@@ -9738,7 +9738,8 @@ fn gui_help_viewer_matches_golden() {
 
 /// The help window's row (round six, ADR-0146 addendum): "data" typed into
 /// the search field and Search clicked lists the Data files panel as a
-/// link; Previous then brings the Objects panel back.
+/// link, then the Objects panel, whose text holds the word (round eight
+/// P5's full-text search); Previous then brings the Objects panel back.
 #[test]
 fn gui_help_viewer_searches_and_goes_back() {
     const SEARCH: &str = "700 click 380 525\n900 text data\n1100 click 615 525\n";

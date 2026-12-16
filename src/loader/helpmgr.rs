@@ -672,7 +672,7 @@ impl super::Loader {
     }
 
     /// Search: the panels of instance `help`'s first library that has any
-    /// whose title or index entry holds `query` (case aside), as a panel of
+    /// whose title, index entry or text holds `query` (case aside), as a panel of
     /// links; one line saying none matched otherwise.
     fn help_search(&self, help: u32, query: &str) -> Result<Panel, u32> {
         use super::ipf_file as ipf;
@@ -684,8 +684,10 @@ impl super::Loader {
             let Ok(header) = ipf::parse_header(&data) else { continue };
             let Ok(toc) = ipf::parse_toc(&data, &header) else { continue };
             let index = ipf::parse_index(&data, &header).unwrap_or_default();
+            let dict = ipf::parse_dictionary(&data, &header).unwrap_or_default();
             codepage = ipf::text_codepage(&data);
-            let lines = search_lines(&index, &toc, &super::codepage::cp_encode(query, codepage));
+            let text = |i: usize| ipf::panel_lines(&data, &header, &dict, toc.get(i)?).ok().map(|l| ipf::lines_text(&l));
+            let lines = search_lines(&index, &toc, &super::codepage::cp_encode(query, codepage), text);
             if lines.is_empty() { continue; }
             let panel = Panel::new(HELP_SEARCH_TITLE.to_vec(), lines, codepage);
             return Ok(Panel { library: Some(name.to_string()), ..panel });
@@ -955,10 +957,12 @@ pub fn print_text(title: &str, text: &str) -> Vec<u8> {
 /// `query`'s search results among a library's headings `toc` and index
 /// `index` (codepage text, ASCII letters matched case aside): the visible
 /// headings holding it, then the index entries holding it whose panel is
-/// not listed yet ("entry - title"), each a link to its panel; at most
+/// not listed yet ("entry - title"), then the visible panels not listed
+/// yet whose text (`panel_text` of a heading's number) holds it (round
+/// eight P5's full-text search), each a link to its panel; at most
 /// `MAX_SEARCH_RESULTS`. Nothing for an empty query.
-pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry], query: &[u8])
-        -> Vec<super::ipf_file::Line> {
+pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry], query: &[u8],
+                           panel_text: impl Fn(usize) -> Option<Vec<u8>>) -> Vec<super::ipf_file::Line> {
     use super::ipf_file::{Line, Link, Span};
     if query.is_empty() { return Vec::new(); }
     let holds = |text: &[u8]| text.len() >= query.len()
@@ -978,6 +982,13 @@ pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::
         let Some(t) = toc.get(e.toc as usize) else { continue };
         listed.insert(e.toc);
         lines.push(line([e.text.as_slice(), b" - ", &t.title].concat(), e.toc));
+    }
+    for (i, t) in toc.iter().enumerate() {
+        if lines.len() == MAX_SEARCH_RESULTS { break; }
+        if t.hidden || listed.contains(&(i as u16)) { continue; }
+        if panel_text(i).is_some_and(|text| holds(&text)) {
+            lines.push(line(t.title.clone(), i as u16));
+        }
     }
     lines
 }
@@ -1263,6 +1274,12 @@ mod tests {
         assert!(found.iter().any(|x| x.spans[0].link == Some(Link::Panel(2))), "the Folders panel, case aside");
         l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
         assert_eq!(title(), "Objects", "back from the results");
+        // Full text (round eight P5): "picture" is only in the Data files
+        // panel's text.
+        let body = search("Picture");
+        let titles: Vec<Vec<u8>> = body.iter().map(|x| x.spans[0].text.clone()).collect();
+        assert_eq!(titles, vec![b"Data files".to_vec()], "found in the panel's text");
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
         let none = search("no such words");
         assert_eq!(none.len(), 1);
         assert!(none[0].spans[0].link.is_none(), "a line saying none matched");
@@ -1287,13 +1304,20 @@ mod tests {
         let entry = |text: &[u8], at: u16| IndexEntry { primary: true, secondary: false, global: false, toc: at,
                                                         sort_key: None, text: text.to_vec(), synonyms: Vec::new() };
         let index = vec![entry(b"folder views", 0), entry(b"folder printing", 2), entry(b"bad", 99)];
-        let lines = search_lines(&index, &toc, b"FOLDER");
+        let lines = search_lines(&index, &toc, b"FOLDER", |_| None);
         let got: Vec<(Vec<u8>, Option<Link>)> = lines.iter().map(|x| (x.spans[0].text.clone(), x.spans[0].link.clone())).collect();
         assert_eq!(got, vec![(b"Folders".to_vec(), Some(Link::Panel(0))),
                              (b"folder printing - Printing".to_vec(), Some(Link::Panel(2)))],
                    "the hidden heading left out, a panel listed once");
-        assert!(search_lines(&index, &toc, b"").is_empty());
-        assert!(search_lines(&index, &toc, b"zz").is_empty());
+        assert!(search_lines(&index, &toc, b"", |_| None).is_empty());
+        assert!(search_lines(&index, &toc, b"zz", |_| None).is_empty());
+        // Full text: a panel whose text holds it comes after, once; a
+        // hidden one never.
+        let text = |i: usize| Some(match i { 1 => b"a folder inside".to_vec(), 2 => b"see the spooler".to_vec(), _ => Vec::new() });
+        let got: Vec<Vec<u8>> = search_lines(&index, &toc, b"SPOOL", text).iter().map(|x| x.spans[0].text.clone()).collect();
+        assert_eq!(got, vec![b"Printing".to_vec()], "found in its text");
+        let got: Vec<Vec<u8>> = search_lines(&index, &toc, b"folder", text).iter().map(|x| x.spans[0].text.clone()).collect();
+        assert_eq!(got.len(), 2, "the headings and index entries first, nothing twice, the hidden panel left out");
         assert_eq!(print_text("T", "a\nb\r\n"), b"T\r\n\r\na\r\nb\r\n");
     }
 
