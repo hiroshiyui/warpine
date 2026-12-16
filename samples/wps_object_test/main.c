@@ -846,6 +846,63 @@ static void dormant_checks( void )
     WinDestroyMsgQueue( hmq );
 }
 
+/* Whether obj has a record in the container of folder view `view`. */
+static BOOL in_view( WPObject *obj, HWND view, PMINIRECORDCORE *found )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( obj, USAGE_RECORD, u ) ) != NULL ) {
+        PRECORDITEM r = (PRECORDITEM)( u + 1 );
+        if( WinQueryWindow( WinQueryWindow( r->hwndCnr, QW_PARENT ), QW_PARENT ) == view ) {
+            if( found ) *found = r->pRecord;
+            return( TRUE );
+        }
+    }
+    return( FALSE );
+}
+
+/* Objects a program adds to a folder's content show in its open views
+ * (round eight S1): an object listed with wpAddToContent, at a place of
+ * its own in the icon view, and a data file made in the folder; a folder
+ * made there shows in its tree view too. */
+static void added_content_checks( void )
+{
+    HAB             hab = WinInitialize( 0 );
+    HMQ             hmq = WinCreateMsgQueue( hab, 0 );
+    WPFolder       *f;
+    HWND            icons, tree;
+    WPObject       *first, *added, *made, *sub;
+    PMINIRECORDCORE r1 = NULL, r2 = NULL;
+    DosCreateDir( "WPSADD", NULL );
+    make_file( "WPSADD\\first.txt", "first" );
+    f = _wpclsQueryFolder( _WPObject, "WPSADD", FALSE );
+    icons = f ? _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    tree = f ? _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_TREE, 0 ) : NULLHANDLE;
+    first = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSADD\\first.txt" );
+    check( "added content: the icon and tree views open", icons && tree && first && in_view( first, icons, &r1 ) );
+    added = _wpclsNew( _WPTransient, "Added", "", NULL, FALSE );
+    check( "added content: wpAddToContent lists it", f && added && _wpAddToContent( f, added ) );
+    check( "added content: it shows in the open icon view", added && in_view( added, icons, &r2 ) );
+    check( "added content: not over the icon there", r1 && r2 && ( r1->ptlIcon.x != r2->ptlIcon.x || r1->ptlIcon.y != r2->ptlIcon.y ) );
+    check( "added content: not in the tree view (no folder)", added && !in_view( added, tree, NULL ) );
+    check( "added content: listed again, it is refused", f && added && !_wpAddToContent( f, added ) );
+    made = f ? _wpclsNew( _WPDataFile, "made.txt", "", f, FALSE ) : NULL;
+    check( "added content: a data file made in it shows too", made && in_view( made, icons, NULL ) );
+    sub = f ? _wpclsNew( _WPFolder, "Inner", "", f, FALSE ) : NULL;
+    check( "added content: a folder made in it shows in both views", sub && in_view( sub, icons, NULL ) && in_view( sub, tree, NULL ) );
+    if( icons ) WinSendMsg( WinWindowFromID( icons, FID_CLIENT ), WM_CLOSE, 0, 0 );
+    if( tree ) WinSendMsg( WinWindowFromID( tree, FID_CLIENT ), WM_CLOSE, 0, 0 );
+    if( added ) {
+        _wpDeleteFromContent( f, added );
+        _wpFree( added );
+    }
+    if( made ) _wpDelete( made, 0 );
+    if( sub ) _wpDelete( sub, 0 );
+    if( first ) _wpDelete( first, 0 );
+    if( f ) _wpUnlockObject( (WPObject *)f );
+    DosDeleteDir( "WPSADD" );
+    WinDestroyMsgQueue( hmq );
+}
+
 /* A pointer kept across a call (a pop-up menu's object, a drag item) is
  * used only while it is still an awake object, and locked meanwhile
  * (ADR-0191 rule 8; code review 2026-12-12). */
@@ -4153,7 +4210,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "details thread", details_thread_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
+            { "dormant", dormant_checks }, { "added content", added_content_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "details thread", details_thread_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },

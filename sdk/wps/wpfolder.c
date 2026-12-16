@@ -281,10 +281,88 @@ SOM_Scope WPObject *SOMLINK wpfo_wpQueryContent( WPFolder *somSelf, WPObject *Ob
     return( found );
 }
 
+static BOOL icon_layout( HWND cnr );
+static BOOL included( WPFolder *somSelf, WPObject *obj );
+
+/* An icon view's cell for a record placed without a position (Warpine's
+ * own, unverified): a column's width and a row's height in pels. */
+#define FREE_CELL_CX 80
+#define FREE_CELL_CY 48
+
+/* A free place in icon view cnr for a record added without a position:
+ * one row below the lowest icon at the left edge, or one column right of
+ * the rightmost when that row would leave the view. (0, top row) in an
+ * empty view. */
+static void free_icon_place( HWND cnr, PMINIRECORDCORE added, PPOINTL at )
+{
+    PMINIRECORDCORE rec;
+    RECTL           r;
+    LONG            low = 0, right = 0;
+    BOOL            any = FALSE;
+    WinQueryWindowRect( cnr, &r );
+    for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+         rec && rec != (PMINIRECORDCORE)-1;
+         rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+        if( rec == added ) continue;
+        if( !any || rec->ptlIcon.y < low ) low = rec->ptlIcon.y;
+        if( !any || rec->ptlIcon.x > right ) right = rec->ptlIcon.x;
+        any = TRUE;
+    }
+    at->x = 0;
+    at->y = r.yTop - r.yBottom - FREE_CELL_CY;
+    if( !any ) return;
+    if( low - FREE_CELL_CY >= 0 ) {
+        at->y = low - FREE_CELL_CY;
+    } else {
+        at->x = right + FREE_CELL_CX;
+        at->y = low;
+    }
+}
+
+/* Whether obj has a record in container cnr. */
+static BOOL has_record( WPObject *obj, HWND cnr )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( obj, USAGE_RECORD, u ) ) != NULL ) {
+        if( ( (PRECORDITEM)( u + 1 ) )->hwndCnr == cnr ) return( TRUE );
+    }
+    return( FALSE );
+}
+
+/* Object, just listed in the folder, shown in each of its open views that
+ * shows it (folders only in the tree view, the Include page's criteria in
+ * the others): at the next icon position when one is set (a drop's
+ * point), else at a free place in a free-form icon view. A view that has
+ * its record already keeps it (wpCnrInsertObject gives that back), so a
+ * view filling itself, or a drop showing its result, shows it once. */
+static void show_in_views( WPFolder *somSelf, WPObject *obj )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM       v = (PVIEWITEM)( u + 1 );
+        BOOL            tree = v->view == OPEN_TREE;
+        PPOINTL         next = v->view == OPEN_CONTENTS ? _wpQueryNextIconPos( somSelf ) : NULL;
+        PMINIRECORDCORE rec;
+        BOOL            had;
+        if( !v->hwndCnr ) continue;
+        if( tree ? !_somIsA( obj, _WPFolder ) : !included( somSelf, obj ) ) continue;
+        had = has_record( obj, v->hwndCnr );
+        if( !( rec = _wpCnrInsertObject( obj, v->hwndCnr, next, NULL, NULL ) ) || had ) continue;
+        if( tree ) wrp_wps_tree_children( v->hwndCnr, rec );
+        else if( v->view == OPEN_CONTENTS && !next && icon_layout( v->hwndCnr ) ) {
+            free_icon_place( v->hwndCnr, rec, &rec->ptlIcon );
+            WinSendMsg( v->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &rec ), MPFROM2SHORT( 1, CMA_REPOSITION ) );
+        }
+    }
+}
+
+/* Listed, and shown in the folder's open views (a program's own object
+ * appears in them as the Workplace Shell's do; round eight S1). */
 SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object )
 {
     BOOL added = add_item( somSelf, Object, FALSE );
     WRP_WPS_CHECK( "wpAddToContent" );
+    if( added ) show_in_views( somSelf, Object );
     return( added );
 }
 
