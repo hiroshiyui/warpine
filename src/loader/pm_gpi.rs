@@ -1024,7 +1024,7 @@ impl super::Loader {
             610 => {
                 // DevOpenDC(HAB hab, LONG lType, PSZ pszToken, LONG lCount,
                 //           PDEVOPENDATA pdopData, HDC hdcComp) → HDC
-                ApiResult::Normal(self.dev_open_dc(vcpu_id, read_stack(8)))
+                ApiResult::Normal(self.dev_open_dc(vcpu_id, read_stack(8), read_stack(16), read_stack(20)))
             }
             604 => {
                 // DevCloseDC(HDC hdc) → HMF

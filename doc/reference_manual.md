@@ -978,11 +978,13 @@ A help instance answers these messages (ADR-0143 and its addendum):
 
 Still missing: a panel's own colours, fonts and images, `launch` links and links into other libraries; the `Ddf*` calls; `HM_TUTORIAL` and the help window's own menus.
 
-### PMSPL — spooler (15 APIs, no printers)
+### PMSPL — spooler (15 APIs, no queues)
 
 SplQmOpen (301), SplQmStartDoc (302), SplQmEndDoc (303), SplQmWrite (304), SplQmAbort (305), SplQmClose (306), SplQmAbortDoc (308), SplQueryDevice (381), SplEnumDevice (382), SplQueryQueue (397), SplEnumQueue (399), SplEnumDriver (406), SplEnumQueueProcessor (407), SplEnumPort (408), SplEnumPrinter (441)
 
-Printing is not supported: Warpine has no printer drivers, queues or ports. The enumerations succeed with empty lists (`*pcReturned`, `*pcTotal` and `*pcbNeeded` 0); an undocumented information level is `ERROR_INVALID_LEVEL` (queues 0–6, devices 0–3, printers 0), a computer name `NERR_InvalidComputer`. `SplQueryQueue` returns `NERR_QNotFound`, `SplQueryDevice` `NERR_DestNotFound`. `SplQmOpen` returns NULLHANDLE with `PMERR_SPL_QUEUE_NOT_FOUND` (`PMERR_SPL_NO_DEFAULT_QUEUE` when no queue is named); the other `SplQm*` calls return FALSE with `PMERR_SPL_INV_HSPL`. In PMGPI, `DevOpenDC(OD_QUEUED / OD_DIRECT)` returns `DEV_ERROR` with `PMERR_DRIVER_NOT_FOUND`, `DevEscape` implements no escape (`DEVESC_NOTIMPLEMENTED`; an unknown DC: `DEVESC_ERROR`, `PMERR_INV_HDC`) and `DevPostDeviceModes` returns `DPDM_ERROR`. Not implemented: the job, queue and device management calls (`SplCreateQueue`, `SplHoldJob`, …), `SplMessageBox`, `SplQmSetup`, `SplStd*`, `Prt*`.
+Warpine has one printer, the PDF printer (ADR-0202), and it is reached through PMGPI's device contexts, not through the spooler's queues. `DevOpenDC(OD_QUEUED / OD_DIRECT)` opens it when the `DEVOPENSTRUC` names no queue (`pszLogAddress` NULL, or no fields) or the queue `PDF` (any case); another queue is `DEV_ERROR` with `PMERR_SPL_QUEUE_NOT_FOUND`. A presentation space associated with it draws into an A4 page at 96 dpi (794 × 1123 pels, true colour; `DevQueryCaps` gives it, `CAPS_FAMILY` `OD_QUEUED`). `DevEscape` serves `DEVESC_STARTDOC` (the document's name, at most 255 bytes), `DEVESC_NEWFRAME` (the page into the job, a white one started), `DEVESC_ENDDOC` (the last page unless it is blank after others; the job written as `C:\SPOOL\<DOCUMENT>-<n>.PDF`, a PDF 1.4 file of page pictures, and its number `n` as a `USHORT` in `pbOutData` when `*plOutCount` ≥ 2), `DEVESC_ABORTDOC` and `DEVESC_QUERYESCSUPPORT` (`DEV_OK` for these five); other escapes are `DEVESC_NOTIMPLEMENTED`, and on Warpine's other DCs every escape is. A job holds at most 1000 pages and 64 MB of compressed pages; past them `DEVESC_NEWFRAME` / `DEVESC_ENDDOC` return `DEVESC_ERROR`. `DevCloseDC` drops an unfinished job.
+
+The spooler has no queues, printer drivers or ports. The enumerations succeed with empty lists (`*pcReturned`, `*pcTotal` and `*pcbNeeded` 0); an undocumented information level is `ERROR_INVALID_LEVEL` (queues 0–6, devices 0–3, printers 0), a computer name `NERR_InvalidComputer`. `SplQueryQueue` returns `NERR_QNotFound`, `SplQueryDevice` `NERR_DestNotFound`. `SplQmOpen` returns NULLHANDLE with `PMERR_SPL_QUEUE_NOT_FOUND` (`PMERR_SPL_NO_DEFAULT_QUEUE` when no queue is named); the other `SplQm*` calls return FALSE with `PMERR_SPL_INV_HSPL`. In PMGPI, `DevEscape` on an unknown DC is `DEVESC_ERROR` with `PMERR_INV_HDC`, and `DevPostDeviceModes` returns `DPDM_ERROR`. Not implemented: the job, queue and device management calls (`SplCreateQueue`, `SplHoldJob`, …), `SplMessageBox`, `SplQmSetup`, `SplStd*`, `Prt*`.
 
 ### PMCTLS — standard dialogs (5 APIs)
 
@@ -1562,7 +1564,7 @@ Counts are taken from the static registry (`api_registry.rs`, 708 entries) and t
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
 | PMSHAPI (profiles, applications, switch list) | registry | 23 | 6 | 29 |
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
-| PMSPL (no printers) | registry | 15 | 0 | 15 |
+| PMSPL (no queues) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
 | WARPINE (Warpine's own extensions) | registry | 35 | 0 | 35 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |

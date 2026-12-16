@@ -110,6 +110,7 @@ static const struct { USHORT id; const char *text; const char *icon; } menu_pics
     { IDM_OPEN,      "~Open...\tCtrl+O",    "document-open" },
     { IDM_SAVE,      "~Save\tCtrl+S",       "document-save" },
     { IDM_SAVEAS,    "Save ~as...",         "document-save-as" },
+    { IDM_PRINT,     "~Print",              "document-print" },
     { IDM_EXIT,      "E~xit",               "application-exit" },
     { IDM_UNDO,      "~Undo\tCtrl+Z",       "edit-undo" },
     { IDM_REDO,      "~Redo\tCtrl+Y",       "edit-redo" },
@@ -521,7 +522,7 @@ static void show_recent( void )
         WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT + i, FALSE ), 0 );
     WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT_SEP, FALSE ), 0 );
     if( n_recent == 0 ) return;
-    at = (SHORT)SHORT1FROMMR( WinSendMsg( file, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( IDM_SAVEAS, FALSE ), 0 ) ) + 1;
+    at = (SHORT)SHORT1FROMMR( WinSendMsg( file, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( IDM_PRINT, FALSE ), 0 ) ) + 1;
     memset( &mi, 0, sizeof( mi ) );
     mi.iPosition = at++;
     mi.afStyle = MIS_SEPARATOR;
@@ -627,6 +628,79 @@ static BOOL load_file( const char *name )
     update_title();
     add_recent( file_name );
     return( TRUE );
+}
+
+/* ---- Printing ---- */
+
+#define PRINT_MARGIN 48   /* pels: half an inch at the printer's 96 dpi */
+
+/* Print the text on Warpine's PDF printer (ADR-0202): its lines down
+ * each page inside the margins, a line wider than the page broken at the
+ * last character that fits, a new page when one is full; the message
+ * names the file the job left in C:\SPOOL. */
+static void print( void )
+{
+    DEVOPENSTRUC dop;
+    SIZEL        sizl = { 0, 0 };
+    HDC          hdc;
+    HPS          hps;
+    FONTMETRICS  fm;
+    LONG         caps[2], out = 2, len = WinQueryWindowTextLength( mle ), y, line_h, width;
+    USHORT       job = 0;
+    const char  *base = strrchr( file_name, '\\' ), *at, *end;
+    char        *text, doc[CCHMAXPATH], done[CCHMAXPATH + 64];
+    BOOL         ok;
+    POINTL       p;
+    base = base ? base + 1 : *file_name ? file_name : "Untitled";
+    strncpy( doc, base, sizeof( doc ) - 1 );
+    doc[sizeof( doc ) - 1] = '\0';
+    memset( &dop, 0, sizeof( dop ) );
+    dop.pszLogAddress = "PDF";
+    dop.pszDriverName = "PDF";
+    text = malloc( len + 1 );
+    if( !text ) return;
+    WinQueryWindowText( mle, len + 1, text );
+    hdc = DevOpenDC( WinQueryAnchorBlock( frame ), OD_QUEUED, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE );
+    hps = hdc != DEV_ERROR ? GpiCreatePS( WinQueryAnchorBlock( frame ), hdc, &sizl, PU_PELS | GPIA_ASSOC ) : NULLHANDLE;
+    ok = hps != NULLHANDLE && DevQueryCaps( hdc, CAPS_WIDTH, 2, caps ) && GpiQueryFontMetrics( hps, sizeof( fm ), &fm )
+         && DevEscape( hdc, DEVESC_STARTDOC, (LONG)strlen( doc ) + 1, (PBYTE)doc, NULL, NULL ) == DEV_OK;
+    if( ok ) {
+        line_h = fm.lMaxBaselineExt > 0 ? fm.lMaxBaselineExt : 16;
+        width = caps[0] - 2 * PRINT_MARGIN;
+        y = caps[1] - PRINT_MARGIN - fm.lMaxAscender;
+        for( at = text; ok && *at; ) {
+            LONG n;
+            for( end = at; *end && *end != '\n' && *end != '\r'; end++ ) ;
+            /* As many characters as fit, at least one. */
+            for( n = (LONG)( end - at ); n > 1; n-- ) {
+                POINTL box[TXTBOX_COUNT];
+                if( !GpiQueryTextBox( hps, n, (PCH)at, TXTBOX_COUNT, box ) || box[TXTBOX_CONCAT].x <= width ) break;
+            }
+            if( y < PRINT_MARGIN ) {
+                ok = DevEscape( hdc, DEVESC_NEWFRAME, 0, NULL, NULL, NULL ) == DEV_OK;
+                y = caps[1] - PRINT_MARGIN - fm.lMaxAscender;
+            }
+            p.x = PRINT_MARGIN;
+            p.y = y;
+            if( n > 0 ) GpiCharStringAt( hps, &p, n, (PCH)at );
+            y -= line_h;
+            at += n;
+            if( at == end ) {
+                if( *at == '\r' ) at++;
+                if( *at == '\n' ) at++;
+            }
+        }
+        ok = DevEscape( hdc, ok ? DEVESC_ENDDOC : DEVESC_ABORTDOC, 0, NULL, &out, (PBYTE)&job ) == DEV_OK && ok;
+    }
+    if( hps ) { GpiAssociate( hps, NULLHANDLE ); GpiDestroyPS( hps ); }
+    if( hdc != DEV_ERROR ) DevCloseDC( hdc );
+    free( text );
+    if( ok ) {
+        snprintf( done, sizeof( done ), "Printed as job %u, a PDF file in C:\\SPOOL.", job );
+        message( done, MB_OK | MB_INFORMATION );
+    } else {
+        message( "The text could not be printed.", MB_OK | MB_ERROR );
+    }
 }
 
 /* Write the MLE's text to `name`; FALSE (and a message) when it cannot. */
@@ -897,6 +971,7 @@ static void command( USHORT id )
         break;
     case IDM_SAVE:   save( FALSE ); break;
     case IDM_SAVEAS: save( TRUE ); break;
+    case IDM_PRINT:  print(); break;
     case IDM_EXIT:   WinPostMsg( frame, WM_CLOSE, 0, 0 ); break;
     case IDM_UNDO:   undo( FALSE ); break;
     case IDM_REDO:   undo( TRUE ); break;

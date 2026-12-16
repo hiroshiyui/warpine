@@ -5917,6 +5917,15 @@ fn text_editor_session(we: bool) {
         run_with(&["C:\\REPL.TXT"], "1200 key ctrl+h\n1600 text a\n1800 key tab\n2000 text x\n2200 key alt+m\n\
                                       2500 key enter\n2900 key alt+r\n3300 key esc\n3700 key ctrl+s\n4100 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"x A b a", "{compiler}: replaced one, case kept");
+        // File > Print (ADR-0202): the text as a PDF job in C:\SPOOL, named
+        // after the file; Enter closes the message naming the job.
+        run_with(&["C:\\REPL.TXT"], "1200 key f10\n1400 text f\n1600 text p\n2600 key enter\n3000 key alt+f4\n20000 quit\n");
+        let spooled: Vec<_> = std::fs::read_dir(drive_c.join("SPOOL")).map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(spooled.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("REPL_TXT-"))
+                                     && std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-1.4\n"))),
+                "{compiler}: printed into C:\\SPOOL: {spooled:?}");
+        let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
         assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
                 "{compiler}: saved through the prompt");
         // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8
@@ -8619,6 +8628,18 @@ fn pm_presentation_space_defaults() {
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
     assert!(!out.contains("FAIL") && out.contains("pm_psdefault_test: done 21/21"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
+/// pm_print_test: Warpine's PDF printer (ADR-0202): a queued printer DC,
+/// a document of two pages through DevEscape, and the PDF file the job
+/// left in C:\SPOOL, read back by the program.
+#[test]
+fn pm_printing_makes_a_pdf_in_the_spool_folder() {
+    let sample = "samples/pm_print_test/pm_print_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    assert!(!out.contains("FAIL") && out.contains("pm_print_test: done 20/20"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

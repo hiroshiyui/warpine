@@ -85,7 +85,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] Host drop positions on real displays.
-- [ ] **Text Editor** (ADR-0148, 0150): printing.
 
 **Dialogs, menus, message boxes**
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
@@ -135,7 +134,10 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Char-box width scaling (a horizontal scale in `FontSpec`, through the rasterizer, measuring and the glyph caches); outline text in paths and areas; GPOS pair kerning.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix; window origins for child-window PSs.
-- [ ] **Printing**: printer and metafile DCs (only `OD_MEMORY` / `OD_INFO` now), a real spooler (PostScript / PDF).
+- [ ] **Printing** (ADR-0202: the PDF printer, page pictures in `C:\SPOOL`):
+  - [ ] Metafile DCs: `OD_METAFILE`, `GpiPlayMetaFile`, `GpiSaveMetaFile` / `GpiLoadMetaFile` (its reader fuzzed).
+  - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
+  - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] 🚧 **OpenGL / PGL**: GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
 

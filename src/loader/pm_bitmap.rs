@@ -54,7 +54,7 @@ const BLT_COORD_LIMIT: i64 = 1 << 24;
 /// Points per call: target rectangle, then source lower-left / rectangle.
 const BLT_MAX_POINTS: u32 = 4;
 /// Pels per metre at the 96-dpi resolution Warpine reports.
-const PELS_PER_METRE_96DPI: u32 = 3780;
+pub(super) const PELS_PER_METRE_96DPI: u32 = 3780;
 /// Colours of the 24-bit true-colour device.
 const TRUE_COLORS: u32 = 1 << 24;
 const MOUSE_BUTTONS: u32 = 3;
@@ -124,20 +124,16 @@ impl super::Loader {
 
     // ── Device contexts ──────────────────────────────────────────────────────
 
-    /// DevOpenDC: memory (`OD_MEMORY`) and information (`OD_INFO`) DCs.
-    /// Printers (`OD_QUEUED`, `OD_DIRECT`: no printer driver exists,
-    /// `PMERR_DRIVER_NOT_FOUND`; see `pmspl.rs`), metafiles and the rest
-    /// (`PMERR_INV_DC_TYPE`) fail with `DEV_ERROR`.
-    pub(super) fn dev_open_dc(&self, tid: u32, kind: u32) -> u32 {
-        use super::pmspl::{OD_DIRECT, OD_QUEUED, PMERR_DRIVER_NOT_FOUND, PMERR_INV_DC_TYPE};
+    /// DevOpenDC: memory (`OD_MEMORY`) and information (`OD_INFO`) DCs, and
+    /// the PDF printer's (`OD_QUEUED`, `OD_DIRECT`: ADR-0202, `pmspl.rs`;
+    /// `count` fields of the `DEVOPENSTRUC` at `pdop`). Metafiles and the
+    /// rest (`PMERR_INV_DC_TYPE`) fail with `DEV_ERROR`.
+    pub(super) fn dev_open_dc(&self, tid: u32, kind: u32, count: u32, pdop: u32) -> u32 {
+        use super::pmspl::{OD_DIRECT, OD_QUEUED, PMERR_INV_DC_TYPE};
         let dc = match kind {
             OD_MEMORY => DeviceContext::Memory,
             OD_INFO => DeviceContext::Info,
-            OD_QUEUED | OD_DIRECT => {
-                log::info!("  DevOpenDC: printing is not supported (no printer)");
-                self.pm_error(tid, PMERR_DRIVER_NOT_FOUND);
-                return DEV_ERROR;
-            }
+            OD_QUEUED | OD_DIRECT => return self.open_printer_dc(tid, count, pdop),
             _ => {
                 log::debug!("  DevOpenDC: device type {kind} not supported");
                 self.pm_error(tid, PMERR_INV_DC_TYPE);
@@ -152,6 +148,11 @@ impl super::Loader {
     pub(super) fn dev_close_dc(&self, hdc: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(dc) = wm.dcs.remove(&hdc) else { return DEV_ERROR };
+        // A printer's page goes with it, and its job unfinished (ADR-0202).
+        if let DeviceContext::Printer(page) = dc {
+            wm.print_jobs.remove(&hdc);
+            wm.remove_bitmap(page);
+        }
         for ps in wm.ps_map.values_mut().filter(|ps| ps.hdc == hdc) {
             ps.hdc = 0;
             ps.bitmap = 0;
@@ -190,10 +191,13 @@ impl super::Loader {
 
     /// DevQueryCaps: `count` CAPS_* values from index `start` into `array`.
     pub(super) fn dev_query_caps(&self, hdc: u32, start: u32, count: u32, array: u32) -> u32 {
-        if !self.shared.window_mgr.lock_or_recover().dcs.contains_key(&hdc) { return GPI_ERROR; }
+        let Some(dc) = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied() else { return GPI_ERROR };
+        let printer = matches!(dc, DeviceContext::Printer(_));
         for i in 0..count.min(CAPS_COUNT) {
             let at = array.wrapping_add(4 * i);
-            if self.guest_write::<u32>(at, self.device_cap(start.wrapping_add(i))).is_none() {
+            let index = start.wrapping_add(i);
+            let value = if printer { super::pmspl::printer_cap(index) } else { self.device_cap(index) };
+            if self.guest_write::<u32>(at, value).is_none() {
                 return GPI_ERROR;
             }
         }
@@ -905,10 +909,20 @@ mod api_tests {
         assert_eq!(gpi(&l, 369, &[0, 0xBAD, 0, GPIA_ASSOC]), 0, "unknown DC");
         assert_eq!(gpi(&l, 604, &[hdc]), DEV_OK);
         assert_eq!(gpi(&l, 604, &[hdc]), DEV_ERROR);
-        assert_eq!(gpi(&l, 610, &[0, 2 /* OD_QUEUED */, 0, 0, 0, 0]), DEV_ERROR, "no printers");
-        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_DRIVER_NOT_FOUND);
-        assert_eq!(gpi(&l, 610, &[0, 5 /* OD_DIRECT */, 0, 0, 0, 0]), DEV_ERROR, "no printers");
-        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_DRIVER_NOT_FOUND);
+        // The PDF printer (ADR-0202): no open data, or its queue named.
+        let printer = gpi(&l, 610, &[0, 2 /* OD_QUEUED */, 0, 0, 0, 0]);
+        assert_ne!(printer, DEV_ERROR, "the PDF printer");
+        assert_eq!(gpi(&l, 604, &[printer]), DEV_OK);
+        const OPEN_DATA: u32 = 0x6000;
+        const QUEUE: u32 = 0x6100;
+        l.guest_write::<u32>(OPEN_DATA, QUEUE).unwrap();
+        l.guest_write_bytes(QUEUE, b"pdf\0").unwrap();
+        let printer = gpi(&l, 610, &[0, 5 /* OD_DIRECT */, 0, 1, OPEN_DATA, 0]);
+        assert_ne!(printer, DEV_ERROR, "PDF named, case aside");
+        assert_eq!(gpi(&l, 604, &[printer]), DEV_OK);
+        l.guest_write_bytes(QUEUE, b"LPT1Q\0").unwrap();
+        assert_eq!(gpi(&l, 610, &[0, 2, 0, 1, OPEN_DATA, 0]), DEV_ERROR, "another queue");
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_SPL_QUEUE_NOT_FOUND);
         assert_eq!(gpi(&l, 610, &[0, 7 /* OD_METAFILE */, 0, 0, 0, 0]), DEV_ERROR);
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_INV_DC_TYPE);
         // Unsupported formats are refused.

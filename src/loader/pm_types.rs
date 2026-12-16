@@ -374,6 +374,10 @@ pub enum DeviceContext {
     /// The window DC of this window: presentation spaces associated with it
     /// draw into the window.
     Window(u32),
+    /// `OD_QUEUED` / `OD_DIRECT` for the PDF printer (ADR-0202): its
+    /// presentation spaces draw into this page bitmap; its job is in
+    /// `WindowManager::print_jobs`.
+    Printer(u32),
 }
 
 /// Who created a presentation space.
@@ -919,6 +923,8 @@ pub struct WindowManager {
     pub regions: super::pm_region::RegionTable,
     /// Device contexts (`DevOpenDC`, `WinOpenWindowDC`) by handle.
     pub dcs: HashMap<u32, DeviceContext>,
+    /// The PDF printer's jobs, by printer DC (ADR-0202, `pmspl.rs`).
+    pub print_jobs: HashMap<u32, super::pmspl::PrintJob>,
     /// Palettes (`GpiCreatePalette`, `pm_palette.rs`).
     pub palettes: super::pm_palette::PaletteTable,
     next_hbm: u32,
@@ -1184,6 +1190,7 @@ impl WindowManager {
             regions: Default::default(),
             palettes: Default::default(),
             dcs: HashMap::new(),
+            print_jobs: HashMap::new(),
             next_hbm: 0x7000,
             next_hdc: 0x6000,
             input: Default::default(),
@@ -2399,6 +2406,8 @@ impl WindowManager {
         let ps = self.ps_map.get(&hps)?;
         Some(if ps.bitmap != 0 {
             DrawTarget::Bitmap(ps.bitmap)
+        } else if let Some(&DeviceContext::Printer(page)) = self.dcs.get(&ps.hdc) {
+            DrawTarget::Bitmap(page)
         } else if ps.hwnd != 0 {
             self.window_draw_target(ps.hwnd)
         } else {
@@ -3181,7 +3190,7 @@ mod tests {
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
             desktop_frame: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,

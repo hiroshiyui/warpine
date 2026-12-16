@@ -22,10 +22,11 @@
 //!   `PMERR_SPL_NO_DEFAULT_QUEUE` when it does not (both unverified as the
 //!   exact codes); every other `SplQm*` call is given a handle no
 //!   `SplQmOpen` returned: `SPL_ERROR` with `PMERR_SPL_INV_HSPL`.
-//! * `DevOpenDC(OD_QUEUED / OD_DIRECT)` fails with `DEV_ERROR` and
-//!   `PMERR_DRIVER_NOT_FOUND` (other unsupported types: `PMERR_INV_DC_TYPE`)
-//!   — see `pm_bitmap.rs`.
-//! * `DevEscape` on a device context Warpine has (memory, information,
+//! * `DevOpenDC(OD_QUEUED / OD_DIRECT)` opens the PDF printer (ADR-0202):
+//!   a page bitmap its presentation spaces draw into, and a job of pages
+//!   that `DevEscape`'s document escapes make and `DEVESC_ENDDOC` writes as
+//!   a PDF file in `C:\SPOOL` (`print_pdf.rs`).
+//! * `DevEscape` on Warpine's other device contexts (memory, information,
 //!   window) implements no escape: `DEVESC_NOTIMPLEMENTED`; on an unknown
 //!   one `DEVESC_ERROR` with `PMERR_INV_HDC`.
 //! * `DevPostDeviceModes` (a printer driver's job-properties dialog) has no
@@ -71,6 +72,102 @@ pub const OD_DIRECT: u32 = 5;
 /// device does not implement it.
 pub const DEVESC_ERROR: i32 = -1;
 pub const DEVESC_NOTIMPLEMENTED: i32 = 0;
+
+// ── The PDF printer (ADR-0202) ────────────────────────────────────────────────
+
+/// The escapes the PDF printer serves (`<pmdev.h>`).
+pub const DEVESC_QUERYESCSUPPORT: u32 = 0;
+pub const DEVESC_STARTDOC: u32 = 8150;
+pub const DEVESC_ENDDOC: u32 = 8151;
+pub const DEVESC_ABORTDOC: u32 = 8153;
+pub const DEVESC_NEWFRAME: u32 = 16300;
+/// `DEV_OK` (`<pmdev.h>`): an escape that worked.
+pub const DEV_OK_ESC: i32 = 1;
+/// The PDF printer's queue name (`DEVOPENSTRUC.pszLogAddress`; none names
+/// it too).
+pub const PDF_QUEUE: &str = "PDF";
+/// Where its jobs go: OS/2's spool path.
+pub const SPOOL_DIR: &str = "C:\\SPOOL";
+/// Its page: A4 (210 × 297 mm) at 96 pels an inch (Warpine's choice).
+pub const PRINTER_DPI: u32 = 96;
+pub const PAGE_CX: u32 = 794;
+pub const PAGE_CY: u32 = 1123;
+/// Most pages, and compressed bytes, a job holds (Warpine's bounds).
+pub const MAX_JOB_PAGES: usize = 1000;
+pub const MAX_JOB_BYTES: usize = 64 << 20;
+/// Longest document name kept.
+const MAX_DOC_NAME: usize = 255;
+/// White, a page's colour.
+const PAGE_WHITE: u32 = 0x00FF_FFFF;
+
+/// A PDF printer job: the pages finished so far and the document's name
+/// once `DEVESC_STARTDOC` named it.
+#[derive(Default)]
+pub struct PrintJob {
+    pub doc: Option<String>,
+    pub pages: Vec<super::print_pdf::Page>,
+    pub bytes: usize,
+}
+
+/// The `CAPS_*` values of the PDF printer: an A4 page at 96 dpi, true
+/// colour, of family `OD_QUEUED`.
+pub fn printer_cap(index: u32) -> u32 {
+    let m = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
+    let (char_w, char_h) = (m.avg_char_width.max(1) as u32, m.line_height.max(1) as u32);
+    match index {
+        CAPS_FAMILY => OD_QUEUED,
+        CAPS_WIDTH => PAGE_CX,
+        CAPS_HEIGHT => PAGE_CY,
+        CAPS_WIDTH_IN_CHARS => PAGE_CX / char_w,
+        CAPS_HEIGHT_IN_CHARS => PAGE_CY / char_h,
+        CAPS_HORIZONTAL_RESOLUTION | CAPS_VERTICAL_RESOLUTION => super::pm_bitmap::PELS_PER_METRE_96DPI,
+        CAPS_CHAR_WIDTH => char_w,
+        CAPS_CHAR_HEIGHT => char_h,
+        CAPS_COLORS | CAPS_PHYS_COLORS => 1 << 24,
+        CAPS_COLOR_PLANES => 1,
+        CAPS_COLOR_BITCOUNT => 24,
+        _ => 0,
+    }
+}
+
+/// A document name as a file name: letters, digits, `-` and `_`, at most
+/// 32, else `JOB`.
+fn spool_name(doc: &str) -> String {
+    let name: String = doc.chars().filter_map(|c| match c {
+        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' => Some(c.to_ascii_uppercase()),
+        ' ' | '.' => Some('_'),
+        _ => None,
+    }).take(32).collect();
+    if name.trim_matches('_').is_empty() { "JOB".to_string() } else { name }
+}
+
+/// `OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS`: a spool file
+/// never replaces one.
+const SPOOL_OPEN_FLAGS: u32 = 0x10;
+
+/// Paint printer page bitmap `page` white.
+fn clear_page(wm: &mut super::pm_types::WindowManager, page: u32) {
+    use crate::gui::surface::{DrawOp, Mix};
+    if let Some(b) = wm.bitmaps.get(&page) {
+        use super::mutex_ext::MutexExt;
+        b.surface.lock_or_recover().draw(DrawOp::Box { x1: 0, y1: 0, x2: PAGE_CX as i32 - 1, y2: PAGE_CY as i32 - 1,
+                                                        color: PAGE_WHITE, fill: true, mix: Mix::Overpaint });
+    }
+}
+
+/// Printer page bitmap `page`'s pels as RGB rows, top first; `None` when
+/// the bitmap is gone.
+fn page_rgb(wm: &super::pm_types::WindowManager, page: u32) -> Option<Vec<u8>> {
+    use super::mutex_ext::MutexExt;
+    let surface = wm.bitmaps.get(&page)?.surface.lock_or_recover();
+    let mut out = Vec::with_capacity((PAGE_CX * PAGE_CY * 3) as usize);
+    for y in (0..surface.height as i32).rev() {
+        for p in surface.row_pels(y)? {
+            out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+    }
+    Some(out)
+}
 
 /// The spooler enumerations and the information levels each documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +268,7 @@ impl Loader {
             605 => {
                 // DevEscape(HDC hdc, LONG lCode, LONG lInCount, PBYTE pbInData,
                 //           PLONG plOutCount, PBYTE pbOutData) → LONG
-                self.dev_escape(tid, arg(4)) as u32
+                self.dev_escape(tid, arg(4), arg(8), arg(12), arg(16), arg(20), arg(24)) as u32
             }
             609 => {
                 // DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData,
@@ -184,16 +281,136 @@ impl Loader {
         })
     }
 
-    /// DevEscape on `hdc`: no escape is implemented by Warpine's device
-    /// contexts (no printer, no `DEVESC_QUERYESCSUPPORT` answer either).
-    fn dev_escape(&self, tid: u32, hdc: u32) -> i32 {
+    /// DevEscape on `hdc`: the PDF printer's document escapes (ADR-0202);
+    /// Warpine's other device contexts implement none.
+    #[allow(clippy::too_many_arguments)]
+    fn dev_escape(&self, tid: u32, hdc: u32, code: u32, in_count: u32, in_data: u32, pout_count: u32, out_data: u32) -> i32 {
         use super::mutex_ext::MutexExt;
-        if self.shared.window_mgr.lock_or_recover().dcs.contains_key(&hdc) {
-            DEVESC_NOTIMPLEMENTED
-        } else {
-            self.pm_error(tid, PMERR_INV_HDC);
-            DEVESC_ERROR
+        let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied();
+        let page = match dc {
+            None => { self.pm_error(tid, PMERR_INV_HDC); return DEVESC_ERROR; }
+            Some(super::pm_types::DeviceContext::Printer(page)) => page,
+            Some(_) => return DEVESC_NOTIMPLEMENTED,
+        };
+        match code {
+            DEVESC_QUERYESCSUPPORT => {
+                let asked = if in_count >= 4 { self.guest_read::<u32>(in_data) } else { None };
+                match asked {
+                    Some(DEVESC_QUERYESCSUPPORT | DEVESC_STARTDOC | DEVESC_ENDDOC | DEVESC_ABORTDOC | DEVESC_NEWFRAME) => DEV_OK_ESC,
+                    _ => DEVESC_NOTIMPLEMENTED,
+                }
+            }
+            DEVESC_STARTDOC => {
+                let n = (in_count as usize).min(MAX_DOC_NAME);
+                let bytes = if in_data != 0 && n > 0 { self.guest_read_bytes(in_data, n).unwrap_or_default() } else { Vec::new() };
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                let doc = super::codepage::cp_decode(&bytes[..end], self.thread_codepage(tid));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let job = wm.print_jobs.entry(hdc).or_default();
+                *job = PrintJob { doc: Some(doc), ..Default::default() };
+                clear_page(&mut wm, page);
+                DEV_OK_ESC
+            }
+            DEVESC_NEWFRAME => if self.finish_page(hdc, page) { DEV_OK_ESC } else { DEVESC_ERROR },
+            DEVESC_ABORTDOC => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                wm.print_jobs.insert(hdc, PrintJob::default());
+                clear_page(&mut wm, page);
+                DEV_OK_ESC
+            }
+            DEVESC_ENDDOC => {
+                // The last page, unless it is blank after others.
+                let blank = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    let some = wm.print_jobs.get(&hdc).is_some_and(|j| !j.pages.is_empty());
+                    some && page_rgb(&wm, page).is_none_or(|rgb| rgb.iter().all(|&b| b == 0xFF))
+                };
+                if !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
+                let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
+                let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
+                // The job's number, a USHORT, when the program left room.
+                if pout_count != 0 && self.guest_read::<i32>(pout_count).is_some_and(|n| n >= 2)
+                    && out_data != 0 && self.guest_write::<u16>(out_data, id).is_some()
+                {
+                    let _ = self.guest_write::<i32>(pout_count, 2);
+                }
+                DEV_OK_ESC
+            }
+            _ => DEVESC_NOTIMPLEMENTED,
         }
+    }
+
+    /// DevOpenDC for a printer: the PDF printer's queue (none named, or
+    /// `PDF`), a white page bitmap and an empty job; another queue is
+    /// `PMERR_SPL_QUEUE_NOT_FOUND` (ADR-0202).
+    pub(super) fn open_printer_dc(&self, tid: u32, count: u32, pdop: u32) -> u32 {
+        use super::mutex_ext::MutexExt;
+        let queue = if count >= 1 && pdop != 0 {
+            match self.guest_read::<u32>(pdop) {
+                Some(0) => String::new(),
+                Some(psz) => self.read_guest_string(psz),
+                None => { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEV_ERROR; }
+            }
+        } else { String::new() };
+        if !queue.is_empty() && !queue.eq_ignore_ascii_case(PDF_QUEUE) {
+            self.pm_error(tid, PMERR_SPL_QUEUE_NOT_FOUND);
+            return DEV_ERROR;
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.bitmap_room(PAGE_CX, PAGE_CY) { drop(wm); self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); return DEV_ERROR; }
+        let page = wm.create_bitmap(crate::gui::surface::Surface::new(PAGE_CX, PAGE_CY), 24, 1);
+        clear_page(&mut wm, page);
+        let hdc = wm.open_dc(super::pm_types::DeviceContext::Printer(page));
+        wm.print_jobs.insert(hdc, PrintJob::default());
+        hdc
+    }
+
+    /// The page drawn so far added to `hdc`'s job, and a white one started;
+    /// false past the job's bounds.
+    fn finish_page(&self, hdc: u32, page: u32) -> bool {
+        use super::mutex_ext::MutexExt;
+        let Some(rgb) = page_rgb(&self.shared.window_mgr.lock_or_recover(), page) else { return false };
+        let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(job) = wm.print_jobs.get_mut(&hdc) else { return false };
+        if job.pages.len() >= MAX_JOB_PAGES || job.bytes.saturating_add(zlib_rgb.len()) > MAX_JOB_BYTES { return false; }
+        job.bytes += zlib_rgb.len();
+        job.pages.push(super::print_pdf::Page { width: PAGE_CX, height: PAGE_CY, zlib_rgb });
+        clear_page(&mut wm, page);
+        true
+    }
+
+    /// Write `job` as a PDF file in `SPOOL_DIR`, named after its document
+    /// and its number, never replacing a file; the number.
+    fn write_spool_file(&self, job: &PrintJob) -> Option<u16> {
+        use super::mutex_ext::MutexExt;
+        use super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT_JOB: AtomicU16 = AtomicU16::new(1);
+        let doc = job.doc.clone().unwrap_or_default();
+        let bytes = super::print_pdf::document(&doc, &job.pages, PRINTER_DPI);
+        let base = spool_name(&doc);
+        let (handle, target, id) = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            let _ = dm.create_dir(SPOOL_DIR);
+            let mut found = None;
+            for _ in 0..MAX_JOB_PAGES {
+                let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed).max(1);
+                let name = format!("{SPOOL_DIR}\\{base}-{id}.PDF");
+                match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyNone,
+                                   OpenFlags::from_raw(SPOOL_OPEN_FLAGS), FileAttribute::NORMAL) {
+                    Ok((h, _)) => { found = Some((h, id)); break; }
+                    Err(e) if e == super::vfs::Os2Error::OPEN_FAILED || e == super::vfs::Os2Error::FILE_EXISTS => continue,
+                    Err(e) => { log::warn!("  PDF printer: {name}: {e:?}"); return None; }
+                }
+            }
+            let (h, id) = found?;
+            let target = dm.io_target(h);
+            (h, target, id)
+        };
+        let written = target.and_then(|t| t.write(&bytes));
+        let _ = self.shared.drive_mgr.lock_or_recover().close_file(handle);
+        written.ok().map(|_| id)
     }
 }
 

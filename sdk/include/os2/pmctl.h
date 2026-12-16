@@ -877,8 +877,13 @@ typedef struct _MLEOVERFLOW {
 #define DEVESC_QUERYESCSUPPORT      0
 #define DEVESC_STARTDOC             8150
 #define DEVESC_ENDDOC               8151
+#define DEVESC_NEXTBAND             8152
 #define DEVESC_ABORTDOC             8153
+#define DEVESC_GETJOBID             8160
 #define DEVESC_NEWFRAME             16300
+#define DEVESC_DRAFTMODE            16301
+#define DEVESC_FLUSHOUTPUT          16302
+#define DEVESC_RAWDATA              16303
 #define DPDM_POSTJOBPROP            0
 #define DPDM_CHANGEPROP             1
 #define DPDM_QUERYJOBPROP           2

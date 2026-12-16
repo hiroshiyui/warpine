@@ -65,6 +65,9 @@ it asks whether to save changes you have not saved.
 :p.You can also name a file when you start the editor; it opens at once.
 :p.The :hp2.File:ehp2. menu lists the last four files you opened or
 saved; choose one to open it again.
+:p.Choose :hp2.Print:ehp2. to print the text on Warpine's PDF printer:
+it becomes a PDF file in the :hp2.SPOOL:ehp2. folder of drive C, named
+after the file and the job's number.
 :h1 res=11 name=EDITING.Editing text
 :i1.editing
 :p.Type to add text where the cursor is. Select text with the mouse, or

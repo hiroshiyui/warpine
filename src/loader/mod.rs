@@ -107,6 +107,7 @@ mod bitmap_codec;
 mod pm_bitmap;
 pub mod pm_palette;
 pub mod pm_segment;
+pub mod print_pdf;
 mod pm_region;
 pub mod pm_area;
 pub mod pm_shapes;

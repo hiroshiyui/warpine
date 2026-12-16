@@ -68,7 +68,7 @@ pub const TCP32DLL_BASE: u32 = 14336; // 14 * 1024
 pub const MOUCALLS_BASE: u32 = 15360; // 15 * 1024
 pub const PMSHAPI_BASE: u32  = 16384; // 16 * 1024 — profiles (Prf*)
 pub const HELPMGR_BASE: u32  = 17408; // 17 * 1024 — Help Manager
-pub const PMSPL_BASE: u32    = 18432; // 18 * 1024 — spooler (Spl*), no printers
+pub const PMSPL_BASE: u32    = 18432; // 18 * 1024 — spooler (Spl*), no queues
 pub const PMCTLS_BASE: u32   = 19456; // 19 * 1024 — standard file / font dialogs
 /// Warpine's own extensions (`WARPINE.DLL`: 64-bit time, `warpine_api.rs`).
 pub const WARPINE_BASE: u32  = 20480; // 20 * 1024
