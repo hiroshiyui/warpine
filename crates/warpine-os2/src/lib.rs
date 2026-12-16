@@ -1105,6 +1105,7 @@ pub mod net {
     pub type Result<T> = core::result::Result<T, NetError>;
 
     fn last_error() -> NetError {
+        // SAFETY: takes nothing and only reads the thread's error.
         NetError::Os(unsafe { so::sock_errno() })
     }
 
@@ -1185,22 +1186,26 @@ pub mod net {
 
     impl Socket {
         fn new(addr: &SocketAddr, kind: i32) -> Result<Self> {
+            // SAFETY: plain values; the result is checked.
             check(unsafe { so::socket(family_of(addr), kind, 0) }).map(Socket)
         }
 
         fn bind(&self, addr: &SocketAddr) -> Result<()> {
             let (raw, len) = RawAddr::from(addr);
+            // SAFETY: `raw` holds an address of `len` bytes for the call.
             check(unsafe { so::bind(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
         }
 
         fn connect(&self, addr: &SocketAddr) -> Result<()> {
             let (raw, len) = RawAddr::from(addr);
+            // SAFETY: `raw` holds an address of `len` bytes for the call.
             check(unsafe { so::connect(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
         }
 
         fn name(&self, peer: bool) -> Result<SocketAddr> {
             let mut raw = RawAddr::empty();
             let mut len = raw.bytes.len() as so::socklen_t;
+            // SAFETY: `raw` is writable for `len` bytes, `len` a valid place.
             let rc = unsafe {
                 if peer {
                     so::getpeername(self.0, raw.bytes.as_mut_ptr().cast(), &mut len)
@@ -1213,6 +1218,7 @@ pub mod net {
         }
 
         fn set_option<T>(&self, level: i32, name: i32, value: &T) -> Result<()> {
+            // SAFETY: `value` is readable for `size_of::<T>()` bytes.
             let rc = unsafe {
                 so::setsockopt(self.0, level, name, (value as *const T).cast(), size_of::<T>() as so::socklen_t)
             };
@@ -1229,16 +1235,19 @@ pub mod net {
         }
 
         fn read(&self, buf: &mut [u8]) -> Result<usize> {
+            // SAFETY: `buf` is writable for `buf.len()` bytes.
             check_len(unsafe { so::recv(self.0, buf.as_mut_ptr().cast(), buf.len(), 0) })
         }
 
         fn write(&self, buf: &[u8]) -> Result<usize> {
+            // SAFETY: `buf` is readable for `buf.len()` bytes.
             check_len(unsafe { so::send(self.0, buf.as_ptr().cast(), buf.len(), 0) })
         }
     }
 
     impl Drop for Socket {
         fn drop(&mut self) {
+            // SAFETY: this value owns the socket, closed once.
             unsafe { so::close(self.0) };
         }
     }
@@ -1253,6 +1262,7 @@ pub mod net {
             let s = Socket::new(&addr, SOCK_STREAM)?;
             s.set_option(SOL_SOCKET, SO_REUSEADDR, &1i32)?;
             s.bind(&addr)?;
+            // SAFETY: a socket this value owns.
             check(unsafe { so::listen(s.0, 128) })?;
             Ok(TcpListener(s))
         }
@@ -1266,6 +1276,7 @@ pub mod net {
         pub fn accept(&self) -> Result<(TcpStream, SocketAddr)> {
             let mut raw = RawAddr::empty();
             let mut len = raw.bytes.len() as so::socklen_t;
+            // SAFETY: `raw` is writable for `len` bytes, `len` a valid place.
             let s = check(unsafe { so::accept(self.0.0, raw.bytes.as_mut_ptr().cast(), &mut len) })?;
             let stream = TcpStream(Socket(s));
             Ok((stream, raw.to_addr()?))
@@ -1304,6 +1315,7 @@ pub mod net {
 
         /// Shuts down reading (0), writing (1) or both (2), as `shutdown`'s `how`.
         pub fn shutdown(&self, how: i32) -> Result<()> {
+            // SAFETY: a socket this value owns.
             check(unsafe { so::shutdown(self.0.0, how) }).map(drop)
         }
 
@@ -1352,6 +1364,7 @@ pub mod net {
         /// A datagram sent to `addr`.
         pub fn send_to(&self, buf: &[u8], addr: SocketAddr) -> Result<usize> {
             let (raw, len) = RawAddr::from(&addr);
+            // SAFETY: `buf` is readable for its length, `raw` for `len` bytes.
             check_len(unsafe { so::sendto(self.0.0, buf.as_ptr().cast(), buf.len(), 0, raw.bytes.as_ptr().cast(), len) })
         }
 
@@ -1359,6 +1372,7 @@ pub mod net {
         pub fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
             let mut raw = RawAddr::empty();
             let mut len = raw.bytes.len() as so::socklen_t;
+            // SAFETY: `buf` is writable for its length, `raw` for `len` bytes.
             let n = check_len(unsafe {
                 so::recvfrom(self.0.0, buf.as_mut_ptr().cast(), buf.len(), 0, raw.bytes.as_mut_ptr().cast(), &mut len)
             })?;

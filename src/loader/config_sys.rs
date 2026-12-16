@@ -232,8 +232,6 @@ mod tests {
         assert_eq!(l.shared.config_sys().threads, Some(99), "kept from the first read");
     }
 
-    /// DEVINFO=KBD chooses the starting layout; other devices and unknown
-    /// layouts leave US.
     /// `COUNTRY=` and `CODEPAGE=` in the Command Reference's forms give
     /// their first numbers (ADR-0204); the last statement wins.
     #[test]
@@ -248,6 +246,8 @@ mod tests {
         }
     }
 
+    /// DEVINFO=KBD chooses the starting layout; other devices and unknown
+    /// layouts leave US.
     #[test]
     fn devinfo_kbd_chooses_the_layout() {
         let cfg = ConfigSys::parse(b"DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\nDEVINFO = KBD,GR,C:\\OS2\\KEYBOARD.DCP\r\n");

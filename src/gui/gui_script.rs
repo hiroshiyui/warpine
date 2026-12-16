@@ -702,7 +702,6 @@ pub fn encode_ppm(pixels: &[u32], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// Write a desktop buffer to `path` as a PPM image.
 /// Beside a dump at `path`, `<path>.input`: what the host's input method
 /// was told the focused control takes when it was made (`text` or
 /// `password`, ADR-0197 addendum 2026-12-16), for the tests.
@@ -712,6 +711,7 @@ pub fn write_input_record(path: &Path, kind: crate::desktop::proto::TextKind) ->
     std::fs::write(record, format!("{}\n", kind.name()))
 }
 
+/// Write a desktop buffer to `path` as a PPM image.
 pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::io::Result<()> {
     std::fs::File::create(path)?.write_all(&encode_ppm(pixels, width, height))
 }

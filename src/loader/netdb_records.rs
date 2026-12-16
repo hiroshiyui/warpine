@@ -207,8 +207,6 @@ mod tests {
         assert_eq!(word(&img, ad + 8), 0);
     }
 
-    /// The addresses come first; the name is cut and aliases left out to
-    /// fit; at most MAX_HOSTENT_ADDRS addresses.
     /// gethostbyname2(AF_INET6)'s hostent: family 24, 16-byte addresses.
     #[test]
     fn an_ipv6_hostent_has_16_byte_addresses() {
@@ -223,6 +221,8 @@ mod tests {
         assert_eq!(string(&img, base, word(&img, 0)), "localhost");
     }
 
+    /// The addresses come first; the name is cut and aliases left out to
+    /// fit; at most MAX_HOSTENT_ADDRS addresses.
     #[test]
     fn a_hostent_keeps_to_its_size() {
         let addrs = vec![[1, 2, 3, 4]; 40];

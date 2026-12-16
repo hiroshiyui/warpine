@@ -25,7 +25,8 @@
 /// `ClipboardGet`, the clipboard between programs taken and read by API
 /// calls that wait for the server, ADR-0108 addendum 2026-12-15; 29
 /// `TextKind`, what the focused control takes, for the host's input
-/// method, ADR-0197 addendum 2026-12-16).
+/// method, ADR-0197 addendum 2026-12-16; 30 message parameters of 64 bits,
+/// ADR-0188 addendum 10).
 pub const PROTOCOL_VERSION: u32 = 30;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).

@@ -357,8 +357,6 @@ fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile
 }
 
 impl super::Loader {
-    /// The bytes of a NUL-terminated string field of a structure (none for
-    /// a NULL pointer), bounded.
     /// `pszIcon` fully qualified by the starter's current directory, as
     /// the program it names reads it from its own (`pszStartupDir`; code
     /// review 2026-12-16); as given when it cannot be, or would grow past
@@ -371,6 +369,8 @@ impl super::Loader {
         if bytes.len() <= super::pm_records::MAX_START_ICON { bytes } else { icon }
     }
 
+    /// The bytes of a NUL-terminated string field of a structure (none for
+    /// a NULL pointer), bounded.
     fn app_string(&self, ptr: u32, max: usize) -> Result<Option<Vec<u8>>, u32> {
         if ptr == 0 { return Ok(None); }
         self.guest_cstr(ptr, max).map(Some).ok_or(PMERR_INVALID_PARM)

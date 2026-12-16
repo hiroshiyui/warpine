@@ -214,8 +214,6 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
     }
 }
 
-/// Whether this process was started with key records on its standard
-/// input.
 /// Write one record (smaller than `PIPE_BUF`: all of it or nothing) to the
 /// relay's non-blocking end, waiting for room in slices that look at
 /// `stop`; false when the pipe is gone or the relay stops.
@@ -371,9 +369,6 @@ mod tests {
         assert_eq!(take_key(&shared, &mut q).map(|k| k.ch), Some(b'y'), "the parent's again");
     }
 
-    /// A child that reads no keys does not hold the relay (code review
-    /// 2026-12-11): with its pipe full, the relay still ends when asked,
-    /// and the child's end still blocks.
     /// An asynchronous child's relay (round four) is left running and ends
     /// by itself when the child's end of the pipe goes, even with no key
     /// typed: the parent's own reads take the window's keys again, and a
@@ -396,6 +391,9 @@ mod tests {
         assert_eq!(take_key(&shared, &mut shared.kbd_queue.lock_or_recover()).map(|k| k.ch), Some(b'k'), "the parent's");
     }
 
+    /// A child that reads no keys does not hold the relay (code review
+    /// 2026-12-11): with its pipe full, the relay still ends when asked,
+    /// and the child's end still blocks.
     #[test]
     fn a_relay_ends_with_its_pipe_full() {
         let loader = super::super::Loader::new_mock();

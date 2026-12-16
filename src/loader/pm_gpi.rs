@@ -98,8 +98,6 @@ impl PsTarget {
     }
 }
 
-/// Pels of a cosmetic line width (FIXED; `LINEWIDTH_DEFAULT` is normal):
-/// rounded to whole pels, at least one, at most `MAX_STROKE_WIDTH`.
 /// The pattern of a bitmap pattern set (`GpiSetPatternSet`, round eight
 /// P7): its lower-left 8 × 8 pels, row 0 the bottom one, a pel set (drawn
 /// in the foreground colour) where it is not black, as a 1-bit bitmap's
@@ -112,6 +110,8 @@ pub(super) fn bitmap_pattern_rows(surface: &crate::gui::surface::Surface) -> [u8
     }))
 }
 
+/// Pels of a cosmetic line width (FIXED; `LINEWIDTH_DEFAULT` is normal):
+/// rounded to whole pels, at least one, at most `MAX_STROKE_WIDTH`.
 fn cosmetic_pels(width: u32) -> u32 {
     if width == LINEWIDTH_DEFAULT { return 1; }
     (pm_shapes::fixed(width).round().max(1.0) as u32).min(MAX_STROKE_WIDTH)

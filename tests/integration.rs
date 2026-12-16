@@ -1388,11 +1388,6 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// proc_test from a package (ADR-0169 decision 5): a program outside
-/// packages starts the package, whose DosSendSignalException to it, its
-/// parent, answers ERROR_INVALID_PROCID where Landlock scopes signals
-/// (ABI 6), and nothing arrives; a sleeper the package started still gets
-/// its signal, and an ordinary child still reaches the parent.
 /// Round eight K3: a package may start another, unsigned package of
 /// another ID only once the user allowed it
 /// (`warpine --allow-package-start STARTER TARGET`); refused before, with
@@ -1448,6 +1443,11 @@ fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
     assert!(!text.contains("code=7"), "refused again once taken back:\n{text}\n{err}");
 }
 
+/// proc_test from a package (ADR-0169 decision 5): a program outside
+/// packages starts the package, whose DosSendSignalException to it, its
+/// parent, answers ERROR_INVALID_PROCID where Landlock scopes signals
+/// (ABI 6), and nothing arrives; a sleeper the package started still gets
+/// its signal, and an ordinary child still reaches the parent.
 #[test]
 fn a_package_signals_only_processes_in_its_domain() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";
@@ -1703,17 +1703,6 @@ fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
     assert!(!err.contains("runs without them"), "not without namespaces:\n{err}");
     assert_eq!(out.status.code(), Some(7), "its exit code back through CMD:\n{err}");
 
-    // A napping one: its program inside in a mount namespace of its own;
-    // the relay killed, it ends.
-    let mut napping = cmd("C:\\CMDHELP.WAP child nap 30000 0").stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().expect("start CMD");
-    let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    let mut found = None;
-    for _ in 0..200 {
-        let all = descendants(napping.id());
-        // CMD.EXE (`timeout`'s child), and the relay: its child naming the
-        // package (CMD.EXE's own command line names it too).
-        let shell = descendants(napping.id()).first().copied();
     // START: CMD.EXE ends at once, the package it started still runs in
     // its namespaces (code review 2026-12-17: the helper ended with the
     // last program holding it, and the package ran without them).
@@ -1738,6 +1727,17 @@ fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
+    // A napping one: its program inside in a mount namespace of its own;
+    // the relay killed, it ends.
+    let mut napping = cmd("C:\\CMDHELP.WAP child nap 30000 0").stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("start CMD");
+    let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let mut found = None;
+    for _ in 0..200 {
+        let all = descendants(napping.id());
+        // CMD.EXE (`timeout`'s child), and the relay: its child naming the
+        // package (CMD.EXE's own command line names it too).
+        let shell = descendants(napping.id()).first().copied();
         let parent_of = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
             .and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<u32>().ok());
         let relay = all.iter().copied().find(|&p| comm(p).trim() == "warpine" && parent_of(p) == shell && shell.is_some()
@@ -4631,6 +4631,32 @@ fn libcxx_from_clang() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// tests/sdk_macros.c uses every macro the SDK's C headers make from the
+/// compiler's predefined ones, as C and C++ at both widths: which of those
+/// a compiler predefines differs by compiler and version.
+#[test]
+fn sdk_macros_expand_with_gcc_and_clang() {
+    for (cc, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
+        if !compiler_available(cc) || !compiler_available(cxx) {
+            eprintln!("skipping sdk_macros with {cc}: not installed");
+            continue;
+        }
+        for (width, target) in [("-m32", "--target=i386-unknown-none"), ("-m64", "--target=x86_64-unknown-none")] {
+            let include = Command::new(cc).args([width, "-print-file-name=include"]).output().expect("run the compiler");
+            let include = String::from_utf8_lossy(&include.stdout).trim().to_owned();
+            for (compiler, lang, std) in [(cc, "c", "gnu11"), (cc, "c", "gnu17"), (cxx, "c++", "gnu++17"), (cxx, "c++", "gnu++20")] {
+                let mut cmd = Command::new(compiler);
+                cmd.args([width, "-x", lang, &format!("-std={std}"), "-nostdinc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror"]);
+                if cc == "clang" { cmd.arg(target); }
+                if lang == "c++" { cmd.args(["-nostdinc++", "-isystem", "sdk/include/c++"]); } else { cmd.arg("-ffreestanding"); }
+                let out = cmd.args(["-isystem", "sdk/include", "-isystem", &include, "tests/sdk_macros.c"])
+                    .current_dir(env!("CARGO_MANIFEST_DIR")).output().expect("run the compiler");
+                assert!(out.status.success(), "{compiler} {width} -std={std}:\n{}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+}
+
 /// ADR-0207: samples/cxx_callback_test, built by g++ and by clang++: a C++
 /// exception thrown in a window procedure (WinSendMsg, WinDispatchMsg, a
 /// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
@@ -4668,32 +4694,6 @@ fn cxx_exceptions_leave_calls_into_the_program() {
         assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
     }
 }
-/// tests/sdk_macros.c uses every macro the SDK's C headers make from the
-/// compiler's predefined ones, as C and C++ at both widths: which of those
-/// a compiler predefines differs by compiler and version.
-#[test]
-fn sdk_macros_expand_with_gcc_and_clang() {
-    for (cc, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
-        if !compiler_available(cc) || !compiler_available(cxx) {
-            eprintln!("skipping sdk_macros with {cc}: not installed");
-            continue;
-        }
-        for (width, target) in [("-m32", "--target=i386-unknown-none"), ("-m64", "--target=x86_64-unknown-none")] {
-            let include = Command::new(cc).args([width, "-print-file-name=include"]).output().expect("run the compiler");
-            let include = String::from_utf8_lossy(&include.stdout).trim().to_owned();
-            for (compiler, lang, std) in [(cc, "c", "gnu11"), (cc, "c", "gnu17"), (cxx, "c++", "gnu++17"), (cxx, "c++", "gnu++20")] {
-                let mut cmd = Command::new(compiler);
-                cmd.args([width, "-x", lang, &format!("-std={std}"), "-nostdinc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror"]);
-                if cc == "clang" { cmd.arg(target); }
-                if lang == "c++" { cmd.args(["-nostdinc++", "-isystem", "sdk/include/c++"]); } else { cmd.arg("-ffreestanding"); }
-                let out = cmd.args(["-isystem", "sdk/include", "-isystem", &include, "tests/sdk_macros.c"])
-                    .current_dir(env!("CARGO_MANIFEST_DIR")).output().expect("run the compiler");
-                assert!(out.status.success(), "{compiler} {width} -std={std}:\n{}", String::from_utf8_lossy(&out.stderr));
-            }
-        }
-    }
-}
-
 
 /// ADR-0103: samples/cxx_test, C++ built by g++ and by clang++ with the
 /// SDK's C++ runtime and lx-link's unwind tables: static construction and
@@ -9431,12 +9431,6 @@ fn gui_pm_paint_test_matches_golden() {
         "2500 dump {dump}\n2600 quit\n");
 }
 
-/// pm_bitmap_test: a memory PS drawing into a bitmap, GpiBitBlt (1:1,
-/// stretched, ROP_DSTINVERT), GpiQueryBitmapBits, GpiLoadBitmap from an
-/// RT_BITMAP resource with WinDrawBitmap, the same-id RLE8 bitmap of a
-/// resource DLL (DosLoadModule + GpiLoadBitmap with its module handle),
-/// logical colour tables, line types and bitmap selection rules — checked
-/// from the guest side.
 /// pm_dlgres_test (round seven P5): the program and DLGRES.DLL hold the
 /// same dialog, whose SS_BITMAP control names bitmap 2 without a size, and
 /// each its own bitmap 2 (8 x 8, 16 x 4): the dialog loaded from the DLL
@@ -9446,6 +9440,12 @@ fn gui_pm_dlgres_test_takes_pictures_from_the_dialogs_module() {
     assert_sample_checks_pass("samples/pm_dlgres_test/pm_dlgres_test.exe", "pm_dlgres_test", 3);
 }
 
+/// pm_bitmap_test: a memory PS drawing into a bitmap, GpiBitBlt (1:1,
+/// stretched, ROP_DSTINVERT), GpiQueryBitmapBits, GpiLoadBitmap from an
+/// RT_BITMAP resource with WinDrawBitmap, the same-id RLE8 bitmap of a
+/// resource DLL (DosLoadModule + GpiLoadBitmap with its module handle),
+/// logical colour tables, line types and bitmap selection rules — checked
+/// from the guest side.
 #[test]
 fn gui_pm_bitmap_test_blits_bitmaps() {
     assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 39);
@@ -10635,16 +10635,6 @@ fn test_threads_limit_refuses_a_process_without_a_slot() {
     assert!(!record.exists(), "the stale record is removed");
 }
 
-/// pm_switch_dde_test: the switch list (FCF_TASKLIST entry, WinAddSwitchEntry
-/// … WinSwitchToProgram, the entry gone with its frame), atom tables
-/// (string and integer atoms, usage counts, the system table), a DDE
-/// conversation between two frames of the process (initiate / respond,
-/// request → data, execute → ack, terminate), WinStartApp of a second copy
-/// of the program (parameters, environment, swpInitial and pszTitle on its
-/// first frame, WM_APPTERMINATENOTIFY with its
-/// return code), WinTerminateApp of a sleeping copy, and the MSG.DLL calls
-/// (DosInsertMessage, DosPutMessage, DosGetMessage, DosQueryMessageCP) —
-/// checked by the guest itself.
 /// pm_startchild_test (round seven P6): WinStartApp's pszIcon becomes the
 /// started copy's first frame's icon (WM_QUERYICON), and of two copies a
 /// host started, the one started with SAF_STARTCHILDAPP ends with the host
@@ -10713,6 +10703,16 @@ fn gui_a_killed_starter_takes_its_child_applications_with_it() {
     assert!(ended.iter().all(|&e| e), "every child application ended with its killed starter: {apps:?} {ended:?}");
 }
 
+/// pm_switch_dde_test: the switch list (FCF_TASKLIST entry, WinAddSwitchEntry
+/// … WinSwitchToProgram, the entry gone with its frame), atom tables
+/// (string and integer atoms, usage counts, the system table), a DDE
+/// conversation between two frames of the process (initiate / respond,
+/// request → data, execute → ack, terminate), WinStartApp of a second copy
+/// of the program (parameters, environment, swpInitial and pszTitle on its
+/// first frame, WM_APPTERMINATENOTIFY with its
+/// return code), WinTerminateApp of a sleeping copy, and the MSG.DLL calls
+/// (DosInsertMessage, DosPutMessage, DosGetMessage, DosQueryMessageCP) —
+/// checked by the guest itself.
 #[test]
 fn gui_pm_switch_dde_test_checks_switch_list_atoms_dde_and_start_app() {
     assert_scripted_checks_pass("samples/pm_switch_dde_test/pm_switch_dde_test.exe", "pm_switch_dde_test",

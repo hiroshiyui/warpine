@@ -222,9 +222,6 @@ impl ChromeColors {
 #[derive(Clone, Copy)]
 enum ButtonGlyph { Close, Maximize, Restore, Minimize, Hide, SysMenu }
 
-/// The frame flags a frame in `state` is drawn and hit-tested with: a
-/// minimized frame is an icon on the desktop, all title, without a
-/// border, whatever its own flags.
 /// The input method's area (round eight D4): an active VIO window's cursor
 /// cell (`vio`: `Some` while one is active, its cell `None` while the
 /// cursor is out of view, which leaves the area as it was), else `pm`'s
@@ -237,6 +234,9 @@ fn ime_area(vio: Option<Option<(i32, i32, i32, i32)>>, pm: impl FnOnce() -> Opti
     }
 }
 
+/// The frame flags a frame in `state` is drawn and hit-tested with: a
+/// minimized frame is an icon on the desktop, all title, without a
+/// border, whatever its own flags.
 fn display_flags(frame_flags: u32, state: u32) -> u32 {
     if state & WS_MINIMIZED != 0 { FCF_TITLEBAR } else { frame_flags }
 }
@@ -1566,7 +1566,6 @@ impl SdlRenderer {
         parked.audio = Some(audio);
     }
 
-    /// Whether the active window is the VIO window, which takes the keys.
     /// Where the host's input method places its candidate window (round
     /// eight D4): the active VIO window's cursor cell, else the focused text
     /// control's caret; desktop pels from the top, and the caret's offset.
@@ -1576,6 +1575,7 @@ impl SdlRenderer {
         ime_area(vio, || shared.window_mgr.lock_or_recover().text_input_area(dh))
     }
 
+    /// Whether the active window is the VIO window, which takes the keys.
     fn vio_active(&self, shared: &SharedState) -> bool {
         self.vio.as_ref().is_some_and(|v| shared.window_mgr.lock_or_recover().focused_hwnd == v.frame())
     }
@@ -4516,9 +4516,6 @@ fn script_mods_to_sdl(mods: gui_script::Mods) -> KeyMod {
     keymod
 }
 
-/// The SDL event a real mouse or keyboard produces for one scripted input, so
-/// that scripted sessions exercise the same `handle_sdl_event` paths as a
-/// user. `None` for `Dump`, which is a request to the renderer rather than
 /// The host's input method's options for a control taking `kind` (ADR-0197
 /// addendum 2026-12-16): SDL's password type hides what is typed and keeps
 /// no history.
@@ -4532,6 +4529,9 @@ pub(crate) fn text_input_options(kind: crate::desktop::proto::TextKind) -> sdl3:
     sdl3::keyboard::TextInputOptions { input_type: Some(input_type), ..Default::default() }
 }
 
+/// The SDL event a real mouse or keyboard produces for one scripted input, so
+/// that scripted sessions exercise the same `handle_sdl_event` paths as a
+/// user. `None` for `Dump`, which is a request to the renderer rather than
 /// input, and for a key SDL has no code for.
 pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> {
     use gui_script::{Button, Input};

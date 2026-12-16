@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+The fixes of a full review of 0.2.0, which was tagged but not published as a release.
+
+### Security
+
+- **The package starter serves no package** (ADR-0200 addendum): its helper compares the mount namespace of the process at the other end with its own, so a package's process that holds a way in cannot have a program started outside its restrictions.
+- **A broken host font cannot exhaust memory or end a program**: a face whose height is far from its em is refused, a glyph's bitmap is at most 1024 pels a side, and an outline past what a glyph box can say is not drawn (the last found by the new fuzz target `font_face`).
+- **One package takes at most four session records**, all its programs together (ADR-0199), where each program of it had four and one package could take every place.
+- **Kept segments are bounded for the process** (ADR-0201 addendum): 256 MB over all its presentation spaces, and `GpiSavePS` no longer copies them at each level.
+
+### Fixed
+
+- **A package started with `START` runs in its namespaces**: the starter's helper ended with CMD.EXE, before the package's request, and the package ran without them. The package also shows itself as its starter does (`WARPINE_HEADLESS`, `WARPINE_DESKTOP`, the session's title), not as the program that started the helper.
+- **Packages' grants on drives D: to Z:** (ADR-0204): a grant on a drive of the host's settings reached nothing inside the package's namespaces. A read-only drive stays read-only under a write grant.
+- **The desktop's archives**: an archive that cannot be made no longer costs an older one, an unfinished one is not put back, every file is copied before the first is replaced, and a read-only `CONFIG.SYS` can be archived, dropped and put back.
+- **Settings notebooks**: key phrases the page cannot hold whole (an entry that is no text, a phrase with `;`) are shown read-only and kept, and Find... on the General page takes the file picked.
+- **Text in GPI segments** is kept, and not drawn under `DM_RETAIN`, as every other primitive; a `CHS_CLIP` string keeps its rectangle.
+- **The C++ unwinder's calls from a WE program** (`WrpQueryCallbackCaller`, `WrpLeaveCallback`) return `ERROR_NOT_SUPPORTED`; they returned to a wrong address.
+- **A thread that ends while it answers another program's message** gives it a failed answer; the other program waited for ever.
+- **`SMI_AUTODISPATCH`** passes a WE program's 64-bit message parameters whole.
+- **`WinSetMultWindowPos` called from a client it asks** (`WM_MINMAXFRAME`) no longer loses the outer call's frames.
+- **A pull-down with an owner-drawn item** gives its text items rows of their font's height.
+- **The notification window's close box and the Task Bar's Shut down** (Workplace Shell): a closed notification's place is free again at once, and the Task Bar shuts down exactly as the desktop's menu does.
+- **libc++ programs with `std::shared_ptr`, `std::optional::value()`, `std::variant` or `std::any`** link: `$(OS2_LIBSTDCXX)` gains libc++'s sources for them.
+- **The SDK's `stdint.h` and `wchar.h`** define every limit for clang 19 as for GCC and later clang.
+- A host font's file is read before the window manager's lock is taken, so a window given a new font does not hold up other threads.
+
+### Changed
+
+- **The suite before a push runs in CI's pinned image** (ADR-0106 addendum): `githooks/pre-push` runs `ci/run.sh push`, with CI's GCC and clang; `WARPINE_TEST_ON_HOST=1` uses the host's. It refuses untracked files too.
+- Doc comments that had slipped onto another item are back on their own.
+
 ## [0.2.0] - 2026-12-17
 
 ### Changed
