@@ -946,13 +946,22 @@ impl Loader {
     /// Draw `op` through presentation space target `t`, clipped to its clip
     /// region and clip path.
     pub(super) fn draw_ps(&self, t: &PsTarget, op: DrawOp) {
+        self.draw_ps_in(t, op, None);
+    }
+
+    /// [`Self::draw_ps`] inside `rect` alone (a `CHS_CLIP` string).
+    pub(super) fn draw_ps_in(&self, t: &PsTarget, op: DrawOp, rect: Option<crate::gui::region::RRect>) {
         // Retained drawing (ADR-0201): an open segment keeps the operation.
         if t.retain {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if let Some(ps) = wm.ps_map.get_mut(&t.hps) { ps.segments.keep(&op); }
+            if let Some(ps) = wm.ps_map.get_mut(&t.hps) { ps.segments.keep(&op, rect); }
         }
         if t.draw {
-            self.draw_clipped(t.target, op, t.clip.as_deref());
+            let clip = match rect {
+                Some(r) => super::pm_segment::clip_to(r, t.clip.as_deref()),
+                None => t.clip.clone(),
+            };
+            self.draw_clipped(t.target, op, clip.as_deref());
         }
     }
 }

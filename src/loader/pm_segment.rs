@@ -22,7 +22,10 @@
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use crate::gui::region::{RRect, Region, SetOp};
 use crate::gui::surface::DrawOp;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// Most drawing operations one presentation space keeps in its segments
 /// (Warpine's own bound, unverified): past it segments keep no more,
@@ -34,6 +37,48 @@ pub const MAX_SEGMENTS: usize = 4096;
 /// (Warpine's bound; a kept blit holds its source's pels: code review
 /// 2026-12-16).
 pub const MAX_KEPT_BYTES: usize = 64 << 20;
+/// Most bytes the kept operations of all its presentation spaces hold in a
+/// process (Warpine's bound; code review 2026-12-17: 130 full ones reached
+/// the session's memory limit).
+pub const MAX_PROCESS_KEPT_BYTES: usize = 256 << 20;
+
+/// What every [`KeptBytes`] of this process counts.
+static PROCESS_KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// A presentation space's share of [`MAX_PROCESS_KEPT_BYTES`], given back
+/// when it goes.
+#[derive(Debug, Default)]
+pub struct KeptBytes(usize);
+
+impl KeptBytes {
+    pub fn get(&self) -> usize { self.0 }
+    /// `more` bytes taken, unless the space's or the process's bound is
+    /// passed.
+    fn take(&mut self, more: usize) -> bool {
+        if self.0.saturating_add(more) > MAX_KEPT_BYTES { return false; }
+        let fits = |all: usize| all.checked_add(more).filter(|&n| n <= MAX_PROCESS_KEPT_BYTES);
+        if PROCESS_KEPT.try_update(Ordering::Relaxed, Ordering::Relaxed, fits).is_err() { return false; }
+        self.0 += more;
+        true
+    }
+    /// Down to `bytes` (never more than it has).
+    fn shrink_to(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.0);
+        PROCESS_KEPT.fetch_sub(self.0 - bytes, Ordering::Relaxed);
+        self.0 = bytes;
+    }
+}
+
+impl Clone for KeptBytes {
+    fn clone(&self) -> Self {
+        PROCESS_KEPT.fetch_add(self.0, Ordering::Relaxed);
+        KeptBytes(self.0)
+    }
+}
+
+impl Drop for KeptBytes {
+    fn drop(&mut self) { self.shrink_to(0); }
+}
 
 /// About how many bytes `op` holds, itself and what it points to (shared
 /// host images not counted).
@@ -71,7 +116,15 @@ const GPI_ALTERROR_U32: u32 = GPI_ALTERROR as u32;
 #[derive(Clone, Debug, Default)]
 pub struct Segment {
     pub id: u32,
-    pub ops: Vec<DrawOp>,
+    pub ops: Vec<KeptOp>,
+}
+
+/// A kept operation, with the rectangle a `CHS_CLIP` string is clipped to
+/// beside the presentation space's own clip when it is drawn.
+#[derive(Clone, Debug)]
+pub struct KeptOp {
+    pub op: DrawOp,
+    pub rect: Option<RRect>,
 }
 
 /// A presentation space's retained drawing.
@@ -86,12 +139,12 @@ pub struct Segments {
     /// Operations kept in every segment.
     pub kept: usize,
     /// Their bytes ([`op_bytes`]).
-    pub kept_bytes: usize,
+    pub kept_bytes: KeptBytes,
 }
 
 impl Default for Segments {
     fn default() -> Self {
-        Segments { mode: DM_DRAW, list: Vec::new(), open: None, kept: 0, kept_bytes: 0 }
+        Segments { mode: DM_DRAW, list: Vec::new(), open: None, kept: 0, kept_bytes: KeptBytes::default() }
     }
 }
 
@@ -106,21 +159,19 @@ impl Segments {
 
     /// Keep `op` in the open segment, within [`MAX_KEPT_OPS`] and
     /// [`MAX_KEPT_BYTES`].
-    pub fn keep(&mut self, op: &DrawOp) {
+    pub fn keep(&mut self, op: &DrawOp, rect: Option<RRect>) {
         let Some(id) = self.open else { return };
-        let bytes = op_bytes(op);
-        if self.kept >= MAX_KEPT_OPS || self.kept_bytes.saturating_add(bytes) > MAX_KEPT_BYTES { return; }
-        if let Some(s) = self.list.iter_mut().find(|s| s.id == id) {
-            s.ops.push(op.clone());
+        if self.kept >= MAX_KEPT_OPS { return; }
+        if let Some(s) = self.list.iter_mut().find(|s| s.id == id) && self.kept_bytes.take(op_bytes(op)) {
+            s.ops.push(KeptOp { op: op.clone(), rect });
             self.kept += 1;
-            self.kept_bytes += bytes;
         }
     }
 
     /// Count the kept operations and their bytes again.
     fn recount(&mut self) {
         self.kept = self.list.iter().map(|s| s.ops.len()).sum();
-        self.kept_bytes = self.list.iter().flat_map(|s| &s.ops).map(op_bytes).sum();
+        self.kept_bytes.shrink_to(self.list.iter().flat_map(|s| &s.ops).map(|k| op_bytes(&k.op)).sum());
     }
 
     /// Open segment `id`: one of that name is emptied and keeps its place
@@ -152,6 +203,15 @@ impl Segments {
     pub fn names(&self, first: u32, last: u32) -> Vec<u32> {
         self.list.iter().map(|s| s.id).filter(|id| (first..=last).contains(id)).collect()
     }
+}
+
+/// The part of `clip` (all, without one) inside `rect`.
+pub(super) fn clip_to(rect: RRect, clip: Option<&Region>) -> Option<Arc<Region>> {
+    let r = Region::rect(rect);
+    Some(Arc::new(match clip {
+        Some(c) => Region::combine(&r, c, SetOp::And).unwrap_or_else(Region::empty),
+        None => r,
+    }))
 }
 
 impl super::Loader {
@@ -253,8 +313,12 @@ impl super::Loader {
             Err(code) => return self.pm_fail_value(tid, code, GPI_ERROR),
         };
         let Some(t) = self.ps_target(hps) else { return self.pm_fail_value(tid, PMERR_INV_HPS, GPI_ERROR) };
-        for op in ops {
-            self.draw_clipped(t.target, op, t.clip.as_deref());
+        for k in ops {
+            let clip = match k.rect {
+                Some(r) => clip_to(r, t.clip.as_deref()),
+                None => t.clip.clone(),
+            };
+            self.draw_clipped(t.target, k.op, clip.as_deref());
         }
         GPI_OK
     }
@@ -278,13 +342,13 @@ mod tests {
         assert_eq!(s.open(2), Err(PMERR_ALREADY_IN_SEG));
         s.mode = DM_RETAIN;
         assert_eq!(s.modes(), (true, false));
-        s.keep(&op(1));
+        s.keep(&op(1), None);
         s.open = None;
         s.mode = DM_DRAWANDRETAIN;
         s.open(2).unwrap();
         assert_eq!(s.modes(), (true, true));
-        s.keep(&op(2));
-        s.keep(&op(3));
+        s.keep(&op(2), None);
+        s.keep(&op(3), None);
         s.open = None;
         assert_eq!((s.names(1, 9), s.kept), (vec![1, 2], 3));
         // Opened again: emptied, its place kept.
@@ -301,14 +365,46 @@ mod tests {
     fn kept_operations_are_bounded() {
         let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
         s.open(1).unwrap();
-        for i in 0..MAX_KEPT_OPS + 10 { s.keep(&op(i as i32)); }
+        for i in 0..MAX_KEPT_OPS + 10 { s.keep(&op(i as i32), None); }
         assert_eq!((s.kept, s.list[0].ops.len()), (MAX_KEPT_OPS, MAX_KEPT_OPS));
         // Bytes too: a big blit's pels count.
         let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
         s.open(1).unwrap();
         let blit = DrawOp::Blit { x: 0, y: 0, w: 1024, h: 1024, src: Some(vec![Some(0); 1024 * 1024]), rop: 0xCC,
                                   pattern: crate::gui::surface::Pattern::solid(0), hi_src: None };
-        for _ in 0..100 { s.keep(&blit); }
-        assert!(s.kept_bytes <= MAX_KEPT_BYTES && s.kept == MAX_KEPT_BYTES / op_bytes(&blit), "{} kept", s.kept);
+        for _ in 0..100 { s.keep(&blit, None); }
+        assert!(s.kept_bytes.get() <= MAX_KEPT_BYTES && s.kept == MAX_KEPT_BYTES / op_bytes(&blit), "{} kept", s.kept);
+    }
+
+    /// Code review 2026-12-17: the process's spaces share one bound, and
+    /// each gives its part back when it goes. (Other tests run beside this
+    /// one: only what this one takes is compared.)
+    #[test]
+    fn the_process_bound_is_shared_and_given_back() {
+        let mut all: Vec<KeptBytes> = Vec::new();
+        let mut refused = false;
+        for _ in 0..MAX_PROCESS_KEPT_BYTES / MAX_KEPT_BYTES + 1 {
+            let mut k = KeptBytes::default();
+            if !k.take(MAX_KEPT_BYTES) { refused = true; break; }
+            assert!(!k.take(1), "one space's own bound");
+            all.push(k);
+        }
+        assert!(refused, "the process's bound");
+        assert!(PROCESS_KEPT.load(Ordering::Relaxed) <= MAX_PROCESS_KEPT_BYTES);
+        drop(all);
+        let mut k = KeptBytes::default();
+        assert!(k.take(MAX_KEPT_BYTES / 2), "given back");
+        k.shrink_to(10);
+        assert_eq!(k.get(), 10);
+    }
+
+    #[test]
+    fn a_kept_rectangle_narrows_the_clip_it_is_drawn_in() {
+        let r = |x1, y1, w, h| RRect::new(x1, y1, w, h);
+        let alone = clip_to(r(0, 0, 10, 10), None).unwrap();
+        assert_eq!(alone.rects(crate::gui::region::RectOrder::LeftRightTopBottom), [r(0, 0, 10, 10)]);
+        let both = clip_to(r(0, 0, 10, 10), Some(&Region::rect(r(5, 5, 20, 20)))).unwrap();
+        assert_eq!(both.rects(crate::gui::region::RectOrder::LeftRightTopBottom), [r(5, 5, 10, 10)]);
+        assert!(clip_to(r(0, 0, 4, 4), Some(&Region::rect(r(5, 5, 20, 20)))).unwrap().rects(crate::gui::region::RectOrder::LeftRightTopBottom).is_empty());
     }
 }

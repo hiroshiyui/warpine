@@ -34,7 +34,7 @@ use super::locale::is_dbcs_lead_byte;
 use super::mutex_ext::MutexExt;
 use crate::gui::font::{self, CjkRegion, FontMetricsPx, FontSpec};
 use crate::gui::glyph_transform::{Matrix, IDENTITY};
-use crate::gui::region::{RRect, Region, SetOp};
+use crate::gui::region::RRect;
 use crate::gui::surface::{AreaFill, DrawOp, Pattern};
 
 // ── pmgpi.h ──────────────────────────────────────────────────────────────────
@@ -662,21 +662,16 @@ impl super::Loader {
             return GPI_OK;
         }
         // The rectangle: exclusive at the right and top (unverified).
-        let rect_region = rect.map(|(l, b, r, tp)| Region::rect(RRect::new(l.min(r), b.min(tp), l.max(r), b.max(tp))));
+        let clip_rect = rect.filter(|_| call.options & CHS_CLIP != 0)
+            .map(|(l, b, r, tp)| RRect::new(l.min(r), b.min(tp), l.max(r), b.max(tp)));
         if call.options & CHS_OPAQUE != 0 && let Some((l, b, r, tp)) = rect && l != r && b != tp {
             self.draw_ps(&t, DrawOp::Box {
                 x1: l.min(r), y1: b.min(tp), x2: l.max(r) - 1, y2: b.max(tp) - 1,
                 color: t.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,
             });
         }
-        let clip: Option<std::sync::Arc<Region>> = match (call.options & CHS_CLIP != 0, rect_region) {
-            (true, Some(r)) => Some(std::sync::Arc::new(match t.clip.as_deref() {
-                Some(c) => Region::combine(&r, c, SetOp::And).unwrap_or_else(Region::empty),
-                None => r,
-            })),
-            _ => t.clip.clone(),
-        };
-        let draw = |op: DrawOp| self.draw_clipped(t.target, op, clip.as_deref());
+        // Kept in an open segment, and drawn, as every primitive (ADR-0201).
+        let draw = |op: DrawOp| self.draw_ps_in(&t, op, clip_rect);
         let plain = plain(&attrs, incs.is_some());
         let world = |p: (f32, f32)| frame.to_world(start, p);
         // The background mix applies to the string's text box.
@@ -1375,5 +1370,34 @@ mod api_tests {
         assert!(matches!(&ops[1], DrawOp::GlyphRun { matrix, .. } if *matrix == [1.0, 0.5, 0.0, 1.0]));
         assert!(matches!(&ops[2], DrawOp::Shape { points, .. } if points.iter().all(|p| p.1 < 40)), "underscore");
         assert!(matches!(&ops[3], DrawOp::Shape { points, .. } if points.iter().all(|p| p.1 > 40)), "strikeout");
+    }
+
+    /// Code review 2026-12-17: text goes through the drawing mode as every
+    /// primitive does: kept and not drawn under DM_RETAIN, both under
+    /// DM_DRAWANDRETAIN, a CHS_CLIP string with its rectangle.
+    #[test]
+    fn text_is_kept_in_a_segment() {
+        let (loader, hwnd, hps) = setup();
+        loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().origin = super::super::pm_types::PsOrigin::Created;
+        let s = surface(&loader, hwnd);
+        put_text(&loader, b"AB");
+        put_points(&loader, PT, &[(10, 20)]);
+        gpi(&loader, 522, &[hps, DM_RETAIN]); // GpiSetDrawingMode
+        assert_eq!(gpi(&loader, 408, &[hps, 1]), 1); // GpiOpenSegment
+        assert_eq!(gpi(&loader, CHAR_STRING_AT, &[hps, PT, 2, TEXT]), GPI_OK);
+        assert!(recorded(&s).is_empty(), "DM_RETAIN draws nothing");
+        gpi(&loader, 522, &[hps, DM_DRAWANDRETAIN]);
+        put_rects(&loader, RECT, &[(0, 0, 15, 60)]);
+        assert_eq!(gpi(&loader, CHAR_STRING_POS, &[hps, RECT, CHS_CLIP, 2, TEXT, 0]), GPI_OK);
+        let drawn = recorded(&s);
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        assert_eq!(gpi(&loader, 361, &[hps]), 1); // GpiCloseSegment
+        let rects: Vec<_> = {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            wm.ps_map[&hps].segments.list[0].ops.iter().map(|k| k.rect).collect()
+        };
+        assert!(matches!(rects[..], [None, Some(_)]), "{rects:?}");
+        assert_eq!(gpi(&loader, 383, &[hps, 1]), GPI_OK); // GpiDrawSegment
+        assert_eq!(recorded(&s).len(), 2, "both replayed");
     }
 }

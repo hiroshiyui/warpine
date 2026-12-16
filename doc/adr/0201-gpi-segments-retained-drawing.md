@@ -25,3 +25,11 @@ Every GPI primitive draws through one funnel, `Loader::draw_ps`, as a device-lev
 - Not built (doc/TODOs.md): segment attributes and their chain flags, tags and correlation, element editing, segment transforms (`GpiSetSegmentTransformMatrix`), `GpiCallSegmentMatrix`, the segment calls' metafile forms, and drawing kept segments with the current transforms, which needs orders rather than operations.
 - Unverified choices (doc/unverified.md): operations kept rather than orders, primitives outside segments drawn in every mode, a reopened segment emptied in place, no drawing while a segment is open, the bounds.
 - Tests: `pm_segment.rs`'s unit tests (modes, the chain, deletion, the bound); `pm_shapes_test` (52 checks): `DM_RETAIN` keeps without drawing, `GpiDrawSegment` draws, deletion, a cached PS refusing.
+
+## Addendum 2026-12-17: after the full review
+
+- **Text is kept too.** The text calls drew beside the funnel, so a string under `DM_RETAIN` was drawn and not kept. They go through it now. A kept operation carries the rectangle of a `CHS_CLIP` string, which narrows the presentation space's clip when the segment is drawn.
+- **`GpiSavePS` does not save the segments.** Each level copied up to 64 MB of them. A saved level holds none, and `GpiRestorePS` keeps the space's segments and drawing mode as they are.
+- **A bound for the process:** 256 MB of kept operations over all its presentation spaces, beside the 64 MB of each. Past it nothing more is kept, silently, as past the others.
+
+**Warpine's choices (unverified):** that saving leaves the segments and the drawing mode out, and the bound.

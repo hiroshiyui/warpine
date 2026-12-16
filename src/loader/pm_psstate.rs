@@ -271,11 +271,14 @@ impl Loader {
         if ps.saved.len() >= MAX_SAVED_PS { drop(wm); return self.state_fail(tid, PMERR_INSUFFICIENT_MEMORY); }
         let clip_region = (ps.clip_region != 0).then(|| wm.regions.get(ps.clip_region).cloned()).flatten();
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
-        // Copy without the stack and the brackets.
+        // Copy without the stack, the brackets and the retained drawing
+        // (up to 64 MB of it, and no part of what is saved: code review
+        // 2026-12-17).
         let saved = std::mem::take(&mut ps.saved);
+        let segments = std::mem::take(&mut ps.segments);
         let (area, path) = (ps.area.take(), ps.path.take());
         let snapshot = SavedPs { ps: ps.clone(), clip_region };
-        (ps.saved, ps.area, ps.path) = (saved, area, path);
+        (ps.saved, ps.area, ps.path, ps.segments) = (saved, area, path, segments);
         ps.saved.push(snapshot);
         ps.saved.len() as u32
     }
@@ -303,6 +306,8 @@ impl Loader {
         restored.origin = ps.origin;
         restored.area = ps.area.take();
         restored.path = ps.path.take();
+        // The segments and the drawing mode (TODO(unverified): ADR-0201).
+        restored.segments = std::mem::take(&mut ps.segments);
         restored.saved = std::mem::take(&mut ps.saved);
         *ps = restored;
         // Put the clip region's saved contents back (in its old handle, or
@@ -975,5 +980,43 @@ mod tests {
         assert_eq!(gpi(&l, SET_PS, &[hps, PT, 0x20]), 0);
         assert_eq!(last_error(&l), PMERR_INV_OR_INCOMPAT_OPTIONS);
         assert_eq!(gpi(&l, QUERY_PS, &[0xBAD, PT]), 0);
+    }
+
+    /// Code review 2026-12-17: the segments are no part of what GpiSavePS
+    /// saves. A saved level holds no copy, and GpiRestorePS keeps what was
+    /// drawn into them since.
+    #[test]
+    fn save_and_restore_leave_the_segments() {
+        const SET_DRAWING_MODE: u32 = 522;
+        const OPEN_SEGMENT: u32 = 408;
+        const CLOSE_SEGMENT: u32 = 361;
+        const BOX: u32 = 356;
+        let (l, _, hps) = setup();
+        l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().origin = super::super::pm_types::PsOrigin::Created;
+        let kept = |l: &super::Loader| {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let s = &wm.ps_map[&hps].segments;
+            (s.kept, s.list.len(), s.mode)
+        };
+        let draw_into = |id: u32| {
+            assert_eq!(gpi(&l, OPEN_SEGMENT, &[hps, id]), 1);
+            put_points(&l, PT, &[(20, 20)]);
+            assert_eq!(gpi(&l, BOX, &[hps, 1, PT, 0, 0]), 1);
+            assert_eq!(gpi(&l, CLOSE_SEGMENT, &[hps]), 1);
+        };
+        assert_eq!(gpi(&l, SET_DRAWING_MODE, &[hps, DM_RETAIN]), 1);
+        draw_into(1);
+        let one = kept(&l);
+        assert!(one.0 > 0 && one.1 == 1, "{one:?}");
+        assert_eq!(gpi(&l, SAVE_PS, &[hps]), 1);
+        assert_eq!(kept(&l), one, "saving leaves them");
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let saved = &wm.ps_map[&hps].saved[0].ps.segments;
+            assert!(saved.list.is_empty() && saved.kept_bytes.get() == 0, "no copy in the saved level");
+        }
+        draw_into(2);
+        assert_eq!(gpi(&l, RESTORE_PS, &[hps, 1]), 1);
+        assert_eq!(kept(&l), (2 * one.0, 2, DM_RETAIN), "what was drawn since stays");
     }
 }
