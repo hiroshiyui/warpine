@@ -1245,10 +1245,13 @@ impl Loader {
                     // (WC_* controls only: Warpine's own pseudo-windows such
                     // as #Menu, never marked visible, still pass WM_PAINT on.)
                     let hidden = wm.get_window(hwnd).is_some_and(|w| !w.visible && w.class_name.starts_with("WC_"));
-                    if hidden || wm.in_hidden_embedded_dialog(hwnd) {
+                    // A control on a hidden window (a notebook page turned
+                    // away) draws nothing either.
+                    let frame = wm.find_frame_for_hwnd(hwnd);
+                    if hidden || wm.in_hidden_embedded_dialog(hwnd) || wm.hidden_below_frame(hwnd, frame) {
                         return ApiResult::Normal(0);
                     }
-                    wm.find_frame_for_hwnd(hwnd)
+                    frame
                 };
                 let p = Painter::new(self, frame_hwnd, hwnd);
 

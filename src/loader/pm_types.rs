@@ -2513,7 +2513,7 @@ impl WindowManager {
     /// Whether `hwnd` or one of its ancestors below `frame` is hidden;
     /// windows of Warpine's own `#` classes and the frame's client count
     /// as shown.
-    fn hidden_below_frame(&self, hwnd: u32, frame: u32) -> bool {
+    pub fn hidden_below_frame(&self, hwnd: u32, frame: u32) -> bool {
         let mut h = hwnd;
         for _ in 0..MAX_CLIP_ANCESTORS {
             if h == 0 || h == frame || h == super::constants::HWND_DESKTOP { return false; }
@@ -2521,7 +2521,8 @@ impl WindowManager {
             // A frame's client is drawn with its frame whatever its own
             // flag says (as Warpine always has: clients made without
             // WS_VISIBLE in flClientStyle still show).
-            let client = w.parent == frame && w.id == super::constants::FID_CLIENT;
+            let client = w.parent == frame
+                && (w.id == super::constants::FID_CLIENT || self.frame_to_client.get(&frame) == Some(&h));
             if !w.visible && !client && !w.class_name.starts_with('#') { return true; }
             if w.parent == h { return false; }
             h = w.parent;
