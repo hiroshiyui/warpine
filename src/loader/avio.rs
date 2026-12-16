@@ -28,6 +28,16 @@
 // A handle a VIO call does not know is the screen, as before AVIO. At most
 // `MAX_SPACES` spaces a process. The attribute byte's colours are the
 // CGA palette's, the high bit a bright background (no blinking).
+//
+// After the code review of round eight group C: a call repaints only after
+// it wrote cells (`WRITE_CALLS`), and only the cells changed since the last
+// paint (`changed_cells`); `VioAssociate`, `VioSetOrg` and `VioShowPS`
+// repaint the whole. The calls that would change the screen in place of a
+// space (`SCREEN_ONLY_CALLS`: `VioSetMode`, `VioGetBuf`, `VioShowBuf`,
+// `VioSetFont`, `VioSetState`, `VioSetCp`, `VioSetAnsi`) refuse a space's
+// handle with `ERROR_VIO_INVALID_HANDLE`, and `VioSetCurType` leaves the
+// screen's cursor alone for one (a space draws no cursor yet): unverified.
+// A space whose window was destroyed is no longer associated.
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -51,6 +61,26 @@ pub const CELL: (u16, u16) = (8, 16);
 /// `VioCreatePS`'s VGA-compatible format, with one attribute byte.
 pub const FORMAT_VGA: u32 = 0;
 
+/// The VIO calls that write a space's cells, after which an associated
+/// space is drawn (their last argument is the handle): VioScrollUp,
+/// VioWrtCellStr, VioScrollRt, VioWrtCharStr, VioWrtTTY, VioWrtNAttr,
+/// VioScrollLf, VioScrollDn, VioWrtCharStrAtt, VioWrtNCell, VioWrtNChar.
+pub const WRITE_CALLS: &[u32] = &[7, 10, 12, 13, 19, 26, 44, 47, 48, 52, 53];
+/// The VIO calls whose handle names the screen only, refused a space's:
+/// VioSetAnsi, VioSetMode, VioGetBuf, VioSetFont, VioSetCp, VioShowBuf,
+/// VioSetState.
+pub const SCREEN_ONLY_CALLS: &[u32] = &[5, 22, 31, 33, 42, 43, 51];
+/// VioSetCurType: no effect on a space.
+pub const SET_CUR_TYPE: u32 = 32;
+
+/// What a space last drew into its window.
+struct Shown {
+    origin: (u16, u16),
+    extent: (u16, u16),
+    height: i32,
+    cells: Vec<(char, u8)>,
+}
+
 /// One VIO presentation space.
 pub struct Space {
     /// Its cells, cursor and TTY state, as the screen's.
@@ -59,6 +89,8 @@ pub struct Space {
     pub hwnd: Option<u32>,
     /// The cell drawn at the window's top-left corner (`VioSetOrg`).
     pub origin: (u16, u16),
+    /// What it last drew, for drawing only what changed.
+    shown: Option<Shown>,
 }
 
 /// A process's presentation spaces by handle.
@@ -82,7 +114,7 @@ impl AvioTable {
             if h != 0 && !self.spaces.contains_key(&h) { break; }
         }
         self.last = h;
-        self.spaces.insert(h, Space { vio, hwnd: None, origin: (0, 0) });
+        self.spaces.insert(h, Space { vio, hwnd: None, origin: (0, 0), shown: None });
         Some(h)
     }
 
@@ -121,6 +153,32 @@ impl DerefMut for VioTarget<'_> {
             VioTarget::Space(t, h) => &mut t.get_mut(*h).expect("a space held under the table's lock").vio,
         }
     }
+}
+
+/// The `rows` × `cols` cells of `vio` from cell `origin` on, row by row.
+fn visible_cells(vio: &VioManager, origin: (u16, u16), (rows, cols): (u16, u16)) -> Vec<(char, u8)> {
+    let mut out = Vec::with_capacity(usize::from(rows) * usize::from(cols));
+    for r in 0..usize::from(rows) {
+        let start = (usize::from(origin.0) + r) * usize::from(vio.cols) + usize::from(origin.1);
+        out.extend_from_slice(&vio.buffer[start..start + usize::from(cols)]);
+    }
+    out
+}
+
+/// The smallest block of cells, (first row, first column, end row, end
+/// column), holding every cell that differs between `old` and `new`, both
+/// `cols` wide; None when none does.
+pub fn changed_cells(old: &[(char, u8)], new: &[(char, u8)], cols: u16) -> Option<(u16, u16, u16, u16)> {
+    let cols = usize::from(cols.max(1));
+    let mut block: Option<(usize, usize, usize, usize)> = None;
+    for (i, _) in old.iter().zip(new).enumerate().filter(|(_, (a, b))| a != b) {
+        let (r, c) = (i / cols, i % cols);
+        block = Some(match block {
+            None => (r, c, r + 1, c + 1),
+            Some((r0, c0, r1, c1)) => (r0.min(r), c0.min(c), r1.max(r + 1), c1.max(c + 1)),
+        });
+    }
+    block.map(|(r0, c0, r1, c1)| (r0 as u16, c0 as u16, r1 as u16, c1 as u16))
 }
 
 /// The pels of `rows` × `cols` cells of `vio` from cell `origin` on, bottom
@@ -188,9 +246,11 @@ impl Loader {
     /// VioDestroyPS (VIOCALLS 61).
     pub(super) fn vio_destroy_ps(&self, hvps: u32) -> u32 {
         let mut table = self.shared.avio.lock_or_recover();
+        // The table before the window manager, as `avio_paint`.
+        let live = |hwnd: u32| self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some();
         match table.get(hvps as u16) {
             None => ERROR_VIO_INVALID_HANDLE,
-            Some(s) if s.hwnd.is_some() => ERROR_VIO_ASSOCIATED_DC,
+            Some(s) if s.hwnd.is_some_and(live) => ERROR_VIO_ASSOCIATED_DC,
             Some(_) => { table.remove(hvps as u16); NO_ERROR }
         }
     }
@@ -281,33 +341,67 @@ impl Loader {
         NO_ERROR
     }
 
-    /// After a VIO call on `hvio`: an associated space shows what it did.
-    pub(super) fn avio_after_call(&self, hvio: u32) {
+    /// Before VIO call `ordinal` on `hvio`: its answer when the handle is
+    /// a space's and the call works on the screen only (see the module
+    /// comment).
+    pub(super) fn avio_refusal(&self, ordinal: u32, hvio: u32) -> Option<u32> {
+        let screen_only = SCREEN_ONLY_CALLS.contains(&ordinal);
+        if !screen_only && ordinal != SET_CUR_TYPE { return None; }
+        self.space_handle(hvio)?;
+        Some(if screen_only { ERROR_VIO_INVALID_HANDLE } else { NO_ERROR })
+    }
+
+    /// After VIO call `ordinal` on `hvio`: an associated space shows the
+    /// cells it wrote.
+    pub(super) fn avio_after_call(&self, ordinal: u32, hvio: u32) {
+        if !WRITE_CALLS.contains(&ordinal) { return; }
         let h = hvio as u16;
         if h == 0 { return; }
         let associated = self.shared.avio.lock_or_recover().get(h).is_some_and(|s| s.hwnd.is_some());
-        if associated { self.avio_paint(h); }
+        if associated { self.avio_paint_changes(h); }
     }
 
     /// Draw space `h`'s cells into its window from the window's top-left,
     /// as many as fit.
-    fn avio_paint(&self, h: u16) {
-        let (hwnd, pels, w, rows) = {
-            let table = self.shared.avio.lock_or_recover();
-            let Some(s) = table.get(h) else { return };
+    fn avio_paint(&self, h: u16) { self.avio_draw(h, true); }
+
+    /// Draw the cells of space `h` changed since it last drew.
+    fn avio_paint_changes(&self, h: u16) { self.avio_draw(h, false); }
+
+    fn avio_draw(&self, h: u16, whole: bool) {
+        let (hwnd, pels, x, w, top, height) = {
+            let mut table = self.shared.avio.lock_or_recover();
+            let Some(s) = table.get_mut(h) else { return };
             let Some(hwnd) = s.hwnd else { return };
-            let Some((cx, cy)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| (w.cx, w.cy)) else { return };
+            // The table before the window manager; a destroyed window is
+            // no longer associated (code review).
+            let Some((cx, cy)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| (w.cx, w.cy)) else {
+                s.hwnd = None;
+                s.shown = None;
+                return;
+            };
             let rows = (cy.max(0) as u32).div_ceil(u32::from(CELL.1)).min(u32::from(s.vio.rows - s.origin.0)) as u16;
             let cols = (cx.max(0) as u32).div_ceil(u32::from(CELL.0)).min(u32::from(s.vio.cols - s.origin.1)) as u16;
-            if rows == 0 || cols == 0 { return; }
-            let pels = cell_pels(&s.vio, s.origin, (rows, cols), crate::gui::text_renderer::get_glyph_for_char);
-            (hwnd, pels, u32::from(cols) * u32::from(CELL.0), (rows, cy))
+            if rows == 0 || cols == 0 { s.shown = None; return; }
+            let cells = visible_cells(&s.vio, s.origin, (rows, cols));
+            let block = match &s.shown {
+                Some(was) if !whole && was.origin == s.origin && was.extent == (rows, cols) && was.height == cy => {
+                    changed_cells(&was.cells, &cells, cols)
+                }
+                _ => Some((0, 0, rows, cols)),
+            };
+            s.shown = Some(Shown { origin: s.origin, extent: (rows, cols), height: cy, cells });
+            let Some((r0, c0, r1, c1)) = block else { return };
+            let from = (s.origin.0 + r0, s.origin.1 + c0);
+            let pels = cell_pels(&s.vio, from, (r1 - r0, c1 - c0), crate::gui::text_renderer::get_glyph_for_char);
+            let x = i32::from(c0) * i32::from(CELL.0);
+            let w = u32::from(c1 - c0) * u32::from(CELL.0);
+            let top = cy - i32::from(r1) * i32::from(CELL.1);
+            (hwnd, pels, x, w, top, u32::from(r1 - r0) * u32::from(CELL.1))
         };
-        let (rows, cy) = rows;
-        let height = u32::from(rows) * u32::from(CELL.1);
         let target = self.shared.window_mgr.lock_or_recover().window_draw_target(hwnd);
         self.draw_clipped(target, DrawOp::Blit {
-            x: 0, y: cy - height as i32, w, h: height, src: Some(pels),
+            x, y: top, w, h: height, src: Some(pels),
             rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0), hi_src: None,
         }, None);
     }
@@ -348,5 +442,18 @@ mod tests {
         // Past the space: the black of an empty window.
         let wide = cell_pels(vio, (1, 2), (2, 2), glyph);
         assert_eq!(wide[0], Some(CGA_PALETTE[0]));
+    }
+
+    /// Code review of round eight group C: only what changed is drawn.
+    #[test]
+    fn only_the_changed_block_of_cells_is_drawn_again() {
+        let old = vec![(' ', 7u8); 12];
+        assert_eq!(changed_cells(&old, &old, 4), None);
+        let mut new = old.clone();
+        new[5] = ('x', 7);
+        assert_eq!(changed_cells(&old, &new, 4), Some((1, 1, 2, 2)), "one cell");
+        new[11] = ('y', 7);
+        new[2] = (' ', 0x1F);
+        assert_eq!(changed_cells(&old, &new, 4), Some((0, 1, 3, 4)), "the block around three");
     }
 }

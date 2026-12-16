@@ -32,12 +32,15 @@ impl super::Loader {
     /// 32-bit caller's stack, or a 16-bit caller's arguments widened
     /// (`ne_sub16.rs`).
     pub(crate) fn viocalls_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
+        // A presentation space's handle (avio.rs) given to a call of the
+        // screen alone; the handle is the last parameter, at offset 4, of
+        // the calls these lists name.
+        if let Some(rc) = self.avio_refusal(ordinal, read_stack(4)) { return rc; }
         let rc = self.viocalls_dispatch(vcpu_id, ordinal, read_stack);
         // The logical video buffer follows what the call did to the screen.
         self.lvb_sync();
-        // An associated presentation space shows it in its window: every
-        // VIO call's last parameter, at offset 4, is its handle.
-        self.avio_after_call(read_stack(4));
+        // An associated presentation space shows what a call wrote into it.
+        self.avio_after_call(ordinal, read_stack(4));
         rc
     }
 
