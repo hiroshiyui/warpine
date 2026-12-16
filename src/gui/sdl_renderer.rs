@@ -3730,22 +3730,62 @@ impl PmRenderer for SdlRenderer {
     }
 }
 
-/// The protocol form of PM pointer `shape` for the desktop server; an image
-/// too large for the socket shows as the arrow.
+/// The protocol form of PM pointer `shape` for the desktop server. An image
+/// larger than the socket takes (`MAX_POINTER_SIDE`) is scaled down to fit,
+/// its proportions and hot spot kept (round eight P11; it showed as the
+/// arrow before); a malformed one shows as the arrow.
 fn remote_pointer(shape: Option<super::pointer::PointerShape>) -> crate::desktop::proto::Pointer {
     use crate::desktop::proto::{Pointer, MAX_POINTER_SIDE};
     use super::pointer::PointerShape;
     match shape {
         None => Pointer::Hidden,
         Some(PointerShape::System(p)) => Pointer::System(super::desktop_events::pointer_index(p)),
-        Some(PointerShape::Image(img)) if img.width <= MAX_POINTER_SIDE && img.height <= MAX_POINTER_SIDE
-            && img.rgba.len() == (img.width * img.height * 4) as usize => Pointer::Image {
+        Some(PointerShape::Image(img)) if img.width > 0 && img.height > 0
+            && img.rgba.len() as u64 == u64::from(img.width) * u64::from(img.height) * 4 => {
+            let (width, height, hot_x, hot_y, rgba) = fit_pointer(img.width, img.height, img.hot_x, img.hot_y, &img.rgba, MAX_POINTER_SIDE);
             // The server takes only a hot spot inside the image.
-            width: img.width, height: img.height,
-            hot_x: img.hot_x.clamp(0, img.width as i32 - 1), hot_y: img.hot_y.clamp(0, img.height as i32 - 1),
-            rgba: img.rgba.clone(),
-        },
+            Pointer::Image { width, height, hot_x: hot_x.clamp(0, width as i32 - 1), hot_y: hot_y.clamp(0, height as i32 - 1), rgba }
+        }
         Some(PointerShape::Image(_)) => Pointer::System(0),
+    }
+}
+
+/// An RGBA pointer image of `w` × `h` (rows top first) within `side` × `side`:
+/// itself when it fits, else scaled down by the nearest pel, both sides by
+/// the same factor, with its hot spot.
+fn fit_pointer(w: u32, h: u32, hot_x: i32, hot_y: i32, rgba: &[u8], side: u32) -> (u32, u32, i32, i32, Vec<u8>) {
+    if w <= side && h <= side { return (w, h, hot_x, hot_y, rgba.to_vec()); }
+    let big = w.max(h);
+    let (nw, nh) = ((w * side / big).max(1), (h * side / big).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        let sy = (u64::from(y) * u64::from(h) / u64::from(nh)) as usize;
+        for x in 0..nw {
+            let sx = (u64::from(x) * u64::from(w) / u64::from(nw)) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            out.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    let scale = |v: i32, from: u32, to: u32| (i64::from(v) * i64::from(to) / i64::from(from)) as i32;
+    (nw, nh, scale(hot_x, w, nw), scale(hot_y, h, nh), out)
+}
+
+#[cfg(test)]
+mod pointer_fit_tests {
+    /// Round eight P11: a pointer over 128 pels is scaled to fit, not
+    /// replaced by the arrow.
+    #[test]
+    fn a_large_pointer_is_scaled_to_fit() {
+        // 256 x 128, its left half red, its right half blue; hot spot (200, 64).
+        let (w, h) = (256u32, 128u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 128 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+        let (nw, nh, hx, hy, out) = super::fit_pointer(w, h, 200, 64, &rgba, 128);
+        assert_eq!((nw, nh, hx, hy), (128, 64, 100, 32));
+        assert_eq!(out.len(), (128 * 64 * 4) as usize);
+        assert_eq!(&out[0..4], &[255, 0, 0, 255], "left still red");
+        assert_eq!(&out[(127 * 4)..(128 * 4)], &[0, 0, 255, 255], "right still blue");
+        let (sw, sh, _, _, same) = super::fit_pointer(2, 1, 0, 0, &[1; 8], 128);
+        assert_eq!((sw, sh, same.len()), (2, 1, 8), "a small one unchanged");
     }
 }
 
