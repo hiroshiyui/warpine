@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Details columns on several threads** (ADR-0191 addendum, round eight R6): libwps's `WPObject` and `WPFileSystem` link their static `CLASSFIELDINFO` chains under a details lock (a mutex that nests), and libwps's own walks (a details view's columns, a sort class's fields) hold it across the query and copy the columns before using them, so a view opened on one thread no longer reads a chain another thread is relinking (`wps_object_test`: two threads opening details views at once, 536 checks).
+
 - **A thread ending inside a call chain** (round eight R5): `DosExit` from a window procedure that a call chain called (message interest, journal playback, a standard dialog's messages, `WinLoadLibrary`'s `_DLL_InitTerm`) left the chain's scratch block to the process; it is freed with the thread's other leftovers.
 
 - **The session clipboard** (ADR-0108 addendum, round eight R4): `WinSetClipbrdData`'s `CF_TEXT` records the text and its handle at once, after the desktop server took the text, so another thread's `WinOpenClipbrd` between them can no longer pair the handle with an older text; and the desktop server reads the host's clipboard for a program's read only when its copy is over a second old, once the host sends clipboard events (an X11 read could hold its main loop).

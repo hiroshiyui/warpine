@@ -1006,17 +1006,41 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 #define MAX_DETAILS     32
 
 /* The details columns: those of the folder's details class (its files',
- * WPFileSystem) and its parents (wpclsQueryDetailsInfo), at *head; each
+ * WPFileSystem) and its parents (wpclsQueryDetailsInfo), copied into
+ * copies and linked among themselves (round eight R6: the chain a class
+ * gives runs through statics each wpclsQueryDetailsInfo relinks, so another
+ * thread asking for another class's columns could change it under a walk;
+ * libwps's classes link theirs under the details lock, held across the
+ * query and the copy, so two of libwps's own walks, or a walk and a query
+ * of libwps's classes, no longer meet; a program's class that links its
+ * own columns after its parent returns does so outside the lock, as IBM's
+ * sample does, and still can). Each
  * class's fields are placed after its parents' data in the records' details
  * data (after WRP_WPS_DETAILS_OFFSET), each column's offset there into
- * offsets. Their number, at most max (0: none, or more data than a record
+ * offsets. Their number, at most max (0: none, more data than a record
  * holds). */
-static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
+static ULONG copy_fields( SOMClass *cls, PCLASSFIELDINFO copies, PCLASSFIELDINFO *from, ULONG max, PULONG total )
+{
+    PCLASSFIELDINFO head = NULL, cf;
+    ULONG           n, k;
+    wrp_wps_details_lock();
+    *total = 0;
+    n = _wpclsQueryDetailsInfo( (M_WPObject *)cls, &head, total );
+    for( k = 0, cf = head; k < n && k < max && cf; k++, cf = cf->pNextFieldInfo ) {
+        copies[k] = *cf;
+        from[k] = cf;
+    }
+    wrp_wps_details_unlock();
+    return( k < n ? 0 : k );
+}
+
+static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets, ULONG max )
 {
     SOMClass       *chain[MAX_CLASS_DEPTH], *c;
     ULONG           counts[MAX_CLASS_DEPTH], sizes[MAX_CLASS_DEPTH], total = 0, n, k;
-    PCLASSFIELDINFO cf;
+    PCLASSFIELDINFO from[MAX_DETAILS];
     int             depth = 0, i;
+    if( max > MAX_DETAILS ) max = MAX_DETAILS;
     /* The classes from the details class up to WPObject; then, from
      * WPObject down, how many columns and bytes each brings the total to. */
     for( c = cls; c && depth < MAX_CLASS_DEPTH; c = _somGetParent( c ) ) {
@@ -1028,10 +1052,9 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO *head, PULONG offsets,
         sizes[i] = 0;
         counts[i] = _wpclsQueryDetailsInfo( (M_WPObject *)chain[i], NULL, &sizes[i] );
     }
-    *head = NULL;
-    n = _wpclsQueryDetailsInfo( (M_WPObject *)cls, head, &total );
+    n = copy_fields( cls, copies, from, max, &total );
     if( !n || total > WRP_WPS_DETAILS_MAX ) return( 0 );
-    for( k = 0, cf = *head; k < n && k < max && cf; k++, cf = cf->pNextFieldInfo ) {
+    for( k = 0; k < n; k++ ) {
         /* The class this column is of: the first (from WPObject) whose
          * count passes it; its data starts after its parent's. */
         ULONG base = 0;
@@ -1039,23 +1062,25 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO *head, PULONG offsets,
             if( k < counts[i] ) break;
             base = sizes[i];
         }
-        offsets[k] = base + cf->offFieldData;
+        offsets[k] = base + copies[k].offFieldData;
+        copies[k].pNextFieldInfo = k + 1 < n ? &copies[k + 1] : NULL;
     }
-    return( k );
+    return( n );
 }
 
-static ULONG details_fields( PCLASSFIELDINFO *head, PULONG offsets, ULONG max )
+static ULONG details_fields( PCLASSFIELDINFO copies, PULONG offsets, ULONG max )
 {
-    return( class_fields( _WPFileSystem, head, offsets, max ) );
+    return( class_fields( _WPFileSystem, copies, offsets, max ) );
 }
 
 /* The details view's columns. */
 static void details_columns( HWND cnr )
 {
-    PCLASSFIELDINFO head, cf;
+    CLASSFIELDINFO  head[MAX_DETAILS];
+    PCLASSFIELDINFO cf;
     PFIELDINFO      fi, f;
     FIELDINFOINSERT fii;
-    ULONG           offsets[MAX_DETAILS], n = details_fields( &head, offsets, MAX_DETAILS ), k;
+    ULONG           offsets[MAX_DETAILS], n = details_fields( head, offsets, MAX_DETAILS ), k;
     if( !n ) return;
     if( !( fi = (PFIELDINFO)WinSendMsg( cnr, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( n ), 0 ) ) ) return;
     for( k = 0, cf = head, f = fi; k < n && cf && f; k++, cf = cf->pNextFieldInfo, f = f->pNextFieldInfo ) {
@@ -1122,7 +1147,8 @@ static ULONG     sort_tables_known;
  * when the table is full or cls has no details. */
 static const SortTable *sort_table_of( SOMClass *cls )
 {
-    PCLASSFIELDINFO  head, cf;
+    CLASSFIELDINFO   head[MAX_DETAILS];
+    PCLASSFIELDINFO  cf;
     ULONG            offsets[MAX_DETAILS], n, k, i;
     SortTable        found;
     const SortTable *t = NULL;
@@ -1137,7 +1163,7 @@ static const SortTable *sort_table_of( SOMClass *cls )
      * threads may ask first). */
     memset( &found, 0, sizeof( found ) );
     found.cls = cls;
-    n = class_fields( cls, &head, offsets, MAX_DETAILS );
+    n = class_fields( cls, head, offsets, MAX_DETAILS );
     for( k = 0, cf = head; k < n && cf && found.count < WRP_WPS_SORT_FIELDS_MAX; k++, cf = cf->pNextFieldInfo ) {
         SortField *f = &found.field[found.count];
         if( !( cf->flData & SORTABLE ) || ( cf->flData & CFA_BITMAPORICON ) ) continue;

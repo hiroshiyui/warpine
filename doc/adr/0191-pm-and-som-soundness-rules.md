@@ -134,3 +134,9 @@ Unverified (Warpine's own choices): the move semantics of a populate (the last o
 - **Lock order kept:** guest memory is read and codepages are looked up before the guard; the guard is dropped before `pm_fail` and the profile's locks; no call chain, send, desktop call or pointers lock runs under it.
 - **Enforced:** `pm_error.rs`'s `every_hwnd_check_is_acted_on_under_its_lock_or_says_why` scans the sources: a `pm_check_hwnd` call without a "check only:" reason fails.
 
+
+## Addendum (2026-12-16): details chains, round eight R6
+
+- **The gap:** `wpclsQueryDetailsInfo` returns a chain of static `CLASSFIELDINFO`s that each call relinks (the last of a class's columns points at a subclass's, or ends the chain), as the Programming Reference's sample links them. libwps relinked `WPObject`'s in a critical section, `WPFileSystem`'s outside it, and walked the chain after the call had returned, so two threads asking for two classes' columns could walk each other's links.
+- **Decision:** a details lock in libwps (`wrp_wps_details_lock`, a mutex semaphore made at first use, so it nests on a thread): `WPObject`'s and `WPFileSystem`'s methods link their columns under it, and libwps's walkers (`class_fields` in `wpfolder.c`, for the details view's columns and a sort class's fields) hold it across the query and copy the columns into a local array linked among itself before using them. A program's own class that links its columns after its parent returns does so outside the lock and can still race with a sibling class's query; the TODO keeps that (a per-thread chain would change what the documented method returns).
+- **Tests:** `wps_object_test`'s `details thread` group: two threads, each with its own queue, open and close details views ten times at once, each with WPFileSystem's 7 columns, over the checked libwps too.

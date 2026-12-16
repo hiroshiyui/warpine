@@ -177,6 +177,12 @@ BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 #define WRP_WPS_DETAILS_OFFSET ( sizeof( MINIRECORDCORE ) + sizeof( PVOID ) )
 #define WRP_WPS_DETAILS_MAX    128
 void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last );
+/* The details chains' lock (round eight R6): libwps's classes link their
+ * static CLASSFIELDINFO chains in wpclsQueryDetailsInfo under it, and its
+ * own walkers hold it across a query and the copy of its chain. A mutex
+ * semaphore, so it nests on one thread. */
+void      wrp_wps_details_lock( void );
+void      wrp_wps_details_unlock( void );
 
 /* The session's desktop folder's path; making a system folder (the
  * desktop too) the first time its ID is asked for (wpdesk.c). */

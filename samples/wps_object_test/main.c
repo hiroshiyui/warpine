@@ -1129,6 +1129,62 @@ static void threads_checks( void )
     check( "threads: the lists hold after them", wrp_wps_check_invariants( why, sizeof( why ) ) );
 }
 
+/* Details views on two threads at once (round eight R6): libwps copies a
+ * class's columns under its details lock, so each view gets WPFileSystem's
+ * seven columns while another thread opens and closes views too; over the
+ * checked libwps the lists are checked as they change. */
+static WPFolder *details_folder[2];
+static volatile LONG details_bad, details_opened;
+
+static void APIENTRY details_opener( ULONG which )
+{
+    int i;
+    for( i = 0; i < 10; i++ ) {
+        HWND    view = _wpViewObject( details_folder[which], NULLHANDLE, OPEN_DETAILS, 0 );
+        CNRINFO ci;
+        memset( &ci, 0, sizeof( ci ) );
+        if( view ) {
+            WinSendMsg( WinQueryWindow( WinWindowFromID( view, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
+                        MPFROMSHORT( sizeof( ci ) ) );
+        }
+        DosEnterCritSec();
+        if( view ) details_opened++;
+        if( view && ci.cFields != 7 ) details_bad++;
+        DosExitCritSec();
+        _wpClose( details_folder[which] );
+    }
+}
+
+/* details_opener on a thread of its own, with its own message queue. */
+static void APIENTRY details_on_a_thread( ULONG which )
+{
+    HAB hab2 = WinInitialize( 0 );
+    HMQ hmq2 = WinCreateMsgQueue( hab2, 0 );
+    details_opener( which );
+    WinDestroyMsgQueue( hmq2 );
+    WinTerminate( hab2 );
+}
+
+static void details_thread_checks( void )
+{
+    TID  t[2];
+    BOOL ok[2];
+    int  k, started = 0;
+    char full[CCHMAXPATH];
+    for( k = 0; k < 2; k++ ) {
+        const char *name = k ? "WPSDETL2" : "WPSDETL1";
+        DosCreateDir( name, NULL );
+        DosQueryPathInfo( name, FIL_QUERYFULLNAME, full, sizeof( full ) );
+        details_folder[k] = _wpclsQueryFolder( _WPObject, full, FALSE );
+    }
+    details_bad = details_opened = 0;
+    if( !details_folder[0] || !details_folder[1] ) { check( "details thread: two folders", FALSE ); return; }
+    for( k = 0; k < 2; k++ ) started += ( ok[k] = DosCreateThread( &t[k], details_on_a_thread, k, 0, 65536 ) == NO_ERROR );
+    for( k = 0; k < 2; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
+    check( "details thread: WPFileSystem's 7 columns in every view, two threads opening them at once",
+           started == 2 && details_opened == 20 && details_bad == 0 );
+}
+
 /* wpFree waits for the locks other threads hold (ADR-0191 addendum
  * 2026-12-13): refused while another thread holds one past the wait, done
  * once it is given back; the caller's own lock does not keep it. */
@@ -4097,7 +4153,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "details thread", details_thread_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },

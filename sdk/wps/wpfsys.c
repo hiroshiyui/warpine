@@ -1075,7 +1075,7 @@ static CLASSFIELDINFO file_fields[4];
 SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PCLASSFIELDINFO *ppClassFieldInfo,
                                                      PULONG pSize )
 {
-    ULONG n = M_WPFileSystem_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
+    ULONG n;
     static const struct { ULONG fl; PSZ title; ULONG off, len; } cols[4] = {
         { CFA_STRING, "Name", offsetof( WrpFileDetails, name ), sizeof( PSZ ) },
         { CFA_ULONG | CFA_RIGHT, "Size", offsetof( WrpFileDetails, size ), sizeof( ULONG ) },
@@ -1084,8 +1084,10 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
     };
     static int filled;
     int i;
-    /* Filled once, in the critical section (several threads may ask). */
-    DosEnterCritSec();
+    /* The parent's columns and these linked under the details lock, which
+     * nests (round eight R6); filled once. */
+    wrp_wps_details_lock();
+    n = M_WPFileSystem_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
     for( i = 0; !filled && i < 4; i++ ) {
         memset( &file_fields[i], 0, sizeof( file_fields[i] ) );
         file_fields[i].cb = sizeof( CLASSFIELDINFO );
@@ -1097,8 +1099,8 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         file_fields[i].pNextFieldInfo = i < 3 ? &file_fields[i + 1] : NULL;
     }
     filled = 1;
-    DosExitCritSec();
     wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[3] );
+    wrp_wps_details_unlock();
     if( pSize ) *pSize += sizeof( WrpFileDetails );
     return( n + 4 );
 }
