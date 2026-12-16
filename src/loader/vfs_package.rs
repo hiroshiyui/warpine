@@ -658,7 +658,11 @@ pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wa
     write.chain(read).chain(own)
         .filter_map(|(path, read_only)| {
             let path = if path.len() == 2 { format!("{path}\\") } else { path.to_string() };
-            dm.resolve_to_host_path(&path).map(|host| (host, read_only))
+            // A drive mapped read-only (ADR-0204) stays so whatever the
+            // manifest asks (code review 2026-12-17).
+            let drive_read_only = path.bytes().next().and_then(|b| b.to_ascii_uppercase().checked_sub(b'A'))
+                .and_then(|d| dm.drive_config(d)).is_some_and(|c| c.read_only);
+            dm.resolve_to_host_path(&path).map(|host| (host, read_only || drive_read_only))
         })
         .collect()
 }

@@ -22,6 +22,9 @@ pub const SETTINGS_FILE_ENV: &str = "WARPINE_SETTINGS_FILE";
 /// The desktop size's variables, which override the file.
 pub const DESKTOP_W_ENV: &str = "WARPINE_DESKTOP_W";
 pub const DESKTOP_H_ENV: &str = "WARPINE_DESKTOP_H";
+/// The drives a package's anchor passes its process inside (a settings
+/// file's text), read only there.
+const PASSED_DRIVES_ENV: &str = "WARPINE_PACKAGE_DRIVES";
 /// The largest settings file read, in bytes.
 const MAX_FILE: u64 = 64 * 1024;
 
@@ -56,6 +59,10 @@ static CURRENT: OnceLock<Settings> = OnceLock::new();
 /// from starting.
 pub fn current() -> &'static Settings {
     CURRENT.get_or_init(|| {
+        if crate::namespace::inside() {
+            let passed = std::env::var(PASSED_DRIVES_ENV).ok().and_then(|t| file::parse(&t).ok());
+            return passed.unwrap_or_default();
+        }
         let Some(path) = file_path() else { return Settings::default() };
         match read(&path) {
             Ok(s) => s.unwrap_or_default(),
@@ -81,15 +88,30 @@ pub fn desktop_size() -> Option<(u32, u32)> {
 
 /// What a process run again inside a package's namespaces (ADR-0169)
 /// cannot read itself, the file being outside them: the desktop size and
-/// sound off, as variables.
-pub fn pass_to(cmd: &mut std::process::Command) {
+/// sound off, as variables, and the drives its grants lie on (`held`: the
+/// host paths it holds; code review 2026-12-17: a grant on D: gave it
+/// nothing), as a settings file's text.
+pub fn pass_to(cmd: &mut std::process::Command, held: &[&Path]) {
     let s = current();
+    cmd.env_remove(PASSED_DRIVES_ENV);
+    let drives = drives_of(s, held);
+    if !drives.is_empty() {
+        cmd.env(PASSED_DRIVES_ENV, file::render(&Settings { drives, ..Settings::default() }));
+    }
     if let Some((w, h)) = s.desktop_size
         && std::env::var_os(DESKTOP_W_ENV).is_none() && std::env::var_os(DESKTOP_H_ENV).is_none()
     {
         cmd.env(DESKTOP_W_ENV, w.to_string()).env(DESKTOP_H_ENV, h.to_string());
     }
     if s.sound == Some(false) { cmd.env(crate::loader::inherit::NO_SOUND_ENV, "1"); }
+}
+
+/// The drives of `s` that hold one of the host paths `held`.
+fn drives_of(s: &Settings, held: &[&Path]) -> std::collections::BTreeMap<u8, DriveSetting> {
+    s.drives.iter().filter(|(_, d)| {
+        let Ok(dir) = Path::new(&d.path).canonicalize() else { return false };
+        held.iter().any(|h| h.starts_with(&dir))
+    }).map(|(&i, d)| (i, d.clone())).collect()
 }
 
 /// Whether host directory `a` is `b` or inside it, or `b` inside `a`.
@@ -357,5 +379,25 @@ mod tests {
             c.join("os2").display(), root.path().join("e").display(), root.path().join("gone").display())).unwrap();
         let usable = usable_drives(&s, &c);
         assert_eq!(usable.iter().map(|u| u.0).collect::<Vec<_>>(), vec![4], "only E: (D: is inside C:, F: is missing)");
+    }
+
+    /// Code review 2026-12-17: a package's process is told only of the
+    /// drives its grants lie on, read-only ones as such.
+    #[test]
+    fn a_package_is_told_of_its_grants_drives_alone() {
+        let root = tempfile::tempdir().unwrap();
+        for d in ["d/docs", "e"] { std::fs::create_dir_all(root.path().join(d)).unwrap(); }
+        let dir = |d: &str| root.path().canonicalize().unwrap().join(d);
+        let s = file::parse(&format!("[drive-D]\npath = \"{}\"\nread-only = true\n[drive-E]\npath = \"{}\"\n",
+                                     dir("d").display(), dir("e").display())).unwrap();
+        assert_eq!(s.drives.len(), 2);
+        let docs = dir("d/docs");
+        let got = drives_of(&s, &[&docs]);
+        assert_eq!(got.keys().copied().collect::<Vec<_>>(), [3]);
+        assert!(got[&3].read_only);
+        assert!(drives_of(&s, &[&dir("elsewhere")]).is_empty());
+        // As it is passed on and read back.
+        let passed = file::render(&Settings { drives: got.clone(), ..Settings::default() });
+        assert_eq!(file::parse(&passed).unwrap().drives, got);
     }
 }

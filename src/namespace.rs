@@ -158,7 +158,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     setup(&mut cmd)?;
     cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
     // The host settings' file is outside the namespaces (ADR-0204).
-    crate::settings::pass_to(&mut cmd);
+    crate::settings::pass_to(&mut cmd, &plan.binds.iter().map(|b| b.path.as_path()).collect::<Vec<_>>());
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
     let anchor = std::process::id();

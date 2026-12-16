@@ -43,7 +43,7 @@ Some of these settings decide what a guest can reach on the host. A drive maps a
    - A table or key outside the schema is refused with its line number.
    - A missing or malformed file leaves Warpine's defaults, with a warning. A bad file must never stop a program from starting.
    - The environment variables still override the file, so tests and scripts keep working. `WARPINE_SETTINGS_FILE` names another file (the integration tests name one that does not exist, so they never read the developer's).
-   - A package's process inside its namespaces cannot read the file: its anchor passes the desktop size and sound off as variables, and it mounts no settings drive, as it reaches only its grants.
+   - A package's process inside its namespaces cannot read the file: its anchor passes the desktop size and sound off as variables, and the drives that its grants lie on (`WARPINE_PACKAGE_DRIVES`, in the file's own form), which it mounts with only the granted folders in them. A write grant on a read-only drive is read-only. (Until 2026-12-17 it mounted no settings drive, so a grant on D: reached nothing.)
    - The reader is a parser of file-supplied data, so it gets the fuzz target `host_settings` (ADR-0112).
 3. **Only the host writes `settings.toml`, through `warpine --settings`:**
    - `warpine --settings` shows the file's settings and the drives they give;

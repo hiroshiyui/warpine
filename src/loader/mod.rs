@@ -778,9 +778,10 @@ impl Loader {
                 }
             }
         }
-        // Drives D: to Z: of the host settings (ADR-0204); none inside a
-        // package's namespaces, which hold only its grants.
-        if !crate::namespace::inside() { drive_mgr.mount_settings_drives(crate::settings::current()); }
+        // Drives D: to Z: of the host settings (ADR-0204); inside a
+        // package's namespaces those its grants lie on, which its anchor
+        // passed (`settings::pass_to`).
+        drive_mgr.mount_settings_drives(crate::settings::current());
         // The host locale (or WARPINE_COUNTRY / WARPINE_CODEPAGE) chooses the
         // country and the starting process codepage, which the VIO screen and
         // the PM CJK face preference follow (as DosSetProcessCp does later).

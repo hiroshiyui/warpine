@@ -1497,12 +1497,20 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     for d in [drive_c.join("DOCS"), drive_c.join("OTHER"), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     std::fs::write(drive_c.join("DOCS/A.TXT"), "a").unwrap();
+    // Drive D of the host's settings (ADR-0204), a folder of it granted.
+    let drive_d = dir.path().join("drive_d");
+    for d in ["SHARED", "PRIVATE"] {
+        std::fs::create_dir_all(drive_d.join(d)).unwrap();
+        std::fs::write(drive_d.join(d).join("D.TXT"), "d").unwrap();
+    }
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\nread-only = true\n", drive_d.display())).unwrap();
     std::fs::write(drive_c.join("OTHER/B.TXT"), "b").unwrap();
     let pkg = dir.path().join("pkg");
     std::fs::create_dir_all(&pkg).unwrap();
     std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
     std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ns\"\nname = \"NS\"\nversion = \"1\"\n\
-        program = \"PROC.EXE\"\n[permissions]\nread = [\"C:\\\\DOCS\"]\n").unwrap();
+        program = \"PROC.EXE\"\n[permissions]\nread = [\"C:\\\\DOCS\", \"D:\\\\SHARED\"]\n").unwrap();
     let wap = drive_c.join("NS.WAP");
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
@@ -1511,6 +1519,7 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
         .envs(PINNED_ENV.iter().copied())
+        .env("WARPINE_SETTINGS_FILE", &settings)
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .output().expect("run warpine");
@@ -1536,6 +1545,10 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert!(!err.contains("package record cannot be written"), "{err}");
     assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
     assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
+    // Code review 2026-12-17: a grant on a drive of the settings, which the
+    // process inside cannot read, was no drive at all there.
+    assert_eq!(info("on", "D:\\SHARED\\D.TXT").0, "proc_test: pathinfo D:\\SHARED\\D.TXT 0", "its grant on D:");
+    assert_ne!(info("on", "D:\\PRIVATE\\D.TXT").0, "proc_test: pathinfo D:\\PRIVATE\\D.TXT 0", "beside it");
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
     // The program inside ends with its anchor (code review 2026-12-16:
     // WinTerminateApp or a SAF_STARTCHILDAPP starter's end kills the
