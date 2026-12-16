@@ -616,6 +616,11 @@ fn rasterize(face_id: usize, gid: GlyphId, scale: f32, phase: u8, snap_stems: bo
     Some(match f.outlined(gid, scale, point(offset, 0.0)) {
         Some(outline) => {
             let b = outline.px_bounds();
+            // A host font's numbers may ask for any size (code review
+            // 2026-12-17): past the bound the glyph only moves the pen.
+            if !(b.width() <= MAX_GLYPH_BITMAP && b.height() <= MAX_GLYPH_BITMAP) {
+                return Some(Raster { left: 0, top: 0, width: 0, height: 0, coverage: Vec::new(), advance });
+            }
             let (width, height) = (b.width() as usize, b.height() as usize);
             let mut coverage = vec![0u8; width * height];
             outline.draw(|x, y, c| {
@@ -838,10 +843,11 @@ pub fn fit_text(text: &str, max_width: i32, spec: FontSpec) -> &str {
 pub fn metrics(spec: FontSpec) -> FontMetricsPx {
     static CACHE: OnceLock<Mutex<HashMap<FontSpec, FontMetricsPx>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = cache.get(&spec) {
+    if let Some(m) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&spec) {
         return *m;
     }
+    // Measured without the lock: a host font's file is read here, and other
+    // threads measure meanwhile (code review 2026-12-17).
     let px = spec.px as i32;
     let m = match face(spec.latin_face()) {
         Some(f) => {
@@ -877,7 +883,7 @@ pub fn metrics(spec: FontSpec) -> FontMetricsPx {
             x_height: px / 2,
         },
     };
-    cache.insert(spec, m);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(spec, m);
     m
 }
 

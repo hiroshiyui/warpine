@@ -31,6 +31,10 @@ libc = "=0.2.191"
 object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "archive", "std"] }
 # The package inflater, at the version Warpine locks (src/wap/zip.rs).
 miniz_oxide = "=0.9.1"
+# The outline font reader and its rasteriser, at the versions Warpine locks
+# (src/gui/face.rs).
+skrifa = "=0.50.0"
+ab_glyph_rasterizer = "=0.1.10"
 
 [[bin]]
 name = "desktop_proto"
@@ -212,6 +216,12 @@ doc = false
 [[bin]]
 name = "host_settings"
 path = "fuzz_targets/host_settings.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "font_face"
+path = "fuzz_targets/font_face.rs"
 test = false
 doc = false
 

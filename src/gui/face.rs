@@ -24,6 +24,9 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::MetadataProvider;
 
+/// How many times a face's height may be its em, or its em its height.
+const MAX_HEIGHT_RATIO: f32 = 16.0;
+
 /// A glyph of a face; 0 is "no glyph".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct GlyphId(pub u16);
@@ -87,7 +90,10 @@ impl Face {
         let m = font.metrics(Size::unscaled(), LocationRef::default());
         let face = Face { charmap: font.charmap(), upem: f32::from(m.units_per_em), ascent: m.ascent, descent: m.descent, font };
         let height = face.height_unscaled();
-        (face.upem > 0.0 && height.is_finite() && height > 0.0).then_some(face)
+        // A height far from the em's is no face's: its scale would blow
+        // glyphs and advances up without bound (code review 2026-12-17).
+        (face.upem > 0.0 && height.is_finite()
+            && height * MAX_HEIGHT_RATIO >= face.upem && height <= face.upem * MAX_HEIGHT_RATIO).then_some(face)
     }
 
     /// The `skrifa` view of the face.
@@ -163,10 +169,14 @@ impl CurvePen {
     }
 
     /// The outline, its bounds truncated to whole font units as a face's
-    /// glyph box is; `None` for a glyph without contours.
+    /// glyph box is; `None` for a glyph without contours, or with a point
+    /// past what a glyph box can say (a broken font's scaled component):
+    /// the rasteriser, sized by the box, would be drawn outside of (found
+    /// by fuzzing, 2026-12-17).
     fn finish(self) -> Option<Outline> {
         let (x0, y0, x1, y1) = self.bbox?;
-        if self.curves.is_empty() { return None; }
+        let boxed = |v: f32| (f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&v);
+        if self.curves.is_empty() || ![x0, y0, x1, y1].into_iter().all(boxed) { return None; }
         let t = |v: f32| v as i16 as f32;
         Some(Outline { bounds: Rect { min: point(t(x0), t(y1)), max: point(t(x1), t(y0)) }, curves: self.curves })
     }
@@ -278,6 +288,13 @@ mod tests {
         // The control point (20, 30) counts: min = (left, top), max = (right, bottom).
         assert_eq!(o.bounds, Rect { min: point(0.0, 30.0), max: point(20.0, 0.0) });
         assert!(CurvePen::default().finish().is_none(), "no contours, no outline");
+        for far in [40_000.0, -40_000.0, f32::INFINITY] {
+            let mut pen = CurvePen::default();
+            pen.move_to(0.0, 0.0);
+            pen.line_to(far, 10.0);
+            pen.close();
+            assert!(pen.finish().is_none(), "{far}: no glyph box holds it");
+        }
     }
 
     #[test]
@@ -295,5 +312,28 @@ mod tests {
         let mut full = 0;
         g.draw(|_, _, c| if c > 0.99 { full += 1 });
         assert_eq!(full, 25);
+    }
+
+    /// Code review 2026-12-17: a face whose height is far from its em is
+    /// refused (its scale would blow every glyph up). IBM Plex Sans, its
+    /// hhea ascender, descender and line gap written over.
+    #[test]
+    fn a_face_of_an_absurd_height_is_refused() {
+        let good = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ibm-plex/IBMPlexSans-Regular.ttf")).to_vec();
+        let be32 = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let tables = u16::from_be_bytes([good[4], good[5]]) as usize;
+        let table = |tag: &[u8]| (0..tables).map(|i| 12 + 16 * i).find(|&r| &good[r..r + 4] == tag).map(|r| be32(&good, r + 8)).unwrap();
+        let with = |asc: i16, desc: i16| {
+            let mut b = good.clone();
+            let h = table(b"hhea");
+            b[h + 4..h + 6].copy_from_slice(&asc.to_be_bytes());
+            b[h + 6..h + 8].copy_from_slice(&desc.to_be_bytes());
+            let o = table(b"OS/2");
+            for (at, v) in [(68, asc), (70, desc), (74, asc), (76, -desc)] { b[o + at..o + at + 2].copy_from_slice(&v.to_be_bytes()); }
+            Face::from_index(Vec::leak(b), 0)
+        };
+        assert!(with(1000, -250).is_some());
+        assert!(with(1, 0).is_none(), "no height to speak of");
+        assert!(with(i16::MAX, i16::MIN + 1).is_none(), "65 times its em");
     }
 }

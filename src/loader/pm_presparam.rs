@@ -171,6 +171,16 @@ pub fn parse_font_name_size(value: &[u8]) -> Option<FontSpec> {
     Some(FontSpec::from_facename(face, false, false, px))
 }
 
+/// Have the font that attribute `id`'s `value` names measured now, before
+/// the window manager's lock is taken: the first use of a host font reads
+/// its file (the first of any, every font's names), and whatever lays a
+/// window out asks for it under that lock (code review 2026-12-17).
+pub fn warm_font(id: u32, value: &[u8]) {
+    if id == PP_FONTNAMESIZE && let Some(spec) = parse_font_name_size(value) {
+        crate::gui::font::metrics(spec);
+    }
+}
+
 /// The emphases a `PP_FONTNAMESIZE` value names after its face
 /// (`pm_records::font_emphasis`).
 pub use super::pm_records::font_emphasis;
@@ -445,6 +455,7 @@ impl Loader {
         } else {
             self.guest_read_bytes(pb, cb as usize).filter(|_| pb != 0)
         };
+        if let Some(v) = &value { warm_font(id, v); }
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let Some(value) = value else {
             drop(wm);
@@ -543,6 +554,7 @@ impl Loader {
 
     /// Give `hwnd` the attributes `params` (a dialog item's).
     pub(super) fn apply_presparams(&self, hwnd: u32, params: &[(u32, Vec<u8>)]) {
+        for (id, v) in params { warm_font(*id, v); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(w) = wm.get_window_mut(hwnd) {
             for (id, v) in params {

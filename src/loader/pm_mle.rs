@@ -554,6 +554,7 @@ impl super::Loader {
             let Some(b) = self.guest_read_bytes(pfat, FATTRS_SIZE) else { return 0 };
             Some(super::pm_fontdlg::choice_from_fattrs(&b).pres_param())
         };
+        if let Some(v) = &value { super::pm_presparam::warm_font(PP_FONTNAMESIZE, v); }
         let (Some(saved), before) = self.mle_before_change(hwnd) else { return 0 };
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
