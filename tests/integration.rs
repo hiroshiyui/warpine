@@ -8968,7 +8968,7 @@ fn gui_pm_playback_test_message_interest_and_journal_playback() {
 /// dialog with WM_DESTROY before it returns.
 #[test]
 fn gui_pm_destroy_test_sends_wm_destroy() {
-    assert_sample_checks_pass("samples/pm_destroy_test/pm_destroy_test.exe", "pm_destroy_test", 26);
+    assert_sample_checks_pass("samples/pm_destroy_test/pm_destroy_test.exe", "pm_destroy_test", 28);
 }
 
 /// pm_dlg_signal_test (ADR-0093): DosSetSignalExceptionFocus refuses a PM

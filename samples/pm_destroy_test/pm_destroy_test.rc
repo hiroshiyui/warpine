@@ -12,3 +12,14 @@ BEGIN
         DEFPUSHBUTTON "OK", ID_DLG_OK, 40, 10, 40, 14
     END
 END
+
+/* Two entry fields: the procedure moves the focus to the second. */
+DLGTEMPLATE ID_FOCUSDLG LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Focus test dialog", ID_FOCUSDLG, 40, 40, 120, 50, 0,
+           FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        ENTRYFIELD "", ID_FIELD1, 10, 30, 100, 8, ES_MARGIN | WS_TABSTOP
+        ENTRYFIELD "", ID_FIELD2, 10, 10, 100, 8, ES_MARGIN | WS_TABSTOP
+    END
+END

@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A dialog's first focus notification** (code review of round eight's first group): after `WM_INITDLG`, the control a dialog gave the focus is told it has it only if it still has it, whatever the procedure answered, so a procedure that moves the focus and answers FALSE gives the first control no `EN_SETFOCUS` after the new one's, and one that answers TRUE without moving it still has its control told (`pm_destroy_test`, 28 checks).
+
 - **EA sidecars on several threads** (code review of round eight's first group): since EA writes run after the drive manager's lock, two threads changing one file's `.os2ea` sidecar could each write back what they had read, losing the other's EA, and a reader could see it half written. A sidecar's read, change and write now hold the backend's sidecar lock, and it is written beside itself and renamed over. A value too large for an xattr is stored in the sidecar before the xattr goes, so a failed write keeps the old value, and a file renamed over another no longer takes the replaced file's sidecar.
 
 - **Child applications of a killed starter** (round eight R7): a program started with `SAF_STARTCHILDAPP` ran on when its starter was killed (`SIGKILL`) or ended by a fault, as only the normal end ended it. Such a program is now forked by one thread that lives as long as its starter and asks the kernel to kill it when its parent goes (`PR_SET_PDEATHSIG`, ending at once if the starter had already gone), so its own child applications follow it too (`gui_a_killed_starter_takes_its_child_applications_with_it`).

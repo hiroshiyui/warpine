@@ -2624,13 +2624,14 @@ impl super::Loader {
 
     /// A dialog's procedure answered WM_INITDLG ([`Self::start_dialog`]):
     /// its first paint and the focus notification of the control given
-    /// the focus, unless the procedure said (TRUE) it moved the focus
-    /// itself; then a modal dialog's loop, or the handle. A dialog the
+    /// the focus, if it still has it (the procedure's answer, TRUE when it
+    /// moved the focus itself, is not needed for that); then a modal
+    /// dialog's loop, or the handle. A dialog the
     /// procedure destroyed is no loop: `DID_ERROR` for `WinDlgBox`, the
     /// handle (now invalid) for the others, as they returned it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dialog_started(&self, hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool,
-                                 owner: u32, answer: u32) -> super::pm_hook::ChainEnd {
+                                 owner: u32, _answer: u32) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.is_window(hwnd_dlg) {
@@ -2639,7 +2640,10 @@ impl super::Loader {
             return ChainEnd::Return(if modal { DID_ERROR } else { hwnd_dlg });
         }
         wm.invalidate_window_only(hwnd_dlg);
-        if answer == 0 { wm.notify_focus(focus, true); }
+        // The control told it has the focus only if it still has it: a
+        // procedure that moved the focus (and returned either answer) had
+        // the new window told by that move (code review of round eight).
+        if focus != 0 && wm.focus_hwnd == focus { wm.notify_focus(focus, true); }
         if !modal { return ChainEnd::Return(hwnd_dlg); }
         // Modal (its owner disabled by start_dialog): WinDlgBox destroys
         // the dialog before it returns.

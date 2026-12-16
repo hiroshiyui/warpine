@@ -173,6 +173,27 @@ MRESULT EXPENTRY ModelessProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefDlgProc( hwnd, msg, mp1, mp2 );
 }
 
+/* A dialog whose procedure moves the focus to its second field during
+ * WM_INITDLG and answers FALSE: the fields' EN_SETFOCUS notifications, in
+ * order (code review of round eight: the first field was told it had the
+ * focus after the second). */
+static USHORT focus_order[8];
+static int    focus_notes;
+
+MRESULT EXPENTRY FocusProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_INITDLG ) {
+        WinSetFocus( HWND_DESKTOP, WinWindowFromID( hwnd, ID_FIELD2 ) );
+        return (MRESULT)FALSE;
+    }
+    if( msg == WM_CONTROL && SHORT2FROMMP( mp1 ) == EN_SETFOCUS ) {
+        if( focus_notes < 8 ) focus_order[focus_notes] = SHORT1FROMMP( mp1 );
+        focus_notes++;
+        return 0;
+    }
+    return WinDefDlgProc( hwnd, msg, mp1, mp2 );
+}
+
 MRESULT EXPENTRY ModalProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
@@ -220,6 +241,19 @@ static void destroy_tree( void )
         check( "a dialog destroyed at once saw WM_INITDLG",
                gone && modeless_inits == 2 && modeless_init_hwnd == brief, TRUE );
         check( "WM_INITDLG's mp2 is the creation parameters", (LONG)modeless_init_mp2, (LONG)&tag );
+        n_destroyed = 0;
+    }
+    {
+        /* The focus moved during WM_INITDLG stays moved, and the first
+         * field is not told it has it after the second was. */
+        HWND  dlg = WinLoadDlg( HWND_DESKTOP, tclient, FocusProc, NULLHANDLE, ID_FOCUSDLG, NULL );
+        QMSG  q;
+        while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+        check( "a focus moved in WM_INITDLG stays moved",
+               WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( dlg, ID_FIELD2 ), TRUE );
+        check( "the last EN_SETFOCUS is the second field's",
+               focus_notes > 0 ? (LONG)focus_order[( focus_notes > 8 ? 8 : focus_notes ) - 1] : 0, ID_FIELD2 );
+        WinDestroyWindow( dlg );
         n_destroyed = 0;
     }
     hps = WinGetPS( child1 );
