@@ -14,7 +14,8 @@
 # builds. The network is on: cargo fetches the crates Cargo.lock pins, and
 # setup_watcom.sh the pinned snapshot. CI_CARGO_HOME (GitHub's CI) puts
 # cargo's own directory, where those crates are kept, in the repository,
-# so that the workflow can keep it between runs.
+# so that the workflow can keep it between runs. CI_MEMORY_MAX and
+# CI_TASKS_MAX cap the container's memory (no swap) and tasks.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -33,6 +34,8 @@ for mode in "$@"; do
         -e CI_JOBS="${CI_JOBS:-2}" -e CARGO_TARGET_DIR="$ROOT/target/ci" \
         ${GITHUB_ACTIONS:+-e GITHUB_ACTIONS="$GITHUB_ACTIONS"} \
         ${CI_CARGO_HOME:+-e CARGO_HOME="$CI_CARGO_HOME"} \
+        ${CI_MEMORY_MAX:+--memory="$CI_MEMORY_MAX" --memory-swap="$CI_MEMORY_MAX"} \
+        ${CI_TASKS_MAX:+--pids-limit="$CI_TASKS_MAX"} \
         ${FUZZ_SECONDS:+-e FUZZ_SECONDS="$FUZZ_SECONDS"} \
         ${FUZZ_SHARD:+-e FUZZ_SHARD="$FUZZ_SHARD"} \
         ${FUZZ_BUDGET_MINUTES:+-e FUZZ_BUDGET_MINUTES="$FUZZ_BUDGET_MINUTES"} \

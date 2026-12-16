@@ -24,7 +24,7 @@ Wait for the final CI run, then do the suggested moves one by one, commit each m
    - remove finished items from `doc/TODOs.md`;
    - update the test counts;
    - when the move changes what users see (icons, pointers, controls, a new visible feature), recapture the affected README screenshots with `/snap-screenshots`, look at each, and embed them.
-4. **Verify** (clippy is left to the pre-commit hook, on every commit, and the full suite to the pre-push hook, once per push, in a capped scope: never run them beforehand as well; docs only run none, the hooks ending at once).
+4. **Verify** (clippy is left to the pre-commit hook, on every commit, and the full suite to the pre-push hook, once per push, in CI's pinned image, capped: never run them beforehand as well; docs only run none, the hooks ending at once).
    - `make -C samples`;
    - `OUT_TAG=ci-gcc samples/build_sdk.sh gcc` and `OUT_TAG=ci-clang samples/build_sdk.sh clang`;
    - `gen_api check` / `check-headers` (`gen_arch render` for a new module, `gen_compat render` when APIs change);

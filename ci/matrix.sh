@@ -4,6 +4,7 @@
 # vendor/setup_ci_image.sh builds (ci/run.sh starts it there):
 #
 #   ci/matrix.sh watcom   # Open Watcom's samples: every unit and integration test
+#   ci/matrix.sh push     # what githooks/pre-push runs: the whole suite, with the samples already built
 #   ci/matrix.sh lint     # clippy, the generators, cargo deny with advisories (no KVM)
 #   ci/matrix.sh fuzz-1   # a third of the fuzz targets for a minute each (fuzz-2, fuzz-3 the rest)
 #   ci/matrix.sh gcc      # every C sample from the pinned GCC, the integration tests on them
@@ -18,7 +19,7 @@
 # is left when the tests end.
 set -euo pipefail
 
-MODE=${1:?usage: ci/matrix.sh watcom|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
+MODE=${1:?usage: ci/matrix.sh watcom|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
 JOBS=${CI_JOBS:-2}
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -95,6 +96,13 @@ case "$MODE" in
         # LLVM's libc++ (pinned release), so libcxx_from_clang does not skip.
         step "libc++ (pinned release)"
         ./vendor/setup_libcxx.sh
+        step "unit and integration tests"
+        cargo test -- --test-threads="$JOBS"
+        ;;
+    push)
+        # The whole suite on the working tree, before a push: CI's
+        # compilers, so that what a newer host compiler lets pass fails
+        # here and not on CI. Open Watcom's samples are the working tree's.
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS"
         ;;

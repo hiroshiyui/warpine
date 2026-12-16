@@ -89,3 +89,17 @@ A run took as long as its slowest entry, `watcom`, about 30 minutes; `gcc` and `
 **Warpine's choices (unverified):** the shares by position in the list, not by measured time.
 
 **Consequences.** A run should take about as long as `watcom`'s tests, some 12 minutes. Each entry builds Warpine itself, so a run uses more runner time in all (the crate cache spares the downloads). The weekly `fuzz` entry and `probe` are unchanged; `ci/run.sh` with no arguments runs every entry of `ci.yml` in turn. The jobs are named after their entries (`watcom`, `lint` …), not "samples from …".
+
+## Addendum (2026-12-17): the suite before a push runs in the pinned image too
+
+**Context.** The pre-push hook ran `cargo test` on the workstation, whose GCC 16 and clang 21 build the SDK and the samples the tests compile. CI's GCC 14 and clang 19 then refused what they had passed: libc++ needed `INT32_C` and limits that clang 21 supplies itself and clang 19 does not, and a push that was green here was red there.
+
+**Decision.**
+- `githooks/pre-push` runs `ci/run.sh push`: the whole suite on the working tree, in the same image as CI, under the hook's caps (`CI_MEMORY_MAX`, `CI_TASKS_MAX`; ADR-0031). Open Watcom's samples are the working tree's, built already.
+- `WARPINE_TEST_ON_HOST=1`, or a host without Podman, runs it with the host's compilers in the systemd scope as before.
+- It refuses untracked files as well as uncommitted ones: a file never added would pass here and be missing on CI.
+- `sdk_macros_expand_with_gcc_and_clang` compiles every function-like macro of the SDK's C headers it can, with both compilers at both widths.
+
+**Warpine's choices (unverified):** that a push is tested by CI's compilers and not the host's.
+
+**Consequences.** A push takes about as long as before (some 8 minutes), plus Warpine's own build in `target/ci` the first time. The host's newer compilers are no longer tested at each push; `cargo test` by hand does, and `WARPINE_SAMPLES=gcc` with the host's.

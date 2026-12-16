@@ -43,14 +43,27 @@ if [[ $tested_tip != "$(git rev-parse HEAD)" ]]; then
     echo "error: the pushed commit is not HEAD; check it out to test it before pushing." >&2
     exit 1
 fi
-if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
-    echo "error: uncommitted changes would be tested with the push; stash them first." >&2
+# Untracked files too: a source file never added would pass here and be
+# missing on CI (code review 2026-12-17).
+if [[ -n $(git status --porcelain) ]]; then
+    git status --short >&2
+    echo "error: uncommitted or untracked files would be tested with the push; commit, stash or ignore them first." >&2
     exit 1
 fi
 
-echo "$capped_note"
-echo "Running cargo test before push..."
-capped cargo test
+# In CI's pinned image (ADR-0106 addendum 2026-12-17), so that the SDK and
+# the samples are built by CI's compilers: the host's, newer, had passed what
+# CI then refused. The container has the scope's caps of its own.
+# WARPINE_TEST_ON_HOST=1, or no podman, runs the suite with the host's.
+if [[ ${WARPINE_TEST_ON_HOST:-} != 1 ]] && command -v podman >/dev/null 2>&1; then
+    echo "Running cargo test in CI's pinned image before push (memory $MEMORY_MAX, tasks $TASKS_MAX)..."
+    CI_JOBS="${CI_JOBS:-$(nproc)}" CI_MEMORY_MAX="$MEMORY_MAX" CI_TASKS_MAX="$TASKS_MAX" ci/run.sh push
+else
+    echo "warning: testing with the host's compilers, which may differ from CI's." >&2
+    echo "$capped_note"
+    echo "Running cargo test before push..."
+    capped cargo test
+fi
 
 left=$(pgrep -c -x warpine || true)
 if [[ $left != 0 ]]; then
