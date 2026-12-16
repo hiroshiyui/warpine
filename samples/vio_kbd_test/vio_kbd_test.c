@@ -10,7 +10,8 @@
  * and VioGetState (the overscan colour is the window's border), VioPrtSc /
  * VioPrtScToggle refused (the session manager's), VioGetBuf / VioShowBuf (the logical video buffer), the
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
- * waiting threads), VioGetFont / VioSetFont (8 x 16 only).
+ * waiting threads), VioGetFont (ROM fonts of 8 x 8, 8 x 14 and 8 x 16 cells) /
+ * VioSetFont (8 x 16 only).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
  * character), KbdGetCp / KbdSetCp, KbdGetHWID / KbdSetHWID,
  * KbdSetCustXt, KbdSetFgnd, KbdOpen / KbdClose,
@@ -446,7 +447,16 @@ static void font_checks(void)
     check("VioGetFont ROM 8x16", rc == 0 && fi.cbData == 4096 && lit != 0);
     rc = font_call(0, VGFI_GETCURFONT, 0, 0, 0, 0, &fi);
     check("VioGetFont current size", rc == 0 && fi.cxCell == 8 && fi.cyCell == 16 && fi.cbData == 4096);
-    check("VioGetFont ROM 8x8 refused", font_call(0, VGFI_GETROMFONT, 8, 8, rom_font, 4096, &fi) == 467);
+    /* The ROM fonts of other cells (round eight C8): 8 x 8 and 8 x 14. */
+    rc = font_call(0, VGFI_GETROMFONT, 8, 8, got_font, sizeof(got_font), &fi);
+    for (lit = 0, i = 0; i < 8; i++) lit |= got_font['A' * 8 + i];
+    check("VioGetFont ROM 8x8", rc == 0 && fi.cyCell == 8 && fi.cbData == 2048 && lit != 0);
+    rc = font_call(0, VGFI_GETROMFONT, 8, 14, got_font, sizeof(got_font), &fi);
+    for (lit = 0, i = 0; i < 14; i++) lit |= got_font[0xDB * 14 + i] == 0xFF;
+    check("VioGetFont ROM 8x14", rc == 0 && fi.cyCell == 14 && fi.cbData == 3584 && lit != 0);
+    check("VioGetFont ROM 8x14 short buffer refused", font_call(0, VGFI_GETROMFONT, 8, 14, got_font, 3000, &fi) == 438);
+    check("VioGetFont ROM 8x10 refused", font_call(0, VGFI_GETROMFONT, 8, 10, rom_font, 4096, &fi) == 467);
+    check("VioSetFont 8x8 refused", font_call(1, VGFI_GETCURFONT, 8, 8, got_font, 2048, &fi) == 467);
     check("VioSetFont 16x16 refused", font_call(1, VGFI_GETCURFONT, 16, 16, rom_font, 4096, &fi) == 467);
     check("VioSetFont short buffer refused", font_call(1, VGFI_GETCURFONT, 8, 16, rom_font, 100, &fi) == 438);
     /* A font whose 'A' is a full block. */

@@ -243,8 +243,9 @@ fn license_notices() -> String {
             "Software Foundation, either version 3 of the License, or (at your option)\n",
             "any later version. It comes with NO WARRANTY. The licence text is in the\n",
             "LICENSE file of its source, or at <https://www.gnu.org/licenses/>.\n\n",
-            "Built into this program: the IBM Plex fonts and GNU Unifont, under the\n",
-            "notices below, and Warpine's assets pack.\n",
+            "Built into this program: the IBM Plex fonts, GNU Unifont, glyphs of\n",
+            "Terminus Font and of unscii, under the notices below, and Warpine's\n",
+            "assets pack.\n",
         ),
         concat!(
             "Warpine's assets pack (icons, pointers, sounds)\n\n",
@@ -256,6 +257,13 @@ fn license_notices() -> String {
         concat!("IBM Plex\n\n", include_str!("../vendor/ibm-plex/LICENSE.txt")),
         include_str!("../vendor/unifont/LICENSE.txt"),
         concat!("GNU Unifont: SIL Open Font License 1.1\n\n", include_str!("../vendor/unifont/OFL-1.1.txt")),
+        concat!("The 8 x 14 ROM font: the glyphs of Terminus Font 4.49.1\n\n", include_str!("../vendor/terminus/OFL.TXT")),
+        concat!(
+            "The 8 x 8 ROM font: the glyphs of unscii-8 by viznut\n\n",
+            "unscii's README: \"You can consider it Public Domain (or CC-0) except for\n",
+            "the files derived from or containing parts of Roman Czyborra's Unifont\n",
+            "project\"; unscii-8 is none of those.\n",
+        ),
     ]
     .join(SEPARATOR)
 }
@@ -1473,8 +1481,10 @@ mod tests {
         assert!(text.contains("GNU font embedding exception"));
         assert!(text.contains("Attribution-ShareAlike 4.0 International"), "the assets pack's notice");
         // The OFL in full, once for each font, to its last clause.
-        assert_eq!(text.matches("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007").count(), 2);
-        assert_eq!(text.matches("OTHER DEALINGS IN THE FONT SOFTWARE.").count(), 2);
+        assert_eq!(text.matches("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007").count(), 3);
+        assert_eq!(text.matches("OTHER DEALINGS IN THE FONT SOFTWARE.").count(), 3);
+        assert!(text.contains("Copyright (C) 2020 Dimitar Toshkov Zhekov"), "Terminus Font's notice");
+        assert!(text.contains("unscii-8 by viznut"));
     }
 
     /// WARPINE_HEADLESS forces headless mode even on a terminal; a piped

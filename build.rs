@@ -24,6 +24,7 @@
 //    the one source: the tables cannot list a call that is not dispatched.
 
 fn main() {
+    generate_rom_fonts();
     generate_unifont_sbcs();
     generate_unifont_wide();
     generate_pm_dispatch_names();
@@ -38,6 +39,57 @@ const PMGPI_SOURCES: &[&str] = &[
     "src/loader/pm_psstate.rs",
     "src/loader/pm_palette.rs",
 ];
+
+/// The ROM fonts of the cell sizes the screen's Unifont lacks (ADR-0012
+/// addendum 2026-12-16): unscii-8's 8 × 8 entries (`HHHH:` and 16 hex
+/// digits) and Terminus's 8 × 14 face (a BDF file whose glyphs all fill
+/// the 8 × 14 box), as $OUT_DIR/font_rom.rs: `ROM_8X8` and `ROM_8X14`,
+/// sorted `(codepoint, rows)` tables.
+fn generate_rom_fonts() {
+    let unscii = "vendor/unscii/unscii-8.hex";
+    let terminus = "vendor/terminus/ter-u14n.bdf";
+    println!("cargo:rerun-if-changed={unscii}");
+    println!("cargo:rerun-if-changed={terminus}");
+    let hex = std::fs::read_to_string(unscii).unwrap_or_else(|e| panic!("read {unscii}: {e}"));
+    let mut eight: Vec<(u32, Vec<u8>)> = hex.lines().filter_map(|line| {
+        let (cp, rows) = line.split_once(':')?;
+        if rows.len() != 16 { return None; }
+        Some((u32::from_str_radix(cp, 16).ok()?, hex_bytes(rows)?))
+    }).collect();
+    let bdf = std::fs::read_to_string(terminus).unwrap_or_else(|e| panic!("read {terminus}: {e}"));
+    let mut fourteen: Vec<(u32, Vec<u8>)> = Vec::new();
+    let (mut code, mut boxed, mut rows): (Option<u32>, bool, Option<Vec<u8>>) = (None, false, None);
+    for line in bdf.lines() {
+        if let Some(n) = line.strip_prefix("ENCODING ") { code = n.trim().parse().ok(); }
+        else if line.starts_with("BBX ") { boxed = line == "BBX 8 14 0 -2"; }
+        else if line == "BITMAP" { rows = Some(Vec::new()); }
+        else if line == "ENDCHAR" {
+            if let (Some(c), true, Some(r)) = (code, boxed, rows.take()) && r.len() == 14 { fourteen.push((c, r)); }
+            code = None;
+        } else if let Some(r) = rows.as_mut() {
+            r.push(hex_bytes(line.trim()).and_then(|b| b.first().copied()).expect("a BDF row"));
+        }
+    }
+    let mut out = String::new();
+    for (name, table, height) in [("ROM_8X8", &mut eight, 8), ("ROM_8X14", &mut fourteen, 14)] {
+        table.sort_by_key(|e| e.0);
+        table.dedup_by_key(|e| e.0);
+        assert!(table.len() > 256, "{name}: too few glyphs");
+        out.push_str(&format!("pub static {name}: &[(u32, [u8; {height}])] = &[\n"));
+        for (cp, rows) in table.iter() {
+            out.push_str(&format!("    ({cp:#x}, {rows:?}),\n"));
+        }
+        out.push_str("];\n");
+    }
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
+    std::fs::write(format!("{out_dir}/font_rom.rs"), out).expect("write font_rom.rs");
+}
+
+/// The bytes of an even-length hex string.
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) { return None; }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
 
 /// Emit $OUT_DIR/pm_dispatch_names.rs: `PMWIN_NAMES` and `PMGPI_NAMES`.
 fn generate_pm_dispatch_names() {

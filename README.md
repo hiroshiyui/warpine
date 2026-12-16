@@ -136,7 +136,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3757 unit tests and 449 integration tests (these need /dev/kvm)
+cargo test                                  # 3758 unit tests and 449 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)
@@ -156,7 +156,7 @@ The hook runs the tests inside `systemd-run --user --scope` with hard caps (24 G
 ## License
 
 GNU General Public License, version 3 or (at your option) any later version ([LICENSE](LICENSE)); the guest crates in `crates/` too ([ADR-0076](doc/adr/0076-guest-crates-stay-gpl-and-the-binary-carries-its-font-notices.md)). Built into the binary, their notices printed by `warpine --licenses`:
-- the IBM Plex fonts ([`vendor/ibm-plex`](vendor/ibm-plex), SIL OFL 1.1) and GNU Unifont (`vendor/unifont`, GPL-2.0-or-later with the font embedding exception, or OFL 1.1);
+- the IBM Plex fonts ([`vendor/ibm-plex`](vendor/ibm-plex), SIL OFL 1.1) and GNU Unifont (`vendor/unifont`, GPL-2.0-or-later with the font embedding exception, or OFL 1.1); the VIO ROM fonts' glyphs of Terminus Font (`vendor/terminus`, SIL OFL 1.1) and unscii-8 (`vendor/unscii`, public domain);
 - KDE's [Breeze Icons](https://github.com/KDE/breeze-icons) and [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) (LGPL-3.0-or-later; sources in [`assets/src`](assets/src), [ADR-0147](doc/adr/0147-breeze-icons-and-pointers.md), [ADR-0164](doc/adr/0164-breeze-icon-library.md));
 - the [Tango Icon Theme](https://git.golem.linux.it/matteobin/tango-icon-theme) (CC0-1.0, its PDF icons LGPL-2.1) and KDE's [Oxygen Icons](https://github.com/KDE/oxygen-icons) (LGPL-3.0-or-later) as named icon packs ([ADR-0194](doc/adr/0194-named-icon-packs.md));
 - Warpine's own sounds and help library in [`assets/`](assets/README.md), CC-BY-SA 4.0.

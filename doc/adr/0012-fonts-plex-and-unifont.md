@@ -39,3 +39,13 @@ PM programs ask for fonts by OS/2 face names (System Proportional, Helv, Tms Rmn
 - **Blink mode** (`VIOINTENSITY` 0): attribute bit 7 blinks the character, shown in the cursor's blink phase, over a background of bits 4–6; bright backgrounds (1) stay the default.
 - **A code-page change** (`VioSetCp`, `DosSetProcessCp`) decodes every cell's byte again, as a hardware screen's code-page font would show it; a terminal gets the rows that changed.
 - The VIO window redraws when any of these (or the program's font, or the raw bytes) change. The overscan colour is not drawn (no border); a terminal keeps its own colours. Unverified: the blink rate (the cursor's) and the re-decoding on `DosSetProcessCp`.
+
+## Addendum (2026-12-16): ROM fonts of 8 × 8 and 8 × 14 cells (round eight C8)
+
+`VioGetFont`'s `VGFI_GETROMFONT` names the cell size of the ROM font it wants (`cxCell`, `cyCell`); Warpine had only Unifont's 8 × 16. Two free bitmap fonts with those native sizes now give the others:
+
+- **8 × 8: unscii-8** (viznut, unscii 2.1), public domain (CC0) by its README; `vendor/unscii/unscii-8.hex`, pinned by commit and SHA-256.
+- **8 × 14: Terminus Font 4.49.1** (Dimitar Toshkov Zhekov), the SIL Open Font License 1.1, its 14-pel normal face `vendor/terminus/ter-u14n.bdf` from the release tarball, pinned by SHA-256; the font is not shipped as a font or renamed, and `warpine --licenses` carries its notice and the OFL.
+
+`build.rs` reads both into sorted tables (`font_rom.rs`); `vio_font::rom_font_of` gives a code page's 256 glyphs of either. Where a font lacks a character (unscii-8 has no `⌐` or `∙` of CP437), Unifont's glyph is reduced to the cell, each row the OR of the rows it covers. A test holds both fonts to every glyph of CP437 and CP850 with at most four reduced. The current font and `VioSetFont` keep the screen's 8 × 16 cells: a screen of other cells needs `VioSetMode`'s rows to choose them and the renderer to draw them, recorded in `doc/TODOs.md`.
+

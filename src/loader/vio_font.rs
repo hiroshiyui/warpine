@@ -8,9 +8,12 @@
 // glyphs of the 256 byte values of the screen's code page, one byte a row
 // of 8 pels.
 //
-// Warpine's own choices (unverified, `doc/unverified.md`): only 8 × 16
-// cells exist (the screen's GNU Unifont, ADR-0012); another cell size is
-// `ERROR_VIO_FONT`. The "ROM" font is Unifont's glyphs for the code page's
+// Warpine's own choices (unverified, `doc/unverified.md`): the screen's
+// cells are 8 × 16 (GNU Unifont, ADR-0012), the only size of the current
+// font and of `VioSetFont`; another is `ERROR_VIO_FONT`. The ROM fonts
+// (`VGFI_GETROMFONT`) come in 8 × 8 (unscii-8), 8 × 14 (Terminus Font) and
+// 8 × 16 cells (ADR-0012 addendum 2026-12-16), a character either lacks
+// blank. The 8 × 16 "ROM" font is Unifont's glyphs for the code page's
 // bytes as the screen draws them; DBCS lead bytes are blank in it, and a
 // program's font changes only single-byte characters — DBCS characters keep
 // Unifont's 16 × 16 glyphs. A `pbData` of 0 for `VioGetFont` reports the
@@ -26,8 +29,16 @@ use log::debug;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 
-/// Cell width and height of Warpine's only font.
+/// The ROM fonts of 8 × 8 and 8 × 14 cells (`build.rs`: `ROM_8X8`,
+/// `ROM_8X14`).
+mod rom {
+    include!(concat!(env!("OUT_DIR"), "/font_rom.rs"));
+}
+
+/// Cell width and height of the screen's font.
 pub const FONT_CELL: (u16, u16) = (8, 16);
+/// The cell sizes of the ROM fonts.
+pub const ROM_CELLS: [(u16, u16); 3] = [(8, 8), (8, 14), FONT_CELL];
 /// Bytes of a font: 256 glyphs of 16 rows.
 pub const FONT_BYTES: usize = 256 * FONT_CELL.1 as usize;
 /// `VIOFONTINFO`'s size (packed).
@@ -44,6 +55,55 @@ pub fn rom_font(cp: u32) -> Vec<u8> {
         font[b as usize * 16..][..16].copy_from_slice(&glyph);
     }
     font
+}
+
+/// The ROM font of `cell` for code page `cp`: 256 glyphs of `cell.1` rows,
+/// blank for a DBCS lead byte or a character the font lacks; None for a
+/// cell size without one.
+pub fn rom_font_of(cp: u32, cell: (u16, u16)) -> Option<Vec<u8>> {
+    fn lookup<const N: usize>(table: &[(u32, [u8; N])], ch: char) -> Option<&[u8; N]> {
+        table.binary_search_by_key(&(ch as u32), |e| e.0).ok().map(|i| &table[i].1)
+    }
+    let rows = match cell {
+        FONT_CELL => return Some(rom_font(cp)),
+        (8, 8) => 8,
+        (8, 14) => 14,
+        _ => return None,
+    };
+    let mut font = vec![0u8; 256 * rows];
+    for b in 0..=255u8 {
+        if super::locale::is_dbcs_lead_byte(b, cp) { continue; }
+        let ch = super::console::VioManager::decode_vio_byte(b, cp);
+        let glyph: Option<&[u8]> = if rows == 8 { lookup(rom::ROM_8X8, ch).map(|g| &g[..]) } else { lookup(rom::ROM_8X14, ch).map(|g| &g[..]) };
+        let cell = &mut font[b as usize * rows..][..rows];
+        match glyph {
+            Some(g) => cell.copy_from_slice(g),
+            None => cell.copy_from_slice(&reduced(&crate::gui::text_renderer::get_glyph_for_char(ch), rows)),
+        }
+    }
+    Some(font)
+}
+
+/// Whether the native ROM font of `rows` rows has `ch` (else it is
+/// [`reduced`] from Unifont's); for the coverage test.
+#[cfg(test)]
+fn rom_font_has(ch: char, rows: usize) -> bool {
+    let key = ch as u32;
+    match rows {
+        8 => rom::ROM_8X8.binary_search_by_key(&key, |e| e.0).is_ok(),
+        14 => rom::ROM_8X14.binary_search_by_key(&key, |e| e.0).is_ok(),
+        _ => true,
+    }
+}
+
+/// An 8 × 16 glyph reduced to `rows` rows: each row the OR of the rows it
+/// covers, so no stroke is lost.
+fn reduced(glyph: &[u8], rows: usize) -> Vec<u8> {
+    let src = glyph.len();
+    (0..rows).map(|i| {
+        let (from, to) = (i * src / rows, ((i + 1) * src).div_ceil(rows).min(src));
+        glyph[from..to.max(from + 1)].iter().fold(0, |a, &r| a | r)
+    }).collect()
 }
 
 /// A `VIOFONTINFO` as read from the guest.
@@ -74,8 +134,9 @@ impl super::Loader {
         Some((r(0)?, FontInfo { kind: r(2)?, cell: (r(4)?, r(6)?), data, cb_data: r(12)? }))
     }
 
-    /// VioGetFont (VIOCALLS 29): the current font (`VGFI_GETCURFONT`) or
-    /// the screen's own (`VGFI_GETROMFONT`) of 8 × 16 cells into `pbData`.
+    /// VioGetFont (VIOCALLS 29): the current font (`VGFI_GETCURFONT`, of
+    /// the screen's 8 × 16 cells) or a ROM font (`VGFI_GETROMFONT`, of
+    /// 8 × 8, 8 × 14 or 8 × 16 cells) into `pbData`.
     pub(crate) fn vio_get_font(&self, p_info: u32) -> u32 {
         let Some((cb, info)) = self.read_font_info(p_info) else { return ERROR_VIO_INVALID_PARMS };
         debug!("  VioGetFont(cb={cb}, {info:?})");
@@ -84,23 +145,27 @@ impl super::Loader {
             VGFI_GETROMFONT => false,
             _ => return ERROR_VIO_INVALID_PARMS,
         };
-        // The current font's cell size is the only one; the ROM request names it.
+        // The current font's cell size is the screen's; the ROM request
+        // names one of the ROM fonts'.
         if cb < FONT_INFO_BYTES { return ERROR_VIO_INVALID_LENGTH; }
-        if !current && let Err(e) = check_request(cb, info.cell) { return e; }
+        let cell = if current { FONT_CELL } else { info.cell };
+        if !current && !ROM_CELLS.contains(&cell) { return ERROR_VIO_FONT; }
+        let bytes = 256 * usize::from(cell.1);
         let w = |off: u32, v: u16| self.guest_write::<u16>(p_info.wrapping_add(off), v);
-        if w(4, FONT_CELL.0).is_none() || w(6, FONT_CELL.1).is_none() { return ERROR_VIO_INVALID_PARMS; }
+        if w(4, cell.0).is_none() || w(6, cell.1).is_none() { return ERROR_VIO_INVALID_PARMS; }
         if info.data != 0 {
-            if (info.cb_data as usize) < FONT_BYTES { return ERROR_VIO_INVALID_LENGTH; }
-            let font = {
+            if (info.cb_data as usize) < bytes { return ERROR_VIO_INVALID_LENGTH; }
+            let (own, cp) = {
                 let console = self.shared.console_mgr.lock_or_recover();
-                match (&console.font, current) {
-                    (Some(f), true) => f.to_vec(),
-                    _ => rom_font(u32::from(console.codepage)),
-                }
+                (console.font.clone().filter(|_| current), u32::from(console.codepage))
+            };
+            let font = match own {
+                Some(f) => f.to_vec(),
+                None => rom_font_of(cp, cell).unwrap_or_else(|| vec![0; bytes]),
             };
             if self.guest_write_bytes(info.data, &font).is_none() { return ERROR_VIO_INVALID_PARMS; }
         }
-        if w(12, FONT_BYTES as u16).is_none() { return ERROR_VIO_INVALID_PARMS; }
+        if w(12, bytes as u16).is_none() { return ERROR_VIO_INVALID_PARMS; }
         NO_ERROR
     }
 
@@ -128,6 +193,32 @@ mod tests {
         assert_eq!(check_request(14, (8, 8)), Err(ERROR_VIO_FONT));
         assert_eq!(check_request(14, (16, 16)), Err(ERROR_VIO_FONT), "no double-cell fonts");
         assert_eq!(check_request(12, (8, 16)), Err(ERROR_VIO_INVALID_LENGTH));
+    }
+
+    /// The ROM fonts of 8 × 8 and 8 × 14 cells (ADR-0012 addendum
+    /// 2026-12-16) cover every character of the screen's usual code pages
+    /// but the control pictures, as Unifont's does.
+    #[test]
+    fn rom_fonts_of_other_cells_cover_the_code_pages() {
+        for cell in [(8, 8), (8, 14)] {
+            for cp in [437u32, 850] {
+                let font = rom_font_of(cp, cell).unwrap();
+                let rows = usize::from(cell.1);
+                assert_eq!(font.len(), 256 * rows);
+                // Space, DEL (Terminus draws it blank) and 0xFF (no-break space) are blank.
+                let blank: Vec<u8> = (0x20..=0xFFu8).filter(|&b| b != 0x20 && b != 0x7F && b != 0xFF
+                    && font[b as usize * rows..][..rows].iter().all(|&r| r == 0)).collect();
+                assert!(blank.is_empty(), "{cell:?} cp{cp}: blank glyphs for {blank:02X?}");
+                // The native font has all but a few; those are Unifont's, reduced.
+                let missing = (0x20..=0xFFu8).filter(|&b| !rom_font_has(super::super::console::VioManager::decode_vio_byte(b, cp), rows)).count();
+                assert!(missing <= 4, "{cell:?} cp{cp}: {missing} characters from Unifont");
+            }
+            let font = rom_font_of(437, cell).unwrap();
+            assert!(font[0xDB * usize::from(cell.1)..][..usize::from(cell.1)].iter().all(|&r| r == 0xFF), "{cell:?}: the full block");
+        }
+        assert_eq!(rom_font_of(437, (8, 16)), Some(rom_font(437)));
+        assert_eq!(reduced(&[1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0x80], 8), vec![3, 12, 48, 192, 0, 0, 0, 0x80]);
+        assert_eq!(rom_font_of(437, (8, 10)), None);
     }
 
     #[test]
