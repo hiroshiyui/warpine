@@ -74,7 +74,7 @@ label = "API stub area at MAGIC_API_BASE: INT 3 per ordinal (ADR-0005)"
 id = "entry"
 zone = "host"
 label = "Start-up: PM, VIO window, full screen or headless; the Landlock sandbox (ADR-0111) and system-call filter (ADR-0124); the session's cgroup (ADR-0116); namespaces for packages (ADR-0169), the package starter (ADR-0200)"
-modules = ["main.rs", "api.rs", "sandbox.rs", "syscall_filter.rs", "cgroup.rs", "namespace.rs", "package_starter/mod.rs", "package_starter/request.rs", "host_entries.rs", "settings/mod.rs", "settings/file.rs"]
+modules = ["main.rs", "api.rs", "sandbox.rs", "syscall_filter.rs", "cgroup.rs", "namespace.rs", "package_starter/mod.rs", "package_starter/request.rs", "host_entries.rs", "login_session.rs", "settings/mod.rs", "settings/file.rs"]
 
 [[layer]]
 id = "formats"

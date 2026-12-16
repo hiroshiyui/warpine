@@ -1,0 +1,9 @@
+[Desktop Entry]
+# A Warpine login session (ADR-0206): the display manager offers "Warpine"
+# beside the host's desktops; it runs warpine-session, the Workplace Shell's
+# desktop full screen under the kiosk compositor cage.
+Type=Application
+Name=Warpine
+Comment=The Workplace Shell desktop, run by Warpine, full screen
+Exec=warpine-session
+TryExec=warpine-session

@@ -9100,6 +9100,50 @@ fn assert_scripted_checks_pass_env(sample: &str, prefix: &str, min_checks: usize
     true
 }
 
+/// login_session_test (ADR-0206): `warpine --login-session` sizes the
+/// desktop from the display (SDL's dummy display, 1024 x 768, at scale 2:
+/// 512 x 384 pels) before its program starts, full screen; the program
+/// sees that screen, and a maximized frame fills it.
+#[test]
+fn a_login_session_sizes_the_desktop_from_the_display() {
+    const SAMPLE: &str = "samples/login_session_test/login_session_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let home = tempfile::tempdir().unwrap();
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg("--login-session").arg(sample_path(SAMPLE))
+        .args(["512", "384"])
+        .env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path())
+        .envs(PINNED_ENV.iter().copied()).env("WARPINE_SCALE", "2").env("WARPINE_DESKTOP", "local")
+        .env("WARPINE_SESSION", "private").env("RUST_LOG", "error")
+        .env_remove("WARPINE_DESKTOP_W").env_remove("WARPINE_DESKTOP_H")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("login_session_test: done 2/2"), "{text}");
+    // The start script (dist/session/warpine-session) under a stand-in
+    // cage that runs what follows its `--`: the same session.
+    let bin = home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cage = bin.join("cage");
+    std::fs::write(&cage, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&cage, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = Command::new("timeout").arg("60").arg("dist/session/warpine-session").arg(sample_path(SAMPLE))
+        .args(["512", "384"]).env("PATH", &path).env("WARPINE", warpine())
+        .env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path())
+        .envs(PINNED_ENV.iter().copied()).env("WARPINE_SCALE", "2").env("WARPINE_DESKTOP", "local")
+        .env("WARPINE_SESSION", "private").env("RUST_LOG", "error")
+        .env_remove("WARPINE_DESKTOP_W").env_remove("WARPINE_DESKTOP_H")
+        .stdin(Stdio::null()).output().expect("run warpine-session");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("login_session_test: done 2/2"),
+            "warpine-session:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // Without a program and without the installed Shell: refused, named.
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("--login-session")
+        .env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path())
+        .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Workplace Shell is not installed"));
+}
+
 /// IBM Plex Mono with its family renamed to `to` (the same length, so its
 /// `name` table stays whole): a font only the host has.
 fn renamed_plex_mono(to: &str) -> Vec<u8> {

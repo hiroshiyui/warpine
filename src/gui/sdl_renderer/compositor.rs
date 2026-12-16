@@ -242,12 +242,11 @@ impl CompositorKind {
 fn desktop_window(video: &sdl3::VideoSubsystem, w: u32, h: u32) -> Window {
     let dp = scale::active_dp();
     let (pw, ph) = scale::to_host(w, h, dp);
-    let mut window = video.window(DESKTOP_TITLE, pw, ph)
-        .position_centered()
-        .resizable()
-        .high_pixel_density()
-        .build()
-        .expect("Failed to create desktop SDL window");
+    let mut builder = video.window(DESKTOP_TITLE, pw, ph);
+    builder.position_centered().resizable().high_pixel_density();
+    // A login session's desktop fills its display (ADR-0206).
+    if crate::login_session::fullscreen() { builder.fullscreen(); }
+    let mut window = builder.build().expect("Failed to create desktop SDL window");
     crate::gui::assets::set_window_icon(&mut window);
     // The size is in points: where a point holds several pixels, fewer of
     // them make the same host pixels.

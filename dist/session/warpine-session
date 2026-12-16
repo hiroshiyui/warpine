@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A Warpine login session (ADR-0206), started by the display manager from
+# wayland-sessions/warpine.desktop: cage, a kiosk Wayland compositor, holds
+# the display, input and seat and shows one program full screen; that
+# program is `warpine --login-session`, which sizes the desktop to the
+# display and runs the Workplace Shell's desktop (`WPSHELL /DESKTOP`, from
+# `make -C apps install`). Its Shut down ends the Shell, cage and the
+# session. Arguments name another program to run in its place.
+#
+# WARPINE names the warpine binary (default: the one on PATH).
+set -eu
+warpine=${WARPINE:-warpine}
+if ! command -v cage >/dev/null 2>&1; then
+    echo "warpine-session: cage (the kiosk compositor) is not installed" >&2
+    exit 1
+fi
+if ! command -v "$warpine" >/dev/null 2>&1; then
+    echo "warpine-session: $warpine is not on PATH (set WARPINE)" >&2
+    exit 1
+fi
+# -s: switching virtual terminals stays possible (Ctrl+Alt+Fn).
+exec cage -s -- "$warpine" --login-session "$@"

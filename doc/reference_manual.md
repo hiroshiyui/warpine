@@ -33,6 +33,7 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 (LX forma
 warpine [--gdb <port>|unix:<path>] <os2_executable> [arguments...]
 warpine --compat
 warpine --licenses
+warpine --login-session [<os2_executable> [arguments...]]
 warpine --inf-toc <file.inf|file.hlp>
 warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 ```
@@ -48,6 +49,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | `--host-notification SUMMARY [BODY]` | Flag | Show one notification on the host's desktop through its session bus (ADR-0171), confined as the desktop server; prints its id or why not, and exits (0 when shown) |
 | `--inf-toc` | Path | Print an INF / HLP help file's title and table of contents (one panel a line, indented by its heading level, hidden panels marked) and exit; 1 for a file that is not one (ADR-0132) |
 | `--inf-panel` | Path, then a title text or a TOC number | Print the plain text of the panels whose title contains the text (case-insensitive), or of that TOC entry, read as codepage 850, and exit; 1 when none matches (ADR-0132) |
+| `--login-session [PROGRAM ARGS]` | Flag, then an optional program | A Warpine login session (ADR-0206), as `dist/session/warpine-session` runs it under cage: the primary display's size in pels at the session's scale becomes the desktop's (`WARPINE_DESKTOP_W` / `_H` and `WARPINE_SCALE`, unless set), the desktop is full screen (`WARPINE_DESKTOP_FULLSCREEN=1`), and the program (default: the installed `C:\WARPINE\SHELL\WPSHELL.EXE /DESKTOP`) runs; its exit code is the session's |
 | `--licenses` | Flag | Print Warpine's licence and the notices and licences of the fonts built into the binary (IBM Plex, GNU Unifont), and exit |
 
 ### Exit Codes
@@ -78,6 +80,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | `WARPINE_DESKTOP` | `local` | _(unset)_: the session's desktop server | Where a PM program's desktop is: by default the PM programs of a session share one desktop, owned by a desktop server process the first one starts (ADR-0052); `local` keeps a desktop window in the process, as before |
 | `WARPINE_NOTIFICATIONS` | `auto`, `host`, `desktop` | `auto` | Where notifications show (ADR-0171): `auto` on the host's desktop when its notification service answers, else on Warpine's (the Workplace Shell's window); `host` only on the host's (none when it fails); `desktop` only on Warpine's, the host never asked |
 | `WARPINE_DESKTOP_LOG` | a file path | _(unset)_: no log | Where the desktop server writes its log (it has no terminal) |
+| `WARPINE_DESKTOP_FULLSCREEN` | `1` | _(unset)_: a window | The desktop's window is full screen (ADR-0206; `--login-session` sets it) |
 | `WARPINE_HOST_FONTS` | `off` | _(unset)_: offered | The host's fonts in PM programs (ADR-0205): `off` offers IBM Plex's families alone; `WARPINE_HOST_FONT_DIRS` names other font directories, `:` between them, in place of fontconfig's defaults |
 | `WARPINE_VIO_FONT` | `auto`, `plex`, `unifont` | `auto` | A VIO screen's font at a display scale (ADR-0178): `auto` draws IBM Plex Mono at fractional scales (the window's cells at the host pixels; the full-screen console filling the display when the fill scale is not whole) and GNU Unifont's 8 × 16 pels enlarged at whole ones; `plex` Plex Mono at every scale above 1; `unifont` the bitmaps everywhere |
 | `WARPINE_VIO` | `window`, `fullscreen` | `window` | How a text-mode (VIO) program on a terminal is shown: in a window on the PM desktop (an "OS/2 window" session) or in the separate 640 × 400 text window ("OS/2 full screen"). A program whose LX module flags mark it incompatible with PM windowing always runs full screen |

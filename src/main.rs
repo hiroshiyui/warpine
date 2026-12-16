@@ -18,6 +18,7 @@ pub mod wap;
 pub mod services;
 pub mod settings;
 pub mod host_entries;
+pub mod login_session;
 
 use std::env;
 use std::sync::Arc;
@@ -499,6 +500,12 @@ fn main() {
     if args[1] == "--compat" {
         print!("{}", loader::api_registry::compat_report());
         return;
+    }
+
+    // A Warpine login session (ADR-0206): the display's size, then the
+    // session's program full screen; unconfined, as the user's command.
+    if args[1] == login_session::LOGIN_SESSION_SWITCH {
+        std::process::exit(login_session::run(&args[2..]));
     }
 
     // Menu entries on the host's desktop (ADR-0196): written before any
