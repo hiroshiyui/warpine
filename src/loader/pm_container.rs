@@ -1048,10 +1048,16 @@ impl SortJob {
     }
 }
 
+/// `pStorage`'s place among a comparison function's arguments (the third)
+/// and a filter function's (the second), as `raised` bits: a WE program's
+/// pointer came lowered and goes back whole (round eight W3).
+const STORAGE_ARG_SORT: u8 = 1 << 2;
+const STORAGE_ARG_FILTER: u8 = 1 << 1;
+
 /// The chain asking sort `job`'s comparison function `pfn` about `(a, b)`:
 /// `SHORT pfnCompare(PRECORDCORE p1, PRECORDCORE p2, PVOID pStorage)`.
 fn sort_chain(hwnd: u32, job: u32, pfn: u32, storage: u32, (a, b): (u32, u32), ret: u32, keep: bool) -> CallChain {
-    CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook(pfn, vec![a, b, storage], false)], false,
+    CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT)], false,
                    ChainThen::ContainerSort { hwnd, job, ret, keep })
 }
 
@@ -1636,14 +1642,6 @@ impl Loader {
         if !self.is_we() { return words; }
         if cb_first && let Some(cb) = words.first_mut() { *cb = wide_offset(*cb, ptrs, true); }
         widen_words(&words, ptrs, |v| self.we_raise(v))
-    }
-
-    /// Whether `pStorage` (`CM_SORTRECORD`, `CM_FILTER`) can be passed
-    /// back to the program's function: a chained call's arguments are 32
-    /// bits, so a WE program's pointer into the high-memory window (it
-    /// came lowered) cannot (round seven W3; `doc/TODOs.md`).
-    fn storage_passable(&self, storage: u32) -> bool {
-        u64::from(storage) == self.we_raise(storage)
     }
 
     /// The bytes a pointer takes at the program's width.
@@ -2382,7 +2380,6 @@ impl Loader {
             // mp1 = comparison function, mp2 = pStorage.
             CM_SORTRECORD => {
                 if mp1 == 0 { return Some(ok(false)); }
-                if !self.storage_passable(mp2) { fail(PMERR_INVALID_PARAMETERS); return Some(ok(false)); }
                 self.cnr_start_sort(hwnd, mp1, mp2, None, 1, false)
             }
             // mp1 = PCNREDITDATA (pRecord, pFieldInfo, id), mp2 = 0.
@@ -2399,7 +2396,6 @@ impl Loader {
             CM_CLOSEEDIT => ok(self.cnr_close_edit(hwnd, true)),
             // mp1 = filter function (NULL: show every record), mp2 = pStorage.
             CM_FILTER => {
-                if !self.storage_passable(mp2) { fail(PMERR_INVALID_PARAMETERS); return Some(ok(false)); }
                 self.cnr_start_filter(hwnd, mp1, mp2)
             }
             // mp1 = record (NULL: every record).
@@ -3073,7 +3069,7 @@ impl Loader {
             self.repaint_control(hwnd);
             return ApiResult::Normal(1);
         }
-        let steps = recs.iter().map(|&r| CallStep::hook(pfn, vec![r, storage], false)).collect();
+        let steps = recs.iter().map(|&r| CallStep::hook_raised(pfn, vec![r, storage], STORAGE_ARG_FILTER)).collect();
         self.start_chain(CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), steps, false,
                                         ChainThen::ContainerFilter { hwnd, job: id }))
     }
@@ -4564,8 +4560,16 @@ mod tests {
             code: CN_BEGINEDIT as u16, block: [CNREDITDATA_SIZE, f.cnr, first, 0, first + 56, 0, 7] } };
         let OwnerSetup::Call { block, .. } = f.loader.owner_call_setup(&edit) else { panic!("a call") };
         assert_eq!(block, vec![40, f.cnr, first, 0, 0, 0, first + 56, 0, 0, 7]);
-        // A pStorage that cannot be passed back is refused (none here: below 4 GB).
-        assert!(f.loader.storage_passable(BUF));
+    }
+
+    #[test]
+    fn sort_and_filter_calls_give_pstorage_back_raised() {
+        let c = sort_chain(1, 2, 0x5000, 0x0700_0000, (10, 11), 1, false);
+        let Some(CallStep::Guest { args, raised, .. }) = c.steps.front() else { panic!("a call") };
+        assert_eq!((args[2], *raised), (0x0700_0000, STORAGE_ARG_SORT), "pStorage is the third argument");
+        let CallStep::Guest { raised, .. } = CallStep::hook_raised(0x5000, vec![10, 0x0700_0000], STORAGE_ARG_FILTER)
+            else { panic!("a call") };
+        assert_eq!(raised, 0b10, "the filter's second");
     }
 
     #[test]

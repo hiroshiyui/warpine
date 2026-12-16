@@ -324,6 +324,11 @@ pub(crate) enum CallStep {
         stop_on_true: bool,
         window: u32,
         wide: Option<[u64; 2]>,
+        /// Bit i: argument i is a pointer of the program's that came
+        /// lowered to 32 bits (a WE program's into the high-memory window,
+        /// ADR-0187), given back to a WE procedure raised (`we_raise`):
+        /// a container's `pStorage` (round eight W3).
+        raised: u8,
     },
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
@@ -334,13 +339,22 @@ impl CallStep {
     /// A hook call of `proc_addr` with `args` (which stop the chain on TRUE
     /// when `stop_on_true`).
     pub fn hook(proc_addr: u32, args: Vec<u32>, stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None }
+        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0 }
+    }
+
+    /// [`Self::hook`] whose arguments of `raised`'s bits are the program's
+    /// own pointers, lowered when they reached Warpine, given back raised to
+    /// a WE procedure.
+    pub fn hook_raised(proc_addr: u32, args: Vec<u32>, raised: u8) -> Self {
+        let mut step = Self::hook(proc_addr, args, false);
+        if let CallStep::Guest { raised: r, .. } = &mut step { *r = raised; }
+        step
     }
 
     /// A hook call passing `block` as argument `block_arg`.
     pub fn hook_with_block(proc_addr: u32, args: Vec<u32>, block: Vec<u32>, block_arg: usize,
                            stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None }
+        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0 }
     }
 
     /// Message `msg` sent to `hwnd`: its procedure `wnd_proc`, or the
@@ -351,7 +365,7 @@ impl CallStep {
         } else {
             CallStep::Guest {
                 proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, mp2], block: Vec::new(),
-                block_arg: 0, stop_on_true: false, window: hwnd, wide: None,
+                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0,
             }
         }
     }

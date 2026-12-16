@@ -2820,7 +2820,7 @@ fn continue_call_chain(
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }
-            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide } => {
+            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide, raised } => {
                 if window != 0 && !loader.shared.window_mgr.lock_or_recover().is_window(window) {
                     // Destroyed by an earlier call.
                     if chain.skips_recorded { chain.results.push(0); }
@@ -2861,7 +2861,12 @@ fn continue_call_chain(
                     saved_rsp,
                     kind: FrameKind::CallChain { chain, stops: stop_on_true },
                 });
-                let args = step_args(&args, wide, block_arg, loader.is_we());
+                let mut args = step_args(&args, wide, block_arg, loader.is_we());
+                if loader.is_we() {
+                    for (i, a) in args.iter_mut().enumerate().take(8) {
+                        if raised & (1 << i) != 0 && i != block_arg { *a = loader.we_raise(*a as u32); }
+                    }
+                }
                 let mut regs = vcpu.get_regs().unwrap();
                 set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), proc_addr, &args, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();

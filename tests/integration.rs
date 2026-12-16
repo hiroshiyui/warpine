@@ -4045,7 +4045,8 @@ fn we_pm_controls_from_gcc_and_clang() {
 /// CNRINFO set and queried (a title above 4 GB back whole), a search for
 /// text above 4 GB, CM_QUERYRECORDRECT, and the owner's CN_EMPHASIS,
 /// CN_BEGINEDIT / CN_ENDEDIT and WM_DRAWITEM structures; CM_SORTRECORD
-/// calling the program's comparison, refusing a pStorage above 4 GB.
+/// calling the program's comparison and CM_FILTER the filter, a pStorage
+/// above 4 GB given back whole (round eight W3).
 /// GCC and clang.
 #[test]
 fn we_cnr_test_from_gcc_and_clang() {
@@ -4061,7 +4062,7 @@ fn we_cnr_test_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_cnr_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_cnr_test: done 21/21"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_cnr_test: done 23/23"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

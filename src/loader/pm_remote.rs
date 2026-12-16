@@ -592,7 +592,7 @@ impl Loader {
                     vec![CallStep::Guest {
                         proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
                         block: minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
-                        stop_on_true: false, window: client, wide: None,
+                        stop_on_true: false, window: client, wide: None, raised: 0,
                     }]
                 };
                 (steps, SentFinish::MinMax { op, target })

@@ -9,8 +9,9 @@
  * CN_BEGINEDIT / CN_ENDEDIT (CNREDITDATA, ppszText the record's pszText),
  * WM_DRAWITEM of an owner-drawn container (OWNERITEM.hItem to a
  * CNRDRAWITEMINFO); CM_QUERYRECORDRECT; CM_SORTRECORD calling the
- * program's comparison with its records and pStorage, and refusing a
- * pStorage above 4 GB. Each check prints an ok / FAIL line through
+ * program's comparison with its records and a pStorage above 4 GB, given
+ * back whole (round eight W3), and CM_FILTER calling the filter with it.
+ * Each check prints an ok / FAIL line through
  * DosWrite, then "done N/M". */
 #define INCL_WIN
 #define INCL_DOS
@@ -33,6 +34,8 @@ static char *high;
 static int emphasis_ok, begin_ok, end_ok, drawn_ok, drawn;
 static int compared, compare_ok;
 static char storage_cookie;
+static PVOID expected_storage;
+static int filtered, filter_ok;
 
 static void say(const char *s)
 {
@@ -54,11 +57,19 @@ static int is_ours(PVOID p)
     return p == rec[0] || p == rec[1] || p == rec[2];
 }
 
+/* Shows every record: the filter gets each record and pStorage whole. */
+static BOOL APIENTRY keep_all(PRECORDCORE r, PVOID storage)
+{
+    filtered++;
+    if (!is_ours(r) || storage != expected_storage) filter_ok = 0;
+    return TRUE;
+}
+
 /* Descending by text: the comparison gets two of the records and pStorage. */
 static SHORT APIENTRY compare(PRECORDCORE a, PRECORDCORE b, PVOID storage)
 {
     compared++;
-    if (!is_ours(a) || !is_ours(b) || storage != &storage_cookie) compare_ok = 0;
+    if (!is_ours(a) || !is_ours(b) || storage != expected_storage) compare_ok = 0;
     return (SHORT)-strcmp((const char *)a->pszText, (const char *)b->pszText);
 }
 
@@ -122,9 +133,14 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         WinUpdateWindow(cnr);
         /* Sorting through the program's comparison. */
         compare_ok = 1;
-        check("CM_SORTRECORD refuses a pStorage above 4 GB",
-              WinSendMsg(cnr, CM_SORTRECORD, MPFROMP((PVOID)compare), MPFROMP(high + 2048)) == 0);
+        expected_storage = &storage_cookie;
         check("CM_SORTRECORD", WinSendMsg(cnr, CM_SORTRECORD, MPFROMP((PVOID)compare), MPFROMP(&storage_cookie)) != 0);
+        expected_storage = high + 2048;
+        check("CM_SORTRECORD with a pStorage above 4 GB",
+              WinSendMsg(cnr, CM_SORTRECORD, MPFROMP((PVOID)compare), MPFROMP(high + 2048)) != 0);
+        filter_ok = 1;
+        check("CM_FILTER with a pStorage above 4 GB",
+              WinSendMsg(cnr, CM_FILTER, MPFROMP((PVOID)keep_all), MPFROMP(high + 2048)) != 0);
         WinPostMsg(hwnd, WM_REPORT, 0, 0);
         return 0;
     }
@@ -134,7 +150,8 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         check("CN_BEGINEDIT's CNREDITDATA", begin_ok);
         check("CN_ENDEDIT's CNREDITDATA", end_ok);
         check("WM_DRAWITEM's CNRDRAWITEMINFO", drawn > 0 && drawn_ok == drawn);
-        check("the comparison got the records and pStorage", compared > 0 && compare_ok);
+        check("the comparison got the records and pStorage, whole above 4 GB", compared > 0 && compare_ok);
+        check("the filter got each record and pStorage, whole above 4 GB", filtered == 3 && filter_ok);
         check("sorted: gamma first", first == &rec[2]->core);
         {
             char line[64];
