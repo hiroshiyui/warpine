@@ -3546,6 +3546,41 @@ static BOOL make_bmp( const char *name, ULONG rgb )
     return( written == sizeof( b ) );
 }
 
+/* A 4 x 4 run-length encoded .BMP (Windows' 40-byte header): `bits` 8
+ * (BCA_RLE8) or 4 (BCA_RLE4), every pel colour index 1, whose colour is
+ * `rgb`; `image` the cbImage written (the stream is 18 bytes). */
+static BOOL make_rle_bmp( const char *name, ULONG bits, ULONG rgb, ULONG image )
+{
+    unsigned char b[14 + 40 + 256 * 4 + 18];
+    ULONG         colors = 1UL << bits, off = 14 + 40 + colors * 4, size = off + 18, i, action, written;
+    HFILE         hf;
+    memset( b, 0, sizeof( b ) );
+    b[0] = 'B'; b[1] = 'M';
+    memcpy( b + 2, &size, 4 );
+    memcpy( b + 10, &off, 4 );
+    b[14] = 40;
+    b[18] = 4;
+    b[22] = 4;
+    b[26] = 1;
+    b[28] = (unsigned char)bits;
+    b[30] = bits == 8 ? 1 : 2;              /* BCA_RLE8 / BCA_RLE4 */
+    memcpy( b + 34, &image, 4 );
+    b[14 + 40 + 4] = (unsigned char)rgb;    /* index 1: blue, green, red */
+    b[14 + 40 + 5] = (unsigned char)( rgb >> 8 );
+    b[14 + 40 + 6] = (unsigned char)( rgb >> 16 );
+    for( i = 0; i < 4; i++ ) {               /* a run of 4 pels, end of line */
+        b[off + 4 * i] = 4;
+        b[off + 4 * i + 1] = bits == 8 ? 1 : 0x11;
+    }
+    b[off + 17] = 1;                         /* 0 1: end of bitmap */
+    if( DosOpen( name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) != NO_ERROR )
+        return( FALSE );
+    DosWrite( hf, b, size, &written );
+    DosClose( hf );
+    return( written == size );
+}
+
 static ULONG cnr_attr( HWND cnr )
 {
     CNRINFO ci;
@@ -3640,6 +3675,65 @@ static void junk_look_checks( void )
  * kept in the folder's WARPINE.WPSTATE EA, junk there refused. */
 void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
 ULONG wrp_wps_folder_icon_format( void *folder );
+
+/* A view's container: the client's child 1. */
+static HWND view_container( HWND view )
+{
+    return( view ? WinWindowFromID( WinWindowFromID( view, FID_CLIENT ), 1 ) : NULLHANDLE );
+}
+
+/* The pel near container `cnr`'s bottom right, where no record lies,
+ * after it painted. */
+static LONG corner_pel( HAB hab, HWND cnr )
+{
+    RECTL r;
+    if( !cnr ) return( -1 );
+    WinInvalidateRect( cnr, NULL, TRUE );
+    WinUpdateWindow( cnr );
+    pump( hab );
+    WinQueryWindowRect( cnr, &r );
+    return( pel_at( cnr, r.xRight - 3, 2 ) );
+}
+
+/* Round eight S5: run-length encoded backgrounds (RLE8, RLE4), one whose
+ * cbImage runs past its file refused, and the background in the tree and
+ * details views too. */
+static void background_rle_checks( HAB hab )
+{
+    char      full[CCHMAXPATH], setup[CCHMAXPATH + 64];
+    WPFolder *dir;
+    HWND      icons, tree, details;
+    DosCreateDir( "WPSRLE", NULL );
+    make_file( "WPSRLE\\a.txt", "a" );
+    make_rle_bmp( "WPSRLE\\rle8.bmp", 8, 0x00FF00, 18 );
+    make_rle_bmp( "WPSRLE\\rle4.bmp", 4, 0x0000FF, 18 );
+    make_rle_bmp( "WPSRLE\\long.bmp", 8, 0xFF00FF, 4096 );
+    DosQueryPathInfo( "WPSRLE", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "RLE backgrounds: a folder", FALSE ); return; }
+    snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\rle8.bmp,T,1,I,0 128 128", full );
+    _wpSetup( dir, setup );
+    icons = view_container( _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 ) );
+    tree = view_container( _wpOpen( dir, NULLHANDLE, OPEN_TREE, 0 ) );
+    details = view_container( _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 ) );
+    check( "an RLE8 background tiled behind the icon view", corner_pel( hab, icons ) == 0x00FF00 );
+    check( "... and behind the tree and details views (CA_OWNERPAINTBACKGROUND)",
+           tree && details && ( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND ) && ( cnr_attr( details ) & CA_OWNERPAINTBACKGROUND )
+           && corner_pel( hab, tree ) == 0x00FF00 && corner_pel( hab, details ) == 0x00FF00 );
+    check( "... wpQueryFldrAttr's tree and details attributes without it",
+           !( _wpQueryFldrAttr( dir, OPEN_TREE ) & CA_OWNERPAINTBACKGROUND )
+           && !( _wpQueryFldrAttr( dir, OPEN_DETAILS ) & CA_OWNERPAINTBACKGROUND ) );
+    snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\rle4.bmp,T,1,I,0 128 128", full );
+    _wpSetup( dir, setup );
+    check( "an RLE4 background, the open views following", corner_pel( hab, tree ) == 0x0000FF && corner_pel( hab, icons ) == 0x0000FF );
+    snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\long.bmp,T,1,I,0 128 128", full );
+    _wpSetup( dir, setup );
+    check( "an RLE stream said to run past its file refused: the colour alone", corner_pel( hab, details ) == 0x008080 );
+    _wpSetup( dir, "BACKGROUND=(none),,,C,0 128 128" );
+    check( "no image: the tree view leaves its background to the container",
+           tree && !( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND ) );
+    _wpClose( dir );
+}
 
 static void folder_look_checks( HAB hab )
 {
@@ -4190,6 +4284,7 @@ static void settings_checks( void )
     details_class_checks( hab );
     file_icon_and_save_checks();
     folder_look_checks( hab );
+    background_rle_checks( hab );
     file_page_checks( hab );
     general_icon_checks( hab );
     package_page_checks( hab );

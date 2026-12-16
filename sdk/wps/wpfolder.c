@@ -1710,7 +1710,7 @@ static BOOL icon_layout( HWND cnr );
 static BOOL included( WPFolder *somSelf, WPObject *obj );
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView );
 static void view_font_and_size( WPFolder *somSelf, HWND cnr, ULONG ulView );
-static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop );
+static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop, ULONG ulView );
 
 /* The height of a desktop icon's cell (the icon and a line of its title),
  * which a moved icon keeps clear of the view's top (Warpine's own,
@@ -1923,8 +1923,9 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
         WinSetPresParam( cnr, PP_BACKGROUNDCOLORINDEX, sizeof( bg ), &bg );
         WinSetWindowPos( cnr, HWND_TOP, -1, -1, r.xRight + 2, r.yTop + 2, SWP_MOVE | SWP_SIZE );
     }
-    /* An icon view in the folder's background (round seven S5). */
-    if( ulView == OPEN_CONTENTS ) dress_view( somSelf, cnr, desktop );
+    /* A view in the folder's background (round seven S5; every view since
+     * round eight S5). */
+    dress_view( somSelf, cnr, desktop, ulView );
     if( ulView == OPEN_DETAILS ) details_columns( somSelf, cnr );
     view_font_and_size( somSelf, cnr, ulView );
     fill_view( somSelf, cnr, ulView );
@@ -2280,6 +2281,11 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define BMP_INFO_MIN      12
 #define BMP_INFO2_MIN     16   /* BITMAPINFOHEADER2's shortest */
 #define BMP_INFO2_MAX     64
+/* BITMAPINFOHEADER2's ulCompression and cbImage (the compressed data's
+ * length), and the header length that holds them. */
+#define BMP_COMPRESSION   16
+#define BMP_IMAGE_LEN     20
+#define BMP_INFO_RLE      24
 
 typedef struct WrpFolderLook {
     ULONG attr;
@@ -2551,14 +2557,21 @@ static ULONG icon_attr( const WrpFolderLook *l )
     return( l->hidden ? CV_TEXT | ( l->attr & CV_FLOW ) : l->attr );
 }
 
+/* CA_OWNERPAINTBACKGROUND when the folder has a background image: every
+ * view draws it (round eight S5; the icon view's alone before). */
+static ULONG background_bit( const WrpFolderLook *l )
+{
+    return( l->type == BACKGROUND_IMAGE && l->image[0] ? CA_OWNERPAINTBACKGROUND : 0 );
+}
+
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView )
 {
     WrpFolderLook l;
     read_look( somSelf, &l );
-    if( ulView == OPEN_TREE ) return( l.tree_attr );
-    if( ulView == OPEN_DETAILS ) return( l.details_attr );
+    if( ulView == OPEN_TREE ) return( l.tree_attr | background_bit( &l ) );
+    if( ulView == OPEN_DETAILS ) return( l.details_attr | background_bit( &l ) );
     if( ulView != OPEN_CONTENTS ) return( 0 );
-    return( icon_attr( &l ) | ( l.type == BACKGROUND_IMAGE && l.image[0] ? CA_OWNERPAINTBACKGROUND : 0 ) );
+    return( icon_attr( &l ) | background_bit( &l ) );
 }
 
 /* The icon view's format, kept while its icons are hidden (the View
@@ -2590,14 +2603,14 @@ static void view_font_and_size( WPFolder *somSelf, HWND cnr, ULONG ulView )
         CNRINFO ci;
         memset( &ci, 0, sizeof( ci ) );
         ci.cb = sizeof( ci );
-        ci.flWindowAttr = l.tree_attr;
+        ci.flWindowAttr = l.tree_attr | background_bit( &l );
         if( !( l.tree_attr & CV_MINI ) ) ci.slTreeBitmapOrIcon.cx = ci.slTreeBitmapOrIcon.cy = TREE_NORMAL_ICON;
         WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR | CMA_SLTREEBITMAPORICON ) );
     } else if( ulView == OPEN_DETAILS ) {
         CNRINFO ci;
         memset( &ci, 0, sizeof( ci ) );
         ci.cb = sizeof( ci );
-        ci.flWindowAttr = l.details_attr;
+        ci.flWindowAttr = l.details_attr | background_bit( &l );
         WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
     }
 }
@@ -2700,16 +2713,24 @@ static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
         cy = old ? get_le( h + 6, 2 ) : get_le( h + 8, 4 );
         planes = old ? get_le( h + 8, 2 ) : get_le( h + 12, 2 );
         bits = old ? get_le( h + 10, 2 ) : get_le( h + 14, 2 );
-        /* Uncompressed only (ulCompression 0, when the header has it). */
+        /* Uncompressed (ulCompression 0, when the header has it), or
+         * run-length encoded 4- and 8-bit pels (BCA_RLE4 / BCA_RLE8, the
+         * values Windows' BI_RLE4 / BI_RLE8 share) whose header gives
+         * their length (cbImage; round eight S5). */
+        ULONG comp = fix >= BMP_COMPRESSION + 4 ? get_le( h + BMP_COMPRESSION, 4 ) : 0;
+        ULONG image = fix >= BMP_INFO_RLE ? get_le( h + BMP_IMAGE_LEN, 4 ) : 0;
+        BOOL  rle = ( comp == BCA_RLE8 && bits == 8 ) || ( comp == BCA_RLE4 && bits == 4 );
         if( cx && cy && cx <= BG_SIDE_MAX && cy <= BG_SIDE_MAX && planes == 1
-            && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( fix < 20 || get_le( h + 16, 4 ) == 0 ) ) {
+            && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( comp == 0 || rle ) ) {
             /* GpiCreateBitmap reads a whole colour table, 2^bits entries
              * after the header (3 bytes each in the old one, else 4):
              * it must lie in the file, before the bits (code review
              * 2026-12-16). */
             ULONG table = bits <= 8 ? ( 1UL << bits ) * ( old ? 3 : 4 ) : 0;
             row = ( cx * bits + 31 ) / 32 * 4;
-            if( off >= BMP_FILE_HEADER + fix + table && row * cy <= size - off ) {
+            /* The pels lie in the file: all rows, or the compressed
+             * stream's cbImage bytes (GpiCreateBitmap reads that many). */
+            if( off >= BMP_FILE_HEADER + fix + table && ( rle ? image && image <= size - off : row * cy <= size - off ) ) {
                 hbm = GpiCreateBitmap( hps, (PBITMAPINFOHEADER2)h, CBM_INIT, buf + off, (PBITMAPINFO2)h );
                 if( hbm == GPI_ERROR ) hbm = NULLHANDLE;
                 *pcx = (LONG)cx;
@@ -2858,9 +2879,10 @@ static MRESULT EXPENTRY bg_cnr_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     return( old( hwnd, msg, mp1, mp2 ) );
 }
 
-/* An icon view's container in the folder's look: its format, colour and
- * image (the bitmap read again at the next paint when it changed). */
-static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop )
+/* A view's container in the folder's look: its format, colour and image
+ * (the bitmap read again at the next paint when it changed); tree and
+ * details views too since round eight S5. */
+static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop, ULONG ulView )
 {
     WrpFolderLook l;
     CNRINFO       ci;
@@ -2870,7 +2892,7 @@ static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop )
     image = l.type == BACKGROUND_IMAGE && l.image[0];
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
-    ci.flWindowAttr = view_attr( somSelf, OPEN_CONTENTS );
+    ci.flWindowAttr = view_attr( somSelf, ulView );
     WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
     if( l.color != USE_GLOBAL_COLOR ) {
         ULONG rgb = (ULONG)l.color & RGB_BITS;
@@ -2916,8 +2938,8 @@ static void restyle_views( WPFolder *somSelf )
         PVIEWITEM v = (PVIEWITEM)( u + 1 );
         if( !v->hwndCnr ) continue;
         view_font_and_size( somSelf, v->hwndCnr, v->view );
+        dress_view( somSelf, v->hwndCnr, wrp_wps_is_desktop_view( v->handle ), v->view );
         if( v->view != OPEN_CONTENTS ) continue;
-        dress_view( somSelf, v->hwndCnr, wrp_wps_is_desktop_view( v->handle ) );
         WinSendMsg( v->hwndCnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
         place_icons( somSelf, v->hwndCnr );
     }
@@ -2928,7 +2950,7 @@ static void restyle_views( WPFolder *somSelf )
 SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrAttr( WPFolder *somSelf, ULONG ulView )
 {
     WrpFolderLook l;
-    if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) );
+    if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) & ~CA_OWNERPAINTBACKGROUND );
     read_look( somSelf, &l );
     return( icon_attr( &l ) );
 }
