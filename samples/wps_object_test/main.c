@@ -3054,6 +3054,76 @@ static void assoc_match_checks( void )
     if( by_name ) _wpFree( (WPObject *)by_name );
 }
 
+/* The file's contents as wpQueryPointerFromContents gives them equal
+ * `text` (its length first). */
+static BOOL contents_are( WPObject *file, const char *text )
+{
+    PVOID p = _wpQueryPointerFromContents( (WPDataFile *)file );
+    BOOL  same = p && *(PULONG)p == strlen( text ) && memcmp( (PBYTE)p + sizeof( ULONG ), text, strlen( text ) ) == 0;
+    if( p ) DosFreeMem( p );
+    return( same );
+}
+
+/* WPDataFile's own methods (round nine S3, the Workplace Shell Reference):
+ * its associated program's icon, its contents as shared memory and from
+ * the clipboard. */
+static void datafile_methods_checks( HAB hab )
+{
+    HPOINTER   icon = WinQuerySysPointer( HWND_DESKTOP, SPTR_ICONQUESTION, FALSE );
+    WPProgram *prog = (WPProgram *)_wpclsNew( _WPProgram, "Assoc icon", "EXENAME=C:\\I.EXE;ASSOCFILTER=*.WPSICON", NULL, FALSE );
+    WPObject  *file;
+    PVOID      block = NULL;
+    char       full[CCHMAXPATH];
+    ULONG      cb;
+    if( prog ) _wpSetIcon( (WPObject *)prog, icon );
+    make_file( "ASSOC3.WPSICON", "hello" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "ASSOC3.WPSICON" );
+    if( !prog || !file ) { check( "WPDataFile: a program and a file", FALSE ); return; }
+    check( "wpQueryAssociatedFileIcon: the associated program's icon",
+           _wpQueryAssociatedFileIcon( (WPDataFile *)file ) == icon );
+    check( "wpSetAssociatedFileIcon: a file of no known type shows its program's icon", _wpQueryIcon( file ) == icon );
+    check( "wpSetAssociatedFileIcon: a type with an icon of its own keeps that",
+           _wpSetType( (WPFileSystem *)file, "Plain Text", NULL ) && _wpQueryIcon( file ) != icon );
+    check( "wpSetAssociatedFileIcon: a rename leaving the program's filter drops its icon",
+           _wpSetType( (WPFileSystem *)file, "", NULL ) && _wpQueryIcon( file ) == icon
+           && _wpSetRealName( (WPFileSystem *)file, "ASSOC3.WPSNONE" ) && _wpQueryIcon( file ) != icon
+           && _wpQueryAssociatedFileIcon( (WPDataFile *)file ) == NULLHANDLE );
+    check( "wpQueryHandleFromContents / wpSetContentsFromHandle: abstract",
+           _wpQueryHandleFromContents( (WPDataFile *)file ) == NULLHANDLE
+           && !_wpSetContentsFromHandle( (WPDataFile *)file, (LHANDLE)1 ) );
+    check( "wpQueryPointerFromContents: the length, then the bytes", contents_are( file, "hello" ) );
+    if( DosAllocSharedMem( &block, NULL, 64, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_GIVEABLE ) == NO_ERROR ) {
+        *(PULONG)block = 8;
+        memcpy( (PBYTE)block + sizeof( ULONG ), "goodbye!", 8 );
+        /* Its extended attributes kept: the .TYPE set before the write. */
+        check( "wpSetContentsFromPointer: the file rewritten, its .TYPE kept",
+               _wpSetType( (WPFileSystem *)file, "COBOL Code", NULL ) && _wpSetContentsFromPointer( (WPDataFile *)file, block )
+               && contents_are( file, "goodbye!" ) && _wpQueryFilename( (WPFileSystem *)file, full, TRUE )
+               && wrp_wps_read_ea( full, ".TYPE", &cb ) != NULL );
+        /* A length past the block's committed pages is refused. */
+        *(PULONG)block = 0x10000;
+        check( "wpSetContentsFromPointer: a length past the memory, or none, refused",
+               !_wpSetContentsFromPointer( (WPDataFile *)file, block ) && !_wpSetContentsFromPointer( (WPDataFile *)file, NULL )
+               && contents_are( file, "goodbye!" ) );
+        DosFreeMem( block );
+    }
+    block = NULL;
+    if( DosAllocSharedMem( &block, NULL, 16, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_GIVEABLE ) == NO_ERROR
+        && WinOpenClipbrd( hab ) ) {
+        strcpy( (char *)block, "from the clip" );
+        WinEmptyClipbrd( hab );
+        WinSetClipbrdData( hab, (ULONG)(ULONG_PTR)block, CF_TEXT, CFI_POINTER );
+        WinCloseClipbrd( hab );
+    }
+    check( "wpRenderFromClipboard: the clipboard's text written to the file",
+           _wpRenderFromClipboard( (WPDataFile *)file, CF_TEXT ) && contents_are( file, "from the clip" ) );
+    check( "wpRenderFromClipboard: a format it cannot write refused",
+           !_wpRenderFromClipboard( (WPDataFile *)file, CF_BITMAP ) && contents_are( file, "from the clip" ) );
+    _wpUnlockObject( file );
+    _wpDelete( file, 0 );
+    _wpFree( (WPObject *)prog );
+}
+
 /* The Program page above WPObject's. */
 static void program_page_checks( HAB hab )
 {
@@ -3125,6 +3195,7 @@ static void program_page_checks( HAB hab )
     _wpClose( prog );
     _wpFree( prog );
     assoc_match_checks();
+    datafile_methods_checks( hab );
 }
 
 /* The first record of a view's container. */

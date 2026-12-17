@@ -27,6 +27,17 @@
  *   associated program by title (types' matches first, then filters'; at
  *   most WPMENUID_OPENAS_MAX); choosing one starts it with the file. The
  *   submenu and its IDs are Warpine's own (unverified).
+ * - Its associated program's icon (wpQueryAssociatedFileIcon) is its own
+ *   where neither its type nor its extension has one in the library
+ *   (wpSetAssociatedFileIcon, looked for at the first wpQueryIcon that
+ *   needs it and again when its name, type or default view changes; the
+ *   program's icon as it was then: Warpine's own, unverified).
+ * - Its contents as shared memory (wpQueryPointerFromContents /
+ *   wpSetContentsFromPointer: a ULONG length, then the bytes, at most
+ *   CONTENTS_MAX), and from the clipboard's text (wpRenderFromClipboard,
+ *   CF_TEXT and CF_DSPTEXT only); a write keeps the file's extended
+ *   attributes. wpQueryHandleFromContents / wpSetContentsFromHandle are
+ *   abstract, as the Reference says (round nine S3).
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
@@ -44,6 +55,10 @@
 #define DEFAULT_TYPE    "Plain Text"
 /* The most stored objects' keys read at once. */
 #define KEYS_MAX        65536
+/* The largest file wpQueryPointerFromContents gives, and the most bytes
+ * wpSetContentsFromPointer / wpRenderFromClipboard write (Warpine's own,
+ * unverified: the session's shared memory is 32 MB). */
+#define CONTENTS_MAX    ( 4UL * 1024 * 1024 )
 
 /* `pat` (with "*" and "?") matches `s`, case ignored. */
 static BOOL wild_match( const char *pat, const char *s )
@@ -465,7 +480,146 @@ SOM_Scope HPOINTER SOMLINK wpdf_wpQueryIcon( WPDataFile *somSelf )
         return( wrp_wps_library_icon( icon, SPTR_FILE ) );
     if( _wpQueryFilename( (WPFileSystem *)somSelf, name, FALSE ) && ( icon = wrp_wps_file_icon_name( name ) ) != NULL )
         return( wrp_wps_library_icon( icon, SPTR_FILE ) );
+    /* Else its associated program's (wpSetAssociatedFileIcon, once). */
+    if( !WPDataFileGetData( somSelf )->assocKnown ) _wpSetAssociatedFileIcon( somSelf );
+    if( !wrp_wps_own_icon( (WPObject *)somSelf ) && ( own = WPDataFileGetData( somSelf )->assocIcon ) != NULLHANDLE )
+        return( own );
     return( WPDataFile_parent_WPFileSystem_wpQueryIcon( somSelf ) );
+}
+
+SOM_Scope HPOINTER SOMLINK wpdf_wpQueryAssociatedFileIcon( WPDataFile *somSelf )
+{
+    char      match[CCHMAXPATH];
+    ULONG     how;
+    WPObject *prog = _wpQueryAssociatedProgram( somSelf, _wpQueryDefaultView( somSelf ), &how, match, sizeof( match ), (PSZ)-1 );
+    return( prog ? _wpQueryIcon( prog ) : NULLHANDLE );
+}
+
+SOM_Scope void SOMLINK wpdf_wpSetAssociatedFileIcon( WPDataFile *somSelf )
+{
+    WPDataFileData *somThis = WPDataFileGetData( somSelf );
+    _assocKnown = TRUE;
+    _assocIcon = _wpQueryAssociatedFileIcon( somSelf );
+}
+
+/* Its associations changed: an icon looked for is looked for again, and
+ * its records redrawn when it changed; one not looked for yet waits for
+ * the first wpQueryIcon that needs it. Not for a file with its own icon
+ * (the Reference). */
+static void associations_changed( WPDataFile *somSelf )
+{
+    WPDataFileData *somThis = WPDataFileGetData( somSelf );
+    HPOINTER        was = _assocIcon;
+    if( !_assocKnown || wrp_wps_own_icon( (WPObject *)somSelf ) ) { _assocKnown = FALSE; return; }
+    _wpSetAssociatedFileIcon( somSelf );
+    if( _assocIcon != was ) _wpCnrRefreshDetails( somSelf );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpSetRealName( WPDataFile *somSelf, PSZ pszName )
+{
+    BOOL ok = WPDataFile_parent_WPFileSystem_wpSetRealName( somSelf, pszName );
+    if( ok ) associations_changed( somSelf );
+    return( ok );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpSetType( WPDataFile *somSelf, PSZ pszTypes, PFEA2LIST pfeal )
+{
+    BOOL ok = WPDataFile_parent_WPFileSystem_wpSetType( somSelf, pszTypes, pfeal );
+    if( ok ) associations_changed( somSelf );
+    return( ok );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpSetDefaultView( WPDataFile *somSelf, ULONG ulView )
+{
+    BOOL ok = WPDataFile_parent_WPFileSystem_wpSetDefaultView( somSelf, ulView );
+    if( ok ) associations_changed( somSelf );
+    return( ok );
+}
+
+/* Abstract (the Reference): for classes of files with a system handle
+ * type (bitmaps, icons) to override. */
+SOM_Scope LHANDLE SOMLINK wpdf_wpQueryHandleFromContents( WPDataFile *somSelf )
+{
+    (void)somSelf;
+    return( NULLHANDLE );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpSetContentsFromHandle( WPDataFile *somSelf, LHANDLE handle )
+{
+    (void)somSelf;
+    (void)handle;
+    return( FALSE );
+}
+
+SOM_Scope PVOID SOMLINK wpdf_wpQueryPointerFromContents( WPDataFile *somSelf )
+{
+    char        name[CCHMAXPATH];
+    HFILE       h;
+    ULONG       action, got = 0;
+    FILESTATUS3 fs;
+    PVOID       mem = NULL;
+    if( !_wpQueryFilename( (WPFileSystem *)somSelf, name, TRUE ) ) return( NULL );
+    if( DosOpen( name, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR )
+        return( NULL );
+    if( DosQueryFileInfo( h, FIL_STANDARD, &fs, sizeof( fs ) ) == NO_ERROR && fs.cbFile <= CONTENTS_MAX
+        && DosAllocSharedMem( &mem, NULL, sizeof( ULONG ) + fs.cbFile, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_GIVEABLE )
+               == NO_ERROR ) {
+        if( DosRead( h, (PBYTE)mem + sizeof( ULONG ), fs.cbFile, &got ) == NO_ERROR && got == fs.cbFile ) {
+            *(PULONG)mem = got;
+        } else {
+            DosFreeMem( mem );
+            mem = NULL;
+        }
+    }
+    DosClose( h );
+    return( mem );
+}
+
+/* The file's contents replaced by `len` bytes at `data`, its extended
+ * attributes kept (the file is rewritten, not replaced). */
+static BOOL write_contents( WPDataFile *somSelf, const void *data, ULONG len )
+{
+    char  name[CCHMAXPATH];
+    HFILE h;
+    ULONG action, wrote = 0;
+    BOOL  ok;
+    if( len > CONTENTS_MAX || !_wpQueryFilename( (WPFileSystem *)somSelf, name, TRUE ) ) return( FALSE );
+    if( DosOpen( name, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYREADWRITE, NULL ) != NO_ERROR )
+        return( FALSE );
+    ok = DosSetFileSize( h, 0 ) == NO_ERROR && ( !len || ( DosWrite( h, (PVOID)data, len, &wrote ) == NO_ERROR && wrote == len ) );
+    DosClose( h );
+    if( ok ) _wpCnrRefreshDetails( somSelf );
+    return( ok );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpSetContentsFromPointer( WPDataFile *somSelf, PVOID pData )
+{
+    ULONG size = sizeof( ULONG ) + CONTENTS_MAX, flags = 0, len;
+    /* The length and the bytes it counts in committed, readable memory
+     * (DosQueryMem: the region's size from pData). */
+    if( !pData || DosQueryMem( pData, &size, &flags ) != NO_ERROR || size < sizeof( ULONG )
+        || ( flags & ( PAG_COMMIT | PAG_READ ) ) != ( PAG_COMMIT | PAG_READ ) )
+        return( FALSE );
+    len = *(PULONG)pData;
+    if( len > size - sizeof( ULONG ) ) return( FALSE );
+    return( write_contents( somSelf, (PBYTE)pData + sizeof( ULONG ), len ) );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpRenderFromClipboard( WPDataFile *somSelf, ULONG aRenderAs )
+{
+    HAB         hab = WinQueryAnchorBlock( HWND_DESKTOP );
+    const char *text;
+    BOOL        ok = FALSE;
+    /* Text alone: other formats' data have no length a file could take
+     * (Warpine's own, unverified). */
+    if( aRenderAs != CF_TEXT && aRenderAs != CF_DSPTEXT ) return( FALSE );
+    if( !WinOpenClipbrd( hab ) ) return( FALSE );
+    if( ( text = (const char *)(ULONG_PTR)WinQueryClipbrdData( hab, aRenderAs ) ) != NULL )
+        ok = write_contents( somSelf, text, (ULONG)strnlen( text, CONTENTS_MAX + 1 ) );
+    WinCloseClipbrd( hab );
+    return( ok );
 }
 
 SOM_Scope HWND SOMLINK wpdf_wpOpen( WPDataFile *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )

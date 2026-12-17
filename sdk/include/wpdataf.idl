@@ -3,8 +3,8 @@
 // wpdataf.idl - WPDataFile, the class of data files, and its metaclass
 // (ADR-0129): a file's object when nothing names another class. Opening it
 // starts its associated program (wpQueryAssociatedProgram), the programs
-// added on its Menu page first; its other own methods (clipboard,
-// printing) are still to come.
+// added on its Menu page first. Its contents as shared memory or from the
+// clipboard, and its associated program's icon (round nine S3).
 #ifndef wpdataf_idl
 #define wpdataf_idl
 
@@ -20,16 +20,47 @@ interface WPDataFile : WPFileSystem
     // or 1, the matching type or filter in pszMatchString); NULL when none.
     WPObject wpQueryAssociatedProgram(in ULONG ulView, in PULONG pulHowMatched, in PSZ pszMatchString,
                                       in ULONG cbMatchString, in PSZ pszDefaultType);
+    // The icon of the program associated with the file's default view;
+    // NULLHANDLE when none.
+    HPOINTER wpQueryAssociatedFileIcon();
+    // Called when the file's associations change (its name, type or
+    // default view), not for a file with its own icon: gives it the icon of
+    // its associated program, where neither its type nor its extension
+    // has one. A class keeping its icons overrides it; one setting its own
+    // calls wpSetIcon.
+    void wpSetAssociatedFileIcon();
+    // A handle of a system data type made from the file's contents (a
+    // bitmap's, an icon's): NULLHANDLE here, for classes of such files to
+    // override; and the contents set from one (FALSE here).
+    LHANDLE wpQueryHandleFromContents();
+    BOOL wpSetContentsFromHandle(in LHANDLE handle);
+    // The file's contents in giveable shared memory: a ULONG length, then
+    // the bytes; NULL on failure. The caller frees it (DosFreeMem).
+    PVOID wpQueryPointerFromContents();
+    // The file's contents replaced by such a block's; TRUE on success.
+    BOOL wpSetContentsFromPointer(in PVOID pData);
+    // The clipboard's data of format aRenderAs (an atom) written to the
+    // file; text formats only; TRUE on success.
+    BOOL wpRenderFromClipboard(in ULONG aRenderAs);
 #ifdef __SOMIDL__
     implementation {
-        releaseorder: wpQueryAssociatedProgram;
+        releaseorder: wpQueryAssociatedProgram, wpQueryAssociatedFileIcon, wpSetAssociatedFileIcon,
+                      wpQueryHandleFromContents, wpSetContentsFromHandle, wpQueryPointerFromContents,
+                      wpSetContentsFromPointer, wpRenderFromClipboard;
         callstyle = oidl;
         filestem = wpdataf;
         functionprefix = wpdf_;
+        // The associated program's icon (wpSetAssociatedFileIcon), and
+        // whether it was looked for since the associations last changed.
+        HPOINTER assocIcon;
+        BOOL assocKnown;
         wpQueryIcon: override;
         metaclass = M_WPDataFile;
         majorversion = 1;
         minorversion = 2;
+        wpSetRealName: override;
+        wpSetType: override;
+        wpSetDefaultView: override;
         wpOpen: override;
         wpModifyPopupMenu: override;
         wpMenuItemSelected: override;

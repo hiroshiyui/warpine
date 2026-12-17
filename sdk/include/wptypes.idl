@@ -39,5 +39,6 @@ typedef unsigned long PFNCOMPARE;
 typedef unsigned long MRESULT;
 typedef unsigned long PDRAGINFO;
 typedef unsigned long PDRAGITEM;
+typedef unsigned long LHANDLE;
 
 #endif
