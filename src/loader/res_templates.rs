@@ -325,7 +325,7 @@ pub fn parse_presparams(block: &[u8]) -> Vec<(u32, Vec<u8>)> {
 ///
 /// Stored in `OS2Window::menu_items` for WC_MENU windows created by
 /// `WinLoadMenu` / `WinCreateMenu`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
     pub id: u16,
     /// `afStyle` field from the binary resource (MIS_* flags, bit 15 stripped).

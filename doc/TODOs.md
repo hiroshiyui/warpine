@@ -98,9 +98,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
   - [ ] The rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries.
-  - [ ] Search in DBCS libraries matches bytes, not characters (a match may start on a trail byte).
-  - [ ] The help window's menu bar (Services, Options, Help): round six gave it a row of Previous, Search and Print buttons with a search field, which searches the headings, the index and, since round eight P5, the panels' text (ADR-0146 addendum 2026-12-13).
-  - [ ] `HM_TUTORIAL` (asked for from that menu bar's Help), `Ddf*`.
+  - [ ] `HM_TUTORIAL` (a Tutorial item on the help window's Help menu, which has only Using help since round nine P8), `Ddf*`.
 
 **Frames, input, messages**
 - [ ] **Frames**

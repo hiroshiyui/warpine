@@ -10279,7 +10279,7 @@ fn gui_pm_helpart_test_follows_a_pictures_link() {
 /// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
 /// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
 /// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on
-/// that panel's link (at (372, 358)) shows Objects. A timer reads the help
+/// that panel's link (at (372, 378), below the menu bar) shows Objects. A timer reads the help
 /// window's title once a second. Then a second library's panel (bound as a
 /// resource, written to C:) has a launch link to the program itself, whose
 /// "launched" mode leaves C:\HVLAUNCH.TXT: Tab, Enter follows it; then
@@ -10287,7 +10287,7 @@ fn gui_pm_helpart_test_follows_a_pictures_link() {
 #[test]
 fn gui_pm_helpview_test_follows_links() {
     assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 13,
-        "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 358\n\
+        "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 378\n\
          5500 key tab\n5700 key enter\n7500 key tab\n7700 key enter\n15000 quit\n");
 }
 
@@ -10308,17 +10308,22 @@ fn gui_help_viewer_matches_golden() {
         "700 key tab\n900 dump {dump}\n1000 quit\n");
 }
 
-/// The help window's row (round six, ADR-0146 addendum): "data" typed into
-/// the search field and Search clicked lists the Data files panel as a
-/// link, then the Objects panel, whose text holds the word (round eight
-/// P5's full-text search); Previous then brings the Objects panel back.
+/// The help window's menu bar (round nine P8, replacing round six's row):
+/// "data" typed into the search field and Services → Search chosen lists
+/// the Data files panel as a link, then the Objects panel, whose text
+/// holds the word (round eight P5's full-text search); Options → Previous
+/// then brings the Objects panel back; Help → Using help shows WPHELP's
+/// panel. The pull-downs lie over the viewer, which does not take their
+/// clicks.
 #[test]
 fn gui_help_viewer_searches_and_goes_back() {
-    const SEARCH: &str = "700 click 380 525\n900 text data\n1100 click 615 525\n";
+    const SEARCH: &str = "700 click 380 525\n900 text data\n1100 click 327 254\n1400 click 330 272\n";
     check_gui_golden("pm_help_search", "samples/pm_helpview_test/pm_helpview_test.exe",
-        &format!("{SEARCH}1600 dump {{dump}}\n1700 quit\n"));
+        &format!("{SEARCH}1800 dump {{dump}}\n1900 quit\n"));
     check_gui_golden("pm_help_previous", "samples/pm_helpview_test/pm_helpview_test.exe",
-        &format!("{SEARCH}1600 click 538 525\n2000 dump {{dump}}\n2100 quit\n"));
+        &format!("{SEARCH}1700 click 390 254\n2000 click 395 272\n2400 dump {{dump}}\n2500 quit\n"));
+    check_gui_golden("pm_help_using", "samples/pm_helpview_test/pm_helpview_test.exe",
+        "700 click 440 254\n1000 click 450 272\n1400 dump {dump}\n1500 quit\n");
 }
 
 /// pm_profile_test: PMSHAPI profiles — PrfWriteProfileString / Data,

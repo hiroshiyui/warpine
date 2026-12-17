@@ -714,9 +714,23 @@ impl WindowManager {
             return None;
         }
         let (lx, ly) = self.pointer_local(frame, x, y);
+        // While the frame's menu bar has a pull-down open, the pointer is
+        // the frame's (its client's), whose default processing hands it to
+        // the menu: a control under the pull-down does not take its clicks
+        // (round nine P8: the help window's viewer took them).
+        if self.pulldown_open(frame) {
+            return Some(PointerTarget { hwnd: frame, x: lx, y: ly, frame, held: false });
+        }
         let (hwnd, lx, ly) = self.window_under_pointer(frame, lx, ly, skip).unwrap_or((frame, lx, ly));
         let _ = msg;
         Some(PointerTarget { hwnd, x: lx, y: ly, frame, held: false })
+    }
+
+    /// Whether `frame`'s menu bar has a pull-down open.
+    pub fn pulldown_open(&self, frame: u32) -> bool {
+        let menu = self.get_window(frame).map_or(0, |w| w.menu_hwnd);
+        self.get_window(menu).and_then(|m| m.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY))
+            .is_some_and(|&open| open != 0)
     }
 
     /// The deepest visible window of `frame` under point `(x, y)` in message
@@ -1408,6 +1422,25 @@ mod tests {
         pointer(&mut wm, WM_BUTTON2UP, 100, 100);
         assert_eq!(take(&mut wm, q1).map(|m| m.0), Some(c1));
         let _ = (f1, q2);
+    }
+
+    /// Round nine P8: while a frame's menu bar has a pull-down open, a
+    /// press over a control under it is the frame's, whose default
+    /// processing hands it to the menu.
+    #[test]
+    fn an_open_pulldown_takes_the_pointer_over_controls() {
+        let (mut wm, [q1, _], [f1, ..], entry) = placed_frames();
+        // A desktop point over the entry field.
+        let (x, y) = (0..300).flat_map(|y| (0..300).map(move |x| (x, y)))
+            .find(|&(x, y)| wm.pointer_target(WM_BUTTON1DOWN, x, y).is_some_and(|t| t.hwnd == entry))
+            .expect("the entry field is under some point");
+        let hit = |wm: &WindowManager| wm.pointer_target(WM_BUTTON1DOWN, x, y).map(|t| t.hwnd);
+        let menu = wm.create_window("#Menu".to_string(), f1, q1);
+        wm.get_window_mut(menu).unwrap().id = super::super::constants::FID_MENU;
+        wm.get_window_mut(f1).unwrap().menu_hwnd = menu;
+        assert_eq!(hit(&wm), Some(entry), "the control, with the pull-downs closed");
+        wm.get_window_mut(menu).unwrap().window_ulong.insert(super::super::pm_menubar::OPEN_ITEM_KEY, 1);
+        assert_eq!(hit(&wm), Some(f1), "the frame, with a pull-down open");
     }
 
     #[test]

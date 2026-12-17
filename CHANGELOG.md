@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The help window's menu bar** (round nine P8): Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help) replace round six's row of Previous, Search and Print buttons; the search field stays below the panel.
 - **The character box's width scales the text** (round nine P7): `GpiSetCharBox` sized only the font's height. A box wider or narrower than it is high now stretches or narrows the glyphs along the baseline, and their advances, `GpiQueryTextBox` and `GpiQueryWidthTable` with them.
 - **A spin button's arrows show the picture behind them** (round nine P6, ADR-0208): a spin button in a window with a wallpaper drew its arrows' faces over it; the picture now shows through, under their edges.
 - **`WinTrackRect` on the desktop shows its outline** (round nine P5, ADR-0089 addendum): a tracking on `HWND_DESKTOP` without a presentation space showed nothing, as the desktop is no surface Warpine draws into. The compositor now draws the outline over every frame, as a halftone, on the local desktop and the desktop server alike.
@@ -22,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A pull-down's clicks over a dialog's controls** (round nine P8): a menu bar's open pull-down took the pointer only through the client's default processing, so over a control (the help window's viewer, a dialog's fields) the control took the click and the item was never chosen. The frame now takes the pointer while a pull-down is open.
+- **Help search in DBCS libraries** (round nine P8): a match could start on a pair's second byte, and pairs matched case aside; now matches start on characters and pairs match exactly.
 - **The host clipboard is read again until the host reports an outside change** (round nine P4): the desktop server took the echoes of its own clipboard sets for the host reporting changes. On a host that reports only its own, a paste within a second of the last read could get older text. Events that echo the server's own sets no longer count.
 - **A dialog's keys press a subclassed button through its subclass** (round nine P3): a mnemonic, Enter, the default button, or an arrow along an auto-radio group sends the button `BM_CLICK` through its procedure. Before, Warpine clicked the built-in button behind the subclass's back.
 - **A frame's messages are its frame control's** (round nine P2): a standard frame that is not subclassed no longer hands every posted, sent or dispatched message to its client's procedure under the frame's handle. Its frame control takes them, and passes on to the client, with the client's handle, what the PM Reference says it passes on: `WM_COMMAND`, `WM_CLOSE` and the action bar's menu messages, plus the frame controls' notifications, `WM_SAVEAPPLICATION` and DDE's. `WM_USER` messages to the frame stay with it, as in OS/2. The same rule covers sends from other programs, DDE, and a modal dialog's loop.
