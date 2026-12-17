@@ -556,7 +556,10 @@ fn apply_value(ps: &mut PresentationSpace, attr: Attr, value: Value) {
         (Attr::LineJoin, Value::One(v)) => ps.line_join = v,
         (Attr::CharSet, Value::One(v)) => ps.char_set = v,
         // Like GpiSetCharBox: FIXED cell, whole world units.
-        (Attr::CharBox, Value::Two(cx, cy)) => ps.char_box = (cx >> 16, cy >> 16),
+        (Attr::CharBox, Value::Two(cx, cy)) => {
+            ps.char_box = (cx >> 16, cy >> 16);
+            ps.text.width_milli = super::pm_text::char_box_width_milli(cx, cy);
+        }
         // The *_DEFAULT values select the defaults, as in the GpiSetChar* calls.
         (Attr::CharMode, Value::One(v)) => ps.text.mode = if v == CM_DEFAULT { CM_MODE1 } else { v },
         (Attr::CharAngle, Value::Two(x, y)) =>

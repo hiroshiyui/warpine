@@ -588,6 +588,9 @@ impl super::Loader {
                         // Convert 16.16 fixed-point to integer world units.
                         ps.char_box = (cx_fixed >> 16, cy_fixed >> 16);
                         ps.char_box_fx = Some((cx_fixed, cy_fixed));
+                        // Its width against its height widens or narrows
+                        // the glyphs (round nine P7).
+                        ps.text.width_milli = super::pm_text::char_box_width_milli(cx_fixed, cy_fixed);
                     }
                 }
                 ApiResult::Normal(1)

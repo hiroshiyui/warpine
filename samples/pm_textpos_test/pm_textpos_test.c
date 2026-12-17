@@ -16,6 +16,7 @@
  *
  * followed by "pm_textpos_test: done <passed>/<total>". Every paint then
  * shows the results and a picture of text at several angles, sheared,
+ * in a char box twice as wide as high,
  * top to bottom, right to left, spaced by a vector, centred, underscored
  * and struck out.
  */
@@ -25,7 +26,7 @@
 #include <os2.h>
 #include <string.h>
 
-#define N_CHECKS_MAX 40
+#define N_CHECKS_MAX 48
 #define LINE_H       12
 #define PREFIX       "pm_textpos_test: "
 
@@ -160,6 +161,26 @@ static void run_checks( HPS hps )
         GpiSetCharBox( hps, &set );
         check( "GpiQueryCharBox", GpiQueryCharBox( hps, &got ), TRUE );
         check( "... the box as set", got.cx == set.cx && got.cy == set.cy, TRUE );
+        reset_text( hps );
+    }
+
+    /* A box twice as wide as high: twice the advances (round nine P7). */
+    {
+        SIZEF  box;
+        POINTL tb[TXTBOX_COUNT];
+        LONG   square, wide, w1[1], w2[1];
+        box.cx = box.cy = MAKEFIXED( 20, 0 );
+        GpiSetCharBox( hps, &box );
+        GpiQueryTextBox( hps, 4, "MMMM", TXTBOX_COUNT, tb );
+        square = tb[TXTBOX_CONCAT].x;
+        GpiQueryWidthTable( hps, 'M', 1, w1 );
+        box.cx = MAKEFIXED( 40, 0 );
+        GpiSetCharBox( hps, &box );
+        GpiQueryTextBox( hps, 4, "MMMM", TXTBOX_COUNT, tb );
+        wide = tb[TXTBOX_CONCAT].x;
+        GpiQueryWidthTable( hps, 'M', 1, w2 );
+        check( "a wider char box widens the text", wide > square * 19 / 10 && wide < square * 21 / 10, TRUE );
+        check( "... and its width table", w2[0] > w1[0] * 19 / 10 && w2[0] < w1[0] * 21 / 10, TRUE );
         reset_text( hps );
     }
 
@@ -298,6 +319,17 @@ static void draw_picture( HPS hps, LONG left, LONG top )
     set_shear( hps, 1, 2 );
     text_at( hps, left + 10, top - 330, "Sheared" );
     set_shear( hps, 0, 1 );
+
+    /* A char box twice as wide as high (round nine P7). */
+    {
+        SIZEF box;
+        GpiSetColor( hps, CLR_DARKCYAN );
+        box.cx = MAKEFIXED( 32, 0 );
+        box.cy = MAKEFIXED( 16, 0 );
+        GpiSetCharBox( hps, &box );
+        text_at( hps, left + 110, top - 330, "Wide" );
+        set_char_height( hps, 0 );
+    }
 
     /* Top to bottom. */
     GpiSetColor( hps, CLR_DARKPINK );

@@ -9454,7 +9454,7 @@ fn gui_pm_pel_test_reads_back_pels_and_mixes() {
 /// with GpiQueryPel — checked by the guest itself.
 #[test]
 fn gui_pm_textpos_test_checks_text_layout() {
-    assert_sample_checks_pass("samples/pm_textpos_test/pm_textpos_test.exe", "pm_textpos_test", 38);
+    assert_sample_checks_pass("samples/pm_textpos_test/pm_textpos_test.exe", "pm_textpos_test", 40);
 }
 
 /// pm_textpos_test's picture: text at six angles around a mark, sheared,

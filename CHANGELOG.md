@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The character box's width scales the text** (round nine P7): `GpiSetCharBox` sized only the font's height. A box wider or narrower than it is high now stretches or narrows the glyphs along the baseline, and their advances, `GpiQueryTextBox` and `GpiQueryWidthTable` with them.
 - **A spin button's arrows show the picture behind them** (round nine P6, ADR-0208): a spin button in a window with a wallpaper drew its arrows' faces over it; the picture now shows through, under their edges.
 - **`WinTrackRect` on the desktop shows its outline** (round nine P5, ADR-0089 addendum): a tracking on `HWND_DESKTOP` without a presentation space showed nothing, as the desktop is no surface Warpine draws into. The compositor now draws the outline over every frame, as a halftone, on the local desktop and the desktop server alike.
 - **`MCI_RECORD` and `MCI_SAVE`** (round nine C3): a waveaudio device records from the host's recording device through SDL3, or from the WAV file `WARPINE_AUDIO_SOURCE` names for headless runs and tests. It records in its own format, inserting or writing over, from `MCI_FROM` to `MCI_TO` or until stopped, waiting or notifying. `MCI_SAVE` writes its samples as a WAV file. The string commands `record` and `save` do the same, and `capability … can record` is TRUE when there is something to record from. `samples/audio_record_test` records, saves and opens the file again. A package's processes record nothing: their `sound` grant is for playback.

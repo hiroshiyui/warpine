@@ -125,6 +125,23 @@ pub struct TextAttrs {
     pub align: (u32, u32),
     /// `CM_*` (never `CM_DEFAULT`).
     pub mode: u32,
+    /// The character box's width against its height, in thousandths
+    /// (`GpiSetCharBox`; 1000 for a box as wide as high, or none): the
+    /// glyphs and their advances are as much wider (round nine P7).
+    pub width_milli: i32,
+}
+
+/// The smallest and largest width scale drawn, in thousandths: within the
+/// glyph transform's reach (`glyph_transform::MAX_MATRIX_ENTRY`).
+const MIN_WIDTH_MILLI: i32 = 63;
+const MAX_WIDTH_MILLI: i32 = 16_000;
+
+/// The width scale of a character box `cx` × `cy` (16.16 FIXED), in
+/// thousandths: `cx / cy`, within [`MIN_WIDTH_MILLI`]..[`MAX_WIDTH_MILLI`];
+/// 1000 when either is not positive.
+pub fn char_box_width_milli(cx: i32, cy: i32) -> i32 {
+    if cx <= 0 || cy <= 0 { return 1000; }
+    (i64::from(cx) * 1000 / i64::from(cy)).clamp(i64::from(MIN_WIDTH_MILLI), i64::from(MAX_WIDTH_MILLI)) as i32
 }
 
 impl Default for TextAttrs {
@@ -138,6 +155,7 @@ impl Default for TextAttrs {
             align: (TA_NORMAL_HORIZ, TA_NORMAL_VERT),
             // unverified: the reference gives mode 1 as the default.
             mode: CM_MODE1,
+            width_milli: 1000,
         }
     }
 }
@@ -204,12 +222,19 @@ impl TextAttrs {
         (x as f32 / (y as f32).abs(), if y < 0 { -1.0 } else { 1.0 })
     }
 
-    /// The transform of each glyph's shape: shear, then the baseline frame.
+    /// The character box's width scale (1.0 for none).
+    pub fn width_scale(&self) -> f32 {
+        self.width_milli.clamp(MIN_WIDTH_MILLI, MAX_WIDTH_MILLI) as f32 / 1000.0
+    }
+
+    /// The transform of each glyph's shape: the character box's width
+    /// along the baseline, shear, then the baseline frame.
     pub fn glyph_matrix(&self) -> Matrix {
         let f = Frame::new(self.angle);
         let (s, sy) = self.shear_factor();
+        let w = self.width_scale();
         let (bx, by, nx, ny) = (f.bx as f32, f.by as f32, f.nx as f32, f.ny as f32);
-        [bx, bx * s + nx * sy, by, by * s + ny * sy]
+        [bx * w, bx * s + nx * sy, by * w, by * s + ny * sy]
     }
 }
 
@@ -566,13 +591,20 @@ impl super::Loader {
 
     /// The characters of `bytes` in the PS's codepage with their advances,
     /// and the font they are drawn in (its CJK face pinned to the codepage).
+    /// Each advance is as much wider as the character box (round nine P7).
     fn text_units(&self, hps: u32, bytes: &[u8]) -> (Vec<Unit>, FontSpec) {
         let cp = self.ps_codepage(hps);
         let font = FontSpec { cjk: CjkRegion::from_codepage(cp), ..self.ps_font(hps) };
+        let w = self.ps_width_scale(hps);
         let units = split_chars(bytes, cp).into_iter()
-            .map(|(ch, bytes)| Unit { ch, bytes, advance: font::char_advance(ch, font) })
+            .map(|(ch, bytes)| Unit { ch, bytes, advance: font::char_advance(ch, font) * w })
             .collect();
         (units, font)
+    }
+
+    /// The character box's width scale of `hps` (1.0 for none).
+    fn ps_width_scale(&self, hps: u32) -> f32 {
+        self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(1.0, |ps| ps.text.width_scale())
     }
 
     /// Read `count` increments (LONGs) at `ptr`; `None` outside guest memory.
@@ -805,6 +837,7 @@ impl super::Loader {
         let cp = self.ps_codepage(hps);
         let font = FontSpec { cjk: CjkRegion::from_codepage(cp), ..self.ps_font(hps) };
         let (char_extra, break_extra) = (attrs.char_extra as f32 / FIXED_ONE, attrs.break_extra as f32 / FIXED_ONE);
+        let scale = attrs.width_scale();
         for i in 0..count as u32 {
             let code = first as u32 + i;
             let ch = if code <= u8::MAX as u32 {
@@ -818,7 +851,7 @@ impl super::Loader {
             };
             let width = ch.map_or(0, |c| {
                 let extra = char_extra + if c == BREAK_CHAR { break_extra } else { 0.0 };
-                (font::char_advance(c, font) + extra).round() as i32
+                (font::char_advance(c, font) * scale + extra).round() as i32
             });
             // In guest memory: the whole table was checked above.
             if !self.put_long(data.wrapping_add(i.wrapping_mul(LONG_SIZE)), width) {
@@ -953,6 +986,14 @@ mod tests {
         assert_eq!(f.to_world((10, 10), (0.0, 3.0)), (7, 10), "up points left");
         assert_eq!(Frame::new((0, 0)), Frame::new((1, 0)));
         assert_eq!(Frame::new((3, 4)).to_world((0, 0), (5.0, 0.0)), (3, 4));
+        // Round nine P7: a character box twice as wide as high doubles the
+        // baseline axis; one as wide as high, none at all.
+        assert_eq!(char_box_width_milli(16 << 16, 8 << 16), 2000);
+        assert_eq!(char_box_width_milli(8 << 16, 8 << 16), 1000);
+        assert_eq!(char_box_width_milli(0, 8 << 16), 1000, "no width: as drawn");
+        assert_eq!(char_box_width_milli(i32::MAX, 1), MAX_WIDTH_MILLI, "within the transform's reach");
+        assert_eq!(attrs(|a| a.width_milli = 2000).glyph_matrix(), [2.0, 0.0, 0.0, 1.0]);
+        assert_eq!(attrs(|a| { a.width_milli = 500; a.angle = (0, 1); }).glyph_matrix(), [0.0, -1.0, 0.5, 0.0]);
         assert_eq!(TextAttrs::default().glyph_matrix(), IDENTITY);
         assert_eq!(attrs(|a| a.angle = (0, 1)).glyph_matrix(), [0.0, -1.0, 1.0, 0.0]);
         assert_eq!(attrs(|a| a.angle = (-1, 0)).glyph_matrix(), [-1.0, 0.0, 0.0, -1.0]);
