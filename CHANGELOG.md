@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A VIO window hidden on the session's desktop comes back from Ctrl+Esc's window list** (round nine C4). With nothing active, the desktop server dropped Ctrl+Esc, and the window list of the program it would have gone to was not shown. The key now goes to the session's Task Bar, or to the program that was active last, which may show its window list. A key release that goes nowhere no longer takes that right away.
+- **A package's VIO program reaches the session's desktop** (round nine C4): it opens its desktop link before its sandbox closes, as a PM program does. Before, it fell back to a desktop of its own.
 - **A keyboard layout's subcountry reaches the programs CMD starts**: a child was given the layout's code alone, so after `KEYB PL457` it would have had Poland's other keyboard.
 - **Code page 852's table** had five wrong characters: 0xB8 was `Š` instead of `Ş`, 0xE7 `ů` instead of `š`, and 0xE8, 0xEA and 0xEB were CP850's `Þ Û Ù` instead of `Ŕ ŕ Ű`. Czech, Slovak, Polish and Hungarian text with those letters was garbled. The table now follows Unicode's CP852.TXT, and a test checks that no character appears twice.
 - **The package starter's small ends** (ADR-0200 addendum):

@@ -878,6 +878,16 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
     }
 }
 
+/// Whether a package's program needs its link to the desktop server opened
+/// before its sandbox closes (ADR-0167 amendment): a PM program, and a VIO
+/// program that can show a window on the session's desktop: on a terminal
+/// and window-compatible, in a window or in one Alt+Home opens (round nine
+/// C4; before, only PM programs had it, and a VIO window fell back to a
+/// desktop of its own).
+fn needs_early_desktop(pm: bool, app_type: lx::header::AppType, headless: bool) -> bool {
+    pm || (!headless && app_type != lx::header::AppType::NotWindowCompatible)
+}
+
 /// Whether a VIO program runs headless (host terminal / plain output): when
 /// `WARPINE_HEADLESS` is set, or stdout is not a terminal (a program started
 /// by `DosExecPgm` with its output piped back).
@@ -1278,7 +1288,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         loader.join_bus_early();
     }
     if format == ExeFormat::LX && desktop::client::server_wanted()
-        && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| loader.is_pm_app(&lx))
+        && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| {
+            use std::io::IsTerminal;
+            let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(), std::io::stdout().is_terminal());
+            needs_early_desktop(loader.is_pm_app(&lx), lx.header.app_type(), headless)
+        })
         && let Some(services) = loader.shared.npipes.lock_or_recover().services_dir() {
         match desktop::client::DesktopLink::open(&services) {
             Ok(link) => *EARLY_DESKTOP.lock_or_recover() = Some(link),
@@ -1539,7 +1553,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
 #[cfg(test)]
 mod tests {
-    use super::{format_of, headless_requested, license_notices, ExeFormat};
+    use super::{format_of, headless_requested, license_notices, needs_early_desktop, ExeFormat};
 
     /// `--licenses` carries Warpine's licence and each built-in font's
     /// copyright notice and licence text in full.
@@ -1563,6 +1577,12 @@ mod tests {
     /// stdout is headless anyway.
     #[test]
     fn headless_when_asked_or_without_a_terminal() {
+        use super::lx::header::AppType;
+        assert!(needs_early_desktop(true, AppType::Pm, true), "a PM program, always");
+        assert!(needs_early_desktop(false, AppType::WindowCompatible, false), "a VIO window");
+        assert!(needs_early_desktop(false, AppType::Unspecified, false), "a VIO window by default");
+        assert!(!needs_early_desktop(false, AppType::NotWindowCompatible, false), "full screen only");
+        assert!(!needs_early_desktop(false, AppType::WindowCompatible, true), "headless");
         assert!(!headless_requested(false, true));
         assert!(headless_requested(true, true));
         assert!(headless_requested(false, false));

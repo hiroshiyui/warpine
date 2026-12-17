@@ -393,7 +393,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - keys in Mark mode: arrows, Page Up / Down, Home / End, Ctrl+Home / Ctrl+End moving a one-cell mark from the text cursor, Shift extending it, Enter copying it; autoscroll a cell every 60 ms past the view's edge;
   - Font Size as a pop-up list of sizes drawn from the 8 × 16 glyphs (OS/2 shows a dialog), the "any covered pel" resampling, the frame refitted to the whole screen, the size lasting only for the session;
   - Scroll as a mode ("Scrolling: " in the title) and its keys; other keys ignored in Mark and Scroll mode;
-  - Hide leaving no window of the program active, the VIO frame's switch-list entry (a `FCF_TASKLIST` frame's fields), Ctrl+Esc opening the window list while the window is hidden;
+  - Hide leaving no window of the program active, the VIO frame's switch-list entry (a `FCF_TASKLIST` frame's fields), Ctrl+Esc opening the window list while the window is hidden; on the session's desktop with no frame active, Ctrl+Esc going to the session's Task Bar's client, else to the client active last, whose window list may show as the user's key went to it (round nine C4);
   - Help as a pop-up panel of keys (Warpine's own text);
   - Copy All's trailing blank lines;
   - Paste's scan codes and dropped control characters;

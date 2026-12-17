@@ -615,8 +615,10 @@ fn gui_vio_dbcs_screen() {
 /// while it runs: the typed `echo relayed> C:\RELAY.TXT` writes the file
 /// and `exit` ends it; then the program reads `z` itself. Then the same for
 /// a child started with EXEC_ASYNCRESULT (round four: an asynchronous
-/// child read the host's input), and `y`; the bottom row green (red on any
-/// failure). The picture was looked at.
+/// child read the host's input), and `y`; last (round nine C4) a child
+/// `DosExecPgm` starts with a file on handle 0 (`ChildStdio::Host`) reads a
+/// line of it and `w` from the window beside it. The bottom row green (red
+/// on any failure). The picture was looked at.
 #[test]
 fn gui_a_child_gets_its_parents_window_keys() {
     let sample = "samples/kbd_relay_test/kbd_relay_test.exe";
@@ -631,7 +633,7 @@ fn gui_a_child_gets_its_parents_window_keys() {
                  5000 text C:\\KRT.EXE line | C:\\KRT.EXE copy > C:\\PIPE.TXT\n6500 key enter\n8000 text piped\n8600 key enter\n\
                  10000 text exit\n10600 key enter\n\
                  13000 text z\n15500 text echo async> C:\\ASYNC.TXT\n17000 key enter\n18000 text exit\n18600 key enter\n\
-                 21000 text y\n23000 dump {}\n23100 quit\n", d[0].display())
+                 21000 text y\n24000 text w\n27000 dump {}\n27100 quit\n", d[0].display())
     }) else { return };
     let (w, h, rgb) = frames.remove(0);
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
@@ -8812,6 +8814,27 @@ fn vio_window_keyboard_mark_font_size_hide_and_window_list() {
     // Hidden: no title bar; back from the window list: the same frame.
     assert_eq!(title_in_row(&shots[1], VIO_TITLE_Y), 0, "hidden");
     assert_eq!(title_in_row(&shots[2], VIO_TITLE_Y), full, "shown and active again");
+}
+
+/// On the session's desktop (round nine C4): Alt+F11 hides the window and
+/// the session's Window List (Ctrl+Esc, Enter on its only entry) brings it
+/// back, as the window's own list does on a desktop of its own.
+#[test]
+fn vio_window_hidden_comes_back_from_the_sessions_window_list() {
+    let steps = "\
+        1500 dump {dump0}\n\
+        1600 key alt+f11\n\
+        1900 dump {dump1}\n\
+        2000 key ctrl+esc\n\
+        2400 dump {dump2}\n\
+        2500 key enter\n\
+        2900 dump {dump3}\n\
+        3000 quit\n";
+    let Some((shots, _drive_c, _dir)) = run_cmd_windowed_env(steps, 4, &[], &[]) else { return };
+    let full = title_in_row(&shots[0], VIO_TITLE_Y);
+    assert!(full > 400, "the window's title bar: {full}");
+    assert_eq!(title_in_row(&shots[1], VIO_TITLE_Y), 0, "hidden");
+    assert_eq!(title_in_row(&shots[3], VIO_TITLE_Y), full, "shown and active again");
 }
 
 /// The tile comparison itself: identical signatures match, a visible change

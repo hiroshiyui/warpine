@@ -96,6 +96,9 @@ pub struct DesktopModel {
     /// it to take the session's input.
     screen: Option<(i32, i32)>,
     active: Option<(ClientId, u32)>,
+    /// The client whose frame was active last, while it is connected:
+    /// Ctrl+Esc goes to it when no frame is active (round nine C4).
+    last_active: Option<ClientId>,
     /// Each client's newest report of its active frame.
     reported: HashMap<ClientId, Activation>,
     /// Frames a client raised in a `Report` before any update showed them
@@ -252,7 +255,10 @@ impl DesktopModel {
         let shows = |o: &Item| item_extent(o).iter().any(|a| self.screen.is_none_or(|(w, h)| {
             a.x < w && a.y < h && a.x.saturating_add(a.w) > 0 && a.y.saturating_add(a.h) > 0
         }));
-        let entitled = self.may_take_pointer(c);
+        // With no frame active, the client the user's last key went to
+        // (Ctrl+Esc, `window_list_key_target`) may show its window list
+        // too (round nine C4).
+        let entitled = self.may_take_pointer(c) || (self.active.is_none() && self.input_owner == Some(c));
         let overlay = u.overlay.as_ref().filter(|o| shows(o) && entitled);
         self.overlay = match (self.overlay.take(), overlay) {
             (_, Some(o)) if owns(o.frame) || o.frame == 0 => Some((c, o.clone())),
@@ -391,6 +397,7 @@ impl DesktopModel {
                 fx.deactivate = Some((pc, pf, active.frame, seq));
             }
             self.active = Some((c, active.frame));
+            self.last_active = Some(c);
             // The active window is on top: the client raised it, and a
             // report may come before its next update says so.
             self.raise_in_client_order(c, active.frame);
@@ -426,6 +433,7 @@ impl DesktopModel {
         self.announced.retain(|&(ac, _)| ac != c);
         if self.overlay.as_ref().is_some_and(|(oc, _)| *oc == c) { self.overlay = None; }
         if self.active.is_some_and(|(ac, _)| ac == c) { self.active = None; }
+        if self.last_active == Some(c) { self.last_active = None; }
         if self.held_by == Some(c) { self.held_by = None; self.buttons = 0; }
         if self.capture == Some(c) { self.capture = None; }
         self.confined.remove(&c);
@@ -615,6 +623,16 @@ impl DesktopModel {
     /// Where a key or typed text goes.
     pub fn key_target(&self) -> Option<ClientId> {
         self.overlay.as_ref().map(|(c, _)| *c).or(self.active.map(|(c, _)| c))
+    }
+
+    /// Where Ctrl+Esc goes: the key target, else (no frame active, as when
+    /// the only window was hidden) the session's Task Bar's client, else
+    /// the client that was active last, so a window list opens that can
+    /// bring a hidden window back (round nine C4).
+    pub fn window_list_key_target(&self) -> Option<ClientId> {
+        let bar = self.session_taskbar();
+        let bar_client = (bar != 0).then(|| self.taskbars.iter().find(|(_, f)| **f == bar).map(|(c, _)| *c)).flatten();
+        self.key_target().or(bar_client).or(self.last_active)
     }
 
     /// The desktop is `w` × `h` pels.
@@ -1017,6 +1035,29 @@ mod tests {
         m.key_routed(Some(1));
         m.activation_asked(1);
         assert!(m.asked.is_empty(), "unconfined clients need no asking");
+    }
+
+    /// Round nine C4: with no frame active (the only window hidden),
+    /// Ctrl+Esc goes to the client that was active last, and its window
+    /// list, an overlay, shows while the user's key went to it.
+    #[test]
+    fn with_no_frame_active_the_window_list_key_goes_to_the_last_active_client() {
+        let mut m = DesktopModel::new();
+        m.set_screen(640, 480);
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        assert_eq!(m.window_list_key_target(), Some(1), "the key target while active");
+        m.update(1, &upd_n(act(0, 2), &[], vec![]), owner(1));
+        assert_eq!((m.active(), m.key_target()), (None, None), "hidden: nothing active");
+        assert_eq!(m.window_list_key_target(), Some(1), "the client active last");
+        let mut u = upd_n(act(0, 2), &[], vec![]);
+        u.overlay = Some(popup(300));
+        m.update(1, &u, owner(1));
+        assert_eq!(m.key_target(), None, "an overlay without the user's key is not taken");
+        m.key_routed(m.window_list_key_target());
+        m.update(1, &u, owner(1));
+        assert_eq!(m.key_target(), Some(1), "after Ctrl+Esc went to it, its window list shows");
+        m.remove_client(1);
+        assert_eq!(m.window_list_key_target(), None, "a client gone is no target");
     }
 
     /// Code review of c390ac8f: a confined client's overlay and capture

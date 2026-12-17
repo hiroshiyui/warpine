@@ -1438,6 +1438,8 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
          | Input::Button { x, y, .. }, None) => model.pointer_target(*x, *y),
         (Input::Key { .. } | Input::Text(_) | Input::Compose { .. }, Some(m)) => Some(m),
+        (Input::Key { down: true, scancode, mods, .. }, None) if is_window_list_key(*scancode, *mods) =>
+            model.window_list_key_target(),
         (Input::Key { .. } | Input::Text(_) | Input::Compose { .. }, None) => model.key_target(),
     };
     if modal.is_some() && target.is_none() {
@@ -1453,10 +1455,21 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         Input::Button { down, button, x, y, .. } => {
             model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
         }
-        Input::Key { .. } => model.key_routed(target),
+        // A release that goes nowhere is no choice of the user's: the
+        // client Ctrl+Esc went to keeps the input for its window list
+        // (round nine C4).
+        Input::Key { down, .. } if *down || target.is_some() => model.key_routed(target),
         _ => {}
     }
     Some((input, target))
+}
+
+/// Whether a key press is Ctrl+Esc (without Alt), the window list's key.
+fn is_window_list_key(scancode: i32, mods: u16) -> bool {
+    let mods = sdl3::keyboard::Mod::from_bits_truncate(mods);
+    scancode == sdl3::keyboard::Scancode::Escape as i32
+        && mods.intersects(sdl3::keyboard::Mod::LCTRLMOD | sdl3::keyboard::Mod::RCTRLMOD)
+        && !mods.intersects(sdl3::keyboard::Mod::LALTMOD | sdl3::keyboard::Mod::RALTMOD)
 }
 
 /// Whether a key press is Ctrl+Alt+Esc, the user's way out of a
@@ -1954,6 +1967,16 @@ mod tests {
 
     /// Code review 2026-12-08: any client could take the session's pointer
     /// capture; only the active one or the one holding a button may.
+    #[test]
+    fn the_window_list_key_is_ctrl_esc_without_alt() {
+        use sdl3::keyboard::{Mod, Scancode};
+        let esc = Scancode::Escape as i32;
+        assert!(is_window_list_key(esc, Mod::LCTRLMOD.bits()));
+        assert!(!is_window_list_key(esc, (Mod::LCTRLMOD | Mod::LALTMOD).bits()), "Ctrl+Alt+Esc is the modal escape");
+        assert!(!is_window_list_key(esc, 0));
+        assert!(!is_window_list_key(Scancode::A as i32, Mod::RCTRLMOD.bits()));
+    }
+
     #[test]
     fn only_the_active_client_or_a_buttons_holder_takes_the_pointer() {
         use crate::desktop::proto::{Activation, Item, Update};
