@@ -22,11 +22,15 @@
 //!   path of class and ID from its top-level window
 //!   (`pm_records::encode_presparam_record`); a window made with that path
 //!   gets it again, after its own presentation parameters, and once more
-//!   when its top-level window is first shown (`WinShowWindow`,
-//!   `WinSetWindowPos(SWP_SHOW)`), so the user's choice wins over what the
-//!   program sets while it builds the window; what it sets later stands
-//!   (the user's choice, 2026-12-17). A package's process keeps its own
-//!   profile (ADR-0165 step 6).
+//!   when the program has built its top-level window: at its first show
+//!   (`WinShowWindow`, `WinSetWindowPos` / `WinSetMultWindowPos` with
+//!   `SWP_SHOW`), when a dialog starts (after `WM_INITDLG`), or, for a
+//!   window made visible, at the first message dispatched to it, so the
+//!   user's choice wins over what the program sets while it builds the
+//!   window; what it sets later stands (the user's choice, 2026-12-17).
+//!   Windows of one program with the same path (several frames of one
+//!   resource) share one choice, so a drop on one is applied to all of them
+//!   at once. A package's process keeps its own profile (ADR-0165 step 6).
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,17 +56,19 @@ pub const PRESPARAM_APP: &[u8] = b"WrpPM:PresParams";
 const MAX_PATH_DEPTH: usize = 16;
 /// The most windows of one program whose choices are kept in the process.
 const MAX_KEPT_WINDOWS: usize = 256;
-/// The most top-level windows remembered as shown (then forgotten whole: a
-/// window shown again gets the choices again, which changes nothing).
-const MAX_SHOWN: usize = 4096;
+/// The most top-level windows waiting for their first show (then
+/// forgotten whole: such a window keeps what it was given when made).
+const MAX_PENDING: usize = 4096;
 
 /// The choices kept for this program, read from the profile once.
 #[derive(Default)]
 pub struct UserPresParams {
     loaded: bool,
     windows: HashMap<Vec<u8>, Vec<(u32, Vec<u8>)>>,
-    /// Top-level windows already given the choices when first shown.
-    shown: HashSet<u32>,
+    /// Top-level windows given choices when made, waiting to be given
+    /// them again once built (their first show); a handle leaves it when
+    /// its window is destroyed, so a later window reusing it is new.
+    pending: HashSet<u32>,
 }
 
 impl Loader {
@@ -129,6 +135,14 @@ impl Loader {
             PaletteItem::Default { wallpaper: false } => (if foreground { PP_FOREGROUNDCOLOR } else { PP_BACKGROUNDCOLOR }, None),
         };
         if !self.set_window_presparam(hwnd, id, value.as_deref()) { return false; }
+        // The program's other windows of the same path share the kept
+        // choice: they show it at once too.
+        if let Some(path) = self.window_path(hwnd) {
+            let handles = self.shared.window_mgr.lock_or_recover().window_handles();
+            for h in handles.into_iter().filter(|&h| h != hwnd) {
+                if self.window_path(h).as_ref() == Some(&path) { self.set_window_presparam(h, id, value.as_deref()); }
+            }
+        }
         self.keep_user_presparam(hwnd, id, value);
         true
     }
@@ -249,27 +263,69 @@ impl Loader {
         kept.loaded = true;
     }
 
-    /// `hwnd` about to be shown: a top-level window shown for the first
-    /// time gets the user's kept choices again, over what the program set
-    /// after making it.
-    pub(crate) fn apply_user_presparams_on_show(&self, hwnd: u32) {
+    /// A window made: given the user's kept choices for its path and its
+    /// children's, after their own presentation parameters; a top-level
+    /// one that got any waits to be given them again once built
+    /// ([`Self::apply_user_presparams_on_show`]).
+    pub(crate) fn apply_user_presparams_on_create(&self, hwnd: u32) {
+        if !self.apply_user_presparams(hwnd) { return; }
         let top = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
             .is_some_and(|w| w.parent == 0 || w.parent == HWND_DESKTOP);
         if !top { return; }
-        {
-            let mut kept = self.shared.user_presparams.lock_or_recover();
-            if kept.shown.len() >= MAX_SHOWN { kept.shown.clear(); }
-            if !kept.shown.insert(hwnd) { return; }
+        let mut kept = self.shared.user_presparams.lock_or_recover();
+        if kept.pending.len() >= MAX_PENDING { kept.pending.clear(); }
+        kept.pending.insert(hwnd);
+    }
+
+    /// `hwnd` shown, a dialog started, or a message dispatched to `hwnd`:
+    /// its top-level window, if it waits (made with kept choices and not
+    /// yet given them again), is given them again over what the program
+    /// set while building it, and repainted. Visible windows only, but for
+    /// `showing` (the window is about to be shown).
+    pub(crate) fn apply_user_presparams_on_show(&self, hwnd: u32, showing: bool) {
+        if self.shared.user_presparams.lock_or_recover().pending.is_empty() { return; }
+        let top = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut top = hwnd;
+            for _ in 0..MAX_PATH_DEPTH {
+                match wm.get_window(top).map(|w| w.parent) {
+                    Some(p) if p != 0 && p != HWND_DESKTOP && wm.get_window(p).is_some() => top = p,
+                    _ => break,
+                }
+            }
+            match wm.get_window(top) {
+                Some(w) if showing || w.visible => top,
+                _ => return,
+            }
+        };
+        if !self.shared.user_presparams.lock_or_recover().pending.remove(&top) { return; }
+        if self.apply_user_presparams(top) {
+            self.shared.window_mgr.lock_or_recover().invalidate(top, None, true);
         }
-        self.apply_user_presparams(hwnd);
+    }
+
+    /// Windows destroyed: no longer waiting for their first show.
+    pub(crate) fn forget_destroyed_user_presparams_windows(&self) {
+        let waiting: Vec<u32> = {
+            let kept = self.shared.user_presparams.lock_or_recover();
+            if kept.pending.is_empty() { return; }
+            kept.pending.iter().copied().collect()
+        };
+        let gone: Vec<u32> = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            waiting.into_iter().filter(|&h| !wm.is_window(h)).collect()
+        };
+        let mut kept = self.shared.user_presparams.lock_or_recover();
+        for h in gone { kept.pending.remove(&h); }
     }
 
     /// Give `hwnd` and the windows inside it the user's kept choices for
     /// their paths, after their own presentation parameters (no
     /// `WM_PRESPARAMCHANGED`, as for a window's own when it is made).
-    pub(crate) fn apply_user_presparams(&self, hwnd: u32) {
+    /// Whether any window got one.
+    pub(crate) fn apply_user_presparams(&self, hwnd: u32) -> bool {
         self.load_user_presparams();
-        if self.shared.user_presparams.lock_or_recover().windows.is_empty() { return; }
+        if self.shared.user_presparams.lock_or_recover().windows.is_empty() { return false; }
         let windows: Vec<u32> = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let mut out = vec![hwnd];
@@ -280,16 +336,18 @@ impl Loader {
             }
             out
         };
+        let mut any = false;
         for h in windows {
             let Some(key) = self.presparam_key(h) else { continue };
             let Some(params) = self.shared.user_presparams.lock_or_recover().windows.get(&key).cloned() else { continue };
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if let Some(w) = wm.get_window_mut(h) {
                 for (id, v) in &params {
-                    if RECORD_ATTRIBUTES.iter().any(|(i, _)| i == id) { w.pres_params.set(*id, v); }
+                    if RECORD_ATTRIBUTES.iter().any(|(i, _)| i == id) { w.pres_params.set(*id, v); any = true; }
                 }
             }
         }
+        any
     }
 }
 
@@ -351,14 +409,62 @@ mod tests {
         let colour = |h| loader.shared.window_mgr.lock_or_recover().pres_color(h, PP_BACKGROUNDCOLOR, true);
         *loader.shared.user_presparams.lock_or_recover() = UserPresParams::default();
         let (frame2, _) = make_windows(&loader);
-        loader.apply_user_presparams(frame2);
+        loader.apply_user_presparams_on_create(frame2);
         // The program's own, set after it made the window.
-        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame2).unwrap().pres_params.set(PP_BACKGROUNDCOLOR, &0x00_0080u32.to_le_bytes());
-        loader.apply_user_presparams_on_show(frame2);
+        let program_sets = || loader.shared.window_mgr.lock_or_recover().get_window_mut(frame2).unwrap()
+            .pres_params.set(PP_BACKGROUNDCOLOR, &0x00_0080u32.to_le_bytes());
+        program_sets();
+        loader.apply_user_presparams_on_show(frame2, false);
+        assert_eq!(colour(frame2), Some(0x00_0080), "hidden and not being shown: still building");
+        loader.apply_user_presparams_on_show(frame2, true);
         assert_eq!(colour(frame2), Some(0x00_8000), "the user's at the first show");
-        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame2).unwrap().pres_params.set(PP_BACKGROUNDCOLOR, &0x00_0080u32.to_le_bytes());
-        loader.apply_user_presparams_on_show(frame2);
+        program_sets();
+        loader.apply_user_presparams_on_show(frame2, true);
         assert_eq!(colour(frame2), Some(0x00_0080), "the program's later change stands");
+    }
+
+    /// A window made visible (`WS_VISIBLE`) gets the choice back at the
+    /// first message dispatched to it or to a window inside it.
+    #[test]
+    fn a_window_made_visible_gets_the_choice_back_at_its_first_message() {
+        let (loader, _dir, frame, _ctl) = fixture();
+        assert!(loader.apply_palette_item(frame, &PaletteItem::Color(0x00_8000), false));
+        *loader.shared.user_presparams.lock_or_recover() = UserPresParams::default();
+        let (frame2, ctl2) = make_windows(&loader);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame2).unwrap().visible = true;
+        loader.apply_user_presparams_on_create(frame2);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame2).unwrap()
+            .pres_params.set(PP_BACKGROUNDCOLOR, &0x00_0080u32.to_le_bytes());
+        loader.apply_user_presparams_on_show(ctl2, false);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().pres_color(frame2, PP_BACKGROUNDCOLOR, true), Some(0x00_8000));
+    }
+
+    /// A destroyed window no longer waits: a new window given its handle
+    /// waits on its own terms, and the table holds no stale handles.
+    #[test]
+    fn a_destroyed_window_no_longer_waits_for_its_first_show() {
+        let (loader, _dir, frame, _ctl) = fixture();
+        assert!(loader.apply_palette_item(frame, &PaletteItem::Color(0x00_8000), false));
+        *loader.shared.user_presparams.lock_or_recover() = UserPresParams::default();
+        let (frame2, _) = make_windows(&loader);
+        loader.apply_user_presparams_on_create(frame2);
+        assert!(loader.shared.user_presparams.lock_or_recover().pending.contains(&frame2));
+        loader.shared.window_mgr.lock_or_recover().destroy_window(frame2);
+        loader.forget_destroyed_user_presparams_windows();
+        assert!(!loader.shared.user_presparams.lock_or_recover().pending.contains(&frame2));
+    }
+
+    /// The program's windows of the same path share one choice: a drop on
+    /// one shows on the others at once.
+    #[test]
+    fn windows_of_the_same_path_share_the_choice() {
+        let (loader, _dir, frame, ctl) = fixture();
+        let (frame2, ctl2) = make_windows(&loader);
+        assert!(loader.apply_palette_item(ctl, &PaletteItem::Color(0x12_3456), false));
+        let colour = |h| loader.shared.window_mgr.lock_or_recover().pres_color(h, PP_BACKGROUNDCOLOR, true);
+        assert_eq!(colour(ctl2), Some(0x12_3456), "the other frame's control of the same path");
+        assert_eq!(colour(frame2), None, "its frame keeps its own");
+        assert_eq!(colour(frame), None);
     }
 
     /// Ctrl (a copying drop) colours the text; a wallpaper is kept as the

@@ -35,6 +35,17 @@ pub const MAX_PICTURE_FILE: usize = 16 * 1024 * 1024;
 /// Decoded pictures kept, and layouts kept.
 const MAX_PICTURES: usize = 4;
 const MAX_LAYOUTS: usize = 8;
+/// The bytes of pels the cache keeps of pictures, and of layouts: older
+/// ones go first, the newest stays even past it (it is being drawn), so
+/// each holds at most this and one picture or layout more (Warpine's own
+/// bound; a layout is a frame's size, up to `MAX_SURFACE_DIM` squared).
+const MAX_PICTURE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LAYOUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The bytes of `pels` 32-bit pels.
+fn pel_bytes(pels: usize) -> usize {
+    pels.saturating_mul(std::mem::size_of::<u32>())
+}
 
 /// A file's identity for the cache: its path, size and last write.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +74,9 @@ impl WallpaperCache {
         self.pictures.retain(|(s, _)| s.path != stamp.path);
         if self.pictures.len() >= MAX_PICTURES { self.pictures.pop_front(); }
         self.pictures.push_back((stamp, pic));
+        let bytes = |q: &VecDeque<(Stamp, Option<Arc<Picture>>)>|
+            q.iter().map(|(_, p)| p.as_ref().map_or(0, |p| pel_bytes(p.argb.len()))).sum::<usize>();
+        while self.pictures.len() > 1 && bytes(&self.pictures) > MAX_PICTURE_BYTES { self.pictures.pop_front(); }
     }
 
     fn layout(&self, key: &LayoutKey) -> Option<Arc<Vec<u32>>> {
@@ -72,10 +86,34 @@ impl WallpaperCache {
     fn keep_layout(&mut self, key: LayoutKey, l: Arc<Vec<u32>>) {
         if self.layouts.len() >= MAX_LAYOUTS { self.layouts.pop_front(); }
         self.layouts.push_back((key, l));
+        let bytes = |q: &VecDeque<(LayoutKey, Arc<Vec<u32>>)>| q.iter().map(|(_, l)| pel_bytes(l.len())).sum::<usize>();
+        while self.layouts.len() > 1 && bytes(&self.layouts) > MAX_LAYOUT_BYTES { self.layouts.pop_front(); }
     }
 }
 
+/// The most pels [`Loader::pels_behind`] reads for one judgement, and the
+/// longest side of the rectangle it looks at (ADR-0208).
+const MAX_SAMPLED_PELS: usize = 4096;
+const MAX_SAMPLED_SIDE: i32 = 4096;
+
 impl Loader {
+    /// The luminance range of the pels of `frame`'s surface in the
+    /// rectangle `(x, y, cx, cy)` (inside `clip` when given; ADR-0208);
+    /// `None` when none of them is on the surface. At most
+    /// [`MAX_SAMPLED_PELS`] are read, spread over the rectangle.
+    pub(crate) fn pels_behind(&self, frame: u32, (x, y, cx, cy): (i32, i32, i32, i32),
+                              clip: Option<&crate::gui::region::Region>) -> Option<crate::gui::contrast::Range> {
+        let surface = self.shared.window_mgr.lock_or_recover().frame_surface(frame)?;
+        let s = surface.lock_or_recover();
+        let (cx, cy) = (cx.clamp(1, MAX_SAMPLED_SIDE), cy.clamp(1, MAX_SAMPLED_SIDE));
+        let step = (((cx as i64 * cy as i64) / MAX_SAMPLED_PELS as i64) as f64).sqrt().max(1.0) as i32;
+        let pels = (0..cy).step_by(step as usize).flat_map(|dy| (0..cx).step_by(step as usize).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| (x.saturating_add(dx), y.saturating_add(dy)))
+            .filter(|&(px, py)| clip.is_none_or(|c| c.contains(px, py)))
+            .filter_map(|(px, py)| s.pel(px, py));
+        crate::gui::contrast::Range::of_pels(pels)
+    }
+
     /// A field's sunken box `(x, y, cx, cy)` filled with `fill`, and its
     /// own wallpaper inside the border (ADR-0208).
     pub(crate) fn sunken_field(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32) {
@@ -176,6 +214,25 @@ mod tests {
         c.keep_picture(stamp("P5", 2), None);
         assert_eq!(c.pictures.iter().filter(|(s, _)| s.path == "P5").count(), 1, "a changed file replaces its entry");
         assert_eq!(c.picture(&stamp("P5", 1)), None, "the old stamp is gone");
+    }
+
+    /// Past the byte budget the oldest go, the newest stays even alone
+    /// past it (it is being drawn).
+    #[test]
+    fn the_cache_keeps_a_bounded_number_of_bytes() {
+        let mut c = WallpaperCache::default();
+        let stamp = |p: &str| Stamp { path: p.to_string(), size: 1, written: (0, 0) };
+        let quarter = MAX_LAYOUT_BYTES / 4 / std::mem::size_of::<u32>();
+        for i in 0..6u32 {
+            c.keep_layout((stamp("P"), 0, 1, i, 1), Arc::new(vec![0; quarter]));
+        }
+        assert_eq!(c.layouts.len(), 4, "four quarters of the budget");
+        assert_eq!(c.layouts.back().map(|(k, _)| k.3), Some(5), "the newest kept");
+        c.keep_layout((stamp("P"), 0, 1, 9, 1), Arc::new(vec![0; quarter * 5]));
+        assert_eq!(c.layouts.len(), 1, "a layout past the budget alone");
+        let big = |i| Some(Arc::new(Picture { w: 1, h: 1, argb: vec![0; MAX_PICTURE_BYTES / 2 / std::mem::size_of::<u32>() + i] }));
+        for i in 0..3 { c.keep_picture(stamp(&format!("Q{i}")), big(i)); }
+        assert_eq!(c.pictures.len(), 1, "each over half the budget: the newest alone");
     }
 
     #[test]

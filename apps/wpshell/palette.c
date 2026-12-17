@@ -42,6 +42,7 @@
 
 #define PAL_CLASS    "WrpPalette"
 #define MAX_ITEMS    48
+#define POSTED_KEPT  8   /* Apply to's strings kept until later applies (apply_to) */
 #define COLS         8
 #define CELL_CX      96
 #define CELL_CY      84
@@ -79,7 +80,11 @@ typedef struct {
     HWND  frame, client;
     Item  items[MAX_ITEMS];
     ULONG n, sel, mode;
-    HSTR  posted;   /* the last Apply to's string, freed with the next */
+    /* Apply to's strings, the last POSTED_KEPT: each is freed only when
+       POSTED_KEPT more were posted after it, so a slow target has read it
+       first (each apply goes through the Apply to dialog). */
+    HSTR  posted[POSTED_KEPT];
+    ULONG next_post;
 } Palette;
 
 static Palette pals[2];
@@ -477,8 +482,19 @@ static MRESULT EXPENTRY apply_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     return( WinDefDlgProc( hwnd, msg, mp1, mp2 ) );
 }
 
+/* Free every string Apply to posted (the palette closes). */
+static void free_posted( Palette *p )
+{
+    ULONG i;
+    for( i = 0; i < POSTED_KEPT; i++ ) {
+        if( p->posted[i] ) DrgDeleteStrHandle( p->posted[i] );
+        p->posted[i] = 0;
+    }
+}
+
 static void apply_to( Palette *p )
 {
+    HSTR *slot;
     ULONG got = WinDlgBox( HWND_DESKTOP, p->frame, apply_proc, NULLHANDLE, ID_APPLYTO, p );
     ULONG at = got & 0xFFFF;
     char  value[CCHMAXPATH + 16], text[CCHMAXPATH + 40];
@@ -486,11 +502,13 @@ static void apply_to( Palette *p )
     if( got == DID_ERROR || !at || at > MAX_TARGETS || p->sel >= p->n ) return;
     format = item_value( p, &p->items[p->sel], value, sizeof( value ) );
     snprintf( text, sizeof( text ), "%s|%s", format, value );
-    if( p->posted ) DrgDeleteStrHandle( p->posted );
-    p->posted = DrgAddStrHandle( text );
+    slot = &p->posted[p->next_post];
+    p->next_post = ( p->next_post + 1 ) % POSTED_KEPT;
+    if( *slot ) DrgDeleteStrHandle( *slot );
+    *slot = DrgAddStrHandle( text );
     /* To a frame: Warpine gives it to its client. */
-    if( p->posted ) WinPostMsg( targets[at - 1], WM_WRPAPPLYPALETTE, MPFROMLONG( p->posted ),
-                                MPFROMLONG( ( got & 0x10000UL ) ? WRP_PALETTE_FOREGROUND : 0 ) );
+    if( *slot ) WinPostMsg( targets[at - 1], WM_WRPAPPLYPALETTE, MPFROMLONG( *slot ),
+                            MPFROMLONG( ( got & 0x10000UL ) ? WRP_PALETTE_FOREGROUND : 0 ) );
 }
 
 /* -- The window -- */
@@ -642,7 +660,7 @@ static MRESULT EXPENTRY pal_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         WinDestroyWindow( p->frame );
         return( 0 );
     case WM_DESTROY:
-        if( p->posted ) DrgDeleteStrHandle( p->posted );
+        free_posted( p );
         memset( p, 0, sizeof( *p ) );
         return( 0 );
     }

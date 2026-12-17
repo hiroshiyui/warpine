@@ -331,6 +331,9 @@ impl Loader {
             return Some((hwnd, hook));
         }
         let bare = self.shared.window_mgr.lock_or_recover().destroy_finish(chain);
+        // Destroyed windows no longer wait for their first show (ADR-0208):
+        // a later window given a reused handle is a new one.
+        self.forget_destroyed_user_presparams_windows();
         self.free_pending_guest_blocks();
         for frame in bare {
             if self.shared.window_mgr.lock_or_recover().is_window(frame) {

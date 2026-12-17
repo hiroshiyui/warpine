@@ -457,7 +457,7 @@ impl super::Loader {
                     self.write_out::<u32>(phwnd_client_ptr, h_client);
                 }
                 // The user's kept background choices (ADR-0208).
-                self.apply_user_presparams(h_frame);
+                self.apply_user_presparams_on_create(h_frame);
 
                 // Dispatch WM_CREATE synchronously to the client window procedure
                 // before returning h_frame to the guest.  This mirrors real OS/2 PM
@@ -586,6 +586,9 @@ impl super::Loader {
                 // The Shell's Shut down: this program recorded for the
                 // next session first (ADR-0199).
                 if msg == WM_SAVEAPPLICATION { self.record_session_entry(hwnd); }
+                // A window made visible and built: the user's kept
+                // choices again (ADR-0208).
+                self.apply_user_presparams_on_show(hwnd, false);
                 // A palette's choice posted to any window (ADR-0208):
                 // Warpine's to apply, before the window's procedure.
                 if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
@@ -918,7 +921,7 @@ impl super::Loader {
                 let show = read_stack(8) != 0;
                 debug!("  [VCPU {}] WinShowWindow hwnd={} show={}", vcpu_id, hwnd, show);
                 // The user's kept backgrounds at a first show (ADR-0208).
-                if show { self.apply_user_presparams_on_show(hwnd); }
+                if show { self.apply_user_presparams_on_show(hwnd, true); }
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 wm.show_window(hwnd, show);
                 ApiResult::Normal(1)
@@ -1638,7 +1641,7 @@ impl super::Loader {
                 // messages between them, and looks the window up each time.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 // The user's kept backgrounds at a first show (ADR-0208).
-                if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd); }
+                if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd, true); }
                 // pm_frame.rs; a state change asks the client first.
                 if let Some((op, target)) = self.set_window_pos(hwnd, hwnd_behind, x, y, cx, cy, fl) {
                     return self.send_minmax(hwnd, op, target, 1);
@@ -1842,7 +1845,7 @@ impl super::Loader {
                 // Presentation parameters, before the window first paints;
                 // then the user's kept choices for it (ADR-0208).
                 self.apply_guest_presparams(hwnd, p_pres_params);
-                self.apply_user_presparams(hwnd);
+                self.apply_user_presparams_on_create(hwnd);
                 if class_name == "WC_SCROLLBAR" {
                     self.scrollbar_init(hwnd, p_ctl_data);
                 }
@@ -2745,6 +2748,8 @@ impl super::Loader {
     pub(super) fn dialog_started(&self, hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool,
                                  owner: u32, _answer: u32) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
+        // Built by WM_INITDLG: the user's kept choices again (ADR-0208).
+        self.apply_user_presparams_on_show(hwnd_dlg, true);
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.is_window(hwnd_dlg) {
             // The owner a modal dialog disabled is enabled again.
@@ -2791,7 +2796,7 @@ impl super::Loader {
     pub(super) fn create_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                      template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
         let made = self.create_dialog_windows(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
-        if made.0 != 0 { self.apply_user_presparams(made.0); }
+        if made.0 != 0 { self.apply_user_presparams_on_create(made.0); }
         made
     }
 

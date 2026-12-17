@@ -89,8 +89,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] JPEG pictures (no decoder is vendored).
   - [ ] The WPS palette classes (`WPColorPalette`, `WPSchemePalette`, `WPFontPalette`), whose settings are not public, and object IDs for Warpine's palettes; a scheme palette's whole set of colours at once.
   - [ ] Apply to... naming the controls inside a window, not only its client; menus, spin buttons' arrows and title bars over a picture.
-  - [ ] Kept choices (code review 2026-12-17): they are given back again at a top-level window's first `WinShowWindow` / `WinSetWindowPos(SWP_SHOW)`, not when the window was made visible (`WS_VISIBLE`), shown by `WinSetMultWindowPos` or as a dialog, so there a colour the program sets while building the window wins; windows of one program with the same path (several frames of one resource ID) share one choice; a choice does not follow a window whose path changes; the windows already shown are known by handle, so a later window given a reused handle is not given them again.
-  - [ ] Bounds by bytes (code review 2026-12-17): the per-process cache keeps 8 layouts at the frame's size, up to 256 MB each at 8192 × 8192; a budget in bytes would bound it better than the count. The palettes' Apply to... deletes the string handle of its previous post, which a slow target may not have read yet.
+  - [ ] A kept choice following a window whose path changes (another class or ID).
 
 **Dialogs, menus, message boxes**
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).

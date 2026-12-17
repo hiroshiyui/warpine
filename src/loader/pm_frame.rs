@@ -950,6 +950,8 @@ impl Loader {
         // check only: set_window_pos takes the lock in steps, sending
         // messages between them, and looks each window up each time.
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
+        // Shown windows: the user's kept choices again (ADR-0208).
+        for s in swps.iter().filter(|s| s.fl & SWP_SHOW != 0) { self.apply_user_presparams_on_show(s.hwnd, true); }
         // A state change asks the frame's client first, as WinSetWindowPos
         // does (round seven P2): the positions are made in order, and the
         // state changes once each client has answered `WM_MINMAXFRAME`

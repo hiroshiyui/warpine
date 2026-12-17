@@ -1765,10 +1765,6 @@ const CONTROL_HILITE_TEXT_COLOR: u32 = 0x00FF_FFFF;
 const CONTROL_TEXT_INSET: i32 = 4;
 /// Height of one text row in a control (the system font's line height).
 const CONTROL_LINE_H: i32 = font::SYSTEM_FONT_PX as i32;
-/// The most pels [`Loader::pels_behind`] reads for one judgement, and the
-/// longest side of the rectangle it looks at (ADR-0208).
-const MAX_SAMPLED_PELS: usize = 4096;
-const MAX_SAMPLED_SIDE: i32 = 4096;
 
 /// Shaft of scroll bars (`SYSCLR_SCROLLBAR`'s default; tests).
 #[cfg(test)]
@@ -1989,23 +1985,6 @@ impl<'a> Painter<'a> {
 }
 
 impl Loader {
-    /// The luminance range of the pels of `frame`'s surface in the
-    /// rectangle `(x, y, cx, cy)` (inside `clip` when given; ADR-0208);
-    /// `None` when none of them is on the surface. At most
-    /// [`MAX_SAMPLED_PELS`] are read, spread over the rectangle.
-    pub(crate) fn pels_behind(&self, frame: u32, (x, y, cx, cy): (i32, i32, i32, i32),
-                              clip: Option<&crate::gui::region::Region>) -> Option<crate::gui::contrast::Range> {
-        let surface = self.shared.window_mgr.lock_or_recover().frame_surface(frame)?;
-        let s = surface.lock_or_recover();
-        let (cx, cy) = (cx.clamp(1, MAX_SAMPLED_SIDE), cy.clamp(1, MAX_SAMPLED_SIDE));
-        let step = (((cx as i64 * cy as i64) / MAX_SAMPLED_PELS as i64) as f64).sqrt().max(1.0) as i32;
-        let pels = (0..cy).step_by(step as usize).flat_map(|dy| (0..cx).step_by(step as usize).map(move |dx| (dx, dy)))
-            .map(|(dx, dy)| (x.saturating_add(dx), y.saturating_add(dy)))
-            .filter(|&(px, py)| clip.is_none_or(|c| c.contains(px, py)))
-            .filter_map(|(px, py)| s.pel(px, py));
-        crate::gui::contrast::Range::of_pels(pels)
-    }
-
     /// Apply `op` to the surface of `frame` and mark the frame dirty.
     ///
     /// The drawing happens here, on the calling thread. The frame is marked

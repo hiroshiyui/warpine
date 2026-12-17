@@ -2148,7 +2148,7 @@ src/
     pm_presparam.rs    Presentation parameters: WinSetPresParam / WinQueryPresParam / WinRemovePresParam, PRESPARAMS blocks, WM_PRESPARAMCHANGED
     pm_wallpaper.rs    Control backgrounds (ADR-0208): fill_background (colour and WRP_PP_BACKGROUNDIMAGE), the per-process WallpaperCache, readable text's pels behind
     wallpaper_codec.rs The WRPBACKGROUND value and the PNG / BMP picture reader and layouts, pure (fuzz target wallpaper_value)
-    pm_userpres.rs     Users' drops and WM_WRPAPPLYPALETTE (ADR-0208), their records in WrpPM:PresParams, applied at creation and first show
+    pm_userpres.rs     Users' drops and WM_WRPAPPLYPALETTE (ADR-0208), their records in WrpPM:PresParams, applied at creation and once the window is built
     pm_static.rs       WC_STATIC: SS_TEXT alignment, SS_GROUPBOX, SS_*RECT / SS_*FRAME, SS_ICON / SS_SYSICON / SS_BITMAP, SS_AUTOSIZE
     pm_scrollbar.rs    WC_SCROLLBAR: SBM_* messages, geometry, WM_VSCROLL / WM_HSCROLL
     pm_cursor.rs       PM text cursor: WinCreateCursor / WinShowCursor / WinDestroyCursor / WinQueryCursorInfo
