@@ -6135,6 +6135,13 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 33\n1700 key tab\n1800 text 437\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: country not saved"), "{what}:\n{out}");
         assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), big, "{what}: CONFIG.SYS kept");
+        // A second code page is kept behind the new first one (round nine
+        // S1: CODEPAGE=ppp,sss lost its sss).
+        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "REM kept\r\nCODEPAGE=437,850\r\n").unwrap();
+        let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+        let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+        assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
         std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
         let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: colours saved"), "{what}:\n{out}");
@@ -6936,7 +6943,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 621/621"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 623/623"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6965,7 +6972,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 621/621"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 623/623"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -12672,6 +12679,36 @@ fn gui_the_desktop_archives_and_restores_its_profile() {
         assert!(std::fs::read_to_string(&profile).unwrap_or_default().contains(r#""Mark" = "kept\0""#));
     }
     assert!(archive(3).join("OS2.INI").exists() && !archive(4).exists(), "three archives kept");
+    // While the recovery choices wait, the Shell's pipe answers, refusing
+    // (round nine S1): WPSHELL /Q hears it at once, not after the wait.
+    std::fs::write(&profile, settings(30, "waiting")).unwrap();
+    let mut c = Command::new(warpine());
+    c.arg(shell_dir.join("WPSHELL.EXE")).args(["/DESKTOP", "/NOLAUNCHPAD", "/NOTASKBAR"])
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+        .envs(PINNED_ENV.iter().copied()).env_remove("WARPINE_GUI_SCRIPT")
+        .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut shell = c.spawn().expect("start the shell");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let started = std::time::Instant::now();
+    let stop = Command::new("timeout").arg("20").arg(warpine()).arg(shell_dir.join("WPSHELL.EXE")).arg("/Q")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy")
+        .stdin(Stdio::null()).output().expect("WPSHELL /Q");
+    let waited = started.elapsed();
+    let mut log = String::new();
+    // SAFETY: killpg(2) on the process group this test made (the shell,
+    // its desktop server and bus).
+    unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+    let _ = std::io::Read::read_to_string(&mut shell.stdout.take().unwrap(), &mut log);
+    let _ = shell.wait();
+    let said = String::from_utf8_lossy(&stop.stdout);
+    assert!(said.contains("wpshell: the shell refused"), "WPSHELL /Q during the recovery choices: {said}\n{log}");
+    assert!(waited < std::time::Duration::from_secs(15), "answered at once, not after the wait: {waited:?}");
+    assert!(log.contains("a request refused while the recovery choices wait"), "{log}");
 }
 
 /// ADR-0190: when the session's desktop closes (its window, here the GUI

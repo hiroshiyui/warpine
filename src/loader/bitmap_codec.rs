@@ -34,6 +34,19 @@ pub const OLD_HEADER_LEN: u32 = 12;
 /// Shortest and longest cbFix accepted for BITMAPINFOHEADER2.
 pub const MIN_HEADER2_LEN: u32 = 16;
 pub const MAX_HEADER2_LEN: u32 = 64;
+/// A bitmap file's Windows headers, `BITMAPV4HEADER` and `BITMAPV5HEADER`
+/// (Microsoft's documentation of the BMP format): their first 40 bytes are
+/// laid out as BITMAPINFOHEADER2's, then the colour masks; files only
+/// (round nine S1), never a program's Gpi headers.
+pub const WIN_V4_HEADER_LEN: u32 = 108;
+pub const WIN_V5_HEADER_LEN: u32 = 124;
+/// Their `BI_BITFIELDS` compression: pels laid out by the masks.
+const WIN_BI_BITFIELDS: u32 = 3;
+/// Where the red, green and blue masks are in a V4 / V5 header.
+const WIN_MASKS: usize = 40;
+/// The masks of 32-bit pels laid out as an uncompressed 32-bit bitmap's
+/// (blue, green, red, then the unused byte): the only ones read.
+const WIN_PLAIN_MASKS: [u32; 3] = [0x00FF_0000, 0x0000_FF00, 0x0000_00FF];
 /// Offsets in BITMAPINFOHEADER2.
 const H2_COMPRESSION: u32 = 16;
 const H2_IMAGE_LEN: u32 = 20;
@@ -123,15 +136,35 @@ fn compression_supported(compression: u32, bit_count: u16) -> bool {
 /// when `with_palette`). Only 1/4/8/24/32-bit, single-plane formats up to
 /// [`MAX_SURFACE_DIM`] are accepted, uncompressed or RLE4 / RLE8 / RLE24.
 pub fn parse_header(b: &[u8], with_palette: bool) -> Option<BitmapFormat> {
-    let len = header_len(u32_at(b, 0)?)?;
+    parse_header_of(b, with_palette, header_len(u32_at(b, 0)?)?)
+}
+
+/// [`parse_header`] for a bitmap file, which may also have a Windows V4 or
+/// V5 header (round nine S1).
+pub fn parse_file_header(b: &[u8], with_palette: bool) -> Option<BitmapFormat> {
+    let first = u32_at(b, 0)?;
+    let len = header_len(first).or_else(|| matches!(first, WIN_V4_HEADER_LEN | WIN_V5_HEADER_LEN).then_some(first))?;
+    parse_header_of(b, with_palette, len)
+}
+
+fn parse_header_of(b: &[u8], with_palette: bool, len: u32) -> Option<BitmapFormat> {
     let field = |off: u32, size: u32| (off + size <= len).then_some(());
     let (cx, cy, planes, bit_count) = if len == OLD_HEADER_LEN {
         (u16_at(b, 4)? as u32, u16_at(b, 6)? as u32, u16_at(b, 8)?, u16_at(b, 10)?)
     } else {
         (u32_at(b, 4)?, u32_at(b, 8)?, u16_at(b, 12)?, u16_at(b, 14)?)
     };
-    let compression = field(H2_COMPRESSION, 4)
+    let mut compression = field(H2_COMPRESSION, 4)
         .and_then(|_| u32_at(b, H2_COMPRESSION as usize)).unwrap_or(BCA_UNCOMP);
+    // A Windows header's 32-bit pels with the plain masks are uncompressed
+    // ones; other masks are not read.
+    if len >= WIN_V4_HEADER_LEN && compression == WIN_BI_BITFIELDS {
+        let masks = [u32_at(b, WIN_MASKS)?, u32_at(b, WIN_MASKS + 4)?, u32_at(b, WIN_MASKS + 8)?];
+        if bit_count != 32 || masks != WIN_PLAIN_MASKS { return None; }
+        compression = BCA_UNCOMP;
+    }
+    // Windows' 4 and 5 are JPEG and PNG pels, not OS/2's RLE24.
+    if len >= WIN_V4_HEADER_LEN && !matches!(compression, BCA_UNCOMP | BCA_RLE8 | BCA_RLE4) { return None; }
     let image_len = field(H2_IMAGE_LEN, 4)
         .and_then(|_| u32_at(b, H2_IMAGE_LEN as usize)).unwrap_or(0);
     let clr_used = field(H2_CLR_USED, 4)
@@ -349,7 +382,7 @@ pub fn bitmap_resource_parts(res: &[u8]) -> Option<(BitmapFormat, &[u8])> {
     if u16_at(res, base)? != BFT_BMAP { return None; }
     // offBits counts from the start of the whole file (the resource).
     let off_bits = u32_at(res, base + 10)? as usize;
-    let fmt = parse_header(res.get(base + FILE_HEADER_LEN..)?, true)?;
+    let fmt = parse_file_header(res.get(base + FILE_HEADER_LEN..)?, true)?;
     let data = res.get(off_bits..)?;
     if fmt.compression == BCA_UNCOMP && data.len() < fmt.row_bytes() * fmt.cy as usize { return None; }
     Some((fmt, data))

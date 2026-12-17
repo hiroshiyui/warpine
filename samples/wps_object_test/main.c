@@ -3378,6 +3378,14 @@ static void details_class_checks( HAB hab )
     check( "Include criteria: or, and a WPObject field for every object",
            wrp_wps_set_folder_criteria( dir, "Text = apple or Title = b*" )
            && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "Alpha,b.txt,Beta" ) == 0 ) );
+    /* Round nine S1: an object retitled past the criteria leaves the view,
+     * and comes back when its title meets them again. */
+    check( "Include criteria: a note retitled past them leaves the open view",
+           beta && _wpSetTitle( beta, "Zeta" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "Alpha,b.txt" ) == 0 ) );
+    check( "Include criteria: retitled to meet them again, it is shown again",
+           beta && _wpSetTitle( beta, "Beta" )
+           && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "Alpha,b.txt,Beta" ) == 0 ) );
     /* WPFileSystem's fields again: a number, a pattern, a date. */
     check( "wpSetFldrDetailsClass: back to WPFileSystem", _wpSetFldrDetailsClass( dir, (M_WPObject *)_WPFileSystem )
            && has_column( details, "Size", NULL ) && !has_column( details, "Text", NULL ) );

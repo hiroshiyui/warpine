@@ -44,7 +44,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits).
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
-- [ ] **Small ends of round eight** (full review 2026-12-17): a notification dropped by the Shell's limit sends its caller no `Closed`; the Shell's pipe answers nobody while the Recovery Choices window waits; System Setup writes `CODEPAGE=` with one code page, losing a second; a background `.BMP` with a Windows V4 or V5 header is refused (Warpine's reader, `bitmap_codec.rs`, takes headers of at most 64 bytes since ADR-0208 moved the reading to the host); a folder's view keeps showing an object whose field changed past its Include criteria until it is refreshed.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
   - [ ] Pop-up menus: the Print item.

@@ -356,6 +356,25 @@ static void show_in_views( WPFolder *somSelf, WPObject *obj )
     }
 }
 
+/* Round nine S1: obj changed (its title or a details field), so its
+ * folder's views other than the tree drop it where it no longer meets
+ * their Include criteria and show it where it now does. */
+void wrp_wps_refilter( WPObject *obj )
+{
+    WPFolder *folder = _wpQueryFolder( obj );
+    PUSEITEM  u = NULL;
+    HWND      drop[16];
+    ULONG     n = 0, i;
+    if( !folder || !_somIsA( folder, _WPFolder ) ) return;
+    if( included( folder, obj ) ) { show_in_views( folder, obj ); return; }
+    /* Collected first: removing a record changes the use list. */
+    while( ( u = _wpFindUseItem( folder, USAGE_OPENVIEW, u ) ) != NULL && n < sizeof( drop ) / sizeof( drop[0] ) ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( v->hwndCnr && v->view != OPEN_TREE && has_record( obj, v->hwndCnr ) ) drop[n++] = v->hwndCnr;
+    }
+    for( i = 0; i < n; i++ ) _wpCnrRemoveObject( obj, drop[i] );
+}
+
 /* Listed, and shown in the folder's open views (a program's own object
  * appears in them as the Workplace Shell's do; round eight S1). */
 SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object )

@@ -301,6 +301,45 @@ mod tests {
         assert_eq!(pic.argb, vec![0xFFFF_0000, 0xFF00_FF00]);
     }
 
+    /// A 2 × 1 file with a Windows header of `len` bytes, `bits` per pel,
+    /// `compression` and the colour masks `masks`, then the pels `pels`.
+    fn windows_bmp(len: u32, bits: u16, compression: u32, masks: [u32; 3], pels: &[u8]) -> Vec<u8> {
+        let off = 14 + len;
+        let mut b = vec![b'B', b'M'];
+        b.extend((off + pels.len() as u32).to_le_bytes());
+        b.extend([0, 0, 0, 0]);
+        b.extend(off.to_le_bytes());
+        b.extend(len.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(bits.to_le_bytes());
+        b.extend(compression.to_le_bytes());
+        b.extend([0; 20]);
+        for m in masks { b.extend(m.to_le_bytes()); }
+        b.resize(14 + len as usize, 0);
+        b.extend(pels);
+        b
+    }
+
+    /// Round nine S1: a `.BMP` with a Windows V4 (108) or V5 (124) header,
+    /// its 32-bit pels uncompressed or laid out by the plain masks; other
+    /// masks, and Windows' JPEG and PNG pels, are refused.
+    #[test]
+    fn a_bmp_with_a_windows_v4_or_v5_header_is_decoded() {
+        let plain = [0x00FF_0000, 0x0000_FF00, 0x0000_00FF];
+        let rgb24 = [0, 0, 255, 0, 255, 0, 0, 0]; // red, green, padding
+        let rgb32 = [0, 0, 255, 0, 0, 255, 0, 0];
+        for (len, bits, compression, pels) in [(108, 24, 0, &rgb24[..]), (124, 24, 0, &rgb24[..]),
+                                               (124, 32, 3, &rgb32[..]), (108, 32, 0, &rgb32[..])] {
+            let pic = decode_picture(&windows_bmp(len, bits, compression, plain, pels));
+            assert_eq!(pic.map(|p| p.argb), Some(vec![0xFFFF_0000, 0xFF00_FF00]), "{len} {bits} {compression}");
+        }
+        assert!(decode_picture(&windows_bmp(124, 32, 3, [0xFF, 0xFF00, 0xFF_0000], &rgb32)).is_none(), "other masks");
+        assert!(decode_picture(&windows_bmp(124, 24, 4, plain, &rgb24)).is_none(), "BI_JPEG, not RLE24");
+        assert!(decode_picture(&windows_bmp(100, 24, 0, plain, &rgb24)).is_none(), "no such header");
+    }
+
     #[test]
     fn large_and_unknown_pictures_are_refused() {
         assert_eq!(decode_picture(b"not a picture"), None);

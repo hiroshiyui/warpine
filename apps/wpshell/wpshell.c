@@ -131,6 +131,11 @@ static ULONG answer_of;
  * (code review 2026-12-06). */
 static REQUEST        pending;
 static volatile ULONG has_pending;
+/* Round nine S1: the pipe is served from the start, refusing every
+ * request while the Recovery Choices window waits (the profile it may put
+ * back is not read yet), then holding them until the Shell is ready. */
+static volatile ULONG recovering;
+static HEV            ready;
 
 /* The request in `msg` (`len` bytes) into `r`; FALSE when it is malformed. */
 static BOOL parse( const unsigned char *msg, ULONG len, REQUEST *r )
@@ -1185,6 +1190,13 @@ static int watched_slot( ULONG id )
     return( -1 );
 }
 
+/* A NotifyEx notification shown nowhere after all: its caller hears it
+ * ended (round nine S1; Notify's, id 0, have nobody to tell). */
+static void note_dropped( ULONG id )
+{
+    if( id ) WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( id ), MPFROM2SHORT( WRPNOTE_CLOSED, REASON_UNDEFINED ) );
+}
+
 static void show_notes( void )
 {
     ULONG i, n, style = FCF_TITLEBAR | FCF_BORDER;
@@ -1198,7 +1210,10 @@ static void show_notes( void )
     for( i = 0; i < n; i++ ) {
         HWND  frame, client;
         char *body;
-        if( notes_shown >= NOTE_MAX || !( body = malloc( sizeof( NOTEWIN ) ) ) ) break;
+        if( notes_shown >= NOTE_MAX || !( body = malloc( sizeof( NOTEWIN ) ) ) ) {
+            for( ; i < n; i++ ) note_dropped( shown[i].id );
+            break;
+        }
         NOTEWIN    *w = ( NOTEWIN * )body;
         const char *a = shown[i].actions;
         ULONG       k;
@@ -1212,7 +1227,11 @@ static void show_notes( void )
             a += strlen( a ) + 1;
         }
         frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, shown[i].caption, 0, NULLHANDLE, 0, &client );
-        if( !frame ) { free( body ); break; }
+        if( !frame ) {
+            free( body );
+            for( ; i < n; i++ ) note_dropped( shown[i].id );
+            break;
+        }
         WinSetWindowPtr( client, QWL_USER, body );
         for( k = 0; k < w->labels; k++ ) {
             WinCreateWindow( client, WC_BUTTON, w->label[k], WS_VISIBLE | BS_PUSHBUTTON | BS_NOPOINTERFOCUS,
@@ -1255,8 +1274,7 @@ static void APIENTRY host_notes( ULONG unused )
                                                 hwnd_shell, note.id );
                 if( icon ) WinDestroyPointer( icon );
                 /* Shown nowhere: its caller hears it ended. */
-                if( rc != NO_ERROR && rc != ERROR_NOT_SUPPORTED )
-                    WinPostMsg( hwnd_shell, WM_WRPHOSTNOTE, MPFROMLONG( note.id ), MPFROM2SHORT( WRPNOTE_CLOSED, REASON_UNDEFINED ) );
+                if( rc != NO_ERROR && rc != ERROR_NOT_SUPPORTED ) note_dropped( note.id );
             } else if( note.wap[0] ) {
                 /* With its package's icon; without, if it has none. */
                 HPOINTER icon = WrpLoadPackageIcon( note.wap, NOTE_ICON );
@@ -1270,8 +1288,11 @@ static void APIENTRY host_notes( ULONG unused )
                 if( notes_queued < NOTE_MAX ) {
                     note_queue[notes_queued] = note;
                     if( notes_queued++ == 0 ) WinPostMsg( hwnd_shell, WM_SHOW_NOTES, 0, 0 );
+                    note.id = 0;
                 }
                 DosReleaseMutexSem( note_lock );
+                /* Past the windows' queue: dropped. */
+                note_dropped( note.id );
             }
             printf( "wpshell: notification '%s'%s %s (%lu)\n", note.summary, note.wap[0] ? " with its icon" : "",
                     rc == NO_ERROR ? "on the host" : rc == ERROR_NOT_SUPPORTED ? "on Warpine's desktop" : "not shown", (unsigned long)rc );
@@ -1544,6 +1565,16 @@ static VOID APIENTRY serve( ULONG unused )
     for( ;; ) {
         ULONG got = 0, answer = 0, wrote;
         if( DosConnectNPipe( pipe ) ) break;
+        if( recovering ) {
+            /* Answered, refused: nobody waits on the recovery window. */
+            DosRead( pipe, msg, sizeof( msg ), &got );
+            printf( "wpshell: a request refused while the recovery choices wait\n" );
+            fflush( stdout );
+            DosWrite( pipe, &answer, 4, &wrote );
+            until_closed();
+            continue;
+        }
+        while( DosWaitEventSem( ready, SEM_INDEFINITE_WAIT ) == ERROR_INTERRUPT ) {}
         if( !DosRead( pipe, msg, sizeof( msg ), &got ) && parse( msg, got, r ) ) {
             if( r->op == OP_QUIT && !from_a_shell() ) {
                 /* Any other program asking the shell to stop: refused
@@ -1770,7 +1801,7 @@ static int stop_shell( void )
     unsigned char msg[20] = { OP_QUIT };
     ULONG         answer = 0, got = 0;
     APIRET        rc = DosCallNPipe( WPS_PIPE, msg, sizeof( msg ), &answer, sizeof( answer ), &got, 5000 );
-    printf( "wpshell: %s\n", rc == 0 && answer == 1 ? "stopped" : "no shell answered" );
+    printf( "wpshell: %s\n", rc == 0 && answer == 1 ? "stopped" : rc == 0 ? "the shell refused" : "no shell answered" );
     return( rc == 0 && answer == 1 ? 0 : 1 );
 }
 
@@ -1829,12 +1860,19 @@ int main( int argc, char **argv )
     }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
+    DosCreateEventSem( NULL, &done, 0, FALSE );
+    DosCreateEventSem( NULL, &ready, 0, FALSE );
+    recovering = desktop;
+    if( DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
+        printf( "wpshell: cannot serve\n" );
+        return( 1 );
+    }
     /* The desktop's archives (round eight S7): a profile put back first,
      * then the session's desktop starts with the colours System Setup
      * saved (ADR-0204 decision 5). */
     if( desktop ) archived = recovery_start( hab );
+    recovering = 0;
     if( desktop ) wrp_apply_saved_colors();
-    DosCreateEventSem( NULL, &done, 0, FALSE );
     DosCreateEventSem( NULL, &note_wake, 0, FALSE );
     DosCreateMutexSem( NULL, &note_lock, 0, FALSE );
     WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
@@ -1858,10 +1896,11 @@ int main( int argc, char **argv )
     removed = stale_app_objects();
     apps = app_objects();
     removed += package_objects( &packages );
-    if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) || DosCreateThread( &tid, host_notes, 0, 0, 65536 ) ) {
+    if( !hwnd_shell || DosCreateThread( &tid, host_notes, 0, 0, 65536 ) ) {
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }
+    DosPostEventSem( ready );
     on_bus = join_bus();
     if( desktop ) {
         int i, launchpad = 1;

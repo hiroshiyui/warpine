@@ -144,15 +144,36 @@ static BOOL is_statement( const char *line, size_t len, const char *keyword )
     return( i < len && line[i] == '=' );
 }
 
+/* The code page of a CODEPAGE= line (len bytes at line) other than
+ * primary: its first when that is another, else its second (the Command
+ * Reference's CODEPAGE=ppp,sss); 0 for none (round nine S1: System Setup
+ * wrote one code page, losing a second). */
+static ULONG other_codepage( const char *line, ULONG len, ULONG primary )
+{
+    ULONG i = 0, cp[2] = { 0, 0 }, n;
+    while( i < len && line[i] != '=' ) i++;
+    for( n = 0; n < 2 && i < len; n++ ) {
+        i++;
+        while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+        while( i < len && line[i] >= '0' && line[i] <= '9' && cp[n] < 100000 ) cp[n] = cp[n] * 10 + (ULONG)( line[i++] - '0' );
+        while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+        if( i >= len || line[i] != ',' ) break;
+    }
+    if( cp[0] && cp[0] != primary && cp[0] <= 65535 ) return( cp[0] );
+    if( cp[1] && cp[1] != primary && cp[1] <= 65535 ) return( cp[1] );
+    return( 0 );
+}
+
 /* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
  * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
- * CODEPAGE=ppp), the rest kept as it was. A CONFIG.SYS that exists but
+ * CODEPAGE=ppp, a second code page of the old line kept as sss), the
+ * rest kept as it was. A CONFIG.SYS that exists but
  * cannot be read whole (past MAX_CONFIG, or a failed read) is left alone,
  * and the new one is written beside it before it takes its place, so a
  * failed write never leaves half of one (code review 2026-12-16). */
 static APIRET save_country( ULONG country, ULONG codepage )
 {
-    ULONG       len, at = 0, i;
+    ULONG       len, at = 0, i, second = 0;
     char       *old = read_file( CONFIG_SYS, MAX_CONFIG, &len );
     char       *out;
     FILESTATUS3 fs;
@@ -163,15 +184,18 @@ static APIRET save_country( ULONG country, ULONG codepage )
         ULONG end = i;
         while( end < len && old[end] != '\n' ) end++;
         if( end < len ) end++;
-        if( !is_statement( old + i, end - i, "COUNTRY" ) && !is_statement( old + i, end - i, "CODEPAGE" ) ) {
+        if( is_statement( old + i, end - i, "CODEPAGE" ) ) second = other_codepage( old + i, end - i, codepage );
+        else if( !is_statement( old + i, end - i, "COUNTRY" ) ) {
             memcpy( out + at, old + i, end - i );
             at += end - i;
         }
         i = end;
     }
     if( at && out[at - 1] != '\n' ) { out[at++] = '\r'; out[at++] = '\n'; }
-    at += (ULONG)snprintf( out + at, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu\r\n",
+    at += (ULONG)snprintf( out + at, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu",
                            (unsigned long)country, (unsigned long)codepage );
+    if( second ) at += (ULONG)snprintf( out + at, 16, ",%lu", (unsigned long)second );
+    at += (ULONG)snprintf( out + at, 4, "\r\n" );
     /* A failed write leaves no new file; a failed move keeps it, as the
      * old one may be gone by then. */
     rc = write_file( CONFIG_SYS_NEW, out, at );

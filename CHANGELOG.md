@@ -26,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- Round eight's small ends (round nine S1):
+  - a `NotifyEx` notification the Shell accepted but could show nowhere (its windows' queue full, a window not made) sends its caller `Closed`; one over the sender's limit still answers 0 at once;
+  - the Workplace Shell's pipe answers while the Recovery Choices window waits, refusing (`WPSHELL /Q` says "the shell refused"), and holds requests until the Shell is ready;
+  - System Setup keeps `CODEPAGE=`'s second code page;
+  - a `.BMP` file with a Windows V4 or V5 header (108 / 124 bytes) is read, its 32-bit pels plain or with the plain masks;
+  - a folder's views drop an object retitled or changed past their Include criteria, and show it again when it meets them.
 - Review of round nine group W:
   - a WE dialog with an input or message-filter hook set got its messages' parameters cut to 32 bits in its modal loop;
   - an accelerator's translation could get a message's stale high halves;

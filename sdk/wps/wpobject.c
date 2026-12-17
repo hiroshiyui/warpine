@@ -400,6 +400,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetTitle( WPObject *somSelf, PSZ pszNewTitle )
     if( _title ) SOMFree( _title );
     _title = copy;
     refresh_records( somSelf, CMA_TEXTCHANGED );
+    if( _initialized ) wrp_wps_refilter( somSelf );
     CHANGED( somSelf );
     return( TRUE );
 }
@@ -2675,6 +2676,7 @@ SOM_Scope void SOMLINK wpobj_wpCnrRefreshDetails( WPObject *somSelf )
         fill_details( somSelf, r->pRecord, r->hwndCnr );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, CMA_TEXTCHANGED ) );
     }
+    wrp_wps_refilter( somSelf );
 }
 
 /* The class name: a subclass appends its own part. */

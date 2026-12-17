@@ -193,6 +193,9 @@ WPObject *wrp_wps_make_system_folder( const char *id );
  * some; an expanded record: its children's folders, one level ahead
  * (wpfolder.c). */
 void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec );
+/* wpfolder.c: obj changed; its folder's open views show it as their
+ * Include page's criteria now say (round nine S1). */
+void wrp_wps_refilter( WPObject *obj );
 /* The object a dragged item stands for (wpobject.c): a DRM_OBJECT item of
  * this process, or a DRM_OS2FILE item's file (awakened: *awoken, the caller
  * unlocks it); NULL for any other item. */
