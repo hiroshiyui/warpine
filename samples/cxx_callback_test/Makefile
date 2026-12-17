@@ -14,8 +14,8 @@ all:
 we:
 	@echo "cxx_callback_test: skipped, lx-link not built (cargo build --bin lx_link)"
 else
-all: $(BUILD)/cxx_callback_test.exe
-we: $(BUILD)/cxx_callback_test_we.exe
+all: $(BUILD)/cxx_callback_test.exe $(BUILD)/cbinit.dll
+we: $(BUILD)/cxx_callback_test_we.exe $(BUILD)/cbinitwe.dll
 endif
 
 $(BUILD)/%.o: %.cc $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/include/*.h)
@@ -30,7 +30,18 @@ $(BUILD)/cxx_callback_test_we.o: cxx_callback_test.cc $(wildcard $(WARPINE_SDK)/
 $(BUILD)/cxx_callback_test_we.exe: $(BUILD)/cxx_callback_test_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBCXX) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBCXX) $(OS2_WE_LIBC) -o $@
 
+# A DLL whose initialization throws (ADR-0207 addendum 2026-12-18), with
+# its own copy of the C++ and C runtimes.
+$(BUILD)/cbinit.dll: $(BUILD)/cbinit.o $(OS2_DLL0) $(OS2_LIBCXX) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections --dll --initinstance --terminstance $(OS2_DLL0) $< $(OS2_LIBCXX) $(OS2_LIBC) -o $@
+
+$(BUILD)/cbinit_we.o: cbinit.cc
+	$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS) -Wall -Wextra -c $< -o $@
+
+$(BUILD)/cbinitwe.dll: $(BUILD)/cbinit_we.o $(OS2_WE_DLL0) $(OS2_WE_LIBCXX) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections --dll --initinstance --terminstance $(OS2_WE_DLL0) $< $(OS2_WE_LIBCXX) $(OS2_WE_LIBC) -o $@
+
 clean:
-	rm -f *.o *.exe *.dbg
+	rm -f *.o *.exe *.dll *.dbg
 
 .PHONY: all we clean

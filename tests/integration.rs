@@ -4812,7 +4812,7 @@ fn cxx_exceptions_leave_calls_into_the_program() {
             let (out, code) = run_sample(exe.to_str().unwrap(), 30);
             let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
             assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 13/13"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: done 15/15"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
             let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);

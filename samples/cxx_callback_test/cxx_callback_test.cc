@@ -5,7 +5,9 @@
 // WinCallMsgFilter), destructors of the frames between run, and Warpine's
 // calls go on as before. With the argument "refused", an exception thrown
 // in WM_DESTROY (whose API, WinDestroyWindow, has work left) ends the
-// program through std::terminate.
+// program through std::terminate. An exception thrown in a DLL's
+// initialization (cbinit.cc) is caught around DosLoadModule, which gives
+// no handle (ADR-0207 addendum 2026-12-18).
 #include <os2.h>
 #include <cstdio>
 #include <cstring>
@@ -138,6 +140,24 @@ int main(int argc, char **argv)
     check("WrpQueryCallbackCaller outside a callback: ERROR_INVALID_PARAMETER",
           WrpQueryCallbackCaller(0x1000, &eip, &esp) == ERROR_INVALID_PARAMETER);
     check("WrpLeaveCallback outside a callback: ERROR_INVALID_PARAMETER", WrpLeaveCallback(0x1000) == ERROR_INVALID_PARAMETER);
+
+    // A DLL whose initialization throws: caught around DosLoadModule,
+    // which leaves no handle.
+#if defined(__x86_64__)
+    static const char init_dll[] = "CBINITWE";
+#else
+    static const char init_dll[] = "CBINIT";
+#endif
+    HMODULE hmod = 0x5555;
+    char fail[64] = "";
+    int from_init = 0;
+    try {
+        DosLoadModule(fail, sizeof fail, init_dll, &hmod);
+    } catch (int v) {
+        from_init = v;
+    }
+    check("thrown in a DLL's _DLL_InitTerm, caught around DosLoadModule", from_init == 7);
+    check("-> no module handle", hmod == NULLHANDLE);
 
     check("the window destroyed", WinDestroyWindow(frame));
     WinDestroyMsgQueue(hmq);

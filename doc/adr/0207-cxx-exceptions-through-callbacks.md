@@ -58,3 +58,15 @@ Decision 4 is superseded: a WE program's unwinder steps through `CALLBACK_RET_TR
 - **What may be left** is decision 3's list at both widths. Leaving a WE chain also frees the 32-bit copies kept with it (`WeKept`, round nine W3), as `let_go` already did.
 - **Tests.** `samples/cxx_callback_test`'s `make we` builds it as a WE program; `cxx_exceptions_leave_calls_into_the_program` runs both widths with g++ and clang++ (13 checks, and the refused `WM_DESTROY` ending through `std::terminate`). `we_pm_test`'s two lines now expect `ERROR_INVALID_PARAMETER` outside any call. Unit test: `a_we_programs_unwinder_finds_and_leaves_its_call`.
 - **Still open:** undoing the refused kinds one by one, and a message answered during a send of the thread's own (decision 3's consequences).
+
+## Addendum 2026-12-18: a module's initialization is left as a failed one
+
+The first refused kind undone (decision 3's consequences): a DLL's `_DLL_InitTerm` at its load.
+
+- **Leavable.** A 32-bit DLL's `_DLL_InitTerm` called by `DosLoadModule` (the frame `InitTerm`), and the chain of initializations for a DLL with imported modules or a WE DLL (`ChainThen::LoadModule`), may be left. Leaving it is an initialization that returned 0: `*phmod` is 0, and the program goes on at its `catch` with no handle. The call's result goes nowhere. Initializations already run inside the chain stay run, as when a later one returns 0.
+- **Nothing is freed.** The module stays loaded as after a failed initialization. That matters because the unwinder answering `WrpLeaveCallback` may be the DLL's own copy of the runtime, running in its code.
+- **Still refused:** a module's termination (`DosFreeModule`'s `_DLL_InitTerm`, whose API frees the module's objects after it, so leaving it would free the code the unwinder may be running), destroying windows, dialogs' loops, owner drawing, drags, standard dialogs, SOM's chains with work after the method, and a message answered during a send of the thread's own.
+
+**Warpine's choice (unverified):** the left load's handle 0, and the module kept loaded.
+
+Tests: `callback_leave.rs`'s `leaving_a_modules_initialization_gives_no_handle` (the frame and the chain; a termination still refused) and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (15 checks at both widths): `cbinit.dll` / `cbinitwe.dll` throw from `__dll_initialize`, caught around `DosLoadModule`.

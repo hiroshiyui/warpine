@@ -52,14 +52,19 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
 /// that only gives a result back, or a message another program sent,
 /// answered as failed while the thread waited for its own messages
 /// (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`: a send of its own it waited in
-/// would be left half made). Destroying windows, loading or freeing modules,
-/// dialogs and drags have work left that the API must finish; a chain of
-/// SOM's that only gives its result back is left as any other such chain.
+/// would be left half made). A module's `_DLL_InitTerm` at its load is
+/// left as an initialization that failed (`DosLoadModule`'s, at both
+/// widths; ADR-0207 addendum 2026-12-18): nothing is freed, so the DLL's
+/// code the unwinder may be running stays. Destroying windows, freeing
+/// modules, dialogs and drags have work left that the API must finish; a
+/// chain of SOM's that only gives its result back is left as any other
+/// such chain.
 fn leavable(kind: &FrameKind) -> bool {
     match kind {
-        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => true,
+        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. } => true,
         FrameKind::CallChain { chain, .. } => matches!(chain.then,
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
+            | ChainThen::LoadModule { .. }
             | ChainThen::AnswerSent { finish: SentFinish::Reply, after: AfterSent::Rerun(_), .. }),
         _ => is_handler(kind),
     }
@@ -97,12 +102,14 @@ impl Loader {
         match frame.kind {
             FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
+            FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, phmod),
             // The program that sent the message gets no result.
             FrameKind::CallChain { chain, .. } => {
                 // The thread is no longer in its hooks or its send; a WE
                 // call's copies are freed (round nine W3).
                 self.end_chain_state(&chain);
                 self.we_release_kept(&chain.we_kept, false);
+                if let ChainThen::LoadModule { hmod, phmod } = chain.then { self.module_load_left(hmod, phmod); }
                 if let ChainThen::AnswerSent { id: Some(id), .. } = chain.then
                     && let Some(link) = self.shared.desktop_link.get() {
                     link.answer(id, WinReply::Failed);
@@ -110,6 +117,15 @@ impl Loader {
             }
             _ => {}
         }
+    }
+
+    /// A `DosLoadModule` whose `_DLL_InitTerm` (or an imported module's)
+    /// an exception left: as a failed initialization, the program gets no
+    /// handle (`*phmod` 0); the call's own result goes nowhere, as the
+    /// program goes on at its `catch`.
+    fn module_load_left(&self, hmod: u32, phmod: u32) {
+        log::warn!("DosLoadModule: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
+        if phmod != 0 { self.write_out::<u32>(phmod, 0); }
     }
 }
 
@@ -138,7 +154,8 @@ mod tests {
     fn only_calls_with_nothing_left_to_finish_are_left() {
         assert!(leavable(&FrameKind::PmCallback));
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1 }));
-        assert!(!leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }));
+        assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
+        assert!(!leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination");
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
     }
 
@@ -160,6 +177,29 @@ mod tests {
         // A frame past 4 GB cannot be told in 32 bits: refused.
         let mut stack = vec![CallbackFrame { saved_rip: 0x1_0000_0000, saved_rsp: 0x9008, kind: FrameKind::PmCallback }];
         assert_eq!(l.callback_query(&mut stack, q), ERROR_NOT_SUPPORTED);
+    }
+
+    /// ADR-0207 addendum 2026-12-18: an exception leaving a DLL's
+    /// `_DLL_InitTerm` at its load (a 32-bit frame, or a chain: a WE DLL's,
+    /// or one with imported modules) leaves the program no handle.
+    #[test]
+    fn leaving_a_modules_initialization_gives_no_handle() {
+        use crate::loader::pm_hook::CallChain;
+        let l = Loader::new_mock();
+        const PHMOD: u32 = 0x3000;
+        assert!(l.guest_write::<u32>(PHMOD, 0x5555).is_some());
+        let mut stack = vec![frame(0x9008, FrameKind::InitTerm { hmod: 0x1234, phmod: PHMOD })];
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), NO_ERROR);
+        assert!(stack.is_empty());
+        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle");
+        assert!(l.guest_write::<u32>(PHMOD, 0x5555).is_some());
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::LoadModule { hmod: 0x1234, phmod: PHMOD }));
+        let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle from a chain either");
+        // A module's termination is still refused.
+        let mut stack = vec![frame(0x9008, FrameKind::InitTermUnload { hmod: 0x1234, object_bases: vec![] })];
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), ERROR_NOT_SUPPORTED);
     }
 
     /// Code review 2026-12-17: the program waiting for the answer to a
