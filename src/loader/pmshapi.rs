@@ -26,6 +26,12 @@ const PD_TITLE: u32 = 12;
 const PD_EXECUTABLE: u32 = 16;
 const PD_PARAMETERS: u32 = 20;
 const PD_STARTUP_DIR: u32 = 24;
+/// `PROGDETAILS`' fixed part: its members to `swpInitial`'s end.
+const PROGDETAILS_SIZE: u32 = 72;
+/// A `PROGTITLE`: `hprog`, `progt` (`progc`, `fbVisible`), `pszTitle`.
+const PROGTITLE_SIZE: u32 = 16;
+/// `PROG_DEFAULT` (`pmshl.h`).
+const PROG_DEFAULT: u32 = 0;
 
 
 /// OS/2 path of the user profile (`HINI_USERPROFILE`).
@@ -400,13 +406,91 @@ impl super::Loader {
         self.prf_result(tid, r)
     }
 
-    /// `PrfQueryDefinition` and `PrfQueryProgramTitles` of OS/2 1.x's
-    /// program list: reading a program object's details back needs a
-    /// query the Workplace Shell's protocol does not have yet, so they
-    /// return 0 (no bytes, no titles) with `PMERR_INVALID_PROGRAM_HANDLE`
-    /// (unverified; round eight K4 left them open).
-    pub fn prf_program_list_stub(&self, tid: u32) -> u32 {
-        self.prf_result(tid, Err(PMERR_INVALID_PROGRAM_HANDLE))
+    /// A program type's `PROG_*` value: its saved one, else the one its
+    /// queued `PROGTYPE=` names (`PROG_DEFAULT` for another).
+    fn progc_of(f: &super::wps_setup::ProgramFields) -> u32 {
+        match (f.progc, f.progtype.as_deref()) {
+            (Some(c), _) => c,
+            (None, Some(t)) if t.eq_ignore_ascii_case(b"PM") => PROG_PM,
+            (None, Some(t)) if t.eq_ignore_ascii_case(b"WINDOWABLEVIO") => PROG_WINDOWABLEVIO,
+            (None, Some(t)) if t.eq_ignore_ascii_case(b"FULLSCREEN") => PROG_FULLSCREEN,
+            _ => PROG_DEFAULT,
+        }
+    }
+
+    /// The buffer rules both queries share (TODO(unverified): only their
+    /// parameters are public, from the Redbook's trace points, so they
+    /// follow `PrfQueryProfileData`'s: no buffer or no room asked gives the
+    /// size needed; a buffer too small writes nothing, 0 with
+    /// `PMERR_BUFFER_TOO_SMALL`). WE programs' structures are converted to
+    /// their size alone, so the strings after them have no room there: 0
+    /// with `PMERR_INVALID_PARM` (TODO(unverified)).
+    fn program_list_out(&self, p: u32, cb: u32, image: impl FnOnce(u32) -> Vec<u8>, size: usize) -> PrfResult<u32> {
+        let size32 = u32::try_from(size).map_err(|_| PMERR_INVALID_PARM)?;
+        if p == 0 || cb == 0 { return Ok(size32); }
+        if self.is_we() { return Err(PMERR_INVALID_PARM); }
+        if cb < size32 { return Err(PMERR_BUFFER_TOO_SMALL); }
+        self.prf_put(p, &image(p))?;
+        Ok(size32)
+    }
+
+    /// PrfQueryDefinition(hini, hprog, pDetails, cchBufferMax) → the bytes
+    /// of the program object's `PROGDETAILS` (round nine K5): `Length` its
+    /// fixed part, the program type, then the title, executable,
+    /// parameters and start-up directory as strings after it (no icon or
+    /// environment, an initial `SWP` of zeros, `fbVisible` `SHE_VISIBLE`).
+    pub fn prf_query_definition(&self, tid: u32, hini: u32, hprog: u32, p: u32, cb: u32) -> u32 {
+        let r = (|| {
+            Self::program_list_profile(hini)?;
+            let f = self.workplace().program_fields(hprog).ok_or(PMERR_INVALID_PROGRAM_HANDLE)?;
+            let strings = [&f.title, &f.exe, &f.params, &f.dir];
+            let size = PROGDETAILS_SIZE as usize + strings.iter().map(|t| t.len() + 1).sum::<usize>();
+            self.program_list_out(p, cb, |base| {
+                let mut out = vec![0u8; PROGDETAILS_SIZE as usize];
+                out[0..4].copy_from_slice(&PROGDETAILS_SIZE.to_le_bytes());
+                out[PD_PROGC as usize..PD_PROGC as usize + 4].copy_from_slice(&Self::progc_of(&f).to_le_bytes());
+                for (field, text) in [PD_TITLE, PD_EXECUTABLE, PD_PARAMETERS, PD_STARTUP_DIR].into_iter().zip(strings) {
+                    let at = base.wrapping_add(out.len() as u32);
+                    out[field as usize..field as usize + 4].copy_from_slice(&at.to_le_bytes());
+                    out.extend_from_slice(text);
+                    out.push(0);
+                }
+                out
+            }, size)
+        })();
+        self.prf_result(tid, r)
+    }
+
+    /// PrfQueryProgramTitles(hini, hprogGroup, pTitles, cchBufferMax,
+    /// pulCount) → the bytes of a `PROGTITLE` per program object in the
+    /// group (`SGH_ROOT` or NULLHANDLE: the desktop), by handle, their
+    /// titles after them; `*pulCount` their number (round nine K5).
+    pub fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: u32, cb: u32, p_count: u32) -> u32 {
+        let r = (|| {
+            Self::program_list_profile(hini)?;
+            let wp = self.workplace();
+            // The desktop's folder handle, as `PrfAddProgram` placed it there,
+            // whether or not its directory exists yet.
+            let folder = if group == SGH_ROOT || group == 0 { wp.folder_handle(b"<WP_DESKTOP>").unwrap_or(0) } else { group };
+            let programs = wp.programs_in(folder);
+            let fixed = programs.len() * PROGTITLE_SIZE as usize;
+            let size = fixed + programs.iter().map(|(_, f)| f.title.len() + 1).sum::<usize>();
+            if p_count != 0 { self.guest_write::<u32>(p_count, programs.len() as u32).ok_or(PMERR_INVALID_PARM)?; }
+            self.program_list_out(p, cb, |base| {
+                let mut out = vec![0u8; fixed];
+                for (i, (h, f)) in programs.iter().enumerate() {
+                    let at = i * PROGTITLE_SIZE as usize;
+                    out[at..at + 4].copy_from_slice(&h.to_le_bytes());
+                    out[at + 4..at + 8].copy_from_slice(&Self::progc_of(f).to_le_bytes());
+                    let text = base.wrapping_add(out.len() as u32);
+                    out[at + 12..at + 16].copy_from_slice(&text.to_le_bytes());
+                    out.extend_from_slice(&f.title);
+                    out.push(0);
+                }
+                out
+            }, size)
+        })();
+        self.prf_result(tid, r)
     }
 
     /// The program list is the user profile's: `HINI_PROFILE` or
@@ -916,15 +1000,18 @@ mod tests {
         drop(dm);
     }
 
-    /// The program-list calls fail cleanly: 0 and PMERR_INVALID_PROGRAM_HANDLE.
+    /// Round nine K5: the queries' failures: no such program object, a
+    /// profile that holds no program list; an empty group lists nothing.
     #[test]
-    fn the_program_list_is_empty() {
+    fn the_program_list_queries_fail_cleanly() {
         let l = Loader::new_mock();
-        for ord in [104, 106, 109, 110, 111, 113] {
-            let e = super::super::api_registry::find(PMSHAPI_BASE + ord).expect("registered");
-            assert_eq!(l.prf_program_list_stub(TID), 0, "{}", e.name);
-            assert_eq!(last_error(&l), PMERR_INVALID_PROGRAM_HANDLE, "{}", e.name);
-        }
+        assert_eq!(l.prf_query_definition(TID, HINI_USERPROFILE, 0x0002_7777, 0, 0), 0);
+        assert_eq!(last_error(&l), PMERR_INVALID_PROGRAM_HANDLE);
+        assert_eq!(l.prf_query_definition(TID, HINI_SYSTEMPROFILE, 0x0002_7777, 0, 0), 0);
+        assert_eq!(last_error(&l), PMERR_INVALID_INI_FILE_HANDLE);
+        assert_eq!(l.prf_query_program_titles(TID, HINI_SYSTEMPROFILE, SGH_ROOT, 0, 0, 0), 0);
+        assert_eq!(last_error(&l), PMERR_INVALID_INI_FILE_HANDLE);
+        assert_eq!(l.prf_query_program_titles(TID, HINI_USERPROFILE, 0x0003_7777, 0, 0, 0), 0, "a group with no programs");
     }
 
     fn last_error(l: &Loader) -> u32 {

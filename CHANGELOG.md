@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`PrfQueryDefinition` and `PrfQueryProgramTitles`** (round nine K5) read OS/2 1.x's program list back from the `WPProgram` objects: a program's `PROGDETAILS`, and a group's titles, the desktop's for `SGH_ROOT`. They take the object's record in the user profile with the settings still queued for it. They give the size needed without a buffer, and `PMERR_BUFFER_TOO_SMALL` for one too small.
+
 ### Changed
 
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.

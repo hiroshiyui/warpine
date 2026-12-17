@@ -229,6 +229,10 @@ const SYSTEM_FOLDER_IDS: [(&str, &str); 11] = [
     ("<WP_TRASH>", "C:\\Trash Bin"),
 ];
 
+/// The most program objects one folder's listing gives (OS/2 1.x's
+/// `PrfQueryProgramTitles`; Warpine's bound).
+pub const MAX_LISTED_PROGRAMS: usize = 1024;
+
 /// The longest string these calls read.
 const MAX_STRING: usize = 4096;
 /// The longest setup string queued for one object.
@@ -277,6 +281,12 @@ impl Store<'_> {
             }
         }
         out
+    }
+
+    fn program_fields(&self, h: u32) -> Option<setup::ProgramFields> {
+        let key = setup::handle_key(h);
+        let record = self.get(APP_OBJECTS, key.as_bytes())?;
+        setup::program_fields(&record, &self.get(APP_PENDING, key.as_bytes()).unwrap_or_default())
     }
 
     fn stored(&self, h: u32) -> bool {
@@ -929,7 +939,7 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// system folder's ID (its directory need not exist yet: the handle is
     /// its path's), an object ID mapped to a folder's file handle, or the
     /// fully qualified name of a directory; `None` for anything else.
-    fn folder_handle(&self, location: &[u8]) -> Option<u32> {
+    pub(crate) fn folder_handle(&self, location: &[u8]) -> Option<u32> {
         if location.first() == Some(&b'<') {
             if let Some(h) = self.with_store(|s| s.by_id(location)) {
                 return (h >> 16 == setup::FILE_HANDLE_CLASS).then_some(h);
@@ -983,6 +993,35 @@ impl<S: ShellStarter> Workplace<'_, S> {
             return matches!(self.shell_bus("SetObjectData", args), BusAnswer::Value(v) if shell_bool(&v) == Some(true));
         }
         self.with_store(|s| s.stored(h) && s.queue(h, setup_string))
+    }
+
+    /// A `WPProgram`'s fields as the user profile holds them (round nine
+    /// K5): its record's saved values with the setup strings still queued
+    /// for it applied. `None` for no program object, and for a package's
+    /// process, whose objects are the Shell's (TODO(unverified): the
+    /// Shell's bus service has no query for them). An object the Shell
+    /// holds awake gives what it last saved.
+    pub fn program_fields(&self, h: u32) -> Option<setup::ProgramFields> {
+        if self.package().is_some() { return None; }
+        self.with_store(|s| s.program_fields(h))
+    }
+
+    /// The `WPProgram` objects in the folder whose handle is `folder`, by
+    /// handle, with their fields (as [`Self::program_fields`]); at most
+    /// [`MAX_LISTED_PROGRAMS`].
+    pub fn programs_in(&self, folder: u32) -> Vec<(u32, setup::ProgramFields)> {
+        if self.package().is_some() || folder == 0 { return Vec::new(); }
+        self.with_store(|s| {
+            let names = s.profiles.query_names(s.dm, HINI_USERPROFILE, Some(APP_LOCATIONS)).unwrap_or_default();
+            let mut out: Vec<(u32, setup::ProgramFields)> = names.split(|&b| b == 0).filter(|k| !k.is_empty()).filter_map(|k| {
+                let h = u32::from_str_radix(std::str::from_utf8(k).ok()?, 16).ok()?;
+                let at = s.get(APP_LOCATIONS, k)?;
+                (<[u8; 4]>::try_from(at.as_slice()).ok().map(u32::from_le_bytes) == Some(folder)).then_some(())?;
+                Some((h, s.program_fields(h)?))
+            }).take(MAX_LISTED_PROGRAMS).collect();
+            out.sort_by_key(|(h, _)| *h);
+            out
+        })
     }
 
     /// The class recorded as held by the module (the DLL), for `libwps` to

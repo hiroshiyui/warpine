@@ -326,14 +326,17 @@ static void reset_checks( HAB hab )
 
 /* The 1.x program list (round eight K4): a layer over WPProgram objects.
    PrfAddProgram makes one (here in the profile's store: no shell runs),
-   PrfChangeProgram sets its details, PrfRemoveProgram destroys it; the
-   queries are still stubs (PMERR_INVALID_PROGRAM_HANDLE, unverified). */
+   PrfChangeProgram sets its details, PrfRemoveProgram destroys it;
+   PrfQueryDefinition and PrfQueryProgramTitles read them back (round nine
+   K5: from the object's record and what is queued for it). */
+static char         list_buf[4096];
 static void program_list_checks( HAB hab )
 {
-    PROGDETAILS pd;
-    PROGTITLE   titles[2];
-    ULONG       count = 7;
-    HPROGRAM    hprog;
+    PROGDETAILS  pd;
+    PPROGDETAILS got = (PPROGDETAILS)list_buf;
+    PPROGTITLE   titles = (PPROGTITLE)list_buf;
+    ULONG        count = 7, size, i, found = 0;
+    HPROGRAM     hprog;
 
     memset( &pd, 0, sizeof( pd ) );
     pd.Length = sizeof( pd );
@@ -350,9 +353,25 @@ static void program_list_checks( HAB hab )
     check( "-> WinSetObjectData reaches it", WinSetObjectData( hprog, "NOAUTOCLOSE=YES;" ), TRUE );
     pd.pszTitle = "Changed";
     check( "PrfChangeProgram -> TRUE", PrfChangeProgram( HINI_USERPROFILE, hprog, &pd ), TRUE );
-    check( "PrfQueryProgramTitles -> 0", PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, titles, sizeof( titles ), &count ), 0 );
+    size = PrfQueryDefinition( HINI_USERPROFILE, hprog, NULL, 0 );
+    check( "PrfQueryDefinition(no buffer) -> the size it needs", size > sizeof( PROGDETAILS ) && size < sizeof( list_buf ), TRUE );
+    check( "PrfQueryDefinition(too small) -> 0", PrfQueryDefinition( HINI_USERPROFILE, hprog, got, sizeof( PROGDETAILS ) ), 0 );
+    check_error( hab, "-> PMERR_BUFFER_TOO_SMALL", PMERR_BUFFER_TOO_SMALL );
+    check( "PrfQueryDefinition -> its size", PrfQueryDefinition( HINI_USERPROFILE, hprog, got, sizeof( list_buf ) ), size );
+    check( "-> the title changed", got->pszTitle != NULL && strcmp( got->pszTitle, "Changed" ) == 0, TRUE );
+    check( "-> the executable and parameters", got->pszExecutable != NULL && strcmp( got->pszExecutable, "C:\\TEST.EXE" ) == 0
+           && got->pszParameters != NULL && strcmp( got->pszParameters, "a;b" ) == 0, TRUE );
+    check( "-> PROG_PM", got->progt.progc, PROG_PM );
+    check( "PrfQueryDefinition(no program) -> 0", PrfQueryDefinition( HINI_USERPROFILE, 0x00027777, got, sizeof( list_buf ) ), 0 );
     check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
-    check( "PrfQueryDefinition -> 0", PrfQueryDefinition( HINI_USERPROFILE, hprog, &pd, sizeof( pd ) ), 0 );
+    size = PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, NULL, 0, &count );
+    check( "PrfQueryProgramTitles(no buffer) -> the size, a count", size >= sizeof( PROGTITLE ) && count >= 1 && size < sizeof( list_buf ), TRUE );
+    check( "PrfQueryProgramTitles -> its size", PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, titles, sizeof( list_buf ), &count ), size );
+    for( i = 0; i < count; i++ ) {
+        if( titles[i].hprog == hprog && titles[i].pszTitle != NULL && strcmp( titles[i].pszTitle, "Changed" ) == 0
+            && titles[i].progt.progc == PROG_PM ) found = 1;
+    }
+    check( "-> the desktop lists the program by its title", found, 1 );
     check( "PrfRemoveProgram -> TRUE", PrfRemoveProgram( HINI_USERPROFILE, hprog ), TRUE );
     check( "-> gone: PrfRemoveProgram again -> FALSE", PrfRemoveProgram( HINI_USERPROFILE, hprog ), FALSE );
     check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );

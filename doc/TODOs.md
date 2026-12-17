@@ -65,7 +65,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Profiles**
   - [ ] 🚧 Binary OS/2 INI files.
-  - [ ] The 1.x program list's queries: `PrfAddProgram`, `PrfChangeProgram`, `PrfRemoveProgram` and `PrfDestroyGroup` are a layer over `WPProgram` objects (round eight K4), but `PrfQueryDefinition` and `PrfQueryProgramTitles` still fail with `PMERR_INVALID_PROGRAM_HANDLE`: reading an object's details and a folder's programs needs a query the Workplace Shell's protocol does not have (`SHELL_*` in `pmwp_objects.rs`, `org.warpine.Shell`), and libwps's answers to it.
+  - [ ] The 1.x program list's queries for a package's process (its objects are the Shell's: `org.warpine.Shell` has no query for them) and for WE programs (the strings after the converted `PROGDETAILS` / `PROGTITLE`s).
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
 - [ ] **Compatibility chart** (ADR-0033)
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).

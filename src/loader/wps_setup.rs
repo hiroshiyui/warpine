@@ -132,6 +132,111 @@ pub fn new_record(class: &[u8]) -> Option<Vec<u8>> {
     Some(r)
 }
 
+/// The kinds of a record's saved values (`sdk/wps/wpobject.c`).
+const SAVED_STRING: u32 = 1;
+const SAVED_LONG: u32 = 2;
+const SAVED_DATA: u32 = 3;
+/// The most saved values read from one record.
+const MAX_SAVED_VALUES: usize = 4096;
+/// The longest record read (libwps's `WRP_WPS_MAX_RECORD`).
+pub const MAX_RECORD: usize = 1024 * 1024;
+
+/// One saved value of a record: the class that saved it, its key, its kind
+/// and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedValue {
+    pub class: Vec<u8>,
+    pub key: u32,
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+/// A record's class and saved values, read as libwps's
+/// `wrp_wps_record_parse` and `wrp_wps_store_read` read them: the header,
+/// the class name, then a count and the values, each a class name, key,
+/// kind, size and its bytes (a string's ending in a NUL). A record without
+/// saved values yet (only its header, class and a zero count, or nothing
+/// after the class) has none. `None` for a record they would refuse.
+pub fn record_values(record: &[u8]) -> Option<(Vec<u8>, Vec<SavedValue>)> {
+    if record.len() > MAX_RECORD { return None; }
+    let word = |at: usize| -> Option<u32> { Some(u32::from_le_bytes(record.get(at..at.checked_add(4)?)?.try_into().ok()?)) };
+    if word(0)? != RECORD_MAGIC || word(4)? != RECORD_VERSION { return None; }
+    let name = word(8)? as usize;
+    if name > MAX_CLASS_NAME { return None; }
+    let class = record.get(12..12 + name)?.to_vec();
+    let mut at = 12 + name;
+    if at == record.len() { return Some((class, Vec::new())); }
+    let count = word(at)? as usize;
+    at += 4;
+    if count > MAX_SAVED_VALUES { return None; }
+    let mut values = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = word(at)? as usize;
+        if n > MAX_CLASS_NAME { return None; }
+        let cls = record.get(at + 4..(at + 4).checked_add(n)?)?.to_vec();
+        at += 4 + n;
+        let (key, kind, size) = (word(at)?, word(at + 4)?, word(at + 8)? as usize);
+        at += 12;
+        if !(SAVED_STRING..=SAVED_DATA).contains(&kind) { return None; }
+        let data = record.get(at..at.checked_add(size)?)?.to_vec();
+        if kind == SAVED_STRING && data.last() != Some(&0) { return None; }
+        at += size;
+        values.push(SavedValue { class: cls, key, kind, data });
+    }
+    (at == record.len()).then_some((class, values))
+}
+
+/// What OS/2 1.x's program list reads back of a `WPProgram` (round nine
+/// K5): its title, executable, parameters and start-up directory, and its
+/// program type, a `PROG_*` value or a `PROGTYPE=` name.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ProgramFields {
+    pub title: Vec<u8>,
+    pub exe: Vec<u8>,
+    pub params: Vec<u8>,
+    pub dir: Vec<u8>,
+    pub progc: Option<u32>,
+    pub progtype: Option<Vec<u8>>,
+}
+
+/// The saved keys of `WPObject`'s title and `WPProgram`'s fields
+/// (`sdk/wps/wpobject.c`, `wppgm.c`).
+const WPOBJECT_CLASS: &[u8] = b"WPObject";
+const WPOBJ_KEY_TITLE: u32 = 1;
+pub const WPPROGRAM_CLASS: &[u8] = b"WPProgram";
+const PGM_KEY_TYPE: u32 = 1;
+const PGM_KEY_EXE: u32 = 3;
+const PGM_KEY_PARAMS: u32 = 4;
+const PGM_KEY_DIR: u32 = 5;
+
+/// A `WPProgram`'s fields from its record and the setup strings still
+/// queued for it (`pending`, applied after the saved values, as libwps
+/// applies them when it awakens the object). `None` when the record is
+/// not a `WPProgram`'s or is unreadable.
+pub fn program_fields(record: &[u8], pending: &[u8]) -> Option<ProgramFields> {
+    let (class, values) = record_values(record)?;
+    if class != WPPROGRAM_CLASS { return None; }
+    let mut f = ProgramFields::default();
+    for v in &values {
+        let text = || v.data.strip_suffix(&[0]).unwrap_or(&v.data).to_vec();
+        match (v.class.as_slice(), v.key, v.kind) {
+            (WPOBJECT_CLASS, WPOBJ_KEY_TITLE, SAVED_STRING) => f.title = text(),
+            (WPPROGRAM_CLASS, PGM_KEY_EXE, SAVED_STRING) => f.exe = text(),
+            (WPPROGRAM_CLASS, PGM_KEY_PARAMS, SAVED_STRING) => f.params = text(),
+            (WPPROGRAM_CLASS, PGM_KEY_DIR, SAVED_STRING) => f.dir = text(),
+            (WPPROGRAM_CLASS, PGM_KEY_TYPE, SAVED_LONG) if v.data.len() == 4 =>
+                f.progc = Some(u32::from_le_bytes(v.data[..4].try_into().ok()?)),
+            _ => {}
+        }
+    }
+    if let Some(t) = scan(pending, b"TITLE") { f.title = t; }
+    if let Some(e) = scan(pending, b"EXENAME") { f.exe = e; }
+    if let Some(p) = scan(pending, b"PARAMETERS") { f.params = p; }
+    if let Some(d) = scan(pending, b"STARTUPDIR") { f.dir = d; }
+    if let Some(t) = scan(pending, b"PROGTYPE") { f.progtype = Some(t); f.progc = None; }
+    Some(f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +253,44 @@ mod tests {
         assert_eq!(scan(b"", b"X"), None);
         assert_eq!(scan(b"A=x^", b"A").as_deref(), Some(&b"x^"[..]), "a '^' at the end stays");
         assert_eq!(scan(b"A=1;B=2;a=3", b"A").as_deref(), Some(&b"3"[..]), "the last occurrence wins");
+    }
+
+    /// A record as libwps writes it: header, class, then the saved values.
+    fn record(class: &[u8], values: &[(&[u8], u32, u32, &[u8])]) -> Vec<u8> {
+        let mut r = Vec::new();
+        for w in [RECORD_MAGIC, RECORD_VERSION, class.len() as u32] { r.extend(w.to_le_bytes()); }
+        r.extend(class);
+        r.extend((values.len() as u32).to_le_bytes());
+        for (cls, key, kind, data) in values {
+            r.extend((cls.len() as u32).to_le_bytes());
+            r.extend(*cls);
+            for w in [*key, *kind, data.len() as u32] { r.extend(w.to_le_bytes()); }
+            r.extend(*data);
+        }
+        r
+    }
+
+    #[test]
+    fn a_program_objects_fields_come_from_its_record_and_queue() {
+        let r = record(b"WPProgram", &[(b"WPObject", 1, SAVED_STRING, b"Editor\0"), (b"WPProgram", 1, SAVED_LONG, &3u32.to_le_bytes()),
+                                     (b"WPProgram", 3, SAVED_STRING, b"C:\\E.EXE\0"), (b"WPProgram", 6, SAVED_DATA, b"A=1\0\0")]);
+        let f = program_fields(&r, b"").unwrap();
+        assert_eq!((f.title.as_slice(), f.exe.as_slice(), f.progc, f.params.as_slice()), (&b"Editor"[..], &b"C:\\E.EXE"[..], Some(3), &b""[..]));
+        let f = program_fields(&r, b"TITLE=New^;one;PARAMETERS=-x;PROGTYPE=FULLSCREEN;").unwrap();
+        assert_eq!((f.title.as_slice(), f.params.as_slice(), f.progc, f.progtype.as_deref()),
+                   (&b"New;one"[..], &b"-x"[..], None, Some(&b"FULLSCREEN"[..])), "the queue wins");
+        let fresh = new_record(b"WPProgram").unwrap();
+        assert_eq!(program_fields(&fresh, b"EXENAME=C:\\A.EXE").unwrap().exe, b"C:\\A.EXE", "a record without values yet");
+        let header_only = &fresh[..fresh.len() - 4];
+        assert_eq!(program_fields(header_only, b"").unwrap(), ProgramFields::default());
+        assert!(program_fields(&new_record(b"WPFolder").unwrap(), b"").is_none(), "not a program");
+        let mut cut = r.clone();
+        cut.pop();
+        assert!(record_values(&cut).is_none(), "cut short");
+        let bad = record(b"WPProgram", &[(b"WPObject", 1, SAVED_STRING, b"no nul")]);
+        assert!(record_values(&bad).is_none(), "a string without its NUL");
+        let kind = record(b"WPProgram", &[(b"WPObject", 1, 9, b"x")]);
+        assert!(record_values(&kind).is_none(), "an unknown kind");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! in '^' scans back to itself and lets the next queued item be found (a
 //! value ending in '^' cannot be followed by an item: '^;' is an escaped
 //! semicolon); a title, whose trailing carets are dropped, always can.
+//! The rest is also read as an object's record (its saved values).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -35,4 +36,11 @@ fuzz_target!(|data: &[u8]| {
     title.extend(wps_setup::title_value(text));
     assert_eq!(wps_setup::scan(&wps_setup::append(&title, b"Z=1"), b"Z").as_deref(), Some(&b"1"[..]), "a title is followed");
     let _ = wps_setup::new_record(key);
+    // A record read as libwps reads it (round nine K5): the values found
+    // lie within it, and a program's fields come from it and the queue.
+    if let Some((class, values)) = wps_setup::record_values(rest) {
+        assert!(class.len() <= wps_setup::MAX_CLASS_NAME);
+        assert!(values.iter().map(|v| v.data.len()).sum::<usize>() <= rest.len());
+        let _ = wps_setup::program_fields(rest, key);
+    }
 });
