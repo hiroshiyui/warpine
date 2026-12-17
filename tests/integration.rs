@@ -11260,6 +11260,43 @@ fn gui_pm_xdrag_test_drags_between_programs() {
                                  12800 dragkey f1\n25000 quit\n");
 }
 
+/// Round nine follow-ups: pm_xdrag_test's drags between a 32-bit and a WE
+/// program, both ways (the parent starts the other width's build, its
+/// argument, as the child). The DRAGTRANSFER the target allocates for
+/// DM_RENDER is of its width; the source's window gets a copy at its own
+/// (`pm_drag.rs` `transfer_for_receiver`), so "its DRAGTRANSFER names the
+/// item and the target file" holds as within one width.
+#[test]
+fn gui_pm_xdrag_test_drags_between_widths() {
+    const SAMPLE: &str = "samples/pm_xdrag_test/pm_xdrag_test.exe";
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make || !sample_exists(SAMPLE) { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let build = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+                format!("BUILD={}", build.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/pm_xdrag_test", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    for (parent, child) in [("pm_xdrag_test.exe", "pm_xdrag_test_we.exe"), ("pm_xdrag_test_we.exe", "pm_xdrag_test.exe")] {
+        // Both on drive C, where the parent finds its child by its own path.
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("warpine/drive_c/XD");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(sample_path(SAMPLE), dir.join("pm_xdrag_test.exe")).unwrap();
+        std::fs::copy(build.path().join("pm_xdrag_test_we.exe"), dir.join("pm_xdrag_test_we.exe")).unwrap();
+        let script = home.path().join("session.script");
+        std::fs::write(&script, "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
+                                 12800 dragkey f1\n25000 quit\n").unwrap();
+        let exe = dir.join(parent);
+        let data_home = home.path().to_str().unwrap();
+        let out = run_gui_script_args(exe.to_str().unwrap(), &[child], &script, true, &[("XDG_DATA_HOME", data_home)]);
+        let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_xdrag_test: ") && l.contains("FAIL")).collect();
+        assert!(failed.is_empty(), "{parent} with {child}: {failed:#?}\n{out}");
+        assert!(out.contains("pm_xdrag_test: done 31/31"), "{parent} with {child}:\n{out}");
+    }
+}
+
 /// The desktop kept in the process (`WARPINE_DESKTOP=local`, no desktop
 /// server) shows what the server shows: pm_minmax_test's golden picture and
 /// pm_inputorder_test's checks.

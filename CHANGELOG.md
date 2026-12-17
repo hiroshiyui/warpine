@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **A `DRAGTRANSFER` between a WE and a 32-bit program** (ADR-0188 addendum 15): the target allocates it at its width and the source read it at its own, so a cross-width `DM_RENDER` named the wrong strings. The receiver now tells the record's width by its `cb` and gives the window a copy at its own, written back before it answers, passes the record on or frees it; `pm_xdrag_test` drags between the widths both ways.
 
 - `freopen` (code review 2026-12-17): a failed reopen of a stream of the program's own gives its slot and memory back (32 of them left `fopen` failing), and a standard stream's handle stays open until `DosDupHandle` replaces it, so `DosOpen` cannot hand its number back for the new file and close it.
 - Host fonts (code review 2026-12-17): a fontconfig `<dir>` too wide to grant (`/`, the home directory or one holding it, `/proc`, `/sys`, `/dev`, `/run`, `/etc`) is left out of the sandbox's read grants, and a relative `<dir>` without `prefix="relative"`, which fontconfig takes against the current directory, is left out.

@@ -695,6 +695,9 @@ impl Loader {
             }
         };
         if let (Some(id), Some(link)) = (id, self.shared.desktop_link.get()) {
+            // What the window changed in another program's DRAGTRANSFER
+            // goes back before the answer (round nine follow-ups).
+            self.mirror_back();
             link.answer(id, reply);
         }
         match after {
@@ -1077,6 +1080,8 @@ impl Loader {
             }
             _ if !(in_slot && exists) => return Some(WinReply::Failed),
             WinCall::Send { msg, mp1, mp2 } => {
+                // A DRAGTRANSFER of the other width, copied at this one's.
+                let mp1 = self.transfer_for_receiver(msg, mp1);
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let queued = wm.find_hmq_for_hwnd(hwnd)
                     .is_some_and(|hmq| wm.queue_sent(hmq, SentMessage::message(Some(id), hwnd, msg, mp1, mp2)));
@@ -1114,6 +1119,7 @@ impl Loader {
         let value = |v: bool| if v { WinReply::Value(1) } else { WinReply::Failed };
         match *call {
             WinCall::Post { msg, mp1, mp2 } => {
+                let mp1 = self.transfer_for_receiver(msg, mp1);
                 let wm = self.shared.window_mgr.lock_or_recover();
                 // The Task Bar's window list (ADR-0192) goes to its frame's
                 // window procedure: the client's, as for local posts.

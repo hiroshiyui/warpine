@@ -34,6 +34,12 @@
  *   pm_xdrag_test: <name>: FAIL got <value> want <value>
  *
  * followed by "pm_xdrag_test: done <passed>/<total>".
+ *
+ * With a file name as its argument, the parent starts that program of its
+ * own directory as the child in place of itself: a build of this sample at
+ * the other width (pm_xdrag_test_we.exe, `make we`, round nine follow-ups),
+ * so the DRAGTRANSFER B allocates for DM_RENDER is of the other width than
+ * A, which reads it at its own.
  */
 #define INCL_WIN
 #define INCL_WINSTDDRAG
@@ -122,8 +128,8 @@ static void report( const char *what, BOOL ok, const char *got, const char *want
 static void check( const char *what, LONG got, LONG want )
 {
     char g[16], w[16];
-    sprintf( g, "%ld", got );
-    sprintf( w, "%ld", want );
+    sprintf( g, "%ld", (long)got );
+    sprintf( w, "%ld", (long)want );
     report( what, got == want, g, w );
 }
 
@@ -150,16 +156,24 @@ static ULONG own_pid( void )
     return ppib->pib_ulpid;
 }
 
-static APIRET start_child( void )
+/* The child: this program again, or `other` of its directory. */
+static APIRET start_child( const char *other )
 {
     PTIB        ptib;
     PPIB        ppib;
     char        me[CCHMAXPATH], args[CCHMAXPATH + 16];
     RESULTCODES res;
     int         n;
+    char       *slash;
 
     DosGetInfoBlocks( &ptib, &ppib );
     if( DosQueryModuleName( ppib->pib_hmte, sizeof( me ), me ) != NO_ERROR ) return 1;
+    while( *other == ' ' ) other++;
+    if( other[0] != '\0' ) {
+        slash = strrchr( me, '\\' );
+        if( slash == NULL || strlen( other ) >= sizeof( me ) - (size_t)( slash + 1 - me ) ) return 1;
+        strcpy( slash + 1, other );
+    }
     memset( args, 0, sizeof( args ) );
     strcpy( args, me );
     n = strlen( me ) + 1;
@@ -302,7 +316,7 @@ static void drop( HWND hwnd, PDRAGINFO pdinfo )
         pdxfer->hstrSelectedRMF  = DrgAddStrHandle( RMF );
         pdxfer->hstrRenderToName = DrgAddStrHandle( RENDER_TO );
         pdxfer->usOperation      = DO_COPY;
-        sh->render_reply = (LONG)DrgSendTransferMsg( pdinfo->hwndSource, DM_RENDER, (MPARAM)pdxfer, 0 );
+        sh->render_reply = LONGFROMMR( DrgSendTransferMsg( pdinfo->hwndSource, DM_RENDER, (MPARAM)pdxfer, 0 ) );
         DrgDeleteStrHandle( pdxfer->hstrSelectedRMF );
         DrgDeleteStrHandle( pdxfer->hstrRenderToName );
         sh->transfer_freed = DrgFreeDragtransfer( pdxfer );
@@ -455,7 +469,7 @@ int main( void )
         sh->child_frame = frame;
         sh->child_client = client;
         sh->child_ready = 1;
-    } else if( start_child() != NO_ERROR ) {
+    } else if( start_child( arguments() ) != NO_ERROR ) {
         write_stdout( "pm_xdrag_test: cannot start the child\r\n" );
     }
 

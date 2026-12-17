@@ -168,6 +168,61 @@ pub const PMERR_SOURCE_SAME_AS_TARGET: u32 = 0x1502;
 /// `DRAGTRANSFER.fsReply` offset, and a WE program's.
 const DT_FS_REPLY: u32 = 26;
 const DT_FS_REPLY_WE: u32 = 30;
+
+/// Where a `DRAGTRANSFER`'s fields lie at one width (`cb` at 0,
+/// `hwndClient` at 4 and `pditem` at 8 at both; round nine W4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TransferLayout {
+    size: u32,
+    /// `pditem` 8 bytes wide (a WE program's).
+    pditem_wide: bool,
+    rmf: u32,
+    render_to: u32,
+    target_info: u32,
+    operation: u32,
+    reply: u32,
+}
+
+const DT_HWND_CLIENT: u32 = 4;
+const DT_PDITEM: u32 = 8;
+const TRANSFER_32: TransferLayout = TransferLayout { size: DRAGTRANSFER_SIZE, pditem_wide: false, rmf: 12, render_to: 16,
+                                                     target_info: 20, operation: 24, reply: DT_FS_REPLY };
+const TRANSFER_WE: TransferLayout = TransferLayout { size: DRAGTRANSFER_SIZE_WE, pditem_wide: true, rmf: 16, render_to: 20,
+                                                     target_info: 24, operation: 28, reply: DT_FS_REPLY_WE };
+
+/// A `DRAGTRANSFER`'s fields but its `cb`, as either width holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TransferRecord {
+    hwnd_client: u32,
+    pditem: u32,
+    rmf: u32,
+    render_to: u32,
+    target_info: u32,
+    operation: u16,
+    reply: u16,
+}
+
+/// A `DRAGTRANSFER` array of the other width that another program gave
+/// this one, and the copy at this program's width its window procedures
+/// see in its place (round nine follow-ups): what they change there is
+/// written back before the program answers, passes the record on or frees
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferMirror {
+    /// The array's start in the session's arena.
+    pub original: u32,
+    /// Its records.
+    pub n: u32,
+}
+
+/// Most such copies a process keeps (Warpine's bound); past it the oldest
+/// is written back and let go.
+const MAX_TRANSFER_MIRRORS: usize = 16;
+
+/// The rendering messages whose mp1 is a `DRAGTRANSFER`.
+fn carries_transfer(msg: u32) -> bool {
+    matches!(msg, DM_RENDER | DM_RENDERCOMPLETE)
+}
 /// The button that ends a `VK_ENDDRAG` drag: the drag button, button 2
 /// (unverified: `SV_BEGINDRAG`'s default is not documented).
 pub const DRAG_BUTTON: u8 = 2;
@@ -357,6 +412,9 @@ pub struct DragTable {
     pub infos: HashMap<u32, DragInfoBlock>,
     /// `DRAGTRANSFER` arrays: address → count.
     pub transfers: HashMap<u32, u32>,
+    /// Those of them that copy another program's array of the other width:
+    /// the copy's address → the array (round nine follow-ups).
+    pub mirrors: HashMap<u32, TransferMirror>,
     pub session: Option<DragSession>,
     /// The running drag's picture (`pm_dragimage.rs`), if it has one.
     pub image: Option<super::pm_dragimage::DragImage>,
@@ -1357,9 +1415,139 @@ impl Loader {
     /// process's own, or one in the session's arena another program gave
     /// it (`DrgSendTransferMsg`), whose hold it lets go.
     pub(crate) fn drg_free_dragtransfer(&self, vcpu: u32, p: u32) -> ApiResult {
+        // A copy of another program's array: what it holds goes back
+        // first, and the array is let go with it (round nine follow-ups).
+        if self.shared.window_mgr.lock_or_recover().drag.mirrors.contains_key(&p) {
+            return self.drag_ok(vcpu, self.drop_mirror(p), PMERR_INVALID_PARAMETERS);
+        }
         let own = self.shared.window_mgr.lock_or_recover().drag.transfers.remove(&p).is_some();
         let ok = if own { self.drag_block_free(p) } else { in_arena(p) && self.arena_free(p) == Some(NO_ERROR) };
         self.drag_ok(vcpu, ok, PMERR_INVALID_PARAMETERS)
+    }
+
+    /// The `DRAGTRANSFER` layout of this program's width.
+    fn transfer_layout(&self) -> (TransferLayout, TransferLayout) {
+        if self.is_we() { (TRANSFER_WE, TRANSFER_32) } else { (TRANSFER_32, TRANSFER_WE) }
+    }
+
+    /// The record at `at`, laid out as `lay` says.
+    fn read_transfer(&self, at: u32, lay: &TransferLayout) -> Option<TransferRecord> {
+        let word = |off: u32| self.guest_read::<u32>(at.checked_add(off)?);
+        let half = |off: u32| self.guest_read::<u16>(at.checked_add(off)?);
+        // A WE program's pditem points into the arena, below 4 GB; one past
+        // it names nothing the other width can reach.
+        let pditem = if lay.pditem_wide {
+            u32::try_from(self.guest_read::<u64>(at.checked_add(DT_PDITEM)?)?).unwrap_or(0)
+        } else {
+            word(DT_PDITEM)?
+        };
+        Some(TransferRecord { hwnd_client: word(DT_HWND_CLIENT)?, pditem, rmf: word(lay.rmf)?, render_to: word(lay.render_to)?,
+                              target_info: word(lay.target_info)?, operation: half(lay.operation)?, reply: half(lay.reply)? })
+    }
+
+    /// Write `r` into the record at `at`, laid out as `lay` says (`cb`
+    /// left as it is).
+    fn write_transfer(&self, at: u32, lay: &TransferLayout, r: &TransferRecord) {
+        let put = |off: u32, v: u32| { self.write_out::<u32>(at.wrapping_add(off), v); };
+        put(DT_HWND_CLIENT, r.hwnd_client);
+        if lay.pditem_wide { self.write_out::<u64>(at.wrapping_add(DT_PDITEM), u64::from(r.pditem)); } else { put(DT_PDITEM, r.pditem); }
+        put(lay.rmf, r.rmf);
+        put(lay.render_to, r.render_to);
+        put(lay.target_info, r.target_info);
+        self.write_out::<u16>(at.wrapping_add(lay.operation), r.operation);
+        self.write_out::<u16>(at.wrapping_add(lay.reply), r.reply);
+    }
+
+    /// Copy `n` records from `from` (laid out as `a`) to `to` (as `b`).
+    fn copy_transfers(&self, from: u32, a: &TransferLayout, to: u32, b: &TransferLayout, n: u32) {
+        for i in 0..n {
+            if let Some(r) = self.read_transfer(from.wrapping_add(i * a.size), a) {
+                self.write_transfer(to.wrapping_add(i * b.size), b, &r);
+            }
+        }
+    }
+
+    /// mp1 of a rendering message another program sent or posted to this
+    /// one: a `DRAGTRANSFER` of the other width (its `cb` says which) is
+    /// given to the window as a record of a copy at this program's width,
+    /// filled from the array again at each message (round nine follow-ups).
+    /// Anything else is passed on as it is.
+    pub(super) fn transfer_for_receiver(&self, msg: u32, mp1: u64) -> u64 {
+        let Ok(p) = u32::try_from(mp1) else { return mp1 };
+        if !carries_transfer(msg) || !in_arena(p) || self.transfer_block(p).is_some() { return mp1; }
+        let (own, other) = self.transfer_layout();
+        if self.guest_read::<u32>(p) != Some(other.size) { return mp1; }
+        // The block of the session's arena it lies in, given to this process.
+        let me = self.shared.process_id();
+        let Some((base, size)) = self.shared.with_arena_table(|t, _, _| {
+            t.containing(p - super::constants::SHARED_ARENA_BASE).filter(|b| b.held_by(me)).map(|b| (b.addr(), b.size))
+        }).ok().flatten() else { return mp1 };
+        let rel = p - base;
+        if !rel.is_multiple_of(other.size) { return mp1; }
+        let index = rel / other.size;
+        let known = self.shared.window_mgr.lock_or_recover().drag.mirrors.iter()
+            .find(|(_, m)| m.original == base).map(|(&c, m)| (c, m.n));
+        let (copy, n) = match known {
+            Some(k) => k,
+            None => {
+                // Its records: those from the block's start that say so.
+                let n = (0..(size / other.size).min(MAX_DRAG_TRANSFERS))
+                    .take_while(|&i| self.guest_read::<u32>(base + i * other.size) == Some(other.size))
+                    .count() as u32;
+                if index >= n { return mp1; }
+                let oldest = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    if wm.drag.mirrors.len() >= MAX_TRANSFER_MIRRORS { wm.drag.mirrors.keys().min().copied() } else { None }
+                };
+                if let Some(oldest) = oldest { self.drop_mirror(oldest); }
+                let Some(copy) = self.drag_block_alloc(n * own.size) else { return mp1 };
+                for i in 0..n { self.write_out::<u32>(copy + i * own.size, own.size); }
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                wm.drag.transfers.insert(copy, n);
+                wm.drag.mirrors.insert(copy, TransferMirror { original: base, n });
+                (copy, n)
+            }
+        };
+        if index >= n { return mp1; }
+        self.copy_transfers(base, &other, copy, &own, n);
+        u64::from(copy + index * own.size)
+    }
+
+    /// Write every copy of another program's `DRAGTRANSFER`s back into
+    /// its array (before this program answers a message it was sent).
+    pub(super) fn mirror_back(&self) {
+        let mirrors: Vec<(u32, TransferMirror)> =
+            self.shared.window_mgr.lock_or_recover().drag.mirrors.iter().map(|(&c, &m)| (c, m)).collect();
+        let (own, other) = self.transfer_layout();
+        for (copy, m) in mirrors { self.copy_transfers(copy, &own, m.original, &other, m.n); }
+    }
+
+    /// mp1 of a rendering message this program sends or posts to another:
+    /// a record of a copy is the other program's own record again, with
+    /// what this one changed written back.
+    fn transfer_for_sender(&self, mp1: u32) -> u32 {
+        let (own, other) = self.transfer_layout();
+        let found = self.shared.window_mgr.lock_or_recover().drag.mirrors.iter()
+            .find(|&(&c, m)| mp1 >= c && mp1 < c + m.n * own.size && (mp1 - c).is_multiple_of(own.size))
+            .map(|(&c, &m)| (c, m));
+        let Some((copy, m)) = found else { return mp1 };
+        self.copy_transfers(copy, &own, m.original, &other, m.n);
+        m.original + (mp1 - copy) / own.size * other.size
+    }
+
+    /// Let go of the copy at `copy`: written back, freed, and the array it
+    /// copies let go of.
+    fn drop_mirror(&self, copy: u32) -> bool {
+        let Some(m) = self.shared.window_mgr.lock_or_recover().drag.mirrors.get(&copy).copied() else { return false };
+        let (own, other) = self.transfer_layout();
+        self.copy_transfers(copy, &own, m.original, &other, m.n);
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.drag.mirrors.remove(&copy);
+            wm.drag.transfers.remove(&copy);
+        }
+        let freed = self.drag_block_free(copy);
+        self.arena_free(m.original) == Some(NO_ERROR) && freed
     }
 
     /// The start of this process's `DRAGTRANSFER` array that `pdxfer` lies
@@ -1384,6 +1572,8 @@ impl Loader {
     pub(crate) fn drg_transfer_to_other(&self, tid: u32, a: &[u32], post: bool) -> Option<ApiResult> {
         let (hwnd, msg, mp1, mp2) = (a[0], a[1], a[2], a[3]);
         if !self.shared.window_mgr.lock_or_recover().is_foreign(hwnd) { return None; }
+        // A copy's record goes back as the other program's own.
+        let mp1 = if carries_transfer(msg) { self.transfer_for_sender(mp1) } else { mp1 };
         if let Some(block) = self.transfer_block(mp1)
             && let Some(info) = self.describe_remote(tid, hwnd) {
             self.give_drag_block(block, info.pid);
@@ -2212,6 +2402,46 @@ mod tests {
         assert_eq!(l.guest_read::<u16>(second + DT_FS_REPLY_WE), Some(0), "fsReply cleared");
         assert_eq!(l.guest_read::<u16>(second + DT_FS_REPLY), Some(0x55), "usOperation's place left alone");
         assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 1);
+    }
+
+    /// Round nine follow-ups: a record read at one width is written at the
+    /// other with the same fields; a copy's record is passed on as its
+    /// original's, with what the program changed written back.
+    #[test]
+    fn drag_transfers_cross_between_the_widths() {
+        let l = Loader::new_mock();
+        const ARRAY: u32 = 0x5000;
+        const COPY: u32 = 0x6000;
+        let r = TransferRecord { hwnd_client: 0x8000_0010, pditem: 0x0E00_1000, rmf: 0x11, render_to: 0x22,
+                                 target_info: 0x33, operation: 2, reply: 4 };
+        l.write_transfer(ARRAY + DRAGTRANSFER_SIZE, &TRANSFER_32, &r);
+        assert_eq!(l.read_transfer(ARRAY + DRAGTRANSFER_SIZE, &TRANSFER_32), Some(r));
+        l.copy_transfers(ARRAY, &TRANSFER_32, COPY, &TRANSFER_WE, 2);
+        let second = COPY + DRAGTRANSFER_SIZE_WE;
+        assert_eq!(l.read_transfer(second, &TRANSFER_WE), Some(r));
+        assert_eq!(l.guest_read::<u64>(second + DT_PDITEM), Some(0x0E00_1000), "pditem at 8 bytes");
+        assert_eq!((l.guest_read::<u32>(second + 20), l.guest_read::<u16>(second + DT_FS_REPLY_WE)), (Some(0x22), Some(4)));
+        // A WE pditem past 4 GB names nothing a 32-bit program reaches.
+        l.guest_write::<u64>(COPY + DT_PDITEM, 0x1_0000_0000).unwrap();
+        assert_eq!(l.read_transfer(COPY, &TRANSFER_WE).map(|r| r.pditem), Some(0));
+
+        // As the WE program holding the copy.
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.drag.transfers.insert(COPY, 2);
+            wm.drag.mirrors.insert(COPY, TransferMirror { original: ARRAY, n: 2 });
+        }
+        l.guest_write::<u16>(second + DT_FS_REPLY_WE, 9).unwrap();
+        assert_eq!(l.transfer_for_sender(second), ARRAY + DRAGTRANSFER_SIZE, "the original's record");
+        assert_eq!(l.guest_read::<u16>(ARRAY + DRAGTRANSFER_SIZE + DT_FS_REPLY), Some(9), "written back");
+        assert_eq!(l.transfer_for_sender(COPY + 4), COPY + 4, "not a record's start");
+        l.guest_write::<u32>(COPY + DT_HWND_CLIENT, 0x77).unwrap();
+        l.mirror_back();
+        assert_eq!(l.guest_read::<u32>(ARRAY + DT_HWND_CLIENT), Some(0x77), "before an answer");
+        // Not a rendering message's, or not in the arena: as it is.
+        assert_eq!(l.transfer_for_receiver(DM_DRAGOVER, u64::from(ARRAY)), u64::from(ARRAY));
+        assert_eq!(l.transfer_for_receiver(DM_RENDER, u64::from(ARRAY)), u64::from(ARRAY), "not in the arena");
     }
 
     #[test]

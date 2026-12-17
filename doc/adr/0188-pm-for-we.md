@@ -198,3 +198,16 @@ Addendum 12 left two `QMSG`s of Warpine's own that hold only the low halves of a
 **Warpine's choice (unverified):** the upper halves of a played message's parameters dropped.
 
 Tests: `vcpu.rs`'s `a_we_filter_gets_a_blocks_qmsg_with_its_whole_parameters`, `pm_track.rs`'s `the_tracking_filters_get_a_we_message_s_whole_parameters`.
+
+## Addendum 15 (2026-12-18): a DRAGTRANSFER between the two widths (round nine follow-ups)
+
+Addendum 13 left open a rendering conversation between a WE and a 32-bit program: the target allocates the `DRAGTRANSFER` at its width, and the source read it at its own.
+
+- **The receiver converts, by the record's `cb`.** The sender's width is not told by the desktop server, but every record says its own: `cb` is 28 for a 32-bit program's, 32 for a WE program's (`DrgAllocDragtransfer` sets it). When a `DM_RENDER` or `DM_RENDERCOMPLETE` from another program arrives (sent or posted, `pm_remote.rs`) with mp1 a record of the other width in a block of the session's arena this process holds, the window gets the matching record of a copy at this program's width (`pm_drag.rs` `transfer_for_receiver`): the array's records (those from the block's start whose `cb` says so, at most 4096), in a block of this process's own, listed with its `DRAGTRANSFER` arrays. The copy is filled from the array again at each such message.
+- **What the program changes goes back.** Before this program answers a message another program sent (`mirror_back`, before `link.answer`), before it sends or posts a record of the copy to another program (where the other program's own record goes in its place, `transfer_for_sender`), and when it frees the copy (`DrgFreeDragtransfer`, which also lets go of the array), every field but `cb` is written into the array at its width. `pditem` points into the arena, below 4 GB, at both widths; a WE program's past 4 GB is written as 0 for a 32-bit one.
+- **Bounded.** A process keeps at most 16 copies; past them the oldest is written back and let go, as a free would.
+- `DM_RENDERPREPARE`, which carries a `DRAGTRANSFER` too, is not in the SDK's headers yet and is passed on unconverted.
+
+**Warpine's choices (unverified):** telling the width by `cb`; converting at the receiver; when copies are written back; the bound of 16.
+
+Tests: `pm_drag.rs`'s `drag_transfers_cross_between_the_widths`; `gui_pm_xdrag_test_drags_between_widths` runs `pm_xdrag_test` with a 32-bit parent and a WE child (`make we`, `we.mk`) and the other way round (31 checks each). With the conversion off, its "its DRAGTRANSFER names the item and the target file" check fails.
