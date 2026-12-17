@@ -48,6 +48,8 @@ fn message(msg: &[u8]) {
             assert!(addrs.iter().all(|a| answers.addrs.iter().any(|(_, b)| b == a)));
         }
     }
+    // A reply checked against itself repeats its own questions.
+    if msg.len() >= 12 { let _ = answers_question(msg, msg); }
     // dn_comp / dn_find against the message's names at every offset.
     let ptrs: Vec<usize> = (12..msg.len()).step_by(7).collect();
     for name in [&b"www.example.org"[..], b"a", b"", b"x.y.z."] {

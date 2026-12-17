@@ -568,9 +568,11 @@ pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration, stop: &dyn F
                     Err(e) if timed_out(&e) => continue,
                     Err(_) => break,
                 };
-                if from == *server && n >= HEADER_LEN && buf[0..2] == id.to_be_bytes() {
+                // A reply of another question is a stray packet too.
+                if from == *server && n >= HEADER_LEN && buf[0..2] == id.to_be_bytes() && answers_question(msg, &buf[..n]) {
                     let reply = buf[..n].to_vec();
-                    if is_truncated(&reply) && let Some(full) = tcp_exchange(msg, *server, wait, stop) {
+                    if is_truncated(&reply) && let Some(full) = tcp_exchange(msg, *server, wait, stop)
+                        && answers_question(msg, &full) {
                         return Some(full);
                     }
                     return Some(reply);
@@ -579,6 +581,38 @@ pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration, stop: &dyn F
         }
     }
     None
+}
+
+/// The questions of message `msg` (RFC 1035 §4.1.2): each one's name,
+/// type and class; None when they run past it or are more than 64.
+fn questions(msg: &[u8]) -> Option<Vec<(Vec<u8>, u16, u16)>> {
+    let be = |at: usize| -> Option<u16> { Some(u16::from_be_bytes([*msg.get(at)?, *msg.get(at + 1)?])) };
+    let count = usize::from(be(4)?);
+    if count > MAX_RECORDS { return None; }
+    let mut pos = HEADER_LEN;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (name, used) = expand_name(msg, pos)?;
+        pos = pos.checked_add(used)?;
+        out.push((name, be(pos)?, be(pos + 2)?));
+        pos += 4;
+    }
+    Some(out)
+}
+
+/// Whether `reply` repeats the questions of `query`: their names (case
+/// ignored), types and classes, as BIND's `res_queriesmatch` holds a
+/// reply to. A query without questions (an inverse query), or one Warpine
+/// cannot read (a program's own message to `res_send`), asks nothing to
+/// repeat (full review 2026-12-17: a reply was taken by its ID and server
+/// alone).
+pub fn answers_question(query: &[u8], reply: &[u8]) -> bool {
+    match questions(query) {
+        Some(asked) if !asked.is_empty() => questions(reply).is_some_and(|got| {
+            got.len() == asked.len() && got.iter().zip(&asked).all(|((n, t, c), (m, u, d))| n.eq_ignore_ascii_case(m) && t == u && c == d)
+        }),
+        _ => true,
+    }
 }
 
 /// A query id nobody off the path can guess (std's randomly keyed hasher):
@@ -646,7 +680,7 @@ mod dns_tests {
 
     /// An answer to query 0x1234 for `www.example.org`: a CNAME to
     /// `web.example.org`, its two addresses, and another name's address.
-    fn answer() -> Vec<u8> {
+    pub(super) fn answer() -> Vec<u8> {
         let mut m = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 4, 0, 0, 0, 0];
         m.extend(pack_name(b"www.example.org").unwrap());
         m.extend([0, 1, 0, 1]);
@@ -820,6 +854,27 @@ mod tests {
         assert_eq!(hosts_addresses(text, "nobody"), None);
         assert!(host_addresses("::1").contains(&"::1".parse().unwrap()), "an IPv6 literal");
         assert_eq!(host_address("127.0.0.1"), Some([127, 0, 0, 1]));
+    }
+
+    /// Full review 2026-12-17: a reply is taken only when it repeats the
+    /// question asked.
+    #[test]
+    fn a_reply_must_repeat_the_question() {
+        let q = make_query(7, b"other.example.org", CLASS_IN, TYPE_A).unwrap();
+        let mut reply = super::dns_tests::answer();
+        reply[0..2].copy_from_slice(&7u16.to_be_bytes());
+        // The test answer asks `www.example.org`: another question.
+        assert!(!answers_question(&q, &reply), "another name");
+        let asked = make_query(7, b"WWW.example.ORG", CLASS_IN, TYPE_A).unwrap();
+        assert!(answers_question(&asked, &reply), "the same name, case ignored");
+        let ptr = make_query(7, b"www.example.org", CLASS_IN, TYPE_PTR).unwrap();
+        assert!(!answers_question(&ptr, &reply), "another type");
+        let mut none = reply.clone();
+        none[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(!answers_question(&asked, &none), "no question repeated");
+        let inverse = make_inverse_query(7, CLASS_IN, TYPE_A, &[1, 2, 3, 4]).unwrap();
+        assert!(answers_question(&inverse, &none), "an inverse query asks nothing to repeat");
+        assert!(answers_question(&[0; 4], &none), "a message Warpine cannot read is sent as it is");
     }
 
     /// A UDP answer with TC set is asked for again over TCP from the same

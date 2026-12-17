@@ -196,7 +196,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The window's keys beside a data stdin (round eight C3) are tested through CMD.EXE's pipes only: `DosExecPgm`'s own path (`ChildStdio::Host`, a waited-for child alone since the code review) and a package entering its namespaces with the relay have no test of their own.
   - [ ] Further OS/2 commands, case by case.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
-  - [ ] The resolver takes an answer by its ID and its server's address: the question section it repeats is not compared (full review 2026-12-17).
   - [ ] The resolver's `_res` state and options: they need its data export (TCPIP32 143, below); until then the default options hold.
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] 🚧 SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`. IBM's TCP/IP reference ("Socket Secure Support", "The SOCKS Server", "The SOCKS Library") gives the calls and SOCKS 4, but names its configuration only (`socks_flag` in `socks.env`, the rules of `socks.cfg`): no public source gives either file's format (a GitHub search, 2026-12-16, found none), so where the server is and which connections go through it cannot be read as OS/2 does.
