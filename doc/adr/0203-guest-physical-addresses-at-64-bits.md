@@ -1,6 +1,6 @@
 # ADR-0203: Guest-physical addresses at 64 bits in the host, in stages
 
-- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stages 2–4 open.
+- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stages 3–4 open.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB for WE programs through a window).
 
@@ -24,6 +24,17 @@ Each stage keeps every test passing. A stage that changes an accessor's type cha
 ## Consequences
 
 - Stage 1 changes no behaviour: the same pointers as before, now computed at 64 bits. It gives the later stages one place to grow from.
-- Stages 2–4 are recorded in `doc/TODOs.md` (Memory above 4 GB). Until stage 4, a WE program has the 2 GB pool of ADR-0187.
+- Stages 3–4 are recorded in `doc/TODOs.md` (Memory above 4 GB). Until stage 4, a WE program has the 2 GB pool of ADR-0187.
 - **Unverified (Warpine's own):** the staging, and keeping the `u32` accessors for 32-bit and 16-bit code.
 - Tests: `guest_mem.rs`'s `guest_physical_addresses_are_looked_up_at_64_bits` (the 64-bit core gives the 32-bit accessors' pointers; wrapping, straddling and addresses past 4 GB are refused).
+
+## Addendum 2026-12-18: stage 2, the region table (round nine follow-ups)
+
+- **`GuestMemory` holds a table of `Region`s** (`guest_mem.rs`): base, size, KVM slot and host mapping. The low memory is the first, slot 0, always there; the others are set once each, in order, by `add_region(base, size)`, which maps zeroed memory without reserving it and refuses a range not 2 MB aligned, an empty one, one overlapping a region already there, or one past the last of 8 slots (Warpine's bound). Adding the same range again gives the same region. Lookups (`regions`, `region_of`, `region_end_phys`, `ptr_at_phys`) read the table without a lock; only adds take one.
+- **The pool is a region.** `enable_pool` adds the region at `WE_POOL_BASE` of `WE_POOL_SIZE`, and `enable_we_pool` (`paging.rs`) registers it with KVM under the slot the table gave it (slot 1, as before, being the first added) in place of a fixed slot number.
+- **Past 4 GB.** A region past 4 GB is reached through the 64-bit core as any other; the `u32` accessors still reach only regions below 4 GB. Nothing adds one yet: WE's page tables map the window onto the pool alone until stages 3 and 4.
+- No behaviour changes: the same pointers and slots as before.
+
+**Warpine's choices (unverified):** the bound of 8 regions besides the low memory; 2 MB alignment.
+
+Tests: `guest_mem.rs`'s `guest_memory_is_a_table_of_regions` (the low memory first, the pool slot 1, a region past 4 GB reached at its host address, straddling, overlapping, unaligned and empty ranges refused, the slots' bound), with stage 1's test unchanged; the WE integration tests (29).

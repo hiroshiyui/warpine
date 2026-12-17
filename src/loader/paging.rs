@@ -455,9 +455,6 @@ pub fn pdpt_of_block(base: u32) -> [u8; PDPT_SIZE as usize] {
 /// its CR3 is the page a 32-bit thread's would be (`block_of_cr3` holds),
 /// and the page of slot + `WE_SLOTS` its PDPT.
 pub const WE_SLOTS: u32 = PAGING_BLOCKS / 2;
-/// KVM's memory slot of a WE process's pool (ADR-0187); slot 0 is guest
-/// memory.
-const POOL_SLOT: u32 = 1;
 /// The pool's page directories (ADR-0187): one a gigabyte of it.
 const POOL_DIRECTORIES: u32 = WE_POOL_SIZE >> 30;
 /// Long mode's entries above the directories: present, writable and user,
@@ -699,8 +696,10 @@ impl super::Loader {
     /// WE thread's block; false when the memory cannot be had (the program
     /// then gets no high memory).
     pub(crate) fn enable_we_pool(&self) -> bool {
-        let Some(host) = self.shared.guest_mem.enable_pool() else { return false };
-        if let Err(e) = self.vm.register_guest_memory_slot(POOL_SLOT, u64::from(WE_POOL_BASE), u64::from(WE_POOL_SIZE), host) {
+        // A region of guest memory's table, with its own KVM slot (ADR-0203
+        // stage 2).
+        let Some(pool) = self.shared.guest_mem.enable_pool() else { return false };
+        if let Err(e) = self.vm.register_guest_memory_slot(pool.slot, pool.base, pool.size, pool.host_addr()) {
             warn!("the WE high-memory pool could not be registered: {e}");
             return false;
         }

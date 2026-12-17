@@ -7,7 +7,7 @@
 
 use std::ptr;
 use super::MutexExt;
-use super::constants::{WE_POOL_BASE, WE_POOL_END, WE_POOL_SIZE};
+use super::constants::{WE_POOL_BASE, WE_POOL_SIZE};
 
 // ── The thread-local page ─────────────────────────────────────────────────────
 
@@ -116,20 +116,45 @@ pub fn protected(offset: u32, len: usize) -> bool {
 pub struct GuestMemory {
     ptr:  *mut u8,
     size: usize,
-    /// A WE process's high-memory pool (ADR-0187): host memory backing
-    /// guest-physical `WE_POOL_BASE..WE_POOL_END`, mapped when the process
-    /// turns out to run a WE program (`enable_pool`); absent otherwise.
-    pool: std::sync::OnceLock<PoolRegion>,
+    /// The regions past the low memory (ADR-0203 stage 2), each KVM's
+    /// slot of its index + 1, set once and in order ([`Self::add_region`]):
+    /// a WE process's high-memory pool (ADR-0187), mapped when the process
+    /// turns out to run a WE program (`enable_pool`).
+    extra: [std::sync::OnceLock<Region>; MAX_EXTRA_REGIONS],
+    /// Held while a region is added, so two adds take two slots.
+    adding: std::sync::Mutex<()>,
     /// The shared-arena blocks this process may reach through a guest
     /// address (ADR-0049 addendum); `None`: no session arena, nothing to
     /// check.
     arena: std::sync::RwLock<Option<ArenaGuard>>,
 }
 
-/// The host mapping of a WE process's pool (ADR-0187).
-struct PoolRegion {
+/// A range of guest-physical memory and the host mapping behind it
+/// (ADR-0203 stage 2): the low memory is the first, KVM's slot 0; a WE
+/// process's pool another. A region past 4 GB is one more of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    /// Its first guest-physical address.
+    pub base: GuestPhys,
+    /// Its size in bytes.
+    pub size: GuestPhys,
+    /// KVM's memory slot for it.
+    pub slot: u32,
     ptr: *mut u8,
 }
+
+impl Region {
+    /// Its end (one past its last byte).
+    pub fn end(&self) -> GuestPhys { self.base + self.size }
+    /// The host address of its mapping, which KVM's slot is given.
+    pub fn host_addr(&self) -> u64 { self.ptr as u64 }
+}
+
+/// Most regions past the low memory (Warpine's bound).
+pub const MAX_EXTRA_REGIONS: usize = 8;
+/// A region's base and size are multiples of this, so the host can back
+/// the guest's 2 MB pages with large pages of its own.
+const REGION_ALIGN: GuestPhys = 2 << 20;
 
 /// An anonymous mapping of `size` bytes starting on a 2 MB boundary, not
 /// reserved (`MAP_NORESERVE`: pages cost memory only once touched), zero.
@@ -292,25 +317,55 @@ impl GuestMemory {
         // A new anonymous mapping is zero already: no memset, which would
         // make all of guest memory resident in every process (code review
         // 2026-12-03).
-        GuestMemory { ptr: p, size, pool: std::sync::OnceLock::new(), arena: std::sync::RwLock::new(None) }
+        GuestMemory { ptr: p, size, extra: std::array::from_fn(|_| std::sync::OnceLock::new()),
+                      adding: std::sync::Mutex::new(()), arena: std::sync::RwLock::new(None) }
     }
 
-    /// Map the high-memory pool of a WE process (ADR-0187) and give the host
-    /// address KVM registers it at; the same address again when it is
-    /// mapped already. None when the host refuses the memory.
-    pub fn enable_pool(&self) -> Option<u64> {
-        if let Some(p) = self.pool.get() { return Some(p.ptr as u64); }
-        let ptr = map_aligned(WE_POOL_SIZE as usize)?;
-        if self.pool.set(PoolRegion { ptr }).is_err() {
-            // Another thread mapped it first: give this mapping back.
-            // SAFETY: `ptr` is the mapping just made and nothing refers to it.
-            unsafe { libc::munmap(ptr as *mut libc::c_void, WE_POOL_SIZE as usize); }
-        }
-        self.pool.get().map(|p| p.ptr as u64)
+    /// The low memory, the first region.
+    fn low(&self) -> Region {
+        Region { base: 0, size: self.size as GuestPhys, slot: 0, ptr: self.ptr }
+    }
+
+    /// Every region, the low memory first, the others in the order they
+    /// were added.
+    pub fn regions(&self) -> impl Iterator<Item = Region> + '_ {
+        std::iter::once(self.low()).chain(self.extra.iter().filter_map(|r| r.get().copied()))
+    }
+
+    /// Map a region of `size` bytes at guest-physical `base` (ADR-0203
+    /// stage 2), zero and not reserved (pages cost memory once touched),
+    /// and give it with its KVM slot, which the caller registers; the same
+    /// region again when it is mapped already. None when the range is not
+    /// 2 MB aligned, overlaps another region, there is no slot left or the
+    /// host refuses the memory.
+    pub fn add_region(&self, base: GuestPhys, size: GuestPhys) -> Option<Region> {
+        if size == 0 || !base.is_multiple_of(REGION_ALIGN) || !size.is_multiple_of(REGION_ALIGN) { return None; }
+        let end = base.checked_add(size)?;
+        let _adding = self.adding.lock_or_recover();
+        if let Some(r) = self.regions().find(|r| r.slot != 0 && r.base == base && r.size == size) { return Some(r); }
+        if self.regions().any(|r| base < r.end() && r.base < end) { return None; }
+        let free = self.extra.iter().position(|r| r.get().is_none())?;
+        let ptr = map_aligned(usize::try_from(size).ok()?)?;
+        let region = Region { base, size, slot: free as u32 + 1, ptr };
+        // Only adds set a slot, and they hold `adding`: this one is free.
+        let _ = self.extra[free].set(region);
+        Some(region)
+    }
+
+    /// Map the high-memory pool of a WE process (ADR-0187), a region at
+    /// `WE_POOL_BASE`; the same region again when it is mapped already.
+    /// None when the host refuses the memory.
+    pub fn enable_pool(&self) -> Option<Region> {
+        self.add_region(GuestPhys::from(WE_POOL_BASE), GuestPhys::from(WE_POOL_SIZE))
     }
 
     /// Whether the process has a high-memory pool (a WE program's).
-    pub fn has_pool(&self) -> bool { self.pool.get().is_some() }
+    pub fn has_pool(&self) -> bool { self.region_of(GuestPhys::from(WE_POOL_BASE)).is_some() }
+
+    /// The region guest-physical `gpa` lies in.
+    pub fn region_of(&self, gpa: GuestPhys) -> Option<Region> {
+        self.regions().find(|r| (r.base..r.end()).contains(&gpa))
+    }
 
     /// The end of the guest memory `offset` lies in: the low memory's size,
     /// or a WE process's pool's end (ADR-0187); None outside both.
@@ -320,9 +375,7 @@ impl GuestMemory {
 
     /// [`Self::region_end`] for any guest-physical address (ADR-0203).
     pub fn region_end_phys(&self, gpa: GuestPhys) -> Option<GuestPhys> {
-        if gpa < self.size as GuestPhys { return Some(self.size as GuestPhys); }
-        (self.has_pool() && (GuestPhys::from(WE_POOL_BASE)..GuestPhys::from(WE_POOL_END)).contains(&gpa))
-            .then_some(GuestPhys::from(WE_POOL_END))
+        self.region_of(gpa).map(|r| r.end())
     }
 
     /// Check guest addresses in the shared arena from now on (`guard`):
@@ -406,26 +459,18 @@ impl GuestMemory {
     }
 
     /// The host pointer to guest-physical `gpa..gpa + len`, wholly inside
-    /// one region (the low memory or a WE process's pool); None otherwise.
-    /// The core every access goes through, at 64 bits (ADR-0203); the
-    /// thread-local page is translated by the caller (`ptr_at`).
+    /// one region (the low memory, a WE process's pool, any other the table
+    /// holds); None otherwise. The core every access goes through, at 64
+    /// bits (ADR-0203); the thread-local page is translated by the caller
+    /// (`ptr_at`).
     pub(crate) fn ptr_at_phys(&self, gpa: GuestPhys, len: usize) -> Option<*mut u8> {
         let end = gpa.checked_add(len as GuestPhys)?;
-        if end <= self.size as GuestPhys {
-            // SAFETY: `gpa + len <= self.size` was checked just above (so
-            // `gpa` fits a usize), and the pointer stays inside the mapping
-            // `self.ptr` heads.
-            return Some(unsafe { self.ptr.add(gpa as usize) });
-        }
-        // A WE process's pool (ADR-0187): wholly inside it.
-        let pool = self.pool.get()?;
-        let at = gpa.checked_sub(GuestPhys::from(WE_POOL_BASE))?;
-        if end > GuestPhys::from(WE_POOL_END) { return None; }
-        // SAFETY: `WE_POOL_BASE <= gpa` and `gpa + len <= WE_POOL_END` were
-        // checked just above, so `at + len <= WE_POOL_SIZE` and the pointer
-        // stays inside the pool's mapping of `WE_POOL_SIZE` bytes that
-        // `pool.ptr` heads.
-        Some(unsafe { pool.ptr.add(at as usize) })
+        let r = self.regions().find(|r| gpa >= r.base && end <= r.end())?;
+        // SAFETY: `r.base <= gpa` and `gpa + len <= r.base + r.size` were
+        // checked just above, so `gpa - r.base + len <= r.size`, which fits
+        // a usize (the region's mapping is that many bytes), and the pointer
+        // stays inside the mapping of `r.size` bytes that `r.ptr` heads.
+        Some(unsafe { r.ptr.add((gpa - r.base) as usize) })
     }
 
     /// Put the first `len` bytes of the file `fd` in place of the guest
@@ -544,10 +589,11 @@ impl Drop for GuestMemory {
         // SAFETY: `ptr` / `size` are the mapping `new` kept; it is unmapped
         // once, here, when nothing borrows guest memory any more.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.size); }
-        if let Some(pool) = self.pool.get() {
-            // SAFETY: the pool's mapping, `WE_POOL_SIZE` bytes, unmapped
-            // once, here, as the main mapping is.
-            unsafe { libc::munmap(pool.ptr as *mut libc::c_void, WE_POOL_SIZE as usize); }
+        for r in self.extra.iter().filter_map(|r| r.get()) {
+            // SAFETY: the region's mapping, `size` bytes (a usize, as
+            // `add_region` mapped it), unmapped once, here, as the main
+            // mapping is.
+            unsafe { libc::munmap(r.ptr as *mut libc::c_void, r.size as usize); }
         }
     }
 }
@@ -838,6 +884,40 @@ mod tests {
         assert_eq!(gm.ptr_at_phys(GuestPhys::from(WE_POOL_END) - 2, 4), None, "straddling the pool's end");
         assert_eq!(gm.ptr_at_phys(1 << 32, 4), None, "nothing past 4 GB yet");
         assert_eq!(gm.region_end_phys(1 << 32), None);
+    }
+
+    /// ADR-0203 stage 2: the regions are a table, the low memory first
+    /// (slot 0), the pool and any other added in order with their own KVM
+    /// slots; a region past 4 GB is reached as any other, and the 32-bit
+    /// accessors never reach it.
+    #[test]
+    fn guest_memory_is_a_table_of_regions() {
+        use super::{GuestMemory, GuestPhys, MAX_EXTRA_REGIONS, REGION_ALIGN};
+        use super::super::constants::WE_POOL_BASE;
+        let gm = GuestMemory::alloc(0x2000);
+        let low: Vec<(GuestPhys, GuestPhys, u32)> = gm.regions().map(|r| (r.base, r.size, r.slot)).collect();
+        assert_eq!(low, vec![(0, 0x2000, 0)]);
+        let pool = gm.enable_pool().expect("the pool");
+        assert_eq!((pool.base, pool.slot), (GuestPhys::from(WE_POOL_BASE), 1));
+        assert_eq!(gm.enable_pool(), Some(pool), "mapped once");
+        // Past 4 GB.
+        const HIGH: GuestPhys = 1 << 32;
+        let high = gm.add_region(HIGH, REGION_ALIGN).expect("a region past 4 GB");
+        assert_eq!((high.slot, high.end()), (2, HIGH + REGION_ALIGN));
+        let p = gm.ptr_at_phys(HIGH + 8, 4).expect("reached");
+        assert_eq!(p as u64, high.host_addr() + 8);
+        assert_eq!(gm.region_end_phys(HIGH), Some(HIGH + REGION_ALIGN));
+        assert_eq!(gm.ptr_at_phys(HIGH + REGION_ALIGN - 2, 4), None, "straddling its end");
+        assert_eq!(gm.region_end(u32::MAX), None, "the 32-bit accessors stay below 4 GB");
+        // Refused: overlapping, unaligned, empty.
+        assert_eq!(gm.add_region(HIGH, REGION_ALIGN * 2), None, "overlapping");
+        assert_eq!(gm.add_region(HIGH + 0x1000, REGION_ALIGN), None, "unaligned");
+        assert_eq!(gm.add_region(2 * HIGH, 0), None, "empty");
+        assert_eq!(gm.add_region(0, REGION_ALIGN), None, "over the low memory");
+        // At most MAX_EXTRA_REGIONS besides the low memory.
+        let added = (0..MAX_EXTRA_REGIONS as u64).filter(|i| gm.add_region(2 * HIGH + i * REGION_ALIGN, REGION_ALIGN).is_some()).count();
+        assert_eq!(added, MAX_EXTRA_REGIONS - 2, "two slots were taken");
+        assert_eq!(gm.regions().count(), MAX_EXTRA_REGIONS + 1);
     }
 
     /// Letting a shared block go waits for a host access to it in progress
