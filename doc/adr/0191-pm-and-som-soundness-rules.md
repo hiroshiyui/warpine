@@ -140,3 +140,14 @@ Unverified (Warpine's own choices): the move semantics of a populate (the last o
 - **The gap:** `wpclsQueryDetailsInfo` returns a chain of static `CLASSFIELDINFO`s that each call relinks (the last of a class's columns points at a subclass's, or ends the chain), as the Programming Reference's sample links them. libwps relinked `WPObject`'s in a critical section, `WPFileSystem`'s outside it, and walked the chain after the call had returned, so two threads asking for two classes' columns could walk each other's links.
 - **Decision:** a details lock in libwps (`wrp_wps_details_lock`, a mutex semaphore made at first use, so it nests on a thread): `WPObject`'s and `WPFileSystem`'s methods link their columns under it, and libwps's walkers (`class_fields` in `wpfolder.c`, for the details view's columns and a sort class's fields) hold it across the query and copy the columns into a local array linked among itself before using them. A program's own class that links its columns after its parent returns does so outside the lock and can still race with a sibling class's query; the TODO keeps that (a per-thread chain would change what the documented method returns).
 - **Tests:** `wps_object_test`'s `details thread` group: two threads, each with its own queue, open and close details views ten times at once, each with WPFileSystem's 7 columns, over the checked libwps too.
+
+## Addendum (2026-12-17): each thread's columns, round nine S2
+
+This supersedes the 2026-12-16 addendum's details lock.
+
+- **Context:** that lock was held across a program class's `wpclsQueryDetailsInfo`, while libwps's walker copied the chain. A class whose query waits on another thread then deadlocked, when that other thread asked libwps for columns too.
+- **Decision:** libwps's own columns (`WPObject`'s three, `WPFileSystem`'s four) are each thread's (`wpsint.h`'s `WrpThreadFields`). A block is made at a thread's first query, and its pointer is held in a thread-local word (`DosAllocThreadLocalMemory`, two words in a WE program). Each query links the thread's copy anew. A program class appends its columns to the last of them, so no thread relinks a chain that another thread walks. The lock is gone, and no lock is held across a class's code.
+- **Consequences:**
+  - A thread's block (7 `CLASSFIELDINFO`s) is kept until the process ends, since a thread has no end hook. Without memory for one, the query gives no columns.
+  - A program's own sibling classes that link shared statics still share them, as their own code links them.
+  - `wps_object_test` checks it with two threads: Note's query waits on another thread asking for `WPFileSystem`'s columns, and both chains come whole. The check fails with the 2026-12-16 lock.

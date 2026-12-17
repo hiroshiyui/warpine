@@ -1122,14 +1122,13 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 
 /* The details columns: those of the folder's details class (its files',
  * WPFileSystem) and its parents (wpclsQueryDetailsInfo), copied into
- * copies and linked among themselves (round eight R6: the chain a class
- * gives runs through statics each wpclsQueryDetailsInfo relinks, so another
- * thread asking for another class's columns could change it under a walk;
- * libwps's classes link theirs under the details lock, held across the
- * query and the copy, so two of libwps's own walks, or a walk and a query
- * of libwps's classes, no longer meet; a program's class that links its
- * own columns after its parent returns does so outside the lock, as IBM's
- * sample does, and still can). Each
+ * copies and linked among themselves. libwps's own columns are each
+ * thread's (round nine S2, wpsint.h's WrpThreadFields), so no other
+ * thread relinks the chain this one walks, and no lock is held across a
+ * program class's wpclsQueryDetailsInfo; a program's class that links its
+ * own static columns, as IBM's sample does, shares them between threads
+ * as its own code chooses (round eight R6 held a lock across the query,
+ * which a class waiting on another thread's query deadlocked). Each
  * class's fields are placed after its parents' data in the records' details
  * data (after WRP_WPS_DETAILS_OFFSET), each column's offset there into
  * offsets. Their number, at most max (0: none, more data than a record
@@ -1138,13 +1137,11 @@ static ULONG copy_fields( SOMClass *cls, PCLASSFIELDINFO copies, ULONG max, PULO
 {
     PCLASSFIELDINFO head = NULL, cf;
     ULONG           n, k;
-    wrp_wps_details_lock();
     *total = 0;
     n = _wpclsQueryDetailsInfo( (M_WPObject *)cls, &head, total );
     for( k = 0, cf = head; k < n && k < max && cf; k++, cf = cf->pNextFieldInfo ) {
         copies[k] = *cf;
     }
-    wrp_wps_details_unlock();
     /* At most max: the columns past it are left out, as before. */
     return( k );
 }

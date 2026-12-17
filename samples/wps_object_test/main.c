@@ -3285,6 +3285,33 @@ static ULONG sort_field( WPFolder *dir, const char *title, PULONG offset )
  * name its fields, compared by a field's pfnCompare or by type, joined by
  * "and" / "or". */
 extern int note_draws, note_compares;
+extern void ( *note_query_hook )( void );
+
+/* Round nine S2: another thread asking for WPFileSystem's columns while
+ * Note's query, on this thread, waits for it (1: its seven columns came
+ * whole; 2: they did not; 0: it never answered). */
+static HEV          columns_done;
+static volatile int columns_ok, columns_in_time;
+
+static void APIENTRY columns_query( ULONG unused )
+{
+    PCLASSFIELDINFO head = NULL, f;
+    ULONG           size = 0, n, k = 0;
+    (void)unused;
+    n = _wpclsQueryDetailsInfo( (M_WPObject *)_WPFileSystem, &head, &size );
+    for( f = head; f && k < 16; f = f->pNextFieldInfo ) k++;
+    columns_ok = n == 7 && k == 7 && head && strcmp( (const char *)head->pTitleData, "Icon" ) == 0 ? 1 : 2;
+    DosPostEventSem( columns_done );
+}
+
+static void ask_columns_thread( void )
+{
+    TID tid;
+    if( DosCreateEventSem( NULL, &columns_done, 0, FALSE ) ) return;
+    /* Answered while Note's query waits, not once it gave up. */
+    if( DosCreateThread( &tid, columns_query, 0, 0, 65536 ) == NO_ERROR )
+        columns_in_time = DosWaitEventSem( columns_done, 5000 ) == NO_ERROR;
+}
 BOOL wrp_wps_set_folder_criteria( void *folder, const char *text );
 void wrp_wps_folder_criteria( void *folder, char *out, ULONG cb );
 
@@ -3350,6 +3377,15 @@ static void details_class_checks( HAB hab )
     check( "DETAILSCLASS=Note: Note's columns in the open details view, Text drawn by the class",
            _wpSetup( dir, "DETAILSCLASS=Note" ) && _wpQueryFldrDetailsClass( dir ) == (M_WPObject *)_Note
            && has_column( details, "Text", &fl ) && ( fl & CFA_OWNER ) && !has_column( details, "Size", NULL ) );
+    /* Round nine S2: Note's query, made for the view's columns, waits on
+     * another thread's query; the lock round eight held across it made
+     * that one wait for ever. */
+    columns_ok = columns_in_time = 0;
+    note_query_hook = ask_columns_thread;
+    check( "details: a class's query waiting on another thread's ends, both chains whole",
+           _wpSetFldrDetailsClass( dir, (M_WPObject *)_WPFileSystem ) && _wpSetFldrDetailsClass( dir, (M_WPObject *)_Note )
+           && columns_in_time && columns_ok == 1 && has_column( details, "Text", NULL ) && has_column( details, "Title", NULL ) );
+    note_query_hook = NULL;
     _wpSetFldrSortClass( dir, (M_WPObject *)_Note );
     sort_field( dir, "Text", &text_at );
     check( "details class: a note's record has its text, a file's none of Note's data",

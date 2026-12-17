@@ -177,12 +177,18 @@ BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 #define WRP_WPS_DETAILS_OFFSET ( sizeof( MINIRECORDCORE ) + sizeof( PVOID ) )
 #define WRP_WPS_DETAILS_MAX    128
 void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last );
-/* The details chains' lock (round eight R6): libwps's classes link their
- * static CLASSFIELDINFO chains in wpclsQueryDetailsInfo under it, and its
- * own walkers hold it across a query and the copy of its chain. A mutex
- * semaphore, so it nests on one thread. */
-void      wrp_wps_details_lock( void );
-void      wrp_wps_details_unlock( void );
+/* libwps's own details columns, each thread's copy (round nine S2): a
+ * class's wpclsQueryDetailsInfo links them anew, and a program's class
+ * appends its own to the last, so a thread linking them never changes a
+ * chain another thread walks; no lock is held across a program class's
+ * code (round eight R6's lock was, which a class that waits on another
+ * thread asking for columns turned into a deadlock). NULL when there is
+ * no memory for them. */
+typedef struct {
+    CLASSFIELDINFO object[3];   /* WPObject's: Icon, Title, Class */
+    CLASSFIELDINFO file[4];     /* WPFileSystem's: Name, Size, date, time */
+} WrpThreadFields;
+WrpThreadFields *wrp_wps_thread_fields( void );
 
 /* The session's desktop folder's path; making a system folder (the
  * desktop too) the first time its ID is asked for (wpdesk.c). */

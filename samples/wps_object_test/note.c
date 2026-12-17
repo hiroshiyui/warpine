@@ -192,11 +192,18 @@ static LONG EXPENTRY by_length( PVOID a, PVOID b )
 }
 
 /* WPObject's columns, then Text. */
+/* Called once from Note's wpclsQueryDetailsInfo linking a chain, when
+ * set (round nine S2: a class's query that waits on another thread's). */
+void ( *note_query_hook )( void );
+
 SOM_Scope ULONG SOMLINK noteM_wpclsQueryDetailsInfo( M_Note *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
 {
     ULONG           n = M_Note_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
     PCLASSFIELDINFO f;
     int             hops = 0;
+    void          ( *hook )( void ) = note_query_hook;
+    /* The query that links a chain (a view's columns), not a size's. */
+    if( hook && ppClassFieldInfo ) { note_query_hook = NULL; hook(); }
     DosEnterCritSec();
     memset( &note_field, 0, sizeof( note_field ) );
     note_field.cb = sizeof( note_field );

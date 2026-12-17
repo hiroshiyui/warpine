@@ -2563,30 +2563,27 @@ SOM_Scope WPObject *SOMLINK wpobj_wpCreateShadowObject( WPObject *somSelf, WPFol
 /* WPObject's details data: its icon, title and class name. */
 typedef struct { HPOINTER icon; PSZ title; PSZ cls; } WrpObjectDetails;
 
-static CLASSFIELDINFO object_fields[3];
-
 /* The most columns a details chain has (every class's together). */
 #define WRP_WPS_MAX_FIELDS 256
 
-/* The details chains' lock (wpsint.h), made at its first use. */
-static HMTX details_mutex;
+/* The thread-local words holding each thread's WrpThreadFields (a
+ * pointer's: two words in a WE program), taken at the first use. */
+static void **fields_slot;
 
-void wrp_wps_details_lock( void )
+WrpThreadFields *wrp_wps_thread_fields( void )
 {
-    if( !details_mutex ) {
-        HMTX made = NULLHANDLE;
-        DosCreateMutexSem( NULL, &made, 0, FALSE );
+    if( !fields_slot ) {
+        PULONG made = NULL;
+        if( DosAllocThreadLocalMemory( ( sizeof( void * ) + 3 ) / 4, &made ) != NO_ERROR || !made ) return( NULL );
         DosEnterCritSec();
-        if( !details_mutex ) { details_mutex = made; made = NULLHANDLE; }
+        if( !fields_slot ) { fields_slot = (void **)made; made = NULL; }
         DosExitCritSec();
-        if( made ) DosCloseMutexSem( made );
+        if( made ) DosFreeThreadLocalMemory( made );
     }
-    if( details_mutex ) DosRequestMutexSem( details_mutex, SEM_INDEFINITE_WAIT );
-}
-
-void wrp_wps_details_unlock( void )
-{
-    if( details_mutex ) DosReleaseMutexSem( details_mutex );
+    /* Made once a thread and kept: a thread asks again and again (each
+     * view's columns, each record's details), and has no end hook. */
+    if( !*fields_slot ) *fields_slot = calloc( 1, sizeof( WrpThreadFields ) );
+    return( (WrpThreadFields *)*fields_slot );
 }
 
 /* `first` .. `last` (a class's own columns) appended to the chain at
@@ -2618,18 +2615,18 @@ static void field( PCLASSFIELDINFO f, ULONG flData, ULONG flTitle, PSZ title, UL
 
 SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryDetailsInfo( M_WPObject *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
 {
+    /* This thread's copy, linked anew (round nine S2; ADR-0191 rule 8:
+     * one shared chain was rewritten by two threads under each other). */
+    WrpThreadFields *t = wrp_wps_thread_fields();
+    PCLASSFIELDINFO  object_fields = t ? t->object : NULL;
     (void)somSelf;
-    /* The shared chain is rewritten under the details lock (ADR-0191
-     * rule 8: two threads asking at once rewrote it under each other;
-     * round eight R6: libwps's walkers hold it across their copy). */
-    wrp_wps_details_lock();
+    if( !object_fields ) return( 0 );
     field( &object_fields[0], CFA_BITMAPORICON, CFA_CENTER, "Icon", offsetof( WrpObjectDetails, icon ), sizeof( HPOINTER ),
            &object_fields[1] );
     field( &object_fields[1], CFA_STRING, CFA_LEFT, "Title", offsetof( WrpObjectDetails, title ), sizeof( PSZ ),
            &object_fields[2] );
     field( &object_fields[2], CFA_STRING, CFA_LEFT, "Class", offsetof( WrpObjectDetails, cls ), sizeof( PSZ ), NULL );
     wrp_wps_append_fields( ppClassFieldInfo, &object_fields[0], &object_fields[2] );
-    wrp_wps_details_unlock();
     if( pSize ) *pSize += sizeof( WrpObjectDetails );
     return( 3 );
 }

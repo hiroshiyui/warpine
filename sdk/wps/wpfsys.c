@@ -1070,8 +1070,6 @@ SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
  * the time of the last write. */
 typedef struct { PSZ name; ULONG size; CDATE date; CTIME time; } WrpFileDetails;
 
-static CLASSFIELDINFO file_fields[4];
-
 SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PCLASSFIELDINFO *ppClassFieldInfo,
                                                      PULONG pSize )
 {
@@ -1082,13 +1080,14 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         { CFA_DATE, "Last write date", offsetof( WrpFileDetails, date ), sizeof( CDATE ) },
         { CFA_TIME, "Last write time", offsetof( WrpFileDetails, time ), sizeof( CTIME ) },
     };
-    static int filled;
+    WrpThreadFields *t = wrp_wps_thread_fields();
+    PCLASSFIELDINFO  file_fields = t ? t->file : NULL;
     int i;
-    /* The parent's columns and these linked under the details lock, which
-     * nests (round eight R6); filled once. */
-    wrp_wps_details_lock();
+    /* The parent's columns, then these: this thread's copy (round nine
+     * S2), linked anew. */
     n = M_WPFileSystem_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
-    for( i = 0; !filled && i < 4; i++ ) {
+    if( !file_fields ) return( n );
+    for( i = 0; i < 4; i++ ) {
         memset( &file_fields[i], 0, sizeof( file_fields[i] ) );
         file_fields[i].cb = sizeof( CLASSFIELDINFO );
         file_fields[i].flData = cols[i].fl | CFA_HORZSEPARATOR | CFA_SEPARATOR;
@@ -1098,9 +1097,7 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         file_fields[i].ulLenFieldData = cols[i].len;
         file_fields[i].pNextFieldInfo = i < 3 ? &file_fields[i + 1] : NULL;
     }
-    filled = 1;
     wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[3] );
-    wrp_wps_details_unlock();
     if( pSize ) *pSize += sizeof( WrpFileDetails );
     return( n + 4 );
 }

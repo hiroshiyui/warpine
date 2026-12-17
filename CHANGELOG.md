@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- libwps no longer holds a lock across a program class's `wpclsQueryDetailsInfo`: a class whose query waited on another thread asking for columns deadlocked. libwps's own columns are each thread's now (round nine S2, ADR-0191 addendum).
 - Round eight's small ends (round nine S1):
   - a `NotifyEx` notification the Shell accepted but could show nowhere (its windows' queue full, a window not made) sends its caller `Closed`; one over the sender's limit still answers 0 at once;
   - the Workplace Shell's pipe answers while the Recovery Choices window waits, refusing (`WPSHELL /Q` says "the shell refused"), and holds requests until the Shell is ready;
