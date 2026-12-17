@@ -3738,7 +3738,6 @@ pub(super) mod tests {
     }
 
     // ── Thread ends ──────────────────────────────────────────────────────
-    // ── Thread ends ──────────────────────────────────────────────────────
 
     use super::super::threads::{ThreadMemory, WaitOutcome, FIRST_CREATED_TID};
 

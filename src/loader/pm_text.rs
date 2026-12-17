@@ -138,7 +138,8 @@ const MAX_WIDTH_MILLI: i32 = 16_000;
 
 /// The width scale of a character box `cx` × `cy` (16.16 FIXED), in
 /// thousandths: `cx / cy`, within [`MIN_WIDTH_MILLI`]..[`MAX_WIDTH_MILLI`];
-/// 1000 when either is not positive.
+/// 1000 when either is not positive (unverified: the PM Reference mirrors
+/// the characters of a negative box, which Warpine does not yet).
 pub fn char_box_width_milli(cx: i32, cy: i32) -> i32 {
     if cx <= 0 || cy <= 0 { return 1000; }
     (i64::from(cx) * 1000 / i64::from(cy)).clamp(i64::from(MIN_WIDTH_MILLI), i64::from(MAX_WIDTH_MILLI)) as i32
