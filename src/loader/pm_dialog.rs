@@ -298,6 +298,18 @@ fn vkey_down(mp1: u32, mp2: u32) -> Option<u32> {
     (fs & KC_VIRTUALKEY != 0 && fs & KC_KEYUP == 0).then_some(mp2 >> WM_CHAR_VKEY_SHIFT)
 }
 
+/// How `WinDefDlgProc` took a key (`Loader::dialog_char`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogKey {
+    /// No control or default handling took it.
+    Unused,
+    /// Taken: the focus moved, a control was pressed.
+    Used,
+    /// It presses `button`, subclassed with procedure `pfn`: sent
+    /// `BM_CLICK` through it.
+    Press { button: u32, pfn: u32 },
+}
+
 impl Loader {
     /// Button 1 on embedded dialog `hwnd`'s title bar (`FCF_TITLEBAR`, the
     /// top `chrome_title_height()` pels): the pointer is captured and the dialog
@@ -565,7 +577,17 @@ impl Loader {
     /// built-in control has asked of the application's own controls
     /// (`WM_MATCHMNEMONIC`, a call chain stopping at the first TRUE).
     fn dialog_char_result(&self, hwnd: u32, mp1: u32, mp2: u32) -> ApiResult {
-        if self.dialog_char(hwnd, mp1, mp2) { return ApiResult::Normal(1); }
+        match self.dialog_char(hwnd, mp1, mp2) {
+            DialogKey::Used => return ApiResult::Normal(1),
+            // A subclassed button is pressed through its procedure, as
+            // `BM_CLICK` (round nine P3).
+            DialogKey::Press { button, pfn } => {
+                let tid = super::interrupt::current_vcpu().unwrap_or(0);
+                let step = CallStep::send(pfn, button, BM_CLICK, 1, 0);
+                return self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::Return(1)));
+            }
+            DialogKey::Unused => {}
+        }
         let fs = mp1 & 0xFFFF;
         let Some(ch) = char::from_u32(mp2 & 0xFF).filter(|c| c.is_ascii_alphanumeric())
             .filter(|_| fs & KC_KEYUP == 0 && fs & KC_CHAR != 0 && fs & KC_CTRL == 0) else { return ApiResult::Normal(0) };
@@ -622,11 +644,12 @@ impl Loader {
     }
 
     /// The keyboard part of `WinDefDlgProc` for `WM_CHAR` on dialog `hwnd`:
-    /// keys the focused control did not use. Returns whether the key was used.
-    pub(super) fn dialog_char(&self, hwnd: u32, mp1: u32, mp2: u32) -> bool {
+    /// keys the focused control did not use: whether the key was used, or
+    /// a subclassed button it presses.
+    pub(super) fn dialog_char(&self, hwnd: u32, mp1: u32, mp2: u32) -> DialogKey {
         let fs = mp1 & 0xFFFF;
         if fs & KC_KEYUP != 0 {
-            return false;
+            return DialogKey::Unused;
         }
         // A character no control took: a mnemonic, typed plainly (the focus
         // is on a button) or with Alt.
@@ -635,7 +658,7 @@ impl Loader {
         {
             return self.dialog_mnemonic(hwnd, ch);
         }
-        let Some(vk) = vkey_down(mp1, mp2) else { return false };
+        let Some(vk) = vkey_down(mp1, mp2) else { return DialogKey::Unused };
         let shift = mp1 & KC_SHIFT != 0;
         match vk {
             VK_TAB | VK_BACKTAB => {
@@ -644,7 +667,7 @@ impl Loader {
                 if let Some(next) = next {
                     self.set_focus_window(next);
                 }
-                true
+                DialogKey::Used
             }
             VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
                 let backward = matches!(vk, VK_LEFT | VK_UP);
@@ -654,14 +677,14 @@ impl Loader {
                         (h, wm.get_window(h).is_some_and(|w| pm_button::cursor_selects(w.style)))
                     })
                 };
-                if let Some((next, select)) = next {
-                    self.set_focus_window(next);
-                    // The cursor moves the selection along an auto-radio group.
-                    if select {
-                        self.click_button(next, false);
+                match next {
+                    Some((next, select)) => {
+                        self.set_focus_window(next);
+                        // The cursor moves the selection along an auto-radio group.
+                        if select { self.press_dialog_button(next) } else { DialogKey::Used }
                     }
+                    None => DialogKey::Unused,
                 }
-                next.is_some()
             }
             VK_NEWLINE | VK_ENTER => {
                 let button = {
@@ -673,17 +696,28 @@ impl Loader {
                         wm.default_button(hwnd)
                     }
                 };
-                if let Some(button) = button {
-                    self.click_button(button, false);
-                }
-                button.is_some()
+                button.map_or(DialogKey::Unused, |button| self.press_dialog_button(button))
             }
             VK_ESC => {
                 // TODO(unverified): the CMDSRC_* code PM reports for Esc.
                 self.post_to_window(hwnd, WM_COMMAND, DID_CANCEL, command_mp2(CMDSRC_OTHER, false));
-                true
+                DialogKey::Used
             }
-            _ => false,
+            _ => DialogKey::Unused,
+        }
+    }
+
+    /// A dialog's key presses `button`: at once for Warpine's own, or,
+    /// subclassed, through its procedure (round nine P3: the subclass was
+    /// passed by).
+    fn press_dialog_button(&self, button: u32) -> DialogKey {
+        let subclass = self.shared.window_mgr.lock_or_recover().subclass_proc(button);
+        match subclass {
+            Some(pfn) => DialogKey::Press { button, pfn },
+            None => {
+                self.click_button(button, false);
+                DialogKey::Used
+            }
         }
     }
 
@@ -691,7 +725,7 @@ impl Loader {
     /// with `~` is activated — a button is clicked, a static label passes the
     /// focus to the next control that can take it (the field it labels), any
     /// other control takes the focus. Returns whether a control matched.
-    fn dialog_mnemonic(&self, hwnd: u32, ch: char) -> bool {
+    fn dialog_mnemonic(&self, hwnd: u32, ch: char) -> DialogKey {
         let (target, is_button) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let controls = wm.builtin_control_descendants(hwnd);
@@ -700,7 +734,7 @@ impl Loader {
                     w.style & WS_DISABLED == 0
                         && mnemonic(&w.text).is_some_and(|m| m.eq_ignore_ascii_case(&ch))
                 })
-            }) else { return false };
+            }) else { return DialogKey::Unused };
             let h = controls[i];
             match wm.get_window(h).map(|w| w.class_name.as_str()) {
                 Some("WC_BUTTON") => (Some(h), true),
@@ -709,11 +743,11 @@ impl Loader {
             }
         };
         match target {
-            Some(button) if is_button => self.click_button(button, false),
+            Some(button) if is_button => return self.press_dialog_button(button),
             Some(control) => { self.set_focus_window(control); }
             None => {}
         }
-        true
+        DialogKey::Used
     }
 
     /// A button was clicked (`pointer`: with the mouse): a push button posts
@@ -1343,6 +1377,32 @@ pub(super) mod tests {
         d.wm().get_window_mut(d.ok).unwrap().style &= !BS_DEFAULT;
         assert_eq!(d.vkey(d.dlg, VK_NEWLINE, 0), 0);
         assert!(command(&d.take_messages()).is_none());
+    }
+
+    /// Round nine P3: a subclassed button the dialog's keys press (Enter,
+    /// the default button, a mnemonic) is sent BM_CLICK through its
+    /// procedure, not clicked behind it; nothing is posted meanwhile.
+    #[test]
+    fn a_dialogs_keys_press_a_subclassed_button_through_its_procedure() {
+        const SUBCLASS: u32 = 0x5600;
+        let d = dialog();
+        d.wm().get_window_mut(d.ok).unwrap().pfn_wp = SUBCLASS;
+        let (m1, m2) = key(KC_VIRTUALKEY | KC_SCANCODE, 0, VK_NEWLINE, 0);
+        let ApiResult::CallChain(c) = d.loader.def_dlg_proc(d.dlg, WM_CHAR, m1, m2) else { panic!("a chain") };
+        assert_eq!(c.steps.iter().cloned().collect::<Vec<_>>(), vec![CallStep::send(SUBCLASS, d.ok, BM_CLICK, 1, 0)]);
+        assert_eq!(c.then, ChainThen::Return(1));
+        assert!(command(&d.take_messages()).is_none(), "the subclass's procedure clicks it");
+        // A mnemonic: Alt+C presses the Cancel button, subclassed too.
+        d.wm().get_window_mut(d.cancel).unwrap().text = "~Cancel".into();
+        d.wm().get_window_mut(d.cancel).unwrap().pfn_wp = SUBCLASS;
+        let (m1, m2) = key(KC_CHAR | KC_ALT, 'c' as u32, 0, 0);
+        let ApiResult::CallChain(c) = d.loader.def_dlg_proc(d.dlg, WM_CHAR, m1, m2) else { panic!("a chain") };
+        assert_eq!(c.steps.iter().cloned().collect::<Vec<_>>(), vec![CallStep::send(SUBCLASS, d.cancel, BM_CLICK, 1, 0)]);
+        // Warpine's own button is still clicked at once.
+        d.wm().get_window_mut(d.ok).unwrap().pfn_wp = 0;
+        d.loader.set_focus_window(d.entry);
+        assert_eq!(d.vkey(d.dlg, VK_NEWLINE, 0), 1);
+        assert_eq!(command(&d.take_messages()).map(|c| c.1), Some(DID_OK));
     }
 
     #[test]

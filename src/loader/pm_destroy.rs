@@ -223,6 +223,13 @@ impl WindowManager {
         w.pfn_wp
     }
 
+    /// The procedure a built-in control was subclassed with, if it was
+    /// (round nine P3).
+    pub(crate) fn subclass_proc(&self, hwnd: u32) -> Option<u32> {
+        let w = self.get_window(hwnd)?;
+        (w.pfn_wp != 0 && WindowManager::is_builtin_class(&w.class_name)).then_some(w.pfn_wp)
+    }
+
     /// Where message `msg` (`mp1` its first parameter) to window `hwnd`
     /// goes, as `(procedure, window)`: a standard frame not subclassed
     /// takes it in its frame control (procedure 0, Warpine's), which

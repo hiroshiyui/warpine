@@ -32,7 +32,8 @@
  *   Tab     the Dial's WinDefWindowProc passes the key to its owner, the
  *           dialog, which moves on to OK;
  *   Shift+Tab  back to the Dial;
- *   Alt+O   OK's mnemonic, through the Dial and the dialog: OK is pressed.
+ *   Alt+O   OK's mnemonic, through the Dial and the dialog: OK is pressed,
+ *           through its subclass as BM_CLICK (round nine P3).
  *
  * Each check is written to stdout:
  *
@@ -66,6 +67,9 @@ static SWP   before_loop;
 #define MIN_TRACK_CX 300
 #define MIN_TRACK_CY 250
 static int   n_match = 0, n_dial_focus = 0;
+/* OK's subclass: the BM_CLICKs it passed on (round nine P3). */
+static PFNWP old_ok;
+static int   n_ok_click = 0;
 static USHORT last_match = 0;
 static HWND  thread_frame = NULLHANDLE;
 
@@ -250,12 +254,20 @@ static MRESULT EXPENTRY DialProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* OK's subclass: a dialog's key presses it through here (round nine P3). */
+static MRESULT EXPENTRY OkProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == BM_CLICK ) n_ok_click++;
+    return old_ok( hwnd, msg, mp1, mp2 );
+}
+
 static void dialog_checks( HWND dlg )
 {
     check( "the Dial was asked one mnemonic", n_match, 1 );
     check( "... Z", last_match == 'z' || last_match == 'Z', TRUE );
     check( "the Dial took the focus twice (Alt+Z, Shift+Tab)", n_dial_focus, 2 );
     check( "OK was pressed through the Dial's owner", TRUE, TRUE );
+    check( "... through OK's subclass, as BM_CLICK", n_ok_click, 1 );
     (void)dlg;
 }
 
@@ -385,6 +397,7 @@ static void run_checks( void )
     ok = WinWindowFromID( dlg, DID_OK );
     check( "WM_MATCHMNEMONIC: ~OK matches o", (LONG)WinSendMsg( ok, WM_MATCHMNEMONIC, MPFROMSHORT( 'o' ), 0 ), TRUE );
     check( "... not z", (LONG)WinSendMsg( ok, WM_MATCHMNEMONIC, MPFROMSHORT( 'z' ), 0 ), FALSE );
+    old_ok = WinSubclassWindow( ok, OkProc );
     WinSetFocus( HWND_DESKTOP, name );
 }
 
