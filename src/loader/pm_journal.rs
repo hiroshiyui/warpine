@@ -22,7 +22,8 @@
 //! longer delay waits up to [`PLAYBACK_POLL_MS`] and asks again. One thread
 //! plays at a time. `WinPeekMsg` (round eight P2), which never waits, plays
 //! once a call: a due message is posted and the queue read again without
-//! playing; a delay returns FALSE at once.
+//! playing; a delay returns FALSE at once. A modal dialog's loop plays as
+//! `WinGetMsg` does (round nine P1, `modal_playback_chain`).
 
 #![forbid(unsafe_code)]
 
@@ -65,6 +66,18 @@ impl super::Loader {
     /// playback hook set, the chain that plays the next one (`None`
     /// without a hook, or while another thread plays).
     pub(crate) fn playback_chain(&self, tid: u32, ordinal: u32) -> Option<ApiResult> {
+        self.playback_chain_then(tid, ordinal, None)
+    }
+
+    /// The modal loop of dialog `hwnd_dlg` (procedure `dlg_proc`, queue
+    /// `hmq`) found no message: the chain that plays the next one, after
+    /// which the loop goes on, as `WinGetMsg`'s does (round nine P1: a
+    /// dialog's loop played nothing, so playback stalled while it ran).
+    pub(crate) fn modal_playback_chain(&self, tid: u32, dlg_proc: u32, hwnd_dlg: u32, hmq: u32) -> Option<ApiResult> {
+        self.playback_chain_then(tid, 0, Some([dlg_proc, hwnd_dlg, hmq]))
+    }
+
+    fn playback_chain_then(&self, tid: u32, ordinal: u32, modal: Option<[u32; 3]>) -> Option<ApiResult> {
         let (hook, advance) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.hooks.in_hook(tid) { return None; }
@@ -87,19 +100,19 @@ impl super::Loader {
         let mut steps = Vec::new();
         if advance { steps.push(CallStep::hook(hook, vec![MOCK_HAB, 1, 0], false)); }
         steps.push(CallStep::hook(hook, vec![MOCK_HAB, 0, buf], false));
-        Some(self.start_chain(CallChain::new(tid, steps, true, ChainThen::Playback { ordinal, buf })))
+        Some(self.start_chain(CallChain::new(tid, steps, true, ChainThen::Playback { ordinal, buf, modal })))
     }
 
     /// The hook answered the peek (`delay`, the chain's last result) with
     /// the message at `buf`: posted as input when it is due, else a wait;
     /// then `WinGetMsg` reads again.
-    pub(crate) fn playback_done(&self, chain: &CallChain, ordinal: u32, buf: u32) -> ChainEnd {
+    pub(crate) fn playback_done(&self, chain: &CallChain, ordinal: u32, buf: u32, modal: Option<[u32; 3]>) -> ChainEnd {
         let field = |off: u32| self.guest_read::<u32>(buf + off).unwrap_or(0);
         let (msg, mp1, mp2) = (field(QMSG_MSG), field(QMSG_MP1), field(QMSG_MP2));
         let (x, y) = (field(QMSG_PTL_X) as i32, field(QMSG_PTL_Y) as i32);
         self.shared.mem_mgr.lock_or_recover().free(buf);
         let delay = chain.last;
-        let peek = ordinal == ORD_WIN_PEEK_MSG;
+        let peek = modal.is_none() && ordinal == ORD_WIN_PEEK_MSG;
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.playback.playing = None;
@@ -117,7 +130,10 @@ impl super::Loader {
         if delay != 0 {
             std::thread::sleep(std::time::Duration::from_millis(u64::from(delay.min(PLAYBACK_POLL_MS))));
         }
-        ChainEnd::Rerun(ordinal)
+        match modal {
+            Some([dlg_proc, hwnd_dlg, hmq]) => ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
+            None => ChainEnd::Rerun(ordinal),
+        }
     }
 }
 

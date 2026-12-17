@@ -2534,7 +2534,7 @@ impl super::Loader {
     /// The interest `msg`'s window, or its class, set for it
     /// (`pm_interest.rs`); `SMI_INTEREST` when none is set, and for a
     /// message for no window (a class named "" cannot take its WM_QUIT).
-    fn message_interest(&self, msg: &super::pm_types::OS2Message) -> u32 {
+    pub(super) fn message_interest(&self, msg: &super::pm_types::OS2Message) -> u32 {
         let wm = self.shared.window_mgr.lock_or_recover();
         if wm.msg_interest.is_empty() || msg.hwnd == 0 { return super::pm_interest::SMI_INTEREST; }
         let class = wm.get_window(msg.hwnd).map_or("", |w| w.class_name.as_str());

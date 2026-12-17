@@ -409,8 +409,9 @@ pub(crate) enum ChainThen {
     Again { ordinal: u32 },
     /// The journal-playback hook was asked for its current message, at
     /// `buf` (`pm_journal.rs`): posted as input when due, then `ordinal`
-    /// (`WinGetMsg`) runs again.
-    Playback { ordinal: u32, buf: u32 },
+    /// (`WinGetMsg`) runs again, or with `modal` (`[dlg_proc, hwnd_dlg,
+    /// hmq]`) the modal loop of that dialog goes on (round nine P1).
+    Playback { ordinal: u32, buf: u32, modal: Option<[u32; 3]> },
     /// Return the result of the last call made.
     ReturnLast,
     /// Return TRUE when a `stop_on_true` call returned TRUE.
@@ -737,7 +738,7 @@ impl Loader {
                 self.find_word_done(chain.tid, chain.stopped, buf, len);
                 ChainEnd::Rerun(ordinal)
             }
-            ChainThen::Playback { ordinal, buf } => self.playback_done(chain, ordinal, buf),
+            ChainThen::Playback { ordinal, buf, modal } => self.playback_done(chain, ordinal, buf, modal),
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 // The innermost call's: a client asked may make the call
@@ -1130,7 +1131,7 @@ mod tests {
     #[test]
     fn chains_with_scratch_blocks_name_them() {
         assert_eq!(ChainThen::MsgInterest { buf: 0x5000 }.scratch_block(), Some(0x5000));
-        assert_eq!(ChainThen::Playback { ordinal: 1, buf: 0x6000 }.scratch_block(), Some(0x6000));
+        assert_eq!(ChainThen::Playback { ordinal: 1, buf: 0x6000, modal: None }.scratch_block(), Some(0x6000));
         assert_eq!(ChainThen::StdDialog { hwnd: 1, buf: 0x7000, ret: 0 }.scratch_block(), Some(0x7000));
         assert_eq!(ChainThen::StdDialog { hwnd: 1, buf: 0, ret: 0 }.scratch_block(), None, "none taken");
         assert_eq!(ChainThen::LoadLibrary { hmod: 2, scratch: 0x8000 }.scratch_block(), Some(0x8000));

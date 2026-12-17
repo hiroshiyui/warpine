@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A modal dialog's loop reads its queue as `WinGetMsg` does** (round nine P1): `WinSetMsgInterest` now holds while `WinDlgBox` or `WinProcessDlg` runs, and so does journal playback, which before stalled until the dialog ended. A message of no interest is dropped, and one to be auto-dispatched goes to its window without the message-filter hooks.
 - **A VIO window hidden on the session's desktop comes back from Ctrl+Esc's window list** (round nine C4). With nothing active, the desktop server dropped Ctrl+Esc, and the window list of the program it would have gone to was not shown. The key now goes to the session's Task Bar, or to the program that was active last, which may show its window list. A key release that goes nowhere no longer takes that right away.
 - **A package's VIO program reaches the session's desktop** (round nine C4): it opens its desktop link before its sandbox closes, as a PM program does. Before, it fell back to a desktop of its own.
 - **A keyboard layout's subcountry reaches the programs CMD starts**: a child was given the layout's code alone, so after `KEYB PL457` it would have had Poland's other keyboard.

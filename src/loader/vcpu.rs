@@ -2520,11 +2520,36 @@ fn setup_dlg_dispatch(
             continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
             return true;
         }
+        // No message: a journal playback plays the next, as WinGetMsg's
+        // does (round nine P1); the loop goes on after it.
+        if msg_opt.is_none()
+            && let Some(ApiResult::CallChain(chain)) = loader.modal_playback_chain(owner.unwrap_or(0), dlg_proc, hwnd_dlg, hmq) {
+            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
+            return true;
+        }
 
         if let Some(msg) = msg_opt {
             // WM_QUIT terminates the dialog loop with DID_CANCEL.
             if msg.msg == WM_QUIT {
                 return finish(vcpu, callback_stack);
+            }
+            // Message interest (WinSetMsgInterest, pm_interest.rs), as
+            // WinGetMsg takes it (round nine P1): a message of no interest
+            // is dropped; one to be auto-dispatched goes to its window
+            // without the message-filter hooks seeing it.
+            {
+                use super::pm_interest::{SMI_AUTODISPATCH, SMI_NOINTEREST};
+                match loader.message_interest(&msg) {
+                    SMI_NOINTEREST => continue,
+                    SMI_AUTODISPATCH => {
+                        if dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
+                                                saved_rip, saved_rsp) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
             }
 
             // Like WinGetMsg + WinCallMsgFilter + WinDispatchMsg:
@@ -3653,6 +3678,63 @@ pub(super) mod tests {
         assert_eq!(rd(sp + 12), MSGF_MESSAGEBOX);
     }
 
+    /// Round nine P1: the modal loop reads its queue as WinGetMsg does. A
+    /// message of no interest (WinSetMsgInterest) is dropped and the next
+    /// reaches the dialog procedure; with nothing queued, a journal
+    /// playback hook is asked for the next message, and once it answered
+    /// the loop goes on, asking it again past the message it played.
+    #[test]
+    fn modal_loop_takes_message_interest_and_journal_playback() {
+        use super::super::pm_hook::{HK_JOURNALPLAYBACK, QMSG_MSG};
+        use super::super::pm_interest::{InterestTarget, SMI_NOINTEREST};
+        let loader = super::super::Loader::new_mock();
+        let (hmq, dlg) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.register_class("Dlg".into(), 0x1234, 0);
+            let dlg = wm.create_window("Dlg".into(), 0, hmq);
+            assert!(wm.msg_interest.set(&InterestTarget::Window(dlg), 0x1000, SMI_NOINTEREST));
+            let mq = wm.get_mq(hmq).unwrap();
+            for msg in [0x1000, 0x1001] {
+                mq.lock_or_recover().messages.push_back(
+                    OS2Message { hwnd: dlg, msg, mp1: 7, mp2: 8, time: 0, x: 0, y: 0, wide: None });
+            }
+            (hmq, dlg)
+        };
+        let mut vcpu = MockVcpu::new();
+        let saved_rsp: u64 = 0x8_0000;
+        let rd = |a: u32| loader.guest_read::<u32>(a).unwrap();
+        let mut stack = Vec::new();
+        assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp));
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!(regs.rip, 0x1234, "the dialog procedure");
+        assert_eq!(rd(regs.rsp as u32 + 8), 0x1001, "0x1000, of no interest, was dropped");
+        stack.clear();
+
+        // An empty queue and a playback hook: the loop asks it.
+        assert!(loader.shared.window_mgr.lock_or_recover().hooks.set(0, HK_JOURNALPLAYBACK, 0x7400));
+        let mut vcpu = MockVcpu::new();
+        assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp));
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!(regs.rip, 0x7400, "the playback hook");
+        let sp = regs.rsp as u32;
+        let buf = rd(sp + 12);
+        assert_eq!([rd(sp + 4), rd(sp + 8)], [MOCK_HAB, 0], "asked for the current message");
+        // It answers a message due now: the loop goes on and, finding
+        // nothing to dispatch, asks again, first skipping past it.
+        loader.guest_write::<u32>(buf + QMSG_MSG, WM_PAINT).unwrap();
+        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp: rsp }) = stack.pop()
+        else { panic!("a call-chain frame") };
+        chain.returned(0, stops);
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, saved_rip, rsp);
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!(regs.rip, 0x7400, "asked again");
+        let sp = regs.rsp as u32;
+        assert_eq!([rd(sp + 4), rd(sp + 8), rd(sp + 12)], [MOCK_HAB, 1, 0], "skipping past the message played");
+    }
+
+    // ── Thread ends ──────────────────────────────────────────────────────
     // ── Thread ends ──────────────────────────────────────────────────────
 
     use super::super::threads::{ThreadMemory, WaitOutcome, FIRST_CREATED_TID};
