@@ -1009,13 +1009,15 @@ fn run_cmd_headless(args: &[&str], input: &[u8], prepare: impl FnOnce(&Path))
 /// KbdXlate translate with the German layout; CMD's `KEYB FR` switches to
 /// the French one for the programs it starts afterwards, and `KEYB` alone
 /// shows it; KEYB SG then gives the Swiss German one, KEYB DK and KEYB BR
-/// the Danish and Brazilian ones. Dead keys take several calls (ADR-0139
+/// the Danish and Brazilian ones, KEYB CZ and KEYB PL457 two Latin-2 ones
+/// in code page 852 (round nine C2). Dead keys take several calls (ADR-0139
 /// addendum 2026-12-16).
 #[test]
 fn test_keyboard_layouts_from_devinfo_and_keyb() {
     let sample = "samples/kbd_layout_test/kbd_layout_test.exe";
     if !sample_exists(sample) { return; }
-    let line = "LAYOUT GR & KEYB FR & LAYOUT FR & KEYB & KEYB SG & LAYOUT SG & KEYB DK & LAYOUT DK & KEYB BR & LAYOUT BR";
+    let line = "LAYOUT GR & KEYB FR & LAYOUT FR & KEYB & KEYB SG & LAYOUT SG & KEYB DK & LAYOUT DK & KEYB BR & LAYOUT BR \
+                & KEYB CZ & LAYOUT CZ & KEYB PL457 & LAYOUT PL457";
     let Some((code, out, _dir)) = run_cmd_headless(&["/C", line], b"", |c| {
         std::fs::copy(sample_path(sample), c.join("LAYOUT.EXE")).unwrap();
         std::fs::write(c.join("CONFIG.SYS"), "DEVINFO=KBD,GR,C:\\OS2\\BOOT\\KEYBOARD.DCP\r\n").unwrap();
@@ -1028,6 +1030,9 @@ fn test_keyboard_layouts_from_devinfo_and_keyb() {
     // Two of round eight C7's layouts.
     assert!(out.contains("kbd_layout_test: DK done 6/6"), "Danish after KEYB DK:\n{out}");
     assert!(out.contains("kbd_layout_test: BR done 6/6"), "Brazilian after KEYB BR:\n{out}");
+    // Round nine C2: a Latin-2 layout in code page 852, and Poland's second keyboard.
+    assert!(out.contains("kbd_layout_test: CZ done 7/7"), "Czech after KEYB CZ:\n{out}");
+    assert!(out.contains("kbd_layout_test: PL457 done 5/5"), "Polish programmers' after KEYB PL457:\n{out}");
     assert_eq!(code, Some(0), "{out}");
 }
 

@@ -16,7 +16,9 @@
 // for Space, otherwise the accent followed by the key (`xlate_step`).
 //
 // Warpine's own (unverified, `doc/unverified.md`): which accents are dead
-// in each layout; the state's values; the accented letters (Latin-1's);
+// in each layout; the state's values; the accented letters (Latin-1's, and
+// Latin Extended-A's for the Latin-2 layouts of round nine C2, in code page
+// 852); Shift with AltGr giving an AltGr letter's capital;
 // Caps Lock capitalizes a key whose shifted character
 // is its plain one in capitals; the subcountry codes accepted.
 
@@ -54,10 +56,20 @@ pub enum Accent {
     Circumflex = 3,
     Diaeresis = 4,
     Tilde = 5,
+    // Round nine C2: the Latin-2 layouts' accents (ADR-0139 addendum).
+    Caron = 6,
+    Ogonek = 7,
+    Breve = 8,
+    DoubleAcute = 9,
+    DotAbove = 10,
+    Cedilla = 11,
+    Ring = 12,
 }
 
 impl Accent {
-    const ALL: [Accent; 5] = [Accent::Grave, Accent::Acute, Accent::Circumflex, Accent::Diaeresis, Accent::Tilde];
+    const ALL: [Accent; 12] = [Accent::Grave, Accent::Acute, Accent::Circumflex, Accent::Diaeresis, Accent::Tilde,
+                               Accent::Caron, Accent::Ogonek, Accent::Breve, Accent::DoubleAcute, Accent::DotAbove,
+                               Accent::Cedilla, Accent::Ring];
 
     /// The accent of a spacing character.
     fn of(c: char) -> Option<Accent> {
@@ -77,17 +89,34 @@ impl Accent {
             Accent::Circumflex => '^',
             Accent::Diaeresis => '¨',
             Accent::Tilde => '~',
+            Accent::Caron => 'ˇ',
+            Accent::Ogonek => '˛',
+            Accent::Breve => '˘',
+            Accent::DoubleAcute => '˝',
+            Accent::DotAbove => '˙',
+            Accent::Cedilla => '¸',
+            // The degree sign the Czech and Slovak keys show (code page 852
+            // has no spacing ring above).
+            Accent::Ring => '°',
         }
     }
 
-    /// `base` with this accent, if Latin-1 has it.
+    /// `base` with this accent: Latin-1's letters, and Latin Extended-A's
+    /// of the Latin-2 languages.
     pub fn compose(self, base: char) -> Option<char> {
         let (from, to): (&str, &str) = match self {
             Accent::Grave => ("aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
-            Accent::Acute => ("aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+            Accent::Acute => ("aeiouycnszlrACNSZLREIOUY", "áéíóúýćńśźĺŕÁĆŃŚŹĹŔÉÍÓÚÝ"),
             Accent::Circumflex => ("aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
             Accent::Diaeresis => ("aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
             Accent::Tilde => ("anoANO", "ãñõÃÑÕ"),
+            Accent::Caron => ("cdelnrstzCDELNRSTZ", "čďěľňřšťžČĎĚĽŇŘŠŤŽ"),
+            Accent::Ogonek => ("aeiuAEIU", "ąęįųĄĘĮŲ"),
+            Accent::Breve => ("aguAGU", "ăğŭĂĞŬ"),
+            Accent::DoubleAcute => ("ouOU", "őűŐŰ"),
+            Accent::DotAbove => ("zecgZECGI", "żėċġŻĖĊĠİ"),
+            Accent::Cedilla => ("cstCST", "çşţÇŞŢ"),
+            Accent::Ring => ("uaUA", "ůåŮÅ"),
         };
         from.chars().position(|c| c == base).and_then(|i| to.chars().nth(i))
     }
@@ -407,11 +436,152 @@ const BR: &[KeyDef] = &[
     (0x33, ',', '<', '\0'), (0x34, '.', '>', '\0'), (0x35, ';', ':', '\0'), (0x73, '/', '?', '°'),
 ];
 
-/// Every dead accent, for the layouts whose accent keys are all dead.
+/// Every dead accent of Latin-1, for the layouts whose accent keys are all
+/// dead.
 const ALL_DEAD: &[Accent] = &[Accent::Grave, Accent::Acute, Accent::Circumflex, Accent::Diaeresis, Accent::Tilde];
 
+/// Every dead accent, for the Latin-2 layouts: their AltGr digit row is
+/// `~ ˇ ^ ˘ ° ˛ \` ˙ ´ ˝ ¨ ¸`, every one dead.
+const LATIN2_DEAD: &[Accent] = &Accent::ALL;
+
+// The Latin-2 layouts (round nine C2): Warpine's own tables of the public
+// descriptions (QWERTZ's Czech, Slovak, Hungarian, Croatian / Slovene and
+// Polish keyboards, QWERTY's Polish programmers' and Romanian, Wikipedia),
+// their accents dead as on the usual layouts of those countries, in code
+// page 852.
+
+/// Czechia (QWERTZ): háčky and čárky on the digits, ů and ú beside them.
+const CZ: &[KeyDef] = &[
+    (0x29, ';', '°', '\0'),
+    (0x02, '+', '1', '~'), (0x03, 'ě', '2', 'ˇ'), (0x04, 'š', '3', '^'), (0x05, 'č', '4', '˘'),
+    (0x06, 'ř', '5', '°'), (0x07, 'ž', '6', '˛'), (0x08, 'ý', '7', '`'), (0x09, 'á', '8', '˙'),
+    (0x0A, 'í', '9', '´'), (0x0B, 'é', '0', '˝'), (0x0C, '=', '%', '¨'), (0x0D, '´', 'ˇ', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ú', '/', '÷'), (0x1B, ')', '(', '×'),
+    letter!(0x1E, 'a'), (0x1F, 's', 'S', 'đ'), (0x20, 'd', 'D', 'Đ'), (0x21, 'f', 'F', '['), (0x22, 'g', 'G', ']'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), (0x25, 'k', 'K', 'ł'), (0x26, 'l', 'L', 'Ł'),
+    (0x27, 'ů', '"', '$'), (0x28, '§', '!', 'ß'), (0x2B, '¨', '\'', '¤'),
+    (0x56, '\\', '|', '\0'),
+    letter!(0x2C, 'y'), (0x2D, 'x', 'X', '#'), (0x2E, 'c', 'C', '&'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), letter!(0x32, 'm'),
+    (0x33, ',', '?', '<'), (0x34, '.', ':', '>'), (0x35, '-', '_', '*'),
+];
+
+/// Slovakia (QWERTZ): Czechia's keys with ľ, ť, ä, ô and ň.
+const SK: &[KeyDef] = &[
+    (0x29, ';', '°', '\0'),
+    (0x02, '+', '1', '~'), (0x03, 'ľ', '2', 'ˇ'), (0x04, 'š', '3', '^'), (0x05, 'č', '4', '˘'),
+    (0x06, 'ť', '5', '°'), (0x07, 'ž', '6', '˛'), (0x08, 'ý', '7', '`'), (0x09, 'á', '8', '˙'),
+    (0x0A, 'í', '9', '´'), (0x0B, 'é', '0', '˝'), (0x0C, '=', '%', '¨'), (0x0D, '´', 'ˇ', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ú', '/', '÷'), (0x1B, 'ä', '(', '×'),
+    letter!(0x1E, 'a'), (0x1F, 's', 'S', 'đ'), (0x20, 'd', 'D', 'Đ'), (0x21, 'f', 'F', '['), (0x22, 'g', 'G', ']'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), (0x25, 'k', 'K', 'ł'), (0x26, 'l', 'L', 'Ł'),
+    (0x27, 'ô', '"', '$'), (0x28, '§', '!', 'ß'), (0x2B, 'ň', ')', '¤'),
+    (0x56, '&', '*', '<'),
+    letter!(0x2C, 'y'), (0x2D, 'x', 'X', '#'), (0x2E, 'c', 'C', '&'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), letter!(0x32, 'm'),
+    (0x33, ',', '?', '<'), (0x34, '.', ':', '>'), (0x35, '-', '_', '*'),
+];
+
+/// Hungary (QWERTZ): ö, ü and ó after the digits, ő, ú, é, á and ű on
+/// the right, í beside the left Shift.
+const HU: &[KeyDef] = &[
+    (0x29, '0', '§', '\0'),
+    (0x02, '1', '\'', '~'), (0x03, '2', '"', 'ˇ'), (0x04, '3', '+', '^'), (0x05, '4', '!', '˘'),
+    (0x06, '5', '%', '°'), (0x07, '6', '/', '˛'), (0x08, '7', '=', '`'), (0x09, '8', '(', '˙'),
+    (0x0A, '9', ')', '´'), (0x0B, 'ö', 'Ö', '˝'), (0x0C, 'ü', 'Ü', '¨'), (0x0D, 'ó', 'Ó', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ő', 'Ő', '÷'), (0x1B, 'ú', 'Ú', '×'),
+    (0x1E, 'a', 'A', 'ä'), (0x1F, 's', 'S', 'đ'), (0x20, 'd', 'D', 'Đ'), (0x21, 'f', 'F', '['), (0x22, 'g', 'G', ']'),
+    letter!(0x23, 'h'), (0x24, 'j', 'J', 'í'), (0x25, 'k', 'K', 'ł'), (0x26, 'l', 'L', 'Ł'),
+    (0x27, 'é', 'É', '$'), (0x28, 'á', 'Á', 'ß'), (0x2B, 'ű', 'Ű', '¤'),
+    (0x56, 'í', 'Í', '<'),
+    (0x2C, 'y', 'Y', '>'), (0x2D, 'x', 'X', '#'), (0x2E, 'c', 'C', '&'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), letter!(0x32, 'm'),
+    (0x33, ',', '?', ';'), (0x34, '.', ':', '>'), (0x35, '-', '_', '*'),
+];
+
+/// Croatia and Slovenia (QWERTZ): š, đ, č, ć and ž on the right, the
+/// cedilla and diaeresis dead left of the digits.
+const HR: &[KeyDef] = &[
+    (0x29, '¸', '¨', '\0'),
+    (0x02, '1', '!', '~'), (0x03, '2', '"', 'ˇ'), (0x04, '3', '#', '^'), (0x05, '4', '$', '˘'),
+    (0x06, '5', '%', '°'), (0x07, '6', '&', '˛'), (0x08, '7', '/', '`'), (0x09, '8', '(', '˙'),
+    (0x0A, '9', ')', '´'), (0x0B, '0', '=', '˝'), (0x0C, '\'', '?', '¨'), (0x0D, '+', '*', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'š', 'Š', '÷'), (0x1B, 'đ', 'Đ', '×'),
+    letter!(0x1E, 'a'), letter!(0x1F, 's'), letter!(0x20, 'd'), (0x21, 'f', 'F', '['), (0x22, 'g', 'G', ']'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), (0x25, 'k', 'K', 'ł'), (0x26, 'l', 'L', 'Ł'),
+    (0x27, 'č', 'Č', '\0'), (0x28, 'ć', 'Ć', 'ß'), (0x2B, 'ž', 'Ž', '¤'),
+    (0x56, '<', '>', '\0'),
+    letter!(0x2C, 'y'), letter!(0x2D, 'x'), letter!(0x2E, 'c'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), (0x32, 'm', 'M', '§'),
+    (0x33, ',', ';', '\0'), (0x34, '.', ':', '\0'), (0x35, '-', '_', '\0'),
+];
+
+/// Poland, the typists' keyboard (214, QWERTZ): ż, ś, ł, ą and ó on the
+/// right, their pairs shifted; the ogonek dead left of the digits (its
+/// shifted `·`, which code page 852 lacks, left out).
+const PL214: &[KeyDef] = &[
+    (0x29, '˛', '\0', '\0'),
+    (0x02, '1', '!', '~'), (0x03, '2', '"', 'ˇ'), (0x04, '3', '#', '^'), (0x05, '4', '¤', '˘'),
+    (0x06, '5', '%', '°'), (0x07, '6', '&', '˛'), (0x08, '7', '/', '`'), (0x09, '8', '(', '˙'),
+    (0x0A, '9', ')', '´'), (0x0B, '0', '=', '˝'), (0x0C, '+', '?', '¨'), (0x0D, '\'', '*', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ż', 'ń', '÷'), (0x1B, 'ś', 'ć', '×'),
+    letter!(0x1E, 'a'), (0x1F, 's', 'S', 'đ'), (0x20, 'd', 'D', 'Đ'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), letter!(0x26, 'l'),
+    (0x27, 'ł', 'Ł', '$'), (0x28, 'ą', 'ę', 'ß'), (0x2B, 'ó', 'ź', '¤'),
+    (0x56, '<', '>', '\0'),
+    letter!(0x2C, 'y'), (0x2D, 'x', 'X', '#'), (0x2E, 'c', 'C', '&'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '<'), (0x34, '.', ':', '>'), (0x35, '-', '_', '\0'),
+];
+
+/// Poland, the programmers' keyboard (457): the US keys, the Polish
+/// letters with AltGr (their capitals with Shift too).
+const PL457: &[KeyDef] = &[
+    (0x02, '1', '!', '\0'), (0x03, '2', '@', '\0'), (0x04, '3', '#', '\0'), (0x05, '4', '$', '\0'),
+    (0x06, '5', '%', '\0'), (0x07, '6', '^', '\0'), (0x08, '7', '&', '\0'), (0x09, '8', '*', '\0'),
+    (0x0A, '9', '(', '\0'), (0x0B, '0', ')', '\0'), (0x0C, '-', '_', '\0'), (0x0D, '=', '+', '\0'),
+    letter!(0x10, 'q'), letter!(0x11, 'w'), (0x12, 'e', 'E', 'ę'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'y'), (0x16, 'u', 'U', '€'), letter!(0x17, 'i'), (0x18, 'o', 'O', 'ó'), letter!(0x19, 'p'),
+    (0x1A, '[', '{', '\0'), (0x1B, ']', '}', '\0'),
+    (0x1E, 'a', 'A', 'ą'), (0x1F, 's', 'S', 'ś'), letter!(0x20, 'd'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), (0x26, 'l', 'L', 'ł'),
+    (0x27, ';', ':', '\0'), (0x28, '\'', '"', '\0'), (0x29, '`', '~', '\0'), (0x2B, '\\', '|', '\0'),
+    (0x2C, 'z', 'Z', 'ż'), (0x2D, 'x', 'X', 'ź'), (0x2E, 'c', 'C', 'ć'), letter!(0x2F, 'v'), letter!(0x30, 'b'),
+    (0x31, 'n', 'N', 'ń'), letter!(0x32, 'm'),
+    (0x33, ',', '<', '\0'), (0x34, '.', '>', '\0'), (0x35, '/', '?', '\0'),
+];
+
+/// Romania (QWERTZ, the older standard): ă, î, ş, ţ and â on the right,
+/// with the cedilla forms code page 852 has.
+const RO: &[KeyDef] = &[
+    (0x29, ']', '[', '\0'),
+    (0x02, '1', '!', '~'), (0x03, '2', '"', 'ˇ'), (0x04, '3', '#', '^'), (0x05, '4', '¤', '˘'),
+    (0x06, '5', '%', '°'), (0x07, '6', '&', '˛'), (0x08, '7', '/', '`'), (0x09, '8', '(', '˙'),
+    (0x0A, '9', ')', '´'), (0x0B, '0', '=', '˝'), (0x0C, '+', '?', '¨'), (0x0D, '\'', '*', '¸'),
+    (0x10, 'q', 'Q', '\\'), (0x11, 'w', 'W', '|'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ă', 'Ă', '÷'), (0x1B, 'î', 'Î', '×'),
+    letter!(0x1E, 'a'), (0x1F, 's', 'S', 'đ'), (0x20, 'd', 'D', 'Đ'), (0x21, 'f', 'F', '['), (0x22, 'g', 'G', ']'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), (0x25, 'k', 'K', 'ł'), (0x26, 'l', 'L', 'Ł'),
+    (0x27, 'ş', 'Ş', '$'), (0x28, 'ţ', 'Ţ', 'ß'), (0x2B, 'â', 'Â', '¤'),
+    (0x56, '\\', '|', '\0'),
+    letter!(0x2C, 'y'), (0x2D, 'x', 'X', '#'), (0x2E, 'c', 'C', '&'), (0x2F, 'v', 'V', '@'), (0x30, 'b', 'B', '{'),
+    (0x31, 'n', 'N', '}'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '<'), (0x34, '.', ':', '>'), (0x35, '-', '_', '\0'),
+];
+
 /// The layouts Warpine has, US first (the default).
-pub static LAYOUTS: [Layout; 17] = [
+pub static LAYOUTS: [Layout; 25] = [
     Layout { code: "US", subcountries: &[], keys: US, dead: &[] },
     Layout { code: "UK", subcountries: &[166], keys: UK, dead: &[] },
     Layout { code: "GR", subcountries: &[], keys: GR, dead: &[Accent::Circumflex, Accent::Acute, Accent::Grave] },
@@ -430,6 +600,15 @@ pub static LAYOUTS: [Layout; 17] = [
     Layout { code: "SF", subcountries: &[], keys: SF, dead: ALL_DEAD },
     Layout { code: "LA", subcountries: &[], keys: LA, dead: ALL_DEAD },
     Layout { code: "BR", subcountries: &[], keys: BR, dead: ALL_DEAD },
+    // Round nine C2: the Latin-2 layouts, code page 852.
+    Layout { code: "CZ", subcountries: &[], keys: CZ, dead: LATIN2_DEAD },
+    Layout { code: "SK", subcountries: &[], keys: SK, dead: LATIN2_DEAD },
+    Layout { code: "HU", subcountries: &[], keys: HU, dead: LATIN2_DEAD },
+    Layout { code: "HR", subcountries: &[], keys: HR, dead: LATIN2_DEAD },
+    Layout { code: "SL", subcountries: &[], keys: HR, dead: LATIN2_DEAD },
+    Layout { code: "PL", subcountries: &[214], keys: PL214, dead: LATIN2_DEAD },
+    Layout { code: "PL", subcountries: &[457], keys: PL457, dead: &[] },
+    Layout { code: "RO", subcountries: &[], keys: RO, dead: LATIN2_DEAD },
 ];
 
 /// The default layout (`DEVINFO` absent).
@@ -447,11 +626,14 @@ pub enum LayoutError {
 }
 
 /// The layout `code` (case-insensitive) with an optional subcountry.
+/// A code with several keyboards (PL 214 / 457) has a layout for each;
+/// without a subcountry the first is taken.
 pub fn find(code: &str, subcountry: Option<u16>) -> Result<&'static Layout, LayoutError> {
-    let layout = LAYOUTS.iter().find(|l| l.code.eq_ignore_ascii_case(code)).ok_or(LayoutError::Unknown)?;
+    let mut of_code = LAYOUTS.iter().filter(|l| l.code.eq_ignore_ascii_case(code)).peekable();
+    let first = *of_code.peek().ok_or(LayoutError::Unknown)?;
     match subcountry {
-        Some(s) if !layout.subcountries.contains(&s) => Err(LayoutError::Subcountry),
-        _ => Ok(layout),
+        Some(s) => of_code.find(|l| l.subcountries.contains(&s)).ok_or(LayoutError::Subcountry),
+        None => Ok(first),
     }
 }
 
@@ -475,6 +657,16 @@ pub fn from_devinfo(value: &str) -> Option<&'static Layout> {
 }
 
 impl Layout {
+    /// The layout's name as `DEVINFO` and `KEYB` take it: its code, with
+    /// its subcountry when it has one (`PL457`), so that a child given the
+    /// name finds this layout and not another of the code.
+    pub fn name(&self) -> String {
+        match self.subcountries.first() {
+            Some(s) => format!("{}{s}", self.code),
+            None => self.code.to_owned(),
+        }
+    }
+
     /// One `KbdXlate` call: scan code `scan` in shift state `shift`, with
     /// `state` the record's `fsShift` from the call before (0 to start).
     /// A dead key gives no character and leaves its accent as the state;
@@ -509,12 +701,20 @@ impl Layout {
     /// character in that state (Alt, Ctrl on a non-letter).
     pub fn translate(&self, scan: u8, state: u16) -> Option<char> {
         let &(_, plain, shifted, altgr) = COMMON.iter().chain(self.keys).find(|k| k.0 == scan)?;
-        if state & KBDSTF_RIGHTALT != 0 { return Some(altgr); }
+        let shift = state & (KBDSTF_LEFTSHIFT | KBDSTF_RIGHTSHIFT) != 0;
+        if state & KBDSTF_RIGHTALT != 0 {
+            // Shift with AltGr gives an AltGr letter's capital (Polish 457's
+            // ą … ż, Latin-2's đ ł).
+            let mut upper = altgr.to_uppercase();
+            return Some(match (shift && altgr.is_lowercase(), upper.next(), upper.next()) {
+                (true, Some(u), None) => u,
+                _ => altgr,
+            });
+        }
         if state & KBDSTF_ALT != 0 { return Some('\0'); }
         if state & KBDSTF_CONTROL != 0 {
             return Some(if plain.is_ascii_lowercase() { (plain as u8 - b'a' + 1) as char } else { '\0' });
         }
-        let shift = state & (KBDSTF_LEFTSHIFT | KBDSTF_RIGHTSHIFT) != 0;
         let capital = plain.is_lowercase() && plain.to_uppercase().eq(std::iter::once(shifted));
         let caps = capital && state & KBDSTF_CAPSLOCK_ON != 0;
         Some(if shift != caps { shifted } else { plain })
@@ -590,13 +790,106 @@ mod tests {
         for accent in Accent::ALL {
             assert_eq!(Accent::from_state(accent as u16), Some(accent));
             assert_eq!(Accent::of(accent.spacing()), Some(accent));
-            for c in "aeiouAEIOU".chars().chain("ny".chars()) {
+            if (accent as u16) > Accent::Tilde as u16 { continue; }
+            for c in "aeiouAEIOU".chars().chain("y".chars()) {
                 if let Some(composed) = accent.compose(c) {
                     assert!(u32::from(composed) < 0x100, "{composed} is Latin-1");
                     assert!(encode(composed, 850).is_some(), "{composed} in codepage 850");
                 }
             }
         }
+    }
+
+    /// Round nine C2: the Latin-2 accents and their letters are all in code
+    /// page 852, but the Latin-1 letters only some Latin-2 languages use
+    /// (ŭ, ğ, ġ … are no Latin-2 language's).
+    #[test]
+    fn the_latin2_accents_are_in_codepage_852() {
+        for accent in Accent::ALL {
+            assert_eq!(Accent::from_state(accent as u16), Some(accent));
+            assert_eq!(Accent::of(accent.spacing()), Some(accent));
+            if accent == Accent::Tilde || accent == Accent::Grave { continue; }
+            assert!(encode(accent.spacing(), 852).is_some(), "{accent:?}'s {} in 852", accent.spacing());
+        }
+        for (accent, letters) in [(Accent::Caron, "čďěľňřšťžČĎĚĽŇŘŠŤŽ"), (Accent::Ogonek, "ąęĄĘ"), (Accent::Breve, "ăĂ"),
+                                  (Accent::DoubleAcute, "őűŐŰ"), (Accent::DotAbove, "żŻ"), (Accent::Cedilla, "çşţÇŞŢ"),
+                                  (Accent::Ring, "ůŮ"), (Accent::Acute, "ćńśźĺŕĆŃŚŹĹŔ")] {
+            let bases: String = letters.chars().map(unaccented).collect();
+            let composed: String = bases.chars().filter_map(|b| accent.compose(b)).collect();
+            assert_eq!(composed, letters, "{accent:?}");
+            assert!(letters.chars().all(|c| encode(c, 852).is_some()), "{accent:?}'s letters in 852");
+        }
+    }
+
+    /// The base letter of a Latin Extended-A letter, for the test above.
+    fn unaccented(c: char) -> char {
+        let pairs = "čcďděeľlňnřršsťtžzČCĎDĚEĽLŇNŘRŠSŤTŽZąaęeĄAĘEăaĂAőoűuŐOŰUżzŻZçcşsţtÇCŞSŢTůuŮUćcńnśsźzĺlŕrĆCŃNŚSŹZĹLŔR";
+        let v: Vec<char> = pairs.chars().collect();
+        v.chunks(2).find(|p| p[0] == c).map_or(c, |p| p[1])
+    }
+
+    /// Round nine C2: the Latin-2 layouts, their dead keys composing in
+    /// code page 852, PL's two keyboards by subcountry.
+    #[test]
+    fn latin2_layouts() {
+        let xl = |l: &Layout, keys: &[(u8, u16)]| -> Vec<char> {
+            let mut state = 0;
+            let mut out = Vec::new();
+            for &(sc, shift) in keys {
+                let mut step = l.xlate_step(sc, shift, state);
+                if let Some(c) = step.ch.filter(|&c| c != '\0') { out.push(c); }
+                // The accent given first: the key's own at the next call.
+                if !step.complete && step.state & XLATE_STATE_KEY_FOLLOWS != 0 {
+                    step = l.xlate_step(sc, shift, step.state);
+                    if let Some(c) = step.ch.filter(|&c| c != '\0') { out.push(c); }
+                }
+                state = if step.complete { 0 } else { step.state };
+            }
+            out
+        };
+        let shift = KBDSTF_LEFTSHIFT;
+        let cz = find("CZ", None).unwrap();
+        assert_eq!((cz.translate(0x03, 0), cz.translate(0x27, 0), cz.translate(0x15, 0), cz.translate(0x2C, 0)),
+                   (Some('ě'), Some('ů'), Some('z'), Some('y')), "QWERTZ with háčky");
+        assert_eq!(xl(cz, &[(0x0D, shift), (0x2E, 0)]), vec!['č'], "Shift+´'s caron then c");
+        assert_eq!(xl(cz, &[(0x0D, 0), (0x31, 0)]), vec!['ń'], "´ then n");
+        assert_eq!(xl(cz, &[(0x29, shift), (0x16, 0)]), vec!['ů'], "Shift+;'s ring then u");
+        assert_eq!(xl(cz, &[(0x0D, shift), (0x39, 0)]), vec!['ˇ'], "caron then Space");
+        assert_eq!(xl(cz, &[(0x0D, shift), (0x02, shift)]), vec!['ˇ', '1'], "caron then a key it does not change");
+        let sk = find("SK", None).unwrap();
+        assert_eq!((sk.translate(0x03, 0), sk.translate(0x2B, 0), sk.translate(0x27, 0)), (Some('ľ'), Some('ň'), Some('ô')));
+        let hu = find("hu", None).unwrap();
+        assert_eq!((hu.translate(0x1A, 0), hu.translate(0x2B, shift), hu.translate(0x56, 0)), (Some('ő'), Some('Ű'), Some('í')));
+        assert_eq!(xl(hu, &[(0x0B, KBDSTF_RIGHTALT), (0x18, 0)]), vec!['ő'], "AltGr+ö's double acute then o");
+        let hr = find("HR", None).unwrap();
+        assert_eq!(find("SL", None).unwrap().keys, hr.keys, "Slovenia's keys are Croatia's");
+        assert_eq!((hr.translate(0x1A, 0), hr.translate(0x1B, shift), hr.translate(0x28, 0)), (Some('š'), Some('Đ'), Some('ć')));
+        assert_eq!(xl(hr, &[(0x29, 0), (0x2E, 0)]), vec!['ç'], "¸ then c");
+        let pl = find("PL", None).unwrap();
+        assert_eq!(pl.subcountries, &[214], "the typists' keyboard first");
+        assert_eq!((pl.translate(0x1A, 0), pl.translate(0x28, shift), pl.translate(0x27, 0)), (Some('ż'), Some('ę'), Some('ł')));
+        assert_eq!(xl(pl, &[(0x29, 0), (0x1E, 0)]), vec!['ą'], "˛ then a");
+        let pl457 = find("PL", Some(457)).unwrap();
+        assert_eq!((pl457.translate(0x1E, KBDSTF_RIGHTALT), pl457.translate(0x1E, KBDSTF_RIGHTALT | shift),
+                    pl457.translate(0x2D, KBDSTF_RIGHTALT), pl457.translate(0x1E, 0)), (Some('ą'), Some('Ą'), Some('ź'), Some('a')));
+        assert_eq!(find("PL", Some(1)), Err(LayoutError::Subcountry));
+        assert_eq!(pl457.name(), "PL457");
+        let name = pl457.name();
+        let (code, sub) = split_name(&name).unwrap();
+        assert_eq!(find(code, sub), Ok(pl457), "a child given the name finds the same keyboard");
+        assert_eq!((cz.name(), find("UK", None).unwrap().name()), ("CZ".to_owned(), "UK166".to_owned()));
+        let ro = find("RO", None).unwrap();
+        assert_eq!((ro.translate(0x27, 0), ro.translate(0x28, shift), ro.translate(0x1A, 0)), (Some('ş'), Some('Ţ'), Some('ă')));
+        for code in ["CZ", "SK", "HU", "HR", "SL", "PL", "RO"] {
+            for l in LAYOUTS.iter().filter(|l| l.code == code) {
+                for &(sc, p, s, a) in l.keys {
+                    for c in [p, s, a].into_iter().filter(|&c| c != '\0' && c != '€') {
+                        assert!(encode(c, 852).is_some(), "{code} key {sc:#04X}'s {c} in code page 852");
+                    }
+                }
+            }
+        }
+        assert_eq!(find("GR", None).unwrap().translate(0x12, KBDSTF_RIGHTALT | shift), Some('€'), "AltGr+Shift: a symbol stays");
     }
 
     #[test]

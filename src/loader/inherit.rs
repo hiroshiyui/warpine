@@ -358,7 +358,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     }
     // The keyboard layout this process uses, once chosen (`KEYB`).
     match shared.console_mgr.lock_or_recover().kbd.layout {
-        Some(l) => { cmd.env(KBD_LAYOUT_ENV, l.code); }
+        Some(l) => { cmd.env(KBD_LAYOUT_ENV, l.name()); }
         None => { cmd.env_remove(KBD_LAYOUT_ENV); }
     }
     // The child's clock starts where this process's is (`clock.rs`); it also

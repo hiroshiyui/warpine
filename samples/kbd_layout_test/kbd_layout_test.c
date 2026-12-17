@@ -84,6 +84,26 @@ static void xlate_dead(const char *label, UCHAR dead, UCHAR scan, UCHAR ch, UCHA
     else    { print(" FAILED\r\n"); }
 }
 
+/* xlate_dead with the dead key in shift state `state` (Shift+´ is the
+ * caron on a Czech keyboard). */
+static void xlate_dead_in(const char *label, UCHAR dead, USHORT state, UCHAR scan, UCHAR ch)
+{
+    KBDTRANS t;
+    char *p = (char *)&t;
+    int i, ok;
+    for (i = 0; i < (int)sizeof(t); i++) p[i] = 0;
+    t.chScan = dead;
+    t.fsState = state;
+    ok = KbdXlate(&t, 0) == 0 && t.fsXlate == 0 && t.chChar == 0 && t.fsShift != 0;
+    t.chScan = scan;
+    t.fsState = 0;
+    ok = ok && KbdXlate(&t, 0) == 0 && (UCHAR)t.chChar == ch && t.fsXlate == 1 && t.fsShift == 0;
+    checks++;
+    print(label);
+    if (ok) { print(" OK\r\n"); passed++; }
+    else    { print(" FAILED\r\n"); }
+}
+
 int main(int argc, char **argv)
 {
     const char *layout = argc > 1 ? argv[1] : "US";
@@ -114,6 +134,20 @@ int main(int argc, char **argv)
         xlate("BR: the ABNT2 key is /", 0x73, 0, '/');
         xlate("BR: Shift+2 is @", 0x03, SHIFT, '@');
         xlate_dead("BR: dead acute then a is a acute", 0x1A, 0x1E, 0xA0, 0);
+    } else if (layout[0] == 'C' && layout[1] == 'Z') {
+        /* Round nine C2: a Latin-2 layout, its characters in code page 852. */
+        KbdSetCp(0, 852, 0);
+        xlate("CZ: e caron on 2", 0x03, 0, 0xD8);
+        xlate("CZ: s caron on 3", 0x04, 0, 0xE7);
+        xlate("CZ: u ring beside L", 0x27, 0, 0x85);
+        xlate_dead("CZ: dead acute then n is n acute", 0x0D, 0x31, 0xE4, 0);
+        xlate_dead_in("CZ: dead caron (Shift) then c is c caron", 0x0D, SHIFT, 0x2E, 0x9F);
+    } else if (layout[0] == 'P' && layout[1] == 'L') {
+        /* Polish programmers' (457): the US keys, AltGr for the letters. */
+        KbdSetCp(0, 852, 0);
+        xlate("PL457: Y at 0x15", 0x15, 0, 'y');
+        xlate("PL457: AltGr+A is a ogonek", 0x1E, ALTGR | ALT, 0xA5);
+        xlate("PL457: AltGr+Shift+A is A ogonek", 0x1E, ALTGR | ALT | SHIFT, 0xA4);
     } else if (layout[0] == 'F') {
         xlate("FR: A and Q swapped", 0x10, 0, 'a');
         xlate("FR: e acute on 2", 0x03, 0, 0x82);

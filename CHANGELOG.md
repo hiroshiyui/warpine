@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The Latin-2 keyboard layouts** (round nine C2): Czech (CZ), Slovak (SK), Hungarian (HU), Croatian (HR), Slovene (SL), Polish (PL 214 and the programmers' 457) and Romanian (RO), for `KbdXlate` through `DEVINFO=KBD` and `KEYB`, in code page 852. Their dead keys add the caron, ogonek, breve, double acute, dot above, cedilla and ring, and Shift with AltGr gives an AltGr letter's capital.
 - **Text modes of 43 and 50 rows** (round nine C1): `VioSetMode`'s rows choose the screen's cells, 8 × 16 up to 30 rows, 8 × 14 up to 34 and 8 × 8 beyond, or the height its vertical resolution names; DBCS code pages keep 8 × 16. The full-screen window and the VIO window draw them in the ROM fonts' glyphs, `VioGetMode` reports the resolution, and `VioGetFont` / `VioSetFont` take fonts of those cells. `samples/vio_rows_test` shows a 50-row screen.
 - **`PrfQueryDefinition` and `PrfQueryProgramTitles`** (round nine K5) read OS/2 1.x's program list back from the `WPProgram` objects: a program's `PROGDETAILS`, and a group's titles, the desktop's for `SGH_ROOT`. They take the object's record in the user profile with the settings still queued for it. They give the size needed without a buffer, and `PMERR_BUFFER_TOO_SMALL` for one too small.
 
@@ -17,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A keyboard layout's subcountry reaches the programs CMD starts**: a child was given the layout's code alone, so after `KEYB PL457` it would have had Poland's other keyboard.
 - **Code page 852's table** had five wrong characters: 0xB8 was `Š` instead of `Ş`, 0xE7 `ů` instead of `š`, and 0xE8, 0xEA and 0xEB were CP850's `Þ Û Ù` instead of `Ŕ ŕ Ű`. Czech, Slovak, Polish and Hungarian text with those letters was garbled. The table now follows Unicode's CP852.TXT, and a test checks that no character appears twice.
 - **The package starter's small ends** (ADR-0200 addendum):
   - A passed descriptor can no longer take the number of the pipe that reports a failed exec: the package places its descriptors itself, first thing.
