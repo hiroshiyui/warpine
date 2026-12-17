@@ -20,7 +20,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ![The built-in CMD.EXE in its 80×25 text window: ver, mkdir PROJECTS, echo into HELLO.TXT, dir listing both, then type HELLO.TXT](doc/screenshots/cmd.png)
 
-![The Workplace Shell desktop on its default wallpaper, animated: the pointer opens the Drives folder from the LaunchPad at the bottom, then drive C's root folder, starts the Text Editor from the LaunchPad and types "Hello from Warpine!", its button appearing on the Task Bar, then opens the Warpine menu on the Task Bar, with its Color Palette and Wallpaper Palette items, all over the desktop's default wallpaper of teal cloth](doc/screenshots/wps_task_bar_launchpad.webp)
+![The Workplace Shell desktop on its default wallpaper, the Task Bar across the top casting a soft shadow, animated: the pointer opens the Drives folder from the LaunchPad at the bottom, then drive C's root folder, starts the Text Editor from the LaunchPad and types "Hello from Warpine!", its button appearing on the Task Bar, then opens the Warpine menu on the Task Bar, with its Color Palette and Wallpaper Palette items, all over the desktop's default wallpaper of teal cloth](doc/screenshots/wps_task_bar_launchpad.webp)
 
 *The built-in `CMD.EXE`, and the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`, ADR-0190 / 0192) with its Task Bar and LaunchPad (animated).*
 

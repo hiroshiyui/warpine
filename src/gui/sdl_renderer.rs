@@ -1014,6 +1014,15 @@ fn cascade_rects(p: &FramePlacement, menu: Option<&MenuChrome>) -> [Rect; menuba
 
 /// Draw one frame — client content, title bar, border, menu bar and
 /// pull-down, in that order — into the desktop buffer, only inside `clip`.
+/// Whether frame `hwnd` in min / max `state` casts a shadow (ADR-0195):
+/// every frame but a maximized or minimized one and the session's desktop
+/// (`desktop`, which lies flat on the screen). The LaunchPad floats over
+/// the desktop and casts one; the Task Bar does too since the ADR's
+/// addendum of 2026-12-17, on the maintainer's request.
+fn casts_shadow(hwnd: u32, state: u32, desktop: u32) -> bool {
+    state == 0 && hwnd != desktop
+}
+
 /// With `shadows`, each open pull-down's and cascade's shadow first
 /// (ADR-0195; the compositor's own drawing, never a client's picture).
 fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
@@ -2686,10 +2695,7 @@ impl SdlRenderer {
                     dirty_frames.insert(hwnd);
                     chrome_changed.insert(hwnd);
                 }
-                // A shadow under every frame but a maximized or minimized
-                // one, the desktop and the Task Bar (ADR-0195; the LaunchPad
-                // floats over the desktop and casts one too).
-                let shadow = state == 0 && hwnd != wm.desktop_frame && hwnd != wm.taskbar_frame;
+                let shadow = casts_shadow(hwnd, state, wm.desktop_frame);
                 Some(Snap { hwnd, x: w.x, y: w.y, cx: w.cx, cy: w.cy,
                             frame_flags, state, has_menu: menu.is_some(), title_h: cache.title_h(), menu_h: cache.menu_h(),
                             surface, shadow })
@@ -4632,6 +4638,19 @@ fn sdl_keycode_to_char(kc: Keycode) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0195 and its addendum of 2026-12-17: the Task Bar casts a
+    /// shadow as every frame does; the desktop and maximized or minimized
+    /// frames do not.
+    #[test]
+    fn every_frame_but_the_desktop_and_maximized_ones_casts_a_shadow() {
+        let (desktop, taskbar, program) = (0x8000_0010, 0x8000_0011, 0x8000_0012);
+        assert!(casts_shadow(taskbar, 0, desktop), "the Task Bar");
+        assert!(casts_shadow(program, 0, desktop), "a program's frame");
+        assert!(!casts_shadow(desktop, 0, desktop), "the desktop");
+        assert!(!casts_shadow(program, WS_MAXIMIZED, desktop), "maximized");
+        assert!(!casts_shadow(program, WS_MINIMIZED, desktop), "minimized");
+    }
 
     /// The input method goes to the active VIO window's cursor cell, not to
     /// a PM control's caret left behind; out of view, nowhere new.

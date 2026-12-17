@@ -47,3 +47,8 @@ ADR-0157 dropped the modern theme, its rounded frames and shadows with it, and k
 - Each composite darkens a band of about 20 pels around each shadowed window on the CPU paths; the texture paths draw nine more quads per window.
 - A window with an unpainted part (its surface lagging a resize) shows its shadow there, under where it will paint.
 - **Unverified:** the size, offset and darkness are Warpine's own (`doc/unverified.md`).
+
+## Addendum 2026-12-17: the Task Bar casts a shadow
+
+The maintainer asked for the Workplace Shell's Task Bar (ADR-0192, the WarpCenter-like bar across the top of the screen) to cast a shadow too. Decision 1's list of windows without one loses it: only the session's desktop, which lies flat on the screen, and maximized or minimized frames cast none. The bar is a frame kept on top (`WrpSetTaskbarWindow`), so its shadow is drawn as any frame's, by every compositor alike, and falls on the desktop below its lower edge; its upper part lies past the screen's top. The rule is one function, `casts_shadow` (`gui/sdl_renderer.rs`), with a unit test, and `gui_the_shells_task_bar_lists_the_programs` checks that the rows just under the bar are darker than the desktop. The desktop's view keeps its icons below the bar's work area, so the shadow falls on the desktop's own background, not on icons in a strip.
+

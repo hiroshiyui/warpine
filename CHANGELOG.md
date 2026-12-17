@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **The Task Bar casts a shadow** on the desktop below it, as every other window does (ADR-0195 addendum).
 - The desktop's icon titles are white on its default teal, where black reached only 4.4:1, and outlined over its picture.
 - An RLE background whose stream runs past what its header's `cbImage` says is read within the file, not refused.
 

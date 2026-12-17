@@ -12951,14 +12951,20 @@ fn shells_task_bar(we: bool) {
     assert!(button(14, 40).iter().filter(|p| u16::from(p.0) > u16::from(p.2) + 30).count() > 20, "the seed on the Warpine button");
     assert!(button(40, 90).iter().filter(|p| p.0 < 0x70 && p.0 == p.1).count() > 40, "the wordmark on the Warpine button");
     assert!(h > 60);
-    // The desktop's view is laid out below the bar: the rows just under
-    // it are the desktop's colour, no icon reaching up into the strip.
-    // Right of the program's frame only: a program that makes its frame
-    // before the server's word on the work area reaches it places the
-    // frame from the screen's top (a race, in doc/TODOs.md).
+    // The desktop's view is laid out below the bar: each row just under
+    // it is one colour across, no icon reaching up into the strip. The bar
+    // casts a shadow there (ADR-0195 addendum 2026-12-17): the first row
+    // is darker than the desktop. Right of the program's frame only: a
+    // program that makes its frame before the server's word on the work
+    // area reaches it places the frame from the screen's top (a race, in
+    // doc/TODOs.md).
     for y in BAR_CY..BAR_CY + 8 {
-        assert!((700..w).all(|x| pel(x, y) == below), "row {y} under the bar holds only the desktop's colour");
+        let first = pel(700, y);
+        assert!((700..w - 16).all(|x| pel(x, y) == first), "row {y} under the bar is one colour across: no icon");
     }
+    let shade = pel(700, BAR_CY);
+    let lum = |p: (u8, u8, u8)| u32::from(p.0) + u32::from(p.1) + u32::from(p.2);
+    assert!(lum(shade) < lum(below), "the Task Bar's shadow under it: {shade:?} against the desktop's {below:?}");
     // Ctrl+Esc in the program showed the Shell's Window List window,
     // centred on the screen (round eight P6): its buttons' row below the
     // middle, where the desktop's dump shows the program's frame or the
