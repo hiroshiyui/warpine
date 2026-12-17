@@ -665,6 +665,8 @@ static int count_files(const char *pattern)
     return count;
 }
 
+static void test_temp_files(void);
+
 static void test_scanf_streams(void)
 {
     char word[16] = "", set[8] = "", chars[4] = "";
@@ -739,21 +741,33 @@ static void test_scanf_streams(void)
     remove(path);
     remove(other);
 
-    /* tmpnam: names no file has, in TMP's folder; tmpfile: such a file,
-     * gone when it closes. */
-    DosCreateDir("C:\\TMP", NULL);
+    test_temp_files();
+}
+
+/* tmpnam: names no file has, in TMP's folder; tmpfile: such a file,
+ * gone when it closes. A package's process has its own TMP, in its data
+ * folder (round nine follow-ups): the `tmp` mode runs only these. */
+static void test_temp_files(void)
+{
+    const char *dir = getenv("TMP");
+    char pattern[CCHMAXPATH], line[32];
+    if (!dir || !*dir || strlen(dir) + 12 > sizeof pattern) dir = "C:\\TMP";
+    DosCreateDir((PSZ)dir, NULL);
+    snprintf(pattern, sizeof pattern, "%s\\T*.TMP", dir);
+    size_t dlen = strlen(dir);
     char n1[L_tmpnam], n2[L_tmpnam];
     FILESTATUS3 st;
-    check(tmpnam(n1) == n1 && tmpnam(n2) == n2 && strcmp(n1, n2) && !strncmp(n1, "C:\\TMP\\T", 8)
+    check(tmpnam(n1) == n1 && tmpnam(n2) == n2 && strcmp(n1, n2)
+          && !strncmp(n1, dir, dlen) && n1[dlen] == '\\' && n1[dlen + 1] == 'T'
           && DosQueryPathInfo(n1, FIL_STANDARD, &st, sizeof st) != NO_ERROR && tmpnam(NULL) != NULL,
           "tmpnam gives names no file has, in TMP's folder");
-    int before = count_files("C:\\TMP\\T*.TMP");
+    int before = count_files(pattern);
     FILE *t = tmpfile();
-    int during = count_files("C:\\TMP\\T*.TMP");
-    ok = t && fputs("temporary", t) == 0 && fseek(t, 0, SEEK_SET) == 0 && fgets(line, sizeof line, t)
-         && !strcmp(line, "temporary");
+    int during = count_files(pattern);
+    int ok = t && fputs("temporary", t) == 0 && fseek(t, 0, SEEK_SET) == 0 && fgets(line, sizeof line, t)
+             && !strcmp(line, "temporary");
     if (t) fclose(t);
-    check(ok && during == before + 1 && count_files("C:\\TMP\\T*.TMP") == before,
+    check(ok && during == before + 1 && count_files(pattern) == before,
           "tmpfile reads back what it was given and is removed when it closes");
 }
 
@@ -916,6 +930,12 @@ int main(int argc, char **argv, char **envp)
 #else
     puts("c_sdk_test: built by gcc");
 #endif
+    if (argc == 2 && !strcmp(argv[1], "tmp")) {
+        printf("c_sdk_test: TMP=%s\n", getenv("TMP") ? getenv("TMP") : "");
+        test_temp_files();
+        printf("c_sdk_test: done %d/%d\n", passed, total);
+        return passed == total ? 0 : 1;
+    }
     test_startup(argc, argv, envp);
     test_strings();
     test_floats();

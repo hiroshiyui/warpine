@@ -1209,6 +1209,14 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     if !from_within {
         loader::vfs_package::enter_data_folder(&mut loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
             .unwrap_or_else(|e| fail(e));
+        // Its temporary folder there, as the base environment's C:\TMP is
+        // outside its grants: `TMP` / `TEMP` name it (a program the
+        // package started keeps the environment it was given).
+        let tmp = loader::vfs_package::make_temp_folder(&loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
+            .unwrap_or_else(|e| fail(e));
+        let given = loader.shared.startup.lock_or_recover().env.take();
+        let env = given.unwrap_or_else(|| loader.shared.initial_environment());
+        loader.shared.startup.lock_or_recover().env = Some(loader::vfs_package::with_temp_folder(env, &tmp));
     }
     let image = loader.shared.drive_mgr.lock_or_recover()
         .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)

@@ -4502,6 +4502,49 @@ fn test_c_sdk_from_gcc_and_clang() {
     }
 }
 
+/// A package's temporary folder (round nine follow-ups, ADR-0165 addendum
+/// 2026-12-18): c_sdk_test's `tmp` mode, run from a `.WAP`, finds `TMP`
+/// naming `C:\WARPINE\DATA\<ID>\TMP`, where `tmpnam` and `tmpfile` work
+/// (the base environment's C:\TMP is outside the package's grants).
+#[test]
+fn a_package_has_a_temporary_folder_of_its_own() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    if !kvm_available() || !has_make { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let build = dir.path().join("build");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.join("sdk").display()),
+                format!("BUILD={}", build.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    for target in ["sdk", "samples/c_sdk_test"] {
+        let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make -C {target}:\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let (home, state, run) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"));
+    let drive_c = home.join("warpine/drive_c");
+    for d in [drive_c.clone(), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(build.join("c_sdk_test.exe"), pkg.join("SDKTEST.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"1\"\nid = \"org.warpine.tests.tmp\"\nname = \"TMP\"\n\
+        version = \"1\"\nprogram = \"SDKTEST.EXE\"\n[permissions]\nnetwork = \"none\"\n").unwrap();
+    let wap = drive_c.join("TMP.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).arg("tmp")
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("c_sdk_test: TMP=C:\\WARPINE\\DATA\\org.warpine.tests.tmp\\TMP")
+            && text.contains("c_sdk_test: done 2/2") && !text.contains("FAIL"),
+            "the package's program:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(drive_c.join("WARPINE/DATA/org.warpine.tests.tmp/TMP").is_dir());
+}
+
 /// ADR-0123: samples/c_socket_test, built with the SDK's socket headers by
 /// GCC and by clang (each when installed) and linked by name, runs the
 /// TCP/IP calls over loopback.

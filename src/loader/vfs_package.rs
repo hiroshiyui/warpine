@@ -698,6 +698,31 @@ pub fn enter_data_folder(dm: &mut super::vfs::DriveManager, id: &str) -> Result<
     Ok(path)
 }
 
+/// The temporary folder of a package's process, in its data folder
+/// (`C:\WARPINE\DATA\<ID>\TMP`, round nine follow-ups): the base
+/// environment's `C:\TMP` is outside its grants, so the C runtime's
+/// `tmpfile` / `tmpnam` would fail there. Made when missing.
+pub fn make_temp_folder(dm: &super::vfs::DriveManager, id: &str) -> Result<String, String> {
+    let folder = format!("{DATA_FOLDER}\\{id}\\{PACKAGE_TEMP_FOLDER}");
+    let path = format!("C:\\{folder}");
+    dm.make_folders(PACKAGES_DRIVE, &folder).map_err(|e| format!("cannot make the temporary folder {path}: {e}"))?;
+    Ok(path)
+}
+
+/// The name of a package's temporary folder inside its data folder.
+pub const PACKAGE_TEMP_FOLDER: &str = "TMP";
+
+/// `env` with `TMP` naming `dir` (added when missing) and a `TEMP` there
+/// too, names compared without case as OS/2's are.
+pub fn with_temp_folder(env: Vec<Vec<u8>>, dir: &str) -> Vec<Vec<u8>> {
+    let named = |s: &[u8], name: &[u8]| s.len() > name.len() && s[name.len()] == b'='
+        && s[..name.len()].eq_ignore_ascii_case(name);
+    let mut out: Vec<Vec<u8>> = env.into_iter().filter(|s| !named(s, b"TMP") && !named(s, b"TEMP")).collect();
+    out.push(format!("TMP={dir}").into_bytes());
+    out.push(format!("TEMP={dir}").into_bytes());
+    out
+}
+
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
 /// step 2b): read and check its manifest, then mount it read-only. The
 /// program to run is the manifest's, or `program` (a path in the package,
@@ -1366,6 +1391,29 @@ mod tests {
         assert!(dir.path().join("WARPINE/DATA/org.example.hello/KEPT.INI").is_file(), "its files kept");
         std::fs::write(dir.path().join("WARPINE/DATA/org.example.file"), b"x").unwrap();
         assert!(enter_data_folder(&mut dm, "org.example.file").unwrap_err().contains("C:\\WARPINE\\DATA\\org.example.file"));
+    }
+
+    /// A package's temporary folder: made in its data folder, kept when
+    /// made again, and named by `TMP` and `TEMP` in place of the base
+    /// environment's (names without case, other strings kept in order).
+    #[test]
+    fn a_package_gets_its_temporary_folder() {
+        use crate::loader::vfs::DriveManager;
+        let dir = tempfile::tempdir().unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let tmp = make_temp_folder(&dm, "org.example.hello").unwrap();
+        assert_eq!(tmp, "C:\\WARPINE\\DATA\\org.example.hello\\TMP");
+        assert!(dir.path().join("WARPINE/DATA/org.example.hello/TMP").is_dir());
+        std::fs::write(dir.path().join("WARPINE/DATA/org.example.hello/TMP/T.TMP"), b"t").unwrap();
+        make_temp_folder(&dm, "org.example.hello").unwrap();
+        assert!(dir.path().join("WARPINE/DATA/org.example.hello/TMP/T.TMP").is_file());
+        let env = vec![b"PATH=C:\\".to_vec(), b"tmp=C:\\TMP".to_vec(), b"TEMP=D:\\".to_vec(),
+                       b"TMPDIR=X".to_vec(), b"OS=OS2".to_vec()];
+        assert_eq!(with_temp_folder(env, &tmp),
+                   vec![b"PATH=C:\\".to_vec(), b"TMPDIR=X".to_vec(), b"OS=OS2".to_vec(),
+                        b"TMP=C:\\WARPINE\\DATA\\org.example.hello\\TMP".to_vec(),
+                        b"TEMP=C:\\WARPINE\\DATA\\org.example.hello\\TMP".to_vec()]);
     }
 
     /// A package's grants as host paths for its Landlock rules (ADR-0165

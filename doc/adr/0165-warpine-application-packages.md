@@ -396,3 +396,11 @@ The maintainer's choice is by grant:
 The marker is `WARPINE_NO_NETWORK`. It is set by the package's process for its children, as `WARPINE_CLIENT_NETWORK` is, and the package starter keeps it from the requester's own start (ADR-0200 addendum).
 
 **Warpine's choice (unverified):** zeros in place of the addresses, rather than the entries left out.
+
+## Addendum (2026-12-18): a package's temporary folder (round nine follow-ups)
+
+Warpine's base environment names `C:\TMP` as `TMP`. A package's grants leave that folder out, so the C runtime's `tmpfile` and `tmpnam` failed in a package's process (code review 2026-12-17).
+
+A package's process now starts with `TMP` and `TEMP` naming `C:\WARPINE\DATA\<ID>\TMP`, a folder in its data folder, made at its start (`vfs_package::make_temp_folder`, `with_temp_folder`). Its data folder is in its grants already, so nothing new is granted. A program the package itself starts keeps the environment its parent gave it, as it keeps its directories.
+
+**Warpine's choice (unverified):** the folder's name and place, and `TEMP` set beside `TMP`, replacing whatever the starter's environment named.
