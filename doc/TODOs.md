@@ -141,7 +141,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Outline text in paths and areas; GPOS pair kerning (char-box width scaling since round nine P7); a negative character box mirroring the characters (Warpine draws them at the font's own width).
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
-  - [ ] Per-primitive colour and mix; window origins for child-window PSs.
+  - [ ] Per-primitive colour and mix.
 - [ ] **Printing** (ADR-0202: the PDF printer, page pictures in `C:\SPOOL`):
   - [ ] Metafile DCs: `OD_METAFILE`, `GpiPlayMetaFile`, `GpiSaveMetaFile` / `GpiLoadMetaFile` (its reader fuzzed).
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.

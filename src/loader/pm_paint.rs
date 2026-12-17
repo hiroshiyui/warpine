@@ -769,6 +769,40 @@ mod tests {
         assert_eq!(query_pel(&loader, hps, 40, 0), CLR_NOINDEX as u32, "outside the child");
     }
 
+    /// A child window's own presentation spaces have its lower-left corner
+    /// as their origin wherever it is: a PS associated with its window DC
+    /// (`WinOpenWindowDC`, `GpiCreatePS(GPIA_ASSOC)`), and a cached PS
+    /// kept while the child moves (the origin follows it).
+    #[test]
+    fn a_child_windows_ps_has_its_window_origin() {
+        let (loader, _, frame, _, child) = framed();
+        let hdc = call(&loader, 794, &[child]);
+        assert_ne!(hdc, 0);
+        let gpi = |ord: u32, args: &[u32]| {
+            let mut vcpu = MockVcpu::new();
+            vcpu.regs.rsp = 0x1000;
+            for (i, &a) in args.iter().enumerate() { loader.guest_write::<u32>(0x1004 + 4 * i as u32, a).unwrap(); }
+            match loader.handle_pmgpi_call(&mut vcpu, 0, ord) { ApiResult::Normal(v) => v, other => panic!("{other:?}") }
+        };
+        let assoc = gpi(369, &[0, hdc, 0, GPIA_ASSOC]);
+        assert_ne!(assoc, 0);
+        let before = pel(&loader, frame, 24, 39);
+        fill(&loader, assoc, Rectl::new(0, 0, 2, 2), RED);
+        // The child's (0, 0) is the frame surface's (25, 40).
+        assert_eq!(pel(&loader, frame, 25, 40), Some(RED), "the window DC's PS: the child's corner");
+        assert_eq!(pel(&loader, frame, 24, 39), before);
+        let cached = call(&loader, ORD_WIN_GET_PS, &[child]);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(child).unwrap();
+            (w.x, w.y) = (100, 80);
+        }
+        fill(&loader, cached, Rectl::new(0, 0, 2, 2), 0x0000_FF00);
+        assert_eq!(pel(&loader, frame, 105, 90), Some(0x0000_FF00), "a kept PS follows the moved child");
+        fill(&loader, assoc, Rectl::new(1, 1, 2, 2), 0x0000_00FF);
+        assert_eq!(pel(&loader, frame, 106, 91), Some(0x0000_00FF), "the window DC's PS too");
+    }
+
     /// The update area is a region: two invalidated rectangles stay two,
     /// a validation cuts a hole, and WinBeginPaint clips to exactly that.
     #[test]
