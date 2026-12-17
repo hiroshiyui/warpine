@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-17
+
+Control backgrounds and wallpapers, readable text over them, and the Shell's palettes.
+
 ### Added
 
 - **Every control's background can be a colour or a wallpaper** (ADR-0208). The built-in controls, dialogs and a frame's erase of its client fill their background with `PP_BACKGROUNDCOLOR`, inherited, and with Warpine's new `WRP_PP_BACKGROUNDIMAGE`: a PNG or `.BMP` centred, tiled, scaled or filling the window (`WRPBACKGROUND` in `os2/warpine.h`), laid out over a dialog's whole surface so one picture runs on behind its controls. Fields keep only their own (`samples/pm_background_test`).
@@ -19,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The Task Bar casts a shadow** on the desktop below it, as every other window does (ADR-0195 addendum).
 - The desktop's icon titles are white on its default teal, where black reached only 4.4:1, and outlined over its picture.
 - An RLE background whose stream runs past what its header's `cbImage` says is read within the file, not refused.
+
+### Fixed
+
+- A unit test of GPI segments could fail when run beside the one that fills the process's budget of kept drawing (since 0.2.1): under test each test counts its own.
+- The checked Workplace Shell test run gets 400 s, as a loaded CI runner took it past 180 s.
 
 ## [0.2.1] - 2026-12-17
 
