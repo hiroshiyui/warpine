@@ -111,6 +111,16 @@ pub fn parse_stat(stat: &[u8]) -> Option<u64> {
     std::str::from_utf8(start).ok()?.parse().ok()
 }
 
+/// The parent's PID in a `/proc/<pid>/stat` line (its fourth field),
+/// `None` for a zombie or a malformed line.
+pub fn parse_stat_parent(stat: &[u8]) -> Option<u32> {
+    let close = stat.iter().rposition(|&b| b == b')')?;
+    let mut fields = stat[close + 1..].split(u8::is_ascii_whitespace).filter(|f| !f.is_empty());
+    let state = fields.next()?;
+    if matches!(state, b"Z" | b"X" | b"x") { return None; }
+    std::str::from_utf8(fields.next()?).ok()?.parse().ok()
+}
+
 
 // ── Shared semaphore slots (`shared_sem.rs`, ADR-0050) ──────────────────
 //

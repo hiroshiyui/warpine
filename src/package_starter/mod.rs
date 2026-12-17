@@ -312,9 +312,110 @@ fn serve(conn: &Conn, life: &Life, dir: &Path) {
             Err(why) => { refuse(conn, why); return; }
         }
     };
+    let mut request = request;
+    if let Err(why) = keep_package_restrictions(conn, dir, &mut request) { refuse(conn, &why); return; }
     match start(dir, &request, fds, package) {
         Ok((child, handle, report)) => run(conn, child, handle, report),
         Err(why) => refuse(conn, &why),
+    }
+}
+
+/// The restrictions a package's process passes to every process it starts
+/// (ADR-0165 step 6): kept from the requester's own start, never the
+/// request's word.
+const RESTRICTION_ENV: [&str; 3] = [crate::loader::inherit::GUEST_READ_ONLY_ENV, crate::loader::inherit::NO_SOUND_ENV,
+                                    crate::loader::inherit::CLIENT_NETWORK_ENV];
+/// The most ancestors looked at for a package's process.
+const MAX_ANCESTRY: usize = 64;
+/// The most bytes of a process's environment read.
+const MAX_ENVIRON_BYTES: u64 = 1024 * 1024;
+
+/// Where a requester stands to packages run without namespaces (in their
+/// namespaces it is refused before: [`outside_packages`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Ancestry {
+    /// Neither it nor a process above it is a package's.
+    Outside,
+    /// It is a package's own process: a relay never is (it hands over
+    /// before writing its record), so this is a request forged from inside
+    /// the package.
+    Package(String),
+    /// A process above it is package `.0`'s: it was started from there.
+    StartedBy(String),
+}
+
+/// The ancestry of process `pid`: `parent` gives a process's parent,
+/// `package` the package a process's record names. Walked up to the
+/// helper's own process or the first without a parent, at most
+/// [`MAX_ANCESTRY`] steps.
+fn ancestry(pid: u32, own: u32, parent: &dyn Fn(u32) -> Option<u32>, package: &dyn Fn(u32) -> Option<String>) -> Ancestry {
+    if let Some(p) = package(pid) { return Ancestry::Package(p); }
+    let mut at = pid;
+    for _ in 0..MAX_ANCESTRY {
+        match parent(at) {
+            Some(p) if p > 1 && p != own && p != at => at = p,
+            _ => return Ancestry::Outside,
+        }
+        if let Some(p) = package(at) { return Ancestry::StartedBy(p); }
+    }
+    // Deeper than any start chain Warpine makes: taken as a package's.
+    Ancestry::StartedBy(String::from("?"))
+}
+
+/// The guarded directories whose package records name the session's
+/// packages: the login's thread directory's, and the request's own (held
+/// to the session already, [`session_vars`]).
+fn guarded_dirs(dir: &Path, req: &request::Request) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    use crate::loader::{npipe, session_threads};
+    let Some(pipes) = npipe::session_of_services_dir(dir) else { return Vec::new() };
+    let Some(parent) = pipes.parent() else { return Vec::new() };
+    let mut out = vec![session_threads::guarded_of_session(&parent.join(format!("{}{}", session_threads::SESSION_PREFIX,
+                                                                               crate::desktop::transport::own_uid())))];
+    if let Some((_, v)) = req.vars.iter().find(|(n, _)| n == session_threads::THREAD_DIR_ENV) {
+        let g = session_threads::guarded_of_session(Path::new(std::ffi::OsStr::from_bytes(v)));
+        if !out.contains(&g) { out.push(g); }
+    }
+    out
+}
+
+/// The `RESTRICTION_ENV` variables in environment block `environ`
+/// (`NAME=value` entries, NUL-separated).
+fn restrictions_of(environ: &[u8]) -> Vec<(String, Vec<u8>)> {
+    environ.split(|&b| b == 0).filter_map(|e| {
+        let eq = e.iter().position(|&b| b == b'=')?;
+        let name = std::str::from_utf8(&e[..eq]).ok()?;
+        RESTRICTION_ENV.contains(&name).then(|| (name.to_owned(), e[eq + 1..].to_vec()))
+    }).collect()
+}
+
+/// A request from a process a package run without namespaces started keeps
+/// that package's restrictions: those the process itself was started with,
+/// read from `/proc`, in place of whatever the request says. A request from
+/// a package's own process is refused (round nine K2, ADR-0200 addendum).
+fn keep_package_restrictions(conn: &Conn, dir: &Path, req: &mut request::Request) -> Result<(), String> {
+    use crate::loader::session_threads;
+    let pid = conn.peer_pid().map_err(|e| e.to_string())?;
+    let guarded = guarded_dirs(dir, req);
+    let package = |p: u32| guarded.iter().find_map(|g| session_threads::package_of(g, p, &session_threads::proc_start_time));
+    match ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) {
+        Ancestry::Outside => Ok(()),
+        Ancestry::Package(p) => Err(format!("a request from package {p}'s own process")),
+        Ancestry::StartedBy(p) => {
+            use std::io::Read;
+            let mut environ = Vec::new();
+            std::fs::File::open(format!("/proc/{pid}/environ"))
+                .and_then(|f| f.take(MAX_ENVIRON_BYTES).read_to_end(&mut environ))
+                .map_err(|e| format!("started from package {p}, its restrictions unreadable: {e}"))?;
+            // Read while it still ran, so `pid` was no other's.
+            if conn.peer_pidfd().is_ok_and(|fd| ended(&fd)) { return Err("the requester ended".into()); }
+            req.vars.retain(|(n, _)| !RESTRICTION_ENV.contains(&n.as_str()));
+            let kept = restrictions_of(&environ);
+            log::info!("[package starter] a request started from package {p}: its restrictions {:?} kept",
+                       kept.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>());
+            req.vars.extend(kept);
+            Ok(())
+        }
     }
 }
 
@@ -692,6 +793,23 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Round nine K2: a requester under a package run without namespaces
+    /// is known by the package records of its ancestors.
+    #[test]
+    fn a_requester_is_known_by_its_ancestors_package_records() {
+        let parents = |p: u32| match p { 30 => Some(20), 20 => Some(10), 10 => Some(1), 41 => Some(40), 40 => Some(9), _ => None };
+        let package = |p: u32| (p == 20).then(|| "org.example.p".to_owned());
+        assert_eq!(ancestry(30, 9, &parents, &package), Ancestry::StartedBy("org.example.p".into()));
+        assert_eq!(ancestry(20, 9, &parents, &package), Ancestry::Package("org.example.p".into()));
+        assert_eq!(ancestry(10, 9, &parents, &package), Ancestry::Outside, "init ends the walk");
+        assert_eq!(ancestry(41, 9, &parents, &package), Ancestry::Outside, "the helper ends the walk");
+        let looping = |p: u32| Some(p + 2);
+        assert_eq!(ancestry(5, 4, &looping, &|_| None), Ancestry::StartedBy("?".into()), "too deep");
+        let env = b"PATH=/bin\0WARPINE_NO_SOUND=1\0WARPINE_GUEST_READ_ONLY=C:\\OS2\0WARPINE_NO_SOUNDX=2\0junk\0";
+        assert_eq!(restrictions_of(env), vec![("WARPINE_NO_SOUND".to_owned(), b"1".to_vec()),
+                                              ("WARPINE_GUEST_READ_ONLY".to_owned(), b"C:\\OS2".to_vec())]);
+    }
 
     /// Full review 2026-12-17: the started package places the passed
     /// descriptors itself, only from its own parent's value, and only when

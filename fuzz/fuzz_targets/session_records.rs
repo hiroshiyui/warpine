@@ -32,6 +32,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(r.pid != 0 && r.pid <= PID_MAX && r.threads <= MAX_THREADS && r.os2pid <= MAX_PROCESS_ID);
     }
     let _ = parse_stat(data);
+    let _ = parse_stat_parent(data);
     // A slot: the segment's 4 KB, from whatever the input gives (zeros past it).
     let mut slot = [0u8; SLOT_BYTES];
     let n = data.len().min(SLOT_BYTES);

@@ -114,6 +114,16 @@ pub fn proc_start_time(pid: u32) -> Option<u64> {
     parse_stat(&buf)
 }
 
+/// The parent of live process `pid` (`None`: no such process, a zombie,
+/// or unreadable).
+pub fn proc_parent(pid: u32) -> Option<u32> {
+    if pid == 0 || pid > PID_MAX { return None; }
+    let f = File::open(format!("/proc/{pid}/stat")).ok()?;
+    let mut buf = Vec::with_capacity(512);
+    f.take(MAX_STAT as u64).read_to_end(&mut buf).ok()?;
+    super::session_records::parse_stat_parent(&buf)
+}
+
 /// One record: whose, how many threads, and the OS/2 process id it stands
 /// for (a `p-` record: the process's own; an `r-` record: the child's).
 /// Its codec is `session_records.rs`'s (fuzzed as `session_records`).

@@ -175,3 +175,15 @@ the helper cannot tell from a relay outside packages.
 - **The host settings and the allowed-starts file are read through a bound**: at most 64 KB + 1 and 1024 lines of two IDs, where they were read whole after a look at their size (or, for the allowed-starts file, with no bound at all). A line the bound cuts is left out, as its second ID could be another's beginning.
 
 **Warpine's choices (unverified):** all of it.
+
+## Addendum 2026-12-17 (round nine K2): requests from under a package run without namespaces
+
+The helper refused peers in another mount namespace, but a package run without namespaces is in the helper's own. It could ask for a start without its restrictions (`WARPINE_GUEST_READ_ONLY`, `WARPINE_NO_SOUND`, `WARPINE_CLIENT_NETWORK`). The helper now looks at the requester's ancestry: its own process, then its parents (`/proc/<pid>/stat`), up to the helper or init, at most 64 steps. At each step it checks the package records of the session's guarded directories (ADR-0172 addendum part 2), the login's and the request's thread directory's.
+
+- **The requester is a package's own process:** refused. A relay never is one, as it hands over before it writes its record, so such a request was made from inside the package.
+- **A process above it is a package's:** the request's restriction variables are dropped. In their place come those the requester was started with, read from its `/proc/<pid>/environ` while it still runs (checked through its pidfd). Those were set by the Warpine code that started it, which no guest reaches. If they cannot be read, the request is refused.
+- **Deeper than 64 steps:** taken as a package's.
+
+Left open: a package started by a confined program without a starter cannot write its record (its process is confined already). Processes under it are not known this way, and keep only what they inherited.
+
+**Warpine's choices (unverified):** all of it.

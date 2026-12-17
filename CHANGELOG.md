@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - A request past the limit is told why.
   - The relay logs every hand-over that fails.
   - The host settings and the allowed-starts file are read through a bound, a cut line left out.
+- **A package run without namespaces can no longer drop its restrictions through the package starter** (ADR-0200 addendum). The helper knows such a package's processes by the package records of the requester's ancestors. It refuses the package's own process, and gives processes started from it the restrictions they were started with.
 
 ## [0.2.2] - 2026-12-17
 
