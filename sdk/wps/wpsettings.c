@@ -78,6 +78,14 @@
 #define ID_PGM_DIR        302
 #define ID_SORT_LIST      400
 #define ID_SORT_ALWAYS    401
+/* The class sorted by, and the views a choice sorts (round nine S5). */
+#define ID_SORT_CLASS     402
+#define ID_SORT_VIEW_ICON 403
+#define ID_SORT_VIEW_DETAILS 404
+#define ID_SORT_VIEW_BOTH 405
+/* The Sort page's value[]: the icon view's field, "always", the details
+ * view's field; text[0] the sort class's name. */
+#define SORT_DETAILS      2
 #define ID_FILE_NAME      500
 #define ID_FILE_SUBJECT   501
 #define ID_FILE_WRITTEN   510
@@ -103,6 +111,10 @@
 /* File 3's value[]: its key phrases are only shown (key_phrases). */
 #define KEYS_KEPT         2
 #define ID_FILE_HISTORY   526
+/* A new .HISTORY entry and its Add button (round nine S5). */
+#define ID_FILE_HISTORY_NEW 527
+#define ID_FILE_HISTORY_ADD 528
+#define HISTORY_ADD_CX    64
 /* The Session page (round six): the session type and the start state. */
 #define ID_SES_PM         700
 #define ID_SES_WINDOW     701
@@ -871,13 +883,53 @@ static void list_box( HWND page, LONG *y, LONG x, LONG cx, PSZ label, ULONG id )
     control( page, WC_LISTBOX, "", 0, x, *y, cx, ASSOC_LIST_ROWS * ROW_CY, id );
 }
 
+/* The views the Sort page's choice sorts: OPEN_CONTENTS, OPEN_DETAILS or
+ * 0 (both). */
+static ULONG sort_view( HWND page )
+{
+    if( WinSendDlgItemMsg( page, ID_SORT_VIEW_ICON, BM_QUERYCHECK, 0, 0 ) ) return( OPEN_CONTENTS );
+    if( WinSendDlgItemMsg( page, ID_SORT_VIEW_DETAILS, BM_QUERYCHECK, 0, 0 ) ) return( OPEN_DETAILS );
+    return( 0 );
+}
+
+/* The Sort page being filled: its lists' LN_SELECT then is its own
+ * choice, not the user's (the page's thread only). */
+static int filling_sort;
+
+/* The Sort page from the folder: its classes (the sort class chosen), the
+ * sort class's fields (the chosen view's field chosen), "always". */
 static void fill_sort( HWND page, WPFolder *folder )
 {
-    ULONG index;
-    BOOL  always;
-    wrp_wps_folder_sort( folder, &index, &always );
+    SOMClass *classes[WRP_WPS_SORT_CLASSES_MAX];
+    PSZ       titles[WRP_WPS_SORT_FIELDS_MAX];
+    SOMClass *now = (SOMClass *)_wpQueryFldrSortClass( folder );
+    ULONG     n = wrp_wps_sort_classes( folder, classes, WRP_WPS_SORT_CLASSES_MAX ), i, index;
+    BOOL      always;
+    filling_sort++;
+    WinSendDlgItemMsg( page, ID_SORT_CLASS, LM_DELETEALL, 0, 0 );
+    for( i = 0; i < n; i++ )
+        WinSendDlgItemMsg( page, ID_SORT_CLASS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( _somGetName( classes[i] ) ) );
+    for( i = 0; i < n; i++ )
+        if( classes[i] == now ) WinSendDlgItemMsg( page, ID_SORT_CLASS, LM_SELECTITEM, MPFROMSHORT( i ), MPFROMSHORT( TRUE ) );
+    n = wrp_wps_sort_fields( folder, titles, NULL, WRP_WPS_SORT_FIELDS_MAX );
+    WinSendDlgItemMsg( page, ID_SORT_LIST, LM_DELETEALL, 0, 0 );
+    for( i = 0; i < n; i++ )
+        WinSendDlgItemMsg( page, ID_SORT_LIST, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( titles[i] ) );
+    wrp_wps_folder_view_sort( folder, sort_view( page ), &index, &always );
     WinSendDlgItemMsg( page, ID_SORT_LIST, LM_SELECTITEM, MPFROMSHORT( index ), MPFROMSHORT( TRUE ) );
     check( page, ID_SORT_ALWAYS, always );
+    filling_sort--;
+}
+
+/* The sort class named `name` among the page's classes; WPFileSystem
+ * without it. */
+static SOMClass *sort_class_named( WPFolder *folder, const char *name )
+{
+    SOMClass *classes[WRP_WPS_SORT_CLASSES_MAX];
+    ULONG     n = wrp_wps_sort_classes( folder, classes, WRP_WPS_SORT_CLASSES_MAX ), i;
+    for( i = 0; i < n; i++ )
+        if( strcmp( _somGetName( classes[i] ), name ) == 0 ) return( classes[i] );
+    return( _WPFileSystem );
 }
 
 /* ---- File pages: the .SUBJECT and .COMMENTS EAs ---- */
@@ -1047,6 +1099,66 @@ static BOOL set_key_phrases( WPObject *obj, const char *text )
     memcpy( v + 4, &count, 2 );
     w = EAT_ASCII; memcpy( v + 6, &w, 2 );
     return( wrp_wps_write_ea( path, ".KEYPHRASES", v, at ) );
+}
+
+/* The largest .HISTORY value written (an EA value holds at most 64 KB). */
+#define HISTORY_EA_MAX 65000
+
+/* `text` and today's date ("YYYY-MM-DD") added as the last entry of the
+ * file's .HISTORY (the Control Program Guide's "PERSON ACTION DATE"
+ * entries, the person and the action as typed): an EAT_MVMT of EAT_ASCII
+ * entries, one already there kept as it is (a single EAT_ASCII value
+ * becomes the first of the list). FALSE without text, or past
+ * HISTORY_EA_MAX or EA_ENTRIES_MAX entries. */
+static BOOL add_history( WPObject *obj, const char *text )
+{
+    char           path[CCHMAXPATH], entry_text[PAGE_TEXT_MAX + 16];
+    DATETIME       now;
+    ULONG          len = 0, at;
+    USHORT         type = 0, count = 0, w, l;
+    unsigned char *old, *v;
+    BOOL           ok;
+    while( *text == ' ' ) text++;
+    if( !*text || strlen( text ) >= PAGE_TEXT_MAX || !file_path( obj, path ) ) return( FALSE );
+    DosGetDateTime( &now );
+    snprintf( entry_text, sizeof( entry_text ), "%s %04u-%02u-%02u", text, (unsigned)now.year, (unsigned)now.month,
+              (unsigned)now.day );
+    l = (USHORT)strlen( entry_text );
+    old = wrp_wps_read_ea( path, ".HISTORY", &len );
+    if( old && len >= 2 ) memcpy( &type, old, 2 );
+    if( !old || len < 2 ) len = 0;
+    if( len && type != EAT_MVMT && type != EAT_MVST && type != EAT_ASCII ) { SOMFree( old ); return( FALSE ); }
+    if( len && type != EAT_ASCII ) {
+        if( len < 6 ) { SOMFree( old ); return( FALSE ); }
+        memcpy( &count, old + 4, 2 );
+    }
+    if( count >= EA_ENTRIES_MAX || len + 10u + l > HISTORY_EA_MAX || !( v = (unsigned char *)SOMMalloc( len + 16u + l ) ) ) {
+        if( old ) SOMFree( old );
+        return( FALSE );
+    }
+    if( !len || type == EAT_ASCII ) {
+        /* A list made: its header, then the old single value whole. */
+        w = EAT_MVMT; memcpy( v, &w, 2 );
+        w = 0;        memcpy( v + 2, &w, 2 );
+        count = len ? 1 : 0;
+        at = 6;
+        if( len ) { memcpy( v + at, old, len ); at += len; }
+    } else {
+        memcpy( v, old, len );
+        at = len;
+    }
+    /* An entry of a multi-typed list names its type; a single-typed one's
+     * does not. */
+    if( !len || type != EAT_MVST ) { w = EAT_ASCII; memcpy( v + at, &w, 2 ); at += 2; }
+    memcpy( v + at, &l, 2 );
+    memcpy( v + at + 2, entry_text, l );
+    at += 2u + l;
+    count++;
+    memcpy( v + 4, &count, 2 );
+    ok = wrp_wps_write_ea( path, ".HISTORY", v, at );
+    SOMFree( v );
+    if( old ) SOMFree( old );
+    return( ok );
 }
 
 /* One .HISTORY entry into the list box. */
@@ -1262,13 +1374,22 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         WinSetDlgItemText( page, ID_FILE_KEYS, p->text[1] );
         WinSendDlgItemMsg( page, ID_FILE_KEYS, EM_SETREADONLY, MPFROMSHORT( (SHORT)p->value[KEYS_KEPT] ), 0 );
         /* The history, as the file's programs wrote it (.HISTORY: "PERSON
-         * ACTION DATE" entries); libwps adds none. */
+         * ACTION DATE" entries), and a new entry's person and action with
+         * Add, which dates it (round nine S5). */
         y -= LABEL_CY;
         control( page, WC_STATIC, "History:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         y -= HISTORY_ROWS * LABEL_CY + 4;
         {
             HWND list = control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, HISTORY_ROWS * LABEL_CY + 4, ID_FILE_HISTORY );
             if( list ) ea_entries( obj, ".HISTORY", history_item, &list, NULL );
+        }
+        y -= ROW_CY + 2;
+        {
+            HWND e = control( page, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL, MARGIN, y,
+                              cx - 3 * MARGIN - HISTORY_ADD_CX, ROW_CY, ID_FILE_HISTORY_NEW );
+            WinSendMsg( e, EM_SETTEXTLIMIT, MPFROMSHORT( PAGE_TEXT_MAX - 1 ), 0 );
+            control( page, WC_BUTTON, "~Add", BS_PUSHBUTTON, cx - MARGIN - HISTORY_ADD_CX, y, HISTORY_ADD_CX, ROW_CY,
+                     ID_FILE_HISTORY_ADD );
         }
         y -= GROUP_GAP;
         top = group_start( &y );
@@ -1501,22 +1622,32 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         break;
     }
     case WRP_PAGE_SORT: {
-        PSZ   titles[WRP_WPS_SORT_FIELDS_MAX];
-        ULONG n = wrp_wps_sort_fields( obj, titles, NULL, WRP_WPS_SORT_FIELDS_MAX ), i;
         BOOL  always;
+        LONG  third = ( cx - 2 * MARGIN ) / 3;
+        /* The class whose fields it sorts by, the field, and the views
+         * (round nine S5: the icon and tree views, the details view, or
+         * both, as wpSetFldrSort's ulView). */
+        y -= LABEL_CY;
+        control( page, WC_STATIC, "Sort class:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        y -= ROW_CY * 3;
+        control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, ROW_CY * 3, ID_SORT_CLASS );
         y -= LABEL_CY;
         control( page, WC_STATIC, "Sort by:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         top = group_start( &y );
-        y -= ROW_CY * 5;
+        y -= ROW_CY * 4;
         control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, top - y, ID_SORT_LIST );
-        for( i = 0; i < n; i++ ) {
-            WinSendDlgItemMsg( page, ID_SORT_LIST, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( titles[i] ) );
-        }
+        y -= GROUP_GAP + ROW_CY;
+        control( page, WC_BUTTON, "Icon view", BS_RADIOBUTTON, MARGIN, y, third, ROW_CY, ID_SORT_VIEW_ICON );
+        control( page, WC_BUTTON, "Details view", BS_RADIOBUTTON, MARGIN + third, y, third, ROW_CY, ID_SORT_VIEW_DETAILS );
+        control( page, WC_BUTTON, "Both views", BS_RADIOBUTTON, MARGIN + 2 * third, y, third, ROW_CY, ID_SORT_VIEW_BOTH );
+        check( page, ID_SORT_VIEW_BOTH, TRUE );
         y -= GROUP_GAP + ROW_CY;
         control( page, WC_BUTTON, "Always maintain sort order", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY,
                  ID_SORT_ALWAYS );
-        wrp_wps_folder_sort( (WPFolder *)obj, &p->value[0], &always );
+        wrp_wps_folder_view_sort( (WPFolder *)obj, OPEN_CONTENTS, &p->value[0], &always );
+        wrp_wps_folder_view_sort( (WPFolder *)obj, OPEN_DETAILS, &p->value[SORT_DETAILS], NULL );
         p->value[1] = always;
+        snprintf( p->text[0], PAGE_TEXT_MAX, "%s", _somGetName( (SOMClass *)_wpQueryFldrSortClass( (WPFolder *)obj ) ) );
         fill_sort( page, (WPFolder *)obj );
         break;
     }
@@ -1595,7 +1726,11 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         WinSetDlgItemText( page, ID_PGM_DIR, undo ? p->text[2] : "" );
         break;
     case WRP_PAGE_SORT:
-        wrp_wps_set_folder_sort( (WPFolder *)obj, undo ? p->value[0] : 0, undo ? (BOOL)p->value[1] : FALSE );
+        /* The class first: the fields are its. */
+        _wpSetFldrSortClass( (WPFolder *)obj, (M_WPObject *)( undo ? sort_class_named( (WPFolder *)obj, p->text[0] ) : _WPFileSystem ) );
+        wrp_wps_set_folder_view_sort( (WPFolder *)obj, OPEN_CONTENTS, undo ? p->value[0] : 0, undo ? (BOOL)p->value[1] : FALSE );
+        wrp_wps_set_folder_view_sort( (WPFolder *)obj, OPEN_DETAILS, undo ? p->value[SORT_DETAILS] : 0,
+                                      undo ? (BOOL)p->value[1] : FALSE );
         fill_sort( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_SESSION:
@@ -1721,6 +1856,18 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         } else if( id == ID_FILE_KEYS && code == EN_CHANGE && !p->value[KEYS_KEPT] ) {
             WinQueryDlgItemText( page, id, sizeof( text ), text );
             set_key_phrases( obj, text );
+        } else if( id == ID_FILE_HISTORY_ADD && code == BN_CLICKED ) {
+            /* The entry added and listed, the field emptied; a failure
+             * sounds and keeps the text. */
+            WinQueryDlgItemText( page, ID_FILE_HISTORY_NEW, sizeof( text ), text );
+            if( add_history( obj, text ) ) {
+                HWND list = WinWindowFromID( page, ID_FILE_HISTORY );
+                WinSendMsg( list, LM_DELETEALL, 0, 0 );
+                ea_entries( obj, ".HISTORY", history_item, &list, NULL );
+                WinSetDlgItemText( page, ID_FILE_HISTORY_NEW, "" );
+            } else {
+                WinAlarm( HWND_DESKTOP, WA_ERROR );
+            }
         } else if( id >= ID_FILE_ARCHIVED && id <= ID_FILE_SYSTEM && code == BN_CLICKED ) {
             static const ULONG bits[] = { FILE_ARCHIVED, FILE_READONLY, FILE_HIDDEN, FILE_SYSTEM };
             _wpSetAttr( (WPFileSystem *)obj, _wpQueryAttr( (WPFileSystem *)obj ) ^ bits[id - ID_FILE_ARCHIVED] );
@@ -1903,15 +2050,31 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         break;
     }
     case WRP_PAGE_SORT: {
-        ULONG index;
+        ULONG index, view = sort_view( page );
         BOOL  always;
-        wrp_wps_folder_sort( (WPFolder *)obj, &index, &always );
-        if( id == ID_SORT_LIST && code == LN_SELECT ) {
+        wrp_wps_folder_view_sort( (WPFolder *)obj, view, &index, &always );
+        if( filling_sort && code == LN_SELECT ) return;
+        if( id == ID_SORT_CLASS && code == LN_SELECT ) {
+            SOMClass *classes[WRP_WPS_SORT_CLASSES_MAX];
+            ULONG     n = wrp_wps_sort_classes( (WPFolder *)obj, classes, WRP_WPS_SORT_CLASSES_MAX );
+            LONG sel = LONGFROMMR( WinSendDlgItemMsg( page, ID_SORT_CLASS, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+            if( sel < 0 || (ULONG)sel >= n || classes[sel] == (SOMClass *)_wpQueryFldrSortClass( (WPFolder *)obj ) ) return;
+            _wpSetFldrSortClass( (WPFolder *)obj, (M_WPObject *)classes[sel] );
+            fill_sort( page, (WPFolder *)obj );
+        } else if( id == ID_SORT_LIST && code == LN_SELECT ) {
             LONG sel = LONGFROMMR( WinSendDlgItemMsg( page, ID_SORT_LIST, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
-            if( sel < 0 || (ULONG)sel == index ) return;
-            wrp_wps_set_folder_sort( (WPFolder *)obj, (ULONG)sel, always );
+            ULONG details;
+            wrp_wps_folder_view_sort( (WPFolder *)obj, OPEN_DETAILS, &details, NULL );
+            /* Both views: a field the details view lacks is set on both. */
+            if( sel < 0 || ( (ULONG)sel == index && ( view != 0 || (ULONG)sel == details ) ) ) return;
+            wrp_wps_set_folder_view_sort( (WPFolder *)obj, view, (ULONG)sel, always );
+        } else if( id >= ID_SORT_VIEW_ICON && id <= ID_SORT_VIEW_BOTH && code == BN_CLICKED ) {
+            check( page, ID_SORT_VIEW_ICON, id == ID_SORT_VIEW_ICON );
+            check( page, ID_SORT_VIEW_DETAILS, id == ID_SORT_VIEW_DETAILS );
+            check( page, ID_SORT_VIEW_BOTH, id == ID_SORT_VIEW_BOTH );
+            fill_sort( page, (WPFolder *)obj );
         } else if( id == ID_SORT_ALWAYS && code == BN_CLICKED ) {
-            wrp_wps_set_folder_sort( (WPFolder *)obj, index, !always );
+            wrp_wps_set_folder_view_sort( (WPFolder *)obj, view, index, !always );
             check( page, ID_SORT_ALWAYS, !always );
         }
         break;
@@ -1932,9 +2095,10 @@ static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_COMMAND:
         if( p && ( SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO || SHORT1FROMMP( mp1 ) == WPSETTINGS_DEFAULT ) ) {
             reset_page( hwnd, p, SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO );
-        } else if( p && ( p->kind == WRP_PAGE_ASSOC || p->kind == WRP_PAGE_MENU || p->kind == WRP_PAGE_GENERAL ) ) {
+        } else if( p && ( p->kind == WRP_PAGE_ASSOC || p->kind == WRP_PAGE_MENU || p->kind == WRP_PAGE_GENERAL
+                          || p->kind == WRP_PAGE_FILE3 ) ) {
             /* The Association and Menu pages' push buttons (Add, Remove),
-             * the General page's Find... */
+             * the General page's Find..., File 3's history Add. */
             page_control( hwnd, p, SHORT1FROMMP( mp1 ), BN_CLICKED );
         }
         return( 0 );

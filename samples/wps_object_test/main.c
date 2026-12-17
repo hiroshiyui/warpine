@@ -1207,7 +1207,7 @@ static void APIENTRY details_opener( ULONG which )
         }
         DosEnterCritSec();
         if( view ) details_opened++;
-        if( view && ci.cFields != 7 ) details_bad++;
+        if( view && ci.cFields != 9 ) details_bad++;
         DosExitCritSec();
         _wpClose( details_folder[which] );
     }
@@ -1239,7 +1239,7 @@ static void details_thread_checks( void )
     if( !details_folder[0] || !details_folder[1] ) { check( "details thread: two folders", FALSE ); return; }
     for( k = 0; k < 2; k++ ) started += ( ok[k] = DosCreateThread( &t[k], details_on_a_thread, k, 0, 65536 ) == NO_ERROR );
     for( k = 0; k < 2; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
-    check( "details thread: WPFileSystem's 7 columns in every view, two threads opening them at once",
+    check( "details thread: WPFileSystem's 9 columns in every view, two threads opening them at once",
            started == 2 && details_opened == 20 && details_bad == 0 );
 }
 
@@ -2413,7 +2413,7 @@ static void view_checks( void )
         WinSendMsg( WinQueryWindow( WinWindowFromID( details, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
                     MPFROMSHORT( sizeof( ci ) ) );
         check( "OPEN_DETAILS: the class's details columns (WPObject's and WPFileSystem's)",
-               details && ( ci.flWindowAttr & CV_DETAIL ) && ci.cFields == 7 );
+               details && ( ci.flWindowAttr & CV_DETAIL ) && ci.cFields == 9 );
         /* A file's record carries its details: its size where the Size
          * column reads it. */
         {
@@ -3326,6 +3326,44 @@ static void sort_page_checks( HAB hab )
     info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
     check( "Sort page: Default, by title again", info && info->FieldOffset == by_title && !checked( page, 401 )
            && strcmp( first_record( view ), "a.txt" ) == 0 );
+    /* Round nine S5: the class it sorts by, and the view a choice sorts. */
+    {
+        char cls[40] = "";
+        LONG classes = page ? (LONG)WinSendDlgItemMsg( page, 402, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
+        LONG sel = page ? (LONG)WinSendDlgItemMsg( page, 402, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) : -1;
+        if( page && sel >= 0 ) WinSendDlgItemMsg( page, 402, LM_QUERYITEMTEXT, MPFROM2SHORT( sel, sizeof( cls ) ), MPFROMP( cls ) );
+        check( "Sort page: the sort classes, WPFileSystem chosen, both views chosen",
+               classes >= 3 && strcmp( cls, "WPFileSystem" ) == 0 && checked( page, 405 ) && !checked( page, 403 ) );
+        for( i = 0; page && i < classes; i++ ) {
+            WinSendDlgItemMsg( page, 402, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( cls ) ), MPFROMP( cls ) );
+            if( strcmp( cls, "WPDataFile" ) == 0 ) break;
+        }
+        if( page && i < classes ) WinSendDlgItemMsg( page, 402, LM_SELECTITEM, MPFROMSHORT( i ), MPFROMSHORT( TRUE ) );
+        pump( hab );
+        check( "Sort page: WPDataFile chosen, the folder's sort class",
+               i < classes && _wpQueryFldrSortClass( dir ) == (M_WPObject *)_WPDataFile );
+        /* The details view alone by size: the icon view keeps its title. */
+        if( page ) { WinSendDlgItemMsg( page, 404, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+        n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
+        for( i = 0; i < n; i++ ) {
+            WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( item ) ), MPFROMP( item ) );
+            if( strcmp( item, "Size" ) == 0 ) break;
+        }
+        if( page && i < n ) WinSendDlgItemMsg( page, 400, LM_SELECTITEM, MPFROMSHORT( i ), MPFROMSHORT( TRUE ) );
+        pump( hab );
+        {
+            PSORTFASTINFO icon = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_CONTENTS, 0 );
+            ULONG         icon_at = icon ? icon->FieldOffset : 0;
+            PSORTFASTINFO det = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_DETAILS, 0 );
+            check( "Sort page: the details view alone sorted by size, the icon view still by title",
+                   checked( page, 404 ) && i < n && det && det->FieldOffset == by_size && icon_at == by_title
+                   && strcmp( first_record( view ), "a.txt" ) == 0 );
+        }
+        if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 4 ) ), 0 ); press( hab, nb, WPSETTINGS_UNDO ); }
+        info = (PSORTFASTINFO)_wpQueryFldrSort( dir, OPEN_DETAILS, 0 );
+        check( "Sort page: Undo, the class and both views as the page found them",
+               _wpQueryFldrSortClass( dir ) == (M_WPObject *)_WPFileSystem && info && info->FieldOffset == by_title );
+    }
     copy.pfnCompare = NULL;
     copy.FieldOffset = by_size;
     copy.Class = _WPFileSystem;
@@ -3426,7 +3464,7 @@ extern int note_draws, note_compares;
 extern void ( *note_query_hook )( void );
 
 /* Round nine S2: another thread asking for WPFileSystem's columns while
- * Note's query, on this thread, waits for it (1: its seven columns came
+ * Note's query, on this thread, waits for it (1: its nine columns came
  * whole; 2: they did not; 0: it never answered). */
 static HEV          columns_done;
 static volatile int columns_ok, columns_in_time;
@@ -3438,7 +3476,7 @@ static void APIENTRY columns_query( ULONG unused )
     (void)unused;
     n = _wpclsQueryDetailsInfo( (M_WPObject *)_WPFileSystem, &head, &size );
     for( f = head; f && k < 16; f = f->pNextFieldInfo ) k++;
-    columns_ok = n == 7 && k == 7 && head && strcmp( (const char *)head->pTitleData, "Icon" ) == 0 ? 1 : 2;
+    columns_ok = n == 9 && k == 9 && head && strcmp( (const char *)head->pTitleData, "Icon" ) == 0 ? 1 : 2;
     DosPostEventSem( columns_done );
 }
 
@@ -3574,6 +3612,27 @@ static void details_class_checks( HAB hab )
     check( "Include criteria: a bad date or number refused",
            !wrp_wps_set_folder_criteria( dir, "Last write date < 1999-13-01" ) && !wrp_wps_set_folder_criteria( dir, "Size > -1" )
            && !wrp_wps_set_folder_criteria( dir, "Last write time = 25:00:00" ) );
+    /* Round nine S5: a file's types and attributes are details fields. */
+    {
+        WPObject *a = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSDCLS\\a.txt" );
+        WPObject *b = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSDCLS\\b.txt" );
+        if( a ) _wpSetType( (WPFileSystem *)a, "Plain Text\nC Code", NULL );
+        check( "details: WPFileSystem's Type and Attributes columns",
+               has_column( details, "Type", NULL ) && has_column( details, "Attributes", NULL ) );
+        check( "Include criteria: Type = C Code, one of a file's types",
+               a && b && wrp_wps_set_folder_criteria( dir, "Type = C Code" )
+               && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "a.txt" ) == 0 ) );
+        check( "Include criteria: Type <> C*, the file none of whose types matches",
+               wrp_wps_set_folder_criteria( dir, "Type <> C*" )
+               && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "b.txt" ) == 0 ) );
+        check( "Include criteria: Attributes = *R*, a read-only file; its attribute cleared, it leaves the view",
+               b && _wpSetAttr( (WPFileSystem *)b, FILE_READONLY ) && wrp_wps_set_folder_criteria( dir, "Attributes = *R*" )
+               && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "b.txt" ) == 0 )
+               && _wpSetAttr( (WPFileSystem *)b, FILE_NORMAL )
+               && ( record_order( icons, order, sizeof( order ) ), order[0] == '\0' ) );
+        if( a ) { _wpSetType( (WPFileSystem *)a, "", NULL ); _wpUnlockObject( a ); }
+        if( b ) _wpUnlockObject( b );
+    }
     check( "Include criteria: none again, every object",
            wrp_wps_set_folder_criteria( dir, "" )
            && ( record_order( icons, order, sizeof( order ) ), strcmp( order, "a.txt,Alpha,b.txt,Beta,Gamma" ) == 0 ) );
@@ -4665,6 +4724,25 @@ static void file_page_checks( HAB hab )
         if( list ) WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 1, sizeof( item ) ), MPFROMP( item ) );
         check( "File page 3: the history's entries, read only",
                list && (LONG)WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) == 2 && !strcmp( item, "Harry  Changed  2/11/88" ) );
+        /* Round nine S5: Add dates a new entry and appends it to the
+         * .HISTORY list, the Guide's two entries kept. */
+        if( page ) { WinSetDlgItemText( page, 527, "Sally Printed" ); command( hab, page, 528 ); }
+        {
+            DATETIME       now;
+            char           want[40];
+            ULONG          cb = 0;
+            unsigned char *v = wrp_wps_read_ea( full, ".HISTORY", &cb );
+            USHORT         count = 0;
+            DosGetDateTime( &now );
+            sprintf( want, "Sally Printed %04u-%02u-%02u", (unsigned)now.year, (unsigned)now.month, (unsigned)now.day );
+            item[0] = '\0';
+            if( list ) WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 2, sizeof( item ) ), MPFROMP( item ) );
+            if( v && cb >= 6 ) memcpy( &count, v + 4, 2 );
+            check( "File page 3: Add appends a dated .HISTORY entry, the others kept",
+                   v && count == 3 && cb > sizeof( file_history ) && !memcmp( v + 6, file_history + 6, sizeof( file_history ) - 6 )
+                   && (LONG)WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) == 3 && !strcmp( item, want ) );
+            if( v ) SOMFree( v );
+        }
     }
     if( page ) type_text( hab, page, 525, " ABC Inc.;Salesman A ; " );
     {

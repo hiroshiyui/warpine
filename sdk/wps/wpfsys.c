@@ -157,22 +157,26 @@ static void forget( WPFileSystem *obj )
     while( gone ) { WrpFsAwake *next = gone->next; SOMFree( gone ); gone = next; }
 }
 
-/* The object's name a rename replaces, kept on its list of retired names
- * rather than freed: a thread that read _realName without the critical
- * section may still be using it (ADR-0191 rule 8). Freed with the
- * object. In the critical section. */
+/* The object's name a rename replaces, and its types a change replaces,
+ * kept on its list of retired strings rather than freed: a thread that
+ * read _realName without the critical section may still be using it
+ * (ADR-0191 rule 8), and a details record points at the types (its Type
+ * column, round nine S5) until it is refreshed. Freed with the object.
+ * In the critical section. */
 typedef struct WrpRetired { struct WrpRetired *next; PSZ name; } WrpRetired;
 
-static void retire_name( WPFileSystemData *d )
+static void retire_string( WPFileSystemData *d, PSZ s )
 {
-    /* Its own list node, so the name's bytes stay as they were; without
-     * memory for one the name is freed, as before. */
-    WrpRetired *r = d->realName ? (WrpRetired *)SOMMalloc( sizeof( *r ) ) : 0;
-    if( !r ) { if( d->realName ) SOMFree( d->realName ); return; }
-    r->name = d->realName;
+    /* Its own list node, so the string's bytes stay as they were; without
+     * memory for one it is freed, as before. */
+    WrpRetired *r = s ? (WrpRetired *)SOMMalloc( sizeof( *r ) ) : 0;
+    if( !r ) { if( s ) SOMFree( s ); return; }
+    r->name = s;
     r->next = (WrpRetired *)d->retiredNames;
     d->retiredNames = r;
 }
+
+static void retire_name( WPFileSystemData *d ) { retire_string( d, d->realName ); }
 
 static void free_retired( WPFileSystemData *d )
 {
@@ -359,7 +363,11 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetAttr( WPFileSystem *somSelf, ULONG attrFile )
     FILESTATUS3 st;
     memset( &st, 0, sizeof( st ) );
     st.attrFile = attrFile;
-    return( DosSetPathInfo( WPFileSystemGetData( somSelf )->realName, FIL_STANDARD, &st, sizeof( st ), 0 ) == NO_ERROR );
+    if( DosSetPathInfo( WPFileSystemGetData( somSelf )->realName, FIL_STANDARD, &st, sizeof( st ), 0 ) != NO_ERROR )
+        return( FALSE );
+    /* Its Attributes column, and the views' Include criteria over it. */
+    _wpCnrRefreshDetails( somSelf );
+    return( TRUE );
 }
 
 SOM_Scope ULONG SOMLINK wpfs_wpQueryFileSize( WPFileSystem *somSelf )
@@ -406,16 +414,16 @@ SOM_Scope ULONG SOMLINK wpfs_wpQueryLastWrite( WPFileSystem *somSelf, PFDATE fda
 }
 
 /* .TYPE's types, joined by '\n' (read once, kept until wpSetType). */
-SOM_Scope PSZ SOMLINK wpfs_wpQueryType( WPFileSystem *somSelf )
+/* The file's types from its .TYPE (separated by "\n"), in memory the
+ * caller owns; NULL without them. */
+static char *read_types( const char *realName )
 {
-    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
     ULONG             len = 0, at, i;
     USHORT            type, count;
     unsigned char    *v;
     char             *out;
-    if( _types ) return( _types );
-    if( !( v = wrp_wps_read_ea( _realName, TYPE_EA, &len ) ) ) return( "" );
-    if( !( out = (char *)SOMMalloc( len + 1 ) ) ) { SOMFree( v ); return( "" ); }
+    if( !realName || !( v = wrp_wps_read_ea( (PSZ)realName, TYPE_EA, &len ) ) ) return( NULL );
+    if( !( out = (char *)SOMMalloc( len + 1 ) ) ) { SOMFree( v ); return( NULL ); }
     out[0] = '\0';
     memcpy( &type, v, len >= 2 ? 2 : 0 );
     if( len >= 6 && type == EAT_MVMT ) {
@@ -433,6 +441,15 @@ SOM_Scope PSZ SOMLINK wpfs_wpQueryType( WPFileSystem *somSelf )
         ascii_value( v, len, out, len + 1 );
     }
     SOMFree( v );
+    return( out );
+}
+
+SOM_Scope PSZ SOMLINK wpfs_wpQueryType( WPFileSystem *somSelf )
+{
+    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
+    char             *out;
+    if( _types ) return( _types );
+    if( !( out = read_types( _realName ) ) ) return( "" );
     _types = out;
     return( _types );
 }
@@ -465,7 +482,10 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetType( WPFileSystem *somSelf, PSZ pszTypes, PFEA
     memcpy( v + 4, &count, 2 );
     ok = wrp_wps_write_ea( _realName, TYPE_EA, v, count ? at : 0 );
     SOMFree( v );
-    if( _types ) { SOMFree( _types ); _types = 0; }
+    DosEnterCritSec();
+    retire_string( somThis, _types );
+    _types = 0;
+    DosExitCritSec();
     if( ok && pfeal ) {
         EAOP2 op;
         op.fpGEA2List = 0;
@@ -473,6 +493,8 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetType( WPFileSystem *somSelf, PSZ pszTypes, PFEA
         op.oError = 0;
         ok = DosSetPathInfo( _realName, FIL_QUERYEASIZE, &op, sizeof( op ), 0 ) == NO_ERROR;
     }
+    /* Its Type column, and the views' Include criteria over it. */
+    if( ok ) _wpCnrRefreshDetails( somSelf );
     return( ok );
 }
 
@@ -577,7 +599,19 @@ SOM_Scope BOOL SOMLINK wpfs_wpRefresh( WPFileSystem *somSelf, ULONG ulView, PVOI
     (void)ulView;
     (void)pReserved;
     if( !query_status( _realName, &(FILESTATUS3){ 0 } ) ) return( FALSE );
-    if( _types ) { SOMFree( _types ); _types = 0; }
+    /* The types read again, the old ones retired only when they changed
+     * (a refresh comes often; records may point at them). */
+    if( _types ) {
+        char *now = read_types( _realName );
+        if( now && strcmp( now, _types ) == 0 ) SOMFree( now );
+        else {
+            DosEnterCritSec();
+            retire_string( somThis, _types );
+            _types = 0;
+            DosExitCritSec();
+            if( now ) SOMFree( now );
+        }
+    }
     file_title( somSelf, title );
     return( WPFileSystem_parent_WPObject_wpSetTitle( somSelf, title ) );
 }
@@ -1066,9 +1100,44 @@ SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
 
 /* ---- WPFileSystem: details ---- */
 
-/* WPFileSystem's details data, after WPObject's: the name, the size and
- * the time of the last write. */
-typedef struct { PSZ name; ULONG size; CDATE date; CTIME time; } WrpFileDetails;
+/* WPFileSystem's details data, after WPObject's: the name, the size, the
+ * time of the last write, its types (wpQueryType's) and its attributes as
+ * letters (R, H, S, A; Warpine's own, unverified), the text in the data
+ * itself (round nine S5). */
+#define ATTR_TEXT_MAX 8
+typedef struct {
+    PSZ   name;
+    ULONG size;
+    CDATE date;
+    CTIME time;
+    PSZ   type;
+    PSZ   attrs;
+    char  attr_text[ATTR_TEXT_MAX];
+} WrpFileDetails;
+#define FILE_FIELDS 6
+
+/* The Type column's comparison for the Include criteria: equal when one
+ * of the object's types matches the criterion (its "*" and "?" patterns,
+ * case ignored), so "Type = Plain Text" holds for a file of several
+ * types; else ordered as text. */
+static LONG EXPENTRY types_compare( PVOID types, PVOID wanted )
+{
+    const char *p = (const char *)types, *w = (const char *)wanted;
+    char        one[WP_MAX_TITLE];
+    if( !w ) w = "";
+    while( p && *p ) {
+        const char *end = strchr( p, '\n' );
+        size_t      n = end ? (size_t)( end - p ) : strlen( p );
+        if( n < sizeof( one ) ) {
+            memcpy( one, p, n );
+            one[n] = '\0';
+            if( wrp_wps_name_matches( w, one ) ) return( CMP_EQUAL );
+        }
+        p = end ? end + 1 : NULL;
+    }
+    if( !*w && !( types && *(const char *)types ) ) return( CMP_EQUAL );
+    return( stricmp( types ? (const char *)types : "", w ) < 0 ? CMP_LESS : CMP_GREATER );
+}
 
 /* The Reference's plain text printing; wpprint.c lays it out. */
 SOM_Scope BOOL SOMLINK wpfs_wpPrintPlainTextFile( WPFileSystem *somSelf, PPRINTDEST pPrintDest )
@@ -1082,11 +1151,13 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
                                                      PULONG pSize )
 {
     ULONG n;
-    static const struct { ULONG fl; PSZ title; ULONG off, len; } cols[4] = {
+    static const struct { ULONG fl; PSZ title; ULONG off, len; } cols[FILE_FIELDS] = {
         { CFA_STRING, "Name", offsetof( WrpFileDetails, name ), sizeof( PSZ ) },
         { CFA_ULONG | CFA_RIGHT, "Size", offsetof( WrpFileDetails, size ), sizeof( ULONG ) },
         { CFA_DATE, "Last write date", offsetof( WrpFileDetails, date ), sizeof( CDATE ) },
         { CFA_TIME, "Last write time", offsetof( WrpFileDetails, time ), sizeof( CTIME ) },
+        { CFA_STRING, "Type", offsetof( WrpFileDetails, type ), sizeof( PSZ ) },
+        { CFA_STRING, "Attributes", offsetof( WrpFileDetails, attrs ), sizeof( PSZ ) },
     };
     WrpThreadFields *t = wrp_wps_thread_fields();
     PCLASSFIELDINFO  file_fields = t ? t->file : NULL;
@@ -1095,7 +1166,7 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
      * S2), linked anew. */
     n = M_WPFileSystem_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
     if( !file_fields ) return( n );
-    for( i = 0; i < 4; i++ ) {
+    for( i = 0; i < FILE_FIELDS; i++ ) {
         memset( &file_fields[i], 0, sizeof( file_fields[i] ) );
         file_fields[i].cb = sizeof( CLASSFIELDINFO );
         file_fields[i].flData = cols[i].fl | CFA_HORZSEPARATOR | CFA_SEPARATOR;
@@ -1103,11 +1174,13 @@ SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PC
         file_fields[i].pTitleData = cols[i].title;
         file_fields[i].offFieldData = cols[i].off;
         file_fields[i].ulLenFieldData = cols[i].len;
-        file_fields[i].pNextFieldInfo = i < 3 ? &file_fields[i + 1] : NULL;
+        file_fields[i].pNextFieldInfo = i < FILE_FIELDS - 1 ? &file_fields[i + 1] : NULL;
+        if( cols[i].off == offsetof( WrpFileDetails, type ) )
+            file_fields[i].pfnCompare = (PFNCOMPARE)(void ( * )( void ))types_compare;
     }
-    wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[3] );
+    wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[FILE_FIELDS - 1] );
     if( pSize ) *pSize += sizeof( WrpFileDetails );
-    return( n + 4 );
+    return( n + FILE_FIELDS );
 }
 
 SOM_Scope BOOL SOMLINK wpfs_wpQueryDetailsData( WPFileSystem *somSelf, PVOID *ppDetailsData, PULONG pcp )
@@ -1127,8 +1200,18 @@ SOM_Scope BOOL SOMLINK wpfs_wpQueryDetailsData( WPFileSystem *somSelf, PVOID *pp
             d.time.hours = (UCHAR)st.ftimeLastWrite.hours;
             d.time.minutes = (UCHAR)st.ftimeLastWrite.minutes;
             d.time.seconds = (UCHAR)( st.ftimeLastWrite.twosecs * 2 );
+            {
+                static const struct { ULONG bit; char letter; } letters[] = {
+                    { FILE_READONLY, 'R' }, { FILE_HIDDEN, 'H' }, { FILE_SYSTEM, 'S' }, { FILE_ARCHIVED, 'A' },
+                };
+                int k, at = 0;
+                for( k = 0; k < 4; k++ ) if( st.attrFile & letters[k].bit ) d.attr_text[at++] = letters[k].letter;
+            }
         }
+        d.type = _wpQueryType( somSelf );
         memcpy( *ppDetailsData, &d, sizeof( d ) );
+        /* The attributes' text where the data is written. */
+        ( (WrpFileDetails *)*ppDetailsData )->attrs = ( (WrpFileDetails *)*ppDetailsData )->attr_text;
         *ppDetailsData = (PBYTE)*ppDetailsData + sizeof( d );
     }
     if( pcp ) *pcp += sizeof( WrpFileDetails );

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- Settings follow-ups (round nine S5): `WPFileSystem`'s details have Type and Attributes columns, so a folder's Include criteria can name a file's types ("Type = C Code") and attributes ("Attributes = *R*"); File page 3 adds a dated `.HISTORY` entry; the Sort page chooses the class it sorts by and the views it sorts (icon, details or both).
 - The Workplace Shell's pop-up menu prints a plain text file: Print (`wpPrintObject`, `wpPrintPlainTextFile`) lays its lines out on Warpine's PDF printer, a form feed starting a page, and the job becomes a PDF in `C:\SPOOL`; the SDK has `PRINTDEST` (round nine S4).
 - `WPDataFile`'s own methods (round nine S3, the Workplace Shell Programming Reference): `wpQueryAssociatedFileIcon` / `wpSetAssociatedFileIcon` (a file of no known type shows its associated program's icon), `wpQueryPointerFromContents` / `wpSetContentsFromPointer` (its contents through shared memory), `wpRenderFromClipboard` (the clipboard's text into the file), and the abstract `wpQueryHandleFromContents` / `wpSetContentsFromHandle`; `wps_object_test` checks them (634).
 - SOMClass's `somGetClassData` and `somSetClassData`: a class's pointer to its `<className>ClassData` structure, at both widths; `somtypes.idl` declares `somClassDataStructure` as IBM's OS/2 2.0 Toolkit does, and `somidl` takes SOM IDL's pointer types (`T *`) in operations (ADR-0122 addendum).

@@ -186,7 +186,7 @@ void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, 
  * no memory for them. */
 typedef struct {
     CLASSFIELDINFO object[3];   /* WPObject's: Icon, Title, Class */
-    CLASSFIELDINFO file[4];     /* WPFileSystem's: Name, Size, date, time */
+    CLASSFIELDINFO file[6];     /* WPFileSystem's: Name, Size, date, time, Type, Attributes */
 } WrpThreadFields;
 WrpThreadFields *wrp_wps_thread_fields( void );
 
@@ -343,6 +343,14 @@ BOOL  wrp_wps_is_session_desktop( WPObject *obj );
 ULONG wrp_wps_sort_fields( void *folder, PSZ *titles, PULONG offsets, ULONG max );
 void  wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always );
 BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
+/* One view's sort (OPEN_CONTENTS: the icon and tree views, OPEN_DETAILS;
+ * any other: both, the icon view's given), and the classes the Sort page
+ * offers to sort by: WPFileSystem, WPDataFile, WPFolder, the folder's
+ * details class and its sort class, each once (round nine S5). */
+void  wrp_wps_folder_view_sort( void *folder, ULONG view, PULONG index, PBOOL always );
+BOOL  wrp_wps_set_folder_view_sort( void *folder, ULONG view, ULONG index, BOOL always );
+#define WRP_WPS_SORT_CLASSES_MAX 5
+ULONG wrp_wps_sort_classes( void *folder, SOMClass **out, ULONG max );
 /* A folder's include filters (round seven S5): name patterns separated by
  * commas, "" for every object; set refreshes its views and saves them. */
 void  wrp_wps_folder_include( void *folder, char *out, ULONG cb );

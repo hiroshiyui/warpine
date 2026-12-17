@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wpfolder.ih"
+#include <wpdataf.h>
 #include "wpsint.h"
 
 /* The longest qualified name, its NUL included. */
@@ -1496,6 +1497,35 @@ static BOOL set_sort( WPFolder *somSelf, ULONG views, ULONG index, BOOL always )
 BOOL wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always )
 {
     return( set_sort( (WPFolder *)folder, 0, index, always ) );
+}
+
+void wrp_wps_folder_view_sort( void *folder, ULONG view, PULONG index, PBOOL always )
+{
+    WPFolderData *somThis = WPFolderGetData( (WPFolder *)folder );
+    if( index ) *index = view == OPEN_DETAILS ? _sortFieldDetails : _sortField;
+    if( always ) *always = _alwaysSort;
+}
+
+BOOL wrp_wps_set_folder_view_sort( void *folder, ULONG view, ULONG index, BOOL always )
+{
+    return( set_sort( (WPFolder *)folder, view == OPEN_CONTENTS || view == OPEN_DETAILS ? view : 0, index, always ) );
+}
+
+ULONG wrp_wps_sort_classes( void *folder, SOMClass **out, ULONG max )
+{
+    SOMClass *each[5];
+    ULONG     n = 0, i, k;
+    each[0] = _WPFileSystem;
+    each[1] = _WPDataFile;
+    each[2] = _WPFolder;
+    each[3] = (SOMClass *)_wpQueryFldrDetailsClass( (WPFolder *)folder );
+    each[4] = (SOMClass *)_wpQueryFldrSortClass( (WPFolder *)folder );
+    for( i = 0; i < 5 && n < max; i++ ) {
+        if( !each[i] || !sort_table_of( each[i] ) ) continue;
+        for( k = 0; k < n && out[k] != each[i]; k++ ) {}
+        if( k == n ) out[n++] = each[i];
+    }
+    return( n );
 }
 
 SOM_Scope PVOID SOMLINK wpfo_wpQueryFldrSort( WPFolder *somSelf, ULONG ulView, ULONG ulType )
