@@ -585,9 +585,12 @@ impl Loader {
     pub(super) fn run_sent(&self, tid: u32, s: SentMessage, after: AfterSent) -> ApiResult {
         let (steps, finish) = match s.kind {
             SentKind::Message { msg, mp1, mp2 } => {
-                let (proc_addr, hmq) = {
+                // A frame not subclassed: its frame control, or the
+                // client it passes the message to (round nine P2).
+                let (proc_addr, hmq, to) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
-                    wm.get_window(s.hwnd).map_or((0, 0), |w| (w.pfn_wp, w.hmq))
+                    let (proc_addr, to) = wm.message_route(s.hwnd, msg, mp1 as u32);
+                    (proc_addr, wm.get_window(s.hwnd).map_or(0, |w| w.hmq), to)
                 };
                 // Send hooks are a 32-bit program's only (a WE program's
                 // are refused, pm_hook.rs `we_hook_kind`): the low halves.
@@ -596,7 +599,7 @@ impl Loader {
                 } else {
                     Vec::new()
                 };
-                steps.push(CallStep::send_whole(proc_addr, s.hwnd, msg, mp1, mp2));
+                steps.push(CallStep::send_whole(proc_addr, to, msg, mp1, mp2));
                 (steps, SentFinish::Reply)
             }
             SentKind::MinMax { op, target } => {

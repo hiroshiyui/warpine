@@ -111,9 +111,12 @@ impl Loader {
         // check only: the send runs as a call chain or a cross-thread send,
         // neither under the lock; each looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let (pfn_wp, target, caller) = {
+        let (pfn_wp, target, caller, to) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            (wm.get_window(hwnd).map_or(0, |w| w.pfn_wp), wm.own_queue(hwnd), wm.thread_queue(tid).unwrap_or(0))
+            // A frame not subclassed: its frame control, or the client
+            // it passes the message to (round nine P2).
+            let (pfn_wp, to) = wm.message_route(hwnd, msg, mp1 as u32);
+            (pfn_wp, wm.own_queue(hwnd), wm.thread_queue(tid).unwrap_or(0), to)
         };
         let inter_thread = target != 0 && target != caller;
         if !hooks_done && target != 0 {
@@ -130,16 +133,16 @@ impl Loader {
                 tracing::warn!("WinSendMsg: message {msg:#x} to a built-in window with a parameter past 32 bits that is no pointer");
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             };
-            return self.dispatch_builtin_control(hwnd, msg, mp1, mp2);
+            return self.dispatch_builtin_control(to, msg, mp1, mp2);
         }
         if inter_thread {
             // The step carries the parameters whole.
-            let mut chain = CallChain::new(tid, vec![CallStep::send_whole(pfn_wp, hwnd, msg, mp1, mp2)],
+            let mut chain = CallChain::new(tid, vec![CallStep::send_whole(pfn_wp, to, msg, mp1, mp2)],
                                            false, ChainThen::ReturnLast);
             chain.inter_thread_send = true;
             return self.start_chain(chain);
         }
-        ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1, mp2 }
+        ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1, mp2 }
     }
 
     /// `WinPostQueueMsg(hmq, msg, mp1, mp2)` (902): post a message for no

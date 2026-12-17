@@ -575,10 +575,9 @@ impl super::Loader {
                     self.guest_read::<u32>(pqmsg_ptr.wrapping_add(12)).unwrap_or(0),
                 );
 
-                let pfn_wp = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    wm.get_window(hwnd).map(|w| w.pfn_wp).unwrap_or(0)
-                };
+                // A frame not subclassed: its frame control, or the
+                // client it passes the message to (round nine P2).
+                let (pfn_wp, to) = self.shared.window_mgr.lock_or_recover().message_route(hwnd, msg, mp1);
 
                 // A WE program's QMSG: its message parameters whole
                 // (ADR-0188 addendum 2).
@@ -594,7 +593,7 @@ impl super::Loader {
                 if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
                 if pfn_wp != 0 {
                     debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
-                    return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1: wide1, mp2: wide2 };
+                    return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1: wide1, mp2: wide2 };
                 }
                 let (Some(mp1), Some(mp2)) = (self.builtin_mparam(wide1), self.builtin_mparam(wide2)) else {
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -602,10 +601,10 @@ impl super::Loader {
                 // pfn_wp == 0: route to built-in control handler (WC_BUTTON, WC_STATIC, …)
                 // A queued WM_PAINT for a control (creation, focus change) is
                 // painted and presented; nothing else will present it.
-                if msg == WM_PAINT && self.repaint_control(hwnd) {
+                if msg == WM_PAINT && self.repaint_control(to) {
                     return ApiResult::Normal(0);
                 }
-                self.dispatch_builtin_control(hwnd, msg, mp1, mp2)
+                self.dispatch_builtin_control(to, msg, mp1, mp2)
             }
             919 => {
                 // WinPostMsg(hwnd, msg, mp1, mp2)

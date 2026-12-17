@@ -2627,8 +2627,11 @@ fn dispatch_dlg_message(
     saved_rsp: u64,
 ) -> bool {
     use super::mutex_ext::MutexExt;
-    let wnd_proc = loader.shared.window_mgr.lock_or_recover()
-        .get_window(msg.hwnd).map_or(0, |w| w.pfn_wp);
+    // A frame not subclassed: its frame control, or the client it passes
+    // the message to (round nine P2).
+    let (wnd_proc, to) = loader.shared.window_mgr.lock_or_recover().message_route(msg.hwnd, msg.msg, msg.mp1);
+    let routed = super::pm_types::OS2Message { hwnd: to, ..msg.clone() };
+    let msg = &routed;
     if wnd_proc == 0 {
         if !(msg.msg == WM_PAINT && loader.repaint_control(msg.hwnd)) {
             loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);

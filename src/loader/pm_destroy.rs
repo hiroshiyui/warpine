@@ -209,12 +209,35 @@ impl WindowManager {
     /// frame control, whose default is Warpine's.
     /// Also what a broadcast reaches a frame with (round eight P2).
     pub(crate) fn destroy_proc(&self, hwnd: u32) -> u32 {
+        self.own_proc(hwnd)
+    }
+
+    /// The procedure of window `hwnd` itself: its `pfn_wp`, but 0 (the
+    /// frame control, Warpine's) for a standard frame not subclassed.
+    pub(crate) fn own_proc(&self, hwnd: u32) -> u32 {
         let Some(w) = self.get_window(hwnd) else { return 0 };
         if self.frame_to_client.contains_key(&hwnd)
             && self.get_class(&w.class_name).is_some_and(|c| c.pfn_wp == w.pfn_wp) {
             return 0;
         }
         w.pfn_wp
+    }
+
+    /// Where message `msg` (`mp1` its first parameter) to window `hwnd`
+    /// goes, as `(procedure, window)`: a standard frame not subclassed
+    /// takes it in its frame control (procedure 0, Warpine's), which
+    /// passes the messages it hands on to its client there (round nine
+    /// P2: they went to the client's class procedure with the frame's
+    /// handle); any other window, its own procedure.
+    pub(crate) fn message_route(&self, hwnd: u32, msg: u32, mp1: u32) -> (u32, u32) {
+        let own = self.own_proc(hwnd);
+        if own != 0 || !self.frame_to_client.contains_key(&hwnd) || !frame_passes_on(msg, mp1) {
+            return (own, hwnd);
+        }
+        match self.frame_to_client.get(&hwnd).copied().filter(|&c| c != hwnd && self.is_window(c)) {
+            Some(client) => (self.get_window(client).map_or(0, |w| w.pfn_wp), client),
+            None => (0, hwnd),
+        }
     }
 
     /// The destroy-window hooks (`HK_DESTROYWINDOW`) for the windows
@@ -344,6 +367,31 @@ impl Loader {
     }
 }
 
+
+/// Whether the frame control passes message `msg` (`mp1` its first
+/// parameter) on to its client (PM Reference, "Frame Control Window
+/// Messages": `WM_COMMAND` and `WM_CLOSE` to the client, and
+/// `WM_INITMENU`, `WM_MENUSELECT`, `WM_DRAWITEM` and `WM_MEASUREITEM` of
+/// the action bar, `FID_MENU`). Warpine passes on too what its frame
+/// controls and the Shell send the frame for the program to answer
+/// (unverified): their notifications (`WM_CONTROL`, `WM_HELP`, the scroll
+/// bars', `WM_CONTROLPOINTER`, `WM_MENUEND`) and `WM_SAVEAPPLICATION`;
+/// `WM_MENUSELECT` whichever menu sent it, and DDE's messages.
+pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
+    use super::constants::{FID_SYSMENU, WM_CLOSE, WM_COMMAND, WM_CONTROL, WM_CONTROLPOINTER, WM_DRAWITEM, WM_HELP,
+                           WM_HSCROLL, WM_INITMENU, WM_MEASUREITEM, WM_MENUEND, WM_MENUSELECT, WM_SAVEAPPLICATION,
+                           WM_VSCROLL};
+    match msg {
+        WM_COMMAND | WM_CLOSE | WM_CONTROL | WM_HELP | WM_VSCROLL | WM_HSCROLL | WM_CONTROLPOINTER
+        | WM_SAVEAPPLICATION | WM_MENUSELECT | WM_MENUEND => true,
+        // Dynamic data exchange: the program's conversation.
+        m if (super::pm_dde::WM_DDE_FIRST..=super::pm_dde::WM_DDE_LAST).contains(&m) => true,
+        // The system menu's own are the frame's (mp1, the menu's ID).
+        WM_INITMENU | WM_DRAWITEM | WM_MEASUREITEM => mp1 & 0xFFFF != FID_SYSMENU,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +420,29 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+    }
+
+    /// Round nine P2: a frame not subclassed takes its messages in its
+    /// frame control, which passes the documented ones on to its client;
+    /// a subclassed frame takes them all in its subclass.
+    #[test]
+    fn a_frame_takes_its_messages_in_its_frame_control() {
+        let loader = Loader::new_mock();
+        let (frame, client, ..) = tree(&loader);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.message_route(frame, WM_USER, 0), (0, frame), "the frame control's");
+        assert_eq!(wm.message_route(frame, WM_SYSCOMMAND, 0), (0, frame));
+        assert_eq!(wm.message_route(frame, WM_COMMAND, 7), (PROC, client), "passed on to the client");
+        assert_eq!(wm.message_route(frame, WM_INITMENU, FID_MENU), (PROC, client), "the action bar's");
+        assert_eq!(wm.message_route(frame, WM_INITMENU, FID_SYSMENU), (0, frame), "the system menu's");
+        assert_eq!(wm.message_route(frame, super::super::pm_dde::WM_DDE_INITIATE, 0), (PROC, client));
+        assert_eq!(wm.message_route(client, WM_USER, 0), (PROC, client), "any other window: its own");
+        drop(wm);
+        const SUBCLASS: u32 = 0x5600;
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        wm.get_window_mut(frame).unwrap().pfn_wp = SUBCLASS;
+        assert_eq!(wm.message_route(frame, WM_USER, 0), (SUBCLASS, frame));
+        assert_eq!(wm.message_route(frame, WM_COMMAND, 7), (SUBCLASS, frame), "the subclass passes it on itself");
     }
 
     /// Frame + client (class "App" with a procedure) with two children of

@@ -113,7 +113,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Hooks**
   - [ ] 🚧 `HK_LOADER` (its `LHK_*` contexts have no public values: neither the PM Reference's page nor Open Watcom's headers give them) and `HK_REGISTERUSERMSG` (its page types `arRMP` "PULONG/PUSHORT" and leaves its entries unclear): stored, never called.
   - [ ] The other hook types (`HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process).
-  - [ ] A frame that is not subclassed still gets posted messages, `WinSendMsg` and `WinDispatchMsg` through its client's class procedure with the frame's handle (sent broadcasts go through the frame control since round eight P2).
 - [ ] **Windows and colours**
   - [ ] Direct messages to subclassed controls passing their subclass: repaints do since round eight P3; a dialog pressing a button (mnemonics, Enter, the default button) and the state changes Warpine makes on a control (`BM_SETCHECK` from a radio group, an entry field's text) still go to the built-in control directly.
 - [ ] **Presentation parameters**

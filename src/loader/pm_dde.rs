@@ -212,16 +212,18 @@ impl super::Loader {
 
     /// Steps that send `msg` to `hwnd` (after its queue's send hooks).
     pub(super) fn dde_send_steps(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Vec<CallStep> {
-        let (pfn, hmq, caller) = {
+        let (pfn, to, hmq, caller) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let w = wm.get_window(hwnd);
-            (w.map_or(0, |w| w.pfn_wp), w.map_or(0, |w| w.hmq), wm.thread_queue(tid).unwrap_or(0))
+            // A frame not subclassed passes DDE's messages to its client
+            // (round nine P2).
+            let (pfn, to) = wm.message_route(hwnd, msg, mp1);
+            (pfn, to, wm.get_window(hwnd).map_or(0, |w| w.hmq), wm.thread_queue(tid).unwrap_or(0))
         };
         let mut steps = Vec::new();
         if hmq != 0 {
             steps.extend(self.send_hook_steps(tid, hmq, [hwnd, msg, mp1, mp2], hmq != caller));
         }
-        steps.push(CallStep::send(pfn, hwnd, msg, mp1, mp2));
+        steps.push(CallStep::send(pfn, to, msg, mp1, mp2));
         steps
     }
 

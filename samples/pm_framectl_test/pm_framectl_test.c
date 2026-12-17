@@ -79,8 +79,28 @@ static void check( const char *what, LONG got, LONG want )
     write_stdout( line );
 }
 
+#define WM_PING     (WM_USER + 1)
+#define ID_PINGCMD  42
+
+/* What the client's procedure got: WM_PING and WM_COMMAND, with the
+ * window each was for. */
+static ULONG got_ping;
+static HWND  ping_hwnd;
+static ULONG got_command;
+static HWND  command_hwnd;
+
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_PING ) {
+        got_ping++;
+        ping_hwnd = hwnd;
+        return( (MRESULT)7 );
+    }
+    if( msg == WM_COMMAND && SHORT1FROMMP( mp1 ) == ID_PINGCMD ) {
+        got_command++;
+        command_hwnd = hwnd;
+        return( 0 );
+    }
     if( msg == WM_PAINT ) {
         RECTL r;
         HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
@@ -175,6 +195,24 @@ int main( void )
     WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_TITLEBAR ), 0 );
     check( "... FID_TITLEBAR again", WinWindowFromID( frame, FID_TITLEBAR ) != NULLHANDLE, TRUE );
     check( "... the client as tall as before", client_cy( client ), cy );
+
+    /* Round nine P2: the frame's messages are the frame control's; it
+     * passes WM_COMMAND on to the client, not an application message. */
+    check( "WinSendMsg(frame, WM_USER + 1) does not reach the client", (LONG)WinSendMsg( frame, WM_PING, 0, 0 ), 0 );
+    check( "... its procedure saw nothing", got_ping, 0 );
+    check( "WinSendMsg(client, WM_USER + 1) does", (LONG)WinSendMsg( client, WM_PING, 0, 0 ), 7 );
+    check( "... with the client's handle", ping_hwnd == client, TRUE );
+    WinSendMsg( frame, WM_COMMAND, MPFROMSHORT( ID_PINGCMD ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    check( "a WM_COMMAND sent to the frame reaches the client", got_command, 1 );
+    check( "... with the client's handle", command_hwnd == client, TRUE );
+    got_ping = 0;
+    WinPostMsg( frame, WM_PING, 0, 0 );
+    WinPostMsg( frame, WM_COMMAND, MPFROMSHORT( ID_PINGCMD ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    WinPostMsg( frame, WM_QUIT, 0, 0 );
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+        WinDispatchMsg( hab, &qmsg );
+    check( "a posted WM_USER + 1 to the frame does not reach the client", got_ping, 0 );
+    check( "a posted WM_COMMAND to the frame does", got_command, 2 );
 
     WinPostMsg( frame, WM_QUIT, 0, 0 );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
