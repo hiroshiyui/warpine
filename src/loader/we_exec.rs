@@ -282,6 +282,10 @@ pub(crate) struct WeKept {
     back: bool,
     /// A `QMSG`'s message parameters whole, as the handler wrote them.
     whole: Option<[u64; 2]>,
+    /// The message they were written with: a copy whose message changed
+    /// since (an accelerator's translation) keeps its own parameters
+    /// (round nine W3 review).
+    whole_msg: u32,
 }
 
 /// The whole message parameters of `kept`'s `QMSG` copy at `copy`, if
@@ -292,13 +296,15 @@ pub(crate) fn kept_qmsg_whole(kept: &[WeKept], copy: u32) -> Option<[u64; 2]> {
 
 /// A hook left `kept`'s `QMSG` copy at `copy` with these whole message
 /// parameters (their low halves written into it).
-pub(crate) fn set_kept_qmsg_whole(kept: &mut [WeKept], copy: u32, whole: [u64; 2]) {
-    if let Some(k) = kept.iter_mut().find(|k| k.copy == copy && std::ptr::eq(k.layout, &QMSG)) { k.whole = Some(whole); }
+pub(crate) fn set_kept_qmsg_whole(kept: &mut [WeKept], copy: u32, whole: [u64; 2], msg: u32) {
+    if let Some(k) = kept.iter_mut().find(|k| k.copy == copy && std::ptr::eq(k.layout, &QMSG)) {
+        (k.whole, k.whole_msg) = (Some(whole), msg);
+    }
 }
 
 impl PartialEq for WeKept {
     fn eq(&self, o: &Self) -> bool {
-        std::ptr::eq(self.layout, o.layout) && (self.at, self.copy, self.n, self.back, self.whole) == (o.at, o.copy, o.n, o.back, o.whole)
+        std::ptr::eq(self.layout, o.layout) && (self.at, self.copy, self.n, self.back, self.whole, self.whole_msg) == (o.at, o.copy, o.n, o.back, o.whole, o.whole_msg)
     }
 }
 
@@ -1627,7 +1633,7 @@ impl super::Loader {
                 free(&copies);
                 return Err(Refusal::NoMemory);
             };
-            copies.push(WeKept { layout: s.layout, at, copy, n, back: s.back, whole: None });
+            copies.push(WeKept { layout: s.layout, at, copy, n, back: s.back, whole: None, whole_msg: 0 });
             if self.guest_write_bytes(copy, &bytes).is_none() {
                 free(&copies);
                 return Err(Refusal::Arguments);
@@ -1639,6 +1645,7 @@ impl super::Loader {
         if let Some(whole) = WIDE_MPARAMS.with(|c| c.get()).qmsg
             && let Some(k) = copies.iter_mut().find(|k| std::ptr::eq(k.layout, &QMSG)) {
             k.whole = Some(whole);
+            k.whole_msg = self.guest_read::<u32>(k.copy.wrapping_add(super::pm_hook::QMSG_MSG)).unwrap_or(0);
         }
         // A handler that calls into the program first (WinGetMsg's input
         // hooks, WinCallMsgFilter's filters) reads its copies as those
@@ -1664,7 +1671,8 @@ impl super::Loader {
             self.write_out_bytes(k.at, &wide);
             if let Some([mp1, mp2]) = k.whole {
                 let low = |off: u32| self.guest_read::<u32>(k.copy + off).unwrap_or(0);
-                if [low(super::pm_hook::QMSG_MP1), low(super::pm_hook::QMSG_MP2)] == [mp1 as u32, mp2 as u32] {
+                if [low(super::pm_hook::QMSG_MSG), low(super::pm_hook::QMSG_MP1), low(super::pm_hook::QMSG_MP2)]
+                    == [k.whole_msg, mp1 as u32, mp2 as u32] {
                     self.write_out::<u64>(k.at + QMSG_MP1_64, mp1);
                     self.write_out::<u64>(k.at + QMSG_MP1_64 + 8, mp2);
                 }
@@ -1781,12 +1789,12 @@ mod tests {
             for (i, w) in [9u32, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0].into_iter().enumerate() {
                 l.guest_write::<u32>(copy + 4 * i as u32, w).unwrap();
             }
-            vec![super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole }]
+            vec![super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole, whole_msg: 0x1001 }]
         };
         let mut kept = copy_of(None);
         let copy = kept[0].copy;
         assert_eq!(super::kept_qmsg_whole(&kept, copy), None);
-        super::set_kept_qmsg_whole(&mut kept, copy, [0x1_2345_6789, 0x42]);
+        super::set_kept_qmsg_whole(&mut kept, copy, [0x1_2345_6789, 0x42], 0x1001);
         assert_eq!(super::kept_qmsg_whole(&kept, copy), Some([0x1_2345_6789, 0x42]));
         assert_eq!(super::kept_qmsg_whole(&kept, copy + 4), None, "only that copy");
         l.we_release_kept(&kept, true);
@@ -1798,11 +1806,43 @@ mod tests {
         l.guest_write::<u32>(kept[0].copy + super::super::pm_hook::QMSG_MP1, 0x77).unwrap();
         l.we_release_kept(&kept, true);
         assert_eq!(rd(super::QMSG_MP1_64), 0x77, "the changed value, not the stale whole one");
+        // A translation changed the message, its parameters' low halves
+        // the same by chance (round nine W3 review): not the stale ones.
+        let kept = copy_of(Some([0x1_2345_6789, 0x42]));
+        l.guest_write::<u32>(kept[0].copy + super::super::pm_hook::QMSG_MSG, 0x20).unwrap();
+        l.we_release_kept(&kept, true);
+        assert_eq!((rd(super::QMSG_MP1_64), l.guest_read::<u32>(prog + 4).unwrap()), (0x2345_6789, 0x20), "the translated message's");
         // Not widened (an exception left the chain): only freed.
         let kept = copy_of(None);
         l.guest_write::<u32>(prog + 4, 0xAAAA).unwrap();
         l.we_release_kept(&kept, false);
         assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0xAAAA, "left alone");
+    }
+
+    /// Round nine W3 review: a chain's kept copies go on with the chain
+    /// that follows it (`ChainEnd::Next`), and back to the program when
+    /// a chain ends otherwise.
+    #[test]
+    fn a_chains_kept_copies_follow_it_then_go_back() {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::pm_hook::{CallChain, ChainEnd, ChainThen};
+        let l = super::super::Loader::new_mock();
+        let prog = 0x5000u32;
+        let copy = l.shared.mem_mgr.lock_or_recover().alloc_kept(32).unwrap();
+        l.guest_write::<u32>(copy + 4, 0x1001).unwrap();
+        let kept = super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole: None, whole_msg: 0 };
+        // A class manager's lookup goes on with a second chain.
+        l.som_init();
+        let mgr = l.shared.som.lock_or_recover().mgr;
+        let mut first = CallChain::new(0, Vec::new(), false, ChainThen::SomFindInFile { mgr, id: 0, major: 0, minor: 0 });
+        first.we_kept.push(kept.clone());
+        let ChainEnd::Next(next) = l.finish_chain(&first) else { panic!("a next chain") };
+        assert_eq!(next.we_kept, vec![kept.clone()], "moved on");
+        assert_eq!(l.guest_read::<u32>(prog + 4), Some(0), "not back yet");
+        let mut last = CallChain::new(0, Vec::new(), false, ChainThen::Return(0));
+        last.we_kept = next.we_kept.clone();
+        assert_eq!(l.finish_chain(&last), ChainEnd::Return(0));
+        assert_eq!(l.guest_read::<u32>(prog + 4), Some(0x1001), "back at the end");
     }
 
     use super::*;

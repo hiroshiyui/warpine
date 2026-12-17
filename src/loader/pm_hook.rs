@@ -655,6 +655,10 @@ pub(crate) struct CallChain {
     /// The call being made got a 64-bit `QMSG` at `.0` for the 32-bit one
     /// at `.1`, narrowed back when it returns (a step's `qmsg`).
     pub qmsg_back: Option<(u32, u32)>,
+    /// The whole message parameters of a `QMSG` Warpine wrote at this
+    /// address for its calls (a WE dialog's modal loop; round nine W3
+    /// review), kept as the WE hooks change them.
+    pub qmsg_whole: Option<(u32, [u64; 2])>,
 }
 
 /// How a finished [`CallChain`] goes on.
@@ -682,7 +686,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -860,7 +864,14 @@ impl Loader {
                 ChainEnd::Return(ret)
             }
             ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, pqmsg } => {
-                let msg = (!chain.stopped).then(|| self.read_qmsg(pqmsg));
+                // A WE dialog's message keeps its whole parameters while
+                // their low halves are the hooks' (round nine W3 review).
+                let msg = (!chain.stopped).then(|| {
+                    let mut m = self.read_qmsg(pqmsg);
+                    m.wide = chain.qmsg_whole.filter(|&(at, w)| at == pqmsg && [w[0] as u32, w[1] as u32] == [m.mp1, m.mp2])
+                        .map(|(_, w)| w);
+                    m
+                });
                 ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg }
             }
         }
@@ -937,7 +948,9 @@ impl Loader {
             .chain(filters.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg, msgf], 1, true)))
             .collect();
         let then = ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, pqmsg };
-        match self.start_chain(CallChain::new(tid, steps, true, then)) {
+        let mut chain = CallChain::new(tid, steps, true, then);
+        chain.qmsg_whole = msg.wide.map(|w| (pqmsg, w));
+        match self.start_chain(chain) {
             ApiResult::CallChain(chain) => Some(chain),
             _ => None,
         }
@@ -1357,6 +1370,34 @@ mod tests {
         }).collect();
         assert_eq!(calls, vec![(0x7000, vec![MOCK_HAB, 0x2000, PM_REMOVE]), (0x7100, vec![MOCK_HAB, 0x2000, MSGF_DIALOGBOX])]);
         assert_eq!(l.guest_read::<u32>(0x2000 + QMSG_MSG), Some(0x1000));
+    }
+
+    /// Round nine W3 review: a WE dialog's message keeps its whole
+    /// parameters through the modal loop's hooks, unless a hook changed
+    /// their low halves.
+    #[test]
+    fn a_modal_loops_whole_parameters_survive_its_hooks() {
+        use crate::loader::{Loader, MutexExt};
+        use crate::loader::pm_types::OS2Message;
+        let l = Loader::new_mock();
+        let (hmq, dlg) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let dlg = wm.create_window("Dlg".into(), 1, hmq);
+            assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
+            (hmq, dlg)
+        };
+        let whole = [0x1_0000_0002, 0x3_0000_0004];
+        let msg = OS2Message { hwnd: dlg, msg: 0x1000, mp1: 2, mp2: 4, time: 0, x: 0, y: 0, wide: Some(whole) };
+        let mut chain = l.modal_filter_chain(0x9000, dlg, hmq, &msg, 0x2000).expect("a chain");
+        assert_eq!(chain.qmsg_whole, Some((0x2000, whole)));
+        chain.steps.clear();
+        let ChainEnd::ModalLoop { msg: Some(m), .. } = l.finish_chain(&chain) else { panic!("the message") };
+        assert_eq!(m.wide, Some(whole), "kept");
+        l.guest_write::<u32>(0x2000 + QMSG_MP1, 5).unwrap();
+        let ChainEnd::ModalLoop { msg: Some(m), .. } = l.finish_chain(&chain) else { panic!("the message") };
+        assert_eq!((m.mp1, m.wide), (5, None), "changed by a hook: its value");
     }
 
     /// Journal-record hooks come before the input hooks, see the QMSG and

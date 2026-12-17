@@ -647,8 +647,12 @@ impl Loader {
         let list = self.workplace().classes();
         let we = self.is_we();
         let one = if we { OBJCLASS_SIZE_WE } else { OBJCLASS_SIZE };
-        let strings: u32 = list.iter().map(|(c, m)| (c.len() + m.len() + 2) as u32).sum();
-        let needed = list.len() as u32 * one + strings;
+        // Checked: the list is the user profile's (round nine W4 review).
+        let strings = list.iter().try_fold(0u32, |n, (c, m)| {
+            u32::try_from(c.len().checked_add(m.len())?.checked_add(2)?).ok().and_then(|l| n.checked_add(l))
+        });
+        let Some(needed) = strings.and_then(|s| u32::try_from(list.len()).ok()?.checked_mul(one)?.checked_add(s))
+            else { return 0 };
         if p_buf == 0 {
             return self.guest_write::<u32>(p_size, needed).is_some() as u32;
         }

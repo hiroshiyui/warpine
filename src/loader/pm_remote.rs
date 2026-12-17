@@ -1189,8 +1189,12 @@ pub(super) fn merge_by_stacking(stacking: &[u32], lists: &[Vec<u32>]) -> Vec<u32
 /// A sent message's answer: the procedure's result `narrow` as Warpine
 /// takes it, or `wide`, the whole of a WE procedure's, when that does not
 /// fit 32 bits (round nine W2; a 32-bit procedure's `wide` is `narrow`).
+/// A WE procedure's pointer into its high-memory window, which Warpine
+/// took lowered (`narrow`'s low half is not `wide`'s), goes as Warpine
+/// took it: the receiver's address means nothing to the sender (round
+/// nine W2 review).
 fn send_reply(narrow: u32, wide: u64) -> WinReply {
-    if u32::try_from(wide).is_ok() { WinReply::Value(narrow) } else { WinReply::Wide(wide) }
+    if u32::try_from(wide).is_ok() || narrow != wide as u32 { WinReply::Value(narrow) } else { WinReply::Wide(wide) }
 }
 
 #[cfg(test)]
@@ -1204,6 +1208,7 @@ mod tests {
         assert_eq!(send_reply(7, 7), WinReply::Value(7));
         assert_eq!(send_reply(0x8765_4321, 0x0000_0009_8765_4321), WinReply::Wide(0x0000_0009_8765_4321));
         assert_eq!(send_reply(u32::MAX, u64::MAX), WinReply::Wide(u64::MAX), "-1 from a WE procedure");
+        assert_eq!(send_reply(0x4000_0040, 0x1_0000_0040), WinReply::Value(0x4000_0040), "a window pointer: lowered");
     }
     use super::super::pm_hook::CallChain;
 

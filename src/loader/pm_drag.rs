@@ -1413,9 +1413,11 @@ impl Loader {
     /// ordinary send or post (one process: nothing to give).
     pub(crate) fn drg_transfer_reset(&self, msg: u32, pdxfer: u32) {
         if matches!(msg, DM_RENDER | DM_RENDERCOMPLETE) || pdxfer != 0 {
+            // Within an array Warpine made, at the start of one of its
+            // records (round nine W4 review: a pointer into a record or
+            // past the array's count wrote over other memory).
             let one = self.dragtransfer_size();
-            let known = self.shared.window_mgr.lock_or_recover().drag.transfers.keys()
-                .any(|&b| pdxfer >= b && pdxfer < b.saturating_add(one * MAX_DRAG_TRANSFERS));
+            let known = self.transfer_block(pdxfer).is_some_and(|b| (pdxfer - b).is_multiple_of(one));
             let reply = if self.is_we() { DT_FS_REPLY_WE } else { DT_FS_REPLY };
             if known { self.write_out::<u16>(pdxfer.wrapping_add(reply), 0); }
         }
@@ -2220,6 +2222,13 @@ mod tests {
         l.guest_write::<u16>(t.wrapping_add(DT_FS_REPLY), 7).unwrap();
         l.drg_transfer_reset(DM_RENDER, t);
         assert_eq!(l.guest_read::<u16>(t.wrapping_add(DT_FS_REPLY)), Some(0));
+        // Round nine W4 review: only a record's start, within the array.
+        let past = t + 2 * DRAGTRANSFER_SIZE;
+        for (at, why) in [(t + 4, "inside a record"), (past, "past the array's count")] {
+            l.guest_write::<u16>(at.wrapping_add(DT_FS_REPLY), 9).unwrap();
+            l.drg_transfer_reset(DM_RENDER, at);
+            assert_eq!(l.guest_read::<u16>(at.wrapping_add(DT_FS_REPLY)), Some(9), "{why}: left alone");
+        }
         assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 1);
         assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 0);
     }

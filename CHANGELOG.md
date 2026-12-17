@@ -26,6 +26,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- Review of round nine group W:
+  - a WE dialog with an input or message-filter hook set got its messages' parameters cut to 32 bits in its modal loop;
+  - an accelerator's translation could get a message's stale high halves;
+  - a remote send's answer that was a WE procedure's window pointer went raised;
+  - `DrgSendTransferMsg` / `DrgPostTransferMsg` cleared `fsReply` at any address inside or past a transfer array, not only at a record's start;
+  - `WinEnumObjectClasses` adds up its sizes with checked arithmetic;
+  - a class made by `somConstructClass`'s init routine answers `somGetClassData`.
 - **A remote `WinSendMsg`'s result past 32 bits** (round nine W2): a WE program's window procedure answering another program's send with an `MRESULT` past 32 bits had it cut to its low half on the way back. The desktop protocol (now 31) carries such a result whole (`WinReply::Wide`), a WE sender gets it all and a 32-bit sender its low half; `we_xproc_test` checks it (ADR-0188 addendum 11).
 - **SOM's calls into a WE program's methods** (round nine W1): an object a WE program put in `OBJ_ANY` memory, above 4 GB, reached its class's initializer and its other methods at the pool address Warpine had lowered it to, and `somNew` / `somRenew` gave that address back. SOM now gives the program its pointers raised in its calls and results, and takes a WE procedure's pointer result lowered instead of cut to 32 bits (ADR-0189 addendum).
 - **A pull-down's clicks over a dialog's controls** (round nine P8): a menu bar's open pull-down took the pointer only through the client's default processing, so over a control (the help window's viewer, a dialog's fields) the control took the click and the item was never chosen. The frame now takes the pointer while a pull-down is open.

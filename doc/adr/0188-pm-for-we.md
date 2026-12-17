@@ -170,7 +170,9 @@ A WE program sets the input, message-filter, send-message and journal (record an
 
 The layouts were measured from the SDK's headers with clang at both widths.
 
-Left open: a modal loop's and the tracking loop's message-filter hooks, and journal playback, give a WE hook a `QMSG` of Warpine's that holds the low halves: an `MPARAM` past 32 bits the hook writes there is cut (`doc/TODOs.md`). `HK_CHECKMSGFILTER` and `HK_MSGINPUT` stay refused.
+The review of round nine group W: a modal dialog's loop keeps the message's whole parameters with its chain (`CallChain::qmsg_whole`), gives them to its WE hooks, keeps what they write, and dispatches them when the low halves are still the hooks'; a kept copy's whole parameters go back to the program only while its message is the one they were written with (`WeKept::whole_msg`, not after an accelerator's translation); and a remote send's answer that Warpine took lowered, a WE procedure's pointer into its window, goes as that 32-bit value (addendum 11).
+
+Left open: the tracking loop's message-filter hooks and journal playback give a WE hook a `QMSG` of Warpine's that holds the low halves: an `MPARAM` past 32 bits the hook writes there is cut (`doc/TODOs.md`). `HK_CHECKMSGFILTER` and `HK_MSGINPUT` stay refused.
 
 Tests: `pm_hook.rs`'s `we_hooks_get_their_structures_at_64_bits` and the allow-list test; `vcpu.rs`'s `a_we_hook_gets_its_qmsg_at_64_bits_and_its_changes_come_back`; `we_exec.rs`'s `a_kept_qmsg_copy_goes_back_whole_at_the_chains_end`; `we_pm_test` (GCC and clang, 40 checks): an input hook sees a posted message's `mp1` whole and changes its `mp2`, which `WinGetMsg`'s `QMSG` and the window get, a TRUE swallows a message, `WinCallMsgFilter`'s filter sees the 64-bit `QMSG` and its TRUE comes back, a send hook gets both `MPARAM`s whole, a journal-record hook sees a posted `WM_CHAR`. With the `QMSG` conversion turned off, four of them fail.
 

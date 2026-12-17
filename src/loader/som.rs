@@ -2759,7 +2759,13 @@ impl Loader {
     /// the class is no longer being built, and the threads waiting for it go
     /// on.
     pub(crate) fn som_constructed(&self, cds: u32) -> u32 {
-        self.shared.som.lock_or_recover().constructing.remove(&cds);
+        // The class the routine made answers somGetClassData with `cds`
+        // unless its build already recorded one (round nine W5 review).
+        let cls = self.som_word(cds).unwrap_or(0);
+        let mut som = self.shared.som.lock_or_recover();
+        som.constructing.remove(&cds);
+        if let Some(c) = som.classes.get_mut(&cls).filter(|c| c.class_data == 0) { c.class_data = cds; }
+        drop(som);
         self.shared.som_constructed.notify_all();
         0
     }
@@ -4584,6 +4590,26 @@ mod tests {
         assert_eq!(ok(call(&l, SOM_PARENT_NUM_RESOLVE, &[parents, 2, init])), thunk(SOM_METHOD_ERROR), "no parent 2");
         assert_eq!(ok(call(&l, SOM_PARENT_NUM_RESOLVE, &[parents, 0, init])), thunk(SOM_METHOD_ERROR));
         assert_eq!(ok(call(&l, SOM_PARENT_RESOLVE, &[obj_pm, init])), thunk(SOM_METHOD_ERROR), "SOMObject has none");
+    }
+
+    /// Round nine W5 review: the class a `somConstructClass` init routine
+    /// made without `somBuildClass` answers `somGetClassData` with the
+    /// structure the call named; one already recorded is kept.
+    #[test]
+    fn a_constructed_class_answers_with_its_class_data() {
+        let l = Loader::new_mock();
+        let som_class = root(&l, SOM_CLASS_CLASS_DATA);
+        let som_object = root(&l, SOM_OBJECT_CLASS_DATA);
+        let cls = new_class(&l, som_class, "Made", &[som_object], 4, &[]);
+        let cds = l.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
+        l.guest_write::<u32>(cds, cls).unwrap();
+        assert_eq!(ok(call(&l, 3342, &[cls])), 0);
+        l.som_constructed(cds);
+        assert_eq!(ok(call(&l, 3342, &[cls])), cds);
+        let other = l.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
+        l.guest_write::<u32>(other, cls).unwrap();
+        l.som_constructed(other);
+        assert_eq!(ok(call(&l, 3342, &[cls])), cds, "kept");
     }
 
     /// `somConstructClass` (IBM's OS/2 2.0 Toolkit `SOM.H`) calls the class

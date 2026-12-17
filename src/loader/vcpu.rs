@@ -1442,7 +1442,7 @@ impl super::Loader {
                                         // changed, back in the 32-bit one
                                         // (round nine W3).
                                         if let Some((at64, at32)) = chain.qmsg_back.take() {
-                                            self.narrow_hook_qmsg(&mut chain.we_kept, at64, at32);
+                                            self.narrow_hook_qmsg(&mut chain, at64, at32);
                                         }
                                         chain.returned_wide(wide, self.we_narrow(wide), stops);
                                         continue_call_chain(
@@ -2866,13 +2866,15 @@ impl super::Loader {
     /// A WE hook returned from the 64-bit `QMSG` at `at64` made for the
     /// 32-bit one at `at32` (round nine W3): its fields back in that one,
     /// the message parameters' low halves; whole in the WE call's kept copy
-    /// when `at32` is one, so the program gets them.
-    pub(crate) fn narrow_hook_qmsg(&self, kept: &mut [super::we_exec::WeKept], at64: u32, at32: u32) {
+    /// when `at32` is one, so the program gets them, or in the chain's own
+    /// `QMSG` (a modal loop's).
+    pub(crate) fn narrow_hook_qmsg(&self, chain: &mut super::pm_hook::CallChain, at64: u32, at32: u32) {
         use super::pm_hook::{qmsg_words_32, QMSG64_WORDS};
         let w64: [u32; QMSG64_WORDS] = std::array::from_fn(|i| self.guest_read::<u32>(at64.wrapping_add(4 * i as u32)).unwrap_or(0));
         for (i, w) in qmsg_words_32(w64).iter().enumerate() { self.write_out::<u32>(at32.wrapping_add(4 * i as u32), *w); }
         let whole = |lo: usize| u64::from(w64[lo]) | u64::from(w64[lo + 1]) << 32;
-        super::we_exec::set_kept_qmsg_whole(kept, at32, [whole(2), whole(4)]);
+        super::we_exec::set_kept_qmsg_whole(&mut chain.we_kept, at32, [whole(2), whole(4)], w64[1]);
+        if let Some((at, w)) = chain.qmsg_whole.as_mut() && *at == at32 { *w = [whole(2), whole(4)]; }
     }
 }
 
@@ -2936,7 +2938,8 @@ fn continue_call_chain(
                 if loader.is_we() && let Some(q) = qmsg.map(usize::from).filter(|&q| q < args.len() && args[q] != 0) {
                     let at32 = args[q];
                     let w32: [u32; QMSG_WORDS] = std::array::from_fn(|i| loader.guest_read::<u32>(at32.wrapping_add(4 * i as u32)).unwrap_or(0));
-                    let w64 = qmsg_words_64(w32, super::we_exec::kept_qmsg_whole(&chain.we_kept, at32));
+                    let own = chain.qmsg_whole.filter(|&(at, _)| at == at32).map(|(_, w)| w);
+                    let w64 = qmsg_words_64(w32, super::we_exec::kept_qmsg_whole(&chain.we_kept, at32).or(own));
                     for (i, w) in w64.iter().enumerate() { loader.write_out::<u32>(block_at.wrapping_add(4 * i as u32), *w); }
                     if at32 != block_at { chain.qmsg_back = Some((block_at, at32)); }
                     args[q] = block_at;
@@ -3657,7 +3660,10 @@ pub(super) mod tests {
             loader.guest_write::<u32>(at32 + 4 * i as u32, w).unwrap();
         }
         let steps = vec![CallStep::hook_qmsg(0x7000, vec![1, at32, 3], 1, true)];
-        let chain = Box::new(CallChain::new(0, steps, true, ChainThen::ReturnStopped));
+        let mut chain = Box::new(CallChain::new(0, steps, true, ChainThen::ReturnStopped));
+        // The chain's own QMSG's whole parameters (a modal loop's; round
+        // nine W3 review): the hook gets them, and its changes are kept.
+        chain.qmsg_whole = Some((at32, [0x1_2345_6789, 0x42]));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
         let regs = vcpu.get_regs().unwrap();
         assert_eq!((regs.rip, regs.rdi, regs.rdx), (0x7000, 1, 3));
@@ -3665,7 +3671,7 @@ pub(super) mod tests {
         assert_ne!(at64, at32, "a copy of its own");
         let rd = |a: u32| loader.guest_read::<u32>(a).unwrap();
         let w: Vec<u32> = (0..10).map(|i| rd(at64 + 4 * i)).collect();
-        assert_eq!(w, [9, 0x1001, 0x2345_6789, 0, 0x42, 0, 500, 10, 20, 0], "the 40-byte QMSG");
+        assert_eq!(w, [9, 0x1001, 0x2345_6789, 1, 0x42, 0, 500, 10, 20, 0], "the 40-byte QMSG, mp1 whole");
         // The hook changes the message and mp1, as an input hook may.
         loader.guest_write::<u32>(at64 + 4, 0x1002).unwrap();
         loader.guest_write::<u64>(at64 + 8, 0x5_0000_0007).unwrap();
@@ -3674,7 +3680,8 @@ pub(super) mod tests {
         // As the return trap does.
         let (a64, a32) = chain.qmsg_back.take().expect("narrowed back on return");
         assert_eq!((a64, a32), (at64, at32));
-        loader.narrow_hook_qmsg(&mut chain.we_kept, a64, a32);
+        loader.narrow_hook_qmsg(&mut chain, a64, a32);
+        assert_eq!(chain.qmsg_whole, Some((at32, [0x5_0000_0007, 0x42])), "the hook's whole mp1 kept");
         chain.returned(0, stops);
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, saved_rip, saved_rsp);
         let w: Vec<u32> = (0..8).map(|i| rd(at32 + 4 * i)).collect();

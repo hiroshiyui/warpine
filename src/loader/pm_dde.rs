@@ -346,7 +346,8 @@ impl super::Loader {
             Err(r) => r,
             Ok(replies) => match replies.first() {
                 Some(Some(WinReply::Value(v))) => ApiResult::Normal(*v),
-                // A BOOL from a WE procedure, sign-extended (round nine W2).
+                // A BOOL from a WE procedure past 32 bits: its low half
+                // (round nine W2).
                 Some(Some(WinReply::Wide(v))) => ApiResult::Normal(*v as u32),
                 _ => self.pm_fail(tid, PMERR_INVALID_HWND),
             },
