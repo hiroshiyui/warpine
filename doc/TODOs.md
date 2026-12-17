@@ -2,6 +2,14 @@
 
 Open work only, highest priority first. Finished work is in the [CHANGELOG](../CHANGELOG.md), the [Developer Guide](developer_guide.md), the [Reference Manual](reference_manual.md) and the [ADRs](adr/README.md); unconfirmed behaviour in [Unverified behaviour](unverified.md). Everything follows the near-clean-room policy (CLAUDE.md). Items marked 🚧 wait on a source: see [Blockers](#blockers).
 
+## Primary goals
+
+Every item below serves these goals, in this order:
+
+1. **Security is the most critical consideration.**
+2. **A robust and sound system architecture and API design.**
+3. **The best practices of software engineering, applied as far as possible.**
+
 ## Security
 
 - [ ] **Namespaces for packages** (ADR-0169; steps 1, 2 and 4 done and on by default, `WARPINE_NAMESPACES=off` turns them off)
