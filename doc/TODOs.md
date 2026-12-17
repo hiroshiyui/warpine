@@ -9,6 +9,7 @@ Every item below serves these goals, in this order:
 1. **Security is the most critical consideration.**
 2. **A robust and sound system architecture and API design.**
 3. **The best practices of software engineering, applied as far as possible.**
+4. **Usability and accessibility matter, and are always to be considered.**
 
 ## Security
 
