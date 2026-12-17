@@ -43,7 +43,24 @@ pub const MAX_KEPT_BYTES: usize = 64 << 20;
 pub const MAX_PROCESS_KEPT_BYTES: usize = 256 << 20;
 
 /// What every [`KeptBytes`] of this process counts.
+#[cfg(not(test))]
 static PROCESS_KEPT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+thread_local! {
+    /// Under test, each test's thread counts on its own: unit tests run
+    /// side by side in one process, and one filling the process's bound
+    /// (`the_process_bound_is_shared_and_given_back`) made the others'
+    /// kept operations refused.
+    static PROCESS_KEPT: AtomicUsize = const { AtomicUsize::new(0) };
+}
+
+/// `f` over the process's count ([`PROCESS_KEPT`]).
+fn process_kept<R>(f: impl FnOnce(&AtomicUsize) -> R) -> R {
+    #[cfg(not(test))]
+    { f(&PROCESS_KEPT) }
+    #[cfg(test)]
+    { PROCESS_KEPT.with(f) }
+}
 
 /// A presentation space's share of [`MAX_PROCESS_KEPT_BYTES`], given back
 /// when it goes.
@@ -57,21 +74,24 @@ impl KeptBytes {
     fn take(&mut self, more: usize) -> bool {
         if self.0.saturating_add(more) > MAX_KEPT_BYTES { return false; }
         let fits = |all: usize| all.checked_add(more).filter(|&n| n <= MAX_PROCESS_KEPT_BYTES);
-        if PROCESS_KEPT.try_update(Ordering::Relaxed, Ordering::Relaxed, fits).is_err() { return false; }
+        if process_kept(|c| c.try_update(Ordering::Relaxed, Ordering::Relaxed, fits)).is_err() { return false; }
         self.0 += more;
         true
     }
     /// Down to `bytes` (never more than it has).
     fn shrink_to(&mut self, bytes: usize) {
         let bytes = bytes.min(self.0);
-        PROCESS_KEPT.fetch_sub(self.0 - bytes, Ordering::Relaxed);
+        let less = self.0 - bytes;
+        // Saturating: under test a space dropped on another thread than
+        // its own gives back to that thread's count.
+        let _ = process_kept(|c| c.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(less))));
         self.0 = bytes;
     }
 }
 
 impl Clone for KeptBytes {
     fn clone(&self) -> Self {
-        PROCESS_KEPT.fetch_add(self.0, Ordering::Relaxed);
+        process_kept(|c| c.fetch_add(self.0, Ordering::Relaxed));
         KeptBytes(self.0)
     }
 }
@@ -377,8 +397,8 @@ mod tests {
     }
 
     /// Code review 2026-12-17: the process's spaces share one bound, and
-    /// each gives its part back when it goes. (Other tests run beside this
-    /// one: only what this one takes is compared.)
+    /// each gives its part back when it goes. (Under test the count is the
+    /// thread's, so the tests beside this one keep theirs.)
     #[test]
     fn the_process_bound_is_shared_and_given_back() {
         let mut all: Vec<KeptBytes> = Vec::new();
@@ -390,7 +410,7 @@ mod tests {
             all.push(k);
         }
         assert!(refused, "the process's bound");
-        assert!(PROCESS_KEPT.load(Ordering::Relaxed) <= MAX_PROCESS_KEPT_BYTES);
+        assert!(process_kept(|c| c.load(Ordering::Relaxed)) <= MAX_PROCESS_KEPT_BYTES);
         drop(all);
         let mut k = KeptBytes::default();
         assert!(k.take(MAX_KEPT_BYTES / 2), "given back");
