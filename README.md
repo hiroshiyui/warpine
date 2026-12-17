@@ -39,9 +39,9 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 | **Containers:** tree view with tree lines, icon view on a grid. | **Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages. |
 | ![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp) | ![The built-in CMD.EXE in a frame on the PM desktop: ver, mkdir, echo into a file, dir and type](doc/screenshots/cmd_window.png) |
 | **Workplace Shell drag and drop** (animated) between folder views. | **Text-mode programs in a PM window:** the built-in `CMD.EXE` on drive C:. |
-| ![Animation: a frame resized by dragging its corner, the sizing pointer showing](doc/screenshots/pm_resize.webp) | ![The help viewer showing a panel with its "See also" links](doc/screenshots/pm_helpview.png) |
-| **Resizing a frame** (animated), the program repainting as it goes. | **The help viewer:** INF / HLP panels with their styles, following links. |
-| ![The Text Editor showing the Universal Declaration of Human Rights, with its toolbar](doc/screenshots/textedit.png) | ![A help panel with a bitmap fitted to the window](doc/screenshots/pm_helpart.png) |
+| ![Animation: a frame resized by dragging its corner, the sizing pointer showing](doc/screenshots/pm_resize.webp) | ![The help viewer with its Services, Options and Help menu bar, showing the Objects panel, its "See also" links underlined and the first one selected, a search field below](doc/screenshots/pm_helpview.png) |
+| **Resizing a frame** (animated), the program repainting as it goes. | **The help viewer:** INF / HLP panels with their styles, following links; its menu bar's Search, Previous, Contents and Index (round nine P8). |
+| ![The Text Editor showing the Universal Declaration of Human Rights, with its toolbar](doc/screenshots/textedit.png) | ![A help panel, "A fitted picture.", with a red, green and blue bitmap fitted to the window, under the help window's menu bar](doc/screenshots/pm_helpart.png) |
 | **Text Editor** (`apps/textedit`, ADR-0148), Warpine's own. | **Pictures in help:** `:artwork.` bitmaps, fitted or inline. |
 | ![The Buttons dialog drawn at a display scale of 2](doc/screenshots/hidpi_buttons.png) | ![CMD.EXE in its window at a display scale of 1.5](doc/screenshots/hidpi_cmd.png) |
 | **HiDPI at 2×** (ADR-0159): programs work in pels, windows are drawn in display pixels. | **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono. |
@@ -61,7 +61,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **HiDPI** — the mouse pointer, and icons that hold no larger picture, are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; printing makes PDF files of page pictures (ADR-0202), and the spooler lists no queues.
 
-_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels. The backgrounds, both palettes and the Workplace Shell desktop at the top, now on its default wallpaper, from uncommitted changes on top of `a7b81d44` on 2026-12-17._
+_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels. The backgrounds, both palettes and the Workplace Shell desktop at the top, now on its default wallpaper, from uncommitted changes on top of `a7b81d44` on 2026-12-17; the two help windows with their menu bar again from `738fbc21` on 2026-12-17._
 <!-- screenshots:end -->
 
 ## Key features
