@@ -150,3 +150,14 @@ Option 1, phase 1 now; phase 2 later. With `hwnd` = `HWND_DESKTOP` and no `hps`,
 - **Alt+F11** (round seven P4, beside it): the system accelerator table maps it to `SC_HIDE`, as the system menu's Hide item shows. `WinDefWindowProc` hides a frame by the accelerator only when it has a hide button, as the item is greyed otherwise. The Window list item has been enabled since 463f9c83; the TODO naming it greyed was stale.
 - **Warpine's own (unverified):** the motion's mix with the keys; a size's edges picked by the pointer's direction; Alt+F11 as Hide's key; `doc/unverified.md`.
 - **Tests:** `track.rs`'s `the_pointer_takes_a_keyboard_track_over` and `a_tracker_without_edges_picks_them`; `pm_track.rs`'s `a_subclassed_frames_keyboard_size_tracks_on_its_thread` (Left and Down pick the left and bottom edges, which the arrows then move in to the answered minimum); `pm_dialog.rs`'s `system_accelerators_close_restore_minimize_maximize` (Alt+F11); `pm_win.rs`'s `test_win_def_window_proc_sc_hide_hides_the_frame` (by the accelerator only with a hide button); `tests/integration.rs` `gui_the_pointer_takes_a_keyboard_move_over` (pm_controls_test's frame moved by the pointer after Alt+F7, found shifted by the pointer's motion).
+
+## Addendum (2026-12-17): the outline of a tracking on the desktop (round nine P5)
+
+- **The gap:** `WinTrackRect(HWND_DESKTOP, NULLHANDLE, …)` drew no outline: the desktop is no surface Warpine draws into, so the user tracked an invisible rectangle.
+- **The decision:** the outline is the compositor's, drawn over every frame.
+  - The window manager keeps the outline's strips (`desktop_outline`, `pm_track.rs`), shown and taken away where the other outlines are inverted.
+  - The renderer makes them an overlay (`outline_overlay`, `sdl_renderer.rs`): the strips clipped to the desktop, in a halftone of black and white pels. The pop-up menu's overlay already carries a rectangle, its visible parts and its pels to the local compositor and, as `Update::overlay`, to the desktop server, so the desktop protocol is unchanged (the plan's `Update` field and protocol 31 were not needed). A pop-up menu comes first, then the outline, then an input method's composition.
+  - A thread that ends while tracking takes its outline with it (`finish_track`).
+- **Warpine's own (unverified):** the halftone, as an overlay cannot invert the pels below it as OS/2 does; one outline at a time on the desktop; while it shows, the desktop server gives the tracking program the input, as for a pop-up menu (its capture has it anyway). `doc/unverified.md`.
+- **Tests:** `sdl_renderer.rs`'s `a_tracking_outline_is_an_overlay_of_its_strips` (top-left coordinates, the desktop's clip, no more pels than the desktop for any rectangle); `pm_track_test`'s `d` (a move on the desktop, two steps right, Enter) with `gui_pm_track_test_draws_its_desktop_outline`, which finds the halftone in a dump mid-track and nothing of it afterwards.
+

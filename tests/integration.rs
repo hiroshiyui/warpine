@@ -9496,6 +9496,35 @@ const PM_TRACK_STEPS: &str = "\
 6000 quit
 ";
 
+/// pm_track_test's tracking on the desktop (round nine P5): `d`, two
+/// steps right, a dump of the desktop mid-track, Enter, then `q`.
+#[test]
+fn gui_pm_track_test_draws_its_desktop_outline() {
+    const SAMPLE: &str = "samples/pm_track_test/pm_track_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let (during, after) = (dir.path().join("during.ppm"), dir.path().join("after.ppm"));
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("1000 text d\n1300 key right\n1400 key right\n1900 dump {}\n2100 key enter\n\
+                                     2600 dump {}\n2900 text q\n5000 quit\n", during.display(), after.display())).unwrap();
+    let out = run_gui_script(SAMPLE, &script, true);
+    assert!(out.contains("pm_track_test: a tracking on the desktop accepts with Enter: ok"), "{out}");
+    assert!(out.contains("pm_track_test: ... moved two steps right: ok"), "{out}");
+    let (during, after) = (parse_ppm(&std::fs::read(&during).unwrap()), parse_ppm(&std::fs::read(&after).unwrap()));
+    // The outline's top strip, PM y 298..299 (border 2), at x 310..509,
+    // on the screen's top-left rows: black and white in turn.
+    let h = during.1;
+    let row = h - 1 - 299;
+    let pels: Vec<u32> = (320..330).map(|x| gui_pixel(&during, x, row)).collect();
+    assert!(pels.iter().all(|&p| p == 0 || p == 0xFF_FFFF), "a halftone outline: {pels:x?}");
+    assert!(pels.windows(2).all(|w| w[0] != w[1]), "black and white in turn: {pels:x?}");
+    // Inside it, nothing of it; afterwards, gone.
+    let inside = gui_pixel(&during, 400, h - 1 - 250);
+    assert!(inside != 0 && inside != 0xFF_FFFF || gui_pixel(&during, 401, h - 1 - 250) == inside, "inside untouched");
+    let gone: Vec<u32> = (320..330).map(|x| gui_pixel(&after, x, row)).collect();
+    assert!(!gone.windows(2).all(|w| w[0] != w[1]), "the outline is gone afterwards: {gone:x?}");
+}
+
 /// pm_track_test: WinTrackRect / WinShowTrackRect (ADR-0089) — a drag's
 /// offset moves the rectangle and the release accepts; arrows size the
 /// right and top edges and Enter accepts; Esc cancels with the starting

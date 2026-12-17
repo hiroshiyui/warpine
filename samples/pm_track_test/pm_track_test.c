@@ -12,6 +12,9 @@
  *   key c, right, esc        a move cancelled: FALSE, rclTrack the start
  *   key g, right x3, enter   TF_GRID (10) with a keyboard step of 4: the
  *                            moved edge snaps; TF_ALLINBOUNDARY holds it
+ *   key d, right right,      a move on the desktop (HWND_DESKTOP, no PS):
+ *   enter                    its outline is the compositor's, which the
+ *                            test's dump mid-track sees (round nine P5)
  *   key q                    the last checks, then the window closes
  *
  * Also checked: WinShowTrackRect with no tracking is FALSE; the outline
@@ -116,6 +119,15 @@ static MRESULT EXPENTRY ClientProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             rc = WinTrackRect(hwnd, NULLHANDLE, &ti);
             report("grid", rc, &ti.rclTrack);
             check("TF_GRID snaps, TF_ALLINBOUNDARY holds", rc == TRUE && is(&ti.rclTrack, 100, 100, 210, 150));
+            return (MRESULT)TRUE;
+        case 'd':
+            setup(&ti, 300, 200, 500, 300, TF_MOVE);
+            ti.rclBoundary.xRight = 2000;
+            ti.rclBoundary.yTop = 2000;
+            rc = WinTrackRect(HWND_DESKTOP, NULLHANDLE, &ti);
+            report("desktop", rc, &ti.rclTrack);
+            check("a tracking on the desktop accepts with Enter", rc == TRUE);
+            check("... moved two steps right", is(&ti.rclTrack, 310, 200, 510, 300));
             return (MRESULT)TRUE;
         case 'q':
             check("WinShowTrackRect without a tracking is FALSE", WinShowTrackRect(hwnd, FALSE) == FALSE);

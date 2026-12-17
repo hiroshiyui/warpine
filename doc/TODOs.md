@@ -106,7 +106,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frames**
   - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
 - [ ] **System and pop-up menus**
-  - [ ] `WinTrackRect` on the desktop with an outline (ADR-0089; the frames' own tracking, the keyboard's edges and the pointer taking a keyboard tracking over are done, its addenda): the desktop is no surface Warpine draws into, so the outline needs a compositor overlay drawn after the frames (a `GUIMessage` to the local renderer, and an `Update` field with a protocol bump for the desktop server), as the pop-up menus' overlay is.
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.

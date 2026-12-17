@@ -1408,6 +1408,9 @@ pub struct SdlRenderer {
     /// Its picture as last drawn: its place (desktop pels), its pels and,
     /// at a scale, its host pixels.
     preedit_picture: Option<(Rect, Vec<u32>, Option<Vec<u32>>)>,
+    /// A `WinTrackRect`'s outline on the desktop (round nine P5): where,
+    /// its strips within that, and its pels.
+    track_outline: Option<(Rect, Vec<Rect>, Vec<u32>)>,
     /// The PM text cursor shown on each frame at the last composite.
     cursor_marks: HashMap<u32, CursorMark>,
     /// The frame whose cursor was hidden at the last composite, being
@@ -2279,6 +2282,7 @@ impl SdlRenderer {
             overlay_generation: 0,
             composition: None,
             preedit_picture: None,
+            track_outline: None,
             cursor_marks: HashMap::new(),
             cursor_hidden_for: None,
             swallow_release: false,
@@ -2624,6 +2628,11 @@ impl SdlRenderer {
         let snaps: Vec<Snap> = {
             let mut wm = shared.window_mgr.lock_or_recover();
             let tracked = self.tracked_frame();
+            // A WinTrackRect's outline on the desktop moved (round nine P5).
+            if std::mem::take(&mut wm.desktop_outline_changed) {
+                self.track_outline = wm.desktop_outline.as_deref().and_then(|s| outline_overlay(s, dw, dh));
+                self.overlay_changed = true;
+            }
             if wm.dirty.is_empty() && !self.force_full && !self.overlay_changed && tracked == self.cursor_hidden_for {
                 return;
             }
@@ -2714,10 +2723,11 @@ impl SdlRenderer {
             self.refresh_preedit(shared, dh);
         }
         // The pop-up menu, or the composition: where it was and where it is now.
-        let overlay_rect = match (&self.popup, &self.preedit_picture) {
-            (Some(p), _) => p.rect(),
-            (None, Some((r, _, _))) => *r,
-            (None, None) => Rect::EMPTY,
+        let overlay_rect = match (&self.popup, &self.track_outline, &self.preedit_picture) {
+            (Some(p), _, _) => p.rect(),
+            (None, Some((r, _, _)), _) => *r,
+            (None, None, Some((r, _, _))) => *r,
+            (None, None, None) => Rect::EMPTY,
         };
         if std::mem::take(&mut self.overlay_changed) {
             self.overlay_generation += 1;
@@ -2734,17 +2744,21 @@ impl SdlRenderer {
             cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow,
         }).collect();
         let dp = f64::from(super::scale::active_dp());
-        let overlay = match (self.popup.as_mut(), &self.preedit_picture) {
-            (Some(p), _) => {
+        let overlay = match (self.popup.as_mut(), &self.track_outline, &self.preedit_picture) {
+            (Some(p), _, _) => {
                 let parts = p.parts();
                 let (pixels, hires) = p.pictures(dp);
                 Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true })
             }
-            (None, Some((r, pixels, hires))) => Some(Overlay {
+            // The tracking outline: its strips only, without a shadow.
+            (None, Some((r, parts, pixels)), _) => Some(Overlay {
+                rect: *r, parts: parts.clone(), pixels, hires: None, generation: self.overlay_generation, shadow: false,
+            }),
+            (None, None, Some((r, pixels, hires))) => Some(Overlay {
                 rect: *r, parts: vec![Rect::at(0, 0, r.width(), r.height())], pixels, hires: hires.as_deref(),
                 generation: self.overlay_generation, shadow: false,
             }),
-            (None, None) => None,
+            (None, None, None) => None,
         };
         let scene = Scene { frames, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
         let present = match &mut self.host {
@@ -4635,8 +4649,60 @@ fn sdl_keycode_to_char(kc: Keycode) -> u32 {
     }
 }
 
+
+/// The pel of the tracking outline at desktop point `(x, y)`: black and
+/// white in a halftone, seen over any background (Warpine's own; OS/2
+/// inverts the pels, which a compositor's overlay cannot).
+const OUTLINE_DARK: u32 = 0x0000_0000;
+const OUTLINE_LIGHT: u32 = 0x00FF_FFFF;
+
+/// A `WinTrackRect` outline's overlay (round nine P5): `strips`, inclusive
+/// boxes in PM's desktop coordinates (bottom-left origin), clipped to the
+/// `dw` × `dh` desktop; `(rect, parts within it, its pels)`, or `None`
+/// when nothing of it is on the desktop. Its size is the desktop's at
+/// most, whatever the program's rectangle.
+fn outline_overlay(strips: &[(i32, i32, i32, i32)], dw: i32, dh: i32) -> Option<(Rect, Vec<Rect>, Vec<u32>)> {
+    let screen = Rect::at(0, 0, dw, dh);
+    let boxes: Vec<Rect> = strips.iter().map(|&(x1, y1, x2, y2)| {
+        let (l, r) = (i64::from(x1.min(x2)), i64::from(x1.max(x2)) + 1);
+        let (b, t) = (i64::from(y1.min(y2)), i64::from(y1.max(y2)) + 1);
+        // To top-left coordinates, within i32 once clipped to the screen.
+        let clamp = |v: i64| v.clamp(-1, i64::from(dw.max(dh)) + 1) as i32;
+        Rect::new(clamp(l), clamp(i64::from(dh) - t), clamp(r), clamp(i64::from(dh) - b)).intersect(&screen)
+    }).filter(|r| !r.is_empty()).collect();
+    let rect = boxes.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+    if rect.is_empty() { return None; }
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| {
+        if (x + rect.x0 as usize + y + rect.y0 as usize).is_multiple_of(2) { OUTLINE_DARK } else { OUTLINE_LIGHT }
+    })).collect();
+    let parts = boxes.iter().map(|b| b.offset(-rect.x0, -rect.y0)).collect();
+    Some((rect, parts, pixels))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Round nine P5: a desktop tracking outline's overlay holds its
+    /// strips, flipped to top-left coordinates and clipped to the desktop,
+    /// in a halftone; a rectangle off the desktop has none, and a huge one
+    /// no more pels than the desktop.
+    #[test]
+    fn a_tracking_outline_is_an_overlay_of_its_strips() {
+        use super::{outline_overlay, OUTLINE_DARK, OUTLINE_LIGHT};
+        // A 10 x 6 rectangle at PM (20, 30), border 1: its four strips.
+        let strips = [(20, 35, 29, 35), (20, 30, 29, 30), (20, 31, 20, 34), (29, 31, 29, 34)];
+        let (rect, parts, pixels) = outline_overlay(&strips, 100, 80).expect("on the desktop");
+        assert_eq!(rect, Rect::at(20, 80 - 36, 10, 6), "top-left coordinates");
+        assert_eq!(parts[0], Rect::at(0, 0, 10, 1), "the top strip first");
+        assert_eq!(parts[1], Rect::at(0, 5, 10, 1));
+        assert_eq!(pixels.len(), 60);
+        assert_ne!(pixels[0], pixels[1], "a halftone");
+        assert!(pixels.iter().all(|&p| p == OUTLINE_DARK || p == OUTLINE_LIGHT));
+        assert!(outline_overlay(&[(500, 500, 600, 600)], 100, 80).is_none(), "off the desktop");
+        let (rect, _, pixels) = outline_overlay(&[(i32::MIN, i32::MIN, i32::MAX, i32::MAX)], 100, 80).unwrap();
+        assert_eq!((rect, pixels.len()), (Rect::at(0, 0, 100, 80), 8000), "clipped to the desktop");
+    }
+
     use super::*;
 
     /// ADR-0195 and its addendum of 2026-12-17: the Task Bar casts a

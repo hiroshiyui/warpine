@@ -819,6 +819,12 @@ pub struct WindowManager {
     pub capture_hwnd: u32,
     /// `WinTrackRect` sessions, by vCPU (`pm_track.rs`).
     pub tracks: HashMap<u32, super::pm_track::TrackSession>,
+    /// The outline a `WinTrackRect` on the desktop shows (round nine P5):
+    /// its strips, inclusive boxes `(x1, y1, x2, y2)` in desktop
+    /// coordinates, drawn by the compositor over the frames; and whether
+    /// it changed since the renderer took it.
+    pub desktop_outline: Option<Vec<(i32, i32, i32, i32)>>,
+    pub desktop_outline_changed: bool,
     /// A message `WinTrackRect`'s loop took on a thread, held while the
     /// message filters see it (`MSGF_TRACK`): used when the call resumes,
     /// unless a filter swallowed it.
@@ -1162,6 +1168,8 @@ impl WindowManager {
             find_word: HashMap::new(),
             playback: Default::default(),
             tracks: HashMap::new(),
+            desktop_outline: None,
+            desktop_outline_changed: false,
             clipboard_text: String::new(),
             clipboard_given: None,
             accel_tables: HashMap::new(),
@@ -3244,7 +3252,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,

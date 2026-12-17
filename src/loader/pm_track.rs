@@ -28,7 +28,8 @@
 //!   wide) inverted on `hps`, or on a PS of `hwnd` when `hps` is
 //!   NULLHANDLE. Drawing it again removes it. `WinShowTrackRect(FALSE)` /
 //!   `(TRUE)` hide and show it, counted. With `hwnd` = `HWND_DESKTOP` and no
-//!   `hps`, nothing is drawn (ADR-0089).
+//!   `hps`, the outline is the compositor's, over every frame
+//!   (`desktop_outline`; ADR-0089 addendum 2026-12-17).
 //! - **At the end** the outline goes, the capture goes back to the window
 //!   that had it, and `rclTrack` holds the rectangle (the starting one
 //!   after a cancel). Returns TRUE when accepted, FALSE when cancelled.
@@ -141,10 +142,38 @@ impl super::pm_types::WindowManager {
     }
 }
 
+impl TrackSession {
+    /// Whether its outline is the compositor's, on the desktop: a
+    /// `WinTrackRect` there without a presentation space.
+    pub(super) fn on_desktop(&self) -> bool {
+        self.hwnd == HWND_DESKTOP && self.hps == 0 && self.frame == 0
+    }
+}
+
+impl super::pm_types::WindowManager {
+    /// Show the desktop's tracking outline as `strips`, or take it away
+    /// when those are shown: inverting it again (round nine P5).
+    pub(super) fn toggle_desktop_outline(&mut self, strips: Vec<(i32, i32, i32, i32)>) {
+        self.desktop_outline = if self.desktop_outline.as_ref() == Some(&strips) { None } else { Some(strips) };
+        self.desktop_outline_changed = true;
+    }
+
+    /// Take the desktop's tracking outline away.
+    pub(super) fn clear_desktop_outline(&mut self) {
+        if self.desktop_outline.take().is_some() { self.desktop_outline_changed = true; }
+    }
+}
+
 impl super::Loader {
-    /// Invert the outline of `r` on `hps` (nothing for no PS).
-    fn invert_outline(&self, hps: u32, r: Rectl, border: (i32, i32)) {
-        if hps == 0 { return; }
+    /// Invert the outline of `r` on `hps`; for no PS, on the desktop when
+    /// `desktop` (a `WinTrackRect` there, round nine P5: the compositor's
+    /// outline, shown or taken away as inverting it again would), else
+    /// nowhere.
+    fn invert_outline(&self, desktop: bool, hps: u32, r: Rectl, border: (i32, i32)) {
+        if hps == 0 {
+            if desktop { self.shared.window_mgr.lock_or_recover().toggle_desktop_outline(outline_strips(r, border)); }
+            return;
+        }
         let Some(t) = self.ps_target(hps) else { return };
         for (x1, y1, x2, y2) in outline_strips(r, border) {
             self.draw_ps(&t, DrawOp::Box { x1, y1, x2, y2, color: 0, fill: true, mix: Mix::Invert });
@@ -155,8 +184,8 @@ impl super::Loader {
     /// is not hidden).
     fn move_outline(&self, s: &mut TrackSession, r: Rectl) {
         if s.hidden == 0 {
-            if let Some(old) = s.shown { self.invert_outline(s.hps, old, s.border); }
-            self.invert_outline(s.hps, r, s.border);
+            if let Some(old) = s.shown { self.invert_outline(s.on_desktop(), s.hps, old, s.border); }
+            self.invert_outline(s.on_desktop(), s.hps, r, s.border);
             s.shown = Some(r);
         }
         // A frame's own tracking moves and sizes the frame as it goes, as
@@ -486,7 +515,7 @@ impl super::Loader {
     /// accepted.
     fn track_end(&self, vcpu: u32, mut s: TrackSession, accept: bool) -> ApiResult {
         if s.hidden == 0 && let Some(old) = s.shown.take() {
-            self.invert_outline(s.hps, old, s.border);
+            self.invert_outline(s.on_desktop(), s.hps, old, s.border);
         }
         self.finish_track(vcpu, &s);
         let r = if accept { s.current } else { s.tracker.original() };
@@ -514,6 +543,11 @@ impl super::Loader {
             // twice, perhaps another window's by then).
             let removed = wm.tracks.remove(&vcpu);
             if removed.is_some_and(|t| t.own_ps) { wm.remove_ps(s.hps); }
+            // Its outline on the desktop goes with it (a thread that ended
+            // while tracking left it shown).
+            if removed.is_some_and(|t| t.on_desktop() && t.shown.is_some() && t.hidden == 0) {
+                wm.clear_desktop_outline();
+            }
             // A frame's TRACKINFO block not read yet (the thread ended
             // while the frame was asked).
             if let Some(t) = removed && t.ask_block != 0 { self.shared.mem_mgr.lock_or_recover().free(t.ask_block); }
@@ -545,17 +579,17 @@ impl super::Loader {
                     s.hidden -= 1;
                     if s.hidden == 0 {
                         s.shown = Some(s.current);
-                        Some((s.hps, s.current, s.border))
+                        Some((s.on_desktop(), s.hps, s.current, s.border))
                     } else { None }
                 } else { None }
             } else {
                 let old = if s.hidden == 0 { s.shown.take() } else { None };
                 s.hidden = s.hidden.saturating_add(1);
-                old.map(|r| (s.hps, r, s.border))
+                old.map(|r| (s.on_desktop(), s.hps, r, s.border))
             }
         };
-        if let Some((hps, r, border)) = invert {
-            self.invert_outline(hps, r, border);
+        if let Some((desktop, hps, r, border)) = invert {
+            self.invert_outline(desktop, hps, r, border);
         }
         ApiResult::Normal(1)
     }

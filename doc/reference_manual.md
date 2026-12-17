@@ -1307,7 +1307,7 @@ Ordinals 7–10 serve the SDK's run-time libraries, which import them directly (
   - `rclTrack` holds the starting rectangle after a cancel;
   - a nested tracking fails;
   - with no button down, the next button press and its release end the tracking;
-  - no outline on the desktop without a PS;
+  - on the desktop without a PS, the outline is drawn by the compositor over every frame, as a halftone of black and white pels (round nine P5);
   - `TF_STANDARD` / `TF_VALIDATETRACKRECT` are ignored.
 
 **Utility calls (ADR-0086, `pm_winutil.rs`):**
