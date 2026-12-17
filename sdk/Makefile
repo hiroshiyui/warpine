@@ -124,6 +124,33 @@ $(OS2_WE_LIBCXX): $(WE_CXX_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# libc++'s compiled parts for WE programs (round nine follow-ups): the
+# same sources as x86-64 code.
+WE_STDCXX_OBJS = $(STDCXX_SRCS:%=$(WE_BUILD)/stdcxx/%.o) $(WE_BUILD)/stdcxx/libcxx_abi.o
+
+$(WE_BUILD)/stdcxx/libcxx_abi.o: libcxx/libcxx_abi.cc $(wildcard libcxx/config/*) $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(OS2_WE_CXX) $(OS2_WE_STDCXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
+
+$(WE_BUILD)/stdcxx/%.o: $(OS2_LIBCXX_SRC)/src/%.cpp $(wildcard libcxx/config/*) $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(OS2_WE_CXX) $(OS2_WE_STDCXXFLAGS) -std=gnu++23 -D_LIBCPP_BUILDING_LIBRARY -D_LIBCPP_BUILDING_HAS_NO_ABI_LIBRARY \
+	    -I $(OS2_LIBCXX_SRC)/src -c $< -o $@
+
+$(OS2_WE_LIBSTDCXX): $(WE_STDCXX_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+ifeq ($(wildcard $(OS2_LIBCXX_SRC)/include/__config),)
+we-stdcxx:
+	@echo "we-stdcxx: skipped, libc++ not fetched (./vendor/setup_libcxx.sh)"
+else ifneq ($(OS2_LIBCXX_REFUSED),)
+we-stdcxx:
+	@echo "we-stdcxx: skipped, $(OS2_LIBCXX_REFUSED)"
+else
+we-stdcxx: $(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX) $(OS2_WE_LIBSTDCXX)
+endif
+
 # The Workplace Shell classes: each one's IDL in include/, its C in wps/;
 # usage bindings into $(OS2_BUILD)/include, implementation bindings into
 # $(OS2_BUILD)/wps, then the library.
@@ -283,4 +310,4 @@ $(OS2_BUILD):
 clean:
 	rm -rf build
 
-.PHONY: all clean wps checked somir stdcxx we-wps we-wps-checked we-somir we-wps-dll we-somir-dll
+.PHONY: all clean wps checked somir stdcxx we-stdcxx we-wps we-wps-checked we-somir we-wps-dll we-somir-dll

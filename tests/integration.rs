@@ -4701,8 +4701,9 @@ fn sdk_structure_layouts_match_open_watcom() {
 /// parts (`make -C sdk stdcxx`): containers, strings, algorithms, smart
 /// pointers, optional, variant, function and libc++'s exceptions caught;
 /// round nine T3: std::exception_ptr and nested exceptions over the
-/// runtime's reference counts, <cstdio>'s tmpfile and fscanf. Skips
-/// without the fetched release or clang (CI's watcom entry fetches it).
+/// runtime's reference counts, <cstdio>'s tmpfile and fscanf; as a WE
+/// program too (`make we`, round nine follow-ups). Skips without the
+/// fetched release or clang (CI's watcom entry fetches it).
 #[test]
 fn libcxx_from_clang() {
     libcxx_with("clang");
@@ -4734,7 +4735,8 @@ fn libcxx_with(cc: &str) {
     let vars = [format!("CC={cc}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-    for (target, goal) in [("sdk", "stdcxx"), ("samples/libcxx_test", "all")] {
+    // The 32-bit program, then the WE one (round nine follow-ups).
+    for (target, goal) in [("sdk", "stdcxx"), ("samples/libcxx_test", "all"), ("sdk", "we-stdcxx"), ("samples/libcxx_test", "we")] {
         let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if text.contains("refuses libc++") {
@@ -4743,12 +4745,14 @@ fn libcxx_with(cc: &str) {
         }
         assert!(out.status.success() && !text.contains("skipped"), "make -C {target} {goal} ({cc}):\n{text}");
     }
-    let exe = dir.path().join("libcxx_test.exe");
-    let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-    assert!(failures.is_empty(), "{cc}: {failures:?}\n{out}");
-    assert!(out.contains("libcxx_test: done 27/27"), "{cc}: {out}");
-    assert_eq!(code, 0, "{cc}: {out}");
+    for name in ["libcxx_test.exe", "libcxx_test_we.exe"] {
+        let exe = dir.path().join(name);
+        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+        assert!(failures.is_empty(), "{cc} {name}: {failures:?}\n{out}");
+        assert!(out.contains("libcxx_test: done 27/27"), "{cc} {name}: {out}");
+        assert_eq!(code, 0, "{cc} {name}: {out}");
+    }
 }
 
 /// tests/sdk_macros.c uses every macro the SDK's C headers make from the

@@ -163,3 +163,10 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
 - **Warpine's own choices** (unverified): the layout of the two new words and the dependent class's value; `aligned_alloc` refusing alignments above 16; `system` through `COMSPEC`; `mblen` with one byte a character.
 - **Still open:** the rest of the compiled library (`<iostream>` needs localization, `<thread>` threads); WE programs; `sdk/include/c++` giving way to libc++ for every program.
 
+**Update 2026-12-18 (round nine follow-ups): WE programs.** libc++ builds as x86-64 code over the WE C and C++ runtimes, with the same `__config_site` and compilers (clang, g++ 14; g++ 16 refused alike):
+- `sdk/os2.mk`'s `$(OS2_WE_STDCXXFLAGS)` are `$(OS2_STDCXXFLAGS)` for WE (`-m64 -mcmodel=small`, the 64-bit compiler headers), and `$(OS2_WE_LIBSTDCXX)` (`make -C sdk we-stdcxx`) holds the same compiled sources, linked before `$(OS2_WE_LIBCXX)` and `$(OS2_WE_LIBC)`.
+- Nothing in the configuration depends on the width: LP64's sizes come from the compiler, and the runtime's `__cxa_exception` header was already laid out for both (update of round nine T3).
+- `samples/libcxx_test`'s `make we` builds `libcxx_test_we.exe`; `libcxx_from_clang` and `libcxx_from_gcc` run it after the 32-bit build (27 checks each).
+
+Still open: the rest of the compiled library; `sdk/include/c++` giving way to libc++ for every program.
+

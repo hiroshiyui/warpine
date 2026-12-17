@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **LLVM's libc++ for WE programs** (ADR-0103 update 2026-12-18): `$(OS2_WE_STDCXXFLAGS)` and `$(OS2_WE_LIBSTDCXX)` (`make -C sdk we-stdcxx`) build C++ programs on libc++ as WE programs, with clang or g++ 14; `samples/libcxx_test`'s `make we` runs its 27 checks at 64 bits.
 
 - **libc++ by g++, and `std::exception_ptr`** (round nine T3, ADR-0103 update 2026-12-17): `make -C sdk stdcxx` and `samples/libcxx_test` build with g++ 14 as with clang (g++ 16 is refused with a message: it rejects libc++ 19's headers), after the C runtime gained `system`, `quick_exit` / `at_quick_exit`, `mblen`, `atoll`, `aligned_alloc`, `strcoll` / `strxfrm`, `timespec_get`, `asctime` / `ctime`; the C++ runtime counts a thrown object's references and throws dependent exceptions, so `std::current_exception`, `std::rethrow_exception` (inside its own handler too), `std::make_exception_ptr` and nested exceptions work. A C++ module built by an earlier SDK is to be rebuilt: the exception header's layout changed. `libcxx_test` has 27 checks, `c_sdk_test` 114.
 - **The C runtime's `fscanf`, `freopen`, `tmpfile` and `tmpnam`** (round nine T3): the scanf family reads a stream too (`fscanf`, `vfscanf`, `scanf`, `vscanf`), and every member takes `%[` sets; `freopen` opens another file on a stream (a standard one keeps its handle number), `tmpnam` names a file in TMP's folder, `tmpfile` makes one removed when it closes. `c_sdk_test` checks them (105 checks).

@@ -151,6 +151,18 @@ OS2_WE_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_WE_BASEFLAGS)) \
                   -isystem $(WARPINE_SDK)/include -isystem $(shell $(CC) -m64 -print-file-name=include) \
                   -std=gnu++17 -fexceptions -frtti
 OS2_WE_LIBCXX = $(OS2_BUILD)/we/libos2cxx.a
+# LLVM's libc++ for WE programs (ADR-0103 addendum, round nine follow-ups):
+# the same headers and configuration as x86-64 code, LP64;
+# `$(OS2_WE_CXX) $(OS2_WE_STDCXXFLAGS)`, linked with $(OS2_WE_LIBSTDCXX)
+# (`make -C $(WARPINE_SDK) we-stdcxx`) before $(OS2_WE_LIBCXX) and
+# $(OS2_WE_LIBC). The same compilers as for 32-bit programs
+# (OS2_LIBCXX_REFUSED).
+OS2_WE_STDCXXFLAGS = $(filter-out -ffreestanding,$(OS2_WE_BASEFLAGS)) \
+                     -U__linux__ -U__gnu_linux__ -U__unix__ -Ulinux -Uunix \
+                     -nostdinc -nostdinc++ -isystem $(WARPINE_SDK)/libcxx/config \
+                     -isystem $(OS2_LIBCXX_SRC)/include -isystem $(WARPINE_SDK)/include \
+                     -isystem $(shell $(CC) -m64 -print-file-name=include) -std=gnu++17 -fexceptions -frtti
+OS2_WE_LIBSTDCXX = $(OS2_BUILD)/we/libos2stdcxx.a
 # SOM's class libraries for WE programs (ADR-0189): the Workplace Shell
 # and Interface Repository classes as x86-64 code, from the same bindings
 # (`make -C $(WARPINE_SDK) we-wps we-somir`); link them before
