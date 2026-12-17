@@ -1425,7 +1425,10 @@ impl super::Loader {
         // its pitch (`font::listed`).
         let m = font::metrics(if matched != 0 { font::listed(spec) } else { spec });
         let name = spec.family.name();
-        let face = name.as_bytes();
+        let family = name.as_bytes();
+        // A listing names each host face apart (round nine D1).
+        let listed = if matched != 0 { listed_facename(spec) } else { name.clone() };
+        let face = listed.as_bytes();
         // Zero the entire region first so unwritten fields default to 0.
         let len = cb.min(FM_SIZE) as usize;
         if len > 0 && !self.guest_output_ok(addr, len) { return false; }
@@ -1452,7 +1455,7 @@ impl super::Loader {
         };
 
         // Names
-        write_str(FM_OFF_FAMILYNAME, face, 32);
+        write_str(FM_OFF_FAMILYNAME, family, 32);
         write_str(FM_OFF_FACENAME,   face, 32);
 
         // Key metrics
@@ -2406,10 +2409,19 @@ mod tests {
 /// host's (ADR-0205), each family once, at the system size. A name of an
 /// OS/2 face Warpine draws with IBM Plex ("Helv") reports that family.
 fn query_fonts(name: Option<&str>) -> Vec<(FontSpec, i32)> {
-    let all: Vec<FontSpec> = FontFamily::all().into_iter()
-        .map(|family| FontSpec { family, ..FontSpec::system() }).collect();
+    // IBM Plex's families once each; a host family once per style it has
+    // faces of (round nine D1), each with its own name (`listed_facename`).
+    let all: Vec<FontSpec> = FontFamily::all().into_iter().flat_map(|family| {
+        let styles = match family {
+            FontFamily::Host(i) => crate::gui::host_fonts::index().styles(usize::from(i)),
+            _ => Vec::new(),
+        };
+        let styles = if styles.is_empty() { vec![(false, false)] } else { styles };
+        styles.into_iter().map(move |(bold, italic)| FontSpec { family, bold, italic, ..FontSpec::system() })
+    }).collect();
     let numbered = |specs: Vec<FontSpec>| specs.into_iter().map(|s| {
-        let i = all.iter().position(|a| a.family == s.family).unwrap_or(0);
+        let i = all.iter().position(|a| a.family == s.family && a.bold == s.bold && a.italic == s.italic)
+            .or_else(|| all.iter().position(|a| a.family == s.family)).unwrap_or(0);
         (s, i32::try_from(i + 1).unwrap_or(i32::MAX))
     }).collect();
     match name.map(str::trim) {
@@ -2417,11 +2429,32 @@ fn query_fonts(name: Option<&str>) -> Vec<(FontSpec, i32)> {
         Some("") => Vec::new(),
         Some(n) => {
             let spec = FontSpec::from_facename(n, false, false, 0);
-            let named = spec.family.name().eq_ignore_ascii_case(n) || !matches!(spec.family, FontFamily::Host(_))
-                && known_plex_name(n);
-            if named { numbered(vec![FontSpec { family: spec.family, ..FontSpec::system() }]) } else { Vec::new() }
+            let host = matches!(spec.family, FontFamily::Host(_));
+            // A host face by its family's name, or by a listed face's.
+            let named = host && all.iter().any(|a| a.family == spec.family && a.bold == spec.bold && a.italic == spec.italic
+                                                && listed_facename(*a).eq_ignore_ascii_case(n))
+                || spec.family.name().eq_ignore_ascii_case(n) || !host && known_plex_name(n);
+            let style = if host { (spec.bold, spec.italic) } else { (false, false) };
+            if named {
+                numbered(vec![FontSpec { family: spec.family, bold: style.0, italic: style.1, ..FontSpec::system() }])
+            } else { Vec::new() }
         }
     }
+}
+
+/// The face name `GpiQueryFonts` lists for `spec`: a host family's with
+/// its style after (" Bold", " Italic", " Bold Italic"), when that fits in
+/// FONTMETRICS' 32 bytes, as the family names its faces (Warpine's own,
+/// unverified); its family's name otherwise and for IBM Plex.
+fn listed_facename(spec: FontSpec) -> String {
+    let name = spec.family.name();
+    let style = match (spec.bold, spec.italic) {
+        (false, false) => "", (false, true) => " Italic", (true, false) => " Bold", (true, true) => " Bold Italic",
+    };
+    if !matches!(spec.family, FontFamily::Host(_)) || style.is_empty() || name.len() + style.len() >= FACESIZE {
+        return name;
+    }
+    format!("{name}{style}")
 }
 
 /// Whether `name` is one Warpine draws with IBM Plex on purpose (an OS/2

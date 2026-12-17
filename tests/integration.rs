@@ -9417,8 +9417,13 @@ fn a_login_session_sizes_the_desktop_from_the_display() {
 /// IBM Plex Mono with its family renamed to `to` (the same length, so its
 /// `name` table stays whole): a font only the host has.
 fn renamed_plex_mono(to: &str) -> Vec<u8> {
+    renamed_plex_mono_face("Regular", to)
+}
+
+/// [`renamed_plex_mono`] of IBM Plex Mono's face `style` ("Bold" …).
+fn renamed_plex_mono_face(style: &str, to: &str) -> Vec<u8> {
     assert_eq!(to.len(), "IBM Plex Mono".len());
-    let mut data = std::fs::read("vendor/ibm-plex/IBMPlexMono-Regular.ttf").expect("IBM Plex Mono");
+    let mut data = std::fs::read(format!("vendor/ibm-plex/IBMPlexMono-{style}.ttf")).expect("IBM Plex Mono");
     for (from, to) in [("IBM Plex Mono".as_bytes().to_vec(), to.as_bytes().to_vec()),
                        ("IBM Plex Mono".encode_utf16().flat_map(u16::to_be_bytes).collect(),
                         to.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>())] {
@@ -9432,22 +9437,40 @@ fn renamed_plex_mono(to: &str) -> Vec<u8> {
 
 /// host_font_test (ADR-0205): GpiQueryFonts' counts and families, and a
 /// host family offered from the font directory it is given, listed and
-/// drawn by its name; with the host's fonts off (the tests' pin), not.
+/// drawn by its name, each of its faces listed apart (round nine D1);
+/// with the host's fonts off (the tests' pin), not. A third run finds the
+/// directory through a fontconfig configuration (`FONTCONFIG_FILE`: an
+/// `<include>` of a directory whose `.conf` names it in a `<dir>`).
 #[test]
 fn host_fonts_are_listed_and_drawn_by_their_names() {
     const SAMPLE: &str = "samples/host_font_test/host_font_test.exe";
     if !can_run(SAMPLE) { return; }
     let fonts = tempfile::tempdir().unwrap();
     std::fs::write(fonts.path().join("wrptest.ttf"), renamed_plex_mono("WRP Test Mono")).unwrap();
+    std::fs::write(fonts.path().join("wrptestb.ttf"), renamed_plex_mono_face("Bold", "WRP Test Mono")).unwrap();
     // An installed IBM Plex, which only the embedded face may answer for.
     std::fs::copy("vendor/ibm-plex/IBMPlexMono-Regular.ttf", fonts.path().join("plexmono.ttf")).unwrap();
     let dirs = fonts.path().to_str().unwrap();
     let (out, code) = run_sample_args(SAMPLE, &["host"], 30, &[("WARPINE_HOST_FONTS", "on"), ("WARPINE_HOST_FONT_DIRS", dirs)]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("host_font_test: done 13/13"), "{out}");
+    assert!(out.contains("host_font_test: done 15/15"), "{out}");
     let (out, code) = run_sample_args(SAMPLE, &[], 30, &[("WARPINE_HOST_FONT_DIRS", dirs)]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("host_font_test: done 11/11"), "host fonts off:\n{out}");
+    // Through fontconfig's configuration, with no home of fonts of its own.
+    let conf = tempfile::tempdir().unwrap();
+    std::fs::create_dir(conf.path().join("conf.d")).unwrap();
+    std::fs::write(conf.path().join("fonts.conf"),
+                   "<?xml version=\"1.0\"?>\n<fontconfig><!-- <dir>/nowhere</dir> -->\
+                    <include ignore_missing=\"yes\">conf.d</include></fontconfig>\n").unwrap();
+    std::fs::write(conf.path().join("conf.d/50-test.conf"), format!("<fontconfig><dir>{dirs}</dir></fontconfig>")).unwrap();
+    std::fs::write(conf.path().join("conf.d/README"), "<fontconfig><dir>/ignored</dir></fontconfig>").unwrap();
+    let file = conf.path().join("fonts.conf");
+    let home = conf.path().to_str().unwrap();
+    let (out, code) = run_sample_args(SAMPLE, &["host"], 60, &[("WARPINE_HOST_FONTS", "on"), ("FONTCONFIG_FILE", file.to_str().unwrap()),
+                                                              ("HOME", home), ("XDG_DATA_HOME", home), ("XDG_CONFIG_HOME", home)]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("host_font_test: done 15/15"), "through the configuration:\n{out}");
 }
 
 /// pm_pel_test: drawing is rasterised on the calling thread, so the guest

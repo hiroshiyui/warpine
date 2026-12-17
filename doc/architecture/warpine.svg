@@ -597,12 +597,12 @@
 <text xml:space="preserve" text-anchor="start" x="1172" y="-1051.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/contrast.rs, gui/font.rs, gui/glyph_transform.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1182.88" y="-1043.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/message.rs, gui/pointer.rs, gui/cursor.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1178.38" y="-1035.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/popup_menu.rs, gui/preedit.rs, gui/face.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1158.12" y="-1027.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/host_fonts.rs, gui/sfnt_names.rs, gui/system_menu.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1167.88" y="-1019.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/frame_track.rs, gui/frame_stats.rs, gui/pacing.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1175.75" y="-1011.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/scale.rs, gui/icon_library.rs, gui/gui_script.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1170.88" y="-1003.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/headless.rs, gui/audio.rs, gui/audio_capture.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1178" y="-995.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/audio_record.rs, gui/assets.rs, gui/clicks.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1190.75" y="-987.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sdl_renderer/compositor/remote.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1155.88" y="-1027.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/host_fonts.rs, gui/fontconfig_conf.rs, gui/sfnt_names.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1154.75" y="-1019.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/system_menu.rs, gui/frame_track.rs, gui/frame_stats.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1181" y="-1011.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/pacing.rs, gui/scale.rs, gui/icon_library.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1179.5" y="-1003.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/gui_script.rs, gui/headless.rs, gui/audio.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1161.5" y="-995.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/audio_capture.rs, gui/audio_record.rs, gui/assets.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1168.62" y="-987.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/clicks.rs, gui/sdl_renderer/compositor/remote.rs</text>
 </g>
 <!-- gpi&#45;&gt;desktop -->
 <g id="edge30" class="edge">

@@ -46,3 +46,14 @@ Every PM face was one of the embedded IBM Plex families (ADR-0012). A program as
 - The font index is per process: a desktop server or another program sees the same fonts only because it reads the same directories.
 - Fonts that only fontconfig's configuration adds (other directories, aliases, substitutions) are not offered.
 - Non-ASCII family names and names longer than 31 bytes are left out.
+
+## Addendum 2026-12-17: fontconfig's directories and a listing per face (round nine D1)
+
+The decision read no fontconfig file. Warpine now also reads the host's configuration (`FONTCONFIG_FILE`, else `/etc/fonts/fonts.conf`) for the directories it names, with its own bounded reader (`src/gui/fontconfig_conf.rs`, fuzzed as `fontconfig_conf`), still linking no libfontconfig:
+
+- only `<dir>` and `<include>` are read, as `fonts-conf(5)` documents them: `prefix="xdg"` (`XDG_DATA_HOME` for a directory, `XDG_CONFIG_HOME` for an include), `"relative"` / `"default"` / none against the file's directory, `~` the home; an included directory gives its files that start with a digit and end in `.conf`, sorted (at most 256);
+- comments, processing instructions, a DOCTYPE and the five entities and numeric references are understood; anything else ends a file's reading where it stands, keeping what came before (Warpine's own, unverified);
+- bounds: a file of at most 256 KB, read through a bound; 128 files; 8 levels of includes, each file once; 64 directories, absolute ones only;
+- the configuration is read once, at the first call of `host_fonts::directories`, which the sandbox's policy makes before it closes, so the directories it names are granted read and the index walks the same ones later; the order is the user's directories, the configured ones, then fontconfig's default system directories. `WARPINE_HOST_FONT_DIRS` still replaces them all, and no configuration is read then; unit tests read none.
+
+`GpiQueryFonts` lists a host family once per style it has faces of (regular, italic, bold, bold italic), each with its own `lMatch`: the regular face by the family's name, the others with " Bold", " Italic" or " Bold Italic" after it when that fits FONTMETRICS' 32 bytes (Warpine's own naming, unverified), `szFamilyname` the family's and `fsSelection` the style; such a name chooses that face (`GpiCreateLogFont`, `GpiQueryFonts` by name). IBM Plex's families stay one entry each.

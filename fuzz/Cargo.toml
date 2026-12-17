@@ -234,6 +234,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "fontconfig_conf"
+path = "fuzz_targets/fontconfig_conf.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "host_font"
 path = "fuzz_targets/host_font.rs"
 test = false

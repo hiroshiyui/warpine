@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -75,6 +75,10 @@ done < <(find ../samples -type f -iname '*.SVC' -print0)
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n' \
     > corpus/host_settings/full
+# fontconfig_conf: a configuration with comments, prefixes and includes.
+printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig>\n<!-- c -->\n<dir>/usr/share/fonts</dir>\n<dir prefix="xdg">fonts</dir>\n<dir>~/.fonts</dir>\n<include ignore_missing="yes">conf.d</include>\n<include prefix="xdg">fontconfig/fonts.conf</include>\n<dir>/a&amp;b&#x41;</dir>\n</fontconfig>\n' > corpus/fontconfig_conf/fonts.conf
+printf '<fontconfig><dir>/one</dir><dir>/two' > corpus/fontconfig_conf/broken
+
 # host_font: IBM Plex Mono and a CJK face's file (ADR-0205).
 cp ../vendor/ibm-plex/IBMPlexMono-Regular.ttf corpus/host_font/plex-mono
 cp ../vendor/ibm-plex/IBMPlexSansJP-Regular.ttf corpus/host_font/plex-jp

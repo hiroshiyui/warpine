@@ -7,16 +7,22 @@
 //!
 //! Warpine walks the directories itself, as fontconfig's default
 //! configuration names them (`/usr/share/fonts`, `/usr/local/share/fonts`,
-//! `$XDG_DATA_HOME/fonts`, `~/.fonts`): it links no libfontconfig and
-//! reads no fontconfig file. `WARPINE_HOST_FONTS=off` offers none (the
-//! tests pin it); `WARPINE_HOST_FONT_DIRS` names other directories, `:`
-//! between them (a test aid, granted read by the sandbox's policy).
+//! `$XDG_DATA_HOME/fonts`, `~/.fonts`), and those the host's fontconfig
+//! configuration adds with `<dir>`, through its `<include>`s
+//! (`fontconfig_conf`, round nine D1; `FONTCONFIG_FILE` or
+//! `/etc/fonts/fonts.conf`, read once, before the sandbox closes): it
+//! links no libfontconfig and reads nothing else of the configuration.
+//! `WARPINE_HOST_FONTS=off` offers none (the tests pin it);
+//! `WARPINE_HOST_FONT_DIRS` names other directories, `:` between them (a
+//! test aid, granted read by the sandbox's policy), and no configuration
+//! is read then.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use super::face::Face;
+use super::fontconfig_conf;
 use super::sfnt_names::{self, FaceInfo};
 
 /// `off` keeps the host's fonts from programs.
@@ -25,6 +31,15 @@ pub const HOST_FONTS_ENV: &str = "WARPINE_HOST_FONTS";
 pub const HOST_FONT_DIRS_ENV: &str = "WARPINE_HOST_FONT_DIRS";
 /// fontconfig's default system directories.
 const SYSTEM_DIRS: [&str; 2] = ["/usr/share/fonts", "/usr/local/share/fonts"];
+/// fontconfig's configuration file, and the variable naming another.
+const CONFIG_FILE: &str = "/etc/fonts/fonts.conf";
+const CONFIG_FILE_ENV: &str = "FONTCONFIG_FILE";
+/// The most `.conf` files an included directory gives.
+const MAX_CONFS: usize = 256;
+
+/// The directories the configuration names, read at the first call
+/// ([`directories`] from the sandbox's policy, before it closes).
+static CONFIGURED: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 /// Bounds of the walk: directory depth, entries looked at, faces kept.
 const MAX_DEPTH: usize = 8;
@@ -76,10 +91,58 @@ pub fn directories(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Path
     let home = env("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
     let data = env("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute())
         .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    let homes = fontconfig_conf::Homes {
+        home: home.clone(),
+        data_home: data.clone(),
+        config_home: env("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute())
+            .or_else(|| home.as_ref().map(|h| h.join(".config"))),
+    };
     dirs.extend(data.map(|d| d.join("fonts")));
     dirs.extend(home.map(|h| h.join(".fonts")));
-    dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
+    // Unit tests never read the host's configuration.
+    if !cfg!(test) {
+        let root = env(CONFIG_FILE_ENV).map(PathBuf::from).filter(|f| f.is_absolute())
+            .unwrap_or_else(|| PathBuf::from(CONFIG_FILE));
+        for d in CONFIGURED.get_or_init(|| configured(&root, &homes)) {
+            if !dirs.contains(d) { dirs.push(d.clone()); }
+        }
+    }
+    for d in SYSTEM_DIRS.iter().map(PathBuf::from) {
+        if !dirs.contains(&d) { dirs.push(d); }
+    }
     dirs
+}
+
+/// The directories the configuration rooted at `root` names, absolute
+/// ones only.
+fn configured(root: &Path, homes: &fontconfig_conf::Homes) -> Vec<PathBuf> {
+    fontconfig_conf::directories(root, homes, &read_config, &list_confs).into_iter()
+        .filter(|d| d.is_absolute()).collect()
+}
+
+/// A configuration file whole, `None` when it is missing, no regular file
+/// or past [`fontconfig_conf::MAX_FILE`] (read through a bound, not after
+/// a size check alone).
+fn read_config(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut data = Vec::new();
+    file.take(fontconfig_conf::MAX_FILE + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= fontconfig_conf::MAX_FILE).then_some(data)
+}
+
+/// An included directory's files, as fontconfig takes them: names that
+/// start with a digit and end in `.conf`, sorted; `None` for no directory.
+fn list_confs(path: &Path) -> Option<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(path).ok()?;
+    let mut confs: Vec<PathBuf> = entries.flatten().take(MAX_ENTRIES).map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()) && n.ends_with(".conf")))
+        .collect();
+    confs.sort();
+    confs.truncate(MAX_CONFS);
+    Some(confs)
 }
 
 /// The index, made on first use from this process's [`directories`].
@@ -146,6 +209,16 @@ impl Index {
             });
         style(bold, italic).or_else(|| style(!bold, italic)).or_else(|| style(bold, !italic))
             .or_else(|| fam.faces.first().copied())
+    }
+
+    /// The styles family `family` has faces of, each once, as `(bold,
+    /// italic)`: regular, italic, bold, bold italic, those it has (round
+    /// nine D1: `GpiQueryFonts` lists each).
+    pub fn styles(&self, family: usize) -> Vec<(bool, bool)> {
+        let Some(fam) = self.families.get(family) else { return Vec::new() };
+        [(false, false), (false, true), (true, false), (true, true)].into_iter()
+            .filter(|&(b, i)| fam.faces.iter().any(|&f| self.faces[f].info.bold == b && self.faces[f].info.italic == i))
+            .collect()
     }
 
     /// Whether face `id`'s file was read and parsed already.

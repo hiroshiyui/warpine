@@ -18,7 +18,9 @@
 
 #define HOST_FACE  "WRP Test Mono"
 #define LCID_HOST  1L
-#define MAX_FONTS  64
+/* Every face the host index keeps (4096) and IBM Plex's: a run that
+ * reads the host's configuration lists its system fonts too. */
+#define MAX_FONTS  4200
 
 static int passed, total;
 
@@ -48,7 +50,7 @@ int main( int argc, char **argv )
     HMQ         hmq = WinCreateMsgQueue( hab, 0 );
     HPS         hps = WinGetScreenPS( HWND_DESKTOP );
     BOOL        host = argc > 1 && strcmp( argv[1], "host" ) == 0;
-    LONG        n, rest, want = 0, i, found = -1, all, plex_mono = 0;
+    LONG        n, rest, want = 0, i, found = -1, all, plex_mono = 0, regular = -1, bold = -1;
     FATTRS      fat;
     FONTMETRICS mine;
     char        line[64];
@@ -60,7 +62,13 @@ int main( int argc, char **argv )
     check( "all returned: plReqFonts their count, none left", n == all && rest == 0 );
     for( i = 0; i < n; i++ ) {
         if( fm[i].lMatch != i + 1 ) break;
-        if( strcmp( fm[i].szFamilyname, HOST_FACE ) == 0 ) found = i;
+        if( strcmp( fm[i].szFamilyname, HOST_FACE ) == 0 ) {
+            found = i;
+            /* Each face apart (round nine D1): the regular one by the
+             * family's name, the bold one by its own. */
+            if( strcmp( fm[i].szFacename, HOST_FACE ) == 0 && !( fm[i].fsSelection & FM_SEL_BOLD ) ) regular = i;
+            if( strcmp( fm[i].szFacename, HOST_FACE " Bold" ) == 0 && ( fm[i].fsSelection & FM_SEL_BOLD ) ) bold = i;
+        }
         if( strcmp( fm[i].szFamilyname, "IBM Plex Mono" ) == 0 ) plex_mono++;
     }
     check( "each family numbered by lMatch from 1", i == n );
@@ -86,6 +94,10 @@ int main( int argc, char **argv )
         check( "an installed IBM Plex listed once", plex_mono == 1 );
         check( "... by its name, fixed pitch", n == 1 && strcmp( fm[0].szFamilyname, HOST_FACE ) == 0
                                                && ( fm[0].fsType & FM_TYPE_FIXED ) );
+        check( "each face of the family listed: regular and bold", regular >= 3 && bold >= 3 && regular != bold );
+        n = query( hps, QF_PUBLIC, HOST_FACE " Bold", &rest );
+        check( "... the bold face by its own name", n == 1 && ( fm[0].fsSelection & FM_SEL_BOLD )
+                                                    && strcmp( fm[0].szFacename, HOST_FACE " Bold" ) == 0 );
     } else {
         check( "no host fonts: the family not listed", found < 0 && n == 0 );
     }

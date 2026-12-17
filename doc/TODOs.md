@@ -180,7 +180,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] A drive's file system name and read-only state on the Drives page: `FSQBUFFER2` (`DosQueryFSAttach`) is not in the SDK yet.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
-- [ ] **Host fonts** (ADR-0205, round eight D2): the directories fontconfig's own configuration adds, its aliases and substitutions; non-ASCII family names; hinting host faces; each face of a family listed by `GpiQueryFonts` (one entry per family now); `GpiLoadFonts`' private fonts.
+- [ ] **Host fonts** (ADR-0205, round eight D2; fontconfig's `<dir>` / `<include>` and a listing per face since round nine D1): fontconfig's aliases, substitutions and `<selectfont>` rejections; non-ASCII family names; hinting host faces; `GpiLoadFonts`' private fonts.
 - [ ] **Translations**: Warpine's own text (system menus, CMD messages, standard dialogs, error boxes) in other languages, following the country setting.
 - [ ] **Accessibility** (WCAG 2.2 the primary rules, ADR-0208: text over a chosen background is held to its contrast, and the Shell's palettes work by keyboard alone)
   - [ ] An AT-SPI bridge so screen readers read PM controls.
