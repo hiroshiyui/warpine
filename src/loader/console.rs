@@ -126,8 +126,12 @@ pub struct VioManager {
     pub lvb: Option<super::vio_lvb::Lvb>,
     /// The full-screen protocol's waits (`vio_fullscreen.rs`).
     pub fs_waits: super::vio_fullscreen::FsWaits,
-    /// The program's 8 × 16 font (`VioSetFont`); `None`: GNU Unifont's glyphs.
+    /// The program's font (`VioSetFont`), of `cell_h` rows a glyph;
+    /// `None`: the screen's own glyphs.
     pub font: Option<std::sync::Arc<[u8]>>,
+    /// The height of the screen's cells in pels, 8, 14 or 16: chosen by the
+    /// text mode (`VioSetMode`, `vio_font::cell_height_for`, round nine C1).
+    pub cell_h: u8,
     /// Terminal mode: the cell of a DBCS lead byte written by TTY output and
     /// not yet shown — the terminal shows it with its trail byte, as one
     /// character over both cells (`put_tty_char`).
@@ -179,6 +183,7 @@ impl VioManager {
             lvb: None,
             fs_waits: Default::default(),
             font: None,
+            cell_h: super::vio_font::FONT_CELL.1 as u8,
             tty_lead: None,
             tty_utf8: Default::default(),
             key_relay: false,
@@ -190,7 +195,7 @@ impl VioManager {
         self.sdl_mode = true;
         // Start at the standard 80×25 text mode; VioSetMode may later change
         // the dimensions and the SDL window will resize to match.
-        self.resize(25, 80);
+        self.set_text_mode(25, 80, None);
     }
 
     /// Resize the virtual screen to `new_rows` × `new_cols`.
@@ -221,6 +226,20 @@ impl VioManager {
         // Clamp cursor to new boundaries.
         self.cursor_row = self.cursor_row.min(new_rows.saturating_sub(1));
         self.cursor_col = self.cursor_col.min(new_cols.saturating_sub(1));
+    }
+
+    /// Set a `cols × rows` text mode: its cells' height from the rows (or
+    /// `vres`, the vertical resolution a program asked for), the screen
+    /// resized. A program's font of another height is dropped, as its
+    /// glyphs no longer fit the cells.
+    pub fn set_text_mode(&mut self, rows: u16, cols: u16, vres: Option<u16>) {
+        let dbcs = !super::locale::dbcs_lead_ranges(u32::from(self.codepage)).is_empty();
+        let h = super::vio_font::cell_height_for(rows, vres, dbcs);
+        if h != self.cell_h {
+            self.cell_h = h;
+            self.font = None;
+        }
+        self.resize(rows, cols);
     }
 
     /// Set cursor scan-line shape (for `VioSetCurType`).
@@ -537,7 +556,7 @@ impl VioManager {
             // graphics modes 4–6 are not supported (a text-only console).
             (Some(_), b'h') if csi.param(0, 0) <= ANSI_MODE_LAST_TEXT => {
                 let cols = if csi.param(0, 0) < ANSI_MODE_FIRST_80_COLS { 40 } else { 80 };
-                self.resize(ANSI_MODE_ROWS, cols);
+                self.set_text_mode(ANSI_MODE_ROWS, cols, None);
                 let attr = self.tty_attr();
                 self.buffer.fill((' ', attr));
                 self.raw_bytes.fill(b' ');

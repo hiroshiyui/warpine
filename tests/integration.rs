@@ -538,6 +538,47 @@ fn gui_vio_palette_and_blink_mode() {
     assert_eq!(pel(1, 17), BRIGHT_RED, "row 1: blink mode drops the background's bright bit");
 }
 
+/// vio_rows_test (round nine C1): a text mode of 50 rows is in 8 × 8 cells
+/// (VioGetMode's vertical resolution 400, the current font's 8 × 8).
+#[test]
+fn test_vio_mode_of_50_rows() {
+    let sample = "samples/vio_rows_test/vio_rows_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let (out, code) = run_sample(sample, 15);
+    assert!(out.contains("Passed: 4") && out.contains("Failed: 0"), "vio_rows_test (exit {code}):\n{out}");
+}
+
+/// vio_rows_test full-screen: the 80 × 50 screen is 640 × 400 pels of
+/// 8 × 8 cells, "TOP" on blue in row 0, "MIDDLE" on green in row 25,
+/// "BOTTOM" on red in row 49 (y 392), drawn in the 8 × 8 ROM font;
+/// compared with `tests/golden/vio_rows_screen.sig`.
+#[test]
+fn gui_vio_rows_screen() {
+    let sample = "samples/vio_rows_test/vio_rows_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+        format!("3000 dump {}\n3100 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    assert_eq!((w, h), (640, 400), "50 rows of 8 pels");
+    let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
+    // A cell's background shows in its last column of pels.
+    assert_eq!(pel(23, 0), [0x00, 0x00, 0xAA], "row 0 on blue");
+    assert_eq!(pel(47, 25 * 8), [0x00, 0xAA, 0x00], "row 25 on green, at y 200");
+    assert_eq!(pel(47, 49 * 8 + 7), [0xAA, 0x00, 0x00], "row 49 on red, at y 392");
+    assert_eq!(pel(47, 26 * 8), [0x00, 0x00, 0x00], "row 26 blank");
+    let sig = tile_signature(w, h, &rgb);
+    let golden_path = Path::new("tests/golden/vio_rows_screen.sig");
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, signature_to_text(w, h, &sig)).unwrap();
+        return;
+    }
+    let golden = std::fs::read_to_string(golden_path).expect("missing tests/golden/vio_rows_screen.sig");
+    let (_, _, gsig) = signature_from_text(&golden);
+    let diff = differing_tiles(&sig, &gsig);
+    assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
+}
+
 /// dbcs_test full-screen: the DBCS screen of its test 9 drawn with GNU
 /// Unifont — 漢 in its 16 × 16 glyph and ○ (8 × 16 only in Unifont) centred
 /// in its double cell, both in white on row 0; あ→ on row 1 — compared with
@@ -1972,7 +2013,8 @@ fn test_audio() {
 /// vio_kbd_test: the VIO text calls (string writes and reads that wrap,
 /// scrolls inside a rectangle with limits beyond the screen, the pop-up
 /// screen, the screen lock, VioGetState, the logical video buffer, the 8 × 16
-/// font of VioGetFont / VioSetFont, the ROM fonts of 8 × 8 and 8 × 14 cells)
+/// font of VioGetFont / VioSetFont, the ROM fonts of 8 × 8 and 8 × 14 cells,
+/// modes of 43 and 50 rows in 8 × 8 cells and their fonts, round nine C1)
 /// and the
 /// logical keyboard (status,
 /// codepage, hardware ID, handles, KbdPeek on the piped keys "ab"), and
@@ -1985,7 +2027,7 @@ fn test_vio_text_and_keyboard_calls() {
     let (out, code) = run_sample_with_input("samples/vio_kbd_test/vio_kbd_test.exe", &[], 20, &[], b"abxz\x08y\r\x1bOR!\r\x1bOPQ\x1b[13~\r\x1b[3~\x1b[2~Z\x1b[2~\x1b[13~\rq\x08;\x1bOPkk\x1b[15;2~\x1b[1;5D\x1b[3~\x1b[21~");
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAILED")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("Passed: 102"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
+    assert!(out.contains("Passed: 109"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
 }
 
 /// uconv_test: UCONV loaded at run time, its calls resolved at the ordinals

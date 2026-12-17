@@ -1019,6 +1019,9 @@ pub struct WindowManager {
     /// The size of the VIO window's text cells (system menu Font Size,
     /// `WindowManager::set_vio_cell`).
     pub vio_cell: super::vio_frame::CellSize,
+    /// The height of the VIO screen's own cells (its text mode's, round
+    /// nine C1), which a VIO window's default Font Size follows.
+    pub vio_screen_cell_h: u8,
     /// The session's HiDPI scales (ADR-0159), set by the GUI when it starts;
     /// not applied to drawing yet.
     pub session_scale: crate::gui::scale::SessionScale,
@@ -1226,6 +1229,7 @@ impl WindowManager {
             vio_frame: 0,
             vio_screen: (0, 0),
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
+            vio_screen_cell_h: super::vio_frame::VIO_CELL_H as u8,
             session_scale: Default::default(),
             system_modal_dialog: 0,
             help: Default::default(),
@@ -3257,7 +3261,7 @@ mod tests {
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
-            session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _,
+            session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, playback: _,
         } = &wm;

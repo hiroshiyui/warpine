@@ -132,7 +132,7 @@ mod kbdcalls;
 mod viocalls;
 mod vio_lvb;
 mod vio_fullscreen;
-mod vio_font;
+pub(crate) mod vio_font;
 pub mod kbd_line;
 pub mod key_relay;
 pub(crate) mod kbd_layout;

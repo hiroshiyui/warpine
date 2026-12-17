@@ -9,8 +9,12 @@
 // of 8 pels.
 //
 // Warpine's own choices (unverified, `doc/unverified.md`): the screen's
-// cells are 8 × 16 (GNU Unifont, ADR-0012), the only size of the current
-// font and of `VioSetFont`; another is `ERROR_VIO_FONT`. The ROM fonts
+// cells are 8 × 16 (GNU Unifont, ADR-0012) up to 30 rows, 8 × 14 up to 34
+// and 8 × 8 beyond, as VGA's 480 scan lines fit them, or the height a
+// `VioSetMode` record's vertical resolution names (`vres / row`, of 8, 14
+// or 16); DBCS code pages keep 8 × 16 (round nine C1). The current font
+// and `VioSetFont` are of the screen's cells; another size is
+// `ERROR_VIO_FONT`. Cells of 8 and 14 pels draw the ROM fonts' glyphs. The ROM fonts
 // (`VGFI_GETROMFONT`) come in 8 × 8 (unscii-8), 8 × 14 (Terminus Font) and
 // 8 × 16 cells (ADR-0012 addendum 2026-12-16), a character either lacks
 // blank. The 8 × 16 "ROM" font is Unifont's glyphs for the code page's
@@ -39,7 +43,45 @@ mod rom {
 pub const FONT_CELL: (u16, u16) = (8, 16);
 /// The cell sizes of the ROM fonts.
 pub const ROM_CELLS: [(u16, u16); 3] = [(8, 8), (8, 14), FONT_CELL];
-/// Bytes of a font: 256 glyphs of 16 rows.
+/// The scan lines a text mode's rows fill at most (VGA's 480).
+const MAX_SCAN_LINES: u32 = 480;
+/// The cell heights a screen has, tallest first.
+pub const SCREEN_CELL_HEIGHTS: [u8; 3] = [16, 14, 8];
+
+/// The cells' height of a text mode of `rows` rows: the one `vres` names
+/// (`vres / rows`, when it is one of [`SCREEN_CELL_HEIGHTS`]), else the
+/// tallest whose rows fit [`MAX_SCAN_LINES`]; 16 for a DBCS code page,
+/// whose characters have no smaller glyphs.
+pub fn cell_height_for(rows: u16, vres: Option<u16>, dbcs: bool) -> u8 {
+    if dbcs || rows == 0 { return FONT_CELL.1 as u8; }
+    if let Some(v) = vres.filter(|&v| v != 0 && v % rows == 0)
+        && let Ok(h) = u8::try_from(v / rows)
+        && SCREEN_CELL_HEIGHTS.contains(&h) {
+        return h;
+    }
+    SCREEN_CELL_HEIGHTS.into_iter().find(|&h| u32::from(rows) * u32::from(h) <= MAX_SCAN_LINES).unwrap_or(8)
+}
+
+/// The glyph of `ch` in cells of `rows` pels (8, 14 or 16), a row a byte,
+/// in the first `rows` bytes: the ROM font's, or Unifont's reduced when it
+/// has none.
+pub fn screen_glyph(ch: char, rows: usize) -> [u8; 16] {
+    let unifont = crate::gui::text_renderer::get_glyph_for_char(ch);
+    let mut out = [0u8; 16];
+    let key = ch as u32;
+    let found: Option<&[u8]> = match rows {
+        8 => rom::ROM_8X8.binary_search_by_key(&key, |e| e.0).ok().map(|i| &rom::ROM_8X8[i].1[..]),
+        14 => rom::ROM_8X14.binary_search_by_key(&key, |e| e.0).ok().map(|i| &rom::ROM_8X14[i].1[..]),
+        _ => { return unifont; }
+    };
+    match found {
+        Some(g) => out[..rows].copy_from_slice(g),
+        None => out[..rows].copy_from_slice(&reduced(&unifont, rows)),
+    }
+    out
+}
+
+/// Bytes of a font of the screen's 8 × 16 cells: 256 glyphs of 16 rows.
 pub const FONT_BYTES: usize = 256 * FONT_CELL.1 as usize;
 /// `VIOFONTINFO`'s size (packed).
 const FONT_INFO_BYTES: u16 = 14;
@@ -116,9 +158,9 @@ struct FontInfo {
 }
 
 /// Check a request: its size, then the cell size. `Err` is the return code.
-fn check_request(cb: u16, cell: (u16, u16)) -> Result<(), u32> {
+fn check_request(cb: u16, cell: (u16, u16), screen: (u16, u16)) -> Result<(), u32> {
     if cb < FONT_INFO_BYTES { return Err(ERROR_VIO_INVALID_LENGTH); }
-    if cell != FONT_CELL { return Err(ERROR_VIO_FONT); }
+    if cell != screen { return Err(ERROR_VIO_FONT); }
     Ok(())
 }
 
@@ -148,7 +190,8 @@ impl super::Loader {
         // The current font's cell size is the screen's; the ROM request
         // names one of the ROM fonts'.
         if cb < FONT_INFO_BYTES { return ERROR_VIO_INVALID_LENGTH; }
-        let cell = if current { FONT_CELL } else { info.cell };
+        let screen = (FONT_CELL.0, u16::from(self.shared.console_mgr.lock_or_recover().cell_h));
+        let cell = if current { screen } else { info.cell };
         if !current && !ROM_CELLS.contains(&cell) { return ERROR_VIO_FONT; }
         let bytes = 256 * usize::from(cell.1);
         let w = |off: u32, v: u16| self.guest_write::<u16>(p_info.wrapping_add(off), v);
@@ -170,15 +213,20 @@ impl super::Loader {
     }
 
     /// VioSetFont (VIOCALLS 33): draw single-byte characters with the
-    /// program's 8 × 16 font at `pbData`.
+    /// program's font at `pbData`, of the screen's cells.
     pub(crate) fn vio_set_font(&self, p_info: u32) -> u32 {
         let Some((cb, info)) = self.read_font_info(p_info) else { return ERROR_VIO_INVALID_PARMS };
         debug!("  VioSetFont(cb={cb}, {info:?})");
-        if let Err(e) = check_request(cb, info.cell) { return e; }
-        if (info.cb_data as usize) < FONT_BYTES { return ERROR_VIO_INVALID_LENGTH; }
+        let h = self.shared.console_mgr.lock_or_recover().cell_h;
+        if let Err(e) = check_request(cb, info.cell, (FONT_CELL.0, u16::from(h))) { return e; }
+        let bytes = 256 * usize::from(h);
+        if (info.cb_data as usize) < bytes { return ERROR_VIO_INVALID_LENGTH; }
         if info.data == 0 { return ERROR_VIO_INVALID_PARMS; }
-        let Some(font) = self.guest_read_bytes(info.data, FONT_BYTES) else { return ERROR_VIO_INVALID_PARMS };
-        self.shared.console_mgr.lock_or_recover().font = Some(Arc::from(font));
+        let Some(font) = self.guest_read_bytes(info.data, bytes) else { return ERROR_VIO_INVALID_PARMS };
+        let mut console = self.shared.console_mgr.lock_or_recover();
+        // A mode change in between: the font no longer fits the cells.
+        if console.cell_h != h { return ERROR_VIO_FONT; }
+        console.font = Some(Arc::from(font));
         NO_ERROR
     }
 }
@@ -188,11 +236,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_8_by_16_cells_exist() {
-        assert_eq!(check_request(14, (8, 16)), Ok(()));
-        assert_eq!(check_request(14, (8, 8)), Err(ERROR_VIO_FONT));
-        assert_eq!(check_request(14, (16, 16)), Err(ERROR_VIO_FONT), "no double-cell fonts");
-        assert_eq!(check_request(12, (8, 16)), Err(ERROR_VIO_INVALID_LENGTH));
+    fn a_font_is_of_the_screens_cells() {
+        assert_eq!(check_request(14, (8, 16), FONT_CELL), Ok(()));
+        assert_eq!(check_request(14, (8, 8), FONT_CELL), Err(ERROR_VIO_FONT));
+        assert_eq!(check_request(14, (8, 8), (8, 8)), Ok(()), "a 50-row screen's");
+        assert_eq!(check_request(14, (16, 16), FONT_CELL), Err(ERROR_VIO_FONT), "no double-cell fonts");
+        assert_eq!(check_request(12, (8, 16), FONT_CELL), Err(ERROR_VIO_INVALID_LENGTH));
+    }
+
+    /// Round nine C1: 25 and 30 rows in 8 × 16 cells, 34 in 8 × 14, 43 and
+    /// 50 in 8 × 8; a vertical resolution names its own; DBCS keeps 16.
+    #[test]
+    fn a_text_modes_rows_choose_its_cells() {
+        for (rows, h) in [(25, 16), (30, 16), (34, 14), (43, 8), (50, 8), (60, 8), (120, 8)] {
+            assert_eq!(cell_height_for(rows, None, false), h, "{rows} rows");
+        }
+        assert_eq!(cell_height_for(28, Some(392), false), 14, "vres 392 over 28 rows");
+        assert_eq!(cell_height_for(43, Some(350), false), 8, "vres not a multiple: by the rows");
+        assert_eq!(cell_height_for(25, Some(250), false), 16, "10-pel cells do not exist");
+        assert_eq!(cell_height_for(50, None, true), 16, "DBCS");
+        assert_eq!(screen_glyph('A', 16), crate::gui::text_renderer::get_glyph_for_char('A'));
+        let a8 = screen_glyph('A', 8);
+        assert!(a8[..8].iter().any(|&r| r != 0) && a8[8..].iter().all(|&r| r == 0));
+        assert_eq!(&a8[..8], &rom_font_of(437, (8, 8)).unwrap()[usize::from(b'A') * 8..][..8]);
     }
 
     /// The ROM fonts of 8 × 8 and 8 × 14 cells (ADR-0012 addendum

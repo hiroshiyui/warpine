@@ -209,7 +209,8 @@ impl super::Loader {
             // VIOMODEINFO struct (minimal): length=12, type=1 (text), color=4
             // (16 colours), col, row, hres, vres.
             let mut rec = vec![12, 0, 1, 4];
-            for v in [console.cols, console.rows, console.cols * 8, console.rows * 16] {
+            let vres = console.rows.saturating_mul(u16::from(console.cell_h));
+            for v in [console.cols, console.rows, console.cols.saturating_mul(8), vres] {
                 rec.extend(v.to_le_bytes());
             }
             if self.guest_write_bytes(p_mode, &rec).is_none() { return ERROR_VIO_INVALID_PARMS; }
@@ -245,9 +246,12 @@ impl super::Loader {
             return ERROR_INVALID_LEVEL;
         }
 
+        // The vertical resolution, when the record holds it, may name the
+        // cells' height (`vres / row`).
+        let vres = if cb >= 12 { self.guest_read::<u16>(p_mode.wrapping_add(10)) } else { None };
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.resize(new_rows, new_cols);
-        debug!("  VioSetMode → {}×{} text mode", new_cols, new_rows);
+        console.set_text_mode(new_rows, new_cols, vres);
+        debug!("  VioSetMode → {}×{} text mode, cells 8×{}", new_cols, new_rows, console.cell_h);
         NO_ERROR
     }
 

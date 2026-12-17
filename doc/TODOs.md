@@ -206,7 +206,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**
-  - [ ] Screens of other cell sizes: `VioSetMode`'s rows choosing 8 × 8 or 8 × 14 cells (43 or 50 rows) and the renderer drawing them, so `VioSetFont` takes those sizes too (the ROM fonts exist since round eight C8; the text renderer, the cursor, the VIO window's size and the input method's placement assume 16-pel rows, `text_renderer::CELL_H`).
   - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), once there is a spooler.
   - [ ] Advanced VIO's rest (round eight C9 built the presentation spaces, `avio.rs`): the cursor drawn in an associated window (`VioSetCurType` on a space), the attribute formats past the VGA one, `VioCreateLogFont` / `VioQueryFonts` / `VioQuerySetIds` / `VioDeleteSetId` (VIOCALLS 60, 64, 62, 57), and `WinDefAVioWindowProc`.
 - [ ] **DBCS code pages**

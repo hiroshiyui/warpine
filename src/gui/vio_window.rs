@@ -323,6 +323,7 @@ struct Probe {
     raw_bytes: Vec<u8>,
     cursor: (u16, u16, bool, u8, u8),
     font: Option<std::sync::Arc<[u8]>>,
+    cell_h: u8,
     state: ([u16; 16], u16, u16),
     codepage: u16,
     blink_on: bool,
@@ -505,7 +506,7 @@ impl VioWindow {
         let state = (vio.vio_state.palette, vio.vio_state.intensity, vio.vio_state.overscan);
         let same = self.probe.as_ref().is_some_and(|p| p.frame == frame && p.cols == vio.cols && p.rows == vio.rows
             && p.cursor == cursor && p.state == state && p.codepage == vio.codepage
-            && p.origin == origin && p.mark == mark && p.font == vio.font
+            && p.origin == origin && p.mark == mark && p.font == vio.font && p.cell_h == vio.cell_h
             && p.cells == vio.buffer && p.raw_bytes == vio.raw_bytes);
         if same && self.probe.as_ref().is_some_and(|p| p.blink_on == blink_on) {
             return true;
@@ -514,7 +515,7 @@ impl VioWindow {
         if !same { self.last_activity = Instant::now(); }
         self.probe = Some(Probe {
             frame, cols: vio.cols, rows: vio.rows, cells: vio.buffer.clone(), raw_bytes: vio.raw_bytes.clone(),
-            cursor, font: vio.font.clone(), state, codepage: vio.codepage, blink_on, origin, mark,
+            cursor, font: vio.font.clone(), cell_h: vio.cell_h, state, codepage: vio.codepage, blink_on, origin, mark,
         });
         false
     }
@@ -535,7 +536,7 @@ impl VioWindow {
         let (surface, border, client, cell) = {
             let mut wm = shared.window_mgr.lock_or_recover();
             if wm.vio_frame != self.frame { return false; }
-            wm.fit_vio_frame(buf.cols, buf.rows);
+            wm.fit_vio_frame(buf.cols, buf.rows, buf.cell_h);
             let Some(f) = wm.get_window(self.frame) else { return false };
             let minimized = f.style & WS_MINIMIZED != 0;
             let (border, client) = (frame_border_width(f.frame_flags), vio_client_size(f.cx, f.cy));

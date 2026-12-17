@@ -192,9 +192,13 @@ pub struct VgaTextBuffer {
     pub cursor_visible: bool,
     pub cursor_start: u8,
     pub cursor_end: u8,
-    /// The program's 8 × 16 font for single-byte cells, by byte
-    /// (`VioSetFont`); `None`: Unifont's glyph of the cell's character.
+    /// The program's font for single-byte cells, by byte, `cell_h` rows a
+    /// glyph (`VioSetFont`); `None`: the screen's glyph of the cell's
+    /// character.
     pub font: Option<std::sync::Arc<[u8]>>,
+    /// The height of the screen's cells: 16 (Unifont's), 14 or 8 (the ROM
+    /// fonts'), chosen by the text mode (round nine C1).
+    pub cell_h: u8,
     /// The font draws ASCII cells only: the screen is in UTF-8, where a
     /// cell's byte is no character of its own above 0x7F.
     pub font_ascii_only: bool,
@@ -249,6 +253,7 @@ impl VgaTextBuffer {
             cursor_start: vio.cursor_start,
             cursor_end: vio.cursor_end,
             font: vio.font.clone(),
+            cell_h: vio.cell_h,
             font_ascii_only: utf8,
             palette: vio.vio_state.palette.map(ega_color),
             blink_mode: vio.vio_state.intensity == 0,
@@ -264,10 +269,10 @@ fn border_color(overscan: u16, palette: &[u16; 16]) -> u32 {
 }
 
 /// The text cell (row, column) nearest to point (`x`, `y`) of a window of
-/// `cols × rows` 8 × 16 cells.
-pub fn cell_in_window(x: f32, y: f32, cols: u16, rows: u16) -> (u16, u16) {
+/// `cols × rows` cells of 8 × `cell_h`.
+pub fn cell_in_window(x: f32, y: f32, cols: u16, rows: u16, cell_h: u8) -> (u16, u16) {
     let cell = |v: f32, size: f32, n: u16| ((v / size).max(0.0) as u16).min(n.saturating_sub(1));
-    (cell(y, 16.0, rows), cell(x, 8.0, cols))
+    (cell(y, f32::from(cell_h.max(1)), rows), cell(x, 8.0, cols))
 }
 
 /// The screen of the full-screen text window: the VIO buffer with the
@@ -374,7 +379,12 @@ pub fn run_text_loop<R: TextModeRenderer>(renderer: &mut R, shared: Arc<SharedSt
 /// `pixels`, an ARGB buffer `win_w` × `win_h` pels with rows from the top.
 /// Shared by the text window and the VIO window on the PM desktop.
 pub fn render_cells(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win_w: usize, win_h: usize) {
-    render_cells_sized(buf, blink_on, pixels, win_w, win_h, (GLYPH_W, GLYPH_H));
+    render_cells_sized(buf, blink_on, pixels, win_w, win_h, (GLYPH_W, screen_cell_h(buf)));
+}
+
+/// The screen's cell height in `buf`, as a glyph source: 8, 14 or 16.
+fn screen_cell_h(buf: &VgaTextBuffer) -> usize {
+    match buf.cell_h { 8 => 8, 14 => 14, _ => GLYPH_H }
 }
 
 /// `src` (`sw` × `sh` pixels, rows from the top) reduced to `dw` × `dh`
@@ -441,15 +451,15 @@ fn source_span(i: usize, src: usize, dst: usize) -> (usize, usize) {
     (from.min(src - 1), to.clamp(from + 1, src))
 }
 
-/// Draw a `src_w` × 16 glyph (`bit(x, y)`: whether that pel is set) as a
-/// `cw` × `ch` cell at `(x0, y0)` in `fg` on `bg`.
+/// Draw a `src_w` × `src_h` glyph (`bit(x, y)`: whether that pel is set)
+/// as a `cw` × `ch` cell at `(x0, y0)` in `fg` on `bg`.
 #[allow(clippy::too_many_arguments)]
 fn draw_glyph(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (isize, isize),
-              (cw, ch): (usize, usize), src_w: usize, bit: impl Fn(usize, usize) -> bool, fg: u32, bg: u32) {
+              (cw, ch): (usize, usize), (src_w, src_h): (usize, usize), bit: impl Fn(usize, usize) -> bool, fg: u32, bg: u32) {
     for y in 0..ch {
         let Ok(py) = usize::try_from(y0 + y as isize) else { continue };
         if py >= win_h { break; }
-        let (sy0, sy1) = source_span(y, GLYPH_H, ch);
+        let (sy0, sy1) = source_span(y, src_h, ch);
         for x in 0..cw {
             let Ok(px) = usize::try_from(x0 + x as isize) else { continue };
             if px >= win_w { break; }
@@ -460,16 +470,18 @@ fn draw_glyph(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (isi
     }
 }
 
-/// XOR-invert the cursor's scan lines (`start..=end` of the 16 of a VGA
-/// cell, scaled to `ch`) across `w` pels at `(x0, y0)`: always visible
-/// whatever the cell's colours (including black-on-black attr=0x00). An
-/// inverted or degenerate shape from the guest draws the usual underline.
+/// XOR-invert the cursor's scan lines (`start..=end` of the `src_h` of
+/// the screen's cell, scaled to `ch`) across `w` pels at `(x0, y0)`: always
+/// visible whatever the cell's colours (including black-on-black
+/// attr=0x00). An inverted or degenerate shape from the guest draws the
+/// usual underline.
 #[allow(clippy::too_many_arguments)]
 fn invert_cursor(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (isize, isize),
-                 w: usize, ch: usize, start: u8, end: u8) {
-    let (start, end) = (start as usize, (end as usize).min(GLYPH_H - 1));
-    let (start, end) = if start <= end { (start, end) } else { (GLYPH_H - 2, GLYPH_H - 1) };
-    let (from, to) = (start * ch / GLYPH_H, ((end + 1) * ch).div_ceil(GLYPH_H).max(start * ch / GLYPH_H + 1));
+                 w: usize, (ch, src_h): (usize, usize), start: u8, end: u8) {
+    let src_h = src_h.max(2);
+    let (start, end) = (start as usize, (end as usize).min(src_h - 1));
+    let (start, end) = if start <= end { (start, end) } else { (src_h - 2, src_h - 1) };
+    let (from, to) = (start * ch / src_h, ((end + 1) * ch).div_ceil(src_h).max(start * ch / src_h + 1));
     let inside = |at: isize, n: usize, lim: usize| (at.max(0) as usize)..((at + n as isize).max(0) as usize).min(lim);
     for py in inside(y0 + from as isize, to.min(ch).saturating_sub(from), win_h) {
         for px in inside(x0, w, win_w) {
@@ -655,11 +667,12 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
             if kind != CellKind::DbcsTail && w > 0 {
                 cell_buf.clear();
                 cell_buf.resize(w * h, bg);
+                let fh = screen_cell_h(buf);
                 let bitmap = match (&buf.font, buf.raw_bytes.get(idx)) {
-                    (Some(f), Some(&b)) if kind == CellKind::Sbcs && (b < 0x80 || !buf.font_ascii_only) => f.get(b as usize * 16..b as usize * 16 + 16).map(|g| {
+                    (Some(f), Some(&b)) if kind == CellKind::Sbcs && (b < 0x80 || !buf.font_ascii_only) => f.get(b as usize * fh..b as usize * fh + fh).map(|g| {
                         let mut rows16 = [0u8; 16];
-                        rows16.copy_from_slice(g);
-                        GlyphShape::Narrow(rows16)
+                        rows16[..fh].copy_from_slice(g);
+                        rows16
                     }),
                     _ => None,
                 };
@@ -669,11 +682,13 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
                     Some(arms) => { draw_box_arms(&mut cell_buf, (w, h), arms, fg); true }
                     None => draw_block(&mut cell_buf, (w, h), ch, fg, bg),
                 };
-                if !drawn { match bitmap.unwrap_or_else(|| glyph_shape(ch, font.spec)) {
+                if let (false, Some(g)) = (drawn, bitmap) {
+                    draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), (GLYPH_W, fh), |x, y| g[y] & (0x80 >> x) != 0, fg, bg);
+                } else if !drawn { match glyph_shape(ch, font.spec) {
                     GlyphShape::Narrow(g) =>
-                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), GLYPH_W, |x, y| g[y] & (0x80 >> x) != 0, fg, bg),
+                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), (GLYPH_W, GLYPH_H), |x, y| g[y] & (0x80 >> x) != 0, fg, bg),
                     GlyphShape::Wide(g) =>
-                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), 2 * GLYPH_W, |x, y| g[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0, fg, bg),
+                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), (2 * GLYPH_W, GLYPH_H), |x, y| g[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0, fg, bg),
                     GlyphShape::Outline { .. } => {
                         // The box lines' span centred on the cell, the
                         // glyph on its columns; clipped to the cell.
@@ -697,7 +712,7 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
             }
             if cursor_at(row, col) {
                 // A lead cell's cursor covers both halves; a tail's its own.
-                invert_cursor(pixels, (width, height), (x0, y0 as isize), w, h, buf.cursor_start, buf.cursor_end);
+                invert_cursor(pixels, (width, height), (x0, y0 as isize), w, (h, screen_cell_h(buf)), buf.cursor_start, buf.cursor_end);
             }
             col += span;
         }
@@ -727,6 +742,8 @@ pub fn render_rows_from(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32],
                         (cw, ch): (usize, usize), rows: std::ops::Range<usize>, (ox, oy): (usize, usize)) {
     let cols = buf.cols as usize;
     let win = (win_w, win_h);
+    // The source glyphs' and the cursor's scan lines: the screen's cells.
+    let sh = screen_cell_h(buf);
     let rows = rows.start.max(oy / ch.max(1))..rows.end.min((oy + win_h).div_ceil(ch.max(1)));
     let cursor_at = |row: usize, col: usize| buf.cursor_visible && blink_on
         && row as u16 == buf.cursor_row && col as u16 == buf.cursor_col;
@@ -751,11 +768,11 @@ pub fn render_rows_from(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32],
                     // ch_ holds the Unicode codepoint decoded from the
                     // lead+trail byte pair by VgaTextBuffer::snapshot().
                     let glyph = dbcs_cell_glyph(ch_);
-                    draw_glyph(pixels, win, base, (2 * cw, ch), 2 * GLYPH_W,
+                    draw_glyph(pixels, win, base, (2 * cw, ch), (2 * GLYPH_W, GLYPH_H),
                                |x, y| glyph[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0, fg, bg);
                     // The cursor on the lead cell covers both halves.
                     if cursor_at(row, col) {
-                        invert_cursor(pixels, win, base, 2 * cw, ch, buf.cursor_start, buf.cursor_end);
+                        invert_cursor(pixels, win, base, 2 * cw, (ch, sh), buf.cursor_start, buf.cursor_end);
                     }
                     col += 2;
                 }
@@ -763,23 +780,24 @@ pub fn render_rows_from(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32],
                     // Drawn with the lead cell; the cursor on it inverts
                     // only this cell's half.
                     if cursor_at(row, col) {
-                        invert_cursor(pixels, win, base, cw, ch, buf.cursor_start, buf.cursor_end);
+                        invert_cursor(pixels, win, base, cw, (ch, sh), buf.cursor_start, buf.cursor_end);
                     }
                     col += 1;
                 }
                 CellKind::Sbcs => {
                     let glyph = match (&buf.font, buf.raw_bytes.get(idx)) {
-                        (Some(font), Some(&b)) if b < 0x80 || !buf.font_ascii_only => {
+                        (Some(font), Some(&b)) if (b < 0x80 || !buf.font_ascii_only) && font.len() >= (b as usize + 1) * sh => {
                             let mut g = [0u8; 16];
-                            g.copy_from_slice(&font[b as usize * 16..][..16]);
+                            g[..sh].copy_from_slice(&font[b as usize * sh..][..sh]);
                             g
                         }
-                        _ => get_glyph_for_char(ch_),
+                        _ if sh == GLYPH_H => get_glyph_for_char(ch_),
+                        _ => crate::loader::vio_font::screen_glyph(ch_, sh),
                     };
-                    draw_glyph(pixels, win, base, (cw, ch), GLYPH_W,
+                    draw_glyph(pixels, win, base, (cw, ch), (GLYPH_W, sh),
                                |x, y| glyph[y] & (0x80 >> x) != 0, fg, bg);
                     if cursor_at(row, col) {
-                        invert_cursor(pixels, win, base, cw, ch, buf.cursor_start, buf.cursor_end);
+                        invert_cursor(pixels, win, base, cw, (ch, sh), buf.cursor_start, buf.cursor_end);
                     }
                     col += 1;
                 }
@@ -815,12 +833,14 @@ pub struct SdlTextRenderer {
     /// MMPM/2 and DosBeep audio, played on this (main) thread.
     audio: super::audio::SdlAudio,
     event_pump: sdl3::EventPump,
-    /// Pixel framebuffer: `current_cols*8 × current_rows*16` ARGB8888 pixels.
+    /// Pixel framebuffer: `current_cols*8 × current_rows*current_cell_h` ARGB8888 pixels.
     pixels: Vec<u32>,
     /// Width of the current window in text columns.
     current_cols: u16,
     /// Height of the current window in text rows.
     current_rows: u16,
+    /// Height of the current screen's cells in pels.
+    current_cell_h: u8,
     /// The GUI script being replayed (`WARPINE_GUI_SCRIPT`), if any.
     script: Option<super::gui_script::GuiScript>,
     /// The screen drawn in IBM Plex Mono at the display's own size, when it
@@ -889,13 +909,13 @@ pub fn display_pixels(canvas: &sdl3::render::Canvas<sdl3::video::Window>) -> (u3
 /// `out` pixels in IBM Plex Mono, when that is how it is drawn: the fill
 /// scale is not whole and [`super::vio_window::outline_text`] chooses it
 /// (`choice`); `None` keeps the 8 × 16 cells scaled by whole multiples.
-pub fn plex_cells(out: (u32, u32), (cols, rows): (u16, u16), choice: Option<&str>) -> Option<(usize, usize)> {
-    let (w, h) = text_screen_px(cols, rows);
+pub fn plex_cells(out: (u32, u32), (cols, rows): (u16, u16), cell_h: u8, choice: Option<&str>) -> Option<(usize, usize)> {
+    let (w, h) = text_screen_px(cols, rows, cell_h);
     if out.0 == 0 || out.1 == 0 || w == 0 || h == 0 { return None; }
     let fill = (f64::from(out.0) / f64::from(w)).min(f64::from(out.1) / f64::from(h));
     if !super::vio_window::outline_text(fill, choice) { return None; }
     let cw = (f64::from(CELL_W) * fill).floor().max(4.0) as usize;
-    Some((cw, (f64::from(CELL_H) * fill).floor().max(8.0) as usize))
+    Some((cw, (f64::from(cell_h) * fill).floor().max(f64::from(cell_h.min(8))) as usize))
 }
 
 /// The text display's SDL window while the other display of a VIO session
@@ -907,6 +927,7 @@ pub struct TextWindow {
     texture: sdl3::render::Texture<'static>,
     cols: u16,
     rows: u16,
+    cell_h: u8,
 }
 
 /// How the text screen is scaled to the window: by whole multiples, aspect
@@ -914,13 +935,13 @@ pub struct TextWindow {
 const TEXT_PRESENTATION: sdl3::sys::render::SDL_RendererLogicalPresentation =
     sdl3::sys::render::SDL_LOGICAL_PRESENTATION_INTEGER_SCALE;
 
-/// Width and height in pels of one text cell.
+/// Width in pels of one text cell, and the height of a screen's tallest.
 const CELL_W: u32 = 8;
-const CELL_H: u32 = 16;
+const CELL_H: u8 = 16;
 
-/// Pixel size of a `cols × rows` text screen.
-fn text_screen_px(cols: u16, rows: u16) -> (u32, u32) {
-    (cols as u32 * CELL_W, rows as u32 * CELL_H)
+/// Pixel size of a `cols × rows` text screen of cells 8 × `cell_h`.
+fn text_screen_px(cols: u16, rows: u16, cell_h: u8) -> (u32, u32) {
+    (cols as u32 * CELL_W, rows as u32 * u32::from(cell_h))
 }
 
 /// A streaming texture for a `w × h` text screen, scaled with the nearest
@@ -955,10 +976,10 @@ impl SdlTextRenderer {
                 parked: &mut super::vio_switch::Parked) -> Self {
         let video = sdl.video().expect("SDL video subsystem");
         log::info!("VIO window: SDL video driver {}", video.current_video_driver());
-        let TextWindow { mut canvas, texture_creator, texture, cols, rows } = match parked.text.take() {
+        let TextWindow { mut canvas, texture_creator, texture, cols, rows, cell_h } = match parked.text.take() {
             Some(window) => window,
             None => {
-                let (w, h) = text_screen_px(Self::INIT_COLS, Self::INIT_ROWS);
+                let (w, h) = text_screen_px(Self::INIT_COLS, Self::INIT_ROWS, CELL_H);
                 let mut window = video
                     .window(title, w, h)
                     .position_centered()
@@ -968,10 +989,10 @@ impl SdlTextRenderer {
                 let canvas = window.into_canvas();
                 let texture_creator: &'static _ = Box::leak(Box::new(canvas.texture_creator()));
                 let texture = text_texture(texture_creator, w, h);
-                TextWindow { canvas, texture_creator, texture, cols: Self::INIT_COLS, rows: Self::INIT_ROWS }
+                TextWindow { canvas, texture_creator, texture, cols: Self::INIT_COLS, rows: Self::INIT_ROWS, cell_h: CELL_H }
             }
         };
-        let (w, h) = text_screen_px(cols, rows);
+        let (w, h) = text_screen_px(cols, rows, cell_h);
         if let Err(e) = canvas.set_logical_size(w, h, TEXT_PRESENTATION) {
             log::warn!("[TEXT] no scaled presentation ({e}); the screen is drawn 1:1");
         }
@@ -1006,6 +1027,7 @@ impl SdlTextRenderer {
             audio: audio_out,
             current_cols: cols,
             current_rows: rows,
+            current_cell_h: cell_h,
             script: parked.take_script(),
             plex: None,
             input_seen: false,
@@ -1017,14 +1039,14 @@ impl SdlTextRenderer {
     /// in `parked` for the next display of the session.
     pub fn park(self, parked: &mut super::vio_switch::Parked) {
         let SdlTextRenderer { mut canvas, texture_creator, texture, audio, current_cols, current_rows,
-                              script, .. } = self;
+                              current_cell_h, script, .. } = self;
         {
             let window = canvas.window_mut();
             let _ = window.set_fullscreen(false);
             window.hide();
         }
         parked.text = Some(TextWindow { canvas, texture_creator, texture,
-                                        cols: current_cols, rows: current_rows });
+                                        cols: current_cols, rows: current_rows, cell_h: current_cell_h });
         parked.audio = Some(audio);
         parked.script = Some(script);
     }
@@ -1034,7 +1056,7 @@ impl SdlTextRenderer {
     fn dump_frame(&mut self, shared: &SharedState, path: &std::path::Path) {
         self.render_frame(&full_screen_snapshot(shared), true);
         // The logical text screen, whatever the window's size.
-        let (w, h) = text_screen_px(self.current_cols, self.current_rows);
+        let (w, h) = text_screen_px(self.current_cols, self.current_rows, self.current_cell_h);
         if let Err(e) = super::gui_script::write_ppm(path, &self.pixels, w, h) {
             eprintln!("warpine: cannot write {}: {e}", path.display());
         }
@@ -1050,7 +1072,7 @@ impl SdlTextRenderer {
 
     /// The text cell (row, column) nearest to window point (`x`, `y`).
     fn cell_at(&self, x: f32, y: f32) -> (u16, u16) {
-        cell_in_window(x, y, self.current_cols, self.current_rows)
+        cell_in_window(x, y, self.current_cols, self.current_rows, self.current_cell_h)
     }
 
     /// Upload the pixel buffer to the texture (only the pixel rows `band`,
@@ -1058,7 +1080,7 @@ impl SdlTextRenderer {
     fn present(&mut self, border: u32, band: Option<(usize, usize)>) {
         let w = match &self.plex {
             Some(p) => p.cell.0 * self.current_cols as usize,
-            None => text_screen_px(self.current_cols, self.current_rows).0 as usize,
+            None => text_screen_px(self.current_cols, self.current_rows, self.current_cell_h).0 as usize,
         };
         let (texture, pixels) = match self.plex.as_mut() {
             Some(p) => (&mut p.texture, &p.pixels),
@@ -1090,8 +1112,8 @@ impl SdlTextRenderer {
     /// and logical size. A full-screen window keeps its size; the windowed
     /// fallback is resized to the screen (best effort: SDL clamps rather
     /// than fails).
-    fn handle_resize(&mut self, new_cols: u16, new_rows: u16) {
-        let (new_w, new_h) = text_screen_px(new_cols, new_rows);
+    fn handle_resize(&mut self, new_cols: u16, new_rows: u16, cell_h: u8) {
+        let (new_w, new_h) = text_screen_px(new_cols, new_rows, cell_h);
         if let Err(e) = self.canvas.set_logical_size(new_w, new_h, TEXT_PRESENTATION) {
             log::warn!("[TEXT] logical size {new_w}×{new_h} refused ({e})");
         }
@@ -1103,17 +1125,20 @@ impl SdlTextRenderer {
         self.pixels = vec![0xFF_00_00_00u32; (new_w * new_h) as usize];
         self.current_cols = new_cols;
         self.current_rows = new_rows;
+        self.current_cell_h = cell_h;
+        // The outline screen is made again for the new cells.
+        self.plex = None;
     }
 }
 
 impl TextModeRenderer for SdlTextRenderer {
     fn render_frame(&mut self, buf: &VgaTextBuffer, blink_on: bool) {
         // Resize window + texture when VioManager dimensions change.
-        if buf.cols != self.current_cols || buf.rows != self.current_rows {
-            self.handle_resize(buf.cols, buf.rows);
+        if buf.cols != self.current_cols || buf.rows != self.current_rows || buf.cell_h != self.current_cell_h {
+            self.handle_resize(buf.cols, buf.rows, buf.cell_h);
         }
 
-        let (win_w, win_h) = (self.current_cols as usize * 8, self.current_rows as usize * 16);
+        let (win_w, win_h) = (self.current_cols as usize * 8, self.current_rows as usize * usize::from(self.current_cell_h));
         render_cells(buf, blink_on, &mut self.pixels, win_w, win_h);
 
         // At a fractional fill scale, IBM Plex Mono at the display's size
@@ -1122,7 +1147,7 @@ impl TextModeRenderer for SdlTextRenderer {
         // The pixel rows to upload; `None`: all of them.
         let mut band = None;
         let screen = (self.current_cols, self.current_rows);
-        match plex_cells(out, screen, super::vio_window::vio_font_choice()) {
+        match plex_cells(out, screen, self.current_cell_h, super::vio_window::vio_font_choice()) {
             Some(cell) => {
                 if self.plex.as_ref().is_none_or(|p| p.made_for != (out, screen) || p.cell != cell) {
                     let (tw, th) = (cell.0 * screen.0 as usize, cell.1 * screen.1 as usize);
@@ -1132,7 +1157,7 @@ impl TextModeRenderer for SdlTextRenderer {
                                                   texture, pixels: vec![0xFF00_0000; tw * th], drawn: None });
                     log::info!("[TEXT] IBM Plex Mono cells {}x{} for an output of {}x{} (ADR-0178)", cell.0, cell.1, out.0, out.1);
                     // Fitted, not by whole multiples: the texture is near the fill size.
-                    let (w, h) = text_screen_px(screen.0, screen.1);
+                    let (w, h) = text_screen_px(screen.0, screen.1, self.current_cell_h);
                     if let Err(e) = self.canvas.set_logical_size(w, h, sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX) {
                         log::warn!("[TEXT] letterboxed presentation refused ({e})");
                     }
@@ -1151,7 +1176,7 @@ impl TextModeRenderer for SdlTextRenderer {
                 }
             }
             None if self.plex.take().is_some() => {
-                let (w, h) = text_screen_px(screen.0, screen.1);
+                let (w, h) = text_screen_px(screen.0, screen.1, self.current_cell_h);
                 let _ = self.canvas.set_logical_size(w, h, TEXT_PRESENTATION);
             }
             None => {}
@@ -1520,7 +1545,7 @@ mod tests {
     fn one_cell(ch: char, cursor: bool) -> VgaTextBuffer {
         VgaTextBuffer {
             rows: 1, cols: 1, cells: vec![(ch, 0x07)], raw_bytes: vec![ch as u8], cell_kind: vec![CellKind::Sbcs],
-            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None, font_ascii_only: false,
+            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None, cell_h: 16, font_ascii_only: false,
             palette: CGA_PALETTE, blink_mode: false, border: CGA_PALETTE[0],
         }
     }
@@ -1531,6 +1556,33 @@ mod tests {
         assert_eq!(regs.map(ega_color), CGA_PALETTE);
         assert_eq!(ega_color(0x3F), 0xFF_FF_FF_FF);
         assert_eq!(ega_color(0x24), 0xFF_FF_00_00, "bright red: both red bits");
+    }
+
+    /// Round nine C1: a screen of 8 × 8 cells draws the 8 × 8 ROM glyphs,
+    /// a program's font of 8 rows by byte, and the cursor's scan lines of
+    /// its 8.
+    #[test]
+    fn a_screen_of_8_pel_cells_draws_its_own_glyphs() {
+        let mut buf = one_cell('A', false);
+        buf.cell_h = 8;
+        let mut px = vec![0u32; 8 * 8];
+        render_cells(&buf, true, &mut px, 8, 8);
+        let glyph = crate::loader::vio_font::screen_glyph('A', 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                let on = glyph[y] & (0x80 >> x) != 0;
+                assert_eq!(px[y * 8 + x] == CGA_PALETTE[7], on, "pel ({x}, {y})");
+            }
+        }
+        buf.font = Some(std::sync::Arc::from(vec![0xFFu8; 256 * 8]));
+        render_cells(&buf, true, &mut px, 8, 8);
+        assert!(px.iter().all(|&p| p == CGA_PALETTE[7]), "the program's 8-row font");
+        let mut buf = one_cell(' ', true);
+        (buf.cell_h, buf.cursor_start, buf.cursor_end) = (8, 6, 7);
+        let mut px = vec![0u32; 8 * 8];
+        render_cells(&buf, true, &mut px, 8, 8);
+        let lit: Vec<usize> = (0..8).filter(|&y| px[y * 8] != CGA_PALETTE[0]).collect();
+        assert_eq!(lit, vec![6, 7], "the cursor's scan lines of 8");
     }
 
     #[test]
@@ -1837,11 +1889,11 @@ mod tests {
         let video = sdl.video().expect("SDL video");
         let window = video.window("fill", 1920, 1080).build().expect("window");
         let mut canvas = window.into_canvas();
-        let (w, h) = text_screen_px(80, 25);
+        let (w, h) = text_screen_px(80, 25, 16);
         canvas.set_logical_size(w, h, TEXT_PRESENTATION).expect("logical size");
         assert_eq!(canvas.output_size().expect("output size"), (1280, 800), "SDL's render output, the trap");
         assert_eq!(display_pixels(&canvas), (1920, 1080));
-        assert_eq!(plex_cells(display_pixels(&canvas), (80, 25), None), Some((21, 43)));
+        assert_eq!(plex_cells(display_pixels(&canvas), (80, 25), 16, None), Some((21, 43)));
     }
 
     /// Only the rows that differ are drawn again: written cells, the
@@ -2043,13 +2095,13 @@ mod tests {
     /// the 8 × 16 cells scaled by whole multiples (unless `plex`).
     #[test]
     fn full_screen_cells_follow_the_fill_scale() {
-        assert_eq!(plex_cells((640, 400), (80, 25), None), None, "1: as drawn");
-        assert_eq!(plex_cells((1920, 1080), (80, 25), None), Some((21, 43)), "2.7: Plex Mono filling it");
-        assert_eq!(plex_cells((1280, 800), (80, 25), None), None, "2: whole multiples");
-        assert_eq!(plex_cells((1280, 800), (80, 25), Some("plex")), Some((16, 32)));
-        assert_eq!(plex_cells((1920, 1080), (80, 25), Some("unifont")), None);
-        assert_eq!(plex_cells((0, 0), (80, 25), None), None, "no output size");
-        let (cw, ch) = plex_cells((2560, 1440), (80, 50), None).expect("fractional");
+        assert_eq!(plex_cells((640, 400), (80, 25), 16, None), None, "1: as drawn");
+        assert_eq!(plex_cells((1920, 1080), (80, 25), 16, None), Some((21, 43)), "2.7: Plex Mono filling it");
+        assert_eq!(plex_cells((1280, 800), (80, 25), 16, None), None, "2: whole multiples");
+        assert_eq!(plex_cells((1280, 800), (80, 25), 16, Some("plex")), Some((16, 32)));
+        assert_eq!(plex_cells((1920, 1080), (80, 25), 16, Some("unifont")), None);
+        assert_eq!(plex_cells((0, 0), (80, 25), 16, None), None, "no output size");
+        let (cw, ch) = plex_cells((2560, 1440), (80, 50), 16, None).expect("fractional");
         assert!(cw * 80 <= 2560 && ch * 50 <= 1440, "{cw}x{ch} fits");
     }
 
@@ -2329,10 +2381,10 @@ mod tests {
 
     #[test]
     fn window_points_map_to_the_nearest_cell() {
-        assert_eq!(cell_in_window(0.0, 0.0, 80, 25), (0, 0));
-        assert_eq!(cell_in_window(15.9, 31.9, 80, 25), (1, 1));
-        assert_eq!(cell_in_window(639.0, 399.0, 80, 25), (24, 79));
-        assert_eq!(cell_in_window(-4.0, 900.0, 80, 25), (24, 0));
+        assert_eq!(cell_in_window(0.0, 0.0, 80, 25, 16), (0, 0));
+        assert_eq!(cell_in_window(15.9, 31.9, 80, 25, 16), (1, 1));
+        assert_eq!(cell_in_window(639.0, 399.0, 80, 25, 16), (24, 79));
+        assert_eq!(cell_in_window(-4.0, 900.0, 80, 25, 16), (24, 0));
     }
 
     #[test]

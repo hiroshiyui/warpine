@@ -167,8 +167,19 @@ impl WindowManager {
     /// whole new screen (as far as the desktop has room), a maximized one is
     /// maximized again for it, a minimized one is restored to that size
     /// later. Returns whether the screen size changed.
-    pub fn fit_vio_frame(&mut self, cols: u16, rows: u16) -> bool {
-        if self.vio_screen == (cols, rows) { return false; }
+    ///
+    /// `cell_h` is the screen's own cell height: a window drawn in the
+    /// screen's cells (the default Font Size) follows it, one the user gave
+    /// another size keeps that.
+    pub fn fit_vio_frame(&mut self, cols: u16, rows: u16, cell_h: u8) -> bool {
+        let native_changed = self.vio_screen_cell_h != cell_h;
+        if self.vio_screen == (cols, rows) && !native_changed { return false; }
+        if native_changed {
+            if self.vio_cell == (VIO_CELL_W, i32::from(self.vio_screen_cell_h)) {
+                self.vio_cell = (VIO_CELL_W, i32::from(cell_h));
+            }
+            self.vio_screen_cell_h = cell_h;
+        }
         self.vio_screen = (cols, rows);
         self.refit_vio_frame();
         true
@@ -366,12 +377,28 @@ mod tests {
         let frame = wm.create_vio_frame("t", 80, 25);
         let top = |wm: &WindowManager| wm.get_window(frame).map(|w| w.y + w.cy).unwrap();
         let before = top(&wm);
-        assert!(!wm.fit_vio_frame(80, 25), "unchanged");
-        assert!(wm.fit_vio_frame(80, 43));
+        assert!(!wm.fit_vio_frame(80, 25, 16), "unchanged");
+        assert!(wm.fit_vio_frame(80, 43, 16));
         assert_eq!(wm.get_window(frame).unwrap().cy, vio_frame_size(80, 43, C).1);
         assert_eq!(top(&wm), before);
         let s = wm.frame_surface(frame).unwrap();
         assert_eq!(s.lock().unwrap().height, (43 * 16 + frame_border_width(VIO_FRAME_FLAGS)) as u32);
+    }
+
+    /// Round nine C1: a 50-row mode's 8 × 8 cells are the window's too,
+    /// unless the user chose a Font Size.
+    #[test]
+    fn the_vio_window_takes_the_screens_cells_by_default() {
+        let mut wm = WindowManager::new();
+        let frame = wm.create_vio_frame("t", 80, 25);
+        assert!(wm.fit_vio_frame(80, 50, 8));
+        assert_eq!(wm.vio_cell, (8, 8));
+        assert_eq!(wm.get_window(frame).unwrap().cy, vio_frame_size(80, 50, (8, 8)).1);
+        assert!(wm.fit_vio_frame(80, 25, 16));
+        assert_eq!(wm.vio_cell, VIO_DEFAULT_CELL, "back with 25 rows");
+        wm.set_vio_cell((12, 24));
+        assert!(wm.fit_vio_frame(80, 50, 8));
+        assert_eq!(wm.vio_cell, (12, 24), "the user's choice stays");
     }
 
     #[test]
@@ -381,7 +408,7 @@ mod tests {
         let mut r = rect(&wm);
         r.cx -= 100;
         wm.set_vio_rect(r);
-        assert!(!wm.fit_vio_frame(80, 25), "same screen: the user's size stays");
+        assert!(!wm.fit_vio_frame(80, 25, 16), "same screen: the user's size stays");
         assert_eq!(rect(&wm).cx, r.cx);
     }
 
@@ -454,7 +481,7 @@ mod tests {
         assert_eq!(wm.minmax_state(frame), WS_MINIMIZED);
         assert_ne!(rect(&wm), normal);
         // A mode change while minimized takes effect on restore.
-        assert!(wm.fit_vio_frame(80, 43));
+        assert!(wm.fit_vio_frame(80, 43, 16));
         assert!(wm.vio_minmax(SWP_RESTORE));
         let r = rect(&wm);
         assert_eq!((r.cx, r.cy), vio_frame_size(80, 43, C));
@@ -501,7 +528,7 @@ mod tests {
         let mut wm = WindowManager::new();
         let frame = wm.create_vio_frame("t", 80, 25);
         wm.vio_minmax(SWP_MAXIMIZE);
-        assert!(wm.fit_vio_frame(80, 30));
+        assert!(wm.fit_vio_frame(80, 30, 16));
         assert_eq!(wm.minmax_state(frame), WS_MAXIMIZED);
         let r = rect(&wm);
         assert_eq!((r.cx, r.cy), vio_frame_size(80, 30, C));

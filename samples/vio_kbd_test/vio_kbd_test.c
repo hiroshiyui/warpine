@@ -11,7 +11,8 @@
  * VioPrtScToggle refused (the session manager's), VioGetBuf / VioShowBuf (the logical video buffer), the
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
  * waiting threads), VioGetFont (ROM fonts of 8 x 8, 8 x 14 and 8 x 16 cells) /
- * VioSetFont (8 x 16 only).
+ * VioSetFont (of the screen's cells: 8 x 16, or 8 x 8 / 8 x 14 in modes of
+ * more rows, round nine C1).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
  * character), KbdGetCp / KbdSetCp, KbdGetHWID / KbdSetHWID,
  * KbdSetCustXt, KbdSetFgnd, KbdOpen / KbdClose,
@@ -436,6 +437,51 @@ static USHORT font_call(int set, USHORT type, USHORT cx, USHORT cy, PBYTE data, 
     return set ? VioSetFont(fi, 0) : VioGetFont(fi, 0);
 }
 
+/* Set a text mode of `rows` rows; `vres`, when not 0, its vertical
+   resolution (the record's 12 bytes, else its first 8). */
+static int set_rows(USHORT rows, USHORT vres)
+{
+    VIOMODEINFO m;
+    m.cb = sizeof(m);
+    if (VioGetMode(&m, 0) != 0) return 0;
+    m.cb = vres ? 12 : 8;
+    m.row = rows;
+    m.vres = vres;
+    return VioSetMode(&m, 0) == 0;
+}
+
+/* The current font's cell height, or 0. */
+static USHORT current_cell_h(void)
+{
+    VIOFONTINFO fi;
+    if (font_call(0, VGFI_GETCURFONT, 0, 0, 0, 0, &fi) != 0) return 0;
+    return fi.cxCell == 8 && fi.cbData == 256 * fi.cyCell ? fi.cyCell : 0;
+}
+
+/* Text modes of more rows (round nine C1): 43 and 50 rows in 8 x 8 cells,
+   fonts of that size; a vertical resolution naming 8 x 14 cells; back to
+   the first mode, in 8 x 16 cells, a program's font of 8 rows gone. */
+static void mode_font_checks(void)
+{
+    VIOMODEINFO first, m;
+    VIOFONTINFO fi;
+
+    first.cb = sizeof(first);
+    VioGetMode(&first, 0);
+    m.cb = sizeof(m);
+    check("50 rows: 8 x 8 cells", set_rows(50, 0) && VioGetMode(&m, 0) == 0 && m.row == 50 && m.vres == 400
+          && current_cell_h() == 8);
+    font_call(0, VGFI_GETROMFONT, 8, 8, got_font, 2048, &fi);
+    check("50 rows: VioSetFont 8x8", font_call(1, VGFI_GETCURFONT, 8, 8, got_font, 2048, &fi) == 0);
+    check("50 rows: VioSetFont 8x16 refused", font_call(1, VGFI_GETCURFONT, 8, 16, rom_font, 4096, &fi) == 467);
+    check("43 rows: 8 x 8 cells", set_rows(43, 0) && current_cell_h() == 8);
+    check("28 rows of vres 392: 8 x 14 cells", set_rows(28, 392) && current_cell_h() == 14);
+    first.cb = 8;
+    check("the first mode again: 8 x 16 cells", VioSetMode(&first, 0) == 0 && current_cell_h() == 16);
+    font_call(0, VGFI_GETCURFONT, 8, 16, got_font, 4096, &fi);
+    check("the 8-row font is gone", same((char *)got_font, (char *)rom_font, 4096));
+}
+
 static void font_checks(void)
 {
     VIOFONTINFO fi;
@@ -468,6 +514,7 @@ static void font_checks(void)
     rc = font_call(1, VGFI_GETCURFONT, 8, 16, rom_font, 4096, &fi);
     font_call(0, VGFI_GETCURFONT, 8, 16, got_font, 4096, &fi);
     check("VioSetFont restores the ROM font", rc == 0 && same((char *)got_font, (char *)rom_font, 4096));
+    mode_font_checks();
 }
 
 int main(void)
