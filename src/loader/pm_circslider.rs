@@ -436,7 +436,7 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             (wm.focus_hwnd == hwnd, CircColors::of(&wm, hwnd, style & WS_DISABLED != 0))
         };
-        p.fill((x, y, x + cx - 1, y + cy - 1), s.background.unwrap_or_else(|| self.control_background(hwnd)));
+        self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), s.background.unwrap_or_else(|| self.control_background(hwnd)), false);
         {
             use super::pm_owner::{OwnerCall, OwnerCallKind};
             let mut wm = self.shared.window_mgr.lock_or_recover();

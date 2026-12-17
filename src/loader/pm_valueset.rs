@@ -616,7 +616,7 @@ impl Loader {
     /// background, then every `VIA_OWNERDRAW` item.
     pub(super) fn paint_valueset(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32)) {
         let Some((style, wcx, wcy, s)) = self.valueset_info(hwnd) else { return };
-        p.fill((x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd));
+        self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd), false);
         let border = self.valueset_colors(hwnd).0;
         if style & VS_BORDER != 0 {
             p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx - 1, y2: y + cy - 1, color: border,
@@ -666,7 +666,7 @@ impl Loader {
         let bg = self.control_background(hwnd);
         let (border, selection) = self.valueset_colors(hwnd);
         if how != ItemPaint::Foreground {
-            p.fill((ix - EMPHASIS, iy - EMPHASIS, ix + iw + EMPHASIS - 1, iy + ih + EMPHASIS - 1), bg);
+            self.fill_background(p, hwnd, (ix - EMPHASIS, iy - EMPHASIS, ix + iw + EMPHASIS - 1, iy + ih + EMPHASIS - 1), bg, false);
         }
         if how == ItemPaint::Queue {
             let mut parts = Vec::new();

@@ -456,6 +456,8 @@ impl super::Loader {
                 if phwnd_client_ptr != 0 {
                     self.write_out::<u32>(phwnd_client_ptr, h_client);
                 }
+                // The user's kept background choices (ADR-0208).
+                self.apply_user_presparams(h_frame);
 
                 // Dispatch WM_CREATE synchronously to the client window procedure
                 // before returning h_frame to the guest.  This mirrors real OS/2 PM
@@ -584,6 +586,9 @@ impl super::Loader {
                 // The Shell's Shut down: this program recorded for the
                 // next session first (ADR-0199).
                 if msg == WM_SAVEAPPLICATION { self.record_session_entry(hwnd); }
+                // A palette's choice posted to any window (ADR-0208):
+                // Warpine's to apply, before the window's procedure.
+                if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
                 if pfn_wp != 0 {
                     debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1: wide1, mp2: wide2 };
@@ -912,6 +917,8 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 let show = read_stack(8) != 0;
                 debug!("  [VCPU {}] WinShowWindow hwnd={} show={}", vcpu_id, hwnd, show);
+                // The user's kept backgrounds at a first show (ADR-0208).
+                if show { self.apply_user_presparams_on_show(hwnd); }
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 wm.show_window(hwnd, show);
                 ApiResult::Normal(1)
@@ -1630,6 +1637,8 @@ impl super::Loader {
                 // check only: set_window_pos takes the lock in steps, sending
                 // messages between them, and looks the window up each time.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                // The user's kept backgrounds at a first show (ADR-0208).
+                if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd); }
                 // pm_frame.rs; a state change asks the client first.
                 if let Some((op, target)) = self.set_window_pos(hwnd, hwnd_behind, x, y, cx, cy, fl) {
                     return self.send_minmax(hwnd, op, target, 1);
@@ -1830,8 +1839,10 @@ impl super::Loader {
                     }
                     h
                 };
-                // Presentation parameters, before the window first paints.
+                // Presentation parameters, before the window first paints;
+                // then the user's kept choices for it (ADR-0208).
                 self.apply_guest_presparams(hwnd, p_pres_params);
+                self.apply_user_presparams(hwnd);
                 if class_name == "WC_SCROLLBAR" {
                     self.scrollbar_init(hwnd, p_ctl_data);
                 }
@@ -2775,7 +2786,16 @@ impl super::Loader {
     /// Create a dialog window and its controls from `template` (an empty
     /// dialog when `None`), make it the active window and give the focus to
     /// its first control. Returns `(hwnd_dlg, hmq, focus control or 0)`.
+    /// The user's kept background choices (ADR-0208) are given to the
+    /// dialog and its controls after their own.
     pub(super) fn create_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
+                     template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
+        let made = self.create_dialog_windows(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
+        if made.0 != 0 { self.apply_user_presparams(made.0); }
+        made
+    }
+
+    fn create_dialog_windows(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                      template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
         for (id, v) in template.iter().flat_map(|t| t.dialog.pres_params.iter().chain(t.items.iter().flat_map(|i| &i.pres_params))) {

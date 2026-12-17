@@ -35,6 +35,8 @@ miniz_oxide = "=0.9.1"
 # (src/gui/face.rs).
 skrifa = "=0.50.0"
 ab_glyph_rasterizer = "=0.1.10"
+# The PNG decoder, at the version Warpine locks (src/loader/wallpaper_codec.rs).
+png = "=0.18.1"
 
 [[bin]]
 name = "desktop_proto"
@@ -111,6 +113,12 @@ doc = false
 [[bin]]
 name = "bitmap"
 path = "fuzz_targets/bitmap.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wallpaper_value"
+path = "fuzz_targets/wallpaper_value.rs"
 test = false
 doc = false
 

@@ -24,6 +24,9 @@
  *   WPSHELL /DESKTOP the same, showing the session's desktop (<WP_DESKTOP>)
  *                    as the screen's background (ADR-0190): how the
  *                    session's service, WPSHELL.SVC, starts it
+ *   WPSHELL /COLORPALETTE, /WALLPAPERPALETTE (with the others)
+ *                    the Color or Wallpaper Palette opened (palette.c,
+ *                    ADR-0208), as the Task Bar's Warpine menu opens them
  *   WPSHELL /Q       ask the running shell to stop
  *   WPSHELL /RESTORE ALWAYS|ASK|NEVER
  *                    whether the next desktop starts the programs open at
@@ -67,6 +70,7 @@
 #include "wrpsvc.ih"
 #include "wrpsvc_bus.h"
 #include "session.h"
+#include "palette.h"
 #include "recovery.h"
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
@@ -1872,6 +1876,13 @@ int main( int argc, char **argv )
         if( bar && !taskbar_open( hab ) ) shown = "the desktop open, no Task Bar";
         /* The programs open at the last Shut down (ADR-0199). */
         restored = session_restore( HWND_DESKTOP );
+    }
+    {
+        int i;
+        for( i = 1; i < argc; i++ ) {
+            if( stricmp( argv[i], "/COLORPALETTE" ) == 0 ) palette_open( hab, FALSE );
+            if( stricmp( argv[i], "/WALLPAPERPALETTE" ) == 0 ) palette_open( hab, TRUE );
+        }
     }
     printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s, %s\n", WPS_PIPE, (unsigned long)made,
             (unsigned long)apps, (unsigned long)packages, (unsigned long)removed, on_bus, shown, restored, archived );

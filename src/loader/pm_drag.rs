@@ -642,7 +642,7 @@ impl Loader {
     /// The bytes of handle `h` in thread `tid`'s codepage (`None`: no
     /// handle). On the session's desktop the session keeps the strings as
     /// text (ADR-0057).
-    fn hstr_bytes(&self, tid: u32, h: u32) -> Option<Vec<u8>> {
+    pub(super) fn hstr_bytes(&self, tid: u32, h: u32) -> Option<Vec<u8>> {
         if let Some(link) = self.shared.desktop_link.get() {
             return match link.call(SERVER_ADDRESS, WinCall::StrName { handle: h }) {
                 Some(WinReply::Text(t)) => Some(super::codepage::cp_encode(&t, self.thread_codepage(tid))),
@@ -740,7 +740,7 @@ impl Loader {
     }
 
     /// The handle in field `off` of the item at `pditem`.
-    fn item_hstr(&self, pditem: u32, off: u32) -> u32 {
+    pub(super) fn item_hstr(&self, pditem: u32, off: u32) -> u32 {
         self.guest_read::<u32>(pditem.wrapping_add(off)).unwrap_or(0)
     }
 
@@ -1005,13 +1005,13 @@ impl Loader {
     }
 
     /// The item count of `pdinfo` (`None`: not a `DRAGINFO`).
-    fn info_items(&self, pdinfo: u32) -> Option<u32> {
+    pub(super) fn info_items(&self, pdinfo: u32) -> Option<u32> {
         self.shared.window_mgr.lock_or_recover().drag.infos.get(&pdinfo).map(|b| b.items)
     }
 
     /// The header of the `DRAGINFO` at `pdinfo`, read whole and decoded
     /// (`pm_structs`); `None` when it cannot be read.
-    fn drag_header(&self, pdinfo: u32) -> Option<DragInfoHeader> {
+    pub(super) fn drag_header(&self, pdinfo: u32) -> Option<DragInfoHeader> {
         let b = self.guest_read_bytes(pdinfo, DRAGINFO_SIZE as usize)?;
         Some(DragInfoHeader::from_bytes(b.as_slice().try_into().ok()?))
     }
@@ -1102,7 +1102,7 @@ impl Loader {
         Some(types(&self.hstr_text(self.item_hstr(pditem, DIT_TYPE))).into_iter().map(str::to_string).collect())
     }
 
-    fn item_rmf(&self, pditem: u32) -> Option<Vec<(String, String)>> {
+    pub(super) fn item_rmf(&self, pditem: u32) -> Option<Vec<(String, String)>> {
         if !self.item_ok(pditem) { return None; }
         Some(rmf_pairs(&self.hstr_text(self.item_hstr(pditem, DIT_RMF))))
     }
@@ -1574,7 +1574,11 @@ impl Loader {
             (w.pfn_wp, w.class_name.clone(), wm.get_window(owner).map_or(0, |o| o.pfn_wp), owner, w.id)
         };
         let mp2 = if msg == DM_DRAGOVER { (pos.0 as u16 as u32) | ((pos.1 as u16 as u32) << 16) } else { 0 };
-        // A window of DrgAcceptDroppedFiles: Warpine answers for it.
+        // A palette's colour or wallpaper (ADR-0208), and a window of
+        // DrgAcceptDroppedFiles: Warpine answers for them.
+        if matches!(msg, DM_DRAGOVER | DM_DROP) && self.palette_item(pdinfo).is_some() {
+            return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });
+        }
         if matches!(msg, DM_DRAGOVER | DM_DROP)
             && self.shared.window_mgr.lock_or_recover().drag.accept_files.contains_key(&target) {
             return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });

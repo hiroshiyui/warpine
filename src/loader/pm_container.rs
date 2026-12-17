@@ -3597,7 +3597,7 @@ impl Loader {
             // The scroll bars first: a bar this paint hides must not keep
             // its place out of the painting.
             self.cnr_sync_scrollbar(hwnd, &snap);
-            if background { p.fill((x, y, x + cx - 1, y + cy - 1), bg); }
+            if background { self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), bg, true); }
             // The border.
             p.fill((x, y, x + cx - 1, y), BORDER_COLOR);
             p.fill((x, y + cy - 1, x + cx - 1, y + cy - 1), BORDER_COLOR);

@@ -10296,6 +10296,25 @@ unsafe extern "C" {
     pub fn WrpLeaveCallback(ulCfa: ULONG) -> APIRET;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPBACKGROUND {
+    pub ulMode: ULONG,
+    pub ulScale: ULONG,
+    pub szFile: [CHAR; 260],
+}
+const _: () = {
+    assert!(size_of::<_WRPBACKGROUND>() == 268);
+    assert!(align_of::<_WRPBACKGROUND>() == 4);
+    assert!(offset_of!(_WRPBACKGROUND, ulMode) == 0);
+    assert!(offset_of!(_WRPBACKGROUND, ulScale) == 4);
+    assert!(offset_of!(_WRPBACKGROUND, szFile) == 8);
+};
+
+pub type WRPBACKGROUND = _WRPBACKGROUND;
+
+pub type PWRPBACKGROUND = *mut _WRPBACKGROUND;
+
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
 pub struct _DLGTEMPLATE { _private: [u8; 0] }
@@ -13737,6 +13756,14 @@ pub const MLM_WRPREDO: ULONG = 0xfb4;
 pub const MLM_WRPQUERYREDO: ULONG = 0xfb5;
 pub const XCPT_RET_TRAP: ULONG = 0x10003fd;
 pub const CALLBACK_RET_TRAP: ULONG = 0x10003fe;
+pub const WRP_PP_BACKGROUNDIMAGE: ULONG = 0x7f00;
+pub const WRP_BG_NORMAL: ULONG = 0;
+pub const WRP_BG_TILED: ULONG = 1;
+pub const WRP_BG_SCALED: ULONG = 2;
+pub const WRP_BG_FILL: ULONG = 3;
+pub const WRP_BG_MAX_SCALE: ULONG = 16;
+pub const WM_WRPAPPLYPALETTE: ULONG = 0xfb8;
+pub const WRP_PALETTE_FOREGROUND: ULONG = 1;
 
 // Left out (a type Rust has no spelling for, or a macro that is not a
 // constant):

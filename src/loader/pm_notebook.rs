@@ -1107,7 +1107,7 @@ impl Loader {
             p.fill((l, b, rr, b), dark);
             p.fill((rr, b, rr, t), dark);
         };
-        p.fill((x, y, x + cx - 1, y + cy - 1), face);
+        self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), face, false);
         // Back pages: stacked edges towards their corner (BKS_BACKPAGES*).
         if style & BKS_TABBEDDIALOG == 0 {
             let (px, py, pcx, pcy) = lay.page;

@@ -179,7 +179,7 @@ impl Loader {
         let p = &labelled;
         match static_kind(style) {
             StaticKind::Text => {
-                p.fill((x, y, x + cx, y + cy), bg);
+                self.fill_background(p, hwnd, (x, y, x + cx, y + cy), bg, false);
                 let grey;
                 let p = if style & DT_HALFTONE != 0 {
                     grey = Painter { fg: HALFTONE_TEXT_COLOR, ..Painter::new(self, p.frame, hwnd) };
@@ -243,12 +243,13 @@ impl Loader {
                 let module = self.picture_module(hwnd);
                 let picture = resource_id(text).and_then(|id| self.static_picture(kind, module, id));
                 let Some(pic) = picture else {
-                    p.fill((x, y, x + cx, y + cy), bg);
+                    self.fill_background(p, hwnd, (x, y, x + cx, y + cy), bg, false);
                     return;
                 };
                 let rect = self.autosize_static(hwnd, style, rect, (pic.w as i32, pic.h as i32));
                 let (x, y, cx, cy) = rect;
-                p.fill((x, y, x + cx - 1, y + cy - 1), bg);
+                // Behind the picture's transparent pels, a wallpaper too.
+                self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), bg, false);
                 // Top-left corner, clipped to the control.
                 let (w, h) = (pic.w.min(cx.max(0) as u32), pic.h.min(cy.max(0) as u32));
                 if w == 0 || h == 0 { return; }
@@ -283,7 +284,7 @@ impl Loader {
         let top = (line_y + CONTROL_LINE_H / 2).min(y + cy - 1);
         let (x2, y2) = (x + cx - 1, y);
         // The text band is erased; the inside is left to what is in it.
-        p.fill((x, line_y, x2, y + cy - 1), bg);
+        self.fill_background(p, hwnd, (x, line_y, x2, y + cy - 1), bg, false);
         // Etched, as OS/2 Warp 3 draws it (ADR-0149 addendum): a white frame
         // one pel right of and below the dark one, so every edge shows a
         // dark line beside a light one (y grows upwards). A frame given a
@@ -306,7 +307,8 @@ impl Loader {
         let max_w = cx - 2 * CONTROL_TEXT_INSET;
         let w = crate::gui::font::text_width(crate::gui::font::fit_text(&shown, max_w, p.font()), p.font());
         let tx = x + CONTROL_TEXT_INSET;
-        p.fill((tx - 1, line_y, tx + w, y + cy - 1), bg);
+        // The text's gap in the frame: the background again, a picture too.
+        self.fill_background(p, hwnd, (tx - 1, line_y, tx + w, y + cy - 1), bg, false);
         control_label(p, tx, line_y, text, max_w);
     }
 
@@ -544,10 +546,42 @@ mod tests {
         let (ops, _) = static_ops(SS_TEXT | DT_CENTER, "Hi", &[(PP_FOREGROUNDCOLOR, 0x00FF_0000),
                                                                (PP_BACKGROUNDCOLOR, 0x0000_FF00)]);
         assert!(ops.iter().any(|o| matches!(o, DrawOp::Box { color: 0x0000_FF00, fill: true, .. })));
-        let text = ops.iter().find_map(|o| match o { DrawOp::Text { x, color, .. } => Some((*x, *color)), _ => None });
+        // The text is drawn last (an outline before it: red on green is
+        // 2.9:1, ADR-0208).
+        let text = ops.iter().rev().find_map(|o| match o { DrawOp::Text { x, color, .. } => Some((*x, *color)), _ => None });
         let (x, color) = text.expect("text drawn");
         assert_eq!(color, 0x00FF_0000);
         assert!(x > 10, "centred");
+    }
+
+    fn texts(ops: &[DrawOp]) -> Vec<u32> {
+        ops.iter().filter_map(|o| match o { DrawOp::Text { color, .. } => Some(*color), _ => None }).collect()
+    }
+
+    /// A label of the default colour over a dark background of the
+    /// program's choice turns white (WCAG 1.4.3, ADR-0208).
+    #[test]
+    fn a_default_label_over_a_dark_background_turns_white() {
+        let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_BACKGROUNDCOLOR, 0x0000_0040)]);
+        assert_eq!(texts(&ops), vec![crate::gui::contrast::WHITE]);
+        // Over a light one it keeps its colour, drawn once.
+        let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_BACKGROUNDCOLOR, 0x00F0_F0F0)]);
+        assert_eq!(texts(&ops).len(), 1);
+        assert_ne!(texts(&ops)[0], crate::gui::contrast::WHITE);
+    }
+
+    /// A colour the program chose is kept, and outlined where it fails the
+    /// contrast (the user's rule, 2026-12-17).
+    #[test]
+    fn a_chosen_colour_that_fails_is_kept_and_outlined() {
+        let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_FOREGROUNDCOLOR, 0x0000_0080), (PP_BACKGROUNDCOLOR, 0x0000_0040)]);
+        let t = texts(&ops);
+        assert_eq!(t.len(), 9, "eight outline copies and the text: {t:?}");
+        assert!(t[..8].iter().all(|&c| c == crate::gui::contrast::WHITE));
+        assert_eq!(t[8], 0x0000_0080);
+        // Without a chosen background nothing changes.
+        let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_FOREGROUNDCOLOR, 0x0000_0080)]);
+        assert_eq!(texts(&ops), vec![0x0000_0080]);
     }
 
     #[test]

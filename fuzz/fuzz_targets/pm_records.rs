@@ -57,6 +57,17 @@ fn stored(data: &[u8]) {
         assert!(!face.is_empty() && face.trim() == face && !face.contains('\0'), "{face:?}");
     }
     let _ = font_emphasis(data);
+    // A user's kept background choices (ADR-0208): only allowed attributes
+    // within their lengths, each once, and the record writes back alike.
+    if let Some(params) = parse_presparam_record(data) {
+        assert!(params.iter().all(|(id, v)| RECORD_ATTRIBUTES.iter().any(|(i, max)| i == id && !v.is_empty() && v.len() <= *max)));
+        assert_eq!(parse_presparam_record(&encode_presparam_record(&params)).map(|p| p.len()), Some(params.len()));
+    }
+    for format in [DRF_WRPCOLOR, DRF_WRPWALLPAPER] {
+        if let Some(PaletteItem::Wallpaper { mode, scale, path }) = parse_palette_item(format, data) {
+            assert!(mode <= 3 && (1..=16).contains(&scale) && !path.is_empty() && path.len() <= MAX_PALETTE_PATH);
+        }
+    }
     if let Some(t) = parse_start_options(data) {
         assert!(t.title.is_none_or(|t| !t.is_empty()));
         assert!(t.icon.is_none_or(|i| !i.is_empty() && i.len() <= MAX_START_ICON));

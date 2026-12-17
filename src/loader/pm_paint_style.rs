@@ -256,7 +256,9 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if hps != 0 { wm.remove_ps(hps); }
             let (ax, ay, cx, cy) = wm.get_abs_rect_in_frame(client);
-            let color = wm.sys_colors.get(SYSCLR_WINDOW).unwrap_or(super::CONTROL_FIELD_COLOR);
+            // The client's background colour (ADR-0208), else SYSCLR_WINDOW.
+            let color = wm.pres_color(client, super::pm_presparam::PP_BACKGROUNDCOLOR, false)
+                .unwrap_or_else(|| wm.sys_colors.get(SYSCLR_WINDOW).unwrap_or(super::CONTROL_FIELD_COLOR));
             (wm.find_frame_for_hwnd(client), (ax, ay), (cx, cy), color)
         };
         if result == 0 || block.len() < RECTL_WORDS {
@@ -265,8 +267,9 @@ impl Loader {
         let r = Rectl::new(block[0] as i32, block[1] as i32, block[2] as i32, block[3] as i32);
         let Some(r) = r.intersect(&Rectl::new(0, 0, size.0, size.1)) else { return };
         if r.is_empty() { return; }
-        Painter::new(self, frame, client).fill(
-            (origin.0 + r.x_left, origin.1 + r.y_bottom, origin.0 + r.x_right - 1, origin.1 + r.y_top - 1), color);
+        let p = Painter::new(self, frame, client);
+        self.fill_background(&p, client,
+            (origin.0 + r.x_left, origin.1 + r.y_bottom, origin.0 + r.x_right - 1, origin.1 + r.y_top - 1), color, false);
     }
 
     /// `WM_PAINT` sent to `WS_SYNCPAINT` window `hwnd` while it has

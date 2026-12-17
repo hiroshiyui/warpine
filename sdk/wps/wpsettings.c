@@ -151,6 +151,7 @@
 #define ID_BG_SCALED      1203
 #define ID_BG_FILE        1204
 #define ID_BG_COLORS      1205
+#define ID_BG_FILLED      1206   /* after the others: Warpine's own mode */
 /* The desktop's Archive page (round eight S7): its two choices, the
  * recovery choices' wait, and a line for each archive kept. */
 #define ID_ARC_CREATE     1300
@@ -775,6 +776,7 @@ static void background_controls( HWND page, WPFolder *folder )
     check( page, ID_BG_NORMAL, type == BACKGROUND_IMAGE && mode == BACKGROUND_NORMAL_IMAGE );
     check( page, ID_BG_TILED, type == BACKGROUND_IMAGE && mode == BACKGROUND_TILED_IMAGE );
     check( page, ID_BG_SCALED, type == BACKGROUND_IMAGE && mode == BACKGROUND_SCALED_IMAGE );
+    check( page, ID_BG_FILLED, type == BACKGROUND_IMAGE && mode == WRP_BACKGROUND_FILLED_IMAGE );
     {
         /* Only when it differs: setting it may send EN_CHANGE, which
          * applies the page again. */
@@ -806,11 +808,13 @@ static void background_apply( HWND page, WPFolder *folder, ULONG button )
     _wpQueryFldrBackground( folder, &image, &mode, &scale, &type, &color );
     if( !button ) {
         for( button = ID_BG_NONE; button < ID_BG_SCALED && !LONGFROMMR( WinSendDlgItemMsg( page, button, BM_QUERYCHECK, 0, 0 ) ); button++ ) {}
+        if( LONGFROMMR( WinSendDlgItemMsg( page, ID_BG_FILLED, BM_QUERYCHECK, 0, 0 ) ) ) button = ID_BG_FILLED;
     }
     type = button == ID_BG_NONE ? BACKGROUND_COLOR_ONLY : BACKGROUND_IMAGE;
     if( button == ID_BG_NORMAL ) mode = BACKGROUND_NORMAL_IMAGE;
     if( button == ID_BG_TILED ) mode = BACKGROUND_TILED_IMAGE;
     if( button == ID_BG_SCALED ) mode = BACKGROUND_SCALED_IMAGE;
+    if( button == ID_BG_FILLED ) mode = WRP_BACKGROUND_FILLED_IMAGE;
     WinQueryDlgItemText( page, ID_BG_FILE, sizeof( file ), file );
     sel = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_BG_COLORS, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
     if( sel == 0 ) color = USE_GLOBAL_COLOR;
@@ -1392,8 +1396,9 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         radio( page, &y, cx, "Image, normal", ID_BG_NORMAL );
         radio( page, &y, cx, "Image, tiled", ID_BG_TILED );
         radio( page, &y, cx, "Image, scaled", ID_BG_SCALED );
+        radio( page, &y, cx, "Image, filling the view", ID_BG_FILLED );
         group( page, top, &y, cx, "Background" );
-        entry( page, &y, cx, "Image file (a .BMP):", ID_BG_FILE, CCHMAXPATH - 1 );
+        entry( page, &y, cx, "Image file (a PNG or a .BMP):", ID_BG_FILE, CCHMAXPATH - 1 );
         list_box( page, &y, MARGIN, cx - 2 * MARGIN, "Colour:", ID_BG_COLORS );
         WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "System colour" ) );
         for( i = 0; i < BG_COLORS; i++ )
@@ -1636,10 +1641,11 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         WinSetDlgItemText( page, ID_INC_CRITERIA, undo ? p->text[1] : (PSZ)"" );
         break;
     case WRP_PAGE_BACKGROUND:
-        /* Default: the system's colour, no image. */
+        /* Default: the system's colour, no image (the desktop's own
+         * picture again, ADR-0208). */
         if( undo ) _wpSetFldrBackground( (WPFolder *)obj, p->text[0], p->value[0] & 0xFF, p->value[0] >> 16,
                                          ( p->value[0] >> 8 ) & 0xFF, (LONG)p->value[1] );
-        else _wpSetFldrBackground( (WPFolder *)obj, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
+        else wrp_wps_default_folder_background( obj );
         background_controls( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_FOLDERMENU:
@@ -1823,7 +1829,8 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         }
         break;
     case WRP_PAGE_BACKGROUND:
-        if( code == BN_CLICKED && id >= ID_BG_NONE && id <= ID_BG_SCALED ) background_apply( page, (WPFolder *)obj, id );
+        if( code == BN_CLICKED && ( ( id >= ID_BG_NONE && id <= ID_BG_SCALED ) || id == ID_BG_FILLED ) )
+            background_apply( page, (WPFolder *)obj, id );
         else if( ( id == ID_BG_FILE && code == EN_CHANGE ) || ( id == ID_BG_COLORS && code == LN_SELECT ) )
             background_apply( page, (WPFolder *)obj, 0 );
         break;

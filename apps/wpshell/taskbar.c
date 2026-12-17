@@ -5,7 +5,8 @@
  * maximized frames stay below it, the session's work area). Left to right:
  *
  * - **Warpine**: a menu of the Productivity folder's objects, the Drives
- *   folder, the Trash Bin, the LaunchPad and Shut down;
+ *   folder, the Trash Bin, the LaunchPad, the Color and Wallpaper Palettes
+ *   (palette.c, ADR-0208) and Shut down;
  * - **Window List**: the session's programs, one to switch to; Ctrl+Esc in
  *   any program (or a system menu's Window list) opens the Window List
  *   window instead: the programs in a list, to show, hide or close one, or
@@ -33,6 +34,7 @@
 #include <wpobject.h>
 #include <wpfolder.h>
 #include "taskbar.h"
+#include "palette.h"
 
 #define BAR_CLASS     "WrpTaskBar"
 #define BAR_CY        28
@@ -48,6 +50,8 @@
  * entries from MID_ENTRY, a button's commands. */
 #define MID_OBJECT    0x6000
 #define MID_SHUTDOWN  0x6100
+#define MID_COLORS    0x6101
+#define MID_WALLPAPERS 0x6102
 #define MID_ENTRY     0x6200
 #define MID_RESTORE   0x6300
 #define MID_MINIMIZE  0x6301
@@ -281,6 +285,8 @@ static void warpine_menu( HWND hwnd )
         WPObject *p = _wpclsQueryObject( _WPObject, WinQueryObject( (PSZ)places[i] ) );
         if( p ) { add_object( menu, p ); _wpUnlockObject( p ); }
     }
+    add_item( menu, MID_COLORS, "~Color Palette" );
+    add_item( menu, MID_WALLPAPERS, "~Wallpaper Palette" );
     add_item( menu, MID_SHUTDOWN, "Shut ~down..." );
     popup_below( hwnd, menu, GAP );
 }
@@ -525,6 +531,8 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
              * WinOpenObject changes only the records. */
             WPObject *o = _wpclsQueryObject( _WPObject, menu_objects[id - MID_OBJECT] );
             if( o ) { _wpViewObject( o, NULLHANDLE, OPEN_DEFAULT, 0 ); _wpUnlockObject( o ); }
+        } else if( id == MID_COLORS || id == MID_WALLPAPERS ) {
+            palette_open( WinQueryAnchorBlock( hwnd ), id == MID_WALLPAPERS );
         } else if( id == MID_SHUTDOWN ) {
             wrp_wps_shut_down( hwnd );
         } else if( id >= MID_ENTRY && id < MID_ENTRY + n_listed ) {

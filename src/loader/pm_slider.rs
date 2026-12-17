@@ -860,7 +860,9 @@ impl Loader {
         };
         match part {
             SDA_BACKGROUND => {
-                fill((0, 0, cx, cy), self.control_background(hwnd));
+                if cx > 0 && cy > 0 {
+                    self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd), false);
+                }
                 self.paint_slider_decorations(p, hwnd, (x, y), &s, &g, style);
             }
             SDA_SLIDERSHAFT => {

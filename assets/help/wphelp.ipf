@@ -41,6 +41,33 @@ you use most.
 :p.A program object starts a program. Double-click it to start the program;
 the object keeps the program's name, its parameters and the directory it
 starts in.
+:h1 res=150 name=WPCOLORPALETTE.Color Palette
+:i1.palettes
+:p.The Color Palette gives a window of any program a background colour of
+your choice. Drag a colour with mouse button 2 and drop it on the window;
+hold Ctrl as you drop to colour its text instead. :hp2.Default:ehp2.
+gives the window back its own colours.
+:p.Without a mouse, choose a colour with the arrow keys, Home and End, then
+press Enter or select :hp2.Apply to...:ehp2. and pick the window from the
+list. Check :hp2.For the text:ehp2. to colour its text.
+:p.Each colour shows its name and how well white or black text reads on it,
+as a contrast ratio; 4.5:1 or more reads well, 3:1 only for large text.
+To change a colour, type it as #RRGGBB and select :hp2.Change:ehp2..
+:p.A colour you give a program's window is kept, and the window gets it
+again when the program next starts. Text over it stays readable: Warpine
+turns it black or white, or outlines it.
+:h1 res=160 name=WPWALLPAPERPALETTE.Wallpaper Palette
+:i1.wallpapers
+:p.The Wallpaper Palette puts an image behind a window of any program.
+Drag an image with mouse button 2 and drop it on the window, or choose it
+with the arrow keys and press Enter to pick the window from a list.
+:p.Choose how the image is laid out before you drop it:
+:hp2.Centred:ehp2., :hp2.Tiled:ehp2., :hp2.Scaled:ehp2. or
+:hp2.Fill:ehp2., which covers the window keeping the image's shape.
+:p.The palette lists the PNG and .BMP images in C&colon.\WARPINE\WALLPAPERS
+and C&colon.\OS2\BITMAP. Select :hp2.Add...:ehp2. to add another.
+:p.An image you give a program's window is kept, and the window gets it
+again when the program next starts.
 :h1 res=200 name=WPSETTINGSGENERAL.General page
 :i1 id=settings.settings notebook
 :i2 refid=settings.General page

@@ -2289,12 +2289,15 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
  * - include filters: name patterns ("*", "?", case ignored, separated by
  *   commas) an object's title must match to show in the icon and details
  *   views; none shows every object;
- * - the background of the icon views: a colour (0xRRGGBB, or
- *   USE_GLOBAL_COLOR), and with BACKGROUND_IMAGE a .BMP file read whole
- *   (at most BG_FILE_MAX bytes, uncompressed, 1, 4, 8 or 24 bits a pel)
- *   drawn in the middle, tiled, or scaled to 1 / scale factor of the
- *   view and tiled; the container is subclassed for CM_PAINTBACKGROUND
- *   (CA_OWNERPAINTBACKGROUND), its bitmap read at the first paint;
+ * - the background of the views: a colour (0xRRGGBB, or
+ *   USE_GLOBAL_COLOR), and with BACKGROUND_IMAGE a picture (a PNG or a
+ *   .BMP) drawn in the middle, tiled, scaled to 1 / scale factor of the
+ *   view and tiled, or (WRP_BACKGROUND_FILLED_IMAGE, Warpine's own)
+ *   filling the view; set on each view's container as presentation
+ *   parameters, PP_BACKGROUNDCOLOR and WRP_PP_BACKGROUNDIMAGE, which
+ *   Warpine draws (ADR-0208; round eight S5 read the .BMP here);
+ * - the desktop, its background never set, shows DESKTOP_WALLPAPER filling
+ *   it over the system's background colour (ADR-0208);
  * - all kept with the folder's state (its WARPINE.WPSTATE EA). */
 #define FLDR_KEY_ICONATTR 4
 #define FLDR_KEY_INCLUDE  5
@@ -2318,29 +2321,12 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define FLDR_KEY_TREEATTR    16
 #define FLDR_KEY_DETAILSATTR 17
 #define FLDR_KEY_FONT        18   /* 18, 19, 20: the icon, tree, details views' */
+#define FLDR_KEY_BGOWN       22   /* 1: its background was set (ADR-0208) */
 #define RGB_BITS          0xFFFFFFL
 #define BG_SCALE_MAX      16
-#define BG_FILE_MAX       ( 16UL * 1024 * 1024 )
-/* A bitmap's largest side; the least side of a tile (a smaller image is
- * tiled into one that size first); the most tiles one paint draws. */
-#define BG_SIDE_MAX       8192
-#define BG_TILE_MIN       128
-#define BG_TILES_MAX      4096
-/* The .BMP file header (OS/2 2.0's BITMAPFILEHEADER2 and Windows' share
- * it): 'BM', the size, two hot-spot words, the bits' offset; then the
- * info header, its cbFix first. */
-#define BMP_FILE_HEADER   14
-#define BMP_OFF_BITS      10
-#define BMP_INFO_MIN      12
-#define BMP_INFO2_MIN     16   /* BITMAPINFOHEADER2's shortest */
-#define BMP_INFO2_MAX     64
-/* BITMAPINFOHEADER2's ulCompression and cbImage (the compressed data's
- * length), and the header length that holds them. */
-#define BMP_COMPRESSION   16
-#define BMP_IMAGE_LEN     20
-#define BMP_INFO_RLE      24
-#define BMP_CLR_USED      32   /* cclrUsed, in headers of 36 bytes and more */
-#define BMP_TABLE_MAX     ( 256 * 4 )   /* the longest colour table */
+/* The desktop's picture when its Background page was never set (ADR-0208,
+ * the maintainer's own CC0 drawing, installed by `make -C apps install`). */
+#define DESKTOP_WALLPAPER "C:\\WARPINE\\WALLPAPERS\\wallpaper-05.png"
 
 typedef struct WrpFolderLook {
     ULONG attr;
@@ -2356,11 +2342,14 @@ typedef struct WrpFolderLook {
     BOOL  hidden;
     ULONG tree_attr, details_attr;
     char  font[3][FONT_NAME_MAX];
+    /* Whether its background was ever set (wpSetFldrBackground, or
+     * restored): the desktop's default picture is for one never set. */
+    BOOL  bg_own;
 } WrpFolderLook;
 
 static const WrpFolderLook default_look = { CV_ICON, "", "", BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY,
                                             USE_GLOBAL_COLOR, "", FALSE, TREE_VIEW_ATTR, DETAILS_VIEW_ATTR | CV_MINI,
-                                            { "", "", "" } };
+                                            { "", "", "" }, FALSE };
 
 /* The folder's look, made at first need; NULL without memory. */
 static WrpFolderLook *look_of( WPFolder *somSelf )
@@ -2385,6 +2374,18 @@ static void read_look( WPFolder *somSelf, WrpFolderLook *out )
     DosEnterCritSec();
     *out = _look ? *(WrpFolderLook *)_look : default_look;
     DosExitCritSec();
+}
+
+/* The background as the views show it: for the desktop (`desktop`) whose
+ * background was never set, its default picture filling it (ADR-0208). */
+static void desktop_default( WrpFolderLook *out, BOOL desktop )
+{
+    if( !out->bg_own && desktop ) {
+        strcpy( out->image, DESKTOP_WALLPAPER );
+        out->mode = WRP_BACKGROUND_FILLED_IMAGE;
+        out->scale = 1;
+        out->type = BACKGROUND_IMAGE;
+    }
 }
 
 static BOOL valid_format( ULONG fmt )
@@ -2612,21 +2613,14 @@ static ULONG icon_attr( const WrpFolderLook *l )
     return( l->hidden ? CV_TEXT | ( l->attr & CV_FLOW ) : l->attr );
 }
 
-/* CA_OWNERPAINTBACKGROUND when the folder has a background image: every
- * view draws it (round eight S5; the icon view's alone before). */
-static ULONG background_bit( const WrpFolderLook *l )
-{
-    return( l->type == BACKGROUND_IMAGE && l->image[0] ? CA_OWNERPAINTBACKGROUND : 0 );
-}
-
 static ULONG view_attr( WPFolder *somSelf, ULONG ulView )
 {
     WrpFolderLook l;
     read_look( somSelf, &l );
-    if( ulView == OPEN_TREE ) return( l.tree_attr | background_bit( &l ) );
-    if( ulView == OPEN_DETAILS ) return( l.details_attr | background_bit( &l ) );
+    if( ulView == OPEN_TREE ) return( l.tree_attr );
+    if( ulView == OPEN_DETAILS ) return( l.details_attr );
     if( ulView != OPEN_CONTENTS ) return( 0 );
-    return( icon_attr( &l ) | background_bit( &l ) );
+    return( icon_attr( &l ) );
 }
 
 /* The icon view's format, kept while its icons are hidden (the View
@@ -2658,14 +2652,14 @@ static void view_font_and_size( WPFolder *somSelf, HWND cnr, ULONG ulView )
         CNRINFO ci;
         memset( &ci, 0, sizeof( ci ) );
         ci.cb = sizeof( ci );
-        ci.flWindowAttr = l.tree_attr | background_bit( &l );
+        ci.flWindowAttr = l.tree_attr;
         if( !( l.tree_attr & CV_MINI ) ) ci.slTreeBitmapOrIcon.cx = ci.slTreeBitmapOrIcon.cy = TREE_NORMAL_ICON;
         WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR | CMA_SLTREEBITMAPORICON ) );
     } else if( ulView == OPEN_DETAILS ) {
         CNRINFO ci;
         memset( &ci, 0, sizeof( ci ) );
         ci.cb = sizeof( ci );
-        ci.flWindowAttr = l.details_attr | background_bit( &l );
+        ci.flWindowAttr = l.details_attr;
         WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
     }
 }
@@ -2713,244 +2707,17 @@ BOOL wrp_wps_set_folder_font( void *folder, ULONG ulView, const char *font )
     return( TRUE );
 }
 
-/* -- The icon views' backgrounds: their containers, subclassed -- */
+/* -- The views' backgrounds: their containers' presentation parameters -- */
 
-typedef struct WrpBgView {
-    struct WrpBgView *next;
-    HWND              cnr;
-    PFNWP             old;
-    HBITMAP           hbm, tile;
-    BOOL              failed;
-    LONG              cx, cy, tcx, tcy;
-    char              image[CCHMAXPATH];
-    ULONG             mode, scale;
-    LONG              color;
-} WrpBgView;
-
-static WrpBgView *bg_views;
-
-static ULONG get_le( const unsigned char *p, int n )
-{
-    ULONG v = 0;
-    while( n-- ) v = ( v << 8 ) | p[n];
-    return( v );
-}
-
-/* A .BMP file read into a bitmap for `hps`; NULLHANDLE when it cannot be
- * read or is not a bitmap Warpine draws. */
-static HBITMAP load_bmp( HPS hps, const char *path, LONG *pcx, LONG *pcy )
-{
-    HFILE          f;
-    ULONG          action, got = 0, size, off, fix, cx, cy, planes, bits, row;
-    FILESTATUS3    st;
-    unsigned char *buf;
-    HBITMAP        hbm = NULLHANDLE;
-    if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
-                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) return( NULLHANDLE );
-    if( DosQueryFileInfo( f, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || st.cbFile < BMP_FILE_HEADER + BMP_INFO_MIN
-        || st.cbFile > BG_FILE_MAX || !( buf = (unsigned char *)SOMMalloc( st.cbFile + BMP_TABLE_MAX ) ) ) {
-        DosClose( f );
-        return( NULLHANDLE );
-    }
-    size = st.cbFile;
-    /* GpiCreateBitmap reads a whole table's bytes after the header, even
-     * when cclrUsed names fewer: zeros past the file keep that read in
-     * the block. */
-    memset( buf + size, 0, BMP_TABLE_MAX );
-    if( DosRead( f, buf, size, &got ) != NO_ERROR ) got = 0;
-    DosClose( f );
-    off = get_le( buf + BMP_OFF_BITS, 4 );
-    fix = get_le( buf + BMP_FILE_HEADER, 4 );
-    /* The header lengths PM reads: 12, or 16 to 64 (code review
-     * 2026-12-16: a length of 13 to 15 read past the file's bytes). */
-    if( got == size && buf[0] == 'B' && buf[1] == 'M'
-        && ( fix == BMP_INFO_MIN || ( fix >= BMP_INFO2_MIN && fix <= BMP_INFO2_MAX ) ) && fix <= size - BMP_FILE_HEADER
-        && off >= BMP_FILE_HEADER + fix && off < size ) {
-        const unsigned char *h = buf + BMP_FILE_HEADER;
-        BOOL old = fix == BMP_INFO_MIN;
-        cx = old ? get_le( h + 4, 2 ) : get_le( h + 4, 4 );
-        cy = old ? get_le( h + 6, 2 ) : get_le( h + 8, 4 );
-        planes = old ? get_le( h + 8, 2 ) : get_le( h + 12, 2 );
-        bits = old ? get_le( h + 10, 2 ) : get_le( h + 14, 2 );
-        /* Uncompressed (ulCompression 0, when the header has it), or
-         * run-length encoded 4- and 8-bit pels (BCA_RLE4 / BCA_RLE8, the
-         * values Windows' BI_RLE4 / BI_RLE8 share) whose header gives
-         * their length (cbImage; round eight S5). */
-        ULONG comp = fix >= BMP_COMPRESSION + 4 ? get_le( h + BMP_COMPRESSION, 4 ) : 0;
-        ULONG image = fix >= BMP_INFO_RLE ? get_le( h + BMP_IMAGE_LEN, 4 ) : 0;
-        BOOL  rle = ( comp == BCA_RLE8 && bits == 8 ) || ( comp == BCA_RLE4 && bits == 4 );
-        if( cx && cy && cx <= BG_SIDE_MAX && cy <= BG_SIDE_MAX && planes == 1
-            && ( bits == 1 || bits == 4 || bits == 8 || bits == 24 ) && ( comp == 0 || rle ) ) {
-            /* The colour table after the header, before the bits (code
-             * review 2026-12-16): 2^bits entries (3 bytes each in the old
-             * header, else 4), or cclrUsed when it names fewer, as
-             * GpiCreateBitmap takes it. */
-            ULONG used = fix >= BMP_CLR_USED + 4 ? get_le( h + BMP_CLR_USED, 4 ) : 0;
-            ULONG entries = bits <= 8 ? ( used && used < ( 1UL << bits ) ? used : 1UL << bits ) : 0;
-            ULONG table = entries * ( old ? 3 : 4 );
-            row = ( cx * bits + 31 ) / 32 * 4;
-            /* The pels lie in the file: all rows, or the compressed
-             * stream's cbImage bytes (GpiCreateBitmap reads that many). */
-            if( off >= BMP_FILE_HEADER + fix + table && ( rle ? image && image <= size - off : row * cy <= size - off ) ) {
-                hbm = GpiCreateBitmap( hps, (PBITMAPINFOHEADER2)h, CBM_INIT, buf + off, (PBITMAPINFO2)h );
-                if( hbm == GPI_ERROR ) hbm = NULLHANDLE;
-                *pcx = (LONG)cx;
-                *pcy = (LONG)cy;
-            }
-        }
-    }
-    SOMFree( buf );
-    return( hbm );
-}
-
-/* The tiled mode's tile: the image itself, or for one smaller than
- * BG_TILE_MIN that image tiled into a bitmap of at least that size (in a
- * memory PS), so a paint draws few tiles. */
-static void make_tile( WrpBgView *v )
-{
-    HAB               hab = WinQueryAnchorBlock( v->cnr );
-    LONG              kx = ( BG_TILE_MIN + v->cx - 1 ) / v->cx, ky = ( BG_TILE_MIN + v->cy - 1 ) / v->cy, i, j;
-    SIZEL             sz = { 0, 0 };
-    BITMAPINFOHEADER2 bmih;
-    HDC               hdc;
-    HPS               hps;
-    POINTL            at;
-    v->tile = v->hbm;
-    v->tcx = v->cx;
-    v->tcy = v->cy;
-    if( kx == 1 && ky == 1 ) return;
-    if( !( hdc = DevOpenDC( hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE ) ) ) return;
-    if( ( hps = GpiCreatePS( hab, hdc, &sz, PU_PELS | GPIT_MICRO | GPIA_ASSOC ) ) != NULLHANDLE ) {
-        HBITMAP big;
-        memset( &bmih, 0, sizeof( bmih ) );
-        bmih.cbFix = sizeof( bmih );
-        bmih.cx = (ULONG)( v->cx * kx );
-        bmih.cy = (ULONG)( v->cy * ky );
-        bmih.cPlanes = 1;
-        bmih.cBitCount = 24;
-        big = GpiCreateBitmap( hps, &bmih, 0, NULL, NULL );
-        if( big && big != GPI_ERROR && GpiSetBitmap( hps, big ) != HBM_ERROR ) {
-            for( j = 0; j < ky; j++ ) {
-                for( i = 0; i < kx; i++ ) {
-                    at.x = i * v->cx;
-                    at.y = j * v->cy;
-                    WinDrawBitmap( hps, v->hbm, NULL, &at, 0, 0, DBM_NORMAL );
-                }
-            }
-            GpiSetBitmap( hps, NULLHANDLE );
-            v->tile = big;
-            v->tcx = v->cx * kx;
-            v->tcy = v->cy * ky;
-        } else if( big && big != GPI_ERROR ) {
-            GpiDeleteBitmap( big );
-        }
-        GpiDestroyPS( hps );
-    }
-    DevCloseDC( hdc );
-}
-
-/* CM_PAINTBACKGROUND: the colour, then the image as its mode says; FALSE
- * (the container's own background) when there is no image to draw. */
-static BOOL paint_background( WrpBgView *v, POWNERBACKGROUND ob )
-{
-    RECTL  r, fill;
-    POINTL at;
-    LONG   w, h, x, y, n = 0;
-    if( !ob || !ob->hps ) return( FALSE );
-    if( !v->hbm && !v->failed ) {
-        v->hbm = load_bmp( ob->hps, v->image, &v->cx, &v->cy );
-        v->failed = v->hbm == NULLHANDLE;
-    }
-    if( !v->hbm ) return( FALSE );
-    WinQueryWindowRect( v->cnr, &r );
-    w = r.xRight - r.xLeft;
-    h = r.yTop - r.yBottom;
-    fill = ob->rclBackground;
-    if( v->color != USE_GLOBAL_COLOR ) {
-        GpiCreateLogColorTable( ob->hps, 0, LCOLF_RGB, 0, 0, NULL );
-        WinFillRect( ob->hps, &fill, v->color & RGB_BITS );
-    } else {
-        WinFillRect( ob->hps, &fill, SYSCLR_WINDOW );
-    }
-    if( v->mode == BACKGROUND_TILED_IMAGE ) {
-        if( !v->tile ) make_tile( v );
-        /* From the top left, as the view's records are laid out. */
-        for( y = 0; y < h && n < BG_TILES_MAX; y += v->tcy ) {
-            for( x = 0; x < w && n < BG_TILES_MAX; x += v->tcx, n++ ) {
-                at.x = x;
-                at.y = h - y - v->tcy;
-                WinDrawBitmap( ob->hps, v->tile, NULL, &at, 0, 0, DBM_NORMAL );
-            }
-        }
-    } else if( v->mode == BACKGROUND_SCALED_IMAGE ) {
-        LONG k = (LONG)v->scale, i, j;
-        for( j = 0; j < k; j++ ) {
-            for( i = 0; i < k; i++ ) {
-                RECTL dst;
-                dst.xLeft = w * i / k;
-                dst.xRight = w * ( i + 1 ) / k;
-                dst.yBottom = h * j / k;
-                dst.yTop = h * ( j + 1 ) / k;
-                WinDrawBitmap( ob->hps, v->hbm, NULL, (PPOINTL)&dst, 0, 0, DBM_STRETCH );
-            }
-        }
-    } else {
-        at.x = ( w - v->cx ) / 2;
-        at.y = ( h - v->cy ) / 2;
-        WinDrawBitmap( ob->hps, v->hbm, NULL, &at, 0, 0, DBM_NORMAL );
-    }
-    return( TRUE );
-}
-
-static void drop_bitmaps( WrpBgView *v )
-{
-    if( v->tile && v->tile != v->hbm ) GpiDeleteBitmap( v->tile );
-    if( v->hbm ) GpiDeleteBitmap( v->hbm );
-    v->hbm = v->tile = NULLHANDLE;
-}
-
-static WrpBgView *bg_view_locked( HWND cnr )
-{
-    WrpBgView *v;
-    for( v = bg_views; v && v->cnr != cnr; v = v->next ) {}
-    return( v );
-}
-
-static MRESULT EXPENTRY bg_cnr_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
-{
-    WrpBgView *v, **at;
-    PFNWP      old;
-    MRESULT    mr;
-    DosEnterCritSec();
-    v = bg_view_locked( hwnd );
-    old = v ? v->old : WinDefWindowProc;
-    DosExitCritSec();
-    /* The view's own thread is the only one to paint, change or end it. */
-    if( v && msg == CM_PAINTBACKGROUND ) return( MRFROMLONG( paint_background( v, (POWNERBACKGROUND)PVOIDFROMMP( mp1 ) ) ) );
-    if( v && msg == WM_DESTROY ) {
-        mr = old( hwnd, msg, mp1, mp2 );
-        DosEnterCritSec();
-        for( at = &bg_views; *at && *at != v; at = &( *at )->next ) {}
-        if( *at ) *at = v->next;
-        DosExitCritSec();
-        drop_bitmaps( v );
-        SOMFree( v );
-        return( mr );
-    }
-    return( old( hwnd, msg, mp1, mp2 ) );
-}
-
-/* A view's container in the folder's look: its format, colour and image
- * (the bitmap read again at the next paint when it changed); tree and
- * details views too since round eight S5. */
+/* A view's container in the folder's look: its format, colour and picture
+ * (tree and details views too since round eight S5); Warpine draws the
+ * picture, reading it again when the file changes (ADR-0208). */
 static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop, ULONG ulView )
 {
     WrpFolderLook l;
     CNRINFO       ci;
-    WrpBgView    *v;
-    BOOL          image;
     read_look( somSelf, &l );
-    image = l.type == BACKGROUND_IMAGE && l.image[0];
+    desktop_default( &l, desktop );
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
     ci.flWindowAttr = view_attr( somSelf, ulView );
@@ -2966,27 +2733,15 @@ static void dress_view( WPFolder *somSelf, HWND cnr, BOOL desktop, ULONG ulView 
             WinSetPresParam( cnr, PP_BACKGROUNDCOLORINDEX, sizeof( bg ), &bg );
         }
     }
-    DosEnterCritSec();
-    v = bg_view_locked( cnr );
-    DosExitCritSec();
-    if( !v && image && ( v = (WrpBgView *)SOMMalloc( sizeof( *v ) ) ) != NULL ) {
-        memset( v, 0, sizeof( *v ) );
-        v->cnr = cnr;
-        DosEnterCritSec();
-        v->next = bg_views;
-        bg_views = v;
-        DosExitCritSec();
-        v->old = WinSubclassWindow( cnr, bg_cnr_proc );
-    }
-    if( v ) {
-        if( strcmp( v->image, l.image ) != 0 || !image ) {
-            drop_bitmaps( v );
-            v->failed = FALSE;
-        }
-        strcpy( v->image, image ? l.image : "" );
-        v->mode = l.mode;
-        v->scale = l.scale;
-        v->color = l.color;
+    if( l.type == BACKGROUND_IMAGE && l.image[0] ) {
+        WRPBACKGROUND bg;
+        /* The folder's modes are the attribute's, filling included. */
+        bg.ulMode = l.mode;
+        bg.ulScale = l.scale;
+        strcpy( bg.szFile, l.image );
+        WinSetPresParam( cnr, WRP_PP_BACKGROUNDIMAGE, WRPBACKGROUND_SIZE( bg.szFile ), &bg );
+    } else {
+        WinRemovePresParam( cnr, WRP_PP_BACKGROUNDIMAGE );
     }
     WinInvalidateRect( cnr, NULL, TRUE );
 }
@@ -3011,7 +2766,7 @@ static void restyle_views( WPFolder *somSelf )
 SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrAttr( WPFolder *somSelf, ULONG ulView )
 {
     WrpFolderLook l;
-    if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) & ~CA_OWNERPAINTBACKGROUND );
+    if( ulView != OPEN_CONTENTS ) return( view_attr( somSelf, ulView ) );
     read_look( somSelf, &l );
     return( icon_attr( &l ) );
 }
@@ -3068,8 +2823,13 @@ SOM_Scope void SOMLINK wpfo_wpQueryFldrBackground( WPFolder *somSelf, PVOID ppsz
     WPFolderData *somThis = WPFolderGetData( somSelf );
     WrpFolderLook l;
     read_look( somSelf, &l );
+    desktop_default( &l, !l.bg_own && wrp_wps_is_session_desktop( (WPObject *)somSelf ) );
     /* The name is the folder's own (it lives as long as the folder). */
-    if( ppszImageFileName ) *(PSZ *)ppszImageFileName = _look && l.image[0] ? ( (WrpFolderLook *)_look )->image : NULL;
+    if( ppszImageFileName ) {
+        /* The folder's own name, or the desktop's default (a constant). */
+        BOOL own = _look && ( (WrpFolderLook *)_look )->bg_own;
+        *(PSZ *)ppszImageFileName = !l.image[0] ? NULL : own ? ( (WrpFolderLook *)_look )->image : (PSZ)DESKTOP_WALLPAPER;
+    }
     if( pulImageMode ) *pulImageMode = l.mode;
     if( pulScaleFactor ) *pulScaleFactor = l.scale;
     if( pulBackgroundType ) *pulBackgroundType = l.type;
@@ -3084,10 +2844,28 @@ SOM_Scope void SOMLINK wpfo_wpSetFldrBackground( WPFolder *somSelf, PSZ pszImage
     if( !l ) return;
     DosEnterCritSec();
     strcpy( l->image, image );
-    l->mode = ulImageMode <= BACKGROUND_SCALED_IMAGE ? ulImageMode : BACKGROUND_NORMAL_IMAGE;
+    l->mode = ulImageMode <= WRP_BACKGROUND_FILLED_IMAGE ? ulImageMode : BACKGROUND_NORMAL_IMAGE;
     l->scale = ulScaleFactor < 1 ? 1 : ulScaleFactor > BG_SCALE_MAX ? BG_SCALE_MAX : ulScaleFactor;
     l->type = ulBackgroundType == BACKGROUND_IMAGE ? BACKGROUND_IMAGE : BACKGROUND_COLOR_ONLY;
     l->color = lBackgroundColor == USE_GLOBAL_COLOR ? USE_GLOBAL_COLOR : lBackgroundColor & RGB_BITS;
+    l->bg_own = TRUE;
+    DosExitCritSec();
+    restyle_views( somSelf );
+    _wpSaveDeferred( somSelf );
+}
+
+void wrp_wps_default_folder_background( void *folder )
+{
+    WPFolder      *somSelf = (WPFolder *)folder;
+    WrpFolderLook *l = look_of( somSelf );
+    if( !l ) return;
+    DosEnterCritSec();
+    l->image[0] = '\0';
+    l->mode = default_look.mode;
+    l->scale = default_look.scale;
+    l->type = default_look.type;
+    l->color = default_look.color;
+    l->bg_own = FALSE;
     DosExitCritSec();
     restyle_views( somSelf );
     _wpSaveDeferred( somSelf );
@@ -3236,6 +3014,7 @@ static void look_setup( WPFolder *somSelf, PSZ setup )
         unsigned      rgb[3];
         PSZ           image;
         read_look( somSelf, &l );
+        desktop_default( &l, !l.bg_own && wrp_wps_is_session_desktop( (WPObject *)somSelf ) );
         /* Fields may be empty: split by hand, not by strtok. */
         for( n = 0, t = value; n < 5; n++ ) {
             f[n] = t;
@@ -3246,7 +3025,8 @@ static void look_setup( WPFolder *somSelf, PSZ setup )
         if( image && image[0] == '?' && image[1] == ':' ) image[0] = 'C';
         if( f[1] && f[1][0] ) {
             char m = (char)( f[1][0] & ~0x20 );
-            l.mode = m == 'T' ? BACKGROUND_TILED_IMAGE : m == 'S' ? BACKGROUND_SCALED_IMAGE : BACKGROUND_NORMAL_IMAGE;
+            l.mode = m == 'T' ? BACKGROUND_TILED_IMAGE : m == 'S' ? BACKGROUND_SCALED_IMAGE
+                   : m == 'F' ? WRP_BACKGROUND_FILLED_IMAGE : BACKGROUND_NORMAL_IMAGE;
         }
         if( f[2] && f[2][0] >= '0' && f[2][0] <= '9' ) l.scale = (ULONG)atol( f[2] );
         if( f[3] && f[3][0] ) l.type = ( f[3][0] & ~0x20 ) == 'I' ? BACKGROUND_IMAGE : BACKGROUND_COLOR_ONLY;
@@ -3263,6 +3043,8 @@ static void look_setup( WPFolder *somSelf, PSZ setup )
 static BOOL save_look( WPFolder *somSelf )
 {
     WrpFolderLook l;
+    /* A background never set is saved as not set (FLDR_KEY_BGOWN): the
+     * desktop's default picture stays a default (ADR-0208). */
     read_look( somSelf, &l );
     return( _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONATTR, l.attr )
             && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_INCLUDE, l.include )
@@ -3271,6 +3053,7 @@ static BOOL save_look( WPFolder *somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, l.scale )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, l.type )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, (ULONG)l.color )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_BGOWN, (ULONG)l.bg_own )
             && _wpSaveString( somSelf, FLDR_CLASS, FLDR_KEY_CRITERIA, l.criteria )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ICONHIDDEN, l.hidden )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_TREEATTR, l.tree_attr )
@@ -3296,9 +3079,11 @@ static void restore_look( WPFolder *somSelf )
     if( _wpRestoreString( somSelf, FLDR_CLASS, FLDR_KEY_BGIMAGE, got.image, &cb ) ) any = TRUE;
     else got.image[0] = '\0';
     got.include[sizeof( got.include ) - 1] = got.image[sizeof( got.image ) - 1] = '\0';
-    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGMODE, &v ) && v <= BACKGROUND_SCALED_IMAGE ) { got.mode = v; any = TRUE; }
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGMODE, &v ) && v <= WRP_BACKGROUND_FILLED_IMAGE ) { got.mode = v; any = TRUE; }
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGSCALE, &v ) && v >= 1 && v <= BG_SCALE_MAX ) { got.scale = v; any = TRUE; }
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGTYPE, &v ) && v <= BACKGROUND_IMAGE ) { got.type = v; any = TRUE; }
+    /* Saved before ADR-0208: not set, so a desktop shows its picture. */
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGOWN, &v ) && v <= 1 ) { got.bg_own = (BOOL)v; any = TRUE; }
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_BGCOLOR, &v )
         && ( (LONG)v == USE_GLOBAL_COLOR || ( v & ~(ULONG)RGB_BITS ) == 0 ) ) { got.color = (LONG)v; any = TRUE; }
     cb = sizeof( got.criteria );

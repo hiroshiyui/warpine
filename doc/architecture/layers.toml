@@ -165,7 +165,7 @@ modules = [
   "loader/pm_query.rs", "loader/pm_keystate.rs", "loader/pm_syscolor.rs", "loader/pm_rect.rs",
   "loader/pm_cursor.rs", "loader/pm_message.rs", "loader/pm_hook.rs", "loader/pm_interest.rs", "loader/pm_journal.rs",
   "loader/pm_frame.rs", "loader/pm_accel.rs", "loader/pm_winmisc.rs", "loader/pm_remote.rs", "loader/pm_enum.rs",
-  "loader/pm_presparam.rs", "loader/pm_records.rs", "loader/pm_structs.rs", "loader/pm_paint_style.rs", "loader/pm_atom.rs", "loader/pm_dde.rs",
+  "loader/pm_presparam.rs", "loader/pm_userpres.rs", "loader/pm_wallpaper.rs", "loader/wallpaper_codec.rs", "loader/pm_records.rs", "loader/pm_structs.rs", "loader/pm_paint_style.rs", "loader/pm_atom.rs", "loader/pm_dde.rs",
 ]
 
 [[layer]]
@@ -207,7 +207,7 @@ zone = "host"
 label = "PM desktop front end: surfaces, compositor, chrome, fonts, assets (ADR-0011, ADR-0012, ADR-0141)"
 modules = [
   "gui/mod.rs", "gui/renderer.rs", "gui/sdl_renderer.rs", "gui/sdl_renderer/compositor.rs",
-  "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
+  "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
   "gui/cursor.rs", "gui/popup_menu.rs", "gui/preedit.rs", "gui/face.rs", "gui/host_fonts.rs", "gui/sfnt_names.rs", "gui/system_menu.rs", "gui/frame_track.rs",
   "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/assets.rs", "gui/clicks.rs",
   "gui/sdl_renderer/compositor/remote.rs",

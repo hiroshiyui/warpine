@@ -335,6 +335,9 @@ void  wrp_wps_folder_criteria( void *folder, char *out, ULONG cb );
 void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
 BOOL  wrp_wps_set_folder_font( void *folder, ULONG ulView, const char *font );
 ULONG wrp_wps_folder_icon_format( void *folder );
+/* A folder's background as it was never set: the system's colour, and
+ * for the desktop its default picture (wpfolder.c, ADR-0208). */
+void  wrp_wps_default_folder_background( void *folder );
 BOOL  wrp_wps_set_folder_criteria( void *folder, const char *text );
 /* `name` matches one of `patterns` ("*", "?", case ignored, separated by
  * commas; wpdataf.c). */

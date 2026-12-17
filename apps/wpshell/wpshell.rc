@@ -5,6 +5,7 @@
  * Window List window (round eight P6; its layout is Warpine's own). */
 #include <os2.h>
 #include "taskbar.h"
+#include "palette.h"
 
 BITMAP ID_BRAND      "brand.bmp"
 BITMAP ID_BRAND_MASK "brand_mask.bmp"
@@ -22,5 +23,19 @@ BEGIN
         PUSHBUTTON    "~Close",   IDD_WL_CLOSE,   98,  6,  40, 14, WS_TABSTOP
         PUSHBUTTON    "~Tile",    IDD_WL_TILE,   144,  6,  40, 14, WS_TABSTOP
         PUSHBUTTON    "C~ascade", IDD_WL_CASCADE, 190, 6,  40, 14, WS_TABSTOP
+    END
+END
+
+/* A palette's Apply to (ADR-0208): the other programs' windows, the choice
+ * applied to the one selected (Enter, or a double click), for the text's
+ * colour when checked. Esc closes the window. */
+DLGTEMPLATE ID_APPLYTO
+BEGIN
+    DIALOG "Apply to", ID_APPLYTO, 0, 0, 200, 120, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        LISTBOX       IDD_AT_LIST,                          6, 40, 188, 74, WS_TABSTOP
+        AUTOCHECKBOX  "For the ~text", IDD_AT_TEXT,         6, 24, 120, 12, WS_TABSTOP
+        DEFPUSHBUTTON "~Apply",        IDD_AT_APPLY,        6,  4,  50, 14, WS_TABSTOP
+        PUSHBUTTON    "Cancel",        DID_CANCEL,         62,  4,  50, 14, WS_TABSTOP
     END
 END

@@ -104,6 +104,9 @@ mod pm_win;
 mod pm_gpi;
 pub mod pm_text;
 mod bitmap_codec;
+mod wallpaper_codec;
+pub(crate) mod pm_wallpaper;
+mod pm_userpres;
 mod pm_bitmap;
 pub mod pm_palette;
 pub mod pm_segment;
@@ -542,6 +545,12 @@ pub struct SharedState {
     /// The process's link to the session's message bus (ADR-0166).
     pub bus: Mutex<bus_api::BusState>,
     pub process_mgr: Mutex<ProcessManager>,
+    /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
+    /// a leaf lock, never held while another is taken.
+    pub wallpapers: Mutex<pm_wallpaper::WallpaperCache>,
+    /// The user's background choices kept for this program (ADR-0208,
+    /// `pm_userpres.rs`): a leaf lock.
+    pub user_presparams: Mutex<pm_userpres::UserPresParams>,
     pub sem_mgr: mutex_ext::Ordered<SemaphoreManager>,
     pub queue_mgr: mutex_ext::Ordered<QueueManager>,
     pub window_mgr: mutex_ext::Ordered<WindowManager>,
@@ -832,6 +841,8 @@ impl Loader {
                 ..Default::default()
             }),
             process_mgr: Mutex::new(process_mgr),
+            wallpapers: Mutex::default(),
+            user_presparams: Mutex::default(),
             sem_mgr: mutex_ext::Ordered::new(sem_mgr, LOCK_LEVEL_SEM_MGR, "sem_mgr"),
             queue_mgr: mutex_ext::Ordered::new(queue_mgr, LOCK_LEVEL_QUEUE_MGR, "queue_mgr"),
             window_mgr: mutex_ext::Ordered::new(window_mgr, LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
@@ -983,6 +994,8 @@ impl Loader {
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             bus: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
+            wallpapers: Mutex::default(),
+            user_presparams: Mutex::default(),
             sem_mgr:      mutex_ext::Ordered::new(SemaphoreManager::new(), LOCK_LEVEL_SEM_MGR, "sem_mgr"),
             queue_mgr:    mutex_ext::Ordered::new(QueueManager::new(), LOCK_LEVEL_QUEUE_MGR, "queue_mgr"),
             window_mgr:   mutex_ext::Ordered::new(WindowManager::new(), LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
@@ -1090,6 +1103,10 @@ impl Loader {
         if msg == pm_drag::DM_DROPHELP {
             return self.builtin_drop_help(hwnd, mp1);
         }
+        // A palette's colour or wallpaper, on any window (ADR-0208).
+        if let Some(r) = self.palette_drop_message(hwnd, msg, mp1) { return r; }
+        // Posted ones are taken in WinDispatchMsg; this is a send's.
+        if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
         // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).
         if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DROP) {
             let tid = interrupt::current_vcpu().unwrap_or(0);
@@ -1341,7 +1358,7 @@ impl Loader {
                         } else {
                             Painter::new(self, frame_hwnd, hwnd).clipped_to((x, y, cx, cy))
                         };
-                        d.fill((x, y, x + cx, y + cy), d.bg.unwrap_or_else(|| d.sys_color(SYSCLR_DIALOGBACKGROUND)));
+                        self.fill_background(&d, hwnd, (x, y, x + cx, y + cy), d.bg.unwrap_or_else(|| d.sys_color(SYSCLR_DIALOGBACKGROUND)), false);
                         // An embedded dialog draws its own chrome (ADR-0069).
                         if frame_hwnd != hwnd {
                             self.paint_embedded_dialog_chrome(&d, hwnd, (x, y, cx, cy));
@@ -1748,6 +1765,10 @@ const CONTROL_HILITE_TEXT_COLOR: u32 = 0x00FF_FFFF;
 const CONTROL_TEXT_INSET: i32 = 4;
 /// Height of one text row in a control (the system font's line height).
 const CONTROL_LINE_H: i32 = font::SYSTEM_FONT_PX as i32;
+/// The most pels [`Loader::pels_behind`] reads for one judgement, and the
+/// longest side of the rectangle it looks at (ADR-0208).
+const MAX_SAMPLED_PELS: usize = 4096;
+const MAX_SAMPLED_SIDE: i32 = 4096;
 
 /// Shaft of scroll bars (`SYSCLR_SCROLLBAR`'s default; tests).
 #[cfg(test)]
@@ -1791,6 +1812,13 @@ pub(crate) struct Painter<'a> {
     pub clip: Option<crate::gui::region::Region>,
     /// The system colours (`SYSCLR_*`), which `WinSetSysColors` changes.
     pub sys: std::sync::Arc<pm_syscolor::SysColorTable>,
+    /// A background of a program's or the user's choice lies behind the
+    /// window (its `PP_BACKGROUNDCOLOR` or wallpaper, inherited): its text
+    /// is held to WCAG's contrast (ADR-0208, `gui/contrast.rs`).
+    pub readable: bool,
+    /// The text colour was chosen (`PP_FOREGROUNDCOLOR`, inherited, or a
+    /// disabled colour): kept, outlined when it fails the contrast.
+    pub fg_explicit: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -1810,9 +1838,11 @@ impl<'a> Painter<'a> {
             _ => wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).unwrap_or(CONTROL_TEXT_COLOR),
         };
         let disabled_bg = |own| disabled.then(|| wm.pres_color(hwnd, pm_presparam::PP_DISABLEDBACKGROUNDCOLOR, own)).flatten();
+        let bg = disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false));
+        let fg_explicit = own_disabled.is_some() || wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).is_some();
         Painter {
             loader, frame, cjk, fg, disabled_fg, stipple, text_bg: None,
-            bg: disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false)),
+            bg,
             own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
             hilite_bg: wm.pres_color(hwnd, pm_presparam::PP_HILITEBACKGROUNDCOLOR, false)
@@ -1821,6 +1851,9 @@ impl<'a> Painter<'a> {
                 .or_else(|| wm.sys_colors.get(SYSCLR_HILITEFOREGROUND)).unwrap_or(CONTROL_HILITE_TEXT_COLOR),
             clip: None,
             sys: std::sync::Arc::clone(&wm.sys_colors),
+            readable: bg.is_some()
+                || wm.query_pres_param(hwnd, pm_wallpaper::WRP_PP_BACKGROUNDIMAGE, 0, 0).is_some(),
+            fg_explicit,
         }
     }
 
@@ -1846,7 +1879,8 @@ impl<'a> Painter<'a> {
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
                   stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg,
-                  clip: Some(clip), sys: std::sync::Arc::clone(&self.sys) }
+                  clip: Some(clip), sys: std::sync::Arc::clone(&self.sys), readable: self.readable,
+                  fg_explicit: self.fg_explicit }
     }
 
     /// A copy of this painter drawing only inside `(x, y, cx, cy)` and its
@@ -1861,7 +1895,7 @@ impl<'a> Painter<'a> {
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
                   stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip,
-                  sys: std::sync::Arc::clone(&self.sys) }
+                  sys: std::sync::Arc::clone(&self.sys), readable: self.readable, fg_explicit: self.fg_explicit }
     }
 
     pub fn op(&self, op: DrawOp) {
@@ -1896,13 +1930,55 @@ impl<'a> Painter<'a> {
     /// One line of text in [`Painter::font`] whose line box has its bottom
     /// at `y` (the baseline is the font's descent above it).
     pub fn text(&self, x: i32, y: i32, text: &str, color: u32) {
-        match self.face {
+        let draw = |x: i32, y: i32, color: u32| match self.face {
             None => self.op(DrawOp::Text { x, y, text: text.to_string(), color, cjk: self.cjk }),
             Some(_) => {
                 let font = self.font();
                 let y = y.saturating_add(font::metrics(font).descent);
                 self.op(DrawOp::TextFont { x, y, text: text.to_string(), color, font, mix: Mix::Overpaint });
             }
+        };
+        let r = self.readable_text(x, y, text, color);
+        if let Some(outline) = r.outline {
+            // A ring of one pel around the glyphs (a pel is the display
+            // scale's pixels on a scaled surface).
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                draw(x.saturating_add(dx), y.saturating_add(dy), outline);
+            }
+        }
+        draw(x, y, r.color);
+    }
+
+    /// How to draw `text` of `color` with its line box's bottom-left at
+    /// `(x, y)` so that it reads over what lies behind it (ADR-0208): as
+    /// it is without a chosen background; else measured against the pels
+    /// already drawn there.
+    pub fn readable_text(&self, x: i32, y: i32, text: &str, color: u32) -> crate::gui::contrast::Readable {
+        use crate::gui::contrast::{readable, text_min_ratio, Readable};
+        let plain = Readable { color, outline: None };
+        if !self.readable || text.is_empty() {
+            return plain;
+        }
+        let font = self.font();
+        let w = font::text_width(text, font).max(1);
+        let h = (font.px as i32).max(1);
+        let Some(behind) = self.loader.pels_behind(self.frame, (x, y, w, h), self.clip.as_ref()) else { return plain };
+        readable(color, behind, text_min_ratio(font.px as u32, font.bold), self.fg_explicit)
+    }
+
+    /// The colour of a control's mark (a check, a focus mark, a radio
+    /// dot, a border) of `color` over what lies behind the rectangle
+    /// `(x, y, cx, cy)`: held to WCAG 1.4.11's 3:1 where a background was
+    /// chosen; black or white in place of a default colour that fails.
+    pub fn readable_mark(&self, (x, y, cx, cy): (i32, i32, i32, i32), color: u32) -> u32 {
+        use crate::gui::contrast::{readable, LARGE_MIN_RATIO};
+        if !self.readable { return color; }
+        match self.loader.pels_behind(self.frame, (x, y, cx, cy), self.clip.as_ref()) {
+            Some(behind) => {
+                let r = readable(color, behind, LARGE_MIN_RATIO, self.fg_explicit);
+                if r.outline.is_some() { color } else { r.color }
+            }
+            None => color,
         }
     }
 
@@ -1913,6 +1989,23 @@ impl<'a> Painter<'a> {
 }
 
 impl Loader {
+    /// The luminance range of the pels of `frame`'s surface in the
+    /// rectangle `(x, y, cx, cy)` (inside `clip` when given; ADR-0208);
+    /// `None` when none of them is on the surface. At most
+    /// [`MAX_SAMPLED_PELS`] are read, spread over the rectangle.
+    pub(crate) fn pels_behind(&self, frame: u32, (x, y, cx, cy): (i32, i32, i32, i32),
+                              clip: Option<&crate::gui::region::Region>) -> Option<crate::gui::contrast::Range> {
+        let surface = self.shared.window_mgr.lock_or_recover().frame_surface(frame)?;
+        let s = surface.lock_or_recover();
+        let (cx, cy) = (cx.clamp(1, MAX_SAMPLED_SIDE), cy.clamp(1, MAX_SAMPLED_SIDE));
+        let step = (((cx as i64 * cy as i64) / MAX_SAMPLED_PELS as i64) as f64).sqrt().max(1.0) as i32;
+        let pels = (0..cy).step_by(step as usize).flat_map(|dy| (0..cx).step_by(step as usize).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| (x.saturating_add(dx), y.saturating_add(dy)))
+            .filter(|&(px, py)| clip.is_none_or(|c| c.contains(px, py)))
+            .filter_map(|(px, py)| s.pel(px, py));
+        crate::gui::contrast::Range::of_pels(pels)
+    }
+
     /// Apply `op` to the surface of `frame` and mark the frame dirty.
     ///
     /// The drawing happens here, on the calling thread. The frame is marked

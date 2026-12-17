@@ -6881,7 +6881,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 617/617"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 621/621"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6910,7 +6910,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 617/617"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 621/621"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -11834,6 +11834,110 @@ fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
     assert!(count(0x00FFFF) > 50, "its buttons: {} cyan pels", count(0x00FFFF));
 }
 
+/// pm_background_test: controls over backgrounds of the program's choice
+/// (ADR-0208): a dark navy PP_BACKGROUNDCOLOR behind one frame's controls,
+/// a tiled checkerboard WRP_PP_BACKGROUNDIMAGE behind the other's, the
+/// sample's checks of the attribute, then the screen holds the navy and the
+/// picture's black and white, and white text (the default labels over
+/// navy, WCAG 1.4.3).
+#[test]
+fn gui_pm_background_test_draws_colours_and_wallpapers_behind_controls() {
+    let sample = "samples/pm_background_test/pm_background_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("background.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("2000 dump {}\n2200 quit\n", dump.display())).unwrap();
+    let out = run_gui_script(sample, &script, true);
+    assert!(!out.contains("FAIL") && out.contains("pm_background_test: done 10/10"), "{out}");
+    let desktop = parse_ppm(&std::fs::read(&dump).expect("the screen dump"));
+    let count_in = |x0: usize, x1: usize, rgb: u32| (0..desktop.1).flat_map(|y| (x0..x1.min(desktop.0)).map(move |x| (x, y)))
+        .filter(|&(x, y)| gui_pixel(&desktop, x, y) == rgb).count();
+    // The left frame lies at x 20..360, the right one at 380..720.
+    assert!(count_in(20, 360, 0x000040) > 20_000, "the navy: {} pels", count_in(20, 360, 0x000040));
+    assert!(count_in(20, 360, 0xFFFFFF) > 100, "white labels over navy: {} pels", count_in(20, 360, 0xFFFFFF));
+    assert!(count_in(380, 720, 0x000000) > 10_000 && count_in(380, 720, 0xFFFFFF) > 10_000,
+            "the checkerboard: {} black, {} white pels", count_in(380, 720, 0x000000), count_in(380, 720, 0xFFFFFF));
+}
+
+/// The Shell's Color Palette (ADR-0208) beside pm_background_test, two
+/// programs on the session's desktop: the script drags a swatch onto the
+/// sample's window and applies another by the keyboard (Apply to...);
+/// the next run of the sample, alone, shows the last choice again, kept for
+/// the program in the user profile: given back at the frame's first show,
+/// over the colour the sample sets itself after making it.
+#[test]
+fn gui_the_color_palette_colours_another_programs_window_and_keeps_it() {
+    const SAMPLE: &str = "samples/pm_background_test/pm_background_test.exe";
+    if !can_run(SAMPLE) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let first = home.join("first.ppm");
+    let again = home.join("again.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("{PALETTE_STEPS}12000 dump {}\n", first.display())).unwrap();
+    let start = |program: &std::path::Path, args: &[&str], script: Option<&Path>| {
+        let mut c = Command::new(warpine());
+        c.arg(program).args(args)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        match script { Some(s) => { c.env("WARPINE_GUI_SCRIPT", s); } None => { c.env_remove("WARPINE_GUI_SCRIPT"); } }
+        // A group of its own, ended whole below.
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/COLORPALETTE"], Some(&script)).spawn().expect("start the shell");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let serving = lines.next().and_then(Result::ok).unwrap_or_default();
+    let mut program = start(Path::new(&sample_path(SAMPLE)), &["/STAY"], None).spawn().expect("start the sample");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !first.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(200)); }
+    std::thread::sleep(Duration::from_millis(500));
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made (its other
+        // members: the desktop server, the bus).
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = (shell.wait(), program.wait());
+    assert!(serving.contains("wpshell: serving"), "the shell's first line: {serving}");
+    let shot = parse_ppm(&std::fs::read(&first).expect("the first dump"));
+    let count_in = |d: &(usize, usize, Vec<u8>), x0: usize, x1: usize, y0: usize, rgb: u32|
+        (y0..d.1).flat_map(|y| (x0..x1.min(d.0)).map(move |x| (x, y))).filter(|&(x, y)| gui_pixel(d, x, y) == rgb).count();
+    // The frames lie at x 20..360 and 380..720, below y 388: the left
+    // client dropped on red, then beige by the keyboard.
+    assert_eq!(count_in(&shot, 20, 360, 388, PALETTE_DROPPED), 0, "the dropped colour, replaced");
+    assert!(count_in(&shot, 20, 360, 388, PALETTE_APPLIED) > 20_000, "the colour applied by the keyboard: {} pels",
+            count_in(&shot, 20, 360, 388, PALETTE_APPLIED));
+    // The sample again, alone: the drop was kept for it.
+    let script = dir.path().join("again.script");
+    std::fs::write(&script, format!("2500 dump {}\n2700 quit\n", again.display())).unwrap();
+    let out = start(Path::new(&sample_path(SAMPLE)), &[], Some(&script)).stdout(Stdio::piped()).output().expect("run the sample again");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let shot = parse_ppm(&std::fs::read(&again).expect("the second dump"));
+    assert!(count_in(&shot, 20, 360, 388, PALETTE_APPLIED) > 20_000, "kept for the program: {} pels\n{text}",
+            count_in(&shot, 20, 360, 388, PALETTE_APPLIED));
+}
+
+/// The palette's script: a drag of the Red swatch (button 2) onto the
+/// sample's left frame (its client: a label lets the pointer through),
+/// then Beige by End, Enter (Apply to...), Down (the second window listed,
+/// the left frame, below the active right one) and Enter.
+const PALETTE_STEPS: &str = "6000 rdrag 174 259 60 449 1500\n8500 click 600 330\n8800 key end\n9100 key enter\n10000 key down\n10300 key enter\n";
+const PALETTE_DROPPED: u32 = 0xFF0000;
+const PALETTE_APPLIED: u32 = 0xF5F5DC;
+
+/// pm_background_test once looked at: the navy frame with white labels and
+/// the outlined navy text, the checkerboard frame with outlined labels, a
+/// scaled checkerboard in its entry field and a plain list box.
+#[test]
+fn gui_pm_background_test_matches_golden() {
+    check_gui_golden("pm_background_test", "samples/pm_background_test/pm_background_test.exe",
+                     "2000 dump {dump}\n2100 quit\n");
+}
+
 /// pm_chrome_font_test: a title bar's and a menu bar's PP_FONTNAMESIZE
 /// (the menu's items laid out in its font) and a WinPopupMenu menu in its
 /// own PP_MENUBACKGROUNDCOLOR (counted in a screen dump while it is open)
@@ -12355,6 +12459,9 @@ fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path:
     std::fs::copy(dir.join(exe), shell_dir.join("WPSHELL.EXE")).unwrap();
     std::fs::copy(dir.join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
+    // The desktop's default picture, as `make install` puts it (ADR-0208).
+    std::fs::create_dir_all(drive_c.join("WARPINE/WALLPAPERS")).unwrap();
+    std::fs::copy("assets/wallpapers/wallpaper-05.png", drive_c.join("WARPINE/WALLPAPERS/wallpaper-05.png")).unwrap();
     (home, shell_dir)
 }
 
@@ -12752,6 +12859,10 @@ fn shells_task_bar(we: bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (home, shell_dir) = install_the_shell_at(dir.path(), we);
     let drive_c = home.join("warpine/drive_c");
+    // The desktop's own colour, its default wallpaper missing (ADR-0208:
+    // the desktop then shows SYSCLR_BACKGROUND alone), so the rows under
+    // the bar can be compared with it.
+    std::fs::remove_file(drive_c.join("WARPINE/WALLPAPERS/wallpaper-05.png")).unwrap();
     // Enough files for the icons' first row to run past the program's
     // frame, so the picture shows the desktop's view.
     for i in 0..12 {

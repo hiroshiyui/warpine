@@ -733,7 +733,7 @@ impl Loader {
         let selected = if hilite {
             0..buf.chars().len()
         } else if focused { relative(buf.selection(), first) } else { 0..0 };
-        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
+        self.sunken_field(p, hwnd, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
                                      view_w, &shown[first..], selected,
@@ -808,7 +808,7 @@ impl Loader {
         let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), rows_of(tcy, row_h));
         // The scroll bars paint themselves: the field leaves them alone.
         let field = p.excluding(&[vrect, hrect].map(|(bx, by, bcx, bcy)| (x + bx, y + by, bcx, bcy)));
-        super::sunken_box(&field, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
+        self.sunken_field(&field, hwnd, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         // Where the two bars meet: the face, as beside a frame's.
         if vrect.2 > 0 && hrect.3 > 0 {
             let (bx, by) = (x + vrect.0, y + hrect.1);
@@ -855,7 +855,7 @@ impl Loader {
         };
         let rows = rows_of(cy, row_h);
         let top = listbox_top(top_row, count, rows);
-        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
+        self.sunken_field(p, hwnd, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let visible = top..(top + rows).min(count);
         if owner_draw {
             self.queue_list_item_draws(hwnd, visible);
@@ -885,7 +885,11 @@ impl Loader {
         let row_y = y + row_y_of(cy, row, row_h);
         // Inside the sunken border's two rings (ADR-0140 addendum).
         let rect = (x + 2, row_y, x + cx - 2, row_y + row_h - 1);
-        p.fill(rect, if selected { p.hilite_bg } else { p.own_bg.unwrap_or_else(|| p.field_color()) });
+        if selected {
+            p.fill(rect, p.hilite_bg);
+        } else {
+            self.fill_background(p, hwnd, rect, p.own_bg.unwrap_or_else(|| p.field_color()), true);
+        }
         // The focused list marks its cursor item, in white on a selected row.
         if focused && cursor {
             let color = if selected { p.hilite_fg } else { CONTROL_EMPHASIS_COLOR };
@@ -2573,7 +2577,10 @@ bbbb");
         assert_eq!(fx.send(mle, MLM_SETBACKCOLOR, 0x0012_3456, MLE_RGB), 0x00FF_FF00);
         assert_eq!(fx.send(mle, MLM_QUERYBACKCOLOR, MLE_INDEX, 0), CLR_DEFAULT as u32, "no index has it");
         let texts = fx.drawn_texts(mle);
-        assert_eq!(texts[0].3, 0x00FF_0000, "drawn in red");
+        // Red on dark blue is 3.3:1: outlined first, then drawn in red
+        // (ADR-0208).
+        assert_eq!(texts.last().map(|t| t.3), Some(0x00FF_0000), "drawn in red");
+        assert!(texts.len() > 1, "with an outline");
         assert!(!fx.drawn_fills(mle, 0x0012_3456).is_empty(), "on the new background");
     }
 

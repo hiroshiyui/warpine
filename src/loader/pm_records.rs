@@ -463,6 +463,87 @@ pub mod syscolors {
     }
 }
 
+/// A user's background choices for one window, kept in the user profile
+/// under `WrpPM:PresParams` (ADR-0208, Warpine's own layout, unverified):
+/// this start, then for each attribute its id (ULONG), its value's length
+/// (USHORT) and the value.
+pub const PRESPARAM_RECORD_MAGIC: &[u8; 6] = b"WRPPP1";
+/// The attributes a record may hold, with their longest values:
+/// `PP_FOREGROUNDCOLOR`, `PP_BACKGROUNDCOLOR` (4 bytes) and
+/// `WRP_PP_BACKGROUNDIMAGE` (8 + 260).
+pub const RECORD_ATTRIBUTES: [(u32, usize); 3] = [(1, 4), (3, 4), (0x7F00, 268)];
+
+/// A record of `params` (only the allowed attributes, each once).
+pub fn encode_presparam_record(params: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut r = PRESPARAM_RECORD_MAGIC.to_vec();
+    for &(id, max) in &RECORD_ATTRIBUTES {
+        if let Some((_, v)) = params.iter().find(|(i, v)| *i == id && !v.is_empty() && v.len() <= max) {
+            r.extend(id.to_le_bytes());
+            r.extend((v.len() as u16).to_le_bytes());
+            r.extend(v);
+        }
+    }
+    r
+}
+
+/// The attributes of a record; `None` unless it is one: its start, then
+/// whole entries of allowed attributes within their lengths, each once.
+pub fn parse_presparam_record(record: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
+    let mut rest = record.strip_prefix(PRESPARAM_RECORD_MAGIC.as_slice())?;
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+    while !rest.is_empty() {
+        let id = u32::from_le_bytes(rest.get(0..4)?.try_into().ok()?);
+        let len = u16::from_le_bytes(rest.get(4..6)?.try_into().ok()?) as usize;
+        let (_, max) = RECORD_ATTRIBUTES.iter().find(|(i, _)| *i == id)?;
+        if len == 0 || len > *max || out.iter().any(|(i, _)| *i == id) { return None; }
+        out.push((id, rest.get(6..6 + len)?.to_vec()));
+        rest = &rest[6 + len..];
+    }
+    Some(out)
+}
+
+/// What a palette's drag item gives (ADR-0208): its rendering format and
+/// its source name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteItem {
+    /// `DRF_WRPCOLOR`, "#RRGGBB".
+    Color(u32),
+    /// `DRF_WRPWALLPAPER`, "mode,scale,path".
+    Wallpaper { mode: u32, scale: u32, path: Vec<u8> },
+    /// "DEFAULT" of either: the window's own attribute removed.
+    Default { wallpaper: bool },
+}
+
+/// The rendering mechanism of palette items.
+pub const DRM_WRPPRESPARAM: &str = "DRM_WRPPRESPARAM";
+pub const DRF_WRPCOLOR: &str = "DRF_WRPCOLOR";
+pub const DRF_WRPWALLPAPER: &str = "DRF_WRPWALLPAPER";
+/// The longest wallpaper path a palette item names, without its NUL.
+pub const MAX_PALETTE_PATH: usize = 259;
+
+/// The item of format `format` (`DRF_WRPCOLOR` / `DRF_WRPWALLPAPER`) whose
+/// source name is `source`; `None` for anything else.
+pub fn parse_palette_item(format: &str, source: &[u8]) -> Option<PaletteItem> {
+    let wallpaper = match format {
+        DRF_WRPCOLOR => false,
+        DRF_WRPWALLPAPER => true,
+        _ => return None,
+    };
+    if source == b"DEFAULT" { return Some(PaletteItem::Default { wallpaper }); }
+    if !wallpaper {
+        let hex = source.strip_prefix(b"#").filter(|h| h.len() == 6)?;
+        let hex = std::str::from_utf8(hex).ok()?;
+        return u32::from_str_radix(hex, 16).ok().filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit())).map(PaletteItem::Color);
+    }
+    let mut parts = source.splitn(3, |&b| b == b',');
+    let num = |p: Option<&[u8]>| std::str::from_utf8(p?).ok()?.parse::<u32>().ok();
+    let (mode, scale) = (num(parts.next())?, num(parts.next())?);
+    let path = parts.next()?;
+    let ok = mode <= 3 && (1..=16).contains(&scale) && !path.is_empty() && path.len() <= MAX_PALETTE_PATH
+        && !path.iter().any(|&b| b < 0x20);
+    ok.then(|| PaletteItem::Wallpaper { mode, scale, path: path.to_vec() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +673,38 @@ mod tests {
                     b"0;;abc;", b"0;;zz;", format!("0;;{long};").as_bytes()] {
             assert_eq!(parse_start_options(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_presparam_record_round_trips_and_bad_ones_are_refused() {
+        let params = vec![(3, vec![1, 2, 3, 4]), (0x7F00, b"\x01\0\0\0\x01\0\0\0C:\\P.PNG\0".to_vec())];
+        let r = encode_presparam_record(&params);
+        assert_eq!(parse_presparam_record(&r), Some(params));
+        // Only the allowed attributes are written.
+        assert_eq!(parse_presparam_record(&encode_presparam_record(&[(15, b"10.Helv".to_vec())])), Some(Vec::new()));
+        let mut twice = r.clone();
+        twice.extend_from_slice(&r[6..16]);
+        assert_eq!(parse_presparam_record(&twice), None, "an attribute twice");
+        assert_eq!(parse_presparam_record(&r[..r.len() - 1]), None, "cut short");
+        let mut long = PRESPARAM_RECORD_MAGIC.to_vec();
+        long.extend(3u32.to_le_bytes());
+        long.extend(5u16.to_le_bytes());
+        long.extend([0; 5]);
+        assert_eq!(parse_presparam_record(&long), None, "a colour of 5 bytes");
+        assert_eq!(parse_presparam_record(b"WRPPP2"), None);
+    }
+
+    #[test]
+    fn palette_items_are_read_strictly() {
+        assert_eq!(parse_palette_item(DRF_WRPCOLOR, b"#1A2b3C"), Some(PaletteItem::Color(0x1A2B3C)));
+        assert_eq!(parse_palette_item(DRF_WRPCOLOR, b"#+12345"), None);
+        assert_eq!(parse_palette_item(DRF_WRPCOLOR, b"123456"), None);
+        assert_eq!(parse_palette_item(DRF_WRPCOLOR, b"DEFAULT"), Some(PaletteItem::Default { wallpaper: false }));
+        assert_eq!(parse_palette_item(DRF_WRPWALLPAPER, b"3,1,C:\\W,1.PNG"),
+                   Some(PaletteItem::Wallpaper { mode: 3, scale: 1, path: b"C:\\W,1.PNG".to_vec() }));
+        assert_eq!(parse_palette_item(DRF_WRPWALLPAPER, b"4,1,C:\\W.PNG"), None, "mode");
+        assert_eq!(parse_palette_item(DRF_WRPWALLPAPER, b"0,0,C:\\W.PNG"), None, "scale");
+        assert_eq!(parse_palette_item(DRF_WRPWALLPAPER, b"0,1,"), None, "no path");
+        assert_eq!(parse_palette_item("DRF_TEXT", b"#000000"), None);
     }
 }

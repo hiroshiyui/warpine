@@ -457,7 +457,8 @@ impl Loader {
         if cx > 0 && cy > 0 {
             use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
             let (x2, y2) = (x + cx - 1, y + cy - 1);
-            let pattern = Pattern { rows: SHAFT_HALFTONE, fg: p.sys_color(SYSCLR_SCROLLBAR),
+            // A shaft of a colour of its own (ADR-0208) is that colour.
+            let pattern = Pattern { rows: SHAFT_HALFTONE, fg: p.own_bg.unwrap_or_else(|| p.sys_color(SYSCLR_SCROLLBAR)),
                                     bg: p.sys_color(SYSCLR_BUTTONLIGHT), origin: (x, y) };
             p.op(DrawOp::Shape { points: vec![(x, y), (x2, y), (x2, y2), (x, y2)], closed: true,
                                  fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: Some(Mix::Overpaint) }),

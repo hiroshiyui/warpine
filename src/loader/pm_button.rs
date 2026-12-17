@@ -351,7 +351,7 @@ impl Loader {
             let Some(w) = wm.get_window(hwnd) else { return };
             (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd == hwnd)
         };
-        p.fill((x, y, x + cx, y + cy), self.control_background(hwnd));
+        self.fill_background(p, hwnd, (x, y, x + cx, y + cy), self.control_background(hwnd), false);
         // Raised in the button face, as OS/2 Warp 3 draws them (ADR-0149
         // addendum): a dark outline, lit at the top left inside it and
         // shadowed at the bottom right.
@@ -419,6 +419,8 @@ impl Loader {
 /// The dashed focus mark: a rectangle with corners `(x1, y1)` and
 /// `(x2, y2)` (inclusive) in `color`, drawn with [`FOCUS_MARK_STYLE`].
 pub(super) fn focus_mark(p: &Painter, (x1, y1, x2, y2): (i32, i32, i32, i32), color: u32) {
+    // Held to WCAG 1.4.11's 3:1 over a chosen background (ADR-0208).
+    let color = p.readable_mark((x1.min(x2), y1.min(y2), (x2 - x1).abs() + 1, (y2 - y1).abs() + 1), color);
     for (a, b) in [((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)), ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))] {
         line(p, a, b, color, FOCUS_MARK_STYLE);
     }

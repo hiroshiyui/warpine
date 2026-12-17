@@ -32,6 +32,8 @@ const unsigned long QC_LAST  = 2;
 const unsigned long BACKGROUND_NORMAL_IMAGE = 0;
 const unsigned long BACKGROUND_TILED_IMAGE  = 1;
 const unsigned long BACKGROUND_SCALED_IMAGE = 2;
+// Warpine's own: the picture filling the view, its aspect kept (ADR-0208).
+const unsigned long WRP_BACKGROUND_FILLED_IMAGE = 3;
 const unsigned long BACKGROUND_COLOR_ONLY   = 0;
 const unsigned long BACKGROUND_IMAGE        = 1;
 const long USE_GLOBAL_COLOR = -1;
@@ -123,9 +125,12 @@ interface WPFolder : WPFileSystem
     ULONG wpQueryFldrAttr(in ULONG ulView);
     // The background of its icon views (BACKGROUND=, the Background
     // page): a colour (0xRRGGBB, or USE_GLOBAL_COLOR for the system's) and,
-    // with BACKGROUND_IMAGE, a bitmap file (a .BMP, by its fully qualified
-    // name) drawn as it is in the middle, tiled, or scaled to a 1 / scale
-    // factor of the view and tiled. ppszImageFileName is a PSZ * (NULL
+    // with BACKGROUND_IMAGE, a picture file (a PNG or a .BMP, by its fully
+    // qualified name) drawn as it is in the middle, tiled, scaled to a
+    // 1 / scale factor of the view and tiled, or filling the view
+    // (WRP_BACKGROUND_FILLED_IMAGE); Warpine draws it (ADR-0208). The
+    // desktop, its background never set, shows
+    // C:\WARPINE\WALLPAPERS\wallpaper-05.png filling it. ppszImageFileName is a PSZ * (NULL
     // when there is none); the name is the folder's.
     void wpQueryFldrBackground(in PVOID ppszImageFileName, in PULONG pulImageMode, in PULONG pulScaleFactor,
                                in PULONG pulBackgroundType, in PLONG plBackgroundColor);

@@ -3520,6 +3520,30 @@ static void view_sort_checks( void )
 }
 
 /* A 4 x 4 .BMP of 24 bits a pel, every pel `rgb` (0xRRGGBB). */
+/* A 4 x 4 PNG of 0x2040C0 (ADR-0208). */
+static const unsigned char blue_png[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26, 0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xDA, 0x63, 0x50, 0x70, 0x38, 0x00, 0x47, 0x0C, 0xC4, 0x71, 0x00, 0xCA, 0x43, 0x12, 0x01, 0x3F, 0x2F, 0xBA,
+    0x46, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
+
+static void make_png( const char *name )
+{
+    HFILE f;
+    ULONG action, wrote;
+    if( DosOpen( (PSZ)name, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) return;
+    DosWrite( f, (PVOID)blue_png, sizeof( blue_png ), &wrote );
+    DosClose( f );
+}
+
+/* Whether a view's container holds a picture of its own (ADR-0208). */
+static BOOL has_wallpaper( HWND cnr )
+{
+    WRPBACKGROUND bg;
+    return( cnr && WinQueryPresParam( cnr, WRP_PP_BACKGROUNDIMAGE, 0, NULL, sizeof( bg ), &bg, QPF_NOINHERIT ) > 2 * sizeof( ULONG ) );
+}
+
 static BOOL make_bmp( const char *name, ULONG rgb )
 {
     unsigned char b[14 + 40 + 4 * 12];
@@ -3678,6 +3702,7 @@ static void junk_look_checks( void )
  * kept in the folder's WARPINE.WPSTATE EA, junk there refused. */
 void  wrp_wps_folder_font( void *folder, ULONG ulView, char *out, ULONG cb );
 ULONG wrp_wps_folder_icon_format( void *folder );
+void  wrp_wps_default_folder_background( void *folder );
 
 /* libwps: the desktop's archives (wpsint.h, round eight S7). */
 void  wrp_wps_archive_settings( BOOL *create, BOOL *recovery, ULONG *timeout );
@@ -3954,8 +3979,8 @@ static void background_rle_checks( HAB hab )
     tree = view_container( _wpOpen( dir, NULLHANDLE, OPEN_TREE, 0 ) );
     details = view_container( _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 ) );
     check( "an RLE8 background tiled behind the icon view", corner_pel( hab, icons ) == 0x00FF00 );
-    check( "... and behind the tree and details views (CA_OWNERPAINTBACKGROUND)",
-           tree && details && ( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND ) && ( cnr_attr( details ) & CA_OWNERPAINTBACKGROUND )
+    check( "... and behind the tree and details views (WRP_PP_BACKGROUNDIMAGE on their containers, ADR-0208)",
+           tree && details && has_wallpaper( tree ) && has_wallpaper( details ) && !( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND )
            && corner_pel( hab, tree ) == 0x00FF00 && corner_pel( hab, details ) == 0x00FF00 );
     check( "... wpQueryFldrAttr's tree and details attributes without it",
            !( _wpQueryFldrAttr( dir, OPEN_TREE ) & CA_OWNERPAINTBACKGROUND )
@@ -3965,14 +3990,51 @@ static void background_rle_checks( HAB hab )
     check( "an RLE4 background, the open views following", corner_pel( hab, tree ) == 0x0000FF && corner_pel( hab, icons ) == 0x0000FF );
     snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\long.bmp,T,1,I,0 128 128", full );
     _wpSetup( dir, setup );
-    check( "an RLE stream said to run past its file refused: the colour alone", corner_pel( hab, details ) == 0x008080 );
+    /* Warpine reads the stream to its end of bitmap, whatever cbImage
+     * says, within the file (ADR-0208: bitmap_codec). */
+    check( "an RLE stream said to run past its file: read within the file", corner_pel( hab, details ) == 0xFF00FF );
     snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\short.bmp,T,1,I,0 128 128", full );
     _wpSetup( dir, setup );
     check( "a colour table shorter than 2^bits (cclrUsed) taken", corner_pel( hab, details ) == 0xFFFF00 );
     _wpSetup( dir, "BACKGROUND=(none),,,C,0 128 128" );
-    check( "no image: the tree view leaves its background to the container",
-           tree && !( cnr_attr( tree ) & CA_OWNERPAINTBACKGROUND ) );
+    check( "no image: the tree view's container holds none",
+           tree && !has_wallpaper( tree ) && corner_pel( hab, tree ) == 0x008080 );
+    /* ADR-0208: a PNG, filling the view (Warpine's own mode). */
+    make_png( "WPSRLE\\blue.png" );
+    snprintf( setup, sizeof( setup ), "BACKGROUND=%s\\blue.png,F,1,I,0 128 128", full );
+    _wpSetup( dir, setup );
+    {
+        PSZ   image = NULL;
+        ULONG mode = 0, scale = 0, type = 0;
+        LONG  color = 0;
+        _wpQueryFldrBackground( dir, &image, &mode, &scale, &type, &color );
+        check( "a PNG background filling the view (BACKGROUND=...,F)",
+               mode == WRP_BACKGROUND_FILLED_IMAGE && type == BACKGROUND_IMAGE && corner_pel( hab, icons ) == 0x2040C0
+               && corner_pel( hab, details ) == 0x2040C0 );
+    }
     _wpClose( dir );
+}
+
+/* ADR-0208: the desktop, its background never set, shows
+ * C:\WARPINE\WALLPAPERS\wallpaper-05.png filling it; one set keeps its
+ * choice, and the page's Default gives the picture back. */
+static void desktop_wallpaper_checks( void )
+{
+    WPFolder *desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+    PSZ       image = NULL;
+    ULONG     mode = 0, scale = 0, type = 0;
+    LONG      color = 0;
+    if( !desk ) { check( "the desktop's wallpaper: the desktop", FALSE ); return; }
+    _wpQueryFldrBackground( desk, &image, &mode, &scale, &type, &color );
+    check( "the desktop's default background: wallpaper-05.png filling it",
+           image && stricmp( image, "C:\\WARPINE\\WALLPAPERS\\wallpaper-05.png" ) == 0 && mode == WRP_BACKGROUND_FILLED_IMAGE
+           && type == BACKGROUND_IMAGE && color == USE_GLOBAL_COLOR );
+    _wpSetFldrBackground( desk, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
+    _wpQueryFldrBackground( desk, &image, &mode, &scale, &type, &color );
+    check( "... the colour alone once chosen", image == NULL && type == BACKGROUND_COLOR_ONLY );
+    wrp_wps_default_folder_background( desk );
+    _wpQueryFldrBackground( desk, &image, &mode, &scale, &type, &color );
+    check( "... and the picture again by Default", image && type == BACKGROUND_IMAGE && mode == WRP_BACKGROUND_FILLED_IMAGE );
 }
 
 static void folder_look_checks( HAB hab )
@@ -4075,8 +4137,8 @@ static void folder_look_checks( HAB hab )
            && color == 0x008080 && page && checked( page, 1202 ) );
     got = 0;
     if( cnr ) WinQueryPresParam( cnr, PP_BACKGROUNDCOLOR, 0, NULL, sizeof( got ), &got, QPF_NOINHERIT );
-    check( "... the icon view painting its background (CA_OWNERPAINTBACKGROUND, PP_BACKGROUNDCOLOR)",
-           cnr && ( cnr_attr( cnr ) & CA_OWNERPAINTBACKGROUND ) && got == 0x008080 );
+    check( "... the icon view's container holding them (WRP_PP_BACKGROUNDIMAGE, PP_BACKGROUNDCOLOR; ADR-0208)",
+           cnr && has_wallpaper( cnr ) && !( cnr_attr( cnr ) & CA_OWNERPAINTBACKGROUND ) && got == 0x008080 );
     if( cnr ) {
         WinInvalidateRect( cnr, NULL, TRUE );
         WinUpdateWindow( cnr );
@@ -4594,6 +4656,7 @@ static void settings_checks( void )
     file_icon_and_save_checks();
     folder_look_checks( hab );
     background_rle_checks( hab );
+    desktop_wallpaper_checks();
     archive_checks( hab );
     foreign_drag_checks( hab );
     folder_menu_checks( hab );

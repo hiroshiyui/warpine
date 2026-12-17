@@ -334,6 +334,48 @@ APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp
 APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
 #endif
 
+/* A wallpaper behind a window (ADR-0208): Warpine's presentation
+ * parameter WRP_PP_BACKGROUNDIMAGE, set with WinSetPresParam and inherited
+ * as PP_BACKGROUNDCOLOR is. Its value is a WRPBACKGROUND of
+ * WRPBACKGROUND_SIZE(szFile): a mode, a scale for WRP_BG_SCALED (1 to
+ * WRP_BG_MAX_SCALE; 0 is 1) and the picture's path, a PNG or a .BMP, read
+ * through the drives (at most 16 MB; one that cannot be read leaves the
+ * background colour alone). The built-in controls, dialogs and a frame's
+ * WM_ERASEBACKGROUND fill draw it over their background colour: a window
+ * holding it lays it over its own rectangle, one inheriting it over its
+ * frame's or dialog's; entry fields, list boxes, MLEs and containers take
+ * only their own. Text drawn over a chosen background or wallpaper is held
+ * to WCAG 2.2's contrast: a default colour turns black or white, a chosen
+ * one is kept and outlined. The modes 0 to 2 are wpSetFldrBackground's. */
+#define WRP_PP_BACKGROUNDIMAGE  0x7F00
+#define WRP_BG_NORMAL           0
+#define WRP_BG_TILED            1
+#define WRP_BG_SCALED           2
+#define WRP_BG_FILL             3
+#define WRP_BG_MAX_SCALE        16
+typedef struct _WRPBACKGROUND {
+    ULONG ulMode;
+    ULONG ulScale;
+    CHAR  szFile[CCHMAXPATH];
+} WRPBACKGROUND, *PWRPBACKGROUND;
+#define WRPBACKGROUND_SIZE( psz )  ( 2 * sizeof( ULONG ) + strlen( psz ) + 1 )
+
+/* A user's choice from the Workplace Shell's Color and Wallpaper Palettes
+ * (ADR-0208, Warpine's own): a drag of one item rendered as
+ * <DRM_WRPPRESPARAM,DRF_WRPCOLOR> (source name "#RRGGBB") or
+ * <DRM_WRPPRESPARAM,DRF_WRPWALLPAPER> ("mode,scale,path"), either "DEFAULT"
+ * for the window's own attribute removed, which Warpine applies to the
+ * window it is dropped on (with Ctrl, a colour for its text) before its
+ * procedure sees it, and keeps for the program in the user profile
+ * (WrpPM:PresParams). WM_WRPAPPLYPALETTE does the same without a drag:
+ * mp1 a string handle (DrgAddStrHandle) of "FORMAT|VALUE", mp2
+ * WRP_PALETTE_FOREGROUND for the text's colour. */
+#define WRP_DRM_PRESPARAM       "DRM_WRPPRESPARAM"
+#define WRP_DRF_COLOR           "DRF_WRPCOLOR"
+#define WRP_DRF_WALLPAPER       "DRF_WRPWALLPAPER"
+#define WM_WRPAPPLYPALETTE      0x0FB8
+#define WRP_PALETTE_FOREGROUND  1
+
 #ifdef __cplusplus
 }
 #endif
