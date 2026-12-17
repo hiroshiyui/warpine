@@ -247,6 +247,9 @@ static PROGTITLE: Layout = Layout { size64: 20, size32: 16, members: &[
 /// `SplQmOpen`'s `PQMOPENDATA` (a `DEVOPENSTRUC`'s fields, as many as the
 /// call's count names, so no field past them is read; round eight W1).
 static PSZ_ITEM: Layout = Layout { size64: 8, size32: 4, members: &[Member::Pointer { at64: 0, at32: 0 }] };
+/// One `PSZ` of a table of them the call reads as many as its count
+/// names: `DrgDragFiles`' files, types and target names (round nine W4).
+static PSZ_LIST: Layout = Layout { size64: 8, size32: 4, members: &[Member::Pointer { at64: 0, at32: 0 }] };
 /// `POLYGON` (`os2/pm.h`, 4-byte packed): its point count, then the
 /// points' pointer.
 static POLYGON: Layout = Layout { size64: 12, size32: 8, members: &[
@@ -443,6 +446,15 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("HELPMGR", "WinCreateHelpInstance", &[StructArg { arg: 1, layout: &HELPINIT, count: None, back: true, levels: None }]),
     ("HELPMGR", "WinCreateHelpTable", &[StructArg { arg: 1, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMCTLS", "WinFileDlg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
+    // Round nine W4: Warpine allocates a WE program's DRAGTRANSFERs at its
+    // width, and writes WinEnumObjectClasses' chain at it; DrgDragFiles'
+    // tables of names converted, as many as its count.
+    ("PMDRAG", "DrgFreeDragtransfer", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMDRAG", "DrgPostTransferMsg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMWP", "WinEnumObjectClasses", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMDRAG", "DrgDragFiles", &[StructArg { arg: 1, layout: &PSZ_LIST, count: Some(4), back: false, levels: None },
+                                 StructArg { arg: 2, layout: &PSZ_LIST, count: Some(4), back: false, levels: None },
+                                 StructArg { arg: 3, layout: &PSZ_LIST, count: Some(4), back: false, levels: None }]),
     ("PMCTLS", "WinFreeFileDlgList", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMCTLS", "WinFontDlg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
@@ -1598,7 +1610,14 @@ impl super::Loader {
             // None (a list of none) leaves it to the handler; too many is
             // refused, past what the handler takes (GpiPolygons' 4096).
             if n == 0 { continue; }
-            let max = if std::ptr::eq(s.layout, &POLYGON) { super::pm_area::MAX_POLYGONS } else { MAX_STRUCTS };
+            let max = if std::ptr::eq(s.layout, &POLYGON) {
+                super::pm_area::MAX_POLYGONS
+            } else if std::ptr::eq(s.layout, &PSZ_LIST) {
+                // DrgDragFiles' own bound (round nine W4).
+                super::pm_structs::MAX_DRAG_ITEMS
+            } else {
+                MAX_STRUCTS
+            };
             if n > max { free(&copies); return Err(Refusal::Arguments); }
             let Some(bytes) = narrow(&read, &|p| self.we_lower(p), s.layout, at, n) else {
                 free(&copies);
@@ -1915,6 +1934,26 @@ mod tests {
         a[..3].copy_from_slice(&[0, 0x9004, 0x9000]); // hvio, pusColumn, pusRow
         assert_eq!(l.we_subsystem_call(0, "VIOCALLS", 9, a), NO_ERROR);
         assert_eq!((l.guest_read::<u16>(0x9000), l.guest_read::<u16>(0x9004)), (Some(5), Some(7)));
+    }
+
+    /// Round nine W4: DrgDragFiles' three tables of names are converted, as
+    /// many 8-byte entries as its count (argument 4), NULL entries kept; a
+    /// pointer above 4 GB outside the window refuses the call.
+    #[test]
+    fn drg_drag_files_tables_are_narrowed_by_their_count() {
+        let rows = struct_args("PMDRAG", "DrgDragFiles");
+        assert_eq!(rows.iter().map(|s| (s.arg, s.count)).collect::<Vec<_>>(), [(1, Some(4)), (2, Some(4)), (3, Some(4))]);
+        assert!(rows.iter().all(|s| std::ptr::eq(s.layout, &PSZ_LIST) && !s.back));
+        let table: Vec<u8> = [0x2000u64, 0, 0x3000].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let read = |_: u32, len: usize| Some(table[..len].to_vec());
+        let narrowed = narrow(&read, &low, &PSZ_LIST, 0, 3).expect("narrowed");
+        assert_eq!(narrowed, [0x2000u32, 0, 0x3000].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        let bad: Vec<u8> = 0x7f00_0000_0000u64.to_le_bytes().to_vec();
+        assert!(narrow(&|_, len| Some(bad[..len].to_vec()), &low, &PSZ_LIST, 0, 1).is_none(), "unreachable");
+        for name in ["DrgFreeDragtransfer", "DrgPostTransferMsg"] {
+            assert!(std::ptr::eq(struct_args("PMDRAG", name)[0].layout, &WIDE), "{name}: at the program's width");
+        }
+        assert!(std::ptr::eq(struct_args("PMWP", "WinEnumObjectClasses")[0].layout, &WIDE));
     }
 
     /// `QMSG` (ADR-0188 and its addendum 2): its 64-bit `MPARAM`s reach

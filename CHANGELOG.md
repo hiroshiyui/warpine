@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`DRAGTRANSFER`, `OBJCLASS` and `DrgDragFiles` for WE programs** (round nine W4): `DrgAllocDragtransfer` makes 32-byte records at the program's layout, `DrgPostTransferMsg` / `DrgFreeDragtransfer` take them, `WinEnumObjectClasses` writes 24-byte `OBJCLASS` with the program's own pointers, and `DrgDragFiles` reads tables of 8-byte names; they took NULL only (`we_pm_test`, 44 checks; ADR-0188 addendum 13).
 - **WE programs set the input, message-filter, send-message and journal hooks** (round nine W3): their `QMSG` comes at its 64-bit layout, a copy below the stack whose changes go back into the message, and their `SMHSTRUCT` at its 28-byte one, the `MPARAM`s whole. A WE call that runs hooks keeps its structures' 32-bit copies until its hooks are done (`we_pm_test`, 40 checks; ADR-0188 addendum 12).
 - **The help window's menu bar** (round nine P8): Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help) replace round six's row of Previous, Search and Print buttons; the search field stays below the panel.
 - **The character box's width scales the text** (round nine P7): `GpiSetCharBox` sized only the font's height. A box wider or narrower than it is high now stretches or narrows the glyphs along the baseline, and their advances, `GpiQueryTextBox` and `GpiQueryWidthTable` with them.

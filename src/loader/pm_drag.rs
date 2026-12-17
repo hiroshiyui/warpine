@@ -72,6 +72,9 @@ pub use super::pm_structs::{DI_CB_DRAGINFO, DI_CB_DRAGITEM, DI_OPERATION, DI_HWN
     DIT_FS_CONTROL, DIT_FS_SUPPORTED_OPS, DRAGITEM_SIZE, MAX_DRAG_ITEMS, DragInfoHeader, DragItem};
 /// `DRAGTRANSFER` size.
 pub const DRAGTRANSFER_SIZE: u32 = 28;
+/// A WE program's `DRAGTRANSFER` (`os2/pmdrag.h` at 64 bits: `pditem` 8
+/// bytes at 8, the rest after it; measured with clang, round nine W4).
+pub const DRAGTRANSFER_SIZE_WE: u32 = 32;
 
 /// Most string handles a process holds (Warpine's bound).
 pub const MAX_STR_HANDLES: usize = 65536;
@@ -162,8 +165,9 @@ pub const PMERR_NOT_DRAGGING: u32 = 0x1f00;
 pub const PMERR_ALREADY_DRAGGING: u32 = 0x1f01;
 pub const PMERR_SOURCE_SAME_AS_TARGET: u32 = 0x1502;
 
-/// `DRAGTRANSFER.fsReply` offset.
+/// `DRAGTRANSFER.fsReply` offset, and a WE program's.
 const DT_FS_REPLY: u32 = 26;
+const DT_FS_REPLY_WE: u32 = 30;
 /// The button that ends a `VK_ENDDRAG` drag: the drag button, button 2
 /// (unverified: `SV_BEGINDRAG`'s default is not documented).
 pub const DRAG_BUTTON: u8 = 2;
@@ -1338,11 +1342,13 @@ impl Loader {
     /// set.
     pub(crate) fn drg_alloc_dragtransfer(&self, vcpu: u32, n: u32) -> ApiResult {
         if n == 0 || n > MAX_DRAG_TRANSFERS { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
-        let size = n * DRAGTRANSFER_SIZE;
+        // At the program's width (round nine W4).
+        let one = self.dragtransfer_size();
+        let size = n * one;
         let Some(base) = self.drag_block_alloc(size) else {
             return self.pm_fail(vcpu, PMERR_INSUFFICIENT_MEMORY);
         };
-        for i in 0..n { self.write_out::<u32>(base.wrapping_add(i.wrapping_mul(DRAGTRANSFER_SIZE)), DRAGTRANSFER_SIZE); }
+        for i in 0..n { self.write_out::<u32>(base.wrapping_add(i.wrapping_mul(one)), one); }
         self.shared.window_mgr.lock_or_recover().drag.transfers.insert(base, n);
         ApiResult::Normal(base)
     }
@@ -1359,9 +1365,15 @@ impl Loader {
     /// The start of this process's `DRAGTRANSFER` array that `pdxfer` lies
     /// in.
     fn transfer_block(&self, pdxfer: u32) -> Option<u32> {
+        let one = self.dragtransfer_size();
         self.shared.window_mgr.lock_or_recover().drag.transfers.iter()
-            .find(|&(&b, &n)| pdxfer >= b && pdxfer < b.saturating_add(n * DRAGTRANSFER_SIZE))
+            .find(|&(&b, &n)| pdxfer >= b && pdxfer < b.saturating_add(n * one))
             .map(|(&b, _)| b)
+    }
+
+    /// A `DRAGTRANSFER`'s size at this program's width (round nine W4).
+    fn dragtransfer_size(&self) -> u32 {
+        if self.is_we() { DRAGTRANSFER_SIZE_WE } else { DRAGTRANSFER_SIZE }
     }
 
     /// `DrgSendTransferMsg` / `DrgPostTransferMsg` (`post`) to window
@@ -1401,9 +1413,11 @@ impl Loader {
     /// ordinary send or post (one process: nothing to give).
     pub(crate) fn drg_transfer_reset(&self, msg: u32, pdxfer: u32) {
         if matches!(msg, DM_RENDER | DM_RENDERCOMPLETE) || pdxfer != 0 {
+            let one = self.dragtransfer_size();
             let known = self.shared.window_mgr.lock_or_recover().drag.transfers.keys()
-                .any(|&b| pdxfer >= b && pdxfer < b.saturating_add(DRAGTRANSFER_SIZE * MAX_DRAG_TRANSFERS));
-            if known { self.write_out::<u16>(pdxfer.wrapping_add(DT_FS_REPLY), 0); }
+                .any(|&b| pdxfer >= b && pdxfer < b.saturating_add(one * MAX_DRAG_TRANSFERS));
+            let reply = if self.is_we() { DT_FS_REPLY_WE } else { DT_FS_REPLY };
+            if known { self.write_out::<u16>(pdxfer.wrapping_add(reply), 0); }
         }
     }
 
@@ -2176,6 +2190,26 @@ mod tests {
         assert!(l.accepted_files_message(0, 0x4242, DM_DRAGOVER, pd).is_none(), "another window");
         assert_eq!(join_dir("C:\\IN", "A"), "C:\\IN\\A");
         assert_eq!(join_dir("C:\\", "A"), "C:\\A");
+    }
+
+    /// Round nine W4: a WE program's DRAGTRANSFERs are 32 bytes, `cb` 32,
+    /// `fsReply` at 30; the array is found by its 32-byte records.
+    #[test]
+    fn a_we_programs_drag_transfers_are_at_its_width() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let t = ok(l.drg_alloc_dragtransfer(0, 2));
+        assert_eq!(l.guest_read::<u32>(t), Some(DRAGTRANSFER_SIZE_WE));
+        assert_eq!(l.guest_read::<u32>(t.wrapping_add(DRAGTRANSFER_SIZE_WE)), Some(DRAGTRANSFER_SIZE_WE), "the second at 32");
+        assert_eq!(l.transfer_block(t + DRAGTRANSFER_SIZE_WE + 30), Some(t), "inside the array");
+        assert_eq!(l.transfer_block(t + 2 * DRAGTRANSFER_SIZE_WE), None, "past it");
+        let second = t + DRAGTRANSFER_SIZE_WE;
+        l.guest_write::<u16>(second + DT_FS_REPLY_WE, 7).unwrap();
+        l.guest_write::<u16>(second + DT_FS_REPLY, 0x55).unwrap();
+        l.drg_transfer_reset(DM_RENDER, second);
+        assert_eq!(l.guest_read::<u16>(second + DT_FS_REPLY_WE), Some(0), "fsReply cleared");
+        assert_eq!(l.guest_read::<u16>(second + DT_FS_REPLY), Some(0x55), "usOperation's place left alone");
+        assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 1);
     }
 
     #[test]

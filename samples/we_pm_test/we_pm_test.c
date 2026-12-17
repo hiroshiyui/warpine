@@ -12,7 +12,10 @@
  * W2), and the input, message-filter, send-message and journal-record
  * hooks with their QMSG / SMHSTRUCT at 64 bits (round nine W3): a posted
  * message seen and changed, one swallowed, WinCallMsgFilter, a send's
- * MPARAMs whole, a posted WM_CHAR recorded. Last, refused
+ * MPARAMs whole, a posted WM_CHAR recorded. DRAGTRANSFER and OBJCLASS at
+ * 64 bits (round nine W4): DrgAllocDragtransfer's records, one posted by
+ * DrgPostTransferMsg, WinEnumObjectClasses' chain in OBJ_ANY memory.
+ * Last, refused
  * calls (ADR-0188 addendum 7): a pointer Warpine cannot pass makes a PM
  * call fail as PM's do, 0 with PMERR_INVALID_PARAMETERS, and a DOS call
  * return ERROR_INVALID_PARAMETER. Each check prints
@@ -362,6 +365,43 @@ static void hook_checks(HAB hab, HMQ hmq)
     qmsg_hook_checks(hab, hmq);
 }
 
+/* Round nine W4: the drag-transfer records and the class chain at the
+ * program's width. */
+static void transfer_checks(HAB hab)
+{
+    PDRAGTRANSFER t = DrgAllocDragtransfer(2);
+    HWND w = WinCreateWindow(HWND_DESKTOP, "WeHook", "", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 4, NULL, NULL);
+    POBJCLASS classes = NULL, c;
+    ULONG size = 0, n = 0;
+    int inside = 1;
+    QMSG q;
+    check("DrgAllocDragtransfer makes 64-bit DRAGTRANSFERs",
+          t != NULL && sizeof(DRAGTRANSFER) == 32 && t[0].cb == sizeof(DRAGTRANSFER) && t[1].cb == sizeof(DRAGTRANSFER));
+    if (t) {
+        t[1].fsReply = 7;
+        DrgPostTransferMsg(w, DM_RENDER, &t[1], 5, 0, FALSE);
+        check("... DrgPostTransferMsg posts DM_RENDER with it, its fsReply cleared",
+              WinGetMsg(hab, &q, w, DM_RENDER, DM_RENDER) && q.mp1 == (MPARAM)&t[1] && LONGFROMMP(q.mp2) == 5
+              && t[1].fsReply == 0);
+        check("... and DrgFreeDragtransfer frees it", DrgFreeDragtransfer(t));
+    }
+    WinDestroyWindow(w);
+    WinEnumObjectClasses(NULL, &size);
+    if (size == 0 || DosAllocMem((PPVOID)&classes, size, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) != 0) classes = NULL;
+    if (classes && WinEnumObjectClasses(classes, &size)) {
+        for (c = classes; c != NULL && n < 1000; c = c->pNext, n++) {
+            if ((char *)c < (char *)classes || (char *)c->pszClassName < (char *)classes
+                || (char *)c->pszModName >= (char *)classes + size) inside = 0;
+        }
+    } else {
+        n = 0;
+    }
+    check("WinEnumObjectClasses writes a chain of 64-bit OBJCLASS above 4 GB",
+          classes != NULL && (ULONG_PTR)classes > 0xFFFFFFFFUL && n >= 14 && inside
+          && strcmp(classes->pszClassName, "WPObject") == 0);
+    if (classes) DosFreeMem(classes);
+}
+
 /* A pointer past 4 GB outside the high-memory window: no call can pass
  * it, so each is refused before it runs (ADR-0188 addendum 7). */
 #define UNREACHABLE ((void *)0x7f0000000000ULL)
@@ -407,6 +447,7 @@ int main(void)
     structure_checks(hab);
     struct_w1_checks(hab);
     hook_checks(hab, hmq);
+    transfer_checks(hab);
     refused_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);

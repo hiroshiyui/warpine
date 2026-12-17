@@ -43,6 +43,9 @@ const MAX_CLASS_NAME: usize = 259;
 const MAX_CLASSES: usize = 1024;
 /// `OBJCLASS`: `pNext`, `pszClassName`, `pszModName`.
 const OBJCLASS_SIZE: u32 = 12;
+/// A WE program's `OBJCLASS`: three 8-byte pointers (`os2/pmwp.h` at 64
+/// bits, measured with clang; round nine W4).
+const OBJCLASS_SIZE_WE: u32 = 24;
 
 /// The Workplace Shell process's pipe (ADR-0162): the process that creates
 /// it is the shell, and the others' `Win*Object` calls go through it.
@@ -636,11 +639,16 @@ impl Loader {
     /// smaller than that gives FALSE with the size needed in `*pSize`
     /// (TODO(unverified): the Reference says only that a NULL buffer
     /// returns the size).
+    /// A WE program's chain is of its 24-byte `OBJCLASS`, the pointers its
+    /// own (raised into the high-memory window with its buffer; round nine
+    /// W4).
     pub fn win_enum_object_classes(&self, p_buf: u32, p_size: u32) -> u32 {
         if p_size == 0 { return 0; }
         let list = self.workplace().classes();
+        let we = self.is_we();
+        let one = if we { OBJCLASS_SIZE_WE } else { OBJCLASS_SIZE };
         let strings: u32 = list.iter().map(|(c, m)| (c.len() + m.len() + 2) as u32).sum();
-        let needed = list.len() as u32 * OBJCLASS_SIZE + strings;
+        let needed = list.len() as u32 * one + strings;
         if p_buf == 0 {
             return self.guest_write::<u32>(p_size, needed).is_some() as u32;
         }
@@ -649,20 +657,37 @@ impl Loader {
             let _ = self.guest_write::<u32>(p_size, needed); // best effort: the call is FALSE either way; the size needed is a courtesy
             return 0;
         }
-        let mut out = vec![0u8; needed as usize];
-        let mut text = list.len() * OBJCLASS_SIZE as usize;
-        for (i, (class, module)) in list.iter().enumerate() {
-            let at = i * OBJCLASS_SIZE as usize;
-            let next = if i + 1 < list.len() { p_buf + (at as u32 + OBJCLASS_SIZE) } else { 0 };
-            out[at..at + 4].copy_from_slice(&next.to_le_bytes());
-            for (field, name) in [(4, class), (8, module)] {
-                out[at + field..at + field + 4].copy_from_slice(&(p_buf + text as u32).to_le_bytes());
-                out[text..text + name.len()].copy_from_slice(name);
-                text += name.len() + 1;
-            }
-        }
+        let raise = |v: u32| if we { self.we_raise(v) } else { u64::from(v) };
+        let out = objclass_chain(&list, p_buf, if we { 8 } else { 4 }, &raise);
+        debug_assert_eq!(out.len(), needed as usize);
         self.guest_write_bytes(p_buf, &out).is_some() as u32
     }
+}
+
+/// `WinEnumObjectClasses`' buffer at `p_buf`: a chain of `OBJCLASS`
+/// (`pNext`, `pszClassName`, `pszModName`) of pointers `ptr` bytes wide
+/// (4, or 8 for a WE program), the last `pNext` NULL, then the names; each
+/// pointer an address in the buffer given to the program by `raise`.
+fn objclass_chain(list: &[(Vec<u8>, Vec<u8>)], p_buf: u32, ptr: usize, raise: &dyn Fn(u32) -> u64) -> Vec<u8> {
+    let one = 3 * ptr;
+    let strings: usize = list.iter().map(|(c, m)| c.len() + m.len() + 2).sum();
+    let mut out = vec![0u8; list.len() * one + strings];
+    let put = |out: &mut [u8], at: usize, v: u32| {
+        let v = if v == 0 { 0 } else { raise(v) };
+        out[at..at + ptr].copy_from_slice(&v.to_le_bytes()[..ptr]);
+    };
+    let mut text = list.len() * one;
+    for (i, (class, module)) in list.iter().enumerate() {
+        let at = i * one;
+        let next = if i + 1 < list.len() { p_buf + (at + one) as u32 } else { 0 };
+        put(&mut out, at, next);
+        for (field, name) in [(ptr, class), (2 * ptr, module)] {
+            put(&mut out, at + field, p_buf + text as u32);
+            out[text..text + name.len()].copy_from_slice(name);
+            text += name.len() + 1;
+        }
+    }
+    out
 }
 
 impl<S: ShellStarter> Workplace<'_, S> {
@@ -1426,6 +1451,25 @@ mod tests {
     /// profile; WinEnumObjectClasses lists the SDK's classes, then the
     /// registered ones, inside the caller's buffer; WinDeregisterObjectClass
     /// removes one.
+    /// Round nine W4: a WE program's chain of OBJCLASS is of 24-byte
+    /// records whose pointers are its own, raised with its buffer.
+    #[test]
+    fn a_we_programs_class_chain_is_at_its_width() {
+        let list = vec![(b"WPObject".to_vec(), b"PMWP".to_vec()), (b"WPFolder".to_vec(), b"WPSCLS".to_vec())];
+        let rd = |b: &[u8], at: usize, w: usize| { let mut v = [0u8; 8]; v[..w].copy_from_slice(&b[at..at + w]); u64::from_le_bytes(v) };
+        let narrow = objclass_chain(&list, 0x1000, 4, &|v| u64::from(v));
+        assert_eq!((rd(&narrow, 0, 4), rd(&narrow, 4, 4), rd(&narrow, 8, 4)), (0x100C, 0x1018, 0x1021), "12-byte records");
+        assert_eq!(rd(&narrow, 12, 4), 0, "the last pNext NULL");
+        const HIGH: u64 = 0x1_0000_0000;
+        let wide = objclass_chain(&list, 0x1000, 8, &|v| HIGH + u64::from(v));
+        assert_eq!(wide.len(), 2 * 24 + 9 + 5 + 9 + 7, "the records, then each name with its NUL");
+        assert_eq!((rd(&wide, 0, 8), rd(&wide, 8, 8), rd(&wide, 16, 8)), (HIGH + 0x1018, HIGH + 0x1030, HIGH + 0x1039),
+                   "24-byte records, the pointers raised");
+        assert_eq!(rd(&wide, 24, 8), 0, "NULL stays NULL");
+        assert_eq!(&wide[0x30..0x39], b"WPObject\0");
+        assert_eq!(&wide[0x39..0x3E], b"PMWP\0");
+    }
+
     #[test]
     fn classes_are_registered_listed_and_removed() {
         let (l, _tmp) = loader();
