@@ -96,7 +96,15 @@ int main(void)
 
     print_count("Passed: ", passed);
     print_count("Failed: ", failed);
-    /* Stay up for the window's picture; the session's end stops it. */
+    /* Stay up for the window's picture, the cursor hidden (attribute -1)
+     * so the picture holds no blink phase; the session's end stops it. */
+    {
+        VIOCURSORINFO ci;
+        if (VioGetCurType(&ci, 0) == 0) {
+            ci.attr = (USHORT)-1;
+            VioSetCurType(&ci, 0);
+        }
+    }
     DosSleep(60000);
     return failed ? 1 : 0;
 }

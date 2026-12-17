@@ -184,6 +184,15 @@ int main(int argc, char **argv) {
         ULONG bytesRead;
         char ch;
         print("Press ENTER to exit...\r\n");
+        {
+            /* The cursor hidden (attribute -1), so the picture holds no blink
+             * phase. */
+            VIOCURSORINFO ci;
+            if (VioGetCurType(&ci, 0) == 0) {
+                ci.attr = (USHORT)-1;
+                VioSetCurType(&ci, 0);
+            }
+        }
         DosRead(0, &ch, 1, &bytesRead);
     }
     DosExit(EXIT_PROCESS, failed > 0 ? 1 : 0);

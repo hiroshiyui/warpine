@@ -76,6 +76,15 @@ int main(void)
     VioWrtCharStrAtt("MIDDLE", 6, 25, 0, &middle, 0);
     VioWrtCharStrAtt("BOTTOM", 6, 49, 0, &bottom, 0);
     VioSetCurPos(48, 0, 0);
+    {
+        /* The cursor hidden (attribute -1), so the picture holds no blink
+         * phase. */
+        VIOCURSORINFO ci;
+        if (VioGetCurType(&ci, 0) == 0) {
+            ci.attr = (USHORT)-1;
+            VioSetCurType(&ci, 0);
+        }
+    }
     /* Wait for Enter (or the end of piped input) so the screen can be seen. */
     DosRead(0, &ch, 1, &n);
     return failed;
