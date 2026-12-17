@@ -650,6 +650,90 @@ static void test_files(void)
     check(refused && many[0] != NULL, "fopen past FOPEN_MAX fails with EMFILE");
 }
 
+/* ── scanf from streams, freopen, temporary files (round nine T3) ──── */
+/* The files matching `pattern`. */
+static int count_files(const char *pattern)
+{
+    HDIR dir = HDIR_CREATE;
+    FILEFINDBUF3 found;
+    ULONG n = 1;
+    int count = 0;
+    if (DosFindFirst(pattern, &dir, FILE_NORMAL, &found, sizeof found, &n, FIL_STANDARD) != NO_ERROR) return 0;
+    do count++; while (n = 1, DosFindNext(dir, &found, sizeof found, &n) == NO_ERROR);
+    DosFindClose(dir);
+    return count;
+}
+
+static void test_scanf_streams(void)
+{
+    char word[16] = "", set[8] = "", chars[4] = "";
+    int a = 0, b = 0, n = 0;
+    double d = 0;
+    check(sscanf("abcXYZ!", "%[a-c]%[XYZ]%n", set, word, &n) == 2 && !strcmp(set, "abc") && !strcmp(word, "XYZ")
+          && n == 6, "sscanf's %[ sets and %n");
+    check(sscanf("12abc", "%d%s", &a, word) == 2 && a == 12 && !strcmp(word, "abc")
+          && sscanf("1e5x", "%lf%c", &d, chars) == 2 && d == 100000.0 && chars[0] == 'x',
+          "sscanf steps back over what a number did not use");
+    check(sscanf("0x1F 017", "%i %i", &a, &b) == 2 && a == 31 && b == 15
+          && sscanf("[^]]", "[%[^]]]", set) == 1 && !strcmp(set, "^"), "sscanf's %i bases and a negated set");
+    check(sscanf("", "%d", &a) == EOF && sscanf("x", "%d", &a) == 0, "sscanf: EOF at the end, 0 on no match");
+
+    const char *path = "C:\\SCANF.TXT", *other = "C:\\FREOPEN.TXT";
+    FILE *f = fopen(path, "w");
+    if (f) { fputs("  42 3.5 word [abc] 0x10\n7 tail", f); fclose(f); }
+    f = fopen(path, "r");
+    unsigned x = 0;
+    int got = f ? fscanf(f, "%d %lf %15s [%7[a-c]] %x", &a, &d, word, set, &x) : -2;
+    check(got == 5 && a == 42 && d == 3.5 && !strcmp(word, "word") && !strcmp(set, "abc") && x == 16,
+          "fscanf reads numbers, words and sets from a file");
+    check(f && fscanf(f, "%d %3c", &b, chars) == 2 && b == 7 && !memcmp(chars, "tai", 3)
+          && fgetc(f) == 'l' && fscanf(f, "%d", &b) == EOF, "fscanf goes on where it stopped, EOF at the end");
+
+    /* freopen on a stream of its own: the same stream, another file. */
+    FILE *w = fopen(other, "w");
+    if (w) { fputs("reopened", w); fclose(w); }
+    FILE *again = f ? freopen(other, "r", f) : NULL;
+    char line[32] = "";
+    check(again == f && fgets(line, sizeof line, again) && !strcmp(line, "reopened"),
+          "freopen opens another file on the same stream");
+    check(again && freopen(NULL, "w", again) == NULL, "freopen of no file refuses a mode the handle lacks");
+
+    /* freopen of stderr keeps handle 2: what DosWrite writes there goes
+     * to the file too. */
+    HFILE saved = (HFILE)-1, two = 2;
+    int ok = DosDupHandle(2, &saved) == NO_ERROR && freopen(other, "w", stderr) == stderr;
+    if (ok) {
+        ULONG wrote;
+        fputs("stream,", stderr);
+        DosWrite(2, "handle", 6, &wrote);
+        DosDupHandle(saved, &two);
+    }
+    if (saved != (HFILE)-1) DosClose(saved);
+    f = ok ? fopen(other, "r") : NULL;
+    ok = f && fgets(line, sizeof line, f) && !strcmp(line, "stream,handle");
+    if (f) fclose(f);
+    check(ok, "freopen of stderr keeps its handle number");
+    remove(path);
+    remove(other);
+
+    /* tmpnam: names no file has, in TMP's folder; tmpfile: such a file,
+     * gone when it closes. */
+    DosCreateDir("C:\\TMP", NULL);
+    char n1[L_tmpnam], n2[L_tmpnam];
+    FILESTATUS3 st;
+    check(tmpnam(n1) == n1 && tmpnam(n2) == n2 && strcmp(n1, n2) && !strncmp(n1, "C:\\TMP\\T", 8)
+          && DosQueryPathInfo(n1, FIL_STANDARD, &st, sizeof st) != NO_ERROR && tmpnam(NULL) != NULL,
+          "tmpnam gives names no file has, in TMP's folder");
+    int before = count_files("C:\\TMP\\T*.TMP");
+    FILE *t = tmpfile();
+    int during = count_files("C:\\TMP\\T*.TMP");
+    ok = t && fputs("temporary", t) == 0 && fseek(t, 0, SEEK_SET) == 0 && fgets(line, sizeof line, t)
+         && !strcmp(line, "temporary");
+    if (t) fclose(t);
+    check(ok && during == before + 1 && count_files("C:\\TMP\\T*.TMP") == before,
+          "tmpfile reads back what it was given and is removed when it closes");
+}
+
 /* ── Threads, semaphores and callbacks ──────────────────────────────── */
 static HEV ready;
 static HMTX lock;
@@ -793,6 +877,7 @@ int main(int argc, char **argv, char **envp)
     test_heap();
     test_files();
     test_perror();
+    test_scanf_streams();
     test_threads();
     test_exceptions();
     test_vio();

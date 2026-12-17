@@ -24,6 +24,9 @@ extern "C" {
 #define _IOFBF   0
 #define _IOLBF   1
 #define _IONBF   2
+/* tmpnam's names: room for a path (CCHMAXPATH) and how many differ. */
+#define L_tmpnam 260
+#define TMP_MAX  4096
 
 typedef struct _WARPINE_FILE FILE;
 /* A position fgetpos records (a byte offset: no multibyte state). */
@@ -34,6 +37,9 @@ extern FILE *stdout;
 extern FILE *stderr;
 
 FILE  *fopen(const char *path, const char *mode);
+FILE  *freopen(const char *path, const char *mode, FILE *f);
+FILE  *tmpfile(void);
+char  *tmpnam(char *s);
 int    fclose(FILE *f);
 size_t fread(void *buf, size_t size, size_t count, FILE *f);
 size_t fwrite(const void *buf, size_t size, size_t count, FILE *f);
@@ -72,6 +78,10 @@ int    vsprintf(char *buf, const char *fmt, va_list ap);
 int    vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 int    sscanf(const char *str, const char *fmt, ...) __attribute__((__format__(__scanf__, 2, 3)));
 int    vsscanf(const char *str, const char *fmt, va_list ap);
+int    fscanf(FILE *f, const char *fmt, ...) __attribute__((__format__(__scanf__, 2, 3)));
+int    vfscanf(FILE *f, const char *fmt, va_list ap);
+int    scanf(const char *fmt, ...) __attribute__((__format__(__scanf__, 1, 2)));
+int    vscanf(const char *fmt, va_list ap);
 
 #ifdef __cplusplus
 }

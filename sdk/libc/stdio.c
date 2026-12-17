@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* stdio.c - Warpine's small C runtime (ADR-0096): streams on OS/2 file
  * handles. Writes go straight to DosWrite (nothing waits in a buffer);
- * reads fill a BUFSIZ read-ahead buffer, which a seek or a write drops. */
+ * reads fill a BUFSIZ read-ahead buffer, which a seek or a write drops.
+ * freopen, tmpfile and tmpnam since round nine T3. */
 #define INCL_DOSFILEMGR
 #define INCL_DOSERRORS
 #include <os2.h>
@@ -26,12 +27,13 @@ struct _WARPINE_FILE {
     int    unget;         /* a pushed-back byte, or EOF */
     size_t pos, len;      /* the unread part of `buf` */
     unsigned char buf[BUFSIZ];
+    char  *tmp_path;      /* tmpfile's file, removed when it closes */
 };
 
 static FILE std_streams[3] = {
-    { HF_STDIN,  F_OPEN | F_STATIC | F_READ,  EOF, 0, 0, {0} },
-    { HF_STDOUT, F_OPEN | F_STATIC | F_WRITE, EOF, 0, 0, {0} },
-    { HF_STDERR, F_OPEN | F_STATIC | F_WRITE, EOF, 0, 0, {0} },
+    { HF_STDIN,  F_OPEN | F_STATIC | F_READ,  EOF, 0, 0, {0}, NULL },
+    { HF_STDOUT, F_OPEN | F_STATIC | F_WRITE, EOF, 0, 0, {0}, NULL },
+    { HF_STDERR, F_OPEN | F_STATIC | F_WRITE, EOF, 0, 0, {0}, NULL },
 };
 FILE *stdin  = &std_streams[0];
 FILE *stdout = &std_streams[1];
@@ -53,34 +55,52 @@ static void drop_readahead(FILE *f)
     f->unget = EOF;
 }
 
-FILE *fopen(const char *path, const char *mode)
+/* A mode's access, open action and stream flags; -1 for a mode that is
+ * none of r, w, a (with + and b). */
+static int parse_mode(const char *mode, ULONG *access, ULONG *action_flags, int *flags)
 {
-    ULONG access, action_flags;
-    int flags = F_OPEN;
     int plus = strchr(mode, '+') != NULL;
+    *flags = F_OPEN;
     switch (mode[0]) {
     case 'r':
-        access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_READONLY;
-        action_flags = OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW;
-        flags |= F_READ | (plus ? F_WRITE : 0);
-        break;
+        *access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_READONLY;
+        *action_flags = OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW;
+        *flags |= F_READ | (plus ? F_WRITE : 0);
+        return 0;
     case 'w':
-        access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_WRITEONLY;
-        action_flags = OPEN_ACTION_REPLACE_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW;
-        flags |= F_WRITE | (plus ? F_READ : 0);
-        break;
+        *access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_WRITEONLY;
+        *action_flags = OPEN_ACTION_REPLACE_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW;
+        *flags |= F_WRITE | (plus ? F_READ : 0);
+        return 0;
     case 'a':
-        access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_WRITEONLY;
-        action_flags = OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW;
-        flags |= F_WRITE | F_APPEND | (plus ? F_READ : 0);
-        break;
+        *access = plus ? OPEN_ACCESS_READWRITE : OPEN_ACCESS_WRITEONLY;
+        *action_flags = OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW;
+        *flags |= F_WRITE | F_APPEND | (plus ? F_READ : 0);
+        return 0;
     default:
-        errno = EINVAL;
-        return NULL;
+        return -1;
     }
+}
+
+/* Open `path` for a stream; errno set on a failure. */
+static APIRET open_path(const char *path, ULONG access, ULONG action_flags, HFILE *handle)
+{
+    ULONG action;
+    APIRET rc = DosOpen(path, handle, &action, 0, FILE_NORMAL, action_flags,
+                        access | OPEN_SHARE_DENYNONE | OPEN_FLAGS_NOINHERIT, NULL);
+    if (rc != NO_ERROR) errno = __libc_errno_of(rc);
+    return rc;
+}
+
+/* A new stream in a free slot, its file opened; NULL with errno set,
+ * and DosOpen's error in *rc_out. */
+static FILE *open_stream(const char *path, ULONG access, ULONG action_flags, int flags, APIRET *rc_out)
+{
+    *rc_out = NO_ERROR;
     FILE *f = malloc(sizeof *f);
     if (!f) return NULL;
     f->flags = 0;
+    f->tmp_path = NULL;
     /* A slot first: a stream past FOPEN_MAX would be one nothing tracks,
      * left unflushed at exit (code review 2026-12-03). */
     int slot = -1;
@@ -93,15 +113,11 @@ FILE *fopen(const char *path, const char *mode)
         errno = EMFILE;
         return NULL;
     }
-    ULONG action;
-    APIRET rc = DosOpen(path, &f->handle, &action, 0, FILE_NORMAL, action_flags,
-                        access | OPEN_SHARE_DENYNONE | OPEN_FLAGS_NOINHERIT, NULL);
-    if (rc != NO_ERROR) {
+    if ((*rc_out = open_path(path, access, action_flags, &f->handle)) != NO_ERROR) {
         __libc_lock(&files_lock);
         open_files[slot] = NULL;
         __libc_unlock(&files_lock);
         free(f);
-        errno = __libc_errno_of(rc);
         return NULL;
     }
     f->unget = EOF;
@@ -110,11 +126,136 @@ FILE *fopen(const char *path, const char *mode)
     return f;
 }
 
+FILE *fopen(const char *path, const char *mode)
+{
+    ULONG access, action_flags;
+    int flags;
+    APIRET rc;
+    if (parse_mode(mode, &access, &action_flags, &flags) != 0) { errno = EINVAL; return NULL; }
+    return open_stream(path, access, action_flags, flags, &rc);
+}
+
+/* A temporary file's name removed, once its stream no longer needs it. */
+static void drop_tmp(FILE *f)
+{
+    if (!f->tmp_path) return;
+    DosDelete(f->tmp_path);
+    free(f->tmp_path);
+    f->tmp_path = NULL;
+}
+
+/* C99 7.19.5.4: `f` closed and opened again on `path` with `mode`,
+ * the same stream; a standard stream keeps its handle number, so that
+ * what writes to handle 1 also reaches the new file. A null `path`
+ * changes only the mode, within the access the handle has. On a failure
+ * the stream is closed and NULL returned. */
+FILE *freopen(const char *path, const char *mode, FILE *f)
+{
+    ULONG access, action_flags;
+    int flags;
+    if (!f) { errno = EBADF; return NULL; }
+    if (parse_mode(mode, &access, &action_flags, &flags) != 0) {
+        fclose(f);
+        errno = EINVAL;
+        return NULL;
+    }
+    if (!path) {
+        int want = flags & (F_READ | F_WRITE);
+        if (!(f->flags & F_OPEN) || (f->flags & want) != want) {
+            fclose(f);
+            errno = EBADF;
+            return NULL;
+        }
+        if (f->len || f->unget != EOF) drop_readahead(f);
+        f->flags = flags | (f->flags & F_STATIC);
+        return f;
+    }
+    HFILE h;
+    if (f->flags & F_OPEN) DosClose(f->handle);
+    f->flags &= F_STATIC;
+    drop_tmp(f);
+    f->pos = f->len = 0;
+    f->unget = EOF;
+    if (open_path(path, access, action_flags, &h) != NO_ERROR) {
+        if (!(f->flags & F_STATIC)) fclose(f);
+        return NULL;
+    }
+    if (f->flags & F_STATIC) {
+        /* Onto the standard handle (DosDupHandle closes it first). */
+        HFILE target = f->handle;
+        APIRET rc = DosDupHandle(h, &target);
+        DosClose(h);
+        if (rc != NO_ERROR) { errno = __libc_errno_of(rc); return NULL; }
+    } else {
+        f->handle = h;
+    }
+    f->flags |= flags;
+    return f;
+}
+
+/* Temporary names: a counter per process, beside its id. */
+static unsigned tmp_counter;
+
+/* C99 7.19.4.4: a name no file has, in the directory TMP (else TEMP)
+ * names, or the current one: "T" and four hex digits of the process id,
+ * three of a counter, ".TMP" (8.3, as FAT holds). Into `s` (L_tmpnam
+ * bytes), or a buffer of the runtime's own; NULL when TMP_MAX names are
+ * taken. Warpine's own form (unverified). */
+char *tmpnam(char *s)
+{
+    static char own[L_tmpnam];
+    char *out = s ? s : own;
+    const char *dir = getenv("TMP");
+    if (!dir || !*dir) dir = getenv("TEMP");
+    if (!dir) dir = "";
+    size_t dlen = strlen(dir);
+    /* Room for a separator and the 12-character name. */
+    if (dlen + 14 > L_tmpnam) { dir = ""; dlen = 0; }
+    const char *sep = dlen && dir[dlen - 1] != '\\' && dir[dlen - 1] != '/' && dir[dlen - 1] != ':' ? "\\" : "";
+    PTIB tib;
+    PPIB pib;
+    DosGetInfoBlocks(&tib, &pib);
+    for (int tries = 0; tries < TMP_MAX; tries++) {
+        __libc_lock(&files_lock);
+        unsigned n = tmp_counter++ % TMP_MAX;
+        __libc_unlock(&files_lock);
+        snprintf(out, L_tmpnam, "%s%sT%04X%03X.TMP", dir, sep, (unsigned)(pib->pib_ulpid & 0xFFFF), n);
+        FILESTATUS3 st;
+        if (DosQueryPathInfo(out, FIL_STANDARD, &st, sizeof st) != NO_ERROR) return out;
+    }
+    return NULL;
+}
+
+/* C99 7.19.4.3: a new file opened "w+b" under a tmpnam name, made only
+ * if no file has the name (so no other process's file is taken), and
+ * removed when the stream closes or the program ends. */
+FILE *tmpfile(void)
+{
+    char name[L_tmpnam];
+    for (int tries = 0; tries < TMP_MAX; tries++) {
+        if (!tmpnam(name)) break;
+        APIRET rc;
+        FILE *f = open_stream(name, OPEN_ACCESS_READWRITE, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS,
+                              F_OPEN | F_READ | F_WRITE, &rc);
+        if (!f) {
+            /* Made by another since tmpnam looked: the next name. */
+            if (rc == ERROR_OPEN_FAILED || rc == ERROR_FILE_EXISTS) continue;
+            return NULL;
+        }
+        f->tmp_path = strdup(name);
+        if (!f->tmp_path) { fclose(f); DosDelete(name); errno = ENOMEM; return NULL; }
+        return f;
+    }
+    errno = EEXIST;
+    return NULL;
+}
+
 int fclose(FILE *f)
 {
     if (!f || !(f->flags & F_OPEN)) { errno = EBADF; return EOF; }
     APIRET rc = DosClose(f->handle);
     f->flags &= ~F_OPEN;
+    drop_tmp(f);
     if (!(f->flags & F_STATIC)) {
         __libc_lock(&files_lock);
         for (int i = 0; i < FOPEN_MAX; i++)
