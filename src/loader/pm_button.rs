@@ -673,6 +673,10 @@ mod tests {
         assert_eq!(sent(space), vec![(SUBCLASS, vec![b.radio_b, BM_SETCHECK, 1, 0])]);
         assert_eq!(b.state(b.radio_a), 0);
         assert_eq!(b.clicked(), vec![b.radio_b]);
+        // A chain's built-in step changes them at once: it runs no chain.
+        b.send(b.radio_b, BM_SETCHECK, 0);
+        assert!(matches!(b.loader.dispatch_builtin_at_once(b.radio_b, BM_CLICK, 1, 0), ApiResult::Normal(0)));
+        assert_eq!((b.state(b.radio_a), b.state(b.radio_b)), (0, 1));
         // Nothing to change through a subclass: a plain answer.
         assert!(matches!(b.loader.button_message(b.auto_check, BM_CLICK, 1), ApiResult::Normal(0)));
         assert_eq!(b.state(b.auto_check), 1);

@@ -2893,7 +2893,7 @@ fn continue_call_chain(
                 if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
                     continue; // destroyed by an earlier call (ADR-0191)
                 }
-                match loader.dispatch_builtin_control(hwnd, msg, mp1, mp2) {
+                match loader.dispatch_builtin_at_once(hwnd, msg, mp1, mp2) {
                     ApiResult::Normal(v) => chain.returned(v, false),
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }

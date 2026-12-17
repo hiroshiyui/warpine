@@ -849,16 +849,21 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
         Some(link) => Ok(link),
         // A server it starts takes the user profile's saved colours, but
         // not from a package's process (its profile is its own).
-        None => desktop::client::DesktopLink::open_with_colors(&shared.npipes.lock_or_recover().services_dir()?, || {
-            if loader::inherit::guest_read_only() { return None; }
-            let profiles = shared.profiles.lock_or_recover();
-            let dm = shared.drive_mgr.lock_or_recover();
-            let table = profiles.query_value(&dm, loader::constants::HINI_USERPROFILE,
-                                             loader::pm_syscolor::SAVED_COLORS_APP, loader::pm_syscolor::SAVED_COLORS_KEY).ok()?;
-            let colors = loader::pm_syscolor::saved_colors(&table);
-            log::debug!("the desktop server starts with the saved system colours: {}", colors.is_some());
-            colors
-        }),
+        None => {
+            // The pipes' lock let go first: the colours take the profiles'
+            // and the drive manager's.
+            let services = shared.npipes.lock_or_recover().services_dir()?;
+            desktop::client::DesktopLink::open_with_colors(&services, || {
+                if loader::inherit::guest_read_only() { return None; }
+                let profiles = shared.profiles.lock_or_recover();
+                let dm = shared.drive_mgr.lock_or_recover();
+                let table = profiles.query_value(&dm, loader::constants::HINI_USERPROFILE,
+                                                 loader::pm_syscolor::SAVED_COLORS_APP, loader::pm_syscolor::SAVED_COLORS_KEY).ok()?;
+                let colors = loader::pm_syscolor::saved_colors(&table);
+                log::debug!("the desktop server starts with the saved system colours: {}", colors.is_some());
+                colors
+            })
+        }
     };
     match opened {
         Ok(link) => {

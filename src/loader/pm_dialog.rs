@@ -310,6 +310,12 @@ pub(super) enum DialogKey {
     Press { button: u32, pfn: u32 },
 }
 
+thread_local! {
+    /// This thread runs a built-in step of a call chain
+    /// ([`Loader::dispatch_builtin_at_once`]).
+    static BUILTIN_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Loader {
     /// Button 1 on embedded dialog `hwnd`'s title bar (`FCF_TITLEBAR`, the
     /// top `chrome_title_height()` pels): the pointer is captured and the dialog
@@ -766,11 +772,24 @@ impl Loader {
     /// follow-ups; Warpine's choice, unverified: the PM Reference says
     /// only that the auto styles change their state themselves).
     pub(super) fn click_button_result(&self, hwnd: u32, pointer: bool, result: u32) -> ApiResult {
-        let sends = self.click(hwnd, pointer, true);
+        // A built-in step of a running chain takes no chain of its own
+        // (`dispatch_builtin_at_once`): the states change at once there.
+        let sends = self.click(hwnd, pointer, !BUILTIN_STEP.with(std::cell::Cell::get));
         if sends.is_empty() { return ApiResult::Normal(result); }
         let tid = super::interrupt::current_vcpu().unwrap_or(0);
         let steps = sends.into_iter().map(|(pfn, h, state)| CallStep::send(pfn, h, BM_SETCHECK, state, 0)).collect();
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(result)))
+    }
+
+    /// [`Self::dispatch_builtin_control`] for a built-in step of a call
+    /// chain, whose result must be a value: a click there changes the
+    /// states of subclassed buttons at once, not through a chain of its
+    /// own (which the step could not run).
+    pub(crate) fn dispatch_builtin_at_once(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        let was = BUILTIN_STEP.with(|s| s.replace(true));
+        let result = self.dispatch_builtin_control(hwnd, msg, mp1, mp2);
+        BUILTIN_STEP.with(|s| s.set(was));
+        result
     }
 
     /// A click on button `hwnd`; with `through_subclasses`, the subclassed
