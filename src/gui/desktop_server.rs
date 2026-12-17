@@ -177,6 +177,63 @@ type NoteJob = (u32, u32, NoteTarget, Vec<String>);
 /// events (Warpine's own; round eight R4).
 const CLIPBOARD_REREAD: Duration = Duration::from_secs(1);
 
+/// How soon after the server set the host clipboard a clipboard event is
+/// taken for that set's echo, not an outside change (Warpine's own;
+/// round nine P4).
+const CLIPBOARD_ECHO: Duration = Duration::from_millis(500);
+
+/// At most this many of the server's own sets wait for their echo.
+const MAX_CLIPBOARD_ECHOES: u32 = 4;
+
+/// What the server knows of the host's clipboard events (round nine P4):
+/// its own sets come back as events too, so only an event no set of its
+/// own explains shows that the host reports outside changes; until one
+/// has, every program's `ClipboardGet` reads the host again.
+#[derive(Debug)]
+struct ClipboardWatch {
+    /// The last read of the host's text.
+    read: Instant,
+    /// Whether the host has reported a change that was not the server's.
+    outside: bool,
+    /// The server's own sets whose echo has not come, and the last one's
+    /// time.
+    echoes: u32,
+    last_set: Instant,
+}
+
+impl ClipboardWatch {
+    fn new(now: Instant) -> Self {
+        ClipboardWatch { read: now, outside: false, echoes: 0, last_set: now }
+    }
+
+    /// The server set the host's clipboard.
+    fn set_by_us(&mut self, now: Instant) {
+        self.echoes = (self.echoes + 1).min(MAX_CLIPBOARD_ECHOES);
+        self.last_set = now;
+    }
+
+    /// The host sent a clipboard event: an echo of the server's own set,
+    /// when one is due, else an outside change.
+    fn event(&mut self, now: Instant) {
+        if self.echoes > 0 && now.duration_since(self.last_set) < CLIPBOARD_ECHO {
+            self.echoes -= 1;
+        } else {
+            self.echoes = 0;
+            self.outside = true;
+        }
+    }
+
+    /// The host's text was read.
+    fn was_read(&mut self, now: Instant) { self.read = now; }
+
+    /// Whether a program's `ClipboardGet` reads the host again: always
+    /// until the host has reported an outside change, then only when the
+    /// last read is older than [`CLIPBOARD_REREAD`].
+    fn reread(&self, now: Instant) -> bool {
+        !self.outside || now.duration_since(self.read) >= CLIPBOARD_REREAD
+    }
+}
+
 /// How many of one client's messages wait for the main thread: its reader
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
 #[derive(Default)]
@@ -361,13 +418,12 @@ struct Server {
     next_frame: Instant,
     frame_period: Duration,
     clipboard: String,
-    /// The host clipboard's last read (`sync_clipboard`) and whether the
-    /// host has sent a clipboard event yet: once it has, a program's
-    /// `ClipboardGet` reads the host's text again only when the last read
-    /// is older than [`CLIPBOARD_REREAD`] (round eight R4: X11 can make
-    /// the read wait, on the server's main loop).
-    clipboard_read: Instant,
-    clipboard_events: bool,
+    /// The host clipboard's reads and events (`ClipboardWatch`): once the
+    /// host has reported an outside change, a program's `ClipboardGet`
+    /// reads the host's text again only when the last read is older than
+    /// [`CLIPBOARD_REREAD`] (round eight R4: X11 can make the read wait,
+    /// on the server's main loop).
+    clipboard_watch: ClipboardWatch,
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
@@ -485,7 +541,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_read: now, clipboard_events: false, sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -589,7 +645,7 @@ impl Server {
             },
             Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => self.full = true,
             Event::ClipboardUpdate { .. } => {
-                self.clipboard_events = true;
+                self.clipboard_watch.event(Instant::now());
                 self.sync_clipboard();
             }
             // Host files dropped on the desktop: one drop of them all, at
@@ -952,7 +1008,7 @@ impl Server {
                     // last event: read again only while the host sends
                     // none, or after a while.
                     WinCall::ClipboardGet => {
-                        if !self.clipboard_events || self.clipboard_read.elapsed() >= CLIPBOARD_REREAD {
+                        if self.clipboard_watch.reread(Instant::now()) {
                             self.sync_clipboard();
                         }
                         WinReply::Clipboard(self.clipboard.clone())
@@ -1072,8 +1128,9 @@ impl Server {
     /// Client `slot`'s text is the session's clipboard: on the host's, and
     /// sent to the other clients.
     fn take_clipboard(&mut self, slot: u32, text: String) {
-        if let Err(e) = self.video.clipboard().set_clipboard_text(&text) {
-            warn!("[desktop] cannot set the host clipboard: {e}");
+        match self.video.clipboard().set_clipboard_text(&text) {
+            Ok(()) => self.clipboard_watch.set_by_us(Instant::now()),
+            Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),
         }
         self.clipboard = text;
         self.send_clipboard(Some(slot));
@@ -1195,7 +1252,7 @@ impl Server {
     }
 
     fn sync_clipboard(&mut self) {
-        self.clipboard_read = Instant::now();
+        self.clipboard_watch.was_read(Instant::now());
         if let Ok(text) = self.video.clipboard().clipboard_text()
             && text != self.clipboard {
             self.clipboard = text;
@@ -1597,6 +1654,40 @@ impl PointerOwners {
 mod tests {
     //! Hostile peers (ADR-0156): none of them can stall the server.
     use super::*;
+
+    /// Round nine P4: the server's own sets come back as events, which
+    /// do not count as the host reporting changes; until an outside one
+    /// comes, every read goes to the host.
+    #[test]
+    fn the_clipboard_watch_tells_its_own_sets_from_outside_changes() {
+        use super::{ClipboardWatch, CLIPBOARD_ECHO, CLIPBOARD_REREAD};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut w = ClipboardWatch::new(t0);
+        assert!(w.reread(ms(10)), "no event yet: every read");
+        // A host that echoes only the server's own sets.
+        w.set_by_us(ms(20));
+        w.event(ms(30));
+        w.was_read(ms(30));
+        assert!(w.reread(ms(40)), "its echo is no outside change");
+        w.set_by_us(ms(100));
+        w.set_by_us(ms(110));
+        w.event(ms(120));
+        w.event(ms(130));
+        assert!(w.reread(ms(140)), "two sets, two echoes");
+        // An outside change: from then on, reads only after a while.
+        w.event(ms(200));
+        w.was_read(ms(200));
+        assert!(!w.reread(ms(300)));
+        assert!(w.reread(ms(200) + CLIPBOARD_REREAD));
+        // An echo that never came does not swallow a later outside event.
+        let mut w = ClipboardWatch::new(t0);
+        w.set_by_us(ms(0));
+        w.event(ms(0) + CLIPBOARD_ECHO + Duration::from_millis(1));
+        w.was_read(ms(600));
+        assert!(!w.reread(ms(700)), "a late event is the host's");
+    }
 
     /// The host pointer follows the program the pointer is with: a
     /// program's pointer is shown while its input goes to it, kept while
