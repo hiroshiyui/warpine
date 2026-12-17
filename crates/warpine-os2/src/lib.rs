@@ -924,6 +924,255 @@ pub mod pm {
         }
     }
 
+    /// A combination box (`WC_COMBOBOX`): an entry field over a list,
+    /// which takes a list box's `LM_*` messages ([`ComboBox::list`]); its
+    /// text is the window's ([`text`], [`set_text`]).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ComboBox(pub sys::HWND);
+
+    impl ComboBox {
+        /// Its list's messages.
+        pub fn list(self) -> ListBox {
+            ListBox(self.0)
+        }
+    }
+
+    /// A spin button (`WC_SPINBUTTON`) over a range of numbers and its
+    /// `SPBM_*` messages.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SpinButton(pub sys::HWND);
+
+    impl SpinButton {
+        /// `SPBM_SETLIMITS`: the values from `lower` to `upper`.
+        pub fn set_limits(self, lower: i32, upper: i32) -> bool {
+            send(self.0, sys::SPBM_SETLIMITS, mp_from_long(upper as u32), mp_from_long(lower as u32)) as usize != 0
+        }
+
+        /// `SPBM_SETCURRENTVALUE`.
+        pub fn set_value(self, value: i32) -> bool {
+            send(self.0, sys::SPBM_SETCURRENTVALUE, mp_from_long(value as u32), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `SPBM_QUERYVALUE` (`SPBQ_DONOTUPDATE`): the value it shows.
+        pub fn value(self) -> Option<i32> {
+            let mut v: sys::LONG = 0;
+            let ok = send(self.0, sys::SPBM_QUERYVALUE, mp_from_ptr(&mut v as *mut sys::LONG),
+                          mp_from_2short(0, sys::SPBQ_DONOTUPDATE as u16)) as usize != 0;
+            ok.then_some(v)
+        }
+    }
+
+    /// A slider (`WC_SLIDER`) and its arm's position (`SLM_*`), in
+    /// increments from its home end.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Slider(pub sys::HWND);
+
+    impl Slider {
+        /// A slider child of `parent` with `id` and `increments` steps on
+        /// its scale (its `SLDCDATA`), each `spacing` pels apart (0: as
+        /// its length gives).
+        pub fn create(parent: sys::HWND, style: u32, at: Place, id: u32, increments: u16, spacing: u16) -> Option<Slider> {
+            let data = sys::SLDCDATA { cbSize: core::mem::size_of::<sys::SLDCDATA>() as u32, usScale1Increments: increments,
+                                       usScale1Spacing: spacing, usScale2Increments: 0, usScale2Spacing: 0 };
+            // SAFETY: the class is PM's slider, whose control data is the
+            // SLDCDATA given, alive for the call; no presentation parameters.
+            let hwnd = unsafe {
+                sys::WinCreateWindow(parent, sys::WC_SLIDER.cast_const().cast(), c"".as_ptr().cast(), style, at.x, at.y, at.cx,
+                                     at.cy, parent, sys::HWND_TOP as sys::HWND, id,
+                                     (&data as *const sys::SLDCDATA).cast_mut().cast(), core::ptr::null_mut())
+            };
+            (hwnd != 0).then_some(Slider(hwnd))
+        }
+
+        /// `SLM_SETSLIDERINFO` (`SMA_SLIDERARMPOSITION`,
+        /// `SMA_INCREMENTVALUE`): the arm at increment `at`.
+        pub fn set_position(self, at: u16) -> bool {
+            send(self.0, sys::SLM_SETSLIDERINFO, mp_from_2short(sys::SMA_SLIDERARMPOSITION as u16, sys::SMA_INCREMENTVALUE as u16),
+                 mp_from_long(u32::from(at))) as usize != 0
+        }
+
+        /// `SLM_QUERYSLIDERINFO`: the arm's increment.
+        pub fn position(self) -> u16 {
+            short1_from_mp(send(self.0, sys::SLM_QUERYSLIDERINFO,
+                                mp_from_2short(sys::SMA_SLIDERARMPOSITION as u16, sys::SMA_INCREMENTVALUE as u16),
+                                core::ptr::null_mut()))
+        }
+    }
+
+    /// A notebook (`WC_NOTEBOOK`) and its pages (`BKM_*`), each named by
+    /// the id the notebook gives it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Notebook(pub sys::HWND);
+
+    impl Notebook {
+        /// `BKM_INSERTPAGE`: a major tab's page after the last
+        /// (`BKA_LAST`, `BKA_AUTOPAGESIZE`); its id.
+        pub fn push_page(self) -> Option<u32> {
+            let id = long_from_mp(send(self.0, sys::BKM_INSERTPAGE, core::ptr::null_mut(),
+                                       mp_from_2short((sys::BKA_MAJOR | sys::BKA_AUTOPAGESIZE) as u16, sys::BKA_LAST as u16)));
+            (id != 0).then_some(id)
+        }
+
+        /// `BKM_SETTABTEXT`: page `page`'s tab text (the notebook copies it).
+        pub fn set_tab_text(self, page: u32, text: &CStr) -> bool {
+            send(self.0, sys::BKM_SETTABTEXT, mp_from_long(page), mp_from_ptr(text.as_ptr())) as usize != 0
+        }
+
+        /// `BKM_SETPAGEWINDOWHWND`: the window page `page` shows.
+        pub fn set_page_window(self, page: u32, window: sys::HWND) -> bool {
+            send(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0
+        }
+
+        /// `BKM_QUERYPAGECOUNT` from the first page to the last (0, 0).
+        pub fn page_count(self) -> u32 {
+            u32::from(short1_from_mp(send(self.0, sys::BKM_QUERYPAGECOUNT, core::ptr::null_mut(), core::ptr::null_mut())))
+        }
+
+        /// `BKM_TURNTOPAGE`: page `page` shown.
+        pub fn turn_to(self, page: u32) -> bool {
+            send(self.0, sys::BKM_TURNTOPAGE, mp_from_long(page), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `BKM_QUERYPAGEID` (`BKA_TOP`): the page shown.
+        pub fn top_page(self) -> Option<u32> {
+            let id = long_from_mp(send(self.0, sys::BKM_QUERYPAGEID, core::ptr::null_mut(),
+                                       mp_from_2short(sys::BKA_TOP as u16, 0)));
+            (id != 0).then_some(id)
+        }
+    }
+
+    /// A container (`WC_CONTAINER`) of text records (`CM_*`): the records
+    /// are PM's (`CM_ALLOCRECORD`), at the program's width; their texts
+    /// are `'static`, as the container keeps their pointers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Container(pub sys::HWND);
+
+    impl Container {
+        /// `CM_SETCNRINFO`: the view (`CV_TEXT`, `CV_NAME`, `CV_ICON` …).
+        pub fn set_view(self, view: u32) -> bool {
+            // SAFETY: CNRINFO is plain data, valid zeroed.
+            let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
+            info.cb = core::mem::size_of::<sys::CNRINFO>() as u32;
+            info.flWindowAttr = view;
+            send(self.0, sys::CM_SETCNRINFO, mp_from_ptr(&info as *const sys::CNRINFO),
+                 mp_from_long(sys::CMA_FLWINDOWATTR)) as usize != 0
+        }
+
+        /// A record of `text` (its icon, name and text) after the last.
+        pub fn push(self, text: &'static CStr) -> bool {
+            let rec = send(self.0, sys::CM_ALLOCRECORD, core::ptr::null_mut(), mp_from_long(1)) as sys::PRECORDCORE;
+            if rec.is_null() { return false; }
+            let p = text.as_ptr().cast_mut().cast();
+            // SAFETY: `rec` is the record the container just made for this
+            // program; its fields are written in place (packed: unaligned).
+            unsafe {
+                core::ptr::addr_of_mut!((*rec).pszIcon).write_unaligned(p);
+                core::ptr::addr_of_mut!((*rec).pszName).write_unaligned(p);
+                core::ptr::addr_of_mut!((*rec).pszText).write_unaligned(p);
+            }
+            // SAFETY: RECORDINSERT is plain data, valid zeroed.
+            let mut ins: sys::RECORDINSERT = unsafe { core::mem::zeroed() };
+            ins.cb = core::mem::size_of::<sys::RECORDINSERT>() as u32;
+            ins.pRecordOrder = sys::CMA_END as usize as sys::PRECORDCORE;
+            ins.zOrder = sys::CMA_TOP;
+            ins.cRecordsInsert = 1;
+            ins.fInvalidateRecord = 1;
+            long_from_mp(send(self.0, sys::CM_INSERTRECORD, rec.cast(), mp_from_ptr(&ins as *const sys::RECORDINSERT))) != 0
+        }
+
+        /// `CM_QUERYCNRINFO`: how many records it holds.
+        pub fn count(self) -> u32 {
+            // SAFETY: as in `set_view`.
+            let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
+            let cb = core::mem::size_of::<sys::CNRINFO>() as u32;
+            let got = long_from_mp(send(self.0, sys::CM_QUERYCNRINFO, mp_from_ptr(&mut info as *mut sys::CNRINFO), mp_from_long(cb)));
+            if got == 0 { 0 } else { info.cRecords }
+        }
+
+        /// `CM_QUERYRECORD` (`CMA_FIRST`): the first record's text, in
+        /// `buf` (empty without records).
+        pub fn first_text<'b>(self, buf: &'b mut [u8]) -> &'b [u8] {
+            let rec = send(self.0, sys::CM_QUERYRECORD, core::ptr::null_mut(),
+                           mp_from_2short(sys::CMA_FIRST as u16, sys::CMA_ITEMORDER as u16)) as sys::PRECORDCORE;
+            if rec.is_null() { return &[]; }
+            // SAFETY: a record of this container, as it gave it; its text
+            // is one of this program's `'static` strings.
+            let text = unsafe { core::ptr::addr_of!((*rec).pszText).read_unaligned() };
+            if text.is_null() { return &[]; }
+            // SAFETY: the string is NUL-terminated (`push`).
+            let bytes = unsafe { CStr::from_ptr(text.cast()) }.to_bytes();
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            &buf[..n]
+        }
+
+        /// `CM_REMOVERECORD` of every record, freed (`CMA_FREE`); how many
+        /// are left.
+        pub fn clear(self) -> u32 {
+            long_from_mp(send(self.0, sys::CM_REMOVERECORD, core::ptr::null_mut(),
+                              mp_from_2short(0, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16)))
+        }
+    }
+
+    // ── Standard dialogs ─────────────────────────────────────────────────
+
+    /// The standard file dialog (`WinFileDlg`), owned by `owner`, titled
+    /// `title`: an Open dialog, or with `save` a Save as one, starting at
+    /// `initial` (a name or a pattern such as `"C:\\*.TXT"`). The file
+    /// chosen, in `buf`; `None` when it was cancelled or failed.
+    pub fn file_dialog<'b>(owner: sys::HWND, title: &CStr, save: bool, initial: &CStr, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+        // SAFETY: FILEDLG is plain data (pointers, numbers, no procedure),
+        // valid zeroed.
+        let mut fd: sys::FILEDLG = unsafe { core::mem::zeroed() };
+        fd.cbSize = core::mem::size_of::<sys::FILEDLG>() as u32;
+        fd.fl = sys::FDS_CENTER | if save { sys::FDS_SAVEAS_DIALOG } else { sys::FDS_OPEN_DIALOG };
+        fd.pszTitle = title.as_ptr().cast_mut().cast();
+        let start = initial.to_bytes();
+        let mut full = fd.szFullFile;
+        if start.len() >= full.len() { return None; }
+        for (d, &s) in full.iter_mut().zip(start) { *d = s as sys::CHAR; }
+        fd.szFullFile = full;
+        // SAFETY: `fd` is a valid FILEDLG for the call's length; its strings
+        // live until it returns.
+        let hwnd = unsafe { sys::WinFileDlg(sys::HWND_DESKTOP, owner, &mut fd) };
+        let full = fd.szFullFile;
+        if hwnd == 0 || fd.lReturn != sys::DID_OK as i32 { return None; }
+        let n = full.iter().position(|&c| c == 0).unwrap_or(full.len()).min(buf.len());
+        for (d, &s) in buf.iter_mut().zip(&full[..n]) { *d = s as u8; }
+        Some(&buf[..n])
+    }
+
+    /// The standard font dialog (`WinFontDlg`), owned by `owner`, titled
+    /// `title`, starting at family `family` (its buffer too, which the
+    /// family chosen replaces) and `points`: the family's length and the
+    /// size chosen in points; `None` when it was cancelled or failed.
+    pub fn font_dialog(owner: sys::HWND, title: &CStr, family: &mut [u8], points: u16) -> Option<(usize, u16)> {
+        let len = u16::try_from(family.len()).ok().filter(|&n| n > 1)?;
+        if !family.contains(&0) { return None; }
+        // SAFETY: plain values; released below.
+        let hps = unsafe { sys::WinGetPS(owner) };
+        // SAFETY: FONTDLG is plain data, valid zeroed.
+        let mut fd: sys::FONTDLG = unsafe { core::mem::zeroed() };
+        fd.cbSize = core::mem::size_of::<sys::FONTDLG>() as u32;
+        fd.hpsScreen = hps;
+        fd.pszTitle = title.as_ptr().cast_mut().cast();
+        fd.pszFamilyname = family.as_mut_ptr().cast();
+        fd.usFamilyBufLen = len;
+        fd.fxPointSize = (i32::from(points)) << 16;
+        fd.fl = sys::FNTS_CENTER;
+        fd.clrFore = sys::CLR_BLACK as i32;
+        fd.clrBack = sys::CLR_WHITE as i32;
+        // SAFETY: `fd` is a valid FONTDLG; its family buffer holds `len`
+        // bytes and lives until the call returns.
+        let hwnd = unsafe { sys::WinFontDlg(sys::HWND_DESKTOP, owner, &mut fd) };
+        // SAFETY: the presentation space got above.
+        unsafe { sys::WinReleasePS(hps) };
+        if hwnd == 0 || fd.lReturn != sys::DID_OK as i32 { return None; }
+        let n = family.iter().position(|&c| c == 0).unwrap_or(family.len());
+        let size = fd.fxPointSize;
+        Some((n, u16::try_from(size >> 16).unwrap_or(0)))
+    }
+
     /// A window's font (`PP_FONTNAMESIZE`, `"10.Helv"`): set it.
     pub fn set_font(hwnd: sys::HWND, font: &CStr) -> bool {
         let bytes = font.to_bytes_with_nul();

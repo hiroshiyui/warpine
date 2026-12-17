@@ -25,7 +25,7 @@
 extern crate warpine_os2_rt;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use warpine_os2::pm::{self, gpi, Class, EntryField, ListBox, Menu, Mle, Place};
+use warpine_os2::pm::{self, gpi, Class, ComboBox, Container, EntryField, ListBox, Menu, Mle, Notebook, Place, Slider, SpinButton};
 use warpine_os2::profile;
 use warpine_os2::sys;
 
@@ -34,6 +34,11 @@ const ID_ENTRY: u32 = 11;
 const ID_LABEL: u32 = 12;
 const ID_LIST: u32 = 13;
 const ID_MLE: u32 = 14;
+const ID_COMBO: u32 = 15;
+const ID_SPIN: u32 = 16;
+const ID_SLIDER: u32 = 17;
+const ID_NOTEBOOK: u32 = 18;
+const ID_CNR: u32 = 19;
 /// A fallback: the program ends by itself if nobody picks the menu item.
 const QUIT_TIMER: sys::ULONG = 1;
 const QUIT_AFTER_MS: sys::ULONG = 20_000;
@@ -60,6 +65,10 @@ static MODAL_INITDLG: AtomicU32 = AtomicU32::new(0);
 static TYPED_OK: AtomicBool = AtomicBool::new(false);
 static MENU_PICKED: AtomicBool = AtomicBool::new(false);
 static DIALOG_RESULT: AtomicU32 = AtomicU32::new(0);
+/// The standard dialogs after it (round nine T1): the file chosen in the
+/// Save as dialog and the font dialog's family, each ended by Enter.
+static FILE_OK: AtomicBool = AtomicBool::new(false);
+static FONT_OK: AtomicBool = AtomicBool::new(false);
 
 fn report(what: &str, ok: bool) {
     let _ = warpine_os2::file::write_stdout(if ok { b"rust_pm_controls: ok " } else { b"rust_pm_controls: FAIL " });
@@ -105,6 +114,13 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
                 MENU_PICKED.store(true, Ordering::Relaxed);
                 MODAL.store(true, Ordering::Relaxed);
                 DIALOG_RESULT.store(pm::dialog_box(hwnd, dialog_proc, ID_DLG), Ordering::Relaxed);
+                let mut buf = [0u8; 260];
+                let file = pm::file_dialog(hwnd, c"Save as", true, c"C:\\RUST.TXT", &mut buf);
+                FILE_OK.store(file.is_some_and(|f| f.eq_ignore_ascii_case(b"C:\\RUST.TXT")), Ordering::Relaxed);
+                let mut family = [0u8; 64];
+                family[..4].copy_from_slice(b"Helv");
+                FONT_OK.store(pm::font_dialog(hwnd, c"Font", &mut family, 10).is_some_and(|(n, size)| n > 0 && size > 0),
+                              Ordering::Relaxed);
                 pm::post(hwnd, sys::WM_QUIT);
             } else if id == IDM_EXIT {
                 pm::post(hwnd, sys::WM_QUIT);
@@ -205,6 +221,7 @@ fn control_checks(client: sys::HWND, entry: Option<sys::HWND>) {
                && entry.set_read_only(false));
         report("PP_FONTNAMESIZE set and read back", pm::set_font(entry.0, c"12.Courier") && pm::font(entry.0, &mut buf) == b"12.Courier");
     }
+    more_controls(client);
     let (app, key) = (c"RustPmControls", c"Greeting");
     report("PrfWriteProfileString / PrfQueryProfileString",
            profile::write_string(profile::USER, app, key, Some(c"hello"))
@@ -215,6 +232,56 @@ fn control_checks(client: sys::HWND, entry: Option<sys::HWND>) {
     report("a profile key deleted reads as none",
            profile::write_string(profile::USER, app, key, None) && profile::write_string(profile::USER, app, c"Bytes", None)
            && profile::read_string(profile::USER, app, key, &mut buf).is_none());
+}
+
+/// The other controls through `pm`'s wrappers (round nine T1): a
+/// combination box's list and text, a spin button's range and value, a
+/// slider's arm, a notebook's pages and a container's records.
+fn more_controls(client: sys::HWND) {
+    let mut buf = [0u8; 64];
+    let at = |x, y, cx, cy| Place { x, y, cx, cy };
+    let combo = pm::create_child(client, Class::BuiltIn(sys::WC_COMBOBOX), c"", sys::CBS_DROPDOWN | sys::WS_VISIBLE,
+                                 at(460, 20, 120, 100), ID_COMBO).map(ComboBox);
+    let spin = pm::create_child(client, Class::BuiltIn(sys::WC_SPINBUTTON), c"", sys::SPBS_MASTER | sys::SPBS_NUMERICONLY
+                                | sys::WS_VISIBLE, at(460, 130, 80, 22), ID_SPIN).map(SpinButton);
+    let slider = Slider::create(client, sys::SLS_HORIZONTAL | sys::WS_VISIBLE, at(20, 220, 200, 40), ID_SLIDER, 6, 0);
+    let book = pm::create_child(client, Class::BuiltIn(sys::WC_NOTEBOOK), c"", sys::WS_VISIBLE, at(320, 160, 260, 120),
+                                ID_NOTEBOOK).map(Notebook);
+    let cnr = pm::create_child(client, Class::BuiltIn(sys::WC_CONTAINER), c"", sys::WS_VISIBLE, at(230, 220, 80, 60), ID_CNR)
+        .map(Container);
+    report("WinCreateWindow (combination box, spin button, slider, notebook, container)",
+           combo.is_some() && spin.is_some() && slider.is_some() && book.is_some() && cnr.is_some());
+    if let Some(combo) = combo {
+        report("a combination box's list (LM_INSERTITEM, LM_QUERYITEMCOUNT)",
+               combo.list().push(c"red") == Some(0) && combo.list().push(c"green") == Some(1) && combo.list().count() == 2);
+        report("a combination box's text, set and read",
+               pm::set_text(combo.0, c"blue") && pm::text(combo.0, &mut buf) == b"blue");
+    }
+    if let Some(spin) = spin {
+        report("SPBM_SETLIMITS, SPBM_SETCURRENTVALUE, SPBM_QUERYVALUE",
+               spin.set_limits(-5, 50) && spin.set_value(42) && spin.value() == Some(42));
+        report("a value past the limits is refused", !spin.set_value(99) && spin.value() == Some(42));
+    }
+    if let Some(slider) = slider {
+        report("SLM_SETSLIDERINFO / SLM_QUERYSLIDERINFO: the arm's position", slider.set_position(3) && slider.position() == 3);
+    }
+    if let Some(book) = book {
+        let pages = (book.push_page(), book.push_page());
+        report("BKM_INSERTPAGE twice, BKM_QUERYPAGECOUNT", pages.0.is_some() && pages.1.is_some() && book.page_count() == 2);
+        if let (Some(first), Some(second)) = pages {
+            let page = pm::create_child(client, Class::BuiltIn(sys::WC_STATIC), c"Page one", sys::SS_TEXT, at(0, 0, 10, 10), 0);
+            report("BKM_SETTABTEXT, BKM_SETPAGEWINDOWHWND",
+                   book.set_tab_text(first, c"One") && book.set_tab_text(second, c"Two")
+                   && page.is_some_and(|p| book.set_page_window(first, p)));
+            report("BKM_TURNTOPAGE, BKM_QUERYPAGEID (BKA_TOP)", book.turn_to(second) && book.top_page() == Some(second));
+        }
+    }
+    if let Some(cnr) = cnr {
+        report("CM_SETCNRINFO (CV_TEXT)", cnr.set_view(sys::CV_TEXT));
+        report("CM_ALLOCRECORD, CM_INSERTRECORD, CM_QUERYCNRINFO", cnr.push(c"first") && cnr.push(c"second") && cnr.count() == 2);
+        report("CM_QUERYRECORD (CMA_FIRST): the first record's text", cnr.first_text(&mut buf) == b"first");
+        report("CM_REMOVERECORD (CMA_FREE) of every record", cnr.clear() == 0 && cnr.count() == 0);
+    }
 }
 
 /// Entry point, called by `warpine-os2-rt::_start`.
@@ -252,6 +319,8 @@ pub extern "C" fn os2_main() -> u32 {
     report("WinDlgBox: the dialog from the resources, ended by OK",
            DIALOG_RESULT.load(Ordering::Relaxed) == sys::DID_OK && MODAL_INITDLG.load(Ordering::Relaxed) == 1);
     report("the name typed in the dialog, read when OK came", TYPED_OK.load(Ordering::Relaxed));
+    report("WinFileDlg (Save as): the file chosen with Enter", FILE_OK.load(Ordering::Relaxed));
+    report("WinFontDlg: a family and size chosen with Enter", FONT_OK.load(Ordering::Relaxed));
     report("message parameters", pm::short2_from_mp(pm::mp_from_2short(3, 7)) == 7 && pm::short1_from_mp(pm::mp_from_2short(3, 7)) == 3);
     report("WinDestroyWindow", pm::destroy(frame));
     drop(queue);

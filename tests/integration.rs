@@ -3561,7 +3561,10 @@ fn build_rust_sample(name: &str, target: &str) -> Option<String> {
 /// item from the keyboard, types a name in the dialog and ends it with
 /// Enter (its default button, OK), which ends the program. Round eight
 /// T2: a list box, an MLE and the entry field through `pm`'s wrappers of
-/// their own messages, a font, and the user profile.
+/// their own messages, a font, and the user profile. Round nine T1: a
+/// combination box, a spin button, a slider, a notebook and a container
+/// through their wrappers, and the standard file (Save as) and font
+/// dialogs after the dialog, each ended by Enter.
 #[test]
 fn rust_pm_controls_run_as_lx_and_we() {
     if !kvm_available() { return; }
@@ -3569,10 +3572,11 @@ fn rust_pm_controls_run_as_lx_and_we() {
         let Some(exe) = build_rust_sample("rust_pm_controls", target) else { return };
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("session.script");
-        std::fs::write(&script, "1500 key f10\n1700 key enter\n1900 key enter\n2700 text Rust\n3300 key enter\n15000 quit\n").unwrap();
+        std::fs::write(&script, "1500 key f10\n1700 key enter\n1900 key enter\n2700 text Rust\n3300 key enter\n\
+                                 4800 key enter\n6300 key enter\n15000 quit\n").unwrap();
         let out = run_gui_script_env(&exe, &script, true, &[]);
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
-        assert_eq!(out.matches("rust_pm_controls: ok").count(), 40, "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_controls: ok").count(), 55, "{target}:\n{out}");
         assert!(out.contains("rust_pm_controls: done"), "{target}:\n{out}");
     }
 }
