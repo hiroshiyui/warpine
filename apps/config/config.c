@@ -4,7 +4,8 @@
  * - Drives: the session's drives and their labels; drives D: to Z: are
  *   mapped on the host (`warpine --settings map-drive`), never here.
  * - Country: the country code and code page, saved in C:\CONFIG.SYS as
- *   COUNTRY= and CODEPAGE= lines for the programs started afterwards.
+ *   COUNTRY= and CODEPAGE= lines for the programs started afterwards;
+ *   the country also given to the running ones (WrpSetSessionCountry).
  * - Colours: the main system colours, applied to the session
  *   (WinSetSysColors), saved in the user profile for the next one
  *   (../common/syscolors.h), or reset to Warp 3's.
@@ -394,6 +395,9 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
                 set_text( page, IDD_COUNTRY_STATUS, text );
                 printf( "config: country not saved (%lu)\n", (unsigned long)rc );
             } else {
+                /* The running programs take the country now; the code
+                 * page only those started afterwards (round nine S6). */
+                WrpSetSessionCountry( country );
                 snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
                 set_text( page, IDD_COUNTRY_STATUS, text );
                 printf( "config: saved country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );

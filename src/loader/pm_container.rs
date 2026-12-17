@@ -1758,7 +1758,7 @@ impl Loader {
             return String::new();
         }
         let at = rec.wrapping_add(off);
-        let loc = &self.shared.locale;
+        let loc = &self.shared.locale();
         if fl_data & CFA_STRING != 0 {
             self.cnr_text(hwnd, self.read_gptr(at).unwrap_or(0))
         } else if fl_data & CFA_ULONG != 0 {

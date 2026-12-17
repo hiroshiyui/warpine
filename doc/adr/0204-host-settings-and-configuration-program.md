@@ -82,3 +82,13 @@ Some of these settings decide what a guest can reach on the host. A drive maps a
   - the profile application `WrpPM:Colors` and its layout;
   - the Shell as the program that applies the colours;
   - the configuration program's pages.
+
+## Addendum 2026-12-17: a country change reaches the running programs (round nine S6)
+
+Decision 3 left a saved country to the programs started afterwards. System Setup's Country page now also calls `WrpSetSessionCountry(country)` (WARPINE.44, Warpine's own call, unverified) when it saves:
+
+- the caller's `SharedState::locale` (now behind a leaf lock, read as a copy through `locale()`) takes the country and the formats `locale::country_locale` gives it (`Os2Locale::with_country`), keeping its code page and the host's number separators;
+- the GUI thread sends `ClientMsg::Country` to the desktop server (protocol 32), which keeps it for programs connecting later, sends `ServerMsg::Country` to the other programs, and signals `CountryChanged` on `org.warpine.Settings`; each program's GUI thread applies it as the message arrives;
+- a package's process may not change the session's country (`ERROR_ACCESS_DENIED`, and the server drops a confined client's `Country`), as it may not change its colours.
+
+The code page is not changed at run time: a running program's strings are in the code page it started with, and changing it under them would turn its text into another. With `WARPINE_DESKTOP=local` only the caller changes. Applying the saved colours when a session starts without the Workplace Shell's desktop, planned with this move, is left in `doc/TODOs.md`: the desktop server reads no drive today, and giving it the user profile would widen its sandbox.

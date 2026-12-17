@@ -211,7 +211,7 @@ mod tests {
         l.guest_write_bytes(0x5000, &bytes).unwrap();
         assert_eq!(l.ne_nls_call(3, &NeArgs { loader: &l, base: 0x5000 }), Some(NO_ERROR));
         assert_eq!(l.guest_read::<u16>(0x0003_0200), Some(COUNTRYINFO16 as u16));
-        assert_eq!(l.guest_read::<u16>(0x0003_0100), Some(l.shared.locale.country as u16), "country, a USHORT");
+        assert_eq!(l.guest_read::<u16>(0x0003_0100), Some(l.shared.locale().country as u16), "country, a USHORT");
     }
 
     /// Code review 2026-12-04: an element longer than 64 KB (from a 32-bit

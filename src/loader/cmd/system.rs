@@ -97,7 +97,7 @@ impl CmdShell {
     /// `DATE [date]`: show the session's date and ask for a new one, or
     /// set it; the time of day stays.
     pub(super) fn cmd_date(&mut self, text: &str) {
-        let (fmt, sep) = (self.shared.locale.date_fmt, self.shared.locale.date_sep as char);
+        let (fmt, sep) = { let l = self.shared.locale(); (l.date_fmt, l.date_sep as char) };
         let mut text = text.trim().to_string();
         if text.is_empty() {
             let (lt, _) = self.local_now();
@@ -118,7 +118,7 @@ impl CmdShell {
     /// `TIME [hh[:mm[:ss[.cc]]]]`: show the session's time and ask for a
     /// new one, or set it; the date stays.
     pub(super) fn cmd_time(&mut self, text: &str) {
-        let sep = self.shared.locale.time_sep as char;
+        let sep = self.shared.locale().time_sep as char;
         let mut text = text.trim().to_string();
         if text.is_empty() {
             let (lt, cc) = self.local_now();

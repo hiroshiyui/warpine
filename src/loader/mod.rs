@@ -662,7 +662,10 @@ pub struct SharedState {
     /// `DosDumpProcess`'s process dumps are on (`DDP_ENABLEPROCDUMP`); off
     /// at the start, as OS/2's are until `PROCDUMP ON`.
     pub proc_dump_enabled: AtomicBool,
-    pub locale: locale::Os2Locale,
+    /// The country's formats: changed while the program runs when the
+    /// session's country changes (`WrpSetSessionCountry`, round nine S6),
+    /// so read through [`SharedState::locale`]. A leaf lock.
+    locale: Mutex<locale::Os2Locale>,
     /// Active process codepage — updated by DosSetProcessCp; read by DosQueryCp.
     /// Starts as `locale.codepage` (host locale or `WARPINE_CODEPAGE`).
     pub active_codepage: AtomicU32,
@@ -900,7 +903,7 @@ impl Loader {
             exit_code: AtomicI32::new(0),
             proc_dump_enabled: AtomicBool::new(false),
             active_codepage: AtomicU32::new(locale.codepage),
-            locale,
+            locale: Mutex::new(locale),
             kbd_queue: Mutex::new(VecDeque::new()),
             kbd_cond: Condvar::new(),
             kbd_relays: AtomicU32::new(0),
@@ -1051,11 +1054,11 @@ impl Loader {
             proc_dump_enabled: AtomicBool::new(false),
             // Pinned to the default country / codepage so tests do not
             // depend on the host's locale.
-            locale:       {
+            locale:       Mutex::new({
                 let mut l = locale::Os2Locale::from_host();
                 (l.country, l.codepage) = locale::DEFAULT_COUNTRY_CP;
                 l
-            },
+            }),
             active_codepage: AtomicU32::new(locale::DEFAULT_COUNTRY_CP.1),
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),

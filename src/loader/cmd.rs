@@ -1245,7 +1245,7 @@ mod tests {
         use super::system::format_date;
         let (loader, _d, mut shell) = shell_with(&[]);
         // In the country's order (the host's locale chooses it).
-        let fmt = loader.shared.locale.date_fmt;
+        let fmt = loader.shared.locale().date_fmt;
         shell.execute_line(&format!("DATE {}", format_date(2030, 7, 4, fmt, '-')));
         shell.execute_line("TIME 08:09:10");
         let ms = loader.shared.clock.now_ms();
@@ -1256,10 +1256,10 @@ mod tests {
         shell.execute_line("DATE");
         shell.execute_line("TIME");
         let text = buffered(&shell);
-        let sep = loader.shared.locale.date_sep as char;
+        let sep = loader.shared.locale().date_sep as char;
         assert!(text.contains(&format!("The current date is: Thu {}", format_date(2030, 7, 4, fmt, sep))), "{text}");
         assert!(text.contains("Enter the new date: ("), "{text}");
-        let tsep = loader.shared.locale.time_sep as char;
+        let tsep = loader.shared.locale().time_sep as char;
         assert!(text.contains(&format!("The current time is:  8{tsep}09{tsep}")), "{text}");
         let lt = super::super::clock::unix_to_local(loader.shared.clock.now_ms() / 1000).unwrap();
         assert_eq!((lt.year, lt.month, lt.day, lt.hours), (2031, 12, 25, 8), "the date typed, the time kept");

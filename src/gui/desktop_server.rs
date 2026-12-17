@@ -360,6 +360,11 @@ struct Dump {
 const SETTINGS_SERVICE: &str = "org.warpine.Settings";
 const SETTINGS_PATH: &str = "/org/warpine/Settings";
 const SETTINGS_COLORS_CHANGED: &str = "ColorsChanged";
+const SETTINGS_COUNTRY_CHANGED: &str = "CountryChanged";
+
+/// The largest country code a program may give (`WrpSetSessionCountry`'s
+/// bound).
+const MAX_COUNTRY: u32 = 999;
 
 /// Run the desktop server for session directory `dir`; returns the exit code.
 pub fn run(dir: &Path) -> i32 {
@@ -427,6 +432,10 @@ struct Server {
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
+    /// The session's country, once a program changed it
+    /// (`WrpSetSessionCountry`, round nine S6): given to every program
+    /// that connects after.
+    country: Option<u32>,
     /// The link that owns `org.warpine.Settings` on the session's bus
     /// (ADR-0166 step 4), made when a setting first changes while a
     /// broker runs.
@@ -541,7 +550,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -809,6 +818,7 @@ impl Server {
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
+                if let Some(country) = self.country { c.send(&ServerMsg::Country { country }); }
                 // The desktop window may have been resized since Welcome.
                 let (w, h) = self.comp.size();
                 if (w, h) != crate::loader::constants::desktop_size() {
@@ -935,6 +945,16 @@ impl Server {
                     if *s != slot { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
                 }
                 self.settings_signal(SETTINGS_COLORS_CHANGED);
+            }
+            // A package keeps the session's country too.
+            ClientMsg::Country { .. } if self.is_confined(slot) => {}
+            ClientMsg::Country { country } => {
+                if country == 0 || country > MAX_COUNTRY { return Err("a country code out of range".into()); }
+                self.country = Some(country);
+                for (s, c) in &self.clients {
+                    if *s != slot { c.send(&ServerMsg::Country { country }); }
+                }
+                self.settings_signal(SETTINGS_COUNTRY_CHANGED);
             }
             ClientMsg::Capture(on) => {
                 // Only the holder's release ends the host capture (code

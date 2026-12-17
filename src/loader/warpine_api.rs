@@ -40,6 +40,10 @@ struct LocalNotes {
 
 static LOCAL_NOTES: std::sync::LazyLock<std::sync::Mutex<LocalNotes>> = std::sync::LazyLock::new(Default::default);
 
+/// The largest country code `WrpSetSessionCountry` takes (OS/2's are
+/// dialling codes, at most three digits).
+const MAX_COUNTRY_CODE: u32 = 999;
+
 impl super::Loader {
     /// Hear this process's notifications' events, once: each posted as
     /// `WM_WRPHOSTNOTE` to its window.
@@ -288,6 +292,25 @@ impl super::Loader {
     /// (`ERROR_NOT_SUPPORTED`); with `host` a failure there is
     /// `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
     /// TODO(unverified): Warpine's own call).
+    /// `WrpSetSessionCountry(ULONG ulCountry)` (WARPINE.44, round nine S6):
+    /// System Setup's new country for the session's running programs. This
+    /// program takes its formats at once ([`super::SharedState::set_country`]);
+    /// through the desktop server every other program does as its message
+    /// arrives, and `org.warpine.Settings` signals `CountryChanged`. The code
+    /// page is not changed: a running program's strings are in its own
+    /// (TODO(unverified): Warpine's own call). A country of 0 or above 999
+    /// is `ERROR_INVALID_PARAMETER`; a package's process may not change the
+    /// session's (`ERROR_ACCESS_DENIED`).
+    pub(crate) fn wrp_set_session_country(&self, country: u32) -> u32 {
+        if country == 0 || country > MAX_COUNTRY_CODE { return ERROR_INVALID_PARAMETER; }
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        self.shared.set_country(country);
+        if let Some(tx) = &self.shared.window_mgr.lock_or_recover().gui_tx {
+            let _ = tx.send(crate::gui::GUIMessage::Country(country));
+        }
+        NO_ERROR
+    }
+
     pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
         self.show_host_notification(psz_summary, psz_body, None, Vec::new(), 0, 0)
     }

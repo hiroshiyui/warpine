@@ -276,7 +276,7 @@ impl CmdShell {
     /// a read-only, hidden or system target; `/P` asks before each file
     /// (no answer left ends it, return code 3). Returns its return code.
     pub(super) fn cmd_xcopy(&self, args: &[&str]) -> u32 {
-        let (source, target, o) = match parse_xcopy(args, self.shared.locale.date_fmt) {
+        let (source, target, o) = match parse_xcopy(args, self.shared.locale().date_fmt) {
             Ok(p) => p,
             Err(e) => { self.error(&e); return XCOPY_ERROR; }
         };

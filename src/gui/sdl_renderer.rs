@@ -2438,6 +2438,9 @@ impl SdlRenderer {
                     wm.sys_colors.set_all(&colors);
                     wm.broadcast_sys_color_change(options);
                 }
+                // The session's country changed (round nine S6): this
+                // program's formats follow from its next call.
+                ServerMsg::Country { country } => shared.set_country(country),
                 // An event of one of this program's notifications on the
                 // host (ADR-0171 addendum), for its window.
                 ServerMsg::HostNote { hwnd, user, kind, value } => {
@@ -3469,6 +3472,13 @@ impl PmRenderer for SdlRenderer {
                     let bg = shared.window_mgr.lock_or_recover().sys_colors.get(crate::loader::constants::SYSCLR_BACKGROUND);
                     if bg.is_some_and(set_desktop_bg) { self.force_full = true; }
                 }
+            },
+            // A package's process keeps the session's country (as its
+            // colours); the in-process desktop holds no other program.
+            GUIMessage::Country(country) => match &self.host {
+                Host::Remote(_) if crate::loader::inherit::guest_read_only() => {}
+                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::Country { country }, None); }
+                Host::Local(_) => {}
             },
             GUIMessage::SystemModal(frame) => {
                 // The in-process desktop holds one program: its own frames

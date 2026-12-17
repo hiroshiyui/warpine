@@ -334,6 +334,13 @@ APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp
 APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
 #endif
 
+/* The session's country for its running programs (round nine S6, Warpine's
+ * own call): this program's DosQueryCtryInfo gives it and its formats at
+ * once, every other program's from its next message, and programs started
+ * later get it too; the code page is kept. ERROR_INVALID_PARAMETER for 0
+ * or past 999, ERROR_ACCESS_DENIED in a package's process. */
+APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
+
 /* A wallpaper behind a window (ADR-0208): Warpine's presentation
  * parameter WRP_PP_BACKGROUNDIMAGE, set with WinSetPresParam and inherited
  * as PP_BACKGROUNDCOLOR is. Its value is a WRPBACKGROUND of

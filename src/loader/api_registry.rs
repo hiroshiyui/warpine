@@ -1013,6 +1013,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Caller { cfa: a[0], peip: a[1], pesp: a[2] }) },
     ApiEntry { ordinal: WARPINE_BASE + 43, module: "WARPINE", name: "WrpLeaveCallback", argc: 1,
                handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Leave { cfa: a[0] }) },
+    ApiEntry { ordinal: WARPINE_BASE + 44, module: "WARPINE", name: "WrpSetSessionCountry", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_session_country(a[0])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

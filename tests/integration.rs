@@ -11014,6 +11014,17 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
     assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 69, "20000 quit\n");
 }
 
+/// pm_xcountry_test (round nine S6): WrpSetSessionCountry changes the
+/// session's country. The caller's DosQueryCtryInfo gives it at once, with
+/// its formats; a running program's within a few of its messages, through
+/// the desktop server; and a program started afterwards gets it from the
+/// server when it connects. A country of 0 or past 999 is refused. No
+/// input: the script only ends a stuck run.
+#[test]
+fn gui_pm_xcountry_test_running_programs_follow_the_sessions_country() {
+    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 12, "20000 quit\n");
+}
+
 /// pm_password_test (ADR-0197 addendum 2026-12-16): the host's input
 /// method is told what the focused control takes as the focus moves (each
 /// dump's `.input` record: a plain entry field's text, an ES_UNREADABLE

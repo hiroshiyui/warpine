@@ -10349,6 +10349,10 @@ unsafe extern "C" {
     pub fn WrpLeaveCallback(ulCfa: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpSetSessionCountry(ulCountry: ULONG) -> APIRET;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _WRPBACKGROUND {

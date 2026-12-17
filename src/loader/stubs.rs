@@ -328,7 +328,7 @@ impl super::Loader {
         // +28: abReserved1[2] (USHORT×2)
         // +32: szDataSeparator[2]
         // +34: abReserved2[5] (USHORT×5)
-        let locale = &self.shared.locale;
+        let locale = &self.shared.locale();
         let info_size = 44u32; // Full Watcom COUNTRYINFO size (including reserved fields)
         let write_size = cb.min(info_size);
         // Both outputs are checked first, and the structure written once

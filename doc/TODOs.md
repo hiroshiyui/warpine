@@ -55,7 +55,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WPProgramFile` associations, its DOS / WIN-OS/2 types; menu items other than programs on a data file's Menu page, and a folder's own menu items on its Menu page (round eight S9 gave it the menu bar's choices; ADR-0144 addendum 2026-12-16).
   - [ ] The other settings pages (Include criteria over dates, sizes, names, titles, a class's own fields since round eight S2, and a file's type and attributes since round nine S5; the tree and details View pages, `ICONVIEW=INVISIBLE` and the views' fonts since S3; the File pages' key phrases and history, an icon file on the General page and page numbers since S4; `.HISTORY` entries added since round nine S5; open: editing an icon's pels); JPEG folder backgrounds (`.BMP`, RLE4 and RLE8 since round eight S5, PNG and the filling mode since ADR-0208, which draws them on the host; JPEG under *Backgrounds and wallpapers* below).
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
-  - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
+  - [ ] `org.warpine.Settings` signals colour and country changes (round nine S6): fonts and the code page do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
@@ -175,7 +175,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
   - [ ] The keyboard layout (`DEVINFO=KBD`), the user's fonts and the pointer on pages of their own.
   - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
-  - [ ] A country or code page change for the programs already running (`org.warpine.Settings`, round eight S10); today the programs started afterwards take it.
+  - [ ] A code page change for the programs already running: since round nine S6 a country change reaches them (`WrpSetSessionCountry`), but their strings stay in the code page they started with.
   - [ ] Saved colours applied when a session starts without the Workplace Shell's desktop; the desktop server could read them.
   - [ ] A drive's file system name and read-only state on the Drives page: `FSQBUFFER2` (`DosQueryFSAttach`) is not in the SDK yet.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)

@@ -28,10 +28,13 @@ module org {
             oneway void ColorsChanged();
             // The session's system colours changed (WinSetSysColors):
             // WinQuerySysColor gives the new ones.
+            oneway void CountryChanged();
+            // The session's country changed (WrpSetSessionCountry):
+            // DosQueryCtryInfo gives the new one.
 
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: ColorsChanged;
+                releaseorder: ColorsChanged, CountryChanged;
                 functionprefix = wrpset_;
             };
 #endif

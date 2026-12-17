@@ -27,8 +27,9 @@
 /// `TextKind`, what the focused control takes, for the host's input
 /// method, ADR-0197 addendum 2026-12-16; 30 message parameters of 64 bits,
 /// ADR-0188 addendum 10; 31 `WinReply::Wide`, a remote `WinSendMsg`'s
-/// result past 32 bits, round nine W2).
-pub const PROTOCOL_VERSION: u32 = 31;
+/// result past 32 bits, round nine W2; 32 `Country`, the session's country
+/// for its running programs, round nine S6).
+pub const PROTOCOL_VERSION: u32 = 32;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -483,6 +484,9 @@ pub enum ClientMsg {
     /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
     /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
+    /// `WrpSetSessionCountry` (round nine S6): the session's new country,
+    /// for the other programs.
+    Country { country: u32 },
     /// This program is a package's (ADR-0165 addendum): the server holds
     /// it to the package's rules from now on, for good.
     Confine,
@@ -572,6 +576,9 @@ pub enum ServerMsg {
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
     SysColors { options: u32, colors: Vec<u32> },
+    /// The session's country changed (round nine S6): the program's formats
+    /// follow.
+    Country { country: u32 },
     /// One of this program's notifications on the host (ADR-0171
     /// addendum): an action chosen or its closing (`kind`, `value`, as
     /// `WM_WRPHOSTNOTE` gives them), for window `hwnd` with the program's
@@ -968,6 +975,7 @@ mod tag {
     pub const CONFINE: u16 = 15;
     pub const SYSTEM_MODAL: u16 = 16;
     pub const TEXT_KIND: u16 = 17;
+    pub const COUNTRY: u16 = 18;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -983,6 +991,7 @@ mod tag {
     pub const HOST_NOTE: u16 = 111;
     pub const WORK_AREA: u16 = 112;
     pub const SWITCH_CHANGED: u16 = 113;
+    pub const S_COUNTRY: u16 = 114;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1104,6 +1113,7 @@ impl ClientMsg {
                 w.u16(pairs.len() as u16);
                 for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
             }
+            ClientMsg::Country { country } => { w = Writer::new(tag::COUNTRY); w.u32(*country); }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
@@ -1164,6 +1174,7 @@ impl ClientMsg {
                 let pairs = (0..n).map(|_| Ok((r.i32()?, r.u32()?))).collect::<Result<_, _>>()?;
                 ClientMsg::SysColors { options, pairs }
             }
+            tag::COUNTRY => ClientMsg::Country { country: r.u32()? },
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
             tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
@@ -1238,6 +1249,7 @@ impl ServerMsg {
                 w.u16(colors.len() as u16);
                 for &rgb in colors { w.u32(rgb); }
             }
+            ServerMsg::Country { country } => { w = Writer::new(tag::S_COUNTRY); w.u32(*country); }
             ServerMsg::HostNote { hwnd, user, kind, value } => {
                 w = Writer::new(tag::HOST_NOTE);
                 w.u32(*hwnd); w.u32(*user); w.u16(*kind); w.u16(*value);
@@ -1297,6 +1309,7 @@ impl ServerMsg {
                 ServerMsg::SysColors { options, colors }
             }
             tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u32()?, kind: r.u16()?, value: r.u16()? },
+            tag::S_COUNTRY => ServerMsg::Country { country: r.u32()? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1384,6 +1397,7 @@ mod tests {
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
             ClientMsg::SysColors { options: 1, pairs: Vec::new() },
+            ClientMsg::Country { country: 49 },
             ClientMsg::Answer { id: 9, reply: WinReply::Info(Box::new(info())) },
             ClientMsg::Answer { id: 10, reply: WinReply::Handles(vec![0x20_1000, 0x20_1001]) },
             ClientMsg::Answer { id: 11, reply: WinReply::Handles(Vec::new()) },
@@ -1423,6 +1437,7 @@ mod tests {
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },
+            ServerMsg::Country { country: 81 },
         ]
     }
 

@@ -195,6 +195,26 @@ impl Os2Locale {
         locale
     }
 
+    /// This locale with the session's country changed to `country` (round
+    /// nine S6, `WrpSetSessionCountry`): the formats a known country
+    /// implies (date order and separator, clock, list separator, its
+    /// currency from Warpine's table, not the host's), the code page and
+    /// the host's number separators kept; an unknown country changes only
+    /// the code.
+    pub fn with_country(&self, country: u32) -> Self {
+        let mut l = self.clone();
+        l.country = country;
+        if let Some((language, territory)) = country_locale(country) {
+            l.date_fmt = Self::map_date_format(language, territory);
+            l.time_fmt = Self::map_time_format(language, territory);
+            l.date_sep = Self::map_date_separator(language, territory);
+            l.time_sep = Self::map_time_separator(language, territory);
+            l.currency = Self::map_currency(language, territory, &HostLconv::default());
+            l.data_sep = if language == "de" || language == "nl" { b';' } else { b',' };
+        }
+        l
+    }
+
     /// Map to OS/2 date format: 0=MDY, 1=DMY, 2=YMD.
     fn map_date_format(lang: &str, territory: &str) -> u32 {
         match (lang, territory) {
@@ -367,6 +387,22 @@ pub fn is_dbcs_lead_byte(byte: u8, cp: u32) -> bool {
     dbcs_lead_ranges(cp).iter().any(|&(lo, hi)| byte >= lo && byte <= hi)
 }
 
+impl super::SharedState {
+    /// The country's formats now (a copy).
+    pub fn locale(&self) -> Os2Locale {
+        use super::mutex_ext::MutexExt;
+        self.locale.lock_or_recover().clone()
+    }
+
+    /// The session's country changed to `country` (round nine S6): the
+    /// formats it implies from now on, the code page kept.
+    pub fn set_country(&self, country: u32) {
+        use super::mutex_ext::MutexExt;
+        let mut l = self.locale.lock_or_recover();
+        *l = l.with_country(country);
+    }
+}
+
 #[derive(Debug, Default)]
 struct HostLconv {
     decimal_sep: u8,
@@ -380,6 +416,22 @@ struct HostLconv {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_changed_country_brings_its_formats_and_keeps_the_code_page() {
+        let us = Os2Locale { country: 1, codepage: 437, date_fmt: 0, currency: *b"$\0\0\0\0", thousands_sep: b',',
+                             decimal_sep: b'.', date_sep: b'-', time_sep: b':', currency_fmt: 0, decimal_places: 2,
+                             time_fmt: 0, data_sep: b',' };
+        let de = us.with_country(49);
+        assert_eq!((de.country, de.codepage, de.date_fmt, de.time_fmt, de.date_sep, de.data_sep), (49, 437, 1, 1, b'.', b';'));
+        assert_eq!(&de.currency[..3], b"EUR", "its currency from the table, not the host's");
+        assert_eq!((de.thousands_sep, de.decimal_sep), (b',', b'.'), "the host's separators kept");
+        let jp = us.with_country(81);
+        assert_eq!((jp.date_fmt, jp.date_sep), (2, b'/'));
+        let odd = us.with_country(999);
+        assert_eq!((odd.country, odd.date_fmt, odd.date_sep), (999, 0, b'-'), "an unknown country: only its code");
+    }
+
     use super::{resolve_country, DEFAULT_COUNTRY_CP};
 
     #[test]
