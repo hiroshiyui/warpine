@@ -10339,12 +10339,10 @@ unsafe extern "C" {
     pub fn WrpLoadModuleIcon(pszModule: PCSZ, idIcon: ULONG) -> HPOINTER;
 }
 
-#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     pub fn WrpQueryCallbackCaller(ulCfa: ULONG, pulEip: PULONG, pulEsp: PULONG) -> APIRET;
 }
 
-#[cfg(target_arch = "x86")]
 unsafe extern "C" {
     pub fn WrpLeaveCallback(ulCfa: ULONG) -> APIRET;
 }
