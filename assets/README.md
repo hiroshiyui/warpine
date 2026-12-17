@@ -50,7 +50,9 @@ Every file here but the wallpapers is embedded in the `warpine` binary
   `compositeWithTrainedAlgorithmicMedia`; `wallpapers/README.md`), dedicated
   to the public domain under
   [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
-  (`LICENSES/CC0-1.0.txt`).
+  (`LICENSES/CC0-1.0.txt`). They are not embedded: `make -C apps install`
+  copies them to `C:\WARPINE\WALLPAPERS`, where the Wallpaper Palette lists
+  them and the desktop shows `wallpaper-05.png` by default (ADR-0208).
 - **Everything else** (the sounds, the help library and the scripts' own
   work): Warpine's own, under the
   [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)

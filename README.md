@@ -20,7 +20,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ![The built-in CMD.EXE in its 80×25 text window: ver, mkdir PROJECTS, echo into HELLO.TXT, dir listing both, then type HELLO.TXT](doc/screenshots/cmd.png)
 
-![The Workplace Shell desktop, animated: the pointer opens the Drives folder from the LaunchPad at the bottom, then drive C's root folder, starts the Text Editor from the LaunchPad and types "Hello from Warpine!", its button appearing on the Task Bar, then opens the Warpine menu on the Task Bar](doc/screenshots/wps_task_bar_launchpad.webp)
+![The Workplace Shell desktop on its default wallpaper, animated: the pointer opens the Drives folder from the LaunchPad at the bottom, then drive C's root folder, starts the Text Editor from the LaunchPad and types "Hello from Warpine!", its button appearing on the Task Bar, then opens the Warpine menu on the Task Bar, with its Color Palette and Wallpaper Palette items, all over the desktop's default wallpaper of teal cloth](doc/screenshots/wps_task_bar_launchpad.webp)
 
 *The built-in `CMD.EXE`, and the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`, ADR-0190 / 0192) with its Task Bar and LaunchPad (animated).*
 
@@ -49,6 +49,10 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 | **System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions. | **Workplace Shell folder settings:** the tree view's View page, lines, icon size and font, "Page 2 of 3" (round eight S3, S4). |
 | ![A notification from a package on Warpine's desktop, "choose one", with Open it and Later buttons](doc/screenshots/wps_notification_actions.png) | ![A folder's Settings notebook turned to its Menu page: the menu bar as all folders, displayed or not, and a choice for all folders](doc/screenshots/wps_folder_menu_page.png) |
 | **Notifications with actions** (ADR-0171 addendum): without a host notification server, the Shell's window shows a `NotifyEx` call's actions as buttons. | **A folder's Menu page** (round eight S9): its menu bar as all folders, shown or hidden, and the setting for all folders. |
+| ![Two frames of pm_background_test: on the left a dark navy background, its labels in white and one navy label of the program's own outlined in white; on the right a black and white checkerboard behind every control, the labels outlined, the entry field holding a checkerboard of its own and the list box plain white](doc/screenshots/pm_background.png) | ![The Workplace Shell's Color Palette over the wallpapered desktop: 24 named swatches, each with "Aa" and its contrast with white or black text, Sky blue selected with a black focus ring; below it a program's window coloured sky blue by a drop, its labels dark blue and black](doc/screenshots/wps_color_palette.png) |
+| **Control backgrounds** (ADR-0208): a colour or a picture behind every built-in control, inherited; labels held to WCAG 2.2's contrast, outlined where no colour reads. | **The Color Palette:** drop a colour on any program's window, or choose it by keyboard; every swatch named, with its contrast. |
+| ![Animation: a picture dragged from the Wallpaper Palette onto a program's dark navy window, which then shows the picture behind its controls, its labels outlined](doc/screenshots/wps_wallpaper_drop.webp) | |
+| **The Wallpaper Palette** (animated): a picture dropped on another program's window, filling it; the choice is kept for the program. | |
 
 ### Work in progress
 
@@ -57,7 +61,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **HiDPI** — the mouse pointer, and icons that hold no larger picture, are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; printing makes PDF files of page pictures (ADR-0202), and the spooler lists no queues.
 
-_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels._
+_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels. The backgrounds, both palettes and the Workplace Shell desktop at the top, now on its default wallpaper, from uncommitted changes on top of `a7b81d44` on 2026-12-17._
 <!-- screenshots:end -->
 
 ## Key features
@@ -141,7 +145,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3833 unit tests and 462 integration tests (these need /dev/kvm)
+cargo test                                  # 3861 unit tests and 465 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)

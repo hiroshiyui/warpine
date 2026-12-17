@@ -36,7 +36,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits).
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
-- [ ] **Small ends of round eight** (full review 2026-12-17): a notification dropped by the Shell's limit sends its caller no `Closed`; the Shell's pipe answers nobody while the Recovery Choices window waits; System Setup writes `CODEPAGE=` with one code page, losing a second; a background `.BMP` with a Windows V4 or V5 header is refused; a folder's view keeps showing an object whose field changed past its Include criteria until it is refreshed.
+- [ ] **Small ends of round eight** (full review 2026-12-17): a notification dropped by the Shell's limit sends its caller no `Closed`; the Shell's pipe answers nobody while the Recovery Choices window waits; System Setup writes `CODEPAGE=` with one code page, losing a second; a background `.BMP` with a Windows V4 or V5 header is refused (Warpine's reader, `bitmap_codec.rs`, takes headers of at most 64 bytes since ADR-0208 moved the reading to the host); a folder's view keeps showing an object whose field changed past its Include criteria until it is refreshed.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
   - [ ] Pop-up menus: the Print item.
@@ -46,7 +46,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
   - [ ] `WPDesktop`'s lockup settings and menu items (its Shut down is in, ADR-0190; the Archive page since round eight S7); an archive of the desktop's own objects (their EAs in `C:\Desktop`) beside the profiles and `CONFIG.SYS`.
   - [ ] `WPProgramFile` associations, its DOS / WIN-OS/2 types; menu items other than programs on a data file's Menu page, and a folder's own menu items on its Menu page (round eight S9 gave it the menu bar's choices; ADR-0144 addendum 2026-12-16).
-  - [ ] The other settings pages (a folder's Include criteria over a file's type and attributes, which are no details fields of `WPFileSystem` yet (dates, sizes, names, titles and a class's own fields are criteria since round eight S2; the tree and details View pages, `ICONVIEW=INVISIBLE` and the views' fonts since S3; the File pages' key phrases and history, an icon file on the General page and page numbers since S4; open: adding `.HISTORY` entries, editing an icon's pels); a folder background's image formats past `.BMP` (uncompressed, RLE4 and RLE8 since round eight S5, which also drew it in tree and details views; ADR-0144 addendum 2026-12-16).
+  - [ ] The other settings pages (a folder's Include criteria over a file's type and attributes, which are no details fields of `WPFileSystem` yet (dates, sizes, names, titles and a class's own fields are criteria since round eight S2; the tree and details View pages, `ICONVIEW=INVISIBLE` and the views' fonts since S3; the File pages' key phrases and history, an icon file on the General page and page numbers since S4; open: adding `.HISTORY` entries, editing an icon's pels); JPEG folder backgrounds (`.BMP`, RLE4 and RLE8 since round eight S5, PNG and the filling mode since ADR-0208, which draws them on the host; JPEG under *Backgrounds and wallpapers* below).
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
@@ -85,6 +85,12 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] Host drop positions on real displays.
+- [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)
+  - [ ] JPEG pictures (no decoder is vendored).
+  - [ ] The WPS palette classes (`WPColorPalette`, `WPSchemePalette`, `WPFontPalette`), whose settings are not public, and object IDs for Warpine's palettes; a scheme palette's whole set of colours at once.
+  - [ ] Apply to... naming the controls inside a window, not only its client; menus, spin buttons' arrows and title bars over a picture.
+  - [ ] Kept choices (code review 2026-12-17): they are given back again at a top-level window's first `WinShowWindow` / `WinSetWindowPos(SWP_SHOW)`, not when the window was made visible (`WS_VISIBLE`), shown by `WinSetMultWindowPos` or as a dialog, so there a colour the program sets while building the window wins; windows of one program with the same path (several frames of one resource ID) share one choice; a choice does not follow a window whose path changes; the windows already shown are known by handle, so a later window given a reused handle is not given them again.
+  - [ ] Bounds by bytes (code review 2026-12-17): the per-process cache keeps 8 layouts at the frame's size, up to 256 MB each at 8192 × 8192; a budget in bytes would bound it better than the count. The palettes' Apply to... deletes the string handle of its previous post, which a slow target may not have read yet.
 
 **Dialogs, menus, message boxes**
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
@@ -122,7 +128,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
   - [ ] Real `.MSG` files.
 - [ ] **Desktop server** (ADR-0052–0057)
-  - [ ] Text-mode programs keep their own window.
   - [ ] Composited on the CPU (presented with vsync on a real display).
 
 **Graphics**
@@ -176,7 +181,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts** (ADR-0205, round eight D2): the directories fontconfig's own configuration adds, its aliases and substitutions; non-ASCII family names; hinting host faces; each face of a family listed by `GpiQueryFonts` (one entry per family now); `GpiLoadFonts`' private fonts.
 - [ ] **Translations**: Warpine's own text (system menus, CMD messages, standard dialogs, error boxes) in other languages, following the country setting.
-- [ ] **Accessibility**
+- [ ] **Accessibility** (WCAG 2.2 the primary rules, ADR-0208: text over a chosen background is held to its contrast, and the Shell's palettes work by keyboard alone)
   - [ ] An AT-SPI bridge so screen readers read PM controls.
   - [ ] A high-contrast theme.
   - [ ] Checked keyboard navigation in every control.
