@@ -22,6 +22,8 @@
  *   when it is sized, and the tool bar it places above the client stays
  *   there;
  *   built-in controls answer WM_QUERYDLGCODE and WM_MATCHMNEMONIC;
+ *   a click in an auto radio group changes a subclassed button's state
+ *   through its subclass, as BM_SETCHECK (round nine follow-ups);
  *   the windows of a thread that ends without destroying them go with it.
  *
  * Then a dialog holds an entry field, a "Dial" control (this program's own
@@ -71,6 +73,11 @@ static int   n_match = 0, n_dial_focus = 0;
 static PFNWP old_ok;
 static int   n_ok_click = 0;
 static USHORT last_match = 0;
+/* A radio button's subclass: the BM_SETCHECKs a click sent through it
+ * (round nine follow-ups). */
+static PFNWP old_radio;
+static int   n_radio_setcheck = 0;
+static LONG  last_radio_check = -1;
 static HWND  thread_frame = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
@@ -254,6 +261,17 @@ static MRESULT EXPENTRY DialProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* Radio button B's subclass: Warpine changes its state through here when
+ * a click in its group checks or clears it (round nine follow-ups). */
+static MRESULT EXPENTRY RadioProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == BM_SETCHECK ) {
+        n_radio_setcheck++;
+        last_radio_check = SHORT1FROMMP( mp1 );
+    }
+    return old_radio( hwnd, msg, mp1, mp2 );
+}
+
 /* OK's subclass: a dialog's key presses it through here (round nine P3). */
 static MRESULT EXPENTRY OkProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -383,6 +401,27 @@ static void run_checks( void )
     WinQueryWindowPos( toolbar, &swp );
     check( "the tool bar is 24 pels high", swp.cy, TOOL_H );
     check( "... and visible", WinIsWindowVisible( toolbar ), TRUE );
+
+    /* An auto radio group, out of sight in a box of its own, its second
+     * button subclassed: a click on the first clears the second through
+     * its subclass, a click on the second checks it through there too. */
+    {
+        HWND box = WinCreateWindow( client, WC_STATIC, "", SS_TEXT, 0, 0, 100, 60, client, HWND_TOP, 20, NULL, NULL );
+        HWND ra = WinCreateWindow( box, WC_BUTTON, "A", BS_AUTORADIOBUTTON | WS_VISIBLE, 0, 0, 50, 20, box, HWND_TOP, 21, NULL, NULL );
+        HWND rb = WinCreateWindow( box, WC_BUTTON, "B", BS_AUTORADIOBUTTON | WS_VISIBLE, 0, 30, 50, 20, box, HWND_TOP, 22, NULL, NULL );
+        WinSendMsg( rb, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
+        old_radio = WinSubclassWindow( rb, RadioProc );
+        WinSendMsg( ra, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+        check( "a click on radio A clears B through B's subclass", n_radio_setcheck, 1 );
+        check( "... as BM_SETCHECK 0", last_radio_check, 0 );
+        check( "... which B's built-in procedure carried out",
+               (LONG)WinSendMsg( rb, BM_QUERYCHECK, 0, 0 ), 0 );
+        check( "... A checked", (LONG)WinSendMsg( ra, BM_QUERYCHECK, 0, 0 ), 1 );
+        WinSendMsg( rb, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+        check( "a click on B checks it through its subclass", n_radio_setcheck == 2 && last_radio_check == 1, TRUE );
+        check( "... and clears A", (LONG)WinSendMsg( ra, BM_QUERYCHECK, 0, 0 ), 0 );
+        WinDestroyWindow( box );
+    }
 
     /* A thread's windows end with it. */
     DosCreateThread( &tid, ThreadFn, 0, 0, 65536 );

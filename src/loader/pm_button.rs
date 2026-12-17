@@ -230,23 +230,33 @@ impl WindowManager {
     /// the other auto-radio buttons of its group unchecked. Other buttons
     /// keep their state. Returns the buttons whose state changed.
     pub fn select_button(&mut self, hwnd: u32) -> Vec<u32> {
+        let changes = self.selection_changes(hwnd);
+        for &(h, state) in &changes { self.set_button_check(h, state); }
+        changes.into_iter().map(|(h, _)| h).collect()
+    }
+
+    /// What selecting button `hwnd` changes, as `(button, its new
+    /// state)`: an auto check box's or three-state button's next state,
+    /// or an auto radio button checked and the other auto radio buttons
+    /// of its group cleared; buttons already in that state left out.
+    pub fn selection_changes(&self, hwnd: u32) -> Vec<(u32, u32)> {
         let Some(style) = self.check_button_style(hwnd) else { return Vec::new() };
-        let mut changed = Vec::new();
-        let mut set = |wm: &mut Self, h: u32, state: u32| {
-            if wm.set_button_check(h, state).is_some_and(|old| old != state) { changed.push(h); }
-        };
+        let mut changes = Vec::new();
         if let Some(state) = toggled(style, self.button_check(hwnd)) {
-            set(self, hwnd, state);
+            changes.push((hwnd, state));
         } else if kind(style) == BS_AUTORADIOBUTTON {
             for h in self.radio_group(hwnd) {
-                if h == hwnd {
-                    set(self, h, CHECK_ON);
+                let state = if h == hwnd {
+                    CHECK_ON
                 } else if self.check_button_style(h).is_some_and(|s| kind(s) == BS_AUTORADIOBUTTON) {
-                    set(self, h, CHECK_OFF);
-                }
+                    CHECK_OFF
+                } else {
+                    continue;
+                };
+                if self.button_check(h) != state { changes.push((h, state)); }
             }
         }
-        changed
+        changes
     }
 }
 
@@ -268,10 +278,7 @@ impl Loader {
     pub(super) fn button_message(&self, hwnd: u32, msg: u32, mp1: u32) -> ApiResult {
         let flag = mp1 & 0xFFFF != 0;
         match msg {
-            BM_CLICK => {
-                self.bm_click(hwnd, flag);
-                ApiResult::Normal(0)
-            }
+            BM_CLICK => self.bm_click(hwnd, flag),
             BM_SETHILITE => {
                 let old = self.shared.window_mgr.lock_or_recover().set_button_hilite(hwnd, flag);
                 if old.is_some_and(|old| old != flag) {
@@ -312,19 +319,20 @@ impl Loader {
     /// Warpine takes that to be what pressing a button does before its
     /// release: it is drawn highlighted and nothing is sent (unverified).
     /// A disabled button ignores both, as it ignores clicks (unverified).
-    pub(super) fn bm_click(&self, hwnd: u32, up: bool) {
+    pub(super) fn bm_click(&self, hwnd: u32, up: bool) -> ApiResult {
         let enabled = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
             .is_some_and(|w| w.class_name == "WC_BUTTON" && w.style & WS_DISABLED == 0);
         if !enabled {
-            return;
+            return ApiResult::Normal(0);
         }
         let old = self.shared.window_mgr.lock_or_recover().set_button_hilite(hwnd, !up);
         if old.is_some_and(|old| old == up) {
             self.repaint_control(hwnd);
         }
         if up {
-            self.click_button(hwnd, false);
+            return self.click_button_result(hwnd, false, 0);
         }
+        ApiResult::Normal(0)
     }
 
     /// The user selected button `hwnd`: apply the auto styles' state change
@@ -334,6 +342,32 @@ impl Loader {
         for h in changed {
             self.repaint_control(h);
         }
+    }
+
+    /// [`Self::select_button`], but a subclassed button whose state the
+    /// selection changes is left as it is and returned, as
+    /// `(its procedure, button, new state)`, to be sent `BM_SETCHECK`
+    /// through its subclass (round nine follow-ups).
+    pub(super) fn select_button_through_subclasses(&self, hwnd: u32) -> Vec<(u32, u32, u32)> {
+        let (direct, sends) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let mut direct = Vec::new();
+            let mut sends = Vec::new();
+            for (h, state) in wm.selection_changes(hwnd) {
+                match wm.subclass_proc(h) {
+                    Some(pfn) => sends.push((pfn, h, state)),
+                    None => {
+                        wm.set_button_check(h, state);
+                        direct.push(h);
+                    }
+                }
+            }
+            (direct, sends)
+        };
+        for h in direct {
+            self.repaint_control(h);
+        }
+        sends
     }
 
     /// A check box or radio button: its indicator — a square with a tick
@@ -603,6 +637,45 @@ mod tests {
         assert_eq!(wm.button_group(b.push), vec![b.push]);
         assert!(wm.radio_group(b.check).is_empty());
         assert_eq!(wm.button_group(b.client).len(), 1, "the client is alone under its frame");
+    }
+
+    /// A click whose state changes reach a subclassed button (round nine
+    /// follow-ups): that button is sent BM_SETCHECK through its procedure,
+    /// as a call chain returning the click's own result; the others change
+    /// at once, and the owner is notified as before.
+    #[test]
+    fn clicks_set_a_subclassed_button_s_state_through_its_subclass() {
+        use super::super::pm_hook::CallStep;
+        const SUBCLASS: u32 = 0x0002_0000;
+        let b = buttons();
+        b.send(b.radio_b, BM_SETCHECK, 1);
+        b.loader.shared.window_mgr.lock_or_recover().get_window_mut(b.radio_b).unwrap().pfn_wp = SUBCLASS;
+        let sent = |r: ApiResult| match r {
+            ApiResult::CallChain(chain) => chain.steps.iter().map(|s| match s {
+                CallStep::Guest { proc_addr, args, .. } => (*proc_addr, args.clone()),
+                _ => panic!("a guest step"),
+            }).collect::<Vec<_>>(),
+            ApiResult::Normal(_) => Vec::new(),
+            _ => panic!("a chain or a value"),
+        };
+        // radio_a clicked by BM_CLICK: it is checked at once; radio_b, the
+        // subclassed one, is cleared through its subclass.
+        let steps = sent(b.loader.button_message(b.radio_a, BM_CLICK, 1));
+        assert_eq!(steps, vec![(SUBCLASS, vec![b.radio_b, BM_SETCHECK, 0, 0])]);
+        assert_eq!((b.state(b.radio_a), b.state(b.radio_b)), (1, 1), "radio_b is left to its subclass");
+        assert_eq!(b.clicked(), vec![b.radio_a]);
+        // The subclassed one clicked by Space: it is checked through its
+        // subclass, radio_a cleared at once; Space's result is kept.
+        b.send(b.radio_b, BM_SETCHECK, 0);
+        let space = b.loader.button_char(b.radio_b, KC_VIRTUALKEY, VK_SPACE << WM_CHAR_VKEY_SHIFT);
+        let ApiResult::CallChain(chain) = &space else { panic!("a chain") };
+        assert!(matches!(chain.then, super::super::pm_hook::ChainThen::Return(1)));
+        assert_eq!(sent(space), vec![(SUBCLASS, vec![b.radio_b, BM_SETCHECK, 1, 0])]);
+        assert_eq!(b.state(b.radio_a), 0);
+        assert_eq!(b.clicked(), vec![b.radio_b]);
+        // Nothing to change through a subclass: a plain answer.
+        assert!(matches!(b.loader.button_message(b.auto_check, BM_CLICK, 1), ApiResult::Normal(0)));
+        assert_eq!(b.state(b.auto_check), 1);
     }
 
     #[test]

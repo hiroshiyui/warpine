@@ -1113,7 +1113,7 @@ impl Loader {
         self.repaint_control(hwnd);
         let (lx, ly) = mouse_pos(mp1);
         if (0..cx).contains(&lx) && (0..cy).contains(&ly) {
-            self.click_button(hwnd, true);
+            return self.click_button_result(hwnd, true, 1);
         }
         ApiResult::Normal(1)
     }
@@ -1127,7 +1127,7 @@ impl Loader {
         let space_char = fs & KEY_EVENT_KINDS == KC_CHAR && mp2 & 0xFFFF == b' ' as u32;
         if plain && (space_key || space_char) {
             if space_key && fs & KC_KEYUP == 0 {
-                self.click_button(hwnd, false);
+                return self.click_button_result(hwnd, false, 1);
             }
             return ApiResult::Normal(1);
         }

@@ -755,16 +755,43 @@ impl Loader {
     /// `BS_HELP` — with its id and `CMDSRC_PUSHBUTTON` to its owner; other
     /// buttons notify `WM_CONTROL` / `BN_CLICKED`.
     pub(crate) fn click_button(&self, hwnd: u32, pointer: bool) {
+        self.click(hwnd, pointer, false);
+    }
+
+    /// [`Self::click_button`] as the result of a guest call into the
+    /// button (a pointer's click, Space, `BM_CLICK`): a subclassed button
+    /// whose state the click changes, the clicked one or another of its
+    /// radio group, is sent `BM_SETCHECK` through its procedure, as a call
+    /// chain on the calling thread, then `result` is returned (round nine
+    /// follow-ups; Warpine's choice, unverified: the PM Reference says
+    /// only that the auto styles change their state themselves).
+    pub(super) fn click_button_result(&self, hwnd: u32, pointer: bool, result: u32) -> ApiResult {
+        let sends = self.click(hwnd, pointer, true);
+        if sends.is_empty() { return ApiResult::Normal(result); }
+        let tid = super::interrupt::current_vcpu().unwrap_or(0);
+        let steps = sends.into_iter().map(|(pfn, h, state)| CallStep::send(pfn, h, BM_SETCHECK, state, 0)).collect();
+        self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(result)))
+    }
+
+    /// A click on button `hwnd`; with `through_subclasses`, the subclassed
+    /// buttons whose state it changes are returned to be sent `BM_SETCHECK`
+    /// (see [`Self::click_button_result`]), else changed at once.
+    fn click(&self, hwnd: u32, pointer: bool, through_subclasses: bool) -> Vec<(u32, u32, u32)> {
         let (owner, id, style) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(w) = wm.get_window(hwnd) else { return };
-            if w.style & WS_DISABLED != 0 { return; }
+            let Some(w) = wm.get_window(hwnd) else { return Vec::new() };
+            if w.style & WS_DISABLED != 0 { return Vec::new(); }
             (wm.notify_target(hwnd), w.id & 0xFFFF, w.style)
         };
         // Auto check boxes and radio buttons change their state themselves.
-        self.select_button(hwnd);
+        let sends = if through_subclasses {
+            self.select_button_through_subclasses(hwnd)
+        } else {
+            self.select_button(hwnd);
+            Vec::new()
+        };
         if owner == 0 {
-            return;
+            return sends;
         }
         if super::pm_button::is_push_kind(style) {
             let msg = if style & BS_SYSCOMMAND != 0 {
@@ -778,6 +805,7 @@ impl Loader {
         } else {
             self.post_to_window(owner, WM_CONTROL, (BN_CLICKED << 16) | id, hwnd);
         }
+        sends
     }
 
     /// `WinDefDlgProc`: default processing of a dialog message.
