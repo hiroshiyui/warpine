@@ -6873,8 +6873,10 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let checked_home = dir.path().join("checked");
         copy_tree(&dir.path().join("warpine"), &checked_home.join("warpine"));
         // The checked program checks every list after every change (its
-        // threads check makes hundreds), so it gets longer than the other.
-        let out = Command::new("timeout").arg("180").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
+        // threads check makes hundreds), so it gets longer than the other:
+        // about 2 minutes on CI's runners, past 3 on a loaded one (the gcc
+        // entry of 2026-12-17 stopped at 619 of 621 checks at 180 s).
+        let out = Command::new("timeout").arg("400").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
             .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
             .env("XDG_RUNTIME_DIR", &checked_home).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
             .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
