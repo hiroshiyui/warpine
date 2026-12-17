@@ -1281,22 +1281,115 @@ pub mod profile {
     }
 }
 
-// ── Sockets for WE programs (TCPIP64, ADR-0181 addendum) ─────────────────────
+// ── Sockets (TCP/IP 4.0's calls, TCPIP64 for WE programs; ADR-0181 addendum) ─
 
-/// TCP and UDP sockets for WE programs, over TCPIP64, shaped after
-/// `std::net`: `TcpListener`, `TcpStream`, `UdpSocket` and `lookup_host`,
-/// with `core::net`'s addresses. Each socket closes when dropped. Warpine's
-/// own API (ADR-0181 addendum, unverified).
-#[cfg(target_arch = "x86_64")]
+/// TCP, UDP and ICMP sockets, shaped after `std::net`: `TcpListener`,
+/// `TcpStream`, `UdpSocket`, `IcmpSocket`, `lookup_host` / `lookup` and
+/// `name_of`, with `core::net`'s addresses. Each socket closes when
+/// dropped. A 32-bit program's calls are TCP/IP 4.0's (SO32DLL / TCP32DLL:
+/// `soclose`, `int` lengths, BSD 4.3 socket addresses), a WE program's
+/// TCPIP64's POSIX ones (round nine T2). Warpine's own API (ADR-0181
+/// addendum, unverified).
 pub mod net {
     use super::sys::sockets as so;
     use core::mem::size_of;
+
+    /// The socket calls with one signature at both widths: TCP/IP 4.0's
+    /// take `int` lengths and non-`const` pointers, TCPIP64's POSIX ones.
+    mod ffi {
+        use super::so;
+        use core::ffi::c_void;
+
+        /// A length the 32-bit calls take as an `int`.
+        #[cfg(target_arch = "x86")]
+        fn int(len: usize) -> i32 {
+            i32::try_from(len).unwrap_or(i32::MAX)
+        }
+
+        // SAFETY (every function): the caller's pointers are valid for the
+        // lengths it passes, as the call it wraps needs.
+        #[cfg(target_arch = "x86")]
+        mod imp {
+            use super::{int, so, c_void};
+            pub unsafe fn close(s: i32) -> i32 { unsafe { so::soclose(s) } }
+            pub unsafe fn bind(s: i32, a: *const so::sockaddr, len: u32) -> i32 {
+                unsafe { so::bind(s, a.cast_mut(), len as i32) }
+            }
+            pub unsafe fn connect(s: i32, a: *const so::sockaddr, len: u32) -> i32 {
+                unsafe { so::connect(s, a.cast_mut(), len as i32) }
+            }
+            /// A call writing an address and its length through an `int`.
+            unsafe fn with_len(len: *mut u32, call: impl FnOnce(*mut i32) -> i32) -> i32 {
+                let mut n = unsafe { *len } as i32;
+                let rc = call(&mut n);
+                unsafe { *len = n.max(0) as u32 };
+                rc
+            }
+            pub unsafe fn accept(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 {
+                unsafe { with_len(len, |n| so::accept(s, a, n)) }
+            }
+            pub unsafe fn getsockname(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 {
+                unsafe { with_len(len, |n| so::getsockname(s, a, n)) }
+            }
+            pub unsafe fn getpeername(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 {
+                unsafe { with_len(len, |n| so::getpeername(s, a, n)) }
+            }
+            pub unsafe fn setsockopt(s: i32, level: i32, name: i32, v: *const c_void, len: u32) -> i32 {
+                unsafe { so::setsockopt(s, level, name, v.cast_mut().cast(), len as i32) }
+            }
+            pub unsafe fn recv(s: i32, b: *mut u8, len: usize) -> isize {
+                unsafe { so::recv(s, b.cast(), int(len), 0) as isize }
+            }
+            pub unsafe fn send(s: i32, b: *const u8, len: usize) -> isize {
+                unsafe { so::send(s, b.cast_mut().cast(), int(len), 0) as isize }
+            }
+            pub unsafe fn recvfrom(s: i32, b: *mut u8, len: usize, a: *mut so::sockaddr, alen: *mut u32) -> isize {
+                unsafe { with_len(alen, |n| so::recvfrom(s, b.cast(), int(len), 0, a, n)) as isize }
+            }
+            pub unsafe fn sendto(s: i32, b: *const u8, len: usize, a: *const so::sockaddr, alen: u32) -> isize {
+                unsafe { so::sendto(s, b.cast_mut().cast(), int(len), 0, a.cast_mut(), alen as i32) as isize }
+            }
+            pub unsafe fn gethostname(b: *mut i8, len: usize) -> i32 { unsafe { so::gethostname(b, int(len)) } }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        mod imp {
+            use super::{so, c_void};
+            pub unsafe fn close(s: i32) -> i32 { unsafe { so::close(s) } }
+            pub unsafe fn bind(s: i32, a: *const so::sockaddr, len: u32) -> i32 { unsafe { so::bind(s, a, len) } }
+            pub unsafe fn connect(s: i32, a: *const so::sockaddr, len: u32) -> i32 { unsafe { so::connect(s, a, len) } }
+            pub unsafe fn accept(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 { unsafe { so::accept(s, a, len) } }
+            pub unsafe fn getsockname(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 {
+                unsafe { so::getsockname(s, a, len) }
+            }
+            pub unsafe fn getpeername(s: i32, a: *mut so::sockaddr, len: *mut u32) -> i32 {
+                unsafe { so::getpeername(s, a, len) }
+            }
+            pub unsafe fn setsockopt(s: i32, level: i32, name: i32, v: *const c_void, len: u32) -> i32 {
+                unsafe { so::setsockopt(s, level, name, v, len) }
+            }
+            pub unsafe fn recv(s: i32, b: *mut u8, len: usize) -> isize { unsafe { so::recv(s, b.cast(), len, 0) } }
+            pub unsafe fn send(s: i32, b: *const u8, len: usize) -> isize { unsafe { so::send(s, b.cast(), len, 0) } }
+            pub unsafe fn recvfrom(s: i32, b: *mut u8, len: usize, a: *mut so::sockaddr, alen: *mut u32) -> isize {
+                unsafe { so::recvfrom(s, b.cast(), len, 0, a, alen) }
+            }
+            pub unsafe fn sendto(s: i32, b: *const u8, len: usize, a: *const so::sockaddr, alen: u32) -> isize {
+                unsafe { so::sendto(s, b.cast(), len, 0, a, alen) }
+            }
+            pub unsafe fn gethostname(b: *mut i8, len: usize) -> i32 { unsafe { so::gethostname(b, len) } }
+        }
+
+        pub use imp::*;
+    }
 
     // The headers' constants are `ULONG`s; the calls take `int`s.
     const AF_INET: i32 = so::AF_INET as i32;
     const AF_INET6: i32 = so::AF_INET6 as i32;
     const SOCK_STREAM: i32 = so::SOCK_STREAM as i32;
     const SOCK_DGRAM: i32 = so::SOCK_DGRAM as i32;
+    const SOCK_RAW: i32 = so::SOCK_RAW as i32;
+    const IPPROTO_ICMP: i32 = so::IPPROTO_ICMP as i32;
+    const IPPROTO_ICMPV6: i32 = so::IPPROTO_ICMPV6 as i32;
     const SOL_SOCKET: i32 = so::SOL_SOCKET as i32;
     const SO_REUSEADDR: i32 = so::SO_REUSEADDR as i32;
     const SO_SNDTIMEO: i32 = so::SO_SNDTIMEO as i32;
@@ -1435,20 +1528,24 @@ pub mod net {
 
     impl Socket {
         fn new(addr: &SocketAddr, kind: i32) -> Result<Self> {
+            Self::open(family_of(addr), kind, 0)
+        }
+
+        fn open(family: i32, kind: i32, protocol: i32) -> Result<Self> {
             // SAFETY: plain values; the result is checked.
-            check(unsafe { so::socket(family_of(addr), kind, 0) }).map(Socket)
+            check(unsafe { so::socket(family, kind, protocol) }).map(Socket)
         }
 
         fn bind(&self, addr: &SocketAddr) -> Result<()> {
             let (raw, len) = RawAddr::from(addr);
             // SAFETY: `raw` holds an address of `len` bytes for the call.
-            check(unsafe { so::bind(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
+            check(unsafe { ffi::bind(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
         }
 
         fn connect(&self, addr: &SocketAddr) -> Result<()> {
             let (raw, len) = RawAddr::from(addr);
             // SAFETY: `raw` holds an address of `len` bytes for the call.
-            check(unsafe { so::connect(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
+            check(unsafe { ffi::connect(self.0, raw.bytes.as_ptr().cast(), len) }).map(drop)
         }
 
         fn name(&self, peer: bool) -> Result<SocketAddr> {
@@ -1457,9 +1554,9 @@ pub mod net {
             // SAFETY: `raw` is writable for `len` bytes, `len` a valid place.
             let rc = unsafe {
                 if peer {
-                    so::getpeername(self.0, raw.bytes.as_mut_ptr().cast(), &mut len)
+                    ffi::getpeername(self.0, raw.bytes.as_mut_ptr().cast(), &mut len)
                 } else {
-                    so::getsockname(self.0, raw.bytes.as_mut_ptr().cast(), &mut len)
+                    ffi::getsockname(self.0, raw.bytes.as_mut_ptr().cast(), &mut len)
                 }
             };
             check(rc)?;
@@ -1469,7 +1566,7 @@ pub mod net {
         fn set_option<T>(&self, level: i32, name: i32, value: &T) -> Result<()> {
             // SAFETY: `value` is readable for `size_of::<T>()` bytes.
             let rc = unsafe {
-                so::setsockopt(self.0, level, name, (value as *const T).cast(), size_of::<T>() as so::socklen_t)
+                ffi::setsockopt(self.0, level, name, (value as *const T).cast(), size_of::<T>() as so::socklen_t)
             };
             check(rc).map(drop)
         }
@@ -1477,7 +1574,7 @@ pub mod net {
         fn set_timeout(&self, name: i32, timeout: Option<Duration>) -> Result<()> {
             let tv = match timeout {
                 Some(d) if d.is_zero() => return Err(NetError::InvalidInput),
-                Some(d) => so::timeval { tv_sec: d.as_secs() as i64, tv_usec: i64::from(d.subsec_micros()) },
+                Some(d) => so::timeval { tv_sec: d.as_secs().min(i32::MAX as u64) as _, tv_usec: d.subsec_micros() as _ },
                 None => so::timeval { tv_sec: 0, tv_usec: 0 },
             };
             self.set_option(SOL_SOCKET, name, &tv)
@@ -1485,19 +1582,19 @@ pub mod net {
 
         fn read(&self, buf: &mut [u8]) -> Result<usize> {
             // SAFETY: `buf` is writable for `buf.len()` bytes.
-            check_len(unsafe { so::recv(self.0, buf.as_mut_ptr().cast(), buf.len(), 0) })
+            check_len(unsafe { ffi::recv(self.0, buf.as_mut_ptr(), buf.len()) })
         }
 
         fn write(&self, buf: &[u8]) -> Result<usize> {
             // SAFETY: `buf` is readable for `buf.len()` bytes.
-            check_len(unsafe { so::send(self.0, buf.as_ptr().cast(), buf.len(), 0) })
+            check_len(unsafe { ffi::send(self.0, buf.as_ptr(), buf.len()) })
         }
     }
 
     impl Drop for Socket {
         fn drop(&mut self) {
             // SAFETY: this value owns the socket, closed once.
-            unsafe { so::close(self.0) };
+            unsafe { ffi::close(self.0) };
         }
     }
 
@@ -1526,7 +1623,7 @@ pub mod net {
             let mut raw = RawAddr::empty();
             let mut len = raw.bytes.len() as so::socklen_t;
             // SAFETY: `raw` is writable for `len` bytes, `len` a valid place.
-            let s = check(unsafe { so::accept(self.0.0, raw.bytes.as_mut_ptr().cast(), &mut len) })?;
+            let s = check(unsafe { ffi::accept(self.0.0, raw.bytes.as_mut_ptr().cast(), &mut len) })?;
             let stream = TcpStream(Socket(s));
             Ok((stream, raw.to_addr()?))
         }
@@ -1614,7 +1711,7 @@ pub mod net {
         pub fn send_to(&self, buf: &[u8], addr: SocketAddr) -> Result<usize> {
             let (raw, len) = RawAddr::from(&addr);
             // SAFETY: `buf` is readable for its length, `raw` for `len` bytes.
-            check_len(unsafe { so::sendto(self.0.0, buf.as_ptr().cast(), buf.len(), 0, raw.bytes.as_ptr().cast(), len) })
+            check_len(unsafe { ffi::sendto(self.0.0, buf.as_ptr(), buf.len(), raw.bytes.as_ptr().cast(), len) })
         }
 
         /// A datagram received, its length and sender.
@@ -1623,7 +1720,7 @@ pub mod net {
             let mut len = raw.bytes.len() as so::socklen_t;
             // SAFETY: `buf` is writable for its length, `raw` for `len` bytes.
             let n = check_len(unsafe {
-                so::recvfrom(self.0.0, buf.as_mut_ptr().cast(), buf.len(), 0, raw.bytes.as_mut_ptr().cast(), &mut len)
+                ffi::recvfrom(self.0.0, buf.as_mut_ptr(), buf.len(), raw.bytes.as_mut_ptr().cast(), &mut len)
             })?;
             Ok((n, raw.to_addr()?))
         }
@@ -1649,10 +1746,51 @@ pub mod net {
         }
     }
 
-    /// Most addresses `lookup_host` gives.
+    /// An ICMP or ICMPv6 socket for echo requests (`SOCK_RAW`; a Linux
+    /// ping socket stands for it, ADR-0152): an IPv4 one receives each
+    /// packet with its IP header, an IPv6 one without.
+    pub struct IcmpSocket(Socket);
+
+    impl IcmpSocket {
+        /// An ICMPv6 socket with `v6`, else an ICMP one.
+        pub fn new(v6: bool) -> Result<Self> {
+            let (family, protocol) = if v6 { (AF_INET6, IPPROTO_ICMPV6) } else { (AF_INET, IPPROTO_ICMP) };
+            Socket::open(family, SOCK_RAW, protocol).map(IcmpSocket)
+        }
+
+        /// A packet sent to `addr`.
+        pub fn send_to(&self, buf: &[u8], addr: IpAddr) -> Result<usize> {
+            let (raw, len) = RawAddr::from(&SocketAddr::new(addr, 0));
+            // SAFETY: `buf` is readable for its length, `raw` for `len` bytes.
+            check_len(unsafe { ffi::sendto(self.0.0, buf.as_ptr(), buf.len(), raw.bytes.as_ptr().cast(), len) })
+        }
+
+        /// A packet received within `wait` (`select`), its length and
+        /// sender; `None` when none came.
+        pub fn recv_from(&self, buf: &mut [u8], wait: Duration) -> Result<Option<(usize, IpAddr)>> {
+            let mut set = so::fd_set { fd_count: 1, fd_array: [0; 64] };
+            set.fd_array[0] = self.0.0;
+            let mut tv = so::timeval { tv_sec: wait.as_secs().min(i32::MAX as u64) as _, tv_usec: wait.subsec_micros() as _ };
+            // SAFETY: `set` and `tv` are valid places for the call.
+            let ready = check(unsafe {
+                so::select(self.0.0 + 1, &mut set, core::ptr::null_mut(), core::ptr::null_mut(), &mut tv)
+            })?;
+            if ready == 0 { return Ok(None); }
+            let mut raw = RawAddr::empty();
+            let mut len = raw.bytes.len() as so::socklen_t;
+            // SAFETY: `buf` is writable for its length, `raw` for `len` bytes.
+            let n = check_len(unsafe {
+                ffi::recvfrom(self.0.0, buf.as_mut_ptr(), buf.len(), raw.bytes.as_mut_ptr().cast(), &mut len)
+            })?;
+            Ok(Some((n, raw.to_addr()?.ip())))
+        }
+    }
+
+    /// Most addresses `lookup_host` and `lookup` give.
     pub const MAX_ADDRS: usize = 16;
 
     /// The addresses of a name, at most `MAX_ADDRS`.
+    #[derive(Clone)]
     pub struct Addrs {
         addrs: [Option<SocketAddr>; MAX_ADDRS],
         next: usize,
@@ -1667,18 +1805,56 @@ pub mod net {
         }
     }
 
-    /// The addresses of `host` (a name or a numeric address) with `port`,
-    /// from `getaddrinfo` (TCP's, so each address once).
-    pub fn lookup_host(host: &str, port: u16) -> Result<Addrs> {
-        const MAX_NAME: usize = 255;
-        let mut name = [0u8; MAX_NAME + 1];
-        if host.len() > MAX_NAME || host.as_bytes().contains(&0) {
+    impl Addrs {
+        fn push(&mut self, addr: SocketAddr) {
+            if self.addrs.contains(&Some(addr)) { return; }
+            if let Some(slot) = self.addrs.iter_mut().find(|a| a.is_none()) { *slot = Some(addr); }
+        }
+    }
+
+    /// The address families a lookup asks for.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Family {
+        Any,
+        V4,
+        V6,
+    }
+
+    /// Longest canonical name a lookup keeps.
+    pub const MAX_NAME: usize = 255;
+
+    /// A lookup's addresses (each once) and the name's canonical form.
+    pub struct Lookup {
+        pub addrs: Addrs,
+        canonical: [u8; MAX_NAME],
+        canonical_len: usize,
+    }
+
+    impl Lookup {
+        /// The canonical name the resolver gave, if it gave one.
+        pub fn canonical_name(&self) -> Option<&[u8]> {
+            (self.canonical_len > 0).then(|| &self.canonical[..self.canonical_len])
+        }
+    }
+
+    /// `name` as a C string in `buf`.
+    fn c_name<'b>(name: &str, buf: &'b mut [u8; MAX_NAME + 1]) -> Result<&'b [u8]> {
+        if name.len() > MAX_NAME || name.as_bytes().contains(&0) {
             return Err(NetError::InvalidInput);
         }
-        name[..host.len()].copy_from_slice(host.as_bytes());
+        buf[..name.len()].copy_from_slice(name.as_bytes());
+        buf[name.len()] = 0;
+        Ok(&buf[..=name.len()])
+    }
+
+    /// `getaddrinfo` for `host` (TCP's, so each address once) in `family`,
+    /// its addresses with `port`, and with `canonical` its canonical name.
+    fn resolve(host: &str, family: Family, port: u16, canonical: bool) -> Result<Lookup> {
+        let mut buf = [0u8; MAX_NAME + 1];
+        let name = c_name(host, &mut buf)?;
         let hints = so::addrinfo {
-            ai_flags: 0,
-            ai_family: 0,
+            ai_flags: if canonical { so::AI_CANONNAME as i32 } else { 0 },
+            ai_family: match family { Family::Any => 0, Family::V4 => AF_INET, Family::V6 => AF_INET6 },
             ai_socktype: SOCK_STREAM,
             ai_protocol: 0,
             ai_addrlen: 0,
@@ -1687,16 +1863,26 @@ pub mod net {
             ai_next: core::ptr::null_mut(),
         };
         let mut res: *mut so::addrinfo = core::ptr::null_mut();
+        // SAFETY: `name` is NUL-terminated, `hints` and `res` valid places.
         let rc = unsafe { so::getaddrinfo(name.as_ptr().cast(), core::ptr::null(), &hints, &mut res) };
         if rc != 0 {
             return Err(NetError::Lookup(rc));
         }
-        let mut out = Addrs { addrs: [None; MAX_ADDRS], next: 0 };
-        let mut count = 0;
+        let mut out = Lookup { addrs: Addrs { addrs: [None; MAX_ADDRS], next: 0 }, canonical: [0; MAX_NAME], canonical_len: 0 };
         let mut ai = res;
-        while !ai.is_null() && count < MAX_ADDRS {
+        let mut nodes = 0;
+        // A chain longer than any answer is not walked to its end.
+        while !ai.is_null() && nodes < 4 * MAX_ADDRS {
+            nodes += 1;
             // SAFETY: `ai` is a node of the chain `getaddrinfo` gave, freed below.
             let node = unsafe { &*ai };
+            if out.canonical_len == 0 && !node.ai_canonname.is_null() {
+                // SAFETY: the resolver's canonical name is NUL-terminated.
+                let c = unsafe { core::ffi::CStr::from_ptr(node.ai_canonname) }.to_bytes();
+                let n = c.len().min(MAX_NAME);
+                out.canonical[..n].copy_from_slice(&c[..n]);
+                out.canonical_len = n;
+            }
             let len = (node.ai_addrlen as usize).min(size_of::<RawAddr>());
             if !node.ai_addr.is_null() {
                 let mut raw = RawAddr::empty();
@@ -1704,19 +1890,50 @@ pub mod net {
                 unsafe { core::ptr::copy_nonoverlapping(node.ai_addr.cast::<u8>(), raw.bytes.as_mut_ptr(), len) };
                 if let Ok(mut a) = raw.to_addr() {
                     a.set_port(port);
-                    out.addrs[count] = Some(a);
-                    count += 1;
+                    out.addrs.push(a);
                 }
             }
             ai = node.ai_next;
         }
+        // SAFETY: the chain `getaddrinfo` gave, freed once.
         unsafe { so::freeaddrinfo(res) };
         Ok(out)
     }
 
+    /// The addresses of `host` (a name or a numeric address) with `port`,
+    /// from `getaddrinfo` (TCP's, so each address once).
+    pub fn lookup_host(host: &str, port: u16) -> Result<Addrs> {
+        resolve(host, Family::Any, port, false).map(|l| l.addrs)
+    }
+
+    /// The addresses of `host` in `family` (port 0), each once, and its
+    /// canonical name (`AI_CANONNAME`).
+    pub fn lookup(host: &str, family: Family) -> Result<Lookup> {
+        resolve(host, family, 0, true)
+    }
+
+    /// The name of `addr` (`getnameinfo`, `NI_NAMEREQD`: a name, never the
+    /// address again), in `buf`.
+    pub fn name_of(addr: IpAddr, buf: &mut [u8]) -> Result<&[u8]> {
+        let (raw, len) = RawAddr::from(&SocketAddr::new(addr, 0));
+        let cap = so::socklen_t::try_from(buf.len()).unwrap_or(so::socklen_t::MAX);
+        // SAFETY: `raw` holds an address of `len` bytes, `buf` is writable
+        // for `cap`; no service is asked for.
+        let rc = unsafe {
+            so::getnameinfo(raw.bytes.as_ptr().cast(), len, buf.as_mut_ptr().cast(), cap, core::ptr::null_mut(), 0,
+                            so::NI_NAMEREQD as i32)
+        };
+        if rc != 0 {
+            return Err(NetError::Lookup(rc));
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Ok(&buf[..end])
+    }
+
     /// This host's name, in `buf`; the bytes before its NUL.
     pub fn hostname(buf: &mut [u8]) -> Result<&[u8]> {
-        check(unsafe { so::gethostname(buf.as_mut_ptr().cast(), buf.len()) })?;
+        // SAFETY: `buf` is writable for its length.
+        check(unsafe { ffi::gethostname(buf.as_mut_ptr().cast(), buf.len()) })?;
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         Ok(&buf[..end])
     }

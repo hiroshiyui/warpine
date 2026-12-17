@@ -45,3 +45,6 @@ apps/more/target/
 apps/find/rust-target-find/
 apps/sort/rust-target-sort/
 apps/more/rust-target-more/
+apps/ping/rust-target-ping/
+apps/host/rust-target-host/
+apps/hostname/rust-target-hostname/

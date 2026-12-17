@@ -154,3 +154,22 @@ Round eight T1. ADR-0148 makes Warpine's applications C on the SDK. The RIIR eva
   - `warpine_os2::vio::mode` (`VioGetMode`'s rows and columns).
 - **The runtime's allocator.** `warpine-os2-rt` gave every allocation its own `DosAllocMem`, a page at least, so a SORT of many short lines would use a page each. Small allocations now come from size classes (16 bytes to 32 KB, powers of two) carved from 1 MB blocks, with a free list for each class behind a spin lock. Larger ones keep their own `DosAllocMem`. Freed blocks go back to their class, never to the system. Warpine's own choice (unverified).
 - **Kept in C:** PING, HOSTNAME and HOST (their 32-bit builds wait on socket bindings outside `os2.h`), the Text Editor, the Workplace Shell and System Setup, as the RIIR evaluation says.
+
+## Addendum (2026-12-17): RIIR step 2, PING, HOST and HOSTNAME in Rust
+
+Round nine T2. Step 1 kept the network tools in C because `warpine_os2::net` served only TCPIP64, WE programs' sockets. The bindings of TCP/IP 4.0's calls have been in `warpine_os2_sys::sockets` since round eight T3.
+
+- **What changes.** `apps/ping`, `apps/host` and `apps/hostname` become Rust crates, built by `apps/common/rust_tool.mk` like step 1's tools. Their C sources and `apps/common/net.h` are removed.
+- **`warpine_os2::net` at both widths.** A private `ffi` module gives every call one signature. For a 32-bit program it calls TCP/IP 4.0's (SO32DLL / TCP32DLL: `soclose`, `int` lengths, non-`const` pointers, BSD 4.3 socket addresses with a 16-bit family); for a WE program it calls TCPIP64's POSIX ones as before. The SDK gains, for any Rust program:
+  - `IcmpSocket` (raw ICMP or ICMPv6, `send_to`, and `recv_from` with a wait through `select`);
+  - `lookup` (a family: `Any`, `V4` or `V6`; each address once; the canonical name, `AI_CANONNAME`);
+  - `name_of` (`getnameinfo` with `NI_NAMEREQD`).
+- **One behaviour.** The Rust tools keep the C ones' lines and exit codes. Fifteen cases were run with the C builds and the Rust builds, at both widths, before the C sources went, and every one matched but the round-trip times:
+  - HOSTNAME;
+  - HOST of a name, an IPv4 and an IPv6 address, an unknown name, a bad address, and its usage lines;
+  - PING of IPv4 and IPv6 loopback addresses, an unknown host, an address that does not answer, no data and too much data, and its usage line.
+
+  `hostname_and_host_built_from_rust`, `ping_built_from_rust_pings_the_loopback_address` and their WE twins check the lines that do not depend on the host.
+- **One difference.** HOST's 32-bit C build asked `gethostbyname` and named a name's aliases. The Rust program asks `getaddrinfo` and `getnameinfo` at both widths, as the WE build did, so it names no aliases (unverified, Warpine's own choice).
+- **Kept in C:** the Text Editor, the Workplace Shell and System Setup, as the RIIR evaluation says.
+

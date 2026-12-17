@@ -6530,21 +6530,44 @@ fn rxsock_talks_over_the_loopback_address_through_cmd() {
     }
 }
 
+/// Whether the guest crates' pinned nightly is installed (the Rust tools
+/// of `apps/` are skipped without it).
+fn guest_rust_toolchain(what: &str) -> bool {
+    const TOOLCHAIN: &str = "nightly-2026-11-15";
+    let installed = Command::new("rustup").args(["toolchain", "list"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(TOOLCHAIN)).unwrap_or(false);
+    if !installed { eprintln!("skipping {what}: toolchain {TOOLCHAIN} not installed"); }
+    installed
+}
+
+/// `make -C apps/<tool> <install>` of a Rust tool (`apps/common/rust_tool.mk`)
+/// into `build`, installed on `drive_c`.
+fn install_rust_tool(tool: &str, install: &str, build: &Path, drive_c: &Path) {
+    let vars = [format!("BUILD={}", build.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("DRIVE_C={}", drive_c.display())];
+    let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), install]).args(&vars)
+        .output().expect("make");
+    assert!(out.status.success(), "make {tool} {install}:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("skipped"), "make {tool}: {}",
+            String::from_utf8_lossy(&out.stdout));
+}
+
 /// HOSTNAME.EXE and HOST.EXE (apps/hostname, apps/host; ADR-0152
-/// addendum), built by GCC and clang and installed in C:\WARPINE\BIN:
+/// addendum), in Rust since round nine T2 (the ADR-0148 addendum; skipped
+/// without the guest crates' nightly) and installed in C:\WARPINE\BIN:
 /// CMD.EXE runs them by name; HOSTNAME prints the host's name, HOST
-/// resolves localhost forwards and 127.0.0.1 backwards (gethostbyaddr),
-/// and an unknown name ends with 1.
+/// resolves localhost forwards and 127.0.0.1 backwards (getnameinfo),
+/// and an unknown name ends with 1. The lines are the C programs' they
+/// replaced, compared case by case at both widths when they were ported.
 #[test]
-fn hostname_and_host_built_by_gcc_and_clang() {
+fn hostname_and_host_built_from_rust() {
     hostname_and_host(false);
 }
 
 /// HOSTNAME.EXE and HOST.EXE built as WE programs (`make install-we`, ADR-0148
-/// addendum): the same lines as the 32-bit builds'; HOST asks getaddrinfo
-/// and getnameinfo for IPv4 too.
+/// addendum): the same lines as the 32-bit builds'.
 #[test]
-fn hostname_and_host_built_as_we_by_gcc_and_clang() {
+fn hostname_and_host_built_from_rust_as_we() {
     hostname_and_host(true);
 }
 
@@ -6556,21 +6579,14 @@ fn hostname_and_host(we: bool) {
     assert_eq!(unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) }, 0);
     let me = String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned();
     let install = if we { "install-we" } else { "install" };
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let compiler_name = compiler;
-        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
+    if !guest_rust_toolchain("HOSTNAME and HOST") { return; }
+    {
+        let compiler = if we { "Rust (WE)" } else { "Rust" };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
         for tool in ["hostname", "host"] {
-            let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                        format!("BUILD={}", dir.path().display()),
-                        format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                        format!("DRIVE_C={}", drive_c.display())];
-            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), install]).args(&vars)
-                .output().expect("make");
-            assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+            install_rust_tool(tool, install, dir.path(), &drive_c);
         }
         let line = "hostname & host localhost & host 127.0.0.1 & host ::1 & \
                     host no-such-host.invalid & IF ERRORLEVEL 1 ECHO lookup failed";
@@ -6581,6 +6597,9 @@ fn hostname_and_host(we: bool) {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.lines().next().is_some_and(|l| l.trim() == me), "{compiler}: the host's name {me:?}:\n{text}");
         assert!(text.contains("localhost has address 127.0.0.1"), "{compiler}:\n{text}");
+        if have_ipv6_loopback() {
+            assert!(text.contains("localhost has IPv6 address ::1"), "{compiler}:\n{text}");
+        }
         assert!(text.contains("127.0.0.1 is ") && !text.contains("127.0.0.1 is 127.0.0.1"), "{compiler}:\n{text}");
         // IPv6 (ADR-0181): an IPv6 address named through getnameinfo, where
         // the host's hosts file names ::1.
@@ -6756,20 +6775,21 @@ fn icmp_allowed() -> bool {
     false
 }
 
-/// PING.EXE (apps/ping, ADR-0152), built by GCC and clang and installed in
-/// C:\WARPINE\BIN: CMD.EXE finds it on the default PATH, and it pings the
+/// PING.EXE (apps/ping, ADR-0152), in Rust since round nine T2 (the
+/// ADR-0148 addendum; skipped without the guest crates' nightly) and
+/// installed in C:\WARPINE\BIN: CMD.EXE finds it on the default PATH, and it pings the
 /// loopback address through a raw ICMP socket (a Linux ping socket stands
 /// for it) — three replies with their TTL and the statistics; an unknown
 /// host ends it with 2. Skipped where the host allows no ICMP sockets.
 #[test]
-fn ping_built_by_gcc_and_clang_pings_the_loopback_address() {
+fn ping_built_from_rust_pings_the_loopback_address() {
     ping_session(false);
 }
 
 /// PING.EXE built as a WE program (`make install-we`, ADR-0148 addendum):
 /// the same pings as the 32-bit build's.
 #[test]
-fn ping_built_as_we_by_gcc_and_clang_pings_the_loopback_address() {
+fn ping_built_from_rust_as_we_pings_the_loopback_address() {
     ping_session(true);
 }
 
@@ -6781,19 +6801,13 @@ fn ping_session(we: bool) {
         return;
     }
     let install = if we { "install-we" } else { "install" };
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let compiler_name = compiler;
-        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
+    if !guest_rust_toolchain("PING") { return; }
+    {
+        let compiler = if we { "Rust (WE)" } else { "Rust" };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
-        let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("DRIVE_C={}", drive_c.display())];
-        let out = Command::new("make").args(["-s", "-C", "apps/ping", install]).args(&vars).output().expect("make");
-        assert!(out.status.success(), "make ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        install_rust_tool("ping", install, dir.path(), &drive_c);
         assert!(drive_c.join("WARPINE/BIN/PING.EXE").is_file());
         let cmd = |line: &str| Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
             .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
@@ -6820,6 +6834,14 @@ fn ping_session(we: bool) {
         }
         let out = cmd("ping -c 1 no-such-host.invalid");
         assert!(String::from_utf8_lossy(&out.stdout).contains("ping: unknown host no-such-host.invalid"),
+                "{compiler}: {}", String::from_utf8_lossy(&out.stdout));
+        // A size past the largest is refused; with no data the replies are
+        // the header alone.
+        let out = cmd("ping -c 1 -s 9000 127.0.0.1");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("usage: ping [-6] [-c count] [-s size] [-w seconds] host"),
+                "{compiler}: {}", String::from_utf8_lossy(&out.stdout));
+        let out = cmd("ping -c 1 -s 0 127.0.0.1");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("8 bytes from 127.0.0.1: icmp_seq=0 ttl="),
                 "{compiler}: {}", String::from_utf8_lossy(&out.stdout));
     }
 }
