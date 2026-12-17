@@ -37,7 +37,7 @@
  * the other (ADR-0180 addendum, part 7), and they are read from there.
  *
  * Warpine's other calls into a program (window procedures, hooks) return
- * to CALLBACK_RET_TRAP. A 32-bit program's unwinder asks Warpine for the
+ * to CALLBACK_RET_TRAP. The unwinder (a WE program's too) asks Warpine for the
  * frame that called the API the call was made from and goes on there; in
  * phase 2 it tells Warpine the call is left (ADR-0207). */
 #define INCL_DOSEXCEPTIONS
@@ -578,23 +578,25 @@ static int enter_trapped_context(struct _Unwind_Context *ctx)
     return ctx->reg[REG_EIP] != 0;
 }
 
-#if !defined(__x86_64__)
 /* `ctx` has just stepped out of a call Warpine made into the program (its
  * return address is CALLBACK_RET_TRAP; its CFA the stack pointer past it):
  * go on in the frame that called the API it was made from. The callee-saved
  * registers are already that frame's: Warpine makes the call with them as
  * the API's caller left them, and the procedure's frame restored them.
- * In phase 2 the program leaves the call (ADR-0207). */
+ * In phase 2 the program leaves the call (ADR-0207). A WE program's stack
+ * and code lie below 4 GB: the values are 32-bit there too, zero-extended. */
 static int enter_api_caller(struct _Unwind_Context *ctx)
 {
     ULONG eip = 0, esp = 0;
+#if defined(__x86_64__)
+    if (ctx->cfa > 0xFFFFFFFFu) return 0;
+#endif
     if (WrpQueryCallbackCaller((ULONG)ctx->cfa, &eip, &esp) != NO_ERROR) return 0;
     if (ctx->cleanup && WrpLeaveCallback((ULONG)ctx->cfa) != NO_ERROR) return 0;
     ctx->reg[REG_EIP] = eip;
     ctx->reg[REG_ESP] = esp;
     return eip != 0;
 }
-#endif
 
 /* Move `ctx` to the caller of its frame, by the rules in `fs`. */
 static int step(struct _Unwind_Context *ctx, const struct frame_state *fs)
@@ -624,9 +626,7 @@ static int step(struct _Unwind_Context *ctx, const struct frame_state *fs)
     if (fs->reg[REG_EIP].how == RULE_SAME || fs->reg[REG_EIP].how == RULE_UNDEFINED) return 0;
     ctx->signal_frame = 0;
     if (ctx->reg[REG_EIP] == XCPT_RET_TRAP) return enter_trapped_context(ctx);
-#if !defined(__x86_64__)
     if (ctx->reg[REG_EIP] == CALLBACK_RET_TRAP) return enter_api_caller(ctx);
-#endif
     return ctx->reg[REG_EIP] != 0;
 }
 

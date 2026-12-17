@@ -4786,7 +4786,8 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
 /// the code that called the API, the frames between run their destructors
 /// and Warpine's calls go on; one thrown in WM_DESTROY, whose API has work
-/// left, ends the program through std::terminate (exit code 3).
+/// left, ends the program through std::terminate (exit code 3). As a WE
+/// program too (`make we`, round nine follow-ups).
 #[test]
 fn cxx_exceptions_leave_calls_into_the_program() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4800,22 +4801,25 @@ fn cxx_exceptions_leave_calls_into_the_program() {
         let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        for target in ["sdk", "samples/cxx_callback_test"] {
-            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} ({cxx}):\n{}{}",
+        // The 32-bit program, then the WE one (round nine follow-ups).
+        for (target, goal) in [("sdk", "all"), ("samples/cxx_callback_test", "all"), ("sdk", "we"), ("samples/cxx_callback_test", "we")] {
+            let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
+            assert!(out.status.success(), "make -C {target} {goal} ({cxx}):\n{}{}",
                     String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
-        let exe = dir.path().join("cxx_callback_test.exe");
-        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-        assert!(out.contains("cxx_callback_test: done 13/13"), "{cxx}:\n{out}");
-        assert_eq!(code, 0, "{cxx}:\n{out}");
+        for name in ["cxx_callback_test.exe", "cxx_callback_test_we.exe"] {
+            let exe = dir.path().join(name);
+            let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+            let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+            assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
+            assert!(out.contains("cxx_callback_test: done 13/13"), "{cxx} {name}:\n{out}");
+            assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
-        assert!(out.contains("cxx_callback_test: throwing from WM_DESTROY"), "{cxx}:\n{out}");
-        assert!(!out.contains("WinDestroyWindow returned"), "{cxx}:\n{out}");
-        assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+            let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
+            assert!(out.contains("cxx_callback_test: throwing from WM_DESTROY"), "{cxx} {name}:\n{out}");
+            assert!(!out.contains("WinDestroyWindow returned"), "{cxx} {name}:\n{out}");
+            assert_eq!(code, 3, "{cxx} {name}: std::terminate ends the program with abort's code\n{out}");
+        }
     }
 }
 

@@ -1694,7 +1694,7 @@ impl super::Loader {
     }
 
     /// A WE call's return with RAX `rax`, past its 8-byte return address.
-    fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
+    pub(crate) fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
         let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
         let Some(ret) = self.we_lower(regs.rsp).and_then(|at| self.guest_read::<u64>(at)) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
@@ -1757,11 +1757,10 @@ impl super::Loader {
             // A WE DLL's _DLL_InitTerm (ADR-0198), as a chain.
             ApiResult::CallGuest { addr, hmod, phmod, object_bases } =>
                 WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases)),
-            // The C++ unwinder's calls (ADR-0207): not for WE programs yet.
-            // Answered here: a result left to the 32-bit return pops a
-            // 4-byte address (code review 2026-12-17).
-            ApiResult::CallbackFrames(_) =>
-                self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(super::constants::ERROR_NOT_SUPPORTED)),
+            // The C++ unwinder's calls (ADR-0207, round nine follow-ups):
+            // answered in `vcpu.rs`, which holds the thread's calls into
+            // the program, and returned there over 8 bytes.
+            r @ ApiResult::CallbackFrames(_) => WeCallEnd::Result(r),
             r @ (ApiResult::Callback { .. } | ApiResult::WmCreateCallback { .. } | ApiResult::MinMaxFrame { .. }
                  | ApiResult::DlgRunLoop { .. } | ApiResult::DestroyWindows { .. }) => WeCallEnd::Result(r),
             _ => {
@@ -2545,19 +2544,16 @@ mod tests {
         }
     }
 
-    /// Code review 2026-12-17: the C++ unwinder's calls answer a WE
-    /// program ERROR_NOT_SUPPORTED, its 8-byte return address popped.
+    /// Round nine follow-ups: the C++ unwinder's calls go on to the vCPU
+    /// loop, which answers them from the thread's calls into the program
+    /// (code review 2026-12-17: they once took the 32-bit return).
     #[test]
-    fn the_unwinders_calls_return_to_64_bit_code() {
+    fn the_unwinders_calls_are_answered_with_the_threads_calls() {
         use crate::loader::callback_leave::CallbackQuery;
         use crate::loader::vm_backend::mock::MockVcpu;
         let l = crate::loader::Loader::new_mock();
         let mut vcpu = MockVcpu::new();
-        const STACK: u32 = 0x2000;
-        l.guest_write::<u64>(STACK, 0x0001_2345).unwrap();
-        vcpu.regs.rsp = u64::from(STACK);
         let end = l.we_return(&mut vcpu, 0, 20523, ApiResult::CallbackFrames(CallbackQuery::Leave { cfa: 0x9000 }));
-        assert!(matches!(end, WeCallEnd::Continue));
-        assert_eq!((vcpu.regs.rax, vcpu.regs.rip, vcpu.regs.rsp), (50, 0x0001_2345, u64::from(STACK) + 8));
+        assert!(matches!(end, WeCallEnd::Result(ApiResult::CallbackFrames(CallbackQuery::Leave { cfa: 0x9000 }))));
     }
 }

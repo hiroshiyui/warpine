@@ -35,7 +35,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     switch (msg) {
     case UM_THROW: {
         Guard g;
-        throw Thrown{(int)(LONG)(ULONG)mp1};
+        throw Thrown{(int)(LONG)LONGFROMMP(mp1)};
     }
     case UM_NESTED:
         try {

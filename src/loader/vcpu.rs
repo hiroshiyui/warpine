@@ -1876,6 +1876,14 @@ impl super::Loader {
                                 // call into the program (ADR-0207); returns as
                                 // a plain call.
                                 let rc = self.callback_query(callback_stack, query);
+                                // A WE program's call pops its 8-byte return
+                                // address (round nine follow-ups).
+                                if self.is_we() {
+                                    match self.we_return_raw(&mut *vcpu, vcpu_id, ordinal, u64::from(rc)) {
+                                        super::we_exec::WeCallEnd::End(end) => return end,
+                                        _ => continue,
+                                    }
+                                }
                                 let mut regs = vcpu.get_regs().unwrap();
                                 regs.rax = u64::from(rc);
                                 regs.rip = u64::from(self.guest_read::<u32>(regs.rsp as u32).unwrap_or(0));

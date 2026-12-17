@@ -15,8 +15,10 @@
 //!
 //! Only calls whose API holds nothing that must be finished can be left
 //! ([`leavable`]); any other answers `ERROR_NOT_SUPPORTED`, and the
-//! unwinder stops there as it did before (`std::terminate`). 32-bit
-//! programs only: a WE program's unwinder does not ask yet.
+//! unwinder stops there as it did before (`std::terminate`). WE programs
+//! ask too (round nine follow-ups): their stacks and code lie below 4 GB,
+//! so the CFA, return address and stack pointer are 32-bit values there as
+//! well, zero-extended by their unwinder.
 
 use super::pm_hook::ChainThen;
 use super::pm_remote::{AfterSent, SentFinish};
@@ -66,14 +68,17 @@ fn leavable(kind: &FrameKind) -> bool {
 impl Loader {
     /// Answer `query` from the thread's calls into the program: an `APIRET`.
     pub(crate) fn callback_query(&self, stack: &mut Vec<CallbackFrame>, query: CallbackQuery) -> u32 {
-        if self.is_we() { return ERROR_NOT_SUPPORTED; }
         let cfa = match query { CallbackQuery::Caller { cfa, .. } | CallbackQuery::Leave { cfa } => u64::from(cfa) };
         let Some(at) = caller_frame(stack, cfa) else { return ERROR_INVALID_PARAMETER };
         if !stack[at..].iter().all(|f| leavable(&f.kind)) { return ERROR_NOT_SUPPORTED; }
         match query {
             CallbackQuery::Caller { peip, pesp, .. } => {
                 let frame = &stack[at];
-                let (eip, esp) = (frame.saved_rip as u32, frame.saved_rsp as u32);
+                // Below 4 GB at both widths (a WE thread's stack is never in
+                // its high-memory window).
+                let (Ok(eip), Ok(esp)) = (u32::try_from(frame.saved_rip), u32::try_from(frame.saved_rsp)) else {
+                    return ERROR_NOT_SUPPORTED;
+                };
                 if self.guest_write::<u32>(peip, eip).is_none() || self.guest_write::<u32>(pesp, esp).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -135,6 +140,26 @@ mod tests {
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1 }));
         assert!(!leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }));
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
+    }
+
+    /// Round nine follow-ups: a WE program's unwinder is told the caller
+    /// of its window procedure's call (its 8-byte return address's frame)
+    /// and leaves it, as a 32-bit program's is.
+    #[test]
+    fn a_we_programs_unwinder_finds_and_leaves_its_call() {
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut stack = vec![CallbackFrame { saved_rip: 0x0001_2345, saved_rsp: 0x9008, kind: FrameKind::PmCallback }];
+        const OUT: u32 = 0x3000;
+        let q = CallbackQuery::Caller { cfa: 0x8F00, peip: OUT, pesp: OUT + 4 };
+        assert_eq!(l.callback_query(&mut stack, q), NO_ERROR);
+        assert_eq!((l.guest_read::<u32>(OUT), l.guest_read::<u32>(OUT + 4)), (Some(0x0001_2345), Some(0x9008)));
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), NO_ERROR);
+        assert!(stack.is_empty(), "the call is left");
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), ERROR_INVALID_PARAMETER);
+        // A frame past 4 GB cannot be told in 32 bits: refused.
+        let mut stack = vec![CallbackFrame { saved_rip: 0x1_0000_0000, saved_rsp: 0x9008, kind: FrameKind::PmCallback }];
+        assert_eq!(l.callback_query(&mut stack, q), ERROR_NOT_SUPPORTED);
     }
 
     /// Code review 2026-12-17: the program waiting for the answer to a

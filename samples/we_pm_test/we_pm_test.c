@@ -29,10 +29,6 @@
 #include <os2.h>
 #include <string.h>
 
-/* os2/warpine.h declares them for 32-bit programs alone (ADR-0207). */
-APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp);
-APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
-
 static int passed, total;
 static int created, user_seen, posted_seen, painted, destroyed;
 
@@ -418,10 +414,12 @@ static void refused_checks(HAB hab)
           && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
     check("a refused DosWrite is ERROR_INVALID_PARAMETER",
           DosWrite(1, UNREACHABLE, 1, &n) == ERROR_INVALID_PARAMETER);
-    /* The C++ unwinder's calls (ADR-0207) are not for WE programs yet: they
-     * say so and return (code review 2026-12-17: they did not return). */
-    check("WrpLeaveCallback is ERROR_NOT_SUPPORTED", WrpLeaveCallback(0x1000) == ERROR_NOT_SUPPORTED);
-    check("WrpQueryCallbackCaller is ERROR_NOT_SUPPORTED", WrpQueryCallbackCaller(0x1000, &n, &n) == ERROR_NOT_SUPPORTED);
+    /* The C++ unwinder's calls (ADR-0207, WE programs since the round nine
+     * follow-ups): outside any call into the program there is no call to
+     * name, and they return to 64-bit code (code review 2026-12-17). */
+    check("WrpLeaveCallback outside a call is ERROR_INVALID_PARAMETER", WrpLeaveCallback(0x1000) == ERROR_INVALID_PARAMETER);
+    check("WrpQueryCallbackCaller outside a call is ERROR_INVALID_PARAMETER",
+          WrpQueryCallbackCaller(0x1000, &n, &n) == ERROR_INVALID_PARAMETER);
 }
 
 int main(void)

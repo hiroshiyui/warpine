@@ -48,3 +48,13 @@ The API being left may have work left half done: windows half destroyed (`WM_DES
 
 - A WE program that makes the two calls gets `ERROR_NOT_SUPPORTED` on the 64-bit return path (`we_exec.rs`). It went through the 32-bit one, which takes 4 bytes of the 8-byte return address. `we_pm_test` makes both calls.
 - A thread that ends inside calls (`DosExit` from a window procedure) lets go of their frames as an exception leaving them does, so a program whose message it was answering gets a failed answer rather than waiting for ever.
+
+## Addendum 2026-12-18: WE programs (round nine follow-ups)
+
+Decision 4 is superseded: a WE program's unwinder steps through `CALLBACK_RET_TRAP` as a 32-bit program's does.
+
+- **The same two calls, at both widths.** `os2/warpine.h` declares `WrpQueryCallbackCaller` and `WrpLeaveCallback` for WE programs too, with the same `ULONG` parameters. A WE program's code (the small code model) and its threads' stacks (never in the high-memory window, ADR-0187) lie below 4 GB, so the CFA, the return address and the stack pointer fit in 32 bits; the unwinder zero-extends them, and gives up on a CFA past 4 GB. Warpine answers `ERROR_NOT_SUPPORTED` for a frame whose values would not fit.
+- **Answered where the frames are.** `we_exec.rs` passes the query on to the vCPU loop, which holds the thread's calls into the program, and returns over the 8-byte return address (`we_return_raw`). The calls' frames record the API caller's 8-byte return address and the stack pointer past it (`caller_return`), and Warpine makes each WE call with the callee-saved registers (RBX, RBP, R12–R15) as the API's caller left them, so the step into the API's caller needs nothing more than at 32 bits.
+- **What may be left** is decision 3's list at both widths. Leaving a WE chain also frees the 32-bit copies kept with it (`WeKept`, round nine W3), as `let_go` already did.
+- **Tests.** `samples/cxx_callback_test`'s `make we` builds it as a WE program; `cxx_exceptions_leave_calls_into_the_program` runs both widths with g++ and clang++ (13 checks, and the refused `WM_DESTROY` ending through `std::terminate`). `we_pm_test`'s two lines now expect `ERROR_INVALID_PARAMETER` outside any call. Unit test: `a_we_programs_unwinder_finds_and_leaves_its_call`.
+- **Still open:** undoing the refused kinds one by one, and a message answered during a send of the thread's own (decision 3's consequences).

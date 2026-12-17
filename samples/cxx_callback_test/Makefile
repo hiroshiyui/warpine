@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # samples/cxx_callback_test/Makefile - C++ exceptions through Warpine's
 # calls into the program (ADR-0207): `make` (g++) or `make CC=clang`
-# (clang++); BUILD names where it goes.
+# (clang++); BUILD names where it goes. `make we` builds it as a WE program,
+# cxx_callback_test_we.exe (round nine follow-ups).
 include ../../sdk/os2.mk
 
 BUILD ?= .
@@ -10,8 +11,11 @@ CXXFLAGS = $(OS2_CXXFLAGS) -Wall -Wextra
 ifeq ($(wildcard $(LX_LINK)),)
 all:
 	@echo "cxx_callback_test: skipped, lx-link not built (cargo build --bin lx_link)"
+we:
+	@echo "cxx_callback_test: skipped, lx-link not built (cargo build --bin lx_link)"
 else
 all: $(BUILD)/cxx_callback_test.exe
+we: $(BUILD)/cxx_callback_test_we.exe
 endif
 
 $(BUILD)/%.o: %.cc $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/include/*.h)
@@ -20,7 +24,13 @@ $(BUILD)/%.o: %.cc $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/includ
 $(BUILD)/cxx_callback_test.exe: $(BUILD)/cxx_callback_test.o $(OS2_CRT0) $(OS2_LIBCXX) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(OS2_LIBCXX) $(OS2_LIBC) -o $@
 
+$(BUILD)/cxx_callback_test_we.o: cxx_callback_test.cc $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SDK)/include/*.h)
+	$(OS2_WE_CXX) $(OS2_WE_CXXFLAGS) -Wall -Wextra -c $< -o $@
+
+$(BUILD)/cxx_callback_test_we.exe: $(BUILD)/cxx_callback_test_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBCXX) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBCXX) $(OS2_WE_LIBC) -o $@
+
 clean:
 	rm -f *.o *.exe *.dbg
 
-.PHONY: all clean
+.PHONY: all we clean

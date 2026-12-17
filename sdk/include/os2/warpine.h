@@ -318,8 +318,8 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
 #define XCPT_RET_TRAP  0x010003FDUL
 
 /* The return address of the other calls Warpine makes into a program: its
- * window procedures, hooks and the like (ADR-0207). A 32-bit program's
- * unwinder that reaches it asks WrpQueryCallbackCaller for the frame that
+ * window procedures, hooks and the like (ADR-0207). A program's unwinder
+ * that reaches it asks WrpQueryCallbackCaller for the frame that
  * called the API the call was made from, its return address and stack
  * pointer, and goes on there; in its cleanup phase it tells Warpine with
  * WrpLeaveCallback that the program leaves the call and every call made
@@ -327,12 +327,13 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
  * that returns to CALLBACK_RET_TRAP: the stack pointer just past it. They
  * answer ERROR_NOT_SUPPORTED for a call an exception cannot leave (its API
  * has work left: destroying windows, loading modules, a dialog's loop),
- * ERROR_INVALID_PARAMETER when no call is there. Not for WE programs yet. */
+ * ERROR_INVALID_PARAMETER when no call is there. WE programs make them
+ * too (round nine follow-ups): their code and stacks lie below 4 GB, so the
+ * values are 32-bit at both widths, and ERROR_NOT_SUPPORTED answers one
+ * that is not. */
 #define CALLBACK_RET_TRAP  0x010003FEUL
-#if !defined(__x86_64__)
 APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp);
 APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
-#endif
 
 /* The session's country for its running programs (round nine S6, Warpine's
  * own call): this program's DosQueryCtryInfo gives it and its formats at
