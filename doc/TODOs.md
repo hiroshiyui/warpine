@@ -200,7 +200,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The resolver's `_res` state and options: they need its data export (TCPIP32 143, below); until then the default options hold.
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] 🚧 SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`. IBM's TCP/IP reference ("Socket Secure Support", "The SOCKS Server", "The SOCKS Library") gives the calls and SOCKS 4, but names its configuration only (`socks_flag` in `socks.env`, the rules of `socks.cfg`): no public source gives either file's format (a GitHub search, 2026-12-16, found none), so where the server is and which connections go through it cannot be read as OS/2 does.
-  - [ ] `os2_ioctl`'s `SIOSTATIF` / `SIOSTATARP` give a package's process the host's MAC addresses and its neighbours' (round eight C6; code review): whether a package should see them zeroed is a policy question for an ADR-0165 addendum.
   - [ ] 🚧 TCPIP32's `os2_ioctl` `SIOSTATSO` (`sostats`: no public source says what its 13 shorts a socket hold) and `send_file`'s `SF_REUSE` (no value in a public header).
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**

@@ -323,8 +323,8 @@ fn serve(conn: &Conn, life: &Life, dir: &Path) {
 /// The restrictions a package's process passes to every process it starts
 /// (ADR-0165 step 6): kept from the requester's own start, never the
 /// request's word.
-const RESTRICTION_ENV: [&str; 3] = [crate::loader::inherit::GUEST_READ_ONLY_ENV, crate::loader::inherit::NO_SOUND_ENV,
-                                    crate::loader::inherit::CLIENT_NETWORK_ENV];
+const RESTRICTION_ENV: [&str; 4] = [crate::loader::inherit::GUEST_READ_ONLY_ENV, crate::loader::inherit::NO_SOUND_ENV,
+                                    crate::loader::inherit::CLIENT_NETWORK_ENV, crate::loader::inherit::NO_NETWORK_ENV];
 /// The most ancestors looked at for a package's process.
 const MAX_ANCESTRY: usize = 64;
 /// The most bytes of a process's environment read.

@@ -787,7 +787,13 @@ impl Loader {
                 }).collect();
                 statat_image(&ifaces, room)
             }
+            // A package without a network grant sees no hardware address
+            // (round nine K3, ADR-0165 addendum 2026-12-17).
+            SIOSTATIF_NUMBER | SIOSTATIF42_NUMBER if super::inherit::no_network() =>
+                netstat::ifmib_image(&netstat::without_hardware_addresses(netstat::host_if_stats()), room),
             SIOSTATIF_NUMBER | SIOSTATIF42_NUMBER => netstat::ifmib_image(&netstat::host_if_stats(), room),
+            SIOSTATARP_NUMBER if super::inherit::no_network() =>
+                netstat::arp_image(&netstat::arp_without_hardware_addresses(netstat::host_arp()), &indexes, room),
             SIOSTATARP_NUMBER => netstat::arp_image(&netstat::host_arp(), &indexes, room),
             _ => netstat::rtentries_image(&netstat::host_routes(), room),
         };

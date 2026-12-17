@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
+
 ### Fixed
 
 - **The package starter's small ends** (ADR-0200 addendum):

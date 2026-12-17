@@ -1381,6 +1381,9 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // A client binds no port of its choosing either (UDP too: the filter
     // refuses `listen` only; code review 2026-12-06).
     if network == syscall_filter::Network::Client { loader::inherit::keep_to_client_network(); }
+    // Without a network, the host's hardware addresses read as zeros
+    // (round nine K3, ADR-0165 addendum 2026-12-17).
+    if network == syscall_filter::Network::None { loader::inherit::keep_to_no_network(); }
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
     let module = loader::lx_loader::ModuleFile::Drive(program.clone());

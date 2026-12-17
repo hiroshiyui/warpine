@@ -317,6 +317,20 @@ pub fn host_if_stats() -> Vec<IfStats> {
     stats
 }
 
+/// The statistics `stats` with their hardware addresses zeroed: what a
+/// package without a network grant sees (round nine K3).
+pub fn without_hardware_addresses(mut stats: Vec<IfStats>) -> Vec<IfStats> {
+    for s in &mut stats { s.mac = [0; 6]; }
+    stats
+}
+
+/// The ARP table `entries` with their hardware addresses zeroed (as
+/// [`without_hardware_addresses`]).
+pub fn arp_without_hardware_addresses(mut entries: Vec<ArpEntry>) -> Vec<ArpEntry> {
+    for e in &mut entries { e.mac = [0; 6]; }
+    entries
+}
+
 /// The host's ARP table.
 pub fn host_arp() -> Vec<ArpEntry> { parse_net_arp(&read_table("/proc/net/arp")) }
 
@@ -364,6 +378,16 @@ eno1\t0932A8C0\t0132A8C0\t0007\t1\t5\t0\tFFFFFFFF\t0\t0\t0
     /// The images have Open Watcom's packed sizes, fill only the room
     /// given, and refuse room for no count (round seven's short-buffer
     /// finding).
+    #[test]
+    fn a_package_without_a_network_sees_no_hardware_address() {
+        let stats = without_hardware_addresses(parse_net_dev(DEV).into_iter().map(|mut s| { s.mac = [1, 2, 3, 4, 5, 6]; s }).collect());
+        assert!(!stats.is_empty() && stats.iter().all(|s| s.mac == [0; 6]));
+        assert_eq!(stats, parse_net_dev(DEV).into_iter().map(|mut s| { s.mac = [0; 6]; s }).collect::<Vec<_>>(), "the counters kept");
+        let arp = arp_without_hardware_addresses(parse_net_arp(ARP));
+        assert!(!arp.is_empty() && arp.iter().all(|a| a.mac == [0; 6]));
+        assert_eq!(arp[0].addr, [192, 168, 50, 1], "the addresses kept");
+    }
+
     #[test]
     fn images_fit_their_room() {
         let mut dev = parse_net_dev(DEV);

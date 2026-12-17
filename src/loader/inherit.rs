@@ -104,6 +104,12 @@ static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub const CLIENT_NETWORK_ENV: &str = "WARPINE_CLIENT_NETWORK";
 /// This process set `CLIENT_NETWORK_ENV` itself (a package's process).
 static CLIENT_NETWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set (to `1`) for a package with `network = "none"` and every process
+/// it starts (round nine K3, ADR-0165 addendum 2026-12-17): the host's
+/// hardware addresses are shown to them as zeros.
+pub const NO_NETWORK_ENV: &str = "WARPINE_NO_NETWORK";
+/// This process set `NO_NETWORK_ENV` itself (a package's process).
+static NO_NETWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -340,6 +346,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
     if CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(CLIENT_NETWORK_ENV, "1"); }
+    if NO_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_NETWORK_ENV, "1"); }
     // A process inside a package's sandbox gets a link the broker made for
     // it, bound to the package's policy (ADR-0167 amendment): it cannot
     // reach the broker's address itself.
@@ -705,6 +712,18 @@ pub fn keep_to_client_network() {
 /// to a client's network, or its parent was (`CLIENT_NETWORK_ENV`).
 pub fn client_network_only() -> bool {
     CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(CLIENT_NETWORK_ENV).is_some()
+}
+
+/// Keep this process and every process it starts to no network (a package
+/// with `network = "none"`): the host's hardware addresses read as zeros.
+pub fn keep_to_no_network() {
+    NO_NETWORK.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether this process was kept to no network, or its parent was
+/// (`NO_NETWORK_ENV`).
+pub fn no_network() -> bool {
+    NO_NETWORK.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_NETWORK_ENV).is_some()
 }
 
 /// Whether this process keeps folders from its guest: a package's process

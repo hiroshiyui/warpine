@@ -384,3 +384,15 @@ A review of the whole tree found ways around the package's limits that the earli
 ## Addendum (2026-12-16): the user allows a package to start another (round eight K3)
 
 A package started by another runs only as the starter's own ID or signed by a key already held (addendum 2026-12-06), so the user had no way to let a package start an unsigned package of another ID. Now `warpine --allow-package-start STARTER TARGET` records that allowance, and `--forbid-package-start` takes it back. Allowances are lines `STARTER TARGET` (both checked as IDs, lower-cased, at most 1024) in `.allowed-starts` in the keys directory, written under its lock by a file renamed into place. That directory is read only to packages' processes, so only the user's own Warpine changes it. The refusal names the command. Asking on the desktop at the start is left open (`doc/TODOs.md`). The allowance is per pair and one way, and it covers every signature of the target, signed or not; this is Warpine's own choice, recorded in `doc/unverified.md`.
+
+## Addendum (2026-12-17): hardware addresses by network grant (round nine K3)
+
+TCPIP32's `os2_ioctl` gives the interfaces' statistics (`SIOSTATIF` / `SIOSTATIF42`) and the ARP table (`SIOSTATARP`). Both hold Ethernet addresses: the host's own, and its neighbours'. Those identify the machine and the network it is on.
+
+The maintainer's choice is by grant:
+- A package with `network = "none"`, and every process it starts, sees all-zero hardware addresses. Its counters, names, indexes and IP addresses stay as they are.
+- `client` and `server` packages, which reach the network anyway, see the real ones, as programs outside packages do.
+
+The marker is `WARPINE_NO_NETWORK`. It is set by the package's process for its children, as `WARPINE_CLIENT_NETWORK` is, and the package starter keeps it from the requester's own start (ADR-0200 addendum).
+
+**Warpine's choice (unverified):** zeros in place of the addresses, rather than the entries left out.
