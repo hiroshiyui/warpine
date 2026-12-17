@@ -38,6 +38,10 @@ pub enum Type {
     Sequence(Box<Type>, Option<u32>),
     /// An interface, a typedef, a struct or an enum, by name.
     Named(ScopedName),
+    /// SOM IDL's pointer extension, `T *` (a method's result or
+    /// parameter: `somGetClassData`'s `somClassDataStructure *`, the 2.0
+    /// Toolkit's `SOMCLS.H`; round nine W5).
+    Pointer(Box<Type>),
 }
 
 /// A declarator: a name and its array dimensions (`x[4][2]`).

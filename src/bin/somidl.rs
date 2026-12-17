@@ -250,6 +250,24 @@ mod tests {
         assert!(i.items.iter().any(|it| matches!(it, InterfaceItem::Implementation(_))), "__SOMIDL__ is defined");
     }
 
+    /// SOM IDL's pointer extension: a method's result and parameters may
+    /// be `T *` (the 2.0 Toolkit's somGetClassData; round nine W5), and
+    /// the C binding names the pointer.
+    #[test]
+    fn methods_take_and_give_pointers() {
+        let text = "struct S { long a; };\n\
+                    interface A : SOMObject {\n\
+                    \x20 S *get();\n\
+                    \x20 void set(in S *s, in long **pp);\n\
+                    };\n";
+        assert_eq!(dump(text).lines().filter(|l| l.contains("operation")).collect::<Vec<_>>(),
+                   ["  operation S * get()", "  operation void set(in S * s, in long * * pp)"]);
+        let h = emitted(text, "h");
+        assert!(h.contains("typedef S *SOMLINK somTP_A_get( A *somSelf, Environment *ev );"), "{h}");
+        assert!(h.contains("somTP_A_set( A *somSelf, Environment *ev, S *s, long **pp );"), "{h}");
+        assert!(error("interface A { long *****f(); };").contains("too many levels of pointers"));
+    }
+
     #[test]
     fn mistakes_are_reported_with_their_place() {
         assert!(error("interface A {\n void f(long x);\n};\n").contains("input.idl:2: expected in, out or inout"));

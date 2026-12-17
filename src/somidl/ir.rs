@@ -506,6 +506,7 @@ impl<'a> Builder<'a> {
             Type::Boolean => Tc::Basic(tk::BOOLEAN),
             Type::Octet => Tc::Basic(tk::OCTET),
             Type::Any => Tc::Basic(tk::ANY),
+            Type::Pointer(t) => Tc::Pointer(Box::new(self.tc_of(t, scope))),
             Type::String(b) => Tc::String(b.unwrap_or(0)),
             Type::Sequence(t, b) => Tc::Sequence(Box::new(self.tc_of(t, scope)), b.unwrap_or(0)),
             Type::Named(n) => self.named_tc(n, scope),

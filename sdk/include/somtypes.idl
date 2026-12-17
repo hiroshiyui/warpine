@@ -16,7 +16,6 @@ typedef unsigned long somMethodProc;
 typedef unsigned long somMethodTab;
 typedef unsigned long somMethodTabs;
 typedef unsigned long somMethodData;
-typedef unsigned long somClassDataStructure;
 typedef unsigned long somOffsets;
 typedef unsigned long somInitCtrl;
 typedef unsigned long somDestructCtrl;
@@ -24,5 +23,13 @@ typedef unsigned long somAssignCtrl;
 typedef unsigned long va_list;
 interface Repository;
 typedef unsigned long SOMClassArray;
+// A class's data structure begins with its class object (IBM's OS/2 2.0
+// Toolkit SOMTYPES.H, as somapi.h declares it); SOMClass's
+// somSetClassData / somGetClassData take a pointer to it (SOMCLS.H; round
+// nine W5).
+interface SOMClass;
+struct somClassDataStructure {
+    SOMClass classObject;
+};
 
 #endif

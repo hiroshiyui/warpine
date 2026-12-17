@@ -119,6 +119,7 @@ impl Bus<'_, '_> {
             Type::String(Some(n)) => format!("TypeCodeNew( tk_string, {n}L )"),
             Type::Sequence(e, bound) => format!("TypeCodeNew( tk_sequence, {}, {}L )", self.tc(e, what, level + 1)?, bound.unwrap_or(0)),
             Type::Any => return Err(format!("{what}: any does not travel on the bus")),
+            Type::Pointer(_) => return Err(format!("{what}: a pointer does not travel on the bus")),
             Type::Named(n) => {
                 let last = n.parts.last().cloned().unwrap_or_default();
                 match self.decls.get(&last) {

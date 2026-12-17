@@ -264,6 +264,10 @@ impl<'a> Emitter<'a> {
             Type::String(_) => "string".into(),
             // CORBA's any: a TypeCode and a pointer to the value (somapi.h).
             Type::Any => "any".into(),
+            Type::Pointer(t) => {
+                let inner = self.c_type(t)?;
+                if inner.ends_with('*') { format!("{inner}*") } else { format!("{inner} *") }
+            }
             Type::Sequence(elem, _) => {
                 let elem = self.c_type(elem)?;
                 let tag: String = elem.trim_end_matches(['*', ' ']).chars()

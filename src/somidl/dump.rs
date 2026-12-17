@@ -21,6 +21,7 @@ impl std::fmt::Display for Type {
             Type::Boolean => f.write_str("boolean"),
             Type::Octet => f.write_str("octet"),
             Type::Any => f.write_str("any"),
+            Type::Pointer(t) => write!(f, "{t} *"),
             Type::String(None) => f.write_str("string"),
             Type::String(Some(n)) => write!(f, "string<{n}>"),
             Type::Sequence(t, None) => write!(f, "sequence<{t}>"),

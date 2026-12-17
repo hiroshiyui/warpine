@@ -45,8 +45,10 @@ interface SOMClass : SOMObject
     somMethodPtr somFindSMethodOk(in somId methodId);
     somId somGetMethodDescriptor(in somId methodId);
     somId somGetNthMethodInfo(in long n, out somId descriptor);
-    void somSetClassData(in somClassDataStructure cds);
-    somClassDataStructure somGetClassData();
+    // The class's pointer to its <className>ClassData structure (IBM's
+    // OS/2 2.0 Toolkit SOMCLS.H; round nine W5).
+    void somSetClassData(in somClassDataStructure *cds);
+    somClassDataStructure *somGetClassData();
     SOMObject somNewNoInit();
     SOMObject somRenewNoInit(in somToken obj);
     somDToken somGetInstanceToken();

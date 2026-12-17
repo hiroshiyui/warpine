@@ -48,6 +48,17 @@ int main( void )
     _reset( c, ev );
     check( "a method without arguments", _peek( c, ev, &calls ) == 0 );
     check( "the class's version", _somCheckVersion( _Counter, 1, 2 ) && !_somCheckVersion( _Counter, 1, 3 ) );
+    {   /* Round nine W5: the class's ClassData structure (the 2.0 Toolkit's
+         * SOMCLS.H), the one somBuildClass filled, then one set again. */
+        somClassDataStructure *cds = _somGetClassData( _Counter ), other;
+        check( "somGetClassData: its ClassData", (void *)cds == (void *)&CounterClassData
+               && cds->classObject == _Counter );
+        other.classObject = _Counter;
+        _somSetClassData( _Counter, &other );
+        check( "somSetClassData: the one set", _somGetClassData( _Counter ) == &other );
+        _somSetClassData( _Counter, cds );
+        check( "somSetClassData: set back", _somGetClassData( _Counter ) == cds );
+    }
     counter_trail[0] = '\0';
     _somFree( c );
     check( "somFree ran its destructor", strcmp( counter_trail, "c" ) == 0 );

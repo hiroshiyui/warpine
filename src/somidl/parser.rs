@@ -11,6 +11,9 @@ use crate::cpp::{err, Error, Eval, Kind, Loc, Result, Tok};
 /// How deeply modules, structs and sequences may nest.
 pub const MAX_NESTING: usize = 32;
 
+/// The most `*`s a type takes (SOM IDL's pointer extension).
+const MAX_POINTER_LEVELS: usize = 4;
+
 pub struct Parser<'a> {
     toks: &'a [Tok],
     pos: usize,
@@ -161,6 +164,7 @@ impl<'a> Parser<'a> {
     fn operation(&mut self) -> Result<Operation> {
         let oneway = self.eat_word("oneway");
         let ret = self.type_spec()?;
+        let ret = self.pointers(ret)?;
         let name = self.ident()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
@@ -171,6 +175,7 @@ impl<'a> Parser<'a> {
                     else if self.eat_word("inout") { Direction::InOut }
                     else { return err(self.loc(), format!("expected in, out or inout in {name}")); };
                 let ty = self.type_spec()?;
+                let ty = self.pointers(ty)?;
                 params.push(Param { dir, ty, name: self.ident()? });
                 if self.eat_punct(")") { break; }
                 self.expect_punct(",")?;
@@ -358,6 +363,18 @@ impl<'a> Parser<'a> {
             }
             _ => Ok(Type::Named(self.scoped_name()?)),
         }
+    }
+
+    /// `ty` followed by SOM IDL's `*`s, a pointer for each (at most
+    /// [`MAX_POINTER_LEVELS`]).
+    fn pointers(&mut self, mut ty: Type) -> Result<Type> {
+        let mut levels = 0;
+        while self.eat_punct("*") {
+            levels += 1;
+            if levels > MAX_POINTER_LEVELS { return err(self.loc(), "too many levels of pointers"); }
+            ty = Type::Pointer(Box::new(ty));
+        }
+        Ok(ty)
     }
 
     /// `>`, or the first half of `>>` (the second closes the next).

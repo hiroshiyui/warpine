@@ -806,6 +806,8 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             3338 => "WrpSOMClass_somGetParents",
             3339 => "WrpSOMClass__get_somInstanceDataOffsets",
             3340 => "WrpSOMClass_somAddDynamicMethod",
+            3341 => "WrpSOMClass_somSetClassData",
+            3342 => "WrpSOMClass_somGetClassData",
             3400 => "WrpSOMClassMgr_somFindClass",
             3401 => "WrpSOMClassMgr_somClassFromId",
             3402 => "WrpSOMClassMgr_somRegisterClass",

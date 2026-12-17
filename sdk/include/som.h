@@ -212,6 +212,10 @@ typedef long       SOMLINK somTP_SOMClass_somGetMethodIndex( SOMClass *, somId )
 typedef somId      SOMLINK somTP_SOMClass_somGetNthMethodInfo( SOMClass *, long, somId * );
 typedef boolean    SOMLINK somTP_SOMClass_somGetMethodData( SOMClass *, somId, somMethodData * );
 typedef boolean    SOMLINK somTP_SOMClass_somGetNthMethodData( SOMClass *, long, somMethodData * );
+/* The class's pointer to its <className>ClassData structure (IBM's OS/2 2.0
+ * Toolkit SOMCLS.H; round nine W5). */
+typedef void       SOMLINK somTP_SOMClass_somSetClassData( SOMClass *, somClassDataStructure * );
+typedef somClassDataStructure * SOMLINK somTP_SOMClass_somGetClassData( SOMClass * );
 typedef void       SOMLINK somTP_SOMClass_somInitMIClass( SOMClass *, long, zString, SOMClassSequence, long, long,
                                                           long, long, long );
 typedef somTP_SOMClass_somNew              *somTD_SOMClass_somNew;
@@ -243,6 +247,8 @@ typedef somTP_SOMClass_somGetMethodIndex   *somTD_SOMClass_somGetMethodIndex;
 typedef somTP_SOMClass_somGetNthMethodInfo *somTD_SOMClass_somGetNthMethodInfo;
 typedef somTP_SOMClass_somGetMethodData    *somTD_SOMClass_somGetMethodData;
 typedef somTP_SOMClass_somGetNthMethodData *somTD_SOMClass_somGetNthMethodData;
+typedef somTP_SOMClass_somSetClassData     *somTD_SOMClass_somSetClassData;
+typedef somTP_SOMClass_somGetClassData     *somTD_SOMClass_somGetClassData;
 typedef somTP_SOMClass_somInitMIClass      *somTD_SOMClass_somInitMIClass;
 
 #define _somNew( c )              SOM_Resolve( c, SOMClass, somNew )( (SOMClass *)(c) )
@@ -276,6 +282,8 @@ typedef somTP_SOMClass_somInitMIClass      *somTD_SOMClass_somInitMIClass;
 #define _somGetNthMethodInfo( c, n, d ) SOM_Resolve( c, SOMClass, somGetNthMethodInfo )( (SOMClass *)(c), (n), (d) )
 #define _somGetMethodData( c, id, md ) SOM_Resolve( c, SOMClass, somGetMethodData )( (SOMClass *)(c), (id), (md) )
 #define _somGetNthMethodData( c, n, md ) SOM_Resolve( c, SOMClass, somGetNthMethodData )( (SOMClass *)(c), (n), (md) )
+#define _somSetClassData( c, cds ) SOM_Resolve( c, SOMClass, somSetClassData )( (SOMClass *)(c), (cds) )
+#define _somGetClassData( c )     SOM_Resolve( c, SOMClass, somGetClassData )( (SOMClass *)(c) )
 #define _somCheckVersion( c, ma, mi ) SOM_Resolve( c, SOMClass, somCheckVersion )( (SOMClass *)(c), (ma), (mi) )
 #define _somDeallocate( c, p )    SOM_Resolve( c, SOMClass, somDeallocate )( (SOMClass *)(c), (string)(p) )
 

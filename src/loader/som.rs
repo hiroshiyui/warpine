@@ -288,8 +288,8 @@ pub const SOMCLASS_METHODS: &[(u32, &str)] = &[
     (3311, "somAddStaticMethod"), (3312, "somOverrideSMethod"), (3340, "somAddDynamicMethod"),
     (NOT_IMPLEMENTED, "somcPrivate0"), (NOT_IMPLEMENTED, "somGetApplyStub"), (3323, "somFindSMethod"),
     (3324, "somFindSMethodOk"), (3337, "somGetMethodDescriptor"),
-    (3334, "somGetNthMethodInfo"), (NOT_IMPLEMENTED, "somSetClassData"),
-    (NOT_IMPLEMENTED, "somGetClassData"), (3301, "somNewNoInit"), (3329, "somRenewNoInit"),
+    (3334, "somGetNthMethodInfo"), (3341, "somSetClassData"),
+    (3342, "somGetClassData"), (3301, "somNewNoInit"), (3329, "somRenewNoInit"),
     (3306, "somGetInstanceToken"), (3332, "somGetMemberToken"), (NOT_IMPLEMENTED, "somcPrivate1"),
     (3335, "somGetMethodData"), (NOT_IMPLEMENTED, "somOverrideMtab"), (3314, "somGetMethodToken"),
     (3338, "somGetParents"), (NOT_IMPLEMENTED, "somGetPClsMtabs"), (3316, "somInitMIClass"),
@@ -1386,6 +1386,8 @@ impl Loader {
         for (ord, cls) in [(SOM_OBJECT_CLASS_DATA, o), (SOM_CLASS_CLASS_DATA, c), (SOM_CLASS_MGR_CLASS_DATA, m)] {
             let base = data + data_offset(ord, w);
             let _ = self.set_som_word(base, cls);
+            // somGetClassData's answer (round nine W5).
+            if let Some(k) = self.shared.som.lock_or_recover().classes.get_mut(&cls) { k.class_data = base; }
             for (i, t) in tokens(cls).into_iter().enumerate() {
                 let _ = self.set_som_word_at(base, 1 + i as u32, t);
             }
@@ -3163,6 +3165,15 @@ impl Loader {
             }
             // The data token of a class is the class itself.
             3306 => ok(info(a[0], &|c| if c.parts.is_empty() { 0 } else { a[0] })),
+            // somSetClassData / somGetClassData: the class's pointer to its
+            // <className>ClassData structure (IBM's OS/2 2.0 Toolkit
+            // SOMCLS.H; round nine W5), the one its build was given until
+            // set again. A WE program's comes back raised.
+            3341 => {
+                if let Some(c) = self.shared.som.lock_or_recover().classes.get_mut(&a[0]) { c.class_data = a[1]; }
+                ok(0)
+            }
+            3342 => ok(info(a[0], &|c| c.class_data)),
             3307 => ok(info(a[0], &|c| c.slots.len() as u32)),
             // somGetNumStaticMethods: the static methods the class has,
             // inherited ones included (SOM Programming Reference).
@@ -3663,6 +3674,15 @@ mod tests {
         assert_eq!(tok as usize, SOMOBJECT_METHODS.len() + SOMCLASS_METHODS.len() + SOMCLASSMGR_METHODS.len() + 1);
         assert_eq!(ok(call(&l, 3304, &[cls])), 12, "4 + its 8 bytes");
         assert_eq!(ok(call(&l, 3306, &[cls])), cls, "its data token");
+        // Round nine W5: somGetClassData, none until set (a class built
+        // through somBuildClass gets its ClassData's, below), then what
+        // somSetClassData sets; the root classes their ClassData exports.
+        assert_eq!(ok(call(&l, 3342, &[cls])), 0);
+        assert_eq!(ok(call(&l, 3341, &[cls, 0x5000])), 0);
+        assert_eq!(ok(call(&l, 3342, &[cls])), 0x5000);
+        assert_eq!(ok(call(&l, 3341, &[0x1234_0000, 0x6000])), 0, "not a class: nothing");
+        assert_eq!(ok(call(&l, 3342, &[som_class])), l.som_data_address(SOM_CLASS_CLASS_DATA).unwrap());
+        assert_eq!(ok(call(&l, 3342, &[som_object])), l.som_data_address(SOM_OBJECT_CLASS_DATA).unwrap());
         // An instance: somNew calls its somInit (the override).
         let r = call(&l, 3300, &[cls]);
         let ApiResult::CallChain(ref c) = r else { panic!() };
@@ -4938,6 +4958,7 @@ mod tests {
         let animal = ok(call(&l, SOM_BUILD_CLASS, &[0, sci, 1, 2]));
         assert_ne!(animal, 0);
         assert_eq!(word(cds), animal, "ClassData.classObject");
+        assert_eq!(ok(call(&l, 3342, &[animal])), cds, "somGetClassData: its ClassData (round nine W5)");
         let (talk, eat) = (word(cds + 4), word(cds + 8));
         assert!(talk != 0 && eat != 0 && talk != eat);
         assert_eq!(word(cds + 16), 0x7300, "the procedure entry");

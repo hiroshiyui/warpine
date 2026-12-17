@@ -1931,6 +1931,10 @@ pub type somTP_SOMClass_somGetNthMethodData = unsafe extern "C" fn(*mut SOMClass
 #[cfg(target_arch = "x86_64")]
 pub type somTP_SOMClass_somGetNthMethodData = unsafe extern "C" fn(*mut SOMClass, i64, *mut somMethodData) -> boolean;
 
+pub type somTP_SOMClass_somSetClassData = unsafe extern "C" fn(*mut SOMClass, *mut somClassDataStructure);
+
+pub type somTP_SOMClass_somGetClassData = unsafe extern "C" fn(*mut SOMClass) -> *mut somClassDataStructure;
+
 #[cfg(target_arch = "x86")]
 pub type somTP_SOMClass_somInitMIClass = unsafe extern "C" fn(*mut SOMClass, i32, zString, SOMClassSequence, i32, i32, i32, i32, i32);
 #[cfg(target_arch = "x86_64")]
@@ -2004,6 +2008,10 @@ pub type somTD_SOMClass_somGetMethodData = Option<unsafe extern "C" fn(*mut SOMC
 pub type somTD_SOMClass_somGetNthMethodData = Option<unsafe extern "C" fn(*mut SOMClass, i32, *mut somMethodData) -> boolean>;
 #[cfg(target_arch = "x86_64")]
 pub type somTD_SOMClass_somGetNthMethodData = Option<unsafe extern "C" fn(*mut SOMClass, i64, *mut somMethodData) -> boolean>;
+
+pub type somTD_SOMClass_somSetClassData = Option<unsafe extern "C" fn(*mut SOMClass, *mut somClassDataStructure)>;
+
+pub type somTD_SOMClass_somGetClassData = Option<unsafe extern "C" fn(*mut SOMClass) -> *mut somClassDataStructure>;
 
 #[cfg(target_arch = "x86")]
 pub type somTD_SOMClass_somInitMIClass = Option<unsafe extern "C" fn(*mut SOMClass, i32, zString, SOMClassSequence, i32, i32, i32, i32, i32)>;
