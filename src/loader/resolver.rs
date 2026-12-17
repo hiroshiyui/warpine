@@ -609,7 +609,13 @@ fn questions(msg: &[u8]) -> Option<Vec<(Vec<u8>, u16, u16)>> {
 pub fn answers_question(query: &[u8], reply: &[u8]) -> bool {
     match questions(query) {
         Some(asked) if !asked.is_empty() => questions(reply).is_some_and(|got| {
-            got.len() == asked.len() && got.iter().zip(&asked).all(|((n, t, c), (m, u, d))| n.eq_ignore_ascii_case(m) && t == u && c == d)
+            // An error that leaves its question out (FORMERR, NOTIMP,
+            // REFUSED from some servers) carries no record to forge: taken,
+            // so the call fails at once with its code.
+            let bare_error = got.is_empty() && reply.len() >= HEADER_LEN && reply[3] & RCODE_MASK != 0
+                && reply[6..8] == [0, 0];
+            bare_error || (got.len() == asked.len()
+                && got.iter().zip(&asked).all(|((n, t, c), (m, u, d))| n.eq_ignore_ascii_case(m) && t == u && c == d))
         }),
         _ => true,
     }
@@ -872,6 +878,11 @@ mod tests {
         let mut none = reply.clone();
         none[4..6].copy_from_slice(&0u16.to_be_bytes());
         assert!(!answers_question(&asked, &none), "no question repeated");
+        let mut refused = none.clone();
+        refused[3] = (refused[3] & !RCODE_MASK) | 5;
+        assert!(!answers_question(&asked, &refused), "an error with answers still repeats its question");
+        refused[6..8].copy_from_slice(&0u16.to_be_bytes());
+        assert!(answers_question(&asked, &refused), "a bare error without its question is taken");
         let inverse = make_inverse_query(7, CLASS_IN, TYPE_A, &[1, 2, 3, 4]).unwrap();
         assert!(answers_question(&inverse, &none), "an inverse query asks nothing to repeat");
         assert!(answers_question(&[0; 4], &none), "a message Warpine cannot read is sent as it is");

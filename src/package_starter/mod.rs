@@ -564,7 +564,12 @@ fn place(pairs: &[(i32, i32)]) {
         // SAFETY: fcntl / dup2 / close on descriptor numbers only; no
         // thread runs yet, so none of them is in use elsewhere.
         unsafe {
-            if libc::fcntl(raw, libc::F_GETFD) < 0 { continue; }
+            // Only a descriptor as the helper left it, close-on-exec
+            // clear: after a re-exec in place every descriptor Warpine
+            // opened since has the flag, so a number reused is not moved
+            // (code review of round nine K).
+            let flags = libc::fcntl(raw, libc::F_GETFD);
+            if flags < 0 || flags & libc::FD_CLOEXEC != 0 { continue; }
             if libc::dup2(raw, target) >= 0 { libc::close(raw); }
         }
     }
@@ -830,7 +835,12 @@ mod tests {
         // SAFETY: pipe2 into an array of two; fcntl / close on its ends.
         unsafe {
             assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
-            let high = libc::fcntl(ends[1], libc::F_DUPFD_CLOEXEC, 900);
+            let high = libc::fcntl(ends[1], libc::F_DUPFD, 900);
+            let kept = libc::fcntl(ends[1], libc::F_DUPFD_CLOEXEC, 950);
+            place(&place_fds_of(&format!("1:{kept}=700"), 1));
+            assert!(libc::fcntl(700, libc::F_GETFD) < 0 && libc::fcntl(kept, libc::F_GETFD) >= 0,
+                    "a close-on-exec descriptor is not one the helper passed");
+            libc::close(kept);
             let low = libc::fcntl(ends[1], libc::F_DUPFD_CLOEXEC, 800);
             libc::close(low);
             place(&place_fds_of(&format!("1:{high}={low}"), 1));
