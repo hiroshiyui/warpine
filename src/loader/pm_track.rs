@@ -509,7 +509,12 @@ impl super::Loader {
             block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1),
         }).collect();
         self.shared.window_mgr.lock_or_recover().track_held.insert(vcpu, m.clone());
-        Some(self.start_chain(CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal })))
+        let mut chain = CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal });
+        // A WE program's message parameters past 32 bits reach its filters
+        // whole (round nine follow-ups; the loop goes on with the message
+        // it held, whatever a filter writes).
+        chain.qmsg_whole = m.wide.map(|w| (super::pm_hook::QMSG_WHOLE_IN_BLOCK, w));
+        Some(self.start_chain(chain))
     }
 
     /// End the tracking: remove the outline, give the capture back, write
@@ -788,6 +793,34 @@ mod tests {
         assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
         assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1, "accepted by the release let through");
         assert_eq!(rect(&l), [10, 10, 60, 40], "the swallowed move moved nothing");
+    }
+
+    /// A WE program's message past 32 bits (posted by its own code) reaches
+    /// the tracking loop's filters whole: the chain carries its parameters
+    /// for the step's block (round nine follow-ups); a 32-bit one carries
+    /// none.
+    #[test]
+    fn the_tracking_filters_get_a_we_message_s_whole_parameters() {
+        use super::super::pm_hook::{HK_MSGFILTER, QMSG_WHOLE_IN_BLOCK};
+        let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3)]);
+        let whole = [0x1_0007_0003u64, 0x2_0000_0000];
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
+            let mq = wm.get_mq(hmq).unwrap();
+            mq.lock_or_recover().messages[0].wide = Some(whole);
+        }
+        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        assert_eq!(chain.qmsg_whole, Some((QMSG_WHOLE_IN_BLOCK, whole)));
+        let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3)]);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
+        }
+        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        assert_eq!(chain.qmsg_whole, None);
     }
 
     /// The pointer moves the rectangle; the release accepts it; the

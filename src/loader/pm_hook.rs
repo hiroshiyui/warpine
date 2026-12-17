@@ -657,9 +657,15 @@ pub(crate) struct CallChain {
     pub qmsg_back: Option<(u32, u32)>,
     /// The whole message parameters of a `QMSG` Warpine wrote at this
     /// address for its calls (a WE dialog's modal loop; round nine W3
-    /// review), kept as the WE hooks change them.
+    /// review), kept as the WE hooks change them; at
+    /// [`QMSG_WHOLE_IN_BLOCK`], those of the `QMSG` each step is given as
+    /// its block (the tracking loop's filters).
     pub qmsg_whole: Option<(u32, [u64; 2])>,
 }
+
+/// [`CallChain::qmsg_whole`]'s address for the `QMSG` a step is given as
+/// its block, written below the stack at the call (no `QMSG` is at 0).
+pub(crate) const QMSG_WHOLE_IN_BLOCK: u32 = 0;
 
 /// How a finished [`CallChain`] goes on.
 #[derive(Debug, Clone, PartialEq)]

@@ -187,3 +187,14 @@ Two structures with pointers that Warpine makes for a program, and one table it 
 Left open: a `DRAGTRANSFER` that crosses between a WE and a 32-bit program (the target allocates it at its width, the source reads it at its own); converting it as it is given across (`drg_transfer_to_other`) needs the receiver's width, which the desktop server does not tell (`doc/TODOs.md`).
 
 Tests: `pm_drag.rs`'s `a_we_programs_drag_transfers_are_at_its_width`; `pmwp_objects.rs`'s `a_we_programs_class_chain_is_at_its_width`; `we_exec.rs`'s `drg_drag_files_tables_are_narrowed_by_their_count`; `we_pm_test` (44 checks): two 32-byte records, one posted as `DM_RENDER` with its `fsReply` cleared and freed, a chain of the 14 built-in classes and more in `OBJ_ANY` memory, every pointer inside the buffer.
+
+## Addendum 14 (2026-12-18): the tracking loop's filters and journal playback (round nine follow-ups)
+
+Addendum 12 left two `QMSG`s of Warpine's own that hold only the low halves of a WE message's parameters.
+
+- **The tracking loop's message filters** (`MSGF_TRACK`) are given the message the loop took as a step's block. The chain now carries the message's whole parameters for that block (`CallChain::qmsg_whole` at `pm_hook::QMSG_WHOLE_IN_BLOCK`), and a WE filter's 40-byte `QMSG` holds them whole. The loop goes on with the message it held, as for a 32-bit program, so nothing a filter writes there is used, at either width.
+- **Journal playback** plays keys and the pointer (`pm_journal.rs` `played_event`): `WM_CHAR`'s flags, scan code and character, and a pointer message's position and hit-test code, all within 32 bits. Upper halves a WE playback hook writes there have no meaning and are not kept. Nothing changes.
+
+**Warpine's choice (unverified):** the upper halves of a played message's parameters dropped.
+
+Tests: `vcpu.rs`'s `a_we_filter_gets_a_blocks_qmsg_with_its_whole_parameters`, `pm_track.rs`'s `the_tracking_filters_get_a_we_message_s_whole_parameters`.

@@ -2938,7 +2938,10 @@ fn continue_call_chain(
                 if loader.is_we() && let Some(q) = qmsg.map(usize::from).filter(|&q| q < args.len() && args[q] != 0) {
                     let at32 = args[q];
                     let w32: [u32; QMSG_WORDS] = std::array::from_fn(|i| loader.guest_read::<u32>(at32.wrapping_add(4 * i as u32)).unwrap_or(0));
-                    let own = chain.qmsg_whole.filter(|&(at, _)| at == at32).map(|(_, w)| w);
+                    let in_block = words > 0 && at32 == block_at;
+                    let own = chain.qmsg_whole
+                        .filter(|&(at, _)| at == at32 || (in_block && at == super::pm_hook::QMSG_WHOLE_IN_BLOCK))
+                        .map(|(_, w)| w);
                     let w64 = qmsg_words_64(w32, super::we_exec::kept_qmsg_whole(&chain.we_kept, at32).or(own));
                     for (i, w) in w64.iter().enumerate() { loader.write_out::<u32>(block_at.wrapping_add(4 * i as u32), *w); }
                     if at32 != block_at { chain.qmsg_back = Some((block_at, at32)); }
@@ -3642,6 +3645,41 @@ pub(super) mod tests {
         assert_eq!(loader.we_narrow(WE_HIGH_BASE + 0x40), WE_POOL_BASE + 0x40, "lowered");
         assert_eq!(loader.we_narrow(7), 7);
         assert_eq!(loader.we_narrow(u64::MAX), u32::MAX, "-1 keeps its low half");
+    }
+
+    /// A WE filter given its QMSG as the step's block (the tracking
+    /// loop's, round nine follow-ups): the message's whole parameters,
+    /// kept with the chain, in the 64-bit layout written in the block's
+    /// place.
+    #[test]
+    fn a_we_filter_gets_a_blocks_qmsg_with_its_whole_parameters() {
+        use super::super::pm_hook::{CallChain, CallStep, ChainThen, QMSG_WHOLE_IN_BLOCK};
+        use std::sync::atomic::Ordering;
+        let loader = super::super::Loader::new_mock();
+        loader.shared.we_program.store(true, Ordering::Relaxed);
+        let mut vcpu = MockVcpu::new();
+        let mut stack = Vec::new();
+        let qmsg = vec![9, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0];
+        let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: qmsg, block_arg: 1,
+                                     stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1) };
+        let mut chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
+        chain.qmsg_whole = Some((QMSG_WHOLE_IN_BLOCK, [0x1_2345_6789, 0x7_0000_0042]));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!((regs.rip, regs.rdi, regs.rdx), (0x7000, 1, 8));
+        let at64 = regs.rsi as u32;
+        let w: Vec<u32> = (0..10).map(|i| loader.guest_read::<u32>(at64 + 4 * i).unwrap()).collect();
+        assert_eq!(w, [9, 0x1001, 0x2345_6789, 1, 0x42, 7, 500, 10, 20, 0], "both parameters whole");
+        let Some(CallbackFrame { kind: FrameKind::CallChain { chain, .. }, .. }) = stack.pop() else { panic!() };
+        assert_eq!(chain.qmsg_back, None, "the block is the QMSG: nothing to narrow into");
+        // Without whole parameters (a 32-bit program's message): the low halves.
+        let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: vec![9, 0x1001, 5, 6, 0, 0, 0, 0],
+                                     block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1) };
+        let chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        let at64 = vcpu.get_regs().unwrap().rsi as u32;
+        let w: Vec<u32> = (2..6).map(|i| loader.guest_read::<u32>(at64 + 4 * i).unwrap()).collect();
+        assert_eq!(w, [5, 0, 6, 0]);
     }
 
     /// Round nine W3: a WE hook given a 32-bit QMSG gets a 64-bit copy below
