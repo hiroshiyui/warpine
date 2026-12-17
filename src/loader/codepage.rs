@@ -127,7 +127,7 @@ const CP852_UPPER: [char; 128] = [
     // 0xB0-0xBF
     '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}',
     '\u{2524}', '\u{00C1}', '\u{00C2}', '\u{011A}',
-    '\u{0160}', '\u{2563}', '\u{2551}', '\u{2557}',
+    '\u{015E}', '\u{2563}', '\u{2551}', '\u{2557}',
     '\u{255D}', '\u{017B}', '\u{017C}', '\u{2510}',
     // 0xC0-0xCF
     '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}',
@@ -141,8 +141,8 @@ const CP852_UPPER: [char; 128] = [
     '\u{2584}', '\u{0162}', '\u{016E}', '\u{2580}',
     // 0xE0-0xEF
     '\u{00D3}', '\u{00DF}', '\u{00D4}', '\u{0143}',
-    '\u{0144}', '\u{0148}', '\u{0160}', '\u{016F}',  // 0xE6=Š 0xE7=ů (revisited)
-    '\u{00DE}', '\u{00DA}', '\u{00DB}', '\u{00D9}',
+    '\u{0144}', '\u{0148}', '\u{0160}', '\u{0161}',
+    '\u{0154}', '\u{00DA}', '\u{0155}', '\u{0170}',
     '\u{00FD}', '\u{00DD}', '\u{0163}', '\u{00B4}',
     // 0xF0-0xFF
     '\u{00AD}', '\u{02DD}', '\u{02DB}', '\u{02C7}',
@@ -692,6 +692,24 @@ mod tests {
         assert_eq!(cp_decode(&[0x85], 852), "\u{016F}"); // ů
         assert_eq!(cp_decode(&[0x86], 852), "\u{0107}"); // ć
         assert_eq!(cp_decode(&[0x88], 852), "\u{0142}"); // ł
+    }
+
+    /// CP852's whole upper half, as Unicode's CP852.TXT maps it: 0xB8 Ş,
+    /// 0xE7 š, 0xE8 Ŕ, 0xEA ŕ and 0xEB Ű were CP850's or doubled (round
+    /// nine C2), and every character is in the table once.
+    #[test]
+    fn cp852_is_unicodes_mapping() {
+        let half: Vec<u8> = (0x80..=0xFF).collect();
+        assert_eq!(cp_decode(&half[0x38..0x39], 852), "Ş");
+        assert_eq!(cp_decode(&half[0x67..0x6C], 852), "šŔÚŕŰ");
+        let mut chars: Vec<char> = CP852_UPPER.to_vec();
+        chars.sort_unstable();
+        chars.dedup();
+        assert_eq!(chars.len(), 128, "no character twice");
+        for c in "ŠšŞşŔŕŰűŮů".chars() {
+            let mut b = [0u8; 4];
+            assert_eq!(cp_decode(&cp_encode(c.encode_utf8(&mut b), 852), 852), c.to_string(), "{c} round trip");
+        }
     }
 
     // Windows-1252 via encoding_rs.

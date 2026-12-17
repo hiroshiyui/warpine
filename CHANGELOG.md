@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Code page 852's table** had five wrong characters: 0xB8 was `Š` instead of `Ş`, 0xE7 `ů` instead of `š`, and 0xE8, 0xEA and 0xEB were CP850's `Þ Û Ù` instead of `Ŕ ŕ Ű`. Czech, Slovak, Polish and Hungarian text with those letters was garbled. The table now follows Unicode's CP852.TXT, and a test checks that no character appears twice.
 - **The package starter's small ends** (ADR-0200 addendum):
   - A passed descriptor can no longer take the number of the pipe that reports a failed exec: the package places its descriptors itself, first thing.
   - A request past the limit is told why.
