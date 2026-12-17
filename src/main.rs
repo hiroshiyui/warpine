@@ -696,7 +696,7 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
 /// from its granted device only.
 fn load_audio_source(loader: &loader::Loader, program: Option<sandbox::Program>) {
     use std::io::Read;
-    if matches!(program, Some(sandbox::Program::Package(_))) { return; }
+    if matches!(program, Some(sandbox::Program::Package(_))) || loader::inherit::guest_read_only() { return; }
     let Some(path) = std::env::var_os(gui::audio_record::SOURCE_ENV) else { return };
     let mut bytes = Vec::new();
     let read = std::fs::File::open(&path)

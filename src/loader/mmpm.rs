@@ -473,7 +473,7 @@ impl super::Loader {
             MCI_STOP   => self.mci_stop(device_id),
             MCI_SEEK   => self.mci_seek(device_id, param1, param2),
             MCI_RECORD => self.mci_record(device_id, param1, param2, user_parm as u16),
-            MCI_SAVE   => self.mci_save(device_id, param1, param2),
+            MCI_SAVE   => self.mci_save(device_id, param1, param2, user_parm as u16),
             MCI_SET    => self.mci_set(device_id, param1, param2),
             MCI_STATUS => self.mci_status(device_id, param1, param2),
             _ => {

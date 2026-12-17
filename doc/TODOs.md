@@ -191,6 +191,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Console and multimedia
 
+- [ ] **Recording** (round nine C3): SDL3's recording device path (`SdlAudio`'s `Record` streams) has no test, CI having no device; a package records nothing until a manifest grant for the microphone exists (a new grant needs a manifest format).
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)
   - [ ] A VIO window on the session's desktop (round eight C1): Alt+Home under a GUI script is tested on a desktop of its own only (the server plays the window's part of the script); a package's VIO window program, which now opens its early desktop link (round nine C4), has no integration test of its own.
   - [ ] The window's keys beside a data stdin (round eight C3): a package entering its namespaces with the relay has no test of its own (`DosExecPgm`'s `ChildStdio::Host` path is tested since round nine C4, `kbd_relay_test`).

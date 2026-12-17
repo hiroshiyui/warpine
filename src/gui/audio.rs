@@ -494,7 +494,11 @@ impl SdlAudio {
     /// displays) replaces the wake-up.
     pub fn attach(&mut self, service: &AudioService, wake: WakeFn) {
         if let Some(audio) = &self.audio {
-            service.set_device_records(audio.audio_recording_device_ids().is_ok_and(|ids| !ids.is_empty()));
+            // A package's processes record nothing: its `sound` grant is
+            // for playback, and the host's microphone is not in it (code
+            // review of round nine group C).
+            let may_record = !crate::loader::inherit::guest_read_only();
+            service.set_device_records(may_record && audio.audio_recording_device_ids().is_ok_and(|ids| !ids.is_empty()));
             service.attach(wake);
         }
     }

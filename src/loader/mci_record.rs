@@ -200,7 +200,7 @@ impl super::Loader {
 
     /// MCI_SAVE (16): write the device's samples to `pszFileName`
     /// (`MCI_SAVE_FILE`) or its element, as a WAV file.
-    pub(crate) fn mci_save(&self, device_id: u32, param1: u32, param2: u32) -> u32 {
+    pub(crate) fn mci_save(&self, device_id: u32, param1: u32, param2: u32, user_parm: u16) -> u32 {
         let file = if param1 & MCI_SAVE_FILE != 0 {
             if param2 == 0 { return MCIERR_MISSING_PARAMETER; }
             let Some(p) = self.guest_read::<u32>(param2.wrapping_add(SAVE_PARMS_FILE)) else { return MCIERR_INVALID_BUFFER };
@@ -208,7 +208,13 @@ impl super::Loader {
             if name.is_empty() { return MCIERR_MISSING_PARAMETER; }
             Some(name)
         } else { None };
-        self.mci_save_to(device_id, file.as_deref())
+        let rc = self.mci_save_to(device_id, file.as_deref());
+        // MCI_NOTIFY: the save is done when the call returns.
+        if rc == MCIERR_SUCCESS && param1 & MCI_NOTIFY != 0 && param2 != 0
+            && let Some(hwnd) = self.guest_read::<u32>(param2).filter(|&h| h != 0) {
+            post_notify(&self.shared, hwnd, MCI_NOTIFY_SUCCESSFUL, user_parm, device_id, MCI_SAVE);
+        }
+        rc
     }
 
     /// Write `device_id`'s samples to `file`, else its element.
