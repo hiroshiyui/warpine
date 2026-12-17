@@ -392,6 +392,10 @@ impl CallStep {
 pub(crate) enum ChainThen {
     /// Return this value to the API's caller.
     Return(u32),
+    /// Return the caller's own pointer: raised for a WE caller
+    /// (`we_raise`; round nine W1: SOM gave an object made in `OBJ_ANY`
+    /// memory back at its pool address).
+    ReturnRaised(u32),
     /// `WinSetMultWindowPos` asked the clients of the frames it minimizes,
     /// maximizes or restores (`WM_MINMAXFRAME`): make the changes whose
     /// client answered FALSE, then return TRUE.
@@ -667,13 +671,15 @@ impl CallChain {
 
     /// A call returned `result`; `stops` = it was a `stop_on_true` call.
     pub fn returned(&mut self, result: u32, stops: bool) {
-        self.returned_wide(u64::from(result), stops);
+        self.returned_wide(u64::from(result), result, stops);
     }
 
     /// A call returned `rax` whole (a WE procedure's 64-bit result); its
     /// low half is what [`Self::returned`] records.
-    pub fn returned_wide(&mut self, rax: u64, stops: bool) {
-        let result = rax as u32;
+    /// `narrow` is the result as Warpine takes it (a WE program's pointer
+    /// lowered, `Loader::we_narrow`), `rax` it whole.
+    pub fn returned_wide(&mut self, rax: u64, narrow: u32, stops: bool) {
+        let result = narrow;
         self.last_wide = rax;
         self.last = result;
         self.results.push(result);
@@ -731,7 +737,7 @@ impl Loader {
             return self.finish_without_window(chain);
         }
         match chain.then {
-            ChainThen::Return(v) => ChainEnd::Return(v),
+            ChainThen::Return(v) | ChainThen::ReturnRaised(v) => ChainEnd::Return(v),
             ChainThen::MsgInterest { buf } => ChainEnd::Return(self.msg_interest_done(chain.tid, buf)),
             ChainThen::Again { ordinal } => ChainEnd::Rerun(ordinal),
             ChainThen::FindWord { ordinal, buf, len } => {

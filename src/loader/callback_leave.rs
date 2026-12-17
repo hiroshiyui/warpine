@@ -57,7 +57,7 @@ fn leavable(kind: &FrameKind) -> bool {
     match kind {
         FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => true,
         FrameKind::CallChain { chain, .. } => matches!(chain.then,
-            ChainThen::Return(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
+            ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
             | ChainThen::AnswerSent { finish: SentFinish::Reply, after: AfterSent::Rerun(_), .. }),
         _ => is_handler(kind),
     }

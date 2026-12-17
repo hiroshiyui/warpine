@@ -96,3 +96,12 @@ The SDK declares `somCheckArgs` (`somcdev.h`) and `somConstructClass` with `somC
 The metrics calls (`somSaveMetrics`, `somWriteMetrics`) have no prototype in any public header and stay undeclared (`doc/TODOs.md`).
 
 Tests: `c_som_test` (39 checks at both widths): `-somw` sets `SOM_WarnLevel`, an unknown flag nothing; the init routine called once with the parent class and the metaclass; a built class left alone. `gen_api`'s `som_calls_are_classified_by_their_types`.
+
+## Addendum (2026-12-17): the program's pointers in Warpine's calls, round nine W1
+
+A WE program's pointers into its high-memory window (ADR-0187) reach Warpine lowered to the pool's addresses. SOM handed them on lowered when it called the program's own code: an object `somRenew` or `somNew` placed in `OBJ_ANY` memory reached its class's initializer, `somUninit`, `somDumpSelfInt` and the rest at its pool address, which is not mapped there, and the chains that end by returning it (`somNew`'s initialization, a class's readiness, `somPrintSelf`) gave the pool address back.
+
+- **Raised arguments:** every SOM call into the program's code marks the arguments that are its pointers (`CallStep::hook_raised`): the object or class first; an apply stub's retVal and arguments; a dynamic method's stub's receiver, retVal and `va_list`; an object's `somDispatch`'s receiver, method ID and `va_list`; the class manager's IDs and file names; `SOMFree`'s block; `SOMError`'s file name. `we_raise` leaves an address outside the pool as it is, so a Warpine buffer below 4 GB stays as it was.
+- **Raised results:** `ChainThen::ReturnRaised` ends a chain with the caller's own pointer, raised for a WE caller (`somNew`'s and `somRenew`'s object, a class made ready, `somPrintSelf`'s receiver).
+- **Lowered step results:** a WE procedure's 64-bit result is taken as a value below 4 GB as it is, a pointer into the window lowered, anything else its low half (`Loader::we_narrow`), where it was cut to its low half: a pointer the program returns (a file name from `somLocateClassFile`, a class from its own `somNew`) is Warpine's to read.
+- **Tests:** `calls_into_a_programs_methods_raise_its_object` (`som.rs`), `a_we_chain_gives_its_pointers_back_raised` (`vcpu.rs`); `c_som_test` (41 checks at both widths) puts an object in `OBJ_ANY` memory with `somRenew`.

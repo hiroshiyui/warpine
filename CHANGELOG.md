@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **SOM's calls into a WE program's methods** (round nine W1): an object a WE program put in `OBJ_ANY` memory, above 4 GB, reached its class's initializer and its other methods at the pool address Warpine had lowered it to, and `somNew` / `somRenew` gave that address back. SOM now gives the program its pointers raised in its calls and results, and takes a WE procedure's pointer result lowered instead of cut to 32 bits (ADR-0189 addendum).
 - **A pull-down's clicks over a dialog's controls** (round nine P8): a menu bar's open pull-down took the pointer only through the client's default processing, so over a control (the help window's viewer, a dialog's fields) the control took the click and the item was never chosen. The frame now takes the pointer while a pull-down is open.
 - **Help search in DBCS libraries** (round nine P8): a match could start on a pair's second byte, and pairs matched case aside; now matches start on characters and pairs match exactly.
 - **The host clipboard is read again until the host reports an outside change** (round nine P4): the desktop server took the echoes of its own clipboard sets for the host reporting changes. On a host that reports only its own, a paste within a second of the last read could get older text. Events that echo the server's own sets no longer count.

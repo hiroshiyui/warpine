@@ -910,6 +910,13 @@ impl super::Loader {
         u32::try_from(v).ok().or_else(|| self.we_lower(v))
     }
 
+    /// A WE procedure's 64-bit result as Warpine takes it (round nine W1):
+    /// a value below 4 GB as it is, a pointer into the high-memory window
+    /// lowered (`we_lower`), anything else its low half, as before.
+    pub(crate) fn we_narrow(&self, rax: u64) -> u32 {
+        u32::try_from(rax).ok().or_else(|| self.we_lower(rax)).unwrap_or(rax as u32)
+    }
+
     /// The other way: a pool address as the window's, any other as it is.
     pub(crate) fn we_raise(&self, gpa: u32) -> u64 {
         if self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&gpa) {

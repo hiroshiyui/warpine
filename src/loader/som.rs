@@ -1174,6 +1174,11 @@ fn float(v: f64, conv: u8, precision: usize, alt: bool) -> String {
     if conv.is_ascii_uppercase() { s.to_uppercase() } else { s }
 }
 
+/// `CallStep::hook_raised`'s bit of a call's first argument: an object,
+/// a class or a block of a WE program, raised back to it (round nine W1;
+/// `we_raise` leaves an address outside the high-memory pool as it is).
+const RAISED_FIRST: u8 = 0b1;
+
 impl Loader {
     /// Bytes of a SOM word in this process: a pointer's (ADR-0189), 8 in
     /// a WE program, 4 in a 32-bit one.
@@ -1611,10 +1616,12 @@ impl Loader {
         self.write_out_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_WORDS * self.som_w()), &vec![0u8; count as usize]);
         if destruct { procs.reverse(); }
         let steps = procs.into_iter().map(|p| match (p == root, destruct) {
-            (true, false) => CallStep::hook(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], false),
-            (true, true) => CallStep::hook(self.som_resolve(obj, TOKEN_SOM_UNINIT), vec![obj], false),
-            (false, false) => CallStep::hook(p, vec![obj, ctrl], false),
-            (false, true) => CallStep::hook(p, vec![obj, 0, ctrl], false),
+            // The object raised for a WE program (round nine W1); the
+            // control block is Warpine's.
+            (true, false) => CallStep::hook_raised(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], RAISED_FIRST, false),
+            (true, true) => CallStep::hook_raised(self.som_resolve(obj, TOKEN_SOM_UNINIT), vec![obj], RAISED_FIRST, false),
+            (false, false) => CallStep::hook_raised(p, vec![obj, ctrl], RAISED_FIRST, false),
+            (false, true) => CallStep::hook_raised(p, vec![obj, 0, ctrl], RAISED_FIRST, false),
         }).collect();
         Some((steps, ctrl))
     }
@@ -1809,11 +1816,12 @@ impl Loader {
     fn som_initialize(&self, vcpu: u32, obj: u32) -> ApiResult {
         let default_init = self.som_resolve(obj, TOKEN_SOM_DEFAULT_INIT);
         let step = if default_init == thunk(3212) {
-            CallStep::hook(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], false)
+            CallStep::hook_raised(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], RAISED_FIRST, false)
         } else {
-            CallStep::hook(default_init, vec![obj, 0], false)
+            CallStep::hook_raised(default_init, vec![obj, 0], RAISED_FIRST, false)
         };
-        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(obj)))
+        // The object, raised for a WE caller (round nine W1).
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::ReturnRaised(obj)))
     }
 
     /// An instance of ready class `cls` in the caller's memory at `obj`
@@ -2010,12 +2018,12 @@ impl Loader {
         // init function.
         let mut steps = Vec::new();
         let init = self.som_resolve(cls, TOKEN_SOM_DEFAULT_INIT);
-        if init != thunk(3212) { steps.push(CallStep::hook(init, vec![cls, 0], false)); }
+        if init != thunk(3212) { steps.push(CallStep::hook_raised(init, vec![cls, 0], RAISED_FIRST, false)); }
         let ready = self.som_resolve(cls, TOKEN_SOM_CLASS_READY);
-        if ready != thunk(3313) { steps.push(CallStep::hook(ready, vec![cls], false)); }
-        if info.cif != 0 { steps.push(CallStep::hook(info.cif, vec![cls], false)); }
+        if ready != thunk(3313) { steps.push(CallStep::hook_raised(ready, vec![cls], RAISED_FIRST, false)); }
+        if info.cif != 0 { steps.push(CallStep::hook_raised(info.cif, vec![cls], RAISED_FIRST, false)); }
         if steps.is_empty() { return ok(cls); }
-        self.start_chain(CallChain::new(vcpu, steps, false, ChainThen::Return(cls)))
+        self.start_chain(CallChain::new(vcpu, steps, false, ChainThen::ReturnRaised(cls)))
     }
 
     /// The registered class the somId `id` names.
@@ -2344,7 +2352,7 @@ impl Loader {
             };
         }
         let file = if file == 0 { self.som_kernel_file() } else { file };
-        let step = CallStep::hook(routine, vec![code, file, line], false);
+        let step = CallStep::hook_raised(routine, vec![code, file, line], 0b10, false);
         self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(result)))
     }
 
@@ -2429,7 +2437,7 @@ impl Loader {
             dlls.find_by_handle(hmod)?.export_by_name(name)
         };
         let entry = if let Some(addr) = func.and_then(export) {
-            steps.push(CallStep::hook(addr, vec![major, minor, class_ptr], false));
+            steps.push(CallStep::hook_raised(addr, vec![major, minor, class_ptr], 0b100, false));
             true
         } else if let Some(addr) = export(&format!("{class}NewClass")) {
             steps.push(CallStep::hook(addr, vec![major, minor], false));
@@ -2482,7 +2490,7 @@ impl Loader {
             return self.som_dllname_chain(vcpu, repo, id, why).map(|c| self.start_chain(*c));
         }
         let class = class?;
-        let step = CallStep::hook(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], false);
+        let step = CallStep::hook_raised(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], RAISED_FIRST, false);
         Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomIrRepository { id, why })))
     }
 
@@ -2502,7 +2510,7 @@ impl Loader {
         let block = self.som_malloc(text.len() as u32)?;
         self.write_out_bytes(block, text.as_bytes());
         let modifier = block + rid.len() as u32 + 1;
-        let step = CallStep::hook(method, vec![repo, env, block, modifier], false);
+        let step = CallStep::hook_raised(method, vec![repo, env, block, modifier], 0b1111, false);
         Some(Box::new(CallChain::new(vcpu, vec![step], false, ChainThen::SomDllName { id, block, why })))
     }
 
@@ -2532,7 +2540,7 @@ impl Loader {
         self.som_free_mem(block);
         let class = chain.last;
         if class == 0 { return ChainEnd::Return(0); }
-        let step = CallStep::hook(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], false);
+        let step = CallStep::hook_raised(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], RAISED_FIRST, false);
         ChainEnd::Next(Box::new(CallChain::new(chain.tid, vec![step], false, ChainThen::ReturnLast)))
     }
 
@@ -2571,14 +2579,14 @@ impl Loader {
         if in_file {
             let load = self.som_resolve(mgr, TOKEN_SOM_LOAD_CLASS_FILE);
             if load == thunk(3405) { return None; }
-            let step = CallStep::hook(load, vec![mgr, id, major, minor, a[4]], false);
+            let step = CallStep::hook_raised(load, vec![mgr, id, major, minor, a[4]], 0b10011, false);
             return Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::ReturnLast)));
         }
         let locate = self.som_resolve(mgr, TOKEN_SOM_LOCATE_CLASS_FILE);
         let find_in = self.som_resolve(mgr, TOKEN_SOM_FIND_CLS_IN_FILE);
         let load = self.som_resolve(mgr, TOKEN_SOM_LOAD_CLASS_FILE);
         if locate == thunk(3404) && find_in == thunk(3403) && load == thunk(3405) { return None; }
-        let step = CallStep::hook(locate, vec![mgr, id, major, minor], false);
+        let step = CallStep::hook_raised(locate, vec![mgr, id, major, minor], 0b11, false);
         Some(self.start_chain(CallChain::new(vcpu, vec![step], false,
                                              ChainThen::SomFindInFile { mgr, id, major, minor })))
     }
@@ -2589,7 +2597,7 @@ impl Loader {
         -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let find_in = self.som_resolve(mgr, TOKEN_SOM_FIND_CLS_IN_FILE);
-        let step = CallStep::hook(find_in, vec![mgr, id, major, minor, chain.last], false);
+        let step = CallStep::hook_raised(find_in, vec![mgr, id, major, minor, chain.last], 0b10011, false);
         ChainEnd::Next(Box::new(CallChain::new(chain.tid, vec![step], false, ChainThen::ReturnLast)))
     }
 
@@ -2649,7 +2657,7 @@ impl Loader {
         } else {
             // The program's own SOMLoadModule; 0 is success, the module
             // handle in the block's first word.
-            let step = CallStep::hook(loader, vec![ptrs[0], ptrs[1], ptrs[2], major, minor, block], false);
+            let step = CallStep::hook_raised(loader, vec![ptrs[0], ptrs[1], ptrs[2], major, minor, block], 0b100111, false);
             self.start_chain(CallChain::new(vcpu, vec![step], false,
                 ChainThen::SomClassLoaded { id, block, how: SomLoad::Program, first, major, minor }))
         }
@@ -2978,14 +2986,14 @@ impl Loader {
                 }
                 let destruct = self.som_resolve(a[0], TOKEN_SOM_DESTRUCT);
                 if destruct != thunk(3213) {
-                    return self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(destruct, vec![a[0], 1, 0], false)],
+                    return self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(destruct, vec![a[0], 1, 0], RAISED_FIRST, false)],
                                                            false, ChainThen::Return(0)));
                 }
                 // Marked under the lock: a second somFree of it on another
                 // thread is refused, not a second free of its memory.
                 if !self.shared.som.lock_or_recover().freeing.insert(a[0]) { return ok(0); }
                 let uninit = self.som_resolve(a[0], TOKEN_SOM_UNINIT);
-                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(uninit, vec![a[0]], false)], false,
+                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(uninit, vec![a[0]], RAISED_FIRST, false)], false,
                                                 ChainThen::SomFree { obj: a[0] }))
             }
             3203 => ok(class_of(a[0])),
@@ -2996,7 +3004,7 @@ impl Loader {
                 let cls = class_of(a[0]);
                 let get_name = self.som_resolve(cls, TOKEN_SOM_GET_NAME);
                 if get_name == thunk(3302) || cls == 0 { return ok(info(cls, &|c| c.name_addr)); }
-                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(get_name, vec![cls], false)], false, ChainThen::ReturnLast))
+                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(get_name, vec![cls], RAISED_FIRST, false)], false, ChainThen::ReturnLast))
             }
             3205 => ok(info(class_of(a[0]), &|c| c.instance_size)),
             3206 => {
@@ -3015,21 +3023,21 @@ impl Loader {
             3209 => {
                 let steps = self.som_text_steps(vcpu, format!("{}\n", self.som_describe(a[0])).as_bytes());
                 if steps.is_empty() { return ok(a[0]); }
-                self.start_chain(CallChain::new(vcpu, steps, false, ChainThen::Return(a[0])))
+                self.start_chain(CallChain::new(vcpu, steps, false, ChainThen::ReturnRaised(a[0])))
             }
             3210 => {
                 // somDumpSelf(level): a line, then the object's somDumpSelfInt.
                 let indent = "  ".repeat((a[1] as i32).clamp(0, 32) as usize);
                 let mut steps = self.som_text_steps(vcpu, format!("{indent}{}\n", self.som_describe(a[0])).as_bytes());
                 let int = self.som_resolve(a[0], TOKEN_SOM_DUMP_SELF_INT);
-                steps.push(CallStep::hook(int, vec![a[0], a[1]], false));
+                steps.push(CallStep::hook_raised(int, vec![a[0], a[1]], RAISED_FIRST, false));
                 self.start_chain(CallChain::new(vcpu, steps, false, ChainThen::Return(0)))
             }
             3212 => {
                 // somDefaultInit(ctrl): at the root, the object's somInit
                 // (classes written for SOM 1.x initialize there).
                 let init = self.som_resolve(a[0], TOKEN_SOM_INIT);
-                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(init, vec![a[0]], false)], false,
+                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(init, vec![a[0]], RAISED_FIRST, false)], false,
                                                 ChainThen::Return(0)))
             }
             3213 => {
@@ -3044,7 +3052,7 @@ impl Loader {
                 }
                 let uninit = self.som_resolve(a[0], TOKEN_SOM_UNINIT);
                 let then = if free { ChainThen::SomFree { obj: a[0] } } else { ChainThen::Return(0) };
-                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(uninit, vec![a[0]], false)], false, then))
+                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(uninit, vec![a[0]], RAISED_FIRST, false)], false, then))
             }
             // somCastObj(cls): the object takes ancestor cls's method table
             // (its methods answer); somResetObj puts its own back. TRUE
@@ -3213,7 +3221,9 @@ impl Loader {
                 self.som_forget_object(a[1]);
                 let free = self.som_var(SOM_VAR_FREE);
                 if free == thunk(SOM_FREE_MEM) || free == 0 { self.som_free_mem(a[1]); return ok(0); }
-                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(free, vec![a[1]], false)], false, ChainThen::Return(0)))
+                // The block, raised: the program's SOMFree gets what its
+                // SOMMalloc gave (round nine W1).
+                self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(free, vec![a[1]], RAISED_FIRST, false)], false, ChainThen::Return(0)))
             }
             3311 => ok(self.som_add_method(a[0], a[1], a[3], a[5])),
             3312 => ok(self.som_override(a[0], a[1], a[2])),
@@ -3283,7 +3293,7 @@ impl Loader {
                 match (set, class) {
                     (0, Some(class)) => {
                         let new = self.som_resolve(class, TOKEN_SOM_NEW);
-                        self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(new, vec![class], false)], false, ChainThen::ReturnLast))
+                        self.start_chain(CallChain::new(vcpu, vec![CallStep::hook_raised(new, vec![class], RAISED_FIRST, false)], false, ChainThen::ReturnLast))
                     }
                     (0, None) => {
                         let text = format!("{REPOSITORY_CLASS}\0{REPOSITORY_FILE}\0");
@@ -3697,6 +3707,22 @@ mod tests {
 
     /// The SOM 2.1 initializers the C++ bindings use: somNew calls the
     /// object's somDefaultInit (straight to somInit at the root),
+    /// Round nine W1: SOM's calls into a program's methods mark the object
+    /// to be raised for a WE program (an object in `OBJ_ANY` memory reached
+    /// them at its pool address), and somNew's chain gives it back raised.
+    #[test]
+    fn calls_into_a_programs_methods_raise_its_object() {
+        let l = Loader::new_mock();
+        let (som_class, som_object) = (root(&l, SOM_CLASS_CLASS_DATA), root(&l, SOM_OBJECT_CLASS_DATA));
+        let plain = new_class(&l, som_class, "Raised", &[som_object], 0, &[("somInit", 0x0061_0000), ("somUninit", 0x0061_1000)]);
+        let ApiResult::CallChain(c) = call(&l, 3300, &[plain]) else { panic!("a chain") };
+        assert!(matches!(c.steps.front(), Some(CallStep::Guest { proc_addr: 0x0061_0000, raised: 0b1, .. })), "{:?}", c.steps);
+        assert!(matches!(c.then, ChainThen::ReturnRaised(_)), "the object, raised");
+        let obj = finish(&l, ApiResult::CallChain(c));
+        let ApiResult::CallChain(c) = call(&l, 3213, &[obj, 0, 0]) else { panic!("a chain") };
+        assert!(matches!(c.steps.front(), Some(CallStep::Guest { proc_addr: 0x0061_1000, raised: 0b1, .. })), "somUninit");
+    }
+
     /// somDefaultInit calls somInit, somDestruct calls somUninit and frees
     /// only when asked.
     #[test]
@@ -4157,7 +4183,7 @@ mod tests {
         ok(call(&l, SOM_SET_OUT_CHAR, &[0x0063_0000]));
         let ApiResult::CallChain(c) = call(&l, 3209, &[p]) else { panic!() };
         assert!(c.steps.iter().all(|s| matches!(s, CallStep::Guest { proc_addr: 0x0063_0000, .. })));
-        assert!(matches!(c.then, ChainThen::Return(r) if r == p), "returns the object");
+        assert!(matches!(c.then, ChainThen::ReturnRaised(r) if r == p), "returns the object, raised for a WE caller");
         ok(call(&l, SOM_SET_OUT_CHAR, &[0]));
         // somInitMIClass records its version (the minor from the 11th word).
         let mi = finish(&l, call(&l, 3300, &[som_class]));
@@ -4221,7 +4247,7 @@ mod tests {
         // somRenew: an instance in the caller's memory, zeroed, initialized.
         l.guest_write::<u32>(0x3004, 0xFFFF_FFFF).unwrap();
         let ApiResult::CallChain(c) = call(&l, 3328, &[kid, 0x3000]) else { panic!() };
-        assert!(matches!(c.then, ChainThen::Return(0x3000)));
+        assert!(matches!(c.then, ChainThen::ReturnRaised(0x3000)), "the buffer, raised for a WE caller");
         assert_eq!(word(0x3004), 0, "zeroed");
         assert_eq!(ok(call(&l, SOM_IS_OBJ, &[0x3000])), 1);
         let ping = token(&l, base, "ping");

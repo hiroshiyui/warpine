@@ -17,12 +17,17 @@
  * the caller's memory, somGetMethodIndex / somGetMethodData /
  * somGetMemberToken, somCastObj / somResetObj, somGetInitFunction,
  * somMainProgram and the SOM_Test / SOM_Assert macros.
+ * An object in memory above 4 GB in a WE program (DosAllocMem with
+ * OBJ_ANY; round nine W1): somRenew gives it back there, and its class's
+ * own initializer, which Warpine calls, sees it there too.
  * Last, TypeCodes (ADR-0128): sizes and alignments against this
  * compiler's own, parameters as an any, the Bounds exception, copies,
  * constants and TypeCode_print's text.
  * Each check is written as "c_som_test: <name>: ok" or "... FAIL", then
  * "c_som_test: done <passed>/<total>".
  */
+#define INCL_DOSMEMMGR
+#include <os2.h>
 #include <som.h>
 #include <stdio.h>
 #include <string.h>
@@ -45,12 +50,16 @@ static void step( char c )
 
 static SOMClass *Base, *Left, *Right, *Bottom, *Heir, *Plain, *Mixin, *Combo;
 
+/* The object the last class's own initializer was called for. */
+static SOMObject *seen_self;
+
 /* Each class's own initializer and destructor: note the class, around the
  * protocol's calls to its ancestors. */
 #define CLASS_INIT( fn, cls, letter ) \
     static void SOMLINK fn##Init( SOMObject *somSelf, somInitCtrl *ctrl ) \
     { \
         SOM_InitBegin( ctrl, cls ); \
+        seen_self = somSelf; \
         step( letter ); \
         SOM_InitEnd(); \
     } \
@@ -281,6 +290,20 @@ int main( void )
                    _somGetRelatedClasses( SOMClassMgrObject, Base ) == NULL );
             SOMFree( parents._buffer );
             SOMFree( offsets._buffer );
+        }
+        {
+            PVOID high = 0;
+            if( DosAllocMem( &high, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY ) == 0 ) {
+                SOMObject *renewed;
+                trail[0] = '\0';
+                seen_self = 0;
+                renewed = _somRenew( Base, high );
+                check( "somRenew in OBJ_ANY memory: the object where it was put", renewed == (SOMObject *)high );
+                check( "... its class's initializer sees it there", seen_self == (SOMObject *)high && strcmp( trail, "B" ) == 0 );
+                DosFreeMem( high );
+            } else {
+                check( "DosAllocMem( OBJ_ANY )", 0 );
+            }
         }
         check( "somGetInitFunction", strcmp( _somGetInitFunction( SOMClassMgrObject ), "SOMInitModule" ) == 0 );
         check( "somMainProgram", SOM_MainProgram() == SOMClassMgrObject );

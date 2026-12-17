@@ -62,6 +62,17 @@ pub struct VaBufRecord {
 /// First capacity of a buffer, and the largest one.
 const VA_FIRST_CAPACITY: u32 = 64;
 pub const MAX_VA_BUF: u32 = 64 * 1024;
+/// The arguments of Warpine's calls into a WE program's code that are
+/// its own pointers, lowered when they reached Warpine, given back raised
+/// (`CallStep::hook_raised`; round nine W1: an object in `OBJ_ANY` memory
+/// reached its methods at its pool address). An apply stub's retVal and
+/// arguments; a dynamic method's stub's receiver, retVal and va_list; an
+/// object's `somDispatch`'s receiver, method ID and va_list (its scratch
+/// is Warpine's, below 4 GB).
+const RAISED_APPLY_STUB: u8 = 0b101;
+const RAISED_DYNAMIC_STUB: u8 = 0b1011;
+const RAISED_DISPATCH: u8 = 0b1101;
+
 /// The most argument words a root method takes through `somApply` (a
 /// method with more is not applied: its later arguments would be lost);
 /// within what one call-chain step passes.
@@ -279,7 +290,9 @@ impl Loader {
     /// Apply `method` through apply stub `stub` (guest code somidl writes,
     /// ADR-0126): `stub(retVal, method, args)`; TRUE.
     fn som_apply_stub(&self, vcpu: u32, ret: u32, stub: u32, method: u32, args: u32) -> ApiResult {
-        let step = CallStep::hook(stub, vec![ret, method, args], false);
+        // The program's pointers it gets back as it gave them (round
+        // nine W1): retVal and the arguments.
+        let step = CallStep::hook_raised(stub, vec![ret, method, args], RAISED_APPLY_STUB, false);
         self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(1)))
     }
 
@@ -320,7 +333,7 @@ impl Loader {
         }
         let Some((method, stub)) = dynamic.filter(|&(_, s)| s != 0) else { return fail };
         if self.som_va_args(ap, None).is_none() { return fail; }
-        let step = CallStep::hook(stub, vec![obj, ret, method, ap], false);
+        let step = CallStep::hook_raised(stub, vec![obj, ret, method, ap], RAISED_DYNAMIC_STUB, false);
         self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(1)))
     }
 
@@ -336,7 +349,7 @@ impl Loader {
         };
         let Some(dispatch) = dispatch else { return ApiResult::Normal(0) };
         let scratch = if value { match self.som_scratch(8) { Some(s) => s, None => return ApiResult::Normal(0) } } else { 0 };
-        let step = CallStep::hook(dispatch, vec![obj, scratch, id, ap], false);
+        let step = CallStep::hook_raised(dispatch, vec![obj, scratch, id, ap], RAISED_DISPATCH, false);
         let then = if value { ChainThen::SomReturnScratch { at: scratch } } else { ChainThen::Return(0) };
         self.start_chain(CallChain::new(vcpu, vec![step], false, then))
     }

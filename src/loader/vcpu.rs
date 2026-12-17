@@ -1434,7 +1434,11 @@ impl super::Loader {
                                     FrameKind::CallChain { mut chain, stops } => {
                                         // A hook or broadcast call returned: on
                                         // with the chain (pm_hook.rs).
-                                        chain.returned_wide(if self.is_we() { regs.rax } else { u64::from(result) }, stops);
+                                        // A WE procedure's pointer result is
+                                        // lowered, not cut to its low half
+                                        // (round nine W1).
+                                        let wide = if self.is_we() { regs.rax } else { u64::from(result) };
+                                        chain.returned_wide(wide, self.we_narrow(wide), stops);
                                         continue_call_chain(
                                             &mut *vcpu, self, callback_stack,
                                             chain, frame.saved_rip, frame.saved_rsp,
@@ -2932,6 +2936,7 @@ fn continue_call_chain(
             // A WE caller gets the last procedure's whole MRESULT.
             regs.rax = match chain.then {
                 super::pm_hook::ChainThen::ReturnLast if loader.is_we() && chain.last == v => chain.last_wide,
+                super::pm_hook::ChainThen::ReturnRaised(_) if loader.is_we() => loader.we_raise(v),
                 _ => v as u64,
             };
             // A WE program's start (ADR-0198): its DLLs initialized, the
@@ -3564,11 +3569,35 @@ pub(super) mod tests {
             let mut stack = Vec::new();
             let mut chain = Box::new(CallChain::new(0, vec![CallStep::hook(0x7000, vec![1, 2, 3, 4], false)], false, ChainThen::ReturnLast));
             chain.steps.clear();
-            chain.returned_wide(u64::MAX, false);
+            chain.returned_wide(u64::MAX, u32::MAX, false);
             continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
             let regs = vcpu.get_regs().unwrap();
             assert_eq!((regs.rip, regs.rax), (0x4000, want), "WE: {we}");
         }
+    }
+
+    /// Round nine W1: a chain ending with the WE caller's own pointer gives
+    /// it back raised, and a WE procedure's result past 32 bits is taken
+    /// lowered when it points into the high-memory window.
+    #[test]
+    fn a_we_chain_gives_its_pointers_back_raised() {
+        use super::super::constants::{WE_HIGH_BASE, WE_POOL_BASE};
+        use super::super::pm_hook::{CallChain, ChainThen};
+        use std::sync::atomic::Ordering;
+        let loader = super::super::Loader::new_mock();
+        loader.shared.we_program.store(true, Ordering::Relaxed);
+        loader.shared.we_pool.store(true, Ordering::Release);
+        let mut vcpu = MockVcpu::new();
+        let mut stack = Vec::new();
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnRaised(WE_POOL_BASE + 0x40)));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        assert_eq!(vcpu.get_regs().unwrap().rax, WE_HIGH_BASE + 0x40, "raised");
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnRaised(7)));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        assert_eq!(vcpu.get_regs().unwrap().rax, 7, "not a pool address: as it is");
+        assert_eq!(loader.we_narrow(WE_HIGH_BASE + 0x40), WE_POOL_BASE + 0x40, "lowered");
+        assert_eq!(loader.we_narrow(7), 7);
+        assert_eq!(loader.we_narrow(u64::MAX), u32::MAX, "-1 keeps its low half");
     }
 
     /// A call chain makes its calls just below the caller's stack, the
