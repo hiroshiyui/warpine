@@ -10431,11 +10431,13 @@ fn gui_pm_profile_test_reads_and_writes_profiles() {
     assert!(!user.contains("PrfTemp"), "the deleted application is gone: {user}");
     let private = std::fs::read_to_string(drive_c.join("PRFTEST.INI")).expect("private profile");
     assert!(private.contains("[\"Private\"]\n\"Key\" = \"private value\\0\""), "{private}");
-    // Only the profiles: the temporary files were renamed over them.
+    // Only the profiles: the temporary files were renamed over them (and
+    // the empty TMP folder Warpine makes on drive C, round nine T3).
     let mut names: Vec<_> = std::fs::read_dir(&drive_c).unwrap().flatten()
         .map(|e| e.file_name().into_string().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["NEWUSER.INI", "OS2", "PRFTEST.INI"]);
+    assert_eq!(names, ["NEWUSER.INI", "OS2", "PRFTEST.INI", "TMP"]);
+    assert_eq!(std::fs::read_dir(drive_c.join("TMP")).map(|d| d.count()).ok(), Some(0), "no temporary file left in TMP");
     let new_user = std::fs::read_to_string(drive_c.join("NEWUSER.INI")).expect("PrfReset's user profile");
     assert!(new_user.contains("[\"NewUser\"]\n\"Key\" = \"new\\0\"\n"), "{new_user}");
 }
