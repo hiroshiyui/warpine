@@ -284,6 +284,9 @@ fn end_on_panic() {
 }
 
 fn main() {
+    // The very first: descriptors the package starter passed, placed while
+    // no other descriptor or thread exists (ADR-0200 addendum 2026-12-17).
+    package_starter::place_passed_fds();
     // Before anything else (no thread yet): the GPU drivers' shader caches
     // off, by running again with their switches when they are missing
     // (ADR-0111 addendum).

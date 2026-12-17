@@ -239,7 +239,11 @@ pub fn run_helper(dir: &Path) -> i32 {
             log::warn!("[package starter] refused: a peer in another mount namespace");
             continue;
         }
-        if !life.enter() { continue; }
+        if !life.enter() {
+            // Told, so the relay says why it runs without namespaces.
+            refuse(&conn, "too many requests at once, or the starter is ending");
+            continue;
+        }
         let spawned = std::thread::Builder::new().name("starter-request".into()).spawn({
             let (life, dir) = (Arc::clone(&life), dir.to_path_buf());
             move || { serve(&conn, &life, &dir); life.leave(); }
@@ -368,18 +372,24 @@ fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: 
     for (name, value) in session_vars { cmd.env(name, value); }
     cmd.args(req.args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
     let raws: Vec<(libc::c_int, libc::c_int)> = placed.iter().map(|(t, fd)| (*t, fd.as_raw_fd())).collect();
+    // Placed by the started process itself, first thing in its `main`:
+    // here, before exec, a target could be the number of the pipe through
+    // which the standard library learns of a failed exec, and placing it
+    // there would put that report into the passed descriptor (full review
+    // 2026-12-17).
+    cmd.env(PLACE_FDS_ENV, place_fds_value(std::process::id(), &raws));
     let group = req.process_group;
     // SAFETY: the hook runs in the forked child before exec and makes only
-    // async-signal-safe calls (dup2, setpgid) on descriptors kept open here
-    // until the child started.
+    // async-signal-safe calls (fcntl, setpgid) on descriptors kept open
+    // here until the child started.
     unsafe {
         cmd.pre_exec(move || {
             // Ends with the helper (it forks from the thread that waits for
-            // it), and inherits nothing but what is placed below.
+            // it), and inherits nothing but what it is given below.
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 { return Err(std::io::Error::last_os_error()); }
             libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
-            for &(target, raw) in &raws {
-                if libc::dup2(raw, target) < 0 { return Err(std::io::Error::last_os_error()); }
+            for &(_, raw) in &raws {
+                if libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             }
             // The relay's process group, where the kernel lets it join
             // (the same session); its own otherwise.
@@ -399,6 +409,64 @@ fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: 
     log::info!("[package starter] started {} as {} (descriptors {:?}, {} variables)", path.display(), child.id(),
                req.fds, req.vars.len());
     Ok((child, handle, report))
+}
+
+/// The descriptors a started package places itself: `<helper's PID>:`
+/// then `raw=target` pairs, comma-separated.
+pub const PLACE_FDS_ENV: &str = "WARPINE_PLACE_FDS";
+
+fn place_fds_value(helper: u32, raws: &[(libc::c_int, libc::c_int)]) -> String {
+    let pairs: Vec<String> = raws.iter().map(|(target, raw)| format!("{raw}={target}")).collect();
+    format!("{helper}:{}", pairs.join(","))
+}
+
+/// The pairs `(raw, target)` of a [`PLACE_FDS_ENV`] value given by the
+/// process `parent`: none when another process gave it (a variable this
+/// process's own children inherit), or when it is malformed, a target is
+/// out of range or named twice, or a raw descriptor is not above every
+/// target (so placing one never closes another still to be placed).
+fn place_fds_of(value: &str, parent: u32) -> Vec<(i32, i32)> {
+    let parse = || -> Option<Vec<(i32, i32)>> {
+        let (pid, pairs) = value.split_once(':')?;
+        if pid.parse::<u32>().ok()? != parent { return None; }
+        if pairs.is_empty() { return Some(Vec::new()); }
+        let out: Vec<(i32, i32)> = pairs.split(',').map(|p| {
+            let (raw, target) = p.split_once('=')?;
+            Some((raw.parse().ok()?, target.parse().ok()?))
+        }).collect::<Option<_>>()?;
+        if out.len() > request::MAX_FDS { return None; }
+        let highest = out.iter().map(|&(_, t)| t).max()?;
+        let mut targets: Vec<i32> = out.iter().map(|&(_, t)| t).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        let sound = targets.len() == out.len()
+            && out.iter().all(|&(raw, t)| t >= 0 && (t as u32) < request::MAX_TARGET_FD && raw > highest);
+        sound.then_some(out)
+    };
+    parse().unwrap_or_default()
+}
+
+/// First thing in `main`: the descriptors the package starter passed,
+/// moved to the numbers the relay had them at. A raw descriptor no longer
+/// open (this process ran again in place, after placing them) is skipped.
+pub fn place_passed_fds() {
+    let Some(value) = std::env::var_os(PLACE_FDS_ENV) else { return };
+    let Some(value) = value.to_str() else { return };
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() } as u32;
+    place(&place_fds_of(value, parent));
+}
+
+/// Move each `(raw, target)` pair's descriptor to its target.
+fn place(pairs: &[(i32, i32)]) {
+    for &(raw, target) in pairs {
+        // SAFETY: fcntl / dup2 / close on descriptor numbers only; no
+        // thread runs yet, so none of them is in use elsewhere.
+        unsafe {
+            if libc::fcntl(raw, libc::F_GETFD) < 0 { continue; }
+            if libc::dup2(raw, target) >= 0 { libc::close(raw); }
+        }
+    }
 }
 
 /// The session's directories for the started package: the pipe session the
@@ -484,8 +552,12 @@ pub fn hand_over(file: &str, args: &[&str]) {
     // parent's `WARPINE_PIPE_DIR`, else the login's).
     let Some(session) = crate::loader::npipe::PipeDir::from_env().path().cloned() else { return };
     let dir = crate::loader::npipe::services_dir(&session);
+    // No starter: the usual case where none was started, not worth a word.
     let Ok(conn) = Conn::connect_named(&dir, SOCKET_NAME) else { return };
-    let Ok(absolute) = std::fs::canonicalize(file) else { return };
+    let absolute = match std::fs::canonicalize(file) {
+        Ok(a) => a,
+        Err(e) => { log::warn!("[package starter] {file}: {e}; run without namespaces"); return; }
+    };
     match send_request(&conn, &absolute, args) {
         Ok(()) => {}
         Err(e) => { log::warn!("[package starter] the request did not go: {e}"); return; }
@@ -501,10 +573,17 @@ pub fn hand_over(file: &str, args: &[&str]) {
         unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut()); }
     };
     let _ = conn.set_recv_timeout(Some(ANSWER_WAIT));
-    match conn.recv().ok().flatten().and_then(|(p, _)| request::answer(&p)) {
+    let packet = conn.recv().ok().flatten().map(|(p, _)| p);
+    match packet.as_deref().and_then(request::answer) {
         Some((request::STARTED, pid)) => log::info!("[package starter] {} runs in its namespaces as {pid}", absolute.display()),
         other => {
-            if other.is_none() { log::warn!("[package starter] no answer"); }
+            // Every hand-over that fails says so, and why where the
+            // starter told (full review 2026-12-17).
+            let why = match (other, packet.as_deref()) {
+                (Some((request::REFUSED, _)), Some(p)) => String::from_utf8_lossy(&p[1..]).into_owned(),
+                _ => "no answer".to_owned(),
+            };
+            log::warn!("[package starter] {} not handed over ({why}); run without namespaces", absolute.display());
             unblock();
             return;
         }
@@ -613,6 +692,38 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Full review 2026-12-17: the started package places the passed
+    /// descriptors itself, only from its own parent's value, and only when
+    /// every raw descriptor lies above every target.
+    #[test]
+    fn passed_descriptors_are_placed_only_as_their_starter_said() {
+        let value = place_fds_value(77, &[(0, 40), (5, 41)]);
+        assert_eq!(value, "77:40=0,41=5");
+        assert_eq!(place_fds_of(&value, 77), vec![(40, 0), (41, 5)]);
+        assert!(place_fds_of(&value, 78).is_empty(), "another parent's value: a child of the package");
+        assert_eq!(place_fds_of("77:", 77), vec![], "nothing passed");
+        for bad in ["77:4=5", "77:40=0,41=0", "77:40=-1", "77:2000=1999", "77:40=0,", "x:40=0", "77"] {
+            assert!(place_fds_of(bad, 77).is_empty(), "{bad}");
+        }
+        // Placed in this process: a pipe moved from a high number to a low
+        // one that was free.
+        let mut ends = [0; 2];
+        // SAFETY: pipe2 into an array of two; fcntl / close on its ends.
+        unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            let high = libc::fcntl(ends[1], libc::F_DUPFD_CLOEXEC, 900);
+            let low = libc::fcntl(ends[1], libc::F_DUPFD_CLOEXEC, 800);
+            libc::close(low);
+            place(&place_fds_of(&format!("1:{high}={low}"), 1));
+            assert!(libc::fcntl(low, libc::F_GETFD) >= 0, "placed");
+            assert!(libc::fcntl(high, libc::F_GETFD) < 0, "the raw one closed");
+            assert_eq!(libc::write(low, b"k".as_ptr().cast(), 1), 1);
+            let mut b = [0u8; 1];
+            assert_eq!(libc::read(ends[0], b.as_mut_ptr().cast(), 1), 1);
+            for fd in [low, ends[0], ends[1]] { libc::close(fd); }
+        }
+    }
 
     /// Review of round eight K1: a relay may name only the helper's own
     /// pipe session and a thread directory of this user beside it, else

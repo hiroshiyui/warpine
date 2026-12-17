@@ -42,12 +42,18 @@ pub fn file_path() -> Option<PathBuf> {
 
 /// Read the settings at `path`: `Ok(None)` without a file.
 pub fn read(path: &Path) -> Result<Option<Settings>, String> {
-    let text = match std::fs::metadata(path) {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
-        Ok(m) if m.len() > MAX_FILE => return Err(format!("{}: larger than {MAX_FILE} bytes", path.display())),
-        Ok(_) => std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+        Ok(f) => f,
     };
+    // Read through a bound, not whole after a look at its size: the file
+    // may grow between the two (full review 2026-12-17).
+    let mut data = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut data).map_err(|e| format!("{}: {e}", path.display()))?;
+    if data.len() as u64 > MAX_FILE { return Err(format!("{}: larger than {MAX_FILE} bytes", path.display())); }
+    let text = String::from_utf8(data).map_err(|_| format!("{}: not UTF-8", path.display()))?;
     file::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -310,6 +316,18 @@ mod tests {
     use super::*;
 
     fn args(s: &str) -> Vec<String> { s.split_whitespace().map(str::to_string).collect() }
+
+    /// Full review 2026-12-17: read through its bound, never whole.
+    #[test]
+    fn a_settings_file_past_its_bound_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        assert_eq!(read(&file), Ok(None), "no file");
+        std::fs::write(&file, vec![b'#'; MAX_FILE as usize + 1]).unwrap();
+        assert!(read(&file).unwrap_err().contains("larger than"));
+        std::fs::write(&file, vec![b'#'; MAX_FILE as usize]).unwrap();
+        assert!(read(&file).is_ok(), "at the bound");
+    }
 
     #[test]
     fn the_commands_parse() {

@@ -166,3 +166,12 @@ the helper cannot tell from a relay outside packages.
 - **The helper's standard error** goes to `/dev/null` unless it is a terminal: it outlives its starter, and a reader of the starter's pipe waited for it.
 
 **Warpine's choices (unverified):** all of it; the helper is Warpine's own.
+
+## Addendum 2026-12-17 (round nine K1): the small ends
+
+- **Descriptors placed by the package itself.** The helper placed a relay's descriptors at their numbers in the forked child, before exec. One could land on the number of the pipe through which Rust's standard library learns of a failed exec, which then wrote its report into the passed descriptor and took the start for a success. Now the child only clears close-on-exec on them, where they sit above every target. The started Warpine places them first thing in its `main` (`package_starter::place_passed_fds`), from `WARPINE_PLACE_FDS=<helper PID>:raw=target,...`. That value is honoured only when the process's parent is that helper, so the package's own children ignore it. It is refused whole unless every raw descriptor is above every target, the targets are distinct and below 1024. A raw descriptor no longer open is skipped: the process ran again in place after placing them.
+- **A connection past the limit** (64 at once, or one arriving while the helper ends) gets `N` with a reason, where it was closed without a word.
+- **The relay logs every failed hand-over**: a refusal with the helper's reason, no answer, or a package path it could not resolve. In each case it runs the package without namespaces, as before. A missing helper stays silent, as it is the usual case where none was started.
+- **The host settings and the allowed-starts file are read through a bound**: at most 64 KB + 1 and 1024 lines of two IDs, where they were read whole after a look at their size (or, for the allowed-starts file, with no bound at all). A line the bound cuts is left out, as its second ID could be another's beginning.
+
+**Warpine's choices (unverified):** all of it.

@@ -464,11 +464,28 @@ pub const FORBID_START_SWITCH: &str = "--forbid-package-start";
 const ALLOWED_STARTS: &str = ".allowed-starts";
 /// The most allowances kept (a longer file is read up to here).
 const MAX_ALLOWED_STARTS: usize = 1024;
+/// The most bytes of the allowances' file read: room for every allowance
+/// of two IDs at their longest.
+const MAX_ALLOWED_STARTS_BYTES: usize = MAX_ALLOWED_STARTS * (2 * crate::wap::manifest::MAX_ID + 2);
 
 /// The allowances recorded in `dir`, lower-cased pairs; a line that is
 /// not two IDs is left out.
 fn allowed_starts(dir: &std::path::Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(dir.join(ALLOWED_STARTS)) else { return Vec::new() };
+    use std::io::Read;
+    let mut data = Vec::new();
+    let Ok(file) = std::fs::File::open(dir.join(ALLOWED_STARTS)) else { return Vec::new() };
+    if file.take(MAX_ALLOWED_STARTS_BYTES as u64 + 1).read_to_end(&mut data).is_err() { return Vec::new(); }
+    allowances_of(&data)
+}
+
+/// The allowances in the file's first bytes `data`: a line cut by the
+/// bound is left out, as its second ID could be another's beginning.
+fn allowances_of(data: &[u8]) -> Vec<(String, String)> {
+    let whole = if data.len() > MAX_ALLOWED_STARTS_BYTES {
+        let kept = &data[..MAX_ALLOWED_STARTS_BYTES];
+        &kept[..kept.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)]
+    } else { data };
+    let text = String::from_utf8_lossy(whole);
     text.lines().filter_map(|l| {
         let mut w = l.split_whitespace();
         let (a, b) = (w.next()?.to_ascii_lowercase(), w.next()?.to_ascii_lowercase());
@@ -1536,6 +1553,26 @@ mod tests {
         // A line that is not two IDs is left out.
         std::fs::write(keys.join(ALLOWED_STARTS), "junk\norg.example.c org.example.d extra\norg.example.e org.example.f\n").unwrap();
         assert_eq!(allowed_starts(&keys), vec![("org.example.e".to_string(), "org.example.f".to_string())]);
+    }
+
+    /// Full review 2026-12-17: the file is read through a bound, and a
+    /// line the bound cuts is left out, as its second ID could be the
+    /// beginning of another (`org.example.abc` cut to `org.example.ab`).
+    #[test]
+    fn the_allowances_file_is_read_up_to_its_bound() {
+        let line = "org.example.a org.example.abc\n";
+        let mut data = "x".repeat(MAX_ALLOWED_STARTS_BYTES - line.len() - 1);
+        data.push('\n');
+        data.push_str(line);
+        assert_eq!(allowances_of(data.as_bytes()), vec![("org.example.a".to_string(), "org.example.abc".to_string())],
+                   "a whole line at the bound's end is read");
+        let mut cut = "x".repeat(MAX_ALLOWED_STARTS_BYTES - line.len() + 2);
+        cut.push('\n');
+        cut.push_str(line);
+        assert!(allowances_of(cut.as_bytes()).is_empty(), "the cut line is left out");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(ALLOWED_STARTS), cut.as_bytes()).unwrap();
+        assert!(allowed_starts(dir.path()).is_empty(), "read through the bound from a file");
     }
 }
 

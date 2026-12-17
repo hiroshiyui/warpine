@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **The package starter's small ends** (ADR-0200 addendum):
+  - A passed descriptor can no longer take the number of the pipe that reports a failed exec: the package places its descriptors itself, first thing.
+  - A request past the limit is told why.
+  - The relay logs every hand-over that fails.
+  - The host settings and the allowed-starts file are read through a bound, a cut line left out.
+
 ## [0.2.2] - 2026-12-17
 
 Control backgrounds and wallpapers, readable text over them, and the Shell's palettes.
