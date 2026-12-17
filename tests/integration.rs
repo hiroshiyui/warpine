@@ -11255,7 +11255,7 @@ fn gui_pm_paint_input_test_routes_pointer_input_and_paints_regions() {
 /// posted DM_DROPHELP with a DRAGINFO it can still read.
 #[test]
 fn gui_pm_xdrag_test_drags_between_programs() {
-    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 31,
+    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 32,
                                 "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
                                  12800 dragkey f1\n25000 quit\n");
 }
@@ -11293,7 +11293,7 @@ fn gui_pm_xdrag_test_drags_between_widths() {
         let out = run_gui_script_args(exe.to_str().unwrap(), &[child], &script, true, &[("XDG_DATA_HOME", data_home)]);
         let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_xdrag_test: ") && l.contains("FAIL")).collect();
         assert!(failed.is_empty(), "{parent} with {child}: {failed:#?}\n{out}");
-        assert!(out.contains("pm_xdrag_test: done 31/31"), "{parent} with {child}:\n{out}");
+        assert!(out.contains("pm_xdrag_test: done 32/32"), "{parent} with {child}:\n{out}");
     }
 }
 

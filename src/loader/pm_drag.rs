@@ -109,6 +109,9 @@ pub const DM_DRAGOVER: u32 = 0x032e;
 pub const DM_DRAGLEAVE: u32 = 0x032d;
 pub const DM_RENDER: u32 = 0x0329;
 pub const DM_RENDERCOMPLETE: u32 = 0x0328;
+/// The source's chance to prepare before `DM_RENDER`; mp1 a
+/// `DRAGTRANSFER` (Open Watcom's `os2/pmstddlg.h`, round nine follow-ups).
+pub const DM_RENDERPREPARE: u32 = 0x0327;
 pub const WM_BEGINDRAG: u32 = 0x0420;
 pub const WM_ENDDRAG: u32 = 0x0421;
 
@@ -221,7 +224,7 @@ const MAX_TRANSFER_MIRRORS: usize = 16;
 
 /// The rendering messages whose mp1 is a `DRAGTRANSFER`.
 fn carries_transfer(msg: u32) -> bool {
-    matches!(msg, DM_RENDER | DM_RENDERCOMPLETE)
+    matches!(msg, DM_RENDERPREPARE | DM_RENDER | DM_RENDERCOMPLETE)
 }
 /// The button that ends a `VK_ENDDRAG` drag: the drag button, button 2
 /// (unverified: `SV_BEGINDRAG`'s default is not documented).
@@ -2442,6 +2445,9 @@ mod tests {
         // Not a rendering message's, or not in the arena: as it is.
         assert_eq!(l.transfer_for_receiver(DM_DRAGOVER, u64::from(ARRAY)), u64::from(ARRAY));
         assert_eq!(l.transfer_for_receiver(DM_RENDER, u64::from(ARRAY)), u64::from(ARRAY), "not in the arena");
+        // The rendering conversation's three messages carry one.
+        assert!([DM_RENDERPREPARE, DM_RENDER, DM_RENDERCOMPLETE].into_iter().all(carries_transfer));
+        assert!(!carries_transfer(DM_DROP));
     }
 
     #[test]

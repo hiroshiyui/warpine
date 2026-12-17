@@ -58,6 +58,7 @@
 #define RMF         "<DRM_OS2FILE,DRF_TEXT>"
 #define SOURCE_NAME "hello.txt"
 #define RENDER_TO   "C:\\target.txt"
+#define PREPARED    0x1234        /* what the source's DM_RENDERPREPARE writes */
 
 typedef struct {
     ULONG child_frame;
@@ -86,6 +87,9 @@ typedef struct {
     LONG  help_items;
     LONG  help_source_foreign;
     LONG  help_posted;
+    /* DM_RENDERPREPARE before DM_RENDER (round nine follow-ups). */
+    LONG  prepare_reply;
+    ULONG prepare_info;
 } SHARED;
 
 static HAB     hab;
@@ -316,6 +320,10 @@ static void drop( HWND hwnd, PDRAGINFO pdinfo )
         pdxfer->hstrSelectedRMF  = DrgAddStrHandle( RMF );
         pdxfer->hstrRenderToName = DrgAddStrHandle( RENDER_TO );
         pdxfer->usOperation      = DO_COPY;
+        /* The source prepares first: what it writes in the record comes
+         * back here, whatever the two programs' widths. */
+        sh->prepare_reply = LONGFROMMR( DrgSendTransferMsg( pdinfo->hwndSource, DM_RENDERPREPARE, (MPARAM)pdxfer, 0 ) );
+        sh->prepare_info = pdxfer->ulTargetInfo;
         sh->render_reply = LONGFROMMR( DrgSendTransferMsg( pdinfo->hwndSource, DM_RENDER, (MPARAM)pdxfer, 0 ) );
         DrgDeleteStrHandle( pdxfer->hstrSelectedRMF );
         DrgDeleteStrHandle( pdxfer->hstrRenderToName );
@@ -361,6 +369,8 @@ static void parent_poll( void )
         check( "  its DRAGTRANSFER names the item and the target file", render_names, TRUE );
         check( "  WinInSendMsg", render_in_send, TRUE );
         check( "  DrgSendTransferMsg returned the source's reply", sh->render_reply, TRUE );
+        check( "DM_RENDERPREPARE's answer and what the source wrote came back",
+               sh->prepare_reply == TRUE && sh->prepare_info == PREPARED, TRUE );
         check( "the target freed the DRAGTRANSFER", sh->transfer_freed, TRUE );
         check( "the target freed its access to the DRAGINFO", sh->info_freed, TRUE );
         check( "the item's string handles are gone for the source too", (LONG)type_len_after, 0 );
@@ -414,6 +424,10 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case DM_DROPHELP:
         if( is_child ) drop_help( (PDRAGINFO)mp1 );
         return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+    case DM_RENDERPREPARE:
+        if( is_child ) return (MRESULT)FALSE;
+        ( (PDRAGTRANSFER)mp1 )->ulTargetInfo = PREPARED;
+        return (MRESULT)TRUE;
     case DM_RENDER:
         if( !is_child ) return render( (PDRAGTRANSFER)mp1 );
         return (MRESULT)FALSE;

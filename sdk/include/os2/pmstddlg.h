@@ -124,6 +124,17 @@ typedef LHANDLE HSTR, *PHSTR;
 #define DM_DRAGLEAVE       0x032D
 #define DM_DRAGOVER        0x032E
 #define DM_DROP            0x032F
+/* The rest of the rendering conversation and the drop's other messages
+ * (values from Open Watcom's os2/pmstddlg.h; round nine follow-ups).
+ * DM_RENDERPREPARE's mp1 is a PDRAGTRANSFER, as DM_RENDER's. */
+#define DM_DISCARDOBJECT   0x031F
+#define DM_PRINTOBJECT     0x0320
+#define DM_DRAGOVERNOTIFY  0x0321
+#define DM_RENDERFILE      0x0322
+#define DM_FILERENDERED    0x0323
+#define DM_EMPHASIZETARGET 0x0325
+#define DM_RENDERPREPARE   0x0327
+#define DM_PRINT           0x032A
 
 #define DO_COPYABLE   0x0001
 #define DO_MOVEABLE   0x0002
