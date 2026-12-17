@@ -239,6 +239,10 @@ static PROGDETAILS: Layout = Layout { size64: 96, size32: 72, members: &[
 ] };
 /// `PROGTITLE` (4-byte packed): the program's handle, its `PROGTYPE`, its
 /// title pointer.
+/// Converted by no call since the program list's queries write their own
+/// at the program's width (`pmshapi.rs`, round nine follow-ups); kept for
+/// the layout test, which holds `pmshapi`'s sizes to it.
+#[cfg(test)]
 static PROGTITLE: Layout = Layout { size64: 20, size32: 16, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
 ] };
@@ -427,8 +431,10 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     // part 15); the program list is empty, so nothing is written back.
     ("PMSHAPI", "PrfAddProgram", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
     ("PMSHAPI", "PrfChangeProgram", &[StructArg { arg: 2, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
-    ("PMSHAPI", "PrfQueryDefinition", &[StructArg { arg: 2, layout: &PROGDETAILS, count: None, back: true, levels: None }]),
-    ("PMSHAPI", "PrfQueryProgramTitles", &[StructArg { arg: 2, layout: &PROGTITLE, count: None, back: true, levels: None }]),
+    // The queries write their structures with the strings after them into
+    // the program's own buffer, at its width (round nine follow-ups).
+    ("PMSHAPI", "PrfQueryDefinition", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMSHAPI", "PrfQueryProgramTitles", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMSHAPI", "WinStartApp", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
     // VIO's (ADR-0180 addendum part 17), its arguments in WE's order (the
     // Pascal slots': the handle first).
@@ -2467,6 +2473,18 @@ mod tests {
         let mut back = wide.clone();
         widen_back(&PROGDETAILS, &mut back, &narrow32);
         assert_eq!(&back[..4], &96u32.to_le_bytes(), "the program's length stays");
+    }
+
+    /// Round nine follow-ups: the program list's queries write their
+    /// structures at these sizes and their pointers from offset 12, 8 bytes
+    /// each.
+    #[test]
+    fn the_program_lists_sizes_are_the_layouts() {
+        use crate::loader::pmshapi::{PROGDETAILS_SIZE_WE, PROGTITLE_SIZE_WE};
+        assert_eq!((PROGDETAILS.size64, PROGTITLE.size64), (PROGDETAILS_SIZE_WE, PROGTITLE_SIZE_WE));
+        assert!(matches!(PROGTITLE.members[1], Member::Pointer { at64: 12, .. }));
+        assert!(matches!(PROGDETAILS.members[2], Member::Pointer { at64: 12, .. }));
+        assert!(matches!(PROGDETAILS.members[5], Member::Pointer { at64: 36, at32: 24 }), "the start-up directory: 12 + (24 - 12) * 2");
     }
 
     /// The 64-bit layouts are the SDK headers' as GCC lays them out for

@@ -258,10 +258,10 @@ static void help_checks( HAB hab, HWND frame, HWND client )
     check( "WinCreateHelpTable", WinCreateHelpTable( help, table ), TRUE );
     /* PRFTEST.HLP does not exist (ADR-0143). */
     check( "HM_DISPLAY_HELP: HMERR_OPEN_LIB_FILE without the library",
-           (LONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ), HMERR_OPEN_LIB_FILE );
+           (LONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ) ), HMERR_OPEN_LIB_FILE );
     check( "-> no error", WinGetLastError( hab ), 0 );
     check( "HM_SET_ACTIVE_WINDOW is accepted",
-           (LONG)WinSendMsg( help, HM_SET_ACTIVE_WINDOW, MPFROMHWND( frame ), MPFROMHWND( frame ) ), 0 );
+           (LONG)LONGFROMMR( WinSendMsg( help, HM_SET_ACTIVE_WINDOW, MPFROMHWND( frame ), MPFROMHWND( frame ) ) ), 0 );
     check( "disassociate", WinAssociateHelpInstance( NULLHANDLE, frame ), TRUE );
     check( "-> no instance", WinQueryHelpInstance( client ), NULLHANDLE );
     check( "WinDestroyHelpInstance", WinDestroyHelpInstance( help ), TRUE );

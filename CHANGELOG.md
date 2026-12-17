@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **The 1.x program list's queries in WE programs** (ADR-0180 addendum 2026-12-18): `PrfQueryDefinition` and `PrfQueryProgramTitles` answered a WE program `PMERR_INVALID_PARM`, as its 32-bit copy had no room for the strings; they now write `PROGDETAILS` / `PROGTITLE` at its width into its own buffer, pointers raised. `pm_profile_test` builds as a WE program (`make we`, 110 checks).
 - **A `DRAGTRANSFER` between a WE and a 32-bit program** (ADR-0188 addendum 15): the target allocates it at its width and the source read it at its own, so a cross-width `DM_RENDER` named the wrong strings. The receiver now tells the record's width by its `cb` and gives the window a copy at its own, written back before it answers, passes the record on or frees it; `pm_xdrag_test` drags between the widths both ways.
 
 - `freopen` (code review 2026-12-17): a failed reopen of a stream of the program's own gives its slot and memory back (32 of them left `fopen` failing), and a standard stream's handle stays open until `DosDupHandle` replaces it, so `DosOpen` cannot hand its number back for the new file and close it.

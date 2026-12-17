@@ -30,6 +30,70 @@ const PD_STARTUP_DIR: u32 = 24;
 const PROGDETAILS_SIZE: u32 = 72;
 /// A `PROGTITLE`: `hprog`, `progt` (`progc`, `fbVisible`), `pszTitle`.
 const PROGTITLE_SIZE: u32 = 16;
+/// The same at a WE program's width (`os2/pmshl.h` at 64 bits, 4-byte
+/// packed: each pointer 8 bytes from offset 12; ADR-0180 addendum part 15).
+pub(crate) const PROGDETAILS_SIZE_WE: u32 = 96;
+pub(crate) const PROGTITLE_SIZE_WE: u32 = 20;
+/// The first pointer of both structures, at both widths.
+const FIRST_POINTER: u32 = 12;
+
+/// How a program list query lays its structures out: at a 32-bit
+/// program's width, or a WE one's, whose pointers are 8 bytes wide and
+/// raised (`we_raise`) to the program's own addresses (round nine
+/// follow-ups).
+struct ListLayout<'a> {
+    we: bool,
+    raise: &'a dyn Fn(u32) -> u64,
+}
+
+impl ListLayout<'_> {
+    fn details_size(&self) -> u32 { if self.we { PROGDETAILS_SIZE_WE } else { PROGDETAILS_SIZE } }
+    fn title_size(&self) -> u32 { if self.we { PROGTITLE_SIZE_WE } else { PROGTITLE_SIZE } }
+    /// Where the pointer at 32-bit offset `off` lies at this width.
+    fn pointer_at(&self, off: u32) -> usize {
+        (if self.we { FIRST_POINTER + (off - FIRST_POINTER) * 2 } else { off }) as usize
+    }
+    /// Write the pointer to guest address `addr` at `out[at..]`.
+    fn put_pointer(&self, out: &mut [u8], at: usize, addr: u32) {
+        if self.we {
+            out[at..at + 8].copy_from_slice(&(self.raise)(addr).to_le_bytes());
+        } else {
+            out[at..at + 4].copy_from_slice(&addr.to_le_bytes());
+        }
+    }
+}
+
+/// A program object's `PROGDETAILS` at `base` with its strings after it.
+fn definition_image(lay: &ListLayout, base: u32, progc: u32, strings: [&[u8]; 4]) -> Vec<u8> {
+    let fixed = lay.details_size();
+    let mut out = vec![0u8; fixed as usize];
+    out[0..4].copy_from_slice(&fixed.to_le_bytes());
+    out[PD_PROGC as usize..PD_PROGC as usize + 4].copy_from_slice(&progc.to_le_bytes());
+    for (field, text) in [PD_TITLE, PD_EXECUTABLE, PD_PARAMETERS, PD_STARTUP_DIR].into_iter().zip(strings) {
+        let at = base.wrapping_add(out.len() as u32);
+        lay.put_pointer(&mut out, lay.pointer_at(field), at);
+        out.extend_from_slice(text);
+        out.push(0);
+    }
+    out
+}
+
+/// A `PROGTITLE` per program (handle, `progc`, title) at `base`, their
+/// titles after them.
+fn titles_image(lay: &ListLayout, base: u32, programs: &[(u32, u32, &[u8])]) -> Vec<u8> {
+    let one = lay.title_size() as usize;
+    let mut out = vec![0u8; programs.len() * one];
+    for (i, (h, progc, title)) in programs.iter().enumerate() {
+        let at = i * one;
+        out[at..at + 4].copy_from_slice(&h.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&progc.to_le_bytes());
+        let text = base.wrapping_add(out.len() as u32);
+        lay.put_pointer(&mut out, at + FIRST_POINTER as usize, text);
+        out.extend_from_slice(title);
+        out.push(0);
+    }
+    out
+}
 /// `PROG_DEFAULT` (`pmshl.h`).
 const PROG_DEFAULT: u32 = 0;
 
@@ -422,13 +486,12 @@ impl super::Loader {
     /// parameters are public, from the Redbook's trace points, so they
     /// follow `PrfQueryProfileData`'s: no buffer or no room asked gives the
     /// size needed; a buffer too small writes nothing, 0 with
-    /// `PMERR_BUFFER_TOO_SMALL`). WE programs' structures are converted to
-    /// their size alone, so the strings after them have no room there: 0
-    /// with `PMERR_INVALID_PARM` (TODO(unverified)).
+    /// `PMERR_BUFFER_TOO_SMALL`). A WE program's buffer is its own,
+    /// lowered (`WIDE` rows in `we_exec.rs`), written at its width (round
+    /// nine follow-ups).
     fn program_list_out(&self, p: u32, cb: u32, image: impl FnOnce(u32) -> Vec<u8>, size: usize) -> PrfResult<u32> {
         let size32 = u32::try_from(size).map_err(|_| PMERR_INVALID_PARM)?;
         if p == 0 || cb == 0 { return Ok(size32); }
-        if self.is_we() { return Err(PMERR_INVALID_PARM); }
         if cb < size32 { return Err(PMERR_BUFFER_TOO_SMALL); }
         self.prf_put(p, &image(p))?;
         Ok(size32)
@@ -443,20 +506,11 @@ impl super::Loader {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let f = self.workplace().program_fields(hprog).ok_or(PMERR_INVALID_PROGRAM_HANDLE)?;
-            let strings = [&f.title, &f.exe, &f.params, &f.dir];
-            let size = PROGDETAILS_SIZE as usize + strings.iter().map(|t| t.len() + 1).sum::<usize>();
-            self.program_list_out(p, cb, |base| {
-                let mut out = vec![0u8; PROGDETAILS_SIZE as usize];
-                out[0..4].copy_from_slice(&PROGDETAILS_SIZE.to_le_bytes());
-                out[PD_PROGC as usize..PD_PROGC as usize + 4].copy_from_slice(&Self::progc_of(&f).to_le_bytes());
-                for (field, text) in [PD_TITLE, PD_EXECUTABLE, PD_PARAMETERS, PD_STARTUP_DIR].into_iter().zip(strings) {
-                    let at = base.wrapping_add(out.len() as u32);
-                    out[field as usize..field as usize + 4].copy_from_slice(&at.to_le_bytes());
-                    out.extend_from_slice(text);
-                    out.push(0);
-                }
-                out
-            }, size)
+            let strings: [&[u8]; 4] = [&f.title, &f.exe, &f.params, &f.dir];
+            let raise = |a: u32| self.we_raise(a);
+            let lay = ListLayout { we: self.is_we(), raise: &raise };
+            let size = lay.details_size() as usize + strings.iter().map(|t| t.len() + 1).sum::<usize>();
+            self.program_list_out(p, cb, |base| definition_image(&lay, base, Self::progc_of(&f), strings), size)
         })();
         self.prf_result(tid, r)
     }
@@ -473,22 +527,13 @@ impl super::Loader {
             // whether or not its directory exists yet.
             let folder = if group == SGH_ROOT || group == 0 { wp.folder_handle(b"<WP_DESKTOP>").unwrap_or(0) } else { group };
             let programs = wp.programs_in(folder);
-            let fixed = programs.len() * PROGTITLE_SIZE as usize;
+            let raise = |a: u32| self.we_raise(a);
+            let lay = ListLayout { we: self.is_we(), raise: &raise };
+            let fixed = programs.len() * lay.title_size() as usize;
             let size = fixed + programs.iter().map(|(_, f)| f.title.len() + 1).sum::<usize>();
             if p_count != 0 { self.guest_write::<u32>(p_count, programs.len() as u32).ok_or(PMERR_INVALID_PARM)?; }
-            self.program_list_out(p, cb, |base| {
-                let mut out = vec![0u8; fixed];
-                for (i, (h, f)) in programs.iter().enumerate() {
-                    let at = i * PROGTITLE_SIZE as usize;
-                    out[at..at + 4].copy_from_slice(&h.to_le_bytes());
-                    out[at + 4..at + 8].copy_from_slice(&Self::progc_of(f).to_le_bytes());
-                    let text = base.wrapping_add(out.len() as u32);
-                    out[at + 12..at + 16].copy_from_slice(&text.to_le_bytes());
-                    out.extend_from_slice(&f.title);
-                    out.push(0);
-                }
-                out
-            }, size)
+            let list: Vec<(u32, u32, &[u8])> = programs.iter().map(|(h, f)| (*h, Self::progc_of(f), f.title.as_slice())).collect();
+            self.program_list_out(p, cb, |base| titles_image(&lay, base, &list), size)
         })();
         self.prf_result(tid, r)
     }
@@ -1304,5 +1349,41 @@ mod tests {
         assert_ne!(h, 0);
         assert_eq!(call(103, &[h]), 1);
         assert_eq!(l.shared.pm_errors.take(TID), 0, "no call failed");
+    }
+
+    /// Round nine follow-ups: the program list's structures at both
+    /// widths, the strings after them, a WE program's pointers 8 bytes
+    /// wide from offset 12 and raised.
+    #[test]
+    fn program_list_images_are_at_the_programs_width() {
+        use super::{definition_image, titles_image, ListLayout, PD_STARTUP_DIR, PD_TITLE, PROGDETAILS_SIZE, PROGTITLE_SIZE};
+        let none = |a: u32| u64::from(a);
+        let high = |a: u32| 0x1_0000_0000 + u64::from(a);
+        let (narrow, wide) = (ListLayout { we: false, raise: &none }, ListLayout { we: true, raise: &high });
+        let strings: [&[u8]; 4] = [b"T", b"C:\\X.EXE", b"", b"C:\\"];
+        let n = definition_image(&narrow, 0x1000, 3, strings);
+        assert_eq!(&n[0..4], &PROGDETAILS_SIZE.to_le_bytes());
+        let at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!(at(&n, PD_TITLE as usize), 0x1000 + PROGDETAILS_SIZE);
+        assert_eq!(&n[PROGDETAILS_SIZE as usize..PROGDETAILS_SIZE as usize + 2], b"T\0");
+        let w = definition_image(&wide, 0x1000, 3, strings);
+        assert_eq!(&w[0..4], &96u32.to_le_bytes());
+        assert_eq!(at(&w, 4), 3, "progc");
+        let wptr = |o: usize| u64::from_le_bytes(w[o..o + 8].try_into().unwrap());
+        assert_eq!(wptr(12), 0x1_0000_0000 + 0x1000 + 96, "the title, raised");
+        let dir = 12 + (PD_STARTUP_DIR as usize - 12) * 2;
+        let dir_at = (wptr(dir) - 0x1_0000_0000 - 0x1000) as usize;
+        assert_eq!(&w[dir_at..dir_at + 4], b"C:\\\0");
+        assert_eq!(w.len(), 96 + 2 + 9 + 1 + 4);
+
+        let programs: [(u32, u32, &[u8]); 2] = [(7, 3, b"A"), (9, 4, b"BC")];
+        let n = titles_image(&narrow, 0x2000, &programs);
+        assert_eq!(at(&n, PROGTITLE_SIZE as usize), 9, "the second's handle");
+        assert_eq!(at(&n, 12), 0x2000 + 2 * PROGTITLE_SIZE);
+        let w = titles_image(&wide, 0x2000, &programs);
+        assert_eq!(at(&w, 20), 9, "20-byte records");
+        let second = u64::from_le_bytes(w[32..40].try_into().unwrap());
+        assert_eq!(second, 0x1_0000_0000 + 0x2000 + 40 + 2, "after the first title");
+        assert_eq!(&w[42..45], b"BC\0");
     }
 }

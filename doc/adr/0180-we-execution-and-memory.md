@@ -359,3 +359,13 @@ Tests: `pascal_calls_are_classified_by_their_reversed_parameters` (gen_api), `su
 - **`DosFindFirst`'s `GEA2LIST`** in a WE program's `EAOP2` is lowered as any pointer is (`we_lower`), so a list in the high-memory window is read instead of refused.
 - **Tests:** `vcpu.rs`'s `a_we_frame_stays_within_the_room_checked`; `we_exec.rs`'s `in_out_places_are_all_checked_before_any_is_written` and `a_find_ea_list_in_the_high_window_is_read`.
 
+## Addendum (2026-12-18): the program list's queries at a WE program's width (round nine follow-ups)
+
+Part 15 converted `PROGDETAILS` / `PROGTITLE` into a 32-bit copy of their fixed size, so `PrfQueryDefinition` and `PrfQueryProgramTitles`, which write their strings after the structures, had no room for them and answered a WE program 0 with `PMERR_INVALID_PARM`.
+
+- **The program's own buffer.** Both calls' buffers are `WIDE` arguments (lowered, never copied), and `pmshapi.rs` writes the structures at the program's width: a `PROGDETAILS` of 96 bytes (its `Length` 96, each string pointer 8 bytes from offset 12), `PROGTITLE`s of 20 bytes, the strings after them as at 32 bits. Every pointer is an address in the program's buffer, raised (`we_raise`), so a buffer in `OBJ_ANY` memory above 4 GB holds pointers the program can follow. The sizes asked for and returned are those of the program's width.
+- The 64-bit sizes are held to the layout table's (`the_program_lists_sizes_are_the_layouts`), which the layout test holds to the SDK's headers.
+
+**Warpine's choice (unverified):** a WE program's `Length` is its 96-byte fixed part.
+
+Tests: `pmshapi.rs`'s `program_list_images_are_at_the_programs_width`; `gui_pm_profile_test_runs_as_a_we_program` runs `pm_profile_test` built as a WE program (`make we`, `we.mk`; 110 checks, the program list's queries among them).
