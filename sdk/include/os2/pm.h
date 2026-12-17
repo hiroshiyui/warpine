@@ -1533,6 +1533,18 @@ typedef struct _DEVOPENSTRUC {
  * DEVOPENSTRUC's address to it). */
 typedef PSZ *PDEVOPENDATA;
 
+/* A printer to print on: DevOpenDC's parameters, and DevPostDeviceModes'
+ * flags and printer name (the Workplace Shell's wpPrintObject). */
+typedef struct _PRINTDEST {
+    ULONG        cb;
+    LONG         lType;
+    PSZ          pszToken;
+    LONG         lCount;
+    PDEVOPENDATA pdopData;
+    ULONG        fl;
+    PSZ          pszPrinter;
+} PRINTDEST, *PPRINTDEST;
+
 /* Presentation spaces */
 HPS     APIENTRY GpiCreatePS(HAB hab, HDC hdc, PSIZEL psizlSize, ULONG flOptions);
 BOOL    APIENTRY GpiDestroyPS(HPS hps);

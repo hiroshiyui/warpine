@@ -1070,6 +1070,14 @@ SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
  * the time of the last write. */
 typedef struct { PSZ name; ULONG size; CDATE date; CTIME time; } WrpFileDetails;
 
+/* The Reference's plain text printing; wpprint.c lays it out. */
+SOM_Scope BOOL SOMLINK wpfs_wpPrintPlainTextFile( WPFileSystem *somSelf, PPRINTDEST pPrintDest )
+{
+    char name[CCHMAXPATH];
+    if( !pPrintDest || !_wpQueryFilename( somSelf, name, TRUE ) ) return( FALSE );
+    return( wrp_wps_print_text( pPrintDest, name, _wpQueryTitle( somSelf ) ) );
+}
+
 SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PCLASSFIELDINFO *ppClassFieldInfo,
                                                      PULONG pSize )
 {

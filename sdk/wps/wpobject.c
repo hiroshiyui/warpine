@@ -1997,8 +1997,9 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
 /* The standard items WPObject's menu has, as far as their actions exist:
  * Open; Help (a conditional cascade: Help index, and General help, its
  * default, the object's default panel, ADR-0143); Copy, Move and Create
- * shadow (a folder picker, wppick.c); Delete; and, while a view is open,
- * Close. Settings and Print join when their dialogs do. */
+ * shadow (a folder picker, wppick.c); Print, for a class whose
+ * wpFilterPopupMenu adds it (a plain text file's, round nine S4); Delete;
+ * and, while a view is open, Close. */
 static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_OPEN,   WPMENUID_OPEN,         "~Open" },
     { CTXT_SETTINGS, WPMENUID_PROPERTIES, "~Settings" },
@@ -2006,6 +2007,7 @@ static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_COPY,   WPMENUID_COPY,         "~Copy..." },
     { CTXT_MOVE,   WPMENUID_MOVE,         "~Move..." },
     { CTXT_LINK,   WPMENUID_CREATESHADOW, "Create ~shadow..." },
+    { CTXT_PRINT,  WPMENUID_PRINT,        "~Print" },
     { CTXT_DELETE, WPMENUID_DELETE,       "~Delete" },
     { CTXT_CLOSE,  WPMENUID_CLOSE,        "C~lose" },
 };
@@ -2326,6 +2328,13 @@ SOM_Scope BOOL SOMLINK wpobj_wpInsertPopupMenuItems( WPObject *somSelf, HWND hwn
     return( ok );
 }
 
+/* An object has no view to print here; classes that do override it. */
+SOM_Scope BOOL SOMLINK wpobj_wpPrintObject( WPObject *somSelf, PPRINTDEST pPrintDest, ULONG ulReserved )
+{
+    (void)somSelf; (void)pPrintDest; (void)ulReserved;
+    return( FALSE );
+}
+
 SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
     (void)hwndFrame;
@@ -2335,6 +2344,14 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     case WPMENUID_DELETE: return( wrp_wps_delete_from_menu( somSelf, hwndFrame ) );
     case WRP_WPS_MENUID_RESTORE: return( wrp_wps_restore_object( somSelf ) );
     case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
+    case WPMENUID_PRINT: {
+        /* On Warpine's PDF printer: no printer object to choose (round
+         * nine S4). */
+        PRINTDEST    pd;
+        DEVOPENSTRUC dop;
+        wrp_wps_default_printer( &pd, &dop );
+        return( _wpPrintObject( somSelf, &pd, 0 ) );
+    }
     case WPMENUID_COPY:
     case WPMENUID_MOVE:
     case WPMENUID_CREATESHADOW: return( wrp_wps_pick_folder( somSelf, ulMenuId ) != NULLHANDLE );

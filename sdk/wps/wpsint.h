@@ -190,6 +190,13 @@ typedef struct {
 } WrpThreadFields;
 WrpThreadFields *wrp_wps_thread_fields( void );
 
+/* Printing a plain text file (wpprint.c, round nine S4): the PDF
+ * printer's queue (ADR-0202) as a PRINTDEST, `dop` holding its open data;
+ * the file at `path` printed on `pd`, the document named `title`. */
+#define WRP_WPS_PDF_QUEUE "PDF"
+void      wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop );
+BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title );
+
 /* The session's desktop folder's path; making a system folder (the
  * desktop too) the first time its ID is asked for (wpdesk.c). */
 #define WRP_WPS_DESKTOP_PATH "C:\\Desktop"

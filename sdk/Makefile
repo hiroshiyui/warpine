@@ -146,8 +146,9 @@ $(OS2_BUILD)/wps/%.o: wps/%.c $(OS2_BUILD)/wps/%.ih $(WPS_HEADERS) wps/wpsint.h 
 # libwps code that is not a class (no bindings of its own): the folder
 # picker of the pop-up menu, the Settings notebook (wpsettings.c), a
 # folder's Find... (wpfind.c, round six), the desktop's archives
-# (wparchive.c, round eight S7).
-WPS_EXTRA = wppick wpsettings wpfind wparchive
+# (wparchive.c, round eight S7), printing a text file (wpprint.c, round
+# nine S4).
+WPS_EXTRA = wppick wpsettings wpfind wparchive wpprint
 $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o): $(OS2_BUILD)/wps/%.o: wps/%.c $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
 	$(CC) $(WPS_CFLAGS) -c $< -o $@
 

@@ -61,6 +61,8 @@ interface WPDataFile : WPFileSystem
         wpSetRealName: override;
         wpSetType: override;
         wpSetDefaultView: override;
+        wpFilterPopupMenu: override;
+        wpPrintObject: override;
         wpOpen: override;
         wpModifyPopupMenu: override;
         wpMenuItemSelected: override;

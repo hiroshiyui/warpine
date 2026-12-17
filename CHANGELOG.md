@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- The Workplace Shell's pop-up menu prints a plain text file: Print (`wpPrintObject`, `wpPrintPlainTextFile`) lays its lines out on Warpine's PDF printer, a form feed starting a page, and the job becomes a PDF in `C:\SPOOL`; the SDK has `PRINTDEST` (round nine S4).
 - `WPDataFile`'s own methods (round nine S3, the Workplace Shell Programming Reference): `wpQueryAssociatedFileIcon` / `wpSetAssociatedFileIcon` (a file of no known type shows its associated program's icon), `wpQueryPointerFromContents` / `wpSetContentsFromPointer` (its contents through shared memory), `wpRenderFromClipboard` (the clipboard's text into the file), and the abstract `wpQueryHandleFromContents` / `wpSetContentsFromHandle`; `wps_object_test` checks them (634).
 - SOMClass's `somGetClassData` and `somSetClassData`: a class's pointer to its `<className>ClassData` structure, at both widths; `somtypes.idl` declares `somClassDataStructure` as IBM's OS/2 2.0 Toolkit does, and `somidl` takes SOM IDL's pointer types (`T *`) in operations (ADR-0122 addendum).
 - **`DRAGTRANSFER`, `OBJCLASS` and `DrgDragFiles` for WE programs** (round nine W4): `DrgAllocDragtransfer` makes 32-byte records at the program's layout, `DrgPostTransferMsg` / `DrgFreeDragtransfer` take them, `WinEnumObjectClasses` writes 24-byte `OBJCLASS` with the program's own pointers, and `DrgDragFiles` reads tables of 8-byte names; they took NULL only (`we_pm_test`, 44 checks; ADR-0188 addendum 13).

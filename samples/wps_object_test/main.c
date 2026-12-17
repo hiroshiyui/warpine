@@ -3124,6 +3124,72 @@ static void datafile_methods_checks( HAB hab )
     _wpFree( (WPObject *)prog );
 }
 
+/* How many spool files match `pattern`, and how many pages the last
+ * found holds ("/Type /Page " objects). */
+static ULONG spooled( const char *pattern, ULONG *pages )
+{
+    static char  pdf[65536];
+    HDIR         dir = HDIR_CREATE;
+    FILEFINDBUF3 found;
+    ULONG        n = 1, files = 0, got = 0, action, i;
+    HFILE        h;
+    char         path[CCHMAXPATH];
+    *pages = 0;
+    if( DosFindFirst( (PSZ)pattern, &dir, FILE_NORMAL, &found, sizeof( found ), &n, FIL_STANDARD ) != NO_ERROR ) return( 0 );
+    do {
+        files++;
+        sprintf( path, "C:\\SPOOL\\%s", found.achName );
+        n = 1;
+    } while( DosFindNext( dir, &found, sizeof( found ), &n ) == NO_ERROR );
+    DosFindClose( dir );
+    if( DosOpen( path, &h, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) {
+        DosRead( h, pdf, sizeof( pdf ), &got );
+        DosClose( h );
+    }
+    for( i = 0; i + 12 <= got; i++ ) if( memcmp( pdf + i, "/Type /Page ", 12 ) == 0 ) ( *pages )++;
+    return( files );
+}
+
+/* The pop-up menu's Print (round nine S4): a plain text file printed on
+ * the PDF printer, a form feed starting its second page. */
+static void print_checks( void )
+{
+    PRINTDEST    pd;
+    DEVOPENSTRUC dop;
+    WPObject    *text, *other;
+    ULONG        pages = 0;
+    memset( &dop, 0, sizeof( dop ) );
+    dop.pszLogAddress = "PDF";
+    dop.pszDriverName = "PDF";
+    memset( &pd, 0, sizeof( pd ) );
+    pd.cb = sizeof( pd );
+    pd.lType = OD_QUEUED;
+    pd.pszToken = "*";
+    pd.lCount = 2;
+    pd.pdopData = (PDEVOPENDATA)&dop;
+    make_file( "PRINTME.TXT", "The first page\r\n\tindented\r\n\fThe second page\r\n" );
+    make_file( "PRINTME.CBL", "x" );
+    text = _wpclsQueryObjectFromPath( _WPFileSystem, "PRINTME.TXT" );
+    other = _wpclsQueryObjectFromPath( _WPFileSystem, "PRINTME.CBL" );
+    if( !text || !other ) { check( "print: two files", FALSE ); return; }
+    _wpSetType( (WPFileSystem *)other, "COBOL Code", NULL );
+    check( "Print: on a plain text file's menu, not on another type's",
+           ( _wpFilterPopupMenu( text, CTXT_OPEN, NULLHANDLE, FALSE ) & CTXT_PRINT )
+           && !( _wpFilterPopupMenu( other, CTXT_OPEN, NULLHANDLE, FALSE ) & CTXT_PRINT ) );
+    check( "wpPrintObject: a plain text file printed, its two pages in a PDF in C:\\SPOOL",
+           _wpPrintObject( text, &pd, 0 ) && spooled( "C:\\SPOOL\\PRINTME_TXT-*.PDF", &pages ) == 1 && pages == 2 );
+    check( "wpPrintObject: another type, or no printer, prints nothing",
+           !_wpPrintObject( other, &pd, 0 ) && !_wpPrintPlainTextFile( (WPFileSystem *)text, NULL )
+           && spooled( "C:\\SPOOL\\PRINTME_CBL-*.PDF", &pages ) == 0 );
+    check( "Print from the menu: on the PDF printer",
+           _wpMenuItemSelected( text, NULLHANDLE, WPMENUID_PRINT ) && spooled( "C:\\SPOOL\\PRINTME_TXT-*.PDF", &pages ) == 2 );
+    _wpUnlockObject( text );
+    _wpUnlockObject( other );
+    _wpDelete( text, 0 );
+    _wpDelete( other, 0 );
+}
+
 /* The Program page above WPObject's. */
 static void program_page_checks( HAB hab )
 {
@@ -3196,6 +3262,7 @@ static void program_page_checks( HAB hab )
     _wpFree( prog );
     assoc_match_checks();
     datafile_methods_checks( hab );
+    print_checks();
 }
 
 /* The first record of a view's container. */

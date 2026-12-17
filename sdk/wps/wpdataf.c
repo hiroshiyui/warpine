@@ -536,6 +536,38 @@ SOM_Scope BOOL SOMLINK wpdf_wpSetDefaultView( WPDataFile *somSelf, ULONG ulView 
     return( ok );
 }
 
+/* Plain text: its types hold "Plain Text", or it has none (the system's
+ * default type, as wpQueryAssociatedProgram's -1). */
+static BOOL plain_text( WPDataFile *somSelf )
+{
+    PSZ         types = _wpQueryType( (WPFileSystem *)somSelf );
+    const char *p = types;
+    size_t      n = strlen( DEFAULT_TYPE );
+    if( !types || !*types ) return( TRUE );
+    while( p && *p ) {
+        const char *end = strchr( p, '\n' );
+        size_t      len = end ? (size_t)( end - p ) : strlen( p );
+        if( len == n && memcmp( p, DEFAULT_TYPE, n ) == 0 ) return( TRUE );
+        p = end ? end + 1 : NULL;
+    }
+    return( FALSE );
+}
+
+/* Print for a plain text file (round nine S4; files of other types have
+ * no printing of their own yet). */
+SOM_Scope ULONG SOMLINK wpdf_wpFilterPopupMenu( WPDataFile *somSelf, ULONG ulFlags, HWND hwndCnr, BOOL fMultiSelect )
+{
+    if( plain_text( somSelf ) ) ulFlags |= CTXT_PRINT;
+    return( WPDataFile_parent_WPFileSystem_wpFilterPopupMenu( somSelf, ulFlags, hwndCnr, fMultiSelect ) );
+}
+
+SOM_Scope BOOL SOMLINK wpdf_wpPrintObject( WPDataFile *somSelf, PPRINTDEST pPrintDest, ULONG ulReserved )
+{
+    (void)ulReserved;
+    if( !plain_text( somSelf ) ) return( FALSE );
+    return( _wpPrintPlainTextFile( (WPFileSystem *)somSelf, pPrintDest ) );
+}
+
 /* Abstract (the Reference): for classes of files with a system handle
  * type (bitmaps, icons) to override. */
 SOM_Scope LHANDLE SOMLINK wpdf_wpQueryHandleFromContents( WPDataFile *somSelf )

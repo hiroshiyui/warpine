@@ -288,6 +288,10 @@ interface WPObject : SOMObject
     // subclass calls its parent first.
     void wpCnrRefreshDetails();
     // The details data of every record of the object written again.
+    BOOL wpPrintObject(in PPRINTDEST pPrintDest, in ULONG ulReserved);
+    // A view of the object printed on the printer pPrintDest names
+    // (DevOpenDC's parameters; ulReserved 0); FALSE here, for classes with
+    // something to print (a plain text file's, round nine S4).
     BOOL wpIdentify(in PSZ pszIdentity);
     // A string unique within the object's folder, "CCCCIIII": the class
     // name, then the class's own part (WPFileSystem's real file name,
@@ -381,7 +385,8 @@ interface WPObject : SOMObject
                       wpAddSettingsPages, wpInsertSettingsPage, wpAddObjectGeneralPage,
                       wpAddObjectWindowPage, wpQueryButtonAppearance, wpSetButtonAppearance,
                       wpQueryMinWindow, wpSetMinWindow,
-                      wpFormatDragItem, wpDragOver, wpDrop, wpDraggedOverObject, wpDroppedOnObject;
+                      wpFormatDragItem, wpDragOver, wpDrop, wpDraggedOverObject, wpDroppedOnObject,
+                      wpPrintObject;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

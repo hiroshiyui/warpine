@@ -53,6 +53,9 @@ interface WPFileSystem : WPObject
     // object is on; NULL when there is none. Not locked. The Reference
     // types it WPFileSystem *.
     ULONG wpAddFileMenuPage(in HWND hwndNotebook);
+    BOOL wpPrintPlainTextFile(in PPRINTDEST pPrintDest);
+    // The file printed as plain text on pPrintDest (wpprint.c's layout,
+    // round nine S4); TRUE once the job is queued.
     // The Menu page (its page id; SETTINGS_PAGE_REMOVED when the class has
     // none: a data file has one, listing the programs added to its Open as
     // submenu, wpdataf.idl).
@@ -63,7 +66,7 @@ interface WPFileSystem : WPObject
                       wpQueryFileSize, wpQueryEASize, wpQueryCreation, wpQueryLastAccess,
                       wpQueryLastWrite, wpQueryType, wpSetType, wpSetTitleAndRenameFile,
                       wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page,
-                      wpQueryDisk, wpAddFileMenuPage;
+                      wpQueryDisk, wpAddFileMenuPage, wpPrintPlainTextFile;
         callstyle = oidl;
         filestem = wpfsys;
         functionprefix = wpfs_;

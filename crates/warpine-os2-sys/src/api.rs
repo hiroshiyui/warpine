@@ -5424,6 +5424,59 @@ pub type PDEVOPENSTRUC = *mut _DEVOPENSTRUC;
 
 pub type PDEVOPENDATA = *mut PSZ;
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _PRINTDEST {
+    pub cb: ULONG,
+    pub lType: LONG,
+    pub pszToken: PSZ,
+    pub lCount: LONG,
+    pub pdopData: PDEVOPENDATA,
+    pub fl: ULONG,
+    pub pszPrinter: PSZ,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRINTDEST>() == 28);
+    assert!(align_of::<_PRINTDEST>() == 2);
+    assert!(offset_of!(_PRINTDEST, cb) == 0);
+    assert!(offset_of!(_PRINTDEST, lType) == 4);
+    assert!(offset_of!(_PRINTDEST, pszToken) == 8);
+    assert!(offset_of!(_PRINTDEST, lCount) == 12);
+    assert!(offset_of!(_PRINTDEST, pdopData) == 16);
+    assert!(offset_of!(_PRINTDEST, fl) == 20);
+    assert!(offset_of!(_PRINTDEST, pszPrinter) == 24);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _PRINTDEST {
+    pub cb: ULONG,
+    pub lType: LONG,
+    pub pszToken: PSZ,
+    pub lCount: LONG,
+    pub pdopData: PDEVOPENDATA,
+    pub fl: ULONG,
+    pub pszPrinter: PSZ,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRINTDEST>() == 40);
+    assert!(align_of::<_PRINTDEST>() == 2);
+    assert!(offset_of!(_PRINTDEST, cb) == 0);
+    assert!(offset_of!(_PRINTDEST, lType) == 4);
+    assert!(offset_of!(_PRINTDEST, pszToken) == 8);
+    assert!(offset_of!(_PRINTDEST, lCount) == 16);
+    assert!(offset_of!(_PRINTDEST, pdopData) == 20);
+    assert!(offset_of!(_PRINTDEST, fl) == 28);
+    assert!(offset_of!(_PRINTDEST, pszPrinter) == 32);
+};
+
+pub type PRINTDEST = _PRINTDEST;
+
+pub type PPRINTDEST = *mut _PRINTDEST;
+
 unsafe extern "C" {
     pub fn GpiCreatePS(hab: HAB, hdc: HDC, psizlSize: PSIZEL, flOptions: ULONG) -> HPS;
 }

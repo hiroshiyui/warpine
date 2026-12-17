@@ -448,6 +448,14 @@
     P("DEVOPENSTRUC.pszQueueProcParams", offsetof(DEVOPENSTRUC, pszQueueProcParams));
     P("DEVOPENSTRUC.pszSpoolerParams", offsetof(DEVOPENSTRUC, pszSpoolerParams));
     P("DEVOPENSTRUC.pszNetworkParams", offsetof(DEVOPENSTRUC, pszNetworkParams));
+    P("PRINTDEST", sizeof(PRINTDEST));
+    P("PRINTDEST.cb", offsetof(PRINTDEST, cb));
+    P("PRINTDEST.lType", offsetof(PRINTDEST, lType));
+    P("PRINTDEST.pszToken", offsetof(PRINTDEST, pszToken));
+    P("PRINTDEST.lCount", offsetof(PRINTDEST, lCount));
+    P("PRINTDEST.pdopData", offsetof(PRINTDEST, pdopData));
+    P("PRINTDEST.fl", offsetof(PRINTDEST, fl));
+    P("PRINTDEST.pszPrinter", offsetof(PRINTDEST, pszPrinter));
     P("RGNRECT", sizeof(RGNRECT));
     P("RGNRECT.ircStart", offsetof(RGNRECT, ircStart));
     P("RGNRECT.crc", offsetof(RGNRECT, crc));

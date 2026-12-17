@@ -40,5 +40,6 @@ typedef unsigned long MRESULT;
 typedef unsigned long PDRAGINFO;
 typedef unsigned long PDRAGITEM;
 typedef unsigned long LHANDLE;
+typedef unsigned long PPRINTDEST;
 
 #endif
