@@ -78,7 +78,8 @@ $(OS2_LIBCXX): $(CXX_OBJS)
 # hash tables' primes, std::shared_ptr's counts and the exceptions of
 # std::optional, std::variant and std::any,
 # from the pinned sources (./vendor/setup_libcxx.sh), built as libc++'s own
-# build does with no ABI library (this runtime is one). clang only so far.
+# build does with no ABI library (this runtime is one), by clang or g++
+# (round nine T3; g++ 14: libc++ 19 is too old for g++ 16).
 STDCXX_SRCS = algorithm string functional hash memory optional variant any
 STDCXX_OBJS = $(STDCXX_SRCS:%=$(OS2_BUILD)/stdcxx/%.o) $(OS2_BUILD)/stdcxx/libcxx_abi.o
 
@@ -97,12 +98,12 @@ $(OS2_LIBSTDCXX): $(STDCXX_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-ifeq ($(findstring clang,$(notdir $(CC))),)
-stdcxx:
-	@echo "stdcxx: skipped, libc++ builds with clang only so far (CC=clang)"
-else ifeq ($(wildcard $(OS2_LIBCXX_SRC)/include/__config),)
+ifeq ($(wildcard $(OS2_LIBCXX_SRC)/include/__config),)
 stdcxx:
 	@echo "stdcxx: skipped, libc++ not fetched (./vendor/setup_libcxx.sh)"
+else ifneq ($(OS2_LIBCXX_REFUSED),)
+stdcxx:
+	@echo "stdcxx: skipped, $(OS2_LIBCXX_REFUSED)"
 else
 stdcxx: $(OS2_CRT0) $(OS2_LIBC) $(OS2_LIBCXX) $(OS2_LIBSTDCXX)
 endif

@@ -21,11 +21,19 @@ void  *malloc(size_t size);
 void  *calloc(size_t count, size_t size);
 void  *realloc(void *ptr, size_t size);
 void   free(void *ptr);
+/* C11 7.22.3.1: an alignment up to the heap's own (16) and a size it is a
+ * divisor of; NULL with EINVAL for a larger one. */
+void  *aligned_alloc(size_t alignment, size_t size);
 
 void   exit(int status) __attribute__((__noreturn__));
 void   _Exit(int status) __attribute__((__noreturn__));
 void   abort(void) __attribute__((__noreturn__));
 int    atexit(void (*fn)(void));
+int    at_quick_exit(void (*fn)(void));
+void   quick_exit(int status) __attribute__((__noreturn__));
+/* The command processor COMSPEC names (CMD.EXE) runs `cmd` with /C; its
+ * exit code, or -1. system(NULL) is non-zero: one is always there. */
+int    system(const char *cmd);
 /* For C++ compilers: destructors of statics, run at exit (ADR-0103). */
 int    __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
 char  *getenv(const char *name);
@@ -42,10 +50,15 @@ float  strtof(const char *s, char **end);
 long double strtold(const char *s, char **end);
 int    atoi(const char *s);
 long   atol(const char *s);
+long long atoll(const char *s);
 long   strtol(const char *s, char **end, int base);
 unsigned long strtoul(const char *s, char **end, int base);
 long long strtoll(const char *s, char **end, int base);
 unsigned long long strtoull(const char *s, char **end, int base);
+
+/* The C locale's characters: one byte each (MB_CUR_MAX 1). */
+#define MB_CUR_MAX 1
+int    mblen(const char *s, size_t n);
 
 int    rand(void);
 void   srand(unsigned seed);

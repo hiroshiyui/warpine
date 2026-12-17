@@ -4,6 +4,14 @@
 // __cxa_begin_catch / __cxa_end_catch, __cxa_rethrow), the personality
 // routine __gxx_personality_v0 reading GCC's LSDA format (call-site,
 // action and type tables), std::terminate, and the uncaught count.
+//
+// std::exception_ptr's ABI (round nine T3): a thrown object has a
+// reference count (__cxa_increment / __cxa_decrement_exception_refcount,
+// __cxa_current_primary_exception, __cxa_init_primary_exception), and
+// __cxa_rethrow_primary_exception throws a dependent exception, a header
+// of its own naming the primary object, so one object may be in flight
+// more than once. Every reference dropped goes through the unwind header's
+// cleanup, so the module that allocated the object frees it (ADR-0107).
 #include "cxxabi_internal.h"
 #include <exception>
 #include <new>
@@ -21,6 +29,8 @@ namespace __cxxabiv1 {
 // The header before every thrown object (the ABI's __cxa_exception, as
 // far as this runtime uses it).
 struct __cxa_exception {
+    int referenceCount;                  // exception_ptrs and throws that hold it (primaries)
+    void *primaryException;              // a dependent exception's thrown object, else null
     const std::type_info *exceptionType;
     void (*exceptionDestructor)(void *);
     std::terminate_handler terminateHandler;
@@ -42,8 +52,10 @@ struct __cxa_eh_globals {
     unsigned int uncaughtExceptions;
 };
 
-// "WRPN" "C++\0": an exception this runtime threw.
+// "WRPN" "C++\0": an exception this runtime threw; "WRPN" "C++\1": a
+// dependent one, rethrowing a primary object.
 static const uint64_t warpine_class = 0x0043'2B2B'4E50'5257ull;
+static const uint64_t warpine_dependent_class = 0x0143'2B2B'4E50'5257ull;
 
 static __cxa_eh_globals *globals()
 {
@@ -62,9 +74,14 @@ static __cxa_exception *header_of_object(void *obj)
 
 static void *object_of(__cxa_exception *h) { return h + 1; }
 
+static bool is_native_class(uint64_t c) { return c == warpine_class || c == warpine_dependent_class; }
+
 // Whether this runtime threw it (only then is more of h than its unwind
 // header there).
-static bool is_native(const __cxa_exception *h) { return h->unwindHeader.exception_class == warpine_class; }
+static bool is_native(const __cxa_exception *h) { return is_native_class(h->unwindHeader.exception_class); }
+
+// The object a header throws: its own, or a dependent one's primary.
+static void *thrown_object(__cxa_exception *h) { return h->primaryException ? h->primaryException : object_of(h); }
 
 } // namespace __cxxabiv1
 
@@ -130,21 +147,43 @@ static void destroy(__cxa_exception *h)
     std::free(h);
 }
 
+// A primary's cleanup: one reference dropped, the object destroyed with
+// the last, by the module that allocated it.
 static void cleanup(_Unwind_Reason_Code, _Unwind_Exception *ue)
 {
-    destroy(header_of(ue));
+    __cxa_exception *h = header_of(ue);
+    if (__atomic_sub_fetch(&h->referenceCount, 1, __ATOMIC_ACQ_REL) == 0) destroy(h);
+}
+
+// A dependent exception's cleanup: its header freed, its primary's
+// reference dropped through the primary's own cleanup.
+static void dependent_cleanup(_Unwind_Reason_Code, _Unwind_Exception *ue)
+{
+    __cxa_exception *d = header_of(ue);
+    _Unwind_Exception *primary = &header_of_object(d->primaryException)->unwindHeader;
+    std::free(d);
+    _Unwind_DeleteException(primary);
 }
 
 void *__cxa_begin_catch(void *exc) noexcept;
 
-[[noreturn]] void __cxa_throw(void *obj, void *type, void (*dest)(void *))
+__cxa_exception *__cxa_init_primary_exception(void *obj, std::type_info *type, void (*dest)(void *)) noexcept
 {
     __cxa_exception *h = header_of_object(obj);
-    h->exceptionType = static_cast<std::type_info *>(type);
+    h->referenceCount = 0;
+    h->primaryException = nullptr;
+    h->exceptionType = type;
     h->exceptionDestructor = dest;
     h->terminateHandler = std::get_terminate();
     h->unwindHeader.exception_class = warpine_class;
     h->unwindHeader.exception_cleanup = cleanup;
+    return h;
+}
+
+[[noreturn]] void __cxa_throw(void *obj, void *type, void (*dest)(void *))
+{
+    __cxa_exception *h = __cxa_init_primary_exception(obj, static_cast<std::type_info *>(type), dest);
+    h->referenceCount = 1;
     globals()->uncaughtExceptions++;
     _Unwind_RaiseException(&h->unwindHeader);
     // No handler: terminate, with the exception counted as caught.
@@ -225,6 +264,50 @@ std::type_info *__cxa_current_exception_type() noexcept
 {
     __cxa_exception *h = globals()->caughtExceptions;
     return h && is_native(h) ? const_cast<std::type_info *>(h->exceptionType) : nullptr;
+}
+
+void __cxa_increment_exception_refcount(void *obj) noexcept
+{
+    if (obj) __atomic_add_fetch(&header_of_object(obj)->referenceCount, 1, __ATOMIC_ACQ_REL);
+}
+
+void __cxa_decrement_exception_refcount(void *obj) noexcept
+{
+    if (obj) _Unwind_DeleteException(&header_of_object(obj)->unwindHeader);
+}
+
+// The object of the exception being handled, one more reference held to
+// it; null without one, or for a foreign exception.
+void *__cxa_current_primary_exception() noexcept
+{
+    __cxa_exception *h = globals()->caughtExceptions;
+    if (!h || !is_native(h)) return nullptr;
+    void *obj = thrown_object(h);
+    __cxa_increment_exception_refcount(obj);
+    return obj;
+}
+
+// Throws `obj` again through a dependent exception (returns at once for
+// null, for std::rethrow_exception to terminate).
+void __cxa_rethrow_primary_exception(void *obj)
+{
+    if (!obj) return;
+    __cxa_exception *primary = header_of_object(obj);
+    void *p = std::malloc(sizeof(__cxa_exception));
+    if (!p) std::terminate();
+    std::memset(p, 0, sizeof(__cxa_exception));
+    __cxa_exception *d = static_cast<__cxa_exception *>(p);
+    d->primaryException = obj;
+    d->exceptionType = primary->exceptionType;
+    d->terminateHandler = std::get_terminate();
+    d->unwindHeader.exception_class = warpine_dependent_class;
+    d->unwindHeader.exception_cleanup = dependent_cleanup;
+    __cxa_increment_exception_refcount(obj);
+    globals()->uncaughtExceptions++;
+    _Unwind_RaiseException(&d->unwindHeader);
+    // No handler: terminate, with the exception counted as caught.
+    __cxa_begin_catch(&d->unwindHeader);
+    std::terminate();
 }
 
 [[noreturn]] void __cxa_call_unexpected(void *exc)
@@ -387,7 +470,7 @@ extern "C" _Unwind_Reason_Code __gxx_personality_v0(int version, _Unwind_Action 
                                                     _Unwind_Exception *ue, _Unwind_Context *ctx)
 {
     if (version != 1) return _URC_FATAL_PHASE1_ERROR;
-    bool native = exc_class == warpine_class;
+    bool native = is_native_class(exc_class);
     __cxa_exception *h = native ? header_of(ue) : nullptr;
 
     // Phase 2 at the frame phase 1 chose: enter its handler.
@@ -449,7 +532,7 @@ extern "C" _Unwind_Reason_Code __gxx_personality_v0(int version, _Unwind_Action 
             cleanup = true;
         } else if (filter > 0) {
             const std::type_info *type = catch_type(l, filter);
-            void *obj = native ? object_of(h) : nullptr;
+            void *obj = native ? thrown_object(h) : nullptr;
             if (!type || (native && can_catch(type, h->exceptionType, &obj))) {
                 handler_filter = filter;
                 adjusted = obj;
@@ -457,7 +540,7 @@ extern "C" _Unwind_Reason_Code __gxx_personality_v0(int version, _Unwind_Action 
                 break;
             }
         } else {
-            void *obj = native ? object_of(h) : nullptr;
+            void *obj = native ? thrown_object(h) : nullptr;
             if (!native || !spec_allows(l, filter, h->exceptionType, obj)) {
                 handler_filter = filter;
                 adjusted = obj;

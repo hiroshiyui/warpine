@@ -138,3 +138,27 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
   - g++: `<cstdio>` names `fscanf`, `vfscanf`, `freopen`, `tmpfile` and `tmpnam`, which the C runtime lacks. clang lets them pass (`using_if_exists`), g++ does not; `setbuf`, `perror` and `fgetpos` / `fsetpos` were added. Also g++ 16 rejects libc++ 19's use of `__decay` in a signature: g++ 14, the pinned compiler, is the one to try.
   - `std::exception_ptr` (`current_exception`, `rethrow_exception`: libc++ needs them of the ABI library, which has no `__cxa_*` for them yet); the rest of the compiled library; WE programs; `sdk/include/c++` giving way to libc++ for every program.
 
+**Update 2026-12-17 (round nine T3): g++ and `std::exception_ptr`.**
+- **g++ 14 builds libc++.** The C runtime gained what libc++'s C headers name and g++ refuses to find missing (clang's `using_if_exists` let them pass):
+  - `<stdio.h>`: `fscanf`, `vfscanf`, `scanf`, `vscanf`, `freopen`, `tmpfile`, `tmpnam`;
+  - `<stdlib.h>`: `system`, `quick_exit`, `at_quick_exit`, `mblen`, `atoll`, `aligned_alloc`;
+  - `<string.h>`: `strcoll`, `strxfrm`;
+  - `<time.h>`: `struct timespec`, `timespec_get`, `asctime`, `ctime`.
+
+  g++ 16 still refuses libc++ 19's headers (a built-in trait in a function signature, `__to_address`). `sdk/os2.mk`'s `OS2_LIBCXX_REFUSED` names that, and `make -C sdk stdcxx` and `samples/libcxx_test` skip with it. The pinned compilers and CI's image have g++ 14, so `libcxx_from_gcc` runs there.
+- **`std::exception_ptr` over the runtime.** `__cxa_exception` gains two words in front: `referenceCount` and `primaryException`, set only in dependent exceptions. The thrown object stays aligned, as the header's size is still a multiple of the target's largest alignment, at both widths.
+  - `__cxa_throw` holds one reference. `__cxa_increment_exception_refcount` adds one. `__cxa_current_primary_exception` adds one for the exception being handled (none for a foreign one). `__cxa_init_primary_exception` makes an object `make_exception_ptr` can hold without a throw.
+  - Every reference dropped goes through the unwind header's cleanup: `__cxa_end_catch`, `__cxa_decrement_exception_refcount` and a foreign runtime's `_Unwind_DeleteException`. The object is destroyed with the last reference, by the module that allocated it, as ADR-0107 requires.
+  - `__cxa_rethrow_primary_exception` throws a **dependent exception**, as the Itanium ABI describes one. It is a header of its own (class `WRPNC++\1`) naming the primary object, with its own unwind state, so one object may be in flight more than once (rethrown inside its own handler, or from two threads). The personality routine and `__cxa_begin_catch` match and hand over the primary object; its cleanup frees the header and drops the primary's reference.
+  - libc++ keeps `exception_ptr`'s and `nested_exception`'s out-of-line members in its own library. With no ABI library they are left out, so `libcxx_abi.cc` defines them over these calls: the copy, assignment and destructor, `__from_native_exception_pointer`, `current_exception`, `rethrow_exception`, and `nested_exception`'s constructor, destructor and `rethrow_nested`.
+- **Tests.** `libcxx_test` (27 checks, clang and g++) covers:
+  - an `exception_ptr` keeping its object past the handler, rethrown twice, copied, and destroyed with the last copy;
+  - a rethrow inside its own handler;
+  - `make_exception_ptr`;
+  - `throw_with_nested` and `rethrow_if_nested`;
+  - `<cstdio>`'s `tmpfile` and `fscanf`.
+
+  `c_sdk_test` checks the C calls (112 checks).
+- **Warpine's own choices** (unverified): the layout of the two new words and the dependent class's value; `aligned_alloc` refusing alignments above 16; `system` through `COMSPEC`; `mblen` with one byte a character.
+- **Still open:** the rest of the compiled library (`<iostream>` needs localization, `<thread>` threads); WE programs; `sdk/include/c++` giving way to libc++ for every program.
+

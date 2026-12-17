@@ -48,6 +48,11 @@ fn first_number(value: &[u8]) -> Option<u32> {
 /// The environment before CONFIG.SYS's `SET` statements (Warpine's).
 pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\;C:\\WARPINE\\BIN", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
 
+/// The folder [`BASE_ENVIRONMENT`]'s `TMP` names, made on drive C when it
+/// is mounted (`DriveManager::make_temp_folder`, round nine T3): a C
+/// runtime's `tmpfile` puts its files there.
+pub const DEFAULT_TMP_DIR: &str = "C:\\TMP";
+
 /// What Warpine takes from CONFIG.SYS.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigSys {

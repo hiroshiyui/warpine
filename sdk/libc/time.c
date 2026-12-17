@@ -6,6 +6,7 @@
 #include <os2.h>
 #include <time.h>
 #include <string.h>
+#include <stdio.h>
 
 #define SECS_PER_DAY 86400LL
 
@@ -30,17 +31,32 @@ static long long local_offset(void)
     return -(long long)dt.timezone * 60;
 }
 
+/* DATETIME's moment in seconds since 1970 UTC. */
+static time_t utc_of(const DATETIME *dt)
+{
+    time_t now = days_from_civil(dt->year, dt->month, dt->day) * SECS_PER_DAY
+               + dt->hours * 3600LL + dt->minutes * 60LL + dt->seconds;
+    if (dt->timezone != -1) now += dt->timezone * 60LL;      /* local -> UTC */
+    return now;
+}
+
 time_t time(time_t *t)
 {
     DATETIME dt;
-    time_t now = 0;
-    if (DosGetDateTime(&dt) == NO_ERROR) {
-        now = days_from_civil(dt.year, dt.month, dt.day) * SECS_PER_DAY
-            + dt.hours * 3600LL + dt.minutes * 60LL + dt.seconds;
-        if (dt.timezone != -1) now += dt.timezone * 60LL;      /* local -> UTC */
-    }
+    time_t now = DosGetDateTime(&dt) == NO_ERROR ? utc_of(&dt) : 0;
     if (t) *t = now;
     return now;
+}
+
+/* C11 7.27.2.5: the time in seconds and nanoseconds (DATETIME has
+ * hundredths of a second); only TIME_UTC. */
+int timespec_get(struct timespec *ts, int base)
+{
+    DATETIME dt;
+    if (base != TIME_UTC || DosGetDateTime(&dt) != NO_ERROR) return 0;
+    ts->tv_sec = utc_of(&dt);
+    ts->tv_nsec = dt.hundredths * 10000000L;
+    return base;
 }
 
 double difftime(time_t end, time_t start) { return (double)(end - start); }
@@ -115,6 +131,22 @@ static const char *const day_names[] = { "Sunday", "Monday", "Tuesday", "Wednesd
                                          "Saturday" };
 static const char *const month_names[] = { "January", "February", "March", "April", "May", "June", "July",
                                            "August", "September", "October", "November", "December" };
+
+/* C99 7.23.3.1: "Sun Sep 16 01:03:52 1973\n", in a buffer of the
+ * runtime's own. */
+char *asctime(const struct tm *tm)
+{
+    static char out[32];
+    snprintf(out, sizeof out, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", day_names[(unsigned)tm->tm_wday % 7],
+             month_names[(unsigned)tm->tm_mon % 12], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
+             1900 + tm->tm_year);
+    return out;
+}
+
+char *ctime(const time_t *t)
+{
+    return asctime(localtime(t));
+}
 
 /* The C locale's conversions: a A b B c d H I j m M p S U w y Y Z %. */
 size_t strftime(char *buf, size_t size, const char *fmt, const struct tm *tm)

@@ -33,6 +33,9 @@ char  *strpbrk(const char *s, const char *accept);
 char  *strtok(char *s, const char *delim);
 char  *strtok_r(char *s, const char *delim, char **save);
 char  *strdup(const char *s);
+/* The C locale's collation: bytes in order. */
+int    strcoll(const char *a, const char *b);
+size_t strxfrm(char *dst, const char *src, size_t n);
 char  *strerror(int errnum);
 
 #ifdef __cplusplus

@@ -16,6 +16,7 @@
 #include <inttypes.h>
 #include <wchar.h>
 #include <fenv.h>
+#include <time.h>
 
 static int passed, total;
 
@@ -734,6 +735,36 @@ static void test_scanf_streams(void)
           "tmpfile reads back what it was given and is removed when it closes");
 }
 
+/* ── What libc++'s C headers name (round nine T3) ───────────────────── */
+static void quick_noop(void) {}
+
+static void test_c_extras(void)
+{
+    char x[8];
+    check(strcoll("abc", "abd") < 0 && strcoll("b", "b") == 0 && strxfrm(x, "warp", sizeof x) == 4
+          && !strcmp(x, "warp") && strxfrm(NULL, "four", 0) == 4, "strcoll and strxfrm in the C locale");
+    check(atoll("-9000000000") == -9000000000LL && mblen("a", 1) == 1 && mblen("", 1) == 0 && mblen(NULL, 0) == 0
+          && MB_CUR_MAX == 1, "atoll and mblen");
+    void *p = aligned_alloc(16, 64);
+    errno = 0;
+    void *q = aligned_alloc(64, 64);
+    check(p && ((uintptr_t)p & 15) == 0 && q == NULL && errno == EINVAL, "aligned_alloc up to the heap's alignment");
+    free(p);
+    struct timespec ts = { 0, -1 };
+    time_t now = time(NULL);
+    check(timespec_get(&ts, TIME_UTC) == TIME_UTC && ts.tv_sec >= now && ts.tv_sec - now < 5
+          && ts.tv_nsec >= 0 && ts.tv_nsec < 1000000000L, "timespec_get");
+    struct tm tm = { 52, 3, 1, 16, 8, 73, 0, 258, 0 };
+    check(!strcmp(asctime(&tm), "Sun Sep 16 01:03:52 1973\n") && strlen(ctime(&now)) == 25,
+          "asctime's form, ctime's length");
+    check(at_quick_exit(quick_noop) == 0, "at_quick_exit registers a function");
+    FILESTATUS3 st;
+    check(system(NULL) != 0 && system("ECHO system > C:\\SYSTEM.TXT") == 0
+          && DosQueryPathInfo("C:\\SYSTEM.TXT", FIL_STANDARD, &st, sizeof st) == NO_ERROR,
+          "system runs a command through CMD.EXE");
+    remove("C:\\SYSTEM.TXT");
+}
+
 /* ── Threads, semaphores and callbacks ──────────────────────────────── */
 static HEV ready;
 static HMTX lock;
@@ -878,6 +909,7 @@ int main(int argc, char **argv, char **envp)
     test_files();
     test_perror();
     test_scanf_streams();
+    test_c_extras();
     test_threads();
     test_exceptions();
     test_vio();

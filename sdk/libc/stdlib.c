@@ -341,3 +341,66 @@ void srand(unsigned seed)
 {
     rand_next = seed;
 }
+
+/* ── Round nine T3: what libc++'s <cstdlib> names ───────────────────── */
+
+long long atoll(const char *s) { return strtoll(s, NULL, 10); }
+
+/* The C locale: every character one byte (MB_CUR_MAX 1), no state. */
+int mblen(const char *s, size_t n)
+{
+    if (!s) return 0;
+    if (n == 0) return -1;
+    return *s ? 1 : 0;
+}
+
+/* at_quick_exit's functions, run newest first by quick_exit (C11
+ * 7.22.4.3), which then ends the process as _Exit does: no atexit
+ * functions, no streams closed. */
+#define QUICK_EXIT_MAX 32
+static void (*quick_fns[QUICK_EXIT_MAX])(void);
+static int quick_count;
+
+int at_quick_exit(void (*fn)(void))
+{
+    __libc_lock(&exit_lock);
+    int ok = quick_count < QUICK_EXIT_MAX;
+    if (ok) quick_fns[quick_count++] = fn;
+    __libc_unlock(&exit_lock);
+    return ok ? 0 : -1;
+}
+
+void quick_exit(int status)
+{
+    for (;;) {
+        __libc_lock(&exit_lock);
+        void (*fn)(void) = quick_count ? quick_fns[--quick_count] : NULL;
+        __libc_unlock(&exit_lock);
+        if (!fn) break;
+        fn();
+    }
+    _Exit(status);
+}
+
+/* C99 7.20.4.6 over DosExecPgm: COMSPEC (else CMD.EXE) with /C and the
+ * command, waited for; its exit code, or -1 with errno. */
+int system(const char *cmd)
+{
+    if (!cmd) return 1;
+    const char *shell = getenv("COMSPEC");
+    if (!shell || !*shell) shell = "CMD.EXE";
+    size_t sl = strlen(shell), cl = strlen(cmd);
+    /* "shell\0/C cmd\0\0": the program's name, then its arguments. */
+    char *args = malloc(sl + 1 + 3 + cl + 2);
+    if (!args) { errno = ENOMEM; return -1; }
+    memcpy(args, shell, sl + 1);
+    memcpy(args + sl + 1, "/C ", 3);
+    memcpy(args + sl + 4, cmd, cl + 1);
+    args[sl + 4 + cl + 1] = '\0';
+    RESULTCODES result;
+    char failed[CCHMAXPATH];
+    APIRET rc = DosExecPgm(failed, sizeof failed, EXEC_SYNC, args, NULL, &result, shell);
+    free(args);
+    if (rc != NO_ERROR) { errno = __libc_errno_of(rc); return -1; }
+    return (int)result.codeResult;
+}

@@ -224,3 +224,18 @@ char *strerror(int errnum)
     default:      return "Unknown error";
     }
 }
+
+/* The C locale collates by byte value (C99 7.21.4.3, 7.21.4.5): strxfrm's
+ * form is the string itself. */
+int strcoll(const char *a, const char *b) { return strcmp(a, b); }
+
+size_t strxfrm(char *dst, const char *src, size_t n)
+{
+    size_t len = strlen(src);
+    if (n) {
+        size_t k = len < n ? len + 1 : n;
+        memcpy(dst, src, k);
+        if (len >= n) dst[n - 1] = '\0';
+    }
+    return len;
+}

@@ -155,3 +155,12 @@ void *realloc(void *ptr, size_t size)
     free(ptr);
     return p;
 }
+
+/* C11 7.22.3.1: every block malloc gives is ALIGN-aligned, so any
+ * alignment up to it is malloc's; a larger one is refused (EINVAL), as an
+ * alignment the implementation does not support may be (C17, DR 460). */
+void *aligned_alloc(size_t alignment, size_t size)
+{
+    if (alignment == 0 || (alignment & (alignment - 1)) || alignment > ALIGN) { errno = EINVAL; return NULL; }
+    return malloc(size);
+}

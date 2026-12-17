@@ -4656,10 +4656,25 @@ fn sdk_structure_layouts_match_open_watcom() {
 /// (the pinned release, ./vendor/setup_libcxx.sh) as the standard library,
 /// configured by sdk/libcxx/config, built by clang++ with libc++'s compiled
 /// parts (`make -C sdk stdcxx`): containers, strings, algorithms, smart
-/// pointers, optional, variant, function and libc++'s exceptions caught.
-/// Skips without the fetched release or clang (CI's watcom entry fetches it).
+/// pointers, optional, variant, function and libc++'s exceptions caught;
+/// round nine T3: std::exception_ptr and nested exceptions over the
+/// runtime's reference counts, <cstdio>'s tmpfile and fscanf. Skips
+/// without the fetched release or clang (CI's watcom entry fetches it).
 #[test]
 fn libcxx_from_clang() {
+    libcxx_with("clang");
+}
+
+/// samples/libcxx_test built by g++ (round nine T3), where its g++ takes
+/// libc++ 19's headers (14, CI's; g++ 16 refuses them, and the Makefiles
+/// say so): the same checks as clang's build.
+#[test]
+fn libcxx_from_gcc() {
+    libcxx_with("gcc");
+}
+
+/// libcxx_test built by `cc` (and its C++ compiler) and run.
+fn libcxx_with(cc: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -4667,25 +4682,30 @@ fn libcxx_from_clang() {
         eprintln!("skipping libcxx_test: libc++ not fetched (./vendor/setup_libcxx.sh)");
         return;
     }
-    if !compiler_available("clang") || !compiler_available("clang++") {
-        eprintln!("skipping libcxx_test: clang not installed");
+    let cxx = if cc == "clang" { "clang++" } else { "g++" };
+    if !compiler_available(cc) || !compiler_available(cxx) {
+        eprintln!("skipping libcxx_test: {cc} not installed");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = ["CC=clang".to_owned(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={cc}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     for (target, goal) in [("sdk", "stdcxx"), ("samples/libcxx_test", "all")] {
         let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && !text.contains("skipped"), "make -C {target} {goal}:\n{text}");
+        if text.contains("refuses libc++") {
+            eprintln!("skipping libcxx_test with {cc}: {}", text.trim());
+            return;
+        }
+        assert!(out.status.success() && !text.contains("skipped"), "make -C {target} {goal} ({cc}):\n{text}");
     }
     let exe = dir.path().join("libcxx_test.exe");
     let (out, code) = run_sample(exe.to_str().unwrap(), 30);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-    assert!(failures.is_empty(), "{failures:?}\n{out}");
-    assert!(out.contains("libcxx_test: done 18/18"), "{out}");
-    assert_eq!(code, 0, "{out}");
+    assert!(failures.is_empty(), "{cc}: {failures:?}\n{out}");
+    assert!(out.contains("libcxx_test: done 27/27"), "{cc}: {out}");
+    assert_eq!(code, 0, "{cc}: {out}");
 }
 
 /// tests/sdk_macros.c uses every macro the SDK's C headers make from the

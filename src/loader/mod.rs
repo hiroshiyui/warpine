@@ -785,6 +785,7 @@ impl Loader {
                 Ok(backend) => {
                     drive_mgr.mount(2, Box::new(backend));
                     info!("Mounted C: → {}", config.host_path.display());
+                    drive_mgr.make_temp_folder();
                 }
                 Err(e) => {
                     warn!("Failed to mount C: drive at {}: {:?}", config.host_path.display(), e);

@@ -4,10 +4,14 @@
 // with Warpine's configuration: containers, strings, algorithms, smart
 // pointers, optional / variant / function, and the standard exceptions
 // libc++ throws (std::out_of_range from at(), std::bad_function_call),
-// caught by this runtime's unwinder.
+// caught by this runtime's unwinder. Round nine T3: std::exception_ptr
+// (kept past its handler, rethrown, made by make_exception_ptr, rethrown
+// while still handled), nested exceptions, and <cstdio>'s tmpfile /
+// fscanf, built by g++ too.
 #include <algorithm>
 #include <any>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -36,6 +40,69 @@ struct Base { virtual ~Base() {} };
 struct Derived : Base {};
 
 struct Counted { int v; explicit Counted(int x) : v(x) {} ~Counted() { ended++; } };
+
+// How many Tracked objects are alive: an exception_ptr keeps its object.
+static int alive;
+struct Tracked {
+    int id;
+    explicit Tracked(int i) : id(i) { alive++; }
+    Tracked(const Tracked &o) : id(o.id) { alive++; }
+    ~Tracked() { alive--; }
+};
+
+static void exception_pointers()
+{
+    check("std::current_exception outside a handler is null", !std::current_exception());
+    std::exception_ptr kept;
+    try { throw Tracked(7); } catch (...) { kept = std::current_exception(); }
+    check("an exception_ptr keeps its object past the handler", kept && alive == 1);
+    int id = 0;
+    const void *first = nullptr, *second = nullptr;
+    try { std::rethrow_exception(kept); } catch (const Tracked &t) { id = t.id; first = &t; }
+    try { std::rethrow_exception(kept); } catch (const Tracked &t) { second = &t; }
+    check("std::rethrow_exception throws the same object again, twice", id == 7 && first && first == second && alive == 1);
+    std::exception_ptr copy = kept;
+    kept = nullptr;
+    check("a copy holds it when the first lets go", copy && alive == 1);
+    copy = nullptr;
+    check("... and it is destroyed with the last", alive == 0);
+
+    // Rethrown while it is still being handled: the same object in flight
+    // twice, through a dependent exception.
+    bool nested_same = false;
+    try {
+        throw Tracked(9);
+    } catch (const Tracked &outer) {
+        std::exception_ptr p = std::current_exception();
+        try { std::rethrow_exception(p); } catch (const Tracked &inner) { nested_same = &inner == &outer; }
+    }
+    check("std::rethrow_exception inside its own handler, caught again", nested_same && alive == 0);
+
+    std::exception_ptr made = std::make_exception_ptr(std::runtime_error("made"));
+    std::string what;
+    try { std::rethrow_exception(made); } catch (const std::exception &e) { what = e.what(); }
+    check("std::make_exception_ptr, caught by its base", what == "made");
+
+    std::string inner_what;
+    try {
+        try { throw std::logic_error("inner"); }
+        catch (...) { std::throw_with_nested(std::runtime_error("outer")); }
+    } catch (const std::runtime_error &e) {
+        try { std::rethrow_if_nested(e); } catch (const std::logic_error &inner) { inner_what = inner.what(); }
+    }
+    check("std::throw_with_nested and std::rethrow_if_nested", inner_what == "inner");
+}
+
+static void c_streams()
+{
+    std::FILE *t = std::tmpfile();
+    int n = 0;
+    char word[8] = "";
+    bool ok = t && std::fprintf(t, "%d %s", 1996, "warp") > 0 && std::fseek(t, 0, SEEK_SET) == 0
+              && std::fscanf(t, "%d %7s", &n, word) == 2 && n == 1996 && std::string(word) == "warp";
+    if (t) std::fclose(t);
+    check("std::tmpfile and std::fscanf through <cstdio>", ok);
+}
 
 int main()
 {
@@ -135,6 +202,9 @@ int main()
     try { (void)std::any_cast<std::string>(any); } catch (const std::bad_any_cast &) { thrown++; }
     check("an empty optional, a wrong variant and a wrong any cast thrown and caught",
           thrown == 3 && std::any_cast<int>(any) == 7);
+
+    exception_pointers();
+    c_streams();
 
     std::printf("libcxx_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

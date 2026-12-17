@@ -1192,6 +1192,18 @@ impl DriveManager {
         make_folders(self.backend(drive)?, path.trim_matches('/'))
     }
 
+    /// The default environment's temporary folder
+    /// (`config_sys_parse::DEFAULT_TMP_DIR`), made when missing (under any
+    /// case it already has): Warpine's `TMP` names it for every program.
+    /// Where it cannot be made (a read-only drive, a package's view) it
+    /// is left out.
+    pub fn make_temp_folder(&self) {
+        if let Ok((drive, rel)) = self.resolve_path_unchecked(super::config_sys_parse::DEFAULT_TMP_DIR)
+            && let Err(e) = self.make_folders(drive, &rel) {
+            log::debug!("the temporary folder {} is not there: {e:?}", super::config_sys_parse::DEFAULT_TMP_DIR);
+        }
+    }
+
     /// Unmount a drive letter.
     pub fn unmount(&mut self, drive: u8) {
         assert!(drive < 26, "Drive index must be 0-25");
@@ -2832,6 +2844,24 @@ mod tests {
         assert!(dm.resolve_path(r"C:\WARPINE\DATA").is_ok() && dm.resolve_path(r"C:\WARPINE").is_ok(), "the folder itself");
         dm.set_current_dir(r"C:\WARPINE\DATA\my.app").unwrap();
         assert_eq!(dm.resolve_path(r"..\other.app\SECRET.TXT").map(|_| ()), denied, "relative");
+    }
+
+    /// The default `TMP` folder is made on a fresh drive C, and one that
+    /// exists under another case is used as it is.
+    #[test]
+    fn the_default_temporary_folder_is_made_once() {
+        let c = tempfile::tempdir().unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.make_temp_folder();
+        assert!(c.path().join("TMP").is_dir());
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("tmp")).unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(other.path().to_path_buf()).unwrap()));
+        dm.make_temp_folder();
+        let names: Vec<_> = std::fs::read_dir(other.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["tmp"], "no second folder beside the lower-case one");
     }
 
     /// A missing folder is made when kept from the guest, so the guest
