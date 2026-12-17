@@ -676,6 +676,7 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
     if let Some(dir) = &capture && let Err(e) = std::fs::create_dir_all(dir) {
         log::warn!("[audio] cannot make the capture directory {}: {e}", dir.display());
     }
+    load_audio_source(loader, program);
     sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
     if let Some(dir) = capture {
         let shared = loader.get_shared();
@@ -686,6 +687,28 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
         let _ = std::thread::Builder::new().name("audio-capture".into()).spawn(move || {
             gui::audio_capture::run(&shared.audio, &mut gui::audio_capture::WavFiles::new(&dir))
         });
+    }
+}
+
+/// Read the WAV file `WARPINE_AUDIO_SOURCE` names, which recordings take
+/// in place of a device (round nine C3, `gui/audio_record.rs`), before
+/// Landlock leaves it out; never for a package's process, which records
+/// from its granted device only.
+fn load_audio_source(loader: &loader::Loader, program: Option<sandbox::Program>) {
+    use std::io::Read;
+    if matches!(program, Some(sandbox::Program::Package(_))) { return; }
+    let Some(path) = std::env::var_os(gui::audio_record::SOURCE_ENV) else { return };
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&path)
+        .and_then(|f| f.take(gui::audio_record::MAX_SOURCE_FILE + 1).read_to_end(&mut bytes));
+    let parsed = match read {
+        Err(e) => Err(e.to_string()),
+        Ok(_) if bytes.len() as u64 > gui::audio_record::MAX_SOURCE_FILE => Err("too large".to_string()),
+        Ok(_) => loader::wav::parse_wav(&bytes),
+    };
+    match parsed {
+        Ok((spec, data)) => loader.get_shared().audio.set_source(gui::audio_record::SourceWav { spec, data }),
+        Err(e) => log::warn!("[audio] the recording source {} is not used: {e}", std::path::Path::new(&path).display()),
     }
 }
 

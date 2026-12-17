@@ -39,10 +39,12 @@ extern "C" {
 #define MCI_STATUS  10
 #define MCI_SET     12
 #define MCI_RECORD  14
+#define MCI_SAVE    16
 
 #define MCI_NOTIFY             0x00000001
 #define MCI_WAIT               0x00000002
 #define MCI_FROM               0x00000004
+#define MCI_TO                 0x00000008
 #define MCI_OPEN_ELEMENT       0x00000100
 #define MCI_OPEN_ALIAS         0x00000200
 #define MCI_OPEN_TYPE_ID       0x00001000
@@ -64,6 +66,7 @@ extern "C" {
 #define MCI_MODE_NOT_READY   1
 #define MCI_MODE_PLAY        3
 #define MCI_MODE_STOP        4
+#define MCI_MODE_RECORD      5
 
 typedef struct _MCI_GENERIC_PARMS {
     HWND hwndCallback;
@@ -83,6 +86,25 @@ typedef struct _MCI_PLAY_PARMS {
     ULONG ulFrom;
     ULONG ulTo;
 } MCI_PLAY_PARMS, *PMCI_PLAY_PARMS;
+
+/* MCI_RECORD: from ulFrom (MCI_FROM) to ulTo (MCI_TO), in milliseconds,
+ * inserted (the default) or over what is there. */
+#define MCI_RECORD_INSERT     0x00000100
+#define MCI_RECORD_OVERWRITE  0x00000200
+
+typedef struct _MCI_RECORD_PARMS {
+    HWND  hwndCallback;
+    ULONG ulFrom;
+    ULONG ulTo;
+} MCI_RECORD_PARMS, *PMCI_RECORD_PARMS;
+
+/* MCI_SAVE: to pszFileName (MCI_SAVE_FILE), else to the element. */
+#define MCI_SAVE_FILE         0x00000100
+
+typedef struct _MCI_SAVE_PARMS {
+    HWND hwndCallback;
+    PSZ  pszFileName;
+} MCI_SAVE_PARMS, *PMCI_SAVE_PARMS;
 
 /* MCI_SET: MCI_SET_AUDIO | MCI_SET_VOLUME sets ulLevel (0-100) for the
  * channel ulAudio names. */

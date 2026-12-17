@@ -143,7 +143,7 @@ modules = ["loader/vfs.rs", "loader/vfs_hostdir.rs", "loader/vfs_beneath.rs", "l
 id = "net_mm"
 zone = "host"
 label = "Sockets and multimedia: SO32DLL / TCP32DLL, MMPM/2"
-modules = ["loader/tcpip.rs", "loader/tcpip_icmp.rs", "loader/tcpip_util.rs", "loader/sockaddr.rs", "loader/netdb_records.rs", "loader/netif.rs", "loader/netstat.rs", "loader/tcpip_addrinfo.rs", "loader/tcpip64.rs", "loader/tcpip32.rs", "loader/inet_names.rs", "loader/resolver.rs", "loader/mmpm.rs", "loader/mmpm_errtext.rs", "loader/wav.rs"]
+modules = ["loader/tcpip.rs", "loader/tcpip_icmp.rs", "loader/tcpip_util.rs", "loader/sockaddr.rs", "loader/netdb_records.rs", "loader/netif.rs", "loader/netstat.rs", "loader/tcpip_addrinfo.rs", "loader/tcpip64.rs", "loader/tcpip32.rs", "loader/inet_names.rs", "loader/resolver.rs", "loader/mmpm.rs", "loader/mci_record.rs", "loader/mmpm_errtext.rs", "loader/wav.rs"]
 
 [[layer]]
 id = "textmode"
@@ -209,7 +209,7 @@ modules = [
   "gui/mod.rs", "gui/renderer.rs", "gui/sdl_renderer.rs", "gui/sdl_renderer/compositor.rs",
   "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
   "gui/cursor.rs", "gui/popup_menu.rs", "gui/preedit.rs", "gui/face.rs", "gui/host_fonts.rs", "gui/sfnt_names.rs", "gui/system_menu.rs", "gui/frame_track.rs",
-  "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/assets.rs", "gui/clicks.rs",
+  "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/audio_record.rs", "gui/assets.rs", "gui/clicks.rs",
   "gui/sdl_renderer/compositor/remote.rs",
 ]
 

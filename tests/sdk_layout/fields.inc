@@ -1178,6 +1178,13 @@
     P("MCI_PLAY_PARMS.hwndCallback", offsetof(MCI_PLAY_PARMS, hwndCallback));
     P("MCI_PLAY_PARMS.ulFrom", offsetof(MCI_PLAY_PARMS, ulFrom));
     P("MCI_PLAY_PARMS.ulTo", offsetof(MCI_PLAY_PARMS, ulTo));
+    P("MCI_RECORD_PARMS", sizeof(MCI_RECORD_PARMS));
+    P("MCI_RECORD_PARMS.hwndCallback", offsetof(MCI_RECORD_PARMS, hwndCallback));
+    P("MCI_RECORD_PARMS.ulFrom", offsetof(MCI_RECORD_PARMS, ulFrom));
+    P("MCI_RECORD_PARMS.ulTo", offsetof(MCI_RECORD_PARMS, ulTo));
+    P("MCI_SAVE_PARMS", sizeof(MCI_SAVE_PARMS));
+    P("MCI_SAVE_PARMS.hwndCallback", offsetof(MCI_SAVE_PARMS, hwndCallback));
+    P("MCI_SAVE_PARMS.pszFileName", offsetof(MCI_SAVE_PARMS, pszFileName));
     P("MCI_STATUS_PARMS", sizeof(MCI_STATUS_PARMS));
     P("MCI_STATUS_PARMS.hwndCallback", offsetof(MCI_STATUS_PARMS, hwndCallback));
     P("MCI_STATUS_PARMS.ulReturn", offsetof(MCI_STATUS_PARMS, ulReturn));

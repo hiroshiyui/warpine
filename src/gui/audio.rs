@@ -74,6 +74,11 @@ pub enum AudioCommand {
     Play { voice: u32, spec: PcmSpec, data: Vec<u8>, levels: Levels },
     Stop { voice: u32 },
     SetLevels { voice: u32, levels: Levels },
+    /// Start recording `recording` from the host's device in `spec`
+    /// (round nine C3, `audio_record.rs`).
+    Record { recording: u32, spec: PcmSpec },
+    /// Stop recording `recording`.
+    StopRecord { recording: u32 },
 }
 
 /// The gain for channel levels: the louder channel's.
@@ -176,6 +181,14 @@ pub struct AudioService {
     /// Voices go to the capture backend (`audio_capture.rs`), not a device.
     captured: AtomicBool,
     wake: Mutex<Option<WakeFn>>,
+    /// The file recordings come from in place of a device
+    /// (`WARPINE_AUDIO_SOURCE`, round nine C3).
+    source: Mutex<Option<std::sync::Arc<super::audio_record::SourceWav>>>,
+    /// The backend has a recording device.
+    device_records: AtomicBool,
+    /// The recordings going on (`audio_record.rs`).
+    recordings: Mutex<HashMap<u32, super::audio_record::Recording>>,
+    next_recording: AtomicU32,
 }
 
 impl AudioService {
@@ -220,6 +233,84 @@ impl AudioService {
         self.refused.store(true, Ordering::Release);
         self.voices.lock_or_recover().clear();
         self.finished.notify_all();
+    }
+
+    // ── Recording (round nine C3) ────────────────────────────────────────────
+
+    /// Recordings come from `source` in place of a device.
+    pub fn set_source(&self, source: super::audio_record::SourceWav) {
+        *self.source.lock_or_recover() = Some(std::sync::Arc::new(source));
+    }
+
+    /// The backend has (or no longer has) a recording device.
+    pub fn set_device_records(&self, records: bool) {
+        self.device_records.store(records, Ordering::Release);
+    }
+
+    /// Whether this process can record: sound is not refused, and a source
+    /// file or a backend's recording device is there.
+    pub fn can_record(&self) -> bool {
+        !self.is_refused() && (self.source.lock_or_recover().is_some()
+            || (self.device_records.load(Ordering::Acquire) && self.available()))
+    }
+
+    /// Start a recording in `spec`: its number, or `None` when this
+    /// process cannot record or [`super::audio_record::MAX_RECORDINGS`] go
+    /// on already.
+    pub fn start_recording(&self, spec: PcmSpec) -> Option<u32> {
+        use super::audio_record::{Recording, MAX_RECORDINGS};
+        if !self.can_record() || spec.bytes_per_frame() == 0 { return None; }
+        let source = self.source.lock_or_recover().clone();
+        let mut recordings = self.recordings.lock_or_recover();
+        if recordings.len() >= MAX_RECORDINGS { return None; }
+        let id = self.next_recording.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let now = Instant::now();
+        match source {
+            Some(src) => { recordings.insert(id, Recording::from_source(&src, spec, now)); }
+            None => {
+                let mut commands = self.commands.lock_or_recover();
+                if commands.len() >= MAX_QUEUED_COMMANDS { return None; }
+                recordings.insert(id, Recording::from_device(spec, now));
+                commands.push_back(AudioCommand::Record { recording: id, spec });
+                drop((commands, recordings));
+                self.wake();
+            }
+        }
+        Some(id)
+    }
+
+    /// What `recording` recorded since the last call; `None` once it is
+    /// not going on (stopped, or failed in the backend).
+    pub fn take_recorded(&self, recording: u32) -> Option<Vec<u8>> {
+        self.recordings.lock_or_recover().get_mut(&recording).map(|r| r.take(Instant::now()))
+    }
+
+    /// End `recording`: the rest it recorded.
+    pub fn stop_recording(&self, recording: u32) -> Vec<u8> {
+        let Some(mut r) = self.recordings.lock_or_recover().remove(&recording) else { return Vec::new() };
+        let rest = r.take(Instant::now());
+        if r.from_source.is_none() {
+            self.commands.lock_or_recover().push_back(AudioCommand::StopRecord { recording });
+            self.wake();
+        }
+        rest
+    }
+
+    /// The backend's next samples of `recording`.
+    pub fn push_recorded(&self, recording: u32, data: &[u8]) {
+        if let Some(r) = self.recordings.lock_or_recover().get_mut(&recording) { r.push(data); }
+    }
+
+    /// The backend could not record `recording`: it ends, its device
+    /// keeping what it has ([`AudioService::take_recorded`] gives `None`).
+    pub fn recording_failed(&self, recording: u32) {
+        log::warn!("[audio] recording {recording} failed");
+        self.recordings.lock_or_recover().remove(&recording);
+    }
+
+    /// Whether a recording goes on (the backend should keep pumping).
+    pub fn recording(&self) -> bool {
+        !self.recordings.lock_or_recover().is_empty()
     }
 
     /// Interrupt the backend's loop: commands are waiting.
@@ -330,9 +421,10 @@ impl AudioService {
         self.finished.notify_all();
     }
 
-    /// Whether any voice is playing (the backend should keep pumping).
+    /// Whether any voice is playing or a recording goes on (the backend
+    /// should keep pumping).
     pub fn active(&self) -> bool {
-        !self.voices.lock_or_recover().is_empty()
+        !self.voices.lock_or_recover().is_empty() || self.recording()
     }
 }
 
@@ -344,6 +436,8 @@ pub const AUDIO_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 pub struct SdlAudio {
     audio: Option<sdl3::AudioSubsystem>,
     streams: HashMap<u32, SdlVoice>,
+    /// The recording streams (round nine C3).
+    recorders: HashMap<u32, sdl3::audio::AudioStreamOwner>,
 }
 
 /// A voice an SDL stream plays: its data, how much was fed, at what levels.
@@ -385,13 +479,13 @@ impl SdlAudio {
     pub fn new(sdl: &sdl3::Sdl, service: &AudioService) -> Self {
         if service.is_refused() || service.is_captured() {
             log::info!("[audio] sound is not granted or is captured: no SDL audio");
-            return SdlAudio { audio: None, streams: HashMap::new() };
+            return SdlAudio { audio: None, streams: HashMap::new(), recorders: HashMap::new() };
         }
         let audio = sdl.audio()
             .map_err(|e| warn!("[audio] SDL audio unavailable ({e}); MMPM/2 and DosBeep are silent"))
             .ok();
         if let Some(a) = &audio { log::info!("[audio] SDL audio driver {}", a.current_audio_driver()); }
-        SdlAudio { audio, streams: HashMap::new() }
+        SdlAudio { audio, streams: HashMap::new(), recorders: HashMap::new() }
     }
 
     /// Start serving `service`: from now on `play` succeeds, and `wake`
@@ -399,7 +493,8 @@ impl SdlAudio {
     /// again (the output handed to another loop when a VIO session switches
     /// displays) replaces the wake-up.
     pub fn attach(&mut self, service: &AudioService, wake: WakeFn) {
-        if self.audio.is_some() {
+        if let Some(audio) = &self.audio {
+            service.set_device_records(audio.audio_recording_device_ids().is_ok_and(|ids| !ids.is_empty()));
             service.attach(wake);
         }
     }
@@ -425,6 +520,24 @@ impl SdlAudio {
                         let _ = v.stream.set_gain(gain(levels));
                     }
                 }
+                AudioCommand::Record { recording, spec } => match open_recording(audio, spec) {
+                    Ok(stream) => { self.recorders.insert(recording, stream); }
+                    Err(e) => {
+                        warn!("[audio] cannot record ({e})");
+                        service.recording_failed(recording);
+                    }
+                },
+                AudioCommand::StopRecord { recording } => { self.recorders.remove(&recording); }
+            }
+        }
+        // What the recording streams have, to their recordings.
+        let mut buf = vec![0u8; RECORD_READ];
+        for (&recording, stream) in &mut self.recorders {
+            while stream.available_bytes().is_ok_and(|n| n > 0) {
+                match std::io::Read::read(&mut **stream, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => service.push_recorded(recording, &buf[..n]),
+                }
             }
         }
         self.streams.retain(|&voice, v| {
@@ -446,8 +559,32 @@ impl SdlAudio {
     /// Whether streams are playing (pump at least every
     /// [`AUDIO_PUMP_INTERVAL`]).
     pub fn busy(&self) -> bool {
-        !self.streams.is_empty()
+        !self.streams.is_empty() || !self.recorders.is_empty()
     }
+}
+
+/// The most bytes read from a recording stream at once.
+const RECORD_READ: usize = 64 * 1024;
+
+/// A recording stream from the default recording device in `spec`,
+/// started (the stream converts from the device's format).
+fn open_recording(audio: &sdl3::AudioSubsystem, spec: PcmSpec) -> Result<sdl3::audio::AudioStreamOwner, sdl3::Error> {
+    let spec = sdl_spec(spec);
+    let stream = audio.open_recording_device(&spec)?.open_device_stream(Some(&spec))?;
+    stream.resume()?;
+    Ok(stream)
+}
+
+/// SDL's audio spec of `spec`.
+fn sdl_spec(spec: PcmSpec) -> sdl3::audio::AudioSpec {
+    use sdl3::audio::{AudioFormat, AudioSpec};
+    let format = match spec.format {
+        SampleFormat::U8 => AudioFormat::U8,
+        SampleFormat::S16 => AudioFormat::S16LE,
+        SampleFormat::S32 => AudioFormat::S32LE,
+        SampleFormat::F32 => AudioFormat::F32LE,
+    };
+    AudioSpec { freq: Some(spec.freq as i32), channels: Some(spec.channels as i32), format: Some(format) }
 }
 
 /// A stream for `spec`'s data at `gain`, started; [`SdlVoice::feed`]

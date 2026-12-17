@@ -158,6 +158,7 @@ pub mod we_xcpt;
 pub(crate) mod process;
 pub mod locale;
 pub mod codepage;
+pub mod mci_record;
 pub mod mmpm;
 pub mod mmpm_errtext;
 pub mod crash_box;

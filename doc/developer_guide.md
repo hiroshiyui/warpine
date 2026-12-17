@@ -306,6 +306,8 @@ The ordinals are those of Open Watcom's `mmpm2.lib`, which has no MDM 4. `mmpm_e
 
 A backend feeds each voice in chunks of `FEED_AHEAD` (200 ms), scaled by `channel_factors` at the levels of the moment, so a level change is heard within a chunk (`SdlVoice::feed`). `src/gui/audio_capture.rs` is the capture backend: with `WARPINE_AUDIO_CAPTURE=DIR`, `main.rs`'s `confine` starts a thread running `audio_capture::run`, which marks the service captured (no `SdlAudio` opens a device then), takes its commands every 10 ms and writes what each voice has played by then through a `Sink`, `WavFiles` (`DIR/<pid>-<voice>.wav`, its header kept up to date); `step` is unit-tested with a recording sink and simulated times.
 
+Recording (round nine C3) runs the other way. `AudioService::start_recording` makes a `gui/audio_record.rs` `Recording`. When `WARPINE_AUDIO_SOURCE` was read in `main.rs`'s `load_audio_source` (before Landlock), the recording comes from that file, converted by `convert_range` as time passes (`Recording::take`). Otherwise it is an `AudioCommand::Record` for `SdlAudio`, whose recording stream the pump reads into `push_recorded`. `loader/mci_record.rs` is the MCI side. `MCI_RECORD` puts a `DeviceRecording` on the `MciDevice`, and `pull` brings what was recorded into the device's samples (inserted or written over, bounded) whenever the program asks about the device: status, stop, play, save, or a waiter's 20 ms loop for `MCI_WAIT` / `MCI_NOTIFY`. `MCI_SAVE` writes `wav_file` through the drives.
+
 ### PMWIN (src/loader/pm_win.rs)
 
 Window management APIs — 169 ordinals (see the reference manual for the list) including WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinGetMsg, WinDispatchMsg, WinSendMsg, WinPostMsg, WinDefWindowProc, WinBeginPaint, WinEndPaint, WinMessageBox, WinStartTimer, WinStopTimer, clipboard operations, and dialog support.
@@ -2064,6 +2066,7 @@ src/
     renderer.rs        PmRenderer trait + run_pm_loop() (PM/GUI SDL event loop)
     audio.rs           AudioService (thread-safe audio commands) + SdlAudio (main-thread SDL3 streams)
     audio_capture.rs   The capture backend: voices into WAV files in real time (WARPINE_AUDIO_CAPTURE)
+    audio_record.rs    Recordings: from SDL3's recording device or a WAV file (WARPINE_AUDIO_SOURCE)
     surface.rs         Shared per-frame drawing surfaces: Surface, DrawOp, Mix (FM_* raster ops), rop3
     contrast.rs        WCAG 2.2 relative luminance and contrast ratio; readable text colours and outlines (ADR-0208)
     headless.rs        HeadlessRenderer: no-op PM backend for CI
@@ -2395,6 +2398,8 @@ The unit tests (3873: 3676 warpine + 37 `gen_api` + 56 `lx_link` + 16 `os2rc` + 
 | `src/loader/process.rs` | ProcessManager child tracking, wait-any semantics |
 | `src/loader/api_trace.rs` | ordinal_to_name (DOSCALLS, QUECALLS, KBDCALLS, VIOCALLS, NLS, MSG, MDM, UCONV — auto-generated from `os2api.def`), module_for_ordinal (all ranges), arg_names_for_ordinal |
 | `src/loader/mmpm.rs` | MmpmManager waveaudio device open/close/play lifecycle, mciSendCommand dispatch, mciSendString parsing, mciGetErrorString |
+| `src/loader/mci_record.rs` | MCI_RECORD into a device (insert / overwrite, bounds, a failed recording ending), MCI_SAVE's WAV |
+| `src/gui/audio_record.rs` | A recording from the source file over time, the format conversion, the device recording's bound |
 | `src/loader/vfs.rs` | DriveManager path resolution, device name detection, drive letter parsing |
 | `src/loader/vfs_hostdir.rs` | HostDirBackend case-insensitive lookup, sandbox enforcement, EA operations |
 | `src/gui/sdl_renderer.rs` | Scancode / VK / WM_CHAR mapping, mouse modifiers (`fsInp`) and double clicks, window chrome and menu drawing, chrome hit-testing, the event-loop wait, scripted input → SDL events |

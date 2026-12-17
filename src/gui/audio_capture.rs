@@ -76,6 +76,9 @@ fn step(service: &AudioService, sink: &mut dyn Sink, voices: &mut HashMap<u32, V
             AudioCommand::SetLevels { voice, levels } => {
                 if let Some(v) = voices.get_mut(&voice) { v.levels = levels; }
             }
+            // The capture backend has no recording device: recordings come
+            // from a source file, which needs no commands.
+            AudioCommand::Record { .. } | AudioCommand::StopRecord { .. } => {}
         }
     }
     voices.retain(|&voice, v| {

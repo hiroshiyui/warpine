@@ -8976,6 +8976,40 @@ fn audio_is_captured_headless_and_a_level_change_is_heard_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// audio_record_test: MCI_RECORD and MCI_SAVE (round nine C3). With
+/// WARPINE_AUDIO_SOURCE naming a WAV file (8 kHz, 16-bit mono, every
+/// sample 1234), a waveaudio device records from it in real time in its
+/// own format (44.1 kHz stereo): 200 ms with MCI_WAIT, 100 ms over its
+/// start, saved as a WAV of the source's samples and opened again; then
+/// through the string commands until `stop`. Without a source, recording
+/// is refused.
+#[test]
+fn a_device_records_from_the_source_and_saves_a_wav() {
+    let sample = "samples/audio_record_test/audio_record_test.exe";
+    if !can_run(sample) { return; }
+    let source = std::env::temp_dir().join(format!("warpine-audio-source-{}.wav", std::process::id()));
+    let data: Vec<u8> = std::iter::repeat_n(1234i16.to_le_bytes(), 8000).flatten().collect();
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32.to_le_bytes(), [1, 0, 1, 0], 8000u32.to_le_bytes(), 16000u32.to_le_bytes(), [2, 0, 16, 0]] {
+        wav.extend_from_slice(&v);
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&data);
+    std::fs::write(&source, &wav).expect("the source file");
+    let source_s = source.to_string_lossy().into_owned();
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_AUDIO_SOURCE", &source_s)]);
+    let _ = std::fs::remove_file(&source);
+    assert!(!out.contains("FAIL") && out.contains("audio_record_test: done 18/18"), "{out}");
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = run_sample_args(sample, &["none"], 30, &[]);
+    assert!(!out.contains("FAIL") && out.contains("audio_record_test: done 3/3"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// vio_ps_test: advanced VIO (round eight C9). A PM program's VIO
 /// presentation spaces: VioCreatePS's checks, the VIO calls writing and
 /// reading the space their handle names (not the other space), VioWrtTTY
