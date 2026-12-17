@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **WE programs set the input, message-filter, send-message and journal hooks** (round nine W3): their `QMSG` comes at its 64-bit layout, a copy below the stack whose changes go back into the message, and their `SMHSTRUCT` at its 28-byte one, the `MPARAM`s whole. A WE call that runs hooks keeps its structures' 32-bit copies until its hooks are done (`we_pm_test`, 40 checks; ADR-0188 addendum 12).
 - **The help window's menu bar** (round nine P8): Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help) replace round six's row of Previous, Search and Print buttons; the search field stays below the panel.
 - **The character box's width scales the text** (round nine P7): `GpiSetCharBox` sized only the font's height. A box wider or narrower than it is high now stretches or narrows the glyphs along the baseline, and their advances, `GpiQueryTextBox` and `GpiQueryWidthTable` with them.
 - **A spin button's arrows show the picture behind them** (round nine P6, ADR-0208): a spin button in a window with a wallpaper drew its arrows' faces over it; the picture now shows through, under their edges.

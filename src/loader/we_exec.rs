@@ -264,6 +264,41 @@ static VIOPHYSBUF: Layout = Layout { size64: 16, size32: 12, members: &[
     Member::Pointer { at64: 0, at32: 0 }, Member::Bytes { at64: 8, at32: 4, len: 8 },
 ] };
 
+/// A 32-bit copy of a WE call's structure (`we_struct_call`), kept with
+/// the call's chain while the program's code it calls runs (round nine
+/// W3), released by [`super::Loader::we_release_kept`].
+#[derive(Debug, Clone)]
+pub(crate) struct WeKept {
+    layout: &'static Layout,
+    /// The program's structure (lowered) and the copy.
+    at: u32,
+    copy: u32,
+    /// How many structures.
+    n: u32,
+    /// Whether the program gets it back.
+    back: bool,
+    /// A `QMSG`'s message parameters whole, as the handler wrote them.
+    whole: Option<[u64; 2]>,
+}
+
+/// The whole message parameters of `kept`'s `QMSG` copy at `copy`, if
+/// the handler or a hook wrote them (round nine W3).
+pub(crate) fn kept_qmsg_whole(kept: &[WeKept], copy: u32) -> Option<[u64; 2]> {
+    kept.iter().find(|k| k.copy == copy && std::ptr::eq(k.layout, &QMSG)).and_then(|k| k.whole)
+}
+
+/// A hook left `kept`'s `QMSG` copy at `copy` with these whole message
+/// parameters (their low halves written into it).
+pub(crate) fn set_kept_qmsg_whole(kept: &mut [WeKept], copy: u32, whole: [u64; 2]) {
+    if let Some(k) = kept.iter_mut().find(|k| k.copy == copy && std::ptr::eq(k.layout, &QMSG)) { k.whole = Some(whole); }
+}
+
+impl PartialEq for WeKept {
+    fn eq(&self, o: &Self) -> bool {
+        std::ptr::eq(self.layout, o.layout) && (self.at, self.copy, self.n, self.back, self.whole) == (o.at, o.copy, o.n, o.back, o.whole)
+    }
+}
+
 /// `QMSG` (`os2/pm.h`): the window and message, `mp1` and `mp2` (64-bit
 /// `MPARAM`s, ADR-0188 and its addendum 2), the time, the pointer's
 /// position and a reserved word, laid out alike.
@@ -1319,7 +1354,7 @@ impl super::Loader {
                         };
                         // Message parameters whole (ADR-0188 addendum 2):
                         // the arguments, and a QMSG's that WinDispatchMsg
-                        // is given.
+                        // or WinCallMsgFilter is given.
                         let whole = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
                         let mut wide = WideMparams::default();
                         for k in 0..usize::from(call.args).min(MAX_ARGS) {
@@ -1330,7 +1365,9 @@ impl super::Loader {
                         }
                         let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG))
                             .and_then(|s| whole(s.arg)).filter(|&p| p != 0).and_then(|p| self.we_lower(p));
-                        if call.name == "WinDispatchMsg" && let Some(at) = qmsg_at {
+                        // WinCallMsgFilter's too, which its filters get
+                        // whole (round nine W3).
+                        if matches!(call.name, "WinDispatchMsg" | "WinCallMsgFilter") && let Some(at) = qmsg_at {
                             let mp = |off: u32| self.guest_read::<u64>(at + QMSG_MP1_64 + off).unwrap_or(0);
                             wide.qmsg = Some([mp(0), mp(8)]);
                         }
@@ -1339,12 +1376,9 @@ impl super::Loader {
                             self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, why))
                         };
                         // A QMSG written with whole message parameters (a
-                        // message the program posted itself past 32 bits).
-                        let written = WIDE_MPARAMS.with(|c| c.replace(WideMparams::default())).qmsg;
-                        if call.name != "WinDispatchMsg" && let (Some(at), Some([mp1, mp2])) = (qmsg_at, written) {
-                            self.write_out::<u64>(at + QMSG_MP1_64, mp1);
-                            self.write_out::<u64>(at + QMSG_MP1_64 + 8, mp2);
-                        }
+                        // message the program posted itself past 32 bits)
+                        // got them with its copy's (`we_release_kept`).
+                        WIDE_MPARAMS.with(|c| c.replace(WideMparams::default()));
                         result
                     }
                     Err(e) => {
@@ -1540,10 +1574,10 @@ impl super::Loader {
     fn we_struct_call(&self, call: &mut dyn FnMut([u32; MAX_ARGS]) -> ApiResult,
                       structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> Result<ApiResult, Refusal> {
         let read = |at: u32, len: usize| self.guest_read_bytes(at, len);
-        let mut copies: Vec<(&StructArg, u32, u32, u32)> = Vec::new(); // (arg, the program's, the copy, count)
-        let free = |copies: &[(&StructArg, u32, u32, u32)]| {
+        let mut copies: Vec<WeKept> = Vec::new();
+        let free = |copies: &[WeKept]| {
             let mut mm = self.shared.mem_mgr.lock_or_recover();
-            for &(_, _, copy, _) in copies { mm.free_block(copy); }
+            for k in copies { mm.free_block(k.copy); }
         };
         for s in structs {
             let at = args[s.arg];
@@ -1574,23 +1608,51 @@ impl super::Loader {
                 free(&copies);
                 return Err(Refusal::NoMemory);
             };
-            copies.push((s, at, copy, n));
+            copies.push(WeKept { layout: s.layout, at, copy, n, back: s.back, whole: None });
             if self.guest_write_bytes(copy, &bytes).is_none() {
                 free(&copies);
                 return Err(Refusal::Arguments);
             }
             args[s.arg] = copy;
         }
-        let result = call(args);
-        for &(s, at, copy, n) in &copies {
-            if !s.back { continue; }
-            let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, (s.layout.size32 * n) as usize),
-                                                    self.guest_read_bytes(at, (s.layout.size64 * n) as usize)) else { continue };
-            widen_back(s.layout, &mut wide, &narrow32);
-            self.write_out_bytes(at, &wide);
+        let mut result = call(args);
+        // A QMSG the handler wrote with whole message parameters.
+        if let Some(whole) = WIDE_MPARAMS.with(|c| c.get()).qmsg
+            && let Some(k) = copies.iter_mut().find(|k| std::ptr::eq(k.layout, &QMSG)) {
+            k.whole = Some(whole);
         }
-        free(&copies);
+        // A handler that calls into the program first (WinGetMsg's input
+        // hooks, WinCallMsgFilter's filters) reads its copies as those
+        // calls run and after them: they are kept until its chain ends
+        // (round nine W3).
+        match &mut result {
+            ApiResult::CallChain(chain) => chain.we_kept.extend(copies),
+            _ => self.we_release_kept(&copies, true),
+        }
         Ok(result)
+    }
+
+    /// The 32-bit copies of a WE call's structures are done with: widened
+    /// back into the program's (those it gets back, when `widen`), then
+    /// freed. A `QMSG` the handler wrote with whole message parameters gets
+    /// them, unless its low halves changed since (an accelerator's
+    /// translation, a hook's change).
+    pub(crate) fn we_release_kept(&self, kept: &[WeKept], widen: bool) {
+        for k in kept.iter().filter(|k| widen && k.back) {
+            let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(k.copy, (k.layout.size32 * k.n) as usize),
+                                                    self.guest_read_bytes(k.at, (k.layout.size64 * k.n) as usize)) else { continue };
+            widen_back(k.layout, &mut wide, &narrow32);
+            self.write_out_bytes(k.at, &wide);
+            if let Some([mp1, mp2]) = k.whole {
+                let low = |off: u32| self.guest_read::<u32>(k.copy + off).unwrap_or(0);
+                if [low(super::pm_hook::QMSG_MP1), low(super::pm_hook::QMSG_MP2)] == [mp1 as u32, mp2 as u32] {
+                    self.write_out::<u64>(k.at + QMSG_MP1_64, mp1);
+                    self.write_out::<u64>(k.at + QMSG_MP1_64 + 8, mp2);
+                }
+            }
+        }
+        let mut mm = self.shared.mem_mgr.lock_or_recover();
+        for k in kept { mm.free_block(k.copy); }
     }
 
     /// What a refused call answers (ADR-0188 addendum 7): its row's kind
@@ -1686,6 +1748,44 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// Round nine W3: a WE call's QMSG copy kept with its chain goes back
+    /// into the program's 64-bit QMSG when the chain ends, its message
+    /// parameters whole as the handler or a hook left them, unless their
+    /// low halves changed since; then the copy is freed.
+    #[test]
+    fn a_kept_qmsg_copy_goes_back_whole_at_the_chains_end() {
+        use super::super::mutex_ext::MutexExt;
+        let l = super::super::Loader::new_mock();
+        let prog = 0x5000u32;
+        let copy_of = |whole: Option<[u64; 2]>| {
+            let copy = l.shared.mem_mgr.lock_or_recover().alloc_kept(32).unwrap();
+            for (i, w) in [9u32, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0].into_iter().enumerate() {
+                l.guest_write::<u32>(copy + 4 * i as u32, w).unwrap();
+            }
+            vec![super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole }]
+        };
+        let mut kept = copy_of(None);
+        let copy = kept[0].copy;
+        assert_eq!(super::kept_qmsg_whole(&kept, copy), None);
+        super::set_kept_qmsg_whole(&mut kept, copy, [0x1_2345_6789, 0x42]);
+        assert_eq!(super::kept_qmsg_whole(&kept, copy), Some([0x1_2345_6789, 0x42]));
+        assert_eq!(super::kept_qmsg_whole(&kept, copy + 4), None, "only that copy");
+        l.we_release_kept(&kept, true);
+        let rd = |o: u32| l.guest_read::<u64>(prog + o).unwrap();
+        assert_eq!((rd(super::QMSG_MP1_64), rd(super::QMSG_MP1_64 + 8)), (0x1_2345_6789, 0x42), "whole");
+        assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0x1001);
+        // A translation changed mp1 after the whole values were noted.
+        let kept = copy_of(Some([0x1_2345_6789, 0x42]));
+        l.guest_write::<u32>(kept[0].copy + super::super::pm_hook::QMSG_MP1, 0x77).unwrap();
+        l.we_release_kept(&kept, true);
+        assert_eq!(rd(super::QMSG_MP1_64), 0x77, "the changed value, not the stale whole one");
+        // Not widened (an exception left the chain): only freed.
+        let kept = copy_of(None);
+        l.guest_write::<u32>(prog + 4, 0xAAAA).unwrap();
+        l.we_release_kept(&kept, false);
+        assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0xAAAA, "left alone");
+    }
+
     use super::*;
 
     /// How a refused call answers (ADR-0188 addendum 7): PM calls

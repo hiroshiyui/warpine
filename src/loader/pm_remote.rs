@@ -597,10 +597,10 @@ impl Loader {
                     let (proc_addr, to) = wm.message_route(s.hwnd, msg, mp1 as u32);
                     (proc_addr, wm.get_window(s.hwnd).map_or(0, |w| w.hmq), to)
                 };
-                // Send hooks are a 32-bit program's only (a WE program's
-                // are refused, pm_hook.rs `we_hook_kind`): the low halves.
+                // Whole to a WE program's send hooks, the low halves to a
+                // 32-bit program's (round nine W3).
                 let mut steps = if hmq != 0 {
-                    self.send_hook_steps(tid, hmq, [s.hwnd, msg, mp1 as u32, mp2 as u32], true)
+                    self.send_hook_steps(tid, hmq, (s.hwnd, msg), (mp1, mp2), true)
                 } else {
                     Vec::new()
                 };
@@ -618,7 +618,7 @@ impl Loader {
                     vec![CallStep::Guest {
                         proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
                         block: minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
-                        stop_on_true: false, window: client, wide: None, raised: 0,
+                        stop_on_true: false, window: client, wide: None, raised: 0, qmsg: None,
                     }]
                 };
                 (steps, SentFinish::MinMax { op, target })

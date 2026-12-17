@@ -148,13 +148,14 @@ pub const MSGF_TRACK: u32 = 8;
 /// kinds Warpine calls with arguments that are values, the program's own
 /// pointers given back raised, or Warpine's buffers below 4 GB laid out
 /// alike at both widths: help (a `RECTL`), find-word (the text raised),
-/// code page, destroy-window, message control. An allow-list (code
-/// review): a kind Warpine comes to call later stays refused until its
-/// arguments are checked at 64 bits; the input, message-filter,
-/// send-message and journal kinds get a `QMSG` or `SMHSTRUCT` in 32-bit
-/// words.
+/// code page, destroy-window, message control; and since round nine W3
+/// the input, message-filter, send-message and journal kinds, given a
+/// `QMSG` or `SMHSTRUCT` at the program's 64-bit layout (a step's `qmsg`,
+/// `smhstruct`). An allow-list (code review): a kind Warpine comes to call
+/// later stays refused until its arguments are checked at 64 bits.
 pub(crate) fn we_hook_kind(kind: i32) -> bool {
-    matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL)
+    matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL
+        | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK)
 }
 
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
@@ -331,6 +332,10 @@ pub(crate) enum CallStep {
         /// ADR-0187), given back to a WE procedure raised (`we_raise`):
         /// a container's `pStorage` (round eight W3).
         raised: u8,
+        /// Argument i points to a 32-bit `QMSG` (or is the block, one):
+        /// a WE procedure gets a 64-bit copy of it below the stack, and its
+        /// changes are narrowed back when it returns (round nine W3).
+        qmsg: Option<u8>,
     },
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
@@ -341,7 +346,15 @@ impl CallStep {
     /// A hook call of `proc_addr` with `args` (which stop the chain on TRUE
     /// when `stop_on_true`).
     pub fn hook(proc_addr: u32, args: Vec<u32>, stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0 }
+        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None }
+    }
+
+    /// [`Self::hook`] whose argument `at` points to a 32-bit `QMSG`, given
+    /// to a WE procedure at 64 bits (round nine W3).
+    pub fn hook_qmsg(proc_addr: u32, args: Vec<u32>, at: u8, stop_on_true: bool) -> Self {
+        let mut step = Self::hook(proc_addr, args, stop_on_true);
+        if let CallStep::Guest { qmsg, .. } = &mut step { *qmsg = Some(at); }
+        step
     }
 
     /// [`Self::hook`] whose arguments of `raised`'s bits are the program's
@@ -356,7 +369,7 @@ impl CallStep {
     /// A hook call passing `block` as argument `block_arg`.
     pub fn hook_with_block(proc_addr: u32, args: Vec<u32>, block: Vec<u32>, block_arg: usize,
                            stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0 }
+        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None }
     }
 
     /// Message `msg` sent to `hwnd`: its procedure `wnd_proc`, or the
@@ -367,7 +380,7 @@ impl CallStep {
         } else {
             CallStep::Guest {
                 proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, mp2], block: Vec::new(),
-                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0,
+                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None,
             }
         }
     }
@@ -635,6 +648,13 @@ pub(crate) struct CallChain {
     /// too, so the results pair with the steps by position
     /// (`WinSetMultWindowPos`'s answers, [`Self::positional`]).
     pub skips_recorded: bool,
+    /// A WE call's 32-bit copies of its structures, which the chain's calls
+    /// and its end read: widened back and freed when it ends (round nine
+    /// W3, `we_exec::we_struct_call`).
+    pub we_kept: Vec<super::we_exec::WeKept>,
+    /// The call being made got a 64-bit `QMSG` at `.0` for the 32-bit one
+    /// at `.1`, narrowed back when it returns (a step's `qmsg`).
+    pub qmsg_back: Option<(u32, u32)>,
 }
 
 /// How a finished [`CallChain`] goes on.
@@ -662,7 +682,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -708,10 +728,18 @@ impl Loader {
     /// The calls of `chain` are made: undo what [`Self::start_chain`] noted
     /// and say how the API ends.
     pub(crate) fn finish_chain(&self, chain: &CallChain) -> ChainEnd {
-        let end = self.finish_chain_inner(chain);
+        let mut end = self.finish_chain_inner(chain);
         // A chain's end changes the window manager as a call does (ADR-0191
         // addendum, rule 5; debug builds).
         self.check_window_invariants("a call chain's end", 0);
+        // A WE call's copies its end has read (round nine W3): back to the
+        // program, or on with the chain that follows.
+        if !chain.we_kept.is_empty() {
+            match &mut end {
+                ChainEnd::Next(next) => next.we_kept.extend(chain.we_kept.iter().cloned()),
+                _ => self.we_release_kept(&chain.we_kept, true),
+            }
+        }
         end
     }
 
@@ -905,8 +933,8 @@ impl Loader {
         for (o, v) in fields {
             self.guest_write::<u32>(pqmsg.wrapping_add(o), v)?;
         }
-        let steps = input.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, PM_REMOVE], true))
-            .chain(filters.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, msgf], true)))
+        let steps = input.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg, PM_REMOVE], 1, true))
+            .chain(filters.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg, msgf], 1, true)))
             .collect();
         let then = ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, pqmsg };
         match self.start_chain(CallChain::new(tid, steps, true, then)) {
@@ -986,9 +1014,9 @@ impl Loader {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         // A WE program's hooks are called System V as its window procedures
-        // are (round eight W2); the kinds given a structure Warpine lays
-        // out in 32-bit words (QMSG, SMHSTRUCT) are refused until it is
-        // given at 64 bits (unverified error code).
+        // are (round eight W2), given their QMSG and SMHSTRUCT at 64 bits
+        // (round nine W3); the kinds not on the list are refused
+        // (unverified error code).
         if self.is_we() && !we_hook_kind(kind) {
             return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
@@ -1034,7 +1062,7 @@ impl Loader {
         if procs.is_empty() {
             return ApiResult::Normal(0);
         }
-        let steps = procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, msgf], true)).collect();
+        let steps = procs.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg, msgf], 1, true)).collect();
         self.start_chain(CallChain::new(tid, steps, true, ChainThen::ReturnStopped))
     }
 
@@ -1048,27 +1076,57 @@ impl Loader {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn input_hook_chain(&self, tid: u32, recorders: Vec<u32>, procs: Vec<u32>, ordinal: u32, pqmsg: u32,
                                    fl: u32, peek: bool) -> ApiResult {
-        let steps = recorders.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg], false))
-            .chain(procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, pqmsg, fl], true)))
+        let steps = recorders.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg], 1, false))
+            .chain(procs.into_iter().map(|p| CallStep::hook_qmsg(p, vec![MOCK_HAB, pqmsg, fl], 1, true)))
             .collect();
         let then = ChainThen::Message { ordinal, pqmsg, remove: fl & PM_REMOVE != 0, peek };
         self.start_chain(CallChain::new(tid, steps, true, then))
     }
 
-    /// The send-hook calls for message `[hwnd, msg, mp1, mp2]` sent to a
-    /// window of queue `hmq` by thread `tid`: an `SMHSTRUCT` for each hook
-    /// procedure.
-    pub(crate) fn send_hook_steps(&self, tid: u32, hmq: u32, sent: [u32; 4], inter_thread: bool)
-        -> Vec<CallStep>
-    {
-        let [hwnd, msg, mp1, mp2] = sent;
-        self.hooks_to_call(tid, hmq, HK_SENDMSG).into_iter().map(|p| {
-            // SMHSTRUCT: mp2, mp1, msg, hwnd, model.
-            let smh = vec![mp2, mp1, msg, hwnd, PM_MODEL_2X];
-            CallStep::hook_with_block(p, vec![MOCK_HAB, 0, inter_thread as u32], smh, 1, false)
-        }).collect()
+    /// The send-hook calls for message `msg` with `mp1` / `mp2` (whole: a
+    /// WE program's) sent to window `hwnd` of queue `hmq` by thread `tid`:
+    /// an `SMHSTRUCT` for each hook procedure, at the program's width.
+    pub(crate) fn send_hook_steps(&self, tid: u32, hmq: u32, (hwnd, msg): (u32, u32), (mp1, mp2): (u64, u64),
+                                  inter_thread: bool) -> Vec<CallStep> {
+        let smh = smhstruct(hwnd, msg, mp1, mp2, self.is_we());
+        self.hooks_to_call(tid, hmq, HK_SENDMSG).into_iter()
+            .map(|p| CallStep::hook_with_block(p, vec![MOCK_HAB, 0, inter_thread as u32], smh.clone(), 1, false))
+            .collect()
     }
 }
+
+/// An `SMHSTRUCT`'s words (`mp2`, `mp1`, `msg`, `hwnd`, `model`): for a
+/// WE program (`we`) at its 64-bit layout, 2-byte packed (`os2/pmctl.h`):
+/// the `MPARAM`s whole in two words each, 28 bytes (round nine W3).
+pub(crate) fn smhstruct(hwnd: u32, msg: u32, mp1: u64, mp2: u64, we: bool) -> Vec<u32> {
+    if we {
+        vec![mp2 as u32, (mp2 >> 32) as u32, mp1 as u32, (mp1 >> 32) as u32, msg, hwnd, PM_MODEL_2X]
+    } else {
+        vec![mp2 as u32, mp1 as u32, msg, hwnd, PM_MODEL_2X]
+    }
+}
+
+/// A 32-bit `QMSG`'s words (`QMSG_HWND` to the reserved word) at a WE
+/// program's 64-bit layout (`os2/pm.h`, 40 bytes): `mp1` and `mp2` in two
+/// words each, zero-extended but where `whole` gives them (round nine W3).
+pub(crate) fn qmsg_words_64(w: [u32; QMSG_WORDS], whole: Option<[u64; 2]>) -> [u32; QMSG64_WORDS] {
+    let [mp1, mp2] = match whole {
+        Some(v) if [v[0] as u32, v[1] as u32] == [w[2], w[3]] => v,
+        _ => [u64::from(w[2]), u64::from(w[3])],
+    };
+    [w[0], w[1], mp1 as u32, (mp1 >> 32) as u32, mp2 as u32, (mp2 >> 32) as u32, w[4], w[5], w[6], w[7]]
+}
+
+/// The other way: a 64-bit `QMSG`'s words narrowed to the 32-bit one's,
+/// the `MPARAM`s' low halves.
+pub(crate) fn qmsg_words_32(w: [u32; QMSG64_WORDS]) -> [u32; QMSG_WORDS] {
+    [w[0], w[1], w[2], w[4], w[6], w[7], w[8], w[9]]
+}
+
+/// Words of a 32-bit `QMSG` (32 bytes) and of a WE program's (40).
+pub const QMSG_WORDS: usize = 8;
+pub const QMSG64_WORDS: usize = 10;
+const _: () = assert!(QMSG64_WORDS as u32 * 4 <= CHAIN_BLOCK_BYTES);
 
 /// Byte offsets of the `QMSG` fields.
 pub const QMSG_HWND: u32 = 0;
@@ -1087,13 +1145,33 @@ mod tests {
     fn we_programs_may_set_the_hooks_given_values_only() {
         use super::*;
         for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(we_hook_kind(k), "{k}"); }
-        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER, HK_MSGINPUT] {
-            assert!(!we_hook_kind(k), "{k}: a 32-bit structure");
+        // Round nine W3: given their QMSG / SMHSTRUCT at 64 bits.
+        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK] {
+            assert!(we_hook_kind(k), "{k}: its structure at 64 bits");
         }
+        for k in [HK_CHECKMSGFILTER, HK_MSGINPUT] { assert!(!we_hook_kind(k), "{k}: not converted"); }
         // Kinds Warpine does not call (yet): refused, not left unchecked.
         for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF] {
             assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
+    }
+
+    /// Round nine W3: a WE hook's SMHSTRUCT and QMSG at the 64-bit layouts
+    /// the SDK's headers give (measured: SMHSTRUCT 28 bytes, mp1 at 8, msg
+    /// at 16, hwnd 20, model 24; QMSG 40, mp1 8, mp2 16, time 24).
+    #[test]
+    fn we_hooks_get_their_structures_at_64_bits() {
+        use super::*;
+        let (mp1, mp2) = (0x1_2345_6789, 0xFEDC_BA98_0000_0042);
+        assert_eq!(smhstruct(9, 0x1001, 7, 8, false), vec![8, 7, 0x1001, 9, PM_MODEL_2X], "32-bit: as before");
+        assert_eq!(smhstruct(9, 0x1001, mp1, mp2, true),
+                   vec![0x42, 0xFEDC_BA98, 0x2345_6789, 1, 0x1001, 9, PM_MODEL_2X], "mp2, mp1 whole, msg, hwnd, model");
+        let w32 = [9, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0];
+        assert_eq!(qmsg_words_64(w32, None), [9, 0x1001, 0x2345_6789, 0, 0x42, 0, 500, 10, 20, 0], "zero-extended");
+        assert_eq!(qmsg_words_64(w32, Some([mp1, mp2])), [9, 0x1001, 0x2345_6789, 1, 0x42, 0xFEDC_BA98, 500, 10, 20, 0],
+                   "whole where the copy's low halves are theirs");
+        assert_eq!(qmsg_words_64(w32, Some([7, mp2]))[2..4], [0x2345_6789, 0], "not when they changed");
+        assert_eq!(qmsg_words_32(qmsg_words_64(w32, Some([mp1, mp2]))), w32, "and back");
     }
 
     #[test]

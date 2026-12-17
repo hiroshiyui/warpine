@@ -4080,8 +4080,9 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
 /// WinFontDlg and WinCreateHelpInstance with their 64-bit structures, the
 /// dialogs ended by their 64-bit dialog procedures; (round eight W1)
 /// DevOpenDC and SplQmOpen with a 64-bit DEVOPENSTRUC, GpiPolygons with
-/// a 64-bit POLYGON; (W2) hooks called System V, an input hook refused;
-/// last (ADR-0188
+/// a 64-bit POLYGON; (W2) hooks called System V; (round nine W3) the
+/// input, message-filter, send-message and journal-record hooks with their
+/// QMSG / SMHSTRUCT at 64 bits, MPARAMs whole; last (ADR-0188
 /// addendum 7) refused calls: PM's fail with 0 and PMERR_INVALID_PARAMETERS,
 /// a DOS call with ERROR_INVALID_PARAMETER. GCC and clang.
 #[test]
@@ -4098,7 +4099,7 @@ fn we_pm_program_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_pm_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 31/31"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 40/40"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

@@ -7,7 +7,12 @@
  * WinDestroyWindow. Then the structures that hold pointers at 64 bits
  * (round six W2): WinFileDlg with a 64-bit FILEDLG and dialog procedure
  * (which names a file and presses OK itself), WinFontDlg with a 64-bit
- * FONTDLG, WinCreateHelpInstance with a 64-bit HELPINIT. Last, refused
+ * FONTDLG, WinCreateHelpInstance with a 64-bit HELPINIT. Hooks with
+ * 64-bit procedures: code page, destroy-window, find-word (round eight
+ * W2), and the input, message-filter, send-message and journal-record
+ * hooks with their QMSG / SMHSTRUCT at 64 bits (round nine W3): a posted
+ * message seen and changed, one swallowed, WinCallMsgFilter, a send's
+ * MPARAMs whole, a posted WM_CHAR recorded. Last, refused
  * calls (ADR-0188 addendum 7): a pointer Warpine cannot pass makes a PM
  * call fail as PM's do, 0 with PMERR_INVALID_PARAMETERS, and a DOS call
  * return ERROR_INVALID_PARAMETER. Each check prints
@@ -226,10 +231,100 @@ static BOOL EXPENTRY word_hook(USHORT cp, PSZ text, ULONG cb, ULONG ich, PULONG 
     return FALSE;
 }
 
+/* Round nine W3: the hooks given a QMSG or SMHSTRUCT, at 64 bits. */
+#define WIDE_MP1 ((MPARAM)(ULONG_PTR)0x0000000123456789ULL)
+#define WIDE_MP2 ((MPARAM)(ULONG_PTR)0xFEDCBA9800000042ULL)
+#define FILTER_CODE 0x4321
+
+static HWND hook_win;
+static int in_seen_ok, swallowed, filter_ok, send_ok, record_ok;
+static MPARAM win_mp1;
+static ULONG win_mp2;
+
+static MRESULT EXPENTRY hook_client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_USER + 10) {
+        win_mp1 = mp1;
+        win_mp2 = LONGFROMMP(mp2);
+        return 0;
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+/* BOOL InputHook(HAB, PQMSG, ULONG fs) (the PM Reference): it may change
+ * the message; TRUE swallows it. */
 static BOOL EXPENTRY input_hook(HAB hab, PQMSG q, ULONG fs)
 {
-    (void)hab; (void)q; (void)fs;
+    (void)hab; (void)fs;
+    if (q->msg == WM_USER + 10) {
+        in_seen_ok = q->hwnd == hook_win && q->mp1 == WIDE_MP1 && LONGFROMMP(q->mp2) == 0x42;
+        q->mp2 = MPFROMLONG(0x99);
+        return FALSE;
+    }
+    if (q->msg == WM_USER + 11) {
+        swallowed++;
+        return TRUE;
+    }
     return FALSE;
+}
+
+/* BOOL MsgFilterHook(HAB, PQMSG, ULONG msgf). */
+static BOOL EXPENTRY filter_hook(HAB hab, PQMSG q, ULONG msgf)
+{
+    (void)hab;
+    filter_ok = q->hwnd == hook_win && q->msg == WM_USER + 12 && q->mp1 == WIDE_MP1 && msgf == FILTER_CODE;
+    return msgf == FILTER_CODE;
+}
+
+/* VOID SendMsgHook(HAB, PSMHSTRUCT, BOOL fInterTask). */
+static VOID EXPENTRY send_hook(HAB hab, PSMHSTRUCT s, BOOL inter)
+{
+    (void)hab;
+    if (s->msg == WM_USER + 13)
+        send_ok = s->hwnd == hook_win && s->mp1 == WIDE_MP1 && s->mp2 == WIDE_MP2 && s->model == PM_MODEL_2X && !inter;
+}
+
+/* VOID JournalRecordHook(HAB, PQMSG). */
+static VOID EXPENTRY record_hook(HAB hab, PQMSG q)
+{
+    (void)hab;
+    if (q->msg == WM_CHAR) record_ok = q->hwnd == hook_win && SHORT1FROMMP(q->mp2) == 'w';
+}
+
+static void qmsg_hook_checks(HAB hab, HMQ hmq)
+{
+    QMSG q;
+    BOOL got;
+    WinRegisterClass(hab, "WeHook", hook_client_proc, 0, 0);
+    hook_win = WinCreateWindow(HWND_DESKTOP, "WeHook", "", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 3, NULL, NULL);
+    check("WinSetHook HK_INPUT with a 64-bit procedure", WinSetHook(hab, hmq, HK_INPUT, HOOK(input_hook), NULLHANDLE));
+    WinPostMsg(hook_win, WM_USER + 11, 0, 0);
+    WinPostMsg(hook_win, WM_USER + 10, WIDE_MP1, MPFROMLONG(0x42));
+    got = WinGetMsg(hab, &q, hook_win, WM_USER + 10, WM_USER + 11);
+    check("... a TRUE from it swallows the message before", got && q.msg == WM_USER + 10 && swallowed == 1);
+    check("... it sees the posted message in its 64-bit QMSG, mp1 whole", in_seen_ok);
+    WinDispatchMsg(hab, &q);
+    check("... its change reaches WinGetMsg's QMSG and the window, mp1 still whole",
+          q.mp1 == WIDE_MP1 && LONGFROMMP(q.mp2) == 0x99 && win_mp1 == WIDE_MP1 && win_mp2 == 0x99);
+    WinReleaseHook(hab, hmq, HK_INPUT, HOOK(input_hook), NULLHANDLE);
+    check("WinSetHook HK_MSGFILTER", WinSetHook(hab, hmq, HK_MSGFILTER, HOOK(filter_hook), NULLHANDLE));
+    memset(&q, 0, sizeof q);
+    q.hwnd = hook_win;
+    q.msg = WM_USER + 12;
+    q.mp1 = WIDE_MP1;
+    check("... WinCallMsgFilter calls it with the 64-bit QMSG and msgf, and its TRUE comes back",
+          WinCallMsgFilter(hab, &q, FILTER_CODE) && filter_ok);
+    WinReleaseHook(hab, hmq, HK_MSGFILTER, HOOK(filter_hook), NULLHANDLE);
+    check("WinSetHook HK_SENDMSG", WinSetHook(hab, hmq, HK_SENDMSG, HOOK(send_hook), NULLHANDLE));
+    WinSendMsg(hook_win, WM_USER + 13, WIDE_MP1, WIDE_MP2);
+    check("... it gets a 64-bit SMHSTRUCT, both MPARAMs whole", send_ok);
+    WinReleaseHook(hab, hmq, HK_SENDMSG, HOOK(send_hook), NULLHANDLE);
+    check("WinSetHook HK_JOURNALRECORD", WinSetHook(hab, hmq, HK_JOURNALRECORD, HOOK(record_hook), NULLHANDLE));
+    WinPostMsg(hook_win, WM_CHAR, MPFROMSH2CH(KC_CHAR, 1, 0), MPFROM2SHORT('w', 0));
+    if (WinGetMsg(hab, &q, hook_win, WM_CHAR, WM_CHAR)) WinDispatchMsg(hab, &q);
+    check("... it sees the input message in its 64-bit QMSG", record_ok);
+    WinReleaseHook(hab, hmq, HK_JOURNALRECORD, HOOK(record_hook), NULLHANDLE);
+    WinDestroyWindow(hook_win);
 }
 
 static void hook_checks(HAB hab, HMQ hmq)
@@ -264,9 +359,7 @@ static void hook_checks(HAB hab, HMQ hmq)
         WinDestroyWindow(w);
         if (mem) DosFreeMem(mem);
     }
-    check("WinSetHook HK_INPUT is refused (a 32-bit QMSG) with PMERR_INVALID_PARAMETERS",
-          !WinSetHook(hab, hmq, HK_INPUT, HOOK(input_hook), NULLHANDLE)
-          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    qmsg_hook_checks(hab, hmq);
 }
 
 /* A pointer past 4 GB outside the high-memory window: no call can pass

@@ -221,7 +221,7 @@ impl super::Loader {
         };
         let mut steps = Vec::new();
         if hmq != 0 {
-            steps.extend(self.send_hook_steps(tid, hmq, [hwnd, msg, mp1, mp2], hmq != caller));
+            steps.extend(self.send_hook_steps(tid, hmq, (hwnd, msg), (mp1.into(), mp2.into()), hmq != caller));
         }
         steps.push(CallStep::send(pfn, to, msg, mp1, mp2));
         steps

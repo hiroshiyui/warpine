@@ -94,8 +94,10 @@ impl Loader {
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
             // The program that sent the message gets no result.
             FrameKind::CallChain { chain, .. } => {
-                // The thread is no longer in its hooks or its send.
+                // The thread is no longer in its hooks or its send; a WE
+                // call's copies are freed (round nine W3).
                 self.end_chain_state(&chain);
+                self.we_release_kept(&chain.we_kept, false);
                 if let ChainThen::AnswerSent { id: Some(id), .. } = chain.then
                     && let Some(link) = self.shared.desktop_link.get() {
                     link.answer(id, WinReply::Failed);

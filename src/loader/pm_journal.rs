@@ -99,7 +99,9 @@ impl super::Loader {
         let _ = self.guest_write::<u32>(buf + QMSG_TIME, super::stubs::ms_count());
         let mut steps = Vec::new();
         if advance { steps.push(CallStep::hook(hook, vec![MOCK_HAB, 1, 0], false)); }
-        steps.push(CallStep::hook(hook, vec![MOCK_HAB, 0, buf], false));
+        // Warpine's 32-bit QMSG: a WE program's hook fills a 64-bit copy
+        // (round nine W3).
+        steps.push(CallStep::hook_qmsg(hook, vec![MOCK_HAB, 0, buf], 2, false));
         Some(self.start_chain(CallChain::new(tid, steps, true, ChainThen::Playback { ordinal, buf, modal })))
     }
 
@@ -167,6 +169,8 @@ mod tests {
         l.shared.window_mgr.lock_or_recover().post_input(InputEvent::Key { mp1: 9, mp2: 9 });
         assert_eq!(l.shared.window_mgr.lock_or_recover().pending_input(), 0);
         let Some(ApiResult::CallChain(mut c)) = l.playback_chain(0, 915) else { panic!("a chain") };
+        // Round nine W3: the QMSG it fills, given to a WE hook at 64 bits.
+        assert!(matches!(c.steps.back(), Some(CallStep::Guest { qmsg: Some(2), .. })), "{:?}", c.steps.back());
         let calls: Vec<Vec<u32>> = c.steps.iter().map(|s| match s {
             CallStep::Guest { proc_addr: 0x7400, args, .. } => args.clone(),
             other => panic!("{other:?}"),

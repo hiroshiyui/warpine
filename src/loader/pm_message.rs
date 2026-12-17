@@ -101,11 +101,10 @@ impl Loader {
     /// its window procedure gets them as they are; Warpine's built-in
     /// handling the low halves, or a pointer above 4 GB lowered
     /// (`builtin_mparam`); to another thread's window they go whole too,
-    /// carried by the send across threads (ADR-0188 addendum 5). Through
-    /// the send hooks none past 32 bits goes: hooks are 32-bit code, which
-    /// a WE program cannot set.
+    /// carried by the send across threads (ADR-0188 addendum 5), and to the
+    /// send hooks, a WE program's own code given a 64-bit `SMHSTRUCT`
+    /// (round nine W3).
     pub(crate) fn win_send_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> ApiResult {
-        let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
         // Taken first: the note must not outlive this call.
         let hooks_done = self.shared.window_mgr.lock_or_recover().hooks.take_send_hooks_done(tid);
         // check only: the send runs as a call chain or a cross-thread send,
@@ -120,9 +119,8 @@ impl Loader {
         };
         let inter_thread = target != 0 && target != caller;
         if !hooks_done && target != 0 {
-            let steps = self.send_hook_steps(tid, target, [hwnd, msg, mp1 as u32, mp2 as u32], inter_thread);
+            let steps = self.send_hook_steps(tid, target, (hwnd, msg), (mp1, mp2), inter_thread);
             if !steps.is_empty() {
-                if wide { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
                 return self.start_chain(CallChain::new(tid, steps, true, ChainThen::SendAgain));
             }
         }
@@ -178,7 +176,6 @@ impl Loader {
         if fl & !BMSG_ALL != 0 {
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
         }
-        let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
         let (mp1_32, mp2_32) = (mp1 as u32, mp2 as u32);
         // What Warpine's own handling reads: a pointer above 4 GB lowered;
         // any other wide value its low half (a frame's descendants always
@@ -227,10 +224,9 @@ impl Loader {
             };
             if target != 0 {
                 let inter_thread = target != caller;
-                let hooks = self.send_hook_steps(tid, target, [h, msg, mp1_32, mp2_32], inter_thread);
-                // Hooks are 32-bit code: none takes a parameter past 32 bits.
-                if wide && !hooks.is_empty() { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-                steps.extend(hooks);
+                // A WE program's hooks get the parameters whole (round
+                // nine W3).
+                steps.extend(self.send_hook_steps(tid, target, (h, msg), (mp1, mp2), inter_thread));
             }
             steps.push(if pfn_wp == 0 { CallStep::send(0, h, msg, low1, low2) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
         }

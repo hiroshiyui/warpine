@@ -501,10 +501,12 @@ impl super::Loader {
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(vcpu)?;
         let procs = self.hooks_to_call(vcpu, hmq, HK_MSGFILTER);
         if procs.is_empty() { return None; }
-        let qmsg = vec![m.hwnd, m.msg, m.mp1, m.mp2, m.time, m.x as u32, m.y as u32];
+        // The 32-bit QMSG (a WE program's filter gets it at 64 bits, round
+        // nine W3: the step's `qmsg`).
+        let qmsg = vec![m.hwnd, m.msg, m.mp1, m.mp2, m.time, m.x as u32, m.y as u32, 0];
         let steps = procs.into_iter().map(|p| CallStep::Guest {
             proc_addr: p, args: vec![super::constants::MOCK_HAB, 0, MSGF_TRACK], block: qmsg.clone(),
-            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0,
+            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1),
         }).collect();
         self.shared.window_mgr.lock_or_recover().track_held.insert(vcpu, m.clone());
         Some(self.start_chain(CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal })))
