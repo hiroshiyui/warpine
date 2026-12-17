@@ -159,6 +159,7 @@ Looking into it (2026-12-11) showed it is larger than a vendoring step.
   - `<cstdio>`'s `tmpfile` and `fscanf`.
 
   `c_sdk_test` checks the C calls (112 checks).
+- **Modules are rebuilt together.** The header's layout changed while its class stayed `WRPNC++\0`, so a module built before this change and one built after it would misread each other's exceptions. The SDK's DLLs (`WPSCLS.DLL`, `SOMIR.DLL`) are built with the programs that use them; a C++ DLL built by an older SDK is to be rebuilt (code review 2026-12-17).
 - **Warpine's own choices** (unverified): the layout of the two new words and the dependent class's value; `aligned_alloc` refusing alignments above 16; `system` through `COMSPEC`; `mblen` with one byte a character.
 - **Still open:** the rest of the compiled library (`<iostream>` needs localization, `<thread>` threads); WE programs; `sdk/include/c++` giving way to libc++ for every program.
 

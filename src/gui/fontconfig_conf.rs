@@ -22,8 +22,10 @@ const MAX_TEXT: usize = 4096;
 /// What a `prefix` attribute makes a relative path relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prefix {
-    /// No prefix: as fontconfig, `~` is the home directory, else a path
-    /// relative to the file's directory (fontconfig warns and does that).
+    /// No prefix: `~` is the home directory; else an `<include>` is
+    /// relative to the file's directory, and a `<dir>` to the current one
+    /// as fontconfig takes it (it warns), which means nothing here, so
+    /// such a `<dir>` is left out.
     None,
     /// `prefix="xdg"`: `XDG_DATA_HOME` for `<dir>`, `XDG_CONFIG_HOME` for
     /// `<include>`.
@@ -32,6 +34,19 @@ pub enum Prefix {
     Relative,
     /// `prefix="default"` or `"cwd"`: as no prefix (fontconfig's default).
     Default,
+}
+
+/// Whether a configured font directory is one Warpine may read: absolute,
+/// without `..`, not `/`, not the home directory or one holding it, and
+/// not in the kernel's or the session's trees. Each becomes a read grant
+/// of the sandbox (`sandbox::policy`), so a configuration naming too much
+/// does not open it all.
+pub fn acceptable_dir(dir: &Path, home: Option<&Path>) -> bool {
+    use std::path::Component;
+    if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) { return false; }
+    if dir.components().filter(|c| matches!(c, Component::Normal(_))).count() == 0 { return false; }
+    if home.is_some_and(|h| h.starts_with(dir)) { return false; }
+    !["/proc", "/sys", "/dev", "/run", "/etc"].iter().any(|t| dir.starts_with(t))
 }
 
 /// One element the reader keeps.
@@ -174,7 +189,10 @@ pub fn resolve(path: &str, prefix: Prefix, base: &Path, homes: &Homes, config: b
     if p.is_absolute() { return Some(p.to_path_buf()); }
     let root = match prefix {
         Prefix::Xdg => if config { homes.config_home.clone()? } else { homes.data_home.clone()? },
-        Prefix::None | Prefix::Relative | Prefix::Default => base.to_path_buf(),
+        Prefix::Relative => base.to_path_buf(),
+        // fontconfig: an include relative to the file, a directory to the
+        // current directory (none here).
+        Prefix::None | Prefix::Default => if config { base.to_path_buf() } else { return None },
     };
     Some(root.join(p))
 }
@@ -273,6 +291,21 @@ mod tests {
         assert_eq!(resolve("/opt/f", Prefix::Xdg, base, &h, false), Some("/opt/f".into()));
         let none = Homes { home: None, data_home: None, config_home: None };
         assert_eq!(resolve("~/x", Prefix::None, base, &none, false), None);
+        assert_eq!(resolve("fonts", Prefix::Relative, base, &h, false), Some("/etc/fonts/fonts".into()));
+        assert_eq!(resolve("fonts", Prefix::None, base, &h, false), None, "a directory relative to no current one");
+        assert_eq!(resolve("fonts", Prefix::Default, base, &h, false), None);
+    }
+
+    #[test]
+    fn directories_too_wide_to_grant_are_refused() {
+        let home = Path::new("/home/u");
+        for ok in ["/usr/share/fonts", "/opt/fonts", "/home/u/.fonts", "/home/u/.local/share/fonts"] {
+            assert!(acceptable_dir(Path::new(ok), Some(home)), "{ok}");
+        }
+        for bad in ["/", "/home", "/home/u", "/proc/self", "/sys", "/dev/shm", "/run/user/1000", "/etc",
+                    "/usr/../home/u", "fonts"] {
+            assert!(!acceptable_dir(Path::new(bad), Some(home)), "{bad}");
+        }
     }
 
     #[test]

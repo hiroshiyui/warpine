@@ -135,6 +135,16 @@ FILE *fopen(const char *path, const char *mode)
     return open_stream(path, access, action_flags, flags, &rc);
 }
 
+/* A closed stream of its own given up: its slot and its memory. */
+static void release(FILE *f)
+{
+    __libc_lock(&files_lock);
+    for (int i = 0; i < FOPEN_MAX; i++)
+        if (open_files[i] == f) open_files[i] = NULL;
+    __libc_unlock(&files_lock);
+    free(f);
+}
+
 /* A temporary file's name removed, once its stream no longer needs it. */
 static void drop_tmp(FILE *f)
 {
@@ -171,13 +181,20 @@ FILE *freopen(const char *path, const char *mode, FILE *f)
         return f;
     }
     HFILE h;
-    if (f->flags & F_OPEN) DosClose(f->handle);
+    int was_open = f->flags & F_OPEN;
+    /* A standard stream's handle stays open until DosDupHandle replaces
+     * it, so DosOpen cannot hand its number back for the new file. */
+    if (was_open && !(f->flags & F_STATIC)) DosClose(f->handle);
     f->flags &= F_STATIC;
     drop_tmp(f);
     f->pos = f->len = 0;
     f->unget = EOF;
     if (open_path(path, access, action_flags, &h) != NO_ERROR) {
-        if (!(f->flags & F_STATIC)) fclose(f);
+        if (f->flags & F_STATIC) {
+            if (was_open) DosClose(f->handle);
+        } else {
+            release(f);
+        }
         return NULL;
     }
     if (f->flags & F_STATIC) {
@@ -256,13 +273,7 @@ int fclose(FILE *f)
     APIRET rc = DosClose(f->handle);
     f->flags &= ~F_OPEN;
     drop_tmp(f);
-    if (!(f->flags & F_STATIC)) {
-        __libc_lock(&files_lock);
-        for (int i = 0; i < FOPEN_MAX; i++)
-            if (open_files[i] == f) open_files[i] = NULL;
-        __libc_unlock(&files_lock);
-        free(f);
-    }
+    if (!(f->flags & F_STATIC)) release(f);
     if (rc != NO_ERROR) { errno = __libc_errno_of(rc); return EOF; }
     return 0;
 }

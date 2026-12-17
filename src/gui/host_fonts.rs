@@ -104,6 +104,7 @@ pub fn directories(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Path
         let root = env(CONFIG_FILE_ENV).map(PathBuf::from).filter(|f| f.is_absolute())
             .unwrap_or_else(|| PathBuf::from(CONFIG_FILE));
         for d in CONFIGURED.get_or_init(|| configured(&root, &homes)) {
+            if !fontconfig_conf::acceptable_dir(d, homes.home.as_deref()) { continue; }
             if !dirs.contains(d) { dirs.push(d.clone()); }
         }
     }
@@ -114,7 +115,8 @@ pub fn directories(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Path
 }
 
 /// The directories the configuration rooted at `root` names, absolute
-/// ones only.
+/// ones only ([`directories`] then keeps those
+/// `fontconfig_conf::acceptable_dir` allows).
 fn configured(root: &Path, homes: &fontconfig_conf::Homes) -> Vec<PathBuf> {
     fontconfig_conf::directories(root, homes, &read_config, &list_confs).into_iter()
         .filter(|d| d.is_absolute()).collect()

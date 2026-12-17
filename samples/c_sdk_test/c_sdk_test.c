@@ -714,6 +714,28 @@ static void test_scanf_streams(void)
     ok = f && fgets(line, sizeof line, f) && !strcmp(line, "stream,handle");
     if (f) fclose(f);
     check(ok, "freopen of stderr keeps its handle number");
+
+    /* freopen of stdin: handle 0 reads the new file, through the stream
+     * and DosRead alike (its number was not handed back and closed). */
+    HFILE saved_in = (HFILE)-1, zero = 0;
+    ok = DosDupHandle(0, &saved_in) == NO_ERROR && freopen(other, "r", stdin) == stdin;
+    char head[8] = "";
+    ULONG got_in = 0;
+    ok = ok && fgetc(stdin) == 's' && DosSetFilePtr(0, 1, FILE_BEGIN, &got_in) == NO_ERROR
+         && DosRead(0, head, 5, &got_in) == NO_ERROR && got_in == 5 && !memcmp(head, "tream", 5);
+    if (saved_in != (HFILE)-1) { DosDupHandle(saved_in, &zero); DosClose(saved_in); }
+    check(ok, "freopen of stdin keeps handle 0 on the new file");
+
+    /* A failed freopen closes its stream and gives its slot back: more of
+     * them than FOPEN_MAX leave fopen working. */
+    ok = 1;
+    for (int i = 0; i < FOPEN_MAX + 8 && ok; i++) {
+        FILE *g = fopen(other, "r");
+        ok = g && freopen("C:\\NO\\SUCH\\FILE.TXT", "r", g) == NULL;
+    }
+    f = ok ? fopen(other, "r") : NULL;
+    check(f != NULL, "failed freopens give their slots back");
+    if (f) fclose(f);
     remove(path);
     remove(other);
 
