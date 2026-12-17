@@ -957,7 +957,22 @@ impl super::Loader {
     }
 
     pub(crate) fn we_lower(&self, va: u64) -> Option<u32> {
-        lower_address(self.shared.we_pool.load(Ordering::Acquire), va)
+        self.we_lower_phys(va).and_then(|gpa| u32::try_from(gpa).ok())
+    }
+
+    /// [`Self::we_lower`] at 64 bits (ADR-0203 stage 3): the guest-physical
+    /// address the call boundary reads and writes the program's memory at
+    /// (`guest_read_phys` …); the handlers' `u32` arguments come from
+    /// `we_lower`, which refuses an address past 4 GB.
+    pub(crate) fn we_lower_phys(&self, va: u64) -> Option<super::guest_mem::GuestPhys> {
+        lower_address(self.shared.we_pool.load(Ordering::Acquire), va).map(super::guest_mem::GuestPhys::from)
+    }
+
+    /// The `i`th stack argument of a WE call (past its 8-byte return
+    /// address) at `rsp`, read at 64 bits.
+    fn we_stack_arg(&self, rsp: u64, i: usize) -> Option<u64> {
+        let at = rsp.checked_add(RETURN_ADDRESS_BYTES.checked_mul(1 + i as u64)?)?;
+        self.guest_read_phys::<u64>(self.we_lower_phys(at)?)
     }
 
     /// A message parameter for Warpine's own handling of a message (a
@@ -1226,8 +1241,7 @@ impl super::Loader {
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call) {
             let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-            let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                .and_then(|at| self.guest_read::<u64>(at));
+            let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
             let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
                 Ok(mut args) => {
                     // A `size_t` above 4 GB is no smaller length: it saturates
@@ -1303,8 +1317,7 @@ impl super::Loader {
         let result = match we_call(ordinal) {
             None if som_special.is_some() => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                    .and_then(|at| self.guest_read::<u64>(at));
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let entry = api_registry::find(ordinal).expect("a SOM call");
                 match som_special_args(som_special.expect("a SOM call"), registers, stack, &|v| self.we_lower(v)) {
                     Some(args) => (entry.handler)(self, vcpu, vcpu_id, registry_args(args)),
@@ -1346,8 +1359,7 @@ impl super::Loader {
             _ if table_call.is_some() => {
                 let (entry, call) = table_call.expect("a table call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                    .and_then(|at| self.guest_read::<u64>(at));
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
                     Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
                     Err(e) => {
@@ -1359,8 +1371,7 @@ impl super::Loader {
             None if pm_call.is_some() => {
                 let (module, relative, call) = pm_call.expect("a PM call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                    .and_then(|at| self.guest_read::<u64>(at));
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let structs = struct_args(module, call.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
                 let args = narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack)
@@ -1414,8 +1425,7 @@ impl super::Loader {
             None if sub_call.is_some() => {
                 let (module, relative, call) = sub_call.expect("a subsystem call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                    .and_then(|at| self.guest_read::<u64>(at));
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let structs = struct_args(module, call.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
                 match we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack,
@@ -1450,8 +1460,7 @@ impl super::Loader {
             }
             Some((entry, call)) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| regs.rsp.checked_add(RETURN_ADDRESS_BYTES * (1 + i as u64)).and_then(|at| self.we_lower(at))
-                    .and_then(|at| self.guest_read::<u64>(at));
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let argc = usize::from(call.args);
                 // Structures converted (`STRUCT_CALLS`): pointers checked
                 // whole, no longer NULL only.
@@ -1702,7 +1711,7 @@ impl super::Loader {
     /// A WE call's return with RAX `rax`, past its 8-byte return address.
     pub(crate) fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
         let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
-        let Some(ret) = self.we_lower(regs.rsp).and_then(|at| self.guest_read::<u64>(at)) else {
+        let Some(ret) = self.we_lower_phys(regs.rsp).and_then(|at| self.guest_read_phys::<u64>(at)) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
             self.end_process(TC_TRAP);
             return WeCallEnd::End(ThreadEnd::Process);
@@ -2171,6 +2180,14 @@ mod tests {
         assert_eq!(l.we_lower(0x4000_0000), None, "the pool's own address");
         assert_eq!(l.we_lower(0x10_0000), Some(0x10_0000), "low memory as it is");
         assert_eq!(l.we_lower(0x8000_0000_0000), None);
+        // ADR-0203 stage 3: the same addresses at 64 bits.
+        assert_eq!(l.we_lower_phys(WE_HIGH_BASE + 0x1234), Some(u64::from(WE_POOL_BASE + 0x1234)));
+        assert_eq!(l.we_lower_phys(0x8000_0000_0000), None);
+        // Stack arguments past the return address, read through the window.
+        let rsp = WE_HIGH_BASE + 0x2000;
+        assert!(l.guest_write_phys::<u64>(u64::from(WE_POOL_BASE + 0x2010), 0xAABB_CCDD_EEFF_0011).is_some());
+        assert_eq!(l.we_stack_arg(rsp, 1), Some(0xAABB_CCDD_EEFF_0011), "the second, at rsp + 16");
+        assert_eq!(l.we_stack_arg(u64::MAX - 4, 0), None, "no wrap");
         assert_eq!(l.we_raise(WE_POOL_BASE + 0x1234), WE_HIGH_BASE + 0x1234);
         assert_eq!(l.we_raise(0x10_0000), 0x10_0000);
         // DosAllocMem(OBJ_ANY) allocates in the pool, DosFreeMem frees it.

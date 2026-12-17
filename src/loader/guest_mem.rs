@@ -186,6 +186,14 @@ fn map_aligned(size: usize) -> Option<*mut u8> {
 /// take `u32` addresses, which widen into it.
 pub type GuestPhys = u64;
 
+/// `gpa..gpa + len` as a 32-bit address when it lies wholly below 4 GB,
+/// where the `u32` accessors and their checks (Warpine's protected memory,
+/// the shared arena, the thread-local page) apply (ADR-0203 stage 3).
+pub(crate) fn low_address(gpa: GuestPhys, len: usize) -> Option<u32> {
+    let end = gpa.checked_add(len.max(1) as GuestPhys)?;
+    if end <= 1 << 32 { u32::try_from(gpa).ok() } else { None }
+}
+
 /// A held block of the shared arena: guest addresses `start..end`, and
 /// whether this process may write it.
 pub type HeldBlock = (u32, u32, bool);
@@ -568,6 +576,47 @@ impl GuestMemory {
         Some(unsafe { std::slice::from_raw_parts(p, len) }.to_vec())
     }
 
+    /// [`Self::read`] at a 64-bit guest-physical address (ADR-0203 stage 3):
+    /// below 4 GB the `u32` form; past it the region holding the whole
+    /// value. No region past 4 GB holds Warpine's structures, the shared
+    /// arena or the thread-local page, which all lie in the low memory.
+    pub fn read_phys<T: Copy>(&self, gpa: GuestPhys) -> Option<T> {
+        if let Some(a) = low_address(gpa, std::mem::size_of::<T>()) { return self.read(a); }
+        let p = self.ptr_at_phys(gpa, std::mem::size_of::<T>())?;
+        // SAFETY: `ptr_at_phys` checked that the whole value lies inside
+        // one region's mapping; the read is unaligned-safe, `T` plain data.
+        Some(unsafe { ptr::read_unaligned(p as *const T) })
+    }
+
+    /// [`Self::write`] at a 64-bit guest-physical address (see
+    /// [`Self::read_phys`]).
+    pub fn write_phys<T: Copy>(&self, gpa: GuestPhys, val: T) -> Option<()> {
+        if let Some(a) = low_address(gpa, std::mem::size_of::<T>()) { return self.write(a, val); }
+        let p = self.ptr_at_phys(gpa, std::mem::size_of::<T>())?;
+        // SAFETY: as in `read_phys`; the write is unaligned-safe.
+        unsafe { ptr::write_unaligned(p as *mut T, val); }
+        Some(())
+    }
+
+    /// [`Self::read_bytes`] at a 64-bit guest-physical address.
+    pub fn read_bytes_phys(&self, gpa: GuestPhys, len: usize) -> Option<Vec<u8>> {
+        if let Some(a) = low_address(gpa, len) { return self.read_bytes(a, len); }
+        let p = self.ptr_at_phys(gpa, len)?;
+        // SAFETY: `ptr_at_phys` checked that `len` bytes from `p` lie in
+        // one region's mapping; they are copied out at once.
+        Some(unsafe { std::slice::from_raw_parts(p, len) }.to_vec())
+    }
+
+    /// [`Self::write_bytes`] at a 64-bit guest-physical address.
+    pub fn write_bytes_phys(&self, gpa: GuestPhys, data: &[u8]) -> Option<()> {
+        if let Some(a) = low_address(gpa, data.len()) { return self.write_bytes(a, data); }
+        let p = self.ptr_at_phys(gpa, data.len())?;
+        // SAFETY: `ptr_at_phys` checked that `data.len()` bytes from `p`
+        // lie in one region's mapping; `data` is host memory.
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()); }
+        Some(())
+    }
+
     /// A writable range of guest memory at `offset..offset+len`, pinned
     /// while it lives ([`ArenaPin`]); `None` if the range would be out of
     /// bounds, in Warpine's protected memory or in a shared block not held
@@ -719,6 +768,42 @@ impl super::Loader {
     /// (security audit 2026-11-25; the same as [`Self::guest_read_buffer`]).
     pub fn guest_read_bytes(&self, offset: u32, len: usize) -> Option<Vec<u8>> {
         self.guest_read_buffer(offset, len)
+    }
+
+    /// [`Self::guest_read`] at a 64-bit guest-physical address (ADR-0203
+    /// stage 3): below 4 GB with its checks, past it in the region holding
+    /// it. For the WE call boundary's own reads (`we_lower_phys`).
+    pub fn guest_read_phys<T: Copy>(&self, gpa: GuestPhys) -> Option<T> {
+        match low_address(gpa, std::mem::size_of::<T>()) {
+            Some(a) => self.guest_read(a),
+            None => self.shared.guest_mem.read_phys(gpa),
+        }
+    }
+
+    /// [`Self::guest_write`] at a 64-bit guest-physical address.
+    #[must_use = "a failed write must fail the call"]
+    pub fn guest_write_phys<T: Copy>(&self, gpa: GuestPhys, val: T) -> Option<()> {
+        match low_address(gpa, std::mem::size_of::<T>()) {
+            Some(a) => self.guest_write(a, val),
+            None => self.shared.guest_mem.write_phys(gpa, val),
+        }
+    }
+
+    /// [`Self::guest_read_bytes`] at a 64-bit guest-physical address.
+    pub fn guest_read_bytes_phys(&self, gpa: GuestPhys, len: usize) -> Option<Vec<u8>> {
+        match low_address(gpa, len) {
+            Some(a) => self.guest_read_bytes(a, len),
+            None => self.shared.guest_mem.read_bytes_phys(gpa, len),
+        }
+    }
+
+    /// [`Self::guest_write_bytes`] at a 64-bit guest-physical address.
+    #[must_use = "a failed write must fail the call"]
+    pub fn guest_write_bytes_phys(&self, gpa: GuestPhys, data: &[u8]) -> Option<()> {
+        match low_address(gpa, data.len()) {
+            Some(a) => self.guest_write_bytes(a, data),
+            None => self.shared.guest_mem.write_bytes_phys(gpa, data),
+        }
     }
 
     /// Write into Warpine's protected memory (descriptor tables, page
@@ -918,6 +1003,31 @@ mod tests {
         let added = (0..MAX_EXTRA_REGIONS as u64).filter(|i| gm.add_region(2 * HIGH + i * REGION_ALIGN, REGION_ALIGN).is_some()).count();
         assert_eq!(added, MAX_EXTRA_REGIONS - 2, "two slots were taken");
         assert_eq!(gm.regions().count(), MAX_EXTRA_REGIONS + 1);
+    }
+
+    /// ADR-0203 stage 3: the 64-bit accessors reach a region past 4 GB,
+    /// and below 4 GB are the `u32` ones, their checks kept.
+    #[test]
+    fn the_64_bit_accessors_reach_past_4_gb() {
+        use super::{low_address, protected, GuestMemory, GuestPhys, REGION_ALIGN};
+        const HIGH: GuestPhys = 1 << 32;
+        assert_eq!(low_address(0xFFFF_FFFC, 4), Some(0xFFFF_FFFC));
+        assert_eq!(low_address(0xFFFF_FFFD, 4), None, "straddling 4 GB");
+        assert_eq!(low_address(HIGH, 1), None);
+        let gm = GuestMemory::alloc(0x2000);
+        gm.add_region(HIGH, REGION_ALIGN).expect("a region past 4 GB");
+        assert_eq!(gm.write_phys::<u64>(HIGH + 0x10, 0x1122_3344_5566_7788), Some(()));
+        assert_eq!(gm.read_phys::<u64>(HIGH + 0x10), Some(0x1122_3344_5566_7788));
+        assert_eq!(gm.write_bytes_phys(HIGH + REGION_ALIGN - 3, b"abc"), Some(()));
+        assert_eq!(gm.read_bytes_phys(HIGH + REGION_ALIGN - 3, 3).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(gm.read_phys::<u32>(HIGH + REGION_ALIGN - 2), None, "past the region's end");
+        assert_eq!(gm.read_phys::<u32>(2 * HIGH), None, "no region there");
+        // Below 4 GB: the low memory through the u32 forms.
+        assert_eq!(gm.write_phys::<u32>(0x100, 7), Some(()));
+        assert_eq!((gm.read::<u32>(0x100), gm.read_phys::<u32>(0x100)), (Some(7), Some(7)));
+        let guarded = super::super::constants::SYSTEM_AREA_BASE;
+        assert!(protected(guarded, 4));
+        assert_eq!(gm.write_phys::<u32>(GuestPhys::from(guarded), 1), None, "protected memory stays refused");
     }
 
     /// Letting a shared block go waits for a host access to it in progress

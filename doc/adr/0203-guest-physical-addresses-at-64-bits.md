@@ -1,6 +1,6 @@
 # ADR-0203: Guest-physical addresses at 64 bits in the host, in stages
 
-- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stages 3–4 open.
+- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB for WE programs through a window).
 
@@ -38,3 +38,15 @@ Each stage keeps every test passing. A stage that changes an accessor's type cha
 **Warpine's choices (unverified):** the bound of 8 regions besides the low memory; 2 MB alignment.
 
 Tests: `guest_mem.rs`'s `guest_memory_is_a_table_of_regions` (the low memory first, the pool slot 1, a region past 4 GB reached at its host address, straddling, overlapping, unaligned and empty ranges refused, the slots' bound), with stage 1's test unchanged; the WE integration tests (29).
+
+## Addendum 2026-12-18: stage 3, the accessors (in part; round nine follow-ups)
+
+- **The 64-bit accessors.** `GuestMemory::read_phys` / `write_phys` / `read_bytes_phys` / `write_bytes_phys` and the `Loader`'s `guest_read_phys` / `guest_write_phys` / `guest_read_bytes_phys` / `guest_write_bytes_phys` take a `GuestPhys`. A range wholly below 4 GB (`guest_mem::low_address`) goes through the `u32` form and keeps every check it makes: Warpine's protected memory, the shared arena's holds, the thread-local page, the guest's read-only pages. Past 4 GB, the region holding the whole range is reached, with no range straddling two regions or 4 GB. No region past 4 GB holds Warpine's structures, the shared arena or the thread-local page, which all lie in the low memory; a later stage that puts one there must give these accessors its checks.
+- **The WE call boundary.** `we_lower_phys` lowers a WE program's address to a `GuestPhys`; `we_lower`, for the handlers' `u32` arguments, is it narrowed, refusing an address past 4 GB. The boundary's own reads use the 64-bit forms: every call's stack arguments (`we_stack_arg`, in place of six copies of the same closure) and a call's return address.
+- **Left (in `doc/TODOs.md`):** the handlers keep their `u32` addresses, and with them the structure conversions (`narrow`, `widen_back`) and the copies they make. Each moves to `GuestPhys` when its structures can lie past 4 GB, that is, with stage 4, which puts the pool past the window there.
+
+No behaviour changes: every address the boundary reads today is below 4 GB.
+
+**Warpine's choice (unverified):** past 4 GB only a region's bounds are checked.
+
+Tests: `guest_mem.rs`'s `the_64_bit_accessors_reach_past_4_gb` (a region past 4 GB read and written, its end and an address no region holds refused, a range straddling 4 GB not taken as a low address, protected memory refused through the 64-bit form); `we_exec.rs`'s `the_window_lowers_and_raises_pool_addresses` (the 64-bit lowering, a stack argument read through the window, no wrap); the WE integration tests (30).
