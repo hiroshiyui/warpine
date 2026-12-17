@@ -176,7 +176,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The keyboard layout (`DEVINFO=KBD`), the user's fonts and the pointer on pages of their own.
   - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
   - [ ] A code page change for the programs already running: since round nine S6 a country change reaches them (`WrpSetSessionCountry`), but their strings stay in the code page they started with.
-  - [ ] Saved colours applied when a session starts without the Workplace Shell's desktop; the desktop server could read them.
   - [ ] A drive's file system name and read-only state on the Drives page: `FSQBUFFER2` (`DosQueryFSAttach`) is not in the SDK yet.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.

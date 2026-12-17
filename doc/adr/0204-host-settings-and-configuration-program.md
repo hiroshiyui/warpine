@@ -92,3 +92,18 @@ Decision 3 left a saved country to the programs started afterwards. System Setup
 - a package's process may not change the session's country (`ERROR_ACCESS_DENIED`, and the server drops a confined client's `Country`), as it may not change its colours.
 
 The code page is not changed at run time: a running program's strings are in the code page it started with, and changing it under them would turn its text into another. With `WARPINE_DESKTOP=local` only the caller changes. Applying the saved colours when a session starts without the Workplace Shell's desktop, planned with this move, is left in `doc/TODOs.md`: the desktop server reads no drive today, and giving it the user profile would widen its sandbox.
+
+## Addendum 2026-12-18: saved colours without the Workplace Shell's desktop (round nine follow-ups)
+
+Decision 5's saved colours were applied only by the Workplace Shell's desktop (`WPSHELL /DESKTOP`) when a session started. A session without it kept Warp 3's colours.
+
+The desktop server cannot read the user profile: Landlock keeps it from the drives. The program that starts it can, so it passes them on:
+- `DesktopLink::open_with_colors` asks the starting program for the user profile's `WrpPM:Colors` table only when it starts a server (`pm_syscolor::saved_colors`: exactly `SYSCLR_CSYSCOLORS` LONGs, or nothing).
+- The table goes to the server's process alone, in `WARPINE_DESKTOP_COLORS` (hexadecimal RGB values separated by commas, `colors_to_text` / `colors_from_text`), and is removed from its environment when there is none.
+- The server takes them as the session's colours before its first client, and its desktop is drawn in their `SYSCLR_BACKGROUND`. Each program that joins gets them as it gets any session colours (ADR-0154).
+
+A package's process passes none, as its user profile is its own. With `WARPINE_DESKTOP=local` each program keeps its own colours, as before.
+
+**Warpine's choice (unverified):** the variable and its format, and the colours taken only when a server starts, not again while it runs.
+
+Test: `system_setup_built_by_gcc_and_clang_shows_and_saves_settings` (a desktop server the next program starts draws its desktop in the saved colour); `pm_syscolor.rs`'s `saved_colors_are_read_and_passed_on_whole`.

@@ -555,7 +555,22 @@ impl Server {
         })
     }
 
+    /// The colours its starter passed (`DESKTOP_COLORS_ENV`: the user
+    /// profile's saved ones, round nine follow-ups), the session's from
+    /// the start, so they hold without the Workplace Shell's desktop.
+    fn take_starting_colors(&mut self) {
+        let given = std::env::var(crate::desktop::client::DESKTOP_COLORS_ENV).ok()
+            .and_then(|t| crate::loader::pm_syscolor::colors_from_text(&t));
+        if let Some(colors) = given {
+            info!("desktop server: the session's system colours from its starter (the user profile's saved ones)");
+            self.sys_colors.set_all(&colors);
+            let background = self.sys_colors.get(crate::loader::constants::SYSCLR_BACKGROUND);
+            if background.is_some_and(super::sdl_renderer::set_desktop_bg) { self.full = true; }
+        }
+    }
+
     fn run(&mut self) -> i32 {
+        self.take_starting_colors();
         self.sync_clipboard();
         loop {
             self.wait();

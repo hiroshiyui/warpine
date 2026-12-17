@@ -6136,7 +6136,8 @@ fn text_editor_built_as_we_by_gcc_and_clang_edits_and_saves() {
 ///   `DosQueryCtryInfo` reports;
 /// - on the Colours page, a desktop colour typed and saved reaches the
 ///   next process with `/APPLY` (as the Workplace Shell's desktop applies
-///   it at a session's start);
+///   it at a session's start), and a desktop server the next program
+///   starts draws the desktop in it without either;
 /// - the installed Text Editor package's permissions are listed.
 #[test]
 fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
@@ -6214,6 +6215,25 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         assert!(out.contains("config: colours saved"), "{what}:\n{out}");
         let list = run(&["/APPLY", "/LIST"], None);
         assert!(list.contains("config: colours saved") && list.contains("config: colour -24 102030"), "{what}:\n{list}");
+        // Without the Workplace Shell's desktop: a desktop server the next
+        // program starts takes the saved colours, and draws its desktop in
+        // the saved SYSCLR_BACKGROUND (round nine follow-ups).
+        if !we {
+            let shot = dir.path().join("desktop.ppm");
+            let script = dir.path().join("server.script");
+            std::fs::write(&script, format!("2500 dump {}\n2700 key alt+f4\n20000 quit\n", shot.display())).unwrap();
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program)).args(["/PAGE", "DRIVES"])
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+                .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings)
+                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS").env("RUST_LOG", "error")
+                .env("WARPINE_GUI_SCRIPT", &script)
+                .stdin(Stdio::null()).stderr(Stdio::null()).output().expect("run warpine");
+            assert_eq!(out.status.code(), Some(0), "{what}: CONFIG on the desktop server");
+            let (w, _h, rgb) = parse_ppm(&std::fs::read(&shot).expect("the desktop dump"));
+            let i = (5 * w + (w - 5)) * 3;
+            assert_eq!((rgb[i], rgb[i + 1], rgb[i + 2]), (0x10, 0x20, 0x30), "{what}: the saved desktop colour");
+        }
         assert!(!drive_d.read_dir().unwrap().any(|_| true), "{what}: nothing written to the read-only drive");
     }
 }

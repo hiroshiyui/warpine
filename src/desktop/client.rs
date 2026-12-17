@@ -232,6 +232,13 @@ impl DesktopLink {
     /// Connect to the server of session directory `dir`, starting it if
     /// none listens.
     pub fn open(dir: &Path) -> std::io::Result<Arc<DesktopLink>> {
+        Self::open_with_colors(dir, || None)
+    }
+
+    /// [`Self::open`]; a server it starts takes the session's system
+    /// colours from `colors` (the user profile's saved ones, round nine
+    /// follow-ups), asked only then.
+    pub fn open_with_colors(dir: &Path, colors: impl FnOnce() -> Option<Vec<u32>>) -> std::io::Result<Arc<DesktopLink>> {
         // Held through the handshake: a server about to stop takes this
         // lock first, so it cannot leave this process connecting to it. A
         // package's process may not open it (the services directory is out
@@ -248,7 +255,7 @@ impl DesktopLink {
             match Conn::connect(dir) {
                 Ok(c) => c,
                 Err(_) => {
-                    start_server(dir)?;
+                    start_server(dir, colors())?;
                     let deadline = Instant::now() + START_TIMEOUT;
                     loop {
                         match Conn::connect(dir) {
@@ -518,20 +525,28 @@ impl Drop for DesktopLink {
     }
 }
 
+/// The session's starting system colours, from the program that starts the
+/// desktop server ([`DesktopLink::open_with_colors`]).
+pub const DESKTOP_COLORS_ENV: &str = "WARPINE_DESKTOP_COLORS";
+
 /// Start `warpine --desktop-server <dir>`: the same program, in the same
 /// environment (display, scripts, desktop size), without this process's
-/// standard handles; its log goes to `WARPINE_DESKTOP_LOG` if set.
-fn start_server(dir: &Path) -> std::io::Result<()> {
+/// standard handles; its log goes to `WARPINE_DESKTOP_LOG` if set. It
+/// starts with `colors` as the session's system colours, if given.
+fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let exe = std::env::current_exe()?;
     let log = match std::env::var_os(DESKTOP_LOG_ENV) {
         Some(p) => Stdio::from(File::options().create(true).append(true).open(PathBuf::from(p))?),
         None => Stdio::null(),
     };
-    let mut child = Command::new(exe)
-        .arg(SERVER_SWITCH).arg(dir)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(log)
-        .spawn()?;
+    let mut command = Command::new(exe);
+    command.arg(SERVER_SWITCH).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    match colors {
+        Some(c) => command.env(DESKTOP_COLORS_ENV, crate::loader::pm_syscolor::colors_to_text(&c)),
+        None => command.env_remove(DESKTOP_COLORS_ENV),
+    };
+    let mut child = command.spawn()?;
     // Reap it whenever it ends, so it never lingers as a zombie of ours.
     std::thread::Builder::new().name("desktop-reaper".into()).spawn(move || { let _ = child.wait(); })?;
     Ok(())

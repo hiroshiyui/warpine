@@ -258,8 +258,59 @@ impl super::Loader {
     }
 }
 
+/// The user profile's saved session colours (ADR-0204 decision 5, Warpine's
+/// own): application and key, a table of `SYSCLR_CSYSCOLORS` LONGs from
+/// `SYSCLR_SHADOWHILITEBGND` on, as System Setup writes it
+/// (`apps/common/syscolors.h`).
+pub const SAVED_COLORS_APP: &[u8] = b"WrpPM:Colors";
+pub const SAVED_COLORS_KEY: &[u8] = b"Table";
+
+/// A saved table's colours ([`SysColorTable::snapshot`]'s order): `None`
+/// unless it holds exactly every colour.
+pub fn saved_colors(table: &[u8]) -> Option<Vec<u32>> {
+    (table.len() == 4 * SYSCLR_CSYSCOLORS as usize).then(|| {
+        table.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c) & 0x00FF_FFFF).collect()
+    })
+}
+
+/// Colours as the desktop server's starter passes them to it
+/// (`WARPINE_DESKTOP_COLORS`, round nine follow-ups): hexadecimal RGB
+/// values separated by commas.
+pub fn colors_to_text(colors: &[u32]) -> String {
+    colors.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",")
+}
+
+/// [`colors_to_text`] read back: `None` unless it names every colour.
+pub fn colors_from_text(text: &str) -> Option<Vec<u32>> {
+    let colors: Vec<u32> = text.split(',').take(SYSCLR_CSYSCOLORS as usize + 1)
+        .map(|v| u32::from_str_radix(v.trim(), 16).ok().filter(|&c| c <= 0x00FF_FFFF))
+        .collect::<Option<_>>()?;
+    (colors.len() == SYSCLR_CSYSCOLORS as usize).then_some(colors)
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// The saved table and its text for the desktop server: every colour or
+    /// none; values past 24 bits masked (the table) or refused (the text).
+    #[test]
+    fn saved_colors_are_read_and_passed_on_whole() {
+        let n = SYSCLR_CSYSCOLORS as usize;
+        let table: Vec<u8> = (0..n as u32).flat_map(|i| (i | 0xFF00_0000).to_le_bytes()).collect();
+        let colors = saved_colors(&table).unwrap();
+        assert_eq!(colors, (0..n as u32).collect::<Vec<_>>());
+        assert!(saved_colors(&table[..table.len() - 4]).is_none(), "short");
+        assert!(saved_colors(&[table.clone(), vec![0; 4]].concat()).is_none(), "long");
+        let text = colors_to_text(&colors);
+        assert!(text.starts_with("000000,000001,"));
+        assert_eq!(colors_from_text(&text), Some(colors.clone()));
+        assert!(colors_from_text(&format!("{text},000000")).is_none(), "one too many");
+        assert!(colors_from_text(text.rsplit_once(',').unwrap().0).is_none(), "one too few");
+        assert!(colors_from_text(&text.replacen("000000", "1000000", 1)).is_none(), "past 24 bits");
+        assert!(colors_from_text(&text.replacen("000000", "zz", 1)).is_none());
+        assert!(colors_from_text("").is_none());
+    }
+
     use super::*;
     use super::super::pm_error::error_id;
     use super::super::pm_types::OS2Message;
