@@ -86,7 +86,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)
   - [ ] JPEG pictures (no decoder is vendored).
   - [ ] The WPS palette classes (`WPColorPalette`, `WPSchemePalette`, `WPFontPalette`), whose settings are not public, and object IDs for Warpine's palettes; a scheme palette's whole set of colours at once.
-  - [ ] Apply to... naming the controls inside a window, not only its client; menus, spin buttons' arrows and title bars over a picture.
+  - [ ] Apply to... naming the controls inside a window, not only its client (it needs a desktop call listing another program's window's children by class, text and ID); menus and title bars over a picture (the compositor draws them, and sees no program's pictures; spin buttons' arrows show it since round nine P6).
   - [ ] A kept choice following a window whose path changes (another class or ID).
 
 **Dialogs, menus, message boxes**

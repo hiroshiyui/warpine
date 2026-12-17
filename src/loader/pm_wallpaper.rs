@@ -301,4 +301,51 @@ mod tests {
         assert_eq!(paint_as("C:\\RED.PNG", super::super::constants::SS_GROUPBOX, 40, "Group", gap), Some(0x00FF_0000),
                    "the picture behind a group box's title");
     }
+
+    /// Round nine P6: a spin button in a dialog holding a picture shows it
+    /// under its arrows' faces, edged as before; without one, the faces.
+    #[test]
+    fn a_spin_buttons_arrows_show_the_picture() {
+        use super::super::constants::{SPBS_MASTER, WM_PAINT};
+        use super::super::wallpaper_codec::WRP_BG_TILED;
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        loader.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).expect("backend")));
+        let mut png = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut png, 1, 1);
+            e.set_color(png::ColorType::Rgb);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(&[255, 0, 0]).unwrap();
+        }
+        std::fs::write(dir.path().join("RED.PNG"), &png).unwrap();
+        let paint = |picture: bool| {
+            let (frame, spin) = {
+                let mut wm = loader.shared.window_mgr.lock_or_recover();
+                let frame = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, 0);
+                let w = wm.get_window_mut(frame).unwrap();
+                (w.cx, w.cy, w.visible) = (200, 60, true);
+                if picture {
+                    let v = encode_value(&WallpaperSpec { mode: WRP_BG_TILED, scale: 1, path: b"C:\\RED.PNG".to_vec() });
+                    w.pres_params.set(WRP_PP_BACKGROUNDIMAGE, &v);
+                }
+                let spin = wm.create_window(super::super::pm_spin::CLASS_SPINBUTTON.into(), frame, 0);
+                let w = wm.get_window_mut(spin).unwrap();
+                (w.x, w.y, w.cx, w.cy, w.style, w.owner, w.visible) = (10, 10, 100, 24, SPBS_MASTER, frame, true);
+                wm.build_spin(spin);
+                (frame, spin)
+            };
+            loader.dispatch_builtin_control(spin, WM_PAINT, 0, 0);
+            let [_, (ax, ay, aw, ah), _] = super::super::pm_spin::spin_layout(SPBS_MASTER, 100, 24);
+            let s = loader.shared.window_mgr.lock_or_recover().frame_surface(frame).unwrap();
+            // Inside the up arrow's edges, beside its glyph.
+            let pel = s.lock_or_recover().pel(10 + ax + 3, 10 + ay + ah - 4);
+            (pel, aw)
+        };
+        let (plain, aw) = paint(false);
+        assert!(aw > 0);
+        assert_ne!(plain, Some(0x00FF_0000), "the face without a picture");
+        assert_eq!(paint(true).0, Some(0x00FF_0000), "the picture under the face");
+    }
 }

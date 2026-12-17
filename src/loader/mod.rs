@@ -2074,6 +2074,11 @@ const BEVEL_DARK_COLOR: u32 = 0x0040_4040;
 /// the outer ring, then of the inner one. y grows upwards.
 fn bevel_box(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32, rings: [(u32, u32); 2]) {
     p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: fill, fill: true, mix: Mix::Overpaint });
+    bevel_rings(p, (x, y, cx, cy), rings);
+}
+
+/// [`bevel_box`]'s edges alone, over what is already drawn there.
+fn bevel_rings(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), rings: [(u32, u32); 2]) {
     for (k, (tl, br)) in rings.into_iter().enumerate() {
         let k = k as i32;
         let (l, r, b, t) = (x + k, x + cx - k, y + k, y + cy - k);
@@ -2096,6 +2101,14 @@ fn raised_box(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool)
         (face, [(BEVEL_LIGHT_COLOR, BEVEL_DARK_COLOR), (face, CONTROL_BORDER_COLOR)])
     };
     bevel_box(p, rect, fill, rings);
+}
+
+/// [`raised_box`] over a picture (ADR-0208 addendum, round nine P6): its
+/// edges only, the picture showing through its face, unless it is pressed
+/// (Warpine's own).
+fn raised_box_over_picture(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool) {
+    if pressed { return raised_box(p, rect, face, true); }
+    bevel_rings(p, rect, [(BEVEL_LIGHT_COLOR, BEVEL_DARK_COLOR), (BEVEL_LIGHT_COLOR, CONTROL_BORDER_COLOR)]);
 }
 
 /// [`raised_box`] with its edges in `light` / `dark` where a program set

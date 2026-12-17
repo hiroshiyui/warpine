@@ -585,9 +585,18 @@ impl Loader {
             .and_then(|w| Some((w.style, w.spin.as_ref()?.held))) else { return };
         let [_, up, down] = spin_layout(style, cx, cy);
         let color = if style & WS_DISABLED != 0 { p.disabled_fg } else { CONTROL_TEXT_COLOR };
+        // A picture the spin button shows (ADR-0208, round nine P6): under
+        // its arrows' faces, not hidden by them.
+        let picture = self.wallpaper_of(hwnd, false).is_some();
         for (arrow, (ax, ay, aw, ah)) in [(Arrow::Up, up), (Arrow::Down, down)] {
             if aw <= 0 || ah <= 0 { continue; }
-            super::raised_box(p, (x + ax, y + ay, aw - 1, ah - 1), p.face_color(), held == Some(arrow));
+            let rect = (x + ax, y + ay, aw - 1, ah - 1);
+            if picture {
+                self.fill_background(p, hwnd, (rect.0, rect.1, rect.0 + rect.2, rect.1 + rect.3), p.face_color(), false);
+                super::raised_box_over_picture(p, rect, p.face_color(), held == Some(arrow));
+            } else {
+                super::raised_box(p, rect, p.face_color(), held == Some(arrow));
+            }
             super::pm_scrollbar::draw_arrow(p, (x + ax, y + ay, aw, ah), true, arrow == Arrow::Up, color);
         }
     }
