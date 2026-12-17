@@ -384,6 +384,11 @@ impl Loader {
             ORD_SEND_MSG => match self.remote_wait(tid, ORD_SEND_MSG, hwnd, WinCall::Send { msg: arg(8), mp1: mparam(2, arg(12)), mp2: mparam(3, arg(16)) }) {
                 Err(r) => r,
                 Ok(Some(WinReply::Value(v))) => ApiResult::Normal(v),
+                // A WE procedure's result past 32 bits (round nine W2):
+                // whole to a WE caller, its low half to a 32-bit one.
+                Ok(Some(WinReply::Wide(v))) if self.is_we() => self.start_chain(
+                    super::pm_hook::CallChain::new(tid, Vec::new(), false, super::pm_hook::ChainThen::ReturnWide(v))),
+                Ok(Some(WinReply::Wide(v))) => ApiResult::Normal(v as u32),
                 Ok(_) => self.pm_fail(tid, PMERR_INVALID_HWND),
             },
             ORD_SET_WINDOW_TEXT => {
@@ -661,7 +666,9 @@ impl Loader {
                             chain: &CallChain) -> ChainEnd {
         let complete = chain.results.len() == calls as usize;
         let reply = match finish {
-            SentFinish::Reply if complete && calls > 0 => WinReply::Value(chain.last),
+            // Past 32 bits, a WE procedure's result goes whole (round
+            // nine W2).
+            SentFinish::Reply if complete && calls > 0 => send_reply(chain.last, chain.last_wide),
             SentFinish::Reply => WinReply::Failed,
             SentFinish::Drag { msg } if complete && calls > 0 => {
                 if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, chain.last); }
@@ -1179,9 +1186,25 @@ pub(super) fn merge_by_stacking(stacking: &[u32], lists: &[Vec<u32>]) -> Vec<u32
     out
 }
 
+/// A sent message's answer: the procedure's result `narrow` as Warpine
+/// takes it, or `wide`, the whole of a WE procedure's, when that does not
+/// fit 32 bits (round nine W2; a 32-bit procedure's `wide` is `narrow`).
+fn send_reply(narrow: u32, wide: u64) -> WinReply {
+    if u32::try_from(wide).is_ok() { WinReply::Value(narrow) } else { WinReply::Wide(wide) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round nine W2: a sent message's result goes as a 32-bit value when
+    /// it fits, whole past 32 bits.
+    #[test]
+    fn a_sends_answer_is_wide_only_past_32_bits() {
+        assert_eq!(send_reply(7, 7), WinReply::Value(7));
+        assert_eq!(send_reply(0x8765_4321, 0x0000_0009_8765_4321), WinReply::Wide(0x0000_0009_8765_4321));
+        assert_eq!(send_reply(u32::MAX, u64::MAX), WinReply::Wide(u64::MAX), "-1 from a WE procedure");
+    }
     use super::super::pm_hook::CallChain;
 
     const TID: u32 = 0;

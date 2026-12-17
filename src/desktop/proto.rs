@@ -26,8 +26,9 @@
 /// calls that wait for the server, ADR-0108 addendum 2026-12-15; 29
 /// `TextKind`, what the focused control takes, for the host's input
 /// method, ADR-0197 addendum 2026-12-16; 30 message parameters of 64 bits,
-/// ADR-0188 addendum 10).
-pub const PROTOCOL_VERSION: u32 = 30;
+/// ADR-0188 addendum 10; 31 `WinReply::Wide`, a remote `WinSendMsg`'s
+/// result past 32 bits, round nine W2).
+pub const PROTOCOL_VERSION: u32 = 31;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -430,6 +431,10 @@ pub enum WinReply {
     Failed,
     /// The call's value (BOOL, handle, window word).
     Value(u32),
+    /// A `WinSendMsg`'s `MRESULT` past 32 bits, from a WE program's window
+    /// procedure, whole (round nine W2): a WE caller gets it all, a 32-bit
+    /// one its low half.
+    Wide(u64),
     Info(Box<WindowInfo>),
     /// Window handles (or slots), at most [`MAX_HANDLES`].
     Handles(Vec<u32>),
@@ -722,6 +727,7 @@ impl Writer {
         match r {
             WinReply::Failed => self.u8(tag::REPLY_FAILED),
             WinReply::Value(v) => { self.u8(tag::REPLY_VALUE); self.u32(*v); }
+            WinReply::Wide(v) => { self.u8(tag::REPLY_WIDE); self.u64(*v); }
             WinReply::Handles(hs) => { self.u8(tag::REPLY_HANDLES); self.handles_max(hs, MAX_HANDLES); }
             WinReply::Windows { pid, hwnds } => { self.u8(tag::REPLY_WINDOWS); self.u32(*pid); self.handles_max(hwnds, MAX_HANDLES); }
             WinReply::Error(code) => { self.u8(tag::REPLY_ERROR); self.u32(*code); }
@@ -901,6 +907,7 @@ impl<'a> Reader<'a> {
         Ok(match self.u8()? {
             tag::REPLY_FAILED => WinReply::Failed,
             tag::REPLY_VALUE => WinReply::Value(self.u32()?),
+            tag::REPLY_WIDE => WinReply::Wide(self.u64()?),
             tag::REPLY_HANDLES => WinReply::Handles(self.handles_max(MAX_HANDLES)?),
             tag::REPLY_WINDOWS => WinReply::Windows { pid: self.u32()?, hwnds: self.handles_max(MAX_HANDLES)? },
             tag::REPLY_ERROR => WinReply::Error(self.u32()?),
@@ -1024,6 +1031,7 @@ mod tag {
     pub const REPLY_TEXT: u8 = 6;
     pub const REPLY_SWITCHES: u8 = 7;
     pub const REPLY_CLIPBOARD: u8 = 8;
+    pub const REPLY_WIDE: u8 = 9;
 
     pub const IN_MOTION: u8 = 1;
     pub const IN_BUTTON: u8 = 2;
@@ -1383,6 +1391,8 @@ mod tests {
             ClientMsg::Answer { id: 13, reply: WinReply::Error(0x1202) },
             ClientMsg::Answer { id: 14, reply: WinReply::Text("Grüße".into()) },
             ClientMsg::Answer { id: 15, reply: WinReply::Clipboard("Grüße\r\n日本".into()) },
+            // Round nine W2: a send's MRESULT past 32 bits.
+            ClientMsg::Answer { id: 15, reply: WinReply::Wide(0x0000_0009_8765_4321) },
             ClientMsg::Call { id: 16, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSet { text: "Größe".into() } },
             ClientMsg::Call { id: 17, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGet },
             ClientMsg::Answer { id: 18, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },

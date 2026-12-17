@@ -151,3 +151,11 @@ The desktop protocol's `Post`, `Send` and `Broadcast` calls carry `mp1` and `mp2
 Left open: a remote send's result (`WinReply::Value`) stays 32 bits, and the send hooks, which WE programs cannot set (addendum 9), get the low halves.
 
 Tests: `pm_remote.rs`'s `another_programs_parameters_past_32_bits_arrive_whole`, the protocol's round trip, `pm_message.rs`'s broadcast test; `we_xproc_test` (GCC and clang, 6 checks): two WE programs, the parent's send, post and broadcast reaching the child's procedure whole.
+
+## Addendum 11 (2026-12-17): a remote send's result past 32 bits (round nine W2)
+
+A WE program's window procedure may answer another program's `WinSendMsg` with an `MRESULT` past 32 bits. The desktop protocol gets a reply of its own for it, `WinReply::Wide(u64)` (tag 9, protocol 31), sent only when the procedure's whole 64-bit result does not fit 32 bits (`pm_remote::send_reply`); every other answer stays `WinReply::Value(u32)`, so a 32-bit procedure's answers and the 88 places that read `Value` are unchanged. `WinReply::Value` was not widened: most replies are BOOLs, handles and window words, and widening it would have changed every reader for one call.
+
+The sender takes a `Wide` reply by its own width: a WE caller gets it whole through a call chain without calls ending in `ChainThen::ReturnWide`, which `vcpu.rs` writes to RAX whole for a WE program; a 32-bit caller gets its low half, as an `MRESULT` of 32 bits always was. DDE's replies, BOOLs, take a `Wide` one's low half.
+
+Tests: the protocol's round trip with a `Wide` reply; `pm_remote.rs`'s `a_sends_answer_is_wide_only_past_32_bits`; `vcpu.rs`'s `a_we_chain_gives_its_pointers_back_raised` (`ReturnWide` at both widths); `we_xproc_test` (GCC and clang, 7 checks): the child's `MRESULT` `0x987654321` comes back whole to the parent.

@@ -4106,7 +4106,9 @@ fn we_pm_program_from_gcc_and_clang() {
 /// we_xproc_test (round eight W4, ADR-0188 addendum 10): two WE programs
 /// on the session's desktop server; the parent's WinSendMsg, WinPostMsg
 /// and WinBroadcastMsg(HWND_DESKTOP) give the child's window procedure
-/// parameters past 32 bits whole (desktop protocol 30). GCC and clang.
+/// parameters past 32 bits whole (desktop protocol 30), and the child's
+/// MRESULT past 32 bits comes back whole (round nine W2, protocol 31).
+/// GCC and clang.
 #[test]
 fn we_programs_pass_whole_mparams_to_each_other() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4123,7 +4125,7 @@ fn we_programs_pass_whole_mparams_to_each_other() {
         let script = dir.path().join("session.script");
         std::fs::write(&script, "20000 quit\n").unwrap();
         let out = run_gui_script_env(exe.to_str().unwrap(), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 6/6"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 7/7"), "{compiler}:\n{out}");
     }
 }
 

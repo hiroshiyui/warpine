@@ -2937,6 +2937,7 @@ fn continue_call_chain(
             regs.rax = match chain.then {
                 super::pm_hook::ChainThen::ReturnLast if loader.is_we() && chain.last == v => chain.last_wide,
                 super::pm_hook::ChainThen::ReturnRaised(_) if loader.is_we() => loader.we_raise(v),
+                super::pm_hook::ChainThen::ReturnWide(w) if loader.is_we() => w,
                 _ => v as u64,
             };
             // A WE program's start (ADR-0198): its DLLs initialized, the
@@ -3595,6 +3596,15 @@ pub(super) mod tests {
         let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnRaised(7)));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
         assert_eq!(vcpu.get_regs().unwrap().rax, 7, "not a pool address: as it is");
+        // Round nine W2: a remote send's whole result, at both widths.
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnWide(0x9_8765_4321)));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        assert_eq!(vcpu.get_regs().unwrap().rax, 0x9_8765_4321, "whole to a WE caller");
+        loader.shared.we_program.store(false, Ordering::Relaxed);
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnWide(0x9_8765_4321)));
+        continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        assert_eq!(vcpu.get_regs().unwrap().rax, 0x8765_4321, "its low half to a 32-bit one");
+        loader.shared.we_program.store(true, Ordering::Relaxed);
         assert_eq!(loader.we_narrow(WE_HIGH_BASE + 0x40), WE_POOL_BASE + 0x40, "lowered");
         assert_eq!(loader.we_narrow(7), 7);
         assert_eq!(loader.we_narrow(u64::MAX), u32::MAX, "-1 keeps its low half");

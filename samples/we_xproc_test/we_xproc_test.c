@@ -8,7 +8,9 @@
  * pib_pchcmd). The child shows a client of class "WeXProc" and publishes
  * its handle in named shared memory. The parent then, on the child's
  * window: WinSendMsg with two wide parameters (the child answers whether
- * both came whole), WinPostMsg (the child records it), and
+ * both came whole), WinSendMsg answered with an MRESULT past 32 bits,
+ * which comes back whole (round nine W2, protocol 31), WinPostMsg (the
+ * child records it), and
  * WinBroadcastMsg(HWND_DESKTOP, BMSG_POST | BMSG_DESCENDANTS), which its
  * own client gets too. Each check prints an ok / FAIL line through
  * DosWrite, then "done N/M". */
@@ -22,12 +24,15 @@
 #define WM_NOTE     (WM_USER + 2)
 #define WM_BCAST    (WM_USER + 3)
 #define WM_ENDCHILD (WM_USER + 4)
+#define WM_WIDE     (WM_USER + 5)
 #define ID_POLL     1
 #define POLL_MS     100
 #define MAX_POLLS   100
 
 #define WIDE1 ((MPARAM)(ULONG_PTR)0x0000000123456789ULL)
 #define WIDE2 ((MPARAM)(ULONG_PTR)0xFEDCBA9800000042ULL)
+/* The child's answer to WM_WIDE: past 32 bits. */
+#define WIDE_RESULT ((MRESULT)(ULONG_PTR)0x0000000987654321ULL)
 
 typedef struct {
     volatile ULONG child_client;
@@ -91,6 +96,8 @@ static void parent_step(HWND hwnd)
         if (!sh->ready) return;
         check("WinSendMsg to another WE program: both parameters whole",
               WinSendMsg(child, WM_ASK, WIDE1, WIDE2) == (MRESULT)1);
+        check("WinSendMsg's MRESULT past 32 bits comes back whole",
+              WinSendMsg(child, WM_WIDE, 0, 0) == WIDE_RESULT);
         check("WinPostMsg to another WE program", WinPostMsg(child, WM_NOTE, WIDE1, WIDE2));
         check("WinBroadcastMsg(HWND_DESKTOP) with wide parameters",
               WinBroadcastMsg(HWND_DESKTOP, WM_BCAST, WIDE1, WIDE2, BMSG_POST | BMSG_DESCENDANTS));
@@ -115,6 +122,8 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     switch (msg) {
     case WM_ASK:
         return (MRESULT)(ULONG_PTR)whole(mp1, mp2);
+    case WM_WIDE:
+        return WIDE_RESULT;
     case WM_NOTE:
         sh->posted = whole(mp1, mp2) ? 1 : 2;
         return 0;

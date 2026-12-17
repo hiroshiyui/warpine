@@ -396,6 +396,9 @@ pub(crate) enum ChainThen {
     /// (`we_raise`; round nine W1: SOM gave an object made in `OBJ_ANY`
     /// memory back at its pool address).
     ReturnRaised(u32),
+    /// Return this whole value to a WE caller, its low half to a 32-bit
+    /// one (round nine W2: a remote `WinSendMsg`'s result past 32 bits).
+    ReturnWide(u64),
     /// `WinSetMultWindowPos` asked the clients of the frames it minimizes,
     /// maximizes or restores (`WM_MINMAXFRAME`): make the changes whose
     /// client answered FALSE, then return TRUE.
@@ -738,6 +741,7 @@ impl Loader {
         }
         match chain.then {
             ChainThen::Return(v) | ChainThen::ReturnRaised(v) => ChainEnd::Return(v),
+            ChainThen::ReturnWide(v) => ChainEnd::Return(v as u32),
             ChainThen::MsgInterest { buf } => ChainEnd::Return(self.msg_interest_done(chain.tid, buf)),
             ChainThen::Again { ordinal } => ChainEnd::Rerun(ordinal),
             ChainThen::FindWord { ordinal, buf, len } => {
