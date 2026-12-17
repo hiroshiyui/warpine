@@ -363,17 +363,20 @@ static void show_in_views( WPFolder *somSelf, WPObject *obj )
 void wrp_wps_refilter( WPObject *obj )
 {
     WPFolder *folder = _wpQueryFolder( obj );
-    PUSEITEM  u = NULL;
-    HWND      drop[16];
-    ULONG     n = 0, i;
     if( !folder || !_somIsA( folder, _WPFolder ) ) return;
     if( included( folder, obj ) ) { show_in_views( folder, obj ); return; }
-    /* Collected first: removing a record changes the use list. */
-    while( ( u = _wpFindUseItem( folder, USAGE_OPENVIEW, u ) ) != NULL && n < sizeof( drop ) / sizeof( drop[0] ) ) {
-        PVIEWITEM v = (PVIEWITEM)( u + 1 );
-        if( v->hwndCnr && v->view != OPEN_TREE && has_record( obj, v->hwndCnr ) ) drop[n++] = v->hwndCnr;
+    /* One view at a time, the use list walked again after each removal
+     * (it changes then): every view, however many (code review of round
+     * nine S). A removed record is gone from its view, so this ends. */
+    for( ;; ) {
+        PUSEITEM u = NULL;
+        HWND     cnr = NULLHANDLE;
+        while( !cnr && ( u = _wpFindUseItem( folder, USAGE_OPENVIEW, u ) ) != NULL ) {
+            PVIEWITEM v = (PVIEWITEM)( u + 1 );
+            if( v->hwndCnr && v->view != OPEN_TREE && has_record( obj, v->hwndCnr ) ) cnr = v->hwndCnr;
+        }
+        if( !cnr || !_wpCnrRemoveObject( obj, cnr ) ) break;
     }
-    for( i = 0; i < n; i++ ) _wpCnrRemoveObject( obj, drop[i] );
 }
 
 /* Listed, and shown in the folder's open views (a program's own object

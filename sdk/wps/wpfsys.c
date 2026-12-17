@@ -610,6 +610,9 @@ SOM_Scope BOOL SOMLINK wpfs_wpRefresh( WPFileSystem *somSelf, ULONG ulView, PVOI
             _types = 0;
             DosExitCritSec();
             if( now ) SOMFree( now );
+            /* Its Type column and the Include criteria over it (code
+             * review of round nine S). */
+            _wpCnrRefreshDetails( somSelf );
         }
     }
     file_title( somSelf, title );

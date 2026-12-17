@@ -648,8 +648,16 @@ SOM_Scope BOOL SOMLINK wpdf_wpRenderFromClipboard( WPDataFile *somSelf, ULONG aR
      * (Warpine's own, unverified). */
     if( aRenderAs != CF_TEXT && aRenderAs != CF_DSPTEXT ) return( FALSE );
     if( !WinOpenClipbrd( hab ) ) return( FALSE );
-    if( ( text = (const char *)(ULONG_PTR)WinQueryClipbrdData( hab, aRenderAs ) ) != NULL )
-        ok = write_contents( somSelf, text, (ULONG)strnlen( text, CONTENTS_MAX + 1 ) );
+    if( ( text = (const char *)(ULONG_PTR)WinQueryClipbrdData( hab, aRenderAs ) ) != NULL ) {
+        /* Up to its NUL within its committed memory (code review of round
+         * nine S: a text without one was read past its block). */
+        ULONG size = CONTENTS_MAX + 1, flags = 0;
+        if( DosQueryMem( (PVOID)text, &size, &flags ) == NO_ERROR
+            && ( flags & ( PAG_COMMIT | PAG_READ ) ) == ( PAG_COMMIT | PAG_READ ) ) {
+            ULONG len = (ULONG)strnlen( text, size );
+            if( len < size ) ok = write_contents( somSelf, text, len );
+        }
+    }
     WinCloseClipbrd( hab );
     return( ok );
 }
