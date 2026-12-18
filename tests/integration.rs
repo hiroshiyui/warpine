@@ -4785,10 +4785,12 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// exception thrown in a window procedure (WinSendMsg, WinDispatchMsg, a
 /// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
 /// the code that called the API, the frames between run their destructors
-/// and Warpine's calls go on; one thrown in WM_DESTROY, whose API has work
-/// left, ends the program through std::terminate (exit code 3). A throw out
-/// of a DLL's initialization or termination is caught around DosLoadModule
-/// or DosFreeModule (ADR-0207 addenda 2026-12-18). As a WE program too
+/// and Warpine's calls go on; one thrown in a message-control hook, whose
+/// API (WinSetMsgInterest) has work left, ends the program through
+/// std::terminate (exit code 3). A throw out of a DLL's initialization or
+/// termination is caught around DosLoadModule or DosFreeModule, and one out
+/// of WM_DESTROY around WinDestroyWindow, the windows gone (ADR-0207
+/// addenda 2026-12-18). As a WE program too
 /// (`make we`, round nine follow-ups).
 #[test]
 fn cxx_exceptions_leave_calls_into_the_program() {
@@ -4814,12 +4816,12 @@ fn cxx_exceptions_leave_calls_into_the_program() {
             let (out, code) = run_sample(exe.to_str().unwrap(), 30);
             let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
             assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 17/17"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: done 19/19"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
             let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
-            assert!(out.contains("cxx_callback_test: throwing from WM_DESTROY"), "{cxx} {name}:\n{out}");
-            assert!(!out.contains("WinDestroyWindow returned"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: throwing from a message-control hook"), "{cxx} {name}:\n{out}");
+            assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 3, "{cxx} {name}: std::terminate ends the program with abort's code\n{out}");
         }
     }

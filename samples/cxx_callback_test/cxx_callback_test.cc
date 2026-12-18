@@ -3,9 +3,11 @@
 // the program (ADR-0207): thrown in a window procedure or a hook, caught by
 // the code that called the API (WinSendMsg, WinDispatchMsg,
 // WinCallMsgFilter), destructors of the frames between run, and Warpine's
-// calls go on as before. With the argument "refused", an exception thrown
-// in WM_DESTROY (whose API, WinDestroyWindow, has work left) ends the
-// program through std::terminate. An exception thrown in a DLL's
+// calls go on as before. An exception thrown in WM_DESTROY is caught
+// around WinDestroyWindow, the windows gone (ADR-0207 addendum
+// 2026-12-18, the third). With the argument "refused", an exception thrown
+// in a message-control hook (whose API, WinSetMsgInterest, has work left)
+// ends the program through std::terminate. An exception thrown in a DLL's
 // initialization (cbinit.cc) is caught around DosLoadModule, which gives
 // no handle (ADR-0207 addendum 2026-12-18); one thrown in a DLL's
 // termination (cbterm.cc) around DosFreeModule, the module gone (second
@@ -32,7 +34,7 @@ struct Guard { ~Guard() { guards_ended++; } };
 static const ULONG UM_THROW = WM_USER + 1;   // throws Thrown{mp1}
 static const ULONG UM_NESTED = WM_USER + 2;  // sends UM_THROW, catches it, returns 42
 static const ULONG UM_PLAIN = WM_USER + 3;   // returns 7
-static bool refuse_destroy;
+static bool throw_destroy;
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
@@ -51,9 +53,8 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     case UM_PLAIN:
         return MRFROMLONG(7);
     case WM_DESTROY:
-        if (refuse_destroy) {
-            std::printf("cxx_callback_test: throwing from WM_DESTROY\n");
-            std::fflush(stdout);
+        if (throw_destroy) {
+            Guard g;
             throw Thrown{9};
         }
         break;
@@ -67,12 +68,22 @@ static BOOL EXPENTRY filter_hook(HAB, PQMSG, ULONG msgf)
     throw Thrown{(int)msgf};
 }
 
+// A message-control hook: its API, WinSetMsgInterest, has its interest
+// still to set, so an exception may not leave it.
+static BOOL EXPENTRY control_hook(HAB, LONG, HWND, PCSZ, ULONG, LONG, PBOOL)
+{
+    std::printf("cxx_callback_test: throwing from a message-control hook\n");
+    std::fflush(stdout);
+    throw Thrown{10};
+}
+
 // A hook as WinSetHook takes it (through a function type any converts to).
 static PFN hook_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(filter_hook)); }
+static PFN control_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(control_hook)); }
 
 int main(int argc, char **argv)
 {
-    refuse_destroy = argc > 1 && std::strcmp(argv[1], "refused") == 0;
+    bool refused = argc > 1 && std::strcmp(argv[1], "refused") == 0;
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     WinRegisterClass(hab, "CxxCallback", client_proc, 0, 0);
@@ -81,9 +92,15 @@ int main(int argc, char **argv)
     HWND frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, "CxxCallback", "cxx_callback_test", 0, NULLHANDLE, 1, &client);
     check("the window made", frame != NULLHANDLE && client != NULLHANDLE);
 
-    if (refuse_destroy) {
-        WinDestroyWindow(frame);
-        std::printf("cxx_callback_test: FAIL WinDestroyWindow returned\n");
+    if (refused) {
+        WinSetHook(hab, hmq, HK_MSGCONTROL, control_pfn(), NULLHANDLE);
+        try {
+            WinSetMsgInterest(client, SMIM_ALL, SMI_NOINTEREST);
+        } catch (const Thrown &) {
+            std::printf("cxx_callback_test: FAIL caught around WinSetMsgInterest\n");
+            return 1;
+        }
+        std::printf("cxx_callback_test: FAIL WinSetMsgInterest returned\n");
         return 1;
     }
 
@@ -182,7 +199,20 @@ int main(int argc, char **argv)
     check("-> the module freed", DosQueryModuleHandle(term_dll, &again) == ERROR_MOD_NOT_FOUND
                                  && DosFreeModule(hterm) == ERROR_INVALID_HANDLE);
 
-    check("the window destroyed", WinDestroyWindow(frame));
+    // Thrown in WM_DESTROY: caught around WinDestroyWindow, the rest of
+    // the destruction carried out without more calls.
+    caught = 0;
+    guards_ended = 0;
+    throw_destroy = true;
+    try {
+        WinDestroyWindow(frame);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    throw_destroy = false;
+    check("thrown in WM_DESTROY, caught around WinDestroyWindow", caught == 9 && guards_ended == 1);
+    check("-> the frame and its client gone", !WinIsWindow(hab, frame) && !WinIsWindow(hab, client));
+    check("-> WinDestroyWindow on it again: FALSE", !WinDestroyWindow(frame));
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
     std::printf("cxx_callback_test: done %d/%d\n", passed, total);

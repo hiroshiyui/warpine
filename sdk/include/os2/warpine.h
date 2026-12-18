@@ -327,7 +327,7 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
  * that returns to CALLBACK_RET_TRAP: the stack pointer just past it, matched
  * exactly against the calls Warpine made. They
  * answer ERROR_NOT_SUPPORTED for a call an exception cannot leave (its API
- * has work left: destroying windows, a dialog's loop),
+ * has work left: a dialog's loop, owner drawing),
  * ERROR_INVALID_PARAMETER when no call is there. WE programs make them
  * too (round nine follow-ups): their code and stacks lie below 4 GB, so the
  * values are 32-bit at both widths, and ERROR_NOT_SUPPORTED answers one

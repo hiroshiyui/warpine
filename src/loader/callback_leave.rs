@@ -64,14 +64,16 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
 /// code the unwinder may be running stays. At its free (`DosFreeModule`,
 /// `WinDeleteLibrary`) it is left as a termination that returned: the
 /// module is gone, but its objects stay until the process ends, for the
-/// same reason (second addendum of 2026-12-18). Destroying windows,
-/// dialogs and drags have work left that the API must finish; a chain of
+/// same reason (second addendum of 2026-12-18). A window's destruction
+/// (a `WM_DESTROY` or a destroy-window hook) is left with its windows
+/// removed and no more calls made (third addendum). Dialogs' loops and
+/// drags have work left that the API must finish; a chain of
 /// SOM's that only gives its result back is left as any other such
 /// chain.
 fn leavable(kind: &FrameKind) -> bool {
     match kind {
         FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. }
-        | FrameKind::InitTermUnload { .. } => true,
+        | FrameKind::InitTermUnload { .. } | FrameKind::DestroyWindows { .. } => true,
         FrameKind::CallChain { chain, .. } => matches!(chain.then,
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
             | ChainThen::LoadModule { .. } | ChainThen::FreeModule { .. } | ChainThen::FreeLibrary { .. }
@@ -114,6 +116,8 @@ impl Loader {
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
             FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, phmod),
             FrameKind::InitTermUnload { hmod, object_bases } => self.module_free_left(hmod, object_bases),
+            // The windows go without more calls into the program.
+            FrameKind::DestroyWindows { chain } => self.destroy_left(chain),
             // The program that sent the message gets no result.
             FrameKind::CallChain { chain, .. } => {
                 // The thread is no longer in its hooks or its send; a WE
@@ -207,6 +211,34 @@ mod tests {
         assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
         assert!(leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination (second addendum)");
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
+    }
+
+    /// ADR-0207's third addendum of 2026-12-18: an exception leaving a
+    /// frame's WM_DESTROY removes the frame and its client with no more
+    /// calls into the program; no window is left marked as destroying.
+    #[test]
+    fn leaving_a_destruction_removes_its_windows() {
+        use super::super::pm_destroy::DestroyStart;
+        let l = Loader::new_mock();
+        let (hframe, client) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(850);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.register_class("App".into(), 0x1234, 0);
+            let frame = wm.create_window("App".into(), super::super::constants::HWND_DESKTOP, hmq);
+            let client = wm.create_window("App".into(), frame, hmq);
+            (frame, client)
+        };
+        let DestroyStart::Start(mut chain) = l.shared.window_mgr.lock_or_recover().begin_destroy(hframe, Some(0), 1) else {
+            panic!("no destruction")
+        };
+        assert_eq!(l.advance_destroy(&mut chain), Some((hframe, 0x1234)), "WM_DESTROY to the frame first");
+        let mut stack = vec![frame(0x9000, FrameKind::DestroyWindows { chain })];
+        let cfa = stack[0].call_cfa as u32;
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa }), NO_ERROR);
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert!(!wm.is_window(hframe) && !wm.is_window(client), "both removed, the client sent nothing");
+        assert!(wm.destroying.is_empty());
     }
 
     /// Round nine follow-ups: a WE program's unwinder is told the caller

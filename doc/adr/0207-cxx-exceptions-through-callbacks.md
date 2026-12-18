@@ -96,3 +96,20 @@ The second refused kind undone: a DLL's `_DLL_InitTerm(hmod, 1)` when the last r
 **Warpine's choice (unverified):** the module counted as freed, its objects kept until the process ends.
 
 Tests: `callback_leave.rs`'s `leaving_a_modules_termination_keeps_its_objects` (the frame, and both chains' pages dropped from the pending list) and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (17 checks at both widths): `cbterm.dll` / `cbtermwe.dll` throw from `__dll_terminate`, caught around `DosFreeModule`, the module freed.
+
+## Addendum 2026-12-18 (third): a window's destruction is finished without more calls
+
+The third refused kind undone: a `WM_DESTROY` or a destroy-window hook (`HK_DESTROYWINDOW`) that `WinDestroyWindow` called (the frame `DestroyWindows`).
+
+- **Leavable.** The program goes on at its `catch` around `WinDestroyWindow`; the call's result goes nowhere.
+- **The rest is carried out, no procedure called** (`Loader::destroy_left`):
+  - the windows not yet reached are walked as the destruction walks them: hidden, the focus moved out of a frame, the windows a frame owns collected; they get no `WM_DESTROY`;
+  - the destroy-window hooks not yet called are skipped, and the thread leaves its hooks;
+  - the windows are removed as at the destruction's end, and nothing is left marked as being destroyed.
+- The same happens to a destruction whose thread ends inside one of its calls.
+- A dialog's destruction at the end of `WinDlgBox` stays refused, as it lies inside the dialog's loop.
+- **Still refused:** dialogs' loops, owner drawing, drags, standard dialogs, a message-interest change (`WinSetMsgInterest`'s hooks), SOM's chains with work after the method, and a message answered during a send of the thread's own.
+
+**Warpine's choice (unverified):** the windows left without their `WM_DESTROY` once one has thrown.
+
+Tests: `callback_leave.rs`'s `leaving_a_destruction_removes_its_windows` and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (19 checks at both widths): a throw out of `WM_DESTROY` caught around `WinDestroyWindow`, the frame and its client gone, a second `WinDestroyWindow` FALSE. Its `refused` mode now throws from a message-control hook.

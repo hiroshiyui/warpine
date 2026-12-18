@@ -332,6 +332,26 @@ impl Loader {
         }
     }
 
+    /// A destruction an exception left, in a `WM_DESTROY` or a
+    /// destroy-window hook (ADR-0207 addendum 2026-12-18, the third), or
+    /// whose thread ended in one: the rest of it is carried out with no
+    /// procedure called. The windows not yet reached are walked as the
+    /// chain walks them (hidden, the focus moved out, the windows owned by
+    /// a frame collected), the hooks not yet called are skipped and the
+    /// thread leaves its hooks, and the windows are removed as at the
+    /// chain's end. The destroying API's result goes nowhere.
+    pub(crate) fn destroy_left(&self, mut chain: Box<DestroyChain>) {
+        log::warn!("WinDestroyWindow: an exception left a WM_DESTROY or a destroy-window hook; the windows go without more calls");
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            while wm.destroy_step(&mut chain).is_some() {}
+            if let Some(t) = chain.hook_tid.take() { wm.hooks.leave_hook(t); }
+        }
+        chain.hooks = Some(VecDeque::new());
+        let next = self.advance_destroy(&mut chain);
+        debug_assert!(next.is_none(), "no call is left to make");
+    }
+
     /// Continue `chain` after the last `WM_DESTROY` returned: windows with
     /// Warpine's default handling are passed on the spot; the next one with
     /// a guest procedure is returned. `None` = all were sent and the
