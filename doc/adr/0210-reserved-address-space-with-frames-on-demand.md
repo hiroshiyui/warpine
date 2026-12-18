@@ -156,3 +156,5 @@ A program whose heap lies past 4 GB keeps its socket addresses there too. TCPIP6
 Left refused past 4 GB: `select`'s sets (their size is the highest number's), `ioctl`'s argument (by request) and `getaddrinfo`'s hints and result (records with pointers). The table is Warpine's own (unverified); a test holds it to the calls' pointer masks.
 
 Tests: `tcpip64`'s `pointers_past_4_gb_have_their_lengths`; `we_socket_test`'s seven checks (an address across two pages bound, named and connected to; options; `poll`; `recvfrom`'s sender; `inet_pton` / `inet_ntop`; `getnameinfo` / `gethostname`; interface names).
+
+Tests added 2026-12-18: `we_hello high` also drives `DosQueryFSInfo`, `DosSearchPath` (two names and its result past 4 GB) and `DosSetPathInfo` through their named buffers (35 checks); `test_we_hello_from_gcc_and_clang` runs `we_hello area` as a package in its namespaces, where the settings file's 16 GB reaches it only through its anchor (`settings::pass_to`).

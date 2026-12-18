@@ -3750,7 +3750,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 32, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 35, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
@@ -3781,6 +3781,29 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no memory past 4 GB here, and it is required");
         } else {
             assert_eq!(got, (16, 4, 32, 128), "{compiler}: the default, the file's 16 GB, the variable's 128 GB, 512 GB");
+            // As a package in its namespaces, where the settings file is
+            // not seen: its anchor passes the size in (`settings::pass_to`).
+            let (home, state, run) = (dir.path().join("pkg-home"), dir.path().join("pkg-state"), dir.path().join("pkg-run"));
+            let pkg = dir.path().join("area-pkg");
+            for d in [home.join("warpine/drive_c"), state.clone(), run.clone(), pkg.clone()] { std::fs::create_dir_all(d).unwrap(); }
+            std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            std::fs::copy(&exe, pkg.join("AREA.EXE")).unwrap();
+            std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.area\"\nname = \"Area\"\nversion = \"1\"\n\
+                program = \"AREA.EXE\"\n").unwrap();
+            let wap = home.join("warpine/drive_c/AREA.WAP");
+            let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+            assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).arg("area")
+                .env("WARPINE_NAMESPACES", "on").env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+                .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "warn")
+                .stdin(Stdio::null()).output().expect("run warpine");
+            let (text, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+            if err.contains("no namespaces here") {
+                assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+            } else {
+                assert!(text.contains("the area holds 4 blocks of 4 GB"), "{compiler}: the file's 16 GB inside the package\n{text}{err}");
+            }
         }
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.

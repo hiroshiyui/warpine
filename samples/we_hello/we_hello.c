@@ -298,6 +298,26 @@ static int run_high(void)
     PULONG pdisk = (PULONG)(e + 0xE000);
     check("DosQueryCurrentDisk writes two values past 4 GB", e && DosQueryCurrentDisk(pdisk, pdisk + 1) == NO_ERROR
           && pdisk[0] >= 1 && pdisk[0] <= 26 && (pdisk[1] & (1u << (pdisk[0] - 1))));
+    /* More of the calls with a named buffer: the drive's allocation, a
+     * file found on a path (two names and the result past 4 GB), a file's
+     * status set from one read there. */
+    PFSALLOCATE pfs = (PFSALLOCATE)(e + 0xF000);
+    check("DosQueryFSInfo fills a buffer past 4 GB", e
+          && DosQueryFSInfo(3, FSIL_ALLOC, pfs, sizeof(FSALLOCATE)) == NO_ERROR && pfs->cbSector != 0 && pfs->cUnit != 0);
+    char *dirs = e ? e + 0xF100 : 0, *want = e ? e + 0xF200 : 0, *found = e ? e + 0xF300 : 0;
+    if (e) { memcpy(dirs, "C:\\NOWHERE;C:\\", 15); memcpy(want, "WESET.TXT", 10); found[0] = 0; }
+    check("DosSearchPath with its names and result past 4 GB", e
+          && DosOpen("C:\\WESET.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                     OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR && DosClose(hf) == NO_ERROR
+          && DosSearchPath(0, dirs, want, (PBYTE)found, 260) == NO_ERROR && same(found, "C:\\WESET.TXT"));
+    PFILESTATUS3 pst = (PFILESTATUS3)(e + 0xF400);
+    check("DosSetPathInfo takes a status past 4 GB", e
+          && DosQueryPathInfo("C:\\WESET.TXT", FIL_STANDARD, pst, sizeof(FILESTATUS3)) == NO_ERROR
+          && (pst->attrFile |= FILE_READONLY, DosSetPathInfo("C:\\WESET.TXT", FIL_STANDARD, pst, sizeof(FILESTATUS3), 0)) == NO_ERROR
+          && DosQueryPathInfo("C:\\WESET.TXT", FIL_STANDARD, e + 0xF500, sizeof(FILESTATUS3)) == NO_ERROR
+          && (((PFILESTATUS3)(e + 0xF500))->attrFile & FILE_READONLY)
+          && (pst->attrFile &= ~FILE_READONLY, DosSetPathInfo("C:\\WESET.TXT", FIL_STANDARD, pst, sizeof(FILESTATUS3), 0)) == NO_ERROR
+          && DosDelete("C:\\WESET.TXT") == NO_ERROR);
     n = 64;
     check("a buffer no mark gives a length refuses a pointer past 4 GB",
           e && DosQueryCurrentDir(0, (PBYTE)(e + 0x9100), &n) == ERROR_INVALID_PARAMETER);
