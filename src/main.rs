@@ -1357,7 +1357,10 @@ fn package_named(arg: &str) -> Option<(wap::manifest::Manifest, wap::sig::Status
 fn forget_grants(arg: &str) -> i32 {
     let id = match package_named(arg) {
         Some((manifest, _)) => manifest.id,
-        None if std::path::Path::new(arg).exists() => {
+        // A path, there or not, is no ID (code review of round ten: a
+        // mistyped file name was taken for one, and reported success).
+        None if std::path::Path::new(arg).exists() || arg.contains(['/', '\\'])
+            || std::path::Path::new(arg).extension().is_some_and(|x| x.eq_ignore_ascii_case("wap")) => {
             eprintln!("warpine: {arg}: not a package file");
             return 1;
         }

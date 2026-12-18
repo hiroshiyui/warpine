@@ -124,4 +124,6 @@ Left: a viewer is told only when its program opens the clipboard, not when the s
 
 Unverified: that emptying the clipboard empties the host's too; the viewer told at the close after an open that found the change.
 
-Tested by `the_clipboard_serials_are_never_0`, the protocol's round trips, and `pm_metaclip_test`'s third child, which empties the clipboard: its parent, which had set a metafile and text, finds neither, and its metafile is freed.
+The code review of round ten found where a text reached a program outside the count: a pushed text the GUI thread takes (`ServerMsg::Clipboard`, which can arrive after the program's own later set), and a control's Paste reading the text. Each now forgets the text's serial, so the next open reads the text again. A read that failed (refused, timed out) keeps the old serial. A metafile not made for want of room keeps it too, and is not reported to the viewer again at each open (`caught_up`, unit-tested).
+
+Tested by `the_clipboard_serials_are_never_0`, `the_clipboard_is_caught_up_once_per_change`, the protocol's round trips, and `pm_metaclip_test`'s third child, which empties the clipboard: its parent, which had set a metafile and text, finds neither, and its metafile is freed.

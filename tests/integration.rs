@@ -7910,6 +7910,10 @@ fn workplace_shell_process(we: bool) {
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("org.warpine.tests.danger: asked again before it may accept connections"),
             "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(!std::fs::read_to_string(&store).unwrap_or_default().contains("allowed"), "the answer is gone");
+    // A mistyped package file is no ID: refused, not taken back.
+    let out = Command::new(warpine()).arg("--forget-grants").arg(dir.path().join("missing.wap"))
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).output().expect("warpine --forget-grants, mistyped");
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package file"), "{out:?}");
     let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, taken back");
     assert!(!out.status.success() && !noted.exists()
             && String::from_utf8_lossy(&out.stderr).contains("are not allowed yet"), "refused again:\n{}", String::from_utf8_lossy(&out.stderr));

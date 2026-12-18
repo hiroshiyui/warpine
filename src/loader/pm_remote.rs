@@ -909,12 +909,6 @@ impl Loader {
         if let Some(tx) = gui { let _ = tx.send(GUIMessage::SetClipboardText(text)); }
     }
 
-    /// Read the session's clipboard text from the desktop server, before a
-    /// call reads the clipboard (`WinOpenClipbrd`, a control's Paste): what
-    /// another program put there has arrived by the time it does. A text
-    /// that changed leaves no guest `CF_TEXT` handle holding it. Nothing
-    /// without a server, or when it refuses (a package's process that is
-    /// not active). Not under the window manager's lock.
     /// `WinOpenClipbrd`: what another program changed on the session's
     /// clipboard since this process last set or read it, read now (round
     /// ten K2): the text and the metafile each only when its serial moved,
@@ -924,25 +918,40 @@ impl Loader {
     pub(super) fn clipboard_catch_up(&self) {
         let Some(link) = self.shared.desktop_link.get() else { return };
         let Some(WinReply::Serials { text, metafile }) = link.call(SERVER_ADDRESS, WinCall::ClipboardSerials) else { return };
-        let (known_text, known_metafile) = self.shared.window_mgr.lock_or_recover().clipboard_serials;
-        if known_text != text { self.clipboard_fetch(); }
-        // A metafile not made now (no room) is tried again at the next open.
-        let settled = known_metafile == metafile || self.clipboard_fetch_metafile();
+        let known = self.shared.window_mgr.lock_or_recover().clipboard_serials;
+        // A format read again only when it moved; a read that failed (the
+        // server refused, the call timed out) or a metafile not made now
+        // (no room) keeps the old serial, so the next open tries again.
+        let text_read = known.0 == text || self.clipboard_fetch();
+        let metafile_read = known.1 == metafile || self.clipboard_fetch_metafile();
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.clipboard_serials = (text, if settled { metafile } else { known_metafile });
-        // Another program's change; this process's own first read is none.
-        let changed = (known_text != 0 && known_text != text) || (known_metafile != 0 && known_metafile != metafile);
+        let (serials, changed) = caught_up(known, (text, metafile), text_read, metafile_read);
+        wm.clipboard_serials = serials;
         if changed { wm.clipboard_changed = true; }
     }
 
-    pub(super) fn clipboard_fetch(&self) {
-        let Some(link) = self.shared.desktop_link.get() else { return };
-        let Some(WinReply::Clipboard(text)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGet) else { return };
+    /// Read the session's clipboard text from the desktop server, before a
+    /// call reads the clipboard (`WinOpenClipbrd`, a control's Paste): what
+    /// another program put there has arrived by the time it does. A text
+    /// that changed leaves no guest `CF_TEXT` handle holding it. Nothing
+    /// without a server, or when it refuses (a package's process that is
+    /// not active). Whether the server answered. Not under the window
+    /// manager's lock.
+    ///
+    /// A text that changed here, outside `clipboard_catch_up`'s count,
+    /// forgets the text's serial: another thread may have recorded a newer
+    /// one meanwhile, for a text this older one now hides (code review of
+    /// round ten), so the next open reads the text again.
+    pub(super) fn clipboard_fetch(&self) -> bool {
+        let Some(link) = self.shared.desktop_link.get() else { return true };
+        let Some(WinReply::Clipboard(text)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGet) else { return false };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if wm.clipboard_text != text {
             wm.clipboard_text = text;
             wm.clipboard.insert(CF_TEXT, 0);
+            wm.clipboard_serials.0 = 0;
         }
+        true
     }
 
     /// `WinQueryClipbrdData(CF_TEXT)` on thread `tid`: the program's own
@@ -1661,5 +1670,38 @@ mod tests {
         assert_eq!(normal(loader.win_get_next_window(TID, h)), frame);
         assert_eq!(normal(loader.win_begin_enum_windows(TID, frame + 99)), 0, "no window");
         assert_eq!(loader.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_HWND);
+    }
+}
+
+/// The clipboard serials a process knows after `WinOpenClipbrd`'s catch-up,
+/// from those it knew (`known`) and the session's (`now`), and whether
+/// each format moved and was read (`text_read`, `metafile_read`): a format
+/// not read keeps its old serial. With it, whether the clipboard viewer
+/// hears of another program's change: a format that moved and was read,
+/// once this process had read the clipboard before (0: never), so a
+/// metafile that cannot be made is not reported again at each open (code
+/// review of round ten: a viewer answering WM_DRAWCLIPBOARD by opening
+/// the clipboard would spin).
+pub(super) fn caught_up(known: (u32, u32), now: (u32, u32), text_read: bool, metafile_read: bool) -> ((u32, u32), bool) {
+    let text = if text_read { now.0 } else { known.0 };
+    let metafile = if metafile_read { now.1 } else { known.1 };
+    let moved = |was: u32, is: u32| was != 0 && was != is;
+    (( text, metafile ), moved(known.0, text) || moved(known.1, metafile))
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::caught_up;
+
+    /// Round ten K2's catch-up: a format is recorded only when it was read,
+    /// and the viewer hears of a change once.
+    #[test]
+    fn the_clipboard_is_caught_up_once_per_change() {
+        assert_eq!(caught_up((3, 5), (3, 5), true, true), ((3, 5), false), "nothing moved");
+        assert_eq!(caught_up((3, 5), (4, 5), true, true), ((4, 5), true), "another program's text");
+        assert_eq!(caught_up((0, 0), (4, 7), true, true), ((4, 7), false), "the first read is no change");
+        assert_eq!(caught_up((3, 5), (4, 5), false, true), ((3, 5), false), "a text not read is read again");
+        assert_eq!(caught_up((3, 5), (3, 6), true, false), ((3, 5), false), "a metafile not made is tried again, unreported");
+        assert_eq!(caught_up((3, 5), (3, 6), true, true), ((3, 6), true));
     }
 }

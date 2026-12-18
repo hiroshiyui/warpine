@@ -1223,7 +1223,7 @@ SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Envi
     answer = WinMessageBox( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)"Warpine: a package's permissions", 0,
                             MB_YESNO | MB_WARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_MOVEABLE );
     confirming = FALSE;
-    printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == MBID_YES ? "yes" : "no" );
+    printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == MBID_YES ? "yes" : answer == MBID_NO ? "no" : "not answered" );
     fflush( stdout );
     return( answer == MBID_YES );
 }

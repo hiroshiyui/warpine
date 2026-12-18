@@ -2481,6 +2481,10 @@ impl SdlRenderer {
                 let mut wm = shared.window_mgr.lock_or_recover();
                 wm.clipboard_text = host_text;
                 wm.clipboard.insert(CF_TEXT, 0); // invalidate stale guest pointer
+                // Outside the serials' count (a push can arrive after this
+                // process's own later set): the next open reads the text
+                // again (code review of round ten).
+                wm.clipboard_serials.0 = 0;
         }
     }
 
