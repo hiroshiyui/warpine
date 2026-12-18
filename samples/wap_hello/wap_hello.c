@@ -428,6 +428,9 @@ static void check_program( void )
     check( "no network: no Internet socket", socket( PF_INET, SOCK_STREAM, 0 ) < 0 );
     check( "the user's profile is still its profile",
            PrfWriteProfileString( HINI_USERPROFILE, ( PCSZ )"WapHello", ( PCSZ )"Program", ( PCSZ )"1" ) );
+    /* A package it starts would run with its own manifest's grants, wider
+     * than this program's: it is refused (the test reads why). */
+    if( exists( "C:\\PermGrant\\FOUR.WAP" ) ) run_cmd( "C:\\PermGrant\\FOUR.WAP format4" );
 }
 
 int main( int argc, char *argv[] )

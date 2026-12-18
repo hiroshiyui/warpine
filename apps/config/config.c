@@ -376,11 +376,16 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
  * portal), with how they are changed. */
 static void package_user_grants( const char *wap, char *buf, size_t cb )
 {
-    static char grants[2048];
+    static char grants[32768];
+    APIRET      rc;
     char       *line;
     size_t      at = strlen( buf );
     BOOL        changed = FALSE;
-    if( WrpQueryPackageGrants( (PCSZ)wap, (PSZ)grants, sizeof( grants ) ) || !grants[0] ) return;
+    rc = WrpQueryPackageGrants( (PCSZ)wap, (PSZ)grants, sizeof( grants ) );
+    /* Never silently nothing: a package whose list does not fit may have
+     * dangerous grants (code review of ADR-0211's group A). */
+    if( rc == ERROR_BUFFER_OVERFLOW && at + 80 < cb ) snprintf( buf + at, cb - at, "! Its grants are too many to list here.\r\n" );
+    if( rc || !grants[0] ) return;
     /* Its dangerous grants first (decision 5), marked. */
     for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) ) {
         if( !strncmp( line, "dangerous ", 10 ) ) {

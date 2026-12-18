@@ -606,6 +606,10 @@ pub fn cwd_strings(dm: &super::vfs::DriveManager, start: Option<&str>) -> Vec<u8
 /// all (a package's own data folder).
 pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> Result<(), String> {
     let mut stored = GUEST_READ_ONLY.lock_or_recover();
+    // `CONFIG.SYS` with them, whatever was granted (a whole drive C to
+    // write): its `RUN=` lines are started outside every package (code
+    // review of ADR-0211's group A). A drive C without one keeps nothing.
+    let _ = dm.keep_from_guest(super::vfs_package::CONFIG_SYS);
     let new = merge_guest_folders(stored.as_deref().unwrap_or(""), folders);
     // A writable folder named here replaces one inherited: a package that
     // another package started keeps its own data folder, not its

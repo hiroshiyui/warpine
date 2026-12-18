@@ -1038,9 +1038,17 @@ impl DriveManager {
         let (drive, rel) = self.resolve_path_unchecked(os2_path)?;
         // From the drive's root: the folder and those above it need not
         // exist.
-        let root = self.drive_config(drive).ok_or(Os2Error::INVALID_DRIVE)?.host_path.clone();
         if rel.split('/').any(|part| part == ".." ) { return Err(Os2Error::PATH_NOT_FOUND); }
-        self.guest_read_only.push(canonical_as_far_as_exists(&root.join(&rel)));
+        let host = match self.drive_config(drive) {
+            Some(config) => config.host_path.join(&rel),
+            // A drive without a configuration (a mounted folder): where
+            // its backend puts the path, as the check itself asks.
+            None => {
+                let backend = self.backend(drive)?;
+                backend.to_host_path(&rel).or_else(|| backend.to_host_path_for_create(&rel)).ok_or(Os2Error::INVALID_DRIVE)?
+            }
+        };
+        self.guest_read_only.push(canonical_as_far_as_exists(&host));
         Ok(())
     }
 
@@ -2807,6 +2815,14 @@ mod tests {
         let open = |dm: &mut DriveManager, path: &str, mode: OpenMode, raw_flags: u32| {
             dm.open_file(path, mode, SharingMode::DenyNone, OpenFlags::from_raw(raw_flags), FileAttribute::NORMAL)
         };
+        // A single file kept (CONFIG.SYS, `inherit::protect_from_guest`):
+        // it alone, not what lies beside it.
+        std::fs::write(c.path().join("KEPT.SYS"), b"kept").unwrap();
+        dm.keep_from_guest(r"C:\KEPT.SYS").unwrap();
+        assert_eq!(dm.check_guest_change(r"c:\kept.sys"), Err(Os2Error::ACCESS_DENIED));
+        assert!(open(&mut dm, r"C:\KEPT.SYS", OpenMode::ReadWrite, 0x01).is_err(), "a kept file is not opened to write");
+        assert!(open(&mut dm, r"C:\KEPT.SYS", OpenMode::ReadOnly, 0x01).is_ok(), "but read");
+        assert_eq!(dm.check_guest_change(r"C:\KEPT.SYS.NEW"), Ok(()));
         // Reading.
         let (h, _) = open(&mut dm, r"C:\os2\os2.ini", OpenMode::ReadOnly, 0x01).unwrap();
         let mut buf = [0u8; 8];

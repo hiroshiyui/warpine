@@ -1171,7 +1171,9 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
     memset( &fd, 0, sizeof( fd ) );
     fd.cbSize = sizeof( fd );
     fd.fl = FDS_CENTER | WRP_FDS_KEEPBOX | ( save ? FDS_SAVEAS_DIALOG : FDS_OPEN_DIALOG );
-    snprintf( caption, sizeof( caption ), "%.100s - for %s", title && *title ? title : save ? "Save As" : "Open", pkg );
+    /* The package first: its own title cannot push its name out of the
+     * title bar (code review of ADR-0211's group A). */
+    snprintf( caption, sizeof( caption ), "%s: %.60s", pkg, title && *title ? title : save ? "Save As" : "Open" );
     fd.pszTitle = caption;
     fd.pfnDlgProc = choose_proc;
     if( name ) snprintf( fd.szFullFile, sizeof( fd.szFullFile ), "%s", name );
@@ -1197,16 +1199,22 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
 
 static BOOL confirming;   /* the question is on the screen */
 
+/* The longest list of grants the question shows. */
+#define CONFIRM_GRANTS_TEXT 2048
+
 SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
                                                 string grants )
 {
-    static char text[1024];
+    static char text[CONFIRM_GRANTS_TEXT + 512];
     ULONG       answer;
     (void)somSelf;
     if( caller_package() ) { deny( ev, "a package does not ask about grants" ); return( FALSE ); }
     if( confirming ) { deny( ev, "a question about grants is open already" ); return( FALSE ); }
+    /* Never a list cut short: the answer allows all of it (code review of
+     * ADR-0211's group A). Every drive and the network fit. */
+    if( grants && strlen( grants ) > CONFIRM_GRANTS_TEXT ) { deny( ev, "too many grants to show" ); return( FALSE ); }
     snprintf( text, sizeof( text ),
-              "The package \"%.80s\" (%.80s) asks for more than a package usually gets. It wants to:\n\n%.600s\n\n"
+              "The package \"%.80s\" (%.80s) asks for more than a package usually gets. It wants to:\n\n%s\n\n"
               "Allow this? Your answer is kept for this package.",
               name ? name : "", package ? package : "", grants ? grants : "" );
     confirming = TRUE;

@@ -663,6 +663,9 @@ fn main() {
     }
 }
 
+/// Most entries of a program's folder looked at for its permissions file.
+const MAX_FOLDER_SCANNED: usize = 65536;
+
 /// The permissions file beside program `file_path` (`PROG.PERMISSIONS`,
 /// or `prog.permissions`; ADR-0211 decision 6), read and checked. A
 /// program without one runs as any program outside packages; one whose
@@ -672,9 +675,20 @@ fn program_permissions(file_path: &str) -> Option<wap::manifest::ProgramPermissi
     use std::io::Read;
     use wap::manifest::{MAX_MANIFEST, PROGRAM_PERMISSIONS_EXTENSION, parse_program_permissions};
     let program = std::path::Path::new(file_path);
-    let (path, file) = [PROGRAM_PERMISSIONS_EXTENSION.to_string(), PROGRAM_PERMISSIONS_EXTENSION.to_ascii_lowercase()].iter()
-        .map(|x| program.with_extension(x))
-        .find_map(|p| std::fs::File::open(&p).ok().map(|f| (p, f)))?;
+    // Any spelling of the name (`Prog.Permissions`): a file passed over
+    // would leave the program unconfined (code review of group A).
+    let stem = program.file_stem()?;
+    let folder = program.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let path = std::fs::read_dir(folder).ok()?.flatten().take(MAX_FOLDER_SCANNED).map(|e| e.path())
+        .find(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem))
+                  && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(PROGRAM_PERMISSIONS_EXTENSION)))?;
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("warpine: {}: {e}; the program is not started", path.display());
+            std::process::exit(1);
+        }
+    };
     let mut text = String::new();
     let parsed = file.take(MAX_MANIFEST as u64 + 1).read_to_string(&mut text).map_err(|e| e.to_string())
         .and_then(|_| parse_program_permissions(&text).map_err(|e| e.to_string()));
@@ -716,6 +730,12 @@ fn confine_program(loader: &loader::Loader, file_path: &str, permissions: Option
     let state = [loader::vfs_package::package_keys_dir(), permission_store::dir_beside(&loader::crash_dump::crash_dir())];
     if state.iter().flatten().any(|dir| loader::vfs_package::grants_reach_keys(&granted, dir)) {
         fail("its write grants reach Warpine's state directory (the packages' signing keys and grants)".into());
+    }
+    // Nor the program's own folder: it could rewrite its permissions file
+    // for its next start (code review of group A).
+    let folder = program.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    if loader::vfs_package::grants_reach_keys(&granted, folder) {
+        fail("its write grants reach its own folder, where its permissions file lies".into());
     }
     granted.extend(session_dirs(loader));
     if !file.permissions.devices.iter().any(|d| d == "sound") {
@@ -1240,8 +1260,13 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
         wap::sig::Status::Signed(key) => wap::sig::fingerprint(key),
         wap::sig::Status::Unsigned => permission_store::UNSIGNED.to_string(),
     };
-    let _ = std::fs::create_dir_all(dir);
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!(".{id}.run"))).ok();
+    // The user's alone, as the store's files are (code review of group
+    // A: made 0755 here, its names told other users which packages ran).
+    let _ = permission_store::make_dir(dir);
+    let lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!(".{id}.run"))).ok()
+    };
     let alone = lock.as_ref().is_some_and(|l| l.try_lock().is_ok());
     let kept = permission_store::update(dir, id, |store| {
         if alone || store.signer != signer { store.begin_run(&signer); }
@@ -1409,18 +1434,31 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // Started by another package: only its own ID, or one whose author's
     // key Warpine holds, so it cannot borrow another package's data folder
     // (code review 2026-12-06).
-    let starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok()
-        .and_then(|folders| loader::vfs_package::starter_package(&folders));
+    let confined_starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok().filter(|f| !f.is_empty());
+    let starter = confined_starter.as_deref().and_then(loader::vfs_package::starter_package);
+    // A confined program that is no package's (one with a permissions
+    // file, ADR-0211 decision 6) starts no package: the package starter
+    // would run it with its own manifest's grants, wider than the
+    // program's (code review of group A).
+    if !namespace::inside() && confined_starter.is_some() && starter.is_none() {
+        fail(format!("{}: not started: a program confined by a permissions file starts no package", package.manifest.id));
+    }
     let allowed = starter.as_deref().is_some_and(|s| loader::vfs_package::start_allowed(&keys, s, &package.manifest.id));
     loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before, allowed)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Its dangerous grants (decision 5), those of its manifest the user's
     // overrides left: allowed once by the user, before it gets them. Asked
-    // by its first process alone: the one inside the namespaces, and a
-    // program the package itself started, run under what was settled.
+    // by its first process alone: not the one inside the namespaces, nor
+    // a program the package itself started that stays in its starter's
+    // sandbox (Landlock's rules and the network filter are inherited and
+    // only narrow). One the package starter runs afresh gets this
+    // manifest's grants, so it is checked as any first process (code
+    // review of group A: a package could pack a file of its own ID with
+    // wider grants and start it unasked).
     let dangerous: Vec<String> = wap::manifest::dangerous(&package.manifest.permissions).into_iter()
         .filter(|d| asked_for.contains(d)).collect();
-    if !dangerous.is_empty() && !namespace::inside() && starter.as_deref() != Some(package.manifest.id.as_str()) {
+    let in_starters_sandbox = starter.as_deref() == Some(package.manifest.id.as_str()) && namespace::started_confined();
+    if !dangerous.is_empty() && !namespace::inside() && !in_starters_sandbox {
         let services = loader.shared.npipes.lock_or_recover().services_dir();
         confirm_dangerous(grants_dir.as_deref(), services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
             .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));

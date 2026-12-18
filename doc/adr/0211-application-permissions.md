@@ -179,3 +179,20 @@ Built in `src/wap/manifest.rs` (`parse_program_permissions`), `main.rs` (`progra
 - **A program without the file runs as before.** The file narrows; it is the user's, not the program's: a program that could write beside itself could change it for its next start, so it only holds where the program's directory is outside its write grants (the directory itself is granted read-only).
 
 Tested by `a_programs_permissions_file_is_its_permissions_table_alone`, the sandbox policy's test, `wap_hello program` in `wap_packages_built_by_gcc_and_clang_verify` (the grant, the drive outside it, `C:\OS2`, no socket, the profile; a bad file refused; no file reaching the drive) and `test_no_execute_memory` (`execute-protection` both ways). The manifest's fuzz target reads permissions files too.
+
+## Addendum (2026-12-18): code review of steps 2 to 6
+
+An independent read of the five commits found these, fixed together:
+
+- **A whole drive written `D:\`** was granted whole but not named dangerous (`dangerous` compared the length with 2). `manifest::is_whole_drive` now decides it everywhere.
+- **`C:\CONFIG.SYS` could be granted** to write (format `"4"`'s never-granted list held `C:\OS2` alone; the portal used the same check), and a whole drive C to write held it too. Its `RUN=` lines are started by the session's services manager outside every package. It is refused as a grant, and kept from every confined guest in the drives whatever was granted (`inherit::protect_from_guest`).
+- **The dangerous-grants question was skipped for a start by the same package ID**, on the thought that such a process runs under what was settled. One the package starter runs afresh gets the new file's manifest: a package could pack a file of its own ID with wider grants and start it unasked. Only a process that stays in its starter's sandbox (`namespace::started_confined`) is passed over now.
+- **A program with a permissions file could start a package** through the package starter, which ran it with the package's own grants. Such a program starts no package.
+- **A permissions file within its program's write grants** could be rewritten for the next start: a write grant that reaches the program's folder refuses the start. The file is found by any spelling of its name (`Prog.Permissions`).
+- **The portal's answers carry no request number**: a request unanswered in 5 s ends the portal for that process, so a late answer is never read as the next request's.
+- **The Shell's file dialog** names the package first in its title (a long title pushed it out), and the question about grants refuses a list too long to show whole in place of cutting it.
+- **The store's directory and run lock** are made for the user alone (0700, 0600).
+- **System Setup** says when a package's list does not fit, in place of showing nothing.
+- **The broker** keeps the 15 minutes for calls that wait for the user (a program outside packages, a package's `ChooseFile`); a package's other calls are forgotten after 70 s again.
+
+Left open (`doc/TODOs.md`): the portal's round trip runs under the drive manager's lock (against ADR-0168's rule; 5 s at worst, once); no test starts a same-ID package with wider grants through the starter.

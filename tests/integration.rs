@@ -5596,10 +5596,18 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 let text = String::from_utf8_lossy(&checked.stdout);
                 assert!(checked.status.success() && text.contains("a valid permissions file") && text.contains("C:\\PermGrant"),
                         "{compiler}: wap verify of a permissions file:\n{text}{}", String::from_utf8_lossy(&checked.stderr));
+                // A package in its granted folder, which it tries to start.
+                std::fs::create_dir_all(c.join("PermGrant")).unwrap();
+                std::fs::copy(&four_wap, c.join("PermGrant/FOUR.WAP")).unwrap();
+                let _ = std::fs::remove_file(c.join("Documents/WapHello/MADE.TXT"));
                 let out = run_plain("program");
                 let text = String::from_utf8_lossy(&out.stdout);
                 assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
                         "{compiler}: a program's permissions file:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(!text.contains("format 4") && !c.join("Documents/WapHello/MADE.TXT").exists()
+                        && String::from_utf8_lossy(&out.stderr).contains("a program confined by a permissions file starts no package"),
+                        "{compiler}: a program with a permissions file starts no package:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                std::fs::remove_file(c.join("PermGrant/FOUR.WAP")).unwrap();
                 assert!(c.join("PermGrant/NEW.TXT").exists() && !c.join("NEWOUT.TXT").exists() && !c.join("OS2/PROGDIR").exists(),
                         "{compiler}: the file's reach on the host");
                 // A file that does not parse: the program is not started.
@@ -7822,7 +7830,7 @@ fn workplace_shell_process(we: bool) {
         eprintln!("skipping the file portal: no namespaces here");
     } else {
         assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 9/9"), "busfile:\n{text}\n{errors}\n{log}");
-        assert!(log.contains("bus choose file for org.warpine.tests.shell: Pick a file - for org.warpine.tests.shell")
+        assert!(log.contains("bus choose file for org.warpine.tests.shell: org.warpine.tests.shell: Pick a file")
                 && log.contains("bus choose file for org.warpine.tests.shell: C:\\OTHER\\B.SHTEST (kept) -> 0"), "{log}");
         assert_eq!(std::fs::read_to_string(drive_c.join("OTHER/B.SHTEST")).unwrap(), "x+", "written through the portal");
         // The store: outside drive C, the user's alone.

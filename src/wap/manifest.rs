@@ -193,22 +193,37 @@ pub fn parse_file_grant(entry: &str) -> Result<(String, FileAccess), String> {
         }
     };
     check_os2_path(&path)?;
-    let whole_drive = path.len() == 2 || path.len() == 3;
-    if whole_drive && access == FileAccess::Create { return Err(format!("a whole drive is not made: {entry:?}")); }
+    if is_whole_drive(&path) && access == FileAccess::Create { return Err(format!("a whole drive is not made: {entry:?}")); }
     check_grantable(&path)?;
     Ok((path, access))
 }
 
 /// Format 4's never-grantable places besides `C:\WARPINE`, which
-/// [`check_os2_path`] refuses in every format: `C:\OS2` and what is in it
-/// (ADR-0211 decision 2).
-fn check_grantable(path: &str) -> Result<(), String> {
+/// [`check_os2_path`] refuses in every format: `C:\OS2` and what is in
+/// it, and `C:\CONFIG.SYS`, whose `RUN=` lines the session's services
+/// manager starts outside every package (ADR-0211 decision 2; code review
+/// of group A).
+pub fn check_grantable(path: &str) -> Result<(), String> {
     let b = path.as_bytes();
     let first = path.get(3..).and_then(|rest| rest.split('\\').next()).unwrap_or("");
-    if b[0].eq_ignore_ascii_case(&b'C') && first.eq_ignore_ascii_case(OS2_FOLDER_NAME) {
-        return Err(format!("C:\\{OS2_FOLDER_NAME} and what is in it are Warpine's own, never granted: {path:?}"));
+    if b.first().is_some_and(|d| d.eq_ignore_ascii_case(&b'C')) {
+        if first.eq_ignore_ascii_case(OS2_FOLDER_NAME) {
+            return Err(format!("C:\\{OS2_FOLDER_NAME} and what is in it are Warpine's own, never granted: {path:?}"));
+        }
+        if first.eq_ignore_ascii_case(CONFIG_SYS_NAME) {
+            return Err(format!("C:\\{CONFIG_SYS_NAME} is Warpine's own, never granted: {path:?}"));
+        }
     }
     Ok(())
+}
+
+/// The system's configuration file in drive C's root.
+pub const CONFIG_SYS_NAME: &str = "CONFIG.SYS";
+
+/// Whether `path` is a whole drive: `D:` or `D:\`.
+pub fn is_whole_drive(path: &str) -> bool {
+    let b = path.trim_end_matches('\\').as_bytes();
+    b.len() == 2 && b[1] == b':'
 }
 
 impl Network {
@@ -236,8 +251,8 @@ pub struct Permissions {
 /// store use for it. (Whole-bus access cannot be written in a manifest.)
 pub fn dangerous(p: &Permissions) -> Vec<String> {
     let mut out: Vec<String> = p.write.iter()
-        .filter(|w| w.len() == 2 && w.ends_with(':'))
-        .map(|w| format!("write {}", w.to_ascii_uppercase())).collect();
+        .filter(|w| is_whole_drive(w))
+        .map(|w| format!("write {}", w.trim_end_matches('\\').to_ascii_uppercase())).collect();
     out.sort();
     out.dedup();
     if p.network == Network::Server { out.push("network server".into()); }
@@ -1071,6 +1086,17 @@ devices = ["sound"]
         let p = Permissions { read: vec!["E:".into()], write: vec!["d:".into(), "C:\\Documents".into(), "D:".into()],
                               network: Network::Server, ..Permissions::default() };
         assert_eq!(dangerous(&p), ["write D:", "network server"]);
+        // A drive spelled with its root is the drive (code review of
+        // group A: `D:\` was granted whole and not named).
+        let rooted = Permissions { write: vec!["e:\\".into(), "E:".into(), "C:\\Documents\\".into()], ..Permissions::default() };
+        assert_eq!(dangerous(&rooted), ["write E:"]);
+        assert!(is_whole_drive("D:") && is_whole_drive("D:\\") && !is_whole_drive("D:\\A") && !is_whole_drive("documents"));
+        assert_eq!(parse_file_grant("D:\\:create").map_err(|e| e.contains("a whole drive is not made")), Err(true));
+        // Nor is CONFIG.SYS granted, by any spelling or route.
+        for entry in ["C:\\CONFIG.SYS:rw", "c:\\config.sys", "C:\\CONFIG.SYS:ro"] {
+            assert!(parse_file_grant(entry).is_err_and(|e| e.contains("never granted")), "{entry}");
+        }
+        assert!(parse_file_grant("D:\\CONFIG.SYS:rw").is_ok(), "another drive's file of that name is a file");
         assert!(dangerous(&Permissions { network: Network::Client, read: vec!["D:".into()], ..Permissions::default() }).is_empty());
         assert!(dangerous_in_words("write D:").contains("drive D:") && dangerous_in_words("network server").contains("accept"));
     }

@@ -44,12 +44,21 @@ pub const MAX_NAMES: usize = 64;
 pub const MAX_SUBSCRIPTIONS: usize = 256;
 /// The most calls one client waits for at once.
 pub const MAX_PENDING: usize = 64;
-/// How long an unanswered call is remembered: past the longest a caller
-/// may wait (a program's own call [`proto::MAX_CALL_WAIT`], Warpine's
-/// calls that wait for the user [`proto::MAX_USER_WAIT`]), so no reply a
-/// caller still waits for is dropped. A client's unanswered calls stay
-/// bounded by [`proto::MAX_PENDING`].
-pub const CALL_LIFETIME: Duration = proto::MAX_USER_WAIT.saturating_add(Duration::from_secs(10));
+/// How long an unanswered call is remembered: past the longest its caller
+/// may wait ([`proto::MAX_CALL_WAIT`]), so no reply a caller still waits
+/// for is dropped. A client's unanswered calls stay bounded by
+/// [`MAX_PENDING`].
+pub const CALL_LIFETIME: Duration = proto::MAX_CALL_WAIT.saturating_add(Duration::from_secs(10));
+/// The same for a call that waits for the user ([`proto::MAX_USER_WAIT`]):
+/// one of a program outside packages (Warpine's own questions among
+/// them), and a package's [`USER_CALL`]. A package's other calls keep
+/// [`CALL_LIFETIME`], so calls nobody answers do not hold its
+/// [`MAX_PENDING`] places a quarter of an hour (code review of ADR-0211's
+/// group A).
+pub const USER_CALL_LIFETIME: Duration = proto::MAX_USER_WAIT.saturating_add(Duration::from_secs(10));
+/// The one call of a package's process that waits for the user: the
+/// Workplace Shell's file dialog (ADR-0211 decision 3).
+pub const USER_CALL: (&str, &str) = ("org.warpine.Shell", "ChooseFile");
 /// The error a call gets when its callee leaves without answering.
 pub const ERROR_NO_REPLY: &str = "org.warpine.Error.NoReply";
 /// The names kept for Warpine's own services.
@@ -106,6 +115,8 @@ struct Pending {
     caller_serial: u32,
     callee: ClientId,
     since: Instant,
+    /// [`CALL_LIFETIME`] or [`USER_CALL_LIFETIME`].
+    lifetime: Duration,
 }
 
 /// What a message did: messages to send, and clients to drop (a protocol
@@ -457,7 +468,10 @@ impl Broker {
                         self.next_call = self.next_call.wrapping_add(1).max(1);
                         while self.pending.contains_key(&self.next_call) { self.next_call = self.next_call.wrapping_add(1).max(1); }
                         let call = self.next_call;
-                        self.pending.insert(call, Pending { caller: id, caller_serial: serial, callee, since: Instant::now() });
+                        let lifetime = if self.policy(id).is_none() || (destination.as_str(), member.as_str()) == USER_CALL {
+                            USER_CALL_LIFETIME
+                        } else { CALL_LIFETIME };
+                        self.pending.insert(call, Pending { caller: id, caller_serial: serial, callee, since: Instant::now(), lifetime });
                         let sender = self.clients[&id].unique.clone();
                         let package = self.package_of(id);
                         fx.send.push((callee, ServerMsg::Deliver(Delivery {
@@ -575,10 +589,10 @@ impl Broker {
         fx
     }
 
-    /// Forget calls unanswered for [`CALL_LIFETIME`]; answer the calls
+    /// Forget calls unanswered for their lifetime; answer the calls
     /// held longer than [`proto::ACTIVATION_HOLD`] with "no such name".
     pub fn expire(&mut self, now: Instant) -> Effects {
-        self.pending.retain(|_, p| now.duration_since(p.since) < CALL_LIFETIME);
+        self.pending.retain(|_, p| now.duration_since(p.since) < p.lifetime);
         let mut fx = Effects::default();
         self.release_held(|h| now.duration_since(h.since) >= proto::ACTIVATION_HOLD, &mut fx);
         // A start nobody waits for any more may be asked again.
@@ -828,8 +842,24 @@ mod tests {
         assert!(CALL_LIFETIME > proto::MAX_CALL_WAIT);
         b.expire(Instant::now() + proto::MAX_CALL_WAIT);
         assert_eq!(code(&b.handle(5, call("org.n0.x"))), proto::DONE_FULL, "still remembered at the caller's longest wait");
-        b.expire(Instant::now() + CALL_LIFETIME);
+        // A program outside packages may wait for the user.
+        b.expire(Instant::now() + proto::MAX_USER_WAIT);
+        assert_eq!(code(&b.handle(5, call("org.n0.x"))), proto::DONE_FULL, "still remembered while the user may answer");
+        b.expire(Instant::now() + USER_CALL_LIFETIME);
         assert_eq!(b.handle(5, call("org.n0.x")).send.len(), 1, "forgotten calls make room");
+        // A package's calls are forgotten at the short lifetime, but its
+        // file dialog's.
+        hello(&mut b, 6, package("org.example.app", &["org.n0.x"], &[]));
+        hello(&mut b, 7, None);
+        assert_eq!(code(&b.handle(7, ClientMsg::RequestName { serial: 1, name: USER_CALL.0.into() })), proto::DONE_OK);
+        let choose = ClientMsg::Call { serial: 6, destination: USER_CALL.0.into(), path: "/".into(),
+                                       interface: "org.warpine.Shell".into(), member: USER_CALL.1.into(), args: long(1) };
+        assert_eq!(b.handle(6, choose).send.len(), 1);
+        for _ in 1..MAX_PENDING { assert_eq!(b.handle(6, call("org.n0.x")).send.len(), 1); }
+        assert_eq!(code(&b.handle(6, call("org.n0.x"))), proto::DONE_FULL);
+        b.expire(Instant::now() + CALL_LIFETIME);
+        for _ in 1..MAX_PENDING { assert_eq!(b.handle(6, call("org.n0.x")).send.len(), 1, "a package's unanswered calls make room"); }
+        assert_eq!(code(&b.handle(6, call("org.n0.x"))), proto::DONE_FULL, "its file dialog's call is still held");
     }
 
     #[test]

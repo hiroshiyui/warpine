@@ -515,7 +515,7 @@ A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
 | `network` | `"none"` (the default), `"loopback"` (127.0.0.1 and `::1` only), `"client"` (connections out, no listener, no chosen port) or `"server"`. |
 | `devices` | `"sound"`; `"serial"` and `"printer"` are reserved. |
 
-Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant). A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
+Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant), and `C:\CONFIG.SYS`, which a package reads and never changes, even with drive C granted whole. A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
 
 ### The file portal
 
@@ -547,9 +547,9 @@ devices = ["sound"]
 execute-protection = false
 ```
 
-- **The keys** are a manifest's format `"4"` `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`), with the same places never granted. A key left out grants nothing: no files, no network, no sound.
+- **The keys** are a manifest's format `"4"` `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`), with the same places never granted. A write grant may not reach the program's own folder, where the file lies. A key left out grants nothing: no files, no network, no sound.
 - **`execute-protection = false`** runs a 32-bit program without no-execute memory, as `WARPINE_NX=off` does for every program (for one that runs code from its data). A WE program always has it.
-- **The program is confined as a package is:** its grants in place of the drives, `C:\OS2` and `C:\WARPINE` kept from it, no bus (`WrpBusOpen` gives `ERROR_ACCESS_DENIED`), no calls to the Workplace Shell's pipe, other programs' windows out of reach. It keeps the user's profile and its current directory. What it starts is confined alike.
+- **The program is confined as a package is:** its grants in place of the drives, `C:\OS2` and `C:\WARPINE` kept from it, no bus (`WrpBusOpen` gives `ERROR_ACCESS_DENIED`), no calls to the Workplace Shell's pipe, other programs' windows out of reach. It keeps the user's profile and its current directory. What it starts is confined alike, and it starts no package.
 - **`network = "loopback"`** gives no network here: a plain program runs in no namespaces.
 - **`wap verify PROG.PERMISSIONS`** checks a file and shows what it grants. A file that does not parse stops the program from starting.
 

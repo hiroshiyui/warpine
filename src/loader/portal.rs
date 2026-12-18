@@ -144,16 +144,24 @@ fn read_answer(packet: &[u8], fd: Option<OwnedFd>) -> VfsResult<(std::fs::File, 
 }
 
 /// The portal of a package's process over `conn`, for its drive manager
-/// (`DriveManager::set_portal`): one request at a time.
+/// (`DriveManager::set_portal`): one request at a time. Answers carry no
+/// request's number, so a request that got none in time ends the portal:
+/// its late answer would be read as the next request's, and that file
+/// adopted under another name (code review of group A).
 pub fn client(conn: Conn) -> Arc<super::vfs::PortalOpen> {
     let _ = conn.set_recv_timeout(Some(ANSWER_TIMEOUT));
-    let conn = std::sync::Mutex::new(conn);
+    let conn = std::sync::Mutex::new(Some(conn));
     Arc::new(move |path: &str, mode: OpenMode, flags: OpenFlags| {
-        let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.send(&encode(path, mode, flags), None).map_err(|_| Os2Error::ACCESS_DENIED)?;
-        match conn.recv() {
-            Ok(Some((packet, fd))) => read_answer(&packet, fd),
-            _ => Err(Os2Error::ACCESS_DENIED),
+        let mut held = conn.lock().unwrap_or_else(|e| e.into_inner());
+        let link = held.as_ref().ok_or(Os2Error::ACCESS_DENIED)?;
+        let answer = link.send(&encode(path, mode, flags), None).ok().and_then(|()| link.recv().ok().flatten());
+        match answer {
+            Some((packet, fd)) => read_answer(&packet, fd),
+            None => {
+                log::warn!("portal: no answer; closed for this process");
+                *held = None;
+                Err(Os2Error::ACCESS_DENIED)
+            }
         }
     })
 }
