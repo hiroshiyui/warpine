@@ -1,0 +1,90 @@
+# ADR-0211: Application permissions, after Flatpak's model
+
+- **Status:** Proposed
+- **Date:** 2026-12-18
+- **Relates to:** ADR-0165 (`.WAP` packages; its `[permissions]` grow here), ADR-0166 / 0167 (the message bus and its policy), ADR-0169 (namespaces for packages), ADR-0111 (Landlock), ADR-0124 (seccomp), ADR-0170 (the Shell as a bus service for packages), ADR-0171 (the host's session bus), ADR-0204 (host settings and System Setup)
+
+## Context
+
+A package's manifest names what it may reach (ADR-0165 step 6): `read` and `write` folders, `network = "none" | "client" | "server"`, `devices` (`sound` enforced; `serial` and `printer` reserved), and since format `"2"` a `[bus]` policy. Each was added when a step needed it. Nothing states what a package gets with *no* grant, the user cannot see or change a package's grants, and a package that only wants one file the user picks must still ask for a folder.
+
+[Flatpak's sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) are a worked model of the same problem on the same kernel features: a default sandbox, a small vocabulary of grants by kind, the advice to prefer portals to broad grants, user overrides, and a list of grants to treat as dangerous. This record adopts its structure. It is a design reference only: no code or text is taken, and every name below is Warpine's own (unverified).
+
+## Decision (proposed)
+
+### 1. The default sandbox
+
+With no `[permissions]` and no `[bus]`, a package's processes get exactly this, and the reference manual says so in one place:
+
+| Kind | Default |
+|---|---|
+| Files | its own `.WAP`, read-only, at `C:\WARPINE\PACKAGES\<ID>`; its data folder `C:\WARPINE\DATA\<ID>` with `TMP`, read-write; Warpine's own `C:\OS2` read-only |
+| Network | none (an empty network namespace) |
+| Devices | Warpine's own few (`PACKAGE_DEVICES`); no sound |
+| Bus | its ID and sub-names to own; Warpine's services to talk to |
+| Windows | its own; no other program's (ADR-0169 addendum) |
+| Profile | its own user profile in its data folder |
+
+One test holds the whole set (a package with an empty manifest probing each row), so a later change to a default is seen.
+
+### 2. A new manifest format, `"4"`
+
+The vocabulary below is format `"4"`'s `[permissions]`. Formats `"1"` to `"3"` keep their keys and meanings; a format-4 manifest is refused by an older Warpine as needing a newer one, as today.
+
+**Files.** `files = [...]`, each entry a place with an optional access suffix:
+
+- a named folder: `desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, each a folder of drive C (the Desktop is `C:\Desktop`; the others are made under `C:\` at first use), optionally with a sub-path (`documents/Notes`);
+- an OS/2 path (`D:\DATA`), or a whole drive (`D:`), the broadest grant there is;
+- suffix `:ro` (read-only), `:rw` (read-write, the default for a named folder's sub-path the package made) or `:create` (read-write, and made if missing).
+
+`read` / `write` of the older formats stay readable in format 4 as `path:ro` / `path:rw`. Never grantable, whatever the manifest says (refused at `wap build` and at the start): `C:\OS2`, `C:\WARPINE` but the package's own data folder, other packages' data folders.
+
+**Network.** `network = "none" | "loopback" | "client" | "server"`. `loopback` is new: sockets to and from 127.0.0.1 and `::1` only. Flatpak warns that sharing the network exposes abstract Unix sockets; here a package's network namespace and the services directory outside its Landlock scope already keep those from it (ADR-0167 amendment), and that stays the rule for every level.
+
+**Devices.** `devices = [...]`: `sound`, `printer`, `serial` as today; `gpu`, `input` (game controllers) and `usb:<query>` (by vendor and product, or by class) each when Warpine reaches that device class, with `nousb:<query>` denials winning. There is no "all devices" grant.
+
+**Bus.** `[bus]` as in format 2. The default (own the package's ID and sub-names, talk to Warpine's services) needs no table. Whole-bus access is `talk = ["*"]` and is a dangerous grant (below). The host's session bus stays out of every guest's reach (ADR-0171).
+
+### 3. Portals before grants
+
+Most packages should need no broad grant. Warpine's services act for the package, with the user choosing:
+
+- **Files:** the standard file dialog (`WinFileDlg`) of a package's process is shown by the Shell (or the desktop server), outside the package, and the file or folder the user picks is granted to it for that run, or kept (below). The Shell's "Open with" already does this for opening a granted file with another program.
+- **Opening:** a URI or file opened with its associated program (`org.warpine.Shell`).
+- **Notifications, printing:** as they exist.
+- **Later:** screenshots, keeping the session from ending.
+
+### 4. A permission store, and the user's overrides
+
+- **The store.** What the user granted through a portal, kept per package ID with the key it was signed with, beside the package keys in `$XDG_STATE_HOME`, outside every guest's reach.
+- **Overrides.** The user narrows or widens a package's grants; kept with the host's settings (ADR-0204), written only by `warpine --settings` and System Setup's page through it, never by a guest. A denial wins over the manifest, and over a portal grant.
+- **System Setup** lists each package's manifest grants, its stored portal grants and its overrides, and takes any of the last two back.
+
+### 5. Dangerous grants are shown
+
+`wap verify`, a package's first start and System Setup name these before the package runs: a whole drive writable, `network = "server"`, `talk = ["*"]`, any `usb:` grant by class. The first start asks once, on the desktop; the answer is kept in the store.
+
+### 6. Programs outside packages
+
+The same vocabulary, from a manifest beside the program (`NAME.PERMISSIONS`, the `[permissions]` and `[bus]` tables alone), with one more key, `execute-protection = false`, for a program that needs it off (ADR-0131). A program without one runs as today: the user's drives, no narrowing. Landlock and seccomp are narrowed per process from the manifest as they are for a package.
+
+### 7. Left out
+
+Conditional grants (Flatpak 1.17's `--socket-if` / `--device-if`) are not designed until a real package needs one.
+
+## Steps
+
+1. The default sandbox written in the reference manual, with its one test (no code change expected; a difference found is a bug).
+2. Format `"4"`: `files` with named folders and suffixes, the never-grantable list at `wap build`; `network = "loopback"`.
+3. The file-dialog portal for packages, and the permission store.
+4. Overrides in the host settings and System Setup's page.
+5. Dangerous grants named by `wap verify`, the first start and System Setup.
+6. `NAME.PERMISSIONS` for programs outside packages.
+7. Devices beyond `sound`, each with its device class.
+
+## Consequences
+
+- A package's reach is stated, visible and changeable by the user, and most packages can ask for nothing.
+- The manifest gains a fourth format and a second way to say a file grant; the older formats stay.
+- The file dialog for a package runs in another process: its answer crosses the bus, and the grant must reach a process that is already confined (Landlock rules cannot be widened: the file is handed over as a descriptor, or mounted into the package's namespace by its anchor). Step 3 decides which, in an addendum.
+- Every name here is Warpine's own: unverified (`doc/unverified.md`).

@@ -579,6 +579,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Arcs, areas and wide lines at a display scale** (ADR-0159 addendum, 2026-12-09): points mapped to cell centres (rounded down) or, by the top-left rule, to `g(x)` and `g(y + 1) − 1`; widths `round(width · dp)`; only solid outlines and fills drawn again.
 - **`--gdb unix:PATH`** (ADR-0102 addendum, 2026-12-09): the `unix:` prefix, mode 0600, an existing file refused unless it is a socket nobody listens on (2026-12-10), the file removed once the one client is in.
 - **The high-memory area's setting** (ADR-0210 addendum 2026-12-18): `[high-memory] area`, `WARPINE_HIGH_MEMORY_AREA`, gigabytes as `64G`, 1 to 512, 64 by default.
+- **Application permissions** (ADR-0211, Proposed 2026-12-18): the whole vocabulary (format `"4"`'s `files` and its named folders and suffixes, `network = "loopback"`, the device names, `NAME.PERMISSIONS`), the default sandbox as stated, the store and the overrides; none built yet.
 - **`WrpIoSubmit2` and `WRPIOREQ2`** (ADR-0185 addendum 2026-12-18): the call, the record's upper half and reserved word, `WRPIO_SET_BUFFER`.
 - **TCPIP64's pointer lengths** (ADR-0210 addendum 2026-12-18): `tcpip64::bounces`, how each call's pointer past 4 GB tells its length.
 - **Sockets' buffers past 4 GB** (ADR-0210 addendum 2026-12-18): at most 1 MB a call through the copy, a longer buffer moving that much.
