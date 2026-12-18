@@ -135,7 +135,7 @@
 <text xml:space="preserve" text-anchor="start" x="663.25" y="-2399.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
 <text xml:space="preserve" text-anchor="start" x="658.38" y="-2391.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ne_fixup.rs, loader/ne_exec.rs, loader/descriptors.rs</text>
 <text xml:space="preserve" text-anchor="start" x="668.12" y="-2383.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_mem.rs, loader/paging.rs, loader/ring.rs</text>
-<text xml:space="preserve" text-anchor="start" x="735.25" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs</text>
+<text xml:space="preserve" text-anchor="start" x="703.38" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs, loader/we_ext.rs</text>
 </g>
 <!-- entry&#45;&gt;loading -->
 <g id="edge3" class="edge">

@@ -606,8 +606,20 @@ impl super::Loader {
     /// `PAG_COMMIT`, with the access of `flag`; `*ppb` gets the address.
     pub fn dos_alloc_mem(&self, ppb: u32, cb: u32, flag: u32) -> u32 {
         debug!("DosAllocMem(ppb=0x{ppb:08X}, cb=0x{cb:08X}, flag=0x{flag:X})");
-        if cb == 0 || flag & !ALLOC_FLAGS != 0 || flag & FPERM == 0
-            || flag & PAG_GUARD != 0 && flag & PAG_COMMIT == 0 {
+        self.alloc_mem_with(cb, flag, |addr| self.guest_write::<u32>(ppb, addr).is_some())
+    }
+
+    /// Whether `DosAllocMem`'s `cb` and `flag` are ones it takes.
+    pub(crate) fn alloc_mem_args_valid(cb: u32, flag: u32) -> bool {
+        !(cb == 0 || flag & !ALLOC_FLAGS != 0 || flag & FPERM == 0 || flag & PAG_GUARD != 0 && flag & PAG_COMMIT == 0)
+    }
+
+    /// `DosAllocMem`'s work: the block's address goes to `place`, which
+    /// writes it where the caller asked (a 32-bit place, or a WE program's
+    /// 8-byte one raised to the window, `we_ext.rs`); false from it frees
+    /// the block again.
+    pub(crate) fn alloc_mem_with(&self, cb: u32, flag: u32, place: impl FnOnce(u32) -> bool) -> u32 {
+        if !Self::alloc_mem_args_valid(cb, flag) {
             return ERROR_INVALID_PARAMETER;
         }
         // Committed memory is zero (a reused block is cleared). OBJ_ANY in a
@@ -617,7 +629,7 @@ impl super::Loader {
         let Some(addr) = (if from_pool { self.pool_alloc_zeroed(cb) } else { self.alloc_zeroed(cb) }) else {
             return ERROR_NOT_ENOUGH_MEMORY;
         };
-        if self.guest_write::<u32>(ppb, addr).is_none() {
+        if !place(addr) {
             if from_pool { self.shared.pool_mgr.lock_or_recover().free(addr); } else { self.shared.mem_mgr.lock_or_recover().free(addr); }
             return ERROR_INVALID_PARAMETER;
         }

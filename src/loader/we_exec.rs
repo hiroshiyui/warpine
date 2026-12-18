@@ -966,6 +966,8 @@ impl super::Loader {
     /// `we_lower`, which refuses an address past 4 GB.
     pub(crate) fn we_lower_phys(&self, va: u64) -> Option<super::guest_mem::GuestPhys> {
         lower_address(self.shared.we_pool.load(Ordering::Acquire), va).map(super::guest_mem::GuestPhys::from)
+            // Memory past 4 GB (ADR-0203 addendum): only at 64 bits.
+            .or_else(|| self.ext_phys(va))
     }
 
     /// The `i`th stack argument of a WE call (past its 8-byte return
@@ -1127,6 +1129,39 @@ impl super::Loader {
         Some(frame)
     }
 
+    /// `DosAllocMem(ppb, cb, flag)`, `DosFreeMem(pb)`, `DosSetMem(pb, cb,
+    /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
+    /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool, else past 4 GB,
+    /// its 8-byte address written whole; a block past 4 GB freed, changed
+    /// or queried. None leaves the call to the generated table (a process
+    /// without memory past 4 GB, an allocation without `OBJ_ANY`, a block
+    /// below 4 GB).
+    fn we_memory_call(&self, name: &str, a0: u64, a1: u64, a2: u64) -> Option<u32> {
+        if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
+        // ULONGs in 64-bit registers: their low halves (System V).
+        let (cb, flag) = (a1 as u32, a2 as u32);
+        match name {
+            "DosAllocMem" if flag & OBJ_ANY != 0 => {
+                let Some(place) = self.we_lower_phys(a0) else { return Some(ERROR_INVALID_PARAMETER) };
+                let write = |va: u64| self.guest_write_phys::<u64>(place, va).is_some();
+                let rc = self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa)));
+                Some(if rc == ERROR_NOT_ENOUGH_MEMORY { self.ext_alloc_mem(cb, flag, write) } else { rc })
+            }
+            "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
+            "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
+            "DosQueryMem" => self.ext_offset(a0).map(|off| {
+                let (Some(pcb), Some(pflag)) = (self.we_lower_phys(a1), self.we_lower_phys(a2)) else { return ERROR_INVALID_PARAMETER };
+                let Some(cb) = self.guest_read_phys::<u32>(pcb).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
+                let (size, flags) = self.ext_query_mem(off, cb);
+                if self.guest_write_phys::<u32>(pcb, size).is_none() || self.guest_write_phys::<u32>(pflag, flags).is_none() {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                NO_ERROR
+            }),
+            _ => None,
+        }
+    }
+
     /// What a WE program's exception (`frame`) is to Warpine, as for
     /// 32-bit programs (ADR-0114): settled when a TLB held older entries
     /// for the page or another thread allocated it just now (the program
@@ -1138,9 +1173,17 @@ impl super::Loader {
         let [vector, error_code, ..] = frame;
         if vector != u64::from(PAGE_FAULT_VECTOR) { return WeFault::Other; }
         let Ok(sregs) = vcpu.get_sregs() else { return WeFault::Other };
-        let Some(addr) = self.we_lower(sregs.cr2) else { return WeFault::Other };
         let error = error_code as u32;
         let (write, fetch) = (error & PF_ERROR_WRITE != 0, error & PF_ERROR_FETCH != 0);
+        // Memory past 4 GB (ADR-0203 addendum): its own page states.
+        if let Some(off) = self.ext_offset(sregs.cr2) {
+            return match self.ext_fault(off, write, fetch) {
+                Some(super::vmem::FaultKind::Retry) => WeFault::Settled,
+                Some(super::vmem::FaultKind::Guard) => WeFault::Guard { write, addr: sregs.cr2 },
+                _ => WeFault::Other,
+            };
+        }
+        let Some(addr) = self.we_lower(sregs.cr2) else { return WeFault::Other };
         match self.page_fault_kind(addr, write, fetch) {
             Some(super::vmem::FaultKind::Retry) => WeFault::Settled,
             Some(super::vmem::FaultKind::Guard) => WeFault::Guard { write, addr: sregs.cr2 },
@@ -1297,6 +1340,11 @@ impl super::Loader {
                 None => WeCallEnd::Continue,
             },
             _ => {}
+        }
+        // Memory past 4 GB (ADR-0203 addendum): the four memory calls take
+        // its 64-bit addresses; every other call refuses a pointer there.
+        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, regs.rdi, regs.rsi, regs.rdx)) {
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
         // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
         // _DLL_InitTerm calls, then the entry point with the entry

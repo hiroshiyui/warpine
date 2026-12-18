@@ -259,7 +259,17 @@ pub fn process_pte(addr: u32, access: PageAccess) -> u64 {
 
 /// [`process_pte`] with execute protection on (`nx`) or off.
 pub fn process_pte_nx(addr: u32, access: PageAccess, nx: bool) -> u64 {
-    let page = u64::from(addr & !(PAGE_SIZE - 1));
+    page_pte(u64::from(addr), access, nx)
+}
+
+/// The entry of a page at a 64-bit guest-physical address `gpa` (WE's
+/// memory past 4 GB, ADR-0203 addendum), as [`process_pte`] makes it.
+pub fn process_pte_phys(gpa: u64, access: PageAccess) -> u64 {
+    page_pte(gpa, access, nx_enforced())
+}
+
+fn page_pte(gpa: u64, access: PageAccess, nx: bool) -> u64 {
+    let page = gpa & !u64::from(PAGE_SIZE - 1);
     let xd = if nx && !access.executable() { PTE_XD } else { 0 };
     match access {
         PageAccess::None => page,
@@ -464,13 +474,23 @@ const POOL_TABLES: u32 = WE_POOL_SIZE >> LARGE_PAGE_SHIFT;
 /// so the directories' and tables' own entries decide (ADR-0180).
 const UPPER_ENTRY_FLAGS: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_ACCESSED;
 
+/// Which of a WE process's windows above 4 GB its threads' tables map.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WeWindows {
+    /// The pool's, at `WE_HIGH_BASE` (ADR-0187).
+    pub pool: bool,
+    /// The memory past 4 GB's, at `WE_EXT_WINDOW` (ADR-0203 addendum).
+    pub ext: bool,
+}
+
 /// A WE thread's PML4 and PDPT pages for the block at `base` (address and
 /// contents each, ADR-0180): the PML4's first entry leads to the PDPT, whose
 /// four entries are the PAE PDPT's (`pdpt_of_block`) with long mode's
-/// flags; with `pool`, the next two lead to the pool's directories, the
-/// window at 4 GB (ADR-0187); the rest is not present. None for a block
-/// outside WE's slots.
-pub fn long_mode_tables(base: u32, pool: bool) -> Option<[(u32, Vec<u8>); 2]> {
+/// flags; with the pool, the next three lead to the pool's directories,
+/// the window at 4 GB (ADR-0187); with the memory past 4 GB, entries 8 to
+/// 10 to its directories, its window at 8 GB (ADR-0203 addendum); the rest
+/// is not present. None for a block outside WE's slots.
+pub fn long_mode_tables(base: u32, windows: WeWindows) -> Option<[(u32, Vec<u8>); 2]> {
     let slot = block_slot(base).filter(|&s| s < WE_SLOTS)?;
     let pml4_at = PDPT_AREA_BASE + slot * PAGE_SIZE;
     let pdpt_at = PDPT_AREA_BASE + (slot + WE_SLOTS) * PAGE_SIZE;
@@ -482,13 +502,19 @@ pub fn long_mode_tables(base: u32, pool: bool) -> Option<[(u32, Vec<u8>); 2]> {
         let dir = u64::from_le_bytes(pae[8 * k..8 * k + 8].try_into().expect("8 bytes")) & !PDPTE_PRESENT;
         pdpt[8 * k..8 * k + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
     }
-    if pool {
-        let first = (WE_HIGH_BASE >> 30) as usize;
-        for k in 0..POOL_DIRECTORIES {
-            let dir = u64::from(WE_POOL_DIRS + k * PAGE_SIZE);
+    let mut window = |va: u64, dirs: u32, count: u32| {
+        let first = (va >> 30) as usize;
+        for k in 0..count {
+            let dir = u64::from(dirs + k * PAGE_SIZE);
             let at = 8 * (first + k as usize);
             pdpt[at..at + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
         }
+    };
+    if windows.pool {
+        window(WE_HIGH_BASE, WE_POOL_DIRS, POOL_DIRECTORIES);
+    }
+    if windows.pool && windows.ext {
+        window(WE_EXT_WINDOW, WE_EXT_DIRS, WE_EXT_DIRECTORIES);
     }
     Some([(pml4_at, pml4), (pdpt_at, pdpt)])
 }
@@ -652,8 +678,8 @@ impl super::Loader {
         // (Intel SDM Vol. 3A, 8.7); the I/O map's offset is where it was.
         let rsp0 = (RING0_OFFSET + TSS_ESP0_OFFSET) as usize;
         block[rsp0..rsp0 + 8].copy_from_slice(&u64::from(RING0_STACK_TOP).to_le_bytes());
-        let pool = self.shared.guest_mem.has_pool();
-        let written = long_mode_tables(base, pool).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
+        let windows = WeWindows { pool: self.shared.guest_mem.has_pool(), ext: self.shared.we_ext.load(Ordering::Acquire) };
+        let written = long_mode_tables(base, windows).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
             && tables.iter().all(|(at, page)| self.system_write_bytes(*at, page).is_some()));
         if !written {
             self.shared.paging_arena.lock_or_recover().free(base);
@@ -720,6 +746,34 @@ impl super::Loader {
             return false;
         }
         self.shared.we_pool.store(true, Ordering::Release);
+        // Memory past 4 GB (ADR-0203 addendum): without it, the pool alone.
+        if !self.enable_we_ext() {
+            warn!("the WE memory past 4 GB could not be had: the program has the pool alone");
+        }
+        true
+    }
+
+    /// Give a WE process its memory past 4 GB (ADR-0203 addendum): the
+    /// region at `WE_EXT_BASE` with its KVM slot, and its directories
+    /// leading to its tables at the pool's top (every page not present
+    /// until `DosAllocMem` allocates it). Called by `enable_we_pool`,
+    /// before the first WE thread's block; false when the memory cannot be
+    /// had.
+    fn enable_we_ext(&self) -> bool {
+        let Some(region) = self.shared.guest_mem.add_region(WE_EXT_BASE, u64::from(WE_EXT_SIZE)) else { return false };
+        if let Err(e) = self.vm.register_guest_memory_slot(region.slot, region.base, region.size, region.host_addr()) {
+            warn!("the WE memory past 4 GB could not be registered: {e}");
+            return false;
+        }
+        let tables = WE_EXT_SIZE >> LARGE_PAGE_SHIFT;
+        let directories: Vec<u8> = (0..WE_EXT_DIRECTORIES * ENTRIES)
+            .flat_map(|i| if i < tables { u64::from(WE_EXT_TABLES + i * PAGE_SIZE) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
+            .collect();
+        if self.system_write_bytes(WE_EXT_DIRS, &directories).is_none() {
+            warn!("the WE memory past 4 GB's tables could not be written");
+            return false;
+        }
+        self.shared.we_ext.store(true, Ordering::Release);
         true
     }
 
@@ -928,7 +982,7 @@ mod tests {
         // A WE thread (ADR-0180): its PML4 in the same page CR3 names, its
         // PDPT in slot 5 + WE_SLOTS's, the same directories with long
         // mode's flags; past WE's slots, none.
-        let [(pml4_at, pml4), (pdpt_at, pdpt)] = long_mode_tables(BASE, false).expect("slot 5");
+        let [(pml4_at, pml4), (pdpt_at, pdpt)] = long_mode_tables(BASE, WeWindows::default()).expect("slot 5");
         assert_eq!(Some(pml4_at), cr3_of_block(BASE));
         assert_eq!(pdpt_at, PDPT_AREA_BASE + (5 + WE_SLOTS) * PAGE_SIZE);
         assert_eq!(entry(&pml4, 0), u64::from(pdpt_at) | UPPER_ENTRY_FLAGS);
@@ -938,14 +992,22 @@ mod tests {
         assert_eq!(long, pae, "the PAE PDPT's directories");
         assert!((4..512).all(|i| entry(&pdpt, 8 * i) == 0));
         const { assert!(UPPER_ENTRY_FLAGS & PTE_XD == 0, "no-execute is the directories' to decide") };
-        assert_eq!(long_mode_tables(block_base(WE_SLOTS), false), None, "past WE's slots");
+        assert_eq!(long_mode_tables(block_base(WE_SLOTS), WeWindows::default()), None, "past WE's slots");
         // With the pool (ADR-0187): PDPT entries 4 to 6, the window at
         // 4-6.75 GB, lead to the pool's three directories.
-        let [_, (_, pdpt)] = long_mode_tables(BASE, true).expect("slot 5");
+        let [_, (_, pdpt)] = long_mode_tables(BASE, WeWindows { pool: true, ext: false }).expect("slot 5");
         for k in 0..3 {
             assert_eq!(entry(&pdpt, 8 * (4 + k)), u64::from(WE_POOL_DIRS + k * PAGE_SIZE) | UPPER_ENTRY_FLAGS);
         }
         assert!((7..512).all(|i| entry(&pdpt, 8 * i) == 0));
+        // With memory past 4 GB too (ADR-0203 addendum): entries 8 to 10,
+        // the window at 8-11 GB, lead to its three directories.
+        let [_, (_, pdpt)] = long_mode_tables(BASE, WeWindows { pool: true, ext: true }).expect("slot 5");
+        assert_eq!(entry(&pdpt, 8 * 7), 0, "between the windows");
+        for k in 0..3 {
+            assert_eq!(entry(&pdpt, 8 * (8 + k)), u64::from(WE_EXT_DIRS + k * PAGE_SIZE) | UPPER_ENTRY_FLAGS);
+        }
+        assert!((11..512).all(|i| entry(&pdpt, 8 * i) == 0));
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];
         for off in (0..PAGE_SIZE).step_by(4).filter(|o| !fields.contains(o)) {
             assert_eq!(word(off), 0, "ring-0 page offset {off:#x}");

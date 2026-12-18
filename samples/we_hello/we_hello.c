@@ -218,6 +218,28 @@ static int run_high(void)
     char *last = (char *)big + bigsize - 0x1000;
     check("its last page committed and written",
           big && DosSetMem(last, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (last[0] = 'z', last[0xFFF] = 'z', last[0] == 'z'));
+    /* Memory past 4 GB of guest memory (ADR-0203 addendum, stage 4): 1 GB
+     * more does not fit in the pool beside the 2.25 GB, so it lies past
+     * it, from 8 GB; the program uses it, DosQueryMem and DosSetMem reach
+     * it, a guard page there reaches the handler, and a call not converted
+     * yet refuses a pointer into it. */
+    PVOID ext = 0;
+    ULONG extsize = 0x40000000UL, info = 0;
+    check("DosAllocMem(OBJ_ANY) past the pool lies at 8 GB and up",
+          DosAllocMem(&ext, extsize, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR && (ULONG_PTR)ext >= 0x200000000UL);
+    char *e = (char *)ext;
+    if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
+    check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');
+    cb = 0x10000;
+    check("DosQueryMem past 4 GB", e && DosQueryMem(e + 0x2000, &cb, &flags) == NO_ERROR && (flags & PAG_COMMIT) && cb == 0x10000);
+    DosSetExceptionHandler(&rec);
+    check("DosSetMem makes a guard page past 4 GB", e && DosSetMem(e + 0x5000, 0x1000, PAG_READ | PAG_WRITE | PAG_GUARD) == NO_ERROR);
+    if (e) e[0x5000] = 'g';
+    check("a guard page past 4 GB reaches the handler", high_guard_seen == 2 && e && e[0x5000] == 'g');
+    DosUnsetExceptionHandler(&rec);
+    check("a call not converted refuses a pointer past 4 GB",
+          e && DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, e, sizeof info) == ERROR_INVALID_PARAMETER);
+    check("DosFreeMem past 4 GB", e && DosFreeMem(ext) == NO_ERROR && DosFreeMem(ext) == ERROR_INVALID_ADDRESS);
     check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
     return 0;
 }

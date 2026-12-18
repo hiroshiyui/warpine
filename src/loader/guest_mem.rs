@@ -87,8 +87,9 @@ pub fn protected(offset: u32, len: usize) -> bool {
     overlaps(SYSTEM_AREA_BASE, TIB_BASE) || overlaps(PAGING_ARENA_BASE, PAGING_ARENA_END)
         || overlaps(MAGIC_API_BASE as u32, MAGIC_API_BASE as u32 + STUB_AREA_SIZE)
         || overlaps(PROCESS_TABLES, PAGING_EXTRA_END) || overlaps(PAGING_HIGH_BASE, SHARED_ARENA_BASE)
-        // A WE process's pool tables (ADR-0187).
-        || overlaps(super::constants::WE_POOL_DIRS, super::constants::WE_POOL_END)
+        // A WE process's pool tables (ADR-0187) and those of its memory
+        // past 4 GB (ADR-0203 addendum), at the pool's top.
+        || overlaps(super::constants::WE_POOL_ALLOC_END, super::constants::WE_POOL_END)
 }
 
 // ── GuestMemory ───────────────────────────────────────────────────────────────

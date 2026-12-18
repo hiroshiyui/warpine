@@ -1,6 +1,6 @@
 # ADR-0203: Guest-physical addresses at 64 bits in the host, in stages
 
-- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open; the pool enlarged below 4 GB (addendum 2026-12-18, the larger pool).
+- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open; the pool enlarged below 4 GB (addendum 2026-12-18, the larger pool); stage 4's first region past 4 GB (addendum 2026-12-18, stage 4's design, implemented 2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB for WE programs through a window).
 
@@ -89,7 +89,7 @@ Tests: `gen_api`'s `the_we_calls_report_sorts_calls_by_what_they_pass` (each kin
 
 ## Addendum 2026-12-18: stage 4's design, memory past 4 GB
 
-How stage 4 places memory past 4 GB of guest-physical memory without first moving the allocators, the page states and the page-table lookup to 64 bits (Proposed with this addendum; built by the commit that cites it).
+How stage 4 places memory past 4 GB of guest-physical memory without first moving the allocators, the page states and the page-table lookup to 64 bits (implemented 2026-12-18, `we_ext.rs`).
 
 1. **A region of its own past 4 GB.** `WE_EXT_BASE` (guest-physical 4 GB) of `WE_EXT_SIZE` (3 GB), a region of `GuestMemory`'s table with its KVM slot (stage 2), its host memory reserved without being committed, added with the pool when a WE program starts. Where the host refuses the memory, the program runs with the pool alone.
 2. **Its window.** WE's page tables map it at guest-virtual `WE_EXT_WINDOW` (8 GB): PDPT entries 8 to 10 lead to three page directories, those to 1536 page tables (6 MB). Not right after the pool's window (6.75 GB), which ends inside a directory: a window of whole gigabytes keeps the two apart.
@@ -103,4 +103,6 @@ How stage 4 places memory past 4 GB of guest-physical memory without first movin
 Left by it (in `doc/TODOs.md`): `--gdb` reading the region; regions larger than 4 GB (the offsets' bound) or more than one; the other calls (stage 3).
 
 **Warpine's choices (unverified):** the region's place, size and window; its tables in the pool's top; the pool first; the four calls first.
+
+Tests: `we_ext.rs`'s `the_regions_window_names_its_offsets` (its window's offsets, its tables below 4 GB and protected, its directories leading to them) and `memory_past_4_gb_is_allocated_changed_and_freed` (committed pages present at the region's guest-physical addresses, `DosQueryMem`'s runs, `DosSetMem` committing, a guard page's fault and its retry, a free, the block given again zeroed, a place that cannot be written); `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (PDPT entries 8 to 10); `we_hello high` allocates 1 GB beside 2.25 GB of the pool, which lands at 8 GB and up, uses its first and last bytes, queries it, sets a guard page there that reaches its handler, has `DosQuerySysInfo` refuse a buffer there, and frees it (20 checks, `test_we_hello_from_gcc_and_clang`).
 

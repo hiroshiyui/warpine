@@ -28,8 +28,22 @@ pub const WE_POOL_TABLES: u32 = WE_POOL_END - WE_POOL_SIZE / 512;
 /// One directory a gigabyte of the pool, the last one partly used.
 pub const WE_POOL_DIRECTORIES: u32 = WE_POOL_SIZE.div_ceil(1 << 30);
 pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - WE_POOL_DIRECTORIES * 0x1000;
-/// The pool's allocatable part: below its directories.
-pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
+/// WE's memory past 4 GB (ADR-0203 addendum 2026-12-18, stage 4's
+/// design): a region of guest-physical memory at 4 GB, mapped at
+/// `WE_EXT_WINDOW` (8 GB) by WE's page tables. Smaller than 4 GB, so its
+/// allocator and page states work in 32-bit offsets from its base.
+pub const WE_EXT_BASE: u64 = 0x1_0000_0000;
+pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB
+pub const WE_EXT_WINDOW: u64 = 0x2_0000_0000;
+/// Its page tables (one 4 KB table for each 2 MB) and directories (one a
+/// gigabyte), below 4 GB in the pool's top, under the pool's own: written
+/// at `u32` addresses, supervisor-only and protected as the pool's are.
+pub const WE_EXT_TABLES: u32 = WE_POOL_DIRS - WE_EXT_SIZE / 512;
+pub const WE_EXT_DIRECTORIES: u32 = WE_EXT_SIZE.div_ceil(1 << 30);
+pub const WE_EXT_DIRS: u32 = WE_EXT_TABLES - WE_EXT_DIRECTORIES * 0x1000;
+/// The pool's allocatable part: below its directories and the region past
+/// 4 GB's tables.
+pub const WE_POOL_ALLOC_END: u32 = WE_EXT_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`
 /// is the pool's byte `n` (ADR-0187).
 pub const WE_HIGH_BASE: u64 = 0x1_0000_0000;
