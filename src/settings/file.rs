@@ -17,6 +17,10 @@
 //! enabled = false
 //! [high-memory]
 //! area = "128G"             # a WE program's address space past 4 GB
+//! [package-1]               # the user's overrides of one package's grants
+//! id = "org.example.app"    # (ADR-0211 decision 4), numbered from 1
+//! deny = ["network", "documents"]
+//! allow = ["D:\\DATA:rw"]
 //! ```
 //!
 //! Warpine's own (unverified): the file, its schema and its location.
@@ -61,6 +65,139 @@ pub struct Settings {
     /// The reservation area of a WE program's memory past 4 GB, in
     /// gigabytes; None for Warpine's default.
     pub high_memory_area: Option<u32>,
+    /// The user's overrides of packages' grants, by package ID (ADR-0211
+    /// decision 4).
+    pub packages: BTreeMap<String, PackageOverride>,
+}
+
+/// The most packages the file overrides, and the most entries of one list.
+pub const MAX_OVERRIDES: usize = 256;
+pub const MAX_OVERRIDE_ENTRIES: usize = 64;
+
+/// The user's overrides of one package's grants: each entry a grant word
+/// ([`parse_grant`]) as the user wrote it. A denial wins over the
+/// manifest, over a file kept through the portal, and over `allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PackageOverride {
+    pub deny: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+/// A grant word of an override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Grant {
+    /// `network:LEVEL`: allowed, at least that level; denied, that level
+    /// and those above it. A bare `network` denies every level.
+    Network(manifest::Network),
+    /// `sound`.
+    Sound,
+    /// A place as a manifest's `files` names one (a named folder, an OS/2
+    /// folder, a drive). Allowed: read-only, or with `:rw` to write too.
+    /// Denied: wholly, or with `:rw` only its writing.
+    Files { path: String, write: bool },
+}
+
+/// Read a grant word, of a `deny` list or an `allow` one.
+pub fn parse_grant(entry: &str, deny: bool) -> Result<Grant, String> {
+    use manifest::Network;
+    if entry == "sound" { return Ok(Grant::Sound); }
+    if entry == "network" {
+        return if deny { Ok(Grant::Network(Network::Loopback)) } else { Err("network needs a level: network:loopback, network:client or network:server".into()) };
+    }
+    if let Some(level) = entry.strip_prefix("network:") {
+        return match level {
+            "loopback" => Ok(Grant::Network(Network::Loopback)),
+            "client" => Ok(Grant::Network(Network::Client)),
+            "server" => Ok(Grant::Network(Network::Server)),
+            _ => Err(format!("{level:?} is no network level (loopback, client, server)")),
+        };
+    }
+    match manifest::parse_file_grant(entry)? {
+        (path, manifest::FileAccess::Read) => Ok(Grant::Files { path, write: false }),
+        (path, manifest::FileAccess::Write) => Ok(Grant::Files { path, write: true }),
+        (_, manifest::FileAccess::Create) => Err("an override makes no folder: `:ro` or `:rw`".into()),
+    }
+}
+
+/// A network level's place in their order.
+fn rank(n: manifest::Network) -> u8 {
+    match n {
+        manifest::Network::None => 0,
+        manifest::Network::Loopback => 1,
+        manifest::Network::Client => 2,
+        manifest::Network::Server => 3,
+    }
+}
+
+fn level(rank: u8) -> manifest::Network {
+    match rank {
+        0 => manifest::Network::None,
+        1 => manifest::Network::Loopback,
+        2 => manifest::Network::Client,
+        _ => manifest::Network::Server,
+    }
+}
+
+/// Whether OS/2 path `inner` is `outer` or beneath it, letters' case
+/// aside (`D:` holds all of drive D).
+pub fn within(inner: &str, outer: &str) -> bool {
+    let outer = outer.trim_end_matches('\\');
+    inner.len() >= outer.len() && inner.is_char_boundary(outer.len())
+        && inner[..outer.len()].eq_ignore_ascii_case(outer)
+        && matches!(inner.as_bytes().get(outer.len()), None | Some(b'\\'))
+}
+
+/// Whether the override keeps the package from `path`, or from writing it
+/// (`write`): a denied place holds it. For the file portal, whose grants
+/// are single files.
+pub fn denies(o: &PackageOverride, path: &str, write: bool) -> bool {
+    o.deny.iter().filter_map(|d| parse_grant(d, true).ok()).any(|g| match g {
+        Grant::Files { path: place, write: only_writing } => within(path, &place) && (write || !only_writing),
+        _ => false,
+    })
+}
+
+/// A package's permissions with the user's overrides: what `allow` adds,
+/// then what `deny` takes away. Landlock has no rule that takes a folder
+/// out of a granted one, so a denied place also drops a grant that holds
+/// it: the denial wins, whole.
+pub fn apply_override(p: &mut manifest::Permissions, o: &PackageOverride) {
+    for g in o.allow.iter().filter_map(|a| parse_grant(a, false).ok()) {
+        match g {
+            Grant::Network(n) => p.network = level(rank(p.network).max(rank(n))),
+            Grant::Sound => if !p.devices.iter().any(|d| d == "sound") { p.devices.push("sound".into()) },
+            Grant::Files { path, write } => {
+                let list = if write { &mut p.write } else { &mut p.read };
+                if !list.iter().any(|x| x.eq_ignore_ascii_case(&path)) { list.push(path); }
+            }
+        }
+    }
+    for g in o.deny.iter().filter_map(|d| parse_grant(d, true).ok()) {
+        match g {
+            Grant::Network(n) => p.network = level(rank(p.network).min(rank(n) - 1)),
+            Grant::Sound => p.devices.retain(|d| d != "sound"),
+            Grant::Files { path, write: only_writing } => {
+                let touches = |x: &String| within(x, &path) || within(&path, x);
+                p.create.retain(|x| !touches(x));
+                let (taken, kept): (Vec<String>, Vec<String>) = std::mem::take(&mut p.write).into_iter().partition(touches);
+                p.write = kept;
+                if only_writing {
+                    for x in taken {
+                        if !p.read.iter().any(|r| r.eq_ignore_ascii_case(&x)) { p.read.push(x); }
+                    }
+                } else {
+                    p.read.retain(|x| !touches(x));
+                }
+            }
+        }
+    }
+}
+
+/// A `[package-N]` table's number.
+fn package_table(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix("package-")?;
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    digits.parse().ok()
 }
 
 /// The first drive the file may map (D:); C: is Warpine's own.
@@ -168,6 +305,31 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                     _ => return unknown(key, *line),
                 }
             }
+        } else if package_table(table).is_some() {
+            let mut id = None;
+            let mut over = PackageOverride::default();
+            for (key, (value, line)) in keys {
+                let deny = key == "deny";
+                match (key.as_str(), value) {
+                    ("id", Value::Str(i)) if manifest::check_id(i).is_ok() => id = Some(i.clone()),
+                    ("id", _) => return Err(format!("line {line}: [{table}] id is not a package ID")),
+                    ("deny" | "allow", Value::Array(entries)) => {
+                        if entries.len() > MAX_OVERRIDE_ENTRIES {
+                            return Err(format!("line {line}: [{table}] {key} has more than {MAX_OVERRIDE_ENTRIES} entries"));
+                        }
+                        for e in entries {
+                            parse_grant(e, deny).map_err(|why| format!("line {line}: [{table}] {key} {e:?}: {why}"))?;
+                        }
+                        if deny { over.deny = entries.clone() } else { over.allow = entries.clone() }
+                    }
+                    _ => return unknown(key, *line),
+                }
+            }
+            let Some(id) = id else { return Err(format!("[{table}] has no id")) };
+            if settings.packages.len() >= MAX_OVERRIDES { return Err(format!("more than {MAX_OVERRIDES} [package-N] tables")); }
+            if settings.packages.contains_key(&id) { return Err(format!("[{table}]: package {id} has a table already")); }
+            // A table that changes nothing is not kept (nor written back).
+            if over != PackageOverride::default() { settings.packages.insert(id, over); }
         } else {
             let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
             return Err(format!("line {line}: no table [{table}]"));
@@ -213,6 +375,12 @@ pub fn render(settings: &Settings) -> String {
     if let Some((w, h)) = settings.desktop_size { out.push_str(&format!("\n[desktop]\nsize = \"{w}x{h}\"\n")); }
     if let Some(on) = settings.sound { out.push_str(&format!("\n[sound]\nenabled = {on}\n")); }
     if let Some(gb) = settings.high_memory_area { out.push_str(&format!("\n[high-memory]\narea = \"{gb}G\"\n")); }
+    let list = |entries: &[String]| entries.iter().map(|e| quoted(e)).collect::<Vec<_>>().join(", ");
+    for (n, (id, o)) in settings.packages.iter().filter(|(_, o)| **o != PackageOverride::default()).enumerate() {
+        out.push_str(&format!("\n[package-{}]\nid = {}\n", n + 1, quoted(id)));
+        if !o.deny.is_empty() { out.push_str(&format!("deny = [{}]\n", list(&o.deny))); }
+        if !o.allow.is_empty() { out.push_str(&format!("allow = [{}]\n", list(&o.allow))); }
+    }
     out
 }
 
@@ -267,6 +435,52 @@ mod tests {
         assert_eq!((parse_area("1G"), parse_area("64g"), parse_area("512G")), (Some(1), Some(64), Some(512)));
         for bad in ["", "G", "0G", "513G", "64", "64M", " 64G", "6 4G", "-1G", "0064G", "1.5G"] {
             assert_eq!(parse_area(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A package's overrides (ADR-0211 decision 4): read, written back,
+    /// and applied with the denial winning.
+    #[test]
+    fn overrides_narrow_and_widen_a_packages_grants() {
+        use manifest::{Network, Permissions};
+        let text = "[package-1]\nid = \"org.example.app\"\ndeny = [\"network:server\", \"documents\", \"D:\\\\DATA:rw\", \"sound\"]\n\
+                    allow = [\"pictures:rw\", \"network:client\", \"C:\\\\DOCUMENTS\\\\X\"]\n[package-2]\nid = \"org.example.b\"\ndeny = [\"network\"]\n";
+        let s = parse(text).expect("parses");
+        assert_eq!(parse(&render(&s)).expect("its rendering parses"), s);
+        let o = &s.packages["org.example.app"];
+        let mut p = Permissions {
+            read: vec!["C:\\Documents\\Notes".into(), "E:\\KEEP".into()],
+            write: vec!["D:".into(), "C:\\Music".into()],
+            create: vec!["C:\\Documents\\Notes".into()],
+            network: Network::Server,
+            devices: vec!["sound".into()],
+        };
+        apply_override(&mut p, o);
+        // Denied: the place, what lies in it (an allowed place too) and a
+        // grant holding it; writing alone leaves it readable.
+        assert_eq!(p.read, ["E:\\KEEP", "D:"]);
+        assert_eq!(p.write, ["C:\\Music", "C:\\Pictures"]);
+        assert!(p.create.is_empty() && p.devices.is_empty());
+        assert_eq!(p.network, Network::Client, "below the denied level");
+        let mut q = Permissions { network: Network::Client, ..Permissions::default() };
+        apply_override(&mut q, &s.packages["org.example.b"]);
+        assert_eq!(q.network, Network::None);
+        // The file portal asks the same of one file.
+        assert!(denies(o, "C:\\DOCUMENTS\\A.TXT", false) && denies(o, "d:\\data\\x.bin", true));
+        assert!(!denies(o, "D:\\DATA\\X.BIN", false) && !denies(o, "C:\\DOCUMENTSX\\A.TXT", true));
+        assert!(within("D:\\A", "D:") && within("d:\\a\\b", "D:\\A") && !within("D:\\AB", "D:\\A") && !within("D:", "D:\\A"));
+        for (text, what) in [
+            ("[package-1]\ndeny = [\"sound\"]\n", "no id"),
+            ("[package-1]\nid = \"no spaces\"\n", "package ID"),
+            ("[package-0]\nid = \"a.b\"\n", "no table"),
+            ("[package-1]\nid = \"a.b\"\nallow = [\"network\"]\n", "needs a level"),
+            ("[package-1]\nid = \"a.b\"\nallow = [\"C:\\\\OS2\"]\n", "allow"),
+            ("[package-1]\nid = \"a.b\"\ndeny = [\"documents:create\"]\n", "makes no folder"),
+            ("[package-1]\nid = \"a.b\"\ndeny = [\"network:all\"]\n", "network level"),
+            ("[package-1]\nid = \"a.b\"\ndeny = [\"sound\"]\n[package-2]\nid = \"a.b\"\n", "already"),
+        ] {
+            let e = parse(text).expect_err(text);
+            assert!(e.contains(what), "{text:?}: {e}");
         }
     }
 

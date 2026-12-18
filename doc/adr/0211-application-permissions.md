@@ -128,3 +128,21 @@ Built in `src/permission_store.rs`, `src/loader/portal.rs`, `pm_filedlg.rs`, `pm
 - The portal's dialog is not yet checked on a real desktop (`ci/check_desktop.sh`).
 
 Tested by the store's and the portal's unit tests, `only_the_shell_records_a_grant`, and `wps_shell_test busfile` / `busfilekept` in `workplace_shell_process_carries_out_object_calls` (32-bit and WE Shells): a scripted Shell dialog, the file read and written through the portal, then opened in a later run as a kept grant.
+
+## Addendum (2026-12-18): step 4 built, the user's overrides
+
+Built in `src/settings/file.rs` (pure, fuzzed with `host_settings`), `src/settings/mod.rs` and one line of a package's start in `main.rs`. All Warpine's own (unverified).
+
+- **Where they are kept.** The host settings file gets one table per package, `[package-N]` (numbered from 1, as a table name holds no dot) with `id`, `deny` and `allow`. Written only by `warpine --settings deny-grant ID GRANT`, `allow-grant ID GRANT` and `forget-grant ID GRANT`.
+- **A grant word** is `sound`, `network:loopback|client|server`, or a place as a manifest's `files` names one (`documents`, `D:\DATA`, `D:`) with `:ro` or `:rw`. A bare `network` is a word of `deny` alone.
+- **Allowing** adds: a place to read (or with `:rw` to write), `sound`, the network at least at that level.
+- **Denying** takes away, and wins over the manifest, over a file kept through the portal and over `allow`:
+  - `network:LEVEL` leaves the level just below it; a bare `network` leaves none.
+  - A place is denied wholly, or with `:rw` only its writing.
+  - Landlock has no rule that takes a folder out of a granted one. So a denied place also drops a grant that **holds** it: denying `C:\Documents\Private` to a package granted `documents` leaves it without `documents`.
+- **One place applies them:** where a package's permissions are settled at its start, after the kept portal grants. The process inside the namespaces gets the overrides from its first process with the drives' settings, and applies the same function.
+- **The portal** refuses a denied file too: the Shell's `WrpGrantFile` does not record it, and the package's first process does not open it.
+- **`forget-grant`** takes a word out of both lists and, when it names a file, out of the package's permission store (a file granted through the portal).
+- **System Setup's Packages page** lists them under the manifest's grants ("Changed by the user": `deny` / `allow` lines, then the portal's `keep` / `once` files), read through `WrpQueryPackageGrants` (WARPINE.47), which a package's process may not call. The page changes nothing: no guest writes the host's settings, so it names the command. This narrows the decision's "takes any of the last two back" to the command line.
+
+Overrides take effect at a package's next start. Tested by `overrides_narrow_and_widen_a_packages_grants`, `a_package_s_grants_are_denied_allowed_and_forgotten`, `wap_hello overrides` (a denied named folder, a denied network, an allowed folder) and System Setup's `/LIST` after the three commands.

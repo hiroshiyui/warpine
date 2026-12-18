@@ -581,10 +581,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The high-memory area's setting** (ADR-0210 addendum 2026-12-18): `[high-memory] area`, `WARPINE_HIGH_MEMORY_AREA`, gigabytes as `64G`, 1 to 512, 64 by default.
 - **Manifest format 4** (ADR-0211 addendum 2026-12-18): `files`' syntax and its `:ro` default, the named folders' places on drive C, the loopback level.
 - **The file portal and the permission store** (ADR-0211 addendum 2026-12-18): `WrpGrantFile` (WARPINE.46), `WRP_FDS_KEEPBOX` / `WRP_DID_KEEP_CB`, the Shell's `ChooseFile`, the store's file format and place, a package's first process opening the file, `once` grants ending with the package's runs.
+- **Package overrides** (ADR-0211 addendum 2026-12-18): the `[package-N]` tables, the grant words, a denial dropping a grant that holds the denied place, `deny-grant` / `allow-grant` / `forget-grant`, `WrpQueryPackageGrants` (WARPINE.47) and its text.
 - **Saved pointer settings** (ADR-0204 addendum 2026-12-18): the `WrpPM:Pointer` record, read at a program's first message queue.
 - **A vetoed `WM_CREATE`** (2026-12-18): the window `WinCreateWindow` discards gets no `WM_DESTROY` and no other call; the *PM Reference* says only that it is discarded.
 - **Metafiles as recorded pictures** (ADR-0212, Proposed 2026-12-18): the stored form, the play options taken and ignored; none built yet.
-- **Application permissions** (ADR-0211, accepted 2026-12-18): the whole vocabulary (format `"4"`'s `files` and its named folders and suffixes, `network = "loopback"`, the device names, `NAME.PERMISSIONS`), the default sandbox as stated, the store and the overrides; steps 1 to 3 built.
+- **Application permissions** (ADR-0211, accepted 2026-12-18): the whole vocabulary (format `"4"`'s `files` and its named folders and suffixes, `network = "loopback"`, the device names, `NAME.PERMISSIONS`), the default sandbox as stated, the store and the overrides; steps 1 to 4 built.
 - **`WrpIoSubmit2` and `WRPIOREQ2`** (ADR-0185 addendum 2026-12-18): the call, the record's upper half and reserved word, `WRPIO_SET_BUFFER`.
 - **PM calls' copies kept by stack depth** (ADR-0210 addenda 2026-12-18): a call's copies written back and freed once the thread's stack pointer is above the call's; the list of calls whose records are copied (`PM_RECORD_CALLS`).
 - **TCPIP64's pointer lengths** (ADR-0210 addendum 2026-12-18): `tcpip64::bounces`, how each call's pointer past 4 GB tells its length.

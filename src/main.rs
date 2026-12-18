@@ -1228,6 +1228,13 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
         if !list.iter().any(|p| p.eq_ignore_ascii_case(&path)) { list.push(path); }
     }
+    // Then the user's overrides (decision 4), in this one place: what is
+    // allowed is added, and a denial wins over the manifest, the kept
+    // files and what is allowed.
+    if let Some(over) = settings::current().packages.get(&package.manifest.id) {
+        settings::file::apply_override(&mut package.manifest.permissions, over);
+        info!("package {}: the user's overrides applied ({} denied, {} allowed)", package.manifest.id, over.deny.len(), over.allow.len());
+    }
     // Started by another package: only its own ID, or one whose author's
     // key Warpine holds, so it cannot borrow another package's data folder
     // (code review 2026-12-06).

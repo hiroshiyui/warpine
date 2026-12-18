@@ -1023,6 +1023,9 @@ static REGISTRY: &[ApiEntry] = &[
     // (ADR-0211 decision 3: the file portal's grant).
     ApiEntry { ordinal: WARPINE_BASE + 46, module: "WARPINE", name: "WrpGrantFile", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_grant_file(a[0],a[1],a[2])) },
+    // What the user changed of a package's grants, for System Setup.
+    ApiEntry { ordinal: WARPINE_BASE + 47, module: "WARPINE", name: "WrpQueryPackageGrants", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_package_grants(a[0],a[1],a[2])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

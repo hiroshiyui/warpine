@@ -74,7 +74,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | `WARPINE_TRACE` | _(unset)_, `0`, `false` | _(unset)_ | Default pretty log format |
 | `WARPINE_TRACE` | `1`, `strace` | — | Compact strace-like API call format |
 | `WARPINE_TRACE` | `json` | — | JSON Lines (one object per event) |
-| `WARPINE_SETTINGS_FILE` | a file path | `$XDG_CONFIG_HOME/warpine/settings.toml` | The host settings file (ADR-0204): drives D: to Z:, the desktop size, sound and the high-memory area, written by `warpine --settings`; the integration tests name one that does not exist |
+| `WARPINE_SETTINGS_FILE` | a file path | `$XDG_CONFIG_HOME/warpine/settings.toml` | The host settings file (ADR-0204): drives D: to Z:, the desktop size, sound, packages' overrides and the high-memory area, written by `warpine --settings`; the integration tests name one that does not exist |
 | `WARPINE_DESKTOP_W`, `WARPINE_DESKTOP_H` | Pels | the settings file's `[desktop] size`, else `1024`, `768` | Size of the virtual PM desktop (also reported by `SV_CXSCREEN`/`SV_CYSCREEN`). At a display scale the window takes `pels × WARPINE_SCALE` host pixels (1024 × 768 at 1.5 is 1536 × 1152), so on a smaller screen set a desktop that fits: a window manager that shrinks the window shrinks the desktop, and windows keep their place from its bottom edge, as PM coordinates count |
 | `WARPINE_SCALE`, `WARPINE_TEXT_SCALE` | a number from 1 to 4 | the display's content scale; 1 | The session's HiDPI scales (ADR-0159): host pixels per pel, and the system font's further enlargement. The desktop server fixes them when it starts. The desktop is presented at the dp scale: drawn in pels and enlarged by the renderer, with pointer input in pels (sharp at whole scales, smooth at fractional ones). Window surfaces keep a copy in host pixels (step 2b part 1), which the desktop server shows (part 3): client areas drawn at the scale are crisp (text, boxes, straight and diagonal solid lines, the controls' anti-aliased shapes; patterned lines, areas and arcs are enlarged), and so is Warpine's chrome (title bars, borders, menu bars, pull-downs and pop-up menus, step 4); system icons are drawn from 64-pel renders wherever they are drawn whole (message boxes, `SS_SYSICON` statics, `WinDrawPointer`, icon buttons, containers, value sets, step 5), programs' icons from their bitmap arrays' larger entries, mini icons (`DP_MINI`) with their own pels, and blits stretched, at fractional scales or from memory bitmaps (which keep a copy in host pixels, 32 M host pixels a process) from their source's host pixels; icons without larger entries and the pointer are enlarged; a VIO window's text is its 8 × 16 cells enlarged at whole scales, and drawn at the next whole one and reduced smoothly at fractional ones (part 4). The in-process desktop (`WARPINE_DESKTOP=local`) composes the same way. `WARPINE_HOST_DUMP=<file>` makes the CPU compositor (the server's, or the in-process software one) write its desktop in host pixels (PPM) with each dump (the scaled golden tests compare it, `tests/golden/*.host.sig`). `DevQueryCaps` gives `CAPS_HORIZONTAL_RESOLUTION` / `CAPS_VERTICAL_RESOLUTION` at 96 dpi times the dp scale (3780 pels a metre at 1). The text scale enlarges the system font (16 pels × sp, so dialog units and the font's metrics follow) and the title and menu bars (20 pels × sp) |
 | `WARPINE_COMPOSITOR` | `software`, `layered` | `layered` on a display, `software` on SDL's `dummy`/`offscreen` drivers | How PM frames reach the screen: `layered` keeps one texture per window and draws them with the platform's accelerated SDL renderer (OpenGL, Vulkan, Metal or Direct3D; `SDL_RENDER_DRIVER=gpu` picks SDL_GPU) with vsync, so moving a window costs no redrawing; `software` composites on the CPU into one texture. `layered` falls back to `software` when no renderer can be created |
@@ -525,6 +525,27 @@ A package needs no grant for the files its user picks (ADR-0211 decision 3; Warp
 - **Later runs:** a kept file is among the package's grants from its start, like a manifest grant of that one file.
 - **The store:** `$XDG_STATE_HOME/warpine-package-grants/<ID>`, written by the Shell through `WrpGrantFile` alone, out of every package's reach. It is emptied when the package's signer changes.
 - **Not through the portal:** a dialog with the program's own template or dialog procedure, a modeless one, one for several files; a program the package started; a package run without namespaces; a session without the Shell. These get the dialog of their own process, over the package's own grants. Files of `C:\OS2` and `C:\WARPINE` are never granted.
+
+### The user's overrides
+
+The user narrows or widens one package's grants from the host (ADR-0211 decision 4; Warpine's own design), never from a guest:
+
+```bash
+warpine --settings deny-grant org.example.app network       # no network at all
+warpine --settings deny-grant org.example.app documents:rw  # C:\Documents read-only at most
+warpine --settings allow-grant org.example.app 'D:\DATA:rw'
+warpine --settings forget-grant org.example.app network     # the manifest's again
+warpine --settings                                          # shows them
+```
+
+| Grant word | Allowed | Denied |
+|---|---|---|
+| `sound` | sound | no sound |
+| `network:loopback`, `network:client`, `network:server` | the network at least at that level | that level and those above it |
+| `network` | (not a word of `allow`) | no network |
+| a place: `documents`, `D:\DATA`, `D:` (as format `"4"`'s `files`) | readable; with `:rw` writable | out of reach; with `:rw` only not writable |
+
+A denial wins over the manifest, over a file kept through the file portal, and over what is allowed. Denying a place inside a granted folder takes the whole grant away: nothing can be cut out of a granted folder. `forget-grant` with a file's name also takes back a file granted through the portal. Changes hold from the package's next start. System Setup's Packages page lists them under each package's manifest grants.
 
 `wap_packages_built_by_gcc_and_clang_verify` holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
 
@@ -1336,6 +1357,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 44 | `WrpSetSessionCountry(ULONG ulCountry)` | the session's country for its running programs (round nine S6): the caller's `DosQueryCtryInfo` gives `ulCountry` at once with the formats it implies (date order and separator, clock, list separator, currency; an unknown country only its code), the code page and the host's number separators kept; through the desktop server (protocol 32, `Country`) every other program takes it as its message arrives, a program connecting later gets it too, and `org.warpine.Settings` signals `CountryChanged`. System Setup's Country page calls it when it saves. A program without a desktop link (a text-mode one outside the VIO window) started afterwards reads `CONFIG.SYS`, so a caller that does not save it there changes only the running programs. `ERROR_INVALID_PARAMETER` for 0 or past 999; `ERROR_ACCESS_DENIED` in a package's process. Sample: `pm_xcountry_test` |
 | 45 | `WrpIoSubmit2(HIOQ, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted)` | `WrpIoSubmit` with `WRPIOREQ2` records (32 bytes: a `WRPIOREQ`, then `ulBufferHigh` and `ulReserved`, 0), whose buffer address has an upper half, set with `WRPIO_SET_BUFFER`: a WE program's memory above 4 GB, the pool's or the reservation area's (a read's buffer there must be committed and writable when submitted). A 32-bit program's upper half is 0. ADR-0185 addendum |
 | 46 | `WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl)` | the file portal's grant (ADR-0211 decision 3): file `pszFile` (fully qualified) recorded for package `pszPackage` in the permission store, to write too with `WRP_GRANT_WRITE`, for its later runs too with `WRP_GRANT_KEEP`; only the installed Workplace Shell (`ERROR_ACCESS_DENIED`), `ERROR_INVALID_PARAMETER` for a name that is no file's, no package ID, or a file of `C:\OS2` or `C:\WARPINE` |
+| 47 | `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)` | what the user changed of a package's grants (ADR-0211 decision 4), as lines: `deny GRANT` / `allow GRANT` (the host settings' overrides), then `keep rw|ro FILE` / `once rw|ro FILE` (the file portal's); `ERROR_ACCESS_DENIED` in a package's process, `ERROR_INVALID_PARAMETER` for no package ID, `ERROR_BUFFER_OVERFLOW` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1611,7 +1633,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 715 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 499 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 716 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 499 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|

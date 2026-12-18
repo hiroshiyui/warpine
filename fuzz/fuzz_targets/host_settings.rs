@@ -24,6 +24,19 @@ fuzz_target!(|data: &[u8]| {
             assert!(file::is_host_dir(&d.path));
             assert!(d.label.as_deref().is_none_or(file::is_label));
         }
+        // A package's overrides (ADR-0211 decision 4): every entry kept is
+        // a grant word, and applying them never widens past what they name.
+        for o in s.packages.values() {
+            assert!(o.deny.iter().all(|d| file::parse_grant(d, true).is_ok()));
+            assert!(o.allow.iter().all(|a| file::parse_grant(a, false).is_ok()));
+            let mut p = manifest::Permissions { network: manifest::Network::Server, ..manifest::Permissions::default() };
+            file::apply_override(&mut p, o);
+            for d in o.deny.iter().filter_map(|d| file::parse_grant(d, true).ok()) {
+                if let file::Grant::Files { path, write: false } = d {
+                    assert!(!p.read.iter().chain(&p.write).any(|g| file::within(g, &path) || file::within(&path, g)), "a denied place is held");
+                }
+            }
+        }
         assert_eq!(file::parse(&file::render(&s)).as_ref(), Ok(&s), "a rendering parses back alike");
     }
 });

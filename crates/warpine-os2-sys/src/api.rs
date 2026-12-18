@@ -10441,6 +10441,10 @@ unsafe extern "C" {
     pub fn WrpGrantFile(pszPackage: PCSZ, pszFile: PCSZ, fl: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpQueryPackageGrants(pszPackage: PCSZ, pszBuf: PSZ, cbBuf: ULONG) -> APIRET;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _WRPBACKGROUND {

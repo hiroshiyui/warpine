@@ -588,6 +588,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             44 => "WrpSetSessionCountry",
             45 => "WrpIoSubmit2",
             46 => "WrpGrantFile",
+            47 => "WrpQueryPackageGrants",
             _ => "?",
         },
 

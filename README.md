@@ -66,7 +66,7 @@ _Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-1
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1214 API entry points (`warpine --compat`) in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and WARPINE.DLL; 16-bit OS/2 1.x programs in every memory model.
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1215 API entry points (`warpine --compat`) in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and WARPINE.DLL; 16-bit OS/2 1.x programs in every memory model.
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS, shared memory between a session's processes; Warpine's own UTF-8 codepage (ADR-0184), asynchronous I/O (ADR-0185) and service manager (ADR-0186).
 - **Presentation Manager:** windows and messages, GPI, the built-in controls, menus, dialogs, the standard file and font dialogs, drag and drop, hooks, the clipboard and DDE, on one desktop per session run by a desktop server: Warp 4-style controls in Warp 3's colours, Breeze icons, IBM Plex text, soft window shadows.
 - **Text mode:** VIO, KBD and MOU in a PM window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
@@ -140,12 +140,12 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 - **Other ways to start it:** `cargo run -- --install-desktop-entries` adds a "Workplace Shell" entry to the host's menus. Because `WPSHELL.SVC` is in `C:\WARPINE\SERVICES`, starting any OS/2 program starts the desktop too, and restarts it if it fails (`WARPINE_SERVICES=off` stops that).
 - **Things to try:** open the Drives, System and Trash Bin folders; drag files between folder views; open an object's Settings; press Ctrl+Esc for the Window List (show, hide or close a program, tile or cascade them); drag the LaunchPad by its grip at its left end. Files put in `C:\Desktop` show up on the desktop.
 - **Ending the session:** the desktop's pop-up menu (a right click on an empty spot) has **Shut down**, which closes the session's programs and ends the shell. The next desktop starts the programs again, as its Restore setting says (`WPSHELL /RESTORE ALWAYS|ASK|NEVER`).
-- **Settings:** `warpine --settings` shows the host settings (ADR-0204): `--settings map-drive D: DIR [--read-only] [--label NAME]` maps a host folder as a drive from D: to Z:, `--settings desktop-size 1280x800` sets the desktop's size (`WARPINE_DESKTOP_W` / `WARPINE_DESKTOP_H` still override it), `--settings sound off` turns sound off, `--settings high-memory-area 128G` sets how much address space a WE program may reserve past 4 GB (64 GB by default, at most 512 GB; `WARPINE_HIGH_MEMORY_AREA` overrides it). They live in `~/.config/warpine/settings.toml`, which no OS/2 program can reach. **System Setup** (`C:\WARPINE\APPS\CONFIG\CONFIG.EXE`, `make -C apps install`) shows them and sets the country, the code page and the system colours.
+- **Settings:** `warpine --settings` shows the host settings (ADR-0204): `--settings map-drive D: DIR [--read-only] [--label NAME]` maps a host folder as a drive from D: to Z:, `--settings desktop-size 1280x800` sets the desktop's size (`WARPINE_DESKTOP_W` / `WARPINE_DESKTOP_H` still override it), `--settings sound off` turns sound off, `--settings high-memory-area 128G` sets how much address space a WE program may reserve past 4 GB (64 GB by default, at most 512 GB; `WARPINE_HIGH_MEMORY_AREA` overrides it), `--settings deny-grant ID GRANT` / `allow-grant` / `forget-grant` narrow or widen one package's grants (`network`, `sound`, a folder; a denial wins over its manifest). They live in `~/.config/warpine/settings.toml`, which no OS/2 program can reach. **System Setup** (`C:\WARPINE\APPS\CONFIG\CONFIG.EXE`, `make -C apps install`) shows them and sets the country, the code page and the system colours.
 
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3982 unit tests and 475 integration tests (these need /dev/kvm)
+cargo test                                  # 3985 unit tests and 475 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)

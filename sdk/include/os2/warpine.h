@@ -378,6 +378,17 @@ APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 #define WRP_DID_KEEP_CB  0x7F02
 APIRET APIENTRY WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl);
 
+/* What the user changed of package pszPackage's grants (ADR-0211
+ * decision 4, Warpine's own call), as lines of text ending in \n:
+ * "deny GRANT" and "allow GRANT" for the overrides of the host's settings
+ * (warpine --settings deny-grant / allow-grant), then "keep rw|ro FILE"
+ * and "once rw|ro FILE" for the files granted through the file portal,
+ * kept or for the run going. An empty string when there are none.
+ * ERROR_ACCESS_DENIED in a package's process, ERROR_INVALID_PARAMETER for
+ * a name that is no package ID, ERROR_BUFFER_OVERFLOW when cbBuf is too
+ * small. The settings are those this program started with. */
+APIRET APIENTRY WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf);
+
 /* A wallpaper behind a window (ADR-0208): Warpine's presentation
  * parameter WRP_PP_BACKGROUNDIMAGE, set with WinSetPresParam and inherited
  * as PP_BACKGROUNDCOLOR is. Its value is a WRPBACKGROUND of

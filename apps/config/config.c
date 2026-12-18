@@ -370,6 +370,24 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
     free( text );
 }
 
+/* What the user changed of package wap's grants (ADR-0211 decision 4):
+ * the overrides of the host's settings and the files granted through the
+ * file portal, one per line after buf's text, and how they are changed. */
+static void package_user_grants( const char *wap, char *buf, size_t cb )
+{
+    static char    grants[2048];
+    WRPPACKAGEINFO info;
+    char          *line;
+    size_t         at = strlen( buf );
+    if( WrpQueryPackageInfo( (PCSZ)wap, &info ) || WrpQueryPackageGrants( (PCSZ)info.szId, (PSZ)grants, sizeof( grants ) )
+        || !grants[0] )
+        return;
+    if( at + 64 < cb ) at += (size_t)snprintf( buf + at, cb - at, "Changed by the user:\r\n" );
+    for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) )
+        if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "  %s\r\n", line );
+    if( at + 80 < cb ) snprintf( buf + at, cb - at, "(warpine --settings deny-grant, allow-grant, forget-grant)\r\n" );
+}
+
 /* The packages in C:\WARPINE\APPS: their paths into paths (at most max). */
 static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
 {
@@ -604,6 +622,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             static char perms[4096];
             if( i >= 0 && (ULONG)i < package_count ) {
                 package_permissions( package_paths[i], perms, sizeof( perms ) );
+                package_user_grants( package_paths[i], perms, sizeof( perms ) );
                 set_text( page, IDD_PACKAGE_PERMS, perms );
             }
         }
@@ -734,6 +753,7 @@ static void list_facts( void )
         if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) ) continue;
         printf( "config: package %s\n", info.szId );
         package_permissions( package_paths[i], perms, sizeof( perms ) );
+        package_user_grants( package_paths[i], perms, sizeof( perms ) );
         for( line = strtok( perms, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) printf( "config:   %s\n", line );
     }
 }

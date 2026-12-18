@@ -5561,6 +5561,22 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                         "{compiler}: format 4:\n{text}{}", String::from_utf8_lossy(&out.stderr));
                 assert!(c.join("Documents/WapHello/MADE.TXT").exists() && !c.join("Documents/ABOVE.TXT").exists()
                         && !c.join("Pictures/NEW.TXT").exists(), "{compiler}: the grants' reach on the host");
+                // The user's overrides (decision 4), from the host's
+                // settings: a denial wins over the manifest, and what is
+                // allowed is added.
+                let settings = dir.path().join("overrides.toml");
+                std::fs::write(&settings, "[package-1]\nid = \"org.warpine.tests.four\"\ndeny = [\"pictures\", \"network\"]\n\
+                                           allow = [\"C:\\\\EXTRA:rw\"]\n").unwrap();
+                std::fs::create_dir_all(c.join("EXTRA")).unwrap();
+                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("overrides")
+                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "error").stdin(Stdio::null())
+                    .output().expect("run warpine");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: overrides 5/5"),
+                        "{compiler}: overrides:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(c.join("EXTRA/E.TXT").exists(), "{compiler}: the allowed folder on the host");
             }
             // Under a debugger its network stays narrowed (ADR-0165
             // addendum): the stub's socket is bound first, and the run
@@ -6376,8 +6392,28 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         let what = format!("{compiler} (we {we})");
+        // The user's overrides of a package's grants (ADR-0211 decision
+        // 4), written by the host's command alone and shown on the
+        // Packages page.
+        for (change, said) in [(["deny-grant", "org.warpine.textedit", "sound"], "sound is denied"),
+                               (["allow-grant", "org.warpine.textedit", "pictures:rw"], "pictures:rw is allowed"),
+                               (["deny-grant", "org.warpine.textedit", "D:"], "D: is denied"),
+                               (["forget-grant", "org.warpine.textedit", "D:"], "the override D: is forgotten")] {
+            let out = Command::new(warpine()).arg("--settings").args(change)
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings)
+                .output().expect("warpine --settings");
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(said),
+                    "{what}: {change:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        let refused = Command::new(warpine()).args(["--settings", "allow-grant", "org.warpine.textedit", "C:\\WARPINE"])
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings).output().expect("warpine --settings");
+        assert_eq!(refused.status.code(), Some(2), "{what}: Warpine's own folder is never allowed");
         let list = run(&["/LIST"], None);
         assert!(list.contains("config: drive C: OS2") && list.contains("config: drive D: DATA"), "{what}:\n{list}");
+        if package.exists() {
+            assert!(list.contains("config:   Changed by the user:") && list.contains("config:     deny sound")
+                    && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
+        }
         assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
         if package.exists() {
             assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");

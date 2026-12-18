@@ -100,6 +100,10 @@ fn answer(shared: &super::SharedState, store_dir: &std::path::Path, id: &str, pa
     if !crate::permission_store::load(store_dir, id).allows(&path, changes(mode, flags)) {
         return Err(Os2Error::ACCESS_DENIED);
     }
+    // Nor what the user denied this package (decision 4).
+    if crate::settings::current().packages.get(id).is_some_and(|o| crate::settings::file::denies(o, &path, changes(mode, flags))) {
+        return Err(Os2Error::ACCESS_DENIED);
+    }
     let mut dm = shared.drive_mgr.lock_or_recover();
     let (handle, action) = dm.open_file(&path, mode, SharingMode::DenyNone, flags, FileAttribute::NORMAL)?;
     let file = dm.clone_host_file(handle);
@@ -198,12 +202,59 @@ impl super::Loader {
             || crate::wap::manifest::parse_file_grant(&file).is_err() {
             return ERROR_INVALID_PARAMETER;
         }
+        // A place the user denied the package is not granted through the
+        // dialog either (decision 4: a denial wins).
+        if crate::settings::current().packages.get(&id).is_some_and(|o| crate::settings::file::denies(o, &file, false)) {
+            tracing::warn!("portal: {file} is denied to {id} by the user's overrides");
+            return ERROR_ACCESS_DENIED;
+        }
         let Some(dir) = crate::permission_store::dir_beside(&super::crash_dump::crash_dir()) else { return ERROR_GEN_FAILURE };
         match crate::permission_store::update(&dir, &id, |s| s.put(&file, fl & WRP_GRANT_WRITE != 0, fl & WRP_GRANT_KEEP != 0)) {
             Ok(true) => { tracing::info!("portal: {file} granted to {id}"); NO_ERROR }
             Ok(false) => ERROR_INVALID_PARAMETER,
             Err(e) => { tracing::warn!("portal: the grant of {file} to {id} was not recorded: {e}"); ERROR_GEN_FAILURE }
         }
+    }
+}
+
+/// A package's overrides and stored grants as `WrpQueryPackageGrants`
+/// gives them: `deny` / `allow` lines, then the store's `keep` / `once`
+/// ones.
+fn grants_text(over: Option<&crate::settings::file::PackageOverride>, store: &crate::permission_store::Store) -> String {
+    let mut out = String::new();
+    if let Some(o) = over {
+        for d in &o.deny { out.push_str(&format!("deny {d}\n")); }
+        for a in &o.allow { out.push_str(&format!("allow {a}\n")); }
+    }
+    for g in &store.grants {
+        out.push_str(&format!("{} {} {}\n", if g.kept { "keep" } else { "once" }, if g.write { "rw" } else { "ro" }, g.path));
+    }
+    out
+}
+
+impl super::Loader {
+    /// `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)`
+    /// (WARPINE.47, ADR-0211 decision 4): the user's overrides of the
+    /// package's grants and the files granted to it through the portal,
+    /// as text, for System Setup. Never in a package's process
+    /// (`ERROR_ACCESS_DENIED`); `ERROR_INVALID_PARAMETER` for no package
+    /// ID or no buffer, `ERROR_BUFFER_OVERFLOW` for one too small
+    /// (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_query_package_grants(&self, psz_package: u32, p_buf: u32, cb: u32) -> u32 {
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, NO_ERROR};
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        if psz_package == 0 || p_buf == 0 { return ERROR_INVALID_PARAMETER; }
+        let id = self.read_guest_string(psz_package);
+        if crate::wap::manifest::check_id(&id).is_err() { return ERROR_INVALID_PARAMETER; }
+        let store = crate::permission_store::dir_beside(&super::crash_dump::crash_dir())
+            .map(|dir| crate::permission_store::load(&dir, &id)).unwrap_or_default();
+        let text = grants_text(crate::settings::current().packages.get(&id), &store);
+        let bytes = super::codepage::cp_encode(&text, self.process_codepage());
+        if bytes.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        let mut out = bytes;
+        out.push(0);
+        if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
     }
 }
 
@@ -236,6 +287,19 @@ mod tests {
         assert_ne!(l.os2_exe_path().to_ascii_uppercase(), super::super::pmwp_objects::SHELL_PROGRAM);
         assert_eq!(l.wrp_grant_file(0, 0, 0), super::super::constants::ERROR_ACCESS_DENIED);
         assert_eq!(l.wrp_grant_file(0x10000, 0x10000, WRP_GRANT_KEEP), super::super::constants::ERROR_ACCESS_DENIED);
+    }
+
+    /// System Setup's text: the overrides, then the stored files.
+    #[test]
+    fn a_packages_grants_are_listed_as_lines() {
+        let over = crate::settings::file::PackageOverride { deny: vec!["network".into()], allow: vec!["pictures:rw".into()] };
+        let mut store = crate::permission_store::Store::default();
+        store.put("C:\\DOCS\\A.TXT", true, true);
+        store.put("D:\\B.TXT", false, false);
+        assert_eq!(grants_text(Some(&over), &store), "deny network\nallow pictures:rw\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n");
+        assert_eq!(grants_text(None, &crate::permission_store::Store::default()), "");
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.wrp_query_package_grants(0, 0, 0), super::super::constants::ERROR_INVALID_PARAMETER);
     }
 
     /// The anchor opens what the store grants the package, as granted, and

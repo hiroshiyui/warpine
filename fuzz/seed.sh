@@ -77,7 +77,7 @@ mkdir -p corpus/permission_store
 printf 'warpine-grants 1\nsigner 0123abcd\nanswered\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n' \
     > corpus/permission_store/full
 # host_settings: a settings file of every table (ADR-0204).
-printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n' \
+printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full
 # fontconfig_conf: a configuration with comments, prefixes and includes.
 printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig>\n<!-- c -->\n<dir>/usr/share/fonts</dir>\n<dir prefix="xdg">fonts</dir>\n<dir>~/.fonts</dir>\n<include ignore_missing="yes">conf.d</include>\n<include prefix="xdg">fontconfig/fonts.conf</include>\n<dir>/a&amp;b&#x41;</dir>\n</fontconfig>\n' > corpus/fontconfig_conf/fonts.conf

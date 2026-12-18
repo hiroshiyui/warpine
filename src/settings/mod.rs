@@ -119,8 +119,10 @@ pub fn pass_to(cmd: &mut std::process::Command, held: &[&Path]) {
     let s = current();
     cmd.env_remove(PASSED_DRIVES_ENV);
     let drives = drives_of(s, held);
-    if !drives.is_empty() {
-        cmd.env(PASSED_DRIVES_ENV, file::render(&Settings { drives, ..Settings::default() }));
+    // The overrides too (ADR-0211 decision 4): the process inside narrows
+    // its own grants by them, as this one did for its namespaces.
+    if !drives.is_empty() || !s.packages.is_empty() {
+        cmd.env(PASSED_DRIVES_ENV, file::render(&Settings { drives, packages: s.packages.clone(), ..Settings::default() }));
     }
     if let Some((w, h)) = s.desktop_size
         && std::env::var_os(DESKTOP_W_ENV).is_none() && std::env::var_os(DESKTOP_H_ENV).is_none()
@@ -215,10 +217,18 @@ pub enum Change {
     DesktopSize(Option<(u32, u32)>),
     Sound(bool),
     HighMemoryArea(Option<u32>),
+    /// A package's override (ADR-0211 decision 4): `grant` denied or
+    /// allowed to package `id`, or taken out of both lists (and, a file,
+    /// out of what the user granted it through the file portal).
+    DenyGrant { id: String, grant: String },
+    AllowGrant { id: String, grant: String },
+    ForgetGrant { id: String, grant: String },
 }
 
 const USAGE: &str = "usage: warpine --settings [map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
-                     | desktop-size WxH|default | sound on|off | high-memory-area NG|default]";
+                     | desktop-size WxH|default | sound on|off | high-memory-area NG|default \
+                     | deny-grant ID GRANT | allow-grant ID GRANT | forget-grant ID GRANT]\n\
+                     a GRANT: sound, network[:loopback|client|server], or a place (documents, D:\\DATA, D:) with :ro or :rw";
 
 /// Parse `warpine --settings`'s arguments (after the switch): `Ok(None)`
 /// shows the settings.
@@ -255,6 +265,18 @@ pub fn parse_command(args: &[String]) -> Result<Option<Change>, String> {
             Some(gb) => Ok(Some(Change::HighMemoryArea(Some(gb)))),
             None => bad(&format!("{s}: not gigabytes as 64G, {} to {}", file::MIN_AREA_GB, file::MAX_AREA_GB)),
         },
+        [cmd, id, grant] if matches!(cmd.as_str(), "deny-grant" | "allow-grant" | "forget-grant") => {
+            if crate::wap::manifest::check_id(id).is_err() { return bad(&format!("{id}: not a package ID")); }
+            let (id, grant) = (id.clone(), grant.clone());
+            let deny = cmd != "allow-grant";
+            // Forgotten as written: an entry no longer understood goes too.
+            if cmd != "forget-grant" && let Err(why) = file::parse_grant(&grant, deny) { return bad(&format!("{grant}: {why}")); }
+            Ok(Some(match cmd.as_str() {
+                "deny-grant" => Change::DenyGrant { id, grant },
+                "allow-grant" => Change::AllowGrant { id, grant },
+                _ => Change::ForgetGrant { id, grant },
+            }))
+        }
         _ => bad("unknown settings command"),
     }
 }
@@ -300,7 +322,50 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
                 None => "the area past 4 GB is the default size".into(),
             }
         }
+        Change::DenyGrant { id, grant } | Change::AllowGrant { id, grant } if !settings.packages.contains_key(&id)
+            && settings.packages.len() >= file::MAX_OVERRIDES => {
+            return Err(format!("{id}: {grant} not added, the file overrides {} packages already", file::MAX_OVERRIDES));
+        }
+        Change::DenyGrant { id, grant } => {
+            let o = settings.packages.entry(id.clone()).or_default();
+            add_entry(&mut o.deny, &grant)?;
+            format!("{id}: {grant} is denied from its next start")
+        }
+        Change::AllowGrant { id, grant } => {
+            let o = settings.packages.entry(id.clone()).or_default();
+            add_entry(&mut o.allow, &grant)?;
+            format!("{id}: {grant} is allowed from its next start{}",
+                    if o.deny.is_empty() { "" } else { " (what is denied stays denied)" })
+        }
+        Change::ForgetGrant { id, grant } => {
+            let before = settings.packages.get(&id).map_or(0, |o| o.deny.len() + o.allow.len());
+            if let Some(o) = settings.packages.get_mut(&id) {
+                o.deny.retain(|e| !e.eq_ignore_ascii_case(&grant));
+                o.allow.retain(|e| !e.eq_ignore_ascii_case(&grant));
+                if *o == file::PackageOverride::default() { settings.packages.remove(&id); }
+            }
+            let after = settings.packages.get(&id).map_or(0, |o| o.deny.len() + o.allow.len());
+            // A file the user granted it through the portal goes too.
+            let stored = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir())
+                .filter(|_| crate::permission_store::is_file_path(&grant))
+                .and_then(|dir| crate::permission_store::update(&dir, &id, |s| s.take(&grant)).ok())
+                .unwrap_or(false);
+            match (before != after, stored) {
+                (false, false) => return Err(format!("{id}: {grant} is neither an override nor a file granted to it")),
+                (true, false) => format!("{id}: the override {grant} is forgotten"),
+                (false, true) => format!("{id}: the file {grant} is no longer granted to it"),
+                (true, true) => format!("{id}: the override {grant} is forgotten, and the file is no longer granted to it"),
+            }
+        }
     })
+}
+
+/// Add `grant` to an override's list, once.
+fn add_entry(list: &mut Vec<String>, grant: &str) -> Result<(), String> {
+    if list.iter().any(|e| e.eq_ignore_ascii_case(grant)) { return Ok(()); }
+    if list.len() >= file::MAX_OVERRIDE_ENTRIES { return Err(format!("{grant}: the list holds {} entries already", file::MAX_OVERRIDE_ENTRIES)); }
+    list.push(grant.to_string());
+    Ok(())
 }
 
 /// The settings as `warpine --settings` shows them.
@@ -320,6 +385,10 @@ pub fn describe(settings: &Settings, path: &Path) -> String {
     match settings.high_memory_area {
         Some(gb) => out.push_str(&format!("high-memory area: {gb} GB\n")),
         None => out.push_str("high-memory area: the default size\n"),
+    }
+    for (id, o) in &settings.packages {
+        for d in &o.deny { out.push_str(&format!("package {id}: deny {d}\n")); }
+        for a in &o.allow { out.push_str(&format!("package {id}: allow {a}\n")); }
     }
     out
 }
@@ -400,6 +469,36 @@ mod tests {
                     "high-memory-area 1024G", "high-memory-area 64"] {
             assert!(parse_command(&args(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// A package's overrides (ADR-0211 decision 4): added once, shown,
+    /// and forgotten; a word that is no grant is refused before the file
+    /// is touched.
+    #[test]
+    fn a_package_s_grants_are_denied_allowed_and_forgotten() {
+        let c = Path::new("/nonexistent-drive-c");
+        let change = |s: &str| parse_command(&args(s)).expect(s).expect("a change");
+        assert_eq!(change("deny-grant org.example.app network"),
+                   Change::DenyGrant { id: "org.example.app".into(), grant: "network".into() });
+        for bad in ["deny-grant org.example.app", "deny-grant no/id sound", "allow-grant org.example.app network",
+                    "allow-grant org.example.app C:\\OS2", "deny-grant org.example.app documents:create"] {
+            assert!(parse_command(&args(bad)).is_err(), "{bad}");
+        }
+        let mut s = Settings::default();
+        for cmd in ["deny-grant org.example.app network", "deny-grant org.example.app network", "deny-grant org.example.app documents",
+                    "allow-grant org.example.app D:\\DATA:rw"] {
+            apply(&mut s, change(cmd), c).expect(cmd);
+        }
+        let o = &s.packages["org.example.app"];
+        assert_eq!((o.deny.as_slice(), o.allow.as_slice()), (&["network".to_string(), "documents".into()][..], &["D:\\DATA:rw".to_string()][..]));
+        let shown = describe(&s, Path::new("/x/settings.toml"));
+        assert!(shown.contains("package org.example.app: deny documents\n") && shown.contains("package org.example.app: allow D:\\DATA:rw\n"), "{shown}");
+        assert_eq!(file::parse(&file::render(&s)).unwrap(), s);
+        for cmd in ["forget-grant org.example.app network", "forget-grant org.example.app documents", "forget-grant org.example.app D:\\DATA:rw"] {
+            apply(&mut s, change(cmd), c).expect(cmd);
+        }
+        assert!(s.packages.is_empty(), "an emptied override leaves no table");
+        assert!(apply(&mut s, change("forget-grant org.example.app sound"), c).unwrap_err().contains("neither"));
     }
 
     #[test]

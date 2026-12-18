@@ -404,8 +404,25 @@ static void check_format4( void )
     if( far >= 0 ) soclose( far );
 }
 
+/* The format-4 package under the user's overrides (ADR-0211 decision 4:
+ * the test's settings deny it pictures and its network, and allow it
+ * C:\EXTRA to write): a denial wins over the manifest. */
+static void check_overrides( void )
+{
+    check( "a grant the user did not touch holds", opens( "C:\\Documents\\WapHello\\MADE.TXT", 1 ) );
+    check( "a denied named folder is not readable", !opens( "C:\\Pictures\\P.TXT", 0 ) );
+    check( "an allowed folder takes a file", opens( "C:\\EXTRA\\E.TXT", 1 ) );
+    check( "a file outside both is not readable", !opens( "C:\\OUTSIDE.TXT", 0 ) );
+    check( "the denied network: no Internet socket", socket( PF_INET, SOCK_STREAM, 0 ) < 0 );
+}
+
 int main( int argc, char *argv[] )
 {
+    if( argc > 1 && strcmp( argv[ 1 ], "overrides" ) == 0 ) {
+        check_overrides();
+        printf( "wap_hello: overrides %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[ 1 ], "format4" ) == 0 ) {
         check_format4();
         printf( "wap_hello: format 4 %d/%d\n", passed, total );

@@ -953,6 +953,7 @@ WARPINE.43    WrpLeaveCallback          # NOTE: Warpine extension: an exception 
 WARPINE.44    WrpSetSessionCountry      # NOTE: Warpine extension: the session's country for its running programs (round nine S6)
 WARPINE.45    WrpIoSubmit2              # NOTE: Warpine extension: WrpIoSubmit with buffers above 4 GB (ADR-0185 addendum)
 WARPINE.46    WrpGrantFile              # NOTE: Warpine extension: the Workplace Shell records a file the user granted a package (ADR-0211 decision 3)
+WARPINE.47    WrpQueryPackageGrants     # NOTE: Warpine extension: the user's overrides and stored file grants of a package, as text (ADR-0211 decision 4)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo
