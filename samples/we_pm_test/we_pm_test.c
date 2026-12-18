@@ -398,6 +398,66 @@ static void transfer_checks(HAB hab)
     if (classes) DosFreeMem(classes);
 }
 
+/* Strings past 4 GB (ADR-0210 stage 6, the PM modules' strings): with
+ * the high-memory pool filled by a reservation, OBJ_ANY memory lies in
+ * the reservation area, and PM calls take their strings from there. The
+ * class's procedure makes such a call itself from WM_CREATE, inside
+ * WinCreateWindow's. */
+static char *far_atom_name;
+static ATOM far_atom;
+
+static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_CREATE && far_atom_name) far_atom = WinAddAtom(WinQuerySystemAtomTable(), far_atom_name);
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static void far_string_checks(HAB hab)
+{
+    PVOID fill = 0, far = 0, bare = 0;
+    char *f, text[32];
+    HWND hwnd, frame, client = NULLHANDLE;
+    ULONG flags = FCF_TITLEBAR;
+
+    DosAllocMem(&fill, 0xAF000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
+    /* 16 MB each: more than the pool has left. */
+    if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR || (ULONG_PTR)far < 0x8000000000UL
+        || DosAllocMem(&bare, 0x1000000, PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR || (ULONG_PTR)bare < 0x8000000000UL) {
+        say("skipped: no memory past 4 GB\n");
+        return;
+    }
+    f = far;
+    strcpy(f, "WeFarClass");
+    strcpy(f + 0xFFA, "a title past 4 GB");    /* across two pages */
+    strcpy(f + 0x2000, "WeFarAtom");
+    strcpy(f + 0x2100, "set from the area");
+    far_atom_name = f + 0x2000;
+    check("WinRegisterClass with its name past 4 GB", WinRegisterClass(hab, f, far_proc, 0, 0));
+    hwnd = WinCreateWindow(HWND_DESKTOP, f, f + 0xFFA, 0, 0, 0, 10, 10, HWND_DESKTOP, HWND_TOP, 77, NULL, NULL);
+    memset(text, 0, sizeof(text));
+    check("WinCreateWindow with its class and text past 4 GB",
+          hwnd != NULLHANDLE && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "a title past 4 GB") == 0);
+    frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, f, f + 0xFFA, 0, NULLHANDLE, 78, &client);
+    memset(text, 0, sizeof(text));
+    check("WinCreateStdWindow with them there",
+          frame != NULLHANDLE && client != NULLHANDLE && WinQueryWindowText(frame, sizeof(text), text) == 17
+          && strcmp(text, "a title past 4 GB") == 0);
+    check("... and its procedure's own call with a string there, inside it",
+          far_atom != 0 && WinFindAtom(WinQuerySystemAtomTable(), "WeFarAtom") == far_atom);
+    memset(text, 0, sizeof(text));
+    check("WinSetWindowText from the area", WinSetWindowText(hwnd, f + 0x2100)
+          && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "set from the area") == 0);
+    check("a string in memory not committed is refused",
+          !WinSetWindowText(hwnd, (PCSZ)bare) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    far_atom_name = 0;
+    WinDeleteAtom(WinQuerySystemAtomTable(), far_atom);
+    WinDestroyWindow(hwnd);
+    WinDestroyWindow(frame);
+    DosFreeMem(bare);
+    DosFreeMem(far);
+    DosFreeMem(fill);
+}
+
 /* A pointer past 4 GB outside the high-memory window: no call can pass
  * it, so each is refused before it runs (ADR-0188 addendum 7). */
 #define UNREACHABLE ((void *)0x7f0000000000ULL)
@@ -447,6 +507,7 @@ int main(void)
     hook_checks(hab, hmq);
     transfer_checks(hab);
     refused_checks(hab);
+    far_string_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
     {

@@ -4176,7 +4176,21 @@ fn we_pm_program_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_pm_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 44/44"), "{compiler}:\n{out}");
+        // The strings past 4 GB (ADR-0210 stage 6) need the host's high
+        // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
+        let done = if out.contains("skipped: no memory past 4 GB") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+            "we_pm_test: done 44/44"
+        } else {
+            for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB",
+                         "WinCreateStdWindow with them there",
+                         "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
+                         "a string in memory not committed is refused"] {
+                assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
+            }
+            "we_pm_test: done 50/50"
+        };
+        assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

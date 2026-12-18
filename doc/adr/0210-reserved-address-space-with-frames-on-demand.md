@@ -158,3 +158,15 @@ Left refused past 4 GB: `select`'s sets (their size is the highest number's), `i
 Tests: `tcpip64`'s `pointers_past_4_gb_have_their_lengths`; `we_socket_test`'s seven checks (an address across two pages bound, named and connected to; options; `poll`; `recvfrom`'s sender; `inet_pton` / `inet_ntop`; `getnameinfo` / `gethostname`; interface names).
 
 Tests added 2026-12-18: `we_hello high` also drives `DosQueryFSInfo`, `DosSearchPath` (two names and its result past 4 GB) and `DosSetPathInfo` through their named buffers (35 checks); `test_we_hello_from_gcc_and_clang` runs `we_hello area` as a package in its namespaces, where the settings file's 16 GB reaches it only through its anchor (`settings::pass_to`).
+
+## Addendum 2026-12-18: PM calls' strings
+
+A DOSCALLS call ends before its copies are freed. A PM call may not: it can run the program (a window procedure, a hook), which makes calls of its own, and comes back to the handler through a call chain (ADR-0026) long after `we_exec` returned. Copies freed when the dispatch returns would be read after their end.
+
+So a PM call's copies are kept by stack depth (`we_exec::KeptStrings`, per thread): each call's stack pointer with its copies. Whatever a call runs in the program calls from deeper in the same stack, so a later call of the thread that comes from the same depth or above means the first has returned, and its copies are freed then (`we_keep_strings`, at the start of every PMWIN / PMGPI call).
+
+- **This slice is the strings only** (`WeCall::strings` of the PMWIN and PMGPI rows, 25 of them: a class's name, a window's text, an atom's name …): read-only, so nothing is written back after the call. Buffers a PM call writes need the copy-back at the chain's end, with the call's `ChainThen`; they stay refused (`PMERR_INVALID_PARAMETERS`), recorded in `doc/TODOs.md`.
+- A window procedure handed such a string by a message (`WM_SETWINDOWPARAMS`'s text) sees the copy's address below 4 GB, not its own pointer; it lives as long as the call.
+- A thread's last copies stay until the process ends (a call's worth, at most 64 KB a string). A program that switches stacks by itself between its calls could have an outer call's copies freed early; the handler would then read other memory of the program's own block pool, never Warpine's. Warpine's own choice (unverified).
+
+Tests: `we_exec`'s `kept_strings_are_freed_once_their_call_has_returned`; `we_pm_test`'s six checks (`WinRegisterClass`, `WinCreateWindow` and `WinCreateStdWindow` with their class and text in the area, the text across two pages; the client's procedure calling `WinAddAtom` with a string there from `WM_CREATE`, inside the outer call; `WinSetWindowText`; a string in memory not committed refused).

@@ -603,6 +603,37 @@ impl Drop for Bounced<'_> {
     }
 }
 
+/// The strings past 4 GB a thread's PM calls were given, copied below it
+/// (ADR-0210 stage 6, the PM modules' strings): each call's stack pointer
+/// with its copies. A PM call may run the program before it returns (a
+/// window procedure, itself making calls), so its copies stay until a
+/// later call of the thread comes from the same stack depth or above it:
+/// then the first has returned.
+#[derive(Default)]
+pub(crate) struct KeptStrings(Vec<(u64, Vec<(u64, u32)>)>);
+
+impl KeptStrings {
+    /// The copies of the calls that have returned by a call at stack
+    /// pointer `rsp` (theirs was at it or below), taken out to be freed.
+    fn returned(&mut self, rsp: u64) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.0.retain(|(at, copies)| {
+            if *at > rsp { return true; }
+            out.extend(copies.iter().map(|c| c.1));
+            false
+        });
+        out
+    }
+
+    /// How many calls' copies are kept.
+    #[cfg(test)]
+    fn len(&self) -> usize { self.0.len() }
+}
+
+thread_local! {
+    static KEPT_STRINGS: std::cell::RefCell<KeptStrings> = std::cell::RefCell::new(KeptStrings::default());
+}
+
 pub(crate) static WIDE_POINTER_CALLS: &[(&str, &str, u16)] = &[
     // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
     ("DOSCALLS", "DosQuerySysInfo", 0b0100),
@@ -1168,6 +1199,36 @@ impl super::Loader {
         Ok(out)
     }
 
+    /// A PM call's strings past 4 GB (`call.strings`; arguments of `skip`
+    /// left alone): the copies of the thread's calls that have returned
+    /// are freed, and this call's are made and kept ([`KeptStrings`]).
+    /// Each string's address in the program with its copy's; an unreadable
+    /// or overlong one refuses the argument.
+    fn we_keep_strings(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16, rsp: u64)
+                       -> Result<Vec<(u64, u32)>, ArgError> {
+        let done = KEPT_STRINGS.with(|k| k.borrow_mut().returned(rsp));
+        if !done.is_empty() {
+            let mut mem = self.shared.mem_mgr.lock_or_recover();
+            for copy in done { mem.free(copy); }
+        }
+        let mut copies: Vec<(u64, u32)> = Vec::new();
+        let mut failed = None;
+        for k in (0..usize::from(call.args).min(MAX_ARGS)).filter(|k| call.strings & !skip & (1 << k) != 0) {
+            let va = if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
+            let Some(va) = va.filter(|&v| self.ext_offset(v).is_some()) else { continue };
+            if copies.iter().any(|c| c.0 == va) { continue; }
+            let copy = self.we_read_string(va, BOUNCE_STRING_MAX).and_then(|text| {
+                let copy = self.alloc_for_warpine((text.len() as u32).max(1))?;
+                copies.push((va, copy));
+                self.guest_write_bytes(copy, &text)
+            });
+            if copy.is_none() { failed = Some(ArgError::PointerAbove4Gb(k)); break; }
+        }
+        // Kept also when the call is refused: freed like the others.
+        if !copies.is_empty() { KEPT_STRINGS.with(|k| k.borrow_mut().0.push((rsp, copies.clone()))); }
+        match failed { Some(e) => Err(e), None => Ok(copies) }
+    }
+
     /// A TCPIP64 call's pointers past 4 GB: the ones `tcpip64::bounces`
     /// names, whole, and a data buffer (`send`, `recv`, `sendto`,
     /// `recvfrom`: argument 1, its length argument 2), copied into a block
@@ -1695,9 +1756,14 @@ impl super::Loader {
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let structs = struct_args(module, call.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                let args = narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack)
+                // Strings past 4 GB, through copies kept while the call
+                // may still run the program (ADR-0210 stage 6).
+                let kept = self.we_keep_strings(call, registers, &stack, call.mparams | struct_mask, regs.rsp);
+                let lower = |v: u64| kept.as_ref().ok().and_then(|c| c.iter().find(|c| c.0 == v).map(|c| c.1)).or_else(|| self.we_lower(v));
+                let args = kept.as_ref().map(|_| ()).map_err(|&e| e)
+                    .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
                     .and_then(|()| we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask,
-                                           registers, stack, &|v| self.we_lower(v)));
+                                           registers, stack, &lower));
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
@@ -2181,6 +2247,31 @@ mod tests {
         l.guest_write::<u32>(prog + 4, 0xAAAA).unwrap();
         l.we_release_kept(&kept, false);
         assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0xAAAA, "left alone");
+    }
+
+    /// A PM call's string copies stay while calls come from deeper in the
+    /// stack (the program run by the call, calling in turn), and go once a
+    /// call comes from the same depth or above: the first has returned.
+    #[test]
+    fn kept_strings_are_freed_once_their_call_has_returned() {
+        let mut kept = KeptStrings::default();
+        assert!(kept.returned(0x9000).is_empty());
+        kept.0.push((0x9000, vec![(0x80_0000_0000, 0x100), (0x80_0000_1000, 0x200)]));
+        // A call from the window procedure the first call runs: deeper.
+        assert!(kept.returned(0x8000).is_empty());
+        kept.0.push((0x8000, vec![(0x80_0000_2000, 0x300)]));
+        // Another from there: the inner call has returned, not the outer.
+        assert_eq!(kept.returned(0x8000), [0x300]);
+        assert_eq!(kept.len(), 1);
+        kept.0.push((0x8000, vec![(0x80_0000_2000, 0x400)]));
+        // The program's next call from the first one's depth: both gone.
+        let mut done = kept.returned(0x9000);
+        done.sort_unstable();
+        assert_eq!(done, [0x100, 0x200, 0x400]);
+        assert_eq!(kept.len(), 0);
+        // And one from above it (the caller's frame has returned too).
+        kept.0.push((0x9000, vec![(0x80_0000_0000, 0x500)]));
+        assert_eq!(kept.returned(0xA000), [0x500]);
     }
 
     /// Round nine W3 review: a chain's kept copies go on with the chain
