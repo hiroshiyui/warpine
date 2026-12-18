@@ -3735,7 +3735,7 @@ fn test_we_hello_from_gcc_and_clang() {
         // from it, refused by a call not converted and freed (ADR-0203
         // addenda).
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 22, "{compiler} high:\n{out}");
+        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 23, "{compiler} high:\n{out}");
         assert_eq!(code, 0, "{compiler} high:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.

@@ -249,8 +249,13 @@ static int run_high(void)
           && memcmp(e + 0x400000, e + 0x100000, io) == 0);
     DosClose(hf);
     DosDelete("C:\\WEEXT.TXT");
+    /* The first registry call that takes a pointer past 4 GB whole. */
+    DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, &info, sizeof info);
+    check("DosQuerySysInfo writes past 4 GB",
+          e && DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, e + 0x8000, sizeof info) == NO_ERROR
+          && info != 0 && *(ULONG *)(e + 0x8000) == info);
     check("a call not converted refuses a pointer past 4 GB",
-          e && DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, e, sizeof info) == ERROR_INVALID_PARAMETER);
+          e && DosGetDateTime((PDATETIME)(e + 0x9000)) == ERROR_INVALID_PARAMETER);
     check("DosFreeMem past 4 GB", e && DosFreeMem(ext) == NO_ERROR && DosFreeMem(ext) == ERROR_INVALID_ADDRESS);
     check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
     return 0;

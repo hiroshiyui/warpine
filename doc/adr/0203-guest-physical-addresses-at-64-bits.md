@@ -118,3 +118,16 @@ Tests: `we_ext.rs`'s `the_regions_window_names_its_offsets` (its window's offset
 
 Tests: `we_ext.rs`'s `reads_and_writes_reach_buffers_past_4_gb` (a write of more than one chunk from past 4 GB into a pipe, read back into another block there as the pipe gives it, the counts past 4 GB too, buffers past the region's end and an unreachable count refused); `we_hello high` writes 1.5 MB from past 4 GB to a file and reads it back there (22 checks).
 
+### Registry calls taking whole addresses (2026-12-18)
+
+The TODO had the registry's argument array (`ApiEntry::handler`'s `[u32; 10]`) become 64-bit words before any handler could take `GuestPhys`, a change to all 714 entries. Instead, as the PM handlers already get a call's whole message parameters (`WideMparams`, ADR-0188 addendum 2), a converted handler gets its whole addresses from beside the array:
+
+- **`we_exec::WIDE_POINTER_CALLS`** lists the registry calls whose handlers take named pointer arguments whole. For those, a pointer past 4 GB is not lowered to 32 bits (it would be refused); the array holds its low half, and the call's whole addresses are kept for the thread while the handler runs.
+- **`we_exec::wide_address(k, low)`** gives argument `k` as a `GuestPhys`: the address past 4 GB when the program passed one there and `low` is its low half, else `low` itself, so a 32-bit program's call is unchanged.
+- A handler moves to the table once it reads and writes those arguments through the 64-bit accessors. Its row's bits must be plain pointers (not a place written back, not NULL only, no converted structure; a test holds each row to the generated table).
+- **`DosQuerySysInfo`** is the first: its buffer is written through `wide_address(2, …)`.
+
+So stage 3 goes call by call with no change to the registry's form; the 650 or so handlers `we-calls-report` counts each need only their own conversion.
+
+Tests: `we_exec.rs`'s `the_calls_taking_whole_addresses_are_ones_that_may_pass_them` (each row against the generated table, `wide_address` set and not) and `dos_query_sys_info_writes_past_4_gb`; `we_hello high` has `DosQuerySysInfo` write past 4 GB while `DosGetDateTime` still refuses a pointer there (23 checks).
+
