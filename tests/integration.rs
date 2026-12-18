@@ -4353,7 +4353,9 @@ fn gdb_debugs_a_we_dll() {
 /// stub takes the high-memory window's addresses as calls do. The program
 /// fills an allocation made with `DosAllocMem(OBJ_ANY)`; at a breakpoint
 /// GDB prints the string there and the pointer's value, and changes a byte,
-/// which the program then sees.
+/// which the program then sees. Then the same past the pool, in the
+/// reservation area at 512 GB, through its entries (ADR-0210 addendum): a
+/// reservation fills the pool first.
 #[test]
 fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4369,7 +4371,12 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
         void _start(void) {\n    char *p = 0;\n    const char *t = \"high above 4 GB\";\n\
             if (DosAllocMem((void **)&p, 4096, 0x1 | 0x2 | 0x10 | 0x400) || (unsigned long)p < 0x100000000UL) { say(\"no high memory\\n\"); DosExit(1, 1); }\n\
             for (int i = 0; i < 15; i++) p[i] = t[i];\n    look(p);\n\
-            say(p[0] == 'H' ? \"changed by gdb\\n\" : \"unchanged\\n\");\n    DosExit(1, 0);\n}\n").unwrap();
+            say(p[0] == 'H' ? \"changed by gdb\\n\" : \"unchanged\\n\");\n\
+            char *fill = 0, *q = 0;\n    const char *u = \"past the pool..\";\n\
+            if (DosAllocMem((void **)&fill, 0xAF000000UL, 0x1 | 0x2 | 0x400) || DosAllocMem((void **)&q, 0x1000000, 0x1 | 0x2 | 0x10 | 0x400)\n\
+                || (unsigned long)q < 0x8000000000UL) { say(\"no area\\n\"); DosExit(1, 1); }\n\
+            for (int i = 0; i < 15; i++) q[i] = u[i];\n    look(q);\n\
+            say(q[0] == 'P' ? \"area changed by gdb\\n\" : \"area unchanged\\n\");\n    DosExit(1, 0);\n}\n").unwrap();
     let obj = dir.path().join("h.o");
     let out = Command::new("gcc").args(["-m64", "-g", "-O0", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
         .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
@@ -4394,7 +4401,8 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
         .args(["-ex", &format!("symbol-file {}", dbg.display())])
         .args(["-ex", &format!("target remote {}", sock.display())])
         .args(["-ex", "break look", "-ex", "continue", "-ex", "printf \"at %#lx\\n\", (unsigned long)p",
-               "-ex", "x/s p", "-ex", "set var p[0] = 'H'", "-ex", "x/s p", "-ex", "continue"])
+               "-ex", "x/s p", "-ex", "set var p[0] = 'H'", "-ex", "x/s p", "-ex", "continue",
+               "-ex", "printf \"at %#lx\\n\", (unsigned long)p", "-ex", "x/s p", "-ex", "set var p[0] = 'P'", "-ex", "x/s p", "-ex", "continue"])
         .output().expect("run gdb");
     let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -4410,6 +4418,10 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     assert!(text.contains("\"high above 4 GB\""), "gdb read the string above 4 GB:\n{text}");
     assert!(text.contains("\"High above 4 GB\""), "gdb wrote a byte above 4 GB:\n{text}");
     assert!(program_out.contains("changed by gdb"), "the program saw gdb's write:\n{program_out}\n{text}");
+    assert!(text.contains("at 0x80"), "the second allocation lies in the area at 512 GB:\n{text}");
+    assert!(text.contains("\"past the pool..\""), "gdb read the string in the area:\n{text}");
+    assert!(text.contains("\"Past the pool..\""), "gdb wrote a byte in the area:\n{text}");
+    assert!(program_out.contains("area changed by gdb"), "the program saw gdb's write in the area:\n{program_out}\n{text}");
 }
 
 /// A WE program declares the x86-64 psABI level it needs (`lx-link

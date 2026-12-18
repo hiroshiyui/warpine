@@ -289,6 +289,9 @@ pub trait Mode: 'static + Send {
     /// high-memory pool or without (`pool`): a WE program's window above
     /// 4 GB is its pool's (ADR-0187), as for its calls.
     fn data_addr(a: <Self::Arch as Arch>::Usize, pool: bool) -> Option<u32>;
+    /// A client's data address whole, where it may lie past 4 GB (a WE
+    /// program's reservation area, ADR-0210); None for 32-bit programs.
+    fn wide(a: <Self::Arch as Arch>::Usize) -> Option<u64>;
     fn read(c: &Cached, regs: &mut <Self::Arch as Arch>::Registers);
     fn write(c: &mut Cached, regs: &<Self::Arch as Arch>::Registers);
 }
@@ -310,6 +313,7 @@ impl Mode for I386 {
     const XML: &'static str = TARGET_XML;
     fn addr(a: u32) -> Option<u32> { Some(a) }
     fn data_addr(a: u32, _pool: bool) -> Option<u32> { Some(a) }
+    fn wide(_a: u32) -> Option<u64> { None }
     fn read(c: &Cached, regs: &mut X86CoreRegs) {
         let r = &c.regs;
         regs.eax = r.rax as u32; regs.ecx = r.rcx as u32; regs.edx = r.rdx as u32; regs.ebx = r.rbx as u32;
@@ -336,6 +340,7 @@ impl Mode for X86_64 {
     const XML: &'static str = TARGET_XML_X86_64;
     fn addr(a: u64) -> Option<u32> { u32::try_from(a).ok() }
     fn data_addr(a: u64, pool: bool) -> Option<u32> { super::we_exec::lower_address(pool, a) }
+    fn wide(a: u64) -> Option<u64> { Some(a) }
     fn read(c: &Cached, regs: &mut X86_64CoreRegs) {
         let r = &c.regs;
         let mut all = [r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -541,12 +546,19 @@ impl<M: Mode> SingleThreadBase for WarpineTarget<M> {
     /// reaches Warpine's protected memory, which the client is not shown);
     /// an address beyond the guest's is an error.
     fn read_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &mut [u8]) -> TargetResult<usize, Self> {
+        // The reservation area past 4 GB: through its entries (ADR-0210).
+        if let Some(off) = M::wide(start_addr).and_then(|va| super::we_ext::area_offset(&self.shared, va)) {
+            return Ok(super::we_ext::debugger_read(&self.shared, off, data));
+        }
         let start = M::data_addr(start_addr, self.pool()).ok_or(TargetError::NonFatal)?;
         Ok(read_guest(&self.shared.guest_mem, start, data))
     }
 
     /// Write to guest memory.
     fn write_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &[u8]) -> TargetResult<(), Self> {
+        if let Some(off) = M::wide(start_addr).and_then(|va| super::we_ext::area_offset(&self.shared, va)) {
+            return if super::we_ext::debugger_write(&self.shared, off, data) { Ok(()) } else { Err(TargetError::NonFatal) };
+        }
         let start = M::data_addr(start_addr, self.pool()).ok_or(TargetError::NonFatal)?;
         for (i, &byte) in data.iter().enumerate() {
             if self.shared.guest_mem.write::<u8>(start.wrapping_add(i as u32), byte).is_none() {

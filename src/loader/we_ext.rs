@@ -209,12 +209,71 @@ fn pages_of_chunk(chunk: u64, first: u64, end: u64) -> impl Iterator<Item = u64>
     (lo..hi).step_by(PAGE_SIZE as usize)
 }
 
+/// The area's offset a WE program's address `va` names; None outside it
+/// or when the process has no such memory.
+pub(crate) fn area_offset(shared: &super::SharedState, va: u64) -> Option<u64> {
+    if !shared.we_ext.load(Ordering::Acquire) { return None; }
+    va.checked_sub(WE_EXT_AREA).filter(|&off| off < WE_EXT_AREA_SIZE)
+}
+
+/// `--gdb` reading the area at offset `off` into `data` (ADR-0210): page
+/// by page through the entries, a page with a frame read whatever its
+/// access (a debugger sees a guard page's memory), a committed page no
+/// touch has backed as zeros; it stops at the first page no block
+/// commits, or the area's end. The bytes read. Under the page states'
+/// lock, so no free gives a frame back meanwhile.
+pub(crate) fn debugger_read(shared: &super::SharedState, off: u64, data: &mut [u8]) -> usize {
+    let ext = shared.ext_mem.lock_or_recover();
+    let mut done = 0;
+    while done < data.len() {
+        let at = off + done as u64;
+        if at >= WE_EXT_AREA_SIZE { break; }
+        let n = (((at | (PAGE - 1)) + 1 - at) as usize).min(data.len() - done);
+        let Some(entry) = shared.guest_mem.read_phys::<u64>(pte_at(at)) else { break };
+        if entry != 0 {
+            let Some(bytes) = shared.guest_mem.read_bytes_phys(pte_frame(entry) + (at & (PAGE - 1)), n) else { break };
+            data[done..done + n].copy_from_slice(&bytes);
+        } else if ext.pages.query(at, 1).is_some_and(|(_, flags)| flags & PAG_COMMIT != 0) {
+            data[done..done + n].fill(0);
+        } else {
+            break;
+        }
+        done += n;
+    }
+    done
+}
+
+/// `--gdb` writing `data` at offset `off` of the area: only pages holding
+/// a frame, whatever their access (a debugger may change read-only data),
+/// all of them checked before any byte is written; false for a page
+/// without one (reserved, or committed and never touched: the program's
+/// first touch gives it its frame).
+pub(crate) fn debugger_write(shared: &super::SharedState, off: u64, data: &[u8]) -> bool {
+    let _ext = shared.ext_mem.lock_or_recover();
+    let Some(end) = off.checked_add(data.len() as u64).filter(|&e| e <= WE_EXT_AREA_SIZE) else { return false };
+    let mut pieces = Vec::new();
+    let mut at = off;
+    while at < end {
+        let n = ((at | (PAGE - 1)) + 1).min(end) - at;
+        match shared.guest_mem.read_phys::<u64>(pte_at(at)) {
+            Some(entry) if entry != 0 => pieces.push((pte_frame(entry) + (at & (PAGE - 1)), n as usize)),
+            _ => return false,
+        }
+        at += n;
+    }
+    let mut done = 0;
+    pieces.into_iter().all(|(gpa, n)| {
+        let ok = shared.guest_mem.write_bytes_phys(gpa, &data[done..done + n]).is_some();
+        done += n;
+        ok
+    })
+}
+
 impl super::Loader {
-    /// The area's offset a WE program's address `va` names; None outside
-    /// it or when the process has no such memory.
+    /// The area's offset a WE program's address `va` names (see
+    /// [`area_offset`]).
     pub(crate) fn ext_offset(&self, va: u64) -> Option<u64> {
-        if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
-        va.checked_sub(WE_EXT_AREA).filter(|&off| off < WE_EXT_AREA_SIZE)
+        area_offset(&self.shared, va)
     }
 
     /// The memory of offset `off`'s page for an access (a write when
@@ -820,6 +879,32 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         let ext = l.shared.ext_mem.lock_or_recover();
         assert_eq!((ext.frames.in_use(), ext.committed, ext.chunk_frames.len()), (0, 0, 0), "all back");
+    }
+
+    /// `--gdb` reads the area through its entries: a touched page's
+    /// bytes, an untouched committed page as zeros, stopping at a reserved
+    /// one; it writes pages holding frames, a read-only one too, and
+    /// refuses a page without one, writing nothing.
+    #[test]
+    fn the_debugger_reaches_the_area_through_its_entries() {
+        let l = we_loader();
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, RW, |v| { va = v; true }), NO_ERROR);
+        let off = area_offset(&l.shared, va).unwrap();
+        assert_eq!(area_offset(&l.shared, va - WE_EXT_AREA), None, "below the area");
+        assert_eq!(l.ext_set_mem(off, 0x2000, PAG_COMMIT | RW), NO_ERROR);
+        assert!(l.ext_write_bytes(off + 0xFFC, b"abcdefgh").is_some(), "across into the second page");
+        assert_eq!(l.ext_set_mem(off + 0x1000, 0x1000, PAG_READ), NO_ERROR);
+        let mut buf = [0xEEu8; 0x3000];
+        assert_eq!(debugger_read(&l.shared, off, &mut buf), 0x2000, "two committed pages, then a reserved one");
+        assert_eq!(&buf[0xFFC..0x1004], b"abcdefgh");
+        assert!(buf[..0xFFC].iter().all(|&b| b == 0));
+        assert!(debugger_write(&l.shared, off + 0x1000, b"XY"), "a read-only page with a frame");
+        assert_eq!(read_u32(&l, off + 0x1000), Some(u32::from_le_bytes(*b"XYgh")));
+        assert!(!debugger_write(&l.shared, off + 0x1FFE, b"1234"), "into the reserved page");
+        assert_eq!(read_u32(&l, off + 0x1FFC), Some(0), "nothing written");
+        assert_eq!(l.ext_free_mem(off), NO_ERROR);
+        assert_eq!(debugger_read(&l.shared, off, &mut buf), 0, "freed");
     }
 
     /// Two threads touching one page past 4 GB at once: one takes its
