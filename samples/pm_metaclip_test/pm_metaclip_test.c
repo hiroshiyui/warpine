@@ -158,6 +158,7 @@ int main( void )
     check( "a handle that is no metafile is refused", WinSetClipbrdData( hab, 0x1234, CF_METAFILE, CFI_HANDLE ), FALSE );
     check( "WinSetClipbrdData(CF_METAFILE)", WinSetClipbrdData( hab, hmf, CF_METAFILE, CFI_HANDLE ), TRUE );
     check( "the program's own handle", WinQueryClipbrdData( hab, CF_METAFILE ), (LONG)hmf );
+    check( "which is the clipboard's now, not to delete", GpiDeleteMetaFile( hmf ), FALSE );
     WinCloseClipbrd( hab );
     check( "the child pasted it", run_child( "paste" ), 0 );
 

@@ -1090,7 +1090,13 @@ mod api_tests {
         assert_eq!(error(), PMERR_INV_HMF);
         assert_eq!(gpi(&l, 411, &[0xBAD, hmf, 0, 0, 0, 0, 0]), GPI_ERROR);
         assert_eq!(error(), PMERR_INV_HPS);
-        assert_eq!(gpi(&l, 411, &[mps, hmf, 0, 0, 0, 4, 0xFFFF_FFF0]), GPI_ERROR, "a description nowhere");
+        gpi(&l, 517, &[mps, CLR_RED]);
+        let kept = l.shared.window_mgr.lock().unwrap().ps_map[&mps].color;
+        l.guest_write::<u32>(OPTIONS + 4 * 4, 2 /* RES_RESET */).unwrap();
+        assert_eq!(gpi(&l, 411, &[mps, hmf, 9, OPTIONS, 0, 4, 0xFFFF_FFF0]), GPI_ERROR, "a description nowhere");
+        assert_eq!(error(), PMERR_INVALID_PARAMETERS);
+        assert_eq!(l.shared.window_mgr.lock().unwrap().ps_map[&mps].color, kept, "a call that fails resets nothing");
+        l.guest_write::<u32>(OPTIONS + 4 * 4, 0).unwrap();
         // A reset: the presentation space's colour is the default again.
         gpi(&l, 517, &[mps, CLR_RED]);
         let color = |hps: u32| l.shared.window_mgr.lock().unwrap().ps_map[&hps].color;
@@ -1145,14 +1151,20 @@ mod api_tests {
         let half = len / 2;
         let (_, mps, _) = memory_ps(&l);
         let shows = |hmf: u32| { fill(&l, mps, CLR_GREEN_INDEX, (0, 0, 3, 3)); gpi(&l, 411, &[mps, hmf, 0, 0, 0, 0, 0]); pel(&l, mps, 1, 1) };
-        // The red one's stream differs in length, so the first half over
-        // the blue one's own bits is no whole metafile.
+        // Bytes that are no metafile first: the picture stays.
+        l.guest_write_bytes(BITS + 0x4000, b"junk").unwrap();
+        assert_eq!(gpi(&l, 536, &[blue, 0, 4, BITS + 0x4000]), GPI_OK);
+        assert!(!l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().whole);
+        assert_eq!(shows(blue), CLR_BLUE, "the picture stays until the bits are whole");
+        // Then the red one's bits in two parts, the second written into
+        // the bytes the first left, not into a picture encoded anew.
         assert_eq!(gpi(&l, 536, &[blue, 0, half, BITS]), GPI_OK);
-        if l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().pending.is_some() {
-            assert_eq!(shows(blue), CLR_BLUE, "the picture stays until the bits are whole");
-        }
         assert_eq!(gpi(&l, 536, &[blue, half, len - half, BITS + half]), GPI_OK);
-        assert!(l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().pending.is_none());
+        {
+            let wm = l.shared.window_mgr.lock().unwrap();
+            let file = wm.metafiles.get(blue).unwrap();
+            assert!(file.whole && file.pending.as_deref() == Some(&bits[..]), "kept as they were written");
+        }
         assert_eq!(shows(blue), CLR_RED, "the bits became the picture");
         assert_eq!(gpi(&l, 466, &[blue]), len, "and read back the same");
         // Bits that are no metafile are kept, and read back; the picture
@@ -1165,6 +1177,7 @@ mod api_tests {
         assert_eq!(shows(red), CLR_RED);
         let copy = gpi(&l, 365, &[red]);
         assert!(l.shared.window_mgr.lock().unwrap().metafiles.get(copy).unwrap().pending.is_none());
+        assert!(!l.shared.window_mgr.lock().unwrap().metafiles.get(red).unwrap().whole);
         // The bounds.
         assert_eq!(gpi(&l, 536, &[red, MAX_STORED_LEN as u32 + 1, 0, BITS]), GPI_ERROR);
         assert_eq!(error(), PMERR_INV_METAFILE_OFFSET);
@@ -1197,6 +1210,18 @@ mod api_tests {
         assert_eq!(win(&l, 854, &[0, second, CF_METAFILE, CFI_HANDLE]), 1);
         assert!(!held(first) && held(second));
         assert_eq!(win(&l, 806, &[0, CF_METAFILE]), second);
+        // The clipboard's metafile is not the program's to delete; set
+        // without a handle, it is freed.
+        assert_eq!(gpi(&l, 375, &[second]), GPI_ERROR);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pm_metafile::PMERR_METAFILE_IN_USE);
+        assert!(held(second));
+        let third = record();
+        assert_eq!(win(&l, 854, &[0, third, CF_METAFILE, CFI_HANDLE]), 1);
+        assert_eq!(win(&l, 854, &[0, 0, CF_METAFILE, CFI_HANDLE]), 1, "no handle");
+        assert!(!held(third) && l.shared.window_mgr.lock().unwrap().metafiles.clip_bits.is_empty());
+        assert_eq!(win(&l, 806, &[0, CF_METAFILE]), 0);
+        let second = record();
+        assert_eq!(win(&l, 854, &[0, second, CF_METAFILE, CFI_HANDLE]), 1);
         // Emptied, the clipboard's metafile goes with its picture.
         let picture = l.shared.window_mgr.lock().unwrap().metafiles.get(second).unwrap().bitmap;
         assert_eq!(win(&l, 733, &[0]), 1, "WinEmptyClipbrd");

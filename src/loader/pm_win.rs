@@ -1578,6 +1578,9 @@ impl super::Loader {
                 if fmt == CF_METAFILE && data != 0 && !self.clipboard_set_metafile(vcpu_id, data) {
                     return ApiResult::Normal(0);
                 }
+                // Without a handle, the clipboard's metafile goes (code
+                // review 2026-12-19: it stayed, owned by nothing).
+                if fmt == CF_METAFILE && data == 0 { self.clipboard_empty_metafile(); }
                 {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.clipboard_info.insert(fmt, flags);

@@ -9641,7 +9641,7 @@ fn pm_metafiles_record_a_picture() {
     let sample = "samples/pm_metafile_test/pm_metafile_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 55/55"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 57/57"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 
@@ -11702,7 +11702,7 @@ fn gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once() {
 /// input: the script only ends a stuck run.
 #[test]
 fn gui_pm_metaclip_test_carries_a_metafile_between_programs() {
-    assert_scripted_checks_pass("samples/pm_metaclip_test/pm_metaclip_test.exe", "pm_metaclip_test", 11, "30000 quit\n");
+    assert_scripted_checks_pass("samples/pm_metaclip_test/pm_metaclip_test.exe", "pm_metaclip_test", 12, "30000 quit\n");
 }
 
 /// pm_xshell_test: the session's shell services (ADR-0056). A parent and a

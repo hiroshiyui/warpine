@@ -39,6 +39,14 @@
 #define LINE_PELS  16
 #define CHAR_PELS  8
 
+/* Whether DevOpenDC's type `type` is a printer's: a job goes to no other
+ * device context (a metafile one would be opened, take no document, and
+ * leave its metafile behind; code review 2026-12-19). */
+static BOOL printer_type( LONG type )
+{
+    return( type == OD_QUEUED || type == OD_DIRECT );
+}
+
 void wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop )
 {
     memset( dop, 0, sizeof( *dop ) );
@@ -108,7 +116,8 @@ BOOL wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title )
     char       *text;
     ULONG       len = 0, i;
     BOOL        ok;
-    if( !pd || !path || pd->cb < sizeof( PRINTDEST ) || !( text = read_file( path, &len ) ) ) return( FALSE );
+    if( !pd || !path || pd->cb < sizeof( PRINTDEST ) || !printer_type( pd->lType )
+        || !( text = read_file( path, &len ) ) ) return( FALSE );
     memset( &p, 0, sizeof( p ) );
     p.hdc = DevOpenDC( hab, pd->lType, pd->pszToken, pd->lCount, pd->pdopData, NULLHANDLE );
     if( p.hdc == DEV_ERROR ) { free( text ); return( FALSE ); }
@@ -167,7 +176,7 @@ BOOL wrp_wps_print_metafile( PPRINTDEST pd, const char *path, const char *title 
     HDC   hdc;
     HPS   hps;
     BOOL  ok;
-    if( !pd || !path || pd->cb < sizeof( PRINTDEST ) ) return( FALSE );
+    if( !pd || !path || pd->cb < sizeof( PRINTDEST ) || !printer_type( pd->lType ) ) return( FALSE );
     /* A file that is no metafile of Warpine's prints nothing. */
     if( !( hmf = GpiLoadMetaFile( hab, (PSZ)path ) ) ) return( FALSE );
     hdc = DevOpenDC( hab, pd->lType, pd->pszToken, pd->lCount, pd->pdopData, NULLHANDLE );

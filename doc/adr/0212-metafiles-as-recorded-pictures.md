@@ -78,7 +78,7 @@ Tested by `a_played_metafile_draws_its_picture_without_the_page`, `samples/pm_me
 The reader refuses another signature (IBM's metafiles among them), another version, sizes outside the bounds, a description that is not UTF-8, a picture that does not inflate to exactly its size (the inflate stops there, so a header's claim allocates nothing by itself) and bytes after the picture.
 
 - **`GpiQueryMetaFileLength`, `GpiQueryMetaFileBits`** give that form of the picture, encoded at the call (the same bytes each time, the encoder being deterministic); an offset past the end is `PMERR_INV_METAFILE_OFFSET`, a length past it `PMERR_INV_METAFILE_LENGTH`.
-- **`GpiSetMetaFileBits`** writes into the stored form, which grows to hold the bytes (at most `MAX_STORED_LEN`, about 12.6 MB). Once the bits from their start are a whole metafile (the length their header gives; what lies past it is dropped), they become the metafile's picture and description. Until then (a transfer in parts) the picture stays as it was and the bits are kept and read back as set, at most 25 MB over a process's metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED`).
+- **`GpiSetMetaFileBits`** writes into the stored form, which grows to hold the bytes (at most `MAX_STORED_LEN`, about 12.6 MB). Once the bits from their start are a whole metafile (the length their header gives; what lies past it is dropped), they become the metafile's picture and description. Until then (a transfer in parts) the picture stays as it was and the bits are kept and read back as set, at most 25 MB over a process's metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED`). (Corrected by the review's addendum below: the bits are kept as written in either case.)
 - **`GpiSaveMetaFile`** writes a new file through the drives (the caller's protections and grants hold, as for `DosOpen`), never replacing one (`PMERR_DOSOPEN_FAILURE`), then deletes the handle; bits half set are `PMERR_INV_METAFILE`.
 - **`GpiLoadMetaFile`** reads at most `MAX_STORED_LEN` bytes; no file is `PMERR_DOSOPEN_FAILURE`, another format `PMERR_INV_METAFILE`.
 
@@ -101,3 +101,20 @@ Tested by the codec's four tests, `a_metafiles_bits_are_read_and_set`, `samples/
 Unverified: the 96 KB bound, that the clipboard frees the handle, the rule that takes a file for a metafile, and one page per metafile.
 
 Tested by `a_clipboard_metafile_keeps_to_its_bound`, `the_clipboard_owns_its_metafile`, `samples/pm_metaclip_test` (two programs through the desktop server) and two checks of `samples/wps_object_test`.
+
+## Addendum (2026-12-19): what the review of steps 1 to 4 changed
+
+An independent review of the four steps found no way for a program to crash or overrun Warpine, and ten lesser faults. What changed, where it corrects an addendum above:
+
+- **The stored form's bound holds.** `MAX_STORED_LEN` assumed the deflater stores data that does not pack in 64 KB blocks; it uses smaller ones, so a noisy picture of the largest size encoded past the bound, and a metafile loaded and saved again could become a file `GpiLoadMetaFile` refused, its handle already deleted. `encode` now writes the picture as stored blocks of its own when deflating gives more, and the bound is that form's length exactly. A file longer than it is `PMERR_DOSOPEN_FAILURE`, as a file that is not there.
+- **`GpiSetMetaFileBits` keeps the bits as written**, from the first call on, whole or not (at most 25 MB over a process's metafiles). Before, bits that happened to decode halfway through a transfer replaced the picture, and the next part was written into that picture encoded anew, not into the bytes the first part left: two streams' parts met. A test that could not fail had hidden it.
+- **The clipboard's metafile is the clipboard's.** `GpiDeleteMetaFile` and `GpiSaveMetaFile` refuse it (`PMERR_METAFILE_IN_USE`); `WinSetClipbrdData(CF_METAFILE)` without a handle frees it and clears the session's.
+- **A refused set leaves what is known of the session as it was.** A package's process that is not active keeps its metafile to itself; the next read no longer takes the session's older one for a change and frees it.
+- **A reader builds a clipboard picture of at most 1 048 576 pels** (a page and a little more). The clipboard's 96 KB can describe a far larger picture of one colour, which every program opening the clipboard would have built.
+- **`GpiPlayMetaFile`** writes its outputs before it resets the presentation space (a call that fails on them has changed nothing; `PMERR_INVALID_PARAMETERS`), and cuts the description between characters of the code page.
+- **A short stored form is kept with its metafile** (up to 256 KB), so reading it in parts encodes once.
+- **`wpPrintMetaFile` and `wpPrintPlainTextFile` take printers only** (`OD_QUEUED`, `OD_DIRECT`): a `PRINTDEST` of a metafile device context opened one and left its metafile behind.
+
+Left as it is, and listed in `doc/TODOs.md`: a program whose clipboard metafile was too long to send does not learn that another program emptied the clipboard without setting a metafile (both read as none; a counter of the session's clipboard changes would tell); a save that fails halfway removes the file by its name as given, not by the place first resolved. Not tested: the 25 MB bound, a write that fails, the refusal of a package's process that is not active.
+
+Unverified: `PMERR_METAFILE_IN_USE` for the clipboard's handle, the 1 048 576 pels.

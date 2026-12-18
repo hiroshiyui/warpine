@@ -38,9 +38,34 @@ pub const MAX_DIMENSION: u32 = 4096;
 /// PDF printer's.
 pub const MAX_PELS: u64 = 4 * 1024 * 1024;
 /// The longest stored metafile: the header, the description and a picture
-/// stored without gain (deflate's stored blocks add five bytes per 64 KB).
-pub const MAX_STORED_LEN: usize = HEADER_LEN + MAX_DESCRIPTION_BYTES + (MAX_PELS as usize * BYTES_PER_PEL) / 65535 * 5
-    + MAX_PELS as usize * BYTES_PER_PEL + 64;
+/// stored without gain, which [`encode`] writes as stored blocks itself
+/// when deflating would give more (code review 2026-12-19: the deflater's
+/// own blocks for data that does not pack are smaller, and passed it).
+pub const MAX_STORED_LEN: usize = HEADER_LEN + MAX_DESCRIPTION_BYTES + stored_len_of(MAX_PELS as usize * BYTES_PER_PEL);
+/// The most bytes a deflate stored block holds, and what each costs.
+const STORED_BLOCK: usize = 65535;
+const STORED_BLOCK_HEADER: usize = 5;
+
+/// The length of `raw_len` bytes written as deflate stored blocks.
+const fn stored_len_of(raw_len: usize) -> usize {
+    let blocks = if raw_len == 0 { 1 } else { raw_len.div_ceil(STORED_BLOCK) };
+    raw_len + blocks * STORED_BLOCK_HEADER
+}
+
+/// `raw` as a deflate stream of stored blocks.
+fn stored_blocks(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(stored_len_of(raw.len()));
+    let mut chunks = raw.chunks(STORED_BLOCK).peekable();
+    if chunks.peek().is_none() { out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]); }
+    while let Some(chunk) = chunks.next() {
+        let len = chunk.len() as u16;
+        out.push(chunks.peek().is_none() as u8);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    out
+}
 /// The units written: pels.
 pub const UNITS_PELS: u32 = 0;
 /// A stored pel: red, green, blue.
@@ -91,7 +116,9 @@ pub fn encode(picture: &Picture) -> Option<Vec<u8>> {
     }
     let mut raw = Vec::with_capacity(picture.pels.len() * BYTES_PER_PEL);
     for &pel in &picture.pels { raw.extend_from_slice(&[(pel >> 16) as u8, (pel >> 8) as u8, pel as u8]); }
-    let packed = miniz_oxide::deflate::compress_to_vec(&raw, DEFLATE_LEVEL);
+    let mut packed = miniz_oxide::deflate::compress_to_vec(&raw, DEFLATE_LEVEL);
+    // Never longer than the picture stored: the bound of a stored form.
+    if packed.len() > stored_len_of(raw.len()) { packed = stored_blocks(&raw); }
     let mut out = Vec::with_capacity(HEADER_LEN + description.len() + packed.len());
     out.extend_from_slice(&SIGNATURE);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -114,6 +141,15 @@ pub fn stored_len(bytes: &[u8]) -> Option<usize> {
     let description = u16::from_le_bytes([header[10], header[11]]) as usize;
     let packed = u32::from_le_bytes([header[24], header[25], header[26], header[27]]) as usize;
     HEADER_LEN.checked_add(description)?.checked_add(packed)
+}
+
+/// The pels of the picture the header at the start of `bytes` describes;
+/// `None` without a whole header of this format.
+pub fn claimed_pels(bytes: &[u8]) -> Option<u64> {
+    let header = bytes.get(..HEADER_LEN)?;
+    if header[..8] != SIGNATURE { return None; }
+    let at = |i: usize| u32::from_le_bytes([header[i], header[i + 1], header[i + 2], header[i + 3]]) as u64;
+    Some(at(12) * at(16))
 }
 
 /// The picture stored in `bytes`.
@@ -199,6 +235,29 @@ mod tests {
         assert_eq!(decode(&broken), Err(Refusal::Picture));
         assert_eq!(decode(&with(HEADER_LEN, &[0xFF])), Err(Refusal::Description));
         assert_eq!(decode(&with(HEADER_LEN, &[0])), Err(Refusal::Description), "a zero in the description");
+    }
+
+    /// Code review 2026-12-19: a picture that does not pack is stored in
+    /// blocks of the encoder's own, so no stored form passes
+    /// `MAX_STORED_LEN`; it reads back the same.
+    #[test]
+    fn a_picture_that_does_not_pack_keeps_to_the_bound() {
+        let mut seed = 0x2545_F491u32;
+        let mut noise = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed & 0x00FF_FFFF };
+        let picture = Picture { width: 512, height: 300, pels: (0..512 * 300).map(|_| noise()).collect(), description: "x".repeat(100) };
+        let stored = encode(&picture).unwrap();
+        let raw = 512 * 300 * BYTES_PER_PEL;
+        assert!(stored.len() <= HEADER_LEN + 100 + stored_len_of(raw), "{}", stored.len());
+        assert_eq!(decode(&stored), Ok(picture));
+        assert_eq!(claimed_pels(&stored), Some(512 * 300));
+        // Stored blocks of every shape inflate to their bytes.
+        for len in [0usize, 1, STORED_BLOCK, STORED_BLOCK + 1, 3 * STORED_BLOCK] {
+            let raw: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let blocks = stored_blocks(&raw);
+            assert_eq!(blocks.len(), stored_len_of(len));
+            assert_eq!(miniz_oxide::inflate::decompress_to_vec_with_limit(&blocks, len).unwrap(), raw);
+        }
+        assert_eq!(MAX_STORED_LEN, HEADER_LEN + MAX_DESCRIPTION_BYTES + 12_582_912 + 193 * 5);
     }
 
     /// A header that claims the largest picture over a few bytes costs no

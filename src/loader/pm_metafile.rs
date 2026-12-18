@@ -42,6 +42,18 @@ pub const PMERR_INV_METAFILE: u32 = 0x209D;
 pub const PMERR_INV_METAFILE_LENGTH: u32 = 0x209E;
 pub const PMERR_INV_METAFILE_OFFSET: u32 = 0x209F;
 pub const PMERR_METAFILE_LIMIT_EXCEEDED: u32 = 0x20DA;
+pub const PMERR_METAFILE_IN_USE: u32 = 0x20D9;
+
+/// The longest stored form kept with its metafile between calls (a page
+/// of drawing stores in far less); a longer one is encoded at each call.
+const MAX_KEPT_STORED: usize = 256 * 1024;
+
+/// The most pels of a clipboard metafile another program put there that
+/// a reader builds: a page and a little more. The clipboard's bytes are
+/// few, but a picture of one colour of any size fits in them, and every
+/// program that opens the clipboard would build it (code review
+/// 2026-12-19).
+const MAX_CLIP_PELS: u64 = 1024 * 1024;
 
 /// The most bytes of stored bits being set a process holds over all its
 /// metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED` past it).
@@ -96,9 +108,25 @@ const DOP_COMMENT: u32 = 4;
 pub struct Metafile {
     pub bitmap: u32,
     pub description: String,
-    /// Stored bits a program is setting (`GpiSetMetaFileBits`) that are no
-    /// whole metafile yet: the picture stays as it was until they are.
+    /// The stored bits a program set (`GpiSetMetaFileBits`), kept as it
+    /// wrote them so that a transfer in parts writes into its own bytes
+    /// (code review 2026-12-19: written into the picture encoded anew,
+    /// the parts of one stream met another's). While they are no whole
+    /// metafile the picture stays as it was.
     pub pending: Option<Vec<u8>>,
+    /// Whether `pending` is a whole metafile: the picture's.
+    pub whole: bool,
+    /// The picture's stored form, kept once it was encoded when it is
+    /// short ([`MAX_KEPT_STORED`]): a metafile's picture never changes
+    /// but as a whole, with this.
+    pub stored: Option<Vec<u8>>,
+}
+
+impl Metafile {
+    /// A metafile of picture `bitmap`.
+    pub fn new(bitmap: u32, description: String) -> Self {
+        Metafile { bitmap, description, pending: None, whole: false, stored: None }
+    }
 }
 
 /// A process's metafiles and the recordings still open.
@@ -177,6 +205,22 @@ fn new_page(wm: &mut WindowManager) -> Option<u32> {
     Some(page)
 }
 
+/// `description` in code page `codepage` for a buffer of `room` bytes: cut
+/// to whole characters with its ending zero, nothing for no room (code
+/// review 2026-12-19: cut by bytes, a double-byte character was halved).
+fn cut_description(description: &str, codepage: u32, room: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    if room == 0 { return out; }
+    let mut one = [0u8; 4];
+    for c in description.chars() {
+        let bytes = super::codepage::cp_encode(c.encode_utf8(&mut one), codepage);
+        if out.len() + bytes.len() > room - 1 { break; }
+        out.extend_from_slice(&bytes);
+    }
+    out.push(0);
+    out
+}
+
 /// Metafile `hmf` of `wm` and its picture go, if it is one.
 fn drop_metafile(wm: &mut WindowManager, hmf: u32) {
     if let Some(file) = wm.metafiles.remove(hmf) { wm.remove_bitmap(file.bitmap); }
@@ -210,7 +254,7 @@ impl super::Loader {
     /// with the device context already removed.
     pub(super) fn close_metafile_dc(wm: &mut WindowManager, hdc: u32, page: u32) -> u32 {
         let description = wm.metafiles.end(hdc);
-        wm.metafiles.add(Metafile { bitmap: page, description, pending: None })
+        wm.metafiles.add(Metafile::new(page, description))
     }
 
     /// DevOpenDC for a metafile: a white page to record on, and the
@@ -256,20 +300,18 @@ impl super::Loader {
             return fail(PMERR_INV_PLAY_METAFILE_OPTION);
         }
         let (picture, text) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let wm = self.shared.window_mgr.lock_or_recover();
             let Some(codepage) = wm.ps_map.get(&hps).map(|ps| ps.codepage) else { drop(wm); return fail(PMERR_INV_HPS) };
             let Some(file) = wm.metafiles.get(hmf) else { drop(wm); return fail(PMERR_INV_HMF) };
-            let found = (file.bitmap, super::codepage::cp_encode(&file.description, codepage));
-            if given[PMF_RESET] == RES_RESET { super::pm_psstate::reset_ps(&mut wm, hps, GRES_ALL); }
-            found
+            let room = if desc == 0 { 0 } else { desc_len as usize };
+            (file.bitmap, cut_description(&file.description, codepage, room))
         };
-        if desc != 0 && desc_len != 0 {
-            let mut bytes = text;
-            bytes.truncate(desc_len as usize - 1);
-            bytes.push(0);
-            if self.guest_write_bytes(desc, &bytes).is_none() { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+        // The outputs first: a call that fails on them has reset nothing.
+        if !text.is_empty() && self.guest_write_bytes(desc, &text).is_none() { return fail(PMERR_INVALID_PARAMETERS); }
+        if seg_count != 0 && self.guest_write::<u32>(seg_count, 0).is_none() { return fail(PMERR_INVALID_PARAMETERS); }
+        if given[PMF_RESET] == RES_RESET {
+            super::pm_psstate::reset_ps(&mut self.shared.window_mgr.lock_or_recover(), hps, GRES_ALL);
         }
-        if seg_count != 0 && self.guest_write::<u32>(seg_count, 0).is_none() { return fail(PMERR_INV_LENGTH_OR_COUNT); }
         if given[PMF_SUPPRESS] == SUP_SUPPRESS { return GPI_OK; }
         self.play_picture(hps, picture, PAGE_WHITE)
     }
@@ -277,12 +319,21 @@ impl super::Loader {
     /// Metafile `hmf` in its stored form (`metafile_codec`): the bits a
     /// program is setting while they are no whole metafile, else the
     /// picture encoded, after the window manager's lock.
-    fn stored_metafile(&self, hmf: u32) -> Result<Vec<u8>, u32> {
-        let (surface, description) = {
+    ///
+    /// `whole`: bits being set are no metafile (`PMERR_INV_METAFILE`),
+    /// asked in the same look at the table as the picture is taken (code
+    /// review 2026-12-19: asked apart, another thread's bits came between).
+    fn stored_metafile(&self, hmf: u32, whole: bool) -> Result<Vec<u8>, u32> {
+        let (surface, description, bitmap) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let file = wm.metafiles.get(hmf).ok_or(PMERR_INV_HMF)?;
-            if let Some(pending) = &file.pending { return Ok(pending.clone()); }
-            (wm.bitmaps.get(&file.bitmap).ok_or(PMERR_INV_HMF)?.surface.clone(), file.description.clone())
+            match &file.pending {
+                Some(_) if whole && !file.whole => return Err(PMERR_INV_METAFILE),
+                Some(pending) => return Ok(pending.clone()),
+                None => {}
+            }
+            if let Some(stored) = &file.stored { return Ok(stored.clone()); }
+            (wm.bitmaps.get(&file.bitmap).ok_or(PMERR_INV_HMF)?.surface.clone(), file.description.clone(), file.bitmap)
         };
         let picture = {
             let s = surface.lock_or_recover();
@@ -290,13 +341,21 @@ impl super::Loader {
             let pels = (0..s.height as i32).rev().filter_map(|y| s.row_pels(y)).flatten().collect();
             Picture { width: s.width, height: s.height, pels, description }
         };
-        super::metafile_codec::encode(&picture).ok_or(PMERR_INV_METAFILE)
+        let stored = super::metafile_codec::encode(&picture).ok_or(PMERR_INV_METAFILE)?;
+        if stored.len() <= MAX_KEPT_STORED {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            // Still the picture that was encoded.
+            if let Some(file) = wm.metafiles.get_mut(hmf).filter(|f| f.bitmap == bitmap && f.pending.is_none()) {
+                file.stored = Some(stored.clone());
+            }
+        }
+        Ok(stored)
     }
 
     /// GpiQueryMetaFileLength: the stored form's length in bytes;
     /// `GPI_ALTERROR` for a handle that is none.
     pub(super) fn gpi_query_metafile_length(&self, tid: u32, hmf: u32) -> u32 {
-        match self.stored_metafile(hmf) {
+        match self.stored_metafile(hmf, false) {
             Ok(bytes) => bytes.len() as u32,
             Err(error) => { self.pm_error(tid, error); GPI_ALTERROR as u32 }
         }
@@ -306,7 +365,7 @@ impl super::Loader {
     /// `offset` into `buffer`; both must lie within it.
     pub(super) fn gpi_query_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
         let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
-        let bytes = match self.stored_metafile(hmf) {
+        let bytes = match self.stored_metafile(hmf, false) {
             Ok(bytes) => bytes,
             Err(error) => return fail(error),
         };
@@ -317,43 +376,51 @@ impl super::Loader {
     }
 
     /// GpiSetMetaFileBits: `length` bytes at `buffer` written into the
-    /// stored form at `offset`, which grows to hold them. Once the bits
-    /// from their start are a whole metafile, they become the picture and
-    /// the description; until then the picture stays and the bits are
-    /// kept (a transfer in parts), bounded per metafile and per process.
+    /// stored form at `offset`, which grows to hold them. The bits are
+    /// kept as written from the first call on (a transfer in parts),
+    /// bounded per metafile and per process; whenever they are a whole
+    /// metafile from their start, they become the picture and the
+    /// description, and until then the picture stays.
     pub(super) fn gpi_set_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
         use super::metafile_codec::{decode, stored_len, MAX_STORED_LEN};
         let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
         if offset as usize > MAX_STORED_LEN { return fail(PMERR_INV_METAFILE_OFFSET); }
         let end = offset as usize + length.min(MAX_STORED_LEN as u32 + 1) as usize;
         if end > MAX_STORED_LEN { return fail(PMERR_INV_METAFILE_LENGTH); }
-        let Some(given) = self.guest_read_bytes(buffer, length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
-        let mut bits = match self.stored_metafile(hmf) {
+        // The handle first: no buffer is read for a metafile that is none.
+        let mut bits = match self.stored_metafile(hmf, false) {
             Ok(bits) => bits,
             Err(error) => return fail(error),
         };
+        let Some(given) = self.guest_read_bytes(buffer, length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
         if bits.len() < end { bits.resize(end, 0); }
         bits[offset as usize..end].copy_from_slice(&given);
-        // Decoded after the lock: a picture's inflate takes its time.
-        let whole = stored_len(&bits).filter(|&len| len <= bits.len()).and_then(|len| decode(&bits[..len]).ok());
+        // Decoded after the lock: a picture's inflate takes its time. What
+        // lies past a whole metafile's length is dropped.
+        let whole = stored_len(&bits).filter(|&len| len <= bits.len()).and_then(|len| decode(&bits[..len]).ok().map(|p| (len, p)));
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(old) = wm.metafiles.get(hmf).map(|f| f.bitmap) else { drop(wm); return fail(PMERR_INV_HMF) };
+        if let Some((len, _)) = &whole { bits.truncate(*len); }
+        if wm.metafiles.pending_bytes_but(hmf) + bits.len() > MAX_PENDING_BYTES {
+            drop(wm);
+            return fail(PMERR_METAFILE_LIMIT_EXCEEDED);
+        }
         match whole {
-            Some(picture) => {
+            Some((_, picture)) => {
                 // The new picture's room is asked while the old one is
                 // still counted: never more than the bound, at times less.
                 let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { drop(wm); return fail(PMERR_METAFILE_LIMIT_EXCEEDED) };
                 wm.remove_bitmap(old);
                 if let Some(file) = wm.metafiles.get_mut(hmf) {
-                    *file = Metafile { bitmap, description: picture.description, pending: None };
+                    *file = Metafile { pending: Some(bits), whole: true, ..Metafile::new(bitmap, picture.description) };
                 }
             }
             None => {
-                if wm.metafiles.pending_bytes_but(hmf) + bits.len() > MAX_PENDING_BYTES {
-                    drop(wm);
-                    return fail(PMERR_METAFILE_LIMIT_EXCEEDED);
+                if let Some(file) = wm.metafiles.get_mut(hmf) {
+                    file.pending = Some(bits);
+                    file.whole = false;
+                    file.stored = None;
                 }
-                if let Some(file) = wm.metafiles.get_mut(hmf) { file.pending = Some(bits); }
             }
         }
         GPI_OK
@@ -362,17 +429,14 @@ impl super::Loader {
     /// GpiSaveMetaFile: the metafile written to the new file `name`, in
     /// Warpine's stored form; the handle is then deleted, as the *PM
     /// Reference* says. A file that exists is not replaced
-    /// (`PMERR_DOSOPEN_FAILURE`), and bits half set are no metafile to
-    /// save (`PMERR_INV_METAFILE`).
+    /// (`PMERR_DOSOPEN_FAILURE`), bits half set are no metafile to save
+    /// (`PMERR_INV_METAFILE`), and the clipboard's metafile is the
+    /// clipboard's (`PMERR_METAFILE_IN_USE`).
     pub(super) fn gpi_save_metafile(&self, tid: u32, hmf: u32, name: u32) -> u32 {
         use super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
         let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
-        match self.shared.window_mgr.lock_or_recover().metafiles.get(hmf) {
-            None => return fail(PMERR_INV_HMF),
-            Some(file) if file.pending.is_some() => return fail(PMERR_INV_METAFILE),
-            Some(_) => {}
-        }
-        let bytes = match self.stored_metafile(hmf) {
+        if self.clipboard_holds(hmf) { return fail(PMERR_METAFILE_IN_USE); }
+        let bytes = match self.stored_metafile(hmf, true) {
             Ok(bytes) => bytes,
             Err(error) => return fail(error),
         };
@@ -430,7 +494,7 @@ impl super::Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.metafiles.room() { drop(wm); return fail(PMERR_TOO_MANY_METAFILES_IN_USE); }
         let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { drop(wm); return fail(PMERR_METAFILE_LIMIT_EXCEEDED) };
-        wm.metafiles.add(Metafile { bitmap, description: picture.description, pending: None })
+        wm.metafiles.add(Metafile::new(bitmap, picture.description))
     }
 
     /// `WinSetClipbrdData(CF_METAFILE)`: metafile `hmf` is the clipboard's
@@ -441,8 +505,8 @@ impl super::Loader {
     /// `false` for a handle that is none. Not under the window manager's
     /// lock.
     pub(super) fn clipboard_set_metafile(&self, tid: u32, hmf: u32) -> bool {
-        use crate::desktop::proto::{WinCall, MAX_CLIP_METAFILE, SERVER_ADDRESS};
-        let bits = match self.stored_metafile(hmf) {
+        use crate::desktop::proto::{WinCall, WinReply, MAX_CLIP_METAFILE, SERVER_ADDRESS};
+        let bits = match self.stored_metafile(hmf, true) {
             Ok(bits) if bits.len() <= MAX_CLIP_METAFILE => bits,
             Ok(bits) => {
                 log::debug!("  a clipboard metafile of {} bytes stays with its program", bits.len());
@@ -450,19 +514,30 @@ impl super::Loader {
             }
             Err(error) => { self.pm_error(tid, error); return false; }
         };
-        if let Some(link) = self.shared.desktop_link.get() {
-            // A package's process that is not active is refused, and
-            // keeps the metafile to itself, as its text.
-            link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: bits.clone() });
-        }
+        // A package's process that is not active is refused, and keeps
+        // the metafile to itself, as its text: what the session holds is
+        // then what it held, so the bits known of it stay (code review
+        // 2026-12-19: recorded as sent, the next read took the session's
+        // older metafile for a change and freed this one).
+        let taken = match self.shared.desktop_link.get() {
+            Some(link) => link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: bits.clone() })
+                .is_some_and(|r| !matches!(r, WinReply::Failed)),
+            None => true,
+        };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(old) = wm.clipboard.insert(CF_METAFILE, hmf).filter(|&old| old != hmf) { drop_metafile(&mut wm, old); }
-        wm.metafiles.clip_bits = bits;
+        if taken { wm.metafiles.clip_bits = bits; }
         true
     }
 
-    /// `WinEmptyClipbrd`: the clipboard's metafile goes, here (its handle
-    /// freed) and for the session. Before the clipboard's own tables are
+    /// Whether `hmf` is the metafile the clipboard owns.
+    fn clipboard_holds(&self, hmf: u32) -> bool {
+        hmf != 0 && self.shared.window_mgr.lock_or_recover().clipboard.get(&CF_METAFILE) == Some(&hmf)
+    }
+
+    /// `WinEmptyClipbrd`, and `WinSetClipbrdData(CF_METAFILE)` with no
+    /// handle: the clipboard's metafile goes, here (its handle freed) and
+    /// for the session. Before the clipboard's own tables are
     /// cleared; not under the window manager's lock.
     pub(super) fn clipboard_empty_metafile(&self) {
         use crate::desktop::proto::{WinCall, SERVER_ADDRESS};
@@ -490,16 +565,20 @@ impl super::Loader {
         let Some(link) = self.shared.desktop_link.get() else { return };
         let Some(WinReply::Bytes(bits)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGetMetafile) else { return };
         if self.shared.window_mgr.lock_or_recover().metafiles.clip_bits == bits { return; }
-        // Decoded after the lock.
-        let picture = if bits.is_empty() { None } else { super::metafile_codec::decode(&bits).ok() };
+        // Decoded after the lock, and only a picture of a page's size or
+        // so: every reader of the clipboard builds it.
+        let small = super::metafile_codec::claimed_pels(&bits).is_some_and(|pels| pels <= MAX_CLIP_PELS);
+        let picture = if small { super::metafile_codec::decode(&bits).ok() } else { None };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(old) = wm.clipboard.remove(&CF_METAFILE) { drop_metafile(&mut wm, old); }
         wm.clipboard_info.remove(&CF_METAFILE);
-        wm.metafiles.clip_bits = bits;
-        let Some(picture) = picture else { return };
+        // Without room now, the bits stay unknown: the next open tries
+        // again.
+        let Some(picture) = picture else { wm.metafiles.clip_bits = bits; return };
         if !wm.metafiles.room() { return; }
         let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { return };
-        let hmf = wm.metafiles.add(Metafile { bitmap, description: picture.description, pending: None });
+        wm.metafiles.clip_bits = bits;
+        let hmf = wm.metafiles.add(Metafile::new(bitmap, picture.description));
         wm.clipboard.insert(CF_METAFILE, hmf);
         wm.clipboard_info.insert(CF_METAFILE, CFI_HANDLE);
     }
@@ -521,16 +600,41 @@ impl super::Loader {
         if !wm.metafiles.room() { drop(wm); self.pm_error(tid, PMERR_TOO_MANY_METAFILES_IN_USE); return 0; }
         if !wm.bitmap_room(copy.width, copy.height) { drop(wm); self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); return 0; }
         let bitmap = wm.create_bitmap(copy, 24, 1);
-        wm.metafiles.add(Metafile { bitmap, description, pending: None })
+        wm.metafiles.add(Metafile::new(bitmap, description))
     }
 
     /// GpiDeleteMetaFile: the metafile and its picture go; `FALSE` for a
     /// handle that is none (`PMERR_INV_HMF`).
     pub(super) fn gpi_delete_metafile(&self, tid: u32, hmf: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // The clipboard's metafile is the clipboard's to free (code
+        // review 2026-12-19: deleted, it left a dead handle there).
+        if hmf != 0 && wm.clipboard.get(&CF_METAFILE) == Some(&hmf) && wm.metafiles.get(hmf).is_some() {
+            drop(wm);
+            self.pm_error(tid, PMERR_METAFILE_IN_USE);
+            return GPI_ERROR;
+        }
         match wm.metafiles.remove(hmf) {
             Some(file) => { wm.remove_bitmap(file.bitmap); GPI_OK }
             None => { drop(wm); self.pm_error(tid, PMERR_INV_HMF); GPI_ERROR }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Code review 2026-12-19: a description is cut between characters.
+    #[test]
+    fn a_description_is_cut_to_whole_characters() {
+        const UTF8: u32 = 1208;
+        assert_eq!(cut_description("Grö", UTF8, 16), b"Gr\xC3\xB6\0");
+        assert_eq!(cut_description("Grö", UTF8, 5), b"Gr\xC3\xB6\0");
+        assert_eq!(cut_description("Grö", UTF8, 4), b"Gr\0", "no half of the ö");
+        assert_eq!(cut_description("Grö", UTF8, 1), b"\0");
+        assert_eq!(cut_description("Grö", UTF8, 0), b"");
+        assert_eq!(cut_description("日本", 932, 4), [0x93, 0xFA, 0], "one double-byte character and the zero");
+        assert_eq!(cut_description("", 850, 8), b"\0");
     }
 }

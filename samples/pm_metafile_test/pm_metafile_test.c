@@ -192,6 +192,15 @@ static void store_checks( HAB hab, HMF hmf )
     check( "the bits became its picture", played( hab, empty ), CLR_BLUE );
     check( "of the same length", GpiQueryMetaFileLength( empty ), len );
 
+    /* Bits that are no whole metafile are none to save. */
+    {
+        HMF half_set = GpiCopyMetaFile( hmf );
+        GpiSetMetaFileBits( half_set, 0, 14, (PBYTE)"not a metafile" );
+        check( "bits half set are not saved", GpiSaveMetaFile( half_set, file ), FALSE );
+        check( "PMERR_INV_METAFILE for them", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_INV_METAFILE );
+        GpiDeleteMetaFile( half_set );
+    }
+
     /* Saved, the handle is gone; a file is not replaced. */
     check( "GpiSaveMetaFile", GpiSaveMetaFile( empty, file ), TRUE );
     check( "deletes the handle", GpiDeleteMetaFile( empty ), FALSE );

@@ -681,6 +681,7 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INV_SHARPNESS_PARM         0x20CD
 #define PMERR_INV_TRANSFORM_TYPE         0x20D0
 #define PMERR_INV_VIEWING_LIMITS         0x20D2
+#define PMERR_METAFILE_IN_USE            0x20D9
 #define PMERR_METAFILE_LIMIT_EXCEEDED    0x20DA
 #define PMERR_NOT_IN_AREA                0x20DD
 #define PMERR_NOT_IN_PATH                0x20E1
