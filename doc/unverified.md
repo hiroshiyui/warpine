@@ -579,6 +579,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Arcs, areas and wide lines at a display scale** (ADR-0159 addendum, 2026-12-09): points mapped to cell centres (rounded down) or, by the top-left rule, to `g(x)` and `g(y + 1) − 1`; widths `round(width · dp)`; only solid outlines and fills drawn again.
 - **`--gdb unix:PATH`** (ADR-0102 addendum, 2026-12-09): the `unix:` prefix, mode 0600, an existing file refused unless it is a socket nobody listens on (2026-12-10), the file removed once the one client is in.
 - **The high-memory area's setting** (ADR-0210 addendum 2026-12-18): `[high-memory] area`, `WARPINE_HIGH_MEMORY_AREA`, gigabytes as `64G`, 1 to 512, 64 by default.
+- **Manifest format 4** (ADR-0211 addendum 2026-12-18): `files`' syntax and its `:ro` default, the named folders' places on drive C, the loopback level.
 - **Saved pointer settings** (ADR-0204 addendum 2026-12-18): the `WrpPM:Pointer` record, read at a program's first message queue.
 - **A vetoed `WM_CREATE`** (2026-12-18): the window `WinCreateWindow` discards gets no `WM_DESTROY` and no other call; the *PM Reference* says only that it is discarded.
 - **Metafiles as recorded pictures** (ADR-0212, Proposed 2026-12-18): the stored form, the play options taken and ignored; none built yet.

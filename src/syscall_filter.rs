@@ -169,6 +169,11 @@ pub enum Network {
     /// (the hypervisor's host and other machines), packet sockets and the
     /// rest (review finding 12).
     None,
+    /// The Internet families and local sockets only: `socket` of any
+    /// family but `AF_UNIX`, `AF_INET` and `AF_INET6` is refused. Which
+    /// addresses they reach is the network namespace's matter (one with
+    /// only the loopback interface, ADR-0211), not this filter's.
+    Loopback,
     /// Connections out only: `listen` is refused, and `AF_VSOCK` sockets.
     Client,
     /// Everything.
@@ -196,6 +201,14 @@ pub fn network_program(network: Network) -> Option<Vec<sock_filter>> {
             jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 3),
             stmt(BPF_LD_W_ABS, data_arg(0)),
             jump(BPF_JMP_JEQ_K, libc::AF_VSOCK as u32, 0, 1),
+            stmt(BPF_RET_K, eperm),
+        ]),
+        Network::Loopback => p.extend([
+            jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 5),
+            stmt(BPF_LD_W_ABS, data_arg(0)),
+            jump(BPF_JMP_JEQ_K, libc::AF_UNIX as u32, 3, 0),
+            jump(BPF_JMP_JEQ_K, libc::AF_INET as u32, 2, 0),
+            jump(BPF_JMP_JEQ_K, libc::AF_INET6 as u32, 1, 0),
             stmt(BPF_RET_K, eperm),
         ]),
         Network::None => p.extend([
@@ -408,7 +421,18 @@ mod tests {
         assert_eq!(call(&client, libc::SYS_listen, 3), eperm);
         assert_eq!(run(&none, 3, libc::SYS_socket, [libc::AF_INET as u64, 0, 0, 0, 0, 0]), RET_KILL_PROCESS, "another ABI");
         assert!(network_program(Network::Server).is_none());
-        for p in [&none, &client] {
+        // Loopback (ADR-0211): local and Internet sockets, listeners too;
+        // no other family.
+        let loopback = network_program(Network::Loopback).unwrap();
+        for family in [libc::AF_UNIX, libc::AF_INET, libc::AF_INET6] {
+            assert_eq!(call(&loopback, libc::SYS_socket, family as u64), RET_ALLOW, "family {family}");
+        }
+        for family in [libc::AF_NETLINK, libc::AF_VSOCK, libc::AF_PACKET, libc::AF_BLUETOOTH, libc::AF_ALG] {
+            assert_eq!(call(&loopback, libc::SYS_socket, family as u64), eperm, "family {family}");
+        }
+        assert_eq!(call(&loopback, libc::SYS_listen, 3), RET_ALLOW);
+        assert_eq!(call(&loopback, libc::SYS_read, 3), RET_ALLOW);
+        for p in [&none, &client, &loopback] {
             for (i, ins) in p.iter().enumerate() {
                 if ins.code & 0x07 == 0x05 { assert!(i + 1 + usize::from(ins.jt.max(ins.jf)) < p.len(), "at {i}"); }
             }

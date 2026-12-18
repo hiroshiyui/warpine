@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 - **`WrpIoSubmit2`** (WARPINE.45): asynchronous I/O requests whose buffer address has an upper half (`WRPIOREQ2`, `WRPIO_SET_BUFFER`), so a WE program reads and writes memory above 4 GB through a completion queue, which `WrpIoSubmit`'s 32-bit address could not name (ADR-0185 addendum).
+- **Manifest format `"4"`** (ADR-0211 step 2): `[permissions]`' `files` grants named folders of drive C (`desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, with sub-paths), OS/2 folders and drives, each `:ro`, `:rw` or `:create`; `network = "loopback"` reaches this machine's own addresses only; `C:\OS2` is never granted.
 - **The default sandbox, stated and tested** (ADR-0211 step 1): what a package whose manifest grants nothing gets, in the reference manual, and held as one set by `wap_hello default` (files, network, profile).
 - **System Setup's Pointer page** (ADR-0204 addendum): the double-click time and swapped buttons, saved in the user profile (`WrpPM:Pointer`) and given to each program as its `SV_DBLCLKTIME` / `SV_SWAPBUTTON` when it makes its first message queue; `CONFIG /LIST` prints them, `/PAGE POINTER` opens on the page.
 - **PM calls write records past 4 GB** in WE programs: rectangles, points, window positions and the other single records of 40 PMWIN calls are copied and written back when the call returns to the program, also after it ran a window procedure first (ADR-0210 addendum). Arrays and PMGPI's records stay refused there.

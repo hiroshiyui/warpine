@@ -1350,8 +1350,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let sound = package.manifest.permissions.devices.iter().any(|d| d == "sound");
         let sockets = namespace::desktop_sockets(runtime.as_deref(), sound, !desktop::client::server_wanted(),
                                                  &|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
-        let network = package.manifest.permissions.network == wap::manifest::Network::None;
-        let plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network);
+        // A network namespace of its own without a network, and with only
+        // its loopback interface for `network = "loopback"` (ADR-0211).
+        let loopback = package.manifest.permissions.network == wap::manifest::Network::Loopback;
+        let network = loopback || package.manifest.permissions.network == wap::manifest::Network::None;
+        let plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network, loopback);
         let link = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())
             .and_then(|l| l.new_link().map_err(|e| log::warn!("no bus link for the namespace: {e}")).ok());
         // Its namespace registered with the broker as the package's (step
@@ -1435,6 +1438,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     use wap::manifest::Network;
     let network = match package.manifest.permissions.network {
         Network::None => syscall_filter::Network::None,
+        // Loopback is the namespace's doing: without one (namespaces off,
+        // or none made), it narrows to no network.
+        Network::Loopback if namespace::inside() => syscall_filter::Network::Loopback,
+        Network::Loopback => syscall_filter::Network::None,
         Network::Client => syscall_filter::Network::Client,
         Network::Server => syscall_filter::Network::Server,
     };

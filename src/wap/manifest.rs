@@ -77,8 +77,21 @@ pub const MAX_STRING: usize = 1024;
 /// An array's most strings.
 pub const MAX_ARRAY: usize = 256;
 /// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
-/// `[bus]`, ADR-0166; 3 adds `[service-NAME]`, ADR-0186 decision 5).
-pub const FORMAT: u32 = 3;
+/// `[bus]`, ADR-0166; 3 adds `[service-NAME]`, ADR-0186 decision 5; 4
+/// adds `[permissions]`' `files` and `network = "loopback"`, ADR-0211).
+pub const FORMAT: u32 = 4;
+/// The first format with `files` and the loopback network (ADR-0211).
+pub const FORMAT_FILES: u32 = 4;
+/// The folders a `files` grant may name (ADR-0211 decision 2): the name
+/// in the manifest and the folder of drive C it stands for.
+pub const NAMED_FOLDERS: [(&str, &str); 6] = [
+    ("desktop", "Desktop"), ("documents", "Documents"), ("downloads", "Downloads"),
+    ("music", "Music"), ("pictures", "Pictures"), ("videos", "Videos"),
+];
+/// The drive the named folders are on.
+pub const NAMED_FOLDERS_DRIVE: &str = "C:";
+/// Warpine's system folder on drive C, never granted in format 4.
+const OS2_FOLDER_NAME: &str = "OS2";
 /// The start of a service's table name (format 3): `[service-NAME]`.
 pub const SERVICE_TABLE_PREFIX: &str = "service-";
 /// A package's most services.
@@ -128,13 +141,81 @@ pub type Document = BTreeMap<String, BTreeMap<String, (Value, usize)>>;
 pub enum Network {
     #[default]
     None,
+    /// This machine's own addresses only (format 4, ADR-0211).
+    Loopback,
     Client,
     Server,
 }
 
+/// How a `files` grant lets its place be used (format 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAccess {
+    /// `:ro`, and an entry without a suffix: read only.
+    Read,
+    /// `:rw`: read and write.
+    Write,
+    /// `:create`: read and write, the folder made when missing.
+    Create,
+}
+
+/// One entry of format 4's `files`: the OS/2 path it grants (a named
+/// folder resolved to its folder of drive C) and how.
+///
+/// - a named folder with an optional sub-path, parts separated by `/`:
+///   `documents`, `documents/Notes`;
+/// - an OS/2 folder or a whole drive: `D:\DATA`, `D:`;
+/// - then `:ro`, `:rw` or `:create`; none is `:ro` (TODO(unverified):
+///   Warpine's own choice, the least a grant can mean).
+///
+/// Refused: `:create` on a whole drive, and Warpine's own `C:\OS2` and
+/// `C:\WARPINE` with what is in them.
+pub fn parse_file_grant(entry: &str) -> Result<(String, FileAccess), String> {
+    let (place, access) = match entry.rsplit_once(':') {
+        Some((place, "ro")) => (place, FileAccess::Read),
+        Some((place, "rw")) => (place, FileAccess::Write),
+        Some((place, "create")) => (place, FileAccess::Create),
+        _ => (entry, FileAccess::Read),
+    };
+    let b = place.as_bytes();
+    let path = if b.len() >= 2 && b[1] == b':' {
+        place.to_string()
+    } else {
+        let (name, sub) = place.split_once('/').map_or((place, None), |(n, s)| (n, Some(s)));
+        let Some((_, folder)) = NAMED_FOLDERS.iter().find(|(n, _)| *n == name) else {
+            let known: Vec<&str> = NAMED_FOLDERS.iter().map(|(n, _)| *n).collect();
+            return Err(format!("not a drive, an OS/2 folder or a named folder ({}): {entry:?}", known.join(", ")));
+        };
+        match sub {
+            None => format!("{NAMED_FOLDERS_DRIVE}\\{folder}"),
+            Some(sub) if sub.split('/').any(str::is_empty) => return Err(format!("an empty part in a named folder's sub-path: {entry:?}")),
+            Some(sub) if sub.contains('\\') => return Err(format!("a named folder's sub-path is separated by `/`: {entry:?}")),
+            Some(sub) => format!("{NAMED_FOLDERS_DRIVE}\\{folder}\\{}", sub.replace('/', "\\")),
+        }
+    };
+    check_os2_path(&path)?;
+    let whole_drive = path.len() == 2 || path.len() == 3;
+    if whole_drive && access == FileAccess::Create { return Err(format!("a whole drive is not made: {entry:?}")); }
+    check_grantable(&path)?;
+    Ok((path, access))
+}
+
+/// Format 4's never-grantable places besides `C:\WARPINE`, which
+/// [`check_os2_path`] refuses in every format: `C:\OS2` and what is in it
+/// (ADR-0211 decision 2).
+fn check_grantable(path: &str) -> Result<(), String> {
+    let b = path.as_bytes();
+    let first = path.get(3..).and_then(|rest| rest.split('\\').next()).unwrap_or("");
+    if b[0].eq_ignore_ascii_case(&b'C') && first.eq_ignore_ascii_case(OS2_FOLDER_NAME) {
+        return Err(format!("C:\\{OS2_FOLDER_NAME} and what is in it are Warpine's own, never granted: {path:?}"));
+    }
+    Ok(())
+}
+
 impl Network {
     pub fn name(self) -> &'static str {
-        match self { Network::None => "none", Network::Client => "client", Network::Server => "server" }
+        match self {
+            Network::None => "none", Network::Loopback => "loopback", Network::Client => "client", Network::Server => "server",
+        }
     }
 }
 
@@ -143,6 +224,8 @@ impl Network {
 pub struct Permissions {
     pub read: Vec<String>,
     pub write: Vec<String>,
+    /// The folders of `write` to make when missing (format 4's `:create`).
+    pub create: Vec<String>,
     pub network: Network,
     pub devices: Vec<String>,
 }
@@ -393,12 +476,21 @@ const FORMAT_3: Schema = &[
     ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
 ];
 
+/// Format 4's: format 3's, with `files` in `[permissions]` (ADR-0211).
+const FORMAT_4: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file", "codepage"]),
+    ("file-types", &["extensions", "types"]),
+    ("permissions", &["files", "read", "write", "network", "devices"]),
+    ("bus", &["own", "talk", "allow", "provides"]),
+    ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
+];
+
 /// Each format's whitelist, format 1 first (ADR-0165 addendum): a
 /// manifest may use only what its own format names, so a key a later
 /// format brings is refused in a manifest that claims an earlier one.
 /// A new format adds its own entry here, listing every table and key it
 /// allows, never sharing one by reference with a later format.
-const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3];
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4];
 
 /// Whether schema table `pattern` names `table` (`service-*`: a service's
 /// table with a name after the prefix).
@@ -485,12 +577,31 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let mut permissions = Permissions::default();
     for (key, list) in [("read", &mut permissions.read), ("write", &mut permissions.write)] {
         let (paths, line) = array("permissions", key)?;
-        for p in &paths { check_os2_path(p).or_else(|m| err(line, format!("{key}: {m}")))?; }
+        for p in &paths {
+            check_os2_path(p).or_else(|m| err(line, format!("{key}: {m}")))?;
+            if format >= FORMAT_FILES { check_grantable(p).or_else(|m| err(line, format!("{key}: {m}")))?; }
+        }
         *list = paths;
+    }
+    // Format 4's `files`, each entry joining the lists above.
+    let (files, line) = array("permissions", "files")?;
+    for entry in &files {
+        let (path, access) = parse_file_grant(entry).or_else(|m| err(line, format!("files: {m}")))?;
+        match access {
+            FileAccess::Read => permissions.read.push(path),
+            FileAccess::Write => permissions.write.push(path),
+            FileAccess::Create => { permissions.create.push(path.clone()); permissions.write.push(path); }
+        }
+    }
+    if permissions.read.len() + permissions.write.len() > MAX_ARRAY {
+        return err(line, format!("more than {MAX_ARRAY} file grants"));
     }
     if let Some((network, line)) = string("permissions", "network")? {
         permissions.network = match network.as_str() {
             "none" => Network::None, "client" => Network::Client, "server" => Network::Server,
+            "loopback" if format >= FORMAT_FILES => Network::Loopback,
+            other if format >= FORMAT_FILES =>
+                return err(line, format!("network must be \"none\", \"loopback\", \"client\" or \"server\", not {other:?}")),
             other => return err(line, format!("network must be \"none\", \"client\" or \"server\", not {other:?}")),
         };
     }
@@ -843,6 +954,37 @@ devices = ["sound"]
         assert!(parse(&base("3", &nine)).unwrap_err().message.contains("more than 8 services"));
     }
 
+    /// Format 4's file grants (ADR-0211 decision 2): named folders with
+    /// sub-paths, OS/2 folders and drives, each with its access; the older
+    /// lists still read; Warpine's own folders are never granted.
+    #[test]
+    fn format_4_grants_files_by_name_and_access() {
+        let base = |format: &str, rest: &str| format!(
+            "[package]\nformat = \"{format}\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n[permissions]\n{rest}");
+        let m = parse(&base("4", "files = [\"documents\", \"pictures/Shots:rw\", \"downloads/New/Sub:create\", 'D:\\DATA:ro', \"E::rw\", \"F:\"]\n\
+                                  read = ['G:\\OLD']\nnetwork = \"loopback\"\n")).unwrap();
+        assert_eq!(m.permissions.read, ["G:\\OLD", "C:\\Documents", "D:\\DATA", "F:"]);
+        assert_eq!(m.permissions.write, ["C:\\Pictures\\Shots", "C:\\Downloads\\New\\Sub", "E:"]);
+        assert_eq!(m.permissions.create, ["C:\\Downloads\\New\\Sub"]);
+        assert_eq!(m.permissions.network, Network::Loopback);
+        assert_eq!(parse_file_grant("desktop"), Ok(("C:\\Desktop".to_string(), FileAccess::Read)));
+        for (bad, why) in [("\"homework\"", "named folder"), ("\"documents\\\\Notes\"", "named folder"), ("\"documents/A\\\\B\"", "separated by `/`"),
+                           ("\"documents/../OS2\"", "not a drive or folder"), ("\"D::create\"", "a whole drive is not made"),
+                           ("'C:\\OS2:ro'", "never granted"), ("'c:\\os2\\DLL'", "never granted"),
+                           ("'C:\\WARPINE\\DATA\\x.y:rw'", "never granted"), ("\"documents:rwx\"", "named folder"),
+                           ("\"\"", "named folder"), ("\"documents/\"", "an empty part"), ("\"documents//A\"", "an empty part")] {
+            let e = parse(&base("4", &format!("files = [{bad}]\n"))).unwrap_err();
+            assert!(e.message.starts_with("files: ") && e.message.contains(why), "{bad}: {}", e.message);
+        }
+        // The older keys keep their meaning, C:\OS2 refused there too in
+        // format 4; format 3 knows neither `files` nor `loopback`.
+        assert!(parse(&base("4", "write = ['C:\\OS2']\n")).unwrap_err().message.contains("never granted"));
+        assert!(parse(&base("3", "write = ['C:\\OS2']\n")).is_ok(), "as before: the VFS keeps it from the guest");
+        assert_eq!(parse(&base("3", "files = [\"documents\"]\n")).unwrap_err().message, "unknown key \"files\" in [permissions] in format 3");
+        assert!(parse(&base("3", "network = \"loopback\"\n")).unwrap_err().message.contains("\"none\", \"client\" or \"server\""));
+        assert!(parse(&base("4", "network = \"lan\"\n")).unwrap_err().message.contains("\"loopback\""));
+    }
+
     /// The format (ADR-0165 addendum): absent means 1; a later one is
     /// refused as needing a newer Warpine, before its unknown keys and
     /// tables are; a malformed one with its line.
@@ -851,7 +993,7 @@ devices = ["sound"]
         let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
         assert_eq!(parse(base).unwrap().format, DEFAULT_FORMAT, "absent");
         assert_eq!(parse(&format!("{base}format = \"1\"\n")).unwrap().format, 1);
-        let later = parse(&format!("{base}format = \"4\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
+        let later = parse(&format!("{base}format = \"5\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
         assert_eq!(later.line, 6);
         assert!(later.message.contains("needs a newer Warpine"), "{}", later.message);
         for bad in ["\"0\"", "\"01\"", "\"1.0\"", "\"\"", "\"x\"", "\"9999999999\""] {

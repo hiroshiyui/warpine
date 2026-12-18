@@ -666,9 +666,18 @@ pub fn keep_writes_from(granted: Vec<(std::path::PathBuf, bool)>, guarded: &std:
 /// rules in place of its drives: the folders its manifest lets it read
 /// (read-only) and write, its data folder `data` (read and write), and
 /// [`WARPINE_OWN`]. A drive (`D:`) is its root. Paths that lie on no drive
-/// or do not exist are left out (Landlock needs them to exist).
+/// or do not exist are left out (Landlock needs them to exist), but the
+/// folders of `permissions.create`, which are made first.
 pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wap::manifest::Permissions, data: &str)
     -> Vec<(std::path::PathBuf, bool)> {
+    // Format 4's `:create` folders, made before they are resolved
+    // (ADR-0211); one that cannot be made is left out as any missing path.
+    for path in &permissions.create {
+        if let Some(drive) = path.bytes().next().and_then(|b| b.to_ascii_uppercase().checked_sub(b'A'))
+            && let Err(e) = dm.make_folders(drive, path.get(2..).unwrap_or("")) {
+            log::warn!("cannot make the granted folder {path}: {e:?}");
+        }
+    }
     let write = permissions.write.iter().map(|p| (p.as_str(), false));
     let read = permissions.read.iter().map(|p| (p.as_str(), true));
     let own = std::iter::once((data, false)).chain(WARPINE_OWN);
@@ -1355,7 +1364,7 @@ mod tests {
         assert!(mount_package(&mut dm, b"not a zip".to_vec(), None).unwrap_err().starts_with("not a package"));
         // A later format, or a key its own format does not name (ADR-0165
         // addendum): refused, so the program never runs.
-        let later = manifest.replace("format = \"1\"", "format = \"4\"");
+        let later = manifest.replace("format = \"1\"", "format = \"5\"");
         let later = pack(&[("WAP.TOML", later.as_bytes()), ("BIN/HELLO.EXE", b"MZ")]);
         assert!(mount_package(&mut dm, later, None).unwrap_err().contains("needs a newer Warpine"));
         let extra = manifest.replace("format = \"1\"", "format = \"1\"\nsandbox = \"off\"");
@@ -1459,6 +1468,12 @@ mod tests {
             (canon(c.path().join("OS2")), false),
             (canon(c.path().join("CONFIG.SYS")), true),
         ]);
+        // Format 4's `:create` (ADR-0211): the folder is made, then granted.
+        let made = Permissions { write: vec!["C:\\Documents\\New\\Sub".into()], create: vec!["C:\\Documents\\New\\Sub".into()],
+                                 ..Permissions::default() };
+        let got = granted_host_paths(&dm, &made, "C:\\NONE");
+        assert!(c.path().join("Documents/New/Sub").is_dir());
+        assert_eq!(got.first().map(|(p, ro)| (canon(p.clone()), *ro)), Some((canon(c.path().join("Documents/New/Sub")), false)));
         assert_eq!(granted_host_paths(&dm, &Permissions::default(), "C:\\NONE").len(), 2, "nothing granted: Warpine's own");
     }
 

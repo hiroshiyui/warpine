@@ -1,0 +1,14 @@
+# wap_hello packed with a format-4 manifest (ADR-0211 decision 2), for
+# its `format4` checks: a named folder made by `:create`, a read-only
+# one, and the loopback network. Packed by the integration test.
+
+[package]
+format = "4"
+id = "org.warpine.tests.four"
+name = "Four"
+version = "1.0.0"
+program = "WAP_HELLO.EXE"
+
+[permissions]
+files = ["documents/WapHello:create", "pictures:ro"]
+network = "loopback"

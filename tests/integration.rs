@@ -5537,6 +5537,31 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 assert!(std::fs::read(data.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: its own user profile");
                 assert!(!std::fs::read(os2.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: not the user's");
             }
+            // Format 4's grants (ADR-0211 decision 2): a named folder made
+            // by `:create`, a read-only one, and the loopback network.
+            if landlock {
+                let four = dir.path().join("four");
+                for sub in ["LIB", "BIN"] { std::fs::create_dir_all(four.join(sub)).unwrap(); }
+                for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
+                    std::fs::copy(dir.path().join("pkg").join(f), four.join(f)).unwrap();
+                }
+                std::fs::copy("samples/wap_hello/pkg4/WAP.TOML", four.join("WAP.TOML")).unwrap();
+                let four_wap = dir.path().join("four.wap");
+                let built = Command::new(wap).arg("build").arg(&four).arg("-o").arg(&four_wap).output().expect("run wap");
+                assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
+                std::fs::create_dir_all(c.join("Pictures")).unwrap();
+                std::fs::write(c.join("Pictures/P.TXT"), b"picture").unwrap();
+                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("format4")
+                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                    .output().expect("run warpine");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: format 4 9/9"),
+                        "{compiler}: format 4:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(c.join("Documents/WapHello/MADE.TXT").exists() && !c.join("Documents/ABOVE.TXT").exists()
+                        && !c.join("Pictures/NEW.TXT").exists(), "{compiler}: the grants' reach on the host");
+            }
             // Under a debugger its network stays narrowed (ADR-0165
             // addendum): the stub's socket is bound first, and the run
             // passes every check, "has no network" among them.
@@ -7229,7 +7254,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
         // A package of a later format (ADR-0165 addendum), which `wap build`
         // refuses: written by hand, to be refused when opened.
-        let newer = "[package]\nformat = \"4\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
+        let newer = "[package]\nformat = \"5\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
         let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
         std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
                        stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();

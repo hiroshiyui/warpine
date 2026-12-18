@@ -373,8 +373,44 @@ static void check_default_sandbox( const char *self )
     check( "its user profile takes a value", PrfWriteProfileString( HINI_USERPROFILE, ( PCSZ )"WapBare", ( PCSZ )"Key", ( PCSZ )"value" ) );
 }
 
+/* Format 4's grants (ADR-0211 decision 2), from a manifest with
+ * files = ["documents/WapHello:create", "pictures:ro"] and
+ * network = "loopback". */
+static void check_format4( void )
+{
+    struct sockaddr_in at;
+    int                listener, client, far, len = sizeof( at );
+    check( "a :create folder was made and takes a file", opens( "C:\\Documents\\WapHello\\MADE.TXT", 1 ) );
+    check( "the named folder above it is not granted", !opens( "C:\\Documents\\ABOVE.TXT", 1 ) );
+    check( "a read-only named folder is readable", opens( "C:\\Pictures\\P.TXT", 0 ) );
+    check( "and not writable", !opens( "C:\\Pictures\\NEW.TXT", 1 ) );
+    check( "a file outside the grants is not readable", !opens( "C:\\OUTSIDE.TXT", 0 ) );
+    memset( &at, 0, sizeof( at ) );
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
+    listener = socket( PF_INET, SOCK_STREAM, 0 );
+    client = socket( PF_INET, SOCK_STREAM, 0 );
+    far = socket( PF_INET, SOCK_STREAM, 0 );
+    check( "loopback: Internet sockets are made", listener >= 0 && client >= 0 && far >= 0 );
+    check( "a listener on 127.0.0.1",
+           bind( listener, ( struct sockaddr * )&at, sizeof( at ) ) == 0 && listen( listener, 1 ) == 0
+           && getsockname( listener, ( struct sockaddr * )&at, &len ) == 0 && at.sin_port != 0 );
+    check( "is connected to", connect( client, ( struct sockaddr * )&at, sizeof( at ) ) == 0 );
+    at.sin_addr.s_addr = htonl( 0xC0000201UL );   /* 192.0.2.1, TEST-NET-1 */
+    at.sin_port = htons( 80 );
+    check( "no other address is reached", connect( far, ( struct sockaddr * )&at, sizeof( at ) ) != 0 );
+    if( listener >= 0 ) soclose( listener );
+    if( client >= 0 ) soclose( client );
+    if( far >= 0 ) soclose( far );
+}
+
 int main( int argc, char *argv[] )
 {
+    if( argc > 1 && strcmp( argv[ 1 ], "format4" ) == 0 ) {
+        check_format4();
+        printf( "wap_hello: format 4 %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[ 1 ], "default" ) == 0 ) {
         check_default_sandbox( argv[ 0 ] );
         printf( "wap_hello: default sandbox %d/%d\n", passed, total );

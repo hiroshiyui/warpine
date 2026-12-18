@@ -504,6 +504,19 @@ A `.WAP` package (ADR-0165) whose manifest has no `[permissions]` and no `[bus]`
 
 The rows hold where the host has Landlock and lets Warpine make namespaces. Where namespaces cannot be made, the package is refused; `WARPINE_NAMESPACES=off` or `WARPINE_SANDBOX=off` runs it without them, and then without these limits.
 
+### Grants: `[permissions]` in manifest format `"4"`
+
+A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
+
+| Key | Values |
+|---|---|
+| `files` | A list of places, each with an optional access suffix. A place is a named folder (`desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`: `C:\Desktop`, `C:\Documents` …), optionally with a sub-path written with `/` (`documents/Notes`); an OS/2 folder (`D:\DATA`); or a whole drive (`D:`). The suffix is `:ro` (read-only, also when there is none), `:rw` (read-write) or `:create` (read-write, the folder made when missing; not for a whole drive). |
+| `read`, `write` | Lists of OS/2 folders and drives, as in formats 1 to 3: `path:ro` and `path:rw`. |
+| `network` | `"none"` (the default), `"loopback"` (127.0.0.1 and `::1` only), `"client"` (connections out, no listener, no chosen port) or `"server"`. |
+| `devices` | `"sound"`; `"serial"` and `"printer"` are reserved. |
+
+Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant). A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
+
 `wap_packages_built_by_gcc_and_clang_verify` holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
 
 ## Logging and Tracing

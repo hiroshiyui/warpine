@@ -81,6 +81,9 @@ pub struct Plan {
     pub runtime_binds: Vec<Bind>,
     /// A network namespace of its own, empty (`network = "none"`, step 4).
     pub network: bool,
+    /// With `network`: the namespace's loopback interface brought up
+    /// (`network = "loopback"`, ADR-0211), the only one it has.
+    pub loopback: bool,
 }
 
 /// The desktop's sockets a package may use (ADR-0169 step 4), where they
@@ -111,7 +114,7 @@ pub fn desktop_sockets(runtime: Option<&Path>, sound: bool, display: bool, env: 
 /// do not exist are left out (Landlock leaves them out too). Paths inside
 /// the runtime directory are bound after its private `tmpfs`, into it.
 pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Option<&Path>, services: Option<&Path>,
-            sockets: &[PathBuf], network: bool) -> Plan {
+            sockets: &[PathBuf], network: bool, loopback: bool) -> Plan {
     let mut all: Vec<Bind> = Vec::new();
     let paths = policy.read.iter().chain(&policy.execute).map(|p| (p.as_path(), false))
         .chain(policy.read_write.iter().map(|p| (p.as_path(), true)))
@@ -127,7 +130,7 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
     }
     all.sort_by_key(|b| b.path.components().count());
     let (runtime_binds, binds) = all.into_iter().partition(|b| runtime.is_some_and(|r| b.path.starts_with(r) && b.path != r));
-    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network }
+    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network, loopback: network && loopback }
 }
 
 /// Run this program again (its own arguments) in the namespaces `plan`
@@ -288,6 +291,7 @@ enum Step {
 pub struct Prepared {
     steps: Vec<Step>,
     network: bool,
+    loopback: bool,
     uid_map: CString,
     gid_map: CString,
 }
@@ -332,6 +336,7 @@ pub fn prepare(plan: &Plan) -> Prepared {
     Prepared {
         steps,
         network: plan.network,
+        loopback: plan.loopback,
         uid_map: CString::new(format!("{uid} {uid} 1\n")).unwrap_or_default(),
         gid_map: CString::new(format!("{gid} {gid} 1\n")).unwrap_or_default(),
     }
@@ -380,6 +385,28 @@ fn set_attributes(path: &CString, set: u64) -> std::io::Result<()> {
 /// Enter new user and mount namespaces and make the prepared root this
 /// process's. Runs in the forked child before `exec` (`pre_exec`): only
 /// system calls on strings prepared before the fork.
+/// Bring the loopback interface of this process's new network namespace
+/// up (`network = "loopback"`): the namespace's creator holds its
+/// capabilities until it runs the program. Only system calls, as
+/// [`enter`] needs.
+///
+/// # Safety
+/// Called from [`enter`], in the single-threaded child of a fork.
+unsafe fn loopback_up() -> std::io::Result<()> {
+    // SAFETY: `request` is a whole, zeroed `ifreq` with a NUL-terminated
+    // name shorter than its field; the socket is closed before returning.
+    unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        check(socket as libc::c_long)?;
+        let mut request: libc::ifreq = std::mem::zeroed();
+        for (to, from) in request.ifr_name.iter_mut().zip(b"lo") { *to = *from as libc::c_char; }
+        request.ifr_ifru.ifru_flags = (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
+        let done = check(libc::ioctl(socket, libc::SIOCSIFFLAGS, &request) as libc::c_long);
+        libc::close(socket);
+        done
+    }
+}
+
 pub fn enter(p: &Prepared) -> std::io::Result<()> {
     let errno = || std::io::Error::last_os_error().raw_os_error();
     let none = std::ptr::null::<libc::c_char>();
@@ -392,6 +419,7 @@ pub fn enter(p: &Prepared) -> std::io::Result<()> {
         write_file(b"/proc/self/setgroups\0", b"deny")?;
         write_file(b"/proc/self/uid_map\0", p.uid_map.as_bytes())?;
         write_file(b"/proc/self/gid_map\0", p.gid_map.as_bytes())?;
+        if p.loopback { loopback_up()?; }
         check(libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) as libc::c_long)?;
         check(libc::mount(c"tmpfs".as_ptr(), NEW_ROOT.as_ptr().cast(), c"tmpfs".as_ptr(), libc::MS_NOSUID | libc::MS_NODEV,
                           c"mode=0755".as_ptr().cast()) as libc::c_long)?;
@@ -503,7 +531,7 @@ mod tests {
             read_write: vec![grant.clone(), PathBuf::from("/dev")],
             scoped: false,
         };
-        let plan = plan(&policy, Some(&run), Some(&session), Some(&services), &[], true);
+        let plan = plan(&policy, Some(&run), Some(&session), Some(&services), &[], true, false);
         assert!(plan.runtime_binds.iter().any(|b| b.path == services && !b.write));
         let prepared = prepare(&plan);
         let script = format!(
@@ -537,7 +565,10 @@ mod tests {
             read_write: vec![PathBuf::from("/usr"), run.join("s")],
             ..Default::default()
         };
-        let p = plan(&policy, Some(&run), None, None, &[], false);
+        let p = plan(&policy, Some(&run), None, None, &[], false, false);
+        // Loopback is a matter of the package's own network namespace.
+        assert!(!plan(&policy, Some(&run), None, None, &[], false, true).loopback);
+        assert!(plan(&policy, Some(&run), None, None, &[], true, true).loopback);
         assert_eq!(p.binds, vec![Bind { path: "/usr".into(), write: true }, Bind { path: "/usr/lib".into(), write: false }]);
         assert_eq!(p.runtime_binds, vec![Bind { path: run.join("s"), write: true }]);
         assert_eq!(p.runtime.as_deref(), Some(run.as_path()));

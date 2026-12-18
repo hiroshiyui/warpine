@@ -270,6 +270,7 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     }
     println!("  reads:       {}", list(&p.read));
     println!("  writes:      {}", list(&p.write));
+    if !p.create.is_empty() { println!("  makes:       {}", list(&p.create)); }
     println!("  network:     {}", p.network.name());
     println!("  devices:     {}", list(&p.devices));
     match sig::check(&a).map_err(|e| format!("{path}: {e}"))? {

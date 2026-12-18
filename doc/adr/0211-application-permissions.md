@@ -1,6 +1,6 @@
 # ADR-0211: Application permissions, after Flatpak's model
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-18
 - **Relates to:** ADR-0165 (`.WAP` packages; its `[permissions]` grow here), ADR-0166 / 0167 (the message bus and its policy), ADR-0169 (namespaces for packages), ADR-0111 (Landlock), ADR-0124 (seccomp), ADR-0170 (the Shell as a bus service for packages), ADR-0171 (the host's session bus), ADR-0204 (host settings and System Setup)
 
@@ -10,7 +10,7 @@ A package's manifest names what it may reach (ADR-0165 step 6): `read` and `writ
 
 [Flatpak's sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) are a worked model of the same problem on the same kernel features: a default sandbox, a small vocabulary of grants by kind, the advice to prefer portals to broad grants, user overrides, and a list of grants to treat as dangerous. This record adopts its structure. It is a design reference only: no code or text is taken, and every name below is Warpine's own (unverified).
 
-## Decision (proposed)
+## Decision
 
 ### 1. The default sandbox
 
@@ -92,3 +92,15 @@ Conditional grants (Flatpak 1.17's `--socket-if` / `--device-if`) are not design
 ## Addendum (2026-12-18): step 1 built
 
 The default sandbox is stated in the reference manual (*Application Packages: the Default Sandbox*) and held by one test: `samples/wap_hello`, packed with a manifest that grants nothing and started with `default`, probes the files, network and profile rows (`wap_packages_built_by_gcc_and_clang_verify`). No difference from the table was found, so no code changed. The bus, windows and devices rows stay with their own tests (`doc/TODOs.md`). The decision's other steps still wait for this record to be accepted.
+
+## Addendum (2026-12-18): accepted; step 2 built
+
+The user accepted this record with the plan for steps 2 to 6. Step 2, format `"4"`, is built (`src/wap/manifest.rs`), with these choices of detail, all Warpine's own (unverified):
+
+- **A `files` entry without a suffix is `:ro`**, the least a grant can mean. The decision's wording for `:rw` ("the default for a named folder's sub-path the package made") is dropped: every entry says what it wants.
+- **Named folders are fixed folders of drive C:** `C:\Desktop`, `C:\Documents`, `C:\Downloads`, `C:\Music`, `C:\Pictures`, `C:\Videos`. A sub-path is written with `/` (`documents/Notes`). A named folder that does not exist is granted only with `:create`, which makes it before the package starts; `:create` on a whole drive is refused.
+- **Entries join the older lists:** the parser turns each into an OS/2 path in `read` or `write`, so everything after it (Landlock rules, namespaces, the bus's grants, the Shell's checks) is as before. `read` / `write` stay valid keys in format 4.
+- **Never granted:** `C:\WARPINE` was refused in every format already; format 4 also refuses `C:\OS2` and what is in it. Formats 1 to 3 keep accepting a `C:\OS2` grant, which the VFS keeps from the guest as before. Another package's data folder is inside `C:\WARPINE`.
+- **`network = "loopback"`** is the package's own network namespace with its loopback interface brought up by the process that makes the namespace, and a seccomp filter that allows only `AF_UNIX`, `AF_INET` and `AF_INET6` sockets. Where a package runs without namespaces (`WARPINE_NAMESPACES=off`), loopback narrows to no network: nothing else can hold the addresses.
+
+`wap new` still writes a format-1 manifest; `wap verify` prints a format-4 manifest's grants in its reads, writes and makes lines. Tested by `format_4_grants_files_by_name_and_access` and `wap_hello format4` (`samples/wap_hello/pkg4/WAP.TOML`).
