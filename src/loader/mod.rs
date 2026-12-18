@@ -368,6 +368,12 @@ pub(crate) enum FrameKind {
 pub(crate) struct CallbackFrame {
     saved_rip: u64,
     saved_rsp: u64,
+    /// The CFA of the procedure called for this frame, returning to
+    /// `CALLBACK_RET_TRAP` (the stack pointer just past its return
+    /// address), once the call is set up: what `WrpQueryCallbackCaller`
+    /// matches exactly (ADR-0207 addendum 2026-12-18); 0 for frames whose
+    /// call returns elsewhere (`XCPT_RET_TRAP`) or before it is made.
+    call_cfa: u64,
     pub kind: FrameKind,
 }
 

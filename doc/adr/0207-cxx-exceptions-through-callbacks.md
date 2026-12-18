@@ -70,3 +70,15 @@ The first refused kind undone (decision 3's consequences): a DLL's `_DLL_InitTer
 **Warpine's choice (unverified):** the left load's handle 0, and the module kept loaded.
 
 Tests: `callback_leave.rs`'s `leaving_a_modules_initialization_gives_no_handle` (the frame and the chain; a termination still refused) and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (15 checks at both widths): `cbinit.dll` / `cbinitwe.dll` throw from `__dll_initialize`, caught around `DosLoadModule`.
+
+## Addendum 2026-12-18: a callback's frame is matched by its exact CFA
+
+Hardening of decision 2. `WrpQueryCallbackCaller` and `WrpLeaveCallback` used to take the newest call whose API caller's stack lay above the CFA they were given. A procedure that runs on a stack of its own above that caller's (a coroutine, or another stack the thread switched to) could then name a call that is not its own: a wrong return address for the unwinder, and the wrong calls left.
+
+- **Each frame keeps its call's CFA.** When Warpine sets up a call returning to `CALLBACK_RET_TRAP` for a frame, the frame keeps the procedure's CFA: the stack pointer just past the trap's slot, 4 bytes for a 32-bit call and 8 for a WE one (`CallbackFrame::call_cfa`, set by `vcpu.rs`'s `set_up_callback`; a 32-bit DLL's `_DLL_InitTerm` frame sets it where it builds its own call). A chain's frame is pushed again for each of its calls, so it keeps the CFA of the call running.
+- **Matched exactly.** Both calls take the newest frame whose kept CFA is the one given, never a handler's frame (`XCPT_RET_TRAP`, ADR-0110), nor a frame whose call was not set up (CFA 0). Any other CFA answers `ERROR_INVALID_PARAMETER`, as a CFA outside every call did.
+- **Nothing changes for the unwinder:** `sdk/libcxx/unwind.c` already passes the CFA of the frame that returns to the trap.
+
+**Warpine's choice (unverified):** the interface is Warpine's own (decision 2), so this is too.
+
+Tests: `callback_leave.rs`'s `the_callback_of_a_frame_is_the_call_whose_cfa_it_is` and `a_procedure_on_a_higher_stack_names_no_wrong_call`; `vcpu.rs`'s `a_callback_frame_keeps_its_procedures_cfa` (both widths, through `WrpQueryCallbackCaller`) and the WE hook chain's frame in `a_we_hook_gets_its_qmsg_at_64_bits_and_its_changes_come_back`; `cxx_callback_test` (15 checks at both widths) unchanged.

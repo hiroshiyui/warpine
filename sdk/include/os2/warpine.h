@@ -324,9 +324,10 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
  * pointer, and goes on there; in its cleanup phase it tells Warpine with
  * WrpLeaveCallback that the program leaves the call and every call made
  * inside it, as if the API had returned. Both take the CFA of the frame
- * that returns to CALLBACK_RET_TRAP: the stack pointer just past it. They
+ * that returns to CALLBACK_RET_TRAP: the stack pointer just past it, matched
+ * exactly against the calls Warpine made. They
  * answer ERROR_NOT_SUPPORTED for a call an exception cannot leave (its API
- * has work left: destroying windows, loading modules, a dialog's loop),
+ * has work left: destroying windows, freeing modules, a dialog's loop),
  * ERROR_INVALID_PARAMETER when no call is there. WE programs make them
  * too (round nine follow-ups): their code and stacks lie below 4 GB, so the
  * values are 32-bit at both widths, and ERROR_NOT_SUPPORTED answers one

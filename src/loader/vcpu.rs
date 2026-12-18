@@ -1737,12 +1737,13 @@ impl super::Loader {
                                 // The caller will clean up its own args (_System is caller-cleanup).
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(callback_stack, CallbackFrame {
+                                    call_cfa: 0,
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::PmCallback,
                                 });
                                 let top = regs.rsp;
-                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[u64::from(hwnd), u64::from(msg), mp1, mp2], CALLBACK_RET_TRAP);
+                                set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc, &[u64::from(hwnd), u64::from(msg), mp1, mp2]);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1752,6 +1753,7 @@ impl super::Loader {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(callback_stack, CallbackFrame {
+                                    call_cfa: 0,
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::MinMaxFrame { frame, op, target, ret },
@@ -1762,8 +1764,8 @@ impl super::Loader {
                                 for (i, v) in pm_minmax::minmax_swp(frame, op, target).into_iter().enumerate() {
                                     self.write_out::<u32>(pswp.wrapping_add((i as u32).wrapping_mul(4)), v);
                                 }
-                                set_up_guest_call(&mut *vcpu, self, &mut regs, u64::from(pswp), wnd_proc,
-                                                  &[client, WM_MINMAXFRAME, pswp, 0], CALLBACK_RET_TRAP);
+                                set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, u64::from(pswp), wnd_proc,
+                                                  &[client, WM_MINMAXFRAME, pswp, 0]);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1774,13 +1776,14 @@ impl super::Loader {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(callback_stack, CallbackFrame {
+                                    call_cfa: 0,
                                     saved_rip: return_addr,
                                     saved_rsp,
                                     kind: FrameKind::WmCreate { h_frame },
                                 });
                                 // mp1 (CREATESTRUCT*) and mp2 (CTLDATA*) are NULL.
                                 let top = regs.rsp;
-                                set_up_guest_call(&mut *vcpu, self, &mut regs, top, wnd_proc, &[hwnd, WM_CREATE, 0, 0], CALLBACK_RET_TRAP);
+                                set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc, &[hwnd, WM_CREATE, 0, 0]);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1925,6 +1928,8 @@ impl super::Loader {
                                     (FrameKind::InitTermUnload { hmod, object_bases }, 1u32)
                                 };
                                 let made = push_frame(callback_stack, CallbackFrame {
+                                    // The 12 bytes below: the CFA past the trap's slot.
+                                    call_cfa: regs.rsp - 8,
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind,
@@ -2215,6 +2220,19 @@ fn set_up_guest_call<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &s
     regs.rip = u64::from(target);
 }
 
+/// [`set_up_guest_call`] for a call returning to `CALLBACK_RET_TRAP`,
+/// made for the frame just pushed on `callback_stack`: the frame keeps the
+/// procedure's CFA, the stack pointer just past the trap's slot (4 bytes
+/// for a 32-bit call, 8 for a WE one), which `WrpQueryCallbackCaller` and
+/// `WrpLeaveCallback` match exactly (ADR-0207 addendum 2026-12-18).
+fn set_up_callback<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &super::Loader, regs: &mut super::vm_backend::GuestRegs,
+                                         callback_stack: &mut [CallbackFrame], top: u64, target: u32, args: &[A]) {
+    set_up_guest_call(vcpu, loader, regs, top, target, args, CALLBACK_RET_TRAP);
+    if let Some(frame) = callback_stack.last_mut() {
+        frame.call_cfa = regs.rsp + if loader.is_we() { 8 } else { 4 };
+    }
+}
+
 /// A created thread's host thread, waiting for its vCPU
 /// (`Loader::spawn_guest_thread`).
 pub(crate) struct ThreadLaunch(std::sync::mpsc::SyncSender<Box<dyn VcpuBackend>>);
@@ -2270,6 +2288,7 @@ fn setup_exception_dispatch(
 
     // Push the callback frame so we know what to do when the handler returns.
     let made = push_frame(callback_stack, CallbackFrame {
+        call_cfa: 0,
         saved_rip: saved.eip as u64,
         saved_rsp: saved.esp as u64,
         kind: FrameKind::ExceptionHandler {
@@ -2318,6 +2337,7 @@ fn drive_unwind(
         Some((handler, rec)) => {
             let (report, ctx) = (unwind.report, unwind.ctx);
             let made = push_frame(callback_stack, CallbackFrame {
+                call_cfa: 0,
                 saved_rip: r.eip as u64,
                 saved_rsp: r.esp as u64,
                 kind: FrameKind::UnwindHandler { unwind },
@@ -2616,6 +2636,7 @@ fn leave_dlg_loop_for_signal(
 ) {
     // No guest call is made: the guest goes to the trap either way.
     let _ = push_frame(callback_stack, CallbackFrame {
+        call_cfa: 0,
         saved_rip,
         saved_rsp,
         kind: FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq },
@@ -2675,6 +2696,7 @@ fn dispatch_dlg_message(
 
     // Push the DlgRunLoop frame so the loop continues after the callback.
     let made = push_frame(callback_stack, CallbackFrame {
+        call_cfa: 0,
         saved_rip,
         saved_rsp,
         kind: FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq },
@@ -2689,7 +2711,7 @@ fn dispatch_dlg_message(
     let mut regs = vcpu.get_regs().unwrap();
     let top = return_slot(loader, saved_rsp);
     let [mp1, mp2] = msg.wide.unwrap_or([u64::from(msg.mp1), u64::from(msg.mp2)]);
-    set_up_guest_call(vcpu, loader, &mut regs, top, wnd_proc, &[u64::from(msg.hwnd), u64::from(msg.msg), mp1, mp2], CALLBACK_RET_TRAP);
+    set_up_callback(vcpu, loader, &mut regs, callback_stack, top, wnd_proc, &[u64::from(msg.hwnd), u64::from(msg.msg), mp1, mp2]);
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
@@ -2769,11 +2791,12 @@ fn continue_destroy(
             // WM_DESTROY to the window procedure, or a destroy-window hook.
             let args = chain.call_args(hwnd);
             let made = push_frame(callback_stack, CallbackFrame {
+                call_cfa: 0,
                 saved_rip,
                 saved_rsp,
                 kind: FrameKind::DestroyWindows { chain },
             });
-            set_up_guest_call(vcpu, loader, &mut regs, saved_rsp, wnd_proc, &args, CALLBACK_RET_TRAP);
+            set_up_callback(vcpu, loader, &mut regs, callback_stack, saved_rsp, wnd_proc, &args);
             skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
         }
         None => {
@@ -2849,12 +2872,13 @@ fn continue_owner_draw(
                     loader.write_out::<u32>(block_at.wrapping_add(44), block_at + 48);
                 }
                 let made = push_frame(callback_stack, CallbackFrame {
+                    call_cfa: 0,
                     saved_rip,
                     saved_rsp,
                     kind: FrameKind::OwnerDraw { chain, call, hps, block_at, block_len },
                 });
                 let mut regs = vcpu.get_regs().unwrap();
-                set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), wnd_proc, &[owner, msg, mp1, mp2], CALLBACK_RET_TRAP);
+                set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), wnd_proc, &[owner, msg, mp1, mp2]);
                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
                 return;
@@ -2958,6 +2982,7 @@ fn continue_call_chain(
                 chain.calling = window;
                 // Checked above (`frames_allow_a_call`): the call is made.
                 let _ = push_frame(callback_stack, CallbackFrame {
+                    call_cfa: 0,
                     saved_rip,
                     saved_rsp,
                     kind: FrameKind::CallChain { chain, stops: stop_on_true },
@@ -2967,7 +2992,7 @@ fn continue_call_chain(
                     raise_step_args(&mut args, raised, (words > 0).then_some(block_arg), |v| loader.we_raise(v));
                 }
                 let mut regs = vcpu.get_regs().unwrap();
-                set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), proc_addr, &args, CALLBACK_RET_TRAP);
+                set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), proc_addr, &args);
                 vcpu.set_regs(&regs).unwrap();
                 return;
             }
@@ -3069,6 +3094,29 @@ mod we_frame_tests {
         assert_eq!((regs.rdi, regs.rsi, regs.rdx, regs.rcx), (1, 2, 3, 4));
         l.guest_write::<u64>(0x0004_0000, 0x0001_5555).unwrap();
         assert_eq!(caller_return(&l, 0x0004_0000), (0x0001_5555, 0x0004_0008));
+    }
+
+    /// ADR-0207 addendum 2026-12-18: a call set up for a callback frame
+    /// leaves the frame its procedure's CFA, just past the trap's slot, at
+    /// both widths, and `WrpQueryCallbackCaller` finds the frame by it.
+    #[test]
+    fn a_callback_frame_keeps_its_procedures_cfa() {
+        use super::super::callback_leave::CallbackQuery;
+        use super::super::vm_backend::mock::MockVcpu;
+        let l = super::super::Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        for we in [false, true] {
+            l.shared.we_program.store(we, std::sync::atomic::Ordering::Relaxed);
+            let mut stack = vec![CallbackFrame { call_cfa: 0, saved_rip: 0x0001_0000, saved_rsp: 0x0003_0004, kind: FrameKind::PmCallback }];
+            let mut regs = vcpu.get_regs().unwrap();
+            set_up_callback(&mut vcpu, &l, &mut regs, &mut stack, 0x0003_0000, 0x0001_2340, &[1u32, 2, 3, 4]);
+            let cfa = regs.rsp + if we { 8 } else { 4 };
+            assert_eq!(stack[0].call_cfa, cfa, "we {we}");
+            let q = |cfa: u64| CallbackQuery::Caller { cfa: cfa as u32, peip: 0x5000, pesp: 0x5004 };
+            assert_eq!(l.callback_query(&mut stack, q(cfa)), NO_ERROR);
+            assert_eq!(l.guest_read::<u32>(0x5000), Some(0x0001_0000));
+            assert_eq!(l.callback_query(&mut stack, q(cfa - 4)), ERROR_INVALID_PARAMETER, "only that CFA");
+        }
     }
 }
 
@@ -3213,13 +3261,14 @@ pub(super) mod tests {
     fn abandoned_handler_frames_are_dropped_on_a_later_trap() {
         let loader = super::super::Loader::new_mock();
         let xcpt = |saved_rsp: u64| CallbackFrame {
+            call_cfa: 0,
             saved_rip: 0, saved_rsp,
             kind: FrameKind::ExceptionHandler {
                 saved: Box::default(), next_handler: XCPT_CHAIN_END, exc_report: 0, ctx_record: 0,
                 guest_allocs: Vec::new(),
             },
         };
-        let mut stack = vec![CallbackFrame { saved_rip: 0, saved_rsp: 0x9000, kind: FrameKind::PmCallback }, xcpt(0x4000)];
+        let mut stack = vec![CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0x9000, kind: FrameKind::PmCallback }, xcpt(0x4000)];
         drop_abandoned_handler_frames(&loader, &mut stack, 0x3FF0);
         assert_eq!(stack.len(), 2, "a trap below it: the handler is returning");
         drop_abandoned_handler_frames(&loader, &mut stack, 0x8FF0);
@@ -3350,7 +3399,7 @@ pub(super) mod tests {
         }
         let ok_rsp = 0x8_0000u64;
         for _ in 0..MAX_FRAME_NESTING {
-            stack.push(CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::CallChain {
+            stack.push(CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0, kind: FrameKind::CallChain {
                 chain: Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnLast)), stops: false } });
         }
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain(), 0x4242, ok_rsp);
@@ -3373,14 +3422,14 @@ pub(super) mod tests {
         let loader = super::super::Loader::new_mock();
         let ok_rsp = 0x8_0000u64;
         let full = || (0..MAX_FRAME_NESTING)
-            .map(|_| CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
+            .map(|_| CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
             .collect::<Vec<_>>();
 
         // push_frame: below the limit the call is made, at it not.
         let mut stack = full();
         stack.pop();
-        assert!(push_frame(&mut stack, CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
-        assert!(!push_frame(&mut stack, CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
+        assert!(push_frame(&mut stack, CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
+        assert!(!push_frame(&mut stack, CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
         assert_eq!(stack.len(), MAX_FRAME_NESTING + 1, "the frame is pushed either way");
 
         // An exception handler: taken as XCPT_CONTINUE_SEARCH (0).
@@ -3489,7 +3538,7 @@ pub(super) mod tests {
         let saved_rsp: u64 = 0x8_0000;
         vcpu.regs.rsp = saved_rsp - 4;
         let mut stack: Vec<CallbackFrame> = (0..MAX_FRAME_NESTING)
-            .map(|_| CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
+            .map(|_| CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
             .collect();
         assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp),
             "the loop ended: the caller goes on");
@@ -3590,7 +3639,7 @@ pub(super) mod tests {
             assert_eq!(arg(16), block, "mp2 = the USERBUTTON");
             assert_eq!(loader.guest_read::<u32>(block).unwrap(), button);
             // The procedure returns.
-            let Some(CallbackFrame { kind: FrameKind::OwnerDraw { chain, call, hps, .. }, saved_rip, saved_rsp }) = stack.pop()
+            let Some(CallbackFrame { kind: FrameKind::OwnerDraw { chain, call, hps, .. }, saved_rip, saved_rsp, .. }) = stack.pop()
             else { panic!("an owner-draw frame") };
             loader.owner_call_finish(&call, hps, 0, &[]);
             continue_owner_draw(&mut vcpu, &loader, &mut stack, chain, saved_rip, saved_rsp);
@@ -3721,8 +3770,11 @@ pub(super) mod tests {
         // The hook changes the message and mp1, as an input hook may.
         loader.guest_write::<u32>(at64 + 4, 0x1002).unwrap();
         loader.guest_write::<u64>(at64 + 8, 0x5_0000_0007).unwrap();
-        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp }) = stack.pop()
+        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp, call_cfa }) = stack.pop()
         else { panic!("a call-chain frame") };
+        // The hook's CFA, past its 8-byte return address (ADR-0207
+        // addendum 2026-12-18).
+        assert_eq!(call_cfa, regs.rsp + 8, "the frame keeps its procedure's CFA");
         // As the return trap does.
         let (a64, a32) = chain.qmsg_back.take().expect("narrowed back on return");
         assert_eq!((a64, a32), (at64, at32));
@@ -3771,7 +3823,7 @@ pub(super) mod tests {
         assert_eq!([rd(block), rd(block + 4), rd(block + 8)], [10, 11, 12]);
         // Each call returns; the second one returns TRUE.
         for result in [0, 1] {
-            let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp }) = stack.pop()
+            let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp, .. }) = stack.pop()
             else { panic!("a call-chain frame") };
             chain.returned(result, stops);
             continue_call_chain(&mut vcpu, &loader, &mut stack, chain, saved_rip, saved_rsp);
@@ -3817,7 +3869,7 @@ pub(super) mod tests {
         let rd = |a: u32| loader.guest_read::<u32>(a).unwrap();
         let mut stack = Vec::new();
         let filter_return = |vcpu: &mut MockVcpu, stack: &mut Vec<CallbackFrame>, result: u32| {
-            let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp }) = stack.pop()
+            let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp, .. }) = stack.pop()
             else { panic!("a call-chain frame") };
             chain.returned(result, stops);
             continue_call_chain(vcpu, &loader, stack, chain, saved_rip, saved_rsp);
@@ -3899,7 +3951,7 @@ pub(super) mod tests {
         // It answers a message due now: the loop goes on and, finding
         // nothing to dispatch, asks again, first skipping past it.
         loader.guest_write::<u32>(buf + QMSG_MSG, WM_PAINT).unwrap();
-        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp: rsp }) = stack.pop()
+        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, stops }, saved_rip, saved_rsp: rsp, .. }) = stack.pop()
         else { panic!("a call-chain frame") };
         chain.returned(0, stops);
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, saved_rip, rsp);
