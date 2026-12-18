@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use super::constants::*;
+use super::managers::Address;
 use super::mutex_ext::MutexExt;
 use super::paging::{process_pte, process_pte_at, PageAccess};
 use log::debug;
@@ -45,7 +46,7 @@ const STATE_BITS: u32 = FPERM | PAG_GUARD | PAG_COMMIT;
 const RESERVED_NO_ACCESS: u32 = 0;
 
 /// A page whose process-table entry changes: its address and new access.
-pub type Change = (u32, PageAccess);
+pub type Change<A = u32> = (A, PageAccess);
 
 /// An LX object's write flag (IBM's LX format description: `OBJWRITE`).
 pub const LX_OBJECT_WRITE: u32 = 0x0002;
@@ -141,9 +142,20 @@ pub const MIN_SPARSE_STACK_PAGES: u32 = 4;
 const STACK_RESERVE_PAGES: usize = 2;
 
 impl Region {
-    fn end(&self, base: u32) -> u64 {
-        u64::from(base) + self.pages.len() as u64 * u64::from(PAGE_SIZE)
+    fn end<A: Address>(&self, base: A) -> u64 {
+        base.wide().saturating_add(self.pages.len() as u64 * u64::from(PAGE_SIZE))
     }
+}
+
+/// Page `i`'s address in a region at `base` (inside it: its pages were
+/// counted from a size of this width).
+fn page_of<A: Address>(base: A, i: usize) -> A {
+    A::narrow(base.wide() + i as u64 * u64::from(PAGE_SIZE)).expect("a page of the region lies within its width")
+}
+
+/// The index of the page holding `addr` in a region at `base`.
+fn index_of<A: Address>(base: A, addr: A) -> usize {
+    ((addr - base).wide() / u64::from(PAGE_SIZE)) as usize
 }
 
 /// What a page in `state` lets the guest do: executable only with
@@ -164,10 +176,10 @@ fn loses_access(old: PageAccess, new: PageAccess) -> bool {
 
 /// What `DosSetMem` changed.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct SetOutcome {
-    pub changes: Vec<Change>,
+pub struct SetOutcome<A = u32> {
+    pub changes: Vec<Change<A>>,
     /// Pages committed now, which start zeroed.
-    pub committed: Vec<u32>,
+    pub committed: Vec<A>,
     /// Some page lost access: TLBs must be flushed.
     pub downgrade: bool,
 }
@@ -188,26 +200,19 @@ pub enum FaultKind {
 }
 
 /// The page states of every `DosAllocMem` allocation of the process.
-#[derive(Debug, Default)]
-pub struct PageMap {
-    regions: BTreeMap<u32, Region>,
+#[derive(Debug)]
+pub struct PageMap<A: Address = u32> {
+    regions: BTreeMap<A, Region>,
     /// The loaded modules' executable objects: start page to end (bytes,
     /// exclusive), for `DosQueryMem`'s `PAG_EXECUTE`.
     executable: BTreeMap<u32, u32>,
 }
 
-impl PageMap {
-    /// The region holding `addr`.
-    fn find(&self, addr: u32) -> Option<(u32, &Region)> {
-        let (&base, region) = self.regions.range(..=addr).next_back()?;
-        (u64::from(addr) < region.end(base)).then_some((base, region))
-    }
+impl<A: Address> Default for PageMap<A> {
+    fn default() -> Self { PageMap { regions: BTreeMap::new(), executable: BTreeMap::new() } }
+}
 
-    fn find_mut(&mut self, addr: u32) -> Option<(u32, &mut Region)> {
-        let (&base, region) = self.regions.range_mut(..=addr).next_back()?;
-        (u64::from(addr) < region.end(base)).then_some((base, region))
-    }
-
+impl PageMap<u32> {
     /// Record a module's executable object of `bytes` at `base`.
     pub fn mark_executable(&mut self, base: u32, bytes: u32) {
         let start = base & !(PAGE_SIZE - 1);
@@ -225,26 +230,6 @@ impl PageMap {
     /// Whether the page at `page` holds code of a loaded module.
     pub fn executable(&self, page: u32) -> bool {
         self.executable.range(..=page).next_back().is_some_and(|(_, &end)| page < end)
-    }
-
-    /// Every tracked allocation: its base and bytes (for invariant checks).
-    pub fn spans(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
-        self.regions.iter().map(|(&base, r)| (base, r.end(base) - u64::from(base)))
-    }
-
-    /// Whether `addr` lies in a tracked allocation.
-    pub fn contains(&self, addr: u32) -> bool {
-        self.find(addr).is_some()
-    }
-
-    /// Record an allocation of `size` bytes (whole pages) at `base` with
-    /// `DosAllocMem`'s `flag`; every page's entry.
-    pub fn allocate(&mut self, base: u32, size: u32, flag: u32) -> Vec<Change> {
-        let count = size.div_ceil(PAGE_SIZE) as usize;
-        let state = flag & STATE_BITS;
-        self.regions.insert(base, Region { pages: vec![state; count], default: flag & FPERM, stack: false, exhausted: false });
-        let access = access_of(state);
-        (0..count as u32).map(|i| (base + i * PAGE_SIZE, access)).collect()
     }
 
     /// Record a thread's sparse stack of `size` bytes at `base` (ADR-0114,
@@ -272,21 +257,54 @@ impl PageMap {
         (0..count as u32).map(|i| (base + i * PAGE_SIZE,
                                    if i as usize >= count - committed { PageAccess::ReadWrite } else { PageAccess::None })).collect()
     }
+}
+
+impl<A: Address> PageMap<A> {
+    /// The region holding `addr`.
+    fn find(&self, addr: A) -> Option<(A, &Region)> {
+        let (&base, region) = self.regions.range(..=addr).next_back()?;
+        (addr.wide() < region.end(base)).then_some((base, region))
+    }
+
+    fn find_mut(&mut self, addr: A) -> Option<(A, &mut Region)> {
+        let (&base, region) = self.regions.range_mut(..=addr).next_back()?;
+        (addr.wide() < region.end(base)).then_some((base, region))
+    }
+
+    /// Every tracked allocation: its base and bytes (for invariant checks).
+    pub fn spans(&self) -> impl Iterator<Item = (A, u64)> + '_ {
+        self.regions.iter().map(|(&base, r)| (base, r.end(base) - base.wide()))
+    }
+
+    /// Whether `addr` lies in a tracked allocation.
+    pub fn contains(&self, addr: A) -> bool {
+        self.find(addr).is_some()
+    }
+
+    /// Record an allocation of `size` bytes (whole pages) at `base` with
+    /// `DosAllocMem`'s `flag`; every page's entry.
+    pub fn allocate(&mut self, base: A, size: A, flag: u32) -> Vec<Change<A>> {
+        let count = size.wide().div_ceil(u64::from(PAGE_SIZE)) as usize;
+        let state = flag & STATE_BITS;
+        self.regions.insert(base, Region { pages: vec![state; count], default: flag & FPERM, stack: false, exhausted: false });
+        let access = access_of(state);
+        (0..count).map(|i| (page_of(base, i), access)).collect()
+    }
 
     /// Forget the allocation at `base`: its pages are not present any
     /// more, as free memory is not (phase 4). None: no allocation starts
     /// there.
-    pub fn free(&mut self, base: u32) -> Option<Vec<Change>> {
+    pub fn free(&mut self, base: A) -> Option<Vec<Change<A>>> {
         let region = self.regions.remove(&base)?;
         Some(region.pages.iter().enumerate()
             .filter(|&(_, &s)| access_of(s) != PageAccess::None)
-            .map(|(i, _)| (base + i as u32 * PAGE_SIZE, PageAccess::None))
+            .map(|(i, _)| (page_of(base, i), PageAccess::None))
             .collect())
     }
 
     /// `DosSetMem` on `cb` bytes at `addr` with `flag`. None: `addr` is in
     /// no tracked allocation (the caller decides). Err: an OS/2 error.
-    pub fn set(&mut self, addr: u32, cb: u32, flag: u32) -> Option<Result<SetOutcome, u32>> {
+    pub fn set(&mut self, addr: A, cb: u32, flag: u32) -> Option<Result<SetOutcome<A>, u32>> {
         let (base, region) = self.find_mut(addr)?;
         Some(set_pages(base, region, addr, cb, flag))
     }
@@ -294,9 +312,9 @@ impl PageMap {
     /// `DosQueryMem` at `addr` for at most `cb` bytes: the bytes from the
     /// page holding `addr` whose pages have the same state, and their
     /// flags. None: `addr` is in no tracked allocation.
-    pub fn query(&self, addr: u32, cb: u32) -> Option<(u32, u32)> {
+    pub fn query(&self, addr: A, cb: u32) -> Option<(u32, u32)> {
         let (base, region) = self.find(addr)?;
-        let first = ((addr - base) / PAGE_SIZE) as usize;
+        let first = index_of(base, addr);
         let state = region.pages[first];
         let limit = cb.div_ceil(PAGE_SIZE).max(1) as usize;
         let run = region.pages[first..].iter().take(limit).take_while(|&&s| s == state).count() as u32;
@@ -312,11 +330,11 @@ impl PageMap {
     /// when `fetch`): what it means for a tracked page, and the entries
     /// that change (a guard taken off, a stack grown); None for a page in
     /// no tracked allocation.
-    pub fn fault(&mut self, addr: u32, write: bool, fetch: bool) -> Option<(FaultKind, Vec<Change>)> {
+    pub fn fault(&mut self, addr: A, write: bool, fetch: bool) -> Option<(FaultKind, Vec<Change<A>>)> {
         let (base, region) = self.find_mut(addr)?;
-        let i = ((addr - base) / PAGE_SIZE) as usize;
+        let i = index_of(base, addr);
         let state = region.pages[i];
-        let page = base + i as u32 * PAGE_SIZE;
+        let page = page_of(base, i);
         let a = access_of(state);
         // A fetch from a page without PAG_EXECUTE is never a stale entry.
         let allows = a.present() && (!write || a.writable()) && (!fetch || a.executable());
@@ -347,13 +365,13 @@ impl PageMap {
 /// guard page, since a frame may be larger than a page and Warpine writes
 /// handler frames below the stack pointer itself). The bottom pages raise
 /// `XCPT_UNABLE_TO_GROW_STACK` the first time.
-fn grow_stack(base: u32, region: &mut Region, i: usize) -> (FaultKind, Vec<Change>) {
+fn grow_stack<A: Address>(base: A, region: &mut Region, i: usize) -> (FaultKind, Vec<Change<A>>) {
     let rw = PAG_COMMIT | PAG_READ | PAG_WRITE;
     let mut changes = Vec::new();
     let mut j = i;
     while j < region.pages.len() && region.pages[j] != rw {
         region.pages[j] = rw;
-        changes.push((base + j as u32 * PAGE_SIZE, PageAccess::ReadWrite));
+        changes.push((page_of(base, j), PageAccess::ReadWrite));
         j += 1;
     }
     if i > 0 && region.pages[i - 1] & PAG_COMMIT == 0 {
@@ -369,13 +387,13 @@ fn grow_stack(base: u32, region: &mut Region, i: usize) -> (FaultKind, Vec<Chang
 }
 
 /// `DosSetMem` on the pages of one region (see [`PageMap::set`]).
-fn set_pages(base: u32, region: &mut Region, addr: u32, cb: u32, flag: u32) -> Result<SetOutcome, u32> {
+fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u32) -> Result<SetOutcome<A>, u32> {
     if cb == 0 || flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    let first = ((addr - base) / PAGE_SIZE) as usize;
-    let last = addr.checked_add(cb - 1).map(|end| ((end.wrapping_sub(base)) / PAGE_SIZE) as usize);
-    let Some(last) = last.filter(|&l| u64::from(addr) + u64::from(cb) <= region.end(base) && l < region.pages.len()) else {
+    let first = index_of(base, addr);
+    let last = addr.checked_add(A::from_u32(cb - 1)).map(|end| index_of(base, end));
+    let Some(last) = last.filter(|&l| addr.wide().saturating_add(u64::from(cb)) <= region.end(base) && l < region.pages.len()) else {
         return Err(ERROR_INVALID_ADDRESS);
     };
     let pages = first..=last;
@@ -401,9 +419,9 @@ fn set_pages(base: u32, region: &mut Region, addr: u32, cb: u32, flag: u32) -> R
         }
         PAG_COMMIT | access | guard
     };
-    let mut out = SetOutcome::default();
+    let mut out = SetOutcome { changes: Vec::new(), committed: Vec::new(), downgrade: false };
     for i in pages {
-        let page = base + i as u32 * PAGE_SIZE;
+        let page = page_of(base, i);
         let (old, new) = (access_of(region.pages[i]), access_of(new_state));
         if !committed(region.pages[i]) && committed(new_state) {
             out.committed.push(page);
@@ -1331,5 +1349,31 @@ mod tests {
         let stack = BASE + 0x10_0000;
         map.allocate_stack(stack, 8 * PAGE_SIZE);
         assert_eq!(map.fault(stack + 7 * PAGE_SIZE, false, true), Some((FaultKind::Violation, vec![])));
+    }
+
+    /// Page states at 64 bits (ADR-0210): a block past 4 GB, larger than
+    /// it, reserved, committed, guarded, queried and freed as at 32.
+    #[test]
+    fn page_states_work_at_64_bits() {
+        const GB: u64 = 1 << 30;
+        let base = 512 * GB;
+        let mut map = PageMap::<u64>::default();
+        let changes = map.allocate(base, 5 * GB, PAG_READ | PAG_WRITE);
+        assert_eq!(changes.len() as u64, 5 * GB / 4096);
+        assert_eq!(changes.last().copied(), Some((base + 5 * GB - 4096, PageAccess::None)), "reserved");
+        assert!(map.contains(base + 5 * GB - 1) && !map.contains(base + 5 * GB));
+        let page = base + 4 * GB + 0x2000;
+        let out = map.set(page, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE).unwrap().unwrap();
+        assert_eq!(out.committed, vec![page, page + 0x1000]);
+        assert_eq!(map.query(page, 0x10000), Some((0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE)));
+        assert!(map.set(page + 0x1000, 0x1000, PAG_READ | PAG_WRITE | PAG_GUARD).unwrap().is_ok());
+        assert_eq!(map.fault(page + 0x1000, true, false).map(|f| f.0), Some(FaultKind::Guard));
+        assert_eq!(map.fault(page + 0x1000, true, false).map(|f| f.0), Some(FaultKind::Retry));
+        assert_eq!(map.fault(base, false, false).map(|f| f.0), Some(FaultKind::Violation), "reserved");
+        assert_eq!(map.set(base + 5 * GB - 0x1000, 0x2000, PAG_COMMIT | PAG_READ).unwrap(), Err(ERROR_INVALID_ADDRESS), "past its end");
+        assert_eq!(map.query(base, 0x1000).map(|q| q.1 & PAG_BASE), Some(PAG_BASE));
+        let freed = map.free(base).unwrap();
+        assert_eq!(freed, vec![(page, PageAccess::None), (page + 0x1000, PageAccess::None)], "the committed pages go");
+        assert!(!map.contains(page));
     }
 }

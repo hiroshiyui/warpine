@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **The allocator and page states at 64 bits** (ADR-0210's second stage): `MemoryManager` and `PageMap` are generic over a 32- or 64-bit address width, 32 by default, for the reservation area to come.
 - **Page tables on demand for WE memory past 4 GB** (ADR-0210's first stage): the region's tables lie past its memory in its own slot, where no guest address maps them, giving the pool back 6 MB; a 2 MB's table is put in with its first page and taken out, its memory given back to the host, with its last.
 - **2 MB pages for WE memory past 4 GB**: every whole 2 MB run of the same rights is one large page, split back by a guard page, a change of rights or a free, and the host backs the region with transparent huge pages (ADR-0203 addendum).
 - **The memory allocator merges freed neighbours** and takes the smallest free block that fits, over ordered maps: freed space no longer stays split (a large `DosAllocMem` failed beside enough free memory), and each call costs O(log n) at any number of blocks (ADR-0203 addendum).

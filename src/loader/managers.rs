@@ -16,6 +16,49 @@ pub fn take_freed_here() -> bool {
     FREED_HERE.with(|f| f.replace(false))
 }
 
+/// An address width the allocator and page states work in (ADR-0210,
+/// its second stage): `u32` for 32-bit and 16-bit programs and the WE
+/// regions below 4 GB, `u64` for WE address space past it. Addresses and
+/// sizes are both of it; arithmetic on them is checked where a guest's
+/// value could overflow it.
+pub trait Address:
+    Copy + Ord + std::hash::Hash + std::fmt::Debug + std::fmt::LowerHex
+    + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> + std::ops::AddAssign + 'static
+{
+    const ZERO: Self;
+    /// A 32-bit value at this width.
+    fn from_u32(v: u32) -> Self;
+    fn checked_add(self, other: Self) -> Option<Self>;
+    fn saturating_sub(self, other: Self) -> Self;
+    fn checked_next_multiple_of(self, m: Self) -> Option<Self>;
+    /// Up to whole 4 KB pages; None past the width.
+    fn page_round_up(self) -> Option<Self>;
+    /// At 64 bits.
+    fn wide(self) -> u64;
+    /// From 64 bits; None past this width.
+    fn narrow(v: u64) -> Option<Self>;
+}
+
+macro_rules! address_width {
+    ($t:ty) => {
+        impl Address for $t {
+            const ZERO: Self = 0;
+            fn from_u32(v: u32) -> Self { v.into() }
+            fn checked_add(self, other: Self) -> Option<Self> { <$t>::checked_add(self, other) }
+            fn saturating_sub(self, other: Self) -> Self { <$t>::saturating_sub(self, other) }
+            fn checked_next_multiple_of(self, m: Self) -> Option<Self> { <$t>::checked_next_multiple_of(self, m) }
+            fn page_round_up(self) -> Option<Self> {
+                let page = <$t>::from(super::constants::PAGE_SIZE);
+                <$t>::checked_add(self, page - 1).map(|v| v & !(page - 1))
+            }
+            fn wide(self) -> u64 { self.into() }
+            fn narrow(v: u64) -> Option<Self> { <$t>::try_from(v).ok() }
+        }
+    };
+}
+address_width!(u32);
+address_width!(u64);
+
 /// Guest address randomisation, opt-in (ADR-0125 addendum 2026-12-13):
 /// with `WARPINE_ASLR=1` a process's allocator starts at a random page
 /// above `DYNAMIC_ALLOC_BASE`, so the addresses of its allocations (its
@@ -65,26 +108,26 @@ pub fn process_alloc_base() -> u32 {
     base
 }
 
-pub struct MemoryManager {
+pub struct MemoryManager<A: Address = u32> {
     /// Allocated blocks: base to size (whole pages). Ordered, so the block
     /// holding an address is one range lookup (ADR-0203 addendum: O(log n)
     /// a call at any number of blocks).
-    allocated: BTreeMap<u32, u32>,
+    allocated: BTreeMap<A, A>,
     /// Free blocks below `next_free`: base to size, never two adjacent
     /// (a freed block is merged with its free neighbours).
-    free: BTreeMap<u32, u32>,
+    free: BTreeMap<A, A>,
     /// The same free blocks by `(size, base)`: the smallest that fits is
     /// one range lookup (best fit, the lowest address among equals).
-    free_by_size: BTreeSet<(u32, u32)>,
-    pub next_free: u32,
-    limit: u32,
+    free_by_size: BTreeSet<(A, A)>,
+    pub next_free: A,
+    limit: A,
     /// The highest address ever handed out: memory below it may hold what
     /// an earlier allocation left (`next_free` drops when the top block is
     /// freed).
-    high_water: u32,
+    high_water: A,
     /// Allocations and frees not in the page tables yet (ADR-0114):
     /// `(address, bytes, allocated)`, in order.
-    pending: Vec<(u32, u32, bool)>,
+    pending: Vec<(A, A, bool)>,
     /// Set while `pending` holds something; the vCPU loops look at it
     /// without the lock.
     pending_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -92,21 +135,21 @@ pub struct MemoryManager {
     /// thread stacks, exception records, a module's objects, container
     /// arenas), by address: the program's memory calls refuse them
     /// (ADR-0193 rule 3).
-    warpine_owned: std::collections::HashSet<u32>,
+    warpine_owned: std::collections::HashSet<A>,
     /// Blocks a `DosFreeMem` has checked and is freeing: a second free of
     /// the same block is refused, so it cannot free whatever is given the
     /// address after the first (code review 2026-12-12).
-    freeing: std::collections::HashSet<u32>,
+    freeing: std::collections::HashSet<A>,
     /// Of `warpine_owned`, the blocks that are the program's memory to
     /// change, though Warpine frees them (a module's objects and segments,
     /// with the module; a thread's stack, with the thread): `DosSetMem` on
     /// its own objects or stack, a DLL's local heap through `DosSubSetMem`.
     /// Only `DosFreeMem` refuses them.
-    program_changes: std::collections::HashSet<u32>,
+    program_changes: std::collections::HashSet<A>,
 }
 
-impl MemoryManager {
-    pub fn new(base: u32, limit: u32) -> Self {
+impl<A: Address> MemoryManager<A> {
+    pub fn new(base: A, limit: A) -> Self {
         MemoryManager {
             allocated: BTreeMap::new(),
             free: BTreeMap::new(),
@@ -130,7 +173,7 @@ impl MemoryManager {
     /// another, no two free blocks adjacent, the size index the same as
     /// the free blocks, and every Warpine-owned mark on an allocated block.
     pub fn check_invariants(&self) -> Result<(), String> {
-        let mut spans: Vec<(u32, u32, &str)> = self.allocated.iter().map(|(&a, &n)| (a, n, "allocated"))
+        let mut spans: Vec<(A, A, &str)> = self.allocated.iter().map(|(&a, &n)| (a, n, "allocated"))
             .chain(self.free.iter().map(|(&a, &n)| (a, n, "free"))).collect();
         spans.sort_unstable();
         for w in spans.windows(2) {
@@ -160,18 +203,18 @@ impl MemoryManager {
     }
 
     /// The allocated block holding `addr`: its base and size.
-    fn block_holding(&self, addr: u32) -> Option<(u32, u32)> {
+    fn block_holding(&self, addr: A) -> Option<(A, A)> {
         self.allocated.range(..=addr).next_back()
-            .filter(|&(&b, &n)| u64::from(addr) < u64::from(b) + u64::from(n))
+            .filter(|&(&b, &n)| b.checked_add(n).is_none_or(|end| addr < end))
             .map(|(&b, &n)| (b, n))
     }
 
-    fn insert_free(&mut self, addr: u32, size: u32) {
+    fn insert_free(&mut self, addr: A, size: A) {
         self.free.insert(addr, size);
         self.free_by_size.insert((size, addr));
     }
 
-    fn remove_free(&mut self, addr: u32) -> Option<u32> {
+    fn remove_free(&mut self, addr: A) -> Option<A> {
         let size = self.free.remove(&addr)?;
         self.free_by_size.remove(&(size, addr));
         Some(size)
@@ -180,7 +223,7 @@ impl MemoryManager {
     /// Give `addr..addr + size` to the free blocks: merged with a free
     /// neighbour on either side, and back to the bump pointer when it ends
     /// there.
-    fn release(&mut self, mut addr: u32, mut size: u32) {
+    fn release(&mut self, mut addr: A, mut size: A) {
         if let Some((&prev, &n)) = self.free.range(..addr).next_back() && prev + n == addr {
             self.remove_free(prev);
             addr = prev;
@@ -198,20 +241,20 @@ impl MemoryManager {
 
     /// Mark the block at `addr` as Warpine's own: `DosFreeMem` refuses it
     /// (ADR-0193 rule 3). Unmarked when it is freed.
-    pub fn keep_from_program(&mut self, addr: u32) {
+    pub fn keep_from_program(&mut self, addr: A) {
         if self.block_size(addr).is_some() { self.warpine_owned.insert(addr); }
     }
 
     /// A block for Warpine itself, marked in the same hold as it is made:
     /// marked after, a program's `DosFreeMem` could take it in between.
-    pub fn alloc_kept(&mut self, size: u32) -> Option<u32> {
+    pub fn alloc_kept(&mut self, size: A) -> Option<A> {
         let addr = self.alloc(size)?;
         self.warpine_owned.insert(addr);
         Some(addr)
     }
 
     /// [`Self::alloc_kept`] at the start of a 64 KB tile.
-    pub fn alloc_tile_kept(&mut self, size: u32) -> Option<u32> {
+    pub fn alloc_tile_kept(&mut self, size: A) -> Option<A> {
         let addr = self.alloc_tile_aligned(size)?;
         self.warpine_owned.insert(addr);
         Some(addr)
@@ -220,27 +263,27 @@ impl MemoryManager {
     /// Start a program's `DosFreeMem` of the block at `addr`: true when it
     /// is one of the program's blocks that no other free is taking, which
     /// it is then marked as. [`Self::free_block`] ends the mark.
-    pub fn begin_program_free(&mut self, addr: u32) -> bool {
+    pub fn begin_program_free(&mut self, addr: A) -> bool {
         self.block_size(addr).is_some() && !self.warpine_owned.contains(&addr) && self.freeing.insert(addr)
     }
 
     /// Mark a block made with [`Self::alloc_kept`] as one the program may
     /// change (a module's object, a thread's stack): still out of
     /// `DosFreeMem`'s reach, but not of `DosSetMem` / `DosSubSetMem`.
-    pub fn let_program_change(&mut self, addr: u32) {
+    pub fn let_program_change(&mut self, addr: A) {
         if self.warpine_owned.contains(&addr) { self.program_changes.insert(addr); }
     }
 
     /// Whether `addr` lies in a block Warpine keeps from the program's
     /// changes (`DosSetMem`, `DosSubSetMem`; ADR-0193 rule 3): its own
     /// blocks but those the program may change.
-    pub fn in_warpine_block(&self, addr: u32) -> bool {
+    pub fn in_warpine_block(&self, addr: A) -> bool {
         self.block_holding(addr)
             .is_some_and(|(b, _)| self.warpine_owned.contains(&b) && !self.program_changes.contains(&b))
     }
 
     /// Whether the block at `addr` is Warpine's own ([`Self::keep_from_program`]).
-    pub fn is_warpine_owned(&self, addr: u32) -> bool {
+    pub fn is_warpine_owned(&self, addr: A) -> bool {
         self.warpine_owned.contains(&addr)
     }
 
@@ -250,34 +293,34 @@ impl MemoryManager {
     }
 
     /// The allocations and frees since the last call, in order.
-    pub fn take_pending(&mut self) -> Vec<(u32, u32, bool)> {
+    pub fn take_pending(&mut self) -> Vec<(A, A, bool)> {
         self.pending_flag.store(false, std::sync::atomic::Ordering::Release);
         std::mem::take(&mut self.pending)
     }
 
-    fn note(&mut self, addr: u32, size: u32, allocated: bool) {
+    fn note(&mut self, addr: A, size: A, allocated: bool) {
         self.pending.push((addr, size, allocated));
         self.pending_flag.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// The largest block `alloc` could still give: a freed block or the
     /// space above the last allocation (`DosMemAvail`).
-    pub fn largest_free(&self) -> u32 {
+    pub fn largest_free(&self) -> A {
         let top = self.limit.saturating_sub(self.next_free);
         self.free_by_size.iter().next_back().map_or(top, |&(n, _)| n.max(top))
     }
 
     /// Whether `addr` lies in an allocated block.
-    pub fn contains(&self, addr: u32) -> bool {
+    pub fn contains(&self, addr: A) -> bool {
         self.block_holding(addr).is_some()
     }
 
-    pub fn alloc(&mut self, size: u32) -> Option<u32> {
+    pub fn alloc(&mut self, size: A) -> Option<A> {
         self.alloc_reporting(size).map(|(addr, _)| addr)
     }
 
     /// Take `addr..addr + size` as an allocated block.
-    fn take(&mut self, addr: u32, size: u32) {
+    fn take(&mut self, addr: A, size: A) {
         self.allocated.insert(addr, size);
         self.note(addr, size, true);
     }
@@ -286,15 +329,15 @@ impl MemoryManager {
     /// selector addresses the block at offset 0 (a 16-bit program's
     /// environment segment). The space skipped to reach the tile goes to
     /// the free list.
-    pub fn alloc_tile_aligned(&mut self, size: u32) -> Option<u32> {
-        const TILE: u32 = super::constants::TILE_SIZE;
-        let size_pages = (size.checked_add(4095)?) & !4095;
-        if size_pages == 0 { return None; }
+    pub fn alloc_tile_aligned(&mut self, size: A) -> Option<A> {
+        let tile = A::from_u32(super::constants::TILE_SIZE);
+        let size_pages = size.page_round_up()?;
+        if size_pages == A::ZERO { return None; }
         // A freed block holding a tile-aligned run of `size`: what lies
         // before and after the run stays free. Rare (16-bit programs'
         // segments): a walk of the free blocks.
         let fit = self.free.iter().find_map(|(&b, &n)| {
-            let a = b.checked_next_multiple_of(TILE)?;
+            let a = b.checked_next_multiple_of(tile)?;
             a.checked_add(size_pages).filter(|&e| e <= b + n).map(|_| (b, n, a))
         });
         if let Some((b, n, addr)) = fit {
@@ -305,7 +348,7 @@ impl MemoryManager {
             self.take(addr, size_pages);
             return Some(addr);
         }
-        let aligned = self.next_free.checked_next_multiple_of(TILE)?;
+        let aligned = self.next_free.checked_next_multiple_of(tile)?;
         let end = aligned.checked_add(size_pages)?;
         if end > self.limit { return None; }
         // The space skipped to reach the tile, merged with a free block
@@ -319,7 +362,7 @@ impl MemoryManager {
 
     /// A gap below the bump pointer to the free blocks, merged with a free
     /// block ending where it starts (it never reaches the pointer).
-    fn release_gap(&mut self, mut addr: u32, mut size: u32) {
+    fn release_gap(&mut self, mut addr: A, mut size: A) {
         if let Some((&prev, &n)) = self.free.range(..addr).next_back() && prev + n == addr {
             self.remove_free(prev);
             addr = prev;
@@ -333,12 +376,12 @@ impl MemoryManager {
     /// (memory never handed out is still zero); 0 otherwise.
     /// A size of 0 gets nothing: its block would share an address with the
     /// next (code review 2026-12-06).
-    pub fn alloc_reporting(&mut self, size: u32) -> Option<(u32, u32)> {
-        if size == 0 { return None; }
-        let size = (size.checked_add(4095)?) & !4095;
+    pub fn alloc_reporting(&mut self, size: A) -> Option<(A, A)> {
+        if size == A::ZERO { return None; }
+        let size = size.page_round_up()?;
         // First, the smallest freed block that fits (best fit, the lowest
         // address among equals), split, its rest staying free.
-        if let Some(&(n, addr)) = self.free_by_size.range((size, 0)..).next() {
+        if let Some(&(n, addr)) = self.free_by_size.range((size, A::ZERO)..).next() {
             self.remove_free(addr);
             if n > size { self.insert_free(addr + size, n - size); }
             self.take(addr, size);
@@ -358,17 +401,17 @@ impl MemoryManager {
     }
 
     /// The size (whole pages) of the block allocated at `addr`.
-    pub fn block_size(&self, addr: u32) -> Option<u32> {
+    pub fn block_size(&self, addr: A) -> Option<A> {
         self.allocated.get(&addr).copied()
     }
 
-    pub fn free(&mut self, addr: u32) -> bool {
+    pub fn free(&mut self, addr: A) -> bool {
         self.free_block(addr).is_some()
     }
 
     /// Free the block at `addr`; its size (rounded to pages) when it was
     /// one. Merged with free neighbours, so freed space stays whole.
-    pub fn free_block(&mut self, addr: u32) -> Option<u32> {
+    pub fn free_block(&mut self, addr: A) -> Option<A> {
         self.freeing.remove(&addr);
         self.program_changes.remove(&addr);
         let size = self.allocated.remove(&addr)?;
@@ -950,12 +993,33 @@ mod tests {
     /// its address with the next.
     /// ADR-0193 rule 8: seeded random allocations, frees and Warpine-owned
     /// marks keep the allocator's invariants after every step.
+    /// At 64 bits (ADR-0210): blocks larger than 4 GB, past it, merged and
+    /// reused as at 32; a size past the width fails, never wraps.
+    #[test]
+    fn the_allocator_works_at_64_bits() {
+        const GB: u64 = 1 << 30;
+        let mut mm = MemoryManager::<u64>::new(512 * GB, 640 * GB);
+        let big = mm.alloc(5 * GB).expect("5 GB");
+        assert_eq!(big, 512 * GB);
+        let next = mm.alloc(6 * GB + 1).expect("6 GB and a byte");
+        assert_eq!(mm.block_size(next), Some(6 * GB + 0x1000), "rounded up to a page");
+        assert!(mm.contains(next + 6 * GB) && !mm.contains(next + 6 * GB + 0x1000));
+        let top = mm.alloc(GB).unwrap();
+        assert!(mm.free(big) && mm.free(next));
+        assert_eq!(mm.check_invariants(), Ok(()));
+        assert_eq!(mm.alloc(11 * GB), Some(big), "the two merged");
+        assert!(mm.free(top));
+        assert_eq!(mm.alloc(u64::MAX - 10), None, "past the width: refused");
+        assert_eq!(mm.alloc(200 * GB), None, "past the limit");
+        assert_eq!(mm.check_invariants(), Ok(()));
+    }
+
     /// Freed neighbours merge, so freed space stays whole: three freed
     /// blocks side by side give one block of their size (they never did,
     /// and a large allocation failed beside enough free memory).
     #[test]
     fn freed_neighbours_merge_into_one_block() {
-        let mut mm = MemoryManager::new(0x10_0000, 0x20_0000);
+        let mut mm = MemoryManager::<u32>::new(0x10_0000, 0x20_0000);
         let [a, b, c, top] = [0x1000, 0x2000, 0x1000, 0x1000].map(|n| mm.alloc(n).expect("room"));
         assert!(mm.free(a) && mm.free(c) && mm.free(b), "freed out of order");
         assert_eq!(mm.check_invariants(), Ok(()));
@@ -971,7 +1035,7 @@ mod tests {
     /// equals; a larger one stays whole for a larger allocation.
     #[test]
     fn allocations_take_the_smallest_block_that_fits() {
-        let mut mm = MemoryManager::new(0x10_0000, 0x40_0000);
+        let mut mm = MemoryManager::<u32>::new(0x10_0000, 0x40_0000);
         let big = mm.alloc(0x8000).unwrap();
         let _gap = mm.alloc(0x1000).unwrap();
         let small = mm.alloc(0x2000).unwrap();
@@ -989,7 +1053,7 @@ mod tests {
     #[test]
     fn many_blocks_cost_little_a_call() {
         const N: u32 = 100_000;
-        let mut mm = MemoryManager::new(0, N * 0x1000);
+        let mut mm = MemoryManager::<u32>::new(0, N * 0x1000);
         let start = std::time::Instant::now();
         let blocks: Vec<u32> = (0..N).map(|_| mm.alloc(0x1000).expect("room")).collect();
         assert!(blocks.iter().all(|&b| mm.block_size(b) == Some(0x1000) && mm.contains(b + 0x800)));
@@ -1002,7 +1066,7 @@ mod tests {
 
     #[test]
     fn random_allocations_keep_the_allocators_invariants() {
-        let mut mm = MemoryManager::new(0x10_0000, 0x40_0000);
+        let mut mm = MemoryManager::<u32>::new(0x10_0000, 0x40_0000);
         let mut live: Vec<u32> = Vec::new();
         let mut x = 0x2545_F491u32;
         for step in 0..5000 {
@@ -1021,7 +1085,7 @@ mod tests {
 
     #[test]
     fn a_zero_size_gets_no_block() {
-        let mut m = super::MemoryManager::new(0x0200_0000, 0x0300_0000);
+        let mut m = super::MemoryManager::<u32>::new(0x0200_0000, 0x0300_0000);
         assert_eq!(m.alloc(0), None);
         let a = m.alloc(1).unwrap();
         assert_ne!(m.alloc(1), Some(a));
@@ -1032,7 +1096,7 @@ mod tests {
     #[test]
     fn tile_aligned_blocks_start_a_tile() {
         use super::super::constants::TILE_SIZE;
-        let mut m = super::MemoryManager::new(0x0200_0000, 0x0300_0000);
+        let mut m = super::MemoryManager::<u32>::new(0x0200_0000, 0x0300_0000);
         let a = m.alloc(4096).unwrap();
         let t = m.alloc_tile_aligned(100).unwrap();
         assert!(t.is_multiple_of(TILE_SIZE) && t > a, "{t:#x}");
@@ -1041,7 +1105,7 @@ mod tests {
         assert_eq!(t2, t + TILE_SIZE);
         assert!(m.free(t2));
         assert_eq!(m.alloc_tile_aligned(TILE_SIZE), Some(t2), "a freed tile comes back");
-        let mut full = super::MemoryManager::new(0x0200_0000, 0x0200_1000);
+        let mut full = super::MemoryManager::<u32>::new(0x0200_0000, 0x0200_1000);
         full.alloc(4096).unwrap();
         assert_eq!(full.alloc_tile_aligned(1), None, "no tile left");
     }
@@ -1081,7 +1145,7 @@ mod tests {
 
     #[test]
     fn test_alloc_basic() {
-        let mut mgr = MemoryManager::new(0x1000, 0x10000);
+        let mut mgr = MemoryManager::<u32>::new(0x1000, 0x10000);
         let a = mgr.alloc(100).unwrap();
         assert_eq!(a, 0x1000);
         // 100 bytes rounds up to 4096
@@ -1091,7 +1155,7 @@ mod tests {
 
     #[test]
     fn test_alloc_free_reuse() {
-        let mut mgr = MemoryManager::new(0x1000, 0x10000);
+        let mut mgr = MemoryManager::<u32>::new(0x1000, 0x10000);
         let a = mgr.alloc(4096).unwrap();
         let _b = mgr.alloc(4096).unwrap();
         mgr.free(a);
@@ -1102,7 +1166,7 @@ mod tests {
 
     #[test]
     fn test_alloc_free_coalesce_top() {
-        let mut mgr = MemoryManager::new(0x1000, 0x10000);
+        let mut mgr = MemoryManager::<u32>::new(0x1000, 0x10000);
         let a = mgr.alloc(4096).unwrap();
         assert_eq!(mgr.next_free, 0x2000);
         mgr.free(a);
@@ -1112,7 +1176,7 @@ mod tests {
 
     #[test]
     fn test_alloc_overflow() {
-        let mut mgr = MemoryManager::new(0xFFFFF000, 0xFFFFFFFF);
+        let mut mgr = MemoryManager::<u32>::new(0xFFFFF000, 0xFFFFFFFF);
         // Requesting a size that would overflow u32 when adding 4095
         assert!(mgr.alloc(0xFFFFF000).is_none());
     }
@@ -1144,7 +1208,7 @@ mod tests {
         for r in [1u64, 15, 4095, 777] {
             let base = alloc_base_for(r);
             assert!(base > DYNAMIC_ALLOC_BASE);
-            let mut m = MemoryManager::new(base, DYNAMIC_ALLOC_END);
+            let mut m = MemoryManager::<u32>::new(base, DYNAMIC_ALLOC_END);
             assert_eq!(m.alloc(0x1000), Some(base));
             let tiled = m.alloc_tile_aligned(0x1000).expect("a tile-aligned block");
             assert!(tiled.is_multiple_of(TILE_SIZE) && tiled > base);
@@ -1157,7 +1221,7 @@ mod tests {
 
     #[test]
     fn test_alloc_exceeds_limit() {
-        let mut mgr = MemoryManager::new(0x1000, 0x3000);
+        let mut mgr = MemoryManager::<u32>::new(0x1000, 0x3000);
         let _a = mgr.alloc(4096).unwrap();
         // Only room for one more page
         let _b = mgr.alloc(4096).unwrap();
@@ -1166,7 +1230,7 @@ mod tests {
 
     #[test]
     fn test_free_nonexistent() {
-        let mut mgr = MemoryManager::new(0x1000, 0x10000);
+        let mut mgr = MemoryManager::<u32>::new(0x1000, 0x10000);
         assert!(!mgr.free(0x9999));
     }
 

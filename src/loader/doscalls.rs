@@ -3019,7 +3019,7 @@ mod tests {
     /// A thread's TIB and stack are Warpine's (ADR-0193 rule 3).
     #[test]
     fn a_threads_tib_and_stack_are_kept_from_dos_free_mem() {
-        let mut mm = crate::loader::managers::MemoryManager::new(0x10_0000, 0x20_0000);
+        let mut mm = crate::loader::managers::MemoryManager::<u32>::new(0x10_0000, 0x20_0000);
         let tib = mm.alloc(4096).unwrap();
         mm.keep_from_program(tib);
         assert!(mm.is_warpine_owned(tib));
@@ -3034,7 +3034,7 @@ mod tests {
     /// Warpine are marked as they are made, wherever they lie.
     #[test]
     fn a_block_being_freed_is_not_freed_twice() {
-        let mut mm = crate::loader::managers::MemoryManager::new(0x10_0000, 0x20_0000);
+        let mut mm = crate::loader::managers::MemoryManager::<u32>::new(0x10_0000, 0x20_0000);
         let b = mm.alloc(4096).unwrap();
         assert!(mm.begin_program_free(b));
         assert!(!mm.begin_program_free(b), "a second free of the block");

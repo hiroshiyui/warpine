@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -59,3 +59,10 @@ The region's tables cost no host memory until written even before (the region is
 - **One hold.** Entries are now written under the page states' lock (`apply_ext_changes` takes the held `ExtMemory`). Otherwise a 2 MB's table could be given back by a free while another thread's allocation wrote its entries into it.
 - **Not yet.** The tables' places stay fixed, one for each 2 MB of the region. Tables allocated from a pool of table frames come with the reservation area, whose address space has no fixed size.
 - Tests: `we_ext.rs`'s `tables_are_put_in_and_taken_out_with_their_pages` (put in with a committed page, taken out with the last, again by `DosSetMem`'s commit and decommit) and `the_regions_window_names_its_offsets` (the tables' place, no guest access, every entry not present at the start).
+
+## Addendum 2026-12-18: the second stage, built
+
+- **One code, two widths.** `MemoryManager<A>` and `PageMap<A>` take their addresses and sizes as an `Address` (`managers.rs`: `u32` and `u64`, arithmetic checked where a value could overflow the width). `u32` is the default, so every existing caller is unchanged and the 32-bit behaviour is the same, as all the old tests show. `Change<A>` and `SetOutcome<A>` follow. Modules' executable objects and sparse thread stacks stay 32-bit only (`PageMap<u32>`), since only programs below 4 GB have them.
+- **What stays at 32 bits.** `DosSetMem`'s and `DosQueryMem`'s counts are `ULONG`s at both widths, as the calls take them, so a query's run is bounded by its count.
+- **Not yet.** A region's page states are still one word a page (`Region::pages`). That is 64 MB for a 64 GB reservation, so the reservation area's stage needs them as runs of equal states. The region past 4 GB keeps its 32-bit offsets until the frames' stage moves it to the reservation area's addresses.
+- Tests: `managers.rs`'s `the_allocator_works_at_64_bits` (blocks of 5 and 6 GB at 512 GB, merged, reused; a size past the width refused) and `vmem.rs`'s `page_states_work_at_64_bits` (a 5 GB block past 4 GB reserved, committed, guarded, faulted, queried and freed).
