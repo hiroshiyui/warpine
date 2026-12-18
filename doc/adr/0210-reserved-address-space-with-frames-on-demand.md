@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Proposed (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -49,3 +49,13 @@ A WE program's memory above 4 GB is **reserved as address space**, and **backed 
   - `guest_memfd`: meant for confidential guests; it gains nothing here.
   - Committing lazily without a count (overcommit): a touch could then find no frame, which OS/2 programs have no way to handle.
 - **Tests (planned):** unit tests per stage (tables made and freed with their pages; the commit count's refusals; a touch taking a frame; spans across frames; two threads touching one page), and `we_hello high` reserving 32 GB in the area, committing pieces of it and touching them, with the peak resident memory bounded.
+
+## Addendum 2026-12-18: the first stage, built
+
+The region's tables cost no host memory until written even before (the region is reserved without being committed), so what the stage changes is where they lie and how long they stay:
+
+- **Their place.** The region's 1536 tables and three directories are in the same KVM slot as its memory, in the 8 MB right past its 3 GB (`WE_EXT_TABLES`, `WE_EXT_DIRS`, guest-physical, `WE_EXT_TABLES_SIZE`). The window maps the 3 GB alone, so no guest address reaches them, and the 64-bit accessors refuse them (`ext_pages_reachable` bounds a call to the region's memory). The pool gets back the 6 MB they took from its top (`WE_POOL_ALLOC_END` is the pool's own directories again).
+- **Their life.** Every directory entry starts not present. A 2 MB's entry is put in when the 2 MB first holds a present page, as a table or as one large page, and taken out when it holds none. Its table's memory is then given back to the host (`discard_phys`), reading as zero, so no entry present, when it is next used (`we_ext::settle_chunk`). A taken-out entry is a lost translation, so every vCPU's TLB is flushed then.
+- **One hold.** Entries are now written under the page states' lock (`apply_ext_changes` takes the held `ExtMemory`). Otherwise a 2 MB's table could be given back by a free while another thread's allocation wrote its entries into it.
+- **Not yet.** The tables' places stay fixed, one for each 2 MB of the region. Tables allocated from a pool of table frames come with the reservation area, whose address space has no fixed size.
+- Tests: `we_ext.rs`'s `tables_are_put_in_and_taken_out_with_their_pages` (put in with a committed page, taken out with the last, again by `DosSetMem`'s commit and decommit) and `the_regions_window_names_its_offsets` (the tables' place, no guest access, every entry not present at the start).

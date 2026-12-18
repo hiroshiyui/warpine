@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3952 unit tests (3753 warpine + 38 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 475 integration tests
+cargo test                                 # 3953 unit tests (3754 warpine + 38 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 475 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it, with cargo deny)
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push: in CI's pinned image (its compilers), capped (ADR-0106 addendum 2026-12-17; WARPINE_TEST_ON_HOST=1: the host's compilers in a systemd scope, ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -89,7 +89,7 @@ dist/session/install.sh [PREFIX]           # a Warpine login session: wayland-se
 | `SHARED_ARENA_BASE` | `0x0E000000` | The session's shared arena (32 MB); pages present only for blocks the process holds |
 | `GUEST_MEM_SIZE` | 256 MB | Guest memory |
 | `WE_POOL_BASE` / `WE_HIGH_BASE` | `0x40000000` (1 GB, 2.75 GB of pool, ADR-0203 addendum) / `0x1_00000000` | A WE process's high-memory pool (KVM slot 1; its tables at its top, supervisor-only), mapped only at `WE_HIGH_BASE` (ADR-0187) |
-| `WE_EXT_BASE` / `WE_EXT_WINDOW` | `0x1_00000000` (4 GB guest-physical, 3 GB) / `0x2_00000000` | A WE process's memory past 4 GB (its own KVM slot; its tables below 4 GB in the pool's top), `OBJ_ANY` memory once the pool is full; `DosRead` / `DosWrite` take buffers there (`we_ext.rs`, ADR-0203 addendum) |
+| `WE_EXT_BASE` / `WE_EXT_WINDOW` | `0x1_00000000` (4 GB guest-physical, 3 GB) / `0x2_00000000` | A WE process's memory past 4 GB (its own KVM slot, its tables in the slot past its memory where no guest address maps them, each 2 MB's table in use only while it holds a page, ADR-0210), `OBJ_ANY` memory once the pool is full; `DosRead` / `DosWrite` take buffers there (`we_ext.rs`, ADR-0203 addendum) |
 
 PIB: `pib_ulpid` `+0x00`, `ulppid` `+0x04`, `hmte` `+0x08`, `pchcmd` `+0x0C`, `pchenv` `+0x10`.
 

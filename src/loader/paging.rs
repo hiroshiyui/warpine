@@ -321,9 +321,9 @@ pub fn large_pde_for(entries: &[u64], chunk: u64) -> Option<u64> {
     whole.then_some(chunk | flags | PDE_LARGE)
 }
 
-/// The directory entry pointing at the page table at `table` (below 4 GB).
-pub fn table_pde(table: u32) -> u64 {
-    u64::from(table) | UPPER_ENTRY_FLAGS
+/// The directory entry pointing at the page table at guest-physical `table`.
+pub fn table_pde(table: u64) -> u64 {
+    table | UPPER_ENTRY_FLAGS
 }
 
 /// Whether a directory entry maps a 2 MB page.
@@ -555,16 +555,16 @@ pub fn long_mode_tables(base: u32, windows: WeWindows) -> Option<[(u32, Vec<u8>)
         let dir = u64::from_le_bytes(pae[8 * k..8 * k + 8].try_into().expect("8 bytes")) & !PDPTE_PRESENT;
         pdpt[8 * k..8 * k + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
     }
-    let mut window = |va: u64, dirs: u32, count: u32| {
+    let mut window = |va: u64, dirs: u64, count: u32| {
         let first = (va >> 30) as usize;
         for k in 0..count {
-            let dir = u64::from(dirs + k * PAGE_SIZE);
+            let dir = dirs + u64::from(k * PAGE_SIZE);
             let at = 8 * (first + k as usize);
             pdpt[at..at + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
         }
     };
     if windows.pool {
-        window(WE_HIGH_BASE, WE_POOL_DIRS, POOL_DIRECTORIES);
+        window(WE_HIGH_BASE, u64::from(WE_POOL_DIRS), POOL_DIRECTORIES);
     }
     if windows.pool && windows.ext {
         window(WE_EXT_WINDOW, WE_EXT_DIRS, WE_EXT_DIRECTORIES);
@@ -821,23 +821,20 @@ impl super::Loader {
     /// before the first WE thread's block; false when the memory cannot be
     /// had.
     fn enable_we_ext(&self) -> bool {
-        let Some(region) = self.shared.guest_mem.add_region(WE_EXT_BASE, u64::from(WE_EXT_SIZE)) else { return false };
+        // One slot: the region's memory, then its tables and directories,
+        // which no guest address maps (ADR-0210). Fresh memory is zero, so
+        // every directory entry starts not present: a 2 MB's table is put
+        // in when it first holds a page (`we_ext::settle_chunk`).
+        let size = u64::from(WE_EXT_SIZE) + u64::from(WE_EXT_TABLES_SIZE);
+        let Some(region) = self.shared.guest_mem.add_region(WE_EXT_BASE, size) else { return false };
         if let Err(e) = self.vm.register_guest_memory_slot(region.slot, region.base, region.size, region.host_addr()) {
             warn!("the WE memory past 4 GB could not be registered: {e}");
             return false;
         }
-        // Transparent huge pages back the region where the host has them,
-        // so KVM maps the 2 MB pages its directories give whole too.
+        // Transparent huge pages back the region's memory where the host
+        // has them, so KVM maps the 2 MB pages its directories give whole.
         if !self.shared.guest_mem.advise_huge_phys(WE_EXT_BASE, WE_EXT_SIZE as usize) {
             log::debug!("the WE memory past 4 GB: no transparent huge pages from the host");
-        }
-        let tables = WE_EXT_SIZE >> LARGE_PAGE_SHIFT;
-        let directories: Vec<u8> = (0..WE_EXT_DIRECTORIES * ENTRIES)
-            .flat_map(|i| if i < tables { table_pde(WE_EXT_TABLES + i * PAGE_SIZE) } else { 0 }.to_le_bytes())
-            .collect();
-        if self.system_write_bytes(WE_EXT_DIRS, &directories).is_none() {
-            warn!("the WE memory past 4 GB's tables could not be written");
-            return false;
         }
         self.shared.we_ext.store(true, Ordering::Release);
         true
@@ -1071,7 +1068,7 @@ mod tests {
         let [_, (_, pdpt)] = long_mode_tables(BASE, WeWindows { pool: true, ext: true }).expect("slot 5");
         assert_eq!(entry(&pdpt, 8 * 7), 0, "between the windows");
         for k in 0..3 {
-            assert_eq!(entry(&pdpt, 8 * (8 + k)), u64::from(WE_EXT_DIRS + k * PAGE_SIZE) | UPPER_ENTRY_FLAGS);
+            assert_eq!(entry(&pdpt, 8 * (8 + k)), (WE_EXT_DIRS + u64::from(k * PAGE_SIZE)) | UPPER_ENTRY_FLAGS);
         }
         assert!((11..512).all(|i| entry(&pdpt, 8 * i) == 0));
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];

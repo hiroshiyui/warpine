@@ -36,14 +36,17 @@ pub const WE_EXT_BASE: u64 = 0x1_0000_0000;
 pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB
 pub const WE_EXT_WINDOW: u64 = 0x2_0000_0000;
 /// Its page tables (one 4 KB table for each 2 MB) and directories (one a
-/// gigabyte), below 4 GB in the pool's top, under the pool's own: written
-/// at `u32` addresses, supervisor-only and protected as the pool's are.
-pub const WE_EXT_TABLES: u32 = WE_POOL_DIRS - WE_EXT_SIZE / 512;
+/// gigabyte), in the same slot right past the region's memory: no guest
+/// address maps them (the window covers `WE_EXT_SIZE` alone), so only the
+/// MMU and Warpine's own writes reach them (ADR-0210, tables on demand).
+/// A table is in use only while its 2 MB holds a page.
+pub const WE_EXT_TABLES: u64 = WE_EXT_BASE + WE_EXT_SIZE as u64;
 pub const WE_EXT_DIRECTORIES: u32 = WE_EXT_SIZE.div_ceil(1 << 30);
-pub const WE_EXT_DIRS: u32 = WE_EXT_TABLES - WE_EXT_DIRECTORIES * 0x1000;
-/// The pool's allocatable part: below its directories and the region past
-/// 4 GB's tables.
-pub const WE_POOL_ALLOC_END: u32 = WE_EXT_DIRS;
+pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + (WE_EXT_SIZE / 512) as u64;
+/// The tables' and directories' part of the slot, in whole 2 MB.
+pub const WE_EXT_TABLES_SIZE: u32 = (WE_EXT_SIZE / 512 + WE_EXT_DIRECTORIES * 0x1000).next_multiple_of(1 << 21);
+/// The pool's allocatable part: below its own directories.
+pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`
 /// is the pool's byte `n` (ADR-0187).
 pub const WE_HIGH_BASE: u64 = 0x1_0000_0000;

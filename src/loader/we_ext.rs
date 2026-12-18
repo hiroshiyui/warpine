@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use super::constants::*;
 use super::managers::MemoryManager;
 use super::mutex_ext::MutexExt;
-use super::paging::{is_large_pde, large_pde_for, process_pte_phys, table_pde};
+use super::paging::{is_large_pde, large_pde_for, process_pte_phys, pte_access, table_pde, PageAccess};
 use super::vmem::{Change, FaultKind, PageMap};
 
 /// A large page's shift: 2 MB.
@@ -72,10 +72,21 @@ impl Default for ExtMemory {
     }
 }
 
-/// Where offset `off`'s page-table entry lies (below 4 GB, in the pool's
-/// top).
-fn pte_at(off: u32) -> u32 {
-    WE_EXT_TABLES + (off / PAGE_SIZE) * 8
+/// Where offset `off`'s page-table entry lies: guest-physical, in the
+/// slot's tables past the region's memory (ADR-0210), mapped by no guest
+/// address.
+fn pte_at(off: u32) -> u64 {
+    WE_EXT_TABLES + u64::from(off / PAGE_SIZE) * 8
+}
+
+/// Where 2 MB `chunk`'s directory entry lies.
+fn pde_at(chunk: u32) -> u64 {
+    WE_EXT_DIRS + u64::from(chunk) * 8
+}
+
+/// Where 2 MB `chunk`'s page table lies.
+fn table_at(chunk: u32) -> u64 {
+    WE_EXT_TABLES + u64::from(chunk) * u64::from(PAGE_SIZE)
 }
 
 /// Offset `off`'s guest-physical address.
@@ -110,28 +121,40 @@ impl super::Loader {
     /// page nobody allocated, reserved or a guard page is not memory of
     /// the program's.
     pub(crate) fn ext_pages_reachable(&self, gpa: u64, len: usize, write: bool) -> bool {
-        use super::paging::pte_access;
         let Some(off) = gpa.checked_sub(WE_EXT_BASE) else { return true };
         let Some(end) = off.checked_add(len.max(1) as u64).filter(|&e| e <= u64::from(WE_EXT_SIZE)) else { return false };
         let first = off & !u64::from(PAGE_SIZE - 1);
         (first..end).step_by(PAGE_SIZE as usize).all(|page| {
-            self.system_read::<u64>(pte_at(page as u32)).map(pte_access)
+            self.table_entry(pte_at(page as u32)).map(pte_access)
                 .is_some_and(|a| a.present() && (!write || a.writable()))
         })
     }
 
-    /// Write the entries of `changes` (offsets and their access).
+    /// One of the region's table or directory entries (Warpine's own read:
+    /// no guest address reaches them).
+    fn table_entry(&self, at: u64) -> Option<u64> {
+        self.shared.guest_mem.read_phys::<u64>(at)
+    }
+
+    fn set_table_entry(&self, at: u64, entry: u64) {
+        let _ = self.shared.guest_mem.write_phys::<u64>(at, entry);
+    }
+
     /// Write the entries of `changes`, then settle each 2 MB they touch:
+    /// not present while it holds no page (its table's memory given back),
     /// one large page where its 512 entries map it whole with the same
-    /// rights, its page table otherwise (ADR-0203 addendum, hardening).
-    /// True when a large page went back to its table, which every vCPU's
-    /// TLB must then forget (the caller flushes).
-    #[must_use = "a large page split must be flushed from the TLBs"]
-    fn apply_ext_changes(&self, changes: &[Change]) -> bool {
+    /// rights (ADR-0203 addendum, hardening), its page table otherwise.
+    /// True when a translation went (a large page split, or a 2 MB's
+    /// table taken out), which every vCPU's TLB must then forget (the
+    /// caller flushes). Called with the page states' lock held: a table
+    /// given back while another change writes into it would lose that
+    /// change's entries.
+    #[must_use = "a lost translation must be flushed from the TLBs"]
+    fn apply_ext_changes(&self, _held: &ExtMemory, changes: &[Change]) -> bool {
         let mut split = false;
         let mut last = None;
         for &(off, access) in changes {
-            let _ = self.system_write::<u64>(pte_at(off), process_pte_phys(phys(off), access));
+            self.set_table_entry(pte_at(off), process_pte_phys(phys(off), access));
         }
         for &(off, _) in changes {
             let chunk = off >> LARGE_SHIFT;
@@ -143,18 +166,22 @@ impl super::Loader {
     }
 
     /// Give 2 MB `chunk` of the region the directory entry its page table
-    /// calls for; true when a large page was split.
+    /// calls for; true when a translation went (see `apply_ext_changes`).
     fn settle_chunk(&self, chunk: u32) -> bool {
         let base = chunk << LARGE_SHIFT;
-        let Some(entries) = (0..PAGE_SIZE / 8).map(|i| self.system_read::<u64>(pte_at(base + i * PAGE_SIZE))).collect::<Option<Vec<u64>>>()
+        let Some(entries) = (0..PAGE_SIZE / 8).map(|i| self.table_entry(pte_at(base + i * PAGE_SIZE))).collect::<Option<Vec<u64>>>()
         else { return false };
-        let table = WE_EXT_TABLES + chunk * PAGE_SIZE;
-        let want = large_pde_for(&entries, phys(base)).unwrap_or_else(|| table_pde(table));
-        let at = WE_EXT_DIRS + chunk * 8;
-        let Some(now) = self.system_read::<u64>(at) else { return false };
+        let empty = entries.iter().all(|&e| pte_access(e) == PageAccess::None);
+        let want = if empty { 0 } else { large_pde_for(&entries, phys(base)).unwrap_or_else(|| table_pde(table_at(chunk))) };
+        let Some(now) = self.table_entry(pde_at(chunk)) else { return false };
         if now == want { return false; }
-        let _ = self.system_write::<u64>(at, want);
-        is_large_pde(now) && !is_large_pde(want)
+        self.set_table_entry(pde_at(chunk), want);
+        // An empty 2 MB's table: its memory back to the host, read as zero
+        // (no entry present) when it is next used.
+        if empty && !self.shared.guest_mem.discard_phys(table_at(chunk), PAGE_SIZE as usize) {
+            log::debug!("WE memory past 4 GB: chunk {chunk}'s empty table kept");
+        }
+        (is_large_pde(now) && !is_large_pde(want)) || (now != 0 && want == 0)
     }
 
     /// Zero `len` bytes at offset `off`: what an earlier block left, or a
@@ -185,11 +212,11 @@ impl super::Loader {
             ext.alloc.take_pending();
             let changes = ext.pages.allocate(off, size, flag);
             ext.checked("DosAllocMem");
-            (off, changes)
+            // New pages only turn entries present: nothing is lost.
+            (off, self.apply_ext_changes(&ext, &changes))
         };
-        let (off, changes) = changes;
-        // New pages only turn entries present: no large page is split.
-        if self.apply_ext_changes(&changes) { self.flush_tlbs(); }
+        let (off, lost) = changes;
+        if lost { self.flush_tlbs(); }
         if !place(window(off)) {
             self.ext_free_mem(off);
             return ERROR_INVALID_PARAMETER;
@@ -203,16 +230,16 @@ impl super::Loader {
     /// (`discard_phys`; zeroed instead where that fails), and only then
     /// the block free for another allocation, which so finds it zero.
     pub(crate) fn ext_free_mem(&self, off: u32) -> u32 {
-        let (changes, size) = {
+        let size = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
             // A second free of the block finds no page states: refused.
             let Some(changes) = ext.pages.free(off) else { return ERROR_INVALID_ADDRESS };
             ext.checked("DosFreeMem");
-            (changes, size)
+            // Flushed below whether or not a translation went: the pages go.
+            let _ = self.apply_ext_changes(&ext, &changes);
+            size
         };
-        // Flushed whether or not a large page was split: the pages go.
-        let _ = self.apply_ext_changes(&changes);
         self.flush_tlbs();
         if !self.shared.guest_mem.discard_phys(phys(off), size as usize) && !self.zero_ext(off, size) {
             log::warn!("WE memory past 4 GB at {:#x}: freed but neither given back nor zeroed", window(off));
@@ -239,10 +266,11 @@ impl super::Loader {
                 if !self.zero_ext(page, PAGE_SIZE) { return ERROR_INVALID_ADDRESS; }
             }
             ext.checked("DosSetMem");
-            outcome
+            let lost = self.apply_ext_changes(&ext, &outcome.changes);
+            (outcome.downgrade, lost)
         };
-        let split = self.apply_ext_changes(&outcome.changes);
-        if outcome.downgrade || split {
+        let (downgrade, lost) = outcome;
+        if downgrade || lost {
             self.flush_tlbs();
         }
         NO_ERROR
@@ -340,8 +368,13 @@ impl super::Loader {
     /// `fetch`): what it means, with a guard taken off; None for memory no
     /// block holds.
     pub(crate) fn ext_fault(&self, off: u32, write: bool, fetch: bool) -> Option<FaultKind> {
-        let (kind, changes) = self.shared.ext_mem.lock_or_recover().pages.fault(off, write, fetch)?;
-        if self.apply_ext_changes(&changes) { self.flush_tlbs(); }
+        let lost = {
+            let mut ext = self.shared.ext_mem.lock_or_recover();
+            let (kind, changes) = ext.pages.fault(off, write, fetch)?;
+            (kind, self.apply_ext_changes(&ext, &changes))
+        };
+        let (kind, lost) = lost;
+        if lost { self.flush_tlbs(); }
         Some(kind)
     }
 }
@@ -363,7 +396,7 @@ mod tests {
     }
 
     fn entry(l: &crate::loader::Loader, off: u32) -> u64 {
-        l.system_read::<u64>(pte_at(off)).unwrap()
+        l.table_entry(pte_at(off)).unwrap()
     }
 
     /// A committed 2 MB, aligned, is one large page; a guard page or a
@@ -372,7 +405,7 @@ mod tests {
     #[test]
     fn whole_2_mb_runs_are_large_pages() {
         let l = we_loader();
-        let pde = |chunk: u32| l.system_read::<u64>(WE_EXT_DIRS + chunk * 8).unwrap();
+        let pde = |chunk: u32| l.table_entry(pde_at(chunk)).unwrap();
         let mut va = 0u64;
         // 4 MB + 4 KB: whatever its start, at least one aligned 2 MB inside.
         assert_eq!(l.ext_alloc_mem(0x40_1000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
@@ -385,7 +418,7 @@ mod tests {
         assert!(l.guest_write_phys::<u32>(phys(mid + 0x1000), 7).is_some());
         // A guard page splits it.
         assert_eq!(l.ext_set_mem(mid + 0x1000, 0x1000, RW | PAG_GUARD), NO_ERROR);
-        assert_eq!(pde(chunk), table_pde(WE_EXT_TABLES + chunk * PAGE_SIZE), "back to its table");
+        assert_eq!(pde(chunk), table_pde(table_at(chunk)), "back to its table");
         // Taken off by a touch, the run is whole again.
         assert_eq!(l.ext_fault(mid + 0x1000, true, false), Some(FaultKind::Guard));
         assert!(is_large_pde(pde(chunk)), "whole again");
@@ -393,12 +426,40 @@ mod tests {
         assert_eq!(l.ext_set_mem(mid, 1 << LARGE_SHIFT, PAG_READ), NO_ERROR);
         assert!(is_large_pde(pde(chunk)) && pde(chunk) & 2 == 0, "read-only: {:#x}", pde(chunk));
         assert_eq!(l.ext_free_mem(off), NO_ERROR);
-        assert_eq!(pde(chunk), table_pde(WE_EXT_TABLES + chunk * PAGE_SIZE), "freed: its table");
+        assert_eq!(pde(chunk), 0, "freed: no page there, its table taken out");
+        assert_eq!(l.table_entry(table_at(chunk)), Some(0), "and its memory given back");
         // A block smaller than 2 MB never is one.
         assert_eq!(l.ext_alloc_mem(0x1F_F000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
         let small = l.ext_offset(va).unwrap();
         assert!(!is_large_pde(pde(small >> LARGE_SHIFT)) && !is_large_pde(pde((small + 0x1F_E000) >> LARGE_SHIFT)));
         assert_eq!(l.ext_free_mem(small), NO_ERROR);
+    }
+
+    /// A 2 MB's table is in use only while it holds a page: put in with the
+    /// first, taken out with the last (ADR-0210, tables on demand).
+    #[test]
+    fn tables_are_put_in_and_taken_out_with_their_pages() {
+        let l = we_loader();
+        let (mut a, mut b) = (0u64, 0u64);
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |v| { a = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(0x1000, RW, |v| { b = v; true }), NO_ERROR);
+        let (ao, bo) = (l.ext_offset(a).unwrap(), l.ext_offset(b).unwrap());
+        assert_eq!(ao >> LARGE_SHIFT, bo >> LARGE_SHIFT, "both in one 2 MB");
+        let chunk = ao >> LARGE_SHIFT;
+        assert_eq!(l.table_entry(pde_at(chunk)), Some(table_pde(table_at(chunk))), "put in with the committed page");
+        // The reserved one alone: no page present, the table taken out.
+        assert_eq!(l.ext_free_mem(ao), NO_ERROR);
+        assert_eq!(l.table_entry(pde_at(chunk)), Some(0));
+        assert!(l.guest_read_phys::<u32>(phys(bo)).is_none(), "reserved: not reached");
+        // Committed by DosSetMem: put in again, the page reached and zero.
+        assert_eq!(l.ext_set_mem(bo, 0x1000, PAG_COMMIT | RW), NO_ERROR);
+        assert_eq!(l.table_entry(pde_at(chunk)), Some(table_pde(table_at(chunk))));
+        assert_eq!(l.guest_read_phys::<u32>(phys(bo)), Some(0));
+        // Decommitted: out again.
+        assert_eq!(l.ext_set_mem(bo, 0x1000, PAG_DECOMMIT), NO_ERROR);
+        assert_eq!(l.table_entry(pde_at(chunk)), Some(0));
+        assert_eq!(l.ext_free_mem(bo), NO_ERROR);
+        assert_eq!(l.shared.ext_mem.lock_or_recover().check_invariants(), Ok(()));
     }
 
     /// The invariants hold through allocations, changes and frees, and a
@@ -437,13 +498,19 @@ mod tests {
         assert_eq!(l.ext_offset(WE_EXT_WINDOW - 1), None);
         assert_eq!(l.ext_offset(WE_EXT_WINDOW + u64::from(WE_EXT_SIZE)), None, "past its end");
         assert_eq!(l.ext_phys(WE_EXT_WINDOW + 0x2000), Some(WE_EXT_BASE + 0x2000));
-        assert_eq!(pte_at(WE_EXT_SIZE - PAGE_SIZE) + 8, WE_POOL_DIRS, "its tables end where the pool's directories start");
-        const { assert!(WE_POOL_ALLOC_END <= WE_EXT_DIRS) };
-        assert!(crate::loader::guest_mem::protected(WE_EXT_TABLES, 8) && crate::loader::guest_mem::protected(WE_EXT_DIRS, 8));
-        assert!(l.guest_write::<u64>(WE_EXT_TABLES, 7).is_none(), "no guest pointer writes them");
-        // Its directories lead to its tables.
-        assert_eq!(l.system_read::<u64>(WE_EXT_DIRS).unwrap() & !0xFFF, u64::from(WE_EXT_TABLES));
-        assert_eq!(l.system_read::<u64>(WE_EXT_DIRS + 8 * 1535).unwrap() & !0xFFF, u64::from(WE_EXT_TABLES + 1535 * PAGE_SIZE));
+        // Its tables and directories: in the slot past its memory, the pool
+        // keeping its whole top but its own tables (ADR-0210).
+        assert_eq!(pte_at(0), WE_EXT_BASE + u64::from(WE_EXT_SIZE));
+        assert_eq!(pte_at(WE_EXT_SIZE - PAGE_SIZE) + 8, WE_EXT_DIRS, "the directories follow the tables");
+        assert!(WE_EXT_DIRS + u64::from(WE_EXT_DIRECTORIES * PAGE_SIZE) <= WE_EXT_TABLES + u64::from(WE_EXT_TABLES_SIZE));
+        assert_eq!(WE_POOL_ALLOC_END, WE_POOL_DIRS);
+        // No guest address reaches them: the window ends before them, and
+        // the 64-bit accessors refuse them.
+        assert_eq!(l.ext_offset(WE_EXT_WINDOW + u64::from(WE_EXT_SIZE) + 8), None);
+        assert!(l.guest_write_phys::<u64>(WE_EXT_TABLES, 7).is_none(), "no call writes them");
+        assert!(l.guest_read_phys::<u64>(WE_EXT_DIRS).is_none(), "nor reads them");
+        // Every directory entry starts not present: no table in use yet.
+        assert!((0..WE_EXT_SIZE >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
     }
 
     /// An allocation there: its pages' entries, committed ones present at
