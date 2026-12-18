@@ -6368,6 +6368,15 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         std::fs::create_dir_all(&drive_d).unwrap();
         let package = std::path::Path::new("apps/textedit/textedit.wap");
         if package.exists() { std::fs::copy(package, apps.join("TEXTEDIT.WAP")).unwrap(); }
+        // A package with a dangerous grant (ADR-0211 decision 5), marked on
+        // the Packages page: this program itself, packed.
+        let risky = dir.path().join("risky");
+        std::fs::create_dir_all(&risky).unwrap();
+        std::fs::copy(dir.path().join(program), risky.join("RISKY.EXE")).unwrap();
+        std::fs::write(risky.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.risky\"\nname = \"Risky\"\nversion = \"1\"\n\
+                                                program = \"RISKY.EXE\"\n[permissions]\nwrite = [\"D:\"]\nnetwork = \"server\"\n").unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&risky).arg("-o").arg(apps.join("RISKY.WAP")).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
         let settings = dir.path().join("settings.toml");
         std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\nlabel = \"DATA\"\nread-only = true\n\
                                            [desktop]\nsize = \"800x600\"\n", drive_d.display())).unwrap();
@@ -6410,6 +6419,8 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         assert_eq!(refused.status.code(), Some(2), "{what}: Warpine's own folder is never allowed");
         let list = run(&["/LIST"], None);
         assert!(list.contains("config: drive C: OS2") && list.contains("config: drive D: DATA"), "{what}:\n{list}");
+        assert!(list.contains("config: package org.warpine.tests.risky") && list.contains("config:   ! Dangerous: write D:")
+                && list.contains("config:   ! Dangerous: network server"), "{what}: its dangerous grants marked:\n{list}");
         if package.exists() {
             assert!(list.contains("config:   Changed by the user:") && list.contains("config:     deny sound")
                     && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
@@ -7786,6 +7797,57 @@ fn workplace_shell_process(we: bool) {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "busfilekept:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     }
+
+    // Dangerous grants (ADR-0211 decision 5): a package that serves the
+    // network is not started until the user allowed it. Headless, it is
+    // refused with the command's name; with the Shell, the user is asked
+    // once (the script clicks Yes) and the answer kept; the command
+    // allows it too.
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.danger\"\nname = \"Danger Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\n\
+                                    [permissions]\nnetwork = \"server\"\n").unwrap();
+    let danger = dir.path().join("danger.wap");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&danger).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let verified = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(&danger).output().expect("wap verify");
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("dangerous:   network server: it may accept connections from the network"),
+            "{}", String::from_utf8_lossy(&verified.stdout));
+    let noted = home.join("warpine/drive_c/WARPINE/DATA/org.warpine.tests.danger/OPENED.X.SHTEST");
+    let store = state.join("warpine-package-grants/org.warpine.tests.danger");
+    let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, headless");
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && !noted.exists()
+            && errors.contains("its dangerous grants (network server) are not allowed yet")
+            && errors.contains("`warpine --allow-grants org.warpine.tests.danger` allows them"), "refused headless:\n{errors}");
+    let script = dir.path().join("danger.script");
+    // Yes, the box's first button (No is its default), on the 1024 x 768 desktop.
+    std::fs::write(&script, "9000 click 467 447\n").unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&danger, Some("X.SHTEST")).env_remove("WARPINE_HEADLESS").output().expect("the dangerous package, asked");
+    let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"), "the Shell still asks:\n{errors}");
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    assert!(log.contains("bus confirm grants of org.warpine.tests.danger -> yes") && noted.exists(), "asked and started:\n{log}\n{errors}");
+    assert!(std::fs::read_to_string(&store).unwrap_or_default().contains("allowed network server\n"), "the answer is kept");
+    // Asked once: the next start, headless, runs.
+    std::fs::remove_file(&noted).unwrap();
+    let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, allowed");
+    assert!(noted.exists(), "allowed already:\n{}", String::from_utf8_lossy(&out.stderr));
+    // And by the command, by the package's file.
+    std::fs::remove_file(&noted).unwrap();
+    std::fs::remove_file(&store).unwrap();
+    let out = Command::new(warpine()).arg("--allow-grants").arg(&danger)
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).output().expect("warpine --allow-grants");
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("org.warpine.tests.danger: it may accept connections from the network"),
+            "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, allowed by the command");
+    assert!(noted.exists(), "allowed by the command:\n{}", String::from_utf8_lossy(&out.stderr));
 
     // NotifyEx in the Shell's own window (round eight S6): no host asked,
     // the package's notification shows its actions as buttons; the script

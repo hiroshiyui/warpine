@@ -146,3 +146,21 @@ Built in `src/settings/file.rs` (pure, fuzzed with `host_settings`), `src/settin
 - **System Setup's Packages page** lists them under the manifest's grants ("Changed by the user": `deny` / `allow` lines, then the portal's `keep` / `once` files), read through `WrpQueryPackageGrants` (WARPINE.47), which a package's process may not call. The page changes nothing: no guest writes the host's settings, so it names the command. This narrows the decision's "takes any of the last two back" to the command line.
 
 Overrides take effect at a package's next start. Tested by `overrides_narrow_and_widen_a_packages_grants`, `a_package_s_grants_are_denied_allowed_and_forgotten`, `wap_hello overrides` (a denied named folder, a denied network, an allowed folder) and System Setup's `/LIST` after the three commands.
+
+## Addendum (2026-12-18): step 5 built, dangerous grants
+
+Built in `src/wap/manifest.rs` (`dangerous`), `src/bin/wap.rs`, `main.rs` (`confirm_dangerous`, `allow_grants`), the permission store and the Shell's `ConfirmGrants`. All Warpine's own (unverified).
+
+- **What is dangerous:** a whole drive to write (`write D:`) and serving the network (`network server`). Whole-bus access cannot be written in a manifest (a `talk` entry needs a name of two parts), and USB devices wait for step 7.
+- **`wap verify`** prints a `dangerous:` line for each, saying what the package may do with it.
+- **The first start.** A package's first process, before it makes its namespaces, takes the dangerous grants of the manifest that the user's overrides left, and asks about those the permission store does not hold as allowed (`allowed NAME` lines, per package and signer; a new signer empties them):
+  - **With the Workplace Shell:** it calls the Shell's `ConfirmGrants` on a bus link of its own, outside every package; the Shell shows a system-modal message box naming the package and what it wants, No being the default. Yes is kept in the store; No refuses this start and keeps nothing, so the next start asks again.
+  - **Headless (`WARPINE_HEADLESS`), or with no Shell answering:** the package is refused, and the message names `warpine --allow-grants ID`. This is the user's choice of 2026-12-18.
+- **`warpine --allow-grants ID|FILE.WAP`** records the answer: for a package file, or for the ID of a package in `C:\WARPINE\APPS`.
+- **Not asked again:** the process inside the namespaces, and a program the package itself starts, run under what was settled. A grant the user added by an override (`allow-grant ID D::rw`) is not asked about: the user wrote it.
+- **System Setup's Packages page** marks them (`! Dangerous: network server (allowed)`), from `WrpQueryPackageGrants`, which now takes the package's file.
+- **The broker remembers a call for 15 minutes** (`proto::MAX_USER_WAIT`), not 70 seconds: the question and the file dialog wait for a person. A program's own `WrpBusCall` still waits 60 seconds at most.
+
+Left open (`doc/TODOs.md`): no command takes an answer back (the store's file is deleted by hand); the question is not yet checked on a real desktop.
+
+Tested by `dangerous_grants_are_named`, the store's tests, and in `workplace_shell_process_carries_out_object_calls` (32-bit and WE Shells): refused headless with the command's name, asked through a scripted Shell and started, not asked at the next start, and allowed by `--allow-grants`. System Setup's `/LIST` marks a package that asks for both.

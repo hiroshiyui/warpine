@@ -217,11 +217,16 @@ impl super::Loader {
     }
 }
 
-/// A package's overrides and stored grants as `WrpQueryPackageGrants`
-/// gives them: `deny` / `allow` lines, then the store's `keep` / `once`
-/// ones.
-fn grants_text(over: Option<&crate::settings::file::PackageOverride>, store: &crate::permission_store::Store) -> String {
+/// What `WrpQueryPackageGrants` gives of a package: its manifest's
+/// dangerous grants (`dangerous NAME`, with ` (allowed)` once the user
+/// allowed it), the overrides' `deny` / `allow` lines, then the store's
+/// `keep` / `once` files.
+fn grants_text(dangerous: &[String], over: Option<&crate::settings::file::PackageOverride>,
+               store: &crate::permission_store::Store) -> String {
     let mut out = String::new();
+    for d in dangerous {
+        out.push_str(&format!("dangerous {d}{}\n", if store.allowed.contains(d) { " (allowed)" } else { "" }));
+    }
     if let Some(o) = over {
         for d in &o.deny { out.push_str(&format!("deny {d}\n")); }
         for a in &o.allow { out.push_str(&format!("allow {a}\n")); }
@@ -234,24 +239,30 @@ fn grants_text(over: Option<&crate::settings::file::PackageOverride>, store: &cr
 
 impl super::Loader {
     /// `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)`
-    /// (WARPINE.47, ADR-0211 decision 4): the user's overrides of the
-    /// package's grants and the files granted to it through the portal,
-    /// as text, for System Setup. Never in a package's process
-    /// (`ERROR_ACCESS_DENIED`); `ERROR_INVALID_PARAMETER` for no package
-    /// ID or no buffer, `ERROR_BUFFER_OVERFLOW` for one too small
-    /// (TODO(unverified): Warpine's own call).
+    /// (WARPINE.47, ADR-0211 decisions 4 and 5): for System Setup, what
+    /// package file `pszPackage` asks for that is dangerous, the user's
+    /// overrides of its grants and the files granted to it through the
+    /// portal, as text. Never in a package's process
+    /// (`ERROR_ACCESS_DENIED`); `ERROR_INVALID_PARAMETER` for no name or
+    /// no buffer, `ERROR_BAD_FORMAT` for a file that is no package, a
+    /// file's own error when it cannot be read, `ERROR_BUFFER_OVERFLOW`
+    /// for a buffer too small (TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_query_package_grants(&self, psz_package: u32, p_buf: u32, cb: u32) -> u32 {
-        use super::constants::{ERROR_ACCESS_DENIED, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, NO_ERROR};
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_BAD_FORMAT, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, NO_ERROR};
         if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
         if psz_package == 0 || p_buf == 0 { return ERROR_INVALID_PARAMETER; }
-        let id = self.read_guest_string(psz_package);
-        if crate::wap::manifest::check_id(&id).is_err() { return ERROR_INVALID_PARAMETER; }
+        let data = match self.read_package(psz_package) {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let Ok((manifest, _)) = super::vfs_package::inspect(data) else { return ERROR_BAD_FORMAT };
+        let id = &manifest.id;
         let store = crate::permission_store::dir_beside(&super::crash_dump::crash_dir())
-            .map(|dir| crate::permission_store::load(&dir, &id)).unwrap_or_default();
-        let text = grants_text(crate::settings::current().packages.get(&id), &store);
-        let bytes = super::codepage::cp_encode(&text, self.process_codepage());
-        if bytes.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
-        let mut out = bytes;
+            .map(|dir| crate::permission_store::load(&dir, id)).unwrap_or_default();
+        let text = grants_text(&crate::wap::manifest::dangerous(&manifest.permissions),
+                               crate::settings::current().packages.get(id), &store);
+        let mut out = super::codepage::cp_encode(&text, self.process_codepage());
+        if out.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
         out.push(0);
         if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
@@ -296,8 +307,12 @@ mod tests {
         let mut store = crate::permission_store::Store::default();
         store.put("C:\\DOCS\\A.TXT", true, true);
         store.put("D:\\B.TXT", false, false);
-        assert_eq!(grants_text(Some(&over), &store), "deny network\nallow pictures:rw\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n");
-        assert_eq!(grants_text(None, &crate::permission_store::Store::default()), "");
+        store.allow(&["write D:".into()]);
+        let dangerous = ["write D:".to_string(), "network server".into()];
+        assert_eq!(grants_text(&dangerous, Some(&over), &store),
+                   "dangerous write D: (allowed)\ndangerous network server\ndeny network\nallow pictures:rw\n\
+                    keep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n");
+        assert_eq!(grants_text(&[], None, &crate::permission_store::Store::default()), "");
         let l = super::super::Loader::new_mock();
         assert_eq!(l.wrp_query_package_grants(0, 0, 0), super::super::constants::ERROR_INVALID_PARAMETER);
     }

@@ -214,7 +214,7 @@ impl super::Loader {
     /// the process codepage): `ERROR_INVALID_PARAMETER` for a bad pointer,
     /// the drive's error for a missing or unreadable file,
     /// `ERROR_NOT_ENOUGH_MEMORY` past [`MAX_INFO_PACKAGE`].
-    fn read_package(&self, psz: u32) -> Result<Vec<u8>, u32> {
+    pub(super) fn read_package(&self, psz: u32) -> Result<Vec<u8>, u32> {
         let name = self.guest_cstr(psz, super::pm_filedlg::CCHMAXPATH).ok_or(ERROR_INVALID_PARAMETER)?;
         let path = super::codepage::cp_decode(&name, self.process_codepage());
         crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &path, MAX_INFO_PACKAGE).map_err(|e| e.0)

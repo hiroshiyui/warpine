@@ -732,6 +732,14 @@ pub fn with_temp_folder(env: Vec<Vec<u8>>, dir: &str) -> Vec<Vec<u8>> {
     out
 }
 
+/// Package `data`'s manifest and signature, checked, without mounting it.
+pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::wap::sig::Status), String> {
+    let signature = zip::Archive::parse(&data).map_err(|e| format!("not a package: {e}"))
+        .and_then(|a| crate::wap::sig::check(&a))?;
+    let manifest = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?.manifest()?;
+    Ok((manifest, signature))
+}
+
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
 /// step 2b): read and check its manifest, then mount it read-only. The
 /// program to run is the manifest's, or `program` (a path in the package,

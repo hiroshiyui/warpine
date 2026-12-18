@@ -526,6 +526,15 @@ A package needs no grant for the files its user picks (ADR-0211 decision 3; Warp
 - **The store:** `$XDG_STATE_HOME/warpine-package-grants/<ID>`, written by the Shell through `WrpGrantFile` alone, out of every package's reach. It is emptied when the package's signer changes.
 - **Not through the portal:** a dialog with the program's own template or dialog procedure, a modeless one, one for several files; a program the package started; a package run without namespaces; a session without the Shell. These get the dialog of their own process, over the package's own grants. Files of `C:\OS2` and `C:\WARPINE` are never granted.
 
+### Dangerous grants
+
+Two grants are dangerous by their kind (ADR-0211 decision 5; Warpine's own design): a whole drive to write (`files = ["D::rw"]`, `write = ["D:"]`) and `network = "server"`. `wap verify` names them. A package that asks for one is not started until the user allowed it, once per package and signer:
+
+- **On a desktop** the Workplace Shell asks, in a message box naming the package and what it wants. Yes is kept; No refuses this start.
+- **Headless** (`WARPINE_HEADLESS`), or where no Workplace Shell answers, the package is refused, and the message names the command: `warpine --allow-grants ID` (a package in `C:\WARPINE\APPS`) or `warpine --allow-grants FILE.WAP`.
+
+A grant the user's override took away is not asked about; nor is one the user added by an override.
+
 ### The user's overrides
 
 The user narrows or widens one package's grants from the host (ADR-0211 decision 4; Warpine's own design), never from a guest:
@@ -1357,7 +1366,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 44 | `WrpSetSessionCountry(ULONG ulCountry)` | the session's country for its running programs (round nine S6): the caller's `DosQueryCtryInfo` gives `ulCountry` at once with the formats it implies (date order and separator, clock, list separator, currency; an unknown country only its code), the code page and the host's number separators kept; through the desktop server (protocol 32, `Country`) every other program takes it as its message arrives, a program connecting later gets it too, and `org.warpine.Settings` signals `CountryChanged`. System Setup's Country page calls it when it saves. A program without a desktop link (a text-mode one outside the VIO window) started afterwards reads `CONFIG.SYS`, so a caller that does not save it there changes only the running programs. `ERROR_INVALID_PARAMETER` for 0 or past 999; `ERROR_ACCESS_DENIED` in a package's process. Sample: `pm_xcountry_test` |
 | 45 | `WrpIoSubmit2(HIOQ, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted)` | `WrpIoSubmit` with `WRPIOREQ2` records (32 bytes: a `WRPIOREQ`, then `ulBufferHigh` and `ulReserved`, 0), whose buffer address has an upper half, set with `WRPIO_SET_BUFFER`: a WE program's memory above 4 GB, the pool's or the reservation area's (a read's buffer there must be committed and writable when submitted). A 32-bit program's upper half is 0. ADR-0185 addendum |
 | 46 | `WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl)` | the file portal's grant (ADR-0211 decision 3): file `pszFile` (fully qualified) recorded for package `pszPackage` in the permission store, to write too with `WRP_GRANT_WRITE`, for its later runs too with `WRP_GRANT_KEEP`; only the installed Workplace Shell (`ERROR_ACCESS_DENIED`), `ERROR_INVALID_PARAMETER` for a name that is no file's, no package ID, or a file of `C:\OS2` or `C:\WARPINE` |
-| 47 | `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)` | what the user changed of a package's grants (ADR-0211 decision 4), as lines: `deny GRANT` / `allow GRANT` (the host settings' overrides), then `keep rw|ro FILE` / `once rw|ro FILE` (the file portal's); `ERROR_ACCESS_DENIED` in a package's process, `ERROR_INVALID_PARAMETER` for no package ID, `ERROR_BUFFER_OVERFLOW` |
+| 47 | `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)` | what System Setup shows of package file `pszPackage` beside its manifest's grants (ADR-0211 decisions 4 and 5), as lines: `dangerous NAME` (with ` (allowed)` once the user allowed it), `deny GRANT` / `allow GRANT` (the host settings' overrides), then `keep rw|ro FILE` / `once rw|ro FILE` (the file portal's); `ERROR_ACCESS_DENIED` in a package's process, `ERROR_BAD_FORMAT` for a file that is no package, `ERROR_BUFFER_OVERFLOW` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.

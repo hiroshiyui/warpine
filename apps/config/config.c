@@ -370,22 +370,28 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
     free( text );
 }
 
-/* What the user changed of package wap's grants (ADR-0211 decision 4):
- * the overrides of the host's settings and the files granted through the
- * file portal, one per line after buf's text, and how they are changed. */
+/* After buf's text, one per line: package wap's dangerous grants (ADR-0211
+ * decision 5), and what the user changed of its grants (decision 4: the
+ * overrides of the host's settings and the files granted through the file
+ * portal), with how they are changed. */
 static void package_user_grants( const char *wap, char *buf, size_t cb )
 {
-    static char    grants[2048];
-    WRPPACKAGEINFO info;
-    char          *line;
-    size_t         at = strlen( buf );
-    if( WrpQueryPackageInfo( (PCSZ)wap, &info ) || WrpQueryPackageGrants( (PCSZ)info.szId, (PSZ)grants, sizeof( grants ) )
-        || !grants[0] )
-        return;
-    if( at + 64 < cb ) at += (size_t)snprintf( buf + at, cb - at, "Changed by the user:\r\n" );
-    for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) )
+    static char grants[2048];
+    char       *line;
+    size_t      at = strlen( buf );
+    BOOL        changed = FALSE;
+    if( WrpQueryPackageGrants( (PCSZ)wap, (PSZ)grants, sizeof( grants ) ) || !grants[0] ) return;
+    /* Its dangerous grants first (decision 5), marked. */
+    for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) ) {
+        if( !strncmp( line, "dangerous ", 10 ) ) {
+            if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "! Dangerous: %s\r\n", line + 10 );
+            continue;
+        }
+        if( !changed && at + 64 < cb ) at += (size_t)snprintf( buf + at, cb - at, "Changed by the user:\r\n" );
+        changed = TRUE;
         if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "  %s\r\n", line );
-    if( at + 80 < cb ) snprintf( buf + at, cb - at, "(warpine --settings deny-grant, allow-grant, forget-grant)\r\n" );
+    }
+    if( changed && at + 80 < cb ) snprintf( buf + at, cb - at, "(warpine --settings deny-grant, allow-grant, forget-grant)\r\n" );
 }
 
 /* The packages in C:\WARPINE\APPS: their paths into paths (at most max). */

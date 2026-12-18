@@ -230,6 +230,29 @@ pub struct Permissions {
     pub devices: Vec<String>,
 }
 
+/// The grants of `p` that are dangerous by their kind (ADR-0211 decision
+/// 5, after Flatpak's): a whole drive to write, and serving the network.
+/// Each by the name `wap verify`, the first start and the permission
+/// store use for it. (Whole-bus access cannot be written in a manifest.)
+pub fn dangerous(p: &Permissions) -> Vec<String> {
+    let mut out: Vec<String> = p.write.iter()
+        .filter(|w| w.len() == 2 && w.ends_with(':'))
+        .map(|w| format!("write {}", w.to_ascii_uppercase())).collect();
+    out.sort();
+    out.dedup();
+    if p.network == Network::Server { out.push("network server".into()); }
+    out
+}
+
+/// A dangerous grant's name in words, for the user.
+pub fn dangerous_in_words(name: &str) -> String {
+    match name.strip_prefix("write ") {
+        Some(drive) => format!("change and delete every file of drive {drive}"),
+        None if name == "network server" => "accept connections from the network".to_string(),
+        None => name.to_string(),
+    }
+}
+
 /// A package's icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Icon {
@@ -957,6 +980,17 @@ devices = ["sound"]
     /// Format 4's file grants (ADR-0211 decision 2): named folders with
     /// sub-paths, OS/2 folders and drives, each with its access; the older
     /// lists still read; Warpine's own folders are never granted.
+    /// Dangerous grants by their kind (decision 5): a drive to write, the
+    /// network served; a folder, a drive to read or a client are not.
+    #[test]
+    fn dangerous_grants_are_named() {
+        let p = Permissions { read: vec!["E:".into()], write: vec!["d:".into(), "C:\\Documents".into(), "D:".into()],
+                              network: Network::Server, ..Permissions::default() };
+        assert_eq!(dangerous(&p), ["write D:", "network server"]);
+        assert!(dangerous(&Permissions { network: Network::Client, read: vec!["D:".into()], ..Permissions::default() }).is_empty());
+        assert!(dangerous_in_words("write D:").contains("drive D:") && dangerous_in_words("network server").contains("accept"));
+    }
+
     #[test]
     fn format_4_grants_files_by_name_and_access() {
         let base = |format: &str, rest: &str| format!(

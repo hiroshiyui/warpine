@@ -158,7 +158,7 @@ const SHELL_OBJECT_PATH: &str = "/org/warpine/Shell";
 const SHELL_BUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a package's file dialog waits for the user's choice in the
 /// Shell's (`ChooseFile`): the user is reading folders meanwhile.
-const CHOOSE_FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
+const CHOOSE_FILE_TIMEOUT: std::time::Duration = crate::bus::proto::MAX_USER_WAIT;
 
 /// What the Shell's bus service said to a package's call.
 #[derive(Debug, PartialEq)]
@@ -171,6 +171,31 @@ enum BusAnswer {
     /// No Shell answered (no bus, no link, no Shell to start): the call is
     /// carried out in the process, as before (ADR-0130).
     Unreachable,
+}
+
+/// How long a package's first start waits for the user's answer about its
+/// dangerous grants (`ConfirmGrants`).
+const CONFIRM_GRANTS_TIMEOUT: std::time::Duration = crate::bus::proto::MAX_USER_WAIT;
+
+/// Ask the user, through the Workplace Shell, whether package `id` (named
+/// `name`) may have its dangerous grants `words` (ADR-0211 decision 5):
+/// asked on a bus link of this process's own, outside every package,
+/// before it takes the package's policy. `None` when no Shell answered.
+pub fn confirm_grants_through_shell(services: &std::path::Path, id: &str, name: &str, words: &str) -> Option<bool> {
+    use crate::bus::client::{never, BusLink, Outcome, Target};
+    const UTF_8: u32 = 1208;
+    let link = BusLink::open(services, None).ok()?;
+    let args = shell_args("ConfirmGrants", &[("package", id.as_bytes()), ("name", name.as_bytes()), ("grants", words.as_bytes())], None, UTF_8);
+    let to = Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, "ConfirmGrants");
+    let answer = match link.call(&to, args, CONFIRM_GRANTS_TIMEOUT, &never) {
+        Outcome::Answer(d) if d.kind == crate::bus::proto::Kind::Reply => shell_bool(&d.args),
+        other => {
+            log::info!("[wps] the Workplace Shell's ConfirmGrants not reached ({other:?})");
+            None
+        }
+    };
+    link.close();
+    answer
 }
 
 /// A call's arguments as the Shell's skeleton takes them: a struct named

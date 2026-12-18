@@ -45,9 +45,11 @@ pub const MAX_SUBSCRIPTIONS: usize = 256;
 /// The most calls one client waits for at once.
 pub const MAX_PENDING: usize = 64;
 /// How long an unanswered call is remembered: past the longest a caller
-/// may wait ([`proto::MAX_CALL_WAIT`]), so no reply a caller still waits
-/// for is dropped.
-pub const CALL_LIFETIME: Duration = proto::MAX_CALL_WAIT.saturating_add(Duration::from_secs(10));
+/// may wait (a program's own call [`proto::MAX_CALL_WAIT`], Warpine's
+/// calls that wait for the user [`proto::MAX_USER_WAIT`]), so no reply a
+/// caller still waits for is dropped. A client's unanswered calls stay
+/// bounded by [`proto::MAX_PENDING`].
+pub const CALL_LIFETIME: Duration = proto::MAX_USER_WAIT.saturating_add(Duration::from_secs(10));
 /// The error a call gets when its callee leaves without answering.
 pub const ERROR_NO_REPLY: &str = "org.warpine.Error.NoReply";
 /// The names kept for Warpine's own services.

@@ -74,7 +74,7 @@ while IFS= read -r -d '' f; do
 done < <(find ../samples -type f -iname '*.SVC' -print0)
 # permission_store: a store of every line (ADR-0211 decision 3).
 mkdir -p corpus/permission_store
-printf 'warpine-grants 1\nsigner 0123abcd\nanswered\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n' \
+printf 'warpine-grants 1\nsigner 0123abcd\nallowed network server\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n' \
     > corpus/permission_store/full
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \

@@ -1193,6 +1193,33 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
     return( answer_string( fd.szFullFile ) );
 }
 
+/* ---- Dangerous grants (ADR-0211 decision 5) ---- */
+
+static BOOL confirming;   /* the question is on the screen */
+
+SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
+                                                string grants )
+{
+    static char text[1024];
+    ULONG       answer;
+    (void)somSelf;
+    if( caller_package() ) { deny( ev, "a package does not ask about grants" ); return( FALSE ); }
+    if( confirming ) { deny( ev, "a question about grants is open already" ); return( FALSE ); }
+    snprintf( text, sizeof( text ),
+              "The package \"%.80s\" (%.80s) asks for more than a package usually gets. It wants to:\n\n%.600s\n\n"
+              "Allow this? Your answer is kept for this package.",
+              name ? name : "", package ? package : "", grants ? grants : "" );
+    confirming = TRUE;
+    printf( "wpshell: bus confirm grants of %s\n", package ? package : "" );
+    fflush( stdout );
+    answer = WinMessageBox( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)"Warpine: a package's permissions", 0,
+                            MB_YESNO | MB_WARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_MOVEABLE );
+    confirming = FALSE;
+    printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == MBID_YES ? "yes" : "no" );
+    fflush( stdout );
+    return( answer == MBID_YES );
+}
+
 /* What a notification's window shows: its text, its NotifyEx id (0 for
  * Notify's), whose caller hears when it ends, and that call's action
  * labels, a button each (round eight S6). */

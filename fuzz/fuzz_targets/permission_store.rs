@@ -17,7 +17,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else { return };
     let store = Store::parse(text);
     // What a store holds passes its own checks, within its bounds.
-    assert!(store.grants.len() <= MAX_GRANTS);
+    assert!(store.grants.len() <= MAX_GRANTS && store.allowed.len() <= permission_store::MAX_ALLOWED);
     assert!(store.grants.iter().all(|g| is_file_path(&g.path)));
     // Written back and read again, it is the same store.
     let written = store.render();

@@ -273,6 +273,9 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     if !p.create.is_empty() { println!("  makes:       {}", list(&p.create)); }
     println!("  network:     {}", p.network.name());
     println!("  devices:     {}", list(&p.devices));
+    // Shown before the package runs (ADR-0211 decision 5); the first start
+    // asks the user about them.
+    for d in manifest::dangerous(p) { println!("  dangerous:   {d}: it may {}", manifest::dangerous_in_words(&d)); }
     match sig::check(&a).map_err(|e| format!("{path}: {e}"))? {
         sig::Status::Unsigned => println!("  signature:   unsigned"),
         sig::Status::Signed(key) => println!("  signature:   valid, signed by {}", sig::fingerprint(&key)),

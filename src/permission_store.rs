@@ -18,7 +18,7 @@
 //! ```text
 //! warpine-grants 1
 //! signer 12AB 34CD 56EF 7890      (or: signer unsigned)
-//! answered                         (its dangerous grants were allowed)
+//! allowed network server           (a dangerous grant the user allowed)
 //! keep rw C:\DOCUMENTS\NOTES.TXT
 //! once ro D:\DATA\TABLE.CSV
 //! ```
@@ -57,9 +57,19 @@ pub struct Store {
     /// Who signed the package the grants were given to: a key's
     /// fingerprint, or [`UNSIGNED`]; empty in a store never written.
     pub signer: String,
-    /// The user allowed the package's dangerous grants (decision 5).
-    pub answered: bool,
+    /// The package's dangerous grants the user allowed (decision 5), as
+    /// the manifest's reader names them (`network server`, `write D:`).
+    pub allowed: Vec<String>,
     pub grants: Vec<Grant>,
+}
+
+/// The most dangerous grants a store remembers, and one's longest name.
+pub const MAX_ALLOWED: usize = 32;
+pub const MAX_ALLOWED_NAME: usize = 64;
+
+/// Whether `name` may be kept as an allowed dangerous grant.
+fn is_allowed_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_ALLOWED_NAME && name == name.trim() && !name.chars().any(char::is_control)
 }
 
 /// Whether `path` is a file's fully qualified OS/2 path: a drive letter,
@@ -90,8 +100,8 @@ impl Store {
             let line = line.trim_end_matches('\r');
             if let Some(signer) = line.strip_prefix("signer ") {
                 if signer.len() <= 64 && !signer.chars().any(char::is_control) { store.signer = signer.to_string(); }
-            } else if line == "answered" {
-                store.answered = true;
+            } else if let Some(name) = line.strip_prefix("allowed ") {
+                store.allow(&[name.to_string()]);
             } else if let Some((kept, rest)) = line.strip_prefix("keep ").map(|r| (true, r))
                 .or_else(|| line.strip_prefix("once ").map(|r| (false, r))) {
                 let (write, path) = match rest.split_once(' ') {
@@ -111,11 +121,24 @@ impl Store {
     pub fn render(&self) -> String {
         let mut out = format!("{HEADER}\n");
         if !self.signer.is_empty() { out.push_str(&format!("signer {}\n", self.signer)); }
-        if self.answered { out.push_str("answered\n"); }
+        for a in &self.allowed { out.push_str(&format!("allowed {a}\n")); }
         for g in &self.grants {
             out.push_str(&format!("{} {} {}\n", if g.kept { "keep" } else { "once" }, if g.write { "rw" } else { "ro" }, g.path));
         }
         out
+    }
+
+    /// Remember that the user allowed the dangerous grants `names`; what
+    /// is no name, or past [`MAX_ALLOWED`], is left out.
+    pub fn allow(&mut self, names: &[String]) {
+        for n in names {
+            if is_allowed_name(n) && self.allowed.len() < MAX_ALLOWED && !self.allowed.contains(n) { self.allowed.push(n.clone()); }
+        }
+    }
+
+    /// Those of `names` the user has not allowed yet.
+    pub fn not_allowed(&self, names: &[String]) -> Vec<String> {
+        names.iter().filter(|n| !self.allowed.contains(n)).cloned().collect()
     }
 
     /// Grant `path`: a grant of the same file is widened (writing and
@@ -223,9 +246,10 @@ mod tests {
         let mut s = Store { signer: "12AB 34CD".into(), ..Store::default() };
         assert!(s.put("C:\\DOCS\\A B.TXT", true, true));
         assert!(s.put("D:\\X.CSV", false, false));
-        s.answered = true;
+        s.allow(&["network server".into(), "network server".into(), " padded".into(), "write D:".into()]);
+        assert_eq!(s.not_allowed(&["write D:".into(), "write E:".into()]), ["write E:"]);
         let text = s.render();
-        assert_eq!(text, "warpine-grants 1\nsigner 12AB 34CD\nanswered\nkeep rw C:\\DOCS\\A B.TXT\nonce ro D:\\X.CSV\n");
+        assert_eq!(text, "warpine-grants 1\nsigner 12AB 34CD\nallowed network server\nallowed write D:\nkeep rw C:\\DOCS\\A B.TXT\nonce ro D:\\X.CSV\n");
         assert_eq!(Store::parse(&text), s);
         let odd = format!("{text}later line\nkeep rx C:\\Y\nkeep rw relative\\path\nonce ro C:\\..\\UP\nkeep ro C:\\OK.TXT\r\n");
         let read = Store::parse(&odd);
@@ -258,11 +282,11 @@ mod tests {
     /// another signer is emptied, its answer too.
     #[test]
     fn a_run_drops_what_was_for_the_last_one() {
-        let mut s = Store { signer: "AAAA".into(), answered: true, ..Store::default() };
+        let mut s = Store { signer: "AAAA".into(), allowed: vec!["network server".into()], ..Store::default() };
         s.put("C:\\KEPT", true, true);
         s.put("C:\\ONCE", true, false);
         s.begin_run("AAAA");
-        assert!(s.answered && s.allows("C:\\KEPT", true) && !s.allows("C:\\ONCE", false));
+        assert!(s.allowed.len() == 1 && s.allows("C:\\KEPT", true) && !s.allows("C:\\ONCE", false));
         s.begin_run(UNSIGNED);
         assert_eq!(s, Store { signer: UNSIGNED.into(), ..Store::default() });
     }

@@ -369,6 +369,16 @@ fn main() {
         std::process::exit(bus::launcher::run(&session, conn));
     }
 
+    // `warpine --allow-grants ID|FILE.WAP`: the user allows a package's
+    // dangerous grants (ADR-0211 decision 5).
+    if args[1] == ALLOW_GRANTS_SWITCH {
+        let (Some(arg), None) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: warpine {ALLOW_GRANTS_SWITCH} ID|FILE.WAP");
+            std::process::exit(2);
+        };
+        std::process::exit(allow_grants(arg));
+    }
+
     // `warpine --allow-package-start STARTER TARGET` (or
     // `--forbid-package-start`): the user lets one package start another,
     // signed or not (round eight K3).
@@ -1165,6 +1175,87 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
     (kept.unwrap_or_default(), lock)
 }
 
+/// `warpine --allow-grants ID|FILE.WAP` (ADR-0211 decision 5): the user
+/// allows a package's dangerous grants, as its first start asks.
+const ALLOW_GRANTS_SWITCH: &str = "--allow-grants";
+
+/// The user's leave for package `id`'s dangerous grants `dangerous`: what
+/// the permission store holds allowed already; else asked through the
+/// Workplace Shell and kept; else refused, naming the command. A headless
+/// run (`WARPINE_HEADLESS`) asks nobody.
+fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path::Path>, id: &str, name: &str,
+                     dangerous: &[String]) -> Result<(), String> {
+    let pending = dir.map_or_else(|| dangerous.to_vec(), |d| permission_store::load(d, id).not_allowed(dangerous));
+    if pending.is_empty() { return Ok(()); }
+    let named = pending.join(", ");
+    let command = format!("`warpine {ALLOW_GRANTS_SWITCH} {id}` allows them");
+    if std::env::var_os("WARPINE_HEADLESS").is_some() {
+        return Err(format!("not started: its dangerous grants ({named}) are not allowed yet; {command}"));
+    }
+    let words = pending.iter().map(|p| wap::manifest::dangerous_in_words(p)).collect::<Vec<_>>().join("\n");
+    match services.and_then(|s| loader::pmwp_objects::confirm_grants_through_shell(s, id, name, &words)) {
+        Some(true) => {
+            if let Some(d) = dir && let Err(e) = permission_store::update(d, id, |s| s.allow(&pending)) {
+                log::warn!("package {id}: the user's answer was not kept: {e}");
+            }
+            Ok(())
+        }
+        Some(false) => Err(format!("not started: its dangerous grants ({named}) were not allowed")),
+        None => Err(format!("not started: its dangerous grants ({named}) are not allowed yet, and no Workplace Shell asked; {command}")),
+    }
+}
+
+/// `warpine --allow-grants ARG`: the exit code. `ARG` is a package file,
+/// or the ID of a package in `C:\WARPINE\APPS`.
+fn allow_grants(arg: &str) -> i32 {
+    use std::io::Read;
+    let read = |path: &std::path::Path| -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
+        let mut data = Vec::new();
+        std::fs::File::open(path).ok()?.take(MAX_PACKAGE + 1).read_to_end(&mut data).ok()?;
+        if data.len() as u64 > MAX_PACKAGE { return None; }
+        loader::vfs_package::inspect(data).ok()
+    };
+    let found = if std::path::Path::new(arg).is_file() {
+        read(std::path::Path::new(arg))
+    } else {
+        let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
+        std::fs::read_dir(apps).ok().into_iter().flatten().flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("wap")))
+            .take(MAX_APPS_SCANNED).filter_map(|e| read(&e.path())).find(|(m, _)| m.id == arg)
+    };
+    let Some((manifest, signature)) = found else {
+        eprintln!("warpine: {arg}: not a package file, nor the ID of a package in C:\\WARPINE\\APPS");
+        return 1;
+    };
+    let dangerous = wap::manifest::dangerous(&manifest.permissions);
+    if dangerous.is_empty() {
+        println!("package {}: it asks for no dangerous grant", manifest.id);
+        return 0;
+    }
+    let signer = match &signature {
+        wap::sig::Status::Signed(key) => wap::sig::fingerprint(key),
+        wap::sig::Status::Unsigned => permission_store::UNSIGNED.to_string(),
+    };
+    let Some(dir) = permission_store::dir_beside(&loader::crash_dump::crash_dir()) else {
+        eprintln!("warpine: no state directory (set XDG_STATE_HOME or HOME)");
+        return 1;
+    };
+    match permission_store::update(&dir, &manifest.id, |s| {
+        // Another signer's answers are not this package's.
+        if s.signer != signer { *s = permission_store::Store { signer: signer.clone(), ..Default::default() }; }
+        s.allow(&dangerous);
+    }) {
+        Ok(()) => {
+            for d in &dangerous { println!("package {}: it may {}", manifest.id, wap::manifest::dangerous_in_words(d)); }
+            0
+        }
+        Err(e) => { eprintln!("warpine: {e}"); 1 }
+    }
+}
+
+/// The most packages of `C:\WARPINE\APPS` read to find one by its ID.
+const MAX_APPS_SCANNED: usize = 512;
+
 /// The program and the package's DLLs are read through the drive; the
 /// process's name is the package's host file, so a copy of the program
 /// starts the package again.
@@ -1223,6 +1314,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // outside every confined process's reach: the process inside the
     // namespaces takes the list from its anchor.
     let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
+    let asked_for = wap::manifest::dangerous(&package.manifest.permissions);
     let (kept, _run_lock) = kept_grants(grants_dir.as_deref(), &package.manifest.id, &package.signature);
     for (path, write) in kept {
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
@@ -1243,6 +1335,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let allowed = starter.as_deref().is_some_and(|s| loader::vfs_package::start_allowed(&keys, s, &package.manifest.id));
     loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before, allowed)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    // Its dangerous grants (decision 5), those of its manifest the user's
+    // overrides left: allowed once by the user, before it gets them. Asked
+    // by its first process alone: the one inside the namespaces, and a
+    // program the package itself started, run under what was settled.
+    let dangerous: Vec<String> = wap::manifest::dangerous(&package.manifest.permissions).into_iter()
+        .filter(|d| asked_for.contains(d)).collect();
+    if !dangerous.is_empty() && !namespace::inside() && starter.as_deref() != Some(package.manifest.id.as_str()) {
+        let services = loader.shared.npipes.lock_or_recover().services_dir();
+        confirm_dangerous(grants_dir.as_deref(), services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
+            .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    }
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
     // Warpine saves there, so the guest is kept from changing it in the
     // drives (ADR-0165 addendum), and so are the processes it starts; so

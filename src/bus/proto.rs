@@ -200,6 +200,11 @@ pub const ACTIVATION_HOLD: std::time::Duration = std::time::Duration::from_secs(
 /// timeout's bound); the broker remembers a call longer than that.
 pub const MAX_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The longest Warpine's own calls wait for a user's answer in the
+/// Workplace Shell (a package's file dialog, the question about its
+/// dangerous grants; ADR-0211): the broker remembers a call that long.
+pub const MAX_USER_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
 /// Between the broker and the launcher, on their private pair (ADR-0167,
 /// decision 3): nothing else is said there.
 #[derive(Debug, Clone, PartialEq, Eq)]
