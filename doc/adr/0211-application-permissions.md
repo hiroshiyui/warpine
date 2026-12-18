@@ -196,3 +196,5 @@ An independent read of the five commits found these, fixed together:
 - **The broker** keeps the 15 minutes for calls that wait for the user (a program outside packages, a package's `ChooseFile`); a package's other calls are forgotten after 70 s again.
 
 Left open (`doc/TODOs.md`): the portal's round trip runs under the drive manager's lock (against ADR-0168's rule; 5 s at worst, once); no test starts a same-ID package with wider grants through the starter.
+
+One consequence showed at the push: the Text Editor's package (`apps/textedit/WAP.TOML`) asks for `write = ["C:\\"]`, so it is now asked about at its first start, and refused headless until `warpine --allow-grants org.warpine.textedit`. Its manifest is left as it is: narrowing it to named folders with the file portal would stop it opening a file anywhere on drive C by its name (a `.TXT` opened from a folder), which is the user's choice to make (`doc/TODOs.md`).

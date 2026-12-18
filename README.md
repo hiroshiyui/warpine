@@ -56,7 +56,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ### Work in progress
 
-- **Applications** — `make -C apps install` puts them on drive C (ADR-0150), or `make -C apps package` builds the Text Editor as a `.WAP` package (ADR-0165), and `make -C apps we` builds the editor and the tools as 64-bit WE programs (ADR-0148 addendum); the Workplace Shell process gives each a program object in the Productivity folder; the Text Editor prints to Warpine's PDF printer (ADR-0202).
+- **Applications** — `make -C apps install` puts them on drive C (ADR-0150), or `make -C apps package` builds the Text Editor as a `.WAP` package (ADR-0165) (it asks for drive C whole, so its first start asks once, ADR-0211), and `make -C apps we` builds the editor and the tools as 64-bit WE programs (ADR-0148 addendum); the Workplace Shell process gives each a program object in the Productivity folder; the Text Editor prints to Warpine's PDF printer (ADR-0202).
 - **More GPI** — palettes, pattern sets, transformed line widths, glyphs and blits, and elliptic and polygon regions are missing.
 - **HiDPI** — the mouse pointer, and icons that hold no larger picture, are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; printing makes PDF files of page pictures (ADR-0202), and the spooler lists no queues.

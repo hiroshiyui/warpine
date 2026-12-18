@@ -6703,6 +6703,13 @@ fn text_editor_session(we: bool) {
         let listed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("list").arg(dir.path().join("textedit.wap")).output().expect("wap list");
         let listed = String::from_utf8_lossy(&listed.stdout);
         assert!(["WAP.TOML", "TEXTEDIT.EXE", "TEXTEDIT.HLP"].iter().all(|w| listed.contains(w)), "{listed}");
+        // It asks for drive C whole, to write: a dangerous grant (ADR-0211
+        // decision 5), which `wap verify` names and the user allows once.
+        let verified = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(dir.path().join("textedit.wap")).output().expect("wap verify");
+        assert!(String::from_utf8_lossy(&verified.stdout).contains("dangerous:   write C:"), "{verified:?}");
+        let allowed = Command::new(warpine()).arg("--allow-grants").arg(dir.path().join("textedit.wap"))
+            .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).envs(PINNED_ENV.iter().copied()).output().expect("allow grants");
+        assert!(allowed.status.success(), "--allow-grants ({compiler}): {allowed:?}");
         check_gui_golden_with("textedit_help", dir.path().join("textedit.wap").to_str().unwrap(),
                               "1500 key f1\n3000 dump {dump}\n3100 quit\n",
                               &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], false);
