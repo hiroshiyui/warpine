@@ -333,8 +333,53 @@ static void check_permissions( void )
     if( s >= 0 ) soclose( s );
 }
 
+/* Whether file `name` can be opened: made new (`make`), or read. */
+static int opens( const char *name, int make )
+{
+    HFILE  file;
+    ULONG  action;
+    APIRET rc = DosOpen( ( PCSZ )name, &file, &action, 0, FILE_NORMAL,
+                         make ? OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS : OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW,
+                         ( make ? OPEN_ACCESS_WRITEONLY : OPEN_ACCESS_READONLY ) | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    return( rc == NO_ERROR );
+}
+
+/* The default sandbox (ADR-0211 decision 1): what a package whose manifest
+ * grants nothing gets, as one set. `self` is the program's own path in
+ * its package's folder. */
+static void check_default_sandbox( const char *self )
+{
+    char  path[ 300 ];
+    char *slash;
+    PSZ   tmp = NULL;
+    int   s;
+    check( "its own package is readable", opens( self, 0 ) );
+    strcpy( path, self );
+    slash = strrchr( path, '\\' );
+    strcpy( slash ? slash + 1 : path, "NEW.TXT" );
+    check( "and not writable", !opens( path, 1 ) );
+    check( "its data folder is writable", opens( "DEFAULT.TXT", 1 ) && opens( "DEFAULT.TXT", 0 ) );
+    DosScanEnv( ( PCSZ )"TMP", &tmp );
+    snprintf( path, sizeof( path ), "%s\\T.TMP", tmp ? ( char * )tmp : "?" );
+    check( "TMP names a folder it may write", tmp != NULL && opens( path, 1 ) );
+    check( "a file of drive C outside them is not readable", !opens( "C:\\OUTSIDE.TXT", 0 ) );
+    check( "nor may one be made there", !opens( "C:\\MADE.TXT", 1 ) );
+    check( "Warpine's C:\\OS2 is not writable", !opens( "C:\\OS2\\MADE.TXT", 1 ) );
+    check( "another package's data is not readable", !opens( "C:\\WARPINE\\DATA\\org.warpine.tests.other\\SECRET.TXT", 0 ) );
+    s = socket( PF_INET, SOCK_STREAM, 0 );
+    check( "it has no network", s < 0 );
+    if( s >= 0 ) soclose( s );
+    check( "its user profile takes a value", PrfWriteProfileString( HINI_USERPROFILE, ( PCSZ )"WapBare", ( PCSZ )"Key", ( PCSZ )"value" ) );
+}
+
 int main( int argc, char *argv[] )
 {
+    if( argc > 1 && strcmp( argv[ 1 ], "default" ) == 0 ) {
+        check_default_sandbox( argv[ 0 ] );
+        printf( "wap_hello: default sandbox %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     /* A child the package started: is it the program it was asked for? */
     if( argc > 2 && strcmp( argv[ 1 ], "child" ) == 0 ) {
         PTIB tib;

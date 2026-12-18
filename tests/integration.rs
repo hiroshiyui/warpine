@@ -5509,6 +5509,34 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             assert!(!std::fs::read(os2.join("OS2SYS.INI")).unwrap_or_default().windows(8).any(|w| w == b"WapHello"));
             assert!(std::fs::read(c.join("WARPINE/DATA/org.warpine.samples.hello/OS2.INI")).unwrap_or_default()
                     .windows(8).any(|w| w == b"WapHello"), "its own user profile");
+            // The default sandbox as one set (ADR-0211 decision 1): the
+            // same program packed with a manifest that grants nothing.
+            if landlock {
+                let bare = dir.path().join("bare");
+                for sub in ["LIB", "BIN"] { std::fs::create_dir_all(bare.join(sub)).unwrap(); }
+                for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
+                    std::fs::copy(dir.path().join("pkg").join(f), bare.join(f)).unwrap();
+                }
+                std::fs::write(bare.join("WAP.TOML"), "[package]\nformat = \"1\"\nid = \"org.warpine.tests.bare\"\nname = \"Bare\"\n\
+                                                       version = \"1.0.0\"\nprogram = \"WAP_HELLO.EXE\"\n").unwrap();
+                let bare_wap = dir.path().join("bare.wap");
+                let built = Command::new(wap).arg("build").arg(&bare).arg("-o").arg(&bare_wap).output().expect("run wap");
+                assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
+                std::fs::write(c.join("OUTSIDE.TXT"), b"outside").unwrap();
+                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&bare_wap).arg("default")
+                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                    .output().expect("run warpine");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: default sandbox 10/10"),
+                        "{compiler}: the default sandbox:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(!c.join("MADE.TXT").exists() && !os2.join("MADE.TXT").exists(), "{compiler}: nothing made outside");
+                let data = c.join("WARPINE/DATA/org.warpine.tests.bare");
+                assert!(data.join("DEFAULT.TXT").exists() && data.join("TMP/T.TMP").exists(), "{compiler}: its data folder and TMP");
+                assert!(std::fs::read(data.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: its own user profile");
+                assert!(!std::fs::read(os2.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: not the user's");
+            }
             // Under a debugger its network stays narrowed (ADR-0165
             // addendum): the stub's socket is bound first, and the run
             // passes every check, "has no network" among them.

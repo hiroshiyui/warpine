@@ -88,3 +88,7 @@ Conditional grants (Flatpak 1.17's `--socket-if` / `--device-if`) are not design
 - The manifest gains a fourth format and a second way to say a file grant; the older formats stay.
 - The file dialog for a package runs in another process: its answer crosses the bus, and the grant must reach a process that is already confined (Landlock rules cannot be widened: the file is handed over as a descriptor, or mounted into the package's namespace by its anchor). Step 3 decides which, in an addendum.
 - Every name here is Warpine's own: unverified (`doc/unverified.md`).
+
+## Addendum (2026-12-18): step 1 built
+
+The default sandbox is stated in the reference manual (*Application Packages: the Default Sandbox*) and held by one test: `samples/wap_hello`, packed with a manifest that grants nothing and started with `default`, probes the files, network and profile rows (`wap_packages_built_by_gcc_and_clang_verify`). No difference from the table was found, so no code changed. The bus, windows and devices rows stay with their own tests (`doc/TODOs.md`). The decision's other steps still wait for this record to be accepted.

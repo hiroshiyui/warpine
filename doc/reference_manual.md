@@ -15,13 +15,14 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 (LX forma
 3. [Execution Modes](#execution-modes)
 4. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
 5. [Virtual Filesystem](#virtual-filesystem)
-6. [Logging and Tracing](#logging-and-tracing)
-7. [GDB Debugging](#gdb-debugging)
-8. [Crash Dumps](#crash-dumps)
-9. [API Compatibility Report](#api-compatibility-report)
-10. [Implemented APIs](#implemented-apis)
-11. [OS/2 Error Codes](#os2-error-codes)
-12. [Guest Memory Layout](#guest-memory-layout)
+6. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
+7. [Logging and Tracing](#logging-and-tracing)
+8. [GDB Debugging](#gdb-debugging)
+9. [Crash Dumps](#crash-dumps)
+10. [API Compatibility Report](#api-compatibility-report)
+11. [Implemented APIs](#implemented-apis)
+12. [OS/2 Error Codes](#os2-error-codes)
+13. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -487,6 +488,23 @@ Backslashes are translated to forward slashes. Paths cannot escape the volume ro
 Device names match with any extension and directory (`C:\NUL.TXT` is `NUL`).
 
 ---
+
+## Application Packages: the Default Sandbox
+
+A `.WAP` package (ADR-0165) whose manifest has no `[permissions]` and no `[bus]` table gets exactly this, and nothing else (ADR-0211 decision 1; Warpine's own design). A grant in the manifest adds to it; nothing takes from it.
+
+| Kind | What the package's processes get |
+|---|---|
+| Files | The package itself, read-only, at `C:\WARPINE\PACKAGES\<ID>`. Its data folder `C:\WARPINE\DATA\<ID>`, read-write, where the program starts, with `TMP` and `TEMP` naming its `TMP` folder. Warpine's own `C:\OS2` and `CONFIG.SYS`, read-only. No other file of any drive: not to read, not to make. Other packages' data folders are hidden. |
+| Network | None: only `AF_UNIX` sockets, in an empty network namespace. |
+| Devices | Warpine's own few of `/dev` and `/run`. No sound. |
+| Bus | Its ID and names under it to own; Warpine's services to talk to. |
+| Windows | Its own. It sends, posts and broadcasts to no other program's windows but DDE's messages, and reaches the clipboard only while active. |
+| Profile | A user profile of its own, `OS2.INI` in its data folder. `C:\OS2`'s profiles are read-only to it. |
+
+The rows hold where the host has Landlock and lets Warpine make namespaces. Where namespaces cannot be made, the package is refused; `WARPINE_NAMESPACES=off` or `WARPINE_SANDBOX=off` runs it without them, and then without these limits.
+
+`wap_packages_built_by_gcc_and_clang_verify` holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
 
 ## Logging and Tracing
 
