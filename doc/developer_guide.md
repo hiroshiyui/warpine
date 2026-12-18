@@ -2125,7 +2125,8 @@ src/
     crash_dump.rs      Structured crash reports (regs, stack, code bytes) on fatal VMEXITs
     gdb_stub.rs        GDB Remote Stub: RSP over TCP, software breakpoints, single-step
     mutex_ext.rs       MutexExt trait (poison-recovering lock)
-    managers.rs        MemoryManager, HandleManager, HDirManager, ResourceManager
+    managers.rs        MemoryManager, HandleManager, HDirManager (module_table's types re-exported)
+    module_table.rs    DllManager, LoadedDll, ResourceManager: module handles, counts, pending inits, resources
     ipc.rs             Semaphores (event, mutex, muxwait; names, usage and post counts) and queues
     npipe_sem.rs       DosSetNPipeSem / DosQueryNPipeSemState: pipe semaphores, a watcher thread per end
     pm_types.rs        PM data types (windows, classes, presentation spaces, WindowManager)
@@ -2394,7 +2395,8 @@ The unit tests (4009: 3805 warpine + 40 `gen_api` + 56 `lx_link` + 16 `os2rc` + 
 | `src/lx/header.rs` | LX header parsing, object table entry parsing, resource entry parsing |
 | `src/lx.rs` | MZ validation, LX signature detection, rejection of malformed binaries (excessive object/page counts, invalid EIP object, invalid page offset shift), parsing of a real `hello.exe` |
 | `src/ne.rs`, `src/ne/header.rs` | NE header parsing, segment table, relocation records, export/import tables, resource table (17 tests) |
-| `src/loader/managers.rs` | MemoryManager allocation, 4KB alignment, free-list reuse, top-of-heap coalescing, overflow/limit rejection, ResourceManager find operations, SharedMemManager name lookup |
+| `src/loader/managers.rs` | MemoryManager allocation, 4KB alignment, free-list reuse, top-of-heap coalescing, overflow/limit rejection, SharedMemManager name lookup |
+| `src/loader/module_table.rs` | DllManager handles, reference counts, pending `_DLL_InitTerm` order (a freed module's dropped), loaded files; ResourceManager find operations by module |
 | `src/loader/console.rs` | VioManager screen buffer operations (scroll up/down, read cell str, defaults), key mapping (enter, printable, backspace → OS/2 charcode/scancode) |
 | `src/loader/stubs.rs` | DosEditName wildcard pattern replacement, DosQuerySysInfo QSV_* constant validation |
 | `src/loader/process.rs` | ProcessManager child tracking, wait-any semantics |
@@ -2564,7 +2566,9 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `session_records`, `src/loader/session_records.rs`: records other processes of the session write — a named queue's request to its owner's socket, a thread directory's record, a `/proc/<pid>/stat` line, a shared semaphore's slot, the shared-memory table, the queue table and the tree table (ADR-0112 addendum 2026-12-15); what parses must encode back to the same record, within its bounds
   - `pm_structs`, `src/loader/pm_structs.rs`: PM structures a program hands Warpine — an `SWCNTRL`, which must write back to bytes that read the same with its title bounded, a `MATRIXLF`'s elements, whose fixed ones must be 0, 0, 1 when accepted, and a `DRAGINFO`'s header and `DRAGITEM`s (round trips; the header's `USHORT` item count always inside its block and `MAX_DRAG_ITEMS`)
   - `lx_parse` and `ne_parse`, through a module whose path is `src/`, so their `header` submodules resolve;
-  - `lx_fixup`, `src/loader/lx_fixup.rs` (fixup application without a `Loader`, behind the `FixupHost` trait): an LX file parsed as `lx_parse` does, its objects placed at their bases or in tiles; every write must lie in an object and inside the 32-bit address space (`seed.sh` copies MZ files into `corpus/lx_fixup`);
+  - `lx_fixup`, `src/loader/lx_fixup.rs` (fixup application without a `Loader`, behind the `FixupHost` trait): an LX file parsed as `lx_parse` does, its objects placed at their bases or in tiles;
+  - `loader_image`, `src/loader/lx_image.rs` with `lx_fixup.rs` and `ne_fixup.rs` (ADR-0112 addendum 2026-12-13): the whole of what the loader does with a module's bytes before it runs, every byte written inside an object or segment, and a module passing `check_resources` holding no resource past its object;
+  - `loader_runtime`, `src/loader/module_table.rs` and `lx_image::module_request` (ADR-0112 addendum 2026-12-19): load, load-again, free, run-the-inits and lookup sequences against a model, the tables agreeing with it after every step; every write must lie in an object and inside the 32-bit address space (`seed.sh` copies MZ files into `corpus/lx_fixup`);
   - `msgfile`, where parsed files must round-trip;
   - `os2rc`, the whole of `src/bin/os2rc.rs`: `compile_in_memory` compiles a script to a .res file without reading any file (no `#include`, `RCINCLUDE` or resource file);
   - `somidl`, `src/cpp.rs` and `src/somidl/`: `parse_in_memory` preprocesses and parses an IDL file without reading any file, and a parsed file is dumped and given to every emitter (C, C++ and the bus's, ADR-0191);
@@ -2766,7 +2770,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4009 unit tests (3805 warpine + 40 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 479 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4009 unit tests (3805 warpine + 40 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 480 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

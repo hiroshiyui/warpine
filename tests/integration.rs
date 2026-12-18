@@ -10265,6 +10265,30 @@ fn gui_a_resource_past_its_object_is_refused_at_load() {
     assert!(out.contains("the program's dialog: its control takes the program's 8 x 8 bitmap: ok"), "the program goes on: {out}");
 }
 
+/// The code review of round eleven: a DLL a program imports that is
+/// found but refused (here its LX header damaged) stops the program from
+/// starting, naming the module; it was only logged, and the program ran
+/// with its imports from it left at 0.
+#[test]
+fn a_refused_static_import_stops_the_program() {
+    let (exe, dll) = ("samples/cxx_test/cxx_test.exe", "samples/cxx_test/cxxdll.dll");
+    if !can_run(exe) || !sample_exists(dll) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::copy(sample_path(exe), dir.path().join("CXX_TEST.EXE")).unwrap();
+    let mut data = std::fs::read(sample_path(dll)).unwrap();
+    let lx = u32::from_le_bytes(data[0x3C..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&data[lx..lx + 2], b"LX");
+    data[lx + 1] = b'Q';
+    std::fs::write(dir.path().join("CXXDLL.DLL"), &data).unwrap();
+    let out = Command::new(warpine()).arg(dir.path().join("CXX_TEST.EXE"))
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .stdin(Stdio::null()).output().expect("run cxx_test with a damaged CXXDLL");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("its module CXXDLL"), "{out:?}");
+    assert!(out.stdout.is_empty(), "none of the program ran: {out:?}");
+}
+
 /// pm_dlgres_test (round seven P5): the program and DLGRES.DLL hold the
 /// same dialog, whose SS_BITMAP control names bitmap 2 without a size, and
 /// each its own bitmap 2 (8 x 8, 16 x 4): the dialog loaded from the DLL

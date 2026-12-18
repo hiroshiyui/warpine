@@ -6,7 +6,8 @@
 //! pending `_DLL_InitTerm` calls, look up an address, a resource or a
 //! module name — applied to `module_table.rs`'s `DllManager` and
 //! `ResourceManager` beside a plain model of what should be loaded. After
-//! every step the tables agree with the model: handles unique and in
+//! every step the tables agree with the model (the tables, not the
+//! search for a module's file, which needs the drives): handles unique and in
 //! Warpine's range, each module's count as loaded minus freed, a freed
 //! module gone with its resources and its pending initialisation, the
 //! pending ones in load order, each once. Module names come from the input
@@ -72,8 +73,14 @@ impl Input<'_> {
         const NAMES: &[&str] = &["MYDLL", "mydll.dll", "C:\\APP\\MYDLL.DLL", "OTHER", "C:\\X\\Y\\Z.DLL", "Z", "C:", ".."];
         let k = self.byte();
         if usize::from(k) < NAMES.len() * 16 { return NAMES[usize::from(k) % NAMES.len()].to_string(); }
-        let n = usize::from(self.byte() % 32);
-        (0..n).map(|_| char::from(self.byte())).collect()
+        // Mostly short; past the 255- and 260-byte limits too, those
+        // names one byte repeated.
+        let n = self.byte();
+        if n >= 0xF0 {
+            let c = char::from(self.byte());
+            return std::iter::repeat_n(c, 250 + usize::from(n - 0xF0)).collect();
+        }
+        (0..usize::from(n % 32)).map(|_| char::from(self.byte())).collect()
     }
 }
 
@@ -166,11 +173,14 @@ fuzz_target!(|data: &[u8]| {
                 let want = model.iter().find(|m| m.handle == handle && m.resources.contains(&(t, n)));
                 assert_eq!(res.find(handle, t, n).is_some(), want.is_some());
             }
-            // A module by name.
+            // A module by the name a load gives it (`find_module_file`
+            // names a plain one and a path alike by `module_request`'s
+            // module), in any case.
             _ => {
                 let name = input.name();
-                let found = dlls.find_by_name(&name).map(|d| d.handle);
-                assert_eq!(found, model.iter().find(|m| m.name == name.to_ascii_uppercase()).map(|m| m.handle));
+                let Some(ModuleRequest::Plain { module, .. } | ModuleRequest::Path { module }) = module_request(&name) else { continue };
+                let found = dlls.find_by_name(&module.to_ascii_lowercase()).map(|d| d.handle);
+                assert_eq!(found, model.iter().find(|m| m.name == module).map(|m| m.handle));
             }
         }
         // The tables agree with the model.

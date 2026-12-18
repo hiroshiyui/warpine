@@ -363,7 +363,8 @@ impl super::Loader {
         self.apply_program_flags();
 
         // The DLLs the program imports, before its fixups refer to them.
-        self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new());
+        self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
         self.apply_fixups(lx_file, &object_bases)?;
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().zip(&object_bases)
@@ -375,8 +376,12 @@ impl super::Loader {
 
     /// Load the modules of `imported` that are neither built in nor loaded
     /// yet (and theirs, recursively), for module `owner`; `loading` guards
-    /// against cycles.
-    fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>) {
+    /// against cycles. A module found but refused (a damaged file, the
+    /// other width, a resource past its object) fails the load, naming it
+    /// (code review of round eleven: it was only logged, the importer
+    /// starting with its imports from it left at 0); a module not found is
+    /// still only logged, as before.
+    fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>) -> Result<(), DllLoadError> {
         // Built-in emulated modules are handled by the thunk mechanism;
         // each other one once (lx_image.rs, fuzzed as loader_image).
         for dep_upper in super::lx_image::modules_to_load(imported, is_builtin_module) {
@@ -394,11 +399,13 @@ impl super::Loader {
                 Some(dep_path) => {
                     if let Err(e) = self.load_dll_impl(&dep_upper, &dep_path, loading) {
                         warn!("'{}': dependency '{}' failed: {}", owner, dep_upper, e);
+                        return Err(DllLoadError { rc: e.rc, message: format!("{owner}: its module {dep_upper}: {}", e.message) });
                     }
                 }
                 None => warn!("'{}': dependency '{}' not found on host", owner, dep_upper),
             }
         }
+        Ok(())
     }
 
     /// Apply LX fixup records using the given per-object base addresses
@@ -537,7 +544,11 @@ impl super::Loader {
         // 3.5. Recursively load imported user-DLL dependencies before applying
         //      fixups, so that `resolve_import` finds them in `dll_mgr`.
         loading.insert(dll_name_upper.clone());
-        self.load_dependencies(&dll_name_upper, &lx_file.imported_modules, loading);
+        if let Err(e) = self.load_dependencies(&dll_name_upper, &lx_file.imported_modules, loading) {
+            loading.remove(&dll_name_upper);
+            self.free_module_objects(object_bases);
+            return Err(e);
+        }
 
         // 4. Apply fixups using the allocated (rebased) object addresses.
         //    Dependencies are now in `dll_mgr`, so `resolve_import` can find them.
@@ -646,7 +657,10 @@ impl super::Loader {
     /// base name.
     pub(crate) fn find_module_file(&self, name: &str) -> Option<(String, ModuleFile)> {
         let module = match module_request(name)? {
-            ModuleRequest::Plain { .. } => return self.find_dll_path(name).map(|p| (name.to_string(), p)),
+            // Named as a static import names it, without `.DLL` (code
+            // review of round eleven: `DosLoadModule("mydll.dll")` loaded a
+            // second copy of an imported MYDLL).
+            ModuleRequest::Plain { module, .. } => return self.find_dll_path(name).map(|p| (module, p)),
             ModuleRequest::Path { module } => module,
         };
         let file = {
@@ -1206,6 +1220,9 @@ mod tests {
         let found = l.find_dll_path("noinit.dll").expect("found in the package");
         assert_eq!(found, ModuleFile::Drive(packaged_dll.to_string()));
         assert_eq!(l.find_module_file(packaged_dll), Some(("NOINIT".to_string(), found.clone())), "by its OS/2 path too");
+        // A plain name with `.DLL`, any case, names the module as a static
+        // import does (code review of round eleven).
+        assert_eq!(l.find_module_file("noinit.dll"), Some(("NOINIT".to_string(), found.clone())), "a plain name");
 
         let handle = l.load_dll("NOINIT", &found).expect("loads from the package");
         let dlls = l.shared.dll_mgr.lock_or_recover();
