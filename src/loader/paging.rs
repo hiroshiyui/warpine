@@ -304,6 +304,33 @@ fn page_pte(gpa: u64, access: PageAccess, nx: bool) -> u64 {
     }
 }
 
+/// The page-frame bits of an entry (bits 12–51).
+const ENTRY_FRAME: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// The directory entry mapping the 2 MB at guest-physical `chunk` whole,
+/// when its page table's 512 `entries` map it page by page, in order, all
+/// present with the same rights (ADR-0203 addendum, hardening: large pages
+/// for WE's memory past 4 GB); None when one differs. The entries'
+/// accessed and dirty bits are set from the start, so equal rights are
+/// equal low bits.
+pub fn large_pde_for(entries: &[u64], chunk: u64) -> Option<u64> {
+    let first = *entries.first()?;
+    let flags = first & !ENTRY_FRAME;
+    let whole = entries.len() == ENTRIES as usize && chunk.is_multiple_of(1 << LARGE_PAGE_SHIFT) && first & PTE_PRESENT != 0
+        && entries.iter().enumerate().all(|(i, &e)| e & !ENTRY_FRAME == flags && e & ENTRY_FRAME == chunk + (i as u64) * u64::from(PAGE_SIZE));
+    whole.then_some(chunk | flags | PDE_LARGE)
+}
+
+/// The directory entry pointing at the page table at `table` (below 4 GB).
+pub fn table_pde(table: u32) -> u64 {
+    u64::from(table) | UPPER_ENTRY_FLAGS
+}
+
+/// Whether a directory entry maps a 2 MB page.
+pub fn is_large_pde(entry: u64) -> bool {
+    entry & PTE_PRESENT != 0 && entry & PDE_LARGE != 0
+}
+
 /// The access a process-table entry gives (the inverse of [`process_pte`]).
 pub fn pte_access(entry: u64) -> PageAccess {
     PageAccess::of(entry & PTE_PRESENT != 0, entry & PTE_PRESENT != 0 && entry & PTE_WRITABLE != 0,
@@ -799,9 +826,14 @@ impl super::Loader {
             warn!("the WE memory past 4 GB could not be registered: {e}");
             return false;
         }
+        // Transparent huge pages back the region where the host has them,
+        // so KVM maps the 2 MB pages its directories give whole too.
+        if !self.shared.guest_mem.advise_huge_phys(WE_EXT_BASE, WE_EXT_SIZE as usize) {
+            log::debug!("the WE memory past 4 GB: no transparent huge pages from the host");
+        }
         let tables = WE_EXT_SIZE >> LARGE_PAGE_SHIFT;
         let directories: Vec<u8> = (0..WE_EXT_DIRECTORIES * ENTRIES)
-            .flat_map(|i| if i < tables { u64::from(WE_EXT_TABLES + i * PAGE_SIZE) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
+            .flat_map(|i| if i < tables { table_pde(WE_EXT_TABLES + i * PAGE_SIZE) } else { 0 }.to_le_bytes())
             .collect();
         if self.system_write_bytes(WE_EXT_DIRS, &directories).is_none() {
             warn!("the WE memory past 4 GB's tables could not be written");

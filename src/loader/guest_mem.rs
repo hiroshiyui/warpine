@@ -501,6 +501,18 @@ impl GuestMemory {
         unsafe { libc::madvise(ptr.cast::<libc::c_void>(), len, libc::MADV_DONTNEED) == 0 }
     }
 
+    /// Ask the host to back `len` bytes at guest-physical `gpa` with
+    /// transparent huge pages (`MADV_HUGEPAGE`), in a region added to the
+    /// table; false when it was not done (a host without them).
+    pub fn advise_huge_phys(&self, gpa: GuestPhys, len: usize) -> bool {
+        if !self.region_of(gpa).is_some_and(|r| r.slot != 0) { return false; }
+        let Some(ptr) = self.ptr_at_phys(gpa, len) else { return false };
+        // SAFETY: `ptr..ptr + len` lies wholly inside one region's private
+        // anonymous mapping (checked by `ptr_at_phys`); MADV_HUGEPAGE only
+        // advises how the host backs it, changing no content.
+        unsafe { libc::madvise(ptr.cast::<libc::c_void>(), len, libc::MADV_HUGEPAGE) == 0 }
+    }
+
     /// Put the first `len` bytes of the file `fd` in place of the guest
     /// pages at `offset..offset + len`, shared (`MAP_SHARED | MAP_FIXED`):
     /// the shared arena (`shared_arena.rs`). The range must be page aligned

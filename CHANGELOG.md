@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **2 MB pages for WE memory past 4 GB**: every whole 2 MB run of the same rights is one large page, split back by a guard page, a change of rights or a free, and the host backs the region with transparent huge pages (ADR-0203 addendum).
 - **The memory allocator merges freed neighbours** and takes the smallest free block that fits, over ordered maps: freed space no longer stays split (a large `DosAllocMem` failed beside enough free memory), and each call costs O(log n) at any number of blocks (ADR-0203 addendum).
 - **Freed WE memory past 4 GB goes back to the host** (`MADV_DONTNEED`) before the block is reused, in place of zeroing it on reuse; the region's allocator and page states are checked against each other after every change in debug builds (ADR-0203 addendum).
 - **`WARPINE_HIGH_MEMORY=pool|off`** narrows a WE program's high memory to the pool alone or to none, as a host refusing the reservations gives it; `we_hello high` prints skip lines then, which the tests fail on only with `WARPINE_REQUIRE_HIGH_MEMORY`, set by CI (ADR-0203 addendum).

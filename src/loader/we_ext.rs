@@ -17,8 +17,11 @@ use std::sync::atomic::Ordering;
 use super::constants::*;
 use super::managers::MemoryManager;
 use super::mutex_ext::MutexExt;
-use super::paging::process_pte_phys;
+use super::paging::{is_large_pde, large_pde_for, process_pte_phys, table_pde};
 use super::vmem::{Change, FaultKind, PageMap};
+
+/// A large page's shift: 2 MB.
+const LARGE_SHIFT: u32 = 21;
 
 /// The most zeros written at once when freed memory is handed out again.
 const ZERO_CHUNK: usize = 1 << 20;
@@ -118,10 +121,40 @@ impl super::Loader {
     }
 
     /// Write the entries of `changes` (offsets and their access).
-    fn apply_ext_changes(&self, changes: &[Change]) {
+    /// Write the entries of `changes`, then settle each 2 MB they touch:
+    /// one large page where its 512 entries map it whole with the same
+    /// rights, its page table otherwise (ADR-0203 addendum, hardening).
+    /// True when a large page went back to its table, which every vCPU's
+    /// TLB must then forget (the caller flushes).
+    #[must_use = "a large page split must be flushed from the TLBs"]
+    fn apply_ext_changes(&self, changes: &[Change]) -> bool {
+        let mut split = false;
+        let mut last = None;
         for &(off, access) in changes {
-            self.system_write::<u64>(pte_at(off), process_pte_phys(phys(off), access));
+            let _ = self.system_write::<u64>(pte_at(off), process_pte_phys(phys(off), access));
         }
+        for &(off, _) in changes {
+            let chunk = off >> LARGE_SHIFT;
+            if last == Some(chunk) { continue; }
+            last = Some(chunk);
+            split |= self.settle_chunk(chunk);
+        }
+        split
+    }
+
+    /// Give 2 MB `chunk` of the region the directory entry its page table
+    /// calls for; true when a large page was split.
+    fn settle_chunk(&self, chunk: u32) -> bool {
+        let base = chunk << LARGE_SHIFT;
+        let Some(entries) = (0..PAGE_SIZE / 8).map(|i| self.system_read::<u64>(pte_at(base + i * PAGE_SIZE))).collect::<Option<Vec<u64>>>()
+        else { return false };
+        let table = WE_EXT_TABLES + chunk * PAGE_SIZE;
+        let want = large_pde_for(&entries, phys(base)).unwrap_or_else(|| table_pde(table));
+        let at = WE_EXT_DIRS + chunk * 8;
+        let Some(now) = self.system_read::<u64>(at) else { return false };
+        if now == want { return false; }
+        let _ = self.system_write::<u64>(at, want);
+        is_large_pde(now) && !is_large_pde(want)
     }
 
     /// Zero `len` bytes at offset `off`: what an earlier block left, or a
@@ -155,7 +188,8 @@ impl super::Loader {
             (off, changes)
         };
         let (off, changes) = changes;
-        self.apply_ext_changes(&changes);
+        // New pages only turn entries present: no large page is split.
+        if self.apply_ext_changes(&changes) { self.flush_tlbs(); }
         if !place(window(off)) {
             self.ext_free_mem(off);
             return ERROR_INVALID_PARAMETER;
@@ -177,7 +211,8 @@ impl super::Loader {
             ext.checked("DosFreeMem");
             (changes, size)
         };
-        self.apply_ext_changes(&changes);
+        // Flushed whether or not a large page was split: the pages go.
+        let _ = self.apply_ext_changes(&changes);
         self.flush_tlbs();
         if !self.shared.guest_mem.discard_phys(phys(off), size as usize) && !self.zero_ext(off, size) {
             log::warn!("WE memory past 4 GB at {:#x}: freed but neither given back nor zeroed", window(off));
@@ -206,8 +241,8 @@ impl super::Loader {
             ext.checked("DosSetMem");
             outcome
         };
-        self.apply_ext_changes(&outcome.changes);
-        if outcome.downgrade {
+        let split = self.apply_ext_changes(&outcome.changes);
+        if outcome.downgrade || split {
             self.flush_tlbs();
         }
         NO_ERROR
@@ -306,7 +341,7 @@ impl super::Loader {
     /// block holds.
     pub(crate) fn ext_fault(&self, off: u32, write: bool, fetch: bool) -> Option<FaultKind> {
         let (kind, changes) = self.shared.ext_mem.lock_or_recover().pages.fault(off, write, fetch)?;
-        self.apply_ext_changes(&changes);
+        if self.apply_ext_changes(&changes) { self.flush_tlbs(); }
         Some(kind)
     }
 }
@@ -329,6 +364,41 @@ mod tests {
 
     fn entry(l: &crate::loader::Loader, off: u32) -> u64 {
         l.system_read::<u64>(pte_at(off)).unwrap()
+    }
+
+    /// A committed 2 MB, aligned, is one large page; a guard page or a
+    /// change of rights inside it splits it back into its table, a free
+    /// too; 4 KB entries stay written below it throughout.
+    #[test]
+    fn whole_2_mb_runs_are_large_pages() {
+        let l = we_loader();
+        let pde = |chunk: u32| l.system_read::<u64>(WE_EXT_DIRS + chunk * 8).unwrap();
+        let mut va = 0u64;
+        // 4 MB + 4 KB: whatever its start, at least one aligned 2 MB inside.
+        assert_eq!(l.ext_alloc_mem(0x40_1000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va).unwrap();
+        let chunk = off.div_ceil(1 << LARGE_SHIFT);
+        let mid = chunk << LARGE_SHIFT;
+        assert!(is_large_pde(pde(chunk)), "{:#x}", pde(chunk));
+        assert_eq!(pde(chunk) & 0x000F_FFFF_FFE0_0000, phys(mid), "maps its own 2 MB");
+        assert_eq!(pte_access(entry(&l, mid + 0x1000)), PageAccess::ReadWrite, "4 KB entries kept");
+        assert!(l.guest_write_phys::<u32>(phys(mid + 0x1000), 7).is_some());
+        // A guard page splits it.
+        assert_eq!(l.ext_set_mem(mid + 0x1000, 0x1000, RW | PAG_GUARD), NO_ERROR);
+        assert_eq!(pde(chunk), table_pde(WE_EXT_TABLES + chunk * PAGE_SIZE), "back to its table");
+        // Taken off by a touch, the run is whole again.
+        assert_eq!(l.ext_fault(mid + 0x1000, true, false), Some(FaultKind::Guard));
+        assert!(is_large_pde(pde(chunk)), "whole again");
+        // Read-only throughout: a read-only large page.
+        assert_eq!(l.ext_set_mem(mid, 1 << LARGE_SHIFT, PAG_READ), NO_ERROR);
+        assert!(is_large_pde(pde(chunk)) && pde(chunk) & 2 == 0, "read-only: {:#x}", pde(chunk));
+        assert_eq!(l.ext_free_mem(off), NO_ERROR);
+        assert_eq!(pde(chunk), table_pde(WE_EXT_TABLES + chunk * PAGE_SIZE), "freed: its table");
+        // A block smaller than 2 MB never is one.
+        assert_eq!(l.ext_alloc_mem(0x1F_F000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
+        let small = l.ext_offset(va).unwrap();
+        assert!(!is_large_pde(pde(small >> LARGE_SHIFT)) && !is_large_pde(pde((small + 0x1F_E000) >> LARGE_SHIFT)));
+        assert_eq!(l.ext_free_mem(small), NO_ERROR);
     }
 
     /// The invariants hold through allocations, changes and frees, and a
