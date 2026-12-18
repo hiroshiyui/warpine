@@ -1102,6 +1102,79 @@ mod api_tests {
         assert_ne!(color(mps), red);
     }
 
+    /// ADR-0212 step 3: a metafile's stored bits are read whole or in
+    /// parts, and set into another metafile they become its picture once
+    /// they are whole; until then that metafile keeps its own.
+    #[test]
+    fn a_metafiles_bits_are_read_and_set() {
+        use super::super::metafile_codec::{decode, HEADER_LEN, MAX_STORED_LEN};
+        use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF, PMERR_INV_METAFILE_LENGTH, PMERR_INV_METAFILE_OFFSET};
+        let l = Loader::new_mock();
+        let error = || l.shared.pm_errors.take(0) & 0xFFFF;
+        let record = |color: u32| {
+            let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]);
+            let hps = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+            fill(&l, hps, color, (1, 1, 2, 2));
+            gpi(&l, 604, &[hdc])
+        };
+        let (red, blue) = (record(CLR_RED), record(CLR_BLUE));
+        const BITS: u32 = 0x8000;
+        let len = gpi(&l, 466, &[red]);
+        assert!(len as usize > HEADER_LEN && len < 0x4000, "{len}");
+        assert_eq!(gpi(&l, 465, &[red, 0, len, BITS]), GPI_OK);
+        let bits = l.guest_read_bytes(BITS, len as usize).unwrap();
+        let picture = decode(&bits).expect("the stored form");
+        assert_eq!((picture.width, picture.height), (794, 1123));
+        // Rows from the top: PM's (1, 1) is the second row from the bottom.
+        assert_eq!(picture.pels[(1123 - 2) * 794 + 1], 0x00FF_0000);
+        // A part, and what lies outside.
+        assert_eq!(gpi(&l, 465, &[red, 8, 2, BITS]), GPI_OK);
+        assert_eq!(l.guest_read::<u16>(BITS), Some(1), "the version");
+        assert_eq!(gpi(&l, 465, &[red, len + 1, 0, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_METAFILE_OFFSET);
+        assert_eq!(gpi(&l, 465, &[red, 1, len, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_METAFILE_LENGTH);
+        assert_eq!(gpi(&l, 465, &[red, -1i32 as u32, 1, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_METAFILE_OFFSET);
+        assert_eq!(gpi(&l, 466, &[0xBAD]), GPI_ALTERROR as u32);
+        assert_eq!(error(), PMERR_INV_HMF);
+        assert_eq!(gpi(&l, 465, &[0xBAD, 0, 1, BITS]), GPI_ERROR);
+        // Set into the blue metafile in two parts: after the first its
+        // picture is still blue, and its bits read back as they were set.
+        l.guest_write_bytes(BITS, &bits).unwrap();
+        let half = len / 2;
+        let (_, mps, _) = memory_ps(&l);
+        let shows = |hmf: u32| { fill(&l, mps, CLR_GREEN_INDEX, (0, 0, 3, 3)); gpi(&l, 411, &[mps, hmf, 0, 0, 0, 0, 0]); pel(&l, mps, 1, 1) };
+        // The red one's stream differs in length, so the first half over
+        // the blue one's own bits is no whole metafile.
+        assert_eq!(gpi(&l, 536, &[blue, 0, half, BITS]), GPI_OK);
+        if l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().pending.is_some() {
+            assert_eq!(shows(blue), CLR_BLUE, "the picture stays until the bits are whole");
+        }
+        assert_eq!(gpi(&l, 536, &[blue, half, len - half, BITS + half]), GPI_OK);
+        assert!(l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().pending.is_none());
+        assert_eq!(shows(blue), CLR_RED, "the bits became the picture");
+        assert_eq!(gpi(&l, 466, &[blue]), len, "and read back the same");
+        // Bits that are no metafile are kept, and read back; the picture
+        // stays, and a copy is of the picture.
+        l.guest_write_bytes(BITS, b"not a metafile").unwrap();
+        assert_eq!(gpi(&l, 536, &[red, 0, 14, BITS]), GPI_OK);
+        assert_eq!(gpi(&l, 466, &[red]), len);
+        assert_eq!(gpi(&l, 465, &[red, 0, 3, BITS + 0x100]), GPI_OK);
+        assert_eq!(l.guest_read_bytes(BITS + 0x100, 3).unwrap(), b"not");
+        assert_eq!(shows(red), CLR_RED);
+        let copy = gpi(&l, 365, &[red]);
+        assert!(l.shared.window_mgr.lock().unwrap().metafiles.get(copy).unwrap().pending.is_none());
+        // The bounds.
+        assert_eq!(gpi(&l, 536, &[red, MAX_STORED_LEN as u32 + 1, 0, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_METAFILE_OFFSET);
+        assert_eq!(gpi(&l, 536, &[red, MAX_STORED_LEN as u32, 1, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_METAFILE_LENGTH);
+        assert_eq!(gpi(&l, 536, &[red, 0, u32::MAX, BITS]), GPI_ERROR);
+        assert_eq!(gpi(&l, 536, &[0xBAD, 0, 1, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_HMF);
+    }
+
     /// GpiDrawBits and GpiWCBitBlt targets are world coordinates (mapped by
     /// the model transform); GpiBitBlt targets are device coordinates.
     #[test]

@@ -9633,13 +9633,15 @@ fn pm_printing_makes_a_pdf_in_the_spool_folder() {
 /// pm_metafile_test: metafiles as recorded pictures (ADR-0212): a metafile
 /// device context, DevCloseDC's handle, copy and delete, the handles that
 /// are none, and GpiPlayMetaFile into a memory bitmap: the picture without
-/// its page, the description, PMF_SUPPRESS and PMF_RESET.
+/// its page, the description, PMF_SUPPRESS and PMF_RESET; the stored bits
+/// read and set in parts, GpiSaveMetaFile deleting its handle and
+/// replacing no file, GpiLoadMetaFile, and a file of another format.
 #[test]
 fn pm_metafiles_record_a_picture() {
     let sample = "samples/pm_metafile_test/pm_metafile_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 29/29"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 55/55"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

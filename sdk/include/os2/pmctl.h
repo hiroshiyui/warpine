@@ -627,6 +627,7 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_ALREADY_IN_AREA            0x2001
 #define PMERR_ALREADY_IN_PATH            0x2003
 #define PMERR_COORDINATE_OVERFLOW        0x2014
+#define PMERR_DOSOPEN_FAILURE            0x2024
 #define PMERR_DRIVER_NOT_FOUND           0x2026
 #define PMERR_HRGN_BUSY                  0x2034
 #define PMERR_INSUFFICIENT_MEMORY        0x203E
@@ -680,6 +681,7 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INV_SHARPNESS_PARM         0x20CD
 #define PMERR_INV_TRANSFORM_TYPE         0x20D0
 #define PMERR_INV_VIEWING_LIMITS         0x20D2
+#define PMERR_METAFILE_LIMIT_EXCEEDED    0x20DA
 #define PMERR_NOT_IN_AREA                0x20DD
 #define PMERR_NOT_IN_PATH                0x20E1
 #define PMERR_PATH_UNKNOWN               0x20EE

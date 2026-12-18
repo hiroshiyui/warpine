@@ -276,6 +276,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "metafile"
+path = "fuzz_targets/metafile.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wap_imports"
 path = "fuzz_targets/wap_imports.rs"
 test = false

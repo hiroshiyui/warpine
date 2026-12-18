@@ -77,6 +77,12 @@ done < <(find ../samples -type f -iname '*.SVC' -print0)
 mkdir -p corpus/permission_store
 printf 'warpine-grants 1\nsigner 0123abcd\nallowed network server\nkeep rw C:\\DOCS\\A.TXT\nonce ro D:\\B.TXT\n' \
     > corpus/permission_store/full
+# metafile: stored metafiles (ADR-0212 decision 4): a header with its
+# description and a stored-block picture of 2 x 1 pels, and the same cut.
+mkdir -p corpus/metafile
+printf 'WRPMETA\032\001\000\003\000\002\000\000\000\001\000\000\000\000\000\000\000\013\000\000\000Box\001\006\000\371\377\377\000\000\000\000\377' \
+    > corpus/metafile/two-pels
+head -c 30 corpus/metafile/two-pels > corpus/metafile/cut
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full

@@ -6,7 +6,10 @@
  * and GpiDeleteMetaFile, and the handles that are none; GpiPlayMetaFile
  * into a memory bitmap (the picture without its page, its description,
  * PMF_SUPPRESS, PMF_RESET) and into a window, pel for pel and through a
- * model transform that doubles it, shown for three seconds.
+ * model transform that doubles it, shown for three seconds; the stored
+ * bits read and set into another metafile, GpiSaveMetaFile (which
+ * deletes the handle and replaces no file) and GpiLoadMetaFile, the
+ * loaded picture played, and a file that is no metafile of Warpine's.
  *
  * Each check prints "pm_metafile_test: <name>: ok" or ": FAIL ...", then
  * "pm_metafile_test: done <passed>/<total>".
@@ -123,6 +126,107 @@ static void play_checks( HAB hab, HMF hmf )
     DevCloseDC( hdc );
 }
 
+static HMF record( HAB hab, PSZ text );
+
+static BYTE bits[ 65536 ];
+
+/* The colour metafile `hmf` plays at (20,20) of a green memory bitmap. */
+static LONG played( HAB hab, HMF hmf )
+{
+    SIZEL             sizl = { 0, 0 };
+    BITMAPINFOHEADER2 bmih;
+    HDC               hdc = DevOpenDC( hab, OD_MEMORY, "*", 0L, NULL, NULLHANDLE );
+    HPS               hps = GpiCreatePS( hab, hdc, &sizl, PU_PELS | GPIT_MICRO | GPIA_ASSOC );
+    HBITMAP           hbm;
+    POINTL            p;
+    LONG              got;
+
+    memset( &bmih, 0, sizeof bmih );
+    bmih.cbFix = 16; bmih.cx = 100; bmih.cy = 60; bmih.cPlanes = 1; bmih.cBitCount = 24;
+    hbm = GpiCreateBitmap( hps, &bmih, 0, NULL, NULL );
+    GpiSetBitmap( hps, hbm );
+    GpiSetColor( hps, CLR_GREEN );
+    p.x = 0; p.y = 0; GpiMove( hps, &p );
+    p.x = 99; p.y = 59; GpiBox( hps, DRO_FILL, &p, 0, 0 );
+    GpiPlayMetaFile( hps, hmf, 0, NULL, NULL, 0, NULL );
+    got = pel( hps, 20, 20 );
+    GpiSetBitmap( hps, NULLHANDLE );
+    GpiDeleteBitmap( hbm );
+    GpiDestroyPS( hps );
+    DevCloseDC( hdc );
+    return( got );
+}
+
+/* Step 3: the stored bits, saving and loading. */
+static void store_checks( HAB hab, HMF hmf )
+{
+    DEVOPENSTRUC dop;
+    HDC          hdc;
+    HMF          empty, loaded;
+    LONG         len = GpiQueryMetaFileLength( hmf ), half;
+    ULONG        action, wrote;
+    HFILE        h;
+    char         desc[ 32 ];
+    PSZ          file = "METATEST.MET", other = "METAIBM.MET";
+
+    DosDelete( file );
+    DosDelete( other );
+    check( "GpiQueryMetaFileLength", len > 28 && len < (LONG)sizeof bits, TRUE );
+    check( "GpiQueryMetaFileBits", GpiQueryMetaFileBits( hmf, 0, len, bits ), TRUE );
+    check( "Warpine's stored form", memcmp( bits, "WRPMETA\x1A", 8 ), 0 );
+    check( "bits past the end", GpiQueryMetaFileBits( hmf, 1, len, bits + 32768 ), FALSE );
+    check( "PMERR_INV_METAFILE_LENGTH", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_INV_METAFILE_LENGTH );
+    check( "an offset past the end", GpiQueryMetaFileBits( hmf, len + 1, 0, bits + 32768 ), FALSE );
+    check( "PMERR_INV_METAFILE_OFFSET", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_INV_METAFILE_OFFSET );
+    check( "no length of no metafile", GpiQueryMetaFileLength( 0x1234 ), GPI_ALTERROR );
+
+    /* Into an empty metafile, in two parts. */
+    memset( &dop, 0, sizeof dop );
+    dop.pszDriverName = "DISPLAY";
+    hdc = DevOpenDC( hab, OD_METAFILE, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE );
+    empty = DevCloseDC( hdc );
+    check( "an empty metafile plays nothing", played( hab, empty ), CLR_GREEN );
+    half = len / 2;
+    check( "GpiSetMetaFileBits, the first part", GpiSetMetaFileBits( empty, 0, half, bits ), TRUE );
+    check( "the second", GpiSetMetaFileBits( empty, half, len - half, bits + half ), TRUE );
+    check( "the bits became its picture", played( hab, empty ), CLR_BLUE );
+    check( "of the same length", GpiQueryMetaFileLength( empty ), len );
+
+    /* Saved, the handle is gone; a file is not replaced. */
+    check( "GpiSaveMetaFile", GpiSaveMetaFile( empty, file ), TRUE );
+    check( "deletes the handle", GpiDeleteMetaFile( empty ), FALSE );
+    check( "and replaces no file", GpiSaveMetaFile( hmf, file ), FALSE );
+    check( "the error of an open refused", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_DOSOPEN_FAILURE );
+    check( "the unsaved metafile lives on", GpiQueryMetaFileLength( hmf ), len );
+    loaded = GpiLoadMetaFile( hab, file );
+    check( "GpiLoadMetaFile", loaded != NULLHANDLE, TRUE );
+    check( "the loaded picture", played( hab, loaded ), CLR_BLUE );
+    desc[ 0 ] = 0;
+    {
+        SIZEL sizl = { 0, 0 };
+        HDC   mem = DevOpenDC( hab, OD_MEMORY, "*", 0L, NULL, NULLHANDLE );
+        HPS   hps = GpiCreatePS( hab, mem, &sizl, PU_PELS | GPIT_MICRO | GPIA_ASSOC );
+        LONG  opts[ PMF_SUPPRESS + 1 ] = { 0, 0, 0, 0, 0, SUP_SUPPRESS };
+        GpiPlayMetaFile( hps, loaded, PMF_SUPPRESS + 1, opts, NULL, sizeof desc, desc );
+        GpiDestroyPS( hps );
+        DevCloseDC( mem );
+    }
+    check( "and its description", strcmp( desc, "A blue box" ), 0 );
+    check( "is deleted too", GpiDeleteMetaFile( loaded ), TRUE );
+    check( "no file", GpiLoadMetaFile( hab, "NOSUCH.MET" ), NULLHANDLE );
+    check( "the same error", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_DOSOPEN_FAILURE );
+
+    /* A file starting as IBM's metafiles do is none of Warpine's. */
+    DosOpen( other, &h, &action, 0, 0, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+             OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+    DosWrite( h, "\x5A\x00\x10\xD3\xA8\xA8\x00\x00\x00 not Warpine's stored form", 44, &wrote );
+    DosClose( h );
+    check( "another format", GpiLoadMetaFile( hab, other ), NULLHANDLE );
+    check( "PMERR_INV_METAFILE", ERRORIDERROR( WinGetLastError( hab ) ), PMERR_INV_METAFILE );
+    DosDelete( file );
+    DosDelete( other );
+}
+
 /* A metafile of a blue box from (10,10) to (60,40), described `text`. */
 static HMF record( HAB hab, PSZ text )
 {
@@ -188,6 +292,7 @@ int main( void )
     hmf = record( hab, "A blue box" );
     check( "a recording with a description", hmf != NULLHANDLE, TRUE );
     play_checks( hab, hmf );
+    store_checks( hab, hmf );
 
     /* The same metafile in a window, for a look. */
     shown = hmf;

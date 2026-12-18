@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 
 use super::constants::*;
+use super::metafile_codec::Picture;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{DeviceContext, WindowManager};
 
@@ -36,6 +37,19 @@ pub const OD_METAFILE_NOQUERY: u32 = 9;
 pub const PMERR_INV_HMF: u32 = 0x207E;
 pub const PMERR_TOO_MANY_METAFILES_IN_USE: u32 = 0x2106;
 pub const PMERR_INV_PLAY_METAFILE_OPTION: u32 = 0x20B8;
+pub const PMERR_DOSOPEN_FAILURE: u32 = 0x2024;
+pub const PMERR_INV_METAFILE: u32 = 0x209D;
+pub const PMERR_INV_METAFILE_LENGTH: u32 = 0x209E;
+pub const PMERR_INV_METAFILE_OFFSET: u32 = 0x209F;
+pub const PMERR_METAFILE_LIMIT_EXCEEDED: u32 = 0x20DA;
+
+/// The most bytes of stored bits being set a process holds over all its
+/// metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED` past it).
+const MAX_PENDING_BYTES: usize = 2 * super::metafile_codec::MAX_STORED_LEN;
+
+/// `GpiSaveMetaFile`'s open: a new file, never replacing one (`DosOpen`'s
+/// `OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS`).
+const SAVE_OPEN_FLAGS: u32 = 0x10;
 
 /// `GpiPlayMetaFile`'s options by their place in its array (`pmgpi.h`).
 /// A picture has no segments, fonts or colour tables, so only the two
@@ -82,6 +96,9 @@ const DOP_COMMENT: u32 = 4;
 pub struct Metafile {
     pub bitmap: u32,
     pub description: String,
+    /// Stored bits a program is setting (`GpiSetMetaFileBits`) that are no
+    /// whole metafile yet: the picture stays as it was until they are.
+    pub pending: Option<Vec<u8>>,
 }
 
 /// A process's metafiles and the recordings still open.
@@ -131,6 +148,13 @@ impl Metafiles {
         self.files.values().any(|f| f.bitmap == hbm)
     }
 
+    pub fn get_mut(&mut self, hmf: u32) -> Option<&mut Metafile> { self.files.get_mut(&hmf) }
+
+    /// The bytes of stored bits being set, over every metafile but `hmf`.
+    pub fn pending_bytes_but(&self, hmf: u32) -> usize {
+        self.files.iter().filter(|&(&h, _)| h != hmf).filter_map(|(_, f)| f.pending.as_ref()).map(Vec::len).sum()
+    }
+
     pub fn len(&self) -> usize { self.files.len() }
 
     pub fn is_empty(&self) -> bool { self.files.is_empty() }
@@ -149,6 +173,19 @@ fn new_page(wm: &mut WindowManager) -> Option<u32> {
     Some(page)
 }
 
+/// A bitmap of `picture` in `wm`; `None` past the process's bitmap pels.
+fn picture_bitmap(wm: &mut WindowManager, picture: &Picture) -> Option<u32> {
+    use crate::gui::surface::Surface;
+    if !wm.bitmap_room(picture.width, picture.height) { return None; }
+    let mut surface = Surface::new(picture.width, picture.height);
+    if (surface.width, surface.height) != (picture.width, picture.height) { return None; }
+    // The picture's rows count from the top, PM's from the bottom.
+    for (row, pels) in picture.pels.chunks_exact(picture.width as usize).enumerate() {
+        surface.put_row(picture.height as i32 - 1 - row as i32, pels);
+    }
+    Some(wm.create_bitmap(surface, 24, 1))
+}
+
 /// A surface with `source`'s pels.
 fn copy_of(source: &crate::gui::surface::Surface) -> crate::gui::surface::Surface {
     let mut copy = crate::gui::surface::Surface::new(source.width, source.height);
@@ -164,7 +201,7 @@ impl super::Loader {
     /// with the device context already removed.
     pub(super) fn close_metafile_dc(wm: &mut WindowManager, hdc: u32, page: u32) -> u32 {
         let description = wm.metafiles.end(hdc);
-        wm.metafiles.add(Metafile { bitmap: page, description })
+        wm.metafiles.add(Metafile { bitmap: page, description, pending: None })
     }
 
     /// DevOpenDC for a metafile: a white page to record on, and the
@@ -228,11 +265,163 @@ impl super::Loader {
         self.play_picture(hps, picture, PAGE_WHITE)
     }
 
-    /// A metafile call not built yet (ADR-0212 step 3): it fails.
-    pub(super) fn metafile_stub(&self, tid: u32, ordinal: u32) -> u32 {
-        log::warn!("[STUB] PMGPI.{ordinal}: metafiles are not stored yet");
-        self.pm_error(tid, PMERR_INV_HMF);
-        GPI_ERROR
+    /// Metafile `hmf` in its stored form (`metafile_codec`): the bits a
+    /// program is setting while they are no whole metafile, else the
+    /// picture encoded, after the window manager's lock.
+    fn stored_metafile(&self, hmf: u32) -> Result<Vec<u8>, u32> {
+        let (surface, description) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let file = wm.metafiles.get(hmf).ok_or(PMERR_INV_HMF)?;
+            if let Some(pending) = &file.pending { return Ok(pending.clone()); }
+            (wm.bitmaps.get(&file.bitmap).ok_or(PMERR_INV_HMF)?.surface.clone(), file.description.clone())
+        };
+        let picture = {
+            let s = surface.lock_or_recover();
+            // Rows from the top: PM's rows count from the bottom.
+            let pels = (0..s.height as i32).rev().filter_map(|y| s.row_pels(y)).flatten().collect();
+            Picture { width: s.width, height: s.height, pels, description }
+        };
+        super::metafile_codec::encode(&picture).ok_or(PMERR_INV_METAFILE)
+    }
+
+    /// GpiQueryMetaFileLength: the stored form's length in bytes;
+    /// `GPI_ALTERROR` for a handle that is none.
+    pub(super) fn gpi_query_metafile_length(&self, tid: u32, hmf: u32) -> u32 {
+        match self.stored_metafile(hmf) {
+            Ok(bytes) => bytes.len() as u32,
+            Err(error) => { self.pm_error(tid, error); GPI_ALTERROR as u32 }
+        }
+    }
+
+    /// GpiQueryMetaFileBits: `length` bytes of the stored form from
+    /// `offset` into `buffer`; both must lie within it.
+    pub(super) fn gpi_query_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
+        let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
+        let bytes = match self.stored_metafile(hmf) {
+            Ok(bytes) => bytes,
+            Err(error) => return fail(error),
+        };
+        let Some(rest) = bytes.get(offset as usize..) else { return fail(PMERR_INV_METAFILE_OFFSET) };
+        let Some(part) = rest.get(..length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
+        if self.guest_write_bytes(buffer, part).is_none() { return fail(PMERR_INV_METAFILE_LENGTH); }
+        GPI_OK
+    }
+
+    /// GpiSetMetaFileBits: `length` bytes at `buffer` written into the
+    /// stored form at `offset`, which grows to hold them. Once the bits
+    /// from their start are a whole metafile, they become the picture and
+    /// the description; until then the picture stays and the bits are
+    /// kept (a transfer in parts), bounded per metafile and per process.
+    pub(super) fn gpi_set_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
+        use super::metafile_codec::{decode, stored_len, MAX_STORED_LEN};
+        let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
+        if offset as usize > MAX_STORED_LEN { return fail(PMERR_INV_METAFILE_OFFSET); }
+        let end = offset as usize + length.min(MAX_STORED_LEN as u32 + 1) as usize;
+        if end > MAX_STORED_LEN { return fail(PMERR_INV_METAFILE_LENGTH); }
+        let Some(given) = self.guest_read_bytes(buffer, length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
+        let mut bits = match self.stored_metafile(hmf) {
+            Ok(bits) => bits,
+            Err(error) => return fail(error),
+        };
+        if bits.len() < end { bits.resize(end, 0); }
+        bits[offset as usize..end].copy_from_slice(&given);
+        // Decoded after the lock: a picture's inflate takes its time.
+        let whole = stored_len(&bits).filter(|&len| len <= bits.len()).and_then(|len| decode(&bits[..len]).ok());
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(old) = wm.metafiles.get(hmf).map(|f| f.bitmap) else { drop(wm); return fail(PMERR_INV_HMF) };
+        match whole {
+            Some(picture) => {
+                // The new picture's room is asked while the old one is
+                // still counted: never more than the bound, at times less.
+                let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { drop(wm); return fail(PMERR_METAFILE_LIMIT_EXCEEDED) };
+                wm.remove_bitmap(old);
+                if let Some(file) = wm.metafiles.get_mut(hmf) {
+                    *file = Metafile { bitmap, description: picture.description, pending: None };
+                }
+            }
+            None => {
+                if wm.metafiles.pending_bytes_but(hmf) + bits.len() > MAX_PENDING_BYTES {
+                    drop(wm);
+                    return fail(PMERR_METAFILE_LIMIT_EXCEEDED);
+                }
+                if let Some(file) = wm.metafiles.get_mut(hmf) { file.pending = Some(bits); }
+            }
+        }
+        GPI_OK
+    }
+
+    /// GpiSaveMetaFile: the metafile written to the new file `name`, in
+    /// Warpine's stored form; the handle is then deleted, as the *PM
+    /// Reference* says. A file that exists is not replaced
+    /// (`PMERR_DOSOPEN_FAILURE`), and bits half set are no metafile to
+    /// save (`PMERR_INV_METAFILE`).
+    pub(super) fn gpi_save_metafile(&self, tid: u32, hmf: u32, name: u32) -> u32 {
+        use super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
+        let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
+        match self.shared.window_mgr.lock_or_recover().metafiles.get(hmf) {
+            None => return fail(PMERR_INV_HMF),
+            Some(file) if file.pending.is_some() => return fail(PMERR_INV_METAFILE),
+            Some(_) => {}
+        }
+        let bytes = match self.stored_metafile(hmf) {
+            Ok(bytes) => bytes,
+            Err(error) => return fail(error),
+        };
+        if name == 0 { return fail(PMERR_DOSOPEN_FAILURE); }
+        let name = self.read_guest_string(name);
+        let (handle, target) = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyReadWrite, OpenFlags::from_raw(SAVE_OPEN_FLAGS),
+                               FileAttribute::NORMAL) {
+                Ok((h, _)) => { let target = dm.io_target(h); (h, target) }
+                Err(e) => { drop(dm); log::debug!("  GpiSaveMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
+            }
+        };
+        // Every byte, or the file goes (a short write on a full disk).
+        let written = target.is_ok_and(|t| {
+            let mut at = 0;
+            while at < bytes.len() {
+                match t.write(&bytes[at..]) {
+                    Ok(n) if n > 0 => at += n,
+                    _ => return false,
+                }
+            }
+            true
+        });
+        {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            let _ = dm.close_file(handle);
+            if !written {
+                let _ = dm.delete_file(&name);
+                drop(dm);
+                return fail(PMERR_DOSOPEN_FAILURE);
+            }
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(file) = wm.metafiles.remove(hmf) { wm.remove_bitmap(file.bitmap); }
+        GPI_OK
+    }
+
+    /// GpiLoadMetaFile: a metafile from file `name`, which holds
+    /// Warpine's stored form (IBM's metafiles are `PMERR_INV_METAFILE`);
+    /// 0 when it fails.
+    pub(super) fn gpi_load_metafile(&self, tid: u32, name: u32) -> u32 {
+        let fail = |error: u32| { self.pm_error(tid, error); 0 };
+        if name == 0 { return fail(PMERR_DOSOPEN_FAILURE); }
+        if !self.shared.window_mgr.lock_or_recover().metafiles.room() { return fail(PMERR_TOO_MANY_METAFILES_IN_USE); }
+        let name = self.read_guest_string(name);
+        let bytes = match super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &name, super::metafile_codec::MAX_STORED_LEN) {
+            Ok(bytes) => bytes,
+            Err(e) => { log::debug!("  GpiLoadMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
+        };
+        let picture = match super::metafile_codec::decode(&bytes) {
+            Ok(picture) => picture,
+            Err(refusal) => { log::debug!("  GpiLoadMetaFile: {name}: {refusal:?}"); return fail(PMERR_INV_METAFILE); }
+        };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.metafiles.room() { drop(wm); return fail(PMERR_TOO_MANY_METAFILES_IN_USE); }
+        let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { drop(wm); return fail(PMERR_METAFILE_LIMIT_EXCEEDED) };
+        wm.metafiles.add(Metafile { bitmap, description: picture.description, pending: None })
     }
 
     /// GpiCopyMetaFile: a second metafile with the same picture and
@@ -246,12 +435,13 @@ impl super::Loader {
             let Some(bitmap) = wm.bitmaps.get(&file.bitmap) else { drop(wm); self.pm_error(tid, PMERR_INV_HMF); return 0; };
             (bitmap.surface.clone(), file.description.clone())
         };
+        // Bits half set are not copied: a copy is the picture.
         let copy = copy_of(&source.lock_or_recover());
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.metafiles.room() { drop(wm); self.pm_error(tid, PMERR_TOO_MANY_METAFILES_IN_USE); return 0; }
         if !wm.bitmap_room(copy.width, copy.height) { drop(wm); self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); return 0; }
         let bitmap = wm.create_bitmap(copy, 24, 1);
-        wm.metafiles.add(Metafile { bitmap, description })
+        wm.metafiles.add(Metafile { bitmap, description, pending: None })
     }
 
     /// GpiDeleteMetaFile: the metafile and its picture go; `FALSE` for a

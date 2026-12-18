@@ -8,7 +8,7 @@
 # from the built samples. A crash leaves its input in fuzz/artifacts/.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-target=${1:?usage: fuzz/run.sh desktop_proto|lx_parse|lx_fixup|ne_parse|msgfile|os2rc|somidl|lx_link|bitmap|wallpaper_value|res_templates|pointer|wav|config_sys|profile|resolver|wps_setup|fea2_list|ipf_file|ipf_bitmap|lx_exepack|wap_zip|wap_manifest|wap_imports|cpp|bus_proto|hostbus_message|svc_file|permission_store|host_settings|host_font|font_face|net_tables|package_starter|desktop_model|gpi_region|pm_records|session_records|pm_structs|loader_image [seconds] [corpus]}
+target=${1:?usage: fuzz/run.sh desktop_proto|lx_parse|lx_fixup|ne_parse|msgfile|os2rc|somidl|lx_link|bitmap|wallpaper_value|res_templates|pointer|wav|config_sys|profile|resolver|wps_setup|fea2_list|ipf_file|ipf_bitmap|lx_exepack|wap_zip|wap_manifest|wap_imports|cpp|bus_proto|hostbus_message|svc_file|permission_store|metafile|host_settings|host_font|font_face|net_tables|package_starter|desktop_model|gpi_region|pm_records|session_records|pm_structs|loader_image [seconds] [corpus]}
 seconds=${2:-60}
 corpus=${3:-corpus/$target}
 mkdir -p "$corpus" "artifacts/$target"

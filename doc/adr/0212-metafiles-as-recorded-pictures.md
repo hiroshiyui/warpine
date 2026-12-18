@@ -59,3 +59,29 @@ Tested by `a_metafile_device_context_records_a_picture` and `samples/pm_metafile
 Unverified: all of the above but the option names and the errors' numbers.
 
 Tested by `a_played_metafile_draws_its_picture_without_the_page`, `samples/pm_metafile_test` (29 checks) and the golden picture `pm_metafile_test`, looked at on 2026-12-19: the picture at the window's bottom left and doubled beside it on the grey background.
+
+## Addendum (2026-12-19): step 3 built, the stored form
+
+`src/loader/metafile_codec.rs` (pure; the fuzz target `metafile` includes it) holds the format of decision 4:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | signature `WRPMETA` and `0x1A` |
+| 8 | 2 | version, 1 |
+| 10 | 2 | the description's length in bytes (UTF-8, at most 1012, no zero byte) |
+| 12 | 4 | width in pels (1 to 4096) |
+| 16 | 4 | height in pels (1 to 4096; width × height at most 4 194 304) |
+| 20 | 4 | units: 0, pels |
+| 24 | 4 | the deflated picture's length |
+| 28 | | the description, then the picture as a raw deflate stream: rows from the top, three bytes a pel (red, green, blue) |
+
+The reader refuses another signature (IBM's metafiles among them), another version, sizes outside the bounds, a description that is not UTF-8, a picture that does not inflate to exactly its size (the inflate stops there, so a header's claim allocates nothing by itself) and bytes after the picture.
+
+- **`GpiQueryMetaFileLength`, `GpiQueryMetaFileBits`** give that form of the picture, encoded at the call (the same bytes each time, the encoder being deterministic); an offset past the end is `PMERR_INV_METAFILE_OFFSET`, a length past it `PMERR_INV_METAFILE_LENGTH`.
+- **`GpiSetMetaFileBits`** writes into the stored form, which grows to hold the bytes (at most `MAX_STORED_LEN`, about 12.6 MB). Once the bits from their start are a whole metafile (the length their header gives; what lies past it is dropped), they become the metafile's picture and description. Until then (a transfer in parts) the picture stays as it was and the bits are kept and read back as set, at most 25 MB over a process's metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED`).
+- **`GpiSaveMetaFile`** writes a new file through the drives (the caller's protections and grants hold, as for `DosOpen`), never replacing one (`PMERR_DOSOPEN_FAILURE`), then deletes the handle; bits half set are `PMERR_INV_METAFILE`.
+- **`GpiLoadMetaFile`** reads at most `MAX_STORED_LEN` bytes; no file is `PMERR_DOSOPEN_FAILURE`, another format `PMERR_INV_METAFILE`.
+
+Unverified: the format, its bounds, which error each refusal gives, and what `GpiSetMetaFileBits` does with bits that are no whole metafile.
+
+Tested by the codec's four tests, `a_metafiles_bits_are_read_and_set`, `samples/pm_metafile_test` (55 checks) and the fuzz target (6.5 million runs in a minute on 2026-12-19, no finding).

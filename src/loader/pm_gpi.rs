@@ -1090,7 +1090,7 @@ impl super::Loader {
             }
             401 => {
                 // GpiLoadMetaFile(HAB hab, PCSZ pszFilename) → HMF
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 401))
+                ApiResult::Normal(self.gpi_load_metafile(vcpu_id, read_stack(8)))
             }
             411 => {
                 // GpiPlayMetaFile(HPS hps, HMF hmf, LONG lCount1, PLONG alOptarray,
@@ -1100,19 +1100,19 @@ impl super::Loader {
             }
             465 => {
                 // GpiQueryMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbData) → BOOL
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 465))
+                ApiResult::Normal(self.gpi_query_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16)))
             }
             466 => {
                 // GpiQueryMetaFileLength(HMF hmf) → LONG
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 466))
+                ApiResult::Normal(self.gpi_query_metafile_length(vcpu_id, read_stack(4)))
             }
             500 => {
                 // GpiSaveMetaFile(HMF hmf, PCSZ pszFilename) → BOOL
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 500))
+                ApiResult::Normal(self.gpi_save_metafile(vcpu_id, read_stack(4), read_stack(8)))
             }
             536 => {
                 // GpiSetMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbBuffer) → BOOL
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 536))
+                ApiResult::Normal(self.gpi_set_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16)))
             }
             604 => {
                 // DevCloseDC(HDC hdc) → HMF
