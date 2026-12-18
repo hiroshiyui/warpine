@@ -185,9 +185,15 @@ static int run_high(void)
     ULONG cb = 0x3000, flags = 0, n = 0, action = 0;
     HFILE hf;
     EXCEPTIONREGISTRATIONRECORD rec = { 0, high_guard };
-    check("DosAllocMem(OBJ_ANY) above 4 GB",
-          DosAllocMem(&high, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
-          && (ULONG_PTR)high >= 0x100000000UL);
+    /* A host that gives no high memory (WARPINE_HIGH_MEMORY=off, or one
+     * refusing the reservation): OBJ_ANY allocates below 4 GB. */
+    APIRET rc = DosAllocMem(&high, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+    if (rc == NO_ERROR && (ULONG_PTR)high < 0x100000000UL) {
+        printf("skip high memory: none to be had\n");
+        DosFreeMem(high);
+        return 0;
+    }
+    check("DosAllocMem(OBJ_ANY) above 4 GB", rc == NO_ERROR && (ULONG_PTR)high >= 0x100000000UL);
     check("DosAllocMem without OBJ_ANY below 4 GB",
           DosAllocMem(&low, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (ULONG_PTR)low < 0x100000000UL);
     char *h = (char *)high;
@@ -225,8 +231,15 @@ static int run_high(void)
      * yet refuses a pointer into it. */
     PVOID ext = 0;
     ULONG extsize = 0x40000000UL, info = 0;
-    check("DosAllocMem(OBJ_ANY) past the pool lies at 8 GB and up",
-          DosAllocMem(&ext, extsize, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR && (ULONG_PTR)ext >= 0x200000000UL);
+    /* The pool alone (WARPINE_HIGH_MEMORY=pool, or a host refusing the
+     * region past 4 GB): 1 GB more cannot be had. */
+    rc = DosAllocMem(&ext, extsize, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+    if (rc == ERROR_NOT_ENOUGH_MEMORY) {
+        printf("skip memory past 4 GB: none to be had\n");
+        check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
+        return 0;
+    }
+    check("DosAllocMem(OBJ_ANY) past the pool lies at 8 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x200000000UL);
     char *e = (char *)ext;
     if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
     check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');

@@ -1490,7 +1490,9 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     let we = lx_file.we.is_some();
     shared.we_program.store(we, std::sync::atomic::Ordering::Relaxed);
     // Its high-memory pool (ADR-0187): `DosAllocMem(OBJ_ANY)` above 4 GB.
-    if we && !loader.enable_we_pool() {
+    // `WARPINE_HIGH_MEMORY` narrows it for a run (ADR-0203 addendum).
+    let high = loader::paging::high_memory_setting(std::env::var(loader::paging::HIGH_MEMORY_ENV).ok().as_deref());
+    if we && !loader.enable_we_high_memory(high) {
         log::warn!("no high memory for this WE program: DosAllocMem(OBJ_ANY) allocates below 4 GB");
     }
     // A WE program that imports PM is a PM program too (ADR-0188).

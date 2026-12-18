@@ -34,6 +34,9 @@ export WARPINE_REQUIRE_NAMESPACES=1
 # IPv6 (ADR-0181): its tests skip without an IPv6 loopback; here they fail
 # instead, so a green run shows they ran.
 export WARPINE_REQUIRE_IPV6=1
+# WE programs' high memory (ADR-0187, ADR-0203): its checks skip where the
+# host refuses the reservation (strict overcommit); here they fail instead.
+export WARPINE_REQUIRE_HIGH_MEMORY=1
 # Drive C and the session directories: a fresh place, never a home's.
 SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT

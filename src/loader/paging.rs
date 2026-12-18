@@ -252,6 +252,32 @@ pub fn nx_setting(value: Option<&str>) -> bool {
     !value.is_some_and(|v| ["off", "0", "no", "false"].iter().any(|o| v.eq_ignore_ascii_case(o)))
 }
 
+/// The environment variable that narrows a WE program's high memory for a
+/// run (ADR-0203 addendum, hardening): `pool` gives the pool alone (no
+/// memory past 4 GB), `off` neither, as on a host that refuses them.
+pub const HIGH_MEMORY_ENV: &str = "WARPINE_HIGH_MEMORY";
+
+/// How much high memory a WE program gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighMemory {
+    /// The pool and the memory past 4 GB (the default).
+    All,
+    /// The pool alone.
+    Pool,
+    /// Neither: `OBJ_ANY` allocates below 4 GB.
+    Off,
+}
+
+/// `WARPINE_HIGH_MEMORY`'s value: `pool`, or `off` / `0` / `no` / `false`
+/// (any case); anything else, or nothing, is everything.
+pub fn high_memory_setting(value: Option<&str>) -> HighMemory {
+    match value {
+        Some(v) if v.eq_ignore_ascii_case("pool") => HighMemory::Pool,
+        Some(v) if ["off", "0", "no", "false"].iter().any(|o| v.eq_ignore_ascii_case(o)) => HighMemory::Off,
+        _ => HighMemory::All,
+    }
+}
+
 /// The process-table entry for the page holding `addr`.
 pub fn process_pte(addr: u32, access: PageAccess) -> u64 {
     process_pte_nx(addr, access, nx_enforced())
@@ -724,7 +750,15 @@ impl super::Loader {
     /// pool is reached only through the window. Called before the first
     /// WE thread's block; false when the memory cannot be had (the program
     /// then gets no high memory).
+    #[cfg(test)]
     pub(crate) fn enable_we_pool(&self) -> bool {
+        self.enable_we_high_memory(HighMemory::All)
+    }
+
+    /// [`Self::enable_we_pool`] as `WARPINE_HIGH_MEMORY` gives it: the
+    /// pool and the memory past 4 GB, the pool alone, or nothing (false).
+    pub(crate) fn enable_we_high_memory(&self, high: HighMemory) -> bool {
+        if high == HighMemory::Off { return false; }
         // A region of guest memory's table, with its own KVM slot (ADR-0203
         // stage 2).
         let Some(pool) = self.shared.guest_mem.enable_pool() else { return false };
@@ -747,7 +781,7 @@ impl super::Loader {
         }
         self.shared.we_pool.store(true, Ordering::Release);
         // Memory past 4 GB (ADR-0203 addendum): without it, the pool alone.
-        if !self.enable_we_ext() {
+        if high == HighMemory::All && !self.enable_we_ext() {
             warn!("the WE memory past 4 GB could not be had: the program has the pool alone");
         }
         true
@@ -1042,6 +1076,25 @@ mod tests {
         assert!(!crate::loader::guest_mem::protected(WE_POOL_BASE, 8));
         assert!(l.guest_write::<u64>(WE_POOL_TABLES, 7).is_none(), "no guest pointer writes them");
         assert!(l.guest_write::<u64>(WE_POOL_BASE, 7).is_some(), "the pool's memory is reached");
+    }
+
+    /// `WARPINE_HIGH_MEMORY`: the pool alone, or nothing, as a host
+    /// refusing the memory would give (ADR-0203 addendum, hardening).
+    #[test]
+    fn high_memory_can_be_narrowed_for_a_run() {
+        assert_eq!(high_memory_setting(None), HighMemory::All);
+        assert_eq!(high_memory_setting(Some("POOL")), HighMemory::Pool);
+        assert_eq!(high_memory_setting(Some("off")), HighMemory::Off);
+        assert_eq!(high_memory_setting(Some("0")), HighMemory::Off);
+        assert_eq!(high_memory_setting(Some("on")), HighMemory::All);
+        let l = crate::loader::Loader::new_mock();
+        assert!(l.enable_we_high_memory(HighMemory::Pool));
+        assert!(l.shared.we_pool.load(Ordering::Acquire) && !l.shared.we_ext.load(Ordering::Acquire), "the pool alone");
+        let [_, (_, pdpt)] = long_mode_tables(PAGING_BLOCKS_BASE, WeWindows { pool: true, ext: false }).expect("a block");
+        assert_eq!(u64::from_le_bytes(pdpt[64..72].try_into().unwrap()), 0, "no window at 8 GB");
+        let l = crate::loader::Loader::new_mock();
+        assert!(!l.enable_we_high_memory(HighMemory::Off));
+        assert!(!l.shared.we_pool.load(Ordering::Acquire) && !l.shared.guest_mem.has_pool());
     }
 
     /// Only one of the paging arena's blocks is accepted, whatever a CR3

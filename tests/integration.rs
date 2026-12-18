@@ -3734,9 +3734,30 @@ fn test_we_hello_from_gcc_and_clang() {
         // memory, used, queried, changed, written to a file and read back
         // from it, refused by a call not converted and freed (ADR-0203
         // addenda).
+        // A host that refuses the memory gives skip lines (ADR-0203
+        // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
+        // they fail the test, so a green run shows the checks ran.
+        let required = std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_some();
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 23, "{compiler} high:\n{out}");
+        assert!(!out.contains("FAIL"), "{compiler} high:\n{out}");
         assert_eq!(code, 0, "{compiler} high:\n{out}");
+        if out.contains("skip ") {
+            assert!(!required, "no high memory here, and it is required:\n{out}");
+            eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
+        } else {
+            assert_eq!(out.matches("ok   ").count(), 23, "{compiler} high:\n{out}");
+        }
+        // The pool alone and no high memory, as such a host gives them
+        // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
+                                          &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
+        assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
+        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 13
+                || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
+                                          &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
+        assert!(!out.contains("FAIL") && code == 0 && out.contains("skip high memory") && !out.contains("ok   "),
+                "{compiler} no high memory:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.
         let drive_c = dir.path().join("home/warpine/drive_c");

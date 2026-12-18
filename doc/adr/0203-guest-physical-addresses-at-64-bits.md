@@ -132,3 +132,8 @@ So stage 3 goes call by call with no change to the registry's form; the 650 or s
 
 Tests: `we_exec.rs`'s `the_calls_taking_whole_addresses_are_ones_that_may_pass_them` (each row against the generated table, `wide_address` set and not) and `dos_query_sys_info_writes_past_4_gb`; `we_hello high` has `DosQuerySysInfo` write past 4 GB while `DosGetDateTime` still refuses a pointer there (23 checks).
 
+### Hardening (2026-12-18)
+
+- **Hosts that refuse the memory.** The pool (2.75 GB) and the region past 4 GB (3 GB) are reserved without being committed (`MAP_NORESERVE`); a host with strict overcommit (`vm.overcommit_memory=2`) may refuse them, and the program then runs with the pool alone or with neither. `WARPINE_HIGH_MEMORY=pool|off` gives those cases on any host (`paging::high_memory_setting`). `we_hello high` prints a skip line in place of the checks that need what is missing; the integration test accepts it unless `WARPINE_REQUIRE_HIGH_MEMORY` is set, which `ci/matrix.sh` sets, so a green CI run shows the checks ran, and it runs the sample with both settings too.
+- **What the tests cost.** Measured 2026-12-18: `we_hello high`, allocating 2.25 GB of the pool and 1 GB past 4 GB, peaks at 75.8 MB resident, against 53.5 MB for a run without high memory: only the pages a program touches cost host memory.
+
