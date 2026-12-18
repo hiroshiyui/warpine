@@ -482,6 +482,25 @@ impl GuestMemory {
         Some(unsafe { r.ptr.add((gpa - r.base) as usize) })
     }
 
+    /// Give the host pages of `len` bytes at guest-physical `gpa` back
+    /// (`MADV_DONTNEED`): they cost no memory until touched again, and read
+    /// as zero then (WE's memory past 4 GB, freed: ADR-0203 addendum,
+    /// hardening). Only in a region added to the table (slot 1 and up,
+    /// private anonymous mappings), page aligned; never the low memory,
+    /// whose shared arena is a shared mapping. False when it was not done.
+    pub fn discard_phys(&self, gpa: GuestPhys, len: usize) -> bool {
+        const PAGE: GuestPhys = 4096;
+        if len == 0 || !gpa.is_multiple_of(PAGE) || !(len as GuestPhys).is_multiple_of(PAGE) { return false; }
+        if !self.region_of(gpa).is_some_and(|r| r.slot != 0) { return false; }
+        let Some(ptr) = self.ptr_at_phys(gpa, len) else { return false };
+        // SAFETY: `ptr..ptr + len` lies wholly inside one region's private
+        // anonymous mapping (checked by `ptr_at_phys`), page aligned; no
+        // reference into it is held across this call (all accesses copy
+        // through the pointer helpers). MADV_DONTNEED drops the pages, which
+        // read as zero when next touched; KVM's mappings of them follow.
+        unsafe { libc::madvise(ptr.cast::<libc::c_void>(), len, libc::MADV_DONTNEED) == 0 }
+    }
+
     /// Put the first `len` bytes of the file `fd` in place of the guest
     /// pages at `offset..offset + len`, shared (`MAP_SHARED | MAP_FIXED`):
     /// the shared arena (`shared_arena.rs`). The range must be page aligned

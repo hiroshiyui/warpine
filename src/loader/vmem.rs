@@ -227,6 +227,11 @@ impl PageMap {
         self.executable.range(..=page).next_back().is_some_and(|(_, &end)| page < end)
     }
 
+    /// Every tracked allocation: its base and bytes (for invariant checks).
+    pub fn spans(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.regions.iter().map(|(&base, r)| (base, r.end(base) - u64::from(base)))
+    }
+
     /// Whether `addr` lies in a tracked allocation.
     pub fn contains(&self, addr: u32) -> bool {
         self.find(addr).is_some()

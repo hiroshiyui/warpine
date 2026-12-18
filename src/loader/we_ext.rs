@@ -34,6 +34,35 @@ pub struct ExtMemory {
     pages: PageMap,
 }
 
+impl ExtMemory {
+    /// Its invariants (ADR-0193 rule 8): the allocator's own, and every
+    /// block's page states on an allocated block, within it. A block may
+    /// be allocated without page states while `ext_free_mem` gives its
+    /// pages back.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        self.alloc.check_invariants()?;
+        for (base, bytes) in self.pages.spans() {
+            match self.alloc.block_size(base) {
+                Some(size) if bytes <= u64::from(size) => {}
+                Some(size) => return Err(format!("page states at {base:#x} (+{bytes:#x}) past their block's {size:#x}")),
+                None => return Err(format!("page states at {base:#x} on no allocated block")),
+            }
+            if u64::from(base) + bytes > u64::from(WE_EXT_SIZE) {
+                return Err(format!("page states at {base:#x} (+{bytes:#x}) past the region"));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_invariants`] after a change, in debug builds: a
+    /// failure is a bug of Warpine's, not the program's.
+    fn checked(&self, what: &str) {
+        if cfg!(debug_assertions) && let Err(e) = self.check_invariants() {
+            panic!("{what} left the memory past 4 GB inconsistent: {e}");
+        }
+    }
+}
+
 impl Default for ExtMemory {
     fn default() -> Self {
         ExtMemory { alloc: MemoryManager::new(0, WE_EXT_SIZE), pages: PageMap::default() }
@@ -114,17 +143,16 @@ impl super::Loader {
         if !self.shared.we_ext.load(Ordering::Acquire) { return ERROR_NOT_ENOUGH_MEMORY; }
         let size = cb.div_ceil(PAGE_SIZE) * PAGE_SIZE;
         // The block and its page states in one hold, so a free in between
-        // cannot see the one without the other; freed memory zeroed before
-        // the block can be reached.
+        // cannot see the one without the other. Freed memory is zero
+        // already: `ext_free_mem` gives a block's pages back (or zeroes
+        // them) before the allocator may hand it out again.
         let changes = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
-            let Some((off, stale)) = ext.alloc.alloc_reporting(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
+            let Some((off, _stale)) = ext.alloc.alloc_reporting(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
             ext.alloc.take_pending();
-            if stale > 0 && !self.zero_ext(off, stale) {
-                ext.alloc.free(off);
-                return ERROR_NOT_ENOUGH_MEMORY;
-            }
-            (off, ext.pages.allocate(off, size, flag))
+            let changes = ext.pages.allocate(off, size, flag);
+            ext.checked("DosAllocMem");
+            (off, changes)
         };
         let (off, changes) = changes;
         self.apply_ext_changes(&changes);
@@ -136,17 +164,28 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// `DosFreeMem` of the block at offset `off`.
+    /// `DosFreeMem` of the block at offset `off`: its pages not present,
+    /// every vCPU's TLB flushed, then their host memory given back
+    /// (`discard_phys`; zeroed instead where that fails), and only then
+    /// the block free for another allocation, which so finds it zero.
     pub(crate) fn ext_free_mem(&self, off: u32) -> u32 {
-        let changes = {
+        let (changes, size) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
+            let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
+            // A second free of the block finds no page states: refused.
             let Some(changes) = ext.pages.free(off) else { return ERROR_INVALID_ADDRESS };
-            ext.alloc.free(off);
-            ext.alloc.take_pending();
-            changes
+            ext.checked("DosFreeMem");
+            (changes, size)
         };
         self.apply_ext_changes(&changes);
         self.flush_tlbs();
+        if !self.shared.guest_mem.discard_phys(phys(off), size as usize) && !self.zero_ext(off, size) {
+            log::warn!("WE memory past 4 GB at {:#x}: freed but neither given back nor zeroed", window(off));
+        }
+        let mut ext = self.shared.ext_mem.lock_or_recover();
+        ext.alloc.free(off);
+        ext.alloc.take_pending();
+        ext.checked("DosFreeMem");
         NO_ERROR
     }
 
@@ -164,6 +203,7 @@ impl super::Loader {
             for &page in &outcome.committed {
                 if !self.zero_ext(page, PAGE_SIZE) { return ERROR_INVALID_ADDRESS; }
             }
+            ext.checked("DosSetMem");
             outcome
         };
         self.apply_ext_changes(&outcome.changes);
@@ -291,6 +331,29 @@ mod tests {
         l.system_read::<u64>(pte_at(off)).unwrap()
     }
 
+    /// The invariants hold through allocations, changes and frees, and a
+    /// page-state run on no block, or past its block, is found.
+    #[test]
+    fn the_regions_invariants_hold_and_catch_strays() {
+        let l = we_loader();
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va).unwrap();
+        assert_eq!(l.ext_set_mem(off, 0x1000, RW | PAG_GUARD), NO_ERROR);
+        assert_eq!(l.shared.ext_mem.lock_or_recover().check_invariants(), Ok(()));
+        assert_eq!(l.ext_free_mem(off), NO_ERROR);
+        assert_eq!(l.shared.ext_mem.lock_or_recover().check_invariants(), Ok(()));
+        // A stray run: page states on no allocated block.
+        let mut stray = ExtMemory::default();
+        let _ = stray.pages.allocate(0x10_0000, 0x1000, RW);
+        assert!(stray.check_invariants().unwrap_err().contains("no allocated block"));
+        // A run longer than its block.
+        let mut long = ExtMemory::default();
+        let base = long.alloc.alloc(0x1000).unwrap();
+        let _ = long.pages.allocate(base, 0x2000, RW);
+        assert!(long.check_invariants().unwrap_err().contains("past their block"));
+    }
+
     /// The region's window: offsets inside it, nothing before, past its end
     /// or without the region; its tables below 4 GB, protected, out of the
     /// pool's allocatable part.
@@ -359,6 +422,10 @@ mod tests {
         assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | RW, |va| { got = va; true }), NO_ERROR);
         assert_eq!(l.ext_offset(got), Some(off), "the freed block again");
         assert_eq!(l.guest_read_phys::<u32>(phys(off + 0x3FFC)), Some(0), "zeroed");
+        // Given back to the host: only touched pages are resident.
+        assert!(l.shared.guest_mem.discard_phys(phys(off), 0x4000), "a region's pages can be given back");
+        assert!(!l.shared.guest_mem.discard_phys(0x10_0000, 0x1000), "never the low memory");
+        assert!(!l.shared.guest_mem.discard_phys(phys(off) + 8, 0x1000), "page aligned only");
         // A place that cannot be written frees the block.
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |_| false), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_alloc_mem(0, PAG_COMMIT | RW, |_| true), ERROR_INVALID_PARAMETER);
