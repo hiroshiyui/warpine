@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers, and sockets' buffers (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers, sockets' buffers, and the area's size as a host setting (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -124,3 +124,15 @@ TCPIP64's `send`, `recv`, `sendto` and `recvfrom` take their data buffer from th
 Left: socket addresses and the other calls' buffers there (`getsockopt`, `inet_ntop`, `getnameinfo` …) are still refused, as is a datagram of more than 1 MB (none exists: UDP's largest is 64 KB). `WrpIoSubmit` cannot name such a buffer at all: `WRPIOREQ.ulBuffer` is a `ULONG`, so a WE program's requests reach no memory above 4 GB, the pool's neither; a wider record is an API change for an ADR-0185 addendum. The 1 MB a call is Warpine's choice (unverified).
 
 Tests: `we_socket_test`'s three checks (a datagram sent from and received into the area, a receive across a page boundary keeping the bytes after it, a receive of 2 MB asked taking the one byte there is), required where `WARPINE_REQUIRE_HIGH_MEMORY` is set.
+
+## Addendum 2026-12-18: the area's size is the host's setting
+
+Stage 5 fixed the area at 64 GB. A host with a use for more (a program that reserves a large sparse table) or less now says so:
+
+- **Where:** `[high-memory] area = "128G"` in the host settings file (ADR-0204; `warpine --settings high-memory-area NG|default`), or `WARPINE_HIGH_MEMORY_AREA`, which overrides the file and carries it into a package's namespaces, where the file is not seen. Whole gigabytes, 1 to 512; a value that is no size is told and the default taken. No guest reaches either.
+- **How:** the layout of the tables' part of the slot is sized for the largest area (`WE_EXT_AREA_MAX`, 512 GB, the whole PML4 entry: 1 GB of table space, 512 directories), and a process uses it as far as its own area reaches (`SharedState::ext_area`, taken by `enable_we_ext` and fixed from then): its PDPT leads only to that many directories, its allocator ends there, and every check of an offset is against it. The table space is address space of the host's until a table is touched, so a larger layout costs nothing: `we_hello high` peaks at 65.1 MB with 512 GB as with 64.
+- **What it bounds:** address space, not memory. The frames stay 3 GB, and commits are counted against them as before. A larger area lets a program spread its frames over more 2 MB spans, each with a 4 KB table: at most 128 MB of tables for 64 GB, 1 GB for 512 GB (a frame in every span), inside the session's memory limit (ADR-0116).
+
+Warpine's own (unverified): the key and the variable, their format, the range and the default. A settings file with `[high-memory]` is refused by a Warpine from before it ("no table"), which then starts with its defaults.
+
+Tests: `the_area_is_as_large_as_the_host_set` (2 GB, 512 GB with its last page written, sizes clamped), the settings' `an_area_is_gigabytes_with_their_letter` and `the_high_memory_area_comes_from_the_variable_or_the_default`, and `we_hello area` counting 4 GB blocks: 16 by default, 4 with the file's 16 GB, 32 with the variable's 128 GB over it, 128 with 512 GB.

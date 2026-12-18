@@ -851,10 +851,14 @@ impl super::Loader {
         if !self.shared.guest_mem.advise_small_phys(WE_EXT_TABLES, WE_EXT_TABLES_SIZE as usize) {
             log::debug!("the WE memory past 4 GB: its tables may get huge pages");
         }
-        // The area's PDPT: an entry a gigabyte, each leading to its
-        // directory (every entry not present until a table is put in).
+        // The area's PDPT: an entry a gigabyte of the size the host set,
+        // each leading to its directory (every entry not present until a
+        // table is put in); nothing past it is mapped.
+        let area = self.shared.ext_area.load(Ordering::Acquire).clamp(WE_EXT_AREA_UNIT, WE_EXT_AREA_MAX) & !(WE_EXT_AREA_UNIT - 1);
+        self.shared.ext_area.store(area, Ordering::Release);
+        *self.shared.ext_mem.lock_or_recover() = super::we_ext::ExtMemory::of_size(area);
         let pdpt: Vec<u8> = (0..u64::from(PAGE_SIZE) / 8)
-            .flat_map(|k| if k < u64::from(WE_EXT_DIRECTORIES) { (WE_EXT_DIRS + k * u64::from(PAGE_SIZE)) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
+            .flat_map(|k| if k < area / WE_EXT_AREA_UNIT { (WE_EXT_DIRS + k * u64::from(PAGE_SIZE)) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
             .collect();
         if self.shared.guest_mem.write_bytes_phys(WE_EXT_PDPT, &pdpt).is_none() {
             warn!("the WE memory past 4 GB: its PDPT could not be written");
@@ -1095,7 +1099,7 @@ mod tests {
         assert!((2..512).all(|i| entry(&pml4, 8 * i) == 0));
         assert!((7..512).all(|i| entry(&pdpt, 8 * i) == 0), "no window in the thread's PDPT");
         assert_eq!(WE_EXT_AREA >> 39, 1, "the area is PML4 entry 1's");
-        const { assert!(WE_EXT_AREA_SIZE <= 1 << 39, "within it") };
+        const { assert!(WE_EXT_AREA_MAX <= 1 << 39, "within it") };
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];
         for off in (0..PAGE_SIZE).step_by(4).filter(|o| !fields.contains(o)) {
             assert_eq!(word(off), 0, "ring-0 page offset {off:#x}");

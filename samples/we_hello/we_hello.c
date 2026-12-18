@@ -328,10 +328,23 @@ static int run_deep(void)
     return 0;
 }
 
+/* Run with "area": how many blocks of nearly 4 GB the reservation area
+ * past 4 GB holds, its size being the host's setting (ADR-0210). */
+static int run_area(void)
+{
+    PVOID p;
+    int n = 0;
+    while (n < 200 && DosAllocMem(&p, 0xFFFF0000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+           && (ULONG_PTR)p >= 0x8000000000UL) n++;
+    printf("the area holds %d blocks of 4 GB\n", n);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && same(argv[1], "deep")) return run_deep();
     if (argc >= 2 && same(argv[1], "high")) return run_high();
+    if (argc >= 2 && same(argv[1], "area")) return run_area();
     if (argc >= 2 && same(argv[1], "child")) return run_child();
     if (argc >= 2 && same(argv[1], "startapp")) return run_startapp();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");

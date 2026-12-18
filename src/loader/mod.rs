@@ -707,10 +707,14 @@ pub struct SharedState {
     /// `DosAllocMem(OBJ_ANY)`'s allocator in a WE process's pool (ADR-0187).
     pub pool_mgr: Mutex<MemoryManager>,
     /// A WE process's memory past 4 GB is mapped (ADR-0203 addendum,
-    /// `we_ext.rs`): its window at `WE_EXT_WINDOW` is reached.
+    /// `we_ext.rs`): its reservation area at `WE_EXT_AREA` is reached.
     pub we_ext: AtomicBool,
     /// Its allocator and page states, in offsets from `WE_EXT_BASE`.
     pub ext_mem: Mutex<we_ext::ExtMemory>,
+    /// The reservation area's size, in bytes (whole gigabytes, at most
+    /// `WE_EXT_AREA_MAX`): the host's setting, taken when the process's
+    /// memory past 4 GB is set up (`enable_we_ext`) and fixed from then.
+    pub ext_area: std::sync::atomic::AtomicU64,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
     /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
@@ -929,6 +933,7 @@ impl Loader {
             we_pool: AtomicBool::new(false),
             we_ext: AtomicBool::new(false),
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
+            ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
@@ -1087,6 +1092,7 @@ impl Loader {
             we_pool: AtomicBool::new(false),
             we_ext: AtomicBool::new(false),
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
+            ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),

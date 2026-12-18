@@ -36,7 +36,15 @@ pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - WE_POOL_DIRECTORIES * 0x1000;
 pub const WE_EXT_BASE: u64 = 0x1_0000_0000;
 pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB of frames
 pub const WE_EXT_AREA: u64 = 0x80_0000_0000; // 512 GB
-pub const WE_EXT_AREA_SIZE: u64 = 0x10_0000_0000; // 64 GB of address space
+/// The area's size unless the host's settings say otherwise (`[high-memory]
+/// area`, `WARPINE_HIGH_MEMORY_AREA`): 64 GB of address space.
+pub const WE_EXT_AREA_DEFAULT: u64 = 0x10_0000_0000;
+/// The largest area a host may set, the whole PML4 entry: 512 GB. The
+/// tables' part of the slot is laid out for it, used only as far as the
+/// process's area reaches.
+pub const WE_EXT_AREA_MAX: u64 = 0x80_0000_0000;
+/// A gigabyte, the unit the area's size is set in (one directory each).
+pub const WE_EXT_AREA_UNIT: u64 = 1 << 30;
 /// Its page tables (one 4 KB table for each 2 MB of the area), its
 /// directories (one a gigabyte) and the PDPT every WE thread's PML4 entry
 /// 1 leads to, in the same slot right past the frames: no guest address
@@ -44,11 +52,11 @@ pub const WE_EXT_AREA_SIZE: u64 = 0x10_0000_0000; // 64 GB of address space
 /// (ADR-0210, tables on demand). A table is in use only while its 2 MB
 /// holds a frame.
 pub const WE_EXT_TABLES: u64 = WE_EXT_BASE + WE_EXT_SIZE as u64;
-pub const WE_EXT_DIRECTORIES: u32 = (WE_EXT_AREA_SIZE >> 30) as u32;
-pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + WE_EXT_AREA_SIZE / 512;
+pub const WE_EXT_DIRECTORIES: u32 = (WE_EXT_AREA_MAX >> 30) as u32;
+pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + WE_EXT_AREA_MAX / 512;
 pub const WE_EXT_PDPT: u64 = WE_EXT_DIRS + WE_EXT_DIRECTORIES as u64 * 0x1000;
 /// The tables', directories' and PDPT's part of the slot, in whole 2 MB.
-pub const WE_EXT_TABLES_SIZE: u32 = ((WE_EXT_AREA_SIZE / 512) as u32 + (WE_EXT_DIRECTORIES + 1) * 0x1000).next_multiple_of(1 << 21);
+pub const WE_EXT_TABLES_SIZE: u32 = ((WE_EXT_AREA_MAX / 512) as u32 + (WE_EXT_DIRECTORIES + 1) * 0x1000).next_multiple_of(1 << 21);
 /// The pool's allocatable part: below its own directories.
 pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`

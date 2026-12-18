@@ -3761,6 +3761,25 @@ fn test_we_hello_from_gcc_and_clang() {
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
         assert!(!out.contains("FAIL") && code == 0 && out.contains("skip high memory") && !out.contains("ok   "),
                 "{compiler} no high memory:\n{out}");
+        // The reservation area's size is the host's setting (ADR-0210
+        // addendum): 64 GB by default, sixteen blocks of nearly 4 GB; the
+        // variable's and the settings file's sizes, the variable first.
+        let settings = dir.path().join("area-settings.toml");
+        std::fs::write(&settings, "[settings]\nformat = \"1\"\n[high-memory]\narea = \"16G\"\n").unwrap();
+        let blocks = |env: &[(&str, &str)]| {
+            let (out, code) = run_sample_args(exe.to_str().unwrap(), &["area"], 15, env);
+            assert_eq!(code, 0, "{compiler} area:\n{out}");
+            out.lines().find_map(|l| l.strip_prefix("the area holds ")?.strip_suffix(" blocks of 4 GB")?.parse::<u32>().ok())
+                .unwrap_or_else(|| panic!("{compiler} area:\n{out}"))
+        };
+        let file = [("WARPINE_SETTINGS_FILE", settings.to_str().unwrap())];
+        let both = [file[0], ("WARPINE_HIGH_MEMORY_AREA", "128G")];
+        let got = (blocks(&[]), blocks(&file), blocks(&both), blocks(&[("WARPINE_HIGH_MEMORY_AREA", "512G")]));
+        if got.0 == 0 {
+            assert!(!required, "no memory past 4 GB here, and it is required");
+        } else {
+            assert_eq!(got, (16, 4, 32, 128), "{compiler}: the default, the file's 16 GB, the variable's 128 GB, 512 GB");
+        }
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.
         let drive_c = dir.path().join("home/warpine/drive_c");

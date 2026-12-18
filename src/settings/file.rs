@@ -15,6 +15,8 @@
 //! size = "1280x800"
 //! [sound]
 //! enabled = false
+//! [high-memory]
+//! area = "128G"             # a WE program's address space past 4 GB
 //! ```
 //!
 //! Warpine's own (unverified): the file, its schema and its location.
@@ -30,6 +32,10 @@ pub const MAX_LABEL: usize = 11;
 /// The smallest and largest desktop sides, in pels.
 pub const MIN_DESKTOP_SIDE: u32 = 320;
 pub const MAX_DESKTOP_SIDE: u32 = 8192;
+/// The smallest and largest reservation area of a WE program's memory
+/// past 4 GB, in gigabytes (ADR-0210: the largest is a whole PML4 entry).
+pub const MIN_AREA_GB: u32 = 1;
+pub const MAX_AREA_GB: u32 = 512;
 /// The longest host path of a drive, in bytes (Linux's `PATH_MAX`).
 pub const MAX_HOST_PATH: usize = 4096;
 
@@ -52,6 +58,9 @@ pub struct Settings {
     pub desktop_size: Option<(u32, u32)>,
     /// Sound on or off; on when absent.
     pub sound: Option<bool>,
+    /// The reservation area of a WE program's memory past 4 GB, in
+    /// gigabytes; None for Warpine's default.
+    pub high_memory_area: Option<u32>,
 }
 
 /// The first drive the file may map (D:); C: is Warpine's own.
@@ -149,12 +158,30 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                     _ => return unknown(key, *line),
                 }
             }
+        } else if table == "high-memory" {
+            for (key, (value, line)) in keys {
+                match (key.as_str(), value) {
+                    ("area", Value::Str(s)) => {
+                        settings.high_memory_area = Some(parse_area(s).ok_or_else(|| format!(
+                            "line {line}: area {s:?} is not gigabytes as \"64G\", {MIN_AREA_GB} to {MAX_AREA_GB}"))?);
+                    }
+                    _ => return unknown(key, *line),
+                }
+            }
         } else {
             let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
             return Err(format!("line {line}: no table [{table}]"));
         }
     }
     Ok(settings)
+}
+
+/// A reservation area's size in gigabytes, from `64G` (or `64g`): digits
+/// alone before the letter, [`MIN_AREA_GB`] to [`MAX_AREA_GB`].
+pub fn parse_area(s: &str) -> Option<u32> {
+    let digits = s.strip_suffix(['G', 'g'])?;
+    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    digits.parse().ok().filter(|n| (MIN_AREA_GB..=MAX_AREA_GB).contains(n))
 }
 
 /// A basic TOML string of `s`.
@@ -185,6 +212,7 @@ pub fn render(settings: &Settings) -> String {
     }
     if let Some((w, h)) = settings.desktop_size { out.push_str(&format!("\n[desktop]\nsize = \"{w}x{h}\"\n")); }
     if let Some(on) = settings.sound { out.push_str(&format!("\n[sound]\nenabled = {on}\n")); }
+    if let Some(gb) = settings.high_memory_area { out.push_str(&format!("\n[high-memory]\narea = \"{gb}G\"\n")); }
     out
 }
 
@@ -195,8 +223,10 @@ mod tests {
     #[test]
     fn a_full_file_parses_and_renders_back_alike() {
         let text = "[settings]\nformat = \"1\"\n[drive-D]\npath = \"/srv/os2 data\"\nlabel = \"DATA\"\nread-only = true\n\
-                    [drive-z]\npath = '/tmp/z'\n[desktop]\nsize = \"1280x800\"\n[sound]\nenabled = false\n";
+                    [drive-z]\npath = '/tmp/z'\n[desktop]\nsize = \"1280x800\"\n[sound]\nenabled = false\n\
+                    [high-memory]\narea = \"128G\"\n";
         let s = parse(text).expect("parses");
+        assert_eq!(s.high_memory_area, Some(128));
         assert_eq!(s.drives[&3], DriveSetting { path: "/srv/os2 data".into(), label: Some("DATA".into()), read_only: true });
         assert_eq!(s.drives[&25].path, "/tmp/z");
         assert_eq!((s.desktop_size, s.sound), (Some((1280, 800)), Some(false)));
@@ -217,11 +247,26 @@ mod tests {
             ("[desktop]\nsize = \"100x100\"\n", "WxH"),
             ("[desktop]\nsize = \"wide\"\n", "WxH"),
             ("[sound]\nenabled = \"no\"\n", "no key"),
+            ("[high-memory]\narea = \"0G\"\n", "gigabytes"),
+            ("[high-memory]\narea = \"513G\"\n", "gigabytes"),
+            ("[high-memory]\narea = \"64\"\n", "gigabytes"),
+            ("[high-memory]\narea = \"+64G\"\n", "gigabytes"),
+            ("[high-memory]\nsize = \"64G\"\n", "no key"),
             ("[settings]\nformat = \"2\"\n", "newer Warpine"),
             ("[network]\nmode = \"x\"\n", "no table"),
         ] {
             let e = parse(text).expect_err(text);
             assert!(e.contains(what), "{text:?}: {e}");
+        }
+    }
+
+    /// A reservation area's size: whole gigabytes with their letter, 1 to
+    /// 512, digits alone.
+    #[test]
+    fn an_area_is_gigabytes_with_their_letter() {
+        assert_eq!((parse_area("1G"), parse_area("64g"), parse_area("512G")), (Some(1), Some(64), Some(512)));
+        for bad in ["", "G", "0G", "513G", "64", "64M", " 64G", "6 4G", "-1G", "0064G", "1.5G"] {
+            assert_eq!(parse_area(bad), None, "{bad:?}");
         }
     }
 

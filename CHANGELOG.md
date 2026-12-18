@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **The area past 4 GB is as large as the host sets it**: `warpine --settings high-memory-area 128G` (the settings file's `[high-memory] area`, or `WARPINE_HIGH_MEMORY_AREA`) gives WE programs 1 to 512 GB of address space to reserve past 4 GB, 64 GB by default; the frames stay 3 GB (ADR-0210 addendum).
 - **WE programs' sockets take buffers past 4 GB**: TCPIP64's `send`, `recv`, `sendto` and `recvfrom` take a buffer in the reservation area, through a copy below 4 GB of at most 1 MB a call (ADR-0210 addendum).
 - **DOSCALLS' calls take names and buffers past 4 GB** (ADR-0210's sixth stage, a first slice): `gen_api` marks, from the headers, the strings a call only reads and the buffers named with their lengths (`pInfoBuf` / `cbInfoBuf`); a WE program's `DosOpen`, `DosDelete`, `DosQueryPathInfo`, `DosQueryFSInfo`, `DosSearchPath` and others then take them from the reservation area, copied below 4 GB for the call and back after it.
 - **`--gdb` reads WE memory past 4 GB**: the GDB stub reads and writes a WE program's reservation area through its page tables, as the calls do (an untouched committed page reads as zeros; a write needs a page the program has touched).

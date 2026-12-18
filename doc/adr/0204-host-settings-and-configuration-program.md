@@ -107,3 +107,7 @@ A package's process passes none, as its user profile is its own. With `WARPINE_D
 **Warpine's choice (unverified):** the variable and its format, and the colours taken only when a server starts, not again while it runs.
 
 Test: `system_setup_built_by_gcc_and_clang_shows_and_saves_settings` (a desktop server the next program starts draws its desktop in the saved colour); `pm_syscolor.rs`'s `saved_colors_are_read_and_passed_on_whole`.
+
+## Addendum 2026-12-18: the high-memory area
+
+The file gains `[high-memory] area = "NG"` (1 to 512), the size of a WE program's reservation area past 4 GB (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-area NG|default` and overridden by `WARPINE_HIGH_MEMORY_AREA`. Format `"1"` still: an older Warpine refuses the table and starts with its defaults.

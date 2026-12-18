@@ -87,6 +87,8 @@ fn frame_of(gpa: u64) -> Option<u32> {
 /// The area's allocator, page states, frames and commit count, in offsets
 /// from its start.
 pub struct ExtMemory {
+    /// The area's size in bytes: the address space offsets lie in.
+    size: u64,
     alloc: MemoryManager<u64>,
     pages: PageMap<u64>,
     frames: Frames,
@@ -127,7 +129,7 @@ impl ExtMemory {
                 Some(size) => return Err(format!("page states at {base:#x} (+{bytes:#x}) past their block's {size:#x}")),
                 None => return Err(format!("page states at {base:#x} on no allocated block")),
             }
-            if base + bytes > WE_EXT_AREA_SIZE {
+            if base + bytes > self.size {
                 return Err(format!("page states at {base:#x} (+{bytes:#x}) past the area"));
             }
         }
@@ -164,8 +166,16 @@ impl ExtMemory {
 
 impl Default for ExtMemory {
     fn default() -> Self {
+        Self::of_size(WE_EXT_AREA_DEFAULT)
+    }
+}
+
+impl ExtMemory {
+    /// An empty area of `size` bytes of address space.
+    pub(crate) fn of_size(size: u64) -> Self {
         ExtMemory {
-            alloc: MemoryManager::new(0, WE_EXT_AREA_SIZE),
+            size,
+            alloc: MemoryManager::new(0, size),
             pages: PageMap::default(),
             frames: Frames::default(),
             committed: 0,
@@ -213,7 +223,7 @@ fn pages_of_chunk(chunk: u64, first: u64, end: u64) -> impl Iterator<Item = u64>
 /// or when the process has no such memory.
 pub(crate) fn area_offset(shared: &super::SharedState, va: u64) -> Option<u64> {
     if !shared.we_ext.load(Ordering::Acquire) { return None; }
-    va.checked_sub(WE_EXT_AREA).filter(|&off| off < WE_EXT_AREA_SIZE)
+    va.checked_sub(WE_EXT_AREA).filter(|&off| off < shared.ext_area.load(Ordering::Acquire))
 }
 
 /// `--gdb` reading the area at offset `off` into `data` (ADR-0210): page
@@ -227,7 +237,7 @@ pub(crate) fn debugger_read(shared: &super::SharedState, off: u64, data: &mut [u
     let mut done = 0;
     while done < data.len() {
         let at = off + done as u64;
-        if at >= WE_EXT_AREA_SIZE { break; }
+        if at >= ext.size { break; }
         let n = (((at | (PAGE - 1)) + 1 - at) as usize).min(data.len() - done);
         let Some(entry) = shared.guest_mem.read_phys::<u64>(pte_at(at)) else { break };
         if entry != 0 {
@@ -249,8 +259,8 @@ pub(crate) fn debugger_read(shared: &super::SharedState, off: u64, data: &mut [u
 /// without one (reserved, or committed and never touched: the program's
 /// first touch gives it its frame).
 pub(crate) fn debugger_write(shared: &super::SharedState, off: u64, data: &[u8]) -> bool {
-    let _ext = shared.ext_mem.lock_or_recover();
-    let Some(end) = off.checked_add(data.len() as u64).filter(|&e| e <= WE_EXT_AREA_SIZE) else { return false };
+    let ext = shared.ext_mem.lock_or_recover();
+    let Some(end) = off.checked_add(data.len() as u64).filter(|&e| e <= ext.size) else { return false };
     let mut pieces = Vec::new();
     let mut at = off;
     while at < end {
@@ -310,7 +320,7 @@ impl super::Loader {
     /// entries (adjacent frames joined); None past the area's end or for
     /// a page not reachable (see `ext_translate`).
     fn ext_pieces(&self, ext: &mut ExtMemory, off: u64, len: usize, write: bool) -> Option<Vec<(Piece, usize)>> {
-        let end = off.checked_add(len as u64).filter(|&e| e <= WE_EXT_AREA_SIZE)?;
+        let end = off.checked_add(len as u64).filter(|&e| e <= ext.size)?;
         let mut pieces: Vec<(Piece, usize)> = Vec::new();
         let mut at = off;
         if len == 0 { self.ext_translate(ext, off, write)?; }
@@ -601,17 +611,18 @@ impl super::Loader {
     /// and flags; memory no block holds is free, up to `cb` (whole pages)
     /// or the area's end.
     pub(crate) fn ext_query_mem(&self, off: u64, cb: u32) -> (u32, u32) {
-        self.shared.ext_mem.lock_or_recover().pages.query(off, cb).unwrap_or_else(|| {
+        let ext = self.shared.ext_mem.lock_or_recover();
+        ext.pages.query(off, cb).unwrap_or_else(|| {
             let page = off & !u64::from(PAGE_SIZE - 1);
             let want = u64::from(cb.div_ceil(PAGE_SIZE)) * u64::from(PAGE_SIZE);
-            (want.min(WE_EXT_AREA_SIZE - page).clamp(u64::from(PAGE_SIZE), u64::from(!(PAGE_SIZE - 1))) as u32, PAG_FREE)
+            (want.min(ext.size.saturating_sub(page)).clamp(u64::from(PAGE_SIZE), u64::from(!(PAGE_SIZE - 1))) as u32, PAG_FREE)
         })
     }
 
     /// The bytes of a buffer of `len` at offset `off` within the area;
     /// None for one running past its end.
     fn ext_span(&self, off: u64, len: u32) -> Option<u32> {
-        off.checked_add(u64::from(len)).filter(|&end| end <= WE_EXT_AREA_SIZE).map(|_| len)
+        off.checked_add(u64::from(len)).filter(|&end| end <= self.shared.ext_area.load(Ordering::Acquire)).map(|_| len)
     }
 
     /// A WE program's count place `pcb` (0: none, as for the 32-bit
@@ -717,6 +728,60 @@ mod tests {
         assert!(l.enable_we_pool());
         assert!(l.shared.we_ext.load(Ordering::Acquire), "memory past 4 GB with the pool");
         l
+    }
+
+    /// A WE process whose host set the area's size.
+    fn we_loader_with_area(bytes: u64) -> crate::loader::Loader {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        l.shared.ext_area.store(bytes, Ordering::Release);
+        assert!(l.enable_we_pool());
+        l
+    }
+
+    /// The area's size is the host's setting (ADR-0210 addendum): a small
+    /// one names and maps no more than its gigabytes and reserves no more;
+    /// the largest, the whole PML4 entry, reserves hundreds of gigabytes,
+    /// its last page committed and written through the last table; a size
+    /// out of range is clamped, to whole gigabytes.
+    #[test]
+    fn the_area_is_as_large_as_the_host_set() {
+        const GB: u64 = 1 << 30;
+        let reserve = |l: &crate::loader::Loader, cb: u32| { let mut va = 0; (l.ext_alloc_mem(cb, RW, |v| { va = v; true }), va) };
+        let upper = |l: &crate::loader::Loader, k: u64| l.table_entry(WE_EXT_PDPT + 8 * k).unwrap();
+        // 2 GB: two directories, offsets below 2 GB.
+        let l = we_loader_with_area(2 * GB);
+        assert_eq!((l.ext_offset(WE_EXT_AREA + 2 * GB - 1), l.ext_offset(WE_EXT_AREA + 2 * GB)), (Some(2 * GB - 1), None));
+        assert!(upper(&l, 1) != 0 && upper(&l, 2) == 0, "nothing mapped past it");
+        assert_eq!(reserve(&l, 0x6000_0000).0, NO_ERROR);
+        assert_eq!(reserve(&l, 0x6000_0000).0, ERROR_NOT_ENOUGH_MEMORY, "3 GB do not fit in 2");
+        assert!(write_u32(&l, 2 * GB - 2, 0).is_none(), "past its end");
+        assert_eq!(l.ext_query_mem(2 * GB - 0x1000, 0x10000), (0x1000, PAG_FREE), "free up to its end");
+        assert!(l.shared.ext_mem.lock().unwrap().check_invariants().is_ok());
+        // 512 GB: every directory, 127 blocks of nearly 4 GB reserved.
+        let l = we_loader_with_area(WE_EXT_AREA_MAX);
+        assert!(upper(&l, 511) != 0);
+        let mut last = 0;
+        for _ in 0..127 {
+            let (rc, va) = reserve(&l, 0xFFFF_0000);
+            assert_eq!(rc, NO_ERROR);
+            last = va;
+        }
+        let off = l.ext_offset(last).unwrap();
+        assert!(off >= 500 * GB, "{off:#x}");
+        let end = off + 0xFFFF_0000 - PAGE;
+        assert_eq!(l.ext_set_mem(end, 0x1000, PAG_COMMIT | RW), NO_ERROR);
+        assert!(write_u32(&l, end + 0xFFC, 0x5A5A_5A5A).is_some());
+        assert_eq!(read_u32(&l, end + 0xFFC), Some(0x5A5A_5A5A));
+        assert!(pte_at(end) < WE_EXT_DIRS, "its entry within the tables");
+        assert!(l.shared.ext_mem.lock().unwrap().check_invariants().is_ok());
+        // Out of range, or no whole gigabytes.
+        for (set, got) in [(0, GB), (GB + 5, GB), (u64::MAX, WE_EXT_AREA_MAX), (3 * GB + GB / 2, 3 * GB)] {
+            let l = we_loader_with_area(set);
+            assert_eq!(l.shared.ext_area.load(Ordering::Acquire), got, "{set:#x}");
+            assert_eq!(l.ext_offset(WE_EXT_AREA + got), None);
+            assert_eq!(l.ext_offset(WE_EXT_AREA + got - 1), Some(got - 1));
+        }
     }
 
     fn read_u32(l: &crate::loader::Loader, off: u64) -> Option<u32> {
@@ -995,11 +1060,11 @@ mod tests {
         assert_eq!(l.ext_offset(WE_EXT_AREA), Some(0));
         assert_eq!(l.ext_offset(WE_EXT_AREA + 0x9_1234_5678), Some(0x9_1234_5678), "past 4 GB of offsets");
         assert_eq!(l.ext_offset(WE_EXT_AREA - 1), None);
-        assert_eq!(l.ext_offset(WE_EXT_AREA + WE_EXT_AREA_SIZE), None, "past its end");
-        const { assert!(WE_EXT_AREA_SIZE > WE_EXT_SIZE as u64, "more address space than frames") };
+        assert_eq!(l.ext_offset(WE_EXT_AREA + WE_EXT_AREA_DEFAULT), None, "past its end");
+        const { assert!(WE_EXT_AREA_DEFAULT > WE_EXT_SIZE as u64, "more address space than frames") };
         // Its tables, directories and PDPT: in the slot past the frames.
         assert_eq!(pte_at(0), WE_EXT_BASE + u64::from(WE_EXT_SIZE));
-        assert_eq!(pte_at(WE_EXT_AREA_SIZE - PAGE) + 8, WE_EXT_DIRS, "the directories follow the tables");
+        assert_eq!(pte_at(WE_EXT_AREA_MAX - PAGE) + 8, WE_EXT_DIRS, "the directories follow the largest area's tables");
         assert_eq!(WE_EXT_DIRS + u64::from(WE_EXT_DIRECTORIES) * PAGE, WE_EXT_PDPT, "the PDPT follows them");
         assert!(WE_EXT_PDPT + PAGE <= WE_EXT_TABLES + u64::from(WE_EXT_TABLES_SIZE));
         assert_eq!(WE_POOL_ALLOC_END, WE_POOL_DIRS);
@@ -1013,7 +1078,7 @@ mod tests {
         assert!(l.guest_read_phys::<u64>(WE_EXT_DIRS).is_none(), "nor reads them");
         assert!(l.guest_read_phys::<u64>(WE_EXT_PDPT).is_none());
         // Every directory entry starts not present: no table in use yet.
-        assert!((0..WE_EXT_AREA_SIZE >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
+        assert!((0..WE_EXT_AREA_DEFAULT >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
     }
 
     /// An allocation there: its pages' entries, committed ones present at
@@ -1055,7 +1120,7 @@ mod tests {
         assert!(l.ext_write_bytes(roff + 0xFF0, &[0; 0x20]).is_some(), "two committed pages");
         assert!(l.ext_write_bytes(roff + 0x1FF0, &[0; 0x20]).is_none(), "into the reserved one");
         assert!(l.ext_read_bytes(0x8000_0000, 4).is_none(), "nobody's");
-        assert!(write_u32(&l, WE_EXT_AREA_SIZE - 2, 0).is_none(), "past the region's end");
+        assert!(write_u32(&l, WE_EXT_AREA_DEFAULT - 2, 0).is_none(), "past the region's end");
         assert_eq!(l.ext_set_mem(0x8000_0000, 0x1000, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
         assert_eq!(l.ext_query_mem(0x8000_0000, 0x3000), (0x3000, PAG_FREE));
         // Freed: not present, once; given again, zeroed.
@@ -1110,8 +1175,8 @@ mod tests {
         });
         assert_eq!(writer, NO_ERROR);
         assert_eq!(read_u32(&l, dof + u64::from(len) + 4), Some(len), "the write's count, whole");
-        assert_eq!(l.ext_read(hr, WE_EXT_AREA_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
-        assert_eq!(l.ext_write(hw, WE_EXT_AREA_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.ext_read(hr, WE_EXT_AREA_DEFAULT - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
+        assert_eq!(l.ext_write(hw, WE_EXT_AREA_DEFAULT - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_read(hr, dof, 0x10, 0x8000_0000_0000), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
     }
 }

@@ -22,6 +22,10 @@ pub const SETTINGS_FILE_ENV: &str = "WARPINE_SETTINGS_FILE";
 /// The desktop size's variables, which override the file.
 pub const DESKTOP_W_ENV: &str = "WARPINE_DESKTOP_W";
 pub const DESKTOP_H_ENV: &str = "WARPINE_DESKTOP_H";
+/// The reservation area of a WE program's memory past 4 GB, as `64G`
+/// (ADR-0210): overrides the file, and carries it into a package's
+/// namespaces.
+pub const HIGH_MEMORY_AREA_ENV: &str = "WARPINE_HIGH_MEMORY_AREA";
 /// The drives a package's anchor passes its process inside (a settings
 /// file's text), read only there.
 const PASSED_DRIVES_ENV: &str = "WARPINE_PACKAGE_DRIVES";
@@ -92,6 +96,20 @@ pub fn desktop_size() -> Option<(u32, u32)> {
     current().desktop_size
 }
 
+/// The reservation area of a WE program's memory past 4 GB, in bytes:
+/// `WARPINE_HIGH_MEMORY_AREA` (`value`), else the file's, else `default`;
+/// a value that is no size is told and left out.
+pub fn high_memory_area(value: Option<&str>, default: u64) -> u64 {
+    let gb = match value {
+        Some(v) => file::parse_area(v).or_else(|| {
+            log::warn!("[settings] {HIGH_MEMORY_AREA_ENV}={v}: not gigabytes as 64G, {} to {}", file::MIN_AREA_GB, file::MAX_AREA_GB);
+            None
+        }),
+        None => None,
+    }.or(current().high_memory_area);
+    gb.map_or(default, |gb| u64::from(gb) << 30)
+}
+
 /// What a process run again inside a package's namespaces (ADR-0169)
 /// cannot read itself, the file being outside them: the desktop size and
 /// sound off, as variables, and the drives its grants lie on (`held`: the
@@ -110,6 +128,9 @@ pub fn pass_to(cmd: &mut std::process::Command, held: &[&Path]) {
         cmd.env(DESKTOP_W_ENV, w.to_string()).env(DESKTOP_H_ENV, h.to_string());
     }
     if s.sound == Some(false) { cmd.env(crate::loader::inherit::NO_SOUND_ENV, "1"); }
+    if let Some(gb) = s.high_memory_area && std::env::var_os(HIGH_MEMORY_AREA_ENV).is_none() {
+        cmd.env(HIGH_MEMORY_AREA_ENV, format!("{gb}G"));
+    }
 }
 
 /// The drives of `s` that hold one of the host paths `held`.
@@ -193,10 +214,11 @@ pub enum Change {
     UnmapDrive(u8),
     DesktopSize(Option<(u32, u32)>),
     Sound(bool),
+    HighMemoryArea(Option<u32>),
 }
 
 const USAGE: &str = "usage: warpine --settings [map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
-                     | desktop-size WxH|default | sound on|off]";
+                     | desktop-size WxH|default | sound on|off | high-memory-area NG|default]";
 
 /// Parse `warpine --settings`'s arguments (after the switch): `Ok(None)`
 /// shows the settings.
@@ -228,6 +250,11 @@ pub fn parse_command(args: &[String]) -> Result<Option<Change>, String> {
             None => bad(&format!("{s}: not WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE)),
         },
         [cmd, s] if cmd == "sound" && (s == "on" || s == "off") => Ok(Some(Change::Sound(s == "on"))),
+        [cmd, s] if cmd == "high-memory-area" && s == "default" => Ok(Some(Change::HighMemoryArea(None))),
+        [cmd, s] if cmd == "high-memory-area" => match file::parse_area(s) {
+            Some(gb) => Ok(Some(Change::HighMemoryArea(Some(gb)))),
+            None => bad(&format!("{s}: not gigabytes as 64G, {} to {}", file::MIN_AREA_GB, file::MAX_AREA_GB)),
+        },
         _ => bad("unknown settings command"),
     }
 }
@@ -266,6 +293,13 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             settings.sound = (!on).then_some(false);
             format!("sound is {}", if on { "on" } else { "off" })
         }
+        Change::HighMemoryArea(gb) => {
+            settings.high_memory_area = gb;
+            match gb {
+                Some(gb) => format!("WE programs started from now on reserve up to {gb} GB past 4 GB"),
+                None => "the area past 4 GB is the default size".into(),
+            }
+        }
     })
 }
 
@@ -283,6 +317,10 @@ pub fn describe(settings: &Settings, path: &Path) -> String {
         None => out.push_str("desktop: the default size\n"),
     }
     out.push_str(&format!("sound: {}\n", if settings.sound == Some(false) { "off" } else { "on" }));
+    match settings.high_memory_area {
+        Some(gb) => out.push_str(&format!("high-memory area: {gb} GB\n")),
+        None => out.push_str("high-memory area: the default size\n"),
+    }
     out
 }
 
@@ -329,6 +367,24 @@ mod tests {
         assert!(read(&file).is_ok(), "at the bound");
     }
 
+    /// The area's size: the variable's value first, a bad one left out;
+    /// the change is kept in the settings and shown.
+    #[test]
+    fn the_high_memory_area_comes_from_the_variable_or_the_default() {
+        const DEFAULT: u64 = 64 << 30;
+        assert_eq!(high_memory_area(None, DEFAULT), DEFAULT, "unit tests read no file");
+        assert_eq!(high_memory_area(Some("128G"), DEFAULT), 128 << 30);
+        assert_eq!(high_memory_area(Some("2G"), DEFAULT), 2 << 30);
+        assert_eq!(high_memory_area(Some("huge"), DEFAULT), DEFAULT);
+        assert_eq!(high_memory_area(Some("4096G"), DEFAULT), DEFAULT);
+        let mut s = Settings::default();
+        let said = apply(&mut s, Change::HighMemoryArea(Some(256)), Path::new("/nonexistent")).unwrap();
+        assert!(said.contains("256 GB") && s.high_memory_area == Some(256));
+        assert!(describe(&s, Path::new("/x")).contains("high-memory area: 256 GB"));
+        apply(&mut s, Change::HighMemoryArea(None), Path::new("/nonexistent")).unwrap();
+        assert!(s.high_memory_area.is_none() && describe(&s, Path::new("/x")).contains("high-memory area: the default size"));
+    }
+
     #[test]
     fn the_commands_parse() {
         assert_eq!(parse_command(&[]).unwrap(), None);
@@ -338,7 +394,10 @@ mod tests {
         assert_eq!(parse_command(&args("desktop-size 1280x800")).unwrap(), Some(Change::DesktopSize(Some((1280, 800)))));
         assert_eq!(parse_command(&args("desktop-size default")).unwrap(), Some(Change::DesktopSize(None)));
         assert_eq!(parse_command(&args("sound off")).unwrap(), Some(Change::Sound(false)));
-        for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3"] {
+        assert_eq!(parse_command(&args("high-memory-area 128G")).unwrap(), Some(Change::HighMemoryArea(Some(128))));
+        assert_eq!(parse_command(&args("high-memory-area default")).unwrap(), Some(Change::HighMemoryArea(None)));
+        for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3",
+                    "high-memory-area 1024G", "high-memory-area 64"] {
             assert!(parse_command(&args(bad)).is_err(), "{bad}");
         }
     }
