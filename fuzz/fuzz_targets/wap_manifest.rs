@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A Warpine Application Package's manifest, `WAP.TOML` (ADR-0165): the
-//! strict TOML subset and its schema, from any package.
+//! strict TOML subset and its schema, from any package; and a program's
+//! permissions file, the same subset (ADR-0211 decision 6).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -20,5 +21,12 @@ fuzz_target!(|data: &[u8]| {
         // What parsed passes its own checks again.
         assert!(manifest::check_id(&m.id).is_ok());
         assert!(manifest::check_package_path(&m.program).is_ok());
+    }
+    // A program's permissions file (ADR-0211 decision 6): the same
+    // subset, its `[permissions]` table alone.
+    if let Ok(p) = manifest::parse_program_permissions(text) {
+        // Its grants are grants a manifest could hold: none dangerous
+        // beyond those the checker names.
+        assert!(manifest::dangerous(&p.permissions).len() <= p.permissions.write.len() + 1);
     }
 });

@@ -416,8 +416,27 @@ static void check_overrides( void )
     check( "the denied network: no Internet socket", socket( PF_INET, SOCK_STREAM, 0 ) < 0 );
 }
 
+/* A program outside packages with a permissions file beside it
+ * (`WAP_HELLO.PERMISSIONS`, ADR-0211 decision 6): one folder to write and
+ * no network, in place of the drives. */
+static void check_program( void )
+{
+    check( "the granted folder takes a file", opens( "C:\\PermGrant\\NEW.TXT", 1 ) );
+    check( "a file outside the grants is not readable", !opens( "C:\\OUTSIDE.TXT", 0 ) );
+    check( "nor is one made there", !opens( "C:\\NEWOUT.TXT", 1 ) );
+    check( "Warpine's own folder is kept from it", DosCreateDir( ( PCSZ )"C:\\OS2\\PROGDIR", NULL ) != NO_ERROR );
+    check( "no network: no Internet socket", socket( PF_INET, SOCK_STREAM, 0 ) < 0 );
+    check( "the user's profile is still its profile",
+           PrfWriteProfileString( HINI_USERPROFILE, ( PCSZ )"WapHello", ( PCSZ )"Program", ( PCSZ )"1" ) );
+}
+
 int main( int argc, char *argv[] )
 {
+    if( argc > 1 && strcmp( argv[ 1 ], "program" ) == 0 ) {
+        check_program();
+        printf( "wap_hello: program %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[ 1 ], "overrides" ) == 0 ) {
         check_overrides();
         printf( "wap_hello: overrides %d/%d\n", passed, total );

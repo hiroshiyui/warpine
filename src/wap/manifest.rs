@@ -529,6 +529,107 @@ fn schema(format: u32) -> Schema {
     SCHEMAS[usize::try_from(format - 1).expect("a format checked by parse_format")]
 }
 
+/// A document's `[permissions]` table, as format `format` reads it.
+fn parse_permissions(doc: &Document, format: u32) -> Result<Permissions, ManifestError> {
+    let get = |table: &str, key: &str| doc.get(table).and_then(|t| t.get(key));
+    let string = |table: &str, key: &str| -> Result<Option<(String, usize)>, ManifestError> {
+        match get(table, key) {
+            None => Ok(None),
+            Some((Value::Str(s), line)) => Ok(Some((s.clone(), *line))),
+            Some((_, line)) => err(*line, format!("{key} must be a string")),
+        }
+    };
+    let array = |table: &str, key: &str| -> Result<(Vec<String>, usize), ManifestError> {
+        match get(table, key) {
+            None => Ok((Vec::new(), 0)),
+            Some((Value::Array(a), line)) => Ok((a.clone(), *line)),
+            Some((_, line)) => err(*line, format!("{key} must be an array of strings")),
+        }
+    };
+    let mut permissions = Permissions::default();
+    for (key, list) in [("read", &mut permissions.read), ("write", &mut permissions.write)] {
+        let (paths, line) = array("permissions", key)?;
+        for p in &paths {
+            check_os2_path(p).or_else(|m| err(line, format!("{key}: {m}")))?;
+            if format >= FORMAT_FILES { check_grantable(p).or_else(|m| err(line, format!("{key}: {m}")))?; }
+        }
+        *list = paths;
+    }
+    // Format 4's `files`, each entry joining the lists above.
+    let (files, line) = array("permissions", "files")?;
+    for entry in &files {
+        let (path, access) = parse_file_grant(entry).or_else(|m| err(line, format!("files: {m}")))?;
+        match access {
+            FileAccess::Read => permissions.read.push(path),
+            FileAccess::Write => permissions.write.push(path),
+            FileAccess::Create => { permissions.create.push(path.clone()); permissions.write.push(path); }
+        }
+    }
+    if permissions.read.len() + permissions.write.len() > MAX_ARRAY {
+        return err(line, format!("more than {MAX_ARRAY} file grants"));
+    }
+    if let Some((network, line)) = string("permissions", "network")? {
+        permissions.network = match network.as_str() {
+            "none" => Network::None, "client" => Network::Client, "server" => Network::Server,
+            "loopback" if format >= FORMAT_FILES => Network::Loopback,
+            other if format >= FORMAT_FILES =>
+                return err(line, format!("network must be \"none\", \"loopback\", \"client\" or \"server\", not {other:?}")),
+            other => return err(line, format!("network must be \"none\", \"client\" or \"server\", not {other:?}")),
+        };
+    }
+    let (devices, line) = array("permissions", "devices")?;
+    let mut seen = HashSet::new();
+    for d in &devices {
+        if !DEVICES.contains(&d.as_str()) { return err(line, format!("unknown device {d:?} (known: {})", DEVICES.join(", "))); }
+        if !seen.insert(d) { return err(line, format!("device {d:?} given twice")); }
+    }
+    permissions.devices = devices;
+    Ok(permissions)
+}
+
+/// The name a program's permissions file adds to its own, in place of its
+/// extension (`PROG.EXE`: `PROG.PERMISSIONS`; ADR-0211 decision 6).
+pub const PROGRAM_PERMISSIONS_EXTENSION: &str = "PERMISSIONS";
+
+/// What a `NAME.PERMISSIONS` file gives a program outside packages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramPermissions {
+    pub permissions: Permissions,
+    /// `execute-protection = false`: the program runs code from its data
+    /// (a 32-bit program without no-execute memory, ADR-0131).
+    pub execute_protection: bool,
+}
+
+/// The keys of a permissions file's `[permissions]` table: format 4's,
+/// and `execute-protection`.
+const PROGRAM_PERMISSION_KEYS: [&str; 6] = ["files", "read", "write", "network", "devices", "execute-protection"];
+
+/// Read a program's permissions file: a `[permissions]` table alone, in
+/// the manifest's newest format, with `execute-protection` beside its
+/// keys. A `[bus]` table is refused: a program without a package has no
+/// name on the bus, so it gets no bus at all.
+pub fn parse_program_permissions(text: &str) -> Result<ProgramPermissions, ManifestError> {
+    if text.len() > MAX_MANIFEST { return err(0, format!("larger than {MAX_MANIFEST} bytes")); }
+    let mut doc = parse_document(text)?;
+    for (table, keys) in &doc {
+        let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
+        match table.as_str() {
+            "permissions" => {}
+            "bus" => return err(line, "a program outside packages gets no bus: [bus] is a package manifest's table"),
+            _ => return err(line, format!("unknown table [{table}] in a permissions file")),
+        }
+        for (key, (_, line)) in keys {
+            if !PROGRAM_PERMISSION_KEYS.contains(&key.as_str()) { return err(*line, format!("unknown key {key:?} in [{table}]")); }
+        }
+    }
+    let execute_protection = match doc.get_mut("permissions").and_then(|t| t.remove("execute-protection")) {
+        None => true,
+        Some((Value::Bool(b), _)) => b,
+        Some((_, line)) => return err(line, "execute-protection must be true or false"),
+    };
+    Ok(ProgramPermissions { permissions: parse_permissions(&doc, FORMAT)?, execute_protection })
+}
+
 /// Parse and check a manifest.
 pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let doc = parse_document(text)?;
@@ -597,44 +698,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     if types.iter().any(|t| t.trim().is_empty() || t.chars().any(char::is_control)) {
         return err(line, "a .TYPE value must be a visible text");
     }
-    let mut permissions = Permissions::default();
-    for (key, list) in [("read", &mut permissions.read), ("write", &mut permissions.write)] {
-        let (paths, line) = array("permissions", key)?;
-        for p in &paths {
-            check_os2_path(p).or_else(|m| err(line, format!("{key}: {m}")))?;
-            if format >= FORMAT_FILES { check_grantable(p).or_else(|m| err(line, format!("{key}: {m}")))?; }
-        }
-        *list = paths;
-    }
-    // Format 4's `files`, each entry joining the lists above.
-    let (files, line) = array("permissions", "files")?;
-    for entry in &files {
-        let (path, access) = parse_file_grant(entry).or_else(|m| err(line, format!("files: {m}")))?;
-        match access {
-            FileAccess::Read => permissions.read.push(path),
-            FileAccess::Write => permissions.write.push(path),
-            FileAccess::Create => { permissions.create.push(path.clone()); permissions.write.push(path); }
-        }
-    }
-    if permissions.read.len() + permissions.write.len() > MAX_ARRAY {
-        return err(line, format!("more than {MAX_ARRAY} file grants"));
-    }
-    if let Some((network, line)) = string("permissions", "network")? {
-        permissions.network = match network.as_str() {
-            "none" => Network::None, "client" => Network::Client, "server" => Network::Server,
-            "loopback" if format >= FORMAT_FILES => Network::Loopback,
-            other if format >= FORMAT_FILES =>
-                return err(line, format!("network must be \"none\", \"loopback\", \"client\" or \"server\", not {other:?}")),
-            other => return err(line, format!("network must be \"none\", \"client\" or \"server\", not {other:?}")),
-        };
-    }
-    let (devices, line) = array("permissions", "devices")?;
-    let mut seen = HashSet::new();
-    for d in &devices {
-        if !DEVICES.contains(&d.as_str()) { return err(line, format!("unknown device {d:?} (known: {})", DEVICES.join(", "))); }
-        if !seen.insert(d) { return err(line, format!("device {d:?} given twice")); }
-    }
-    permissions.devices = devices;
+    let permissions = parse_permissions(&doc, format)?;
     let mut bus = BusGrants::default();
     let under = |n: &str| { let n = n.strip_suffix(".*").unwrap_or(n); n == id || n.starts_with(&format!("{id}.")) };
     for (key, list, pattern, own_only) in [("own", &mut bus.own, true, true), ("talk", &mut bus.talk, true, false),
@@ -982,6 +1046,26 @@ devices = ["sound"]
     /// lists still read; Warpine's own folders are never granted.
     /// Dangerous grants by their kind (decision 5): a drive to write, the
     /// network served; a folder, a drive to read or a client are not.
+    /// A program's permissions file (decision 6): the `[permissions]`
+    /// table of a manifest and `execute-protection`, nothing else.
+    #[test]
+    fn a_programs_permissions_file_is_its_permissions_table_alone() {
+        let p = parse_program_permissions("[permissions]\nfiles = [\"documents:rw\", \"D:\\\\DATA\"]\nnetwork = \"loopback\"\n\
+                                           devices = [\"sound\"]\nexecute-protection = false\n").unwrap();
+        assert_eq!((p.permissions.write.as_slice(), p.permissions.read.as_slice()), (&["C:\\Documents".to_string()][..], &["D:\\DATA".to_string()][..]));
+        assert_eq!((p.permissions.network, p.execute_protection), (Network::Loopback, false));
+        let none = parse_program_permissions("").unwrap();
+        assert!(none.execute_protection && none.permissions == Permissions::default(), "an empty file grants nothing");
+        for (text, what) in [("[bus]\ntalk = [\"a.b\"]\n", "gets no bus"), ("[package]\nid = \"a.b\"\n", "unknown table"),
+                             ("[permissions]\nprogram = \"X\"\n", "unknown key"),
+                             ("[permissions]\nexecute-protection = \"no\"\n", "true or false"),
+                             ("[permissions]\nfiles = [\"C:\\\\OS2:rw\"]\n", "files"),
+                             ("[permissions]\nnetwork = \"all\"\n", "network must be")] {
+            let e = parse_program_permissions(text).expect_err(text);
+            assert!(e.message.contains(what), "{text:?}: {}", e.message);
+        }
+    }
+
     #[test]
     fn dangerous_grants_are_named() {
         let p = Permissions { read: vec!["E:".into()], write: vec!["d:".into(), "C:\\Documents".into(), "D:".into()],

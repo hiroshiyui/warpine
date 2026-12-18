@@ -171,6 +171,11 @@ pub type Drive = (PathBuf, bool);
 pub enum Program<'a> {
     /// An executable: it and its directory (the DLLs beside it).
     Exe(&'a Path),
+    /// An executable started with a permissions file (ADR-0211 decision
+    /// 6): as `Exe`, its drives being its grants alone, and Warpine's
+    /// state (the packages' keys and grants) kept from it as from a
+    /// package.
+    Confined(&'a Path),
     /// A package (ADR-0165): only its file. The process reads it, and so
     /// do the programs it starts from the package, which keep its rules.
     Package(&'a Path),
@@ -232,13 +237,13 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     // not change one; another process records the key of a package it
     // starts for the first time.
     if let Some(keys) = crate::loader::vfs_package::package_keys_dir() {
-        if matches!(program, Some(Program::Package(_))) { p.read.push(keys) } else { p.read_write.push(keys) }
+        if matches!(program, Some(Program::Package(_) | Program::Confined(_))) { p.read.push(keys) } else { p.read_write.push(keys) }
     }
     // What users granted packages through the file portal (ADR-0211
     // decision 3): the Workplace Shell records it there and a package's
     // first process, outside its namespaces, reads it; a package's own
     // process never reaches it.
-    if !matches!(program, Some(Program::Package(_)))
+    if !matches!(program, Some(Program::Package(_) | Program::Confined(_)))
         && let Some(grants) = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()) {
         p.read_write.push(grants);
     }
@@ -294,7 +299,7 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     }
     if !package || display { p.read.extend(env("XAUTHORITY")); }
     match program {
-        Some(Program::Exe(program)) => {
+        Some(Program::Exe(program) | Program::Confined(program)) => {
             p.read.extend(program.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() }));
             p.read.push(program.to_path_buf());
         }
@@ -583,9 +588,14 @@ mod tests {
         assert!(!keys.starts_with(crate::loader::crash_dump::crash_dir()));
         let other = policy(&[], Some(Program::Exe(Path::new("/x/prog.exe"))), &|_| None);
         assert!(other.read_write.contains(&keys));
+        // A program with a permissions file: its keys and grants as a
+        // package's, its own directory as a program's.
+        let confined = policy(&[], Some(Program::Confined(Path::new("/x/prog.exe"))), &|_| None);
+        assert!(confined.read.contains(&keys) && !confined.read_write.contains(&keys));
+        assert!(confined.read.contains(&PathBuf::from("/x")) && confined.read.contains(&PathBuf::from("/x/prog.exe")));
         // The portal's grants: never a package's process.
         let grants = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()).expect("beside the state directory");
-        assert!(other.read_write.contains(&grants));
+        assert!(other.read_write.contains(&grants) && !confined.read_write.contains(&grants));
         assert!(!p.read.iter().chain(&p.read_write).any(|d| grants.starts_with(d) || d.starts_with(&grants)));
     }
 }

@@ -647,15 +647,93 @@ fn main() {
     // programs' code is guarded by its segments. `WARPINE_NX=off` turns it
     // off for 32-bit programs only: a WE program always has it (long mode
     // has no segments to fall back on).
-    let nx = nx_for(&format);
+    // Its permissions file, if one lies beside it (ADR-0211 decision 6):
+    // `execute-protection = false` is `WARPINE_NX=off` for this program.
+    let permissions = program_permissions(file_path);
+    let nx = nx_for(&format)
+        && (format == ExeFormat::WE || permissions.as_ref().is_none_or(|p| p.execute_protection));
     loader::paging::set_nx_enforced(nx);
+    let permissions = permissions.as_ref();
     match format {
-        ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
-        ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false),
+        ExeFormat::NE => run_ne(file_path, &remaining_args[1..], permissions),
+        ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false, permissions),
         // Warpine's 64-bit programs (ADR-0179, ADR-0180); the debugger
         // speaks x86-64 to them (ADR-0180 addendum).
-        ExeFormat::WE => run_lx(file_path, gdb_port, &remaining_args[1..], true),
+        ExeFormat::WE => run_lx(file_path, gdb_port, &remaining_args[1..], true, permissions),
     }
+}
+
+/// The permissions file beside program `file_path` (`PROG.PERMISSIONS`,
+/// or `prog.permissions`; ADR-0211 decision 6), read and checked. A
+/// program without one runs as any program outside packages; one whose
+/// file does not parse is not started, as running it unconfined would
+/// undo what the file was written for.
+fn program_permissions(file_path: &str) -> Option<wap::manifest::ProgramPermissions> {
+    use std::io::Read;
+    use wap::manifest::{MAX_MANIFEST, PROGRAM_PERMISSIONS_EXTENSION, parse_program_permissions};
+    let program = std::path::Path::new(file_path);
+    let (path, file) = [PROGRAM_PERMISSIONS_EXTENSION.to_string(), PROGRAM_PERMISSIONS_EXTENSION.to_ascii_lowercase()].iter()
+        .map(|x| program.with_extension(x))
+        .find_map(|p| std::fs::File::open(&p).ok().map(|f| (p, f)))?;
+    let mut text = String::new();
+    let parsed = file.take(MAX_MANIFEST as u64 + 1).read_to_string(&mut text).map_err(|e| e.to_string())
+        .and_then(|_| parse_program_permissions(&text).map_err(|e| e.to_string()));
+    match parsed {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("warpine: {}: {e}; the program is not started", path.display());
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Confine this process as program `file_path`'s: as any program
+/// ([`confine`]), or, with a permissions file, to that file's grants in
+/// place of the drives, as a package's process is to its manifest's
+/// (ADR-0211 decision 6): Warpine's own folders kept from it, no bus, no
+/// Workplace Shell pipe, other programs' windows out of reach
+/// (`guest_read_only`), its sound and network as granted. It keeps the
+/// user's profile and has no data folder; it runs in no namespaces, so
+/// `loopback` narrows to no network.
+fn confine_program(loader: &loader::Loader, file_path: &str, permissions: Option<&wap::manifest::ProgramPermissions>) {
+    let program = std::path::Path::new(file_path);
+    let Some(file) = permissions else { return confine(loader, Some(sandbox::Program::Exe(program))) };
+    let fail = |message: String| -> ! {
+        eprintln!("warpine: {file_path}: {message}");
+        loader.shared.leave_thread_session();
+        std::process::exit(1);
+    };
+    start_session_services(loader);
+    hold_package_starter(loader);
+    let mut granted = {
+        let dm = loader.shared.drive_mgr.lock_or_recover();
+        let granted = loader::vfs_package::granted_host_paths(&dm, &file.permissions, None);
+        match dm.resolve_to_host_path(loader::vfs_package::WARPINE_FOLDER) {
+            Some(warpine) => loader::vfs_package::keep_writes_from(granted, &warpine, None),
+            None => granted,
+        }
+    };
+    let state = [loader::vfs_package::package_keys_dir(), permission_store::dir_beside(&loader::crash_dump::crash_dir())];
+    if state.iter().flatten().any(|dir| loader::vfs_package::grants_reach_keys(&granted, dir)) {
+        fail("its write grants reach Warpine's state directory (the packages' signing keys and grants)".into());
+    }
+    granted.extend(session_dirs(loader));
+    if !file.permissions.devices.iter().any(|d| d == "sound") {
+        loader::inherit::keep_from_sound();
+        loader.shared.audio.refuse();
+    }
+    loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(), &loader::vfs_package::kept_from_program())
+        .unwrap_or_else(|e| fail(e));
+    loader.shared.npipes.lock_or_recover().close_warpine_pipes();
+    sandbox::confine_process(&granted, Some(sandbox::Program::Confined(program)), syscall_filter::Role::Guest);
+    use wap::manifest::Network;
+    let network = match file.permissions.network {
+        Network::None | Network::Loopback => syscall_filter::Network::None,
+        Network::Client => syscall_filter::Network::Client,
+        Network::Server => syscall_filter::Network::Server,
+    };
+    sandbox::filter_network(network);
+    if network == syscall_filter::Network::Client { loader::inherit::keep_to_client_network(); }
 }
 
 /// Whether a program of `format` runs with execute protection (ADR-0131):
@@ -800,7 +878,7 @@ fn set_host_args(loader: &loader::Loader, args: &[&str]) {
     }
 }
 
-fn run_ne(file_path: &str, args: &[&str]) -> ! {
+fn run_ne(file_path: &str, args: &[&str], permissions: Option<&wap::manifest::ProgramPermissions>) -> ! {
     let ne_file = match ne::NeFile::open(file_path) {
         Ok(ne) => ne,
         Err(e) => {
@@ -818,7 +896,7 @@ fn run_ne(file_path: &str, args: &[&str]) -> ! {
 
     let loader = loader::Loader::new();
     join_thread_session(&loader);
-    confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
+    confine_program(&loader, file_path, permissions);
     // The program's name (argv[0], DosGetModName, DosExecPgm of itself),
     // as for LX programs.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
@@ -1003,7 +1081,8 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::
 }
 
 /// Run a 32-bit LX program, or with `we` a WE one (ADR-0180).
-fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str], we: bool) {
+fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str], we: bool,
+          permissions: Option<&wap::manifest::ProgramPermissions>) {
     // Phase 1: Try to open and parse LX executable
     let parsed = if we {
         std::fs::File::open(file_path).and_then(lx::LxFile::parse_we)
@@ -1100,7 +1179,7 @@ fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args:
     // The debugger's socket before the process confines itself: a Unix
     // socket's file is made where Landlock would not allow it.
     let gdb = gdb_port.as_ref().and_then(bind_gdb);
-    confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
+    confine_program(&loader, file_path, permissions);
     // Set first: the DLLs the program imports are looked for beside it.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb, args);
@@ -1421,7 +1500,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let data = format!("C:\\{}\\{}", loader::vfs_package::DATA_FOLDER, package.manifest.id);
     let granted = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
-        let granted = loader::vfs_package::granted_host_paths(&dm, &package.manifest.permissions, &data);
+        let granted = loader::vfs_package::granted_host_paths(&dm, &package.manifest.permissions, Some(&data));
         // Not Warpine's own programs and other packages' data, even to
         // Landlock (code review 2026-12-06).
         match dm.resolve_to_host_path(loader::vfs_package::WARPINE_FOLDER) {

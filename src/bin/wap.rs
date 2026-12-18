@@ -239,6 +239,23 @@ fn read_manifest(a: &Archive) -> Result<Manifest, Failure> {
 /// the contents; prints what the package is and asks for.
 fn verify(args: &[String]) -> Result<(), Failure> {
     let [path] = args else { return Err(Failure::Usage) };
+    // A program's permissions file (ADR-0211 decision 6): checked and
+    // shown as a package's grants are.
+    if std::path::Path::new(path).extension().is_some_and(|x| x.eq_ignore_ascii_case(manifest::PROGRAM_PERMISSIONS_EXTENSION)) {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let f = manifest::parse_program_permissions(&text).map_err(|e| format!("{path}: {e}"))?;
+        let p = &f.permissions;
+        let list = |v: &[String]| if v.is_empty() { "nothing".to_string() } else { v.join(", ") };
+        println!("{path}: a valid permissions file");
+        println!("  reads:       {}", list(&p.read));
+        println!("  writes:      {}", list(&p.write));
+        if !p.create.is_empty() { println!("  makes:       {}", list(&p.create)); }
+        println!("  network:     {}", p.network.name());
+        println!("  devices:     {}", list(&p.devices));
+        if !f.execute_protection { println!("  execute protection: off (the program may run code from its data)"); }
+        for d in manifest::dangerous(p) { println!("  dangerous:   {d}: it may {}", manifest::dangerous_in_words(&d)); }
+        return Ok(());
+    }
     let data = read_package(path)?;
     let a = Archive::parse(&data).map_err(|e| format!("{path}: {e}"))?;
     let mut problems = Vec::new();

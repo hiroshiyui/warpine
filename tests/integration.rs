@@ -5577,6 +5577,44 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: overrides 5/5"),
                         "{compiler}: overrides:\n{text}{}", String::from_utf8_lossy(&out.stderr));
                 assert!(c.join("EXTRA/E.TXT").exists(), "{compiler}: the allowed folder on the host");
+                // A program outside packages with a permissions file
+                // beside it (decision 6): its grants in place of the
+                // drives. Without the file it reaches the drive.
+                let plain = dir.path().join("plain");
+                std::fs::create_dir_all(&plain).unwrap();
+                for f in ["WAP_HELLO.EXE", "LIB/WAPGREET.DLL"] {
+                    std::fs::copy(dir.path().join("pkg").join(f), plain.join(std::path::Path::new(f).file_name().unwrap())).unwrap();
+                }
+                let run_plain = |mode: &str| Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("WAP_HELLO.EXE")).arg(mode)
+                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                    .output().expect("run warpine");
+                let permissions = plain.join("WAP_HELLO.PERMISSIONS");
+                std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\PermGrant:create\"]\nnetwork = \"none\"\n").unwrap();
+                let checked = Command::new(wap).arg("verify").arg(&permissions).output().expect("run wap");
+                let text = String::from_utf8_lossy(&checked.stdout);
+                assert!(checked.status.success() && text.contains("a valid permissions file") && text.contains("C:\\PermGrant"),
+                        "{compiler}: wap verify of a permissions file:\n{text}{}", String::from_utf8_lossy(&checked.stderr));
+                let out = run_plain("program");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
+                        "{compiler}: a program's permissions file:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(c.join("PermGrant/NEW.TXT").exists() && !c.join("NEWOUT.TXT").exists() && !c.join("OS2/PROGDIR").exists(),
+                        "{compiler}: the file's reach on the host");
+                // A file that does not parse: the program is not started.
+                std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\OS2:rw\"]\n").unwrap();
+                let out = run_plain("program");
+                assert!(out.status.code() == Some(1) && out.stdout.is_empty()
+                        && String::from_utf8_lossy(&out.stderr).contains("the program is not started"),
+                        "{compiler}: a bad permissions file: {out:?}");
+                // No file: a program as any other, which reaches its drive.
+                std::fs::remove_file(&permissions).unwrap();
+                let out = run_plain("program");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(text.contains("a file outside the grants is not readable: FAIL") && text.contains("nor is one made there: FAIL"),
+                        "{compiler}: without the file the drive is reached:\n{text}");
+                let _ = std::fs::remove_file(c.join("NEWOUT.TXT"));
             }
             // Under a debugger its network stays narrowed (ADR-0165
             // addendum): the stub's socket is bound first, and the run
@@ -11248,6 +11286,20 @@ fn test_no_execute_memory() {
     assert!(!out.contains("FAIL"), "{out}");
     assert!(out.contains("nx_test: done 16/16"), "WARPINE_NX=off: every copy runs\n{out}");
     assert_eq!(code, 0, "{out}");
+    // A permissions file's `execute-protection = false` (ADR-0211 decision
+    // 6) does the same for the one program it lies beside; with `true`,
+    // or for a program without the file, the protection holds.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("nx_test.exe");
+    std::fs::copy(sample_path(SAMPLE), &copy).unwrap();
+    for (line, mode, done) in [("execute-protection = false", "off", "nx_test: done 16/16"),
+                               ("execute-protection = true", "", "nx_test: done 24/24")] {
+        std::fs::write(dir.path().join("nx_test.permissions"), format!("[permissions]\n{line}\n")).unwrap();
+        let args: &[&str] = if mode.is_empty() { &[] } else { &[mode] };
+        let (out, code) = run_sample_args(copy.to_str().unwrap(), args, 60, &[]);
+        assert!(!out.contains("FAIL") && out.contains(done), "{line}:\n{out}");
+        assert_eq!(code, 0, "{line}:\n{out}");
+    }
 }
 
 /// threads_limit_test's `cap` mode (ADR-0115 2026-12-08 addendum): one

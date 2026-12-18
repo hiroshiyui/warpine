@@ -55,7 +55,8 @@ while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/somidl/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../sdk ../vendor/watcom/samples -type f -name '*.idl' -size -1024k -print0 2>/dev/null)
 # wap_zip and wap_manifest: the packages `make -C samples/wap_hello
-# package` wrote, and every manifest.
+# package` wrote, and every manifest (a program's permissions file,
+# ADR-0211 decision 6, is the same subset and read by the same target).
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/wap_zip/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples -type f -iname '*.wap' -size -2048k -print0 2>/dev/null)

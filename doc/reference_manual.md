@@ -535,6 +535,24 @@ Two grants are dangerous by their kind (ADR-0211 decision 5; Warpine's own desig
 
 A grant the user's override took away is not asked about; nor is one the user added by an override.
 
+### A program's permissions file
+
+A program outside packages runs with every drive and the whole network. A file beside it narrows that (ADR-0211 decision 6; Warpine's own design): `PROG.PERMISSIONS` (or `prog.permissions`) beside `PROG.EXE` on the host.
+
+```toml
+[permissions]
+files = ["documents:rw", "D:\\DATA:ro"]
+network = "client"
+devices = ["sound"]
+execute-protection = false
+```
+
+- **The keys** are a manifest's format `"4"` `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`), with the same places never granted. A key left out grants nothing: no files, no network, no sound.
+- **`execute-protection = false`** runs a 32-bit program without no-execute memory, as `WARPINE_NX=off` does for every program (for one that runs code from its data). A WE program always has it.
+- **The program is confined as a package is:** its grants in place of the drives, `C:\OS2` and `C:\WARPINE` kept from it, no bus (`WrpBusOpen` gives `ERROR_ACCESS_DENIED`), no calls to the Workplace Shell's pipe, other programs' windows out of reach. It keeps the user's profile and its current directory. What it starts is confined alike.
+- **`network = "loopback"`** gives no network here: a plain program runs in no namespaces.
+- **`wap verify PROG.PERMISSIONS`** checks a file and shows what it grants. A file that does not parse stops the program from starting.
+
 ### The user's overrides
 
 The user narrows or widens one package's grants from the host (ADR-0211 decision 4; Warpine's own design), never from a guest:

@@ -164,3 +164,18 @@ Built in `src/wap/manifest.rs` (`dangerous`), `src/bin/wap.rs`, `main.rs` (`conf
 Left open (`doc/TODOs.md`): no command takes an answer back (the store's file is deleted by hand); the question is not yet checked on a real desktop.
 
 Tested by `dangerous_grants_are_named`, the store's tests, and in `workplace_shell_process_carries_out_object_calls` (32-bit and WE Shells): refused headless with the command's name, asked through a scripted Shell and started, not asked at the next start, and allowed by `--allow-grants`. System Setup's `/LIST` marks a package that asks for both.
+
+## Addendum (2026-12-18): step 6 built, a program's permissions file
+
+Built in `src/wap/manifest.rs` (`parse_program_permissions`), `main.rs` (`program_permissions`, `confine_program`), `src/sandbox.rs` (`Program::Confined`) and `wap verify`. All Warpine's own (unverified).
+
+- **The file.** `PROG.PERMISSIONS` (or `prog.permissions`) beside `PROG.EXE` on the host, read by Warpine before the program starts: a `[permissions]` table as format `"4"`'s (`files`, `read`, `write`, `network`, `devices`) and `execute-protection = false | true` in it. `wap verify PROG.PERMISSIONS` checks and shows one.
+- **No `[bus]` table**, against decision 6's text: a program outside packages has no ID, so no name to own and no policy the broker could hold it to. A program with the file gets no bus at all; the table is refused, with that reason.
+- **What it does.** The program's process is confined as a package's is: Landlock holds its grants in place of the drives (with Warpine's `C:\OS2` and `CONFIG.SYS`, the program's own directory to read), `C:\OS2` and `C:\WARPINE` are kept from the guest, the packages' keys and grants are read-only, the Workplace Shell's pipe and the bus are closed, other programs' windows are out of reach, sound is refused without `devices = ["sound"]`, and the network is narrowed by the seccomp filter. What it starts inherits all of it.
+- **What it keeps, unlike a package:** the user's profile (it has no data folder to hold one of its own), its current directory, and no package folder.
+- **No namespaces**, against this plan's first sketch (namespaces when the grants narrow the network): a package's namespaces are made by an anchor process that passes on its OS/2 process and registers with the broker, none of which a plain program has. So `network = "loopback"` narrows to no network, as for a package run without namespaces, and a program with the file can still `connect` to a Unix socket it can name (the item in `doc/TODOs.md` for packages without namespaces).
+- **`execute-protection = false`** runs a 32-bit program without no-execute memory (ADR-0131), as `WARPINE_NX=off` does for every program. A WE program always has it.
+- **A file that does not parse** stops the program from starting: running it unconfined would undo what the file was written for.
+- **A program without the file runs as before.** The file narrows; it is the user's, not the program's: a program that could write beside itself could change it for its next start, so it only holds where the program's directory is outside its write grants (the directory itself is granted read-only).
+
+Tested by `a_programs_permissions_file_is_its_permissions_table_alone`, the sandbox policy's test, `wap_hello program` in `wap_packages_built_by_gcc_and_clang_verify` (the grant, the drive outside it, `C:\OS2`, no socket, the profile; a bad file refused; no file reaching the drive) and `test_no_execute_memory` (`execute-protection` both ways). The manifest's fuzz target reads permissions files too.

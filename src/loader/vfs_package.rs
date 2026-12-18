@@ -553,6 +553,14 @@ pub fn kept_from_package(id: &str) -> String {
              {GUEST_HIDDEN_MARK}C:\\{DATA_FOLDER};{GUEST_WRITABLE_MARK}C:\\{DATA_FOLDER}\\{id}")
 }
 
+/// The folders kept from a program started with a permissions file
+/// (ADR-0211 decision 6): Warpine's own, as from a package, with no data
+/// folder of its own left to it.
+pub fn kept_from_program() -> String {
+    use super::inherit::GUEST_HIDDEN_MARK;
+    format!("{SYSTEM_FOLDER};{GUEST_HIDDEN_MARK}{SYSTEM_FOLDER}\\{LOCK_FOLDER_NAME};{WARPINE_FOLDER}")
+}
+
 /// The profiles' lock folder in [`SYSTEM_FOLDER`] (`profile::lock`).
 pub const LOCK_FOLDER_NAME: &str = "LOCKS";
 
@@ -668,7 +676,7 @@ pub fn keep_writes_from(granted: Vec<(std::path::PathBuf, bool)>, guarded: &std:
 /// [`WARPINE_OWN`]. A drive (`D:`) is its root. Paths that lie on no drive
 /// or do not exist are left out (Landlock needs them to exist), but the
 /// folders of `permissions.create`, which are made first.
-pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wap::manifest::Permissions, data: &str)
+pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wap::manifest::Permissions, data: Option<&str>)
     -> Vec<(std::path::PathBuf, bool)> {
     // Format 4's `:create` folders, made before they are resolved
     // (ADR-0211); one that cannot be made is left out as any missing path.
@@ -680,7 +688,8 @@ pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wa
     }
     let write = permissions.write.iter().map(|p| (p.as_str(), false));
     let read = permissions.read.iter().map(|p| (p.as_str(), true));
-    let own = std::iter::once((data, false)).chain(WARPINE_OWN);
+    // No data folder: a program with a permissions file (decision 6).
+    let own = data.map(|d| (d, false)).into_iter().chain(WARPINE_OWN);
     write.chain(read).chain(own)
         .filter_map(|(path, read_only)| {
             let path = if path.len() == 2 { format!("{path}\\") } else { path.to_string() };
@@ -1471,7 +1480,7 @@ mod tests {
         dm.mount(3, Box::new(super::super::vfs_hostdir::HostDirBackend::new(d.path().to_path_buf()).unwrap()));
         let perms = Permissions { read: vec!["C:\\DOCS".into(), "D:".into(), "C:\\GONE".into(), "Q:".into()],
                                   write: vec!["C:\\DOCS\\NOTES".into()], ..Permissions::default() };
-        let got = granted_host_paths(&dm, &perms, "C:\\WARPINE\\DATA\\org.example.app");
+        let got = granted_host_paths(&dm, &perms, Some("C:\\WARPINE\\DATA\\org.example.app"));
         let canon = |p: std::path::PathBuf| p.canonicalize().unwrap();
         let got: Vec<_> = got.into_iter().map(|(p, ro)| (canon(p), ro)).collect();
         assert_eq!(got, vec![
@@ -1485,10 +1494,15 @@ mod tests {
         // Format 4's `:create` (ADR-0211): the folder is made, then granted.
         let made = Permissions { write: vec!["C:\\Documents\\New\\Sub".into()], create: vec!["C:\\Documents\\New\\Sub".into()],
                                  ..Permissions::default() };
-        let got = granted_host_paths(&dm, &made, "C:\\NONE");
+        let got = granted_host_paths(&dm, &made, Some("C:\\NONE"));
         assert!(c.path().join("Documents/New/Sub").is_dir());
         assert_eq!(got.first().map(|(p, ro)| (canon(p.clone()), *ro)), Some((canon(c.path().join("Documents/New/Sub")), false)));
-        assert_eq!(granted_host_paths(&dm, &Permissions::default(), "C:\\NONE").len(), 2, "nothing granted: Warpine's own");
+        assert_eq!(granted_host_paths(&dm, &Permissions::default(), Some("C:\\NONE")).len(), 2, "nothing granted: Warpine's own");
+        // A program with a permissions file has no data folder.
+        let own = granted_host_paths(&dm, &Permissions::default(), None);
+        assert_eq!(own.len(), 2, "Warpine's own alone");
+        assert_eq!(granted_host_paths(&dm, &perms, None).len() + 1,
+                   granted_host_paths(&dm, &perms, Some("C:\\WARPINE\\DATA\\org.example.app")).len(), "and no data folder");
     }
 
     /// Signatures before a package runs (ADR-0165 step 7): a signed
