@@ -32,9 +32,14 @@ use crate::gui::surface::DrawOp;
 pub const WRP_PP_BACKGROUNDIMAGE: u32 = 0x7F00;
 /// The largest picture file read.
 pub const MAX_PICTURE_FILE: usize = 16 * 1024 * 1024;
-/// Decoded pictures kept, and layouts kept.
+/// Decoded pictures kept, and layouts kept. A layout is looked up before
+/// its picture is decoded, so a window drawn again at the same size reads
+/// no file: enough layouts for the Wallpaper Palette's thumbnails, the
+/// desktop and a few windows at once (12 wallpapers made 4 pictures and 8
+/// layouts thrash, each repaint decoding a full-size PNG again); the byte
+/// bound below still caps the large ones.
 const MAX_PICTURES: usize = 4;
-const MAX_LAYOUTS: usize = 8;
+const MAX_LAYOUTS: usize = 32;
 /// The bytes of pels the cache keeps of pictures, and of layouts: older
 /// ones go first, the newest stays even past it (it is being drawn), so
 /// each holds at most this and one picture or layout more (Warpine's own
@@ -134,21 +139,26 @@ impl Loader {
         parse_value(&v).map(|s| (s, false))
     }
 
-    /// The decoded picture at `path` (read through the drives), with its
-    /// stamp; `None` when it cannot be read or decoded.
-    fn wallpaper_picture(&self, path: &str) -> Option<(Stamp, Arc<Picture>)> {
+    /// The cache's identity of the file at `path`: its size and last
+    /// write; `None` when there is no such file.
+    fn wallpaper_stamp(&self, path: &str) -> Option<Stamp> {
         let st = self.shared.drive_mgr.lock_or_recover().query_path_info(path, 1).ok()?;
-        let stamp = Stamp { path: path.to_ascii_uppercase(), size: st.file_size, written: (st.last_write_date, st.last_write_time) };
-        if let Some(p) = self.shared.wallpapers.lock_or_recover().picture(&stamp) {
-            return p.map(|p| (stamp, p));
+        Some(Stamp { path: path.to_ascii_uppercase(), size: st.file_size, written: (st.last_write_date, st.last_write_time) })
+    }
+
+    /// The decoded picture at `path` (read through the drives), as `stamp`
+    /// names it; `None` when it cannot be read or decoded.
+    fn wallpaper_picture(&self, path: &str, stamp: &Stamp) -> Option<Arc<Picture>> {
+        if let Some(p) = self.shared.wallpapers.lock_or_recover().picture(stamp) {
+            return p;
         }
-        let pic = (st.file_size <= MAX_PICTURE_FILE as u64)
+        let pic = (stamp.size <= MAX_PICTURE_FILE as u64)
             .then(|| super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, path, MAX_PICTURE_FILE).ok())
             .flatten()
             .and_then(|bytes| decode_picture(&bytes))
             .map(Arc::new);
         self.shared.wallpapers.lock_or_recover().keep_picture(stamp.clone(), pic.clone());
-        pic.map(|p| (stamp, p))
+        pic
     }
 
     /// Fill `rect` (`(x1, y1, x2, y2)`, inclusive, in `p`'s surface) of
@@ -158,7 +168,7 @@ impl Loader {
         p.fill(rect, color);
         let Some((spec, own)) = self.wallpaper_of(hwnd, own_only) else { return };
         let path = super::codepage::cp_decode(&spec.path, self.window_codepage(hwnd));
-        let Some((stamp, pic)) = self.wallpaper_picture(&path) else { return };
+        let Some(stamp) = self.wallpaper_stamp(&path) else { return };
         // The area the picture is laid out over, in the surface.
         let area = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -176,6 +186,7 @@ impl Loader {
         let laid = match cached {
             Some(l) => l,
             None => {
+                let Some(pic) = self.wallpaper_picture(&path, &key.0) else { return };
                 let Some(l) = layout(&pic, spec.mode, spec.scale, aw as u32, ah as u32) else { return };
                 let l = Arc::new(l);
                 self.shared.wallpapers.lock_or_recover().keep_layout(key, l.clone());
@@ -233,6 +244,20 @@ mod tests {
         let big = |i| Some(Arc::new(Picture { w: 1, h: 1, argb: vec![0; MAX_PICTURE_BYTES / 2 / std::mem::size_of::<u32>() + i] }));
         for i in 0..3 { c.keep_picture(stamp(&format!("Q{i}")), big(i)); }
         assert_eq!(c.pictures.len(), 1, "each over half the budget: the newest alone");
+    }
+
+    /// Enough layouts for the Wallpaper Palette's thumbnails (12
+    /// wallpapers and its Default), the desktop and a few windows, each
+    /// found again without its picture.
+    #[test]
+    fn the_cache_keeps_a_palettes_layouts() {
+        let mut c = WallpaperCache::default();
+        let stamp = |p: &str| Stamp { path: p.to_string(), size: 1, written: (0, 0) };
+        for i in 0..20u32 {
+            c.keep_layout((stamp(&format!("W{i}")), 0, 1, 80, 45), Arc::new(vec![0; 80 * 45]));
+        }
+        assert!((0..20u32).all(|i| c.layout(&(stamp(&format!("W{i}")), 0, 1, 80, 45)).is_some()));
+        assert!(c.pictures.is_empty(), "no picture needed for a layout");
     }
 
     #[test]
