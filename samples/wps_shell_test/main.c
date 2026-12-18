@@ -262,6 +262,42 @@ static void win_object_checks( void )
     check( "and its ID names nothing", WinQueryObject( "<WIN>" ) == NULLHANDLE );
 }
 
+/* ADR-0170 addendum 2026-12-18: OS/2 1.x's program list read back in a
+ * package, its objects the Shell's (QueryProgram): PrfAddProgram's object
+ * through PrfQueryDefinition and among the desktop's titles. */
+static void program_list_checks( void )
+{
+    static char details[512], titles[4096];
+    PROGDETAILS  add, *d = (PROGDETAILS *)details;
+    PROGTITLE   *t = (PROGTITLE *)titles;
+    HPROGRAM     h;
+    ULONG        need, n = 0, i, found = 0;
+    memset( &add, 0, sizeof( add ) );
+    add.Length = sizeof( add );
+    add.progt.progc = PROG_PM;
+    add.pszTitle = "Listed";
+    add.pszExecutable = "test.exe";
+    add.pszParameters = "listed";
+    add.pszStartupDir = "C:\\";   /* left out: the Shell gives its data folder */
+    h = PrfAddProgram( HINI_USERPROFILE, &add, SGH_ROOT );
+    check( "PrfAddProgram on the desktop, through the Shell", h != NULLHANDLE );
+    need = h ? PrfQueryDefinition( HINI_USERPROFILE, h, NULL, 0 ) : 0;
+    check( "PrfQueryDefinition gives the size needed", need > sizeof( PROGDETAILS ) && need <= sizeof( details ) );
+    check( "and the details, from the Shell",
+           need && need <= sizeof( details ) && PrfQueryDefinition( HINI_USERPROFILE, h, d, sizeof( details ) ) == need
+           && d->pszTitle && strcmp( d->pszTitle, "Listed" ) == 0 && d->pszParameters
+           && strcmp( d->pszParameters, "listed" ) == 0 && d->pszExecutable && strstr( d->pszExecutable, "Shell.wap" ) );
+    need = PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, NULL, 0, &n );
+    check( "PrfQueryProgramTitles of the desktop counts it", n >= 1 && need > 0 && need <= sizeof( titles ) );
+    if( need && need <= sizeof( titles ) && PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, t, sizeof( titles ), &n ) == need ) {
+        for( i = 0; i < n; i++ ) found |= t[i].hprog == h && t[i].pszTitle && strcmp( t[i].pszTitle, "Listed" ) == 0;
+    }
+    check( "and lists its title", found );
+    check( "no titles of another group", PrfQueryProgramTitles( HINI_USERPROFILE, h, NULL, 0, &n ) == 0 && n == 0 );
+    check( "PrfRemoveProgram of it", h && PrfRemoveProgram( HINI_USERPROFILE, h ) );
+    check( "then no details", h && PrfQueryDefinition( HINI_USERPROFILE, h, NULL, 0 ) == 0 );
+}
+
 /* ADR-0171 addendum (round seven S2): a package's notification with
  * actions, through the Shell's NotifyEx; the fake host chooses its first
  * action, then dismisses it (reason 2), and the Shell tells this
@@ -447,6 +483,7 @@ static int bus_checks( int package )
                == ERROR_GEN_FAILURE );
         object_checks( bus );
         win_object_checks();
+        program_list_checks();
     }
     WrpBusClose( bus );
     printf( "wps_shell_test: done %d/%d\n", passed, total );

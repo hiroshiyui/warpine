@@ -119,11 +119,19 @@ module org {
             // "x,y,cx,cy,state" as a session record's POS. FALSE when no
             // Shut down is recording or the record is not taken; only a
             // package may call it, the others recording themselves.
+            sequence<string> QueryProgram(in string id) raises(Denied);
+            // The program object of ID `id` as OS/2 1.x's program list
+            // gives it (PrfQueryDefinition, ADR-0170 addendum 2026-12-18):
+            // its title, program, parameters, start-up folder, program
+            // type (PROG_* in decimal) and folder (<WP_DESKTOP>,
+            // <WP_TOOLS> or ""), in that order; none when it is no program
+            // object. A package may ask only of its own. The caller's to
+            // free.
 
 #ifdef __SOMIDL__
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
-                              RecordSession, ChooseOpener;
+                              RecordSession, ChooseOpener, QueryProgram;
                 functionprefix = wrpshl_;
             };
 #endif

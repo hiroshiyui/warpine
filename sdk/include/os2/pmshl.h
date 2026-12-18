@@ -115,7 +115,8 @@ typedef struct _PROGDETAILS {
    A layer over WPProgram objects: PrfAddProgram makes one (HPROGRAM is
    its HOBJECT), PrfChangeProgram sets it, PrfRemoveProgram and
    PrfDestroyGroup destroy objects. PrfQueryDefinition and
-   PrfQueryProgramTitles still fail with PMERR_INVALID_PROGRAM_HANDLE. */
+   PrfQueryProgramTitles read them back (a package's process its own,
+   through the Workplace Shell). */
 typedef LHANDLE HPROGRAM, *PHPROGRAM;
 #define SGH_ROOT ((HPROGRAM)-1)
 

@@ -194,6 +194,29 @@ fn shell_string(args: &crate::bus::proto::Args, cp: u32) -> Option<Vec<u8>> {
     Some(super::codepage::cp_encode(text, cp))
 }
 
+/// A `sequence<string>` result, each in codepage `cp`; at most
+/// [`MAX_SHELL_STRINGS`].
+fn shell_strings(args: &crate::bus::proto::Args, cp: u32) -> Option<Vec<Vec<u8>>> {
+    use crate::bus::types::{decode_type, CdrReader, Type};
+    let Type::Sequence(element, _) = decode_type(&args.signature)? else { return None };
+    if *element != Type::String(0) { return None; }
+    let mut r = CdrReader::new(&args.body);
+    let n = r.u32()? as usize;
+    if n > MAX_SHELL_STRINGS { return None; }
+    (0..n).map(|_| {
+        let text = std::str::from_utf8(r.string()?).ok()?;
+        Some(super::codepage::cp_encode(text, cp))
+    }).collect()
+}
+
+/// The most strings a Shell answer is read with (its `QueryProgram` gives
+/// six).
+const MAX_SHELL_STRINGS: usize = 64;
+
+/// The fields of `QueryProgram`'s answer: title, program, parameters,
+/// start-up folder, `PROG_*` type, folder ID.
+const QUERY_PROGRAM_FIELDS: usize = 6;
+
 /// A boolean result.
 fn shell_bool(args: &crate::bus::proto::Args) -> Option<bool> {
     use crate::bus::types::{decode_type, CdrReader, Type};
@@ -1031,8 +1054,48 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// Shell's bus service has no query for them). An object the Shell
     /// holds awake gives what it last saved.
     pub fn program_fields(&self, h: u32) -> Option<setup::ProgramFields> {
-        if self.package().is_some() { return None; }
+        if self.package().is_some() {
+            // One of the package's own objects, which the Shell holds
+            // (ADR-0170 addendum 2026-12-18).
+            let id = self.with_store(|s| s.shell_id(h))?;
+            return self.shell_program(&id).map(|(f, _)| f);
+        }
         self.with_store(|s| s.program_fields(h))
+    }
+
+    /// A package's program object of the Shell's ID `id`, from the Shell
+    /// (`QueryProgram`, ADR-0170 addendum 2026-12-18): its fields and its
+    /// folder's ID (`<WP_DESKTOP>`, `<WP_TOOLS>` or empty). None when no
+    /// Shell answers, it refuses, or the object is no program object.
+    fn shell_program(&self, id: &[u8]) -> Option<(setup::ProgramFields, Vec<u8>)> {
+        let args = shell_args("QueryProgram", &[("id", id)], None, self.cp);
+        let BusAnswer::Value(v) = self.shell_bus("QueryProgram", args) else { return None };
+        let f = shell_strings(&v, self.cp)?;
+        let Ok([title, exe, params, dir, progc, folder]) = <[Vec<u8>; QUERY_PROGRAM_FIELDS]>::try_from(f) else { return None };
+        let progc = std::str::from_utf8(&progc).ok()?.parse::<u32>().ok()?;
+        Some((setup::ProgramFields { title, exe, params, dir, progc: Some(progc), progtype: None }, folder))
+    }
+
+    /// For a package's process (ADR-0170 addendum 2026-12-18): its own
+    /// program objects on the desktop, which the Shell holds, by handle,
+    /// with their fields, at most [`MAX_LISTED_PROGRAMS`]; None for any
+    /// other process. The handles are read under the profile's lock, the
+    /// Shell asked after it is let go.
+    pub fn package_desktop_programs(&self) -> Option<Vec<(u32, setup::ProgramFields)>> {
+        self.package()?;
+        let own: Vec<(u32, Vec<u8>)> = self.with_store(|s| {
+            let names = s.profiles.query_names(s.dm, HINI_USERPROFILE, Some(APP_SHELL_OBJECTS)).unwrap_or_default();
+            names.split(|&b| b == 0).filter(|k| !k.is_empty()).filter_map(|k| {
+                let h = u32::from_str_radix(std::str::from_utf8(k).ok()?, 16).ok()?;
+                Some((h, s.shell_id(h)?))
+            }).take(MAX_LISTED_PROGRAMS).collect()
+        });
+        let mut out: Vec<(u32, setup::ProgramFields)> = own.into_iter().filter_map(|(h, id)| {
+            let (f, folder) = self.shell_program(&id)?;
+            (folder == b"<WP_DESKTOP>").then_some((h, f))
+        }).collect();
+        out.sort_by_key(|(h, _)| *h);
+        Some(out)
     }
 
     /// The `WPProgram` objects in the folder whose handle is `folder`, by
@@ -1336,6 +1399,30 @@ mod tests {
         assert_eq!(l.workplace().shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
         assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
+    }
+
+    /// ADR-0170 addendum 2026-12-18: `QueryProgram`'s answer, a sequence
+    /// of strings, is read back in the process codepage; another type, or
+    /// more strings than a Shell answer holds, is none.
+    #[test]
+    fn a_shell_string_sequence_is_read_back() {
+        use crate::bus::types::{encode_type, CdrWriter, Type};
+        let reply = |element: Type, items: &[&str], count: u32| {
+            let mut w = CdrWriter { bytes: Vec::new() };
+            w.u32(count);
+            for i in items { w.string(i.as_bytes()); }
+            let mut signature = Vec::new();
+            encode_type(&Type::Sequence(Box::new(element), 0), &mut signature);
+            crate::bus::proto::Args { signature, body: w.bytes }
+        };
+        let fields = ["Größe", "C:\\WARPINE\\APPS\\X.WAP", "", "C:\\", "3", "<WP_DESKTOP>"];
+        let got = shell_strings(&reply(Type::String(0), &fields, 6), 437).expect("six strings");
+        assert_eq!(got.len(), QUERY_PROGRAM_FIELDS);
+        assert_eq!(got[0], b"Gr\x94\xe1e", "in the process codepage");
+        assert_eq!(got[5], b"<WP_DESKTOP>");
+        assert_eq!(shell_strings(&reply(Type::ULong, &[], 0), 437), None, "not strings");
+        assert_eq!(shell_strings(&reply(Type::String(0), &[], MAX_SHELL_STRINGS as u32 + 1), 437), None, "too many");
+        assert_eq!(shell_strings(&reply(Type::String(0), &["a"], 2), 437), None, "cut short");
     }
 
     /// ADR-0170 step 3: a package's calls to the Shell carry the struct

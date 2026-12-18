@@ -144,3 +144,18 @@ A folder view in one process could take only files from another: a dragged objec
 **Decision.** `WPAbstract`'s `wpFormatDragItem` saves the object and names its handle in the item's container name (`WRPHOBJECT:` and eight hexadecimal digits). A folder in another process (the drag's source window not its own, or none) awakens the object by that handle and copies or shadows it. It refuses a move: the source process keeps its awake copy, which would later save its old folder over the move.
 
 **Left open.** Moving one: the awake object would need one owner, the Shell, reached through `org.warpine.Shell` by the other processes. Its views would then follow changes made elsewhere.
+
+## Addendum 2026-12-18: OS/2 1.x's program list read back in a package
+
+**The gap.** Round nine K5 made `PrfQueryDefinition` and `PrfQueryProgramTitles` read the `WPProgram` objects back from the user profile. A package's process has a user profile of its own, and its objects are the Shell's (step 3: its handles `0x0004xxxx` name the Shell's object IDs), so both calls found nothing there. Its `PrfAddProgram` also failed: it gave the Shell `PROGTYPE`, which step 2 refuses to packages, as it does `STARTUPDIR`.
+
+**The decision.**
+
+- **A new method, `QueryProgram(id)`**, in `org.warpine.Shell` (`sdk/include/wrpsvc.idl`, last in its release order): the program object's title, program, parameters, start-up folder, `PROG_*` type (in decimal) and folder (`<WP_DESKTOP>`, `<WP_TOOLS>` or empty), as a `sequence<string>`; an empty one for an object that is no program object. A package may ask only of its own objects (`Denied` otherwise). The Shell reads them with its own `PrfQueryDefinition`, and the folder by whether its own `PrfQueryProgramTitles` lists the object there, which holds before the folder's directory exists.
+- **`PrfQueryDefinition`** in a package's process asks it for one of the package's shell handles. **`PrfQueryProgramTitles`** for `SGH_ROOT` (or NULLHANDLE) asks it for each of the package's own objects, at most `MAX_LISTED_PROGRAMS`, and lists those on the desktop. Another group lists none, as a package names no folder of the Shell's. The handles are read under the profile's lock, and the Shell is asked after it is let go.
+- **`PrfAddProgram` / `PrfChangeProgram`** in a package's process give the Shell no `STARTUPDIR` and no `PROGTYPE`: it sets the package's data folder and takes the type from the program.
+- With no Shell answering, the queries find nothing, as before.
+
+**Warpine's choice (unverified):** the method and its answer, and the titles of other groups being none.
+
+Tests: `pmwp_objects.rs`'s `a_shell_string_sequence_is_read_back`; `wps_shell_test buspkg` (77 checks, as a 32-bit and a WE Shell): `PrfAddProgram` on the desktop through the Shell, its details and its title among the desktop's read back, none for another group, and `PrfRemoveProgram`. The Shell's log is checked for `bus query program … in <WP_DESKTOP>`.

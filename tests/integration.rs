@@ -7355,7 +7355,7 @@ fn workplace_shell_process(we: bool) {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 69/69"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 77/77"), "buspkg:\n{text}");
     // Session records (ADR-0199 addendum), the profile marked as at Shut
     // down: one package's programs share its 4 places.
     assert!(run("wps_shell_test.exe", Some("mark")).status().expect("mark the profile").success());
@@ -7425,6 +7425,8 @@ fn workplace_shell_process(we: bool) {
                  "bus open file C:\\DOCS\\C.ZZZ refused to org.warpine.tests.shell: no program a package may use opens this file",
                  "bus open object <PKG_org.warpine.tests.shell_TWO> -> 1",
                  "bus set <PKG_org.warpine.tests.shell_WIN> -> 1", "bus destroy <PKG_org.warpine.tests.shell_WIN> -> 1",
+                 // ADR-0170 addendum 2026-12-18: the 1.x program list's objects read through the Shell.
+                 "bus query program <PKG_org.warpine.tests.shell_OBJECT", "for org.warpine.tests.shell -> 6 in <WP_DESKTOP>",
                  "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }

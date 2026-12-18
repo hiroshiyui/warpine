@@ -518,15 +518,26 @@ impl super::Loader {
     /// PrfQueryProgramTitles(hini, hprogGroup, pTitles, cchBufferMax,
     /// pulCount) → the bytes of a `PROGTITLE` per program object in the
     /// group (`SGH_ROOT` or NULLHANDLE: the desktop), by handle, their
-    /// titles after them; `*pulCount` their number (round nine K5).
+    /// titles after them; `*pulCount` their number (round nine K5). In a
+    /// package's process, its own program objects on the desktop for
+    /// `SGH_ROOT`, from the Shell, and none for another group
+    /// (TODO(unverified): ADR-0170 addendum 2026-12-18).
     pub fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: u32, cb: u32, p_count: u32) -> u32 {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let wp = self.workplace();
-            // The desktop's folder handle, as `PrfAddProgram` placed it there,
-            // whether or not its directory exists yet.
-            let folder = if group == SGH_ROOT || group == 0 { wp.folder_handle(b"<WP_DESKTOP>").unwrap_or(0) } else { group };
-            let programs = wp.programs_in(folder);
+            let root = group == SGH_ROOT || group == 0;
+            let programs = match wp.package_desktop_programs() {
+                // A package's process: its own objects, the Shell's; it
+                // names no other folder (ADR-0170 addendum 2026-12-18).
+                Some(own) => if root { own } else { Vec::new() },
+                None => {
+                    // The desktop's folder handle, as `PrfAddProgram` placed
+                    // it there, whether or not its directory exists yet.
+                    let folder = if root { wp.folder_handle(b"<WP_DESKTOP>").unwrap_or(0) } else { group };
+                    wp.programs_in(folder)
+                }
+            };
             let raise = |a: u32| self.we_raise(a);
             let lay = ListLayout { we: self.is_we(), raise: &raise };
             let fixed = programs.len() * lay.title_size() as usize;
@@ -548,8 +559,13 @@ impl super::Loader {
     /// The setup string and title of a `WPProgram` for `PROGDETAILS` at
     /// `p`: `EXENAME`, `PARAMETERS`, `STARTUPDIR` and `PROGTYPE` (the
     /// types `WPProgram` knows: PM, windowable VIO, full screen), each
-    /// escaped. No executable is `PMERR_INVALID_PARM`.
+    /// escaped. No executable is `PMERR_INVALID_PARM`. In a package's
+    /// process neither `STARTUPDIR` nor `PROGTYPE`: the Shell, which makes
+    /// its objects, takes them from the package (its data folder, its
+    /// program) and refuses them (ADR-0170 step 2 and its addendum
+    /// 2026-12-18).
     fn program_setup(&self, p: u32) -> PrfResult<(Vec<u8>, Vec<u8>)> {
+        let package = self.shared.bus.lock_or_recover().policy.is_some();
         if p == 0 { return Err(PMERR_INVALID_PARM); }
         let word = |off: u32| self.guest_read::<u32>(p.wrapping_add(off)).ok_or(PMERR_INVALID_PARM);
         let text = |off: u32| -> PrfResult<Option<Vec<u8>>> { self.prf_string(word(off)?) };
@@ -565,14 +581,14 @@ impl super::Loader {
         };
         item(b"EXENAME", &exe);
         if let Some(v) = text(PD_PARAMETERS)?.filter(|v| !v.is_empty()) { item(b"PARAMETERS", &v); }
-        if let Some(v) = text(PD_STARTUP_DIR)?.filter(|v| !v.is_empty()) { item(b"STARTUPDIR", &v); }
+        if let Some(v) = text(PD_STARTUP_DIR)?.filter(|v| !v.is_empty() && !package) { item(b"STARTUPDIR", &v); }
         let progtype: &[u8] = match word(PD_PROGC)? {
             PROG_PM => b"PM",
             PROG_WINDOWABLEVIO => b"WINDOWABLEVIO",
             PROG_FULLSCREEN => b"FULLSCREEN",
             _ => b"",
         };
-        if !progtype.is_empty() { item(b"PROGTYPE", progtype); }
+        if !progtype.is_empty() && !package { item(b"PROGTYPE", progtype); }
         setup.push(b';');
         Ok((setup, text(PD_TITLE)?.unwrap_or_default()))
     }

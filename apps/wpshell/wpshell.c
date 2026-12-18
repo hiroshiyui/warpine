@@ -1051,6 +1051,70 @@ SOM_Scope boolean SOMLINK wrpshl_ChooseOpener( org_warpine_Shell *somSelf, Envir
  * C:\WARPINE\APPS (its main program) or a path through it (another of its
  * programs), so it is restored as that package and with no more rights.
  * Only a package may ask: the others record themselves. */
+/* Whether program object h is among group's (SGH_ROOT: the desktop's)
+ * as the Shell's own PrfQueryProgramTitles lists them: by the location
+ * the user profile records, whether or not the folder's directory exists
+ * yet. */
+static int in_group( HOBJECT h, HPROGRAM group )
+{
+    ULONG      n = 0, need = group ? PrfQueryProgramTitles( HINI_USERPROFILE, group, NULL, 0, &n ) : 0, i;
+    PROGTITLE *t;
+    int        found = 0;
+    if( !need || !( t = (PROGTITLE *)malloc( need ) ) ) return( 0 );
+    if( PrfQueryProgramTitles( HINI_USERPROFILE, group, t, need, &n ) == need )
+        for( i = 0; i < n && !found; i++ ) found = t[i].hprog == h;
+    free( t );
+    return( found );
+}
+
+/* QueryProgram (ADR-0170 addendum 2026-12-18): a program object's
+ * details for a package's PrfQueryDefinition and PrfQueryProgramTitles,
+ * which read the Shell's objects through it: its title, program,
+ * parameters, start-up folder, PROG_* type and folder ID, read with the
+ * Shell's own PrfQueryDefinition. A package asks only of its own. */
+#define PROGRAM_FIELDS 6
+SOM_Scope _IDL_SEQUENCE_string SOMLINK wrpshl_QueryProgram( org_warpine_Shell *somSelf, Environment *ev, string id )
+{
+    _IDL_SEQUENCE_string fields;
+    const char          *pkg = caller_package();
+    HOBJECT              h = WinQueryObject( id );
+    PROGDETAILS         *d = NULL;
+    char                 progc[12];
+    const char          *strings[PROGRAM_FIELDS], *where = "";
+    ULONG                need, i;
+    (void)somSelf;
+    fields._maximum = fields._length = 0;
+    fields._buffer = NULL;
+    if( pkg && !may_touch( id, pkg, h ) ) {
+        refuse( ev, "query program", id, pkg, "an object not the package's own" );
+        return( fields );
+    }
+    if( h && object_class( h ) == FOR_PROGRAM && ( need = PrfQueryDefinition( HINI_USERPROFILE, h, NULL, 0 ) ) != 0
+        && ( d = (PROGDETAILS *)malloc( need ) ) != NULL && PrfQueryDefinition( HINI_USERPROFILE, h, d, need ) == need ) {
+        if( in_group( h, SGH_ROOT ) ) where = "<WP_DESKTOP>";
+        else if( in_group( h, WinQueryObject( "<WP_TOOLS>" ) ) ) where = "<WP_TOOLS>";
+        snprintf( progc, sizeof( progc ), "%lu", (unsigned long)d->progt.progc );
+        strings[0] = d->pszTitle ? d->pszTitle : "";
+        strings[1] = d->pszExecutable ? d->pszExecutable : "";
+        strings[2] = d->pszParameters ? d->pszParameters : "";
+        strings[3] = d->pszStartupDir ? d->pszStartupDir : "";
+        strings[4] = progc;
+        strings[5] = where;
+        if( ( fields._buffer = (string *)SOMMalloc( PROGRAM_FIELDS * sizeof( string ) ) ) != NULL ) {
+            fields._maximum = PROGRAM_FIELDS;
+            for( i = 0; i < PROGRAM_FIELDS; i++ ) {
+                if( !( fields._buffer[i] = answer_string( strings[i] ) ) ) break;
+                fields._length++;
+            }
+        }
+    }
+    free( d );
+    printf( "wpshell: bus query program %s for %s -> %lu%s%s\n", id, pkg ? pkg : "a program", (unsigned long)fields._length,
+            where[0] ? " in " : "", where );
+    fflush( stdout );
+    return( fields );
+}
+
 SOM_Scope boolean SOMLINK wrpshl_RecordSession( org_warpine_Shell *somSelf, Environment *ev, string program, string parameters,
                                                 string pos )
 {
