@@ -35,6 +35,22 @@ pub const OD_METAFILE_NOQUERY: u32 = 9;
 /// The metafile calls' errors (`pmerr.h`).
 pub const PMERR_INV_HMF: u32 = 0x207E;
 pub const PMERR_TOO_MANY_METAFILES_IN_USE: u32 = 0x2106;
+pub const PMERR_INV_PLAY_METAFILE_OPTION: u32 = 0x20B8;
+
+/// `GpiPlayMetaFile`'s options by their place in its array (`pmgpi.h`).
+/// A picture has no segments, fonts or colour tables, so only the two
+/// below are acted on; the others are taken and ignored.
+const PMF_RESET: usize = 4;
+const PMF_SUPPRESS: usize = 5;
+/// `PMF_RESET`: the presentation space is reset before the metafile is
+/// played (`RES_RESET`), or not (`RES_DEFAULT` 0, `RES_NORESET` 1).
+const RES_RESET: u32 = 2;
+/// `PMF_SUPPRESS`: the metafile is not drawn (`SUP_SUPPRESS`), or is
+/// (`SUP_DEFAULT` 0, `SUP_NOSUPPRESS` 1).
+const SUP_SUPPRESS: u32 = 2;
+/// The most options taken: `PMF_PERPAGEINFOPTR` (12) is the last the
+/// header names.
+const MAX_PLAY_OPTIONS: u32 = 13;
 
 /// A metafile's page in pels: the PDF printer's page (ADR-0202), A4 at 96
 /// dots an inch.
@@ -170,9 +186,51 @@ impl super::Loader {
         hdc
     }
 
-    /// A metafile call not built yet (ADR-0212 steps 2 and 3): it fails.
+    /// GpiPlayMetaFile: the metafile's picture drawn into `hps`
+    /// (`pm_bitmap::play_picture`). Of the `count` options at `options`,
+    /// `PMF_RESET` resets the presentation space first and `PMF_SUPPRESS`
+    /// leaves the picture out; a value neither knows fails. No segment is
+    /// played (`*seg_count` 0), and the description goes into the
+    /// `desc_len` bytes at `desc`, cut to fit and ended.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gpi_play_metafile(&self, tid: u32, hps: u32, hmf: u32, count: u32, options: u32, seg_count: u32,
+                                    desc_len: u32, desc: u32) -> u32 {
+        let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
+        if count > MAX_PLAY_OPTIONS || (count != 0 && options == 0) || desc_len > i32::MAX as u32 {
+            return fail(PMERR_INV_LENGTH_OR_COUNT);
+        }
+        let mut given = [0u32; MAX_PLAY_OPTIONS as usize];
+        for (i, slot) in given.iter_mut().take(count as usize).enumerate() {
+            let Some(value) = self.guest_read::<u32>(options.wrapping_add(4 * i as u32)) else {
+                return fail(PMERR_INV_LENGTH_OR_COUNT);
+            };
+            *slot = value;
+        }
+        if given[PMF_RESET] > RES_RESET || given[PMF_SUPPRESS] > SUP_SUPPRESS {
+            return fail(PMERR_INV_PLAY_METAFILE_OPTION);
+        }
+        let (picture, text) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(codepage) = wm.ps_map.get(&hps).map(|ps| ps.codepage) else { drop(wm); return fail(PMERR_INV_HPS) };
+            let Some(file) = wm.metafiles.get(hmf) else { drop(wm); return fail(PMERR_INV_HMF) };
+            let found = (file.bitmap, super::codepage::cp_encode(&file.description, codepage));
+            if given[PMF_RESET] == RES_RESET { super::pm_psstate::reset_ps(&mut wm, hps, GRES_ALL); }
+            found
+        };
+        if desc != 0 && desc_len != 0 {
+            let mut bytes = text;
+            bytes.truncate(desc_len as usize - 1);
+            bytes.push(0);
+            if self.guest_write_bytes(desc, &bytes).is_none() { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+        }
+        if seg_count != 0 && self.guest_write::<u32>(seg_count, 0).is_none() { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+        if given[PMF_SUPPRESS] == SUP_SUPPRESS { return GPI_OK; }
+        self.play_picture(hps, picture, PAGE_WHITE)
+    }
+
+    /// A metafile call not built yet (ADR-0212 step 3): it fails.
     pub(super) fn metafile_stub(&self, tid: u32, ordinal: u32) -> u32 {
-        log::warn!("[STUB] PMGPI.{ordinal}: metafiles are not played or stored yet");
+        log::warn!("[STUB] PMGPI.{ordinal}: metafiles are not stored yet");
         self.pm_error(tid, PMERR_INV_HMF);
         GPI_ERROR
     }

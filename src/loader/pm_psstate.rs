@@ -588,7 +588,7 @@ fn char_align(v: u32) -> Option<(u32, u32)> {
 }
 
 /// `GpiResetPS` at `level` (`GRES_*`) of an existing presentation space.
-fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
+pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     let Some(ps) = wm.ps_map.get_mut(&hps) else { return };
     let fresh = PresentationSpace::fresh(ps.hps, ps.hwnd, ps.codepage, Arc::clone(&ps.sys_colors));
     let old = std::mem::replace(ps, fresh);

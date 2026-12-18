@@ -70,6 +70,9 @@ enum BlitSource<'a> {
     /// given (a client's place in its frame's surface).
     Shared(SharedSurface, (i64, i64)),
     Local(&'a Surface),
+    /// A shared surface whose pels of the colour given are not drawn (a
+    /// metafile's picture without its page, ADR-0212).
+    Keyed(SharedSurface, u32),
 }
 
 /// A rectangle as `(x0, y0, x1, y1)`, x1 / y1 exclusive.
@@ -425,6 +428,11 @@ impl super::Loader {
                 (Some(sample(&s, origin)), hi)
             }
             BlitSource::Local(s) => (Some(sample(s, (0, 0))), None),
+            BlitSource::Keyed(s, key) => {
+                let mut pels = sample(&s.lock_or_recover(), (0, 0));
+                for pel in &mut pels { if *pel == Some(key) { *pel = None; } }
+                (Some(pels), None)
+            }
         };
         self.draw_ps(&pt, DrawOp::Blit {
             x: cx0 as i32, y: cy0 as i32, w: (cx1 - cx0) as u32, h: (cy1 - cy0) as u32,
@@ -445,6 +453,18 @@ impl super::Loader {
         if xform.identity { return (x0, y0, x1, y1); }
         let (a, b, c, d) = xform.bounds((x0 as i32, y0 as i32), (x1 as i32, y1 as i32));
         normalized((a as i64, b as i64, c as i64, d as i64))
+    }
+
+    /// A metafile's picture `hbm` drawn into `hps` (ADR-0212): its page
+    /// taken as a rectangle of world coordinates from the origin, so the
+    /// presentation space's transforms place and scale it, and a picture
+    /// recorded in pels plays pel for pel where they are the defaults.
+    /// Pels of the page's own colour, `page`, are not drawn.
+    pub(super) fn play_picture(&self, hps: u32, hbm: u32, page: u32) -> u32 {
+        let Some(surface) = self.bitmap_surface(hbm) else { return GPI_ERROR };
+        let (w, h) = { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) };
+        let (x0, y0, x1, y1) = self.world_target(hps, (0, 0, w - 1, h - 1));
+        self.blit(hps, (x0, y0, x1 + 1, y1 + 1), BlitSource::Keyed(surface, page), (0, 0, w, h), ROP_SRCCOPY)
     }
 
     /// The surface of bitmap `hbm`.
@@ -1018,6 +1038,68 @@ mod api_tests {
         for h in held { assert_eq!(gpi(&l, 375, &[h]), GPI_OK); }
         assert_ne!(gpi(&l, 604, &[recording]), DEV_ERROR);
         assert_eq!(l.shared.window_mgr.lock().unwrap().metafiles.len(), 1);
+    }
+
+    /// ADR-0212 step 2: GpiPlayMetaFile draws the picture without its
+    /// page, bounds its options and its description, and names what is
+    /// wrong.
+    #[test]
+    fn a_played_metafile_draws_its_picture_without_the_page() {
+        use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF, PMERR_INV_PLAY_METAFILE_OPTION};
+        let l = Loader::new_mock();
+        let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]);
+        let rec = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        fill(&l, rec, CLR_RED, (1, 1, 2, 2));
+        let hmf = gpi(&l, 604, &[hdc]);
+        let (_, mps, _) = memory_ps(&l);
+        fill(&l, mps, CLR_BLUE, (0, 0, 3, 3));
+        const OPTIONS: u32 = 0x6000;
+        const SEGMENTS: u32 = 0x6100;
+        const TEXT: u32 = 0x6200;
+        for i in 0..16 { l.guest_write::<u32>(OPTIONS + 4 * i, 0).unwrap(); }
+        l.guest_write::<u32>(SEGMENTS, 9).unwrap();
+        l.guest_write_bytes(TEXT, b"xxxx").unwrap();
+        let play = |count: u32, options: u32| gpi(&l, 411, &[mps, hmf, count, options, SEGMENTS, 4, TEXT]);
+        let error = || l.shared.pm_errors.take(0) & 0xFFFF;
+        // Suppressed: nothing drawn, the outputs written.
+        l.guest_write::<u32>(OPTIONS + 4 * 5, 2 /* SUP_SUPPRESS */).unwrap();
+        assert_eq!(play(9, OPTIONS), GPI_OK);
+        assert_eq!(pel(&l, mps, 1, 1), CLR_BLUE);
+        assert_eq!(l.guest_read::<u32>(SEGMENTS), Some(0));
+        assert_eq!(l.guest_read::<u8>(TEXT), Some(0), "no description: an empty string");
+        // Played: the red box over the blue, the page's white left out.
+        l.guest_write::<u32>(OPTIONS + 4 * 5, 0).unwrap();
+        assert_eq!(play(9, OPTIONS), GPI_OK);
+        assert_eq!((pel(&l, mps, 1, 1), pel(&l, mps, 2, 2)), (CLR_RED, CLR_RED));
+        assert_eq!((pel(&l, mps, 0, 0), pel(&l, mps, 3, 3)), (CLR_BLUE, CLR_BLUE), "the page is not drawn");
+        // Fewer options than the two acted on, or none, play as the defaults.
+        assert_eq!(play(3, OPTIONS), GPI_OK);
+        assert_eq!(gpi(&l, 411, &[mps, hmf, 0, 0, 0, 0, 0]), GPI_OK);
+        // What is refused.
+        assert_eq!(play(14, OPTIONS), GPI_ERROR, "more options than there are");
+        assert_eq!(error(), PMERR_INV_LENGTH_OR_COUNT);
+        assert_eq!(play(9, 0), GPI_ERROR, "options counted but not given");
+        assert_eq!(error(), PMERR_INV_LENGTH_OR_COUNT);
+        for at in [4, 5] {
+            l.guest_write::<u32>(OPTIONS + 4 * at, 3).unwrap();
+            assert_eq!(play(9, OPTIONS), GPI_ERROR);
+            assert_eq!(error(), PMERR_INV_PLAY_METAFILE_OPTION);
+            l.guest_write::<u32>(OPTIONS + 4 * at, 0).unwrap();
+        }
+        assert_eq!(gpi(&l, 411, &[mps, 0xBAD, 0, 0, 0, 0, 0]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_HMF);
+        assert_eq!(gpi(&l, 411, &[0xBAD, hmf, 0, 0, 0, 0, 0]), GPI_ERROR);
+        assert_eq!(error(), PMERR_INV_HPS);
+        assert_eq!(gpi(&l, 411, &[mps, hmf, 0, 0, 0, 4, 0xFFFF_FFF0]), GPI_ERROR, "a description nowhere");
+        // A reset: the presentation space's colour is the default again.
+        gpi(&l, 517, &[mps, CLR_RED]);
+        let color = |hps: u32| l.shared.window_mgr.lock().unwrap().ps_map[&hps].color;
+        let red = color(mps);
+        assert_eq!(play(9, OPTIONS), GPI_OK);
+        assert_eq!(color(mps), red, "no reset unless asked");
+        l.guest_write::<u32>(OPTIONS + 4 * 4, 2 /* RES_RESET */).unwrap();
+        assert_eq!(play(9, OPTIONS), GPI_OK);
+        assert_ne!(color(mps), red);
     }
 
     /// GpiDrawBits and GpiWCBitBlt targets are world coordinates (mapped by

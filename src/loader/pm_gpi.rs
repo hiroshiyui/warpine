@@ -1095,7 +1095,8 @@ impl super::Loader {
             411 => {
                 // GpiPlayMetaFile(HPS hps, HMF hmf, LONG lCount1, PLONG alOptarray,
                 //                 PLONG plSegCount, LONG lCount2, PSZ pszDesc) → LONG
-                ApiResult::Normal(self.metafile_stub(vcpu_id, 411))
+                ApiResult::Normal(self.gpi_play_metafile(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16),
+                                                         read_stack(20), read_stack(24), read_stack(28)))
             }
             465 => {
                 // GpiQueryMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbData) → BOOL

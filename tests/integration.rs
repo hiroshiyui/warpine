@@ -9631,15 +9631,25 @@ fn pm_printing_makes_a_pdf_in_the_spool_folder() {
 }
 
 /// pm_metafile_test: metafiles as recorded pictures (ADR-0212): a metafile
-/// device context, DevCloseDC's handle, copy and delete, and the handles
-/// that are none.
+/// device context, DevCloseDC's handle, copy and delete, the handles that
+/// are none, and GpiPlayMetaFile into a memory bitmap: the picture without
+/// its page, the description, PMF_SUPPRESS and PMF_RESET.
 #[test]
 fn pm_metafiles_record_a_picture() {
     let sample = "samples/pm_metafile_test/pm_metafile_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 13/13"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 29/29"), "{out}");
     assert_eq!(code, 0, "{out}");
+}
+
+/// pm_metafile_test once looked at: a grey window with the recorded
+/// picture (a blue box, a red line and "Metafile") played pel for pel at
+/// its bottom left and doubled beside it, the page's white not drawn.
+#[test]
+fn gui_pm_metafile_test_matches_golden() {
+    check_gui_golden("pm_metafile_test", "samples/pm_metafile_test/pm_metafile_test.exe",
+                     "1500 dump {dump}\n1600 quit\n");
 }
 
 /// fs_ops_test: DosMove refuses an existing target, a directory below

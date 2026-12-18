@@ -152,7 +152,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix.
 - [ ] **Printing** (ADR-0202: the PDF printer, page pictures in `C:\SPOOL`):
-  - [ ] Metafiles (ADR-0212, accepted 2026-12-18; a recorded picture first). Step 1 built (`OD_METAFILE` device contexts, `DevCloseDC`'s handle, `GpiCopyMetaFile`, `GpiDeleteMetaFile`). Left: `GpiPlayMetaFile` (step 2), `GpiSaveMetaFile` / `GpiLoadMetaFile` and the bits calls with their fuzzed reader (step 3), `CF_METAFILE` and `wpPrintMetaFile` (step 4), drawing orders (step 5, undecided: a resolution-independent metafile, and whether IBM's `.MET` files become readable).
+  - [ ] Metafiles (ADR-0212, accepted 2026-12-18; a recorded picture first). Steps 1 and 2 built (`OD_METAFILE` device contexts, `DevCloseDC`'s handle, `GpiCopyMetaFile`, `GpiDeleteMetaFile`, `GpiPlayMetaFile` through the target's transforms, the page's white not drawn). Left: `GpiSaveMetaFile` / `GpiLoadMetaFile` and the bits calls with their fuzzed reader (step 3), `CF_METAFILE` and `wpPrintMetaFile` (step 4), drawing orders (step 5, undecided: a resolution-independent metafile, white a recording drew told from the page, smoothed text without pale edges, and whether IBM's `.MET` files become readable).
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.

@@ -47,3 +47,15 @@ Accepted with the plan of 2026-12-18 (steps 1 to 4; step 5, drawing orders, stay
 Unverified (all Warpine's own): the page's size, the handles' values, the bound of 64, the field taken as the description, and that the page starts white.
 
 Tested by `a_metafile_device_context_records_a_picture` and `samples/pm_metafile_test` (Open Watcom, GCC, clang).
+
+## Addendum (2026-12-19): step 2 built, and what "scaled to its page" became
+
+`GpiPlayMetaFile` (`pm_metafile.rs`, `pm_bitmap::play_picture`) draws the picture through the target presentation space's transforms: the page is a rectangle of world coordinates from the origin, as wide and high as the page in pels. With the default transforms a picture recorded in pels therefore plays pel for pel, at the place it was drawn, which is what a program that records and plays in `PU_PELS` sees from recorded orders too; a model or default viewing transform scales and moves it (the picture is resampled to the nearest pel, and a rotation gives its upright bounding box, as `GpiWCBitBlt`'s). Decision 2 said "scaled to its page": scaling the A4 page into every target would have shrunk a drawing made for a window, so the target's transforms decide instead.
+
+- **The page is not drawn.** Pels of the page's white are left out, so a picture plays over what the target shows. A recording cannot tell white it drew from the page, and the pale pels at the edge of smoothed text are drawn as they are: both end with drawing orders (step 5).
+- **Options.** At most 13 are read (the header names `PMF_PERPAGEINFOPTR`, 12, as the last); more fail with `PMERR_INV_LENGTH_OR_COUNT`. `PMF_RESET` = `RES_RESET` resets the presentation space as `GpiResetPS(GRES_ALL)` does before the picture is drawn; `PMF_SUPPRESS` = `SUP_SUPPRESS` leaves the picture out; a value above 2 in either is `PMERR_INV_PLAY_METAFILE_OPTION`. The others are not looked at.
+- **Outputs.** `*plSegCount` is 0; the description is written cut to `lCount2` bytes with its ending zero, in the presentation space's code page. The answer is `GPI_OK`, never `GPI_HITS`.
+
+Unverified: all of the above but the option names and the errors' numbers.
+
+Tested by `a_played_metafile_draws_its_picture_without_the_page`, `samples/pm_metafile_test` (29 checks) and the golden picture `pm_metafile_test`, looked at on 2026-12-19: the picture at the window's bottom left and doubled beside it on the grey background.
