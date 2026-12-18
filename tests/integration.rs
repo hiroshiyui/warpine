@@ -4185,10 +4185,14 @@ fn we_pm_program_from_gcc_and_clang() {
             for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB",
                          "WinCreateStdWindow with them there",
                          "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
-                         "a string in memory not committed is refused"] {
+                         "a string in memory not committed is refused",
+                         "... its client's handle written past 4 GB after WM_CREATE ran",
+                         "... and the record its procedure asked for from inside the call",
+                         "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
+                         "WinSetRect and WinInflateRect change one there", "a buffer no mark gives a length is refused still"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 50/50"
+            "we_pm_test: done 55/55"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");

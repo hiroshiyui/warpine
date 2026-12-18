@@ -572,8 +572,12 @@ const BOUNCE_BUFFER_MAX: u32 = 0x10_0000;
 /// write it. The copies are freed when this goes.
 pub(crate) struct Bounced<'a> {
     loader: &'a super::Loader,
-    copies: Vec<(u64, u32, u32, bool)>,
+    copies: Vec<Copied>,
 }
+
+/// One copy below 4 GB: the program's address, the copy's, its length and
+/// whether the call may write it.
+type Copied = (u64, u32, u32, bool);
 
 impl Bounced<'_> {
     /// The program's address whose copy is at `copy`, if it is one (a
@@ -603,23 +607,25 @@ impl Drop for Bounced<'_> {
     }
 }
 
-/// The strings past 4 GB a thread's PM calls were given, copied below it
-/// (ADR-0210 stage 6, the PM modules' strings): each call's stack pointer
-/// with its copies. A PM call may run the program before it returns (a
-/// window procedure, itself making calls), so its copies stay until a
-/// later call of the thread comes from the same stack depth or above it:
-/// then the first has returned.
+/// The strings and buffers past 4 GB a thread's PM calls were given,
+/// copied below it (ADR-0210 stage 6, the PM modules): each call's stack
+/// pointer with its copies (the program's address, the copy's, its length,
+/// whether the call may write it). A PM call may run the program before it
+/// returns (a window procedure, itself making calls), so its copies stay
+/// until the thread's stack pointer is above the call's: then it has
+/// returned, and what it wrote goes back to the program's memory.
 #[derive(Default)]
-pub(crate) struct KeptStrings(Vec<(u64, Vec<(u64, u32)>)>);
+pub(crate) struct KeptCopies(Vec<(u64, Vec<Copied>)>);
 
-impl KeptStrings {
-    /// The copies of the calls that have returned by a call at stack
-    /// pointer `rsp` (theirs was at it or below), taken out to be freed.
-    fn returned(&mut self, rsp: u64) -> Vec<u32> {
+impl KeptCopies {
+    /// The copies of the calls that have returned with the stack pointer
+    /// at `rsp`, taken out: those made from below it, and with `at_too`
+    /// (a new call made from `rsp`) those made from it.
+    fn returned(&mut self, rsp: u64, at_too: bool) -> Vec<Copied> {
         let mut out = Vec::new();
         self.0.retain(|(at, copies)| {
-            if *at > rsp { return true; }
-            out.extend(copies.iter().map(|c| c.1));
+            if *at > rsp || (*at == rsp && !at_too) { return true; }
+            out.extend(copies.iter().copied());
             false
         });
         out
@@ -630,8 +636,32 @@ impl KeptStrings {
     fn len(&self) -> usize { self.0.len() }
 }
 
+/// The PMWIN calls whose marked pointers besides strings are copied too:
+/// each a single record of its type's size (a `RECTL`, a `POINTL`, an
+/// `SWP`, a `ULONG`'s place) or a buffer with its length. The rows mark an
+/// array's pointer the same way (`WinMapWindowPoints`' points, with their
+/// count elsewhere), and a copy of one element would cut it short, so a
+/// call is named here once its pointers are known to be single. PMGPI's
+/// are mostly arrays of points and are not here yet.
+const PM_RECORD_CALLS: &[&str] = &[
+    "WinBeginPaint", "WinCalcFrameRect", "WinCopyRect", "WinCreateCursor", "WinCreateStdWindow", "WinDrawBitmap",
+    "WinDrawBorder", "WinDrawText", "WinEqualRect", "WinFillRect", "WinGetMaxPosition", "WinGetMinPosition",
+    "WinInflateRect", "WinIntersectRect", "WinInvalidateRect", "WinInvertRect", "WinIsRectEmpty", "WinMakeRect",
+    "WinOffsetRect", "WinPtInRect", "WinQueryCursorInfo", "WinQueryDlgItemShort", "WinQueryMsgPos",
+    "WinQueryPointerInfo", "WinQueryPointerPos", "WinQueryPresParam", "WinQueryUpdateRect", "WinQueryWindowPos",
+    "WinQueryWindowProcess", "WinQueryWindowRect", "WinRealizePalette", "WinScrollWindow", "WinSetPresParam",
+    "WinSetRect", "WinSetRectEmpty", "WinSubtractRect", "WinTrackRect", "WinUnionRect", "WinValidateRect",
+    "WinWindowFromPoint",
+];
+
 thread_local! {
-    static KEPT_STRINGS: std::cell::RefCell<KeptStrings> = std::cell::RefCell::new(KeptStrings::default());
+    static KEPT_COPIES: std::cell::RefCell<KeptCopies> = std::cell::RefCell::new(KeptCopies::default());
+}
+
+/// Whether the thread has copies of a PM call to settle
+/// ([`super::Loader::we_settle_returned`]).
+pub(crate) fn has_kept_copies() -> bool {
+    KEPT_COPIES.with(|k| !k.borrow().0.is_empty())
 }
 
 pub(crate) static WIDE_POINTER_CALLS: &[(&str, &str, u16)] = &[
@@ -1164,8 +1194,8 @@ impl super::Loader {
     /// [`BOUNCE_STRING_MAX`], a buffer larger than [`BOUNCE_BUFFER_MAX`],
     /// or one whose pages cannot be read, refuses the argument, as a pointer
     /// past 4 GB was refused before.
-    fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16)
-                    -> Result<Bounced<'_>, ArgError> {
+    fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16,
+                    records: bool) -> Result<Bounced<'_>, ArgError> {
         let mut out = Bounced { loader: self, copies: Vec::new() };
         let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
@@ -1181,7 +1211,11 @@ impl super::Loader {
             let text = self.we_read_string(va, BOUNCE_STRING_MAX).ok_or(ArgError::PointerAbove4Gb(k))?;
             keep(&mut out, k, va, &text, false)?;
         }
-        for &(b, l, write) in call.buffers {
+        // The strings alone for a call whose other marks are not known to
+        // be single records (`PM_RECORD_CALLS`).
+        let buffers = if records { call.buffers } else { &[] };
+        let fixed = if records { call.fixed } else { &[] };
+        for &(b, l, write) in buffers {
             let (b, l) = (usize::from(b), usize::from(l));
             if b >= argc.min(MAX_ARGS) || l >= argc.min(MAX_ARGS) { continue; }
             let Some(va) = past(b) else { continue };
@@ -1189,7 +1223,7 @@ impl super::Loader {
             let data = self.we_read_bytes(va, len as usize).ok_or(ArgError::PointerAbove4Gb(b))?;
             keep(&mut out, b, va, &data, write)?;
         }
-        for &(k, size, write) in call.fixed {
+        for &(k, size, write) in fixed {
             let k = usize::from(k);
             if k >= argc.min(MAX_ARGS) || size > BOUNCE_BUFFER_MAX { continue; }
             let Some(va) = past(k) else { continue };
@@ -1199,34 +1233,37 @@ impl super::Loader {
         Ok(out)
     }
 
-    /// A PM call's strings past 4 GB (`call.strings`; arguments of `skip`
-    /// left alone): the copies of the thread's calls that have returned
-    /// are freed, and this call's are made and kept ([`KeptStrings`]).
-    /// Each string's address in the program with its copy's; an unreadable
-    /// or overlong one refuses the argument.
-    fn we_keep_strings(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16, rsp: u64)
-                       -> Result<Vec<(u64, u32)>, ArgError> {
-        let done = KEPT_STRINGS.with(|k| k.borrow_mut().returned(rsp));
-        if !done.is_empty() {
-            let mut mem = self.shared.mem_mgr.lock_or_recover();
-            for copy in done { mem.free(copy); }
+    /// Settle the PM calls of this thread that have returned by the time
+    /// its stack pointer is `rsp` (`at_too`: a new call is made from
+    /// there): what they wrote into their copies goes to the program's
+    /// memory, and the copies are freed. `vcpu.rs` calls it before the
+    /// thread runs guest code while [`has_kept_copies`].
+    pub(crate) fn we_settle_returned(&self, rsp: u64, at_too: bool) {
+        let done = KEPT_COPIES.with(|k| k.borrow_mut().returned(rsp, at_too));
+        if done.is_empty() { return; }
+        for &(va, copy, len, _) in done.iter().filter(|c| c.3) {
+            // A page freed by another thread meanwhile is not written.
+            let written = self.guest_read_bytes(copy, len as usize).and_then(|data| self.we_write_bytes(va, &data));
+            if written.is_none() { warn!("a PM call's buffer at {va:#x} could not be written back"); }
         }
-        let mut copies: Vec<(u64, u32)> = Vec::new();
-        let mut failed = None;
-        for k in (0..usize::from(call.args).min(MAX_ARGS)).filter(|k| call.strings & !skip & (1 << k) != 0) {
-            let va = if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
-            let Some(va) = va.filter(|&v| self.ext_offset(v).is_some()) else { continue };
-            if copies.iter().any(|c| c.0 == va) { continue; }
-            let copy = self.we_read_string(va, BOUNCE_STRING_MAX).and_then(|text| {
-                let copy = self.alloc_for_warpine((text.len() as u32).max(1))?;
-                copies.push((va, copy));
-                self.guest_write_bytes(copy, &text)
-            });
-            if copy.is_none() { failed = Some(ArgError::PointerAbove4Gb(k)); break; }
-        }
-        // Kept also when the call is refused: freed like the others.
-        if !copies.is_empty() { KEPT_STRINGS.with(|k| k.borrow_mut().0.push((rsp, copies.clone()))); }
-        match failed { Some(e) => Err(e), None => Ok(copies) }
+        let mut mem = self.shared.mem_mgr.lock_or_recover();
+        for (_, copy, _, _) in done { mem.free(copy); }
+    }
+
+    /// A PM call's strings and buffers past 4 GB (the row's marks;
+    /// arguments of `skip` left alone): the thread's calls that have
+    /// returned are settled, and this call's copies are made and kept
+    /// ([`KeptCopies`]). Each address in the program with its copy's; one
+    /// that cannot be read, or is too long, refuses the argument.
+    fn we_keep_copies(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16, rsp: u64)
+                      -> Result<Vec<(u64, u32)>, ArgError> {
+        self.we_settle_returned(rsp, true);
+        let records = PM_RECORD_CALLS.contains(&call.name);
+        let mut bounced = self.we_bounce_in(call, usize::from(call.args), registers, stack, skip, records)?;
+        let copies = std::mem::take(&mut bounced.copies);
+        let pairs = copies.iter().map(|c| (c.0, c.1)).collect();
+        if !copies.is_empty() { KEPT_COPIES.with(|k| k.borrow_mut().0.push((rsp, copies))); }
+        Ok(pairs)
     }
 
     /// A TCPIP64 call's pointers past 4 GB: the ones `tcpip64::bounces`
@@ -1756,9 +1793,9 @@ impl super::Loader {
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let structs = struct_args(module, call.name);
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                // Strings past 4 GB, through copies kept while the call
-                // may still run the program (ADR-0210 stage 6).
-                let kept = self.we_keep_strings(call, registers, &stack, call.mparams | struct_mask, regs.rsp);
+                // Strings and buffers past 4 GB, through copies kept while
+                // the call may still run the program (ADR-0210 stage 6).
+                let kept = self.we_keep_copies(call, registers, &stack, call.mparams | struct_mask, regs.rsp);
                 let lower = |v: u64| kept.as_ref().ok().and_then(|c| c.iter().find(|c| c.0 == v).map(|c| c.1)).or_else(|| self.we_lower(v));
                 let args = kept.as_ref().map(|_| ()).map_err(|&e| e)
                     .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
@@ -1870,7 +1907,7 @@ impl super::Loader {
                 // Strings and buffers past 4 GB of the generated marks: copied
                 // below it for the handler (ADR-0210 stage 6).
                 let bounced = if BOUNCE_MODULES.contains(&entry.module) {
-                    self.we_bounce_in(call, argc, registers, &stack, whole.set)
+                    self.we_bounce_in(call, argc, registers, &stack, whole.set, true)
                 } else {
                     Ok(Bounced { loader: self, copies: Vec::new() })
                 };
@@ -2249,29 +2286,45 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0xAAAA, "left alone");
     }
 
-    /// A PM call's string copies stay while calls come from deeper in the
-    /// stack (the program run by the call, calling in turn), and go once a
-    /// call comes from the same depth or above: the first has returned.
+    /// Every call of `PM_RECORD_CALLS` is a PMWIN row with marks to copy.
     #[test]
-    fn kept_strings_are_freed_once_their_call_has_returned() {
-        let mut kept = KeptStrings::default();
-        assert!(kept.returned(0x9000).is_empty());
-        kept.0.push((0x9000, vec![(0x80_0000_0000, 0x100), (0x80_0000_1000, 0x200)]));
-        // A call from the window procedure the first call runs: deeper.
-        assert!(kept.returned(0x8000).is_empty());
-        kept.0.push((0x8000, vec![(0x80_0000_2000, 0x300)]));
-        // Another from there: the inner call has returned, not the outer.
-        assert_eq!(kept.returned(0x8000), [0x300]);
+    fn pm_record_calls_are_marked_rows() {
+        for name in PM_RECORD_CALLS {
+            let row = super::super::we_calls::WE_CALLS.iter().find(|c| c.module == "PMWIN" && c.name == *name)
+                .unwrap_or_else(|| panic!("{name} is no PMWIN row"));
+            assert!(!row.buffers.is_empty() || !row.fixed.is_empty(), "{name} has no marks");
+        }
+    }
+
+    /// A PM call's copies stay while the thread's stack pointer is at or
+    /// below the call's (the program run by the call, calling in turn),
+    /// and are taken out once it is above (the call has returned) or a new
+    /// call comes from the same depth.
+    #[test]
+    fn kept_copies_are_settled_once_their_call_has_returned() {
+        let c = |va: u64, copy: u32, write: bool| (va, copy, 8u32, write);
+        let copies = |v: Vec<(u64, u32, u32, bool)>| v.into_iter().map(|c| c.1).collect::<Vec<_>>();
+        let mut kept = KeptCopies::default();
+        assert!(kept.returned(0x9000, true).is_empty());
+        kept.0.push((0x9000, vec![c(0x80_0000_0000, 0x100, false), c(0x80_0000_1000, 0x200, true)]));
+        // The thread about to run at the call's own depth (the call waits,
+        // and is made again) or deeper (a window procedure): kept.
+        assert!(kept.returned(0x9000, false).is_empty());
+        assert!(kept.returned(0x8000, true).is_empty());
+        kept.0.push((0x8000, vec![c(0x80_0000_2000, 0x300, true)]));
+        // The inner call returned to the procedure: its copies alone.
+        assert_eq!(copies(kept.returned(0x8008, false)), [0x300]);
         assert_eq!(kept.len(), 1);
-        kept.0.push((0x8000, vec![(0x80_0000_2000, 0x400)]));
-        // The program's next call from the first one's depth: both gone.
-        let mut done = kept.returned(0x9000);
+        kept.0.push((0x8000, vec![c(0x80_0000_2000, 0x400, false)]));
+        // The outer call returned to the program: everything, with what
+        // is to be written back marked.
+        let mut done = kept.returned(0x9008, false);
         done.sort_unstable();
-        assert_eq!(done, [0x100, 0x200, 0x400]);
+        assert_eq!(done.iter().map(|c| (c.1, c.3)).collect::<Vec<_>>(), [(0x100, false), (0x200, true), (0x400, false)]);
         assert_eq!(kept.len(), 0);
-        // And one from above it (the caller's frame has returned too).
-        kept.0.push((0x9000, vec![(0x80_0000_0000, 0x500)]));
-        assert_eq!(kept.returned(0xA000), [0x500]);
+        // A new call from a call's own depth: the earlier one is over.
+        kept.0.push((0x9000, vec![c(0x80_0000_0000, 0x500, false)]));
+        assert_eq!(copies(kept.returned(0x9000, true)), [0x500]);
     }
 
     /// Round nine W3 review: a chain's kept copies go on with the chain

@@ -405,10 +405,16 @@ static void transfer_checks(HAB hab)
  * WinCreateWindow's. */
 static char *far_atom_name;
 static ATOM far_atom;
+static PRECTL far_inner_rect;
+static BOOL far_inner_ok;
 
 static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
-    if (msg == WM_CREATE && far_atom_name) far_atom = WinAddAtom(WinQuerySystemAtomTable(), far_atom_name);
+    if (msg == WM_CREATE && far_atom_name) {
+        far_atom = WinAddAtom(WinQuerySystemAtomTable(), far_atom_name);
+        /* A record written past 4 GB by a call made inside another. */
+        if (far_inner_rect) far_inner_ok = WinQueryWindowRect(hwnd, far_inner_rect);
+    }
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
@@ -416,8 +422,10 @@ static void far_string_checks(HAB hab)
 {
     PVOID fill = 0, far = 0, bare = 0;
     char *f, text[32];
-    HWND hwnd, frame, client = NULLHANDLE;
-    ULONG flags = FCF_TITLEBAR;
+    HWND hwnd, frame, *client;
+    ULONG *flags;
+    PRECTL r;
+    PSWP swp;
 
     DosAllocMem(&fill, 0xAF000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
     /* 16 MB each: more than the pool has left. */
@@ -432,24 +440,46 @@ static void far_string_checks(HAB hab)
     strcpy(f + 0x2000, "WeFarAtom");
     strcpy(f + 0x2100, "set from the area");
     far_atom_name = f + 0x2000;
+    /* Records the calls write (ADR-0210 stage 6, PM calls' records). */
+    flags = (ULONG *)(f + 0x3000);
+    client = (HWND *)(f + 0x3008);
+    far_inner_rect = (PRECTL)(f + 0x3010);
+    swp = (PSWP)(f + 0x3100);
+    r = (PRECTL)(f + 0x4FF8);                  /* across two pages */
+    *flags = FCF_TITLEBAR;
+    *client = NULLHANDLE;
     check("WinRegisterClass with its name past 4 GB", WinRegisterClass(hab, f, far_proc, 0, 0));
     hwnd = WinCreateWindow(HWND_DESKTOP, f, f + 0xFFA, 0, 0, 0, 10, 10, HWND_DESKTOP, HWND_TOP, 77, NULL, NULL);
     memset(text, 0, sizeof(text));
     check("WinCreateWindow with its class and text past 4 GB",
           hwnd != NULLHANDLE && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "a title past 4 GB") == 0);
-    frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, f, f + 0xFFA, 0, NULLHANDLE, 78, &client);
+    frame = WinCreateStdWindow(HWND_DESKTOP, 0, flags, f, f + 0xFFA, 0, NULLHANDLE, 78, client);
     memset(text, 0, sizeof(text));
     check("WinCreateStdWindow with them there",
-          frame != NULLHANDLE && client != NULLHANDLE && WinQueryWindowText(frame, sizeof(text), text) == 17
+          frame != NULLHANDLE && WinQueryWindowText(frame, sizeof(text), text) == 17
           && strcmp(text, "a title past 4 GB") == 0);
     check("... and its procedure's own call with a string there, inside it",
           far_atom != 0 && WinFindAtom(WinQuerySystemAtomTable(), "WeFarAtom") == far_atom);
+    check("... its client's handle written past 4 GB after WM_CREATE ran",
+          *client != NULLHANDLE && WinQueryWindow(*client, QW_PARENT) == frame);
+    check("... and the record its procedure asked for from inside the call",
+          far_inner_ok && far_inner_rect->xLeft == 0 && far_inner_rect->yBottom == 0);
+    check("WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
+          WinQueryWindowRect(hwnd, r) && r->xLeft == 0 && r->xRight == 10 && r->yTop == 10
+          && WinQueryWindowPos(hwnd, swp) && swp->cx == 10 && swp->cy == 10 && swp->hwnd == hwnd);
+    check("WinSetRect and WinInflateRect change one there",
+          WinSetRect(hab, r, 1, 2, 3, 4) && WinInflateRect(hab, r, 1, 1)
+          && r->xLeft == 0 && r->yBottom == 1 && r->xRight == 4 && r->yTop == 5);
+    check("a buffer no mark gives a length is refused still",
+          WinQueryWindowText(hwnd, 16, f + 0x3200) == 0
+          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
     memset(text, 0, sizeof(text));
     check("WinSetWindowText from the area", WinSetWindowText(hwnd, f + 0x2100)
           && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "set from the area") == 0);
     check("a string in memory not committed is refused",
           !WinSetWindowText(hwnd, (PCSZ)bare) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
     far_atom_name = 0;
+    far_inner_rect = 0;
     WinDeleteAtom(WinQuerySystemAtomTable(), far_atom);
     WinDestroyWindow(hwnd);
     WinDestroyWindow(frame);
