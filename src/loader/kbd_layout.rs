@@ -735,6 +735,24 @@ pub fn encode(c: char, cp: u32) -> Option<u8> {
 mod tests {
     use super::*;
 
+    /// System Setup's Keyboard page lists the layouts by name
+    /// (`apps/config/config.c`, between its `layouts:` marks): the same
+    /// names as this table's, so it offers each layout and no other.
+    #[test]
+    fn system_setup_lists_these_layouts() {
+        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/apps/config/config.c")).expect("config.c");
+        let list = source.split("/* layouts:begin */").nth(1).and_then(|s| s.split("/* layouts:end */").next()).expect("the marks");
+        let mut listed: Vec<String> = list.split("{ \"").skip(1).map(|row| row.split('"').next().unwrap().to_owned()).collect();
+        let mut own: Vec<String> = LAYOUTS.iter().map(Layout::name).collect();
+        for name in &listed {
+            let (code, sub) = split_name(name).expect("a layout name");
+            assert_eq!(find(code, sub).map(Layout::name).as_deref(), Ok(name.as_str()), "{name}");
+        }
+        listed.sort();
+        own.sort();
+        assert_eq!(listed, own);
+    }
+
     #[test]
     fn us_keeps_the_old_table() {
         let us = us();

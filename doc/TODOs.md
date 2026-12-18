@@ -184,7 +184,8 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 **Host and session**
 - [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
-  - [ ] The keyboard layout (`DEVINFO=KBD`), the user's fonts and the pointer on pages of their own.
+  - [ ] The user's fonts on a page of their own.
+  - [ ] A Pointer page (swapped buttons, the double-click time). `WinSetSysValue` keeps `SV_SWAPBUTTON` and `SV_DBLCLKTIME` per process and nothing reads them: input routing (`pm_input.rs`) must swap the buttons and time double clicks by them first, session-wide through the desktop server as the colours are (ADR-0154), then the page saves them in the user profile.
   - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
   - [ ] A code page change for the programs already running: since round nine S6 a country change reaches them (`WrpSetSessionCountry`), but their strings stay in the code page they started with.
   - [ ] A drive's file system name and read-only state on the Drives page: `FSQBUFFER2` (`DosQueryFSAttach`) is not in the SDK yet.

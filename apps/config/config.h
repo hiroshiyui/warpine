@@ -11,6 +11,7 @@
 #define ID_PAGE_COLORS     300
 #define ID_PAGE_SCREEN     400
 #define ID_PAGE_PACKAGES   500
+#define ID_PAGE_KEYBOARD   600
 
 #define IDD_DRIVE_LIST     101
 #define IDD_DRIVE_NOTE     102
@@ -39,5 +40,11 @@
 
 #define IDD_PACKAGE_LIST   501
 #define IDD_PACKAGE_PERMS  502
+
+#define IDD_KEYBOARD        601
+#define IDD_KEYBOARD_LIST   602
+#define IDD_KEYBOARD_SAVE   603
+#define IDD_KEYBOARD_STATUS 604
+#define IDD_KEYBOARD_LABEL  605
 
 #endif

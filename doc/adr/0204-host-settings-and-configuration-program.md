@@ -111,3 +111,11 @@ Test: `system_setup_built_by_gcc_and_clang_shows_and_saves_settings` (a desktop 
 ## Addendum 2026-12-18: the high-memory area
 
 The file gains `[high-memory] area = "NG"` (1 to 512), the size of a WE program's reservation area past 4 GB (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-area NG|default` and overridden by `WARPINE_HIGH_MEMORY_AREA`. Format `"1"` still: an older Warpine refuses the table and starts with its defaults.
+
+## Addendum (2026-12-18): the Keyboard page
+
+System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`): the layout by the name `DEVINFO` and `KEYB` take (`US`, `FR189`, `PL457`; a code alone names its first layout), typed or picked from the list of the layouts Warpine has tables for. Save replaces CONFIG.SYS's keyboard `DEVINFO=KBD,…` statements with one (`DEVINFO=KBD,<name>,C:\OS2\KEYBOARD.DCP`, the Command Reference's form; other devices' statements kept), for the programs started afterwards, as the country's code page. A name Warpine has no table for is not saved. `/LIST` prints the layout.
+
+The saves share one rewrite of CONFIG.SYS (`rewrite_config`), with the rule of the 2026-12-16 review: a file that cannot be read whole is left alone, and the new one is written beside it first.
+
+The list is the application's own; `kbd_layout.rs`'s `system_setup_lists_these_layouts` holds it to the loader's table. A Pointer page is left open (`doc/TODOs.md`): the system values it would set are stored but not used by input routing yet.

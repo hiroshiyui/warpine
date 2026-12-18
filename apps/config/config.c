@@ -13,7 +13,7 @@
  * - Packages: each .WAP in C:\WARPINE\APPS, and its manifest's
  *   [permissions], read through the package's path.
  *
- * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES opens on a page;
+ * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD opens on a page;
  * CONFIG /LIST prints what the pages show and ends; CONFIG /APPLY applies
  * the saved colours first (what the Workplace Shell's desktop does when a
  * session starts). */
@@ -21,6 +21,7 @@
 #define INCL_WIN
 #include <os2.h>
 #include <os2/warpine.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +59,26 @@ static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
     { ID_PAGE_COLORS,   "Colours",  "COLORS" },
     { ID_PAGE_SCREEN,   "Screen",   "SCREEN" },
     { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
+    { ID_PAGE_KEYBOARD, "Keyboard", "KEYBOARD" },
 };
+
+/* The keyboard layouts Warpine has tables for, by the names DEVINFO and
+ * KEYB take (a code, with its subcountry where it has one; the code alone
+ * names its first). `kbd_layout.rs`'s test holds this list to its own. */
+static const struct { const char *name; const char *country; } layouts[] = {
+    /* layouts:begin */
+    { "US", "United States" }, { "UK166", "United Kingdom" }, { "GR", "Germany" }, { "FR189", "France" },
+    { "SP", "Spain" }, { "IT141", "Italy" }, { "SV", "Sweden" }, { "SG", "Switzerland (German)" },
+    { "SU", "Finland" }, { "DK", "Denmark" }, { "NO", "Norway" }, { "NL", "Netherlands" },
+    { "BE", "Belgium" }, { "PO", "Portugal" }, { "SF", "Switzerland (French)" }, { "LA", "Latin America" },
+    { "BR", "Brazil" }, { "CZ", "Czech Republic" }, { "SK", "Slovakia" }, { "HU", "Hungary" },
+    { "HR", "Croatia" }, { "SL", "Slovenia" }, { "PL214", "Poland" }, { "PL457", "Poland (programmer)" },
+    { "RO", "Romania" },
+    /* layouts:end */
+};
+#define N_LAYOUTS (sizeof( layouts ) / sizeof( layouts[0] ))
+#define DEFAULT_LAYOUT "US"
+#define LAYOUT_NAME_MAX 16
 #define N_PAGES (sizeof( pages ) / sizeof( pages[0] ))
 
 /* ---- the facts the pages show ---- */
@@ -165,38 +185,43 @@ static ULONG other_codepage( const char *line, ULONG len, ULONG primary )
     return( 0 );
 }
 
-/* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
- * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
- * CODEPAGE=ppp, a second code page of the old line kept as sss), the
- * rest kept as it was. A CONFIG.SYS that exists but
+/* What a save changes in CONFIG.SYS: `gone` says whether a line (with
+ * its line end) is dropped, and may take what it needs from it; `tail`
+ * writes the new statements (at most TAIL_MAX bytes) and returns their
+ * length. */
+#define TAIL_MAX 160
+typedef struct {
+    BOOL  (*gone)( const char *line, size_t len, void *ctx );
+    ULONG (*tail)( char *out, void *ctx );
+    void   *ctx;
+} CONFIGCHANGE;
+
+/* Rewrite CONFIG.SYS: the lines `gone` drops left out, the rest kept as
+ * they were, `tail`'s statements at the end. A CONFIG.SYS that exists but
  * cannot be read whole (past MAX_CONFIG, or a failed read) is left alone,
  * and the new one is written beside it before it takes its place, so a
  * failed write never leaves half of one (code review 2026-12-16). */
-static APIRET save_country( ULONG country, ULONG codepage )
+static APIRET rewrite_config( const CONFIGCHANGE *change )
 {
-    ULONG       len, at = 0, i, second = 0;
+    ULONG       len, at = 0, i;
     char       *old = read_file( CONFIG_SYS, MAX_CONFIG, &len );
     char       *out;
     FILESTATUS3 fs;
     APIRET      rc;
     if( !old && DosQueryPathInfo( (PCSZ)CONFIG_SYS, FIL_STANDARD, &fs, sizeof( fs ) ) == NO_ERROR ) return( ERROR_BUFFER_OVERFLOW );
-    if( !( out = malloc( len + 128 ) ) ) { free( old ); return( ERROR_NOT_ENOUGH_MEMORY ); }
+    if( !( out = malloc( len + TAIL_MAX + 2 ) ) ) { free( old ); return( ERROR_NOT_ENOUGH_MEMORY ); }
     for( i = 0; old && i < len; ) {
         ULONG end = i;
         while( end < len && old[end] != '\n' ) end++;
         if( end < len ) end++;
-        if( is_statement( old + i, end - i, "CODEPAGE" ) ) second = other_codepage( old + i, end - i, codepage );
-        else if( !is_statement( old + i, end - i, "COUNTRY" ) ) {
+        if( !change->gone( old + i, end - i, change->ctx ) ) {
             memcpy( out + at, old + i, end - i );
             at += end - i;
         }
         i = end;
     }
     if( at && out[at - 1] != '\n' ) { out[at++] = '\r'; out[at++] = '\n'; }
-    at += (ULONG)snprintf( out + at, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu",
-                           (unsigned long)country, (unsigned long)codepage );
-    if( second ) at += (ULONG)snprintf( out + at, 16, ",%lu", (unsigned long)second );
-    at += (ULONG)snprintf( out + at, 4, "\r\n" );
+    at += change->tail( out + at, change->ctx );
     /* A failed write leaves no new file; a failed move keeps it, as the
      * old one may be gone by then. */
     rc = write_file( CONFIG_SYS_NEW, out, at );
@@ -208,6 +233,113 @@ static APIRET save_country( ULONG country, ULONG codepage )
     free( out );
     free( old );
     return( rc );
+}
+
+typedef struct { ULONG country, codepage, second; } COUNTRYCHANGE;
+
+static BOOL country_gone( const char *line, size_t len, void *ctx )
+{
+    COUNTRYCHANGE *c = ctx;
+    if( is_statement( line, len, "CODEPAGE" ) ) {
+        c->second = other_codepage( line, len, c->codepage );
+        return( TRUE );
+    }
+    return( is_statement( line, len, "COUNTRY" ) );
+}
+
+static ULONG country_tail( char *out, void *ctx )
+{
+    COUNTRYCHANGE *c = ctx;
+    ULONG at = (ULONG)snprintf( out, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu",
+                                (unsigned long)c->country, (unsigned long)c->codepage );
+    if( c->second ) at += (ULONG)snprintf( out + at, 16, ",%lu", (unsigned long)c->second );
+    at += (ULONG)snprintf( out + at, 4, "\r\n" );
+    return( at );
+}
+
+/* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
+ * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
+ * CODEPAGE=ppp, a second code page of the old line kept as sss). */
+static APIRET save_country( ULONG country, ULONG codepage )
+{
+    COUNTRYCHANGE c = { country, codepage, 0 };
+    CONFIGCHANGE  change = { country_gone, country_tail, &c };
+    return( rewrite_config( &change ) );
+}
+
+/* The layout name of a keyboard DEVINFO statement (DEVINFO=KBD,name,file,
+ * the Command Reference's form) into name, upper-cased; FALSE for another
+ * line or another device's. */
+static BOOL devinfo_keyboard( const char *line, size_t len, char *name, size_t cb )
+{
+    size_t i = 0, n = 0;
+    if( !is_statement( line, len, "DEVINFO" ) ) return( FALSE );
+    while( i < len && line[i] != '=' ) i++;
+    i++;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( len - i < 3 || strnicmp( line + i, "KBD", 3 ) ) return( FALSE );
+    i += 3;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( i < len && line[i] != ',' && line[i] != '\r' && line[i] != '\n' ) return( FALSE );
+    if( i < len && line[i] == ',' ) i++;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    while( i < len && n + 1 < cb && isalnum( (unsigned char)line[i] ) ) name[n++] = (char)toupper( (unsigned char)line[i++] );
+    if( cb ) name[n] = 0;
+    return( TRUE );
+}
+
+/* The layout programs started now get: CONFIG.SYS's last keyboard
+ * DEVINFO statement's, else the default. */
+static void keyboard_now( char *name, size_t cb )
+{
+    ULONG len, i;
+    char *text = read_file( CONFIG_SYS, MAX_CONFIG, &len );
+    char  found[LAYOUT_NAME_MAX];
+    snprintf( name, cb, "%s", DEFAULT_LAYOUT );
+    for( i = 0; text && i < len; ) {
+        ULONG end = i;
+        while( end < len && text[end] != '\n' ) end++;
+        if( end < len ) end++;
+        if( devinfo_keyboard( text + i, end - i, found, sizeof( found ) ) && found[0] ) snprintf( name, cb, "%s", found );
+        i = end;
+    }
+    free( text );
+}
+
+/* The layout typed names, as its list has it (upper case; a code alone
+ * is its first layout's code); NULL for one Warpine has no table for. */
+static const char *known_layout( const char *typed, char *name, size_t cb )
+{
+    size_t i, n = 0, letters;
+    while( *typed == ' ' ) typed++;
+    while( typed[n] && typed[n] != ' ' && n + 1 < cb ) { name[n] = (char)toupper( (unsigned char)typed[n] ); n++; }
+    name[n] = 0;
+    for( i = 0; i < N_LAYOUTS; i++ ) if( !strcmp( name, layouts[i].name ) ) return( name );
+    for( i = 0; i < N_LAYOUTS; i++ ) {
+        for( letters = 0; isalpha( (unsigned char)layouts[i].name[letters] ); letters++ ) {}
+        if( n == letters && !strncmp( name, layouts[i].name, letters ) ) return( name );
+    }
+    return( NULL );
+}
+
+static BOOL keyboard_gone( const char *line, size_t len, void *ctx )
+{
+    char name[LAYOUT_NAME_MAX];
+    (void)ctx;
+    return( devinfo_keyboard( line, len, name, sizeof( name ) ) );
+}
+
+static ULONG keyboard_tail( char *out, void *ctx )
+{
+    return( (ULONG)snprintf( out, TAIL_MAX, "DEVINFO=KBD,%s,C:\\OS2\\KEYBOARD.DCP\r\n", (const char *)ctx ) );
+}
+
+/* Save the keyboard layout in CONFIG.SYS: its keyboard DEVINFO statements
+ * replaced by one, other devices' kept. */
+static APIRET save_keyboard( const char *name )
+{
+    CONFIGCHANGE change = { keyboard_gone, keyboard_tail, (void *)name };
+    return( rewrite_config( &change ) );
 }
 
 /* The [permissions] lines of package wap's manifest, one per line, into
@@ -293,6 +425,19 @@ static void fill_country( HWND page )
     set_text( page, IDD_CODEPAGE, text );
 }
 
+static void fill_keyboard( HWND page )
+{
+    HWND  list = WinWindowFromID( page, IDD_KEYBOARD_LIST );
+    ULONG i;
+    char  name[LAYOUT_NAME_MAX], line[64];
+    keyboard_now( name, sizeof( name ) );
+    set_text( page, IDD_KEYBOARD, name );
+    for( i = 0; i < N_LAYOUTS; i++ ) {
+        snprintf( line, sizeof( line ), "%-6s %s", layouts[i].name, layouts[i].country );
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
+    }
+}
+
 static void fill_colors( HWND page )
 {
     ULONG i;
@@ -364,6 +509,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         case ID_PAGE_COLORS:   fill_colors( page ); break;
         case ID_PAGE_SCREEN:   fill_screen( page ); break;
         case ID_PAGE_PACKAGES: fill_packages( page ); break;
+        case ID_PAGE_KEYBOARD: fill_keyboard( page ); break;
         }
         return( (MRESULT)FALSE );
     case WM_CONTROL:
@@ -371,6 +517,10 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
          * typed replaces it. */
         if( SHORT2FROMMP( mp1 ) == EN_SETFOCUS )
             WinSendMsg( HWNDFROMMP( mp2 ), EM_SETSEL, MPFROM2SHORT( 0, 0x7FFF ), 0 );
+        if( SHORT1FROMMP( mp1 ) == IDD_KEYBOARD_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
+            SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+            if( i >= 0 && (ULONG)i < N_LAYOUTS ) set_text( page, IDD_KEYBOARD, layouts[i].name );
+        }
         if( SHORT1FROMMP( mp1 ) == IDD_PACKAGE_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
             SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
             static char perms[4096];
@@ -401,6 +551,25 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
                 snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
                 set_text( page, IDD_COUNTRY_STATUS, text );
                 printf( "config: saved country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
+            }
+            return( 0 );
+        }
+        case IDD_KEYBOARD_SAVE: {
+            char   typed[32], name[LAYOUT_NAME_MAX], text[96];
+            APIRET rc;
+            WinQueryWindowText( WinWindowFromID( page, IDD_KEYBOARD ), sizeof( typed ), (PCH)typed );
+            if( !known_layout( typed, name, sizeof( name ) ) ) {
+                set_text( page, IDD_KEYBOARD_STATUS, "Warpine has no such layout." );
+                printf( "config: keyboard not saved (no such layout)\n" );
+            } else if( ( rc = save_keyboard( name ) ) != NO_ERROR ) {
+                snprintf( text, sizeof( text ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
+                set_text( page, IDD_KEYBOARD_STATUS, text );
+                printf( "config: keyboard not saved (%lu)\n", (unsigned long)rc );
+            } else {
+                snprintf( text, sizeof( text ), "Saved: layout %s, for the programs started afterwards.", name );
+                set_text( page, IDD_KEYBOARD_STATUS, text );
+                set_text( page, IDD_KEYBOARD, name );
+                printf( "config: saved keyboard %s\n", name );
             }
             return( 0 );
         }
@@ -451,6 +620,8 @@ static void list_facts( void )
         if( drive_label( d, label, sizeof( label ) ) ) printf( "config: drive %c: %s\n", (char)( 'A' + d ), label );
     country_now( &country, &codepage );
     printf( "config: country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
+    keyboard_now( label, sizeof( label ) );
+    printf( "config: keyboard %s\n", label );
     printf( "config: desktop %ldx%ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ),
             (long)WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) );
     printf( "config: colours %s\n", wrp_saved_colors( NULL ) ? "saved" : "not saved" );

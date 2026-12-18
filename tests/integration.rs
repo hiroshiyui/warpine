@@ -6345,6 +6345,21 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
         let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
         assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
+        // The Keyboard page: a layout typed and saved replaces CONFIG.SYS's
+        // keyboard DEVINFO statement, another device's kept; a code alone
+        // is taken, one Warpine has no table for is not.
+        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
+                       format!("{config_sys}DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\ndevinfo = kbd, us, C:\\OS2\\KEYBOARD.DCP\r\n")).unwrap();
+        assert!(run(&["/LIST"], None).contains("config: keyboard US"), "{what}");
+        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text fr189\n1700 key enter\n2600 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved keyboard FR189"), "{what}:\n{out}");
+        let kbd = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+        assert!(kbd.contains("DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\n") && kbd.ends_with("DEVINFO=KBD,FR189,C:\\OS2\\KEYBOARD.DCP\r\n")
+                && !kbd.to_ascii_lowercase().contains("kbd, us") && kbd.contains("COUNTRY=049"), "{what}:\n{kbd}");
+        assert!(run(&["/LIST"], None).contains("config: keyboard FR189"), "{what}");
+        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text gr\n1700 key enter\n2400 text zz\n2600 key enter\n3300 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved keyboard GR") && out.contains("config: keyboard not saved (no such layout)"), "{what}:\n{out}");
+        assert!(run(&["/LIST"], None).contains("config: keyboard GR"), "{what}");
         std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
         let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: colours saved"), "{what}:\n{out}");

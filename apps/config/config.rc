@@ -79,3 +79,18 @@ BEGIN
         MLE      "", IDD_PACKAGE_PERMS, 8, 8, 244, 58, MLS_READONLY | MLS_VSCROLL | MLS_BORDER | WS_TABSTOP
     END
 END
+
+DLGTEMPLATE ID_PAGE_KEYBOARD
+BEGIN
+    DIALOG "", ID_PAGE_KEYBOARD, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT         "~Layout:", IDD_KEYBOARD_LABEL, 8, 134, 50, 8
+        ENTRYFIELD    "", IDD_KEYBOARD, 62, 134, 40, 8, ES_MARGIN | WS_TABSTOP
+        DEFPUSHBUTTON "~Save", IDD_KEYBOARD_SAVE, 116, 131, 50, 14, WS_TABSTOP
+        LTEXT         "The layouts Warpine has:", -1, 8, 118, 240, 8
+        LISTBOX       IDD_KEYBOARD_LIST, 8, 52, 244, 62, WS_TABSTOP
+        LTEXT         "Saved in C:\\CONFIG.SYS (DEVINFO=KBD),", -1, 8, 38, 244, 8
+        LTEXT         "for the programs started afterwards.", -1, 8, 28, 244, 8
+        LTEXT         "", IDD_KEYBOARD_STATUS, 8, 12, 244, 8
+    END
+END
