@@ -87,3 +87,20 @@ Not done, as they would change nothing while every window address fits in a `u32
 
 Tests: `gen_api`'s `the_we_calls_report_sorts_calls_by_what_they_pass` (each kind from rows of the generated table's form and the conversion tables' entries; the real tables counted whole, every kind present).
 
+## Addendum 2026-12-18: stage 4's design, memory past 4 GB
+
+How stage 4 places memory past 4 GB of guest-physical memory without first moving the allocators, the page states and the page-table lookup to 64 bits (Proposed with this addendum; built by the commit that cites it).
+
+1. **A region of its own past 4 GB.** `WE_EXT_BASE` (guest-physical 4 GB) of `WE_EXT_SIZE` (3 GB), a region of `GuestMemory`'s table with its KVM slot (stage 2), its host memory reserved without being committed, added with the pool when a WE program starts. Where the host refuses the memory, the program runs with the pool alone.
+2. **Its window.** WE's page tables map it at guest-virtual `WE_EXT_WINDOW` (8 GB): PDPT entries 8 to 10 lead to three page directories, those to 1536 page tables (6 MB). Not right after the pool's window (6.75 GB), which ends inside a directory: a window of whole gigabytes keeps the two apart.
+3. **Its page tables below 4 GB.** The directories and tables are placed at the pool's top, under the pool's own (the pool's allocatable part shrinks by 6 MB), so every page-table entry is still written at a `u32` address by the code that writes the pool's; they are supervisor-only (mapped by no page table) and protected from guest pointers (`guest_mem::protected`).
+4. **Bookkeeping in offsets.** The region is smaller than 4 GB, so an allocator (`MemoryManager`) and a page-state map (`vmem::PageMap`) of its own work in 32-bit offsets from `WE_EXT_BASE`: the types serve unchanged. Only a WE program's `DosAllocMem` allocates there; Warpine places nothing of its own in it.
+5. **Which allocation goes there.** `DosAllocMem` with `OBJ_ANY` takes the pool first, and the region past 4 GB when the pool has no room for the block.
+6. **The calls that reach it.** `DosAllocMem`, `DosFreeMem`, `DosSetMem` and `DosQueryMem` take a WE program's 64-bit addresses through a route of their own at the call boundary (beside the exception calls'), reading and writing their places through `GuestPhys`. Every other call given a pointer there is refused as one given a pointer past the window is today (`ERROR_INVALID_PARAMETER`, PM's `PMERR_INVALID_PARAMETERS`), until its handler takes `GuestPhys` (stage 3, module by module; `gen_api we-calls-report`).
+7. **Faults.** A page fault there goes to the region's page states, as one in the pool goes to the pool's: a guard page reaches the program's handlers, a stale entry is settled.
+8. **Freed memory** is zeroed when it is handed out again, as the pool's is.
+
+Left by it (in `doc/TODOs.md`): `--gdb` reading the region; regions larger than 4 GB (the offsets' bound) or more than one; the other calls (stage 3).
+
+**Warpine's choices (unverified):** the region's place, size and window; its tables in the pool's top; the pool first; the four calls first.
+
