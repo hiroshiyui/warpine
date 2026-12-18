@@ -2177,6 +2177,12 @@ mod tests {
         assert_eq!(l.we_lower(WE_HIGH_BASE), Some(WE_POOL_BASE));
         assert_eq!(l.we_lower(WE_HIGH_BASE + 0x1234), Some(WE_POOL_BASE + 0x1234));
         assert_eq!(l.we_lower(WE_HIGH_BASE + u64::from(WE_POOL_ALLOC_END - WE_POOL_BASE)), None, "the pool's tables");
+        // The larger pool (ADR-0203 addendum): 2.5 GB into the window, past
+        // the 2 GB ADR-0187 gave, and the pool's last allocatable page.
+        assert_eq!(l.we_lower(WE_HIGH_BASE + 0xA000_0000), Some(WE_POOL_BASE + 0xA000_0000));
+        let last = WE_POOL_ALLOC_END - 0x1000;
+        assert_eq!(l.we_lower(WE_HIGH_BASE + u64::from(last - WE_POOL_BASE)), Some(last));
+        assert!(l.guest_write::<u32>(last + 0xFFC, 0x5A5A).is_some(), "its last page is memory");
         assert_eq!(l.we_lower(0x4000_0000), None, "the pool's own address");
         assert_eq!(l.we_lower(0x10_0000), Some(0x10_0000), "low memory as it is");
         assert_eq!(l.we_lower(0x8000_0000_0000), None);

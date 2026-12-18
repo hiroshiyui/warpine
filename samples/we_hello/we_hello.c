@@ -209,6 +209,16 @@ static int run_high(void)
     check("a guard page above 4 GB reaches the handler", high_guard_seen == 1 && h[0x4000] == 'g');
     DosUnsetExceptionHandler(&rec);
     check("DosFreeMem above 4 GB", DosFreeMem(high) == NO_ERROR && DosFreeMem(low) == NO_ERROR);
+    /* More than 2 GB (ADR-0203 addendum, the larger pool): 2.25 GB
+     * reserved, its last page committed and written, then freed. */
+    PVOID big = 0;
+    ULONG bigsize = 0x90000000UL;
+    check("DosAllocMem(OBJ_ANY) reserves 2.25 GB",
+          DosAllocMem(&big, bigsize, PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR && (ULONG_PTR)big >= 0x100000000UL);
+    char *last = (char *)big + bigsize - 0x1000;
+    check("its last page committed and written",
+          big && DosSetMem(last, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (last[0] = 'z', last[0xFFF] = 'z', last[0] == 'z'));
+    check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
     return 0;
 }
 

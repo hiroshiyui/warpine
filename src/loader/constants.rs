@@ -14,15 +14,20 @@ pub const GUEST_MEM_SIZE: u32 = 0x1000_0000; // 256 MB
 /// WE programs' high memory (ADR-0187): a pool of guest-physical memory of
 /// a WE process alone, its second memory slot, placed at 1 GB, past the
 /// 256 MB the 32-bit layout uses; WE's page tables map it at
-/// `WE_HIGH_BASE` (4 GB) and up, never at its own addresses.
+/// `WE_HIGH_BASE` (4 GB) and up, never at its own addresses. It ends at
+/// 3.75 GB, the most below 4 GB a 32-bit guest-physical address reaches,
+/// leaving the top 256 MB where a PC's devices and APIC live (ADR-0203
+/// addendum 2026-12-18, the larger pool).
 pub const WE_POOL_BASE: u32 = 0x4000_0000;
-pub const WE_POOL_SIZE: u32 = 0x8000_0000; // 2 GB
+pub const WE_POOL_SIZE: u32 = 0xB000_0000; // 2.75 GB
 pub const WE_POOL_END: u32 = WE_POOL_BASE + WE_POOL_SIZE;
 /// The pool's page tables, at its top (supervisor-only, protected): one
 /// 4 KB table for each 2 MB of the pool, and before them the two page
 /// directories the window's PDPT entries lead to.
 pub const WE_POOL_TABLES: u32 = WE_POOL_END - WE_POOL_SIZE / 512;
-pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - 2 * 0x1000;
+/// One directory a gigabyte of the pool, the last one partly used.
+pub const WE_POOL_DIRECTORIES: u32 = WE_POOL_SIZE.div_ceil(1 << 30);
+pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - WE_POOL_DIRECTORIES * 0x1000;
 /// The pool's allocatable part: below its directories.
 pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`

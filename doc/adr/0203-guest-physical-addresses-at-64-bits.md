@@ -1,6 +1,6 @@
 # ADR-0203: Guest-physical addresses at 64 bits in the host, in stages
 
-- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open.
+- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open; the pool enlarged below 4 GB (addendum 2026-12-18, the larger pool).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB for WE programs through a window).
 
@@ -50,3 +50,22 @@ No behaviour changes: every address the boundary reads today is below 4 GB.
 **Warpine's choice (unverified):** past 4 GB only a region's bounds are checked.
 
 Tests: `guest_mem.rs`'s `the_64_bit_accessors_reach_past_4_gb` (a region past 4 GB read and written, its end and an address no region holds refused, a range straddling 4 GB not taken as a low address, protected memory refused through the 64-bit form); `we_exec.rs`'s `the_window_lowers_and_raises_pool_addresses` (the 64-bit lowering, a stack argument read through the window, no wrap); the WE integration tests (30).
+
+## Addendum 2026-12-18: the larger pool, below 4 GB
+
+Stage 4 places the pool, or a second region, past 4 GB of guest-physical memory. Looked into again, that needs more than the handlers' arguments (stage 3): the process's page tables are found by a `u32` address (`paging::process_pte_at`), the memory manager's allocators and `vmem`'s page states are keyed by `u32`, and `DosAllocMem` hands back a `u32`. Each would become a `GuestPhys` before one page past 4 GB could be allocated, mapped and freed.
+
+A step that needs none of that: **the pool grows to the most guest-physical memory below 4 GB holds.**
+
+- **`WE_POOL_SIZE` is 2.75 GB** (`0xB000_0000`), from `WE_POOL_BASE` (1 GB) to 3.75 GB. The top 256 MB below 4 GB are left free, where a PC places its devices and its local APIC; Warpine registers none there (no in-kernel interrupt controller), but a later one would.
+- **Its page directories follow the size** (`WE_POOL_DIRECTORIES`: one a gigabyte, rounded up, three here). The last is used for its first 384 entries, the rest not present; the window at `WE_HIGH_BASE` is 2.75 GB long, PDPT entries 4 to 6.
+- **The one-to-one large pages over 1–3.75 GB** are taken away as before; those of 3.75–4 GB stay.
+- The pool's host memory is still reserved without being committed (`MAP_NORESERVE`), so the larger pool costs nothing until it is touched; the session's cgroup (8 GB) bounds what is.
+
+A WE program can now allocate up to about 2.7 GB with `OBJ_ANY` (its page tables take 5.5 MB of the pool's top), and pass it to every call as before: every address in the window still lowers to a `u32`.
+
+Stage 4 proper, memory past 4 GB guest-physical, stays open in `doc/TODOs.md`, with what it needs first: the page-table lookup, the allocators and `vmem` at 64 bits, besides stage 3's handlers.
+
+**Warpine's choices (unverified):** 2.75 GB; the 256 MB kept free below 4 GB.
+
+Tests: `paging.rs`'s `a_we_pool_is_mapped_only_through_its_window` (the three directories, the last one's entries past the pool not present, the one-to-one pages from 3.75 GB kept, the tables filling the pool's top) and `the_ring0_page_holds_the_threads_tss_and_stack` (PDPT entries 4 to 6); `we_exec.rs`'s `the_window_lowers_and_raises_pool_addresses` (2.5 GB into the window, the last allocatable page); `we_hello high` reserves 2.25 GB with `OBJ_ANY`, commits and writes its last page and frees it (13 checks, `test_we_hello_from_gcc_and_clang`).

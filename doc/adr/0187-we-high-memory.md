@@ -34,7 +34,7 @@ WE programs get memory above 4 GB through a **window onto a pool of guest-physic
 
 ## Consequences
 
-- A WE program can allocate up to about 2 GB more than the 120 MB below 4 GB, at addresses above 4 GB, and pass them to every call it may make, with no handler changed.
+- A WE program can allocate up to about 2 GB (2.75 GB since ADR-0203's addendum of 2026-12-18, the larger pool) more than the 120 MB below 4 GB, at addresses above 4 GB, and pass them to every call it may make, with no handler changed.
 - **Unverified (Warpine's own):** the pool's place and size, the window's address, `OBJ_ANY` as the way to ask for it (OS/2's `OBJ_ANY` asks for memory anywhere in the address space, as here), and refusing the pool's own addresses.
 - **Not done (`doc/TODOs.md`):**
   - guest-physical memory beyond 4 GB, a pool larger than 2 GB, or memory past the window, all of which need `u64` guest-physical addresses in the host;
