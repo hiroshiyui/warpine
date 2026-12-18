@@ -576,9 +576,10 @@ mod tests {
     fn a_chosen_colour_that_fails_is_kept_and_outlined() {
         let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_FOREGROUNDCOLOR, 0x0000_0080), (PP_BACKGROUNDCOLOR, 0x0000_0040)]);
         let t = texts(&ops);
-        assert_eq!(t.len(), 9, "eight outline copies and the text: {t:?}");
-        assert!(t[..8].iter().all(|&c| c == crate::gui::contrast::WHITE));
-        assert_eq!(t[8], 0x0000_0080);
+        let copies = crate::gui::contrast::outline_offsets().count();
+        assert_eq!(t.len(), copies + 1, "the outline's copies and the text: {t:?}");
+        assert!(t[..copies].iter().all(|&c| c == crate::gui::contrast::WHITE));
+        assert_eq!(t[copies], 0x0000_0080);
         // Without a chosen background nothing changes.
         let (ops, _) = static_ops(SS_TEXT, "Hi", &[(PP_FOREGROUNDCOLOR, 0x0000_0080)]);
         assert_eq!(texts(&ops), vec![0x0000_0080]);
