@@ -13,7 +13,7 @@
  * - Packages: each .WAP in C:\WARPINE\APPS, and its manifest's
  *   [permissions], read through the package's path.
  *
- * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD opens on a page;
+ * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD|POINTER opens on a page;
  * CONFIG /LIST prints what the pages show and ends; CONFIG /APPLY applies
  * the saved colours first (what the Workplace Shell's desktop does when a
  * session starts). */
@@ -28,6 +28,7 @@
 
 #include "config.h"
 #include "syscolors.h"
+#include "pointer.h"
 
 #define APP_TITLE    "System Setup"
 #define CLIENT_CLASS "WrpConfig"
@@ -60,6 +61,7 @@ static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
     { ID_PAGE_SCREEN,   "Screen",   "SCREEN" },
     { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
     { ID_PAGE_KEYBOARD, "Keyboard", "KEYBOARD" },
+    { ID_PAGE_POINTER,  "Pointer",  "POINTER" },
 };
 
 /* The keyboard layouts Warpine has tables for, by the names DEVINFO and
@@ -490,6 +492,15 @@ static void fill_keyboard( HWND page )
     WinSendMsg( list, CM_INSERTRECORD, MPFROMP( records ), MPFROMP( &ri ) );
 }
 
+static void fill_pointer( HWND page )
+{
+    char text[16];
+    snprintf( text, sizeof( text ), "%ld", (long)WinQuerySysValue( HWND_DESKTOP, SV_DBLCLKTIME ) );
+    set_text( page, IDD_POINTER_DBLCLK, text );
+    WinSendDlgItemMsg( page, IDD_POINTER_SWAP, BM_SETCHECK,
+                       MPFROMSHORT( WinQuerySysValue( HWND_DESKTOP, SV_SWAPBUTTON ) ? 1 : 0 ), 0 );
+}
+
 static void fill_colors( HWND page )
 {
     ULONG i;
@@ -562,6 +573,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         case ID_PAGE_SCREEN:   fill_screen( page ); break;
         case ID_PAGE_PACKAGES: fill_packages( page ); break;
         case ID_PAGE_KEYBOARD: fill_keyboard( page ); break;
+        case ID_PAGE_POINTER:  fill_pointer( page ); break;
         }
         return( (MRESULT)FALSE );
     case WM_LAYOUT_PICKED:
@@ -639,6 +651,25 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             }
             return( 0 );
         }
+        case IDD_POINTER_SAVE: {
+            BOOL  ok;
+            ULONG ms = number_of( page, IDD_POINTER_DBLCLK, 10, &ok );
+            BOOL  swap = (BOOL)LONGFROMMR( WinSendDlgItemMsg( page, IDD_POINTER_SWAP, BM_QUERYCHECK, 0, 0 ) );
+            char  text[96];
+            if( !ok || ms < WRP_DBLCLK_MIN || ms > WRP_DBLCLK_MAX ) {
+                set_text( page, IDD_POINTER_STATUS, "The double-click time is no number from 100 to 5000." );
+                printf( "config: pointer not saved (the double-click time)\n" );
+            } else if( !wrp_save_pointer( swap, (LONG)ms ) ) {
+                set_text( page, IDD_POINTER_STATUS, "The settings could not be saved." );
+                printf( "config: pointer not saved\n" );
+            } else {
+                snprintf( text, sizeof( text ), "Saved: double clicks within %lu ms, buttons %s.", (unsigned long)ms,
+                          swap ? "swapped" : "not swapped" );
+                set_text( page, IDD_POINTER_STATUS, text );
+                printf( "config: saved pointer swap %d double-click %lu\n", swap ? 1 : 0, (unsigned long)ms );
+            }
+            return( 0 );
+        }
         case IDD_COLOR_APPLY:
             if( apply_colors( page ) ) set_text( page, IDD_COLOR_STATUS, "Applied to this session." );
             return( 0 );
@@ -688,6 +719,8 @@ static void list_facts( void )
     printf( "config: country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
     keyboard_now( label, sizeof( label ) );
     printf( "config: keyboard %s\n", label );
+    printf( "config: pointer swap %ld double-click %ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_SWAPBUTTON ),
+            (long)WinQuerySysValue( HWND_DESKTOP, SV_DBLCLKTIME ) );
     printf( "config: desktop %ldx%ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ),
             (long)WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) );
     printf( "config: colours %s\n", wrp_saved_colors( NULL ) ? "saved" : "not saved" );

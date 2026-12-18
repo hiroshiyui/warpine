@@ -6368,6 +6368,17 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         // columns): a row chosen with the keys, Enter on it saves it.
         let out = run(&["/PAGE", "KEYBOARD"], Some("1500 key tab\n1700 key tab\n1900 key down\n2100 key down\n2500 key enter\n3300 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: saved keyboard UK166"), "{what}:\n{out}");
+        // The Pointer page: a double-click time typed, the buttons swapped
+        // (Tab to the check box, Space) and saved in the user profile; the
+        // next program has them as its system values. A time out of range
+        // is not saved.
+        assert!(run(&["/LIST"], None).contains("config: pointer swap 0 double-click 500"), "{what}");
+        let out = run(&["/PAGE", "POINTER"], Some("1500 text 750\n1700 key tab\n1900 key space\n2100 key enter\n2800 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved pointer swap 1 double-click 750"), "{what}:\n{out}");
+        assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: the next program's system values");
+        let out = run(&["/PAGE", "POINTER"], Some("1500 text 50\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: pointer not saved (the double-click time)"), "{what}:\n{out}");
+        assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: kept");
         std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
         let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: colours saved"), "{what}:\n{out}");

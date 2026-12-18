@@ -258,7 +258,14 @@ impl super::Loader {
             716 => {
                 // WinCreateMsgQueue(hab, cmsg)
                 debug!("  [VCPU {}] WinCreateMsgQueue called.", vcpu_id);
+                // The user's saved pointer settings, read before the window
+                // manager's lock (ADR-0191 rule 5), for the program's first
+                // queue; a value the program set itself stays.
+                let saved = self.saved_pointer_values();
                 let mut wm = self.shared.window_mgr.lock_or_recover();
+                if wm.tid_to_hmq.is_empty() {
+                    for (index, value) in saved { wm.sys_values.entry(index).or_insert(value); }
+                }
                 // One queue per thread: a second one fails with NULLHANDLE.
                 if wm.thread_queue(vcpu_id).is_some() {
                     return self.pm_fail(vcpu_id, PMERR_MSG_QUEUE_ALREADY_EXISTS);
@@ -2953,7 +2960,7 @@ fn msg_in_range(msg: u32, first: u32, last: u32) -> bool {
 /// a screen. `SV_MENUROLLDOWNDELAY` (the delay before a cascade opens
 /// under the resting pointer, pm_menubar.rs) and `SV_ALARM` (whether
 /// `WinAlarm` sounds) change what Warpine does; the others are kept for
-/// `WinQuerySysValue`: double clicks follow the host's settings, entry
+/// `WinQuerySysValue` (the double-click values and `SV_SWAPBUTTON` judge presses, `gui/clicks.rs`): entry
 /// fields start in insert mode
 /// and frames do not animate (TODO(unverified): the ranges are Warpine's
 /// own; the PM Reference names the values, not their limits).
@@ -2971,6 +2978,35 @@ pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 11]
     (SV_BEGINDRAGKB, 0..=0x00FF_FFFF),
     (SV_CONTEXTMENUKB, 0..=0x00FF_FFFF),
 ];
+
+/// The user profile's saved pointer settings (ADR-0204 addendum
+/// 2026-12-18, Warpine's own): application and key, two LONGs, whether the
+/// buttons are swapped and the double-click time in milliseconds, as
+/// System Setup's Pointer page writes them (`apps/common/pointer.h`).
+pub const SAVED_POINTER_APP: &[u8] = b"WrpPM:Pointer";
+pub const SAVED_POINTER_KEY: &[u8] = b"Values";
+
+/// A saved record's system values: `SV_SWAPBUTTON` and `SV_DBLCLKTIME`,
+/// each only within the range `WinSetSysValue` accepts; none from a
+/// record of another size.
+pub fn saved_pointer(record: &[u8]) -> Vec<(i32, i32)> {
+    let Ok(record) = <[u8; 8]>::try_from(record) else { return Vec::new() };
+    let value = |at: usize| i32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]);
+    [(SV_SWAPBUTTON, value(0)), (SV_DBLCLKTIME, value(4))].into_iter()
+        .filter(|&(index, v)| SETTABLE_SYS_VALUES.iter().any(|&(i, ref r)| i == index && r.contains(&v)))
+        .collect()
+}
+
+impl super::Loader {
+    /// The pointer settings the user saved, from the user profile (a
+    /// package's process reads its own profile, and so keeps the defaults).
+    fn saved_pointer_values(&self) -> Vec<(i32, i32)> {
+        let profiles = self.shared.profiles.lock_or_recover();
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        profiles.query_value(&dm, super::constants::HINI_USERPROFILE, SAVED_POINTER_APP, SAVED_POINTER_KEY)
+            .map(|v| saved_pointer(&v)).unwrap_or_default()
+    }
+}
 
 /// Initial `SV_DBLCLKTIME` (ms) and `SV_CXDBLCLK` / `SV_CYDBLCLK` (pels):
 /// SDL's defaults, which decide the host's double clicks (TODO(unverified):
@@ -5253,6 +5289,21 @@ mod tests {
         // The fixture's field holds "ab", the caret before it.
         assert_eq!(loader.guest_read_bytes(buf, n as usize).unwrap(), "日é!ab".as_bytes());
         assert!(super::super::stubs::pm_codepages().contains(&1208));
+    }
+
+    /// The saved pointer settings: both values of a whole record, a value
+    /// outside what WinSetSysValue takes left out, any other size nothing.
+    #[test]
+    fn saved_pointer_settings_are_read_within_their_ranges() {
+        use super::super::constants::{SV_DBLCLKTIME, SV_SWAPBUTTON};
+        use super::saved_pointer;
+        let record = |swap: i32, ms: i32| [swap.to_le_bytes(), ms.to_le_bytes()].concat();
+        assert_eq!(saved_pointer(&record(1, 750)), [(SV_SWAPBUTTON, 1), (SV_DBLCLKTIME, 750)]);
+        assert_eq!(saved_pointer(&record(2, 750)), [(SV_DBLCLKTIME, 750)]);
+        assert_eq!(saved_pointer(&record(0, 0)), [(SV_SWAPBUTTON, 0)]);
+        assert_eq!(saved_pointer(&record(0, 60_001)), [(SV_SWAPBUTTON, 0)]);
+        assert!(saved_pointer(&record(1, 750)[..7]).is_empty());
+        assert!(saved_pointer(&[0; 12]).is_empty());
     }
 
     /// A new text set on an entry field is shown from its start with the

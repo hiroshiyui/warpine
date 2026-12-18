@@ -94,3 +94,18 @@ BEGIN
         LTEXT         "", IDD_KEYBOARD_STATUS, 8, 12, 244, 8
     END
 END
+
+DLGTEMPLATE ID_PAGE_POINTER
+BEGIN
+    DIALOG "", ID_PAGE_POINTER, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT         "~Double-click time:", IDD_POINTER_LABEL, 8, 134, 80, 8
+        ENTRYFIELD    "", IDD_POINTER_DBLCLK, 92, 134, 36, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "milliseconds (100 to 5000)", -1, 136, 134, 116, 8
+        AUTOCHECKBOX  "S~wap the left and right buttons", IDD_POINTER_SWAP, 8, 114, 200, 10, WS_TABSTOP
+        DEFPUSHBUTTON "~Save", IDD_POINTER_SAVE, 8, 92, 50, 14, WS_TABSTOP
+        LTEXT         "Saved in the user profile, for this program now", -1, 8, 68, 244, 8
+        LTEXT         "and for the programs started afterwards.", -1, 8, 58, 244, 8
+        LTEXT         "", IDD_POINTER_STATUS, 8, 36, 244, 8
+    END
+END

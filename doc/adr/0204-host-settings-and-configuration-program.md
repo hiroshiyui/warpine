@@ -118,4 +118,14 @@ System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`): the layout by the n
 
 The saves share one rewrite of CONFIG.SYS (`rewrite_config`), with the rule of the 2026-12-16 review: a file that cannot be read whole is left alone, and the new one is written beside it first.
 
-The list is the application's own; `kbd_layout.rs`'s `system_setup_lists_these_layouts` holds it to the loader's table. A Pointer page is left open (`doc/TODOs.md`): the system values it would set are stored but not used by input routing yet.
+The list is the application's own; `kbd_layout.rs`'s `system_setup_lists_these_layouts` holds it to the loader's table. The list is a container, so Enter on a row is the row's (`CN_ENTER`), which saves it.
+
+## Addendum (2026-12-18): the Pointer page
+
+A seventh page, Pointer (`/PAGE POINTER`): the double-click time (100 to 5000 ms) and whether the left and right buttons are swapped. Each program's renderer already judges presses by its own `SV_DBLCLKTIME` and `SV_SWAPBUTTON` (`gui/clicks.rs`), also on the session's desktop server, which passes input on as it came; what was missing is a value that outlives the program that set it.
+
+- **Saved in the user profile**, `WrpPM:Pointer` / `Values`: two LONGs, swapped and milliseconds (`apps/common/pointer.h`). Save sets them for System Setup itself with `WinSetSysValue` and writes the record.
+- **Given to each program at its first message queue** (`pm_win.rs`, `saved_pointer`): each value only within the range `WinSetSysValue` accepts, and only where the program has not set its own. No desktop protocol change.
+- **Not reached:** programs already running keep their values until restarted; a package's process reads its own profile (ADR-0165) and keeps the defaults. Both are in `doc/TODOs.md`.
+
+Warpine's own (unverified): the record and when it is read. `/LIST` prints both values.
