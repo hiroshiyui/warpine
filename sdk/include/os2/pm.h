@@ -97,6 +97,8 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_SHOW                0x0005
 #define WM_MOVE                0x0006
 #define WM_SIZE                0x0007
+#define WM_SETWINDOWPARAMS     0x000A
+#define WM_QUERYWINDOWPARAMS   0x000B
 #define WM_HITTEST             0x000C
 #define WM_ACTIVATE            0x000D
 #define WM_SETFOCUS            0x000F
@@ -916,6 +918,25 @@ typedef struct _SWP {
     ULONG ulReserved1;
     ULONG ulReserved2;
 } SWP, *PSWP;
+
+/* WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS: what a window's parameters
+ * block names (fsStatus), as the PM Reference's WNDPARAMS (ADR-0209). */
+#define WPM_TEXT               0x0001
+#define WPM_CTLDATA            0x0002
+#define WPM_PRESPARAMS         0x0004
+#define WPM_CCHTEXT            0x0008
+#define WPM_CBCTLDATA          0x0010
+#define WPM_CBPRESPARAMS       0x0020
+
+typedef struct _WNDPARAMS {
+    ULONG fsStatus;
+    ULONG cchText;
+    PSZ   pszText;
+    ULONG cbPresParams;
+    PVOID pPresParams;
+    ULONG cbCtlData;
+    PVOID pCtlData;
+} WNDPARAMS, *PWNDPARAMS;
 
 typedef struct _FRAMECDATA {
     USHORT cb;

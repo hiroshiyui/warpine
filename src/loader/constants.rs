@@ -297,6 +297,24 @@ pub const WM_DESTROY: u32 = 0x0002;
 /// A window whose class has `CS_MOVENOTIFY` moved (pmwin.h: 0x0006).
 pub const WM_MOVE: u32 = 0x0006;
 pub const WM_SIZE: u32 = 0x0007;
+/// A window's parameters (text, control data, presentation parameters)
+/// set or asked through its procedure (ADR-0209): mp1 a `WNDPARAMS`.
+pub const WM_SETWINDOWPARAMS: u32 = 0x000A;
+pub const WM_QUERYWINDOWPARAMS: u32 = 0x000B;
+/// `WNDPARAMS.fsStatus`: the members a call names.
+pub const WPM_TEXT: u32 = 0x0001;
+pub const WPM_CTLDATA: u32 = 0x0002;
+pub const WPM_PRESPARAMS: u32 = 0x0004;
+pub const WPM_CCHTEXT: u32 = 0x0008;
+pub const WPM_CBCTLDATA: u32 = 0x0010;
+pub const WPM_CBPRESPARAMS: u32 = 0x0020;
+/// `WNDPARAMS`' size and its members' offsets at 32 bits (the PM
+/// Reference, Open Watcom's `pmwin.h`; `tests/sdk_layout`).
+pub const WNDPARAMS_BYTES: u32 = 28;
+pub const WNDPARAMS_CCH_TEXT: u32 = 4;
+pub const WNDPARAMS_PSZ_TEXT: u32 = 8;
+pub const WNDPARAMS_CB_PRESPARAMS: u32 = 12;
+pub const WNDPARAMS_CB_CTLDATA: u32 = 20;
 /// First message number free for applications.
 pub const WM_USER: u32 = 0x1000;
 /// Sent to a frame after frame controls were added or removed; mp1 = the

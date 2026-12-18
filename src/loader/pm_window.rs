@@ -36,8 +36,11 @@
 
 use super::constants::{
     HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE, QWP_PFNWP,
-    WM_ACTIVATE, WRP_BUILTIN_WINDOW_PROC, WS_DISABLED, WS_MINIMIZED,
+    WM_ACTIVATE, WM_QUERYWINDOWPARAMS, WM_SETWINDOWPARAMS, WNDPARAMS_BYTES, WNDPARAMS_CB_CTLDATA,
+    WNDPARAMS_CB_PRESPARAMS, WNDPARAMS_CCH_TEXT, WNDPARAMS_PSZ_TEXT, WPM_CBCTLDATA, WPM_CBPRESPARAMS,
+    WPM_CCHTEXT, WPM_CTLDATA, WPM_PRESPARAMS, WPM_TEXT, WRP_BUILTIN_WINDOW_PROC, WS_DISABLED, WS_MINIMIZED,
 };
+use super::guest_mem::MAX_WINDOW_TEXT_LEN;
 use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
 use super::ApiResult;
@@ -168,6 +171,16 @@ impl WindowManager {
     }
 }
 
+/// The members of the `WNDPARAMS` a window-parameters call sends
+/// ([`super::Loader::ask_params_through_proc`], ADR-0209): `fsStatus`,
+/// `cchText` and `pszText` (None: the text copied behind the block).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ParamsRequest {
+    pub status: u32,
+    pub cch: u32,
+    pub psz: Option<u32>,
+}
+
 impl super::Loader {
     /// WinIsWindowVisible(HWND hwnd) -> BOOL
     pub(super) fn win_is_window_visible(&self, tid: u32, hwnd: u32) -> ApiResult {
@@ -178,12 +191,188 @@ impl super::Loader {
     /// WinQueryWindowTextLength(HWND hwnd) -> LONG: the bytes of the window
     /// text in its queue's codepage, without the terminating null.
     pub(super) fn win_query_window_text_length(&self, tid: u32, hwnd: u32) -> ApiResult {
+        // A window with a procedure of the program's answers
+        // WM_QUERYWINDOWPARAMS's WPM_CCHTEXT itself (ADR-0209).
+        // check only: params_proc looks the window up again, and one gone
+        // by then is counted below, where checked_hwnd reports it.
+        if self.pm_check_hwnd(tid, hwnd, false)
+            && let Some(r) = self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_CCHTEXT, cch: 0, psz: Some(0) }, &[]) {
+            return r;
+        }
         let process_cp = self.process_codepage();
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let cp = wm.queue_codepage(hwnd).unwrap_or(process_cp);
         let text = wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default();
         drop(wm);
         ApiResult::Normal(super::codepage::cp_encode(&text, cp).len() as u32)
+    }
+
+    /// The procedure `WinSetWindowText`, `WinQueryWindowText` and
+    /// `WinQueryWindowTextLength` (and their dialog-item forms) send a
+    /// window's parameters through (ADR-0209): the window's own, a program's
+    /// class procedure or the one a built-in control or frame was subclassed
+    /// with, for a window of the calling thread in a 32-bit program. None:
+    /// Warpine sets or reads the text itself, as before (a built-in window
+    /// not subclassed, another thread's or program's window, a WE program's,
+    /// whose procedure would read a `WNDPARAMS` of 64 bits).
+    pub(crate) fn params_proc(&self, tid: u32, hwnd: u32) -> Option<u32> {
+        if self.is_we() { return None; }
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(hwnd)?;
+        if wm.queue_thread(w.hmq) != Some(tid) { return None; }
+        Some(wm.own_proc(hwnd)).filter(|&p| p != 0)
+    }
+
+    /// Send `msg` (WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS) to `hwnd`'s
+    /// procedure with a `WNDPARAMS` of Warpine's holding `ask` (its
+    /// `pszText` None: `text` copied behind it and pointed to), as a call chain whose end frees the block and gives the
+    /// API's result ([`Self::window_params_done`]). None when the window has
+    /// no such procedure ([`Self::params_proc`]) or no block could be had:
+    /// the caller goes on as before.
+    pub(crate) fn ask_params_through_proc(&self, tid: u32, hwnd: u32, msg: u32, ask: ParamsRequest,
+                                          text: &[u8]) -> Option<ApiResult> {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let ParamsRequest { status, cch, psz } = ask;
+        let proc_addr = self.params_proc(tid, hwnd)?;
+        let text_len = u32::try_from(text.len()).ok()?;
+        let size = WNDPARAMS_BYTES.checked_add(text_len)?.checked_add(1)?;
+        let block = self.shared.mem_mgr.lock_or_recover().alloc_kept(size)?;
+        let psz = psz.unwrap_or(block + WNDPARAMS_BYTES);
+        let mut bytes = Vec::with_capacity(size as usize);
+        for v in [status, cch, psz, 0, 0, 0, 0] { bytes.extend_from_slice(&v.to_le_bytes()); }
+        bytes.extend_from_slice(text);
+        bytes.push(0);
+        if self.guest_write_bytes(block, &bytes).is_none() {
+            self.shared.mem_mgr.lock_or_recover().free(block);
+            return None;
+        }
+        let ask = match msg {
+            WM_SETWINDOWPARAMS => super::pm_hook::ParamsAsk::Set,
+            _ if status & WPM_TEXT != 0 => super::pm_hook::ParamsAsk::Text { buf: psz, max: cch },
+            _ => super::pm_hook::ParamsAsk::Length,
+        };
+        let step = CallStep::send(proc_addr, hwnd, msg, block, 0);
+        Some(self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::WindowParams { block, ask })))
+    }
+
+    /// `WinSetWindowText`'s text sent as WM_SETWINDOWPARAMS (ADR-0209),
+    /// in the window's code page; None: set it directly.
+    pub(crate) fn set_text_through_proc(&self, tid: u32, hwnd: u32, text: &str) -> Option<ApiResult> {
+        self.params_proc(tid, hwnd)?;
+        let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
+        let cch = u32::try_from(bytes.len()).ok()?;
+        self.ask_params_through_proc(tid, hwnd, WM_SETWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: None }, &bytes)
+    }
+
+    /// `WinQueryWindowText`'s WM_QUERYWINDOWPARAMS (ADR-0209): the
+    /// program's buffer as `pszText`, emptied first, so a procedure that
+    /// writes nothing gives an empty string; None: read it directly.
+    pub(crate) fn query_text_through_proc(&self, tid: u32, hwnd: u32, cch_max: usize, buf: u32) -> Option<ApiResult> {
+        self.params_proc(tid, hwnd)?;
+        let cch = u32::try_from(cch_max).ok()?;
+        if cch == 0 { return Some(ApiResult::Normal(0)); }
+        if self.guest_write::<u8>(buf, 0).is_none() { return Some(self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS)); }
+        self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: Some(buf) }, &[])
+    }
+
+    /// The end of [`Self::ask_params_through_proc`]'s chain: the block
+    /// freed; `WinSetWindowText`'s BOOL the procedure's answer,
+    /// `WinQueryWindowText`'s the length of the string in the buffer (made
+    /// NUL-terminated within it), `WinQueryWindowTextLength`'s the
+    /// `cchText` the procedure gave (TODO(unverified): ADR-0209).
+    pub(crate) fn window_params_done(&self, block: u32, ask: super::pm_hook::ParamsAsk, answer: u32) -> u32 {
+        use super::pm_hook::ParamsAsk;
+        let cch = self.guest_read::<u32>(block + WNDPARAMS_CCH_TEXT).unwrap_or(0);
+        self.shared.mem_mgr.lock_or_recover().free(block);
+        match ask {
+            ParamsAsk::Set => (answer != 0) as u32,
+            ParamsAsk::Length => cch,
+            ParamsAsk::Text { buf, max } => {
+                if max == 0 { return 0; }
+                let bytes = self.guest_read_bytes(buf, max as usize).unwrap_or_default();
+                let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len()).min(max as usize - 1);
+                // best effort: a buffer the program cannot write gave nothing.
+                if self.guest_write::<u8>(buf + n as u32, 0).is_none() { return 0; }
+                n as u32
+            }
+        }
+    }
+
+    /// WinDefWindowProc's processing of WM_SETWINDOWPARAMS /
+    /// WM_QUERYWINDOWPARAMS (ADR-0209): a window of a program's class keeps
+    /// no text. Its set is FALSE and does nothing; its query sets `cchText`,
+    /// `cbPresParams` and `cbCtlData` to 0 and is FALSE (the PM Reference's
+    /// default processing of both). A frame (WinDefWindowProc is a standard
+    /// frame's procedure too) and a built-in window answer as their class
+    /// ([`Self::window_params_default`]). None for any other message.
+    pub(crate) fn window_params_plain_default(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
+        if msg != WM_SETWINDOWPARAMS && msg != WM_QUERYWINDOWPARAMS { return None; }
+        let class_keeps_text = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.is_frame_window(hwnd)
+                || wm.get_window(hwnd).is_some_and(|w| WindowManager::is_builtin_class(&w.class_name))
+        };
+        if class_keeps_text { return self.window_params_default(hwnd, msg, mp1); }
+        if msg == WM_QUERYWINDOWPARAMS && !self.is_we() && mp1 != 0 {
+            for off in [WNDPARAMS_CCH_TEXT, WNDPARAMS_CB_PRESPARAMS, WNDPARAMS_CB_CTLDATA] {
+                // best effort: the answer is FALSE whether or not it took.
+                let _ = self.guest_write::<u32>(mp1 + off, 0);
+            }
+        }
+        Some(0)
+    }
+
+    /// The built-in classes' processing of WM_SETWINDOWPARAMS /
+    /// WM_QUERYWINDOWPARAMS (the frame control, WinDefDlgProc's dialog
+    /// frames, the controls; ADR-0209, the PM Reference's pages "in Frame
+    /// Controls", "in Entry Fields", …): WPM_TEXT sets the text (as
+    /// `WinSetWindowText` sets it: a frame's in its title bar, a
+    /// combination box's in its field), at most `cchText` bytes, TRUE; the
+    /// query gives it, cut to `cchText`, its length for WPM_CCHTEXT, and
+    /// sizes of 0 for presentation parameters and control data, each flag
+    /// of `fsStatus` cleared as it is answered, TRUE when none is left.
+    /// Control data set is not taken (FALSE). None for any other message;
+    /// in a WE program FALSE, as its `WNDPARAMS` has 8-byte pointers this
+    /// does not read (TODO(unverified)).
+    pub(crate) fn window_params_default(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
+        if msg != WM_SETWINDOWPARAMS && msg != WM_QUERYWINDOWPARAMS { return None; }
+        if self.is_we() || mp1 == 0 { return Some(0); }
+        let Some(status) = self.guest_read::<u32>(mp1) else { return Some(0) };
+        let cch = self.guest_read::<u32>(mp1 + WNDPARAMS_CCH_TEXT).unwrap_or(0);
+        let psz = self.guest_read::<u32>(mp1 + WNDPARAMS_PSZ_TEXT).unwrap_or(0);
+        let cp = self.window_codepage(hwnd);
+        if msg == WM_SETWINDOWPARAMS {
+            if status & WPM_TEXT == 0 || status & WPM_CTLDATA != 0 { return Some(0); }
+            let n = (cch as usize).min(MAX_WINDOW_TEXT_LEN);
+            let Some(bytes) = self.guest_read_bytes(psz, n) else { return Some(0) };
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            self.set_window_text(hwnd, super::codepage::cp_decode(&bytes[..end], cp));
+            return Some(1);
+        }
+        let text = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()
+        };
+        let encoded = super::codepage::cp_encode(&text, cp);
+        let mut left = status;
+        let mut out_cch = None;
+        if status & WPM_CCHTEXT != 0 { out_cch = Some(encoded.len() as u32); left &= !WPM_CCHTEXT; }
+        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(psz, cch as usize, &encoded) {
+            out_cch = Some(n);
+            left &= !WPM_TEXT;
+        }
+        // No presentation parameters or control data to give: their sizes 0,
+        // nothing to copy.
+        let mut writes = vec![];
+        if let Some(n) = out_cch { writes.push((WNDPARAMS_CCH_TEXT, n)); }
+        if status & WPM_CBPRESPARAMS != 0 { writes.push((WNDPARAMS_CB_PRESPARAMS, 0)); }
+        if status & WPM_CBCTLDATA != 0 { writes.push((WNDPARAMS_CB_CTLDATA, 0)); }
+        left &= !(WPM_CBPRESPARAMS | WPM_CBCTLDATA | WPM_PRESPARAMS | WPM_CTLDATA);
+        for (off, v) in writes {
+            if self.guest_write::<u32>(mp1 + off, v).is_none() { return Some(0); }
+        }
+        if self.guest_write::<u32>(mp1, left).is_none() { return Some(0); }
+        Some((left == 0) as u32)
     }
 
     /// WinSetParent(HWND hwnd, HWND hwndNewParent, BOOL fRedraw) -> BOOL.
@@ -351,6 +540,129 @@ mod tests {
         (frame, client, child, frame2)
     }
 
+    fn call_result(loader: &Loader, ordinal: u32, args: &[u32]) -> ApiResult {
+        let mut vcpu = MockVcpu::new();
+        vcpu.regs.rsp = 0x1000;
+        for (i, &a) in args.iter().enumerate() {
+            loader.guest_write::<u32>(0x1004 + i as u32 * 4, a).unwrap();
+        }
+        loader.handle_pmwin_call(&mut vcpu, 0, ordinal)
+    }
+
+    /// WinSetWindowText, WinQueryWindowText and WinQueryWindowTextLength on
+    /// a window with a procedure of the program's send it its parameters
+    /// (ADR-0209); the chain's end frees the block and gives the API's
+    /// result. Another thread's window is read and set directly.
+    #[test]
+    fn a_windows_text_goes_through_its_procedure() {
+        use super::super::pm_hook::{CallStep, ChainEnd};
+        let loader = Loader::new_mock();
+        let (_, _, child, _) = tree(&loader);
+        assert_eq!(loader.params_proc(0, child), Some(0x1234));
+        assert_eq!(loader.params_proc(7, child), None, "another thread's window");
+        let psz = loader.alloc_zeroed(32).unwrap();
+        loader.guest_write_bytes(psz, b"Hi\0").unwrap();
+        let read3 = |chain: &super::super::pm_hook::CallChain| {
+            let Some(CallStep::Guest { proc_addr, args, .. }) = chain.steps.front() else { panic!("no guest step") };
+            assert_eq!((*proc_addr, args[0], args[3]), (0x1234, child, 0));
+            let block = args[2];
+            (args[1], block, [0, 4, 8].map(|o| loader.guest_read::<u32>(block + o).unwrap()))
+        };
+
+        // WinSetWindowText: the text behind the block, the procedure's BOOL.
+        let ApiResult::CallChain(mut chain) = call_result(&loader, 877, &[child, psz]) else { panic!("no chain") };
+        let (msg, block, [status, cch, text]) = read3(&chain);
+        assert_eq!((msg, status, cch, text), (WM_SETWINDOWPARAMS, WPM_TEXT, 2, block + WNDPARAMS_BYTES));
+        assert_eq!(loader.guest_read_bytes(text, 3).unwrap(), b"Hi\0");
+        chain.last = 0;
+        assert!(matches!(loader.finish_chain(&chain), ChainEnd::Return(0)), "a refusal is FALSE");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(child).unwrap().text, "", "nothing set by Warpine");
+
+        // WinQueryWindowText: the program's buffer, emptied, its string's length.
+        let buf = loader.alloc_zeroed(16).unwrap();
+        loader.guest_write_bytes(buf, b"stale").unwrap();
+        let ApiResult::CallChain(chain) = call_result(&loader, 841, &[child, 4, buf]) else { panic!("no chain") };
+        let (msg, _, [status, cch, text]) = read3(&chain);
+        assert_eq!((msg, status, cch, text), (WM_QUERYWINDOWPARAMS, WPM_TEXT, 4, buf));
+        assert_eq!(loader.guest_read::<u8>(buf).unwrap(), 0, "emptied first");
+        loader.guest_write_bytes(buf, b"abcdef").unwrap(); // a procedure writing past cchText
+        assert!(matches!(loader.finish_chain(&chain), ChainEnd::Return(3)));
+        assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"abc\0", "cut and ended within the buffer");
+
+        // WinQueryWindowTextLength: the cchText the procedure gave back.
+        let ApiResult::CallChain(chain) = call_result(&loader, ORD_WIN_QUERY_WINDOW_TEXT_LENGTH, &[child]) else { panic!("no chain") };
+        let (msg, block, [status, _, _]) = read3(&chain);
+        assert_eq!((msg, status), (WM_QUERYWINDOWPARAMS, WPM_CCHTEXT));
+        loader.guest_write::<u32>(block + WNDPARAMS_CCH_TEXT, 42).unwrap();
+        assert!(matches!(loader.finish_chain(&chain), ChainEnd::Return(42)));
+
+        // A built-in window, not subclassed: set at once.
+        let field = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            wm.create_window("WC_ENTRYFIELD".into(), child, hmq)
+        };
+        assert_eq!(loader.params_proc(0, field), None);
+        assert!(matches!(call_result(&loader, 877, &[field, psz]), ApiResult::Normal(1)));
+    }
+
+    /// The default processing (ADR-0209): WM_SETWINDOWPARAMS sets the text
+    /// of WPM_TEXT, read at most `cchText` bytes; WM_QUERYWINDOWPARAMS gives
+    /// it cut to `cchText`, its length for WPM_CCHTEXT, and no presentation
+    /// parameters or control data; any other message is not its own.
+    #[test]
+    fn window_parameters_default_to_the_windows_text() {
+        let loader = Loader::new_mock();
+        let (_, _, child, _) = tree(&loader);
+        let wp = loader.alloc_zeroed(WNDPARAMS_BYTES + 16).unwrap();
+        let text = wp + WNDPARAMS_BYTES;
+        let put = |status: u32, cch: u32, psz: u32| {
+            for (o, v) in [(0, status), (4, cch), (8, psz), (12, 77), (20, 77)] { loader.guest_write::<u32>(wp + o, v).unwrap(); }
+        };
+        assert_eq!(loader.window_params_default(child, WM_PAINT, wp), None);
+        loader.guest_write_bytes(text, b"Warpine").unwrap();
+        put(WPM_TEXT, 4, text);
+        assert_eq!(loader.window_params_default(child, WM_SETWINDOWPARAMS, wp), Some(1));
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(child).unwrap().text, "Warp", "cchText's bytes");
+        put(WPM_CTLDATA, 4, text);
+        assert_eq!(loader.window_params_default(child, WM_SETWINDOWPARAMS, wp), Some(0), "no text: nothing to set");
+
+        put(WPM_CCHTEXT | WPM_CBPRESPARAMS | WPM_CBCTLDATA, 0, 0);
+        assert_eq!(loader.window_params_default(child, WM_QUERYWINDOWPARAMS, wp), Some(1));
+        let got = [4, 12, 20].map(|o| loader.guest_read::<u32>(wp + o).unwrap());
+        assert_eq!(got, [4, 0, 0]);
+        assert_eq!(loader.guest_read::<u32>(wp).unwrap(), 0, "each flag cleared as it was answered");
+        put(WPM_TEXT, 3, text);
+        assert_eq!(loader.window_params_default(child, WM_QUERYWINDOWPARAMS, wp), Some(1));
+        assert_eq!(loader.guest_read_bytes(text, 3).unwrap(), b"Wa\0");
+        assert_eq!(loader.guest_read::<u32>(wp + WNDPARAMS_CCH_TEXT).unwrap(), 2, "the bytes copied");
+        assert_eq!(loader.window_params_default(child, WM_QUERYWINDOWPARAMS, 0), Some(0), "no block");
+    }
+
+    /// WinDefWindowProc keeps no text for a window of a program's class
+    /// (the PM Reference's default processing, ADR-0209): its set is
+    /// FALSE, its query FALSE with the sizes 0. A frame answers as the
+    /// built-in frame class does, with its title.
+    #[test]
+    fn a_program_windows_default_keeps_no_text() {
+        let loader = Loader::new_mock();
+        let (frame, _, child, _) = tree(&loader);
+        let wp = loader.alloc_zeroed(WNDPARAMS_BYTES + 8).unwrap();
+        let text = wp + WNDPARAMS_BYTES;
+        loader.guest_write_bytes(text, b"new\0").unwrap();
+        for (o, v) in [(0, WPM_TEXT), (4, 3), (8, text)] { loader.guest_write::<u32>(wp + o, v).unwrap(); }
+        assert_eq!(loader.window_params_plain_default(child, WM_SETWINDOWPARAMS, wp), Some(0));
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(child).unwrap().text, "");
+        for (o, v) in [(0, WPM_CCHTEXT), (4, 9), (12, 9), (20, 9)] { loader.guest_write::<u32>(wp + o, v).unwrap(); }
+        assert_eq!(loader.window_params_plain_default(child, WM_QUERYWINDOWPARAMS, wp), Some(0));
+        assert_eq!([4, 12, 20].map(|o| loader.guest_read::<u32>(wp + o).unwrap()), [0, 0, 0]);
+        assert_eq!(loader.window_params_plain_default(child, WM_PAINT, wp), None);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().text = "Title".into();
+        loader.guest_write::<u32>(wp, WPM_CCHTEXT).unwrap();
+        assert_eq!(loader.window_params_plain_default(frame, WM_QUERYWINDOWPARAMS, wp), Some(1), "a frame's title");
+        assert_eq!(loader.guest_read::<u32>(wp + WNDPARAMS_CCH_TEXT).unwrap(), 5);
+    }
+
     #[test]
     fn a_window_is_visible_only_when_all_its_parents_are() {
         let loader = Loader::new_mock();
@@ -372,6 +684,9 @@ mod tests {
         let loader = Loader::new_mock();
         let (frame, _, child, _) = tree(&loader);
         loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().text = "Grüße".into();
+        // A window without a procedure of the program's: counted here, not
+        // asked of it (ADR-0209).
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(child).unwrap().pfn_wp = 0;
         // CP850: one byte per character.
         assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_TEXT_LENGTH, &[frame]), 5);
         assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_TEXT_LENGTH, &[child]), 0, "no text");

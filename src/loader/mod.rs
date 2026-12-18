@@ -1118,6 +1118,8 @@ impl Loader {
         if let Some(r) = self.palette_drop_message(hwnd, msg, mp1) { return r; }
         // Posted ones are taken in WinDispatchMsg; this is a send's.
         if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
+        // Its text through its parameters (ADR-0209).
+        if let Some(r) = self.window_params_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).
         if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DROP) {
             let tid = interrupt::current_vcpu().unwrap_or(0);

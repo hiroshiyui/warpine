@@ -1420,6 +1420,8 @@ impl super::Loader {
                     if cch_max > 0 { let _ = self.guest_write::<u8>(buffer_ptr, 0); } // best effort: the call fails with PMERR_INVALID_HWND either way
                     return ApiResult::Normal(0);
                 }
+                // WinQueryWindowText on the item (ADR-0209).
+                if let Some(item) = item && let Some(r) = self.query_text_through_proc(vcpu_id, item, cch_max, buffer_ptr) { return r; }
                 match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
                     Some(n) => ApiResult::Normal(n),
                     None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
@@ -1464,6 +1466,9 @@ impl super::Loader {
                                  wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()),
                     None => (process_cp, String::new()),
                 };
+                // A window with a procedure of the program's gives its text
+                // itself (ADR-0209).
+                if let Some(r) = self.query_text_through_proc(vcpu_id, hwnd, cch_max, buffer_ptr) { return r; }
                 match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
                     Some(n) => ApiResult::Normal(n),
                     None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
@@ -1581,6 +1586,10 @@ impl super::Loader {
                 // set_dlg_item_text looks the item up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
                 let text = self.read_window_text(psz_text, self.window_codepage(hwnd_dlg));
+                // An item with a procedure of the program's sets it itself
+                // (ADR-0209: WinSetWindowText on the item).
+                let item = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd_dlg, id_item);
+                if let Some(item) = item && let Some(r) = self.set_text_through_proc(vcpu_id, item, &text) { return r; }
                 // An item the dialog does not have is an invalid window
                 // (PM Reference: PMERR_INVALID_HWND, FALSE).
                 if !self.set_dlg_item_text(hwnd_dlg, id_item, text) {
@@ -1659,6 +1668,9 @@ impl super::Loader {
                 // set_window_text looks the window up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 let text = self.read_window_text(psz_text, self.window_codepage(hwnd));
+                // Through the window's procedure, when it has one of the
+                // program's (ADR-0209); else set here.
+                if let Some(r) = self.set_text_through_proc(vcpu_id, hwnd, &text) { return r; }
                 self.set_window_text(hwnd, text);
                 ApiResult::Normal(1)
             }
@@ -3009,6 +3021,9 @@ impl super::Loader {
     /// procedure of a standard frame, which has none of its own until it is
     /// subclassed (`WrpBuiltinWindowProc`, pm_window.rs).
     pub(crate) fn def_window_proc(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        // A window's text through WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS:
+        // none kept for a program's class (ADR-0209).
+        if let Some(r) = self.window_params_plain_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // A DDEINIT from another program nobody takes up (pm_dde.rs).
         self.dde_default(msg, mp2);
         // DM_DROPHELP: the DRAGINFO's string handles deleted and the

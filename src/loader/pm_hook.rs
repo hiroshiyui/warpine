@@ -434,6 +434,9 @@ pub(crate) enum ChainThen {
     Playback { ordinal: u32, buf: u32, modal: Option<[u32; 3]> },
     /// Return the result of the last call made.
     ReturnLast,
+    /// A window's parameters sent through its procedure (ADR-0209):
+    /// `block` (Warpine's `WNDPARAMS`) freed, the API's result from it.
+    WindowParams { block: u32, ask: ParamsAsk },
     /// Return TRUE when a `stop_on_true` call returned TRUE.
     ReturnStopped,
     /// `WinSendMsg` after its send hooks: make the call again, without the
@@ -571,6 +574,17 @@ pub(crate) enum ChainThen {
     },
 }
 
+/// What a window-parameters chain gives back ([`ChainThen::WindowParams`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamsAsk {
+    /// `WinSetWindowText`: the procedure's BOOL.
+    Set,
+    /// `WinQueryWindowText`: the string's length in the program's buffer.
+    Text { buf: u32, max: u32 },
+    /// `WinQueryWindowTextLength`: the `cchText` given back.
+    Length,
+}
+
 impl ChainThen {
     /// The scratch block of the memory manager (`alloc_kept`) this chain's
     /// end frees, for a chain its thread left by ending (round eight R5).
@@ -579,7 +593,7 @@ impl ChainThen {
         match *self {
             ChainThen::MsgInterest { buf } | ChainThen::Playback { buf, .. } | ChainThen::StdDialog { buf, .. }
             | ChainThen::FindWord { buf, .. } => Some(buf),
-            ChainThen::LoadLibrary { scratch, .. } => Some(scratch),
+            ChainThen::LoadLibrary { scratch, .. } | ChainThen::WindowParams { block: scratch, .. } => Some(scratch),
             _ => None,
         }.filter(|&b| b != 0)
     }
@@ -803,6 +817,7 @@ impl Loader {
                 ChainEnd::Return(1)
             }
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
+            ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(block, ask, chain.last)),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),
             ChainThen::SendAgain => ChainEnd::Rerun(ORD_WIN_SEND_MSG),
             ChainThen::Message { ordinal, pqmsg, remove, peek } => {

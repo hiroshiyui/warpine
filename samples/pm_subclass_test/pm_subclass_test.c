@@ -24,6 +24,13 @@
  *   built-in controls answer WM_QUERYDLGCODE and WM_MATCHMNEMONIC;
  *   a click in an auto radio group changes a subclassed button's state
  *   through its subclass, as BM_SETCHECK (round nine follow-ups);
+ *   WinSetWindowText, WinQueryWindowText, WinQueryWindowTextLength and
+ *   WinSetDlgItemText go through a window's procedure as
+ *   WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS: the entry field's subclass
+ *   sees them and passes them on, a label's subclass answers them itself
+ *   (its own text, a refused change), a built-in control answers them
+ *   with its text, and a window of the program's class keeps none
+ *   (WinDefWindowProc: FALSE, sizes of 0; ADR-0209);
  *   the windows of a thread that ends without destroying them go with it.
  *
  * Then a dialog holds an entry field, a "Dial" control (this program's own
@@ -79,6 +86,11 @@ static PFNWP old_radio;
 static int   n_radio_setcheck = 0;
 static LONG  last_radio_check = -1;
 static HWND  thread_frame = NULLHANDLE;
+static int   n_field_set = 0, n_field_query = 0;
+static int   n_own_set = 0;
+static char  own_got[16];
+static ULONG own_got_cch = 0;
+static PFNWP old_own;
 
 static char *append_str( char *p, const char *s )
 {
@@ -165,7 +177,35 @@ static MRESULT EXPENTRY FieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 {
     if( msg == WM_CHAR ) n_field_char++;
     if( msg == WM_PAINT ) n_field_paint++;
+    if( msg == WM_SETWINDOWPARAMS ) n_field_set++;
+    if( msg == WM_QUERYWINDOWPARAMS ) n_field_query++;
     return old_field( hwnd, msg, mp1, mp2 );
+}
+
+/* A label whose subclass keeps its own text: it answers "secret" and
+ * refuses every change, keeping what it was given. */
+static MRESULT EXPENTRY OwnTextProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    PWNDPARAMS wp = (PWNDPARAMS)mp1;
+    if( msg == WM_QUERYWINDOWPARAMS ) {
+        if( wp->fsStatus & WPM_CCHTEXT ) wp->cchText = 6;
+        if( ( wp->fsStatus & WPM_TEXT ) && wp->cchText > 0 ) {
+            ULONG n = wp->cchText - 1 < 6 ? wp->cchText - 1 : 6;
+            memcpy( wp->pszText, "secret", n );
+            wp->pszText[n] = 0;
+            wp->cchText = n;
+        }
+        return (MRESULT)TRUE;
+    }
+    if( msg == WM_SETWINDOWPARAMS ) {
+        ULONG n = wp->cchText < sizeof( own_got ) - 1 ? wp->cchText : sizeof( own_got ) - 1;
+        n_own_set++;
+        own_got_cch = wp->cchText;
+        if( wp->fsStatus & WPM_TEXT ) memcpy( own_got, wp->pszText, n );
+        own_got[n] = 0;
+        return (MRESULT)FALSE;
+    }
+    return old_own( hwnd, msg, mp1, mp2 );
 }
 
 /* The label's subclass: paints the label itself, pink. */
@@ -421,6 +461,53 @@ static void run_checks( void )
         check( "a click on B checks it through its subclass", n_radio_setcheck == 2 && last_radio_check == 1, TRUE );
         check( "... and clears A", (LONG)WinSendMsg( ra, BM_QUERYCHECK, 0, 0 ), 0 );
         WinDestroyWindow( box );
+    }
+
+    /* A window's text through its procedure (ADR-0209). */
+    {
+        HWND      own = WinCreateWindow( client, WC_STATIC, "Plain", SS_TEXT | DT_LEFT, 0, 0, 60, 20,
+                                         client, HWND_TOP, 30, NULL, NULL );
+        WNDPARAMS wp;
+        char      buf[16];
+        n_field_set = n_field_query = 0;
+        check( "WinSetWindowText on the subclassed field", WinSetWindowText( field, "Hello" ), TRUE );
+        check( "... was WM_SETWINDOWPARAMS through its subclass", n_field_set, 1 );
+        WinQueryWindowText( field, sizeof( text ), text );
+        check( "... which the field carried out", strcmp( text, "Hello" ), 0 );
+        check( "WinQueryWindowText asked the subclass WM_QUERYWINDOWPARAMS", n_field_query, 1 );
+        check( "WinQueryWindowTextLength through it too", WinQueryWindowTextLength( field ) == 5 && n_field_query == 2, TRUE );
+
+        memset( &wp, 0, sizeof( wp ) );
+        wp.fsStatus = WPM_CCHTEXT | WPM_CBPRESPARAMS | WPM_CBCTLDATA;
+        wp.cbPresParams = wp.cbCtlData = 99;
+        check( "a built-in label answers WM_QUERYWINDOWPARAMS itself",
+               (LONG)WinSendMsg( own, WM_QUERYWINDOWPARAMS, MPFROMP( &wp ), 0 ), TRUE );
+        check( "... its text's length, no presentation parameters or control data",
+               wp.cchText == 5 && wp.cbPresParams == 0 && wp.cbCtlData == 0, TRUE );
+        check( "... each flag cleared as it was answered", wp.fsStatus, 0 );
+
+        old_own = WinSubclassWindow( own, OwnTextProc );
+        check( "a subclass keeping its own text refuses WinSetWindowText", WinSetWindowText( own, "new" ), FALSE );
+        check( "... after it was given the text and its length", n_own_set == 1 && strcmp( own_got, "new" ) == 0 && own_got_cch == 3, TRUE );
+        check( "WinQueryWindowText gives the subclass's text", WinQueryWindowText( own, sizeof( buf ), buf ), 6 );
+        check( "... \"secret\"", strcmp( buf, "secret" ), 0 );
+        check( "... cut to a short buffer", WinQueryWindowText( own, 4, buf ) == 3 && strcmp( buf, "sec" ) == 0, TRUE );
+        check( "WinQueryWindowTextLength its length", WinQueryWindowTextLength( own ), 6 );
+        check( "WinSetDlgItemText on it goes through the subclass too",
+               WinSetDlgItemText( client, 30, "item" ) == FALSE && n_own_set == 2 && strcmp( own_got, "item" ) == 0, TRUE );
+        check( "a window of the program's class keeps no text: WinDefWindowProc says FALSE",
+               WinSetWindowText( kid, "kid" ), FALSE );
+        strcpy( buf, "stale" );
+        check( "... WinQueryWindowText gives an empty string",
+               WinQueryWindowText( kid, sizeof( buf ), buf ) == 0 && buf[0] == 0, TRUE );
+        check( "... WinQueryWindowTextLength 0", WinQueryWindowTextLength( kid ), 0 );
+        wp.fsStatus = WPM_CCHTEXT | WPM_CBCTLDATA;
+        wp.cchText = wp.cbCtlData = 99;
+        check( "... its WM_QUERYWINDOWPARAMS is FALSE", (LONG)WinSendMsg( kid, WM_QUERYWINDOWPARAMS, MPFROMP( &wp ), 0 ), FALSE );
+        check( "... with the sizes set to 0", wp.cchText == 0 && wp.cbCtlData == 0, TRUE );
+        WinDestroyWindow( own );
+        /* The field as it was, for the test's picture. */
+        WinSetWindowText( field, "A" );
     }
 
     /* A thread's windows end with it. */

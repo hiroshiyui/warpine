@@ -300,6 +300,14 @@
     P("QMSG.time", offsetof(QMSG, time));
     P("QMSG.ptl", offsetof(QMSG, ptl));
     P("QMSG.reserved", offsetof(QMSG, reserved));
+    P("WNDPARAMS", sizeof(WNDPARAMS));
+    P("WNDPARAMS.fsStatus", offsetof(WNDPARAMS, fsStatus));
+    P("WNDPARAMS.cchText", offsetof(WNDPARAMS, cchText));
+    P("WNDPARAMS.pszText", offsetof(WNDPARAMS, pszText));
+    P("WNDPARAMS.cbPresParams", offsetof(WNDPARAMS, cbPresParams));
+    P("WNDPARAMS.pPresParams", offsetof(WNDPARAMS, pPresParams));
+    P("WNDPARAMS.cbCtlData", offsetof(WNDPARAMS, cbCtlData));
+    P("WNDPARAMS.pCtlData", offsetof(WNDPARAMS, pCtlData));
     P("SWP", sizeof(SWP));
     P("SWP.fl", offsetof(SWP, fl));
     P("SWP.cy", offsetof(SWP, cy));

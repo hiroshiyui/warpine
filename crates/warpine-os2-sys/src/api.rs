@@ -4044,6 +4044,59 @@ pub type SWP = _SWP;
 
 pub type PSWP = *mut _SWP;
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _WNDPARAMS {
+    pub fsStatus: ULONG,
+    pub cchText: ULONG,
+    pub pszText: PSZ,
+    pub cbPresParams: ULONG,
+    pub pPresParams: PVOID,
+    pub cbCtlData: ULONG,
+    pub pCtlData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_WNDPARAMS>() == 28);
+    assert!(align_of::<_WNDPARAMS>() == 2);
+    assert!(offset_of!(_WNDPARAMS, fsStatus) == 0);
+    assert!(offset_of!(_WNDPARAMS, cchText) == 4);
+    assert!(offset_of!(_WNDPARAMS, pszText) == 8);
+    assert!(offset_of!(_WNDPARAMS, cbPresParams) == 12);
+    assert!(offset_of!(_WNDPARAMS, pPresParams) == 16);
+    assert!(offset_of!(_WNDPARAMS, cbCtlData) == 20);
+    assert!(offset_of!(_WNDPARAMS, pCtlData) == 24);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _WNDPARAMS {
+    pub fsStatus: ULONG,
+    pub cchText: ULONG,
+    pub pszText: PSZ,
+    pub cbPresParams: ULONG,
+    pub pPresParams: PVOID,
+    pub cbCtlData: ULONG,
+    pub pCtlData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_WNDPARAMS>() == 40);
+    assert!(align_of::<_WNDPARAMS>() == 2);
+    assert!(offset_of!(_WNDPARAMS, fsStatus) == 0);
+    assert!(offset_of!(_WNDPARAMS, cchText) == 4);
+    assert!(offset_of!(_WNDPARAMS, pszText) == 8);
+    assert!(offset_of!(_WNDPARAMS, cbPresParams) == 16);
+    assert!(offset_of!(_WNDPARAMS, pPresParams) == 20);
+    assert!(offset_of!(_WNDPARAMS, cbCtlData) == 28);
+    assert!(offset_of!(_WNDPARAMS, pCtlData) == 32);
+};
+
+pub type WNDPARAMS = _WNDPARAMS;
+
+pub type PWNDPARAMS = *mut _WNDPARAMS;
+
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _FRAMECDATA {
@@ -11791,6 +11844,8 @@ pub const WM_ENABLE: ULONG = 0x4;
 pub const WM_SHOW: ULONG = 0x5;
 pub const WM_MOVE: ULONG = 0x6;
 pub const WM_SIZE: ULONG = 0x7;
+pub const WM_SETWINDOWPARAMS: ULONG = 0xa;
+pub const WM_QUERYWINDOWPARAMS: ULONG = 0xb;
 pub const WM_HITTEST: ULONG = 0xc;
 pub const WM_ACTIVATE: ULONG = 0xd;
 pub const WM_SETFOCUS: ULONG = 0xf;
@@ -12477,6 +12532,12 @@ pub const WC_SLIDER: PSZ = 0xffff0026usize as PSZ;
 pub const WC_CIRCULARSLIDER: PSZ = 0xffff0041usize as PSZ;
 pub const WC_VALUESET: PSZ = 0xffff0027usize as PSZ;
 pub const WC_NOTEBOOK: PSZ = 0xffff0028usize as PSZ;
+pub const WPM_TEXT: ULONG = 0x1;
+pub const WPM_CTLDATA: ULONG = 0x2;
+pub const WPM_PRESPARAMS: ULONG = 0x4;
+pub const WPM_CCHTEXT: ULONG = 0x8;
+pub const WPM_CBCTLDATA: ULONG = 0x10;
+pub const WPM_CBPRESPARAMS: ULONG = 0x20;
 pub const WA_WARNING: ULONG = 0;
 pub const WA_NOTE: ULONG = 1;
 pub const WA_ERROR: ULONG = 2;

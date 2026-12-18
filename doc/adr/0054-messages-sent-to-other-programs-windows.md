@@ -46,7 +46,7 @@ PM runs a message sent from another thread on the thread of the window's queue, 
 
 ### Other calls that send messages
 
-- **`WinSetWindowText`** is a `SetText` call, answered from the window manager like the calls of ADR-0053. Within one program Warpine sets the text without sending `WM_SETWINDOWPARAMS` either.
+- **`WinSetWindowText`** is a `SetText` call, answered from the window manager like the calls of ADR-0053. Within one program Warpine sets the text without sending `WM_SETWINDOWPARAMS` either (amended by ADR-0209: within one program, a window of the calling thread with a procedure of the program's is sent it).
 - **`WinDestroyWindow`** on another program's window fails, as it does on another thread's window.
 
 ### Warpine's choices (unverified against OS/2)
