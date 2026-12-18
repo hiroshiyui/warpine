@@ -114,7 +114,7 @@ The file gains `[high-memory] area = "NG"` (1 to 512), the size of a WE program'
 
 ## Addendum (2026-12-18): the Keyboard page
 
-System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`): the layout by the name `DEVINFO` and `KEYB` take (`US`, `FR189`, `PL457`; a code alone names its first layout), typed or picked from the list of the layouts Warpine has tables for. Save replaces CONFIG.SYS's keyboard `DEVINFO=KBD,…` statements with one (`DEVINFO=KBD,<name>,C:\OS2\KEYBOARD.DCP`, the Command Reference's form; other devices' statements kept), for the programs started afterwards, as the country's code page. A name Warpine has no table for is not saved. `/LIST` prints the layout.
+System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`): the layout by the name `DEVINFO` and `KEYB` take (`US`, `FR189`, `PL457`; a code alone names its first layout), typed or picked from the list of the layouts Warpine has tables for (a container in details view: the name and the country or region in columns of their own; Enter or a double click on a row saves it). Save replaces CONFIG.SYS's keyboard `DEVINFO=KBD,…` statements with one (`DEVINFO=KBD,<name>,C:\OS2\KEYBOARD.DCP`, the Command Reference's form; other devices' statements kept), for the programs started afterwards, as the country's code page. A name Warpine has no table for is not saved. `/LIST` prints the layout.
 
 The saves share one rewrite of CONFIG.SYS (`rewrite_config`), with the rule of the 2026-12-16 review: a file that cannot be read whole is left alone, and the new one is written beside it first.
 

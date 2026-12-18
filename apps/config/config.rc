@@ -88,7 +88,7 @@ BEGIN
         ENTRYFIELD    "", IDD_KEYBOARD, 62, 134, 40, 8, ES_MARGIN | WS_TABSTOP
         DEFPUSHBUTTON "~Save", IDD_KEYBOARD_SAVE, 116, 131, 50, 14, WS_TABSTOP
         LTEXT         "The layouts Warpine has:", -1, 8, 118, 240, 8
-        LISTBOX       IDD_KEYBOARD_LIST, 8, 52, 244, 62, WS_TABSTOP
+        CONTAINER     IDD_KEYBOARD_LIST, 8, 52, 244, 62, CCS_SINGLESEL | WS_TABSTOP
         LTEXT         "Saved in C:\\CONFIG.SYS (DEVINFO=KBD),", -1, 8, 38, 244, 8
         LTEXT         "for the programs started afterwards.", -1, 8, 28, 244, 8
         LTEXT         "", IDD_KEYBOARD_STATUS, 8, 12, 244, 8

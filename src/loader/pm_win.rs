@@ -2504,14 +2504,19 @@ impl super::Loader {
             let bytes = super::codepage::cp_encode(&text, cp);
             wm.switch_list.retitle_frame(hwnd, bytes, text.clone());
         }
+        let mut entry_field = false;
         if let Some(win) = wm.get_window_mut(target) {
             win.text = text;
+            entry_field = win.class_name == "WC_ENTRYFIELD";
         }
         wm.mark_dirty(hwnd); // VDR-B4: title bar text changed
         if target != hwnd { wm.mark_dirty(target); }
         drop(wm);
-        // The field of a combination box / spin button shows it.
-        if target != hwnd {
+        // The field of a combination box / spin button shows it, and so
+        // does an entry field of its own: its caret and scroll position
+        // were the old text's, and it painted that until its next input
+        // (found 2026-12-18 by System Setup's Keyboard page).
+        if target != hwnd || entry_field {
             self.set_field_text_done(target);
         }
     }
@@ -5248,6 +5253,25 @@ mod tests {
         // The fixture's field holds "ab", the caret before it.
         assert_eq!(loader.guest_read_bytes(buf, n as usize).unwrap(), "日é!ab".as_bytes());
         assert!(super::super::stubs::pm_codepages().contains(&1208));
+    }
+
+    /// A new text set on an entry field is shown from its start with the
+    /// caret behind it: the caret, selection and scroll position of the
+    /// old text are not kept (it painted the old text until its next
+    /// input).
+    #[test]
+    fn a_text_set_on_an_entry_field_resets_its_caret_and_scroll() {
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, entry) = window_with_entry(&loader);
+        if let Some(w) = loader.shared.window_mgr.lock_or_recover().get_window_mut(entry) {
+            w.text = "a long old text".into();
+            (w.edit_anchor, w.edit_caret, w.edit_scroll) = (0, 15, 9);
+        }
+        loader.shared.window_mgr.lock_or_recover().dirty.clear();
+        loader.set_window_text(entry, "GR".into());
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(entry).unwrap();
+        assert_eq!((w.text.as_str(), w.edit_anchor, w.edit_caret, w.edit_scroll), ("GR", 2, 2, 0));
     }
 
     /// End to end through the PMWIN API: a click and keystrokes dispatched

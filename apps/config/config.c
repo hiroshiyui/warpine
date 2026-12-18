@@ -425,17 +425,69 @@ static void fill_country( HWND page )
     set_text( page, IDD_CODEPAGE, text );
 }
 
+/* A row of the Keyboard page's list: a layout's name and its country or
+ * region, each in a column of its own. */
+typedef struct {
+    RECORDCORE core;
+    PSZ        name;
+    PSZ        country;
+} LAYOUTRECORD;
+#define WM_LAYOUT_PICKED     ( WM_USER + 1 )
+#define LAYOUT_NAME_WIDTH    70
+#define LAYOUT_COUNTRY_WIDTH 260
+
 static void fill_keyboard( HWND page )
 {
-    HWND  list = WinWindowFromID( page, IDD_KEYBOARD_LIST );
-    ULONG i;
-    char  name[LAYOUT_NAME_MAX], line[64];
+    HWND            list = WinWindowFromID( page, IDD_KEYBOARD_LIST );
+    ULONG           i;
+    char            name[LAYOUT_NAME_MAX];
+    PFIELDINFO      first, f;
+    FIELDINFOINSERT fii;
+    CNRINFO         ci;
+    LAYOUTRECORD   *records, *r;
+    RECORDINSERT    ri;
     keyboard_now( name, sizeof( name ) );
     set_text( page, IDD_KEYBOARD, name );
-    for( i = 0; i < N_LAYOUTS; i++ ) {
-        snprintf( line, sizeof( line ), "%-6s %s", layouts[i].name, layouts[i].country );
-        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
+
+    first = f = (PFIELDINFO)WinSendMsg( list, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( 2 ), 0 );
+    if( !first ) return;
+    f->flData = CFA_STRING | CFA_SEPARATOR | CFA_FIREADONLY;
+    f->flTitle = CFA_LEFT | CFA_FITITLEREADONLY;
+    f->pTitleData = "Layout";
+    f->offStruct = FIELDOFFSET( LAYOUTRECORD, name );
+    f->cxWidth = LAYOUT_NAME_WIDTH;
+    f = f->pNextFieldInfo;
+    f->flData = CFA_STRING | CFA_FIREADONLY;
+    f->flTitle = CFA_LEFT | CFA_FITITLEREADONLY;
+    f->pTitleData = "Country or region";
+    f->offStruct = FIELDOFFSET( LAYOUTRECORD, country );
+    f->cxWidth = LAYOUT_COUNTRY_WIDTH;
+    memset( &fii, 0, sizeof( fii ) );
+    fii.cb = sizeof( fii );
+    fii.pFieldInfoOrder = (PFIELDINFO)CMA_END;
+    fii.fInvalidateFieldInfo = TRUE;
+    fii.cFieldInfoInsert = 2;
+    WinSendMsg( list, CM_INSERTDETAILFIELDINFO, MPFROMP( first ), MPFROMP( &fii ) );
+    memset( &ci, 0, sizeof( ci ) );
+    ci.cb = sizeof( ci );
+    ci.flWindowAttr = CV_DETAIL | CA_DETAILSVIEWTITLES | CA_TITLESEPARATOR;
+    WinSendMsg( list, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+
+    records = r = (LAYOUTRECORD *)WinSendMsg( list, CM_ALLOCRECORD, MPFROMLONG( sizeof( LAYOUTRECORD ) - sizeof( RECORDCORE ) ),
+                                               MPFROMSHORT( N_LAYOUTS ) );
+    if( !records ) return;
+    for( i = 0; i < N_LAYOUTS && r; i++ ) {
+        r->name = r->core.pszIcon = r->core.pszText = r->core.pszName = r->core.pszTree = (PSZ)layouts[i].name;
+        r->country = (PSZ)layouts[i].country;
+        r = (LAYOUTRECORD *)r->core.preccNextRecord;
     }
+    memset( &ri, 0, sizeof( ri ) );
+    ri.cb = sizeof( ri );
+    ri.pRecordOrder = (PRECORDCORE)CMA_END;
+    ri.fInvalidateRecord = TRUE;
+    ri.zOrder = CMA_TOP;
+    ri.cRecordsInsert = N_LAYOUTS;
+    WinSendMsg( list, CM_INSERTRECORD, MPFROMP( records ), MPFROMP( &ri ) );
 }
 
 static void fill_colors( HWND page )
@@ -512,14 +564,28 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         case ID_PAGE_KEYBOARD: fill_keyboard( page ); break;
         }
         return( (MRESULT)FALSE );
+    case WM_LAYOUT_PICKED:
+        /* Posted by the list's notification: the field is set once the
+         * container has finished its own handling of the click. */
+        set_text( page, IDD_KEYBOARD, (const char *)PVOIDFROMMP( mp1 ) );
+        return( 0 );
     case WM_CONTROL:
         /* An entry field selects its text as it gets the focus, so what is
          * typed replaces it. */
         if( SHORT2FROMMP( mp1 ) == EN_SETFOCUS )
             WinSendMsg( HWNDFROMMP( mp2 ), EM_SETSEL, MPFROM2SHORT( 0, 0x7FFF ), 0 );
-        if( SHORT1FROMMP( mp1 ) == IDD_KEYBOARD_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
-            SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
-            if( i >= 0 && (ULONG)i < N_LAYOUTS ) set_text( page, IDD_KEYBOARD, layouts[i].name );
+        /* Enter or a double click on a row saves its layout. */
+        if( SHORT1FROMMP( mp1 ) == IDD_KEYBOARD_LIST && SHORT2FROMMP( mp1 ) == CN_ENTER ) {
+            WinPostMsg( page, WM_COMMAND, MPFROMSHORT( IDD_KEYBOARD_SAVE ), MPFROM2SHORT( CMDSRC_OTHER, FALSE ) );
+            return( 0 );
+        }
+        /* A row selected in the layouts' list names its layout. */
+        if( SHORT1FROMMP( mp1 ) == IDD_KEYBOARD_LIST && SHORT2FROMMP( mp1 ) == CN_EMPHASIS ) {
+            PNOTIFYRECORDEMPHASIS e = (PNOTIFYRECORDEMPHASIS)PVOIDFROMMP( mp2 );
+            LAYOUTRECORD *r = !e || !( e->fEmphasisMask & CRA_SELECTED ) ? NULL
+                : (LAYOUTRECORD *)WinSendMsg( e->hwndCnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_SELECTED ) );
+            if( r && (LONG_PTR)r != -1 ) WinPostMsg( page, WM_LAYOUT_PICKED, MPFROMP( r->name ), 0 );
+            return( 0 );
         }
         if( SHORT1FROMMP( mp1 ) == IDD_PACKAGE_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
             SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );

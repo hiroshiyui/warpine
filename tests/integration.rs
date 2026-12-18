@@ -6360,6 +6360,10 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text gr\n1700 key enter\n2400 text zz\n2600 key enter\n3300 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: saved keyboard GR") && out.contains("config: keyboard not saved (no such layout)"), "{what}:\n{out}");
         assert!(run(&["/LIST"], None).contains("config: keyboard GR"), "{what}");
+        // The list of layouts (a container, the name and the country in
+        // columns): a row chosen with the keys, Enter on it saves it.
+        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 key tab\n1700 key tab\n1900 key down\n2100 key down\n2500 key enter\n3300 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: saved keyboard UK166"), "{what}:\n{out}");
         std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
         let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
         assert!(out.contains("config: colours saved"), "{what}:\n{out}");
