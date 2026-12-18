@@ -47,7 +47,7 @@ Tests: `guest_mem.rs`'s `guest_memory_is_a_table_of_regions` (the low memory fir
 
 No behaviour changes: every address the boundary reads today is below 4 GB.
 
-**Warpine's choice (unverified):** past 4 GB only a region's bounds are checked.
+**Warpine's choice (unverified):** past 4 GB only a region's bounds are checked (since stage 4's design, 2026-12-18: in the region past 4 GB, only pages the program committed, writable ones for a write; see that addendum).
 
 Tests: `guest_mem.rs`'s `the_64_bit_accessors_reach_past_4_gb` (a region past 4 GB read and written, its end and an address no region holds refused, a range straddling 4 GB not taken as a low address, protected memory refused through the 64-bit form); `we_exec.rs`'s `the_window_lowers_and_raises_pool_addresses` (the 64-bit lowering, a stack argument read through the window, no wrap); the WE integration tests (30).
 
@@ -99,6 +99,7 @@ How stage 4 places memory past 4 GB of guest-physical memory without first movin
 6. **The calls that reach it.** `DosAllocMem`, `DosFreeMem`, `DosSetMem` and `DosQueryMem` take a WE program's 64-bit addresses through a route of their own at the call boundary (beside the exception calls'), reading and writing their places through `GuestPhys`. Every other call given a pointer there is refused as one given a pointer past the window is today (`ERROR_INVALID_PARAMETER`, PM's `PMERR_INVALID_PARAMETERS`), until its handler takes `GuestPhys` (stage 3, module by module; `gen_api we-calls-report`).
 7. **Faults.** A page fault there goes to the region's page states, as one in the pool goes to the pool's: a guard page reaches the program's handlers, a stale entry is settled.
 8. **Freed memory** is zeroed when it is handed out again, as the pool's is.
+9. **What a call may reach there.** The 64-bit accessors (`guest_read_phys` and its kin) reach only the pages the program committed, and writable ones for a write, as the region's page-table entries say (`ext_pages_reachable`): a page nobody allocated, a reserved page or a guard page fails the call. Below 4 GB a page that is not present is reached as it is (the identity-mapped memory); past it, such a page is no memory of the program's. Warpine's own writes (zeroing a page it commits) go to guest memory directly.
 
 Left by it (in `doc/TODOs.md`): `--gdb` reading the region; regions larger than 4 GB (the offsets' bound) or more than one; the other calls (stage 3).
 

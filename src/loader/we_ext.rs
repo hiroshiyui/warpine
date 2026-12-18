@@ -69,6 +69,25 @@ impl super::Loader {
         self.ext_offset(va).map(phys)
     }
 
+    /// Whether a call may reach `len` bytes at guest-physical `gpa` (a
+    /// write when `write`): past the region's start, only pages the
+    /// program committed, writable ones for a write, as its page-table
+    /// entries say; memory before the region (no other region lies past
+    /// 4 GB) is the caller's to bound. Stricter than below 4 GB, where the
+    /// identity-mapped memory of a page not present is reached: here a
+    /// page nobody allocated, reserved or a guard page is not memory of
+    /// the program's.
+    pub(crate) fn ext_pages_reachable(&self, gpa: u64, len: usize, write: bool) -> bool {
+        use super::paging::pte_access;
+        let Some(off) = gpa.checked_sub(WE_EXT_BASE) else { return true };
+        let Some(end) = off.checked_add(len.max(1) as u64).filter(|&e| e <= u64::from(WE_EXT_SIZE)) else { return false };
+        let first = off & !u64::from(PAGE_SIZE - 1);
+        (first..end).step_by(PAGE_SIZE as usize).all(|page| {
+            self.system_read::<u64>(pte_at(page as u32)).map(pte_access)
+                .is_some_and(|a| a.present() && (!write || a.writable()))
+        })
+    }
+
     /// Write the entries of `changes` (offsets and their access).
     fn apply_ext_changes(&self, changes: &[Change]) {
         for &(off, access) in changes {
@@ -76,12 +95,14 @@ impl super::Loader {
         }
     }
 
-    /// Zero `len` bytes at offset `off`: what an earlier block left.
+    /// Zero `len` bytes at offset `off`: what an earlier block left, or a
+    /// page committed now. Warpine's own write, made before the pages'
+    /// entries are present, so not through the program's accessors.
     fn zero_ext(&self, off: u32, len: u32) -> bool {
         let zeros = vec![0u8; ZERO_CHUNK];
         (0..len).step_by(ZERO_CHUNK).all(|done| {
             let n = (len - done).min(ZERO_CHUNK as u32) as usize;
-            self.guest_write_bytes_phys(phys(off + done), &zeros[..n]).is_some()
+            self.shared.guest_mem.write_bytes_phys(phys(off + done), &zeros[..n]).is_some()
         })
     }
 
@@ -321,6 +342,14 @@ mod tests {
         assert_eq!(l.ext_fault(roff + 0x1000, true, false), Some(FaultKind::Retry), "its guard taken off");
         assert_eq!(l.ext_fault(roff + 0x2000, true, false), Some(FaultKind::Violation), "a reserved page");
         assert_eq!(l.ext_fault(0x8000_0000, false, false), None, "no block there");
+        // The accessors reach committed pages only: not a reserved page, a
+        // guard page, nor memory nobody allocated.
+        assert!(l.guest_read_phys::<u32>(phys(roff)).is_some(), "committed");
+        assert!(l.guest_read_phys::<u32>(phys(roff + 0x2000)).is_none(), "reserved");
+        assert!(l.guest_write_bytes_phys(phys(roff + 0xFF0), &[0; 0x20]).is_some(), "two committed pages");
+        assert!(l.guest_write_bytes_phys(phys(roff + 0x1FF0), &[0; 0x20]).is_none(), "into the reserved one");
+        assert!(l.guest_read_bytes_phys(phys(0x8000_0000), 4).is_none(), "nobody's");
+        assert!(l.guest_write_phys::<u32>(phys(WE_EXT_SIZE - 2), 0).is_none(), "past the region's end");
         assert_eq!(l.ext_set_mem(0x8000_0000, 0x1000, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
         assert_eq!(l.ext_query_mem(0x8000_0000, 0x3000), (0x3000, PAG_FREE));
         // Freed: not present, once; given again, zeroed.

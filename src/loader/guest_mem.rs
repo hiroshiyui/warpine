@@ -777,6 +777,7 @@ impl super::Loader {
     pub fn guest_read_phys<T: Copy>(&self, gpa: GuestPhys) -> Option<T> {
         match low_address(gpa, std::mem::size_of::<T>()) {
             Some(a) => self.guest_read(a),
+            None if !self.ext_pages_reachable(gpa, std::mem::size_of::<T>(), false) => None,
             None => self.shared.guest_mem.read_phys(gpa),
         }
     }
@@ -786,6 +787,7 @@ impl super::Loader {
     pub fn guest_write_phys<T: Copy>(&self, gpa: GuestPhys, val: T) -> Option<()> {
         match low_address(gpa, std::mem::size_of::<T>()) {
             Some(a) => self.guest_write(a, val),
+            None if !self.ext_pages_reachable(gpa, std::mem::size_of::<T>(), true) => None,
             None => self.shared.guest_mem.write_phys(gpa, val),
         }
     }
@@ -794,6 +796,7 @@ impl super::Loader {
     pub fn guest_read_bytes_phys(&self, gpa: GuestPhys, len: usize) -> Option<Vec<u8>> {
         match low_address(gpa, len) {
             Some(a) => self.guest_read_bytes(a, len),
+            None if !self.ext_pages_reachable(gpa, len, false) => None,
             None => self.shared.guest_mem.read_bytes_phys(gpa, len),
         }
     }
@@ -803,6 +806,7 @@ impl super::Loader {
     pub fn guest_write_bytes_phys(&self, gpa: GuestPhys, data: &[u8]) -> Option<()> {
         match low_address(gpa, data.len()) {
             Some(a) => self.guest_write_bytes(a, data),
+            None if !self.ext_pages_reachable(gpa, data.len(), true) => None,
             None => self.shared.guest_mem.write_bytes_phys(gpa, data),
         }
     }
