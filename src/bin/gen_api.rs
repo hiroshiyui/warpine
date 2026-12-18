@@ -15,6 +15,7 @@
 //   gen-trace   Emit Rust source for ordinal_to_name() + module_for_ordinal()
 //   gen-def     Re-emit a canonically sorted os2api.def
 //   check-headers  Check the SDK's C headers (sdk/include) against os2api.def
+//   we-calls-report  What memory past 4 GB asks of each module's WE calls
 
 /// The calls WE programs may make, from the SDK headers (ADR-0180).
 #[path = "gen_api/we_calls.rs"]
@@ -1089,6 +1090,60 @@ const WE_CALLS_PATH: &str = "src/loader/we_calls.rs";
 /// The source of `src/loader/we_calls.rs`: every call the SDK headers
 /// declare that a WE program may make (`we_calls::classify`), with its
 /// module from os2api.def, sorted by flat ordinal.
+/// `we_exec.rs`, whose `STRUCT_CALLS` and `TABLE_CALLS` convert the
+/// structures and tables WE programs lay out otherwise.
+const WE_EXEC_PATH: &str = "src/loader/we_exec.rs";
+
+/// How each of a module's WE calls passes memory, for ADR-0203's stage 3
+/// (addendum 2026-12-18): a call taking only values needs nothing for
+/// memory past 4 GB; one taking pointers to buffers or to data laid out
+/// alike reads and writes through them, so its handler takes `GuestPhys`;
+/// one whose structures `we_exec.rs` converts needs its conversion at 64
+/// bits too; one whose data is laid out otherwise is NULL only today.
+/// Read from the generated `we_calls.rs` rows and the conversion tables'
+/// `("MODULE", "Name"` / `module: "MODULE", name: "Name"` entries.
+fn we_calls_report(we_calls: &str, we_exec: &str) -> String {
+    let field = |row: &str, key: &str| -> Option<String> {
+        let rest = &row[row.find(&format!("{key}: "))? + key.len() + 2..];
+        Some(rest[..rest.find([',', ' ', '}']).unwrap_or(rest.len())].trim_matches('"').to_owned())
+    };
+    let bits = |row: &str, key: &str| field(row, key).and_then(|v| u16::from_str_radix(v.trim_start_matches("0b"), 2).ok()).unwrap_or(0);
+    // The converted calls: STRUCT_CALLS' tuples and TABLE_CALLS' rows.
+    let mut converted = std::collections::HashSet::new();
+    for line in we_exec.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("(\"") {
+            let parts: Vec<&str> = rest.splitn(4, '"').collect();
+            if parts.len() == 4 && parts[1] == ", " && parts[3].starts_with(", &[StructArg") {
+                converted.insert((parts[0].to_owned(), parts[2].to_owned()));
+            }
+        } else if line.starts_with("TableCall {")
+            && let (Some(m), Some(n)) = (field(line, "module"), field(line, "name")) {
+            converted.insert((m, n));
+        }
+    }
+    // Per module: values only, pointers, converted, NULL only.
+    let mut modules: Vec<(String, [usize; 4])> = Vec::new();
+    for row in we_calls.lines().map(str::trim).filter(|l| l.starts_with("WeCall {")) {
+        let (Some(module), Some(name)) = (field(row, "module"), field(row, "name")) else { continue };
+        let kind = if converted.contains(&(module.clone(), name)) { 2 }
+            else if bits(row, "null_only") != 0 { 3 }
+            else if bits(row, "pointers") != 0 { 1 }
+            else { 0 };
+        match modules.iter_mut().find(|(m, _)| *m == module) {
+            Some((_, counts)) => counts[kind] += 1,
+            None => { let mut counts = [0; 4]; counts[kind] = 1; modules.push((module, counts)); }
+        }
+    }
+    let mut out = String::from("| Module | Calls | Values only | Pointers | Converted | NULL only |\n|---|---:|---:|---:|---:|---:|\n");
+    let mut total = [0usize; 4];
+    for (module, c) in &modules {
+        let _ = writeln!(out, "| {module} | {} | {} | {} | {} | {} |", c.iter().sum::<usize>(), c[0], c[1], c[2], c[3]);
+        for k in 0..4 { total[k] += c[k]; }
+    }
+    let _ = writeln!(out, "| **All** | {} | {} | {} | {} | {} |", total.iter().sum::<usize>(), total[0], total[1], total[2], total[3]);
+    out
+}
+
 fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, String> {
     let files = header_files(include_dir)?;
     let texts: Vec<String> = files.iter()
@@ -1213,6 +1268,7 @@ fn usage_and_exit() -> ! {
            check-headers Check the SDK's C headers against os2api.def (ADR-0096)\n\
            gen-we-calls  Write src/loader/we_calls.rs, the calls WE programs may make (ADR-0180)\n\
            check-we-calls Check that src/loader/we_calls.rs is current\n\
+           we-calls-report What memory past 4 GB asks of each module's WE calls (ADR-0203)\n\
          \n\
          Options:\n\
            --def PATH          Path to os2api.def        (default: targets/os2api.def)\n\
@@ -1343,6 +1399,17 @@ fn main() {
             }
         }
 
+        // What ADR-0203's stage 3 asks of each module (addendum
+        // 2026-12-18): read from the generated table and we_exec.rs's
+        // conversions.
+        "we-calls-report" => {
+            let read = |path: &str| fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("error: cannot read {path}: {e}");
+                process::exit(1);
+            });
+            print!("{}", we_calls_report(&read(WE_CALLS_PATH), &read(WE_EXEC_PATH)));
+        }
+
         // The Rust guest crates' bindings (ADR-0015 addendum 2026-12-11):
         // write crates/warpine-os2-sys/src/api.rs, or check it is current.
         "gen-rust-sys" | "check-rust-sys" => {
@@ -1390,6 +1457,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The report sorts each row by what it passes: values only, plain
+    /// pointers, a conversion of `we_exec.rs`'s (a structure's tuple or a
+    /// table's row), or data laid out otherwise, NULL only; per module and
+    /// in all.
+    #[test]
+    fn the_we_calls_report_sorts_calls_by_what_they_pass() {
+        let rows = "    WeCall { module: \"DOSCALLS\", name: \"DosSleep\", ordinal: 229, args: 1, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain, refused: WeRefused::Code },
+    WeCall { module: \"DOSCALLS\", name: \"DosRead\", ordinal: 281, args: 4, pointers: 0b1010, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain, refused: WeRefused::Code },
+    WeCall { module: \"DOSCALLS\", name: \"DosOpen\", ordinal: 273, args: 8, pointers: 0b0000_0111, null_only: 0b1000_0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain, refused: WeRefused::Code },
+    WeCall { module: \"PMWIN\", name: \"WinFoo\", ordinal: 9000, args: 1, pointers: 0b0000, null_only: 0b0001, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain, refused: WeRefused::PmFailure },
+    WeCall { module: \"MSG\", name: \"DosInsertMessage\", ordinal: 9100, args: 7, pointers: 0b101_0101, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain, refused: WeRefused::Code },\n";
+        let exec = "    (\"DOSCALLS\", \"DosOpen\", &[StructArg { arg: 7, layout: &EAOP2, count: None, back: true, levels: None }]),\n    TableCall { module: \"MSG\", name: \"DosInsertMessage\", args: 7, pointers: 0b101_0101, table: 0, count: 1 },\n";
+        let report = we_calls_report(rows, exec);
+        assert!(report.contains("| DOSCALLS | 3 | 1 | 1 | 1 | 0 |"), "{report}");
+        assert!(report.contains("| PMWIN | 1 | 0 | 0 | 0 | 1 |"), "{report}");
+        assert!(report.contains("| MSG | 1 | 0 | 0 | 1 | 0 |"), "{report}");
+        assert!(report.contains("| **All** | 5 | 1 | 1 | 2 | 1 |"), "{report}");
+        // The real tables: every call counted, some in each kind.
+        let real = we_calls_report(&fs::read_to_string(WE_CALLS_PATH).unwrap(), &fs::read_to_string(WE_EXEC_PATH).unwrap());
+        let all = real.lines().last().unwrap();
+        let counts: Vec<usize> = all.split('|').skip(2).filter_map(|c| c.trim().parse().ok()).collect();
+        assert_eq!(counts.len(), 5, "{all}");
+        assert_eq!(counts[0], fs::read_to_string(WE_CALLS_PATH).unwrap().matches("WeCall {").count(), "every call");
+        assert!(counts[1..].iter().all(|&c| c > 0), "{real}");
+    }
 
     fn sample_entries() -> Vec<OrdEntry> {
         vec![

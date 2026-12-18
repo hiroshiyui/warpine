@@ -69,3 +69,21 @@ Stage 4 proper, memory past 4 GB guest-physical, stays open in `doc/TODOs.md`, w
 **Warpine's choices (unverified):** 2.75 GB; the 256 MB kept free below 4 GB.
 
 Tests: `paging.rs`'s `a_we_pool_is_mapped_only_through_its_window` (the three directories, the last one's entries past the pool not present, the one-to-one pages from 3.75 GB kept, the tables filling the pool's top) and `the_ring0_page_holds_the_threads_tss_and_stack` (PDPT entries 4 to 6); `we_exec.rs`'s `the_window_lowers_and_raises_pool_addresses` (2.5 GB into the window, the last allocatable page); `we_hello high` reserves 2.25 GB with `OBJ_ANY`, commits and writes its last page and frees it (13 checks, `test_we_hello_from_gcc_and_clang`).
+
+### What stage 3 asks, call by call
+
+`cargo run --bin gen_api -- we-calls-report` sorts the 986 calls WE programs may make by what they pass (as of 2026-12-18):
+
+| Kind | Calls | What memory past 4 GB asks |
+|---|---:|---|
+| Values only | 334 | Nothing. |
+| Plain pointers (buffers, data laid out alike) | 606 | The handler reads and writes through `GuestPhys`. |
+| Structures `we_exec.rs` converts (`STRUCT_CALLS`, `TABLE_CALLS`) | 42 | Its conversion too (`narrow`, `widen_back`). |
+| Data laid out otherwise, NULL only | 4 | Nothing until its layout is defined. |
+
+By module, SOM (143 of 160) and DOSCALLS (105 of 161) have the most plain pointers, then PMGPI (99) and PMWIN (84). So stage 3 is about 650 handlers. With the larger pool none of them has to change yet: the order (DOSCALLS first) stays.
+
+Not done, as they would change nothing while every window address fits in a `u32`: a 64-bit route for the bulk-data calls (`DosRead`, `DosWrite`, sockets, `WrpIoSubmit`), and the registry's argument array at 64-bit words. Both wait for stage 4's page tables, allocators and `vmem` at 64 bits, and are recorded with it.
+
+Tests: `gen_api`'s `the_we_calls_report_sorts_calls_by_what_they_pass` (each kind from rows of the generated table's form and the conversion tables' entries; the real tables counted whole, every kind present).
+
