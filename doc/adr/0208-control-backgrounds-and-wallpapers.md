@@ -74,3 +74,7 @@ The starting point:
 - The id 0x7F00, the drop's mechanism, `WM_WRPAPPLYPALETTE`, the record's layout, `WRP_BG_FILL`, the first-show rule, the percentiles, the large-text pel sizes and the outline are Warpine's own. They are listed in `doc/unverified.md`.
 - The desktop's icon titles now read white on its default teal (black reaches only 4.4:1 there), and outlined over its picture.
 - Over a busy picture, an outline of one pel makes text legible but not comfortable. The palettes suggest calmer pictures. JPEG pictures are not read (no decoder is vendored).
+
+## Addendum (2026-12-18): the outline is two pels
+
+The outline around text that keeps its colour (an icon's title over a wallpaper, a label of the program's own colour) was a ring of one pel. Over a busy picture hairlines of the picture still touched the glyphs, and the user asked for a thicker one for readability and accessibility. It is two pels now (`contrast::OUTLINE_PELS`, `outline_offsets`: every offset within two pels, the far corners left out so the ring is rounded), drawn by `Painter::text` as before, the text drawn 20 times in the outline's colour before its own. Warpine's own choice (unverified). `pm_background_test`'s and the Shell desktop's golden pictures were regenerated and looked at; the README's `pm_background.png` and Workplace Shell animation were retaken.

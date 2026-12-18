@@ -61,7 +61,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **HiDPI** — the mouse pointer, and icons that hold no larger picture, are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; printing makes PDF files of page pictures (ADR-0202), and the spooler lists no queues.
 
-_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels. The backgrounds, both palettes and the Workplace Shell desktop at the top, now on its default wallpaper, from uncommitted changes on top of `a7b81d44` on 2026-12-17; the two help windows with their menu bar again from `738fbc21` on 2026-12-17._
+_Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels. The backgrounds, both palettes and the Workplace Shell desktop at the top, now on its default wallpaper, from uncommitted changes on top of `a7b81d44` on 2026-12-17; the two help windows with their menu bar again from `738fbc21` on 2026-12-17. `pm_background.png` and the Workplace Shell animation retaken on 2026-12-18 with the two-pel text outline (ADR-0208 addendum)._
 <!-- screenshots:end -->
 
 ## Key features
@@ -145,7 +145,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3989 unit tests and 475 integration tests (these need /dev/kvm)
+cargo test                                  # 3990 unit tests and 475 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)

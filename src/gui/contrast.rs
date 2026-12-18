@@ -99,6 +99,22 @@ pub struct Readable {
     pub outline: Option<u32>,
 }
 
+/// How far text's outline reaches from its glyphs, in pels: two, so that
+/// thin strokes (an icon's title over a wallpaper) stay apart from a busy
+/// picture on every side (the user's request of 2026-12-18; one pel left
+/// hairlines of the picture touching the glyphs).
+pub const OUTLINE_PELS: i32 = 2;
+
+/// Where the text is drawn in the outline's colour before it is drawn in
+/// its own: every offset within [`OUTLINE_PELS`] of the glyphs, as a
+/// rounded ring (the far corners left out), never the glyphs' own place.
+pub fn outline_offsets() -> impl Iterator<Item = (i32, i32)> {
+    let reach = OUTLINE_PELS * OUTLINE_PELS + 1;
+    (-OUTLINE_PELS..=OUTLINE_PELS)
+        .flat_map(|dy| (-OUTLINE_PELS..=OUTLINE_PELS).map(move |dx| (dx, dy)))
+        .filter(move |&(dx, dy)| (dx, dy) != (0, 0) && dx * dx + dy * dy <= reach)
+}
+
 /// The outline colour for `color`: black or white, whichever contrasts
 /// more with it.
 pub fn outline_for(color: u32) -> u32 {
@@ -159,6 +175,15 @@ mod tests {
         assert_eq!(readable(BLACK, Range::of(0x00_0080), TEXT_MIN_RATIO, false), Readable { color: WHITE, outline: None });
         // Black text on light grey stays.
         assert_eq!(readable(BLACK, Range::of(0xCC_CCCC), TEXT_MIN_RATIO, false), Readable { color: BLACK, outline: None });
+    }
+
+    /// The outline is two pels on every side, rounded at its corners.
+    #[test]
+    fn the_outline_reaches_two_pels_on_every_side() {
+        let at: Vec<_> = outline_offsets().collect();
+        assert_eq!(at.len(), 20);
+        for side in [(2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-2, 1), (1, -2)] { assert!(at.contains(&side), "{side:?}"); }
+        assert!(!at.contains(&(0, 0)) && !at.contains(&(2, 2)) && !at.contains(&(-2, -2)) && !at.contains(&(3, 0)));
     }
 
     #[test]

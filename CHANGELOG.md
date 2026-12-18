@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`PrfQueryDefinition` and `PrfQueryProgramTitles`** (round nine K5) read OS/2 1.x's program list back from the `WPProgram` objects: a program's `PROGDETAILS`, and a group's titles, the desktop's for `SGH_ROOT`. They take the object's record in the user profile with the settings still queued for it. They give the size needed without a buffer, and `PMERR_BUFFER_TOO_SMALL` for one too small.
 
 ### Changed
+- **Outlined text has a two-pel outline** (ADR-0208 addendum): an icon's title over a wallpaper, and any control's text that keeps its own colour over a chosen background, reads more easily; it was one pel.
 - **64-bit guest-physical accessors** (ADR-0203 stage 3, in part): `guest_read_phys` / `guest_write_phys` and their byte forms reach a region past 4 GB, below 4 GB being the `u32` ones with all their checks; the WE call boundary lowers to a `GuestPhys` (`we_lower_phys`) and reads every call's stack arguments and return address at 64 bits (`we_stack_arg`). The handlers keep `u32` addresses until stage 4.
 - **Guest memory is a table of regions** (ADR-0203 stage 2): the low memory, a WE process's pool and any later region each with its base, size, host mapping and KVM slot (`GuestMemory::add_region`, at most 8 besides the low memory, 2 MB aligned); a region past 4 GB is reached through the 64-bit core as any other. No behaviour changes.
 

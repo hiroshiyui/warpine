@@ -1973,9 +1973,9 @@ impl<'a> Painter<'a> {
         };
         let r = self.readable_text(x, y, text, color);
         if let Some(outline) = r.outline {
-            // A ring of one pel around the glyphs (a pel is the display
-            // scale's pixels on a scaled surface).
-            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            // A ring of `contrast::OUTLINE_PELS` around the glyphs (a pel
+            // is the display scale's pixels on a scaled surface).
+            for (dx, dy) in crate::gui::contrast::outline_offsets() {
                 draw(x.saturating_add(dx), y.saturating_add(dy), outline);
             }
         }
