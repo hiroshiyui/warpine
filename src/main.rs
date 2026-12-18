@@ -378,6 +378,15 @@ fn main() {
         };
         std::process::exit(allow_grants(arg));
     }
+    // `warpine --forget-grants ID|FILE.WAP`: the user takes those answers
+    // back, so the package's next start asks again (round ten K1).
+    if args[1] == FORGET_GRANTS_SWITCH {
+        let (Some(arg), None) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: warpine {FORGET_GRANTS_SWITCH} ID|FILE.WAP");
+            std::process::exit(2);
+        };
+        std::process::exit(forget_grants(arg));
+    }
 
     // `warpine --allow-package-start STARTER TARGET` (or
     // `--forbid-package-start`): the user lets one package start another,
@@ -1282,6 +1291,20 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
 /// `warpine --allow-grants ID|FILE.WAP` (ADR-0211 decision 5): the user
 /// allows a package's dangerous grants, as its first start asks.
 const ALLOW_GRANTS_SWITCH: &str = "--allow-grants";
+/// `warpine --forget-grants ID|FILE.WAP` (round ten K1): the user takes
+/// back the dangerous grants allowed to a package.
+const FORGET_GRANTS_SWITCH: &str = "--forget-grants";
+
+/// Whether a package's start asks the user about its dangerous grants:
+/// its first process does (`inside` false), but not one a program of the
+/// same package started in that program's sandbox (`starter` its ID, and
+/// the process `confined` by it), whose rules it inherits and cannot
+/// widen. A program of the package handed to the package starter runs
+/// afresh, with this manifest's grants, and is asked about as any first
+/// process (code review of ADR-0211's group A).
+fn asks_about_dangerous(inside: bool, starter: Option<&str>, id: &str, confined: bool) -> bool {
+    !inside && !(starter == Some(id) && confined)
+}
 
 /// The user's leave for package `id`'s dangerous grants `dangerous`: what
 /// the permission store holds allowed already; else asked through the
@@ -1309,9 +1332,9 @@ fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path:
     }
 }
 
-/// `warpine --allow-grants ARG`: the exit code. `ARG` is a package file,
-/// or the ID of a package in `C:\WARPINE\APPS`.
-fn allow_grants(arg: &str) -> i32 {
+/// The package `arg` names: a package file, or the ID of a package in
+/// `C:\WARPINE\APPS`; its manifest and signature.
+fn package_named(arg: &str) -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
     use std::io::Read;
     let read = |path: &std::path::Path| -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
         let mut data = Vec::new();
@@ -1319,15 +1342,45 @@ fn allow_grants(arg: &str) -> i32 {
         if data.len() as u64 > MAX_PACKAGE { return None; }
         loader::vfs_package::inspect(data).ok()
     };
-    let found = if std::path::Path::new(arg).is_file() {
+    if std::path::Path::new(arg).is_file() {
         read(std::path::Path::new(arg))
     } else {
         let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
         std::fs::read_dir(apps).ok().into_iter().flatten().flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("wap")))
             .take(MAX_APPS_SCANNED).filter_map(|e| read(&e.path())).find(|(m, _)| m.id == arg)
+    }
+}
+
+/// `warpine --forget-grants ARG`: the exit code. `ARG` is a package file,
+/// or a package's ID, installed or not (its answers are kept by ID).
+fn forget_grants(arg: &str) -> i32 {
+    let id = match package_named(arg) {
+        Some((manifest, _)) => manifest.id,
+        None if std::path::Path::new(arg).exists() => {
+            eprintln!("warpine: {arg}: not a package file");
+            return 1;
+        }
+        None => arg.to_string(),
     };
-    let Some((manifest, signature)) = found else {
+    let Some(dir) = permission_store::dir_beside(&loader::crash_dump::crash_dir()) else {
+        eprintln!("warpine: no state directory (set XDG_STATE_HOME or HOME)");
+        return 1;
+    };
+    match permission_store::update(&dir, &id, |s| s.forget_allowed()) {
+        Ok(gone) if gone.is_empty() => { println!("package {id}: no dangerous grant was allowed"); 0 }
+        Ok(gone) => {
+            for g in &gone { println!("package {id}: asked again before it may {}", wap::manifest::dangerous_in_words(g)); }
+            0
+        }
+        Err(e) => { eprintln!("warpine: {e}"); 1 }
+    }
+}
+
+/// `warpine --allow-grants ARG`: the exit code. `ARG` is a package file,
+/// or the ID of a package in `C:\WARPINE\APPS`.
+fn allow_grants(arg: &str) -> i32 {
+    let Some((manifest, signature)) = package_named(arg) else {
         eprintln!("warpine: {arg}: not a package file, nor the ID of a package in C:\\WARPINE\\APPS");
         return 1;
     };
@@ -1457,8 +1510,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // wider grants and start it unasked).
     let dangerous: Vec<String> = wap::manifest::dangerous(&package.manifest.permissions).into_iter()
         .filter(|d| asked_for.contains(d)).collect();
-    let in_starters_sandbox = starter.as_deref() == Some(package.manifest.id.as_str()) && namespace::started_confined();
-    if !dangerous.is_empty() && !namespace::inside() && !in_starters_sandbox {
+    if !dangerous.is_empty() && asks_about_dangerous(namespace::inside(), starter.as_deref(), &package.manifest.id, namespace::started_confined()) {
         let services = loader.shared.npipes.lock_or_recover().services_dir();
         confirm_dangerous(grants_dir.as_deref(), services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
             .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
@@ -1895,7 +1947,22 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
 #[cfg(test)]
 mod tests {
-    use super::{format_of, headless_requested, license_notices, needs_early_desktop, ExeFormat};
+    use super::{asks_about_dangerous, format_of, headless_requested, license_notices, needs_early_desktop, ExeFormat};
+
+    /// A package's dangerous grants are asked about at its first process,
+    /// and at a program of its own ID the package starter runs afresh
+    /// (`confined` false there); not inside its namespaces, nor in a
+    /// program of the package started in its own sandbox (round ten K1).
+    #[test]
+    fn dangerous_grants_are_asked_where_a_manifest_takes_effect() {
+        const ID: &str = "org.example.app";
+        assert!(asks_about_dangerous(false, None, ID, false), "a first start");
+        assert!(asks_about_dangerous(false, None, ID, true), "from CMD.EXE or another program outside packages");
+        assert!(asks_about_dangerous(false, Some(ID), ID, false), "its own ID run afresh by the package starter");
+        assert!(asks_about_dangerous(false, Some("org.example.other"), ID, true), "another package's start");
+        assert!(!asks_about_dangerous(false, Some(ID), ID, true), "in its own sandbox, which it cannot widen");
+        assert!(!asks_about_dangerous(true, None, ID, false), "inside its namespaces: asked by its anchor");
+    }
 
     /// `--licenses` carries Warpine's licence and each built-in font's
     /// copyright notice and licence text in full.

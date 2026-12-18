@@ -161,7 +161,7 @@ Built in `src/wap/manifest.rs` (`dangerous`), `src/bin/wap.rs`, `main.rs` (`conf
 - **System Setup's Packages page** marks them (`! Dangerous: network server (allowed)`), from `WrpQueryPackageGrants`, which now takes the package's file.
 - **The broker remembers a call for 15 minutes** (`proto::MAX_USER_WAIT`), not 70 seconds: the question and the file dialog wait for a person. A program's own `WrpBusCall` still waits 60 seconds at most.
 
-Left open (`doc/TODOs.md`): no command takes an answer back (the store's file is deleted by hand); the question is not yet checked on a real desktop.
+Left open (`doc/TODOs.md`): no command takes an answer back (the store's file is deleted by hand; `--forget-grants` since round ten, below); the question is not yet checked on a real desktop.
 
 Tested by `dangerous_grants_are_named`, the store's tests, and in `workplace_shell_process_carries_out_object_calls` (32-bit and WE Shells): refused headless with the command's name, asked through a scripted Shell and started, not asked at the next start, and allowed by `--allow-grants`. System Setup's `/LIST` marks a package that asks for both.
 
@@ -198,3 +198,11 @@ An independent read of the five commits found these, fixed together:
 Left open (`doc/TODOs.md`): the portal's round trip runs under the drive manager's lock (against ADR-0168's rule; 5 s at worst, once); no test starts a same-ID package with wider grants through the starter.
 
 One consequence showed at the push: the Text Editor's package (`apps/textedit/WAP.TOML`) asks for `write = ["C:\\"]`, so it is now asked about at its first start, and refused headless until `warpine --allow-grants org.warpine.textedit`. Its manifest is left as it is: narrowing it to named folders with the file portal would stop it opening a file anywhere on drive C by its name (a `.TXT` opened from a folder), so the user decided to keep it (2026-12-18) until the Shell grants a file opened from a folder as it does one picked in the dialog (`doc/TODOs.md`).
+
+## Addendum (2026-12-19): answers taken back (round ten K1)
+
+- **`warpine --forget-grants ID|FILE.WAP`** takes back the dangerous grants the user allowed a package (its store's `allowed` lines; `Store::forget_allowed`). The package's next start asks again. An ID need not be installed, as the answers are kept by ID. The portal's file grants stay.
+- **The "No" answer is tested:** a scripted Shell answers No (the box's default, Enter); the package does not start, and nothing is kept.
+- **A package's own ID with wider grants.** One of its programs started in its sandbox, inside its namespaces, inherits that sandbox's rules and cannot widen them, so it is not asked about. One the package starter runs afresh (a package run without namespaces, where the kernel refuses them) is asked as any first start. The decision is `main.rs`'s `asks_about_dangerous`, unit-tested. The starter's path cannot be reached by an integration test here: it needs a host that refuses namespaces to one process and not to the starter.
+
+Tested by `allowed_grants_are_taken_back`, `dangerous_grants_are_asked_where_a_manifest_takes_effect` and `workplace_shell_process_carries_out_object_calls` (forget by ID, refused headless, asked, No refuses and keeps nothing).

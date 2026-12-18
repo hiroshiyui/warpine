@@ -532,6 +532,7 @@ Two grants are dangerous by their kind (ADR-0211 decision 5; Warpine's own desig
 
 - **On a desktop** the Workplace Shell asks, in a message box naming the package and what it wants. Yes is kept; No refuses this start.
 - **Headless** (`WARPINE_HEADLESS`), or where no Workplace Shell answers, the package is refused, and the message names the command: `warpine --allow-grants ID` (a package in `C:\WARPINE\APPS`) or `warpine --allow-grants FILE.WAP`.
+- **Taken back** by `warpine --forget-grants ID|FILE.WAP` (by any package's ID, installed or not): the package's next start asks again. The files the portal granted stay.
 
 A grant the user's override took away is not asked about; nor is one the user added by an override.
 

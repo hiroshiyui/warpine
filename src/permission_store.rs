@@ -157,6 +157,12 @@ impl Store {
         true
     }
 
+    /// Take back every dangerous grant the user allowed, which the next
+    /// start asks about again: the names taken back.
+    pub fn forget_allowed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.allowed)
+    }
+
     /// Take the grant of `path` back; whether there was one.
     pub fn take(&mut self, path: &str) -> bool {
         let before = self.grants.len();
@@ -289,6 +295,23 @@ mod tests {
         assert!(s.allowed.len() == 1 && s.allows("C:\\KEPT", true) && !s.allows("C:\\ONCE", false));
         s.begin_run(UNSIGNED);
         assert_eq!(s, Store { signer: UNSIGNED.into(), ..Store::default() });
+    }
+
+    /// The user takes the allowed dangerous grants back (round ten K1):
+    /// the next start asks about them again; the file grants stay.
+    #[test]
+    fn allowed_grants_are_taken_back() {
+        let mut s = Store { signer: "AAAA".into(), ..Store::default() };
+        s.allow(&["network server".into(), "write D:".into()]);
+        s.put("C:\\KEPT", true, true);
+        assert_eq!(s.forget_allowed(), ["network server", "write D:"]);
+        assert_eq!(s.not_allowed(&["network server".into()]), ["network server"]);
+        assert!(s.allows("C:\\KEPT", true) && s.signer == "AAAA");
+        assert!(s.forget_allowed().is_empty());
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(update(t.path(), "org.example.app", |s| { s.allow(&["network server".into()]); }), Ok(()));
+        assert_eq!(update(t.path(), "org.example.app", |s| s.forget_allowed()), Ok(vec!["network server".to_string()]));
+        assert!(load(t.path(), "org.example.app").allowed.is_empty());
     }
 
     /// The stores are files of a directory made for the user alone, named

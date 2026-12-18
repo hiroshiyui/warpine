@@ -7901,6 +7901,35 @@ fn workplace_shell_process(we: bool) {
             "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, allowed by the command");
     assert!(noted.exists(), "allowed by the command:\n{}", String::from_utf8_lossy(&out.stderr));
+    // Taken back by the command, by the package's ID (round ten K1): the
+    // next start is refused again, and the Shell asks; the user's No (the
+    // box's default, Enter) starts nothing and keeps nothing.
+    std::fs::remove_file(&noted).unwrap();
+    let out = Command::new(warpine()).arg("--forget-grants").arg("org.warpine.tests.danger")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).output().expect("warpine --forget-grants");
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("org.warpine.tests.danger: asked again before it may accept connections"),
+            "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!std::fs::read_to_string(&store).unwrap_or_default().contains("allowed"), "the answer is gone");
+    let out = run_at(&danger, Some("X.SHTEST")).output().expect("the dangerous package, taken back");
+    assert!(!out.status.success() && !noted.exists()
+            && String::from_utf8_lossy(&out.stderr).contains("are not allowed yet"), "refused again:\n{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(&script, "9000 key enter\n").unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&danger, Some("X.SHTEST")).env_remove("WARPINE_HEADLESS").output().expect("the dangerous package, answered No");
+    let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+    let refused = !out.status.success();
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"), "the Shell still asks:\n{errors}");
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    assert!(log.contains("bus confirm grants of org.warpine.tests.danger -> no") && refused && !noted.exists()
+            && errors.contains("its dangerous grants (network server) were not allowed"), "asked, refused:\n{log}\n{errors}");
+    assert!(!std::fs::read_to_string(&store).unwrap_or_default().contains("allowed"), "No is not kept");
 
     // NotifyEx in the Shell's own window (round eight S6): no host asked,
     // the package's notification shows its actions as buttons; the script
