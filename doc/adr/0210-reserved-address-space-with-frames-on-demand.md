@@ -1,0 +1,51 @@
+# ADR-0210: WE address space reserved apart from its frames, page tables on demand
+
+- **Status:** Proposed (2026-12-18).
+- **Deciders:** the maintainer, with Claude.
+- **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
+
+## Context
+
+A WE program's memory above 4 GB is two fixed windows today. The pool (2.75 GB, guest-physical 1 GB) is mapped at `WE_HIGH_BASE` (4 GB), and the region past 4 GB (3 GB, guest-physical 4 GB) at `WE_EXT_WINDOW` (8 GB). In both, a virtual address is its physical address plus a constant. This has five costs:
+
+1. **The address space is the physical memory.** A program can reserve at most 5.75 GB above 4 GB, however little of it it touches, though OS/2's model (and the *Control Program Programming Reference*'s `DosAllocMem`) separates reserving address space from committing memory.
+2. **Fragmentation is permanent.** Addresses cannot move, so a free run of physical memory is a free run of addresses. The allocator merges freed neighbours (ADR-0203 hardening), but a large block still fails beside enough free memory in pieces.
+3. **The page tables exist up front.** `enable_we_ext` writes the region's 1536 tables (6 MB of the pool's top) for every WE program, used or not.
+4. **The windows are fixed.** Growing them means new constants, a new layout below 4 GB for their tables, and new KVM slots of fixed size.
+5. **Each call reaches one contiguous range.** The call boundary (`we_lower_phys`, `wide_address`) hands handlers one guest-physical address, which is sound only while a block's pages are physically contiguous.
+
+The hardening of 2026-12-18 made the windows cheap: memory is reserved without being committed, freed pages go back to the host, 2 MB pages map whole runs, and the allocator is O(log n). What is left is the design itself.
+
+## Decision
+
+A WE program's memory above 4 GB is **reserved as address space**, and **backed by frames only when touched**, through **page tables made on demand**. It is built in the stages below, each keeping every test passing.
+
+1. **The reservation area.** `DosAllocMem(OBJ_ANY)` reserves a range of guest-virtual addresses in a reservation area from 512 GB (PML4 entry 1) up to the canonical lower half's end (128 TB), capped per process (default 64 GB, a host setting). Its bookkeeping is the allocator and page states at 64 bits (`MemoryManager` and `PageMap` made generic over their address type, `u32` for 32-bit programs, `u64` here). The two windows stay for programs already running there, and new allocations go to the area once it exists.
+2. **Frames.** Physical memory past 4 GB is a pool of frames: 4 KB, and 2 MB where a committed run is whole and aligned. They come from regions added as needed, 1 GB KVM slots up to the host's limit (`KVM_CAP_NR_MEMSLOTS`, the guest's physical address bits). A committed page has no frame until it is first touched. The page fault's route (`we_fault_kind`, `FaultKind::Retry`) then takes a fresh frame, which is zero because a freed frame's host page was given back (`discard_phys`), writes its entry and resumes.
+3. **Commit is a promise.** `PAG_COMMIT` and `DosSetMem`'s commit count the bytes against the process's commit limit (its frames' total, or the host setting's) at the call. A call past it fails then with `ERROR_NOT_ENOUGH_MEMORY`, so a touch never finds no frame. This is OS/2's model: committed memory is the program's. Freeing and decommitting give the count back.
+4. **Page tables on demand.** A PML4 entry, page-directory-pointer table, directory or table is made when a committed page first needs it, and freed with the last page it maps. Table frames live past 4 GB in a region **no guest-virtual address maps**, reached by the MMU and by Warpine's `system_write_phys` alone. A guest therefore cannot name them, which is stronger than today's supervisor-only pages in its address space. Every thread's PML4 shares the area's upper entries (as the windows' directories are shared), so a change is one write and a TLB flush.
+5. **The call boundary in pieces.** A WE pointer into the area lowers to a span of guest-physical pieces (`GuestSpan`: frames in order), not one address. The 64-bit accessors take a span, reading and writing piece by piece. A committed page without a frame gets one first, and a reserved or guard page fails the call, as `ext_pages_reachable` does. `WIDE_POINTER_CALLS`' `wide_address` and `DosRead` / `DosWrite`'s chunks become spans. `gen_api` marks, per call, which arguments are buffers and how long, so a handler moves over by taking a span, not by a list kept by hand.
+
+### Stages
+
+- **B first:** tables on demand for today's region past 4 GB. They are made when a block first covers them and freed with it, and the 6 MB is no longer taken up front. Small, and on its own.
+- **Then:** the allocator and page states at 64 bits, unit-tested apart.
+- **Then:** frames, the commit count, and the fault's frame route, for the existing region (its window backed by frames rather than a constant offset).
+- **Then:** the reservation area and its shared PML4 entries; `OBJ_ANY` there.
+- **Then:** spans at the call boundary, and the generated buffer marks.
+- **Last:** regions added as needed, and the windows retired once nothing needs their fixed layout.
+
+## Consequences
+
+- A WE program can reserve tens of gigabytes and touch a little of it, as OS/2 programs reserve and commit. Fragmentation of addresses no longer matters, because frames need not be contiguous.
+- A program that never goes above 4 GB pays for no tables.
+- The page-fault route allocates, so a fault past 4 GB takes the frames' lock. Two threads touching the same page are settled by the page states' lock: one takes a frame, the other finds the entry written and retries.
+- Spans make every wide call piecewise. Handlers that need one contiguous host slice (`guest_slice_mut`) copy into a host buffer instead, as `DosWrite`'s chunks do.
+- `--gdb` reads memory through the same spans (`we_exec::lower_address` today reads only the windows).
+- **Unverified (Warpine's own):** the reservation area's place and cap, the commit count as a promise of frames, table frames in an unmapped region, 1 GB slots, and the stages.
+- **Alternatives not taken:**
+  - Only growing the windows by more slots (the middle path): it lifts the cap but keeps costs 1, 2 and 5.
+  - `userfaultfd` for frames on demand: the seccomp filter denies it (ADR-0124), and KVM's own faults reach the guest's page tables first.
+  - `guest_memfd`: meant for confidential guests; it gains nothing here.
+  - Committing lazily without a count (overcommit): a touch could then find no frame, which OS/2 programs have no way to handle.
+- **Tests (planned):** unit tests per stage (tables made and freed with their pages; the commit count's refusals; a touch taking a frame; spans across frames; two threads touching one page), and `we_hello high` reserving 32 GB in the area, committing pieces of it and touching them, with the peak resident memory bounded.

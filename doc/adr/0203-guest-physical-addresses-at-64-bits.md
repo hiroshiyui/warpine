@@ -1,6 +1,6 @@
 # ADR-0203: Guest-physical addresses at 64 bits in the host, in stages
 
-- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open; the pool enlarged below 4 GB (addendum 2026-12-18, the larger pool); stage 4's first region past 4 GB (addendum 2026-12-18, stage 4's design, implemented 2026-12-18).
+- **Status:** Accepted (2026-12-16); stage 1 implemented (2026-12-16), stage 2 (2026-12-18), stage 3 in part (2026-12-18), stage 4 open; the pool enlarged below 4 GB (addendum 2026-12-18, the larger pool); stage 4's first region past 4 GB (addendum 2026-12-18, stage 4's design, implemented 2026-12-18); its successor design proposed in ADR-0210.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB for WE programs through a window).
 
