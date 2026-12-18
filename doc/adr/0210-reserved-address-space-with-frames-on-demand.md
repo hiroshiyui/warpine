@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers, and sockets' buffers (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -116,3 +116,11 @@ Decision 5 has `gen_api` mark, per call, which arguments are buffers and how lon
 **DOSCALLS only** (`BOUNCE_MODULES`): its handlers are done when they return. A PM call may run the program before it returns (a call chain), so its copies would have to live to the chain's end; left for the next slice, with pointers to fixed-size data (`PULONG`, plain structures), which need the pointees' sizes in the rows.
 
 Tests: `gen_api`'s `strings_and_buffers_are_marked_by_their_types_and_names`; `we_hello high`'s three checks (a name past 4 GB to `DosOpen` and `DosDelete`, a `FILESTATUS3` there filled by `DosQueryPathInfo`), 29 in all.
+
+## Addendum 2026-12-18: sockets' buffers past 4 GB
+
+TCPIP64's `send`, `recv`, `sendto` and `recvfrom` take their data buffer from the reservation area the same way (`we_exec::we_bounce_socket`): a copy below 4 GB, written back after a receive. A call moves at most 1 MB through it; a longer buffer moves that much, which a socket may do anyway (a short count), so no handler changed and a program's loop goes on from the count. A buffer whose pages cannot be read is refused as before (`EFAULT`).
+
+Left: socket addresses and the other calls' buffers there (`getsockopt`, `inet_ntop`, `getnameinfo` …) are still refused, as is a datagram of more than 1 MB (none exists: UDP's largest is 64 KB). `WrpIoSubmit` cannot name such a buffer at all: `WRPIOREQ.ulBuffer` is a `ULONG`, so a WE program's requests reach no memory above 4 GB, the pool's neither; a wider record is an API change for an ADR-0185 addendum. The 1 MB a call is Warpine's choice (unverified).
+
+Tests: `we_socket_test`'s three checks (a datagram sent from and received into the area, a receive across a page boundary keeping the bytes after it, a receive of 2 MB asked taking the one byte there is), required where `WARPINE_REQUIRE_HIGH_MEMORY` is set.

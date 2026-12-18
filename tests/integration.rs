@@ -4646,6 +4646,16 @@ fn we_sockets_through_tcpip64_from_gcc_and_clang() {
         let done = out.lines().find_map(|l| l.strip_prefix("we_socket_test: done ")).unwrap_or("");
         let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
         assert!(total.parse::<u32>().is_ok_and(|t| t >= 17) && passed == total, "{compiler}: done {done}\n{out}");
+        // Buffers past 4 GB (ADR-0210 stage 6), where the host gives the
+        // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
+        if out.contains("skipped: no memory past 4 GB") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+        } else {
+            for line in ["send and recv with buffers past 4 GB", "sendto and recvfrom with buffers past 4 GB",
+                         "a receive of 2 MB past 4 GB takes what there is"] {
+                assert!(out.contains(&format!("PASS  {line}")), "{compiler}: {line}\n{out}");
+            }
+        }
         if have_ipv6_loopback() {
             assert!(out.contains("PASS  IPv6: accept, send, recv (ssize_t)"), "{compiler}: the host has ::1\n{out}");
         }

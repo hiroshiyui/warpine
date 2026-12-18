@@ -147,6 +147,49 @@ int main(void)
         close(s);
     }
 
+    /* Buffers past 4 GB (ADR-0210 stage 6): with the high-memory pool
+     * filled by a reservation, OBJ_ANY memory lies in the reservation
+     * area, and send / recv and sendto / recvfrom take buffers there. */
+    {
+        PVOID fill = 0, far = 0;
+        struct sockaddr_in at;
+        int a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
+        char *f;
+        DosAllocMem(&fill, 0xAF000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
+        if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR
+            || (ULONG_PTR)far < 0x8000000000UL) {
+            printf("skipped: no memory past 4 GB\n");
+        } else {
+            f = far;
+            memset(&at, 0, sizeof(at));
+            at.sin_family = AF_INET;
+            at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            len = sizeof(at);
+            rc = bind(a, (struct sockaddr *)&at, sizeof(at)) == 0 && getsockname(a, (struct sockaddr *)&at, &len) == 0
+                 && connect(b, (struct sockaddr *)&at, sizeof(at)) == 0;
+            tv.tv_sec = 2;
+            tv.tv_usec = 0;
+            setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            memcpy(f, "from past 4 GB", 14);
+            check("send and recv with buffers past 4 GB", rc && send(b, f, 14, 0) == 14
+                  && recv(a, f + 0x1000, 0x1000, 0) == 14 && memcmp(f + 0x1000, "from past 4 GB", 14) == 0
+                  && f[0x1000 + 14] == 0);
+            /* Across a page boundary, the last bytes kept as they were. */
+            f[0x3000 + 5] = '!';
+            len = sizeof(at);
+            check("sendto and recvfrom with buffers past 4 GB",
+                  rc && sendto(b, f + 0x1FFC, 0, 0, NULL, 0) == 0 && recv(a, f + 0x1800, 16, 0) == 0
+                  && sendto(b, f, 14, 0, (struct sockaddr *)&at, sizeof(at)) == 14
+                  && recvfrom(a, f + 0x2FFC, 9, 0, (struct sockaddr *)&at, &len) == 9
+                  && memcmp(f + 0x2FFC, "from past", 9) == 0 && f[0x3005] == '!');
+            /* More than a megabyte asked: what the socket has comes. */
+            check("a receive of 2 MB past 4 GB takes what there is", rc && send(b, "x", 1, 0) == 1
+                  && recv(a, f, 0x200000, 0) == 1 && f[0] == 'x' && f[1] == 'r');
+        }
+        close(a);
+        close(b);
+    }
+
     printf("we_socket_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }
