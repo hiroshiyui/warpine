@@ -224,10 +224,19 @@ if [ ${#names[@]} -eq 0 ]; then
 fi
 
 failed=()
+skipped=()
 for n in "${names[@]}"; do
+    # A sample of the list above, named: its own Makefile builds it (with
+    # either compiler, `make -C samples/NAME CC=...`), not this script.
+    case "$SKIP" in *" $n "*)
+        echo "build_sdk.sh: $n is built by its own Makefile (make -C samples/$n CC=$CC_NAME), not here" >&2
+        skipped+=("$n")
+        continue ;;
+    esac
     if build_one "$n"; then :; else failed+=("$n"); fi
 done
-echo "build_sdk.sh: $OUT_TAG built $(( ${#names[@]} - ${#failed[@]} )) of ${#names[@]} samples into ${OUT_ROOT#"$ROOT"/}"
+tried=$(( ${#names[@]} - ${#skipped[@]} ))
+echo "build_sdk.sh: $OUT_TAG built $(( tried - ${#failed[@]} )) of $tried samples into ${OUT_ROOT#"$ROOT"/}"
 if [ ${#failed[@]} -gt 0 ]; then
     echo "build_sdk.sh: failed: ${failed[*]}" >&2
     exit 1
