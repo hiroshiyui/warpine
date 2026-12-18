@@ -24,6 +24,7 @@
 //! every vCPU, and each reloads CR3 before it runs guest code again.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -121,12 +122,73 @@ pub fn read_only_pages(objects: &[(u32, u32, u32)]) -> Vec<u32> {
     out
 }
 
+/// Page states as runs of equal states (ADR-0210 stage 5): a region of a
+/// million pages in one state is one entry, so a WE program's gigabytes
+/// reserved cost a few words, not one a page.
+#[derive(Debug, Clone)]
+struct Runs {
+    len: usize,
+    /// Each run's first page and its state; neighbouring runs differ.
+    starts: BTreeMap<usize, u32>,
+}
+
+impl Runs {
+    fn new(len: usize, state: u32) -> Self {
+        Runs { len, starts: if len == 0 { BTreeMap::new() } else { BTreeMap::from([(0, state)]) } }
+    }
+
+    fn len(&self) -> usize { self.len }
+
+    /// Page `i`'s state (`i` below `len`).
+    fn get(&self, i: usize) -> u32 {
+        *self.starts.range(..=i).next_back().expect("a run starts at page 0").1
+    }
+
+    /// Where the run holding page `i` ends (exclusive).
+    fn run_end(&self, i: usize) -> usize {
+        self.starts.range(i + 1..).next().map_or(self.len, |(&n, _)| n)
+    }
+
+    /// The runs within pages `range` (inside the region), clipped to it:
+    /// their first page, end (exclusive) and state.
+    fn within(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+        let first = self.starts.range(..=range.start).next_back().map_or(range.start, |(&s, _)| s);
+        let mut it = self.starts.range(first..range.end.max(first)).peekable();
+        let len = self.len;
+        std::iter::from_fn(move || {
+            let (&s, &state) = it.next()?;
+            let next = it.peek().map_or(len, |&(&n, _)| n);
+            Some((s.max(range.start), next.min(range.end), state))
+        })
+        .filter(|&(a, b, _)| a < b)
+    }
+
+    /// Set pages `range` (inside the region) to `state`, joining equal
+    /// neighbours.
+    fn set(&mut self, range: Range<usize>, state: u32) {
+        if range.is_empty() { return; }
+        let after = (range.end < self.len).then(|| self.get(range.end));
+        let inner: Vec<usize> = self.starts.range(range.start..range.end).map(|(&s, _)| s).collect();
+        for s in inner { self.starts.remove(&s); }
+        if let Some(a) = after { self.starts.insert(range.end, a); }
+        if range.start.checked_sub(1).map(|p| self.get(p)) != Some(state) {
+            self.starts.insert(range.start, state);
+        }
+        if after == Some(state) { self.starts.remove(&range.end); }
+    }
+
+    /// How many pages of `range` have a state `f` holds for.
+    fn count(&self, range: Range<usize>, f: impl Fn(u32) -> bool) -> usize {
+        self.within(range).filter(|&(_, _, s)| f(s)).map(|(a, b, _)| b - a).sum()
+    }
+}
+
 /// One `DosAllocMem` allocation, or a thread's sparse stack: each page's
 /// state (`PAG_*` bits), and the access it was allocated with
 /// (`PAG_DEFAULT`).
 #[derive(Debug, Clone)]
 struct Region {
-    pages: Vec<u32>,
+    pages: Runs,
     default: u32,
     /// A thread's sparse stack: it grows when touched below its committed
     /// part.
@@ -145,6 +207,8 @@ impl Region {
     fn end<A: Address>(&self, base: A) -> u64 {
         base.wide().saturating_add(self.pages.len() as u64 * u64::from(PAGE_SIZE))
     }
+
+    fn all(&self) -> Range<usize> { 0..self.pages.len() }
 }
 
 /// Page `i`'s address in a region at `base` (inside it: its pages were
@@ -174,6 +238,18 @@ fn loses_access(old: PageAccess, new: PageAccess) -> bool {
     old.loses_to(new)
 }
 
+fn committed(state: u32) -> bool { state & PAG_COMMIT != 0 }
+
+/// Pages whose entries change alike: the first one's address, how many,
+/// and their new access (ADR-0210 stage 5: a change to a million pages is
+/// one span, not a million entries).
+pub type Span<A = u32> = (A, usize, PageAccess);
+
+/// Each page of `spans` as its own change.
+fn pages_of<A: Address>(spans: &[Span<A>]) -> Vec<Change<A>> {
+    spans.iter().flat_map(|&(first, n, access)| (0..n).map(move |i| (page_of(first, i), access))).collect()
+}
+
 /// What `DosSetMem` changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SetOutcome<A = u32> {
@@ -184,6 +260,36 @@ pub struct SetOutcome<A = u32> {
     pub decommitted: Vec<A>,
     /// Some page lost access: TLBs must be flushed.
     pub downgrade: bool,
+}
+
+/// What `DosSetMem` changed, in spans (see [`PageMap::set_spans`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SetSpans<A = u32> {
+    pub changes: Vec<Span<A>>,
+    /// Runs of pages committed now: their first page and count.
+    pub committed: Vec<(A, usize)>,
+    /// Runs of pages decommitted now.
+    pub decommitted: Vec<(A, usize)>,
+    /// Some page lost access: TLBs must be flushed.
+    pub downgrade: bool,
+}
+
+impl<A: Address> SetSpans<A> {
+    /// Pages committed now.
+    pub fn committed_count(&self) -> usize { self.committed.iter().map(|r| r.1).sum() }
+
+    /// Pages decommitted now.
+    pub fn decommitted_count(&self) -> usize { self.decommitted.iter().map(|r| r.1).sum() }
+
+    fn into_pages(self) -> SetOutcome<A> {
+        let each = |runs: &[(A, usize)]| runs.iter().flat_map(|&(first, n)| (0..n).map(move |i| page_of(first, i))).collect();
+        SetOutcome {
+            changes: pages_of(&self.changes),
+            committed: each(&self.committed),
+            decommitted: each(&self.decommitted),
+            downgrade: self.downgrade,
+        }
+    }
 }
 
 /// What a page fault in tracked memory means.
@@ -252,9 +358,9 @@ impl PageMap<u32> {
         }
         let committed = committed.clamp(1, count - 2);
         let rw = PAG_READ | PAG_WRITE;
-        let mut pages = vec![0; count];
-        for page in &mut pages[count - committed..] { *page = PAG_COMMIT | rw; }
-        pages[count - committed - 1] = PAG_COMMIT | rw | PAG_GUARD;
+        let mut pages = Runs::new(count, 0);
+        pages.set(count - committed..count, PAG_COMMIT | rw);
+        pages.set(count - committed - 1..count - committed, PAG_COMMIT | rw | PAG_GUARD);
         self.regions.insert(base, Region { pages, default: rw, stack: true, exhausted: false });
         (0..count as u32).map(|i| (base + i * PAGE_SIZE,
                                    if i as usize >= count - committed { PageAccess::ReadWrite } else { PageAccess::None })).collect()
@@ -287,43 +393,63 @@ impl<A: Address> PageMap<A> {
     /// its entry's); None outside every tracked allocation.
     pub fn access_at(&self, addr: A) -> Option<PageAccess> {
         let (base, region) = self.find(addr)?;
-        Some(access_of(region.pages[index_of(base, addr)]))
+        Some(access_of(region.pages.get(index_of(base, addr))))
     }
 
     /// How many pages of the allocation at `base` are committed.
     pub fn committed_pages(&self, base: A) -> Option<usize> {
-        self.regions.get(&base).map(|r| r.pages.iter().filter(|&&s| s & PAG_COMMIT != 0).count())
+        self.regions.get(&base).map(|r| r.pages.count(r.all(), committed))
     }
 
     /// How many pages of every tracked allocation are committed.
     pub fn committed_total(&self) -> usize {
-        self.regions.values().map(|r| r.pages.iter().filter(|&&s| s & PAG_COMMIT != 0).count()).sum()
+        self.regions.values().map(|r| r.pages.count(r.all(), committed)).sum()
+    }
+
+    /// How many runs of equal states every tracked allocation holds (what
+    /// the page states cost).
+    pub fn runs_total(&self) -> usize {
+        self.regions.values().map(|r| r.pages.starts.len()).sum()
     }
 
     /// Record an allocation of `size` bytes (whole pages) at `base` with
     /// `DosAllocMem`'s `flag`; every page's entry.
     pub fn allocate(&mut self, base: A, size: A, flag: u32) -> Vec<Change<A>> {
+        pages_of(&self.allocate_spans(base, size, flag))
+    }
+
+    /// [`Self::allocate`], its entries as one span.
+    pub fn allocate_spans(&mut self, base: A, size: A, flag: u32) -> Vec<Span<A>> {
         let count = size.wide().div_ceil(u64::from(PAGE_SIZE)) as usize;
         let state = flag & STATE_BITS;
-        self.regions.insert(base, Region { pages: vec![state; count], default: flag & FPERM, stack: false, exhausted: false });
-        let access = access_of(state);
-        (0..count).map(|i| (page_of(base, i), access)).collect()
+        self.regions.insert(base, Region { pages: Runs::new(count, state), default: flag & FPERM, stack: false, exhausted: false });
+        if count == 0 { Vec::new() } else { vec![(base, count, access_of(state))] }
     }
 
     /// Forget the allocation at `base`: its pages are not present any
     /// more, as free memory is not (phase 4). None: no allocation starts
     /// there.
     pub fn free(&mut self, base: A) -> Option<Vec<Change<A>>> {
+        self.free_spans(base).map(|spans| pages_of(&spans))
+    }
+
+    /// [`Self::free`], its entries in spans.
+    pub fn free_spans(&mut self, base: A) -> Option<Vec<Span<A>>> {
         let region = self.regions.remove(&base)?;
-        Some(region.pages.iter().enumerate()
-            .filter(|&(_, &s)| access_of(s) != PageAccess::None)
-            .map(|(i, _)| (page_of(base, i), PageAccess::None))
+        Some(region.pages.within(region.all())
+            .filter(|&(_, _, s)| access_of(s) != PageAccess::None)
+            .map(|(a, b, _)| (page_of(base, a), b - a, PageAccess::None))
             .collect())
     }
 
     /// `DosSetMem` on `cb` bytes at `addr` with `flag`. None: `addr` is in
     /// no tracked allocation (the caller decides). Err: an OS/2 error.
     pub fn set(&mut self, addr: A, cb: u32, flag: u32) -> Option<Result<SetOutcome<A>, u32>> {
+        self.set_spans(addr, cb, flag).map(|r| r.map(SetSpans::into_pages))
+    }
+
+    /// [`Self::set`], what changed in spans.
+    pub fn set_spans(&mut self, addr: A, cb: u32, flag: u32) -> Option<Result<SetSpans<A>, u32>> {
         let (base, region) = self.find_mut(addr)?;
         Some(set_pages(base, region, addr, cb, flag))
     }
@@ -334,11 +460,11 @@ impl<A: Address> PageMap<A> {
     pub fn query(&self, addr: A, cb: u32) -> Option<(u32, u32)> {
         let (base, region) = self.find(addr)?;
         let first = index_of(base, addr);
-        let state = region.pages[first];
+        let state = region.pages.get(first);
         let limit = cb.div_ceil(PAGE_SIZE).max(1) as usize;
-        let run = region.pages[first..].iter().take(limit).take_while(|&&s| s == state).count() as u32;
+        let run = (region.pages.run_end(first) - first).min(limit) as u32;
         // An uncommitted page reports the access it was allocated with.
-        let mut flags = if state & PAG_COMMIT != 0 { state } else { region.default | (state & PAG_GUARD) };
+        let mut flags = if committed(state) { state } else { region.default | (state & PAG_GUARD) };
         if first == 0 {
             flags |= PAG_BASE;
         }
@@ -352,7 +478,7 @@ impl<A: Address> PageMap<A> {
     pub fn fault(&mut self, addr: A, write: bool, fetch: bool) -> Option<(FaultKind, Vec<Change<A>>)> {
         let (base, region) = self.find_mut(addr)?;
         let i = index_of(base, addr);
-        let state = region.pages[i];
+        let state = region.pages.get(i);
         let page = page_of(base, i);
         let a = access_of(state);
         // A fetch from a page without PAG_EXECUTE is never a stale entry.
@@ -370,9 +496,9 @@ impl<A: Address> PageMap<A> {
         if region.stack {
             return Some(grow_stack(base, region, i));
         }
-        if state & PAG_GUARD != 0 && state & PAG_COMMIT != 0 {
-            region.pages[i] = state & !PAG_GUARD;
-            return Some((FaultKind::Guard, vec![(page, access_of(region.pages[i]))]));
+        if state & PAG_GUARD != 0 && committed(state) {
+            region.pages.set(i..i + 1, state & !PAG_GUARD);
+            return Some((FaultKind::Guard, vec![(page, access_of(state & !PAG_GUARD))]));
         }
         Some((FaultKind::Violation, Vec::new()))
     }
@@ -386,15 +512,14 @@ impl<A: Address> PageMap<A> {
 /// `XCPT_UNABLE_TO_GROW_STACK` the first time.
 fn grow_stack<A: Address>(base: A, region: &mut Region, i: usize) -> (FaultKind, Vec<Change<A>>) {
     let rw = PAG_COMMIT | PAG_READ | PAG_WRITE;
-    let mut changes = Vec::new();
     let mut j = i;
-    while j < region.pages.len() && region.pages[j] != rw {
-        region.pages[j] = rw;
-        changes.push((page_of(base, j), PageAccess::ReadWrite));
+    while j < region.pages.len() && region.pages.get(j) != rw {
         j += 1;
     }
-    if i > 0 && region.pages[i - 1] & PAG_COMMIT == 0 {
-        region.pages[i - 1] = rw | PAG_GUARD;
+    region.pages.set(i..j, rw);
+    let changes = (i..j).map(|k| (page_of(base, k), PageAccess::ReadWrite)).collect();
+    if i > 0 && !committed(region.pages.get(i - 1)) {
+        region.pages.set(i - 1..i, rw | PAG_GUARD);
     }
     let kind = if i < STACK_RESERVE_PAGES && !region.exhausted {
         region.exhausted = true;
@@ -406,7 +531,7 @@ fn grow_stack<A: Address>(base: A, region: &mut Region, i: usize) -> (FaultKind,
 }
 
 /// `DosSetMem` on the pages of one region (see [`PageMap::set`]).
-fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u32) -> Result<SetOutcome<A>, u32> {
+fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u32) -> Result<SetSpans<A>, u32> {
     if cb == 0 || flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
@@ -415,15 +540,14 @@ fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u
     let Some(last) = last.filter(|&l| addr.wide().saturating_add(u64::from(cb)) <= region.end(base) && l < region.pages.len()) else {
         return Err(ERROR_INVALID_ADDRESS);
     };
-    let pages = first..=last;
-    let committed = |s: u32| s & PAG_COMMIT != 0;
+    let pages = first..last + 1;
     let access = if flag & PAG_DEFAULT != 0 { region.default } else { flag & FPERM };
     let guard = flag & PAG_GUARD;
     let new_state = if flag & PAG_DECOMMIT != 0 {
         if flag & !PAG_DECOMMIT != 0 {
             return Err(ERROR_INVALID_PARAMETER);
         }
-        if !region.pages[pages.clone()].iter().all(|&s| committed(s)) {
+        if region.pages.within(pages.clone()).any(|(_, _, s)| !committed(s)) {
             return Err(ERROR_ACCESS_DENIED);
         }
         0
@@ -433,27 +557,27 @@ fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u
         }
         // Committing committed pages, or changing uncommitted ones, is refused.
         let must_be_committed = flag & PAG_COMMIT == 0;
-        if region.pages[pages.clone()].iter().any(|&s| committed(s) != must_be_committed) {
+        if region.pages.within(pages.clone()).any(|(_, _, s)| committed(s) != must_be_committed) {
             return Err(ERROR_ACCESS_DENIED);
         }
         PAG_COMMIT | access | guard
     };
-    let mut out = SetOutcome { changes: Vec::new(), committed: Vec::new(), decommitted: Vec::new(), downgrade: false };
-    for i in pages {
-        let page = page_of(base, i);
-        let (old, new) = (access_of(region.pages[i]), access_of(new_state));
-        if !committed(region.pages[i]) && committed(new_state) {
-            out.committed.push(page);
+    let mut out = SetSpans { changes: Vec::new(), committed: Vec::new(), decommitted: Vec::new(), downgrade: false };
+    for (a, b, state) in region.pages.within(pages.clone()) {
+        let (start, n) = (page_of(base, a), b - a);
+        if !committed(state) && committed(new_state) {
+            out.committed.push((start, n));
         }
-        if committed(region.pages[i]) && !committed(new_state) {
-            out.decommitted.push(page);
+        if committed(state) && !committed(new_state) {
+            out.decommitted.push((start, n));
         }
-        region.pages[i] = new_state;
+        let (old, new) = (access_of(state), access_of(new_state));
         if old != new {
             out.downgrade |= loses_access(old, new);
-            out.changes.push((page, new));
+            out.changes.push((start, n, new));
         }
     }
+    region.pages.set(pages, new_state);
     Ok(out)
 }
 
@@ -956,6 +1080,42 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs of page states (ADR-0210 stage 5) agree with one state a page
+    /// through many changes, stay joined (no two neighbours equal), and a
+    /// million pages in one state are one run.
+    #[test]
+    fn page_states_as_runs_match_one_word_a_page() {
+        let len = 300;
+        let mut runs = Runs::new(len, 0);
+        let mut model = vec![0u32; len];
+        let mut seed = 0x2545_F491_u64;
+        let mut next = |m: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % m) as usize };
+        for _ in 0..2000 {
+            let a = next(len as u64);
+            let b = (a + 1 + next(40)).min(len);
+            let state = next(4) as u32;
+            runs.set(a..b, state);
+            model[a..b].fill(state);
+            let (x, y) = (next(len as u64), next(len as u64));
+            let range = x.min(y)..x.max(y) + 1;
+            assert_eq!(runs.count(range.clone(), |s| s == 2), model[range.clone()].iter().filter(|&&s| s == 2).count());
+            let pieces: Vec<_> = runs.within(range.clone()).collect();
+            assert_eq!(pieces.first().map(|p| p.0), Some(range.start));
+            assert_eq!(pieces.last().map(|p| p.1), Some(range.end));
+            for (p, q, st) in pieces { assert!(model[p..q].iter().all(|&m| m == st)); }
+        }
+        for i in 0..len {
+            assert_eq!(runs.get(i), model[i], "page {i}");
+            assert_eq!(runs.run_end(i), (i..len).find(|&j| model[j] != model[i]).unwrap_or(len));
+        }
+        let states: Vec<u32> = runs.starts.values().copied().collect();
+        assert!(states.windows(2).all(|w| w[0] != w[1]), "neighbouring runs differ");
+        let mut big = Runs::new(1 << 20, PAG_READ);
+        big.set(5..6, PAG_COMMIT | PAG_READ);
+        big.set(5..6, PAG_READ);
+        assert_eq!(big.starts.len(), 1, "a million pages, one run again");
+    }
 
     const BASE: u32 = 0x0300_0000;
     const RW: u32 = PAG_COMMIT | PAG_READ | PAG_WRITE;

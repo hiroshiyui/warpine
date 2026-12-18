@@ -3733,7 +3733,8 @@ fn test_we_hello_from_gcc_and_clang() {
         // the 2 GB pool ADR-0187 gave, and 1 GB more past 4 GB of guest
         // memory, used, queried, changed, written to a file and read back
         // from it, refused by a call not converted and freed (ADR-0203
-        // addenda).
+        // addenda); 32 GB reserved in the reservation area, a page of each
+        // block touched, a commit past the frames refused (ADR-0210).
         // A host that refuses the memory gives skip lines (ADR-0203
         // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
         // they fail the test, so a green run shows the checks ran.
@@ -3745,7 +3746,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 23, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 26, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.

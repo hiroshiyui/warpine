@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! WE programs' memory past 4 GB (ADR-0203 addendum 2026-12-18, stage 4's
-//! design): a region of guest-physical memory at `WE_EXT_BASE`, mapped at
-//! `WE_EXT_WINDOW` by WE's page tables, whose tables lie below 4 GB in the
-//! pool's top (`paging::Loader::enable_we_ext`).
+//! WE programs' memory past 4 GB (ADR-0203 addendum 2026-12-18, ADR-0210):
+//! 3 GB of frames, guest-physical memory at `WE_EXT_BASE` handed to pages
+//! when first touched, and its address space, the reservation area at
+//! `WE_EXT_AREA` (512 GB, 64 GB of it), mapped by tables made on demand in
+//! the same KVM slot, which no guest address reaches.
 //!
-//! The region is smaller than 4 GB, so its allocator and page states work
-//! in 32-bit offsets from its base, with the types the rest of the memory
-//! uses. Only a WE program's `DosAllocMem(OBJ_ANY)` allocates there, once
-//! the pool has no room; `DosAllocMem`, `DosFreeMem`, `DosSetMem` and
-//! `DosQueryMem` reach it through the call boundary's route of their own
-//! (`we_exec.rs`), every other call refusing a pointer there until its
-//! handler takes `GuestPhys` (stage 3).
+//! Its allocator and page states work in 64-bit offsets from the area's
+//! start, its page states in runs (`vmem::Runs`), and its changes in spans
+//! walked 2 MB by 2 MB over those holding frames, so a reservation of
+//! gigabytes costs a few words and a call on it touches only memory in
+//! use. Only a WE program's `DosAllocMem(OBJ_ANY)` allocates there, once
+//! the pool has no room; the calls reach it through the call boundary's
+//! route of their own (`we_exec.rs`), page by page through its entries.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::constants::*;
 use super::managers::MemoryManager;
 use super::mutex_ext::MutexExt;
 use super::paging::{is_large_pde, large_pde_for, process_pte_phys, pte_access, pte_frame, table_pde, PageAccess};
-use super::vmem::{Change, FaultKind, PageMap};
+use super::vmem::{Change, FaultKind, PageMap, Span};
 
 /// A piece of an access: a frame's memory, or zeros (a committed page no
 /// touch has backed, read).
@@ -30,6 +32,9 @@ enum Piece {
 
 /// A large page's shift: 2 MB.
 const LARGE_SHIFT: u32 = 21;
+
+/// A page's bytes, at 64 bits.
+const PAGE: u64 = PAGE_SIZE as u64;
 
 /// The most zeros written at once when freed frames cannot be given back.
 const ZERO_CHUNK: usize = 1 << 20;
@@ -70,33 +75,37 @@ impl Frames {
 
 /// Frame `frame`'s guest-physical address.
 fn frame_phys(frame: u32) -> u64 {
-    WE_EXT_BASE + u64::from(frame) * u64::from(PAGE_SIZE)
+    WE_EXT_BASE + u64::from(frame) * PAGE
 }
 
 /// The frame at guest-physical `gpa`.
 fn frame_of(gpa: u64) -> Option<u32> {
-    let frame = u32::try_from((gpa.checked_sub(WE_EXT_BASE)?) / u64::from(PAGE_SIZE)).ok()?;
+    let frame = u32::try_from((gpa.checked_sub(WE_EXT_BASE)?) / PAGE).ok()?;
     (frame < FRAMES).then_some(frame)
 }
 
-/// The region's allocator, page states, frames and commit count, in
-/// offsets from the window's start.
+/// The area's allocator, page states, frames and commit count, in offsets
+/// from its start.
 pub struct ExtMemory {
-    alloc: MemoryManager,
-    pages: PageMap,
+    alloc: MemoryManager<u64>,
+    pages: PageMap<u64>,
     frames: Frames,
     /// Pages committed, each promised a frame (ADR-0210 decision 3): a
     /// commit past the frames fails at its call, so a touch always finds
     /// one. A free or decommit counts its pages off only once their frames
     /// are free again.
     committed: u32,
+    /// How many frames each 2 MB of the area holds (none: not listed), so
+    /// a change walks only the 2 MBs in use, never every page reserved.
+    chunk_frames: BTreeMap<u64, u32>,
 }
 
 impl ExtMemory {
-    /// Its invariants (ADR-0193 rule 8): the allocator's own, and every
-    /// block's page states on an allocated block, within it. A block may
-    /// be allocated without page states while `ext_free_mem` gives its
-    /// pages back.
+    /// Its invariants (ADR-0193 rule 8): the allocator's own, every
+    /// block's page states on an allocated block within the area, the
+    /// commit count over the pages committed and the frames in use, and
+    /// the frames 2 MBs hold among those in use. A block may be allocated
+    /// without page states while `ext_free_mem` gives its pages back.
     pub fn check_invariants(&self) -> Result<(), String> {
         self.alloc.check_invariants()?;
         if self.frames.in_use() > self.committed || self.committed > FRAMES {
@@ -108,14 +117,18 @@ impl ExtMemory {
         if let Some(&f) = self.frames.free.iter().find(|&&f| f >= self.frames.next) {
             return Err(format!("free frame {f} never handed out"));
         }
+        let held: u64 = self.chunk_frames.values().map(|&n| u64::from(n)).sum();
+        if held > u64::from(self.frames.in_use()) || self.chunk_frames.values().any(|&n| n == 0 || n > PAGE_SIZE / 8) {
+            return Err(format!("2 MBs hold {held} frames, {} in use", self.frames.in_use()));
+        }
         for (base, bytes) in self.pages.spans() {
             match self.alloc.block_size(base) {
-                Some(size) if bytes <= u64::from(size) => {}
+                Some(size) if bytes <= size => {}
                 Some(size) => return Err(format!("page states at {base:#x} (+{bytes:#x}) past their block's {size:#x}")),
                 None => return Err(format!("page states at {base:#x} on no allocated block")),
             }
-            if u64::from(base) + bytes > u64::from(WE_EXT_SIZE) {
-                return Err(format!("page states at {base:#x} (+{bytes:#x}) past the region"));
+            if base + bytes > WE_EXT_AREA_SIZE {
+                return Err(format!("page states at {base:#x} (+{bytes:#x}) past the area"));
             }
         }
         Ok(())
@@ -128,56 +141,80 @@ impl ExtMemory {
             panic!("{what} left the memory past 4 GB inconsistent: {e}");
         }
     }
+
+    /// A frame went to a page of 2 MB `chunk`.
+    fn gained(&mut self, chunk: u64) {
+        *self.chunk_frames.entry(chunk).or_insert(0) += 1;
+    }
+
+    /// A page of 2 MB `chunk` lost its frame.
+    fn lost(&mut self, chunk: u64) {
+        if let Some(n) = self.chunk_frames.get_mut(&chunk) {
+            *n -= 1;
+            if *n == 0 { self.chunk_frames.remove(&chunk); }
+        }
+    }
+
+    /// The 2 MBs holding frames among those `first`..`end` (offsets) touch.
+    fn chunks_in_use(&self, first: u64, end: u64) -> Vec<u64> {
+        if end <= first { return Vec::new(); }
+        self.chunk_frames.range(first >> LARGE_SHIFT..=(end - 1) >> LARGE_SHIFT).map(|(&c, _)| c).collect()
+    }
 }
 
 impl Default for ExtMemory {
     fn default() -> Self {
-        ExtMemory { alloc: MemoryManager::new(0, WE_EXT_SIZE), pages: PageMap::default(), frames: Frames::default(), committed: 0 }
+        ExtMemory {
+            alloc: MemoryManager::new(0, WE_EXT_AREA_SIZE),
+            pages: PageMap::default(),
+            frames: Frames::default(),
+            committed: 0,
+            chunk_frames: BTreeMap::new(),
+        }
     }
 }
 
 /// Where offset `off`'s page-table entry lies: guest-physical, in the
-/// slot's tables past the region's memory (ADR-0210), mapped by no guest
-/// address.
-fn pte_at(off: u32) -> u64 {
-    WE_EXT_TABLES + u64::from(off / PAGE_SIZE) * 8
+/// slot's tables past the frames (ADR-0210), mapped by no guest address.
+fn pte_at(off: u64) -> u64 {
+    WE_EXT_TABLES + off / PAGE * 8
 }
 
 /// Where 2 MB `chunk`'s directory entry lies.
-fn pde_at(chunk: u32) -> u64 {
-    WE_EXT_DIRS + u64::from(chunk) * 8
+fn pde_at(chunk: u64) -> u64 {
+    WE_EXT_DIRS + chunk * 8
 }
 
 /// Where 2 MB `chunk`'s page table lies.
-fn table_at(chunk: u32) -> u64 {
-    WE_EXT_TABLES + u64::from(chunk) * u64::from(PAGE_SIZE)
-}
-
-/// Offset `off`'s guest-physical address before frames (tests: a frame
-/// at a known place).
-#[cfg(test)]
-fn phys(off: u32) -> u64 {
-    WE_EXT_BASE + u64::from(off)
+fn table_at(chunk: u64) -> u64 {
+    WE_EXT_TABLES + chunk * PAGE
 }
 
 /// How many pages `cb` bytes at offset `off` span.
-fn pages_spanned(off: u32, cb: u32) -> u32 {
+fn pages_spanned(off: u64, cb: u32) -> u32 {
     if cb == 0 { return 0; }
-    let last = u64::from(off) + u64::from(cb) - 1;
-    (last / u64::from(PAGE_SIZE) - u64::from(off / PAGE_SIZE) + 1) as u32
+    let last = off + u64::from(cb) - 1;
+    (last / PAGE - off / PAGE + 1) as u32
 }
 
-/// Offset `off`'s address in the program's window.
-fn window(off: u32) -> u64 {
-    WE_EXT_WINDOW + u64::from(off)
+/// Offset `off`'s address in the program's reservation area.
+fn area(off: u64) -> u64 {
+    WE_EXT_AREA + off
+}
+
+/// The pages `first`..`end` (offsets) of 2 MB `chunk`.
+fn pages_of_chunk(chunk: u64, first: u64, end: u64) -> impl Iterator<Item = u64> {
+    let lo = first.max(chunk << LARGE_SHIFT);
+    let hi = end.min((chunk + 1) << LARGE_SHIFT);
+    (lo..hi).step_by(PAGE_SIZE as usize)
 }
 
 impl super::Loader {
-    /// The region's offset a WE program's address `va` names; None outside
-    /// its window or when the process has no such memory.
-    pub(crate) fn ext_offset(&self, va: u64) -> Option<u32> {
+    /// The area's offset a WE program's address `va` names; None outside
+    /// it or when the process has no such memory.
+    pub(crate) fn ext_offset(&self, va: u64) -> Option<u64> {
         if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
-        u32::try_from(va.checked_sub(WE_EXT_WINDOW)?).ok().filter(|&off| off < WE_EXT_SIZE)
+        va.checked_sub(WE_EXT_AREA).filter(|&off| off < WE_EXT_AREA_SIZE)
     }
 
     /// The memory of offset `off`'s page for an access (a write when
@@ -186,41 +223,41 @@ impl super::Loader {
     /// for a read of a committed page no touch has backed yet; a frame
     /// taken now for a write to one. None for a page the access may not
     /// reach (nobody's, reserved, a guard page, read-only for a write).
-    fn ext_translate(&self, ext: &mut ExtMemory, off: u32, write: bool) -> Option<Piece> {
+    fn ext_translate(&self, ext: &mut ExtMemory, off: u64, write: bool) -> Option<Piece> {
         let entry = self.table_entry(pte_at(off))?;
         let access = pte_access(entry);
-        let within = u64::from(off & (PAGE_SIZE - 1));
+        let within = off & (PAGE - 1);
         if access.present() {
             return (!write || access.writable()).then(|| Piece::Memory(pte_frame(entry) + within));
         }
         let state = ext.pages.access_at(off)?;
         if entry != 0 || !state.present() || (write && !state.writable()) { return None; }
         if !write { return Some(Piece::Zeros); }
-        let page = off & !(PAGE_SIZE - 1);
-        let frame = self.back_page(ext, page, state)?;
+        let frame = self.back_page(ext, off & !(PAGE - 1), state)?;
         Some(Piece::Memory(frame + within))
     }
 
     /// Give committed page `page` a frame now, with the access `access`
     /// (a call writes it, or the program touched it): its frame's address.
-    fn back_page(&self, ext: &mut ExtMemory, page: u32, access: PageAccess) -> Option<u64> {
+    fn back_page(&self, ext: &mut ExtMemory, page: u64, access: PageAccess) -> Option<u64> {
         let frame = ext.frames.take()?;
         self.set_table_entry(pte_at(page), process_pte_phys(frame, access));
-        let _ = self.settle_chunk(page >> LARGE_SHIFT);
+        ext.gained(page >> LARGE_SHIFT);
+        let _ = self.settle_chunk(ext, page >> LARGE_SHIFT);
         Some(frame)
     }
 
     /// `len` bytes at offset `off` as pieces, page by page through their
-    /// entries (adjacent frames joined); None past the region's end or for
+    /// entries (adjacent frames joined); None past the area's end or for
     /// a page not reachable (see `ext_translate`).
-    fn ext_pieces(&self, ext: &mut ExtMemory, off: u32, len: usize, write: bool) -> Option<Vec<(Piece, usize)>> {
-        let end = u64::from(off).checked_add(len as u64).filter(|&e| e <= u64::from(WE_EXT_SIZE))?;
+    fn ext_pieces(&self, ext: &mut ExtMemory, off: u64, len: usize, write: bool) -> Option<Vec<(Piece, usize)>> {
+        let end = off.checked_add(len as u64).filter(|&e| e <= WE_EXT_AREA_SIZE)?;
         let mut pieces: Vec<(Piece, usize)> = Vec::new();
-        let mut at = u64::from(off);
+        let mut at = off;
         if len == 0 { self.ext_translate(ext, off, write)?; }
         while at < end {
-            let n = ((at | u64::from(PAGE_SIZE - 1)) + 1).min(end) - at;
-            let piece = self.ext_translate(ext, at as u32, write)?;
+            let n = ((at | (PAGE - 1)) + 1).min(end) - at;
+            let piece = self.ext_translate(ext, at, write)?;
             match (pieces.last_mut(), piece) {
                 (Some((Piece::Memory(g), l)), Piece::Memory(gpa)) if *g + *l as u64 == gpa => *l += n as usize,
                 (Some((Piece::Zeros, l)), Piece::Zeros) => *l += n as usize,
@@ -231,10 +268,10 @@ impl super::Loader {
         Some(pieces)
     }
 
-    /// Read `len` bytes at offset `off` of the region: only committed pages
+    /// Read `len` bytes at offset `off` of the area: only committed pages
     /// (see `ext_translate`). Translated and copied under the page states'
     /// lock, so no free gives a frame back in between.
-    pub(crate) fn ext_read_bytes(&self, off: u32, len: usize) -> Option<Vec<u8>> {
+    pub(crate) fn ext_read_bytes(&self, off: u64, len: usize) -> Option<Vec<u8>> {
         let mut ext = self.shared.ext_mem.lock_or_recover();
         let mut out = Vec::with_capacity(len);
         for (piece, n) in self.ext_pieces(&mut ext, off, len, false)? {
@@ -246,11 +283,11 @@ impl super::Loader {
         Some(out)
     }
 
-    /// Write `data` at offset `off` of the region: only committed, writable
+    /// Write `data` at offset `off` of the area: only committed, writable
     /// pages, all of them checked (and backed) before any byte is written
     /// (see [`Self::ext_read_bytes`]).
     #[must_use = "a failed write must fail the call"]
-    pub(crate) fn ext_write_bytes(&self, off: u32, data: &[u8]) -> Option<()> {
+    pub(crate) fn ext_write_bytes(&self, off: u64, data: &[u8]) -> Option<()> {
         let mut ext = self.shared.ext_mem.lock_or_recover();
         let mut done = 0;
         for (piece, n) in self.ext_pieces(&mut ext, off, data.len(), true)? {
@@ -261,7 +298,7 @@ impl super::Loader {
         Some(())
     }
 
-    /// One of the region's table or directory entries (Warpine's own read:
+    /// One of the area's table or directory entries (Warpine's own read:
     /// no guest address reaches them).
     fn table_entry(&self, at: u64) -> Option<u64> {
         self.shared.guest_mem.read_phys::<u64>(at)
@@ -271,59 +308,79 @@ impl super::Loader {
         let _ = self.shared.guest_mem.write_phys::<u64>(at, entry);
     }
 
-    /// Write the entries of `changes`, then settle each 2 MB they touch:
-    /// not present while it holds no frame (its table's memory given back),
-    /// one large page where its 512 entries map 2 MB of frames in order
-    /// with the same rights (ADR-0203 addendum, hardening), its page table
-    /// otherwise. A page keeps its frame through a change of access (a
-    /// guard page keeps its memory); one without a frame gets one only when
-    /// `back` (a touch), else its entry stays empty until then (ADR-0210:
-    /// frames on demand). True when a translation went (a large page split,
-    /// or a 2 MB's table taken out), which every vCPU's TLB must then
-    /// forget (the caller flushes). Called with the page states' lock held:
-    /// a table given back while another change writes into it would lose
-    /// that change's entries.
+    /// A page fault's `changes`: each page's entry rewritten, a page
+    /// without a frame given one when its access lets it be reached (a
+    /// touch: ADR-0210, frames on demand), then each 2 MB they touch
+    /// settled. True when a translation went (the caller flushes). Called
+    /// with the page states' lock held, as every change here: a table given
+    /// back while another change writes into it would lose its entries.
     #[must_use = "a lost translation must be flushed from the TLBs"]
-    fn apply_ext_changes(&self, ext: &mut ExtMemory, changes: &[Change], back: bool) -> bool {
+    fn apply_ext_changes(&self, ext: &mut ExtMemory, changes: &[Change<u64>]) -> bool {
         for &(off, access) in changes {
             let entry = self.table_entry(pte_at(off)).unwrap_or(0);
-            let frame = (entry != 0).then(|| pte_frame(entry));
-            let frame = match frame {
-                Some(f) => Some(f),
-                None if back && access.present() => ext.frames.take(),
-                None => None,
+            let frame = if entry != 0 {
+                Some(pte_frame(entry))
+            } else if access.present() {
+                let frame = ext.frames.take();
+                if frame.is_some() { ext.gained(off >> LARGE_SHIFT); }
+                frame
+            } else {
+                None
             };
             self.set_table_entry(pte_at(off), frame.map_or(0, |f| process_pte_phys(f, access)));
         }
-        self.settle_chunks(changes.iter().map(|&(off, _)| off))
-    }
-
-    /// Settle each 2 MB holding one of `offs` (in order); true when a
-    /// translation went.
-    fn settle_chunks(&self, offs: impl Iterator<Item = u32>) -> bool {
         let mut lost = false;
         let mut last = None;
-        for off in offs {
+        for &(off, _) in changes {
             let chunk = off >> LARGE_SHIFT;
             if last == Some(chunk) { continue; }
             last = Some(chunk);
-            lost |= self.settle_chunk(chunk);
+            lost |= self.settle_chunk(ext, chunk);
         }
         lost
     }
 
-    /// Take the frames of `pages` from their entries (each entry emptied):
-    /// the frames, to be given back once every TLB has forgotten them, and
-    /// whether a translation went.
-    fn drop_frames(&self, pages: impl Iterator<Item = u32> + Clone) -> (Vec<u32>, bool) {
-        let mut frames = Vec::new();
-        for page in pages.clone() {
-            let entry = self.table_entry(pte_at(page)).unwrap_or(0);
-            if entry == 0 { continue; }
-            if let Some(f) = frame_of(pte_frame(entry)) { frames.push(f); }
-            self.set_table_entry(pte_at(page), 0);
+    /// `DosSetMem`'s changes in spans: the pages of each holding a frame
+    /// get their new access (a page keeps its frame through a change of
+    /// access: a guard page keeps its memory); a page without one stays
+    /// empty until touched. Only the 2 MBs holding frames are walked. True
+    /// when a translation went (see `apply_ext_changes`).
+    #[must_use = "a lost translation must be flushed from the TLBs"]
+    fn apply_ext_spans(&self, ext: &mut ExtMemory, spans: &[Span<u64>]) -> bool {
+        let mut lost = false;
+        for &(first, n, access) in spans {
+            let end = first + n as u64 * PAGE;
+            for chunk in ext.chunks_in_use(first, end) {
+                for page in pages_of_chunk(chunk, first, end) {
+                    let entry = self.table_entry(pte_at(page)).unwrap_or(0);
+                    if entry != 0 { self.set_table_entry(pte_at(page), process_pte_phys(pte_frame(entry), access)); }
+                }
+                lost |= self.settle_chunk(ext, chunk);
+            }
         }
-        let lost = self.settle_chunks(pages);
+        lost
+    }
+
+    /// Take the frames of the runs of pages `runs` (first page, count)
+    /// from their entries (each entry emptied), walking only the 2 MBs
+    /// holding frames: the frames, to be given back once every TLB has
+    /// forgotten them, and whether a translation went.
+    fn drop_frames(&self, ext: &mut ExtMemory, runs: &[(u64, usize)]) -> (Vec<u32>, bool) {
+        let mut frames = Vec::new();
+        let mut lost = false;
+        for &(first, n) in runs {
+            let end = first + n as u64 * PAGE;
+            for chunk in ext.chunks_in_use(first, end) {
+                for page in pages_of_chunk(chunk, first, end) {
+                    let entry = self.table_entry(pte_at(page)).unwrap_or(0);
+                    if entry == 0 { continue; }
+                    if let Some(f) = frame_of(pte_frame(entry)) { frames.push(f); }
+                    self.set_table_entry(pte_at(page), 0);
+                    ext.lost(chunk);
+                }
+                lost |= self.settle_chunk(ext, chunk);
+            }
+        }
         let any = !frames.is_empty();
         (frames, lost || any)
     }
@@ -345,21 +402,30 @@ impl super::Loader {
         }
     }
 
-    /// Give 2 MB `chunk` of the region the directory entry its page table
-    /// calls for; true when a translation went (see `apply_ext_changes`).
-    fn settle_chunk(&self, chunk: u32) -> bool {
-        let base = chunk << LARGE_SHIFT;
-        let Some(entries) = (0..PAGE_SIZE / 8).map(|i| self.table_entry(pte_at(base + i * PAGE_SIZE))).collect::<Option<Vec<u64>>>()
-        else { return false };
-        let empty = entries.iter().all(|&e| e == 0);
-        let any_present = entries.iter().any(|&e| pte_access(e).present());
-        let want = if empty || !any_present { 0 } else { large_pde_for(&entries).unwrap_or_else(|| table_pde(table_at(chunk))) };
+    /// Give 2 MB `chunk` of the area the directory entry its page table
+    /// calls for: not present while it holds no frame (its table's memory
+    /// given back) or none of its pages is present, one large page where
+    /// its 512 entries map 2 MB of frames in order with the same rights
+    /// (ADR-0203 addendum, hardening), its page table otherwise. True when
+    /// a translation went (a large page split, or the table taken out).
+    fn settle_chunk(&self, ext: &ExtMemory, chunk: u64) -> bool {
+        let held = ext.chunk_frames.contains_key(&chunk);
+        let want = if !held { 0 } else {
+            let base = chunk << LARGE_SHIFT;
+            let Some(entries) = (0..PAGE / 8).map(|i| self.table_entry(pte_at(base + i * PAGE))).collect::<Option<Vec<u64>>>()
+            else { return false };
+            if entries.iter().any(|&e| pte_access(e).present()) {
+                large_pde_for(&entries).unwrap_or_else(|| table_pde(table_at(chunk)))
+            } else {
+                0
+            }
+        };
         let Some(now) = self.table_entry(pde_at(chunk)) else { return false };
         if now != want { self.set_table_entry(pde_at(chunk), want); }
-        // An empty 2 MB's table: its memory back to the host, read as zero
-        // (no entry, no frame) when it is next used. A table holding frames
-        // of pages without access (guard pages) is kept, not present.
-        if empty && now != 0 && !self.shared.guest_mem.discard_phys(table_at(chunk), PAGE_SIZE as usize) {
+        // A 2 MB without frames: its table's memory back to the host, read
+        // as zero (no entry, no frame) when it is next used. A table holding
+        // frames of pages without access (guard pages) is kept, not present.
+        if !held && !self.shared.guest_mem.discard_phys(table_at(chunk), PAGE_SIZE as usize) {
             log::debug!("WE memory past 4 GB: chunk {chunk}'s empty table kept");
         }
         (is_large_pde(now) && !is_large_pde(want)) || (now != 0 && want == 0)
@@ -375,37 +441,36 @@ impl super::Loader {
         })
     }
 
-    /// `DosAllocMem` in the region past 4 GB (`cb` bytes with `flag`):
-    /// the block's address in the window goes to `place`, which false from
-    /// frees it again. Its pages get frames when first touched; committed
-    /// ones are counted against the frames now.
+    /// `DosAllocMem` in the reservation area (`cb` bytes with `flag`): the
+    /// block's address goes to `place`, which false from frees it again.
+    /// Its pages get frames when first touched; committed ones are counted
+    /// against the frames now, and a reservation costs none (ADR-0210:
+    /// more address space than frames).
     pub(crate) fn ext_alloc_mem(&self, cb: u32, flag: u32, place: impl FnOnce(u64) -> bool) -> u32 {
         if !Self::alloc_mem_args_valid(cb, flag) { return ERROR_INVALID_PARAMETER; }
         if !self.shared.we_ext.load(Ordering::Acquire) { return ERROR_NOT_ENOUGH_MEMORY; }
-        let size = cb.div_ceil(PAGE_SIZE) * PAGE_SIZE;
-        let pages = size / PAGE_SIZE;
+        let size = u64::from(cb).div_ceil(PAGE) * PAGE;
+        let pages = (size / PAGE) as u32;
         // The block, its page states and its count in one hold, so a free
         // in between cannot see the one without the others.
-        let changes = {
+        let off = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let commit = if flag & PAG_COMMIT != 0 { pages } else { 0 };
             if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) { return ERROR_NOT_ENOUGH_MEMORY; }
-            let Some(off) = ext.alloc.alloc(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
+            let Some(off) = ext.alloc.alloc(u64::from(cb)) else { return ERROR_NOT_ENOUGH_MEMORY };
             ext.alloc.take_pending();
             ext.committed += commit;
-            let changes = ext.pages.allocate(off, size, flag);
-            // Not backed: every entry stays empty until a touch.
-            let lost = self.apply_ext_changes(&mut ext, &changes, false);
+            // No entry to write: a block's pages have no frame until a
+            // touch (its last free took every one).
+            let _ = ext.pages.allocate_spans(off, size, flag);
             ext.checked("DosAllocMem");
-            (off, lost)
+            off
         };
-        let (off, lost) = changes;
-        if lost { self.flush_tlbs(); }
-        if !place(window(off)) {
+        if !place(area(off)) {
             self.ext_free_mem(off);
             return ERROR_INVALID_PARAMETER;
         }
-        log::debug!("  -> allocated past 4 GB at {:#x}", window(off));
+        log::debug!("  -> allocated past 4 GB at {:#x}", area(off));
         NO_ERROR
     }
 
@@ -413,14 +478,14 @@ impl super::Loader {
     /// every vCPU's TLB flushed, then its frames given back (their host
     /// memory first, `release_frames`), and only then the block free for
     /// another allocation and its pages counted off.
-    pub(crate) fn ext_free_mem(&self, off: u32) -> u32 {
+    pub(crate) fn ext_free_mem(&self, off: u64) -> u32 {
         let (mut frames, committed) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
             let committed = ext.pages.committed_pages(off).unwrap_or(0) as u32;
             // A second free of the block finds no page states: refused.
-            if ext.pages.free(off).is_none() { return ERROR_INVALID_ADDRESS; }
-            let (frames, _) = self.drop_frames((off..off + size).step_by(PAGE_SIZE as usize));
+            if ext.pages.free_spans(off).is_none() { return ERROR_INVALID_ADDRESS; }
+            let (frames, _) = self.drop_frames(&mut ext, &[(off, (size / PAGE) as usize)]);
             ext.checked("DosFreeMem");
             (frames, committed)
         };
@@ -440,7 +505,7 @@ impl super::Loader {
     /// block holds is `ERROR_INVALID_ADDRESS`; a commit past the frames
     /// `ERROR_NOT_ENOUGH_MEMORY`. Committed pages get frames when touched;
     /// decommitted ones lose theirs, given back after the flush.
-    pub(crate) fn ext_set_mem(&self, off: u32, cb: u32, flag: u32) -> u32 {
+    pub(crate) fn ext_set_mem(&self, off: u64, cb: u32, flag: u32) -> u32 {
         let (mut frames, decommitted, lost, downgrade) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             // Committing commits every page of the range, or none of them
@@ -449,16 +514,16 @@ impl super::Loader {
             if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) {
                 return if ext.pages.contains(off) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
             }
-            let outcome = match ext.pages.set(off, cb, flag) {
+            let outcome = match ext.pages.set_spans(off, cb, flag) {
                 None => return ERROR_INVALID_ADDRESS,
                 Some(Err(e)) => return e,
                 Some(Ok(o)) => o,
             };
-            ext.committed += outcome.committed.len() as u32;
-            let lost = self.apply_ext_changes(&mut ext, &outcome.changes, false);
-            let (frames, dropped) = self.drop_frames(outcome.decommitted.iter().copied());
+            ext.committed += outcome.committed_count() as u32;
+            let lost = self.apply_ext_spans(&mut ext, &outcome.changes);
+            let (frames, dropped) = self.drop_frames(&mut ext, &outcome.decommitted);
             ext.checked("DosSetMem");
-            (frames, outcome.decommitted.len() as u32, lost || dropped, outcome.downgrade)
+            (frames, outcome.decommitted_count() as u32, lost || dropped, outcome.downgrade)
         };
         if downgrade || lost {
             self.flush_tlbs();
@@ -475,18 +540,19 @@ impl super::Loader {
 
     /// `DosQueryMem` at offset `off` for at most `cb` bytes: the run's size
     /// and flags; memory no block holds is free, up to `cb` (whole pages)
-    /// or the region's end.
-    pub(crate) fn ext_query_mem(&self, off: u32, cb: u32) -> (u32, u32) {
+    /// or the area's end.
+    pub(crate) fn ext_query_mem(&self, off: u64, cb: u32) -> (u32, u32) {
         self.shared.ext_mem.lock_or_recover().pages.query(off, cb).unwrap_or_else(|| {
-            let page = off & !(PAGE_SIZE - 1);
-            (cb.div_ceil(PAGE_SIZE).saturating_mul(PAGE_SIZE).min(WE_EXT_SIZE - page).max(PAGE_SIZE), PAG_FREE)
+            let page = off & !u64::from(PAGE_SIZE - 1);
+            let want = u64::from(cb.div_ceil(PAGE_SIZE)) * u64::from(PAGE_SIZE);
+            (want.min(WE_EXT_AREA_SIZE - page).clamp(u64::from(PAGE_SIZE), u64::from(!(PAGE_SIZE - 1))) as u32, PAG_FREE)
         })
     }
 
-    /// The bytes of a buffer of `len` at offset `off` within the region;
+    /// The bytes of a buffer of `len` at offset `off` within the area;
     /// None for one running past its end.
-    fn ext_span(&self, off: u32, len: u32) -> Option<u32> {
-        off.checked_add(len).filter(|&end| end <= WE_EXT_SIZE).map(|_| len)
+    fn ext_span(&self, off: u64, len: u32) -> Option<u32> {
+        off.checked_add(u64::from(len)).filter(|&end| end <= WE_EXT_AREA_SIZE).map(|_| len)
     }
 
     /// A WE program's count place `pcb` (0: none, as for the 32-bit
@@ -513,7 +579,7 @@ impl super::Loader {
     /// at 64 bits; a file is read on while each chunk comes back whole, a
     /// pipe, device or the console gives one chunk, as one read of it
     /// would. `pcb`, the count's place, at 64 bits (0: none).
-    pub(crate) fn ext_read(&self, hf: u32, off: u32, len: u32, pcb: u64) -> u32 {
+    pub(crate) fn ext_read(&self, hf: u32, off: u64, len: u32, pcb: u64) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let file = self.handle_target(hf) == Some(super::doscalls::HandleTarget::File);
@@ -529,7 +595,7 @@ impl super::Loader {
             if rc != NO_ERROR { break; }
             let n = self.guest_read::<u32>(count).unwrap_or(0).min(want);
             let copied = self.guest_read_bytes(scratch, n as usize)
-                .and_then(|data| self.ext_write_bytes(off + done, &data));
+                .and_then(|data| self.ext_write_bytes(off + u64::from(done), &data));
             if copied.is_none() { rc = ERROR_INVALID_PARAMETER; break; }
             done += n;
             if !file || n < want || done == len { break; }
@@ -542,14 +608,14 @@ impl super::Loader {
     /// `off`: read at 64 bits a chunk at a time and written to the handle
     /// (`write_handle`, as the 32-bit call does), on while each chunk is
     /// taken whole.
-    pub(crate) fn ext_write(&self, hf: u32, off: u32, len: u32, pcb: u64) -> u32 {
+    pub(crate) fn ext_write(&self, hf: u32, off: u64, len: u32, pcb: u64) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let mut done = 0u32;
         let mut rc = NO_ERROR;
         loop {
             let want = (len - done).min(IO_CHUNK);
-            let Some(data) = self.ext_read_bytes(off + done, want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
+            let Some(data) = self.ext_read_bytes(off + u64::from(done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
             match self.write_handle(hf, &data) {
                 Ok(n) => {
                     done += n.min(want);
@@ -564,16 +630,15 @@ impl super::Loader {
     /// A page fault at offset `off` (a write when `write`, a fetch when
     /// `fetch`): what it means, with a guard taken off; None for memory no
     /// block holds.
-    pub(crate) fn ext_fault(&self, off: u32, write: bool, fetch: bool) -> Option<FaultKind> {
+    pub(crate) fn ext_fault(&self, off: u64, write: bool, fetch: bool) -> Option<FaultKind> {
         // A touch backs the page (ADR-0210: frames on demand).
-        let lost = {
+        let (kind, lost) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let (kind, changes) = ext.pages.fault(off, write, fetch)?;
-            let lost = self.apply_ext_changes(&mut ext, &changes, true);
+            let lost = self.apply_ext_changes(&mut ext, &changes);
             ext.checked("a page fault");
             (kind, lost)
         };
-        let (kind, lost) = lost;
         if lost { self.flush_tlbs(); }
         Some(kind)
     }
@@ -595,15 +660,15 @@ mod tests {
         l
     }
 
-    fn read_u32(l: &crate::loader::Loader, off: u32) -> Option<u32> {
+    fn read_u32(l: &crate::loader::Loader, off: u64) -> Option<u32> {
         l.ext_read_bytes(off, 4).map(|b| u32::from_le_bytes(b[..4].try_into().unwrap()))
     }
 
-    fn write_u32(l: &crate::loader::Loader, off: u32, v: u32) -> Option<()> {
+    fn write_u32(l: &crate::loader::Loader, off: u64, v: u32) -> Option<()> {
         l.ext_write_bytes(off, &v.to_le_bytes())
     }
 
-    fn entry(l: &crate::loader::Loader, off: u32) -> u64 {
+    fn entry(l: &crate::loader::Loader, off: u64) -> u64 {
         l.table_entry(pte_at(off)).unwrap()
     }
 
@@ -613,7 +678,7 @@ mod tests {
     #[test]
     fn whole_2_mb_runs_are_large_pages() {
         let l = we_loader();
-        let pde = |chunk: u32| l.table_entry(pde_at(chunk)).unwrap();
+        let pde = |chunk: u64| l.table_entry(pde_at(chunk)).unwrap();
         let mut va = 0u64;
         // 4 MB + 4 KB: whatever its start, at least one aligned 2 MB inside.
         assert_eq!(l.ext_alloc_mem(0x40_1000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
@@ -675,7 +740,7 @@ mod tests {
         assert!(l.ext_write_bytes(second - 4, &[0xAA; 8]).is_none());
         assert_eq!(l.ext_read_bytes(ao + 0xFFC, 4), Some(data[4..8].to_vec()), "nothing written before it");
         // No physical address past 4 GB reaches the region.
-        assert!(l.guest_read_phys::<u32>(phys(ao)).is_none() && l.guest_write_bytes_phys(phys(ao), &[1]).is_none());
+        assert!(l.guest_read_phys::<u32>(frame_phys(0)).is_none() && l.guest_write_bytes_phys(frame_phys(0), &[1]).is_none());
         // Its own entry again (none: never touched), so B's frame is freed once.
         l.set_table_entry(pte_at(second), 0);
         assert_eq!(l.ext_free_mem(ao), NO_ERROR);
@@ -719,6 +784,63 @@ mod tests {
         assert_eq!(l.ext_free_mem(off), NO_ERROR);
         assert_eq!(l.shared.ext_mem.lock_or_recover().committed, FRAMES - 1);
         l.shared.ext_mem.lock_or_recover().committed = 0;
+    }
+
+    /// The reservation area (ADR-0210 stage 5): sixty gigabytes reserved
+    /// in blocks of 4 GB, more than the frames, cost a few runs of page
+    /// states; a commit of 2 GB in one call and its free walk only the
+    /// 2 MBs holding frames; a page touched in each block takes one frame.
+    #[test]
+    fn gigabytes_reserved_cost_what_they_touch() {
+        let l = we_loader();
+        const BLOCK: u32 = 0xFFFF_0000;
+        let mut blocks = Vec::new();
+        for _ in 0..15 {
+            let mut va = 0u64;
+            assert_eq!(l.ext_alloc_mem(BLOCK, RW, |v| { va = v; true }), NO_ERROR);
+            blocks.push(l.ext_offset(va).unwrap());
+        }
+        assert!(blocks.iter().any(|&b| b > 0x8_0000_0000), "past 32 GB of the area");
+        let start = std::time::Instant::now();
+        for &b in &blocks {
+            assert_eq!(l.ext_set_mem(b + 0x1234_5000, 0x1000, PAG_COMMIT | RW), NO_ERROR);
+            assert!(write_u32(&l, b + 0x1234_5ABC, 7).is_some());
+        }
+        // 2 GB committed in one call, then given up again.
+        assert_eq!(l.ext_set_mem(blocks[3] + 0x4000_0000, 0x8000_0000, PAG_COMMIT | RW), NO_ERROR);
+        assert!(write_u32(&l, blocks[3] + 0xBFFF_FFF0, 9).is_some());
+        {
+            let ext = l.shared.ext_mem.lock_or_recover();
+            assert_eq!(ext.frames.in_use(), 16, "a frame a page touched");
+            assert_eq!(ext.committed, 15 + 0x8_0000, "every page committed counted");
+            assert!(ext.pages.runs_total() < 60, "{} runs", ext.pages.runs_total());
+        }
+        assert_eq!(l.ext_set_mem(blocks[3] + 0x4000_0000, 0x8000_0000, PAG_DECOMMIT), NO_ERROR);
+        for &b in &blocks { assert_eq!(l.ext_free_mem(b), NO_ERROR); }
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        let ext = l.shared.ext_mem.lock_or_recover();
+        assert_eq!((ext.frames.in_use(), ext.committed, ext.chunk_frames.len()), (0, 0, 0), "all back");
+    }
+
+    /// Two threads touching one page past 4 GB at once: one takes its
+    /// frame, the other finds the entry written and runs again (ADR-0210,
+    /// the page states' lock).
+    #[test]
+    fn two_threads_touching_one_page_take_one_frame() {
+        let l = we_loader();
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x10_0000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va).unwrap();
+        for round in 0..20u64 {
+            let page = off + round * PAGE;
+            let kinds: Vec<_> = std::thread::scope(|scope| {
+                let ts: Vec<_> = (0..2).map(|_| scope.spawn(|| l.ext_fault(page, true, false))).collect();
+                ts.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(kinds, vec![Some(FaultKind::Retry); 2]);
+        }
+        assert_eq!(l.shared.ext_mem.lock_or_recover().frames.in_use(), 20, "one frame a page");
+        assert_eq!(l.ext_free_mem(off), NO_ERROR);
     }
 
     /// A 2 MB's table is in use only while it holds a page: put in with the
@@ -776,31 +898,37 @@ mod tests {
         assert!(long.check_invariants().unwrap_err().contains("past their block"));
     }
 
-    /// The region's window: offsets inside it, nothing before, past its end
-    /// or without the region; its tables below 4 GB, protected, out of the
-    /// pool's allocatable part.
+    /// The reservation area (ADR-0210 stage 5): offsets inside it, nothing
+    /// before, past its end or without the region; its tables, directories
+    /// and PDPT in the slot past the frames, which no guest address maps,
+    /// every directory entry starting not present.
     #[test]
-    fn the_regions_window_names_its_offsets() {
+    fn the_reservation_area_names_its_offsets() {
         let l = crate::loader::Loader::new_mock();
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW), None, "no region yet");
+        assert_eq!(l.ext_offset(WE_EXT_AREA), None, "no region yet");
         let l = we_loader();
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW), Some(0));
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW + 0x1234_5678), Some(0x1234_5678));
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW - 1), None);
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW + u64::from(WE_EXT_SIZE)), None, "past its end");
-        // Its tables and directories: in the slot past its memory, the pool
-        // keeping its whole top but its own tables (ADR-0210).
+        assert_eq!(l.ext_offset(WE_EXT_AREA), Some(0));
+        assert_eq!(l.ext_offset(WE_EXT_AREA + 0x9_1234_5678), Some(0x9_1234_5678), "past 4 GB of offsets");
+        assert_eq!(l.ext_offset(WE_EXT_AREA - 1), None);
+        assert_eq!(l.ext_offset(WE_EXT_AREA + WE_EXT_AREA_SIZE), None, "past its end");
+        const { assert!(WE_EXT_AREA_SIZE > WE_EXT_SIZE as u64, "more address space than frames") };
+        // Its tables, directories and PDPT: in the slot past the frames.
         assert_eq!(pte_at(0), WE_EXT_BASE + u64::from(WE_EXT_SIZE));
-        assert_eq!(pte_at(WE_EXT_SIZE - PAGE_SIZE) + 8, WE_EXT_DIRS, "the directories follow the tables");
-        assert!(WE_EXT_DIRS + u64::from(WE_EXT_DIRECTORIES * PAGE_SIZE) <= WE_EXT_TABLES + u64::from(WE_EXT_TABLES_SIZE));
+        assert_eq!(pte_at(WE_EXT_AREA_SIZE - PAGE) + 8, WE_EXT_DIRS, "the directories follow the tables");
+        assert_eq!(WE_EXT_DIRS + u64::from(WE_EXT_DIRECTORIES) * PAGE, WE_EXT_PDPT, "the PDPT follows them");
+        assert!(WE_EXT_PDPT + PAGE <= WE_EXT_TABLES + u64::from(WE_EXT_TABLES_SIZE));
         assert_eq!(WE_POOL_ALLOC_END, WE_POOL_DIRS);
-        // No guest address reaches them: the window ends before them, and
-        // the 64-bit accessors refuse them.
-        assert_eq!(l.ext_offset(WE_EXT_WINDOW + u64::from(WE_EXT_SIZE) + 8), None);
+        // The PDPT leads to the directories, one a gigabyte.
+        let upper = |k: u64| l.table_entry(WE_EXT_PDPT + 8 * k).unwrap();
+        assert_eq!(pte_frame(upper(0)), WE_EXT_DIRS);
+        assert_eq!(pte_frame(upper(63)), WE_EXT_DIRS + 63 * PAGE);
+        assert_eq!(upper(64), 0, "past the area");
+        // No guest address reaches them: the 64-bit accessors refuse them.
         assert!(l.guest_write_phys::<u64>(WE_EXT_TABLES, 7).is_none(), "no call writes them");
         assert!(l.guest_read_phys::<u64>(WE_EXT_DIRS).is_none(), "nor reads them");
+        assert!(l.guest_read_phys::<u64>(WE_EXT_PDPT).is_none());
         // Every directory entry starts not present: no table in use yet.
-        assert!((0..WE_EXT_SIZE >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
+        assert!((0..WE_EXT_AREA_SIZE >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
     }
 
     /// An allocation there: its pages' entries, committed ones present at
@@ -813,7 +941,7 @@ mod tests {
         let l = we_loader();
         let mut got = 0u64;
         assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | RW, |va| { got = va; true }), NO_ERROR);
-        assert!(got >= WE_EXT_WINDOW, "{got:#x}");
+        assert!(got >= WE_EXT_AREA, "{got:#x}");
         let off = l.ext_offset(got).unwrap();
         assert_eq!(entry(&l, off), 0, "committed, no frame before a touch");
         assert!(write_u32(&l, off + 0x3FFC, 0xC0DE).is_some());
@@ -842,7 +970,7 @@ mod tests {
         assert!(l.ext_write_bytes(roff + 0xFF0, &[0; 0x20]).is_some(), "two committed pages");
         assert!(l.ext_write_bytes(roff + 0x1FF0, &[0; 0x20]).is_none(), "into the reserved one");
         assert!(l.ext_read_bytes(0x8000_0000, 4).is_none(), "nobody's");
-        assert!(write_u32(&l, WE_EXT_SIZE - 2, 0).is_none(), "past the region's end");
+        assert!(write_u32(&l, WE_EXT_AREA_SIZE - 2, 0).is_none(), "past the region's end");
         assert_eq!(l.ext_set_mem(0x8000_0000, 0x1000, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
         assert_eq!(l.ext_query_mem(0x8000_0000, 0x3000), (0x3000, PAG_FREE));
         // Freed: not present, once; given again, zeroed.
@@ -853,13 +981,15 @@ mod tests {
         assert_eq!(l.ext_offset(got), Some(off), "the freed block again");
         assert_eq!(read_u32(&l, off + 0x3FFC), Some(0), "zeroed");
         // Given back to the host: only touched pages are resident.
-        assert!(l.shared.guest_mem.discard_phys(phys(off), 0x4000), "a region's pages can be given back");
+        assert!(l.shared.guest_mem.discard_phys(frame_phys(0), 0x4000), "a region's pages can be given back");
         assert!(!l.shared.guest_mem.discard_phys(0x10_0000, 0x1000), "never the low memory");
-        assert!(!l.shared.guest_mem.discard_phys(phys(off) + 8, 0x1000), "page aligned only");
+        assert!(!l.shared.guest_mem.discard_phys(frame_phys(0) + 8, 0x1000), "page aligned only");
         // A place that cannot be written frees the block.
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |_| false), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_alloc_mem(0, PAG_COMMIT | RW, |_| true), ERROR_INVALID_PARAMETER);
-        assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE, RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "more than the region");
+        assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE + PAGE_SIZE, PAG_COMMIT | RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "more than the frames committed");
+        assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE + PAGE_SIZE, RW, |va| { got = va; true }), NO_ERROR, "but reserved");
+        assert_eq!(l.ext_free_mem(l.ext_offset(got).unwrap()), NO_ERROR);
     }
 
     /// `DosWrite` from memory past 4 GB into a pipe and `DosRead` back into
@@ -885,18 +1015,18 @@ mod tests {
             let w = scope.spawn(|| l.ext_write(hw, so, len, count + 4));
             let mut got = Vec::new();
             while got.len() < len as usize {
-                assert_eq!(l.ext_read(hr, dof + got.len() as u32, len - got.len() as u32, count), NO_ERROR);
-                let n = read_u32(&l, dof + len).unwrap();
+                assert_eq!(l.ext_read(hr, dof + got.len() as u64, len - got.len() as u32, count), NO_ERROR);
+                let n = read_u32(&l, dof + u64::from(len)).unwrap();
                 assert!(n > 0 && n <= IO_CHUNK, "{n}");
-                got.extend(l.ext_read_bytes(dof + got.len() as u32, n as usize).unwrap());
+                got.extend(l.ext_read_bytes(dof + got.len() as u64, n as usize).unwrap());
             }
             assert_eq!(got, data);
             w.join().unwrap()
         });
         assert_eq!(writer, NO_ERROR);
-        assert_eq!(read_u32(&l, dof + len + 4), Some(len), "the write's count, whole");
-        assert_eq!(l.ext_read(hr, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
-        assert_eq!(l.ext_write(hw, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(read_u32(&l, dof + u64::from(len) + 4), Some(len), "the write's count, whole");
+        assert_eq!(l.ext_read(hr, WE_EXT_AREA_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
+        assert_eq!(l.ext_write(hw, WE_EXT_AREA_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_read(hr, dof, 0x10, 0x8000_0000_0000), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
     }
 }

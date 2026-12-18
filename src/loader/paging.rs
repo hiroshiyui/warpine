@@ -538,7 +538,7 @@ const UPPER_ENTRY_FLAGS: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_ACCES
 pub struct WeWindows {
     /// The pool's, at `WE_HIGH_BASE` (ADR-0187).
     pub pool: bool,
-    /// The memory past 4 GB's, at `WE_EXT_WINDOW` (ADR-0203 addendum).
+    /// The memory past 4 GB's reservation area, at `WE_EXT_AREA` (ADR-0210).
     pub ext: bool,
 }
 
@@ -572,8 +572,11 @@ pub fn long_mode_tables(base: u32, windows: WeWindows) -> Option<[(u32, Vec<u8>)
     if windows.pool {
         window(WE_HIGH_BASE, u64::from(WE_POOL_DIRS), POOL_DIRECTORIES);
     }
+    // The reservation area (ADR-0210 stage 5): PML4 entry 1, one PDPT all
+    // threads share, so a change there is one write.
     if windows.pool && windows.ext {
-        window(WE_EXT_WINDOW, WE_EXT_DIRS, WE_EXT_DIRECTORIES);
+        let at = 8 * (WE_EXT_AREA >> 39) as usize;
+        pml4[at..at + 8].copy_from_slice(&(WE_EXT_PDPT | UPPER_ENTRY_FLAGS).to_le_bytes());
     }
     Some([(pml4_at, pml4), (pdpt_at, pdpt)])
 }
@@ -842,6 +845,21 @@ impl super::Loader {
         if !self.shared.guest_mem.advise_huge_phys(WE_EXT_BASE, WE_EXT_SIZE as usize) {
             log::debug!("the WE memory past 4 GB: no transparent huge pages from the host");
         }
+        // Its tables are used a page here and there (one a 2 MB in use):
+        // small pages, or a host giving huge pages always spends 2 MB on
+        // each (ADR-0210 stage 5).
+        if !self.shared.guest_mem.advise_small_phys(WE_EXT_TABLES, WE_EXT_TABLES_SIZE as usize) {
+            log::debug!("the WE memory past 4 GB: its tables may get huge pages");
+        }
+        // The area's PDPT: an entry a gigabyte, each leading to its
+        // directory (every entry not present until a table is put in).
+        let pdpt: Vec<u8> = (0..u64::from(PAGE_SIZE) / 8)
+            .flat_map(|k| if k < u64::from(WE_EXT_DIRECTORIES) { (WE_EXT_DIRS + k * u64::from(PAGE_SIZE)) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
+            .collect();
+        if self.shared.guest_mem.write_bytes_phys(WE_EXT_PDPT, &pdpt).is_none() {
+            warn!("the WE memory past 4 GB: its PDPT could not be written");
+            return false;
+        }
         self.shared.we_ext.store(true, Ordering::Release);
         true
     }
@@ -1069,14 +1087,15 @@ mod tests {
             assert_eq!(entry(&pdpt, 8 * (4 + k)), u64::from(WE_POOL_DIRS + k * PAGE_SIZE) | UPPER_ENTRY_FLAGS);
         }
         assert!((7..512).all(|i| entry(&pdpt, 8 * i) == 0));
-        // With memory past 4 GB too (ADR-0203 addendum): entries 8 to 10,
-        // the window at 8-11 GB, lead to its three directories.
-        let [_, (_, pdpt)] = long_mode_tables(BASE, WeWindows { pool: true, ext: true }).expect("slot 5");
-        assert_eq!(entry(&pdpt, 8 * 7), 0, "between the windows");
-        for k in 0..3 {
-            assert_eq!(entry(&pdpt, 8 * (8 + k)), (WE_EXT_DIRS + u64::from(k * PAGE_SIZE)) | UPPER_ENTRY_FLAGS);
-        }
-        assert!((11..512).all(|i| entry(&pdpt, 8 * i) == 0));
+        // With memory past 4 GB too (ADR-0210 stage 5): PML4 entry 1, the
+        // reservation area at 512 GB, leads to the PDPT every thread
+        // shares; the thread's own PDPT is the pool's alone.
+        let [(_, pml4), (_, pdpt)] = long_mode_tables(BASE, WeWindows { pool: true, ext: true }).expect("slot 5");
+        assert_eq!(entry(&pml4, 8), WE_EXT_PDPT | UPPER_ENTRY_FLAGS);
+        assert!((2..512).all(|i| entry(&pml4, 8 * i) == 0));
+        assert!((7..512).all(|i| entry(&pdpt, 8 * i) == 0), "no window in the thread's PDPT");
+        assert_eq!(WE_EXT_AREA >> 39, 1, "the area is PML4 entry 1's");
+        const { assert!(WE_EXT_AREA_SIZE <= 1 << 39, "within it") };
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];
         for off in (0..PAGE_SIZE).step_by(4).filter(|o| !fields.contains(o)) {
             assert_eq!(word(off), 0, "ring-0 page offset {off:#x}");

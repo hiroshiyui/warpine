@@ -2346,8 +2346,8 @@ mod tests {
         }
         // Not set: the low half as it is; set: whole for that low half only.
         assert_eq!(wide_address(2, 0x1234), None);
-        pass_wide_address(2, 0x5000, WE_EXT_WINDOW + 0x5000);
-        assert_eq!(wide_address(2, 0x5000), Some(WE_EXT_WINDOW + 0x5000));
+        pass_wide_address(2, 0x5000, WE_EXT_AREA + 0x5000);
+        assert_eq!(wide_address(2, 0x5000), Some(WE_EXT_AREA + 0x5000));
         assert_eq!(wide_address(2, 0x6000), None, "another value than the one passed");
         assert_eq!(wide_address(1, 0x5000), None, "another argument");
         WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));

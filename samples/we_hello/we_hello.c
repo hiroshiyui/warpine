@@ -226,7 +226,7 @@ static int run_high(void)
           big && DosSetMem(last, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (last[0] = 'z', last[0xFFF] = 'z', last[0] == 'z'));
     /* Memory past 4 GB of guest memory (ADR-0203 addendum, stage 4): 1 GB
      * more does not fit in the pool beside the 2.25 GB, so it lies past
-     * it, from 8 GB; the program uses it, DosQueryMem and DosSetMem reach
+     * it, in the reservation area from 512 GB (ADR-0210); the program uses it, DosQueryMem and DosSetMem reach
      * it, a guard page there reaches the handler, and a call not converted
      * yet refuses a pointer into it. */
     PVOID ext = 0;
@@ -239,7 +239,7 @@ static int run_high(void)
         check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
         return 0;
     }
-    check("DosAllocMem(OBJ_ANY) past the pool lies at 8 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x200000000UL);
+    check("DosAllocMem(OBJ_ANY) past the pool lies at 512 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x8000000000UL);
     char *e = (char *)ext;
     if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
     check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');
@@ -269,6 +269,28 @@ static int run_high(void)
           && info != 0 && *(ULONG *)(e + 0x8000) == info);
     check("a call not converted refuses a pointer past 4 GB",
           e && DosGetDateTime((PDATETIME)(e + 0x9000)) == ERROR_INVALID_PARAMETER);
+    /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
+     * blocks, ten times the frames, a page of each committed and touched;
+     * a commit past the frames fails at its call. */
+    PVOID area[8];
+    int a, reserved = 1, touched = 1;
+    for (a = 0; a < 8; a++) {
+        area[a] = 0;
+        reserved &= DosAllocMem(&area[a], 0xFFFF0000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+                    && (ULONG_PTR)area[a] >= 0x8000000000UL;
+    }
+    check("32 GB reserved past 4 GB", reserved);
+    for (a = 0; a < 8 && reserved; a++) {
+        char *page = (char *)area[a] + 0x80000000UL;
+        touched &= DosSetMem(page, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR;
+        if (touched) { page[0] = (char)('0' + a); page[0xFFF] = (char)('0' + a); }
+        touched &= touched && page[0] == (char)('0' + a) && page[0xFFF] == (char)('0' + a);
+    }
+    check("a page of each committed and touched", reserved && touched);
+    PVOID over = 0;
+    check("committing past the frames fails at the call",
+          DosAllocMem(&over, 0xC0000000UL, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == ERROR_NOT_ENOUGH_MEMORY);
+    for (a = 0; a < 8; a++) if (area[a]) DosFreeMem(area[a]);
     check("DosFreeMem past 4 GB", e && DosFreeMem(ext) == NO_ERROR && DosFreeMem(ext) == ERROR_INVALID_ADDRESS);
     check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
     return 0;

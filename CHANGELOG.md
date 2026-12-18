@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **A 64 GB reservation area for WE programs** (ADR-0210's fifth stage): memory past 4 GB is reserved at 512 GB, more address space than its 3 GB of frames, so a program reserves gigabytes and commits what it uses; page states are kept as runs and changes walk only the 2 MBs holding frames, and the area's page tables are kept off huge pages, lowering `we_hello high`'s peak to 64.8 MB with 32 GB more reserved.
 - **Frames on demand for WE memory past 4 GB** (ADR-0210's fourth stage): a committed page takes one of the region's frames only when first touched or written, a read of an untouched one gives zeros, frees and decommits give frames back to the host before reuse, and commits are counted against the frames so a touch always finds one.
 - **WE memory past 4 GB reached page by page** (ADR-0210's third stage): every access translates through the region's own page-table entries at the program's address, never as base plus offset, under the page states' lock, and no guest-physical address past 4 GB reaches it.
 - **The allocator and page states at 64 bits** (ADR-0210's second stage): `MemoryManager` and `PageMap` are generic over a 32- or 64-bit address width, 32 by default, for the reservation area to come.

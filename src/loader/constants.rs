@@ -28,23 +28,27 @@ pub const WE_POOL_TABLES: u32 = WE_POOL_END - WE_POOL_SIZE / 512;
 /// One directory a gigabyte of the pool, the last one partly used.
 pub const WE_POOL_DIRECTORIES: u32 = WE_POOL_SIZE.div_ceil(1 << 30);
 pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - WE_POOL_DIRECTORIES * 0x1000;
-/// WE's memory past 4 GB (ADR-0203 addendum 2026-12-18, stage 4's
-/// design): a region of guest-physical memory at 4 GB, mapped at
-/// `WE_EXT_WINDOW` (8 GB) by WE's page tables. Smaller than 4 GB, so its
-/// allocator and page states work in 32-bit offsets from its base.
+/// WE's memory past 4 GB (ADR-0203 addendum 2026-12-18, ADR-0210): its
+/// frames, 3 GB of guest-physical memory at 4 GB, handed to pages when
+/// touched; its address space, the reservation area at `WE_EXT_AREA`
+/// (512 GB, the PML4's second entry), larger than its frames, so a
+/// program reserves more than it commits (ADR-0210 stage 5).
 pub const WE_EXT_BASE: u64 = 0x1_0000_0000;
-pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB
-pub const WE_EXT_WINDOW: u64 = 0x2_0000_0000;
-/// Its page tables (one 4 KB table for each 2 MB) and directories (one a
-/// gigabyte), in the same slot right past the region's memory: no guest
-/// address maps them (the window covers `WE_EXT_SIZE` alone), so only the
-/// MMU and Warpine's own writes reach them (ADR-0210, tables on demand).
-/// A table is in use only while its 2 MB holds a page.
+pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB of frames
+pub const WE_EXT_AREA: u64 = 0x80_0000_0000; // 512 GB
+pub const WE_EXT_AREA_SIZE: u64 = 0x10_0000_0000; // 64 GB of address space
+/// Its page tables (one 4 KB table for each 2 MB of the area), its
+/// directories (one a gigabyte) and the PDPT every WE thread's PML4 entry
+/// 1 leads to, in the same slot right past the frames: no guest address
+/// maps them, so only the MMU and Warpine's own writes reach them
+/// (ADR-0210, tables on demand). A table is in use only while its 2 MB
+/// holds a frame.
 pub const WE_EXT_TABLES: u64 = WE_EXT_BASE + WE_EXT_SIZE as u64;
-pub const WE_EXT_DIRECTORIES: u32 = WE_EXT_SIZE.div_ceil(1 << 30);
-pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + (WE_EXT_SIZE / 512) as u64;
-/// The tables' and directories' part of the slot, in whole 2 MB.
-pub const WE_EXT_TABLES_SIZE: u32 = (WE_EXT_SIZE / 512 + WE_EXT_DIRECTORIES * 0x1000).next_multiple_of(1 << 21);
+pub const WE_EXT_DIRECTORIES: u32 = (WE_EXT_AREA_SIZE >> 30) as u32;
+pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + WE_EXT_AREA_SIZE / 512;
+pub const WE_EXT_PDPT: u64 = WE_EXT_DIRS + WE_EXT_DIRECTORIES as u64 * 0x1000;
+/// The tables', directories' and PDPT's part of the slot, in whole 2 MB.
+pub const WE_EXT_TABLES_SIZE: u32 = ((WE_EXT_AREA_SIZE / 512) as u32 + (WE_EXT_DIRECTORIES + 1) * 0x1000).next_multiple_of(1 << 21);
 /// The pool's allocatable part: below its own directories.
 pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`
