@@ -92,6 +92,15 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 ## Presentation Manager
 
 
+**Window effects** (the maintainer's request, 2026-12-19; after round 20; ADR first)
+- [ ] Animated window operations, drawn alike by every compositor path (the in-process software and layered compositors, the desktop server's CPU and GPU paths), as the shadows are (ADR-0195):
+  - opening: frames, dialogs and message boxes zoom in and fade in (about 180 ms, eased out); closing: they zoom out and fade out (about 150 ms), from the window's last picture, kept after the program has destroyed it;
+  - minimizing: the window shrinks and fades into its Task Bar button (its minimized icon without a Task Bar); restoring grows it back from there;
+  - maximizing and restoring: the window's rectangle morphs between its two sizes;
+  - pull-down and pop-up menus only fade in, quickly; the desktop and the Task Bar never animate;
+  - off through the host settings (`warpine --settings`) and `WARPINE_ANIMATIONS=off`, and by itself under a host reduced-motion preference where one can be read; tests and golden pictures run with them off, a few tests driving them deterministically;
+  - the desktop server's protocol tells it of each operation (a new version).
+
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
