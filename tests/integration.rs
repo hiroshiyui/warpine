@@ -4673,7 +4673,12 @@ fn we_sockets_through_tcpip64_from_gcc_and_clang() {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
         } else {
             for line in ["send and recv with buffers past 4 GB", "sendto and recvfrom with buffers past 4 GB",
-                         "a receive of 2 MB past 4 GB takes what there is"] {
+                         "a receive of 2 MB past 4 GB takes what there is",
+                         "bind, getsockname and connect with addresses past 4 GB",
+                         "setsockopt and getsockopt with values past 4 GB", "poll with its records past 4 GB",
+                         "recvfrom gives the sender's address past 4 GB",
+                         "inet_pton and inet_ntop past 4 GB, the result the program's pointer",
+                         "getnameinfo and gethostname past 4 GB", "interface names past 4 GB"] {
                 assert!(out.contains(&format!("PASS  {line}")), "{compiler}: {line}\n{out}");
             }
         }

@@ -96,6 +96,75 @@ pub fn size_args(name: &str) -> u16 {
     }
 }
 
+/// How long what a pointer argument names is (ADR-0210 stage 6: a
+/// buffer past 4 GB goes through a copy below it, so its length must be
+/// known before the call).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BounceLen {
+    /// The value of argument n (`bind`'s `addrlen`).
+    Arg(usize),
+    /// The `socklen_t` argument n points to (`accept`'s `*addrlen`).
+    At(usize),
+    /// So many bytes.
+    Fixed(u32),
+    /// A string, to its NUL.
+    Text,
+    /// An address of the family in argument n: 4 bytes for `AF_INET`,
+    /// else `in6_addr`'s 16.
+    Family(usize),
+    /// Argument n records of so many bytes each (`poll`'s `pollfd`s).
+    Records(usize, u32),
+}
+
+/// `AF_INET` (TCP/IP 4.0's and POSIX's value alike).
+const AF_INET: u64 = 2;
+/// `sizeof(struct in_addr)` and `sizeof(struct in6_addr)`.
+const IN_ADDR_LEN: u32 = 4;
+const IN6_ADDR_LEN: u32 = 16;
+/// `sizeof(socklen_t)`.
+const SOCKLEN_LEN: u32 = 4;
+
+/// The pointer arguments of call `name` that may lie past 4 GB, each with
+/// its length and whether the call writes it. `send` / `recv` / `sendto`
+/// / `recvfrom`'s data buffers are apart (they move a part of a longer
+/// buffer); `select`'s sets, `ioctl`'s argument and `getaddrinfo`'s hints
+/// and result are not here: refused past 4 GB.
+pub fn bounces(name: &str) -> &'static [(usize, BounceLen, bool)] {
+    use BounceLen::*;
+    match name {
+        "bind" | "connect" => &[(1, Arg(2), false)],
+        "accept" | "getsockname" | "getpeername" => &[(1, At(2), true), (2, Fixed(SOCKLEN_LEN), true)],
+        "sendto" => &[(4, Arg(5), false)],
+        "recvfrom" => &[(4, At(5), true), (5, Fixed(SOCKLEN_LEN), true)],
+        "getsockopt" => &[(3, At(4), true), (4, Fixed(SOCKLEN_LEN), true)],
+        "setsockopt" => &[(3, Arg(4), false)],
+        "poll" => &[(0, Records(1, POLLFD_LEN), true)],
+        "getaddrinfo" => &[(0, Text, false), (1, Text, false)],
+        "getnameinfo" => &[(0, Arg(1), false), (2, Arg(3), true), (4, Arg(5), true)],
+        "inet_pton" => &[(1, Text, false), (2, Family(0), true)],
+        "inet_ntop" => &[(1, Family(0), false), (2, Arg(3), true)],
+        "gethostname" => &[(0, Arg(1), true)],
+        "if_nametoindex" => &[(0, Text, false)],
+        "if_indextoname" => &[(1, Fixed(IF_NAMESIZE as u32), true)],
+        _ => &[],
+    }
+}
+
+/// The bytes a pointer argument names, from the call's register
+/// arguments; `at` reads the `socklen_t` at an address. None when it
+/// cannot be told (a length's place that cannot be read, a product past
+/// 32 bits), or for [`BounceLen::Text`], whose length is its NUL's.
+pub fn bounce_len(len: BounceLen, registers: &[u64; REGISTER_ARGS], at: impl Fn(u64) -> Option<u32>) -> Option<u32> {
+    match len {
+        BounceLen::Arg(n) => u32::try_from(registers[n]).ok(),
+        BounceLen::At(n) => at(registers[n]),
+        BounceLen::Fixed(n) => Some(n),
+        BounceLen::Text => None,
+        BounceLen::Family(n) => Some(if registers[n] as u32 as u64 == AF_INET { IN_ADDR_LEN } else { IN6_ADDR_LEN }),
+        BounceLen::Records(n, each) => u32::try_from(registers[n]).ok()?.checked_mul(each),
+    }
+}
+
 /// The call at module ordinal `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
     CALLS.iter().find(|c| c.ordinal == ordinal)
@@ -349,6 +418,35 @@ mod tests {
     }
 
     /// `size_t` arguments, which saturate above 4 GB (`we_exec.rs`).
+    #[test]
+    fn pointers_past_4_gb_have_their_lengths() {
+        // Every argument named is a pointer of its call, within the
+        // registers, as is the argument its length comes from.
+        for c in CALLS {
+            for &(k, len, _) in bounces(c.name) {
+                assert!(k < REGISTER_ARGS && c.pointers & (1 << k) != 0, "{} argument {k}", c.name);
+                match len {
+                    BounceLen::Arg(n) | BounceLen::Family(n) | BounceLen::Records(n, _) =>
+                        assert!(n < usize::from(c.args).min(REGISTER_ARGS) && c.pointers & (1 << n) == 0, "{} length {n}", c.name),
+                    BounceLen::At(n) => assert!(c.pointers & (1 << n) != 0, "{} length's place {n}", c.name),
+                    BounceLen::Fixed(_) | BounceLen::Text => {}
+                }
+            }
+        }
+        let regs = [2, 0x80_0000_1000, 16, 0x80_0000_2000, 3, 0x1_0000_0000];
+        let at = |a: u64| (a == 0x80_0000_2000).then_some(28);
+        assert_eq!(bounce_len(BounceLen::Arg(2), &regs, at), Some(16));
+        assert_eq!(bounce_len(BounceLen::Arg(5), &regs, at), None, "a length past 32 bits");
+        assert_eq!(bounce_len(BounceLen::At(3), &regs, at), Some(28));
+        assert_eq!(bounce_len(BounceLen::At(1), &regs, at), None, "its place unreadable");
+        assert_eq!(bounce_len(BounceLen::Family(0), &regs, at), Some(4));
+        assert_eq!(bounce_len(BounceLen::Family(4), &regs, at), Some(16));
+        assert_eq!(bounce_len(BounceLen::Records(4, 8), &regs, at), Some(24));
+        assert_eq!(bounce_len(BounceLen::Records(1, 8), &regs, at), None);
+        assert_eq!(bounce_len(BounceLen::Text, &regs, at), None);
+        assert!(bounces("select").is_empty() && bounces("send").is_empty());
+    }
+
     #[test]
     fn size_arguments_are_named() {
         assert_eq!(size_args("send"), 0b100);

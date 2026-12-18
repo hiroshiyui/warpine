@@ -185,6 +185,53 @@ int main(void)
             /* More than a megabyte asked: what the socket has comes. */
             check("a receive of 2 MB past 4 GB takes what there is", rc && send(b, "x", 1, 0) == 1
                   && recv(a, f, 0x200000, 0) == 1 && f[0] == 'x' && f[1] == 'r');
+            /* The other calls' pointers there: addresses with their
+             * lengths' places, options, names, poll's records. */
+            {
+                struct sockaddr_in *fa = (struct sockaddr_in *)(f + 0x4FFC); /* across two pages */
+                socklen_t *fl = (socklen_t *)(f + 0x6000);
+                struct timeval *ft = (struct timeval *)(f + 0x6100);
+                struct pollfd *fp = (struct pollfd *)(f + 0x6200);
+                char *text = f + 0x7000, *host = f + 0x7100;
+                int c = socket(AF_INET, SOCK_DGRAM, 0), d = socket(AF_INET, SOCK_DGRAM, 0);
+                memset(fa, 0, sizeof(*fa));
+                fa->sin_family = AF_INET;
+                fa->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                *fl = sizeof(*fa);
+                check("bind, getsockname and connect with addresses past 4 GB",
+                      bind(c, (struct sockaddr *)fa, sizeof(*fa)) == 0
+                      && getsockname(c, (struct sockaddr *)fa, fl) == 0 && *fl == sizeof(*fa) && fa->sin_port != 0
+                      && connect(d, (struct sockaddr *)fa, sizeof(*fa)) == 0);
+                ft->tv_sec = 3;
+                ft->tv_usec = 0;
+                *fl = sizeof(*ft);
+                check("setsockopt and getsockopt with values past 4 GB",
+                      setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, ft, sizeof(*ft)) == 0
+                      && (ft->tv_sec = 0, getsockopt(c, SOL_SOCKET, SO_RCVTIMEO, ft, fl)) == 0 && *fl == 16 && ft->tv_sec == 3);
+                fp->fd = c;
+                fp->events = POLLIN;
+                fp->revents = 0;
+                check("poll with its records past 4 GB", sendto(d, "addr", 4, 0, (struct sockaddr *)fa, sizeof(*fa)) == 4
+                      && poll(fp, 1, 2000) == 1 && (fp->revents & POLLIN));
+                memset(fa, 0, sizeof(*fa));
+                *fl = sizeof(*fa);
+                check("recvfrom gives the sender's address past 4 GB",
+                      recvfrom(c, f + 0x8000, 16, 0, (struct sockaddr *)fa, fl) == 4 && memcmp(f + 0x8000, "addr", 4) == 0
+                      && *fl == sizeof(*fa) && fa->sin_family == AF_INET && fa->sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+                memcpy(text, "127.0.0.1", 10);
+                check("inet_pton and inet_ntop past 4 GB, the result the program's pointer",
+                      inet_pton(AF_INET, text, f + 0x7200) == 1 && *(unsigned *)(f + 0x7200) == htonl(INADDR_LOOPBACK)
+                      && inet_ntop(AF_INET, f + 0x7200, host, 32) == host && strcmp(host, "127.0.0.1") == 0);
+                memset(host, 0, 64);
+                check("getnameinfo and gethostname past 4 GB",
+                      getnameinfo((struct sockaddr *)fa, sizeof(*fa), host, 64, NULL, 0, NI_NUMERICHOST) == 0
+                      && strcmp(host, "127.0.0.1") == 0 && gethostname(text, 64) == 0 && text[0] != 0);
+                memcpy(text, "lo", 3);
+                check("interface names past 4 GB", if_nametoindex(text) != 0
+                      && if_indextoname(if_nametoindex(text), host) == host && strcmp(host, "lo") == 0);
+                close(c);
+                close(d);
+            }
         }
         close(a);
         close(b);

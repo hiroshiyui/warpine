@@ -576,6 +576,12 @@ pub(crate) struct Bounced<'a> {
 }
 
 impl Bounced<'_> {
+    /// The program's address whose copy is at `copy`, if it is one (a
+    /// call that returns its destination, `inet_ntop`).
+    fn raised(&self, copy: u32) -> Option<u64> {
+        self.copies.iter().find(|c| c.1 == copy).map(|c| c.0)
+    }
+
     /// The copy of the program's address `va`, if it has one.
     fn lower(&self, va: u64) -> Option<u32> {
         self.copies.iter().find(|c| c.0 == va).map(|c| c.1)
@@ -1162,7 +1168,8 @@ impl super::Loader {
         Ok(out)
     }
 
-    /// A TCPIP64 call's data buffer past 4 GB (`send`, `recv`, `sendto`,
+    /// A TCPIP64 call's pointers past 4 GB: the ones `tcpip64::bounces`
+    /// names, whole, and a data buffer (`send`, `recv`, `sendto`,
     /// `recvfrom`: argument 1, its length argument 2), copied into a block
     /// of Warpine's below it, the registers named after the copy (ADR-0210
     /// stage 6). At most [`BOUNCE_BUFFER_MAX`] bytes a call: a longer
@@ -1171,6 +1178,23 @@ impl super::Loader {
     /// call to refuse (`EFAULT`).
     fn we_bounce_socket(&self, name: &str, registers: &mut [u64; REGISTER_ARGS]) -> Bounced<'_> {
         let mut out = Bounced { loader: self, copies: Vec::new() };
+        // The other pointers of the call, whole (`tcpip64::bounces`):
+        // their lengths from the arguments as the program passed them.
+        let passed = *registers;
+        for &(k, len, write) in super::tcpip64::bounces(name) {
+            let va = passed[k];
+            if self.ext_offset(va).is_none() { continue; }
+            let data = match len {
+                super::tcpip64::BounceLen::Text => self.we_read_string(va, BOUNCE_STRING_MAX),
+                _ => super::tcpip64::bounce_len(len, &passed, |at| {
+                    self.we_read_bytes(at, 4).and_then(|b| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?)))
+                }).filter(|&n| n <= BOUNCE_BUFFER_MAX).and_then(|n| self.we_read_bytes(va, n as usize)),
+            };
+            let Some(data) = data else { continue };
+            let Some(copy) = self.alloc_for_warpine((data.len() as u32).max(1)) else { continue };
+            out.copies.push((va, copy, data.len() as u32, write));
+            if self.guest_write_bytes(copy, &data).is_some() { registers[k] = u64::from(copy); }
+        }
         let write = match name {
             "send" | "sendto" => false,
             "recv" | "recvfrom" => true,
@@ -1549,13 +1573,14 @@ impl super::Loader {
             if !bounced.write_back() {
                 warn!("[VCPU {vcpu_id}] WE tcpip64_{}: a buffer past 4 GB went during the call", call.name);
             }
-            drop(bounced);
             let rax = match call.ret {
                 super::tcpip64::Ret::Int => rc as i32 as i64 as u64,
                 // A pointer it gives back (inet_ntop's, if_indextoname's
-                // destination) in the window's terms (ADR-0187).
-                super::tcpip64::Ret::Ptr => self.we_raise(rc),
+                // destination) in the window's terms (ADR-0187), or as
+                // the program passed it when it went through a copy.
+                super::tcpip64::Ret::Ptr => bounced.raised(rc).unwrap_or_else(|| self.we_raise(rc)),
             };
+            drop(bounced);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
         // Exception handlers (ADR-0180 addendum, robustness part 7): their

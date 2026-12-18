@@ -148,3 +148,11 @@ The first slice left every pointer to a number or a structure refused past 4 GB:
 Marked: 61 DOSCALLS calls (322 rows in all carry sizes, the other modules' unused until they join).
 
 Tests: `gen_api`'s `pointees_are_sized_from_their_types` (padding, arrays, unions, packing, aliases of pointer typedefs, what gets no mark); `we_hello high`'s four checks (a `DATETIME` filled, `DosOpen`'s handle across a page boundary and its action, `DosQueryCurrentDisk`'s two values, a byte buffer still refused), 32 in all.
+
+## Addendum 2026-12-18: the rest of TCPIP64's pointers
+
+A program whose heap lies past 4 GB keeps its socket addresses there too. TCPIP64 has no generated rows (its table is its own), so `tcpip64::bounces` names, per call, each pointer with how its length is told: an argument's value (`bind`'s `addrlen`), the `socklen_t` another argument points to (`accept`'s `*addrlen`, read before the call), a fixed size, a string to its NUL, an address by its family (4 or 16 bytes) or so many records (`poll`). Each goes through a copy below 4 GB, whole, written back when the call writes it; `inet_ntop` and `if_indextoname`, which return their destination, return the program's own pointer.
+
+Left refused past 4 GB: `select`'s sets (their size is the highest number's), `ioctl`'s argument (by request) and `getaddrinfo`'s hints and result (records with pointers). The table is Warpine's own (unverified); a test holds it to the calls' pointer masks.
+
+Tests: `tcpip64`'s `pointers_past_4_gb_have_their_lengths`; `we_socket_test`'s seven checks (an address across two pages bound, named and connected to; options; `poll`; `recvfrom`'s sender; `inet_pton` / `inet_ntop`; `getnameinfo` / `gethostname`; interface names).
