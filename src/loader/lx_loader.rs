@@ -152,7 +152,7 @@ fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
 
 // The pure parts of loading (pages, extents, checks): `lx_image.rs`,
 // fuzzed as `loader_image`.
-use super::lx_image::{object_extent, page_bytes, object_pages, check_program_entry};
+use super::lx_image::{object_extent, page_bytes, object_pages, check_program_entry, check_resources};
 pub(crate) use super::lx_image::{check_exe_objects, is_plain_module_name};
 
 impl super::Loader {
@@ -279,6 +279,8 @@ impl super::Loader {
         // must be objects of the file (the parser lets 0 through, which a
         // DLL may have), or `setup_guest` could not index them.
         check_program_entry(lx_file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        // Every resource inside its object (round eleven K3).
+        check_resources(lx_file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         // And the entry point and the stack's top inside them, with room
         // for the start-up frame below the top (code review 2026-12-10: a
         // stack top outside its object reached a write that panicked).
@@ -474,6 +476,12 @@ impl super::Loader {
         if let Some(we) = &lx_file.we && we.cpu_level > self.vm.we_cpu_level() {
             return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
                 message: format!("DLL '{dll_name_upper}' needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level()) });
+        }
+
+        // Every resource inside its object (round eleven K3), before any
+        // memory is taken for it.
+        if let Err(e) = check_resources(&lx_file) {
+            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT, message: format!("{dll_path}: {e}") });
         }
 
         // Verify it is a library

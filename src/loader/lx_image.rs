@@ -123,6 +123,31 @@ pub fn check_exe_objects(objects: &[(u32, u32, u32)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Every resource lies inside its object: its object is one of the
+/// file's, and its offset plus its size stays within the bytes the loader
+/// gives that object (its virtual size or its pages, whichever is more).
+/// Before this check a resource reaching past its object was entered as
+/// it was, and a reader of it (`DosGetResource`, `WinLoadDlg`,
+/// `GpiLoadBitmap` …) read past the object, or tried to read a size up to
+/// 4 GB at once (round eleven K3). A resource of object 0 or outside the
+/// table was dropped before; it is refused too. The error names the
+/// first resource that does not fit.
+pub fn check_resources(lx: &LxFile) -> Result<(), String> {
+    for (i, res) in lx.resources.iter().enumerate() {
+        let what = || format!("resource {} (type {}, id {})", i + 1, res.type_id, res.name_id);
+        let Some(o) = (res.object_num as usize).checked_sub(1).and_then(|k| lx.object_table.get(k)) else {
+            return Err(format!("{} names object {}, not one of the {} objects", what(), res.object_num, lx.object_table.len()));
+        };
+        let room = u64::from(o.size).max(u64::from(o.page_count) * u64::from(PAGE_SIZE));
+        let end = u64::from(res.offset) + u64::from(res.size);
+        if end > room {
+            return Err(format!("{} at 0x{:X}, 0x{:X} bytes, reaches past its object {} (0x{room:X} bytes)",
+                what(), res.offset, res.size, res.object_num));
+        }
+    }
+    Ok(())
+}
+
 /// A program's entry and stack objects are objects of the file (the
 /// parser lets 0 through, which a DLL may have), its entry point lies in
 /// its entry object and its stack top in its stack object, with room for
@@ -205,6 +230,31 @@ mod tests {
                 "a shift past 64 bits");
     }
 
+    /// Round eleven K3: a resource inside its object (virtual size or
+    /// pages, whichever is more) is taken; one reaching past it, one whose
+    /// offset and size wrap 32 bits, and one of an object the file does
+    /// not have are refused.
+    #[test]
+    fn a_resource_must_lie_inside_its_object() {
+        use crate::lx::header::LxResourceEntry;
+        let mut lx = module(vec![ObjectTableEntry { size: 0x1800, page_count: 1, ..Default::default() },
+                                 ObjectTableEntry { size: 0x10, page_count: 2, ..Default::default() }], Vec::new());
+        let res = |object_num, offset, size| LxResourceEntry { type_id: 5, name_id: 1, size, object_num, offset };
+        assert_eq!(check_resources(&lx), Ok(()), "no resources");
+        lx.resources = vec![res(1, 0x800, 0x1000), res(2, 0x1000, 0x1000), res(1, 0x1800, 0)];
+        assert_eq!(check_resources(&lx), Ok(()), "up to the virtual size, up to the pages, empty at the end");
+        for (bad, what) in [(res(1, 0x800, 0x1001), "one byte past the virtual size"),
+                            (res(2, 0x1000, 0x1001), "one byte past the pages"),
+                            (res(1, 0x10, u32::MAX), "a size of 4 GB"),
+                            (res(1, u32::MAX, 2), "offset and size wrapping"),
+                            (res(0, 0, 1), "object 0"),
+                            (res(3, 0, 1), "an object the file lacks")] {
+            lx.resources = vec![res(1, 0, 4), bad];
+            let e = check_resources(&lx).expect_err(what);
+            assert!(e.starts_with("resource 2 "), "{what}: {e}");
+        }
+    }
+
     #[test]
     fn a_programs_entry_and_stack_are_checked() {
         let mut lx = module(vec![ObjectTableEntry { size: 0x1000, page_count: 1, ..Default::default() }], Vec::new());
@@ -215,6 +265,34 @@ mod tests {
         assert!(check_program_entry(&lx).is_err(), "no room for the start-up frame");
         (lx.header.esp, lx.header.eip) = (0x1000, 0x1000);
         assert!(check_program_entry(&lx).is_err(), "entry past its object");
+    }
+
+    /// Every built LX module of the samples, the apps and the SDK (Open
+    /// Watcom's, lx-link's from GCC and clang, WE ones): its resources all
+    /// pass [`check_resources`], so the check refuses no module a real
+    /// linker made (round eleven K3).
+    #[test]
+    fn built_modules_resources_pass_the_check() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut stack: Vec<_> = ["samples", "apps", "sdk"].iter().map(|d| root.join(d)).collect();
+        let (mut modules, mut resources) = (0, 0);
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() { stack.push(path); continue; }
+                let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+                if !matches!(ext.as_deref(), Some("exe" | "dll")) { continue; }
+                let Ok(data) = std::fs::read(&path) else { continue };
+                let Ok(lx) = LxFile::parse_any(&mut std::io::Cursor::new(&data[..])) else { continue };
+                check_resources(&lx).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                modules += 1;
+                resources += lx.resources.len();
+            }
+        }
+        // Without built samples there is nothing to look at.
+        if root.join("samples/hello/hello.exe").exists() { assert!(modules > 100, "only {modules} modules read"); }
+        if modules > 0 { assert!(resources > 0, "{modules} modules, none with resources"); }
     }
 
     /// A built program (when the samples are built): every page of every

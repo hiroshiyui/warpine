@@ -256,6 +256,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Kernel and processes
 
+- **A resource past its object** (round eleven K3, 2026-12-19, Warpine's own): a module whose resource table gives a resource an offset and size past its object's bytes (its virtual size or its pages, whichever is more), or an object it does not have, is refused whole when it loads: a program does not start, and a DLL fails with `ERROR_BAD_EXE_FORMAT` (193). The LX format's description gives the table's fields, not what OS/2 does with such an entry.
 - **16-bit queue elements over 64 KB** (code review 2026-12-04): a 16-bit reader gets the first 65535 bytes of an element a 32-bit writer made longer, and that count.
 - **Searches and directory removal** (code review 2026-12-04): a `*phdir` that is neither `HDIR_SYSTEM` nor an open search starts a new handle (not `ERROR_INVALID_HANDLE`); a reused search is ended before the new one starts, also when that fails; new handles are the lowest free number from 2; `DosDeleteDir` of a drive's root is `ERROR_ACCESS_DENIED`; a lock taken through a read-only handle is a shared lock, so it does not stop other handles' reads.
 - **Devices opened by `DosOpen`** (code review 2026-12-04): `CON` opened read-only is the keyboard, otherwise the screen; `CLOCK$` is refused with `ERROR_ACCESS_DENIED`; the action reported is `FILE_EXISTED`; `NUL`'s device attribute word is 4 (`DEV_NUL`) without the character-device bit, like the console's 3.

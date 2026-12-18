@@ -10217,6 +10217,54 @@ fn gui_pm_paint_test_matches_golden() {
         "2500 dump {dump}\n2600 quit\n");
 }
 
+/// `data`, an LX module, with its first resource's size made to reach far
+/// past its object (offset + 0x7FFF_0000 bytes): what a damaged or hostile
+/// file may claim.
+fn stretch_first_resource(data: &mut [u8]) {
+    let word = |d: &[u8], at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let lx = word(data, 0x3C);
+    assert_eq!(&data[lx..lx + 2], b"LX");
+    assert!(word(data, lx + 0x54) > 0, "the module has resources");
+    // Each entry: type, name (2 bytes each), size (4), object (2), offset (4).
+    let size_at = lx + word(data, lx + 0x50) + 4;
+    data[size_at..size_at + 4].copy_from_slice(&0x7FFF_0000u32.to_le_bytes());
+}
+
+/// Round eleven K3: a module whose resource reaches past its object is
+/// refused when it loads, before a reader of the resource could read past
+/// the object: the program at its start, naming the resource, and a DLL
+/// at `DosLoadModule` with ERROR_BAD_EXE_FORMAT (193), the program going on.
+#[test]
+fn gui_a_resource_past_its_object_is_refused_at_load() {
+    let (exe, dll) = ("samples/pm_dlgres_test/pm_dlgres_test.exe", "samples/pm_dlgres_test/dlgres.dll");
+    if !can_run(exe) || !sample_exists(dll) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The program, stretched.
+    let mut data = std::fs::read(sample_path(exe)).unwrap();
+    stretch_first_resource(&mut data);
+    let bad_exe = dir.path().join("BADRES.EXE");
+    std::fs::write(&bad_exe, &data).unwrap();
+    let out = Command::new(warpine()).arg(&bad_exe)
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .env("SDL_VIDEODRIVER", "dummy").stdin(Stdio::null()).output().expect("run the stretched program");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("reaches past its object"), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("pm_dlgres_test:"), "none of the program ran");
+    // The program as built, beside its DLL stretched.
+    let both = dir.path().join("both");
+    std::fs::create_dir(&both).unwrap();
+    std::fs::copy(sample_path(exe), both.join("PM_DLGRES_TEST.EXE")).unwrap();
+    let mut data = std::fs::read(sample_path(dll)).unwrap();
+    stretch_first_resource(&mut data);
+    std::fs::write(both.join("DLGRES.DLL"), &data).unwrap();
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "5000 quit\n").unwrap();
+    let out = run_gui_script_env(both.join("PM_DLGRES_TEST.EXE").to_str().unwrap(), &script, true, &[]);
+    assert!(out.contains("pm_dlgres_test: DosLoadModule DLGRES: FAIL got 193 want 0"), "{out}");
+    assert!(out.contains("the program's dialog: its control takes the program's 8 x 8 bitmap: ok"), "the program goes on: {out}");
+}
+
 /// pm_dlgres_test (round seven P5): the program and DLGRES.DLL hold the
 /// same dialog, whose SS_BITMAP control names bitmap 2 without a size, and
 /// each its own bitmap 2 (8 x 8, 16 x 4): the dialog loaded from the DLL
