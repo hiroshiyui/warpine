@@ -3736,7 +3736,9 @@ fn test_we_hello_from_gcc_and_clang() {
         // addenda); 32 GB reserved in the reservation area, a page of each
         // block touched, a commit past the frames refused; a name and a
         // buffer past 4 GB copied below it for DosOpen, DosQueryPathInfo
-        // and DosDelete by the generated marks (ADR-0210).
+        // and DosDelete by the generated marks, and a DATETIME, DosOpen's
+        // handle and action and DosQueryCurrentDisk's values written there
+        // by the sizes their types give (ADR-0210).
         // A host that refuses the memory gives skip lines (ADR-0203
         // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
         // they fail the test, so a green run shows the checks ran.
@@ -3748,7 +3750,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 29, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 32, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.

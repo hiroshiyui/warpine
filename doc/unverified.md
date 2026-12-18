@@ -580,6 +580,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **`--gdb unix:PATH`** (ADR-0102 addendum, 2026-12-09): the `unix:` prefix, mode 0600, an existing file refused unless it is a socket nobody listens on (2026-12-10), the file removed once the one client is in.
 - **The high-memory area's setting** (ADR-0210 addendum 2026-12-18): `[high-memory] area`, `WARPINE_HIGH_MEMORY_AREA`, gigabytes as `64G`, 1 to 512, 64 by default.
 - **Sockets' buffers past 4 GB** (ADR-0210 addendum 2026-12-18): at most 1 MB a call through the copy, a longer buffer moving that much.
+- **Sizes from the types** (ADR-0210 addendum 2026-12-18, second slice): `gen_api`'s own layout of the SDK's structures, and its list of array parameters (`ARRAY_PARAMS`), read from DOSCALLS' prototypes.
 - **The generated buffer marks** (ADR-0210 addendum 2026-12-18): a buffer paired with its length by their names (`p…` with `cb…`), a string only read as a `PCSZ` or `const char *`, copies capped at 64 KB a string and 1 MB a buffer, DOSCALLS' calls only.
 - **`--gdb` in WE's reservation area** (ADR-0210 addendum 2026-12-18): a page with a frame read and written whatever its access, an untouched committed page read as zeros and not written (no frame is taken for a debugger), a read stopping at the first page no block commits.
 - **VIO box-drawing characters as shapes** (ADR-0178 addendum, 2026-12-09): lines `round(h / 16)` thick, double lines that far apart, the meeting rules, shades as 25 / 50 / 75 % blends.

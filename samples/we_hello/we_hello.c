@@ -280,8 +280,27 @@ static int run_high(void)
           && ((PFILESTATUS3)(e + 0xB000))->cbFile == 5);
     check("DosDelete takes a name past 4 GB", name && DosDelete(name) == NO_ERROR
           && DosQueryPathInfo("C:\\WEMARK.TXT", FIL_STANDARD, e + 0xB000, sizeof(FILESTATUS3)) != NO_ERROR);
-    check("a call not converted refuses a pointer past 4 GB",
-          e && DosGetDateTime((PDATETIME)(e + 0x9000)) == ERROR_INVALID_PARAMETER);
+    /* Pointers to data of a size their type gives (the marks' second
+     * slice): a DATETIME past 4 GB filled, DosOpen's handle and action
+     * written there (the handle's place across two pages), two ULONGs of
+     * one call. A buffer whose length no mark gives is still refused. */
+    PDATETIME pdt = (PDATETIME)(e + 0x9000);
+    check("DosGetDateTime fills a DATETIME past 4 GB", e && DosGetDateTime(pdt) == NO_ERROR
+          && pdt->month >= 1 && pdt->month <= 12 && pdt->year >= 2026 && pdt->hours < 24);
+    PHFILE phf = (PHFILE)(e + 0xCFFE);
+    PULONG pact = (PULONG)(e + 0xD100);
+    if (e) { *phf = 0; *pact = 99; e[0xD002] = '!'; }
+    check("DosOpen writes its handle and action past 4 GB", e
+          && DosOpen("C:\\WEFIXED.TXT", phf, pact, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                     OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+          && *phf != 0 && (*pact == FILE_CREATED || *pact == FILE_TRUNCATED) && e[0xD002] == '!'
+          && DosClose(*phf) == NO_ERROR && DosDelete("C:\\WEFIXED.TXT") == NO_ERROR);
+    PULONG pdisk = (PULONG)(e + 0xE000);
+    check("DosQueryCurrentDisk writes two values past 4 GB", e && DosQueryCurrentDisk(pdisk, pdisk + 1) == NO_ERROR
+          && pdisk[0] >= 1 && pdisk[0] <= 26 && (pdisk[1] & (1u << (pdisk[0] - 1))));
+    n = 64;
+    check("a buffer no mark gives a length refuses a pointer past 4 GB",
+          e && DosQueryCurrentDir(0, (PBYTE)(e + 0x9100), &n) == ERROR_INVALID_PARAMETER);
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;
      * a commit past the frames fails at its call. */

@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers, sockets' buffers, and the area's size as a host setting (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers, sockets' buffers, the area's size as a host setting, and the marks' second slice, sizes from the types (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -136,3 +136,15 @@ Stage 5 fixed the area at 64 GB. A host with a use for more (a program that rese
 Warpine's own (unverified): the key and the variable, their format, the range and the default. A settings file with `[high-memory]` is refused by a Warpine from before it ("no table"), which then starts with its defaults.
 
 Tests: `the_area_is_as_large_as_the_host_set` (2 GB, 512 GB with its last page written, sizes clamped), the settings' `an_area_is_gigabytes_with_their_letter` and `the_high_memory_area_comes_from_the_variable_or_the_default`, and `we_hello area` counting 4 GB blocks: 16 by default, 4 with the file's 16 GB, 32 with the variable's 128 GB over it, 128 with 512 GB.
+
+## Addendum 2026-12-18: the marks' second slice, sizes from the types
+
+The first slice left every pointer to a number or a structure refused past 4 GB: `DosOpen` took its name there but not its `PHFILE`. The rows now carry, for each plain pointer, the size of what its type points to (`WeCall::fixed`: the argument, the bytes, whether the call may write it), and DOSCALLS copies those like the others.
+
+- **The sizes** come from `gen_api`'s own reading of the headers (`Types::size_of`): scalars, and structures laid out as the C compilers lay them out, with padding, arrays whose bounds are numbers or integer `#define`s, nested structures and unions, and `#pragma pack(n)` regions (members aligned to at most `n`). A type it cannot size (a `long`, a pointer member, a bit field, an unknown bound) gets no mark, and the pointer stays refused. Structures with 64-bit members stay NULL only, as before.
+- **Not a byte's.** A pointer to characters or bytes is a buffer whose length the type hides (`DosQueryCurrentDir`'s `pBuf`): no mark.
+- **Arrays.** A type does not say that a parameter points to several of it. Those of DOSCALLS are listed by call and name (`ARRAY_PARAMS`: `DosQueryCp`'s `arCP`, `DosQueryNPipeSemState`'s `pnpss`, the muxwait calls' `pSemRec`, the file-lock ranges) and get no mark. The list was made by reading the 61 marked DOSCALLS prototypes; a module joins `BOUNCE_MODULES` only after its own are read (Warpine's own check, unverified).
+
+Marked: 61 DOSCALLS calls (322 rows in all carry sizes, the other modules' unused until they join).
+
+Tests: `gen_api`'s `pointees_are_sized_from_their_types` (padding, arrays, unions, packing, aliases of pointer typedefs, what gets no mark); `we_hello high`'s four checks (a `DATETIME` filled, `DosOpen`'s handle across a page boundary and its action, `DosQueryCurrentDisk`'s two values, a byte buffer still refused), 32 in all.

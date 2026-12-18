@@ -1146,11 +1146,13 @@ fn we_calls_report(we_calls: &str, we_exec: &str) -> String {
 
 fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, String> {
     let files = header_files(include_dir)?;
-    let texts: Vec<String> = files.iter()
-        .map(|p| fs::read_to_string(p).map(|t| we_calls::strip(&t)).map_err(|e| format!("cannot read {}: {e}", p.display())))
+    let raws: Vec<String> = files.iter()
+        .map(|p| fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display())))
         .collect::<Result<_, _>>()?;
+    let texts: Vec<String> = raws.iter().map(|t| we_calls::strip(t)).collect();
     let mut types = we_calls::Types::default();
-    for text in &texts {
+    for (raw, text) in raws.iter().zip(&texts) {
+        types.begin_header(raw);
         for stmt in we_calls::statements(text) { types.learn(&stmt); }
     }
     let by_name: HashMap<&str, &OrdEntry> = entries.iter().map(|e| (e.name.as_str(), e)).collect();
@@ -1166,7 +1168,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
             // How a refused call answers (ADR-0188 addendum 7).
             let refused = if we_calls::PM_FAILURE_MODULES.contains(&entry.module.as_str()) && !spec.ret_code { "PmFailure" } else { "Code" };
             let buffers = spec.buffers.iter().map(|(b, l, w)| format!("({b}, {l}, {w})")).collect::<Vec<_>>().join(", ");
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",
+            let fixed = spec.fixed.iter().map(|(k, n, w)| format!("({k}, {n}, {w})")).collect::<Vec<_>>().join(", ");
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], fixed: &[{fixed}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",
                                entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.strings, spec.ret);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
@@ -1185,8 +1188,10 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // procedure; ADR-0188); of `mparams`, a message parameter, taken whole\n\
 // (ADR-0188 addendum 2); of `strings`, a string the call only reads;\n\
 // `buffers`, each buffer's argument, its length's and whether the call\n\
-// may write it, told by their names (ADR-0210 stage 6, copied through\n\
-// memory below 4 GB when they lie past it); the rest are 32-bit values;\n\
+// may write it, told by their names; `fixed`, each pointer to data of\n\
+// a size its type gives, with that size and whether the call may write\n\
+// it (ADR-0210 stage 6, copied through memory below 4 GB when they lie\n\
+// past it); the rest are 32-bit values;\n\
 // `result`: how the\n\
 // result reaches the program (zero- or sign-extended, or a pointer\n\
 // raised to the high-memory window); `refused`: what a call whose\n\

@@ -821,6 +821,9 @@ pub(crate) struct WeCall {
     /// Buffers with their lengths (by their names, `pInfoBuf` / `cbInfoBuf`):
     /// the buffer's argument, its length's, whether the call may write it.
     pub buffers: &'static [(u8, u8, bool)],
+    /// Pointers to data of a size the type gives (`PULONG`, a plain
+    /// structure): the argument, the size, whether the call may write it.
+    pub fixed: &'static [(u8, u32, bool)],
     /// How the call's result reaches the program in RAX.
     pub result: WeResult,
     /// What the call answers when its arguments are refused.
@@ -1148,6 +1151,13 @@ impl super::Loader {
             let len = arg(l).map(|v| v as u32).filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(ArgError::PointerAbove4Gb(b))?;
             let data = self.we_read_bytes(va, len as usize).ok_or(ArgError::PointerAbove4Gb(b))?;
             keep(&mut out, b, va, &data, write)?;
+        }
+        for &(k, size, write) in call.fixed {
+            let k = usize::from(k);
+            if k >= argc.min(MAX_ARGS) || size > BOUNCE_BUFFER_MAX { continue; }
+            let Some(va) = past(k) else { continue };
+            let data = self.we_read_bytes(va, size as usize).ok_or(ArgError::PointerAbove4Gb(k))?;
+            keep(&mut out, k, va, &data, write)?;
         }
         Ok(out)
     }

@@ -174,7 +174,26 @@ pub struct WeCallSpec {
     /// `cbInfoBuf`): the buffer's argument, its length's, and whether the
     /// call may write it (not `const`).
     pub buffers: Vec<(u8, u8, bool)>,
+    /// Pointers to data of a size the type gives (`PULONG`, a plain
+    /// structure): the argument, the size in bytes, and whether the call
+    /// may write it (ADR-0210 stage 6, the second slice).
+    pub fixed: Vec<(u8, u32, bool)>,
 }
+
+/// Parameters that point to more than one of their type, which the type
+/// does not say: left unmarked, so a pointer past 4 GB stays refused
+/// there. By call and parameter name, from the prototypes of the calls
+/// whose module takes the copies (`we_exec::BOUNCE_MODULES`).
+pub const ARRAY_PARAMS: &[(&str, &str)] = &[
+    ("DosQueryCp", "arCP"),
+    ("DosQueryNPipeSemState", "pnpss"),
+    ("DosCreateMuxWaitSem", "pSemRec"),
+    ("DosQueryMuxWaitSem", "pSemRec"),
+    ("DosSetFileLocks", "pflUnlock"),
+    ("DosSetFileLocks", "pflLock"),
+    ("DosProtectSetFileLocks", "pflUnlock"),
+    ("DosProtectSetFileLocks", "pflLock"),
+];
 
 /// The prefixes a buffer's parameter name starts with before the part its
 /// length's name repeats after `cb` (`pInfoBuf` / `cbInfoBuf`, `pvData` /
@@ -216,6 +235,30 @@ fn pair_buffers(names: &[&str], pointer: u16, value: u16, constant: u16) -> Vec<
 pub struct Types {
     names: HashMap<String, Ty>,
     tags: HashMap<String, Ty>,
+    /// Sizes and alignments, in bytes, of the typedef names and structure
+    /// tags laid out alike at both widths; a type missing here has no
+    /// size this reader vouches for.
+    sizes: HashMap<String, (u32, u32)>,
+    tag_sizes: HashMap<String, (u32, u32)>,
+    /// What a pointer typedef (`PULONG`) points to, sized.
+    pointee_sizes: HashMap<String, (u32, u32)>,
+    /// Integer `#define`s, for array bounds (`CCHMAXPATH`).
+    consts: HashMap<String, u32>,
+    /// The structures declared under a `#pragma pack(n)`, by tag and by
+    /// typedef name, with their `n`: their members align to at most it.
+    packs: HashMap<String, u32>,
+}
+
+/// An integer literal: decimal or hexadecimal, with its suffixes and
+/// parentheses.
+fn integer(text: &str) -> Option<u32> {
+    let t = text.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let t = t.trim_end_matches(['u', 'U', 'l', 'L']);
+    match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => t.parse().ok(),
+        None => None,
+    }
 }
 
 /// The text without comments and preprocessor lines.
@@ -305,6 +348,134 @@ const QUALIFIERS: &[&str] = &["const", "volatile", "signed", "extern", "static",
                               "APIENTRY", "EXPENTRY", "_System", "SOMLINK", "SOMDLINK"];
 
 impl Types {
+    /// Before a header's statements are learned: its integer `#define`s
+    /// (from the text before [`strip`]), and whether it packs structures.
+    pub fn begin_header(&mut self, raw: &str) {
+        // `#pragma pack(push, n)` … `pack(pop)`, `pack(n)`, `pack()`.
+        let (mut stack, mut pack): (Vec<Option<u32>>, Option<u32>) = (Vec::new(), None);
+        for line in raw.lines().map(str::trim) {
+            if let Some(args) = line.strip_prefix("#pragma pack").and_then(|r| r.trim().strip_prefix('(')).and_then(|r| r.split(')').next()) {
+                let args: Vec<&str> = args.split(',').map(str::trim).collect();
+                match args.as_slice() {
+                    ["push"] => stack.push(pack),
+                    ["push", n] => { stack.push(pack); pack = integer(n); }
+                    ["pop"] => pack = stack.pop().flatten(),
+                    [n] => pack = integer(n),
+                    _ => {}
+                }
+                continue;
+            }
+            let Some(n) = pack else { continue };
+            for key in ["struct ", "union "] {
+                for (i, _) in line.match_indices(key) {
+                    let tag = ident(line[i + key.len()..].trim_start());
+                    if !tag.is_empty() { self.packs.insert(tag.to_owned(), n); }
+                }
+            }
+            if let Some(names) = line.strip_prefix('}') {
+                for d in names.split([',', ';']) {
+                    let name = ident(d.trim().trim_start_matches(['*', ' ']));
+                    if !name.is_empty() { self.packs.insert(name.to_owned(), n); }
+                }
+            }
+        }
+        for line in raw.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("#define ") else { continue };
+            let mut words = rest.splitn(2, char::is_whitespace);
+            let (Some(name), Some(value)) = (words.next(), words.next()) else { continue };
+            let value = value.split("/*").next().unwrap_or(value);
+            if let Some(v) = integer(value) { self.consts.entry(name.to_owned()).or_insert(v); }
+        }
+    }
+
+    /// The size and alignment of the type `words` name, when it is laid
+    /// out alike at both widths and this reader knows it: no pointer, no
+    /// `long`, no packed or unknown structure.
+    pub fn size_of(&self, words: &str) -> Option<(u32, u32)> {
+        if words.contains('*') { return None; }
+        let base: Vec<&str> = words.split_whitespace().filter(|w| !QUALIFIERS.contains(w)).collect();
+        let has = |w: &str| base.contains(&w);
+        if let Some(i) = base.iter().position(|w| *w == "struct" || *w == "union") {
+            return base.get(i + 1).and_then(|tag| self.tag_sizes.get(*tag)).copied();
+        }
+        if base.iter().filter(|w| **w == "long").count() >= 2 { return Some((8, 8)); }
+        if has("long") || has("void") || has("VOID") { return None; }
+        if has("char") || has("_Bool") { return Some((1, 1)); }
+        if has("short") { return Some((2, 2)); }
+        if has("double") { return Some((8, 8)); }
+        if has("int") || has("unsigned") || has("float") { return Some((4, 4)); }
+        match base.as_slice() {
+            [name] => match *name {
+                "int8_t" | "uint8_t" => Some((1, 1)),
+                "int16_t" | "uint16_t" => Some((2, 2)),
+                "int32_t" | "uint32_t" => Some((4, 4)),
+                "int64_t" | "uint64_t" => Some((8, 8)),
+                _ => self.sizes.get(*name).copied(),
+            },
+            _ => None,
+        }
+    }
+
+    /// The size of what a parameter of type `words` points to: one `*`
+    /// after a sized type, or a pointer typedef to one.
+    pub fn pointee_size(&self, words: &str) -> Option<u32> {
+        let size = match words.matches('*').count() {
+            0 => {
+                let base: Vec<&str> = words.split_whitespace().filter(|w| !QUALIFIERS.contains(w)).collect();
+                match base.as_slice() { [name] => self.pointee_sizes.get(*name).copied(), _ => None }
+            }
+            1 => self.size_of(&words.replace('*', " ")),
+            _ => None,
+        };
+        size.map(|(s, _)| s)
+    }
+
+    /// A structure's (or union's) size and alignment from its body, laid
+    /// out as the C compilers do without packing; None for a member this
+    /// reader cannot size (a pointer, a `long`, a bit field, a bound that
+    /// is no known constant).
+    /// `pack` is the `#pragma pack` value it is declared under, the most
+    /// its members (and it) align to.
+    fn record_size(&self, body: &str, union: bool, pack: Option<u32>) -> Option<(u32, u32)> {
+        let (mut end, mut align) = (0u32, 1u32);
+        let mut place = |size: u32, a: u32, count: u32| -> Option<()> {
+            let a = pack.map_or(a, |p| a.min(p.max(1)));
+            align = align.max(a);
+            let bytes = size.checked_mul(count)?;
+            if union { end = end.max(bytes); } else { end = end.next_multiple_of(a).checked_add(bytes)?; }
+            Some(())
+        };
+        // A declarator's count: 1, or its array bounds' product.
+        let count = |d: &str| -> Option<u32> {
+            if d.contains('*') || d.contains(':') { return None; }
+            let mut n = 1u32;
+            for bound in d.split('[').skip(1) {
+                let b = bound.split(']').next()?.trim();
+                n = n.checked_mul(integer(b).or_else(|| self.consts.get(b).copied())?)?;
+            }
+            Some(n)
+        };
+        let mut any = false;
+        for member in statements(body).iter().filter(|m| !m.is_empty()) {
+            any = true;
+            if let Some((head, inner_rest)) = member.split_once('{') {
+                let (inner, declarators) = inner_rest.rsplit_once('}')?;
+                let (size, a) = self.record_size(inner, head.trim_start().starts_with("union"), pack)?;
+                if declarators.trim().is_empty() { place(size, a, 1)?; }
+                for d in declarators.split(',').filter(|d| !d.trim().is_empty()) { place(size, a, count(d)?)?; }
+                continue;
+            }
+            let mut declarators = member.split(',');
+            let first = declarators.next()?.trim();
+            let plain = first.split('[').next()?.trim_end();
+            let split = plain.rfind([' ', '*'])?;
+            let (size, a) = self.size_of(&plain[..=split])?;
+            place(size, a, count(&first[split + 1..])?)?;
+            for d in declarators { place(size, a, count(d)?)?; }
+        }
+        any.then(|| (end.next_multiple_of(align), align))
+    }
+
     /// The type that `words` (a declaration's type, `*`s separate) name.
     pub fn resolve(&self, words: &str) -> Ty {
         let stars = words.matches('*').count();
@@ -346,7 +517,11 @@ impl Types {
             // `struct tag { … }` on its own.
             if let Some((head, body)) = stmt.split_once('{')
                 && let Some(tag) = head.trim().strip_prefix("struct ").or_else(|| head.trim().strip_prefix("union ")) {
-                let ty = self.record(body.rsplit_once('}').map_or(body, |(b, _)| b));
+                let body = body.rsplit_once('}').map_or(body, |(b, _)| b);
+                let ty = self.record(body);
+                if let Some(size) = self.record_size(body, head.trim().starts_with("union"), self.packs.get(tag.trim()).copied()) {
+                    self.tag_sizes.entry(tag.trim().to_owned()).or_insert(size);
+                }
                 self.tags.insert(tag.trim().to_owned(), ty);
             }
             return;
@@ -355,9 +530,18 @@ impl Types {
         // names are integers.
         if let Some((head, body_rest)) = rest.split_once('{') {
             let Some((body, declarators)) = body_rest.rsplit_once('}') else { return };
-            let ty = if head.trim_start().starts_with("enum") { Ty::Scalar } else { self.record(body) };
-            if let Some(tag) = head.split_whitespace().nth(1) { self.tags.insert(tag.to_owned(), ty.clone()); }
-            for d in declarators.split(',') { self.declare(d, ty.clone()); }
+            let is_enum = head.trim_start().starts_with("enum");
+            let ty = if is_enum { Ty::Scalar } else { self.record(body) };
+            // Packed when its tag or one of its names was declared so.
+            let pack = head.split_whitespace().nth(1).into_iter()
+                .chain(declarators.split(',').map(|d| ident(d.trim().trim_start_matches(['*', ' ']))))
+                .find_map(|n| self.packs.get(n).copied());
+            let size = if is_enum { Some((4, 4)) } else { self.record_size(body, head.trim_start().starts_with("union"), pack) };
+            if let Some(tag) = head.split_whitespace().nth(1) {
+                if let Some(size) = size { self.tag_sizes.entry(tag.to_owned()).or_insert(size); }
+                self.tags.insert(tag.to_owned(), ty.clone());
+            }
+            for d in declarators.split(',') { self.declare(d, ty.clone(), size, None); }
             return;
         }
         // A function type or function pointer type.
@@ -389,19 +573,48 @@ impl Types {
         let base_stars = base_words.matches('*').count();
         let base_ty = self.resolve(base_words.trim_end_matches('*'));
         let wrap = |mut t: Ty, n: usize| { for _ in 0..n { t = Ty::Ptr(Box::new(t)); } t };
-        self.declare(name, wrap(base_ty.clone(), base_stars));
-        for d in parts { self.declare(d, base_ty.clone()); }
+        // Sizes: the base type's, and for an alias of a pointer typedef
+        // what that points to.
+        let base_plain = base_words.trim_end_matches('*');
+        let size = self.size_of(base_plain);
+        let pointee = self.pointee_size_of_name(base_plain);
+        match base_stars {
+            0 => self.declare(name, base_ty.clone(), size, pointee),
+            1 => self.declare(name, wrap(base_ty.clone(), 1), None, size),
+            n => self.declare(name, wrap(base_ty.clone(), n), None, None),
+        }
+        for d in parts { self.declare(d, base_ty.clone(), size, pointee); }
     }
 
     /// `name` (with its `*`s and array suffix) as a typedef of `ty`; the
     /// first definition stays (os2def.h gives WE's first).
-    fn declare(&mut self, declarator: &str, ty: Ty) {
+    ///
+    /// `size` is the type's size when known and `pointee` what it points
+    /// to (a pointer typedef's alias): a declarator without `*` keeps
+    /// both, one with a single `*` points to `size`.
+    fn declare(&mut self, declarator: &str, ty: Ty, size: Option<(u32, u32)>, pointee: Option<(u32, u32)>) {
         let stars = declarator.matches('*').count();
         let name = ident(declarator.trim().trim_start_matches(['*', ' ']));
-        if name.is_empty() { return; }
+        if name.is_empty() || self.names.contains_key(name) { return; }
         let mut t = ty;
         for _ in 0..stars { t = Ty::Ptr(Box::new(t)); }
-        self.names.entry(name.to_owned()).or_insert(t);
+        self.names.insert(name.to_owned(), t);
+        // An array typedef has another size: left out.
+        if declarator.contains('[') { return; }
+        match stars {
+            0 => {
+                if let Some(s) = size { self.sizes.insert(name.to_owned(), s); }
+                if let Some(p) = pointee { self.pointee_sizes.insert(name.to_owned(), p); }
+            }
+            1 => if let Some(s) = size { self.pointee_sizes.insert(name.to_owned(), s); },
+            _ => {}
+        }
+    }
+
+    /// What the pointer typedef `words` name points to, if they name one.
+    fn pointee_size_of_name(&self, words: &str) -> Option<(u32, u32)> {
+        let base: Vec<&str> = words.split_whitespace().filter(|w| !QUALIFIERS.contains(w)).collect();
+        match base.as_slice() { [name] => self.pointee_sizes.get(*name).copied(), _ => None }
     }
 
     /// A structure's body: laid out alike when every member is a scalar
@@ -572,11 +785,14 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     // At most 16 arguments: the rows' masks are `u16`, as is `we_exec.rs`'s
     // MAX_ARGS (it was 12, leaving `WinCreateWindow`'s 13 out).
     if params.len() > 16 || params.contains(&"...") { return None; }
-    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false, strings: 0, buffers: Vec::new() };
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false, strings: 0, buffers: Vec::new(), fixed: Vec::new() };
     // For the buffer marks: each parameter's name, which are values, which
     // `const` (ADR-0210 stage 6).
     let mut names = vec![""; params.len()];
     let (mut values, mut constant) = (0u16, 0u16);
+    // What each parameter points to, sized (more than a byte: a pointer
+    // to characters or bytes is a buffer, whose length the type hides).
+    let mut pointees = vec![None; params.len()];
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -588,6 +804,9 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
         names[i] = param_name(p, ty_words);
         if ty_words.contains("const") || ty_words.trim() == "PCSZ" || ty_words.trim() == "PCVOID" { constant |= 1 << i; }
         if !array && read_only_string(ty_words) { spec.strings |= 1 << i; }
+        if !array && !ARRAY_PARAMS.contains(&(name, names[i])) {
+            pointees[i] = types.pointee_size(ty_words).filter(|&s| s > 1);
+        }
         if !array && (NARROW_VALUE_TYPES.contains(&ty_words.trim())
                       || (ty_words.trim() == "PFN" && NARROW_PFN_CALLS.contains(&name))) {
             spec.narrow_values |= 1 << i;
@@ -625,6 +844,11 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     // Strings and buffers among the plain pointers only.
     spec.strings &= spec.pointers & !spec.pointer_outs;
     spec.buffers = pair_buffers(&names, spec.pointers & !spec.pointer_outs & !spec.strings, values, constant);
+    let plain = spec.pointers & !spec.pointer_outs & !spec.strings;
+    spec.fixed = pointees.iter().enumerate()
+        .filter(|&(i, _)| plain & (1 << i) != 0 && !spec.buffers.iter().any(|b| usize::from(b.0) == i))
+        .filter_map(|(i, size)| size.map(|s| (i as u8, s, constant & (1 << i) == 0)))
+        .collect();
     all.then_some(spec)
 }
 
@@ -809,6 +1033,56 @@ APIRET APIENTRY DosUnnamed(PVOID, ULONG);
         assert_eq!(c["DosNameOnly"].strings, 0, "a PSZ may be written");
         assert!(c["DosNameOnly"].buffers.is_empty(), "psz with cb pairs no name");
         assert!(c["DosUnnamed"].buffers.is_empty() && c["DosUnnamed"].strings == 0);
+    }
+
+    /// Pointers to data of a size the type gives (ADR-0210 stage 6, the
+    /// second slice): a scalar's, a plain structure's laid out as the C
+    /// compilers do (padding, arrays with constant bounds, nested
+    /// structures and unions), through pointer typedefs and their aliases;
+    /// not a byte's (a buffer), a `long`'s, a bit field's, a packed
+    /// header's or a listed array parameter's.
+    #[test]
+    fn pointees_are_sized_from_their_types() {
+        const DOS: &str = r#"
+#define CCHNAME 13
+#define BIG (0x20)
+typedef unsigned int ULONG, *PULONG;
+typedef unsigned short USHORT;
+typedef unsigned char UCHAR, BYTE, *PBYTE;
+typedef long long LONGLONG;
+typedef ULONG HFILE;
+typedef HFILE *PHFILE;
+typedef PHFILE PMYFILE;
+typedef ULONG APIRET;
+typedef struct _DT { UCHAR h; UCHAR m; USHORT year; short tz; UCHAR weekday; } DT, *PDT;
+typedef struct _MIX { UCHAR c; LONGLONG wide; char name[CCHNAME]; USHORT pair[2][3]; union { ULONG a; UCHAR b[BIG]; } u; } MIX, *PMIX;
+typedef struct _BITS { USHORT day : 5; USHORT month : 4; } BITS, *PBITS;
+typedef struct _LNG { long l; } LNG, *PLNG;
+typedef struct _REC { ULONG h; ULONG user; } REC, *PREC;
+APIRET APIENTRY DosOne(PHFILE phf, PMYFILE phf2, ULONG *pul, const DT *pdtIn, PDT pdt, PMIX pmix);
+APIRET APIENTRY DosNot(PBYTE pb, PBITS pbits, PLNG plng, void *pv, ULONG **ppul, ULONG aul[]);
+APIRET APIENTRY DosCreateMuxWaitSem(ULONG c, PREC pSemRec, PREC pOther);
+"#;
+        let text = strip(DOS);
+        let mut types = Types::default();
+        types.begin_header(DOS);
+        for stmt in statements(&text) { types.learn(&stmt); }
+        assert_eq!((types.size_of("DT"), types.size_of("MIX"), types.size_of("BITS"), types.size_of("LNG")),
+                   (Some((8, 2)), Some((80, 8)), None, None), "1+1+2+2+1 padded; 1, 8 at 8, 13, 12 at 30, a union of 32 at 44");
+        let c: HashMap<String, WeCallSpec> = classify(&text, &types).into_iter().map(|s| (s.name.clone(), s)).collect();
+        assert_eq!(c["DosOne"].fixed, vec![(0, 4, true), (1, 4, true), (2, 4, true), (3, 8, false), (4, 8, true)],
+                   "MIX holds a 64-bit member: NULL only, as before");
+        assert!(c["DosNot"].fixed.is_empty(), "{:?}", c["DosNot"].fixed);
+        assert_eq!(c["DosCreateMuxWaitSem"].fixed, vec![(2, 8, true)], "pSemRec is a listed array");
+        // Under `#pragma pack`: members align to at most its value, until
+        // its pop.
+        const PACKED: &str = "typedef unsigned int ULONG;\ntypedef unsigned char UCHAR;\n#pragma pack(push, 1)\n\
+            typedef struct _P1 {\n UCHAR c;\n ULONG l;\n} P1, *PP1;\n#pragma pack(push, 2)\ntypedef struct {\n UCHAR c;\n ULONG l;\n} P2;\n\
+            #pragma pack(pop)\n#pragma pack(pop)\ntypedef struct _N {\n UCHAR c;\n ULONG l;\n} N;\n";
+        let mut packed = Types::default();
+        packed.begin_header(PACKED);
+        for stmt in statements(&strip(PACKED)) { packed.learn(&stmt); }
+        assert_eq!((packed.size_of("P1"), packed.size_of("P2"), packed.size_of("N")), (Some((5, 1)), Some((6, 2)), Some((8, 4))));
     }
 
     /// SOM's calls (ADR-0189): the kernel's functions and the root
