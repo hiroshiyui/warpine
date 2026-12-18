@@ -1,0 +1,35 @@
+# ADR-0212: Metafiles, first as recorded pictures
+
+- **Status:** Proposed
+- **Date:** 2026-12-18
+- **Relates to:** ADR-0202 (the PDF printer: page pictures), ADR-0004 addendum (spec-equivalent implementations), ADR-0105 (Warpine's own message-file format), ADR-0112 (fuzzing parsers)
+
+## Context
+
+`DevOpenDC(OD_METAFILE)` fails with `PMERR_INV_DC_TYPE`, and none of the metafile calls exist (`GpiPlayMetaFile` 411, `GpiSaveMetaFile` 500, `GpiLoadMetaFile` 401, `GpiDeleteMetaFile` 375, `GpiCopyMetaFile` 365, `GpiQueryMetaFileLength` 466, `GpiQueryMetaFileBits` 465, `GpiSetMetaFileBits` 536; ordinals from Open Watcom's import library). Programs use them to keep a drawing, put it on the clipboard (`CF_METAFILE`) and print it; the Workplace Shell's `wpPrintMetaFile` waits on them too.
+
+The *PM Reference* gives the calls' behaviour: [`DevCloseDC`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm1/022_L2H_DevCloseDCReturnValu.html) on a metafile device context returns the metafile's handle, and [its restrictions](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm5/499_L3_MetafileRestrictions.html) say what a program may do while recording. It also describes IBM's stored form, the [metafile data format](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm5/500_L3_MetafileDataFormat.html): MO:DCA structured fields holding GOCA drawing orders. Reading and writing that needs every GPI call translated to and from orders, and Warpine's GPI rasterises straight onto surfaces: there is no list of drawing commands to record.
+
+## Decision (proposed)
+
+1. **A metafile is, first, a recorded picture.** A metafile device context is a surface of the page's size, as the PDF printer's page is (ADR-0202); a presentation space associated with it draws there as on any other. `DevCloseDC` ends the recording and returns an `HMF` holding the picture and its size in pels and in the units the presentation space had.
+2. **Playing** (`GpiPlayMetaFile`) draws the picture into the target presentation space, scaled to its page. Of the options, `PMF_SEGBASE`, `PMF_LOADTYPE`, `PMF_RESOLVE`, `PMF_LCIDS` and `PMF_COLORTABLES` / `PMF_COLORREALIZABLE` are taken and ignored, as a picture holds no segments, fonts or colour tables to resolve; `PMF_RESET` and `PMF_SUPPRESS` are honoured. The description is the one the device context was opened with.
+3. **Handles.** `GpiCopyMetaFile`, `GpiDeleteMetaFile`; a handle belongs to its process, and is freed with it. `GpiSaveMetaFile` writes the file and, as the Reference says, deletes the handle.
+4. **The stored form is Warpine's own** (`GpiSaveMetaFile` / `GpiLoadMetaFile`, `GpiQueryMetaFileBits` / `GpiSetMetaFileBits`): a header (a signature that is no MO:DCA structured field's start, a version, the size in pels and in page units, the description's length) and the picture, deflated. IBM's `.MET` files are not read, and a program that parses the bits itself will not find orders there. Same stance as message files (ADR-0105). The reader is bounded and fuzzed (`metafile`).
+5. **Later, drawing orders.** A resolution-independent metafile needs the GPI to record its calls. That is a second step, with its own addendum: a command list beside the surface, kept in the same file under a later version, so pictures saved by step one stay readable. Whether that list is GOCA (and `.MET` files become readable) is decided there.
+
+Unverified: everything a program can see that the Reference does not fix, above all the stored bits and the ignored options.
+
+## Steps
+
+1. Headers and ordinals; the device context, `DevCloseDC`'s handle, copy and delete.
+2. `GpiPlayMetaFile`, with a golden picture of a played metafile.
+3. Save, load, the bits calls; the reader's fuzz target.
+4. `CF_METAFILE` on the clipboard within a session; `wpPrintMetaFile`.
+5. Drawing orders (decision 5).
+
+## Consequences
+
+- Programs that record, play, save and load their own metafiles work, at the recording's resolution: a metafile played larger is a scaled picture.
+- Files are not interchangeable with OS/2's, in either direction, until step 5 decides otherwise.
+- The recording costs a page's surface in memory per open metafile device context.
