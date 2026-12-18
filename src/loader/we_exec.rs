@@ -554,6 +554,49 @@ pub(crate) fn pass_whole_mparam(k: usize, v: u64) {
 /// is not lowered to 32 bits, and the handler reads it whole through
 /// [`wide_address`]; every other call refuses it. A call's handler moves
 /// here when it reads and writes those arguments through `GuestPhys`.
+/// The modules whose calls take their marked strings and buffers past
+/// 4 GB (`WeCall::strings`, `WeCall::buffers`) through copies below it
+/// (ADR-0210 stage 6, its first slice): their handlers are done when they
+/// return, so the copies can be written back and freed then.
+const BOUNCE_MODULES: &[&str] = &["DOSCALLS"];
+/// The longest string past 4 GB a call takes (with its NUL): a path or a
+/// name, well inside it.
+const BOUNCE_STRING_MAX: usize = 0x1_0000;
+/// The largest buffer past 4 GB a call takes through a copy; a larger one
+/// is refused as before (`DosRead` / `DosWrite` move theirs in chunks).
+const BOUNCE_BUFFER_MAX: u32 = 0x10_0000;
+
+/// A call's strings and buffers past 4 GB, copied into blocks of
+/// Warpine's below it for its handler (ADR-0210 stage 6): each one's
+/// address in the program, its copy's, its length and whether the call may
+/// write it. The copies are freed when this goes.
+pub(crate) struct Bounced<'a> {
+    loader: &'a super::Loader,
+    copies: Vec<(u64, u32, u32, bool)>,
+}
+
+impl Bounced<'_> {
+    /// The copy of the program's address `va`, if it has one.
+    fn lower(&self, va: u64) -> Option<u32> {
+        self.copies.iter().find(|c| c.0 == va).map(|c| c.1)
+    }
+
+    /// Copy what the call wrote back to the program's memory; false when a
+    /// page there could not be written (freed by another thread meanwhile).
+    fn write_back(&self) -> bool {
+        self.copies.iter().filter(|c| c.3).all(|&(va, copy, len, _)| {
+            self.loader.guest_read_bytes(copy, len as usize).and_then(|data| self.loader.we_write_bytes(va, &data)).is_some()
+        })
+    }
+}
+
+impl Drop for Bounced<'_> {
+    fn drop(&mut self) {
+        let mut mem = self.loader.shared.mem_mgr.lock_or_recover();
+        for &(_, copy, _, _) in &self.copies { mem.free(copy); }
+    }
+}
+
 pub(crate) static WIDE_POINTER_CALLS: &[(&str, &str, u16)] = &[
     // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
     ("DOSCALLS", "DosQuerySysInfo", 0b0100),
@@ -772,6 +815,12 @@ pub(crate) struct WeCall {
     /// Message parameters (`MPARAM`): never lowered; the PM handlers take
     /// them whole (`mparam`, ADR-0188 addendum 2).
     pub mparams: u16,
+    /// Strings the call only reads (`PCSZ`): past 4 GB, copied below it
+    /// for the call (ADR-0210 stage 6, the generated buffer marks).
+    pub strings: u16,
+    /// Buffers with their lengths (by their names, `pInfoBuf` / `cbInfoBuf`):
+    /// the buffer's argument, its length's, whether the call may write it.
+    pub buffers: &'static [(u8, u8, bool)],
     /// How the call's result reaches the program in RAX.
     pub result: WeResult,
     /// What the call answers when its arguments are refused.
@@ -852,7 +901,7 @@ enum Refusal {
 }
 
 /// Why a WE call's arguments were refused.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgError {
     /// Argument `n` is a pointer Warpine does not reach: at or above 4 GB
     /// outside the high-memory window, or at the pool's own addresses
@@ -1069,6 +1118,59 @@ impl super::Loader {
 
     /// The `i`th stack argument of a WE call (past its 8-byte return
     /// address) at `rsp`, read at 64 bits.
+    /// Copy a call's strings and buffers that lie past 4 GB (`call`'s
+    /// marks; arguments of `skip` left alone, taken whole) into blocks of
+    /// Warpine's below it (ADR-0210 stage 6). A string longer than
+    /// [`BOUNCE_STRING_MAX`], a buffer larger than [`BOUNCE_BUFFER_MAX`],
+    /// or one whose pages cannot be read, refuses the argument, as a pointer
+    /// past 4 GB was refused before.
+    fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16)
+                    -> Result<Bounced<'_>, ArgError> {
+        let mut out = Bounced { loader: self, copies: Vec::new() };
+        let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
+        let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
+        let keep = |out: &mut Bounced<'_>, k: usize, va: u64, data: &[u8], write: bool| -> Result<(), ArgError> {
+            if out.lower(va).is_some() { return Ok(()); }
+            let len = u32::try_from(data.len()).map_err(|_| ArgError::PointerAbove4Gb(k))?;
+            let copy = self.alloc_for_warpine(len.max(1)).ok_or(ArgError::PointerAbove4Gb(k))?;
+            out.copies.push((va, copy, len, write));
+            self.guest_write_bytes(copy, data).ok_or(ArgError::PointerAbove4Gb(k))
+        };
+        for k in (0..argc.min(MAX_ARGS)).filter(|k| call.strings & (1 << k) != 0) {
+            let Some(va) = past(k) else { continue };
+            let text = self.we_read_string(va, BOUNCE_STRING_MAX).ok_or(ArgError::PointerAbove4Gb(k))?;
+            keep(&mut out, k, va, &text, false)?;
+        }
+        for &(b, l, write) in call.buffers {
+            let (b, l) = (usize::from(b), usize::from(l));
+            if b >= argc.min(MAX_ARGS) || l >= argc.min(MAX_ARGS) { continue; }
+            let Some(va) = past(b) else { continue };
+            let len = arg(l).map(|v| v as u32).filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(ArgError::PointerAbove4Gb(b))?;
+            let data = self.we_read_bytes(va, len as usize).ok_or(ArgError::PointerAbove4Gb(b))?;
+            keep(&mut out, b, va, &data, write)?;
+        }
+        Ok(out)
+    }
+
+    /// The string at a WE program's address `va`, with its NUL, read a page
+    /// at a time; None without a NUL in `max` bytes or past a page the
+    /// program cannot read.
+    fn we_read_string(&self, va: u64, max: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = va;
+        while out.len() < max {
+            let n = (((at | u64::from(PAGE_SIZE - 1)) + 1 - at) as usize).min(max - out.len());
+            let piece = self.we_read_bytes(at, n)?;
+            if let Some(end) = piece.iter().position(|&c| c == 0) {
+                out.extend_from_slice(&piece[..=end]);
+                return Some(out);
+            }
+            out.extend_from_slice(&piece);
+            at = at.checked_add(n as u64)?;
+        }
+        None
+    }
+
     fn we_stack_arg(&self, rsp: u64, i: usize) -> Option<u64> {
         let at = rsp.checked_add(RETURN_ADDRESS_BYTES.checked_mul(1 + i as u64)?)?;
         self.we_read_u64(at)
@@ -1630,8 +1732,17 @@ impl super::Loader {
                         whole.set |= 1 << k;
                     }
                 }
-                let args = narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack)
-                    .and_then(|()| we_args(argc, (call.pointers | struct_mask) & !whole.set, call.null_only & !struct_mask, registers, stack, &|v| self.we_lower(v)));
+                // Strings and buffers past 4 GB of the generated marks: copied
+                // below it for the handler (ADR-0210 stage 6).
+                let bounced = if BOUNCE_MODULES.contains(&entry.module) {
+                    self.we_bounce_in(call, argc, registers, &stack, whole.set)
+                } else {
+                    Ok(Bounced { loader: self, copies: Vec::new() })
+                };
+                let lower = |v: u64| bounced.as_ref().ok().and_then(|b| b.lower(v)).or_else(|| self.we_lower(v));
+                let args = bounced.as_ref().map(|_| ()).map_err(|&e| e)
+                    .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
+                    .and_then(|()| we_args(argc, (call.pointers | struct_mask) & !whole.set, call.null_only & !struct_mask, registers, stack, &lower));
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
@@ -1669,6 +1780,9 @@ impl super::Loader {
                             }
                         };
                         WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
+                        if let Ok(b) = &bounced && !b.write_back() {
+                            warn!("[VCPU {vcpu_id}] WE {}: a buffer past 4 GB went during the call", entry.name);
+                        }
                         // What the call wrote in a pointer's place: an
                         // address in the pool is the window's (ADR-0187).
                         for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {

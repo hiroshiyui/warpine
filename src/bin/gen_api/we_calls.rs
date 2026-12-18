@@ -166,6 +166,49 @@ pub struct WeCallSpec {
     pub ret: RetKind,
     /// Whether its result is an error code (`APIRET`, `SPLERR`).
     pub ret_code: bool,
+    /// Bit i: argument i is a string the call only reads (`PCSZ`, `const
+    /// char *`): copied whole, up to its NUL, when it lies past 4 GB
+    /// (ADR-0210 stage 6, the generated buffer marks).
+    pub strings: u16,
+    /// Buffers and their lengths, told by their names (`pInfoBuf` with
+    /// `cbInfoBuf`): the buffer's argument, its length's, and whether the
+    /// call may write it (not `const`).
+    pub buffers: Vec<(u8, u8, bool)>,
+}
+
+/// The prefixes a buffer's parameter name starts with before the part its
+/// length's name repeats after `cb` (`pInfoBuf` / `cbInfoBuf`, `pvData` /
+/// `cbData`).
+const BUFFER_PREFIXES: &[&str] = &["pv", "pb", "pch", "p"];
+
+/// A parameter's name: the identifier after its type's words.
+fn param_name<'a>(p: &'a str, ty_words: &str) -> &'a str {
+    if ty_words.len() >= p.len() { return ""; }
+    ident(p[ty_words.len()..].trim_start_matches(['*', ' ']))
+}
+
+/// Whether a parameter's type words name a string only read: `PCSZ` or a
+/// `const` pointer to characters.
+fn read_only_string(ty_words: &str) -> bool {
+    let words: Vec<&str> = ty_words.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+    words.contains(&"PCSZ")
+        || (words.contains(&"const") && ty_words.matches('*').count() == 1 && words.iter().any(|w| matches!(*w, "char" | "CHAR")))
+}
+
+/// Pair each buffer with its length by their names (see [`BUFFER_PREFIXES`]):
+/// `names[i]` and whether parameter i is a plain pointer (`pointer`), a
+/// value (`value`), `const` (`constant`).
+fn pair_buffers(names: &[&str], pointer: u16, value: u16, constant: u16) -> Vec<(u8, u8, bool)> {
+    let mut out = Vec::new();
+    for (b, name) in names.iter().enumerate().filter(|&(b, _)| pointer & (1 << b) != 0) {
+        let Some(rest) = BUFFER_PREFIXES.iter().find_map(|p| name.strip_prefix(p).filter(|r| r.starts_with(|c: char| c.is_ascii_uppercase())))
+        else { continue };
+        let want = format!("cb{rest}");
+        if let Some(l) = names.iter().position(|n| *n == want).filter(|&l| value & (1 << l) != 0) {
+            out.push((b as u8, l as u8, constant & (1 << b) == 0));
+        }
+    }
+    out
 }
 
 /// The headers' types: typedef names and structure tags.
@@ -529,7 +572,11 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     // At most 16 arguments: the rows' masks are `u16`, as is `we_exec.rs`'s
     // MAX_ARGS (it was 12, leaving `WinCreateWindow`'s 13 out).
     if params.len() > 16 || params.contains(&"...") { return None; }
-    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false };
+    let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false, strings: 0, buffers: Vec::new() };
+    // For the buffer marks: each parameter's name, which are values, which
+    // `const` (ADR-0210 stage 6).
+    let mut names = vec![""; params.len()];
+    let (mut values, mut constant) = (0u16, 0u16);
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -538,6 +585,9 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
             _ => p,
         };
         let array = p.len() != params[i].len();
+        names[i] = param_name(p, ty_words);
+        if ty_words.contains("const") || ty_words.trim() == "PCSZ" || ty_words.trim() == "PCVOID" { constant |= 1 << i; }
+        if !array && read_only_string(ty_words) { spec.strings |= 1 << i; }
         if !array && (NARROW_VALUE_TYPES.contains(&ty_words.trim())
                       || (ty_words.trim() == "PFN" && NARROW_PFN_CALLS.contains(&name))) {
             spec.narrow_values |= 1 << i;
@@ -568,10 +618,13 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
             Some(2) => { spec.null_only |= 1 << i; true }
             Some(3) if POINTER_OUT_CALLS.contains(&name) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
             Some(3) => { spec.null_only |= 1 << i; true }
-            Some(_) => true,
+            Some(_) => { values |= 1 << i; true }
             None => false,
         }
     });
+    // Strings and buffers among the plain pointers only.
+    spec.strings &= spec.pointers & !spec.pointer_outs;
+    spec.buffers = pair_buffers(&names, spec.pointers & !spec.pointer_outs & !spec.strings, values, constant);
     all.then_some(spec)
 }
 
@@ -723,6 +776,39 @@ OS2_PASCAL_API(USHORT, KbdGet, (PKEY p, USHORT h), (ULONG h, PKEY p), (h, p))
         assert_eq!((c["VioWrtTTY"].args, c["VioWrtTTY"].pointers, c["VioWrtTTY"].null_only), (3, 0b100, 0), "pch is the last");
         assert_eq!((c["KbdGet"].args, c["KbdGet"].pointers), (2, 0b10), "KEY learned after an invocation");
         assert!(classify(&text, &types).is_empty(), "no APIENTRY prototypes");
+    }
+
+    /// The generated buffer marks (ADR-0210 stage 6): a `PCSZ` or `const
+    /// char *` is a string only read, a `PSZ` is not; a buffer and its
+    /// length pair by their names (`pInfoBuf` / `cbInfoBuf`, `pvData` /
+    /// `cbData`), written unless `const`, and only with a value length (a
+    /// `PULONG pcbBuf` is no length); unnamed parameters pair with nothing.
+    #[test]
+    fn strings_and_buffers_are_marked_by_their_types_and_names() {
+        const DOS: &str = r#"
+typedef unsigned int ULONG, *PULONG;
+typedef unsigned char BYTE, *PBYTE;
+typedef void *PVOID;
+typedef const void *PCVOID;
+typedef char *PSZ;
+typedef const char *PCSZ;
+typedef ULONG APIRET;
+APIRET APIENTRY DosQueryPathInfo(PCSZ pszPathName, ULONG ulInfoLevel, PVOID pInfoBuf, ULONG cbInfoBuf);
+APIRET APIENTRY DosSetData(const char *name, PCVOID pvData, ULONG cbData);
+APIRET APIENTRY DosQueryCurrentDir(ULONG disknum, PBYTE pBuf, PULONG pcbBuf);
+APIRET APIENTRY DosNameOnly(PSZ pszOut, ULONG cbOut);
+APIRET APIENTRY DosUnnamed(PVOID, ULONG);
+"#;
+        let text = strip(DOS);
+        let mut types = Types::default();
+        for stmt in statements(&text) { types.learn(&stmt); }
+        let c: HashMap<String, WeCallSpec> = classify(&text, &types).into_iter().map(|s| (s.name.clone(), s)).collect();
+        assert_eq!((c["DosQueryPathInfo"].strings, c["DosQueryPathInfo"].buffers.clone()), (0b0001, vec![(2, 3, true)]));
+        assert_eq!((c["DosSetData"].strings, c["DosSetData"].buffers.clone()), (0b001, vec![(1, 2, false)]), "const: only read");
+        assert_eq!((c["DosQueryCurrentDir"].strings, c["DosQueryCurrentDir"].buffers.clone()), (0, vec![]), "a count's place is no length");
+        assert_eq!(c["DosNameOnly"].strings, 0, "a PSZ may be written");
+        assert!(c["DosNameOnly"].buffers.is_empty(), "psz with cb pairs no name");
+        assert!(c["DosUnnamed"].buffers.is_empty() && c["DosUnnamed"].strings == 0);
     }
 
     /// SOM's calls (ADR-0189): the kernel's functions and the root

@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18); its fifth, the reservation area with page states as runs (2026-12-18); `--gdb` reading it (2026-12-18); the first slice of its sixth, generated marks for strings and named buffers (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -103,3 +103,16 @@ The region's tables cost no host memory until written even before (the region is
 ## Addendum 2026-12-18: `--gdb` reads the area
 
 The GDB stub (`gdb_stub.rs`) takes a WE client's data address in the reservation area through the area's entries, as the calls do, instead of `we_exec::lower_address`, which knows only the pool's window. `we_ext::debugger_read` reads a page holding a frame whatever its access (a debugger sees a guard page's memory), an untouched committed page as zeros, and stops at a page no block commits. `debugger_write` writes only pages holding a frame, read-only ones too, checking every page before writing any: a committed page never touched has no frame to write to, and a write there fails rather than give it one, since backing a page is the program's touch (unverified). Both hold the page states' lock, so no free gives a frame back meanwhile. Tests: `we_ext.rs`'s `the_debugger_reaches_the_area_through_its_entries`, and `gdb_reaches_a_we_programs_memory_above_4_gb`, whose program now puts a string in the area too (a reservation filling the pool first), which GDB prints and changes.
+
+## Addendum 2026-12-18: the generated buffer marks, a first slice
+
+Decision 5 has `gen_api` mark, per call, which arguments are buffers and how long. The rows (`WeCall`) so far said only which arguments are pointers, so the first slice marks the two kinds the prototypes tell without more:
+
+- **Strings only read** (`WeCall::strings`): a `PCSZ` or a `const` pointer to characters. 120 calls have one.
+- **Buffers with their lengths** (`WeCall::buffers`): a pointer named `p…` / `pv…` / `pb…` / `pch…` whose rest another parameter repeats after `cb` as a value (`pInfoBuf` / `cbInfoBuf`), written back unless `const`. 26 calls, 12 of DOSCALLS (`DosQueryPathInfo`, `DosSetPathInfo`, `DosQueryFSInfo`, `DosSearchPath`, `DosPeekNPipe`, `DosEnumAttribute` and others). The pairing by names is Warpine's own reading of the headers (unverified); a pair that does not match stays as before, refused.
+
+**Copies, not spans.** A marked argument past 4 GB is copied into a block of Warpine's below 4 GB for the call (`we_exec::Bounced`: a string up to its NUL, at most 64 KB; a buffer at most 1 MB), the handler gets the copy's address, and what it wrote is copied back and the block freed when it returns. Decision 5 named spans; copies reach the same calls with no change to their handlers, at the cost of a copy, and a handler moves to spans only where that cost matters (`DosRead` / `DosWrite` already chunk). Two arguments naming the same memory share one copy.
+
+**DOSCALLS only** (`BOUNCE_MODULES`): its handlers are done when they return. A PM call may run the program before it returns (a call chain), so its copies would have to live to the chain's end; left for the next slice, with pointers to fixed-size data (`PULONG`, plain structures), which need the pointees' sizes in the rows.
+
+Tests: `gen_api`'s `strings_and_buffers_are_marked_by_their_types_and_names`; `we_hello high`'s three checks (a name past 4 GB to `DosOpen` and `DosDelete`, a `FILESTATUS3` there filled by `DosQueryPathInfo`), 29 in all.

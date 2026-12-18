@@ -1165,8 +1165,9 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
             }
             // How a refused call answers (ADR-0188 addendum 7).
             let refused = if we_calls::PM_FAILURE_MODULES.contains(&entry.module.as_str()) && !spec.ret_code { "PmFailure" } else { "Code" };
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, result: WeResult::{:?}, refused: WeRefused::{refused} }},",
-                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.ret);
+            let buffers = spec.buffers.iter().map(|(b, l, w)| format!("({b}, {l}, {w})")).collect::<Vec<_>>().join(", ");
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",
+                               entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.strings, spec.ret);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
     }
@@ -1182,7 +1183,11 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // otherwise in 64-bit code, NULL only until that layout is defined; of\n\
 // `narrow_values`, a 64-bit value that must fit in 32 bits (a window\n\
 // procedure; ADR-0188); of `mparams`, a message parameter, taken whole\n\
-// (ADR-0188 addendum 2); the rest are 32-bit values; `result`: how the\n\
+// (ADR-0188 addendum 2); of `strings`, a string the call only reads;\n\
+// `buffers`, each buffer's argument, its length's and whether the call\n\
+// may write it, told by their names (ADR-0210 stage 6, copied through\n\
+// memory below 4 GB when they lie past it); the rest are 32-bit values;\n\
+// `result`: how the\n\
 // result reaches the program (zero- or sign-extended, or a pointer\n\
 // raised to the high-memory window); `refused`: what a call whose\n\
 // arguments cannot be passed answers (an error code, or a PM call's\n\

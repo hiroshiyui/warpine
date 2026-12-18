@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **DOSCALLS' calls take names and buffers past 4 GB** (ADR-0210's sixth stage, a first slice): `gen_api` marks, from the headers, the strings a call only reads and the buffers named with their lengths (`pInfoBuf` / `cbInfoBuf`); a WE program's `DosOpen`, `DosDelete`, `DosQueryPathInfo`, `DosQueryFSInfo`, `DosSearchPath` and others then take them from the reservation area, copied below 4 GB for the call and back after it.
 - **`--gdb` reads WE memory past 4 GB**: the GDB stub reads and writes a WE program's reservation area through its page tables, as the calls do (an untouched committed page reads as zeros; a write needs a page the program has touched).
 - **A 64 GB reservation area for WE programs** (ADR-0210's fifth stage): memory past 4 GB is reserved at 512 GB, more address space than its 3 GB of frames, so a program reserves gigabytes and commits what it uses; page states are kept as runs and changes walk only the 2 MBs holding frames, and the area's page tables are kept off huge pages, lowering `we_hello high`'s peak to 64.8 MB with 32 GB more reserved.
 - **Frames on demand for WE memory past 4 GB** (ADR-0210's fourth stage): a committed page takes one of the region's frames only when first touched or written, a read of an untouched one gives zeros, frees and decommits give frames back to the host before reuse, and commits are counted against the frames so a touch always finds one.

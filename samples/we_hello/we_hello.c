@@ -267,6 +267,19 @@ static int run_high(void)
     check("DosQuerySysInfo writes past 4 GB",
           e && DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, e + 0x8000, sizeof info) == NO_ERROR
           && info != 0 && *(ULONG *)(e + 0x8000) == info);
+    /* Calls whose strings and buffers the generated marks copy below 4 GB
+     * for the call (ADR-0210 stage 6): a name past 4 GB to DosOpen and
+     * DosDelete, a FILESTATUS3 there filled by DosQueryPathInfo. */
+    char *name = e ? e + 0xA000 : 0;
+    if (name) memcpy(name, "C:\\WEMARK.TXT", 14);
+    check("DosOpen takes a name past 4 GB", name && DosOpen(name, &hf, &action, 0, FILE_NORMAL,
+          OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+          && DosWrite(hf, "marks", 5, &n) == NO_ERROR && DosClose(hf) == NO_ERROR);
+    check("DosQueryPathInfo fills a buffer past 4 GB", name
+          && DosQueryPathInfo(name, FIL_STANDARD, e + 0xB000, sizeof(FILESTATUS3)) == NO_ERROR
+          && ((PFILESTATUS3)(e + 0xB000))->cbFile == 5);
+    check("DosDelete takes a name past 4 GB", name && DosDelete(name) == NO_ERROR
+          && DosQueryPathInfo("C:\\WEMARK.TXT", FIL_STANDARD, e + 0xB000, sizeof(FILESTATUS3)) != NO_ERROR);
     check("a call not converted refuses a pointer past 4 GB",
           e && DosGetDateTime((PDATETIME)(e + 0x9000)) == ERROR_INVALID_PARAMETER);
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
