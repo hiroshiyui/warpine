@@ -3750,7 +3750,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 35, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 37, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
@@ -7951,7 +7951,7 @@ fn asynchronous_io_completes_through_a_queue() {
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 26/26"), "{compiler}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 29/29"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

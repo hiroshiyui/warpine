@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **`WrpIoSubmit2`** (WARPINE.45): asynchronous I/O requests whose buffer address has an upper half (`WRPIOREQ2`, `WRPIO_SET_BUFFER`), so a WE program reads and writes memory above 4 GB through a completion queue, which `WrpIoSubmit`'s 32-bit address could not name (ADR-0185 addendum).
 - **The rest of WE programs' socket calls take pointers past 4 GB**: socket addresses and their lengths, option values, `poll`'s records, host and interface names, `inet_pton` / `inet_ntop` (ADR-0210 addendum); `select`, `ioctl` and `getaddrinfo`'s records are left.
 - **DOSCALLS' calls write numbers and structures past 4 GB**: `gen_api` sizes what each pointer's type points to (`PULONG`, `PHFILE`, `PDATETIME`, a plain structure, `#pragma pack` followed), and 61 calls take such pointers from the reservation area: `DosOpen`'s handle and action, `DosGetDateTime`, `DosQueryCurrentDisk`, the semaphore and pipe calls' results (ADR-0210 addendum).
 - **The area past 4 GB is as large as the host sets it**: `warpine --settings high-memory-area 128G` (the settings file's `[high-memory] area`, or `WARPINE_HIGH_MEMORY_AREA`) gives WE programs 1 to 512 GB of address space to reserve past 4 GB, 64 GB by default; the frames stay 3 GB (ADR-0210 addendum).

@@ -951,6 +951,7 @@ WARPINE.41    WrpBusEmitTo              # NOTE: Warpine extension: a bus signal 
 WARPINE.42    WrpQueryCallbackCaller    # NOTE: Warpine extension: the API caller of a call into the program, for the C++ unwinder (ADR-0207)
 WARPINE.43    WrpLeaveCallback          # NOTE: Warpine extension: an exception leaves a call into the program (ADR-0207)
 WARPINE.44    WrpSetSessionCountry      # NOTE: Warpine extension: the session's country for its running programs (round nine S6)
+WARPINE.45    WrpIoSubmit2              # NOTE: Warpine extension: WrpIoSubmit with buffers above 4 GB (ADR-0185 addendum)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

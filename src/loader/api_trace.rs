@@ -586,6 +586,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             42 => "WrpQueryCallbackCaller",
             43 => "WrpLeaveCallback",
             44 => "WrpSetSessionCountry",
+            45 => "WrpIoSubmit2",
             _ => "?",
         },
 

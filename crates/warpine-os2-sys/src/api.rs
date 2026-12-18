@@ -10364,6 +10364,39 @@ unsafe extern "C" {
     pub fn WrpIoSubmit(hioq: HIOQ, pReq: PWRPIOREQ, cReq: ULONG, pcSubmitted: PULONG) -> APIRET;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPIOREQ2 {
+    pub ulOp: ULONG,
+    pub hHandle: ULONG,
+    pub ulBuffer: ULONG,
+    pub cbBuffer: ULONG,
+    pub lOffset: LONG,
+    pub ulTag: ULONG,
+    pub ulBufferHigh: ULONG,
+    pub ulReserved: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_WRPIOREQ2>() == 32);
+    assert!(align_of::<_WRPIOREQ2>() == 4);
+    assert!(offset_of!(_WRPIOREQ2, ulOp) == 0);
+    assert!(offset_of!(_WRPIOREQ2, hHandle) == 4);
+    assert!(offset_of!(_WRPIOREQ2, ulBuffer) == 8);
+    assert!(offset_of!(_WRPIOREQ2, cbBuffer) == 12);
+    assert!(offset_of!(_WRPIOREQ2, lOffset) == 16);
+    assert!(offset_of!(_WRPIOREQ2, ulTag) == 20);
+    assert!(offset_of!(_WRPIOREQ2, ulBufferHigh) == 24);
+    assert!(offset_of!(_WRPIOREQ2, ulReserved) == 28);
+};
+
+pub type WRPIOREQ2 = _WRPIOREQ2;
+
+pub type PWRPIOREQ2 = *mut WRPIOREQ2;
+
+unsafe extern "C" {
+    pub fn WrpIoSubmit2(hioq: HIOQ, pReq: PWRPIOREQ2, cReq: ULONG, pcSubmitted: PULONG) -> APIRET;
+}
+
 unsafe extern "C" {
     pub fn WrpIoWait(hioq: HIOQ, pComp: PWRPIOCOMPLETION, cMax: ULONG, pcGot: PULONG, msTimeout: ULONG) -> APIRET;
 }

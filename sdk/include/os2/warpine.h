@@ -214,7 +214,10 @@ APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTE
  * ERROR_INVALID_HANDLE when another thread closed the queue. WrpIoCloseQueue cancels what is in flight;
  * its completions are dropped. A read's buffer must stay until its
  * completion is collected. The records hold the buffer's address as a
- * ULONG (below 4 GB), so they are laid out alike in WE programs. */
+ * ULONG (below 4 GB), so they are laid out alike in WE programs.
+ * WrpIoSubmit2 (WARPINE.45) takes WRPIOREQ2 records, which add the
+ * address's upper half: a WE program's memory above 4 GB, set with
+ * WRPIO_SET_BUFFER (a 32-bit program's upper half is 0; ulReserved 0). */
 typedef ULONG HIOQ;
 typedef HIOQ *PHIOQ;
 #define WRPIO_READ        1     /* read a file or pipe handle */
@@ -240,6 +243,21 @@ typedef struct _WRPIOCOMPLETION {
 typedef WRPIOCOMPLETION *PWRPIOCOMPLETION;
 APIRET APIENTRY WrpIoOpenQueue(PHIOQ phioq, ULONG ulDepth, HEV hevPosted);
 APIRET APIENTRY WrpIoSubmit(HIOQ hioq, PWRPIOREQ pReq, ULONG cReq, PULONG pcSubmitted);
+typedef struct _WRPIOREQ2 {
+    ULONG ulOp;         /* WRPIO_* */
+    ULONG hHandle;      /* an HFILE, or a socket */
+    ULONG ulBuffer;     /* the buffer's address, its lower half */
+    ULONG cbBuffer;
+    LONG  lOffset;      /* a file's offset, or WRPIO_POSITION */
+    ULONG ulTag;        /* the program's, given back in the completion */
+    ULONG ulBufferHigh; /* the address's upper half (0 below 4 GB) */
+    ULONG ulReserved;   /* 0 */
+} WRPIOREQ2;
+typedef WRPIOREQ2 *PWRPIOREQ2;
+/* Set a WRPIOREQ2's buffer from a pointer of either width. */
+#define WRPIO_SET_BUFFER(req, p) \
+    ((req)->ulBuffer = (ULONG)(ULONG_PTR)(p), (req)->ulBufferHigh = (ULONG)((unsigned long long)(ULONG_PTR)(p) >> 32))
+APIRET APIENTRY WrpIoSubmit2(HIOQ hioq, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted);
 APIRET APIENTRY WrpIoWait(HIOQ hioq, PWRPIOCOMPLETION pComp, ULONG cMax, PULONG pcGot, ULONG msTimeout);
 APIRET APIENTRY WrpIoCloseQueue(HIOQ hioq);
 

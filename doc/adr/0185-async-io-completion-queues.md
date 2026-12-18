@@ -56,3 +56,14 @@ Tests: `closing_a_queue_ends_a_wait_on_it`, `writes_are_bounded_and_a_full_pipe_
 - **The decision:** `WrpIoOpenQueue` records the shared event's whole 32-bit generation (`SharedSems::event_generation`), and refuses a shared handle that names no event of this process (`ERROR_INVALID_HANDLE`; before, only the handle's shared bit was looked at). Each completion posts it through `post_if_generation`, only while its slot still has that generation (`ipc::post_shared_if_generation`).
 - **Tests:** `shared_sem.rs`'s `processes_share_named_events` (another generation with the same 15 bits refused) and `an_io_queue_takes_only_a_live_shared_event`.
 
+## Addendum (2026-12-18): a request with a buffer above 4 GB
+
+`WRPIOREQ.ulBuffer` is a `ULONG`, chosen so the record is laid out alike in WE programs. It also meant a WE program could name no memory above 4 GB in a request: not its reservation area (ADR-0210), and not even its high-memory pool (ADR-0187), whose addresses start at 4 GB.
+
+- **`WrpIoSubmit2`** (WARPINE.45) takes **`WRPIOREQ2`** records: a `WRPIOREQ`'s six words, then `ulBufferHigh`, the address's upper half, and `ulReserved`, which must be 0. 32 bytes, all `ULONG`s, so still laid out alike at both widths (a 64-bit member would align otherwise in 32-bit code). `WRPIO_SET_BUFFER(req, p)` sets both halves from a pointer of either width.
+- A 32-bit program's upper half must be 0. A WE program's address in the pool's window is lowered once, at the submit, and the request goes on as before. One in the reservation area is kept as the program's address: a write's data is taken at the submit, and a read's buffer must be committed, writable memory then (`ERROR_INVALID_PARAMETER` otherwise), its data written page by page through the area's entries when the request completes (`we_write_bytes`, from the worker thread, under the area's lock).
+- `WrpIoSubmit` stays as it is. The record array itself, and `pcSubmitted`, must lie below 4 GB or in the pool's window, as any WARPINE call's pointers.
+
+Warpine's own (unverified): the call, the record and the macro.
+
+Tests: `wrp_io.rs`'s `wide_requests_reach_buffers_past_4_gb`; `wrp_aio_test`'s three checks in a 32-bit program; `we_hello high`'s two (a write from the area, reads into the pool's memory and into the area across two pages).

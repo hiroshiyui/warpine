@@ -110,6 +110,31 @@ int main( void )
     check( "the read got the written bytes", done[3].ulResult == NO_ERROR && done[3].cbDone == 4
                                              && memcmp( piped, "ping", 4 ) == 0 && done[4].cbDone == 4 );
 
+    /* WrpIoSubmit2 (ADR-0185 addendum): the wide record, its buffer set
+     * from a pointer; a 32-bit program's upper half is 0. */
+    {
+        HFILE r2, w2;
+        WRPIOREQ2 wide[2];
+        WRPIOCOMPLETION got[2];
+        ULONG k = 0, m = 0;
+        char into[8] = "";
+        memset( wide, 0, sizeof( wide ) );
+        DosCreatePipe( &r2, &w2, 4096 );
+        wide[0].ulOp = WRPIO_WRITE; wide[0].hHandle = w2; wide[0].cbBuffer = 4; wide[0].lOffset = WRPIO_POSITION; wide[0].ulTag = 21;
+        WRPIO_SET_BUFFER( &wide[0], "wide" );
+        wide[1].ulOp = WRPIO_READ; wide[1].hHandle = r2; wide[1].cbBuffer = 8; wide[1].lOffset = WRPIO_POSITION; wide[1].ulTag = 22;
+        WRPIO_SET_BUFFER( &wide[1], into );
+        check( "WrpIoSubmit2 takes wide requests", sizeof( WRPIOREQ2 ) == 32 && wide[1].ulBufferHigh == 0
+               && WrpIoSubmit2( q, wide, 2, &m ) == NO_ERROR && m == 2 );
+        while( k < 2 && WrpIoWait( q, got + k, 2 - k, &m, 5000 ) == NO_ERROR ) k += m;
+        check( "their completions", k == 2 && got[0].ulResult == NO_ERROR && got[1].ulResult == NO_ERROR
+               && got[0].cbDone == 4 && got[1].cbDone == 4 && memcmp( into, "wide", 4 ) == 0 );
+        wide[0].ulReserved = 1;
+        check( "a reserved word that is not 0 is refused", WrpIoSubmit2( q, wide, 1, &m ) == ERROR_INVALID_PARAMETER && m == 0 );
+        DosClose( r2 );
+        DosClose( w2 );
+    }
+
     /* A loopback socket pair: a receive waiting, then a send. */
     check( "sock_init", sock_init() == 0 );
     srv = socket( PF_INET, SOCK_STREAM, 0 );
