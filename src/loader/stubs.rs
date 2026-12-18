@@ -1210,8 +1210,7 @@ impl super::Loader {
         // One write; a buffer that cannot take it fails the query
         // (ADR-0193 rule 6). A WE program's buffer may lie past 4 GB
         // (ADR-0203 stage 3, `we_exec::WIDE_POINTER_CALLS`).
-        let at = super::we_exec::wide_address(2, p_buf);
-        if self.guest_write_bytes_phys(at, &out).is_none() { return ERROR_INVALID_PARAMETER; }
+        if self.wide_write_bytes(2, p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 

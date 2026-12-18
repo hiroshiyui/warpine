@@ -560,8 +560,9 @@ pub(crate) static WIDE_POINTER_CALLS: &[(&str, &str, u16)] = &[
 ];
 
 /// The whole addresses of the WE call this thread is making, for
-/// [`wide_address`]: argument i's low half and guest-physical address, for
-/// the bits of the mask. Set only while its handler runs.
+/// [`Loader::wide_write_bytes`]: argument i's low half and the program's
+/// own address past 4 GB, for the bits of the mask. Set only while its
+/// handler runs.
 #[derive(Clone, Copy, Default)]
 struct WideAddresses {
     args: [(u32, u64); MAX_ARGS],
@@ -572,27 +573,41 @@ thread_local! {
     static WIDE_ADDRESSES: std::cell::Cell<WideAddresses> = std::cell::Cell::new(WideAddresses::default());
 }
 
-/// Argument `k` of the call being made, a pointer whose low half is `low`,
-/// as a guest-physical address: past 4 GB when a WE program passed one
-/// there to a call of [`WIDE_POINTER_CALLS`], else `low` itself.
-pub(crate) fn wide_address(k: usize, low: u32) -> super::guest_mem::GuestPhys {
+/// Argument `k` of the call being made, a pointer whose low half is `low`:
+/// the program's own address past 4 GB when a WE program passed one there
+/// to a call of [`WIDE_POINTER_CALLS`], else None (`low` is the address).
+pub(crate) fn wide_address(k: usize, low: u32) -> Option<u64> {
     let w = WIDE_ADDRESSES.with(|c| c.get());
     match w.args.get(k) {
-        Some(&(l, phys)) if w.set & (1 << k) != 0 && l == low => phys,
-        _ => u64::from(low),
+        Some(&(l, va)) if w.set & (1 << k) != 0 && l == low => Some(va),
+        _ => None,
     }
 }
 
 /// Tests: argument `k` of the next call passed past 4 GB, its low half
-/// `low` at guest-physical `phys`, as the call boundary does.
+/// `low` of the program's address `va`, as the call boundary does.
 #[cfg(test)]
-pub(crate) fn pass_wide_address(k: usize, low: u32, phys: u64) {
+pub(crate) fn pass_wide_address(k: usize, low: u32, va: u64) {
     WIDE_ADDRESSES.with(|c| {
         let mut w = c.get();
-        w.args[k] = (low, phys);
+        w.args[k] = (low, va);
         w.set |= 1 << k;
         c.set(w);
     });
+}
+
+impl super::Loader {
+    /// Write `data` to a call's pointer argument `k`, whose low half is
+    /// `low`: past 4 GB when the program passed it there to a call taking
+    /// whole addresses (ADR-0203 stage 3), page by page (ADR-0210), else
+    /// at `low` with the 32-bit checks.
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn wide_write_bytes(&self, k: usize, low: u32, data: &[u8]) -> Option<()> {
+        match wide_address(k, low) {
+            Some(va) => self.we_write_bytes(va, data),
+            None => self.guest_write_bytes(low, data),
+        }
+    }
 }
 
 /// Whether a message parameter is past 32 bits.
@@ -1013,15 +1028,50 @@ impl super::Loader {
     /// `we_lower`, which refuses an address past 4 GB.
     pub(crate) fn we_lower_phys(&self, va: u64) -> Option<super::guest_mem::GuestPhys> {
         lower_address(self.shared.we_pool.load(Ordering::Acquire), va).map(super::guest_mem::GuestPhys::from)
-            // Memory past 4 GB (ADR-0203 addendum): only at 64 bits.
-            .or_else(|| self.ext_phys(va))
+    }
+
+    /// Read `len` bytes at a WE program's address `va`: below 4 GB or in
+    /// the pool's window as lowered, in the region past 4 GB page by page
+    /// through its entries (ADR-0210 stage 3).
+    pub(crate) fn we_read_bytes(&self, va: u64, len: usize) -> Option<Vec<u8>> {
+        match self.ext_offset(va) {
+            Some(off) => self.ext_read_bytes(off, len),
+            None => self.guest_read_bytes_phys(self.we_lower_phys(va)?, len),
+        }
+    }
+
+    /// Write `data` at a WE program's address `va` (see [`Self::we_read_bytes`]).
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn we_write_bytes(&self, va: u64, data: &[u8]) -> Option<()> {
+        match self.ext_offset(va) {
+            Some(off) => self.ext_write_bytes(off, data),
+            None => self.guest_write_bytes_phys(self.we_lower_phys(va)?, data),
+        }
+    }
+
+    pub(crate) fn we_read_u32(&self, va: u64) -> Option<u32> {
+        self.we_read_bytes(va, 4).map(|b| u32::from_le_bytes(b[..4].try_into().expect("4 bytes")))
+    }
+
+    pub(crate) fn we_read_u64(&self, va: u64) -> Option<u64> {
+        self.we_read_bytes(va, 8).map(|b| u64::from_le_bytes(b[..8].try_into().expect("8 bytes")))
+    }
+
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn we_write_u32(&self, va: u64, v: u32) -> Option<()> {
+        self.we_write_bytes(va, &v.to_le_bytes())
+    }
+
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn we_write_u64(&self, va: u64, v: u64) -> Option<()> {
+        self.we_write_bytes(va, &v.to_le_bytes())
     }
 
     /// The `i`th stack argument of a WE call (past its 8-byte return
     /// address) at `rsp`, read at 64 bits.
     fn we_stack_arg(&self, rsp: u64, i: usize) -> Option<u64> {
         let at = rsp.checked_add(RETURN_ADDRESS_BYTES.checked_mul(1 + i as u64)?)?;
-        self.guest_read_phys::<u64>(self.we_lower_phys(at)?)
+        self.we_read_u64(at)
     }
 
     /// A message parameter for Warpine's own handling of a message (a
@@ -1189,8 +1239,8 @@ impl super::Loader {
         let (cb, flag) = (a1 as u32, a2 as u32);
         match name {
             "DosAllocMem" if flag & OBJ_ANY != 0 => {
-                let Some(place) = self.we_lower_phys(a0) else { return Some(ERROR_INVALID_PARAMETER) };
-                let write = |va: u64| self.guest_write_phys::<u64>(place, va).is_some();
+                if self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER) }
+                let write = |va: u64| self.we_write_u64(a0, va).is_some();
                 let rc = self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa)));
                 Some(if rc == ERROR_NOT_ENOUGH_MEMORY { self.ext_alloc_mem(cb, flag, write) } else { rc })
             }
@@ -1201,10 +1251,11 @@ impl super::Loader {
             "DosWrite" => self.ext_offset(a1).map(|off| self.ext_write(a0 as u32, off, a2 as u32, a3)),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
             "DosQueryMem" => self.ext_offset(a0).map(|off| {
-                let (Some(pcb), Some(pflag)) = (self.we_lower_phys(a1), self.we_lower_phys(a2)) else { return ERROR_INVALID_PARAMETER };
-                let Some(cb) = self.guest_read_phys::<u32>(pcb).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
+                let (pcb, pflag) = (a1, a2);
+                let Some(cb) = self.we_read_u32(pcb).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
+                if self.we_read_u32(pflag).is_none() { return ERROR_INVALID_PARAMETER; }
                 let (size, flags) = self.ext_query_mem(off, cb);
-                if self.guest_write_phys::<u32>(pcb, size).is_none() || self.guest_write_phys::<u32>(pflag, flags).is_none() {
+                if self.we_write_u32(pcb, size).is_none() || self.we_write_u32(pflag, flags).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
                 NO_ERROR
@@ -1574,8 +1625,8 @@ impl super::Loader {
                 let mut whole = WideAddresses::default();
                 for k in (0..argc.min(MAX_ARGS)).filter(|k| whole_bits & (1 << k) != 0) {
                     let value = if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
-                    if let Some(phys) = value.and_then(|v| self.ext_phys(v)) {
-                        whole.args[k] = (value.unwrap_or(0) as u32, phys);
+                    if let Some(va) = value.filter(|&v| self.ext_offset(v).is_some()) {
+                        whole.args[k] = (va as u32, va);
                         whole.set |= 1 << k;
                     }
                 }
@@ -2294,11 +2345,11 @@ mod tests {
             assert!(struct_args(module, name).is_empty(), "{name}: no structure converted");
         }
         // Not set: the low half as it is; set: whole for that low half only.
-        assert_eq!(wide_address(2, 0x1234), 0x1234);
-        pass_wide_address(2, 0x5000, WE_EXT_BASE + 0x5000);
-        assert_eq!(wide_address(2, 0x5000), WE_EXT_BASE + 0x5000);
-        assert_eq!(wide_address(2, 0x6000), 0x6000, "another value than the one passed");
-        assert_eq!(wide_address(1, 0x5000), 0x5000, "another argument");
+        assert_eq!(wide_address(2, 0x1234), None);
+        pass_wide_address(2, 0x5000, WE_EXT_WINDOW + 0x5000);
+        assert_eq!(wide_address(2, 0x5000), Some(WE_EXT_WINDOW + 0x5000));
+        assert_eq!(wide_address(2, 0x6000), None, "another value than the one passed");
+        assert_eq!(wide_address(1, 0x5000), None, "another argument");
         WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
     }
 
@@ -2311,12 +2362,11 @@ mod tests {
         assert!(l.enable_we_pool());
         let mut va = 0u64;
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
-        let phys = l.ext_phys(va).unwrap();
-        pass_wide_address(2, va as u32, phys);
+        pass_wide_address(2, va as u32, va);
         assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_PAGE_SIZE, va as u32, 4 * (QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH + 1)), NO_ERROR);
         WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
-        assert_eq!(l.guest_read_phys::<u32>(phys), Some(260), "QSV_MAX_PATH_LENGTH");
-        assert_eq!(l.guest_read_phys::<u32>(phys + 4 * u64::from(QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH)), Some(4096), "QSV_PAGE_SIZE");
+        assert_eq!(l.we_read_u32(va), Some(260), "QSV_MAX_PATH_LENGTH");
+        assert_eq!(l.we_read_u32(va + 4 * u64::from(QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH)), Some(4096), "QSV_PAGE_SIZE");
         l.guest_write::<u32>(0x9000, 0).unwrap();
         assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, 0x9000, 4), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(0x9000), Some(260), "below 4 GB as before");

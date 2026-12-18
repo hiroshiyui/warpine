@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use super::constants::*;
 use super::managers::MemoryManager;
 use super::mutex_ext::MutexExt;
-use super::paging::{is_large_pde, large_pde_for, process_pte_phys, pte_access, table_pde, PageAccess};
+use super::paging::{is_large_pde, large_pde_for, process_pte_phys, pte_access, pte_frame, table_pde, PageAccess};
 use super::vmem::{Change, FaultKind, PageMap};
 
 /// A large page's shift: 2 MB.
@@ -107,27 +107,62 @@ impl super::Loader {
         u32::try_from(va.checked_sub(WE_EXT_WINDOW)?).ok().filter(|&off| off < WE_EXT_SIZE)
     }
 
-    /// A WE program's address in the region, as its guest-physical one.
-    pub(crate) fn ext_phys(&self, va: u64) -> Option<u64> {
-        self.ext_offset(va).map(phys)
+    /// The guest-physical address of offset `off`, through its page's
+    /// entry (ADR-0210 stage 3: never its base plus the offset, so a page
+    /// may lie at any frame), when the page is present, and writable for a
+    /// write: a page nobody allocated, a reserved or a guard page is no
+    /// memory of the program's.
+    fn ext_translate(&self, off: u32, write: bool) -> Option<u64> {
+        let entry = self.table_entry(pte_at(off))?;
+        let access = pte_access(entry);
+        (access.present() && (!write || access.writable()))
+            .then(|| pte_frame(entry) + u64::from(off & (PAGE_SIZE - 1)))
     }
 
-    /// Whether a call may reach `len` bytes at guest-physical `gpa` (a
-    /// write when `write`): past the region's start, only pages the
-    /// program committed, writable ones for a write, as its page-table
-    /// entries say; memory before the region (no other region lies past
-    /// 4 GB) is the caller's to bound. Stricter than below 4 GB, where the
-    /// identity-mapped memory of a page not present is reached: here a
-    /// page nobody allocated, reserved or a guard page is not memory of
-    /// the program's.
-    pub(crate) fn ext_pages_reachable(&self, gpa: u64, len: usize, write: bool) -> bool {
-        let Some(off) = gpa.checked_sub(WE_EXT_BASE) else { return true };
-        let Some(end) = off.checked_add(len.max(1) as u64).filter(|&e| e <= u64::from(WE_EXT_SIZE)) else { return false };
-        let first = off & !u64::from(PAGE_SIZE - 1);
-        (first..end).step_by(PAGE_SIZE as usize).all(|page| {
-            self.table_entry(pte_at(page as u32)).map(pte_access)
-                .is_some_and(|a| a.present() && (!write || a.writable()))
-        })
+    /// `len` bytes at offset `off` as runs of guest-physical memory, page by
+    /// page through their entries (adjacent frames joined); None past the
+    /// region's end or for a page not reachable (see `ext_translate`).
+    fn ext_pieces(&self, off: u32, len: usize, write: bool) -> Option<Vec<(u64, usize)>> {
+        let end = u64::from(off).checked_add(len as u64).filter(|&e| e <= u64::from(WE_EXT_SIZE))?;
+        let mut pieces: Vec<(u64, usize)> = Vec::new();
+        let mut at = u64::from(off);
+        if len == 0 { self.ext_translate(off, write)?; }
+        while at < end {
+            let n = ((at | u64::from(PAGE_SIZE - 1)) + 1).min(end) - at;
+            let gpa = self.ext_translate(at as u32, write)?;
+            match pieces.last_mut() {
+                Some((g, l)) if *g + *l as u64 == gpa => *l += n as usize,
+                _ => pieces.push((gpa, n as usize)),
+            }
+            at += n;
+        }
+        Some(pieces)
+    }
+
+    /// Read `len` bytes at offset `off` of the region: only committed pages
+    /// (see `ext_translate`). Translated and copied under the page states'
+    /// lock, so no free gives a page back in between.
+    pub(crate) fn ext_read_bytes(&self, off: u32, len: usize) -> Option<Vec<u8>> {
+        let _held = self.shared.ext_mem.lock_or_recover();
+        let mut out = Vec::with_capacity(len);
+        for (gpa, n) in self.ext_pieces(off, len, false)? {
+            out.extend(self.shared.guest_mem.read_bytes_phys(gpa, n)?);
+        }
+        Some(out)
+    }
+
+    /// Write `data` at offset `off` of the region: only committed, writable
+    /// pages, all of them checked before any byte is written (see
+    /// [`Self::ext_read_bytes`]).
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn ext_write_bytes(&self, off: u32, data: &[u8]) -> Option<()> {
+        let _held = self.shared.ext_mem.lock_or_recover();
+        let mut done = 0;
+        for (gpa, n) in self.ext_pieces(off, data.len(), true)? {
+            self.shared.guest_mem.write_bytes_phys(gpa, &data[done..done + n])?;
+            done += n;
+        }
+        Some(())
     }
 
     /// One of the region's table or directory entries (Warpine's own read:
@@ -292,11 +327,11 @@ impl super::Loader {
         off.checked_add(len).filter(|&end| end <= WE_EXT_SIZE).map(|_| len)
     }
 
-    /// Where a WE program's count place `pcb` lies (0: none, as for the
-    /// 32-bit calls); Err for one Warpine cannot reach.
+    /// A WE program's count place `pcb` (0: none, as for the 32-bit
+    /// calls); Err for one Warpine cannot reach.
     fn count_place(&self, pcb: u64) -> Result<Option<u64>, u32> {
         if pcb == 0 { return Ok(None); }
-        self.we_lower_phys(pcb).map(Some).ok_or(ERROR_INVALID_PARAMETER)
+        self.we_read_u32(pcb).map(|_| Some(pcb)).ok_or(ERROR_INVALID_PARAMETER)
     }
 
     /// How a chunked read or write ends: a failed chunk after others
@@ -304,7 +339,7 @@ impl super::Loader {
     /// error; the count goes to its place.
     fn ext_io_end(&self, rc: u32, done: u32, count_at: Option<u64>) -> u32 {
         let rc = if done > 0 { NO_ERROR } else { rc };
-        if rc == NO_ERROR && let Some(at) = count_at && self.guest_write_phys::<u32>(at, done).is_none() {
+        if rc == NO_ERROR && let Some(at) = count_at && self.we_write_u32(at, done).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         rc
@@ -332,7 +367,7 @@ impl super::Loader {
             if rc != NO_ERROR { break; }
             let n = self.guest_read::<u32>(count).unwrap_or(0).min(want);
             let copied = self.guest_read_bytes(scratch, n as usize)
-                .and_then(|data| self.guest_write_bytes_phys(phys(off + done), &data));
+                .and_then(|data| self.ext_write_bytes(off + done, &data));
             if copied.is_none() { rc = ERROR_INVALID_PARAMETER; break; }
             done += n;
             if !file || n < want || done == len { break; }
@@ -352,7 +387,7 @@ impl super::Loader {
         let mut rc = NO_ERROR;
         loop {
             let want = (len - done).min(IO_CHUNK);
-            let Some(data) = self.guest_read_bytes_phys(phys(off + done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
+            let Some(data) = self.ext_read_bytes(off + done, want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
             match self.write_handle(hf, &data) {
                 Ok(n) => {
                     done += n.min(want);
@@ -395,6 +430,14 @@ mod tests {
         l
     }
 
+    fn read_u32(l: &crate::loader::Loader, off: u32) -> Option<u32> {
+        l.ext_read_bytes(off, 4).map(|b| u32::from_le_bytes(b[..4].try_into().unwrap()))
+    }
+
+    fn write_u32(l: &crate::loader::Loader, off: u32, v: u32) -> Option<()> {
+        l.ext_write_bytes(off, &v.to_le_bytes())
+    }
+
     fn entry(l: &crate::loader::Loader, off: u32) -> u64 {
         l.table_entry(pte_at(off)).unwrap()
     }
@@ -415,7 +458,7 @@ mod tests {
         assert!(is_large_pde(pde(chunk)), "{:#x}", pde(chunk));
         assert_eq!(pde(chunk) & 0x000F_FFFF_FFE0_0000, phys(mid), "maps its own 2 MB");
         assert_eq!(pte_access(entry(&l, mid + 0x1000)), PageAccess::ReadWrite, "4 KB entries kept");
-        assert!(l.guest_write_phys::<u32>(phys(mid + 0x1000), 7).is_some());
+        assert!(write_u32(&l, mid + 0x1000, 7).is_some());
         // A guard page splits it.
         assert_eq!(l.ext_set_mem(mid + 0x1000, 0x1000, RW | PAG_GUARD), NO_ERROR);
         assert_eq!(pde(chunk), table_pde(table_at(chunk)), "back to its table");
@@ -435,6 +478,37 @@ mod tests {
         assert_eq!(l.ext_free_mem(small), NO_ERROR);
     }
 
+    /// Accesses go page by page through the entries (ADR-0210 stage 3): a
+    /// page whose entry names another frame is read and written there, a
+    /// copy across it split at the page's edge, and a copy into a page not
+    /// writable fails whole, nothing written.
+    #[test]
+    fn accesses_follow_each_pages_entry() {
+        let l = we_loader();
+        let (mut a, mut b) = (0u64, 0u64);
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | RW, |v| { a = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |v| { b = v; true }), NO_ERROR);
+        let (ao, bo) = (l.ext_offset(a).unwrap(), l.ext_offset(b).unwrap());
+        // A's second page mapped at B's frame, as frames may place it.
+        let second = ao + 0x1000;
+        l.set_table_entry(pte_at(second), process_pte_phys(phys(bo), PageAccess::ReadWrite));
+        let data: Vec<u8> = (0..16).collect();
+        assert!(l.ext_write_bytes(second - 8, &data).is_some(), "across the edge");
+        assert_eq!(l.ext_read_bytes(ao + 0xFF8, 8), Some(data[..8].to_vec()), "before the edge, in A's first frame");
+        assert_eq!(l.ext_read_bytes(bo, 8), Some(data[8..].to_vec()), "after it, in B's frame");
+        assert_eq!(l.ext_read_bytes(second - 8, 16), Some(data.clone()), "read back whole through the entries");
+        assert_eq!(l.we_read_bytes(a + 0xFF8, 16), Some(data.clone()), "at the program's own address");
+        // A read-only page: the write fails whole.
+        l.set_table_entry(pte_at(second), process_pte_phys(phys(bo), PageAccess::Read));
+        assert!(l.ext_write_bytes(second - 4, &[0xAA; 8]).is_none());
+        assert_eq!(l.ext_read_bytes(ao + 0xFFC, 4), Some(data[4..8].to_vec()), "nothing written before it");
+        // No physical address past 4 GB reaches the region.
+        assert!(l.guest_read_phys::<u32>(phys(ao)).is_none() && l.guest_write_bytes_phys(phys(ao), &[1]).is_none());
+        l.set_table_entry(pte_at(second), process_pte_phys(phys(second), PageAccess::ReadWrite));
+        assert_eq!(l.ext_free_mem(ao), NO_ERROR);
+        assert_eq!(l.ext_free_mem(bo), NO_ERROR);
+    }
+
     /// A 2 MB's table is in use only while it holds a page: put in with the
     /// first, taken out with the last (ADR-0210, tables on demand).
     #[test]
@@ -450,11 +524,11 @@ mod tests {
         // The reserved one alone: no page present, the table taken out.
         assert_eq!(l.ext_free_mem(ao), NO_ERROR);
         assert_eq!(l.table_entry(pde_at(chunk)), Some(0));
-        assert!(l.guest_read_phys::<u32>(phys(bo)).is_none(), "reserved: not reached");
+        assert!(read_u32(&l, bo).is_none(), "reserved: not reached");
         // Committed by DosSetMem: put in again, the page reached and zero.
         assert_eq!(l.ext_set_mem(bo, 0x1000, PAG_COMMIT | RW), NO_ERROR);
         assert_eq!(l.table_entry(pde_at(chunk)), Some(table_pde(table_at(chunk))));
-        assert_eq!(l.guest_read_phys::<u32>(phys(bo)), Some(0));
+        assert_eq!(read_u32(&l, bo), Some(0));
         // Decommitted: out again.
         assert_eq!(l.ext_set_mem(bo, 0x1000, PAG_DECOMMIT), NO_ERROR);
         assert_eq!(l.table_entry(pde_at(chunk)), Some(0));
@@ -497,7 +571,6 @@ mod tests {
         assert_eq!(l.ext_offset(WE_EXT_WINDOW + 0x1234_5678), Some(0x1234_5678));
         assert_eq!(l.ext_offset(WE_EXT_WINDOW - 1), None);
         assert_eq!(l.ext_offset(WE_EXT_WINDOW + u64::from(WE_EXT_SIZE)), None, "past its end");
-        assert_eq!(l.ext_phys(WE_EXT_WINDOW + 0x2000), Some(WE_EXT_BASE + 0x2000));
         // Its tables and directories: in the slot past its memory, the pool
         // keeping its whole top but its own tables (ADR-0210).
         assert_eq!(pte_at(0), WE_EXT_BASE + u64::from(WE_EXT_SIZE));
@@ -527,7 +600,7 @@ mod tests {
         let off = l.ext_offset(got).unwrap();
         assert_eq!(entry(&l, off) & !0xFFF & !(1 << 63), phys(off), "the page at its guest-physical address");
         assert_eq!(pte_access(entry(&l, off)), PageAccess::ReadWrite);
-        assert!(l.guest_write_phys::<u32>(phys(off + 0x3FFC), 0xC0DE).is_some());
+        assert!(write_u32(&l, off + 0x3FFC, 0xC0DE).is_some());
         assert_eq!(l.ext_query_mem(off, 0x10000), (0x4000, PAG_COMMIT | RW | PAG_BASE));
         // Reserved pages, committed by DosSetMem; a guard page.
         let mut res = 0u64;
@@ -544,12 +617,12 @@ mod tests {
         assert_eq!(l.ext_fault(0x8000_0000, false, false), None, "no block there");
         // The accessors reach committed pages only: not a reserved page, a
         // guard page, nor memory nobody allocated.
-        assert!(l.guest_read_phys::<u32>(phys(roff)).is_some(), "committed");
-        assert!(l.guest_read_phys::<u32>(phys(roff + 0x2000)).is_none(), "reserved");
-        assert!(l.guest_write_bytes_phys(phys(roff + 0xFF0), &[0; 0x20]).is_some(), "two committed pages");
-        assert!(l.guest_write_bytes_phys(phys(roff + 0x1FF0), &[0; 0x20]).is_none(), "into the reserved one");
-        assert!(l.guest_read_bytes_phys(phys(0x8000_0000), 4).is_none(), "nobody's");
-        assert!(l.guest_write_phys::<u32>(phys(WE_EXT_SIZE - 2), 0).is_none(), "past the region's end");
+        assert!(read_u32(&l, roff).is_some(), "committed");
+        assert!(read_u32(&l, roff + 0x2000).is_none(), "reserved");
+        assert!(l.ext_write_bytes(roff + 0xFF0, &[0; 0x20]).is_some(), "two committed pages");
+        assert!(l.ext_write_bytes(roff + 0x1FF0, &[0; 0x20]).is_none(), "into the reserved one");
+        assert!(l.ext_read_bytes(0x8000_0000, 4).is_none(), "nobody's");
+        assert!(write_u32(&l, WE_EXT_SIZE - 2, 0).is_none(), "past the region's end");
         assert_eq!(l.ext_set_mem(0x8000_0000, 0x1000, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
         assert_eq!(l.ext_query_mem(0x8000_0000, 0x3000), (0x3000, PAG_FREE));
         // Freed: not present, once; given again, zeroed.
@@ -558,7 +631,7 @@ mod tests {
         assert_eq!(pte_access(entry(&l, off)), PageAccess::None);
         assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | RW, |va| { got = va; true }), NO_ERROR);
         assert_eq!(l.ext_offset(got), Some(off), "the freed block again");
-        assert_eq!(l.guest_read_phys::<u32>(phys(off + 0x3FFC)), Some(0), "zeroed");
+        assert_eq!(read_u32(&l, off + 0x3FFC), Some(0), "zeroed");
         // Given back to the host: only touched pages are resident.
         assert!(l.shared.guest_mem.discard_phys(phys(off), 0x4000), "a region's pages can be given back");
         assert!(!l.shared.guest_mem.discard_phys(0x10_0000, 0x1000), "never the low memory");
@@ -585,7 +658,7 @@ mod tests {
         assert_eq!(l.ext_alloc_mem(len + 0x1000, PAG_COMMIT | RW, |va| { dst = va; true }), NO_ERROR);
         let (so, dof) = (l.ext_offset(src).unwrap(), l.ext_offset(dst).unwrap());
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        assert!(l.guest_write_bytes_phys(phys(so), &data).is_some());
+        assert!(l.ext_write_bytes(so, &data).is_some());
         // The counts' place: past 4 GB as well, at the destination's end.
         let count = dst + u64::from(len);
         let writer = std::thread::scope(|scope| {
@@ -593,15 +666,15 @@ mod tests {
             let mut got = Vec::new();
             while got.len() < len as usize {
                 assert_eq!(l.ext_read(hr, dof + got.len() as u32, len - got.len() as u32, count), NO_ERROR);
-                let n = l.guest_read_phys::<u32>(phys(dof + len)).unwrap();
+                let n = read_u32(&l, dof + len).unwrap();
                 assert!(n > 0 && n <= IO_CHUNK, "{n}");
-                got.extend(l.guest_read_bytes_phys(phys(dof + got.len() as u32), n as usize).unwrap());
+                got.extend(l.ext_read_bytes(dof + got.len() as u32, n as usize).unwrap());
             }
             assert_eq!(got, data);
             w.join().unwrap()
         });
         assert_eq!(writer, NO_ERROR);
-        assert_eq!(l.guest_read_phys::<u32>(phys(dof + len + 4)), Some(len), "the write's count, whole");
+        assert_eq!(read_u32(&l, dof + len + 4), Some(len), "the write's count, whole");
         assert_eq!(l.ext_read(hr, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
         assert_eq!(l.ext_write(hw, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_read(hr, dof, 0x10, 0x8000_0000_0000), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");

@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -66,3 +66,15 @@ The region's tables cost no host memory until written even before (the region is
 - **What stays at 32 bits.** `DosSetMem`'s and `DosQueryMem`'s counts are `ULONG`s at both widths, as the calls take them, so a query's run is bounded by its count.
 - **Not yet.** A region's page states are still one word a page (`Region::pages`). That is 64 MB for a 64 GB reservation, so the reservation area's stage needs them as runs of equal states. The region past 4 GB keeps its 32-bit offsets until the frames' stage moves it to the reservation area's addresses.
 - Tests: `managers.rs`'s `the_allocator_works_at_64_bits` (blocks of 5 and 6 GB at 512 GB, merged, reused; a size past the width refused) and `vmem.rs`'s `page_states_work_at_64_bits` (a 5 GB block past 4 GB reserved, committed, guarded, faulted, queried and freed).
+
+## Addendum 2026-12-18: the stages reordered, and the third built
+
+**Reordered.** Frames make a block's pages non-contiguous, so every path that handed a handler one guest-physical range (`we_lower_phys`, `wide_address`, `DosRead` / `DosWrite`'s chunks) would break on a buffer crossing a page. Accesses page by page therefore come before frames: stage 3 is this, stage 4 frames and the commit count (with page states as runs), then the reservation area, then the generated buffer marks, then regions added as needed.
+
+**Built.**
+
+- **Through the entries.** Every access to the region past 4 GB translates its offset page by page through the region's own page-table entries (`we_ext::ext_translate`, `ext_pieces`: adjacent frames joined), never as the region's base plus the offset. A page not present, or not writable for a write, fails the access; a write checks every page before writing any byte. `ext_read_bytes` / `ext_write_bytes` replace `ext_pages_reachable`.
+- **The program's own addresses.** The call boundary reaches WE memory at the program's addresses (`we_read_bytes`, `we_write_bytes`, `we_read_u32` / `u64`, `we_write_u32` / `u64`): below 4 GB and in the pool's window as lowered, past 4 GB through the entries. `DosAllocMem`'s place, `DosQueryMem`'s, `DosRead` / `DosWrite`'s counts and a stack argument go through them. `wide_address` keeps the program's address, and a handler writes through `Loader::wide_write_bytes` (`DosQuerySysInfo`).
+- **No physical address past 4 GB.** `we_lower_phys` no longer gives addresses in the region, and the 64-bit physical accessors (`guest_read_phys` and its kin) refuse every address past 4 GB. The region is reached only by its program's addresses, and its tables by Warpine alone.
+- **One hold.** An access translates and copies under the page states' lock. A free takes the same lock before its pages go, so no copy writes into a frame a free has given back, which a later allocation would get.
+- Tests: `we_ext.rs`'s `accesses_follow_each_pages_entry` (a page's entry pointed at another frame: a write across its edge split between the frames, read back whole at the program's address; a read-only page failing a write whole; no physical address past 4 GB reaching the region), with the region's other tests moved to the window's accessors.

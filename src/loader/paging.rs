@@ -321,6 +321,11 @@ pub fn large_pde_for(entries: &[u64], chunk: u64) -> Option<u64> {
     whole.then_some(chunk | flags | PDE_LARGE)
 }
 
+/// The guest-physical page an entry maps (its frame bits).
+pub fn pte_frame(entry: u64) -> u64 {
+    entry & ENTRY_FRAME
+}
+
 /// The directory entry pointing at the page table at guest-physical `table`.
 pub fn table_pde(table: u64) -> u64 {
     table | UPPER_ENTRY_FLAGS
