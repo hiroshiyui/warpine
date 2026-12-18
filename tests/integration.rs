@@ -4786,8 +4786,10 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
 /// the code that called the API, the frames between run their destructors
 /// and Warpine's calls go on; one thrown in WM_DESTROY, whose API has work
-/// left, ends the program through std::terminate (exit code 3). As a WE
-/// program too (`make we`, round nine follow-ups).
+/// left, ends the program through std::terminate (exit code 3). A throw out
+/// of a DLL's initialization or termination is caught around DosLoadModule
+/// or DosFreeModule (ADR-0207 addenda 2026-12-18). As a WE program too
+/// (`make we`, round nine follow-ups).
 #[test]
 fn cxx_exceptions_leave_calls_into_the_program() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4812,7 +4814,7 @@ fn cxx_exceptions_leave_calls_into_the_program() {
             let (out, code) = run_sample(exe.to_str().unwrap(), 30);
             let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
             assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 15/15"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: done 17/17"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
             let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);

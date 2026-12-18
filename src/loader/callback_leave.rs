@@ -20,6 +20,7 @@
 //! so the CFA, return address and stack pointer are 32-bit values there as
 //! well, zero-extended by their unwinder.
 
+use super::mutex_ext::MutexExt;
 use super::pm_hook::ChainThen;
 use super::pm_remote::{AfterSent, SentFinish};
 use crate::desktop::proto::WinReply;
@@ -60,16 +61,20 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
 /// would be left half made). A module's `_DLL_InitTerm` at its load is
 /// left as an initialization that failed (`DosLoadModule`'s, at both
 /// widths; ADR-0207 addendum 2026-12-18): nothing is freed, so the DLL's
-/// code the unwinder may be running stays. Destroying windows, freeing
-/// modules, dialogs and drags have work left that the API must finish; a
-/// chain of SOM's that only gives its result back is left as any other
-/// such chain.
+/// code the unwinder may be running stays. At its free (`DosFreeModule`,
+/// `WinDeleteLibrary`) it is left as a termination that returned: the
+/// module is gone, but its objects stay until the process ends, for the
+/// same reason (second addendum of 2026-12-18). Destroying windows,
+/// dialogs and drags have work left that the API must finish; a chain of
+/// SOM's that only gives its result back is left as any other such
+/// chain.
 fn leavable(kind: &FrameKind) -> bool {
     match kind {
-        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. } => true,
+        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. }
+        | FrameKind::InitTermUnload { .. } => true,
         FrameKind::CallChain { chain, .. } => matches!(chain.then,
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
-            | ChainThen::LoadModule { .. }
+            | ChainThen::LoadModule { .. } | ChainThen::FreeModule { .. } | ChainThen::FreeLibrary { .. }
             | ChainThen::AnswerSent { finish: SentFinish::Reply, after: AfterSent::Rerun(_), .. }),
         _ => is_handler(kind),
     }
@@ -108,13 +113,21 @@ impl Loader {
             FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
             FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, phmod),
+            FrameKind::InitTermUnload { hmod, object_bases } => self.module_free_left(hmod, object_bases),
             // The program that sent the message gets no result.
             FrameKind::CallChain { chain, .. } => {
                 // The thread is no longer in its hooks or its send; a WE
                 // call's copies are freed (round nine W3).
                 self.end_chain_state(&chain);
                 self.we_release_kept(&chain.we_kept, false);
-                if let ChainThen::LoadModule { hmod, phmod } = chain.then { self.module_load_left(hmod, phmod); }
+                match chain.then {
+                    ChainThen::LoadModule { hmod, phmod } => self.module_load_left(hmod, phmod),
+                    ChainThen::FreeModule { hmod } | ChainThen::FreeLibrary { hmod } => {
+                        let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
+                        self.module_free_left(hmod, bases);
+                    }
+                    _ => {}
+                }
                 if let ChainThen::AnswerSent { id: Some(id), .. } = chain.then
                     && let Some(link) = self.shared.desktop_link.get() {
                     link.answer(id, WinReply::Failed);
@@ -131,6 +144,19 @@ impl Loader {
     fn module_load_left(&self, hmod: u32, phmod: u32) {
         log::warn!("DosLoadModule: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
         if phmod != 0 { self.write_out::<u32>(phmod, 0); }
+    }
+
+    /// A `DosFreeModule` or `WinDeleteLibrary` whose `_DLL_InitTerm(hmod,
+    /// 1)` an exception left: the module is already gone from the loaded
+    /// modules (its handle no longer names it), and the rest of its
+    /// termination is skipped, but its objects at `object_bases` are not
+    /// freed: the unwinder going on may be the DLL's own copy of the
+    /// runtime, running in its code and reading its unwind tables. They
+    /// stay until the process ends (second ADR-0207 addendum of
+    /// 2026-12-18).
+    fn module_free_left(&self, hmod: u32, object_bases: Vec<u32>) {
+        log::warn!("DosFreeModule: an exception left the _DLL_InitTerm of module {hmod:#x}; its {} objects stay until the process ends",
+                   object_bases.len());
     }
 }
 
@@ -179,7 +205,7 @@ mod tests {
         assert!(leavable(&FrameKind::PmCallback));
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1 }));
         assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
-        assert!(!leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination");
+        assert!(leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination (second addendum)");
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
     }
 
@@ -221,9 +247,26 @@ mod tests {
         let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle from a chain either");
-        // A module's termination is still refused.
-        let mut stack = vec![frame(0x9008, FrameKind::InitTermUnload { hmod: 0x1234, object_bases: vec![] })];
-        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), ERROR_NOT_SUPPORTED);
+    }
+
+    /// Second ADR-0207 addendum of 2026-12-18: an exception leaving a
+    /// module's termination (a 32-bit frame, a WE DLL's chain, or
+    /// `WinDeleteLibrary`'s) leaves its objects where they are: the chains'
+    /// pages to free are dropped from the pending list, never freed.
+    #[test]
+    fn leaving_a_modules_termination_keeps_its_objects() {
+        use crate::loader::pm_hook::CallChain;
+        let l = Loader::new_mock();
+        let mut stack = vec![frame(0x9008, FrameKind::InitTermUnload { hmod: 0x1234, object_bases: vec![0x0200_0000] })];
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
+        assert!(stack.is_empty());
+        for then in [ChainThen::FreeModule { hmod: 0x1234 }, ChainThen::FreeLibrary { hmod: 0x1234 }] {
+            l.shared.dll_mgr.lock_or_recover().pending_free.insert(0x1234, vec![0x0200_0000]);
+            let chain = Box::new(CallChain::new(0, Vec::new(), false, then));
+            let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
+            assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
+            assert!(l.shared.dll_mgr.lock_or_recover().pending_free.is_empty(), "nothing left to free");
+        }
     }
 
     /// Code review 2026-12-17: the program waiting for the answer to a

@@ -7,7 +7,9 @@
 // in WM_DESTROY (whose API, WinDestroyWindow, has work left) ends the
 // program through std::terminate. An exception thrown in a DLL's
 // initialization (cbinit.cc) is caught around DosLoadModule, which gives
-// no handle (ADR-0207 addendum 2026-12-18).
+// no handle (ADR-0207 addendum 2026-12-18); one thrown in a DLL's
+// termination (cbterm.cc) around DosFreeModule, the module gone (second
+// addendum of 2026-12-18).
 #include <os2.h>
 #include <cstdio>
 #include <cstring>
@@ -158,6 +160,27 @@ int main(int argc, char **argv)
     }
     check("thrown in a DLL's _DLL_InitTerm, caught around DosLoadModule", from_init == 7);
     check("-> no module handle", hmod == NULLHANDLE);
+
+    // A DLL whose termination throws: caught around DosFreeModule; the
+    // module is gone all the same.
+#if defined(__x86_64__)
+    static const char term_dll[] = "CBTERMWE";
+#else
+    static const char term_dll[] = "CBTERM";
+#endif
+    HMODULE hterm = NULLHANDLE;
+    int from_term = 0;
+    if (DosLoadModule(fail, sizeof fail, term_dll, &hterm) == NO_ERROR) {
+        try {
+            DosFreeModule(hterm);
+        } catch (int v) {
+            from_term = v;
+        }
+    }
+    check("thrown in a DLL's termination, caught around DosFreeModule", from_term == 8);
+    HMODULE again = NULLHANDLE;
+    check("-> the module freed", DosQueryModuleHandle(term_dll, &again) == ERROR_MOD_NOT_FOUND
+                                 && DosFreeModule(hterm) == ERROR_INVALID_HANDLE);
 
     check("the window destroyed", WinDestroyWindow(frame));
     WinDestroyMsgQueue(hmq);

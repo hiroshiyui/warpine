@@ -82,3 +82,17 @@ Hardening of decision 2. `WrpQueryCallbackCaller` and `WrpLeaveCallback` used to
 **Warpine's choice (unverified):** the interface is Warpine's own (decision 2), so this is too.
 
 Tests: `callback_leave.rs`'s `the_callback_of_a_frame_is_the_call_whose_cfa_it_is` and `a_procedure_on_a_higher_stack_names_no_wrong_call`; `vcpu.rs`'s `a_callback_frame_keeps_its_procedures_cfa` (both widths, through `WrpQueryCallbackCaller`) and the WE hook chain's frame in `a_we_hook_gets_its_qmsg_at_64_bits_and_its_changes_come_back`; `cxx_callback_test` (15 checks at both widths) unchanged.
+
+## Addendum 2026-12-18 (second): a module's termination is left as a finished one
+
+The second refused kind undone: a DLL's `_DLL_InitTerm(hmod, 1)` when the last reference is freed. The first 2026-12-18 addendum kept it refused because its API frees the module's objects after it, and leaving it would free the code the unwinder may be running. This addendum keeps the objects instead.
+
+- **Leavable.** A 32-bit DLL's termination called by `DosFreeModule` (the frame `InitTermUnload`), a WE DLL's (`ChainThen::FreeModule`) and `WinDeleteLibrary`'s (`ChainThen::FreeLibrary`) may be left. The module was already taken out of the loaded modules before its termination was called, so its handle names nothing afterwards (`DosQueryModuleHandle` gives `ERROR_MOD_NOT_FOUND`, another `DosFreeModule` `ERROR_INVALID_HANDLE`). The program goes on at its `catch`; the call's result goes nowhere.
+- **The rest of the termination is skipped.** With the SDK's start-up (`dll0.c`), a throw out of `__dll_terminate` skips the DLL's C++ statics' destructors and its fini arrays, as any exception skips the code after it.
+- **The objects stay until the process ends.** They are not freed when the exception leaves: the unwinder may be the DLL's own copy of the runtime, running in its code, and the DLL's unwind tables stay registered with the thread's runtime block (ADR-0107). The process's end frees them with the rest of its memory. A program that loads the DLL again gets new objects.
+- A process's end calls no DLL's termination (ADR-0198), so nothing else is affected.
+- **Still refused:** destroying windows, dialogs' loops, owner drawing, drags, standard dialogs, SOM's chains with work after the method, and a message answered during a send of the thread's own.
+
+**Warpine's choice (unverified):** the module counted as freed, its objects kept until the process ends.
+
+Tests: `callback_leave.rs`'s `leaving_a_modules_termination_keeps_its_objects` (the frame, and both chains' pages dropped from the pending list) and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (17 checks at both widths): `cbterm.dll` / `cbtermwe.dll` throw from `__dll_terminate`, caught around `DosFreeModule`, the module freed.
