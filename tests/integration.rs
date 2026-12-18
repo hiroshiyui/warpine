@@ -13327,7 +13327,7 @@ fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path:
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     // The desktop's default picture, as `make install` puts it (ADR-0208).
     std::fs::create_dir_all(drive_c.join("WARPINE/WALLPAPERS")).unwrap();
-    std::fs::copy("assets/wallpapers/wallpaper-05.png", drive_c.join("WARPINE/WALLPAPERS/wallpaper-05.png")).unwrap();
+    std::fs::copy("assets/wallpapers/wallpaper-07.png", drive_c.join("WARPINE/WALLPAPERS/wallpaper-07.png")).unwrap();
     (home, shell_dir)
 }
 
@@ -13758,7 +13758,7 @@ fn shells_task_bar(we: bool) {
     // The desktop's own colour, its default wallpaper missing (ADR-0208:
     // the desktop then shows SYSCLR_BACKGROUND alone), so the rows under
     // the bar can be compared with it.
-    std::fs::remove_file(drive_c.join("WARPINE/WALLPAPERS/wallpaper-05.png")).unwrap();
+    std::fs::remove_file(drive_c.join("WARPINE/WALLPAPERS/wallpaper-07.png")).unwrap();
     // Enough files for the icons' first row to run past the program's
     // frame, so the picture shows the desktop's view.
     for i in 0..12 {

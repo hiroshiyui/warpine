@@ -130,7 +130,7 @@ interface WPFolder : WPFileSystem
     // 1 / scale factor of the view and tiled, or filling the view
     // (WRP_BACKGROUND_FILLED_IMAGE); Warpine draws it (ADR-0208). The
     // desktop, its background never set, shows
-    // C:\WARPINE\WALLPAPERS\wallpaper-05.png filling it. ppszImageFileName is a PSZ * (NULL
+    // C:\WARPINE\WALLPAPERS\wallpaper-07.png filling it. ppszImageFileName is a PSZ * (NULL
     // when there is none); the name is the folder's.
     void wpQueryFldrBackground(in PVOID ppszImageFileName, in PULONG pulImageMode, in PULONG pulScaleFactor,
                                in PULONG pulBackgroundType, in PLONG plBackgroundColor);

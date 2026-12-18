@@ -8,7 +8,7 @@
 
 | File | Size |
 |---|---|
-| `wallpaper-01.png` … `wallpaper-07.png` | 1920 × 1072 |
+| `wallpaper-01.png` … `wallpaper-12.png` | 1920 × 1072 |
 
 ## Licence
 

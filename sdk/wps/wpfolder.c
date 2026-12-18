@@ -2375,7 +2375,7 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG
 #define BG_SCALE_MAX      16
 /* The desktop's picture when its Background page was never set (ADR-0208,
  * the maintainer's own CC0 drawing, installed by `make -C apps install`). */
-#define DESKTOP_WALLPAPER "C:\\WARPINE\\WALLPAPERS\\wallpaper-05.png"
+#define DESKTOP_WALLPAPER "C:\\WARPINE\\WALLPAPERS\\wallpaper-07.png"
 
 typedef struct WrpFolderLook {
     ULONG attr;

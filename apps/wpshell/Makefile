@@ -101,7 +101,7 @@ DRIVE_C       ?= $(XDG_DATA_HOME)/warpine/drive_c
 INSTALL_DIR    = $(DRIVE_C)/WARPINE/SHELL
 SERVICES_DIR   = $(DRIVE_C)/WARPINE/SERVICES
 # The wallpapers (assets/wallpapers, CC0): the desktop's default picture,
-# wallpaper-05.png, and the Wallpaper Palette's (ADR-0208).
+# wallpaper-07.png, and the Wallpaper Palette's (ADR-0208).
 WALLPAPER_DIR  = $(DRIVE_C)/WARPINE/WALLPAPERS
 WALLPAPERS     = $(wildcard ../../assets/wallpapers/wallpaper-*.png)
 

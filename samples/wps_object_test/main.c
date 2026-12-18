@@ -4299,7 +4299,7 @@ static void background_rle_checks( HAB hab )
 }
 
 /* ADR-0208: the desktop, its background never set, shows
- * C:\WARPINE\WALLPAPERS\wallpaper-05.png filling it; one set keeps its
+ * C:\WARPINE\WALLPAPERS\wallpaper-07.png filling it; one set keeps its
  * choice, and the page's Default gives the picture back. */
 static void desktop_wallpaper_checks( void )
 {
@@ -4309,8 +4309,8 @@ static void desktop_wallpaper_checks( void )
     LONG      color = 0;
     if( !desk ) { check( "the desktop's wallpaper: the desktop", FALSE ); return; }
     _wpQueryFldrBackground( desk, &image, &mode, &scale, &type, &color );
-    check( "the desktop's default background: wallpaper-05.png filling it",
-           image && stricmp( image, "C:\\WARPINE\\WALLPAPERS\\wallpaper-05.png" ) == 0 && mode == WRP_BACKGROUND_FILLED_IMAGE
+    check( "the desktop's default background: wallpaper-07.png filling it",
+           image && stricmp( image, "C:\\WARPINE\\WALLPAPERS\\wallpaper-07.png" ) == 0 && mode == WRP_BACKGROUND_FILLED_IMAGE
            && type == BACKGROUND_IMAGE && color == USE_GLOBAL_COLOR );
     _wpSetFldrBackground( desk, NULL, BACKGROUND_NORMAL_IMAGE, 1, BACKGROUND_COLOR_ONLY, USE_GLOBAL_COLOR );
     _wpQueryFldrBackground( desk, &image, &mode, &scale, &type, &color );

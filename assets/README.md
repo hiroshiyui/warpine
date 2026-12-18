@@ -43,7 +43,7 @@ Every file here but the wallpapers is embedded in the `warpine` binary
   `../apps/wpshell/brand.bmp` / `brand_mask.bmp`, the mark's sizes in `brand/` and the README's sizes, by `src/brand.sh`): the
   maintainer's own art, under the Creative Commons Attribution-ShareAlike
   4.0 International licence (`LICENSES/CC-BY-SA-4.0.txt`).
-- **The wallpapers** (`wallpapers/wallpaper-01.png` … `wallpaper-07.png`):
+- **The wallpapers** (`wallpapers/wallpaper-01.png` … `wallpaper-12.png`):
   **made with the help of artificial intelligence**: the maintainer's own
   drawings, generated and modified with Black Forest Labs' FLUX 3 Image
   Klein, and marked so in each file's metadata (IPTC `DigitalSourceType`
@@ -52,7 +52,7 @@ Every file here but the wallpapers is embedded in the `warpine` binary
   [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
   (`LICENSES/CC0-1.0.txt`). They are not embedded: `make -C apps install`
   copies them to `C:\WARPINE\WALLPAPERS`, where the Wallpaper Palette lists
-  them and the desktop shows `wallpaper-05.png` by default (ADR-0208).
+  them and the desktop shows `wallpaper-07.png` by default (ADR-0208).
 - **Everything else** (the sounds, the help library and the scripts' own
   work): Warpine's own, under the
   [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
@@ -96,7 +96,7 @@ its SHA-256, and listed below with their source.
 | `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |
 | `help/wphelp.ipf` | `WPHELP.HLP`'s source: the Workplace classes' help panels (100–140), our own text | written by hand |
 | `help/wphelp.hlp` | `WPHELP.HLP`, the built-in help library | `src/help.sh` (Open Watcom's `wipfc`; a test checks it matches its source) |
-| `wallpapers/wallpaper-01.png` … `wallpaper-07.png` | Wallpapers (1920 × 1072), **AI-assisted** | the maintainer, with FLUX 3 Image Klein (AI) |
+| `wallpapers/wallpaper-01.png` … `wallpaper-12.png` | Wallpapers (1920 × 1072), **AI-assisted** | the maintainer, with FLUX 3 Image Klein (AI) |
 
 The icons are 32 × 32 RGBA PNGs whose pels are opaque or transparent. The
 pointers are 32 × 32 RGBA PNGs with their alpha; each one's hot spot is in

@@ -7,7 +7,7 @@
 ## Context
 
 The user asked that every control's background can be given a colour of its own or a wallpaper, by programs and by users. A user's choice is kept for each program, and a wallpaper uses the folder Background page's modes. The user also asked for two things:
-- the desktop's default wallpaper is `assets/wallpapers/wallpaper-05.png`;
+- the desktop's default wallpaper is `assets/wallpapers/wallpaper-07.png`;
 - WCAG 2.2 is the primary accessibility rule: the text over a new background must stay readable. Where its colour is hard to decide, it keeps its colour and gets an outline.
 
 The starting point:
@@ -64,7 +64,7 @@ The starting point:
 7. **Folders and the desktop.** A folder's background picture is drawn by the same code: its views' containers get `WRP_PP_BACKGROUNDIMAGE` and `PP_BACKGROUNDCOLOR`. This gives folders PNG pictures too, and the guest's bitmap reader goes.
    - The folder modes gain `WRP_BACKGROUND_FILLED_IMAGE` (3, `wpfolder.idl`), `BACKGROUND=...,F` and the Background page's "Image, filling the view", the same as `WRP_BG_FILL`.
    - `make -C apps install` puts `assets/wallpapers/*.png` (CC0) in `C:\WARPINE\WALLPAPERS`.
-   - The session's desktop, its background never set, shows `C:\WARPINE\WALLPAPERS\wallpaper-05.png` filling it over `SYSCLR_BACKGROUND`; `wpQueryFldrBackground` names it. A background set (`wpSetFldrBackground`, `BACKGROUND=`, the page) is kept, and marked as set in the folder's state (`FLDR_KEY_BGOWN`); a state saved before has none, so such a desktop shows the picture. The page's Default gives it back.
+   - The session's desktop, its background never set, shows `C:\WARPINE\WALLPAPERS\wallpaper-07.png` filling it over `SYSCLR_BACKGROUND`; `wpQueryFldrBackground` names it. A background set (`wpSetFldrBackground`, `BACKGROUND=`, the page) is kept, and marked as set in the folder's state (`FLDR_KEY_BGOWN`); a state saved before has none, so such a desktop shows the picture. The page's Default gives it back.
    - Warpine reads an RLE stream to its end of bitmap within the file, whatever its header's `cbImage` says; the guest's reader refused one that ran past the file.
 
 ## Consequences
@@ -78,3 +78,7 @@ The starting point:
 ## Addendum (2026-12-18): the outline is two pels
 
 The outline around text that keeps its colour (an icon's title over a wallpaper, a label of the program's own colour) was a ring of one pel. Over a busy picture hairlines of the picture still touched the glyphs, and the user asked for a thicker one for readability and accessibility. It is two pels now (`contrast::OUTLINE_PELS`, `outline_offsets`: every offset within two pels, the far corners left out so the ring is rounded), drawn by `Painter::text` as before, the text drawn 20 times in the outline's colour before its own. Warpine's own choice (unverified). `pm_background_test`'s and the Shell desktop's golden pictures were regenerated and looked at; the README's `pm_background.png` and Workplace Shell animation were retaken.
+
+## Addendum 2026-12-19: the default wallpaper
+
+The maintainer chose `wallpaper-07.png` as the desktop's default in place of `wallpaper-05.png`, as five more wallpapers (`wallpaper-08.png` … `wallpaper-12.png`) joined the set. Nothing else changes: a desktop whose background was never set shows `C:\WARPINE\WALLPAPERS\wallpaper-07.png` filling it, and without that file `SYSCLR_BACKGROUND` alone.

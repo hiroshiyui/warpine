@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_value_round_trips_and_bad_ones_are_refused() {
-        let s = spec(WRP_BG_TILED, 2, "C:\\WARPINE\\WALLPAPERS\\wallpaper-05.png");
+        let s = spec(WRP_BG_TILED, 2, "C:\\WARPINE\\WALLPAPERS\\wallpaper-07.png");
         assert_eq!(parse_value(&encode_value(&s)), Some(s));
         let mut v = encode_value(&spec(WRP_BG_FILL + 1, 1, "C:\\X.BMP"));
         assert_eq!(parse_value(&v), None, "unknown mode");
