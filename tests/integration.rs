@@ -3731,10 +3731,11 @@ fn test_we_hello_from_gcc_and_clang() {
         // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
         // passed to calls, a guard page there; 2.25 GB of it reserved, past
         // the 2 GB pool ADR-0187 gave, and 1 GB more past 4 GB of guest
-        // memory, used, queried, changed, refused by a call not converted
-        // and freed (ADR-0203 addenda).
+        // memory, used, queried, changed, written to a file and read back
+        // from it, refused by a call not converted and freed (ADR-0203
+        // addenda).
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 20, "{compiler} high:\n{out}");
+        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 22, "{compiler} high:\n{out}");
         assert_eq!(code, 0, "{compiler} high:\n{out}");
         // Side by side (ADR-0180 addendum): an LX program starts the WE one,
         // which starts the LX one back; both on drive C.

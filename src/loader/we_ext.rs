@@ -23,6 +23,11 @@ use super::vmem::{Change, FaultKind, PageMap};
 /// The most zeros written at once when freed memory is handed out again.
 const ZERO_CHUNK: usize = 1 << 20;
 
+/// The most bytes `DosRead` / `DosWrite` move at once between a buffer
+/// past 4 GB and a handle: a read goes through a scratch block of this
+/// size below 4 GB, a write through a host buffer of it.
+const IO_CHUNK: u32 = 1 << 20;
+
 /// The region's allocator and page states, in offsets from `WE_EXT_BASE`.
 pub struct ExtMemory {
     alloc: MemoryManager,
@@ -157,6 +162,84 @@ impl super::Loader {
         })
     }
 
+    /// The bytes of a buffer of `len` at offset `off` within the region;
+    /// None for one running past its end.
+    fn ext_span(&self, off: u32, len: u32) -> Option<u32> {
+        off.checked_add(len).filter(|&end| end <= WE_EXT_SIZE).map(|_| len)
+    }
+
+    /// Where a WE program's count place `pcb` lies (0: none, as for the
+    /// 32-bit calls); Err for one Warpine cannot reach.
+    fn count_place(&self, pcb: u64) -> Result<Option<u64>, u32> {
+        if pcb == 0 { return Ok(None); }
+        self.we_lower_phys(pcb).map(Some).ok_or(ERROR_INVALID_PARAMETER)
+    }
+
+    /// How a chunked read or write ends: a failed chunk after others
+    /// counts what those moved (the data is in place) as done, else its
+    /// error; the count goes to its place.
+    fn ext_io_end(&self, rc: u32, done: u32, count_at: Option<u64>) -> u32 {
+        let rc = if done > 0 { NO_ERROR } else { rc };
+        if rc == NO_ERROR && let Some(at) = count_at && self.guest_write_phys::<u32>(at, done).is_none() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        rc
+    }
+
+    /// `DosRead(hf, buf, len, pcb)` into a buffer past 4 GB at offset `off`
+    /// (ADR-0203 addendum, stage 3's first calls): the handle's read goes
+    /// into a scratch block below 4 GB, a chunk at a time, each copied out
+    /// at 64 bits; a file is read on while each chunk comes back whole, a
+    /// pipe, device or the console gives one chunk, as one read of it
+    /// would. `pcb`, the count's place, at 64 bits (0: none).
+    pub(crate) fn ext_read(&self, hf: u32, off: u32, len: u32, pcb: u64) -> u32 {
+        let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
+        let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
+        let file = self.handle_target(hf) == Some(super::doscalls::HandleTarget::File);
+        let chunk = len.clamp(1, IO_CHUNK);
+        // The chunk, and after it the count's place.
+        let Some(scratch) = self.alloc_for_warpine(chunk + 4) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let count = scratch + chunk;
+        let mut done = 0u32;
+        let mut rc;
+        loop {
+            let want = (len - done).min(chunk);
+            rc = self.dos_read(hf, scratch, want, count);
+            if rc != NO_ERROR { break; }
+            let n = self.guest_read::<u32>(count).unwrap_or(0).min(want);
+            let copied = self.guest_read_bytes(scratch, n as usize)
+                .and_then(|data| self.guest_write_bytes_phys(phys(off + done), &data));
+            if copied.is_none() { rc = ERROR_INVALID_PARAMETER; break; }
+            done += n;
+            if !file || n < want || done == len { break; }
+        }
+        self.shared.mem_mgr.lock_or_recover().free(scratch);
+        self.ext_io_end(rc, done, count_at)
+    }
+
+    /// `DosWrite(hf, buf, len, pcb)` from a buffer past 4 GB at offset
+    /// `off`: read at 64 bits a chunk at a time and written to the handle
+    /// (`write_handle`, as the 32-bit call does), on while each chunk is
+    /// taken whole.
+    pub(crate) fn ext_write(&self, hf: u32, off: u32, len: u32, pcb: u64) -> u32 {
+        let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
+        let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
+        let mut done = 0u32;
+        let mut rc = NO_ERROR;
+        loop {
+            let want = (len - done).min(IO_CHUNK);
+            let Some(data) = self.guest_read_bytes_phys(phys(off + done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
+            match self.write_handle(hf, &data) {
+                Ok(n) => {
+                    done += n.min(want);
+                    if n < want || done == len { break; }
+                }
+                Err(e) => { rc = e; break; }
+            }
+        }
+        self.ext_io_end(rc, done, count_at)
+    }
+
     /// A page fault at offset `off` (a write when `write`, a fetch when
     /// `fetch`): what it means, with a guard taken off; None for memory no
     /// block holds.
@@ -251,5 +334,43 @@ mod tests {
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |_| false), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_alloc_mem(0, PAG_COMMIT | RW, |_| true), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE, RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "more than the region");
+    }
+
+    /// `DosWrite` from memory past 4 GB into a pipe and `DosRead` back into
+    /// another block there, past one chunk (the write in two, the read as a
+    /// pipe gives it, one chunk a call), the counts in places past 4 GB
+    /// too; a buffer running past the region's end refused.
+    #[test]
+    fn reads_and_writes_reach_buffers_past_4_gb() {
+        let l = we_loader();
+        assert_eq!(l.dos_create_pipe(0x4500, 0x4504, 0), NO_ERROR);
+        let (hr, hw) = (l.guest_read::<u32>(0x4500).unwrap(), l.guest_read::<u32>(0x4504).unwrap());
+        let len = IO_CHUNK + 0x100;
+        let mut src = 0u64;
+        assert_eq!(l.ext_alloc_mem(len, PAG_COMMIT | RW, |va| { src = va; true }), NO_ERROR);
+        let mut dst = 0u64;
+        assert_eq!(l.ext_alloc_mem(len + 0x1000, PAG_COMMIT | RW, |va| { dst = va; true }), NO_ERROR);
+        let (so, dof) = (l.ext_offset(src).unwrap(), l.ext_offset(dst).unwrap());
+        let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        assert!(l.guest_write_bytes_phys(phys(so), &data).is_some());
+        // The counts' place: past 4 GB as well, at the destination's end.
+        let count = dst + u64::from(len);
+        let writer = std::thread::scope(|scope| {
+            let w = scope.spawn(|| l.ext_write(hw, so, len, count + 4));
+            let mut got = Vec::new();
+            while got.len() < len as usize {
+                assert_eq!(l.ext_read(hr, dof + got.len() as u32, len - got.len() as u32, count), NO_ERROR);
+                let n = l.guest_read_phys::<u32>(phys(dof + len)).unwrap();
+                assert!(n > 0 && n <= IO_CHUNK, "{n}");
+                got.extend(l.guest_read_bytes_phys(phys(dof + got.len() as u32), n as usize).unwrap());
+            }
+            assert_eq!(got, data);
+            w.join().unwrap()
+        });
+        assert_eq!(writer, NO_ERROR);
+        assert_eq!(l.guest_read_phys::<u32>(phys(dof + len + 4)), Some(len), "the write's count, whole");
+        assert_eq!(l.ext_read(hr, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
+        assert_eq!(l.ext_write(hw, WE_EXT_SIZE - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.ext_read(hr, dof, 0x10, 0x8000_0000_0000), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
     }
 }

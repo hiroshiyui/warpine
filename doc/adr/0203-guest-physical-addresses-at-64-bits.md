@@ -106,3 +106,15 @@ Left by it (in `doc/TODOs.md`): `--gdb` reading the region; regions larger than 
 
 Tests: `we_ext.rs`'s `the_regions_window_names_its_offsets` (its window's offsets, its tables below 4 GB and protected, its directories leading to them) and `memory_past_4_gb_is_allocated_changed_and_freed` (committed pages present at the region's guest-physical addresses, `DosQueryMem`'s runs, `DosSetMem` committing, a guard page's fault and its retry, a free, the block given again zeroed, a place that cannot be written); `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (PDPT entries 8 to 10); `we_hello high` allocates 1 GB beside 2.25 GB of the pool, which lands at 8 GB and up, uses its first and last bytes, queries it, sets a guard page there that reaches its handler, has `DosQuerySysInfo` refuse a buffer there, and frees it (20 checks, `test_we_hello_from_gcc_and_clang`).
 
+### The first calls of stage 3: DosRead and DosWrite (2026-12-18)
+
+`DosRead` and `DosWrite` with a buffer past 4 GB go through the call boundary's route too (`we_ext.rs`, `ext_read` / `ext_write`), as the calls a program with large buffers makes first:
+
+- **`DosWrite`** reads the buffer at 64 bits a chunk of 1 MB at a time and writes each to the handle through `write_handle`, as the 32-bit call does, going on while each chunk is taken whole.
+- **`DosRead`** has several paths that write guest memory at 32-bit addresses (the console, named pipes, host pipes, files). It reads into a scratch block of Warpine's below 4 GB, a chunk at a time, and copies each chunk out at 64 bits. A file is read on while each chunk comes back whole; a pipe, device or the console gives one chunk, as one read of it would.
+- **The count** (`pcbActual`) is written at 64 bits, wherever it lies. A chunk failing after others ends the call with what they moved, as done.
+
+**Warpine's choices (unverified):** the chunk of 1 MB; a read past one chunk only for files; a write to a pipe of more than a chunk going in several writes, which another writer's data may come between.
+
+Tests: `we_ext.rs`'s `reads_and_writes_reach_buffers_past_4_gb` (a write of more than one chunk from past 4 GB into a pipe, read back into another block there as the pipe gives it, the counts past 4 GB too, buffers past the region's end and an unreachable count refused); `we_hello high` writes 1.5 MB from past 4 GB to a file and reads it back there (22 checks).
+

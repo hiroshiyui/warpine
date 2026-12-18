@@ -237,6 +237,18 @@ static int run_high(void)
     if (e) e[0x5000] = 'g';
     check("a guard page past 4 GB reaches the handler", high_guard_seen == 2 && e && e[0x5000] == 'g');
     DosUnsetExceptionHandler(&rec);
+    /* DosWrite and DosRead with buffers past 4 GB (ADR-0203 addendum,
+     * stage 3's first calls): 1.5 MB, past Warpine's 1 MB chunk. */
+    ULONG io = 0x180000, k;
+    if (e) for (k = 0; k < io; k++) e[0x100000 + k] = (char)(k % 251);
+    check("DosWrite from past 4 GB", e && DosOpen("C:\\WEEXT.TXT", &hf, &action, 0, FILE_NORMAL,
+          OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+          && DosWrite(hf, e + 0x100000, io, &n) == NO_ERROR && n == io);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    check("DosRead into past 4 GB", e && DosRead(hf, e + 0x400000, io, &n) == NO_ERROR && n == io
+          && memcmp(e + 0x400000, e + 0x100000, io) == 0);
+    DosClose(hf);
+    DosDelete("C:\\WEEXT.TXT");
     check("a call not converted refuses a pointer past 4 GB",
           e && DosQuerySysInfo(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, e, sizeof info) == ERROR_INVALID_PARAMETER);
     check("DosFreeMem past 4 GB", e && DosFreeMem(ext) == NO_ERROR && DosFreeMem(ext) == ERROR_INVALID_ADDRESS);

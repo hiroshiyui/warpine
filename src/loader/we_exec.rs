@@ -1133,10 +1133,10 @@ impl super::Loader {
     /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
     /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool, else past 4 GB,
     /// its 8-byte address written whole; a block past 4 GB freed, changed
-    /// or queried. None leaves the call to the generated table (a process
+    /// or queried; `DosRead` / `DosWrite` with a buffer there. None leaves the call to the generated table (a process
     /// without memory past 4 GB, an allocation without `OBJ_ANY`, a block
     /// below 4 GB).
-    fn we_memory_call(&self, name: &str, a0: u64, a1: u64, a2: u64) -> Option<u32> {
+    fn we_memory_call(&self, name: &str, [a0, a1, a2, a3]: [u64; 4]) -> Option<u32> {
         if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
         // ULONGs in 64-bit registers: their low halves (System V).
         let (cb, flag) = (a1 as u32, a2 as u32);
@@ -1148,6 +1148,10 @@ impl super::Loader {
                 Some(if rc == ERROR_NOT_ENOUGH_MEMORY { self.ext_alloc_mem(cb, flag, write) } else { rc })
             }
             "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
+            // DosRead(hf, pbuf, cb, pcbActual) / DosWrite: a buffer past
+            // 4 GB (ADR-0203 addendum, stage 3's first calls).
+            "DosRead" => self.ext_offset(a1).map(|off| self.ext_read(a0 as u32, off, a2 as u32, a3)),
+            "DosWrite" => self.ext_offset(a1).map(|off| self.ext_write(a0 as u32, off, a2 as u32, a3)),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
             "DosQueryMem" => self.ext_offset(a0).map(|off| {
                 let (Some(pcb), Some(pflag)) = (self.we_lower_phys(a1), self.we_lower_phys(a2)) else { return ERROR_INVALID_PARAMETER };
@@ -1343,7 +1347,7 @@ impl super::Loader {
         }
         // Memory past 4 GB (ADR-0203 addendum): the four memory calls take
         // its 64-bit addresses; every other call refuses a pointer there.
-        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, regs.rdi, regs.rsi, regs.rdx)) {
+        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx, regs.rcx])) {
             return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
         // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
