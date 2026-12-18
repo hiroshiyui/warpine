@@ -158,8 +158,11 @@ impl super::Loader {
     /// (ADR-0138) —, or count one more use of it when it is loaded: its
     /// module handle, or the error and the name that failed.
     pub(crate) fn load_ne_dll16(&self, name: &str, ldt_ready: bool) -> Result<u32, (u32, String)> {
-        let upper = name.to_ascii_uppercase();
-        let stem = upper.strip_suffix(".DLL").unwrap_or(&upper).to_string();
+        // A plain name only, shaped as a 32-bit load shapes it (round
+        // eleven K3: `.DLL` alone names no module).
+        let Some(super::lx_image::ModuleRequest::Plain { module: stem, .. }) = super::lx_image::module_request(name) else {
+            return Err((ERROR_FILE_NOT_FOUND, name.to_ascii_uppercase()));
+        };
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             if let Some(d) = dlls.find_by_name(&stem) {

@@ -40,7 +40,7 @@ Every item below serves these goals, in this order:
 - [ ] **Fuzzing** (ADR-0112)
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
-  - [ ] The loader's remaining steps under a fuzzer: what a module does once it runs (its DLLs' initialisation, `DosLoadModule` at run time) and resource objects' allocation; everything before its first instruction (pages, EXEPACK, NE segments, fixups, NE relocations, the program's checks, the modules it imports) is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13).
+  - [ ] The loader under a fuzzer, what is left: the initialisation calls themselves (they run guest code) and resource objects' allocation. Everything before a module's first instruction is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13), and the module tables at run time (handles, counts, pending initialisations, resources, module names) as `loader_runtime` since round eleven (addendum 2026-12-19).
 
 ## SOM / Workplace Shell
 
@@ -73,6 +73,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Asking the user on the desktop when a package starts an unsigned one of another ID: since round eight K3 the user allows it beforehand (`warpine --allow-package-start STARTER TARGET`), and the refusal names that command; a box shown at the start (Warpine's own, beyond a package's reach, as the crash box) would ask instead.
 
 ## Kernel and processes
+
+- [ ] **Module loads from two threads at once** (found in round eleven K3): `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` are not serialized. One thread's `take_pending_init` can take another's pending `_DLL_InitTerm` calls, so the other returns its handle before its DLL is initialised. Two threads loading the same new module can both load it. A process-wide load lock held from the lookup to taking the pending calls would close both.
 
 - [ ] **Processes** (ADR-0090)
   - [ ] Locks held across a wait on other processes, what is left (ADR-0193 rule 5): `thread_slots` stays held across the session directory's `flock`: it is the in-process half of that lock (`flock` does not keep two threads of one descriptor apart), and no other lock is held with it. `threads.table` is let go before a thread's vCPU is made (`Threads::reserve_thread`, 2026-12-15). (A mixed muxwait list and a profile writer wait with no lock of the process held since 2026-12-12.)

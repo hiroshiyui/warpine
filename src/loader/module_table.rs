@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The loader's tables of modules (round eleven K3): the loaded DLLs with
+//! their handles, reference counts, objects and exports, the order their
+//! `_DLL_InitTerm` routines run in, and the resources of the program and
+//! its DLLs. Pure bookkeeping, no guest memory and no `SharedState`, so
+//! the fuzz target `loader_runtime` drives it through load, free and
+//! load-again sequences the input chooses (ADR-0112 addendum 2026-12-19).
+
+use std::collections::HashMap;
+
+/// The next handle from `*next` that `in_use` does not claim, counting up
+/// and wrapping back to `first` past `u32::MAX`; `*next` moves past it.
+/// The caller bounds how many are in use, so a free one exists.
+pub(crate) fn next_free_handle(next: &mut u32, first: u32, in_use: impl Fn(u32) -> bool) -> u32 {
+    loop {
+        let h = (*next).max(first);
+        *next = h.checked_add(1).unwrap_or(first);
+        if !in_use(h) { return h; }
+    }
+}
+
+/// Module handle that stands for the executable in resource calls
+/// (`NULLHANDLE` in `GpiLoadBitmap`, `WinLoadString`, `DosGetResource` …).
+pub const EXE_RESOURCE_MODULE: u32 = 0;
+
+/// The resources of the executable and of the loaded DLLs.
+pub struct ResourceManager {
+    // (module handle, type_id, name_id) → (guest_addr, size); the
+    // executable is `EXE_RESOURCE_MODULE`, a DLL its module handle.
+    resources: HashMap<(u32, u16, u16), (u32, u32)>,
+}
+
+impl Default for ResourceManager {
+    fn default() -> Self { Self::new() }
+}
+
+impl ResourceManager {
+    pub fn new() -> Self {
+        ResourceManager { resources: HashMap::new() }
+    }
+
+    pub fn add(&mut self, hmod: u32, type_id: u16, name_id: u16, guest_addr: u32, size: u32) {
+        self.resources.insert((hmod, type_id, name_id), (guest_addr, size));
+    }
+
+    /// The resource `type_id` / `name_id` of module `hmod`
+    /// (`EXE_RESOURCE_MODULE` for the executable).
+    pub fn find(&self, hmod: u32, type_id: u16, name_id: u16) -> Option<(u32, u32)> {
+        self.resources.get(&(hmod, type_id, name_id)).copied()
+    }
+
+    /// Forget the resources of an unloaded module.
+    pub fn remove_module(&mut self, hmod: u32) {
+        self.resources.retain(|&(m, _, _), _| m != hmod);
+    }
+}
+
+/// The key [`DllManager::module_key_at`] gives the program itself (DLL
+/// handles start at 0x1000).
+pub const EXE_MODULE_KEY: u32 = 0;
+
+/// A DLL module that has been loaded into guest memory.
+pub struct LoadedDll {
+    /// Module name in UPPERCASE (e.g., "JPOS2DLL")
+    pub name: String,
+    /// HMODULE handle (opaque u32)
+    pub handle: u32,
+    /// Guest flat address of each LX object (index = object_num - 1)
+    pub object_bases: Vec<u32>,
+    /// The size of each object (DosQueryModFromEIP); empty for built-in
+    /// modules.
+    pub object_sizes: Vec<u32>,
+    /// The LX flags of each object (empty for built-in and NE modules):
+    /// a 16-bit program's import of an entry in a 16-bit object gets its
+    /// 16:16 address (ADR-0138).
+    pub object_flags: Vec<u32>,
+    /// ordinal → guest flat address
+    pub exports_by_ordinal: HashMap<u32, u32>,
+    /// name, as the module wrote it → guest flat address
+    /// ([`LoadedDll::export_by_name`] finds one)
+    pub exports_by_name: HashMap<String, u32>,
+    /// Reference count — starts at 1 on first load; DosFreeModule decrements it;
+    /// the DLL is unloaded when it reaches 0.
+    pub ref_count: u32,
+    /// Guest flat address of the DLL's `_DLL_InitTerm` entry point, if present
+    /// (LX header eip_object != 0).  `None` for DLLs without an init routine.
+    pub initterm_addr: Option<u32>,
+    /// True for warpine builtin modules (UCONV, MDM, VIOCALLS, etc.) that have
+    /// no real DLL file — DosQueryProcAddr resolves ordinals to thunk stubs.
+    pub is_builtin: bool,
+}
+
+impl LoadedDll {
+    /// The address of the export named `name`: the name as written (OS/2's
+    /// export names keep their case, and two may differ only in it), else
+    /// the one export whose name matches in any case, as Warpine took them
+    /// before (unverified: a program asking in another case still finds
+    /// it; code review 2026-12-09).
+    pub fn export_by_name(&self, name: &str) -> Option<u32> {
+        if let Some(&addr) = self.exports_by_name.get(name) { return Some(addr); }
+        let mut any_case = self.exports_by_name.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        match (any_case.next(), any_case.next()) {
+            (Some((_, &addr)), None) => Some(addr),
+            _ => None,
+        }
+    }
+}
+
+/// The first module handle `DllManager` gives out.
+const FIRST_MODULE_HANDLE: u32 = 0x1000;
+
+/// Tracks all user DLLs loaded into guest memory.
+pub struct DllManager {
+    dlls: Vec<LoadedDll>,
+    next_handle: u32,
+    /// OS/2 path of each loaded (non-built-in) module, by handle.
+    paths: HashMap<u32, String>,
+    /// The host file each loaded (non-built-in) module came from, by
+    /// handle: the GDB stub finds its debug companion beside it (ADR-0104).
+    host_files: HashMap<u32, std::path::PathBuf>,
+    /// Modules loaded whose `_DLL_InitTerm(hmod, 0)` has not run yet, in
+    /// load order (a module after the ones it imports): (handle, entry).
+    pending_init: Vec<(u32, u32)>,
+    /// Pages of modules whose `_DLL_InitTerm(hmod, 1)` runs before they
+    /// are freed (`WinDeleteLibrary`, ADR-0086), by handle.
+    pub pending_free: HashMap<u32, Vec<u32>>,
+    /// The program's objects (base, size) and module name
+    /// (DosQueryModFromEIP).
+    pub exe_objects: Vec<(u32, u32)>,
+    /// The unwind tables each module's C++ runtime registered
+    /// (`WrpRegisterUnwindTables`, ADR-0107): module key → table start.
+    unwind_tables: HashMap<u32, u32>,
+    pub exe_name: String,
+}
+
+impl Default for DllManager {
+    fn default() -> Self { Self::new() }
+}
+
+impl DllManager {
+    pub fn new() -> Self {
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), pending_free: HashMap::new(),
+                     exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
+    }
+
+    /// The loaded module whose object holds `address`: its handle, the
+    /// object (from 0), the offset in it and the module's name.
+    pub fn find_object(&self, address: u32) -> Option<(u32, u32, u32, String)> {
+        self.dlls.iter().find_map(|d| {
+            d.object_bases.iter().zip(&d.object_sizes).enumerate()
+                .find(|&(_, (&base, &size))| address >= base && address - base < size)
+                .map(|(i, (&base, _))| (d.handle, i as u32, address - base, d.name.clone()))
+        })
+    }
+
+    /// The key of the module whose object holds `address`: a DLL's handle,
+    /// or [`EXE_MODULE_KEY`] for the program.
+    pub fn module_key_at(&self, address: u32) -> Option<u32> {
+        if let Some((handle, ..)) = self.find_object(address) { return Some(handle); }
+        self.exe_objects.iter().any(|&(base, size)| address >= base && address - base < size)
+            .then_some(EXE_MODULE_KEY)
+    }
+
+    /// Record the unwind tables at `begin` for the module holding them
+    /// (ADR-0107); `false` when no module holds `begin`.
+    pub fn register_unwind_tables(&mut self, begin: u32) -> bool {
+        match self.module_key_at(begin) {
+            Some(key) => { self.unwind_tables.insert(key, begin); true }
+            None => false,
+        }
+    }
+
+    /// Forget the unwind tables at `begin`; `false` when none were there.
+    pub fn deregister_unwind_tables(&mut self, begin: u32) -> bool {
+        let before = self.unwind_tables.len();
+        self.unwind_tables.retain(|_, &mut b| b != begin);
+        self.unwind_tables.len() != before
+    }
+
+    /// The unwind tables of the module whose code holds `pc`.
+    pub fn unwind_tables_for(&self, pc: u32) -> Option<u32> {
+        self.module_key_at(pc).and_then(|key| self.unwind_tables.get(&key).copied())
+    }
+
+    /// Module `handle` was loaded: its `_DLL_InitTerm` at `entry` is to run.
+    pub fn add_pending_init(&mut self, handle: u32, entry: u32) {
+        self.pending_init.push((handle, entry));
+    }
+
+    /// Whether a module's `_DLL_InitTerm` is still to run.
+    pub fn has_pending_init(&self) -> bool {
+        !self.pending_init.is_empty()
+    }
+
+    /// The modules whose `_DLL_InitTerm` is to run now, in order.
+    pub fn take_pending_init(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.pending_init)
+    }
+
+    /// Allocate a new HMODULE handle value.
+    /// Counted up, wrapping past the last and skipping handles in use
+    /// (ADR-0193 rule 2: an unchecked count ended the process at its end).
+    pub fn alloc_handle(&mut self) -> u32 {
+        let dlls = &self.dlls;
+        next_free_handle(&mut self.next_handle, FIRST_MODULE_HANDLE, |h| dlls.iter().any(|d| d.handle == h))
+    }
+
+    /// Register a loaded DLL and return its handle.
+    pub fn register(&mut self, dll: LoadedDll) -> u32 {
+        let h = dll.handle;
+        self.dlls.push(dll);
+        h
+    }
+
+    /// Find a loaded DLL by module name (case-insensitive).
+    pub fn find_by_name(&self, name: &str) -> Option<&LoadedDll> {
+        let upper = name.to_ascii_uppercase();
+        self.dlls.iter().find(|d| d.name == upper)
+    }
+
+    /// Record the OS/2 path (`DosQueryModuleName`) of loaded module `handle`.
+    pub fn set_module_path(&mut self, handle: u32, path: String) {
+        self.paths.insert(handle, path);
+    }
+
+    /// Record the host file loaded module `handle` came from.
+    pub fn set_host_file(&mut self, handle: u32, file: std::path::PathBuf) {
+        self.host_files.insert(handle, file);
+    }
+
+    /// The loaded modules that came from a host file, in load order: the
+    /// file and the address of each of its objects (the GDB stub's library
+    /// list, ADR-0104).
+    pub fn loaded_files(&self) -> Vec<(std::path::PathBuf, Vec<u32>)> {
+        self.dlls.iter()
+            .filter(|d| !d.is_builtin)
+            .filter_map(|d| self.host_files.get(&d.handle).map(|f| (f.clone(), d.object_bases.clone())))
+            .collect()
+    }
+
+    /// The OS/2 path recorded for module `handle`.
+    pub fn module_path(&self, handle: u32) -> Option<&str> {
+        self.paths.get(&handle).map(String::as_str)
+    }
+
+    /// Find a loaded DLL by HMODULE handle.
+    pub fn find_by_handle(&self, handle: u32) -> Option<&LoadedDll> {
+        self.dlls.iter().find(|d| d.handle == handle)
+    }
+
+    /// Resolve an import by module name + ordinal → guest flat address.
+    pub fn resolve_ordinal(&self, module: &str, ordinal: u32) -> Option<u32> {
+        self.find_by_name(module)?.exports_by_ordinal.get(&ordinal).copied()
+    }
+
+    /// Resolve an import by module name + export name → guest flat address.
+    pub fn resolve_name(&self, module: &str, name: &str) -> Option<u32> {
+        self.find_by_name(module)?.export_by_name(name)
+    }
+
+    /// Increment the reference count of the DLL identified by `handle`.
+    /// Returns `true` if the handle was found, `false` otherwise.
+    pub fn increment_refcount(&mut self, handle: u32) -> bool {
+        if let Some(dll) = self.dlls.iter_mut().find(|d| d.handle == handle) {
+            // Saturating: a count past u32 is never freed rather than an
+            // overflow (ADR-0191's overflow checks end the process).
+            dll.ref_count = dll.ref_count.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Decrement the reference count of the DLL identified by `handle`.
+    ///
+    /// Returns `Some((object_bases, initterm_addr))` if the count reached zero
+    /// (caller must free those guest memory blocks, optionally after calling
+    /// the INITTERM unload routine), or `None` if the DLL is still referenced.
+    pub fn decrement_refcount(&mut self, handle: u32) -> Option<(Vec<u32>, Option<u32>)> {
+        let idx = self.dlls.iter().position(|d| d.handle == handle)?;
+        if self.dlls[idx].ref_count > 0 {
+            self.dlls[idx].ref_count -= 1;
+        }
+        if self.dlls[idx].ref_count == 0 {
+            let bases = self.dlls[idx].object_bases.clone();
+            let initterm_addr = self.dlls[idx].initterm_addr;
+            self.dlls.remove(idx);
+            self.paths.remove(&handle);
+            self.host_files.remove(&handle);
+            self.unwind_tables.remove(&handle);
+            // An initialisation still waiting for it would run code in
+            // the objects about to be freed (round eleven K3, found by the
+            // fuzz target's invariants).
+            self.pending_init.retain(|&(h, _)| h != handle);
+            Some((bases, initterm_addr))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dll_inits_wait_in_load_order_until_taken() {
+        let mut m = DllManager::new();
+        assert!(!m.has_pending_init());
+        m.add_pending_init(0x1001, 0x5000);
+        m.add_pending_init(0x1002, 0x6000);
+        assert!(m.has_pending_init());
+        assert_eq!(m.take_pending_init(), vec![(0x1001, 0x5000), (0x1002, 0x6000)]);
+        assert!(!m.has_pending_init());
+    }
+
+    fn user_dll(name: &str, handle: u32, bases: Vec<u32>, builtin: bool) -> LoadedDll {
+        LoadedDll { object_flags: Vec::new(), name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
+                    exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
+                    ref_count: 1, initterm_addr: None, is_builtin: builtin }
+    }
+
+    #[test]
+    fn loaded_files_list_user_modules_with_their_objects_until_freed() {
+        let mut m = DllManager::new();
+        m.register(user_dll("A", 0x1001, vec![0x0200_0000, 0x0201_0000], false));
+        m.register(user_dll("UCONV", 0x1002, vec![], true));
+        m.register(user_dll("B", 0x1003, vec![0x0203_0000], false));
+        m.set_host_file(0x1001, "/x/a.dll".into());
+        m.set_host_file(0x1003, "/x/b.dll".into());
+        assert_eq!(m.loaded_files(), vec![("/x/a.dll".into(), vec![0x0200_0000, 0x0201_0000]),
+                                          ("/x/b.dll".into(), vec![0x0203_0000])]);
+        assert!(m.decrement_refcount(0x1001).is_some());
+        assert_eq!(m.loaded_files(), vec![(std::path::PathBuf::from("/x/b.dll"), vec![0x0203_0000])]);
+    }
+
+    #[test]
+    fn test_resource_manager_find() {
+        let mut mgr = ResourceManager::new();
+        let exe = EXE_RESOURCE_MODULE;
+        mgr.add(exe, 6, 1, 0x10000, 256);
+        mgr.add(exe, 4, 100, 0x20000, 512);
+
+        assert_eq!(mgr.find(exe, 6, 1), Some((0x10000, 256)));
+        assert_eq!(mgr.find(exe, 4, 100), Some((0x20000, 512)));
+        assert_eq!(mgr.find(exe, 6, 2), None);
+        assert_eq!(mgr.find(exe, 99, 1), None);
+    }
+
+    /// Each module has its own resources: the same type and id in a DLL
+    /// and in the executable are different resources, and unloading a DLL
+    /// forgets only its own.
+    #[test]
+    fn test_resource_manager_keys_resources_by_module() {
+        let mut mgr = ResourceManager::new();
+        let (exe, dll) = (EXE_RESOURCE_MODULE, 7);
+        mgr.add(exe, 2, 1, 0x10000, 10);
+        mgr.add(dll, 2, 1, 0x30000, 20);
+        mgr.add(dll, 5, 3, 0x31000, 30);
+        assert_eq!(mgr.find(exe, 2, 1), Some((0x10000, 10)));
+        assert_eq!(mgr.find(dll, 2, 1), Some((0x30000, 20)));
+        assert_eq!(mgr.find(exe, 5, 3), None, "the DLL's resource is not the executable's");
+        assert_eq!(mgr.find(8, 2, 1), None, "unknown module");
+        mgr.remove_module(dll);
+        assert_eq!(mgr.find(dll, 2, 1), None);
+        assert_eq!(mgr.find(dll, 5, 3), None);
+        assert_eq!(mgr.find(exe, 2, 1), Some((0x10000, 10)), "the executable's stay");
+    }
+
+    fn make_dll(handle: u32, name: &str, bases: Vec<u32>) -> LoadedDll {
+        LoadedDll { object_flags: Vec::new(),
+            name: name.to_string(),
+            handle,
+            object_bases: bases,
+            object_sizes: Vec::new(),
+            exports_by_ordinal: HashMap::new(),
+            exports_by_name: HashMap::new(),
+            ref_count: 1,
+            initterm_addr: None,
+            is_builtin: false,
+        }
+    }
+
+    #[test]
+    fn test_dll_manager_refcount_increment() {
+        let mut mgr = DllManager::new();
+        let h = mgr.alloc_handle();
+        mgr.register(make_dll(h, "TESTDLL", vec![0x1000]));
+        assert!(mgr.increment_refcount(h));
+        assert_eq!(mgr.find_by_handle(h).map(|d| d.ref_count), Some(2));
+        assert!(!mgr.increment_refcount(0xDEAD)); // unknown handle
+    }
+
+    #[test]
+    fn test_dll_manager_refcount_decrement_stays() {
+        let mut mgr = DllManager::new();
+        let h = mgr.alloc_handle();
+        mgr.register(make_dll(h, "TESTDLL", vec![0x1000]));
+        mgr.increment_refcount(h); // ref_count = 2
+        let result = mgr.decrement_refcount(h); // ref_count = 1 → still loaded
+        assert!(result.is_none(), "should not unload at refcount 1");
+        assert!(mgr.find_by_handle(h).is_some());
+    }
+
+    #[test]
+    fn test_dll_manager_refcount_decrement_unloads_no_initterm() {
+        let mut mgr = DllManager::new();
+        let h = mgr.alloc_handle();
+        mgr.register(make_dll(h, "TESTDLL", vec![0x2000, 0x3000]));
+        let freed = mgr.decrement_refcount(h); // ref_count 1 → 0
+        assert_eq!(freed, Some((vec![0x2000, 0x3000], None)));
+        assert!(mgr.find_by_handle(h).is_none(), "DLL should be removed");
+    }
+
+    #[test]
+    fn test_dll_manager_refcount_decrement_unloads_with_initterm() {
+        let mut mgr = DllManager::new();
+        let h = mgr.alloc_handle();
+        let mut dll = make_dll(h, "TESTDLL", vec![0x4000]);
+        dll.initterm_addr = Some(0x4100);
+        mgr.register(dll);
+        let freed = mgr.decrement_refcount(h);
+        assert_eq!(freed, Some((vec![0x4000], Some(0x4100))));
+        assert!(mgr.find_by_handle(h).is_none());
+    }
+
+    /// A module freed before its `_DLL_InitTerm` ran leaves no call to
+    /// it waiting; the others keep their order.
+    #[test]
+    fn a_freed_module_leaves_no_pending_init() {
+        let mut mgr = DllManager::new();
+        let (a, b) = (mgr.alloc_handle(), mgr.alloc_handle());
+        mgr.register(make_dll(a, "A", vec![0x2000]));
+        mgr.register(make_dll(b, "B", vec![0x3000]));
+        mgr.add_pending_init(a, 0x2010);
+        mgr.add_pending_init(b, 0x3010);
+        assert!(mgr.decrement_refcount(a).is_some());
+        assert_eq!(mgr.take_pending_init(), vec![(b, 0x3010)]);
+    }
+
+    #[test]
+    fn test_dll_manager_decrement_unknown_handle() {
+        let mut mgr = DllManager::new();
+        assert!(mgr.decrement_refcount(0xBEEF).is_none());
+    }
+}

@@ -108,7 +108,7 @@ modules = ["loader/api_registry.rs", "loader/api_dispatch.rs", "loader/api_trace
 id = "core"
 zone = "host"
 label = "Loader core: Loader, SharedState, managers, constants"
-modules = ["loader/mod.rs", "loader/managers.rs", "loader/mutex_ext.rs", "loader/constants.rs"]
+modules = ["loader/mod.rs", "loader/managers.rs", "loader/module_table.rs", "loader/mutex_ext.rs", "loader/constants.rs"]
 
 [[layer]]
 id = "kernel"

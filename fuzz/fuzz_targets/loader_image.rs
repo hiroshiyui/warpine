@@ -145,6 +145,16 @@ fn load_lx(data: &[u8], module: &lx::LxFile) {
     for (k, d) in deps.iter().enumerate() {
         assert!(!BUILTIN.contains(&d.as_str()) && deps[..k].iter().all(|e| e != d), "a module listed twice or built in");
         let _ = image::is_plain_module_name(d);
+        let _ = image::module_request(d);
+    }
+    // Every resource the loader would enter lies inside its object
+    // (round eleven K3): a module that passes the check reads none past it.
+    if image::check_resources(module).is_ok() {
+        for r in &module.resources {
+            let o = &module.object_table[usize::from(r.object_num) - 1];
+            let room = u64::from(o.size).max(u64::from(o.page_count) * u64::from(PAGE_SIZE));
+            assert!(u64::from(r.offset) + u64::from(r.size) <= room, "a resource past its object passed");
+        }
     }
 }
 

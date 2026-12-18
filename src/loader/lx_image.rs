@@ -177,6 +177,40 @@ pub fn is_plain_module_name(name: &str) -> bool {
         && !name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
+/// What `DosLoadModule` (and a program's imports) make of a module name
+/// (round eleven K3, pulled out of `find_module_file` / `find_dll_path`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleRequest {
+    /// A plain module name, searched for along the library paths: its
+    /// module name (upper case, without `.DLL`) and the file looked for.
+    Plain { module: String, file: String },
+    /// An OS/2 path, resolved through the drives: the module is named by
+    /// its file's base name, upper case, without its extension.
+    Path { module: String },
+}
+
+/// The most bytes of a module path `DosLoadModule` takes (`CCHMAXPATH`).
+pub const MAX_MODULE_PATH: usize = 260;
+
+/// The request `name` makes, or `None`: `.DLL` alone, a path too long,
+/// with a control character, or whose file has no base name (`C:`,
+/// `C:\DIR\`, `C:\.DLL`).
+pub fn module_request(name: &str) -> Option<ModuleRequest> {
+    if is_plain_module_name(name) {
+        let upper = name.to_ascii_uppercase();
+        let module = upper.strip_suffix(".DLL").unwrap_or(&upper).to_string();
+        // `.DLL` alone names no module (the fuzz target loader_runtime
+        // found it searched for as the file `.DLL`).
+        if module.is_empty() { return None; }
+        let file = format!("{module}.DLL");
+        return Some(ModuleRequest::Plain { module, file });
+    }
+    if name.len() > MAX_MODULE_PATH || name.chars().any(|c| c.is_control()) { return None; }
+    let base = name.rsplit(['\\', '/', ':']).next().filter(|f| !f.is_empty())?;
+    let module = base.split('.').next().filter(|m| !m.is_empty())?.to_ascii_uppercase();
+    Some(ModuleRequest::Path { module })
+}
+
 /// The modules of `imported` to load from files, upper case, each once,
 /// in the order imported: not built in (`builtin`, the API thunks' modules).
 pub fn modules_to_load(imported: &[String], builtin: impl Fn(&str) -> bool) -> Vec<String> {
@@ -324,5 +358,15 @@ mod tests {
         let imported = vec!["DOSCALLS".to_string(), "mydll".into(), "MyDll".into(), "other".into()];
         assert_eq!(modules_to_load(&imported, |m| m == "DOSCALLS"), vec!["MYDLL", "OTHER"]);
         assert!(is_plain_module_name("MYDLL") && !is_plain_module_name("..") && !is_plain_module_name("a/b"));
+        let plain = |m: &str, f: &str| Some(ModuleRequest::Plain { module: m.into(), file: f.into() });
+        let path = |m: &str| Some(ModuleRequest::Path { module: m.into() });
+        assert_eq!(module_request("mydll"), plain("MYDLL", "MYDLL.DLL"));
+        assert_eq!(module_request("MyDll.dll"), plain("MYDLL", "MYDLL.DLL"));
+        assert_eq!(module_request("C:\\APP\\Tool.Dll"), path("TOOL"));
+        assert_eq!(module_request("C:tool.x.dll"), path("TOOL"));
+        for bad in ["C:", "C:\\APP\\", "C:\\APP\\.DLL", "C:\\A\u{1}B.DLL", "", ".", "..", ".DLL", ".dll"] {
+            assert_eq!(module_request(bad), None, "{bad:?}");
+        }
+        assert_eq!(module_request(&format!("C:\\{}.DLL", "A".repeat(MAX_MODULE_PATH))), None, "too long");
     }
 }

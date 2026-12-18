@@ -773,16 +773,7 @@ const FIRST_HACCEL: u32 = 0x4000;
 /// The most accelerator tables a process holds (Warpine's bound).
 pub const MAX_ACCEL_TABLES: usize = 4096;
 
-/// The next handle from `*next` that `in_use` does not claim, counting up
-/// and wrapping back to `first` past `u32::MAX`; `*next` moves past it.
-/// The caller bounds how many are in use, so a free one exists.
-pub(super) fn next_free_handle(next: &mut u32, first: u32, in_use: impl Fn(u32) -> bool) -> u32 {
-    loop {
-        let h = (*next).max(first);
-        *next = h.checked_add(1).unwrap_or(first);
-        if !in_use(h) { return h; }
-    }
-}
+pub(super) use super::module_table::next_free_handle;
 
 /// A state change `WinSetMultWindowPos` asked a client about: the frame,
 /// the client, the operation and the target.

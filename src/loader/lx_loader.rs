@@ -152,7 +152,7 @@ fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
 
 // The pure parts of loading (pages, extents, checks): `lx_image.rs`,
 // fuzzed as `loader_image`.
-use super::lx_image::{object_extent, page_bytes, object_pages, check_program_entry, check_resources};
+use super::lx_image::{object_extent, page_bytes, object_pages, check_program_entry, check_resources, module_request, ModuleRequest};
 pub(crate) use super::lx_image::{check_exe_objects, is_plain_module_name};
 
 impl super::Loader {
@@ -645,10 +645,10 @@ impl super::Loader {
     /// inside their directories only, and names the module by its file's
     /// base name.
     pub(crate) fn find_module_file(&self, name: &str) -> Option<(String, ModuleFile)> {
-        if is_plain_module_name(name) {
-            return self.find_dll_path(name).map(|p| (name.to_string(), p));
-        }
-        if name.len() > 260 || name.chars().any(|c| c.is_control()) { return None; }
+        let module = match module_request(name)? {
+            ModuleRequest::Plain { .. } => return self.find_dll_path(name).map(|p| (name.to_string(), p)),
+            ModuleRequest::Path { module } => module,
+        };
         let file = {
             let dm = self.shared.drive_mgr.lock_or_recover();
             match dm.resolve_to_host_path(name) {
@@ -660,8 +660,6 @@ impl super::Loader {
                 None => return None,
             }
         };
-        let base = name.rsplit(['\\', '/', ':']).next().filter(|f| !f.is_empty())?;
-        let module = base.split('.').next().filter(|m| !m.is_empty())?.to_ascii_uppercase();
         Some((module, file))
     }
 
@@ -679,13 +677,11 @@ impl super::Loader {
     /// these directories on the host). The directories are OS/2 paths,
     /// resolved through the drives, so none leads outside them.
     pub(crate) fn find_dll_path(&self, dll_name: &str) -> Option<ModuleFile> {
-        if !is_plain_module_name(dll_name) {
+        let Some(ModuleRequest::Plain { module, file }) = module_request(dll_name) else {
             log::warn!("module name {dll_name:?} is not a plain name; not searched");
             return None;
-        }
-        let upper = dll_name.to_ascii_uppercase();
-        let stem = upper.strip_suffix(".DLL").unwrap_or(&upper);
-        let file = format!("{stem}.DLL");
+        };
+        let stem = module.as_str();
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
 
         // A package's program: the package first, by file name anywhere in

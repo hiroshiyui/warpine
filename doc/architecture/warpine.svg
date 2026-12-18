@@ -96,54 +96,54 @@
 <!-- entry -->
 <g id="node3" class="node">
 <title>entry</title>
-<path fill="#bbdefb" stroke="black" d="M1198.55,-2630.86C1198.55,-2630.86 941.45,-2630.86 941.45,-2630.86 935.45,-2630.86 929.45,-2624.86 929.45,-2618.86 929.45,-2618.86 929.45,-2514.34 929.45,-2514.34 929.45,-2508.34 935.45,-2502.34 941.45,-2502.34 941.45,-2502.34 1198.55,-2502.34 1198.55,-2502.34 1204.55,-2502.34 1210.55,-2508.34 1210.55,-2514.34 1210.55,-2514.34 1210.55,-2618.86 1210.55,-2618.86 1210.55,-2624.86 1204.55,-2630.86 1198.55,-2630.86"/>
-<text xml:space="preserve" text-anchor="start" x="992" y="-2615.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Start&#45;up: PM, VIO window, full</text>
-<text xml:space="preserve" text-anchor="start" x="983.38" y="-2604.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">screen or headless; the Landlock</text>
-<text xml:space="preserve" text-anchor="start" x="974" y="-2593.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sandbox (ADR&#45;0111) and system&#45;call</text>
-<text xml:space="preserve" text-anchor="start" x="989" y="-2582.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">filter (ADR&#45;0124); the session&#39;s</text>
-<text xml:space="preserve" text-anchor="start" x="974.75" y="-2571.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">cgroup (ADR&#45;0116); namespaces for</text>
-<text xml:space="preserve" text-anchor="start" x="979.25" y="-2560.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">packages (ADR&#45;0169), the package</text>
-<text xml:space="preserve" text-anchor="start" x="1021.25" y="-2549.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">starter (ADR&#45;0200)</text>
-<text xml:space="preserve" text-anchor="start" x="1023.12" y="-2541.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">main.rs, api.rs, sandbox.rs</text>
-<text xml:space="preserve" text-anchor="start" x="998.38" y="-2533.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">syscall_filter.rs, cgroup.rs, namespace.rs</text>
-<text xml:space="preserve" text-anchor="start" x="940.25" y="-2525.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">package_starter/mod.rs, package_starter/request.rs, permission_store.rs</text>
-<text xml:space="preserve" text-anchor="start" x="984.12" y="-2517.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">host_entries.rs, login_session.rs, settings/mod.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1046" y="-2509.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">settings/file.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1195.55,-2630.86C1195.55,-2630.86 938.45,-2630.86 938.45,-2630.86 932.45,-2630.86 926.45,-2624.86 926.45,-2618.86 926.45,-2618.86 926.45,-2514.34 926.45,-2514.34 926.45,-2508.34 932.45,-2502.34 938.45,-2502.34 938.45,-2502.34 1195.55,-2502.34 1195.55,-2502.34 1201.55,-2502.34 1207.55,-2508.34 1207.55,-2514.34 1207.55,-2514.34 1207.55,-2618.86 1207.55,-2618.86 1207.55,-2624.86 1201.55,-2630.86 1195.55,-2630.86"/>
+<text xml:space="preserve" text-anchor="start" x="989" y="-2615.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Start&#45;up: PM, VIO window, full</text>
+<text xml:space="preserve" text-anchor="start" x="980.38" y="-2604.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">screen or headless; the Landlock</text>
+<text xml:space="preserve" text-anchor="start" x="971" y="-2593.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sandbox (ADR&#45;0111) and system&#45;call</text>
+<text xml:space="preserve" text-anchor="start" x="986" y="-2582.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">filter (ADR&#45;0124); the session&#39;s</text>
+<text xml:space="preserve" text-anchor="start" x="971.75" y="-2571.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">cgroup (ADR&#45;0116); namespaces for</text>
+<text xml:space="preserve" text-anchor="start" x="976.25" y="-2560.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">packages (ADR&#45;0169), the package</text>
+<text xml:space="preserve" text-anchor="start" x="1018.25" y="-2549.65" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">starter (ADR&#45;0200)</text>
+<text xml:space="preserve" text-anchor="start" x="1020.12" y="-2541.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">main.rs, api.rs, sandbox.rs</text>
+<text xml:space="preserve" text-anchor="start" x="995.38" y="-2533.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">syscall_filter.rs, cgroup.rs, namespace.rs</text>
+<text xml:space="preserve" text-anchor="start" x="937.25" y="-2525.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">package_starter/mod.rs, package_starter/request.rs, permission_store.rs</text>
+<text xml:space="preserve" text-anchor="start" x="981.12" y="-2517.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">host_entries.rs, login_session.rs, settings/mod.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1043" y="-2509.5" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">settings/file.rs</text>
 </g>
 <!-- formats -->
 <g id="node4" class="node">
 <title>formats</title>
-<path fill="#bbdefb" stroke="black" d="M1123.92,-2431.34C1123.92,-2431.34 1016.08,-2431.34 1016.08,-2431.34 1010.08,-2431.34 1004.08,-2425.34 1004.08,-2419.34 1004.08,-2419.34 1004.08,-2404.82 1004.08,-2404.82 1004.08,-2398.82 1010.08,-2392.82 1016.08,-2392.82 1016.08,-2392.82 1123.92,-2392.82 1123.92,-2392.82 1129.92,-2392.82 1135.92,-2398.82 1135.92,-2404.82 1135.92,-2404.82 1135.92,-2419.34 1135.92,-2419.34 1135.92,-2425.34 1129.92,-2431.34 1123.92,-2431.34"/>
-<text xml:space="preserve" text-anchor="start" x="1019.38" y="-2416.13" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Executable formats</text>
-<text xml:space="preserve" text-anchor="start" x="1014.88" y="-2407.98" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">lx.rs, lx/header.rs, lx/exepack.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1020.5" y="-2399.98" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">lx/we.rs, ne.rs, ne/header.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1120.92,-2431.34C1120.92,-2431.34 1013.08,-2431.34 1013.08,-2431.34 1007.08,-2431.34 1001.08,-2425.34 1001.08,-2419.34 1001.08,-2419.34 1001.08,-2404.82 1001.08,-2404.82 1001.08,-2398.82 1007.08,-2392.82 1013.08,-2392.82 1013.08,-2392.82 1120.92,-2392.82 1120.92,-2392.82 1126.92,-2392.82 1132.92,-2398.82 1132.92,-2404.82 1132.92,-2404.82 1132.92,-2419.34 1132.92,-2419.34 1132.92,-2425.34 1126.92,-2431.34 1120.92,-2431.34"/>
+<text xml:space="preserve" text-anchor="start" x="1016.38" y="-2416.13" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Executable formats</text>
+<text xml:space="preserve" text-anchor="start" x="1011.88" y="-2407.98" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">lx.rs, lx/header.rs, lx/exepack.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1017.5" y="-2399.98" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">lx/we.rs, ne.rs, ne/header.rs</text>
 </g>
 <!-- entry&#45;&gt;formats -->
 <g id="edge2" class="edge">
 <title>entry&#45;&gt;formats</title>
-<path fill="none" stroke="#455a64" d="M1070,-2502.24C1070,-2481.69 1070,-2459.86 1070,-2442.94"/>
-<polygon fill="#455a64" stroke="#455a64" points="1073.5,-2443.09 1070,-2433.09 1066.5,-2443.09 1073.5,-2443.09"/>
-<text xml:space="preserve" text-anchor="middle" x="1081.62" y="-2475.79" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">parse</text>
+<path fill="none" stroke="#455a64" d="M1067,-2502.24C1067,-2481.69 1067,-2459.86 1067,-2442.94"/>
+<polygon fill="#455a64" stroke="#455a64" points="1070.5,-2443.09 1067,-2433.09 1063.5,-2443.09 1070.5,-2443.09"/>
+<text xml:space="preserve" text-anchor="middle" x="1078.62" y="-2475.79" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">parse</text>
 </g>
 <!-- loading -->
 <g id="node5" class="node">
 <title>loading</title>
-<path fill="#bbdefb" stroke="black" d="M865.42,-2455.84C865.42,-2455.84 658.58,-2455.84 658.58,-2455.84 652.58,-2455.84 646.58,-2449.84 646.58,-2443.84 646.58,-2443.84 646.58,-2380.32 646.58,-2380.32 646.58,-2374.32 652.58,-2368.32 658.58,-2368.32 658.58,-2368.32 865.42,-2368.32 865.42,-2368.32 871.42,-2368.32 877.42,-2374.32 877.42,-2380.32 877.42,-2380.32 877.42,-2443.84 877.42,-2443.84 877.42,-2449.84 871.42,-2455.84 865.42,-2455.84"/>
-<text xml:space="preserve" text-anchor="start" x="666.38" y="-2440.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loading and guest memory: objects,</text>
-<text xml:space="preserve" text-anchor="start" x="679.5" y="-2429.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">fixups, GDT / IDT, imports, page</text>
-<text xml:space="preserve" text-anchor="start" x="671.25" y="-2418.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">tables (ADR&#45;0088), the guests&#39; ring</text>
-<text xml:space="preserve" text-anchor="start" x="667.5" y="-2407.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0113), page states (ADR&#45;0114)</text>
-<text xml:space="preserve" text-anchor="start" x="662.25" y="-2399.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
-<text xml:space="preserve" text-anchor="start" x="657.38" y="-2391.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ne_fixup.rs, loader/ne_exec.rs, loader/descriptors.rs</text>
-<text xml:space="preserve" text-anchor="start" x="667.12" y="-2383.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_mem.rs, loader/paging.rs, loader/ring.rs</text>
-<text xml:space="preserve" text-anchor="start" x="702.38" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs, loader/we_ext.rs</text>
+<path fill="#bbdefb" stroke="black" d="M863.42,-2455.84C863.42,-2455.84 656.58,-2455.84 656.58,-2455.84 650.58,-2455.84 644.58,-2449.84 644.58,-2443.84 644.58,-2443.84 644.58,-2380.32 644.58,-2380.32 644.58,-2374.32 650.58,-2368.32 656.58,-2368.32 656.58,-2368.32 863.42,-2368.32 863.42,-2368.32 869.42,-2368.32 875.42,-2374.32 875.42,-2380.32 875.42,-2380.32 875.42,-2443.84 875.42,-2443.84 875.42,-2449.84 869.42,-2455.84 863.42,-2455.84"/>
+<text xml:space="preserve" text-anchor="start" x="664.38" y="-2440.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loading and guest memory: objects,</text>
+<text xml:space="preserve" text-anchor="start" x="677.5" y="-2429.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">fixups, GDT / IDT, imports, page</text>
+<text xml:space="preserve" text-anchor="start" x="669.25" y="-2418.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">tables (ADR&#45;0088), the guests&#39; ring</text>
+<text xml:space="preserve" text-anchor="start" x="665.5" y="-2407.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0113), page states (ADR&#45;0114)</text>
+<text xml:space="preserve" text-anchor="start" x="660.25" y="-2399.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
+<text xml:space="preserve" text-anchor="start" x="655.38" y="-2391.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ne_fixup.rs, loader/ne_exec.rs, loader/descriptors.rs</text>
+<text xml:space="preserve" text-anchor="start" x="665.12" y="-2383.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_mem.rs, loader/paging.rs, loader/ring.rs</text>
+<text xml:space="preserve" text-anchor="start" x="700.38" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs, loader/we_ext.rs</text>
 </g>
 <!-- entry&#45;&gt;loading -->
 <g id="edge3" class="edge">
 <title>entry&#45;&gt;loading</title>
-<path fill="none" stroke="#455a64" d="M941.61,-2502.02C914.07,-2488.38 885.4,-2474.19 859.27,-2461.25"/>
-<polygon fill="#455a64" stroke="#455a64" points="860.88,-2458.14 850.36,-2456.84 857.77,-2464.41 860.88,-2458.14"/>
-<text xml:space="preserve" text-anchor="middle" x="906.56" y="-2475.79" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">load</text>
+<path fill="none" stroke="#455a64" d="M939.03,-2502.02C911.58,-2488.38 883,-2474.19 856.96,-2461.25"/>
+<polygon fill="#455a64" stroke="#455a64" points="858.59,-2458.15 848.08,-2456.84 855.48,-2464.42 858.59,-2458.15"/>
+<text xml:space="preserve" text-anchor="middle" x="904.12" y="-2475.79" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">load</text>
 </g>
 <!-- systemd -->
 <g id="node36" class="node">
@@ -158,16 +158,16 @@
 <!-- entry&#45;&gt;systemd -->
 <g id="edge1" class="edge">
 <title>entry&#45;&gt;systemd</title>
-<path fill="none" stroke="#455a64" d="M1210.98,-2547.29C1324.3,-2533.16 1487.65,-2514.1 1631,-2502.34 1727.19,-2494.45 3366,-2509.6 3366,-2413.08 3366,-2413.08 3366,-2413.08 3366,-287.53 3366,-258.67 3347.8,-252.71 3322,-239.77 3315.16,-236.34 3054.93,-214.51 3048,-211.27 3010.48,-193.75 2977.66,-159.03 2956.6,-132.77"/>
+<path fill="none" stroke="#455a64" d="M1207.87,-2547.12C1320.12,-2532.99 1481.4,-2514.01 1623,-2502.34 1719.63,-2494.38 3366,-2510.04 3366,-2413.08 3366,-2413.08 3366,-2413.08 3366,-287.53 3366,-258.67 3347.8,-252.71 3322,-239.77 3315.16,-236.34 3054.93,-214.51 3048,-211.27 3010.48,-193.75 2977.66,-159.03 2956.6,-132.77"/>
 <polygon fill="#455a64" stroke="#455a64" points="2959.5,-130.8 2950.58,-125.07 2953.98,-135.11 2959.5,-130.8"/>
 <text xml:space="preserve" text-anchor="middle" x="3445.12" y="-1211.87" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">session scope: MemoryMax, TasksMax</text>
 </g>
 <!-- loading&#45;&gt;program -->
 <g id="edge4" class="edge">
 <title>loading&#45;&gt;program</title>
-<path fill="none" stroke="#455a64" d="M646.52,-2396.01C549.42,-2382.35 407.28,-2360.06 285,-2331.82 249.99,-2323.73 211.53,-2312.47 180.26,-2302.67"/>
-<polygon fill="#455a64" stroke="#455a64" points="181.55,-2299.41 170.96,-2299.74 179.44,-2306.09 181.55,-2299.41"/>
-<text xml:space="preserve" text-anchor="middle" x="411.83" y="-2341.77" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">map pages, apply fixups</text>
+<path fill="none" stroke="#455a64" d="M644.52,-2395.9C547.84,-2382.21 406.57,-2359.94 285,-2331.82 249.99,-2323.72 211.54,-2312.45 180.26,-2302.66"/>
+<polygon fill="#455a64" stroke="#455a64" points="181.55,-2299.4 170.96,-2299.73 179.44,-2306.08 181.55,-2299.4"/>
+<text xml:space="preserve" text-anchor="middle" x="411.51" y="-2341.77" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">map pages, apply fixups</text>
 </g>
 <!-- vcpu&#45;&gt;program -->
 <g id="edge9" class="edge">
@@ -425,11 +425,11 @@
 <!-- core -->
 <g id="node8" class="node">
 <title>core</title>
-<path fill="#bbdefb" stroke="black" d="M1852.17,-2591.36C1852.17,-2591.36 1655.83,-2591.36 1655.83,-2591.36 1649.83,-2591.36 1643.83,-2585.36 1643.83,-2579.36 1643.83,-2579.36 1643.83,-2553.84 1643.83,-2553.84 1643.83,-2547.84 1649.83,-2541.84 1655.83,-2541.84 1655.83,-2541.84 1852.17,-2541.84 1852.17,-2541.84 1858.17,-2541.84 1864.17,-2547.84 1864.17,-2553.84 1864.17,-2553.84 1864.17,-2579.36 1864.17,-2579.36 1864.17,-2585.36 1858.17,-2591.36 1852.17,-2591.36"/>
-<text xml:space="preserve" text-anchor="start" x="1664.38" y="-2576.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loader core: Loader, SharedState,</text>
-<text xml:space="preserve" text-anchor="start" x="1699.25" y="-2565.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">managers, constants</text>
-<text xml:space="preserve" text-anchor="start" x="1654.62" y="-2557" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/mod.rs, loader/managers.rs, loader/mutex_ext.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1720.25" y="-2549" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/constants.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1854.8,-2591.36C1854.8,-2591.36 1647.2,-2591.36 1647.2,-2591.36 1641.2,-2591.36 1635.2,-2585.36 1635.2,-2579.36 1635.2,-2579.36 1635.2,-2553.84 1635.2,-2553.84 1635.2,-2547.84 1641.2,-2541.84 1647.2,-2541.84 1647.2,-2541.84 1854.8,-2541.84 1854.8,-2541.84 1860.8,-2541.84 1866.8,-2547.84 1866.8,-2553.84 1866.8,-2553.84 1866.8,-2579.36 1866.8,-2579.36 1866.8,-2585.36 1860.8,-2591.36 1854.8,-2591.36"/>
+<text xml:space="preserve" text-anchor="start" x="1661.38" y="-2576.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loader core: Loader, SharedState,</text>
+<text xml:space="preserve" text-anchor="start" x="1696.25" y="-2565.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">managers, constants</text>
+<text xml:space="preserve" text-anchor="start" x="1646" y="-2557" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/mod.rs, loader/managers.rs, loader/module_table.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1679.75" y="-2549" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/mutex_ext.rs, loader/constants.rs</text>
 </g>
 <!-- nls -->
 <g id="node10" class="node">
