@@ -1,6 +1,6 @@
 # ADR-0212: Metafiles, first as recorded pictures
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18, with the plan for its steps 1 to 4)
 - **Date:** 2026-12-18
 - **Relates to:** ADR-0202 (the PDF printer: page pictures), ADR-0004 addendum (spec-equivalent implementations), ADR-0105 (Warpine's own message-file format), ADR-0112 (fuzzing parsers)
 
@@ -33,3 +33,17 @@ Unverified: everything a program can see that the Reference does not fix, above 
 - Programs that record, play, save and load their own metafiles work, at the recording's resolution: a metafile played larger is a scaled picture.
 - Files are not interchangeable with OS/2's, in either direction, until step 5 decides otherwise.
 - The recording costs a page's surface in memory per open metafile device context.
+
+## Addendum (2026-12-18): step 1 built
+
+Accepted with the plan of 2026-12-18 (steps 1 to 4; step 5, drawing orders, stays open). Step 1 is in `src/loader/pm_metafile.rs`:
+
+- **The device context.** `DevOpenDC(OD_METAFILE)` and `OD_METAFILE_NOQUERY` open alike: a white page of the PDF printer's size (794 × 1123 pels, A4 at 96 dots an inch), `DeviceContext::Metafile`, on which an associated presentation space draws as on a printer's page. The description is the `DEVOPENSTRUC`'s fifth field, `pszComment`, when the count reaches it, at most 253 characters.
+- **`DevCloseDC`** gives the metafile's handle (from `0x4D460001`, apart from `DEV_OK` and `DEV_ERROR`).
+- **The picture is one of the process's bitmaps**, so it counts against the process's bitmap pels, and a program can neither select, delete nor tag it (`WindowManager::is_own_page`). A process holds at most 64 metafiles, open recordings among them (`PMERR_TOO_MANY_METAFILES_IN_USE`).
+- **`GpiCopyMetaFile`, `GpiDeleteMetaFile`**; a handle that is none is `PMERR_INV_HMF`.
+- The six other calls are declared, with their ordinals, and fail until steps 2 and 3.
+
+Unverified (all Warpine's own): the page's size, the handles' values, the bound of 64, the field taken as the description, and that the page starts white.
+
+Tested by `a_metafile_device_context_records_a_picture` and `samples/pm_metafile_test` (Open Watcom, GCC, clang).

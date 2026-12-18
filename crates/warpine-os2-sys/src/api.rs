@@ -5823,6 +5823,38 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiCopyMetaFile(hmf: HMF) -> HMF;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeleteMetaFile(hmf: HMF) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiLoadMetaFile(hab: HAB, pszFilename: PCSZ) -> HMF;
+}
+
+unsafe extern "C" {
+    pub fn GpiPlayMetaFile(hps: HPS, hmf: HMF, lCount1: LONG, alOptarray: PLONG, plSegCount: PLONG, lCount2: LONG, pszDesc: PSZ) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryMetaFileBits(hmf: HMF, lOffset: LONG, lLength: LONG, pbData: PBYTE) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryMetaFileLength(hmf: HMF) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSaveMetaFile(hmf: HMF, pszFilename: PCSZ) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetMetaFileBits(hmf: HMF, lOffset: LONG, lLength: LONG, pbBuffer: PBYTE) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn GpiSetBitmap(hps: HPS, hbm: HBITMAP) -> HBITMAP;
 }
 
@@ -12727,6 +12759,44 @@ pub const DM_ERROR: ULONG = 0;
 pub const DM_DRAW: ULONG = 1;
 pub const DM_RETAIN: ULONG = 2;
 pub const DM_DRAWANDRETAIN: ULONG = 3;
+pub const PMF_SEGBASE: ULONG = 0;
+pub const PMF_LOADTYPE: ULONG = 1;
+pub const PMF_RESOLVE: ULONG = 2;
+pub const PMF_LCIDS: ULONG = 3;
+pub const PMF_RESET: ULONG = 4;
+pub const PMF_SUPPRESS: ULONG = 5;
+pub const PMF_COLORTABLES: ULONG = 6;
+pub const PMF_COLORREALIZABLE: ULONG = 7;
+pub const PMF_DEFAULTS: ULONG = 8;
+pub const PMF_DELETEOBJECTS: ULONG = 9;
+pub const RS_DEFAULT: ULONG = 0;
+pub const RS_NODISCARD: ULONG = 1;
+pub const LC_DEFAULT: ULONG = 0;
+pub const LC_NOLOAD: ULONG = 1;
+pub const LC_LOADDISC: ULONG = 3;
+pub const LT_DEFAULT: ULONG = 0;
+pub const LT_NOMODIFY: ULONG = 1;
+pub const LT_ORIGINALVIEW: ULONG = 4;
+pub const RES_DEFAULT: ULONG = 0;
+pub const RES_NORESET: ULONG = 1;
+pub const RES_RESET: ULONG = 2;
+pub const SUP_DEFAULT: ULONG = 0;
+pub const SUP_NOSUPPRESS: ULONG = 1;
+pub const SUP_SUPPRESS: ULONG = 2;
+pub const CTAB_DEFAULT: ULONG = 0;
+pub const CTAB_NOMODIFY: ULONG = 1;
+pub const CTAB_REPLACE: ULONG = 3;
+pub const CTAB_REPLACEPALETTE: ULONG = 4;
+pub const CREA_DEFAULT: ULONG = 0;
+pub const CREA_REALIZE: ULONG = 1;
+pub const CREA_NOREALIZE: ULONG = 2;
+pub const CREA_DOREALIZE: ULONG = 3;
+pub const DDEF_DEFAULT: ULONG = 0;
+pub const DDEF_IGNORE: ULONG = 1;
+pub const DDEF_LOADDISC: ULONG = 3;
+pub const DOBJ_DEFAULT: ULONG = 0;
+pub const DOBJ_NODELETE: ULONG = 1;
+pub const DOBJ_DELETE: ULONG = 2;
 pub const HBM_ERROR: HBITMAP = 4294967295;
 pub const CRGN_OR: ULONG = 1;
 pub const CRGN_COPY: ULONG = 2;
@@ -13516,17 +13586,23 @@ pub const PMERR_INV_FIRST_CHAR: ULONG = 0x2071;
 pub const PMERR_INV_GRAPHICS_FIELD: ULONG = 0x207a;
 pub const PMERR_INV_HBITMAP: ULONG = 0x207b;
 pub const PMERR_INV_HDC: ULONG = 0x207c;
+pub const PMERR_INV_HMF: ULONG = 0x207e;
 pub const PMERR_INV_HPS: ULONG = 0x207f;
 pub const PMERR_INV_HRGN: ULONG = 0x2080;
 pub const PMERR_INV_ID: ULONG = 0x2081;
 pub const PMERR_INV_IN_AREA: ULONG = 0x2085;
 pub const PMERR_INV_IN_PATH: ULONG = 0x208b;
 pub const PMERR_INV_LENGTH_OR_COUNT: ULONG = 0x2092;
+pub const PMERR_INV_PLAY_METAFILE_OPTION: ULONG = 0x20b8;
+pub const PMERR_TOO_MANY_METAFILES_IN_USE: ULONG = 0x2106;
 pub const PMERR_INV_LINE_END_ATTR: ULONG = 0x2093;
 pub const PMERR_INV_LINE_JOIN_ATTR: ULONG = 0x2094;
 pub const PMERR_INV_LINE_TYPE_ATTR: ULONG = 0x2095;
 pub const PMERR_INV_LINE_WIDTH_ATTR: ULONG = 0x2096;
 pub const PMERR_INV_MATRIX_ELEMENT: ULONG = 0x209b;
+pub const PMERR_INV_METAFILE: ULONG = 0x209d;
+pub const PMERR_INV_METAFILE_LENGTH: ULONG = 0x209e;
+pub const PMERR_INV_METAFILE_OFFSET: ULONG = 0x209f;
 pub const PMERR_INV_MIX_ATTR: ULONG = 0x20a3;
 pub const PMERR_INV_MODIFY_PATH_MODE: ULONG = 0x20a6;
 pub const PMERR_INV_OR_INCOMPAT_OPTIONS: ULONG = 0x20a9;
@@ -13666,7 +13742,9 @@ pub const MBB_BOX: ULONG = 0x40;
 pub const OD_QUEUED: ULONG = 0x2;
 pub const OD_DIRECT: ULONG = 0x5;
 pub const OD_INFO: ULONG = 0x6;
+pub const OD_METAFILE: ULONG = 0x7;
 pub const OD_MEMORY: ULONG = 0x8;
+pub const OD_METAFILE_NOQUERY: ULONG = 0x9;
 pub const POLYGON_ALTERNATE: ULONG = 0x0;
 pub const POLYGON_FILL: ULONG = 0x0;
 pub const POLYGON_INCL: ULONG = 0x0;

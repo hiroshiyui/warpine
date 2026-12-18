@@ -455,10 +455,12 @@ PMGPI.360     GpiCloseFigure
 PMGPI.361     GpiCloseSegment
 PMGPI.362     GpiCombineRegion
 PMGPI.364     GpiConvert
+PMGPI.365     GpiCopyMetaFile
 PMGPI.368     GpiCreateLogFont
 PMGPI.369     GpiCreatePS
 PMGPI.370     GpiCreateRegion
 PMGPI.371     GpiDeleteBitmap
+PMGPI.375     GpiDeleteMetaFile
 PMGPI.376     GpiDeleteSegment
 PMGPI.377     GpiDeleteSegments
 PMGPI.378     GpiDeleteSetId
@@ -476,12 +478,14 @@ PMGPI.396     GpiIntersectClipRectangle
 PMGPI.398     GpiLine
 PMGPI.399     GpiLoadBitmap
 PMGPI.400     GpiLoadFonts
+PMGPI.401     GpiLoadMetaFile
 PMGPI.403     GpiModifyPath
 PMGPI.404     GpiMove
 PMGPI.405     GpiOffsetClipRegion
 PMGPI.407     GpiOffsetRegion
 PMGPI.408     GpiOpenSegment
 PMGPI.409     GpiPaintRegion
+PMGPI.411     GpiPlayMetaFile
 PMGPI.412     GpiPointArc
 PMGPI.413     GpiPolyFillet
 PMGPI.414     GpiPolyFilletSharp
@@ -513,6 +517,8 @@ PMGPI.458     GpiQueryLineJoin
 PMGPI.459     GpiQueryLineType
 PMGPI.460     GpiQueryLineWidth
 PMGPI.461     GpiQueryLineWidthGeom
+PMGPI.465     GpiQueryMetaFileBits
+PMGPI.466     GpiQueryMetaFileLength
 PMGPI.467     GpiQueryMix
 PMGPI.468     GpiQueryModelTransformMatrix
 PMGPI.471     GpiQueryPS
@@ -531,6 +537,7 @@ PMGPI.492     GpiQueryWidthTable
 PMGPI.494     GpiRectInRegion
 PMGPI.498     GpiResetPS
 PMGPI.499     GpiRestorePS
+PMGPI.500     GpiSaveMetaFile
 PMGPI.501     GpiSavePS
 PMGPI.502     GpiSetArcParams
 PMGPI.504     GpiSetBackColor
@@ -555,6 +562,7 @@ PMGPI.529     GpiSetLineJoin
 PMGPI.530     GpiSetLineType
 PMGPI.531     GpiSetLineWidth
 PMGPI.532     GpiSetLineWidthGeom
+PMGPI.536     GpiSetMetaFileBits
 PMGPI.537     GpiSetMix
 PMGPI.538     GpiSetModelTransformMatrix
 PMGPI.539     GpiSetPS

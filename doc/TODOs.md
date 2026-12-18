@@ -152,7 +152,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix.
 - [ ] **Printing** (ADR-0202: the PDF printer, page pictures in `C:\SPOOL`):
-  - [ ] Metafile DCs: `OD_METAFILE`, `GpiPlayMetaFile`, `GpiSaveMetaFile` / `GpiLoadMetaFile` (its reader fuzzed). Designed in ADR-0212 (Proposed 2026-12-18: a recorded picture first, Warpine's own stored form, drawing orders later), its five steps not built yet.
+  - [ ] Metafiles (ADR-0212, accepted 2026-12-18; a recorded picture first). Step 1 built (`OD_METAFILE` device contexts, `DevCloseDC`'s handle, `GpiCopyMetaFile`, `GpiDeleteMetaFile`). Left: `GpiPlayMetaFile` (step 2), `GpiSaveMetaFile` / `GpiLoadMetaFile` and the bits calls with their fuzzed reader (step 3), `CF_METAFILE` and `wpPrintMetaFile` (step 4), drawing orders (step 5, undecided: a resolution-independent metafile, and whether IBM's `.MET` files become readable).
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.

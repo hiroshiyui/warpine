@@ -126,14 +126,16 @@ impl super::Loader {
 
     /// DevOpenDC: memory (`OD_MEMORY`) and information (`OD_INFO`) DCs, and
     /// the PDF printer's (`OD_QUEUED`, `OD_DIRECT`: ADR-0202, `pmspl.rs`;
-    /// `count` fields of the `DEVOPENSTRUC` at `pdop`). Metafiles and the
-    /// rest (`PMERR_INV_DC_TYPE`) fail with `DEV_ERROR`.
+    /// `count` fields of the `DEVOPENSTRUC` at `pdop`), and metafile DCs
+    /// (`OD_METAFILE`, `OD_METAFILE_NOQUERY`: ADR-0212, `pm_metafile.rs`).
+    /// The rest (`PMERR_INV_DC_TYPE`) fail with `DEV_ERROR`.
     pub(super) fn dev_open_dc(&self, tid: u32, kind: u32, count: u32, pdop: u32) -> u32 {
         use super::pmspl::{OD_DIRECT, OD_QUEUED, PMERR_INV_DC_TYPE};
         let dc = match kind {
             OD_MEMORY => DeviceContext::Memory,
             OD_INFO => DeviceContext::Info,
             OD_QUEUED | OD_DIRECT => return self.open_printer_dc(tid, count, pdop),
+            super::pm_metafile::OD_METAFILE | super::pm_metafile::OD_METAFILE_NOQUERY => return self.open_metafile_dc(tid, count, pdop),
             _ => {
                 log::debug!("  DevOpenDC: device type {kind} not supported");
                 self.pm_error(tid, PMERR_INV_DC_TYPE);
@@ -144,7 +146,8 @@ impl super::Loader {
     }
 
     /// DevCloseDC: presentation spaces still associated with it lose the
-    /// association (and their bitmap).
+    /// association (and their bitmap). A metafile device context's answer
+    /// is its metafile's handle (ADR-0212).
     pub(super) fn dev_close_dc(&self, hdc: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(dc) = wm.dcs.remove(&hdc) else { return DEV_ERROR };
@@ -158,6 +161,7 @@ impl super::Loader {
             ps.bitmap = 0;
             if matches!(dc, DeviceContext::Window(_)) { ps.hwnd = 0; }
         }
+        if let DeviceContext::Metafile(page) = dc { return Self::close_metafile_dc(&mut wm, hdc, page); }
         DEV_OK
     }
 
@@ -272,7 +276,7 @@ impl super::Loader {
     /// GpiDeleteBitmap: fails while the bitmap is selected into a PS.
     pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.bitmap_owner(hbm).is_some() || wm.is_printer_page(hbm) { return GPI_ERROR; }
+        if wm.bitmap_owner(hbm).is_some() || wm.is_own_page(hbm) { return GPI_ERROR; }
         let removed = wm.remove_bitmap(hbm).is_some();
         // Its set ids go with it, so GpiQueryBitmapHandle never gives a
         // deleted bitmap (code review 2026-12-16).
@@ -290,7 +294,7 @@ impl super::Loader {
         let Some(hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return HBM_ERROR };
         if wm.dcs.get(&hdc) != Some(&DeviceContext::Memory) { return HBM_ERROR; }
         if hbm != 0 {
-            if !wm.bitmaps.contains_key(&hbm) || wm.is_printer_page(hbm) { return HBM_ERROR; }
+            if !wm.bitmaps.contains_key(&hbm) || wm.is_own_page(hbm) { return HBM_ERROR; }
             if wm.bitmap_owner(hbm).is_some_and(|o| o != hps) { return HBM_ERROR; }
         }
         let Some(ps) = wm.ps_map.get_mut(&hps) else { return HBM_ERROR };
@@ -929,11 +933,91 @@ mod api_tests {
         l.guest_write_bytes(QUEUE, b"LPT1Q\0").unwrap();
         assert_eq!(gpi(&l, 610, &[0, 2, 0, 1, OPEN_DATA, 0]), DEV_ERROR, "another queue");
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_SPL_QUEUE_NOT_FOUND);
-        assert_eq!(gpi(&l, 610, &[0, 7 /* OD_METAFILE */, 0, 0, 0, 0]), DEV_ERROR);
+        assert_eq!(gpi(&l, 610, &[0, 3 /* OD_INFO's neighbour, no type */, 0, 0, 0, 0]), DEV_ERROR);
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_INV_DC_TYPE);
         // Unsupported formats are refused.
         assert_eq!(gpi(&l, 598, &[0, header(&l, 4, 4, 16), 0, 0, 0]), 0);
         assert_eq!(gpi(&l, 598, &[0, header(&l, 0, 4, 24), 0, 0, 0]), 0);
+    }
+
+    /// ADR-0212 step 1: a metafile device context records what its
+    /// presentation space draws; `DevCloseDC` gives the metafile, which is
+    /// copied and deleted, its picture never the program's bitmap.
+    #[test]
+    fn a_metafile_device_context_records_a_picture() {
+        use super::super::pm_metafile::{MAX_METAFILES, OD_METAFILE, OD_METAFILE_NOQUERY, PAGE_CX, PAGE_CY, PMERR_INV_HMF,
+                                        PMERR_TOO_MANY_METAFILES_IN_USE};
+        let l = Loader::new_mock();
+        // Its description: the DEVOPENSTRUC's fifth field, pszComment.
+        const OPEN_DATA: u32 = 0x6000;
+        const DESCRIPTION: u32 = 0x6100;
+        for i in 0..5 { l.guest_write::<u32>(OPEN_DATA + 4 * i, 0).unwrap(); }
+        l.guest_write::<u32>(OPEN_DATA + 16, DESCRIPTION).unwrap();
+        l.guest_write_bytes(DESCRIPTION, b"A drawing\0").unwrap();
+        let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 5, OPEN_DATA, 0]);
+        assert_ne!(hdc, DEV_ERROR);
+        let hps = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        assert_ne!(hps, 0, "a presentation space on it");
+        gpi(&l, 517, &[hps, 0x0000_0001 /* CLR_BLUE */]);
+        gpi(&l, 404, &[hps, points(&l, &[(10, 10)])]);
+        gpi(&l, 356, &[hps, 1 /* DRO_FILL */, points(&l, &[(20, 20)]), 0, 0]);
+        let page = match l.shared.window_mgr.lock().unwrap().dcs.get(&hdc) {
+            Some(&super::super::pm_types::DeviceContext::Metafile(page)) => page,
+            other => panic!("{other:?}"),
+        };
+        // The page is Warpine's: not selected, deleted or tagged.
+        let (_, mps, _) = memory_ps(&l);
+        assert_eq!(gpi(&l, 506, &[mps, page]), HBM_ERROR);
+        assert_eq!(gpi(&l, 371, &[page]), GPI_ERROR);
+        let hmf = gpi(&l, 604, &[hdc]);
+        assert!(hmf != DEV_ERROR && hmf != DEV_OK, "DevCloseDC gives the metafile: {hmf:#x}");
+        assert_eq!(gpi(&l, 604, &[hdc]), DEV_ERROR, "the device context is gone");
+        {
+            let wm = l.shared.window_mgr.lock().unwrap();
+            let file = wm.metafiles.get(hmf).expect("the metafile");
+            assert_eq!((file.bitmap, file.description.as_str()), (page, "A drawing"));
+            let s = wm.bitmaps[&page].surface.lock().unwrap();
+            assert_eq!((s.width, s.height), (PAGE_CX, PAGE_CY));
+            // Drawn where the program drew; white elsewhere.
+            assert_eq!(s.pel(15, 15), Some(0x0000_00FF));
+            assert_eq!(s.pel(40, 40), Some(0x00FF_FFFF));
+            assert_eq!(wm.ps_map[&hps].hdc, 0, "its presentation space lost the device context");
+        }
+        assert_eq!(gpi(&l, 506, &[mps, page]), HBM_ERROR, "a metafile's picture stays Warpine's");
+        assert_eq!(gpi(&l, 371, &[page]), GPI_ERROR);
+        // A copy has its own picture; each is deleted once.
+        let copy = gpi(&l, 365, &[hmf]);
+        assert!(copy != 0 && copy != hmf);
+        {
+            let wm = l.shared.window_mgr.lock().unwrap();
+            let file = wm.metafiles.get(copy).unwrap();
+            assert!(file.bitmap != page && file.description == "A drawing");
+            assert_eq!(wm.bitmaps[&file.bitmap].surface.lock().unwrap().pel(15, 15), Some(0x0000_00FF));
+        }
+        assert_eq!(gpi(&l, 375, &[hmf]), GPI_OK);
+        assert!(!l.shared.window_mgr.lock().unwrap().bitmaps.contains_key(&page), "its picture goes with it");
+        assert_eq!(gpi(&l, 375, &[hmf]), GPI_ERROR);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HMF);
+        assert_eq!(gpi(&l, 365, &[hmf]), 0, "nor copied once deleted");
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HMF);
+        assert_eq!(gpi(&l, 365, &[0xBAD]), 0);
+        assert_eq!(gpi(&l, 375, &[copy]), GPI_OK);
+        // Without open data: no description. The count is bounded, open
+        // recordings among it.
+        let plain = gpi(&l, 610, &[0, OD_METAFILE_NOQUERY, 0, 0, 0, 0]);
+        let first = gpi(&l, 604, &[plain]);
+        assert_eq!(l.shared.window_mgr.lock().unwrap().metafiles.get(first).unwrap().description, "");
+        let mut held = vec![first];
+        while held.len() < MAX_METAFILES - 1 { held.push(gpi(&l, 365, &[first])); }
+        assert!(held.iter().all(|&h| h != 0), "{} metafiles fit", MAX_METAFILES - 1);
+        let recording = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]);
+        assert_ne!(recording, DEV_ERROR, "and one recording");
+        assert_eq!(gpi(&l, 365, &[first]), 0, "no more");
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_TOO_MANY_METAFILES_IN_USE);
+        assert_eq!(gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]), DEV_ERROR);
+        for h in held { assert_eq!(gpi(&l, 375, &[h]), GPI_OK); }
+        assert_ne!(gpi(&l, 604, &[recording]), DEV_ERROR);
+        assert_eq!(l.shared.window_mgr.lock().unwrap().metafiles.len(), 1);
     }
 
     /// GpiDrawBits and GpiWCBitBlt targets are world coordinates (mapped by

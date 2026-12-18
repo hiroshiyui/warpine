@@ -197,10 +197,11 @@ fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
 /// The GPI calls whose first parameter is no presentation space, as
 /// `os2/pm.h` declares them (an anchor block, a bitmap or a palette;
 /// `gpi_calls_taking_no_ps_first_match_the_header` holds the list to it).
-const FIRST_ARG_NOT_HPS: [&str; 15] = ["GpiAnimatePalette", "GpiCreatePS", "GpiCreatePalette", "GpiDeleteBitmap",
-    "GpiDeletePalette", "GpiLoadFonts", "GpiLoadPublicFonts", "GpiQueryBitmapInfoHeader", "GpiQueryBitmapParameters",
-    "GpiQueryNearestPaletteIndex", "GpiQueryPaletteInfo", "GpiResizePalette", "GpiSetPaletteEntries",
-    "GpiUnloadFonts", "GpiUnloadPublicFonts"];
+const FIRST_ARG_NOT_HPS: [&str; 22] = ["GpiAnimatePalette", "GpiCopyMetaFile", "GpiCreatePS", "GpiCreatePalette",
+    "GpiDeleteBitmap", "GpiDeleteMetaFile", "GpiDeletePalette", "GpiLoadFonts", "GpiLoadMetaFile", "GpiLoadPublicFonts",
+    "GpiQueryBitmapInfoHeader", "GpiQueryBitmapParameters", "GpiQueryMetaFileBits", "GpiQueryMetaFileLength",
+    "GpiQueryNearestPaletteIndex", "GpiQueryPaletteInfo", "GpiResizePalette", "GpiSaveMetaFile", "GpiSetMetaFileBits",
+    "GpiSetPaletteEntries", "GpiUnloadFonts", "GpiUnloadPublicFonts"];
 
 /// Whether GPI call `name` takes no presentation space as its first
 /// parameter.
@@ -732,7 +733,7 @@ impl super::Loader {
                 // (round eight P7).
                 let (hps, hbm, lcid) = (read_stack(4), read_stack(8), read_stack(12));
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let known = wm.bitmaps.contains_key(&hbm) && !wm.is_printer_page(hbm);
+                let known = wm.bitmaps.contains_key(&hbm) && !wm.is_own_page(hbm);
                 let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let error = if !known { Some(PMERR_INV_HBITMAP) }
                     else if !(LCID_FIRST..=LCID_LAST).contains(&lcid) { Some(PMERR_INV_SETID) }
@@ -1077,6 +1078,40 @@ impl super::Loader {
                 // DevOpenDC(HAB hab, LONG lType, PSZ pszToken, LONG lCount,
                 //           PDEVOPENDATA pdopData, HDC hdcComp) → HDC
                 ApiResult::Normal(self.dev_open_dc(vcpu_id, read_stack(8), read_stack(16), read_stack(20)))
+            }
+            // ── Metafiles (pm_metafile.rs, ADR-0212) ─────────────────────────
+            365 => {
+                // GpiCopyMetaFile(HMF hmf) → HMF
+                ApiResult::Normal(self.gpi_copy_metafile(vcpu_id, read_stack(4)))
+            }
+            375 => {
+                // GpiDeleteMetaFile(HMF hmf) → BOOL
+                ApiResult::Normal(self.gpi_delete_metafile(vcpu_id, read_stack(4)))
+            }
+            401 => {
+                // GpiLoadMetaFile(HAB hab, PCSZ pszFilename) → HMF
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 401))
+            }
+            411 => {
+                // GpiPlayMetaFile(HPS hps, HMF hmf, LONG lCount1, PLONG alOptarray,
+                //                 PLONG plSegCount, LONG lCount2, PSZ pszDesc) → LONG
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 411))
+            }
+            465 => {
+                // GpiQueryMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbData) → BOOL
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 465))
+            }
+            466 => {
+                // GpiQueryMetaFileLength(HMF hmf) → LONG
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 466))
+            }
+            500 => {
+                // GpiSaveMetaFile(HMF hmf, PCSZ pszFilename) → BOOL
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 500))
+            }
+            536 => {
+                // GpiSetMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbBuffer) → BOOL
+                ApiResult::Normal(self.metafile_stub(vcpu_id, 536))
             }
             604 => {
                 // DevCloseDC(HDC hdc) → HMF

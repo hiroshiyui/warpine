@@ -197,6 +197,7 @@ pub mod profile_text;
 mod pmshapi;
 pub mod helpmgr;
 pub mod help_table;
+mod pm_metafile;
 mod pmspl;
 mod pm_stddlg;
 mod pm_filedlg;

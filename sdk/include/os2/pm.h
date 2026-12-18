@@ -1657,6 +1657,60 @@ BOOL    APIENTRY GpiSetCp(HPS hps, ULONG ulCodePage);
 /* Bitmaps and regions */
 HBITMAP APIENTRY GpiLoadBitmap(HPS hps, HMODULE hmod, ULONG id, LONG lWidth, LONG lHeight);
 BOOL    APIENTRY GpiDeleteBitmap(HBITMAP hbm);
+/* Metafiles (ADR-0212): a metafile device context (DevOpenDC with
+ * OD_METAFILE; its DEVOPENSTRUC's pszComment is the description) records
+ * what its presentation spaces draw, and DevCloseDC gives the metafile.
+ * Warpine records a picture, not drawing orders: a metafile played larger
+ * is a scaled picture, and its stored form is Warpine's own (IBM's .MET
+ * files are not read). */
+#define PMF_SEGBASE                 0
+#define PMF_LOADTYPE                1
+#define PMF_RESOLVE                 2
+#define PMF_LCIDS                   3
+#define PMF_RESET                   4
+#define PMF_SUPPRESS                5
+#define PMF_COLORTABLES             6
+#define PMF_COLORREALIZABLE         7
+#define PMF_DEFAULTS                8
+#define PMF_DELETEOBJECTS           9
+#define RS_DEFAULT                  0
+#define RS_NODISCARD                1
+#define LC_DEFAULT                  0
+#define LC_NOLOAD                   1
+#define LC_LOADDISC                 3
+#define LT_DEFAULT                  0
+#define LT_NOMODIFY                 1
+#define LT_ORIGINALVIEW             4
+#define RES_DEFAULT                 0
+#define RES_NORESET                 1
+#define RES_RESET                   2
+#define SUP_DEFAULT                 0
+#define SUP_NOSUPPRESS              1
+#define SUP_SUPPRESS                2
+#define CTAB_DEFAULT                0
+#define CTAB_NOMODIFY               1
+#define CTAB_REPLACE                3
+#define CTAB_REPLACEPALETTE         4
+#define CREA_DEFAULT                0
+#define CREA_REALIZE                1
+#define CREA_NOREALIZE              2
+#define CREA_DOREALIZE              3
+#define DDEF_DEFAULT                0
+#define DDEF_IGNORE                 1
+#define DDEF_LOADDISC               3
+#define DOBJ_DEFAULT                0
+#define DOBJ_NODELETE               1
+#define DOBJ_DELETE                 2
+HMF     APIENTRY GpiCopyMetaFile(HMF hmf);
+BOOL    APIENTRY GpiDeleteMetaFile(HMF hmf);
+HMF     APIENTRY GpiLoadMetaFile(HAB hab, PCSZ pszFilename);
+LONG    APIENTRY GpiPlayMetaFile(HPS hps, HMF hmf, LONG lCount1, PLONG alOptarray, PLONG plSegCount,
+                                 LONG lCount2, PSZ pszDesc);
+BOOL    APIENTRY GpiQueryMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbData);
+LONG    APIENTRY GpiQueryMetaFileLength(HMF hmf);
+BOOL    APIENTRY GpiSaveMetaFile(HMF hmf, PCSZ pszFilename);
+BOOL    APIENTRY GpiSetMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbBuffer);
+
 /* GpiSetBitmap's answer when it fails. */
 #define HBM_ERROR ((HBITMAP)-1)
 HBITMAP APIENTRY GpiSetBitmap(HPS hps, HBITMAP hbm);

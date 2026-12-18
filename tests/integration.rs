@@ -9630,6 +9630,18 @@ fn pm_printing_makes_a_pdf_in_the_spool_folder() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// pm_metafile_test: metafiles as recorded pictures (ADR-0212): a metafile
+/// device context, DevCloseDC's handle, copy and delete, and the handles
+/// that are none.
+#[test]
+fn pm_metafiles_record_a_picture() {
+    let sample = "samples/pm_metafile_test/pm_metafile_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    assert!(!out.contains("FAIL") && out.contains("pm_metafile_test: done 13/13"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// fs_ops_test: DosMove refuses an existing target, a directory below
 /// itself and the current directory's ancestors; a case change renames.
 #[test]

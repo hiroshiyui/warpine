@@ -1722,11 +1722,12 @@ const MOUCALLS_ORDINALS: u32 = 27;
 /// against their `N => { // WinName(` arms by a test).
 const PMWIN_ORDINALS: u32 = 221;
 /// PMGPI ordinals dispatched by `pm_gpi.rs`, `pm_region.rs`, `pm_area.rs`,
-/// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs`, `pm_palette.rs` and `pm_segment.rs` (checked against
+/// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs`, `pm_palette.rs`, `pm_metafile.rs` and `pm_segment.rs` (checked against
 /// their arms by a test), of which `PMGPI_STUBS` are stubs (`GpiLoadFonts`,
-/// `GpiLoadPublicFonts`, `GpiUnloadPublicFonts`).
-const PMGPI_ORDINALS: u32 = 178;
-const PMGPI_STUBS: u32 = 3;
+/// `GpiLoadPublicFonts`, `GpiUnloadPublicFonts`, and the six metafile
+/// calls of ADR-0212's steps 2 and 3).
+const PMGPI_ORDINALS: u32 = 186;
+const PMGPI_STUBS: u32 = 9;
 
 /// Ordinals handled by the sub-dispatchers rather than the registry.
 const SUB_DISPATCHER_ORDINALS: u32 =

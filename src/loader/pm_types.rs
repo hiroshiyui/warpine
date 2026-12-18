@@ -378,6 +378,9 @@ pub enum DeviceContext {
     /// presentation spaces draw into this page bitmap; its job is in
     /// `WindowManager::print_jobs`.
     Printer(u32),
+    /// `OD_METAFILE` (ADR-0212): its presentation spaces draw into this
+    /// page bitmap, the picture of the metafile `DevCloseDC` gives.
+    Metafile(u32),
 }
 
 /// Who created a presentation space.
@@ -935,6 +938,8 @@ pub struct WindowManager {
     pub dcs: HashMap<u32, DeviceContext>,
     /// The PDF printer's jobs, by printer DC (ADR-0202, `pmspl.rs`).
     pub print_jobs: HashMap<u32, super::pmspl::PrintJob>,
+    /// Metafiles and the recordings still open (ADR-0212, `pm_metafile.rs`).
+    pub metafiles: super::pm_metafile::Metafiles,
     /// Palettes (`GpiCreatePalette`, `pm_palette.rs`).
     pub palettes: super::pm_palette::PaletteTable,
     next_hbm: u32,
@@ -1206,6 +1211,7 @@ impl WindowManager {
             palettes: Default::default(),
             dcs: HashMap::new(),
             print_jobs: HashMap::new(),
+            metafiles: Default::default(),
             next_hbm: 0x7000,
             next_hdc: 0x6000,
             input: Default::default(),
@@ -2438,7 +2444,7 @@ impl WindowManager {
         let ps = self.ps_map.get(&hps)?;
         Some(if ps.bitmap != 0 {
             DrawTarget::Bitmap(ps.bitmap)
-        } else if let Some(&DeviceContext::Printer(page)) = self.dcs.get(&ps.hdc) {
+        } else if let Some(&(DeviceContext::Printer(page) | DeviceContext::Metafile(page))) = self.dcs.get(&ps.hdc) {
             DrawTarget::Bitmap(page)
         } else if ps.hwnd != 0 {
             self.window_draw_target(ps.hwnd)
@@ -2576,11 +2582,12 @@ impl WindowManager {
         px
     }
 
-    /// Whether `hbm` is a printer DC's page (ADR-0202): a bitmap of
-    /// Warpine's, never selected, deleted or tagged by a program (code
-    /// review 2026-12-16).
-    pub fn is_printer_page(&self, hbm: u32) -> bool {
-        self.dcs.values().any(|dc| *dc == DeviceContext::Printer(hbm))
+    /// Whether `hbm` is a printer DC's page (ADR-0202), a metafile DC's
+    /// or a metafile's picture (ADR-0212): a bitmap of Warpine's, never
+    /// selected, deleted or tagged by a program (code review 2026-12-16).
+    pub fn is_own_page(&self, hbm: u32) -> bool {
+        self.dcs.values().any(|dc| *dc == DeviceContext::Printer(hbm) || *dc == DeviceContext::Metafile(hbm))
+            || self.metafiles.holds_bitmap(hbm)
     }
 
     /// Bitmap `hbm`, no longer registered.
@@ -3254,7 +3261,7 @@ mod tests {
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, hit_ask: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
             desktop_frame: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
