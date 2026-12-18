@@ -1114,7 +1114,8 @@ mod api_tests {
     #[test]
     fn a_metafiles_bits_are_read_and_set() {
         use super::super::metafile_codec::{decode, HEADER_LEN, MAX_STORED_LEN};
-        use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF, PMERR_INV_METAFILE_LENGTH, PMERR_INV_METAFILE_OFFSET};
+        use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF, PMERR_INV_METAFILE_LENGTH, PMERR_INV_METAFILE_OFFSET,
+                                        PMERR_METAFILE_LIMIT_EXCEEDED};
         let l = Loader::new_mock();
         let error = || l.shared.pm_errors.take(0) & 0xFFFF;
         let record = |color: u32| {
@@ -1186,6 +1187,18 @@ mod api_tests {
         assert_eq!(gpi(&l, 536, &[red, 0, u32::MAX, BITS]), GPI_ERROR);
         assert_eq!(gpi(&l, 536, &[0xBAD, 0, 1, BITS]), GPI_ERROR);
         assert_eq!(error(), PMERR_INV_HMF);
+        // A process's bits being set are bounded over all its metafiles
+        // (round ten K2), at two of the longest stored form: red's grow to
+        // one, so a second as long, beside blue's bits, is refused, and
+        // that metafile keeps its picture; deleted, blue's bits free the
+        // room.
+        assert_eq!(gpi(&l, 536, &[red, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_OK);
+        assert_eq!(gpi(&l, 536, &[copy, 0, 14, BITS]), GPI_OK);
+        assert_eq!(gpi(&l, 536, &[copy, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_ERROR);
+        assert_eq!(error(), PMERR_METAFILE_LIMIT_EXCEEDED);
+        assert_eq!(shows(copy), CLR_RED, "refused, it keeps its picture");
+        assert_eq!(gpi(&l, 375, &[blue]), GPI_OK);
+        assert_eq!(gpi(&l, 536, &[copy, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_OK);
     }
 
     /// ADR-0212 step 4: the clipboard owns a metafile set on it, gives

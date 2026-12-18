@@ -11,7 +11,10 @@
  *   - "paste": the child finds CF_METAFILE on the clipboard, a metafile
  *     of its own that plays the blue box and has the description;
  *   - after the parent emptied the clipboard, "none": the child finds no
- *     metafile there.
+ *     metafile there;
+ *   - "empty" (round ten K2): the parent puts a metafile and text there
+ *     again, the child empties the clipboard, and the parent then finds
+ *     neither: its metafile is freed, though it set both itself.
  *
  * Each check prints "pm_metaclip_test: <name>: ok" or ": FAIL ...", the
  * child's as "pm_metaclip_child: ..."; the parent ends with
@@ -103,6 +106,11 @@ static int child( HAB hab, const char *mode )
 
     who = "pm_metaclip_child";
     check( "WinOpenClipbrd", WinOpenClipbrd( hab ), TRUE );
+    if( strcmp( mode, "empty" ) == 0 ) {
+        check( "WinEmptyClipbrd", WinEmptyClipbrd( hab ), TRUE );
+        WinCloseClipbrd( hab );
+        return( total - passed );
+    }
     hmf = WinQueryClipbrdData( hab, CF_METAFILE );
     if( strcmp( mode, "paste" ) == 0 ) {
         check( "a metafile on the clipboard", hmf != NULLHANDLE, TRUE );
@@ -120,26 +128,14 @@ static int child( HAB hab, const char *mode )
     return( total - passed );
 }
 
-int main( void )
+/* A metafile of a blue box, described "Clip". */
+static HMF record_box( HAB hab )
 {
-    HAB          hab = WinInitialize( 0 );
-    HMQ          hmq = WinCreateMsgQueue( hab, 0 );
-    const char  *mode = arguments();
     DEVOPENSTRUC dop;
     SIZEL        sizl = { 0, 0 };
     HDC          hdc;
     HPS          hps;
-    HMF          hmf;
     POINTL       p;
-    char         desc[ 16 ];
-    int          failed;
-
-    if( mode[ 0 ] != 0 ) {
-        failed = child( hab, mode );
-        WinDestroyMsgQueue( hmq );
-        WinTerminate( hab );
-        return( failed );
-    }
 
     memset( &dop, 0, sizeof dop );
     dop.pszDriverName = "DISPLAY";
@@ -151,7 +147,27 @@ int main( void )
     p.x = 60; p.y = 40; GpiBox( hps, DRO_FILL, &p, 0, 0 );
     GpiAssociate( hps, NULLHANDLE );
     GpiDestroyPS( hps );
-    hmf = DevCloseDC( hdc );
+    return( DevCloseDC( hdc ) );
+}
+
+int main( void )
+{
+    HAB          hab = WinInitialize( 0 );
+    HMQ          hmq = WinCreateMsgQueue( hab, 0 );
+    const char  *mode = arguments();
+    HMF          hmf;
+    PVOID        text;
+    char         desc[ 16 ];
+    int          failed;
+
+    if( mode[ 0 ] != 0 ) {
+        failed = child( hab, mode );
+        WinDestroyMsgQueue( hmq );
+        WinTerminate( hab );
+        return( failed );
+    }
+
+    hmf = record_box( hab );
 
     check( "WinOpenClipbrd", WinOpenClipbrd( hab ), TRUE );
     WinEmptyClipbrd( hab );
@@ -171,6 +187,25 @@ int main( void )
     check( "frees the clipboard's metafile", GpiDeleteMetaFile( hmf ), FALSE );
     WinCloseClipbrd( hab );
     check( "the child found none", run_child( "none" ), 0 );
+
+    /* Another program empties the clipboard: what this program set there
+     * goes, its metafile freed and its text gone, though nothing it holds
+     * tells it so but the session's clipboard. */
+    hmf = record_box( hab );
+    text = NULL;
+    DosAllocSharedMem( &text, NULL, 10, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_GIVEABLE );
+    if( text != NULL ) strcpy( (char *)text, "Clip text" );
+    check( "WinOpenClipbrd, to set both", WinOpenClipbrd( hab ), TRUE );
+    WinEmptyClipbrd( hab );
+    check( "a metafile and", WinSetClipbrdData( hab, hmf, CF_METAFILE, CFI_HANDLE ), TRUE );
+    check( "text on the clipboard", WinSetClipbrdData( hab, (ULONG)text, CF_TEXT, CFI_POINTER ), TRUE );
+    WinCloseClipbrd( hab );
+    check( "the child emptied the clipboard", run_child( "empty" ), 0 );
+    check( "WinOpenClipbrd after it", WinOpenClipbrd( hab ), TRUE );
+    check( "the metafile is gone", WinQueryClipbrdData( hab, CF_METAFILE ), 0 );
+    check( "and freed", GpiDeleteMetaFile( hmf ), FALSE );
+    check( "the text is gone too", WinQueryClipbrdData( hab, CF_TEXT ), 0 );
+    WinCloseClipbrd( hab );
 
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

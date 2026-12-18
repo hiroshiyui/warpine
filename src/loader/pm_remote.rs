@@ -892,13 +892,14 @@ impl Loader {
         // As the desktop protocol carries it (code review: a longer text
         // came back cut and looked changed, dropping the program's handle).
         let text = crate::desktop::proto::cut_text(&text, crate::desktop::proto::MAX_TEXT).to_string();
-        if let Some(link) = self.shared.desktop_link.get() {
-            // A package's process that is not active is refused, and keeps
-            // the text to itself, as before.
-            link.call(SERVER_ADDRESS, WinCall::ClipboardSet { text: text.clone() });
-        }
+        // A package's process that is not active is refused, and keeps the
+        // text to itself, as before: the serial it knows stays.
+        let serial = self.shared.desktop_link.get()
+            .and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardSet { text: text.clone() }))
+            .and_then(|r| if let WinReply::Value(s) = r { Some(s) } else { None });
         let gui = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            if let Some(s) = serial { wm.clipboard_serials.0 = s; }
             wm.clipboard_text = text.clone();
             wm.clipboard.insert(CF_TEXT, handle);
             wm.gui_tx.clone()
@@ -914,6 +915,26 @@ impl Loader {
     /// that changed leaves no guest `CF_TEXT` handle holding it. Nothing
     /// without a server, or when it refuses (a package's process that is
     /// not active). Not under the window manager's lock.
+    /// `WinOpenClipbrd`: what another program changed on the session's
+    /// clipboard since this process last set or read it, read now (round
+    /// ten K2): the text and the metafile each only when its serial moved,
+    /// and a change of either seen by the clipboard viewer at
+    /// `WinCloseClipbrd`. Without a server, or when it refuses, nothing.
+    /// Not under the window manager's lock.
+    pub(super) fn clipboard_catch_up(&self) {
+        let Some(link) = self.shared.desktop_link.get() else { return };
+        let Some(WinReply::Serials { text, metafile }) = link.call(SERVER_ADDRESS, WinCall::ClipboardSerials) else { return };
+        let (known_text, known_metafile) = self.shared.window_mgr.lock_or_recover().clipboard_serials;
+        if known_text != text { self.clipboard_fetch(); }
+        // A metafile not made now (no room) is tried again at the next open.
+        let settled = known_metafile == metafile || self.clipboard_fetch_metafile();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        wm.clipboard_serials = (text, if settled { metafile } else { known_metafile });
+        // Another program's change; this process's own first read is none.
+        let changed = (known_text != 0 && known_text != text) || (known_metafile != 0 && known_metafile != metafile);
+        if changed { wm.clipboard_changed = true; }
+    }
+
     pub(super) fn clipboard_fetch(&self) {
         let Some(link) = self.shared.desktop_link.get() else { return };
         let Some(WinReply::Clipboard(text)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGet) else { return };

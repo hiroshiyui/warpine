@@ -30,8 +30,9 @@
 /// result past 32 bits, round nine W2; 32 `Country`, the session's country
 /// for its running programs, round nine S6; 33 `ClipboardSetMetafile` /
 /// `ClipboardGetMetafile`, a metafile on the clipboard between programs,
-/// ADR-0212 step 4).
-pub const PROTOCOL_VERSION: u32 = 33;
+/// ADR-0212 step 4; 34 `ClipboardSerials` / `ClipboardEmpty`, the session
+/// clipboard's changes counted, round ten K2).
+pub const PROTOCOL_VERSION: u32 = 34;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -298,8 +299,9 @@ pub enum WinCall {
     /// (`WinSetClipbrdData(CF_TEXT)`, a control's Copy or Cut; ADR-0108
     /// addendum 2026-12-15). Made by the API thread, which waits for the
     /// answer: every program reading the clipboard after the call returns
-    /// reads this text. `Value(1)`, or `Failed` for a package's process
-    /// that is not active.
+    /// reads this text. `Value` of the text's new serial (see
+    /// `ClipboardSerials`), or `Failed` for a package's process that is
+    /// not active.
     ClipboardSet { text: String },
     /// To the server: the session's clipboard text (`WinOpenClipbrd`, a
     /// control's Paste), answered with `Clipboard`; `Failed` for a
@@ -309,13 +311,24 @@ pub enum WinCall {
     /// metafile now (`WinSetClipbrdData(CF_METAFILE)`; none when empty:
     /// `WinEmptyClipbrd`, or a metafile longer than [`MAX_CLIP_METAFILE`];
     /// ADR-0212 step 4). The server keeps them as they are; the reader
-    /// decodes them. `Value(1)`, or `Failed` for a package's process that
-    /// is not active.
+    /// decodes them. `Value` of the metafile's new serial, or `Failed` for
+    /// a package's process that is not active.
     ClipboardSetMetafile { bits: Vec<u8> },
     /// To the server: the session's clipboard metafile (`WinOpenClipbrd`),
     /// answered with `Bytes`, empty for none; `Failed` for a package's
     /// process that is not active.
     ClipboardGetMetafile,
+    /// To the server: how often the session's clipboard text and metafile
+    /// have changed (`WinOpenClipbrd`), answered with `Serials`; a reader
+    /// that knows them reads neither again (round ten K2: compared by
+    /// their bytes, a metafile too long for the server's and an emptied
+    /// clipboard both read as none). `Failed` for a package's process that
+    /// is not active.
+    ClipboardSerials,
+    /// To the server: the session's clipboard is empty, text and metafile
+    /// (`WinEmptyClipbrd`), answered with `Serials`; `Failed` for a
+    /// package's process that is not active.
+    ClipboardEmpty,
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` to the program's windows (at a
     /// [`slot_address`]); `fl` holds the `BMSG_*` flags.
     Broadcast { msg: u32, mp1: u64, mp2: u64, fl: u32 },
@@ -467,6 +480,9 @@ pub enum WinReply {
     Clipboard(String),
     /// Bytes, at most [`MAX_CLIP_METAFILE`] (`ClipboardGetMetafile`).
     Bytes(Vec<u8>),
+    /// The session clipboard's serials (`ClipboardSerials`,
+    /// `ClipboardEmpty`): each raised when its format changes, never 0.
+    Serials { text: u32, metafile: u32 },
     /// Switch-list entries, at most [`MAX_SWITCHES`].
     Switches(Vec<SwitchEntry>),
 }
@@ -708,6 +724,8 @@ impl Writer {
             WinCall::ClipboardGet => self.u8(tag::CALL_CLIPBOARD_GET),
             WinCall::ClipboardSetMetafile { bits } => { self.u8(tag::CALL_CLIPBOARD_SET_METAFILE); self.bytes_max(bits, MAX_CLIP_METAFILE); }
             WinCall::ClipboardGetMetafile => self.u8(tag::CALL_CLIPBOARD_GET_METAFILE),
+            WinCall::ClipboardSerials => self.u8(tag::CALL_CLIPBOARD_SERIALS),
+            WinCall::ClipboardEmpty => self.u8(tag::CALL_CLIPBOARD_EMPTY),
             WinCall::Broadcast { msg, mp1, mp2, fl } => {
                 self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); self.u32(*fl);
             }
@@ -769,6 +787,7 @@ impl Writer {
             WinReply::Text(t) => { self.u8(tag::REPLY_TEXT); self.text_max(t, MAX_STR_TEXT); }
             WinReply::Clipboard(t) => { self.u8(tag::REPLY_CLIPBOARD); self.text(t); }
             WinReply::Bytes(b) => { self.u8(tag::REPLY_BYTES); self.bytes_max(b, MAX_CLIP_METAFILE); }
+            WinReply::Serials { text, metafile } => { self.u8(tag::REPLY_SERIALS); self.u32(*text); self.u32(*metafile); }
             WinReply::Switches(es) => {
                 self.u8(tag::REPLY_SWITCHES);
                 let es = &es[..es.len().min(MAX_SWITCHES)];
@@ -897,6 +916,8 @@ impl<'a> Reader<'a> {
             tag::CALL_CLIPBOARD_GET => WinCall::ClipboardGet,
             tag::CALL_CLIPBOARD_SET_METAFILE => WinCall::ClipboardSetMetafile { bits: self.bytes_max(MAX_CLIP_METAFILE)? },
             tag::CALL_CLIPBOARD_GET_METAFILE => WinCall::ClipboardGetMetafile,
+            tag::CALL_CLIPBOARD_SERIALS => WinCall::ClipboardSerials,
+            tag::CALL_CLIPBOARD_EMPTY => WinCall::ClipboardEmpty,
             tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()?,
                                                         fl: self.u32()? },
             tag::CALL_CLIENTS => WinCall::Clients,
@@ -957,6 +978,7 @@ impl<'a> Reader<'a> {
             tag::REPLY_TEXT => WinReply::Text(self.text_max(MAX_STR_TEXT)?),
             tag::REPLY_CLIPBOARD => WinReply::Clipboard(self.text()?),
             tag::REPLY_BYTES => WinReply::Bytes(self.bytes_max(MAX_CLIP_METAFILE)?),
+            tag::REPLY_SERIALS => WinReply::Serials { text: self.u32()?, metafile: self.u32()? },
             tag::REPLY_SWITCHES => {
                 let n = self.count(MAX_SWITCHES)?;
                 WinReply::Switches((0..n).map(|_| self.switch_entry()).collect::<Result<_, _>>()?)
@@ -1069,6 +1091,8 @@ mod tag {
     pub const CALL_CLIPBOARD_GET: u8 = 48;
     pub const CALL_CLIPBOARD_SET_METAFILE: u8 = 49;
     pub const CALL_CLIPBOARD_GET_METAFILE: u8 = 50;
+    pub const CALL_CLIPBOARD_SERIALS: u8 = 51;
+    pub const CALL_CLIPBOARD_EMPTY: u8 = 52;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1081,6 +1105,7 @@ mod tag {
     pub const REPLY_CLIPBOARD: u8 = 8;
     pub const REPLY_WIDE: u8 = 9;
     pub const REPLY_BYTES: u8 = 10;
+    pub const REPLY_SERIALS: u8 = 11;
 
     pub const IN_MOTION: u8 = 1;
     pub const IN_BUTTON: u8 = 2;
@@ -1454,6 +1479,9 @@ mod tests {
             ClientMsg::Call { id: 20, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSetMetafile { bits: Vec::new() } },
             ClientMsg::Call { id: 21, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGetMetafile },
             ClientMsg::Answer { id: 22, reply: WinReply::Bytes(vec![1, 2, 3]) },
+            ClientMsg::Call { id: 23, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSerials },
+            ClientMsg::Call { id: 24, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardEmpty },
+            ClientMsg::Answer { id: 25, reply: WinReply::Serials { text: 7, metafile: u32::MAX } },
             ClientMsg::Answer { id: 18, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },
         ]
     }

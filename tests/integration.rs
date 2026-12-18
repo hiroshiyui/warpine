@@ -11731,7 +11731,7 @@ fn gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once() {
 /// input: the script only ends a stuck run.
 #[test]
 fn gui_pm_metaclip_test_carries_a_metafile_between_programs() {
-    assert_scripted_checks_pass("samples/pm_metaclip_test/pm_metaclip_test.exe", "pm_metaclip_test", 12, "30000 quit\n");
+    assert_scripted_checks_pass("samples/pm_metaclip_test/pm_metaclip_test.exe", "pm_metaclip_test", 20, "30000 quit\n");
 }
 
 /// pm_xshell_test: the session's shell services (ADR-0056). A parent and a

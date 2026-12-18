@@ -442,11 +442,15 @@ impl super::Loader {
         };
         if name == 0 { return fail(PMERR_DOSOPEN_FAILURE); }
         let name = self.read_guest_string(name);
-        let (handle, target) = {
+        let (handle, target, name) = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
+            // Resolved once: a write that fails removes the file it made,
+            // not one of that name another thread's directory change
+            // points to (code review 2026-12-19).
+            let Ok(name) = dm.qualified_name(&name) else { drop(dm); return fail(PMERR_DOSOPEN_FAILURE) };
             match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyReadWrite, OpenFlags::from_raw(SAVE_OPEN_FLAGS),
                                FileAttribute::NORMAL) {
-                Ok((h, _)) => { let target = dm.io_target(h); (h, target) }
+                Ok((h, _)) => { let target = dm.io_target(h); (h, target, name) }
                 Err(e) => { drop(dm); log::debug!("  GpiSaveMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
             }
         };
@@ -520,13 +524,18 @@ impl super::Loader {
         // 2026-12-19: recorded as sent, the next read took the session's
         // older metafile for a change and freed this one).
         let taken = match self.shared.desktop_link.get() {
-            Some(link) => link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: bits.clone() })
-                .is_some_and(|r| !matches!(r, WinReply::Failed)),
-            None => true,
+            Some(link) => match link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: bits.clone() }) {
+                Some(WinReply::Value(serial)) => Some(Some(serial)),
+                _ => None,
+            },
+            None => Some(None),
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(old) = wm.clipboard.insert(CF_METAFILE, hmf).filter(|&old| old != hmf) { drop_metafile(&mut wm, old); }
-        if taken { wm.metafiles.clip_bits = bits; }
+        if let Some(serial) = taken {
+            wm.metafiles.clip_bits = bits;
+            if let Some(s) = serial { wm.clipboard_serials.1 = s; }
+        }
         true
     }
 
@@ -535,36 +544,56 @@ impl super::Loader {
         hmf != 0 && self.shared.window_mgr.lock_or_recover().clipboard.get(&CF_METAFILE) == Some(&hmf)
     }
 
-    /// `WinEmptyClipbrd`, and `WinSetClipbrdData(CF_METAFILE)` with no
-    /// handle: the clipboard's metafile goes, here (its handle freed) and
-    /// for the session. Before the clipboard's own tables are
-    /// cleared; not under the window manager's lock.
+    /// `WinSetClipbrdData(CF_METAFILE)` with no handle: the clipboard's
+    /// metafile goes, here (its handle freed) and for the session. Not
+    /// under the window manager's lock.
     pub(super) fn clipboard_empty_metafile(&self) {
-        use crate::desktop::proto::{WinCall, SERVER_ADDRESS};
-        let known = {
+        use crate::desktop::proto::{WinCall, WinReply, SERVER_ADDRESS};
+        {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if let Some(old) = wm.clipboard.remove(&CF_METAFILE) { drop_metafile(&mut wm, old); }
             wm.clipboard_info.remove(&CF_METAFILE);
-            !std::mem::take(&mut wm.metafiles.clip_bits).is_empty()
-        };
-        // The clipboard was read when it was opened, so a metafile of the
-        // session's is known here: only then is the server asked.
-        if known && let Some(link) = self.shared.desktop_link.get() {
-            link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: Vec::new() });
+            wm.metafiles.clip_bits.clear();
+        }
+        let reply = self.shared.desktop_link.get()
+            .and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: Vec::new() }));
+        if let Some(WinReply::Value(serial)) = reply { self.shared.window_mgr.lock_or_recover().clipboard_serials.1 = serial; }
+    }
+
+    /// `WinEmptyClipbrd`: the clipboard's metafile freed, and the session's
+    /// clipboard emptied, its text too (round ten K2: the text stayed for
+    /// the other programs). Before the clipboard's own tables are
+    /// cleared; not under the window manager's lock.
+    pub(super) fn clipboard_empty(&self) {
+        use crate::desktop::proto::{WinCall, WinReply, SERVER_ADDRESS};
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if let Some(old) = wm.clipboard.remove(&CF_METAFILE) { drop_metafile(&mut wm, old); }
+            wm.clipboard_info.remove(&CF_METAFILE);
+            wm.metafiles.clip_bits.clear();
+        }
+        let reply = self.shared.desktop_link.get().and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardEmpty));
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(WinReply::Serials { text, metafile }) = reply {
+            wm.clipboard_serials = (text, metafile);
+            wm.clipboard_text.clear();
         }
     }
 
-    /// `WinOpenClipbrd`: the session's clipboard metafile read from the
-    /// desktop server. One that changed since this process last gave or
-    /// read it replaces the clipboard's here, as a metafile of this
-    /// process made from the bits (none when they are no metafile, or
-    /// past the process's bounds). Nothing without a server, or when it
-    /// refuses. Not under the window manager's lock.
-    pub(super) fn clipboard_fetch_metafile(&self) {
+    /// `WinOpenClipbrd`, once the session's metafile serial moved: the
+    /// session's clipboard metafile read from the desktop server, which
+    /// replaces the clipboard's here, as a metafile of this process made
+    /// from the bits (none when they are no metafile, or past the
+    /// process's bounds; round ten K2: compared by bytes, an emptied
+    /// clipboard and a metafile too long for the server's both read as
+    /// none, and this process kept its own). Nothing without a server,
+    /// or when it refuses. Whether it is settled: `false` when the
+    /// metafile could not be read or made now, to be tried again at the
+    /// next open. Not under the window manager's lock.
+    pub(super) fn clipboard_fetch_metafile(&self) -> bool {
         use crate::desktop::proto::{WinCall, WinReply, SERVER_ADDRESS};
-        let Some(link) = self.shared.desktop_link.get() else { return };
-        let Some(WinReply::Bytes(bits)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGetMetafile) else { return };
-        if self.shared.window_mgr.lock_or_recover().metafiles.clip_bits == bits { return; }
+        let Some(link) = self.shared.desktop_link.get() else { return true };
+        let Some(WinReply::Bytes(bits)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGetMetafile) else { return false };
         // Decoded after the lock, and only a picture of a page's size or
         // so: every reader of the clipboard builds it.
         let small = super::metafile_codec::claimed_pels(&bits).is_some_and(|pels| pels <= MAX_CLIP_PELS);
@@ -574,13 +603,16 @@ impl super::Loader {
         wm.clipboard_info.remove(&CF_METAFILE);
         // Without room now, the bits stay unknown: the next open tries
         // again.
-        let Some(picture) = picture else { wm.metafiles.clip_bits = bits; return };
-        if !wm.metafiles.room() { return; }
-        let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { return };
+        // Bits that are no metafile Warpine builds are settled as none;
+        // without room now, the next open tries again.
+        let Some(picture) = picture else { wm.metafiles.clip_bits = bits; return true };
+        if !wm.metafiles.room() { return false; }
+        let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { return false };
         wm.metafiles.clip_bits = bits;
         let hmf = wm.metafiles.add(Metafile::new(bitmap, picture.description));
         wm.clipboard.insert(CF_METAFILE, hmf);
         wm.clipboard_info.insert(CF_METAFILE, CFI_HANDLE);
+        true
     }
 
     /// GpiCopyMetaFile: a second metafile with the same picture and

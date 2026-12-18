@@ -118,3 +118,11 @@ An independent review of the four steps found no way for a program to crash or o
 Left as it is, and listed in `doc/TODOs.md`: a program whose clipboard metafile was too long to send does not learn that another program emptied the clipboard without setting a metafile (both read as none; a counter of the session's clipboard changes would tell); a save that fails halfway removes the file by its name as given, not by the place first resolved. Not tested: the 25 MB bound, a write that fails, the refusal of a package's process that is not active.
 
 Unverified: `PMERR_METAFILE_IN_USE` for the clipboard's handle, the 1 048 576 pels.
+
+## Addendum (2026-12-19): the review's follow-ups (round ten K2)
+
+- **The clipboard's changes are counted** by the desktop server (ADR-0108 addendum of this date). A program learns that another emptied the clipboard, or replaced its metafile, whatever the bytes: the stale metafile the review found after a metafile too long for the server is gone.
+- **`GpiSaveMetaFile` resolves its file's name once**, before it opens it (`DriveManager::qualified_name`). A write that fails removes the file it made, not one of that name in a directory another thread made current meanwhile.
+- **The 25 MB bound on set bits is tested** (`a_metafiles_bits_are_read_and_set`): refused with `PMERR_METAFILE_LIMIT_EXCEEDED`, the metafile keeping its picture, and the room back once another metafile is deleted.
+
+Still not tested: a write that fails halfway (no test drive fills up), and a package's process that is not active being refused the clipboard (the server's rule, shared with the text's).

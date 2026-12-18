@@ -109,3 +109,19 @@ Otherwise the server answers with `Deactivate` carrying the session's active fra
 **Warpine's choices (unverified):** memory of the process rather than a shared, giveable object; one such block at a time, freed at the next one, not when the clipboard is emptied; the thread's code page, with no line-end conversion; the block made at the query, not at `WinOpenClipbrd`.
 
 **Consequences.** `samples/pm_xclip_test` (9 checks): after B's Copy, A's `WinQueryClipbrdData(CF_TEXT)` gives a handle holding B's text. Unit test `another_programs_clipboard_text_is_given_in_a_block_of_the_readers`.
+
+## Addendum (2026-12-19): the clipboard's changes counted (round ten K2)
+
+The review of ADR-0212's steps found that a program could not tell another program's change of the clipboard from its own: it compared what it knew with what the server held, byte for byte. An emptied clipboard and a metafile too long for the server (which the server holds as none) both read as none, so the program kept a metafile another program had emptied away. And `WinEmptyClipbrd` emptied the session's metafile but not its text.
+
+- **The server counts changes:** a serial for the text and one for the metafile, each raised by a set of its format and by an empty, never 0 (`ClipboardSerials`, `WinReply::Serials`, protocol 34). A set's reply is its format's new serial.
+- **The loader keeps the serials it last set or read** (`WindowManager::clipboard_serials`). `WinOpenClipbrd` asks for both (`ClipboardSerials`), and reads again only the format whose serial moved. A moved metafile serial replaces the program's metafile by the session's, or by none. A metafile not made for want of room keeps the old serial, so the next open tries again.
+- **`WinEmptyClipbrd` empties the session's clipboard**, text and metafile (`ClipboardEmpty`); the text goes from the host's clipboard too.
+- **A refused set leaves the serials as they were**, as it leaves the session's clipboard (a package's process that is not active).
+- **The clipboard viewer** is posted `WM_DRAWCLIPBOARD` at `WinCloseClipbrd` when the open found another program's change.
+
+Left: a viewer is told only when its program opens the clipboard, not when the server's pushed text (`ServerMsg::Clipboard`) arrives. With `WARPINE_DESKTOP=local` there is no session clipboard to count.
+
+Unverified: that emptying the clipboard empties the host's too; the viewer told at the close after an open that found the change.
+
+Tested by `the_clipboard_serials_are_never_0`, the protocol's round trips, and `pm_metaclip_test`'s third child, which empties the clipboard: its parent, which had set a metafile and text, finds neither, and its metafile is freed.

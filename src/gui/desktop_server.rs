@@ -234,6 +234,29 @@ impl ClipboardWatch {
     }
 }
 
+/// How often the session's clipboard text and metafile have changed (round
+/// ten K2): a program reads a format again only when its serial is not
+/// the one it last set or read. Never 0, which a program's "never read"
+/// is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClipboardSerials {
+    text: u32,
+    metafile: u32,
+}
+
+impl Default for ClipboardSerials {
+    fn default() -> Self { ClipboardSerials { text: 1, metafile: 1 } }
+}
+
+impl ClipboardSerials {
+    fn reply(&self) -> WinReply { WinReply::Serials { text: self.text, metafile: self.metafile } }
+}
+
+/// The serial after `s`: one more, past `u32::MAX` back to 1, never 0.
+fn next_serial(s: u32) -> u32 {
+    s.checked_add(1).unwrap_or(1)
+}
+
 /// How many of one client's messages wait for the main thread: its reader
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
 #[derive(Default)]
@@ -427,6 +450,9 @@ struct Server {
     /// gave it (ADR-0212 step 4); empty for none. Never on the host's
     /// clipboard: no host program reads Warpine's metafiles.
     clipboard_metafile: Vec<u8>,
+    /// How often the session's clipboard text and metafile changed
+    /// (round ten K2), each raised by its own sets and by an empty.
+    clipboard_serials: ClipboardSerials,
     /// The host clipboard's reads and events (`ClipboardWatch`): once the
     /// host has reported an outside change, a program's `ClipboardGet`
     /// reads the host's text again only when the last read is older than
@@ -554,7 +580,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: ClipboardSerials::default(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -1039,18 +1065,34 @@ impl Server {
                     // a confined client only while it is active, as below.
                     WinCall::ClipboardSet { .. } | WinCall::ClipboardGet
                     | WinCall::ClipboardSetMetafile { .. } | WinCall::ClipboardGetMetafile
+                    | WinCall::ClipboardSerials | WinCall::ClipboardEmpty
                         if self.is_confined(slot) && !self.is_active(slot) => WinReply::Failed,
+                    // A reader that knows both serials reads neither
+                    // format again (round ten K2).
+                    WinCall::ClipboardSerials => {
+                        if self.clipboard_watch.reread(Instant::now()) {
+                            self.sync_clipboard();
+                        }
+                        self.clipboard_serials.reply()
+                    }
+                    WinCall::ClipboardEmpty => {
+                        self.clipboard_metafile.clear();
+                        self.clipboard_serials.metafile = next_serial(self.clipboard_serials.metafile);
+                        self.take_clipboard(slot, String::new());
+                        self.clipboard_serials.reply()
+                    }
                     // A metafile on the clipboard (ADR-0212 step 4): kept
                     // as given, within the protocol's bound, for the next
                     // program that opens the clipboard.
                     WinCall::ClipboardSetMetafile { bits } => {
                         self.clipboard_metafile = bits;
-                        WinReply::Value(1)
+                        self.clipboard_serials.metafile = next_serial(self.clipboard_serials.metafile);
+                        WinReply::Value(self.clipboard_serials.metafile)
                     }
                     WinCall::ClipboardGetMetafile => WinReply::Bytes(self.clipboard_metafile.clone()),
                     WinCall::ClipboardSet { text } => {
                         self.take_clipboard(slot, text);
-                        WinReply::Value(1)
+                        WinReply::Value(self.clipboard_serials.text)
                     }
                     // The host's text, should it have changed since its
                     // last event: read again only while the host sends
@@ -1181,6 +1223,7 @@ impl Server {
             Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),
         }
         self.clipboard = text;
+        self.clipboard_serials.text = next_serial(self.clipboard_serials.text);
         self.send_clipboard(Some(slot));
     }
 
@@ -1304,6 +1347,7 @@ impl Server {
         if let Ok(text) = self.video.clipboard().clipboard_text()
             && text != self.clipboard {
             self.clipboard = text;
+            self.clipboard_serials.text = next_serial(self.clipboard_serials.text);
             self.send_clipboard(None);
         }
     }
@@ -1702,6 +1746,16 @@ impl PointerOwners {
 mod tests {
     //! Hostile peers (ADR-0156): none of them can stall the server.
     use super::*;
+
+    /// Round ten K2: the clipboard's serials start at 1 and never come
+    /// back to 0, which a program's "never read" is.
+    #[test]
+    fn the_clipboard_serials_are_never_0() {
+        assert_eq!(ClipboardSerials::default(), ClipboardSerials { text: 1, metafile: 1 });
+        assert_eq!(next_serial(1), 2);
+        assert_eq!(next_serial(u32::MAX), 1, "past the last, back to 1: 0 is a program's never read");
+        assert_eq!(ClipboardSerials { text: 3, metafile: 9 }.reply(), WinReply::Serials { text: 3, metafile: 9 });
+    }
 
     /// Round nine P4: the server's own sets come back as events, which
     /// do not count as the host reporting changes; until an outside one
