@@ -127,11 +127,20 @@ module org {
             // <WP_TOOLS> or ""), in that order; none when it is no program
             // object. A package may ask only of its own. The caller's to
             // free.
+            string ChooseFile(in string title, in string name, in unsigned long flags) raises(Denied);
+            // The file portal (ADR-0211 decision 3): show the standard
+            // file dialog for the calling package, titled `title` and
+            // starting at `name`, a Save As dialog when flags is 1, and
+            // grant the package the file the user picks, for this run or,
+            // by the dialog's check box, its later ones too. The file's
+            // fully qualified name, "" when none was picked; the caller's
+            // to free. Only a package may call it, one dialog at a time;
+            // the call returns when the user has answered.
 
 #ifdef __SOMIDL__
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
-                              RecordSession, ChooseOpener, QueryProgram;
+                              RecordSession, ChooseOpener, QueryProgram, ChooseFile;
                 functionprefix = wrpshl_;
             };
 #endif

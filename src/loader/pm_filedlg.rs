@@ -114,6 +114,15 @@ pub use super::pm_records::filedlg::*;
 /// Id of the static that shows the current directory (Warpine's own; the
 /// header names no such control).
 pub const FILEDLG_PATH_ID: u32 = 0x7F01;
+/// Warpine's own flag (`<os2/warpine.h>`, ADR-0211 decision 3): the dialog
+/// gets a check box, [`WRP_DID_KEEP_CB`], asking whether the program it is
+/// shown for keeps the file for its next runs. The Workplace Shell sets it
+/// on the dialogs it shows for packages.
+pub const WRP_FDS_KEEPBOX: u32 = 0x4000_0000;
+/// The check box's id.
+pub const WRP_DID_KEEP_CB: u32 = 0x7F02;
+/// The most characters of a title a package's dialog passes to the Shell.
+const MAX_PORTAL_TITLE: usize = 128;
 
 
 /// Entries read from one directory at most.
@@ -394,6 +403,11 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
                                BS_PUSHBUTTON | WS_TABSTOP | style));
     }
     y += STD_BUTTON_H + STD_MARGIN;
+    if fl & WRP_FDS_KEEPBOX != 0 {
+        v.push(StdControl::new("WC_BUTTON", "~Keep for this program's next runs", (x0, y, full_w, e), WRP_DID_KEEP_CB,
+                               BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP));
+        y += e + STD_ROW_GAP;
+    }
     let mut files_style = WS_TABSTOP | WS_GROUP;
     if fl & FDS_MULTIPLESEL != 0 { files_style |= LS_EXTENDEDSEL; }
     if save_as && fl & FDS_ENABLEFILELB == 0 { files_style |= WS_DISABLED; }
@@ -537,6 +551,32 @@ impl Loader {
         let Some(hmq) = self.shared.window_mgr.lock_or_recover().thread_queue(tid) else {
             return fail(FDS_ERR_INVALID_DIALOG);
         };
+        // A package's dialog is the Workplace Shell's, outside the package
+        // (ADR-0211 decision 3): the user picks among all the drives'
+        // files, and the one picked is granted to the package. The plain
+        // modal dialog only: one of the program's own template or
+        // procedure, a modeless one or one for several files stays here,
+        // over what the package may reach (TODO(unverified): Warpine's own
+        // design; the program's thread waits for the Shell's answer
+        // without dispatching messages).
+        if fd.fl & (FDS_CUSTOM | FDS_MODELESS | FDS_MULTIPLESEL) == 0 && fd.pfn_dlg_proc == 0 {
+            let save_as = is_save_as(fd.fl);
+            let mut title = if fd.psz_title != 0 { self.read_guest_string_cp(fd.psz_title, cp) } else { String::new() };
+            title.truncate(title.char_indices().nth(MAX_PORTAL_TITLE).map_or(title.len(), |(i, _)| i));
+            let title = super::codepage::cp_encode(&title, cp);
+            if let Some(picked) = self.workplace().choose_file_through_shell(&title, &fd.full_file, save_as) {
+                let state = FileDlgState {
+                    pfiledlg: pfild, program, fl: fd.fl, cp, drive: 0, dir: Vec::new(), pattern: String::new(), types: Vec::new(),
+                    type_sel: 0, drives: Vec::new(), accepted: Vec::new(), committed: true, modeless: false, validating: None,
+                    confirm_box: 0,
+                };
+                match picked {
+                    Some(path) => self.file_dlg_write(&state, DID_OK, &[super::codepage::cp_decode(&path, cp)]),
+                    None => self.file_dlg_write(&state, DID_CANCEL, &[]),
+                }
+                return ApiResult::Normal(1);
+            }
+        }
 
         // Where it starts, and the drives it offers.
         let (cur_drive, drive_dirs, mounted) = {
@@ -1248,6 +1288,13 @@ mod tests {
             assert!(x >= CHROME_BORDER_W && x + w <= cx - CHROME_BORDER_W, "{c:?}");
             assert!(y >= CHROME_BORDER_W && y + h <= cy - chrome_title_height(), "{c:?}");
         }
+        // Warpine's "keep" check box only where asked for (ADR-0211), and
+        // inside the dialog too.
+        let (kept_size, kept) = layout(FDS_OPEN_DIALOG | WRP_FDS_KEEPBOX, "Open");
+        let boxed = kept.iter().find(|c| c.id == WRP_DID_KEEP_CB).expect("the check box");
+        assert_eq!(boxed.style & BS_AUTOCHECKBOX, BS_AUTOCHECKBOX);
+        assert!(boxed.rect.1 + boxed.rect.3 <= kept_size.1 - chrome_title_height() && kept_size.1 > cy);
+        assert!(!ids.contains(&WRP_DID_KEEP_CB));
         let files = |fl| layout(fl, "OK").1.into_iter().find(|c| c.id == DID_FILES_LB).unwrap().style;
         assert_eq!(files(FDS_SAVEAS_DIALOG) & WS_DISABLED, WS_DISABLED, "Save As: file list disabled");
         assert_eq!(files(FDS_SAVEAS_DIALOG | FDS_ENABLEFILELB) & WS_DISABLED, 0);

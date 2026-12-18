@@ -234,6 +234,14 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if let Some(keys) = crate::loader::vfs_package::package_keys_dir() {
         if matches!(program, Some(Program::Package(_))) { p.read.push(keys) } else { p.read_write.push(keys) }
     }
+    // What users granted packages through the file portal (ADR-0211
+    // decision 3): the Workplace Shell records it there and a package's
+    // first process, outside its namespaces, reads it; a package's own
+    // process never reaches it.
+    if !matches!(program, Some(Program::Package(_)))
+        && let Some(grants) = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()) {
+        p.read_write.push(grants);
+    }
     // Test and automation aids: the desktop server's log, a GUI script's
     // dumps (their directories, where the files are made; never the root,
     // which would open every path: code review 2026-12-09).
@@ -317,6 +325,9 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
     }
     let _ = std::fs::create_dir_all(crate::loader::crash_dump::crash_dir());
     if let Some(keys) = crate::loader::vfs_package::package_keys_dir() { let _ = std::fs::create_dir_all(keys); }
+    if let Some(grants) = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()) {
+        let _ = crate::permission_store::make_dir(&grants);
+    }
     let all = AccessFs::from_all(POLICY_ABI);
     let read = AccessFs::ReadFile | AccessFs::ReadDir;
     let execute = read | AccessFs::Execute;
@@ -572,5 +583,9 @@ mod tests {
         assert!(!keys.starts_with(crate::loader::crash_dump::crash_dir()));
         let other = policy(&[], Some(Program::Exe(Path::new("/x/prog.exe"))), &|_| None);
         assert!(other.read_write.contains(&keys));
+        // The portal's grants: never a package's process.
+        let grants = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()).expect("beside the state directory");
+        assert!(other.read_write.contains(&grants));
+        assert!(!p.read.iter().chain(&p.read_write).any(|d| grants.starts_with(d) || d.starts_with(&grants)));
     }
 }

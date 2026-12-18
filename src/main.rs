@@ -17,6 +17,7 @@ pub mod package_starter;
 pub mod wap;
 pub mod services;
 pub mod settings;
+pub mod permission_store;
 pub mod host_entries;
 pub mod login_session;
 
@@ -1116,6 +1117,54 @@ fn may_signal(pid: &str) -> bool {
 
 /// `warpine NAME.WAP` (ADR-0165, step 2b): mount the package read-only at
 /// `C:\WARPINE\PACKAGES\<ID>` and run its program from there, in place.
+/// The kept grants an anchor passes to its process inside the namespaces
+/// (ADR-0211): `rw` or `ro`, a space and the OS/2 path, a line each. Read
+/// only inside the namespaces, where the store itself is out of reach.
+const KEPT_GRANTS_ENV: &str = "WARPINE_KEPT_GRANTS";
+
+/// `permissions`' file grants as [`KEPT_GRANTS_ENV`]'s text: the manifest's
+/// with the kept ones, which the process inside reads back as kept.
+fn kept_grants_text(permissions: &wap::manifest::Permissions) -> String {
+    let lines = |list: &[String], how: &str| list.iter().map(|p| format!("{how} {p}")).collect::<Vec<_>>();
+    [lines(&permissions.read, "ro"), lines(&permissions.write, "rw")].concat().join("\n")
+}
+
+/// The files package `id`, signed as `signature` says, keeps from earlier
+/// runs (path, whether to write), and the lock that marks this run.
+///
+/// Outside the namespaces the store in `dir` is read, and a new run begun
+/// in it: grants given for the last run alone are dropped when no other
+/// process of the package runs (each holds `.<id>.run` shared), and a
+/// store of another signer is emptied. Inside the namespaces the anchor's
+/// list is taken ([`KEPT_GRANTS_ENV`]). A store that cannot be reached (a
+/// process started by a confined one) gives nothing.
+fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::Status) -> (Vec<(String, bool)>, Option<std::fs::File>) {
+    if namespace::inside() {
+        let text = std::env::var(KEPT_GRANTS_ENV).unwrap_or_default();
+        let kept = text.lines().filter_map(|l| l.split_once(' '))
+            .filter(|(how, _)| matches!(*how, "rw" | "ro"))
+            .map(|(how, path)| (path.to_string(), how == "rw")).collect();
+        return (kept, None);
+    }
+    let Some(dir) = dir else { return (Vec::new(), None) };
+    let signer = match signature {
+        wap::sig::Status::Signed(key) => wap::sig::fingerprint(key),
+        wap::sig::Status::Unsigned => permission_store::UNSIGNED.to_string(),
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!(".{id}.run"))).ok();
+    let alone = lock.as_ref().is_some_and(|l| l.try_lock().is_ok());
+    let kept = permission_store::update(dir, id, |store| {
+        if alone || store.signer != signer { store.begin_run(&signer); }
+        store.grants.iter().filter(|g| g.kept).map(|g| (g.path.clone(), g.write)).collect::<Vec<_>>()
+    });
+    if let Some(l) = &lock {
+        if alone { let _ = l.unlock(); }
+        let _ = l.lock_shared();
+    }
+    (kept.unwrap_or_default(), lock)
+}
+
 /// The program and the package's DLLs are read through the drive; the
 /// process's name is the package's host file, so a copy of the program
 /// starts the package again.
@@ -1154,8 +1203,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let loader = loader::Loader::new();
     // Another of its programs, when a program of the package started it.
     let started = std::env::var(loader::inherit::PACKAGE_PROGRAM_ENV).ok();
-    let package = loader::vfs_package::mount_package(&mut loader.shared.drive_mgr.lock_or_recover(), data,
-                                                     started.as_deref())
+    let mut package = loader::vfs_package::mount_package(&mut loader.shared.drive_mgr.lock_or_recover(), data,
+                                                         started.as_deref())
         .unwrap_or_else(|e| fail(e));
     let program = package.program;
     info!("package {} {}: {}", package.manifest.id, package.manifest.version, program);
@@ -1168,6 +1217,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         .unwrap_or_else(|| fail("no state directory for the packages' signing keys (set XDG_STATE_HOME or HOME)".into()));
     let pinned_before = loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    // What the user granted it through a portal and kept (ADR-0211
+    // decisions 3 and 4) joins its manifest's grants, so Landlock's rules
+    // and its namespace hold those files from the start. The store is
+    // outside every confined process's reach: the process inside the
+    // namespaces takes the list from its anchor.
+    let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
+    let (kept, _run_lock) = kept_grants(grants_dir.as_deref(), &package.manifest.id, &package.signature);
+    for (path, write) in kept {
+        let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(&path)) { list.push(path); }
+    }
     // Started by another package: only its own ID, or one whose author's
     // key Warpine holds, so it cannot borrow another package's data folder
     // (code review 2026-12-06).
@@ -1264,8 +1324,9 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     };
     // A write grant of a drive holding Warpine's state directory would let
     // it change the pinned keys (code review 2026-12-06).
-    if loader::vfs_package::grants_reach_keys(&granted, &keys) {
-        fail("its write grants reach Warpine's state directory (the packages' signing keys)".into());
+    if loader::vfs_package::grants_reach_keys(&granted, &keys)
+        || grants_dir.as_deref().is_some_and(|d| loader::vfs_package::grants_reach_keys(&granted, d)) {
+        fail("its write grants reach Warpine's state directory (the packages' signing keys and grants)".into());
     }
     // Its session directory (its named pipes), in place of the whole
     // runtime directory: the services directory beside it stays out of
@@ -1382,12 +1443,25 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             *admitted.borrow_mut() = Some(adm);
             Ok(())
         };
+        // Its portal (ADR-0211 decision 3): this process, outside the
+        // sandbox, opens for it the files the user grants it while it runs.
+        let portal = grants_dir.clone().and_then(|dir| {
+            let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no portal for the package: {e}")).ok()?;
+            let (shared, id) = (loader.shared.clone(), package.manifest.id.clone());
+            std::thread::Builder::new().name("portal".into())
+                .spawn(move || loader::portal::serve(ours, shared, dir, id)).ok()?;
+            Some(theirs.into_fd())
+        });
         let started = |pid: Option<u32>| {
             if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
             host.set(pid);
             if let Some(pid) = pid { register(pid); record_package(pid); }
         };
-        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, setup, started) {
+        let setup = |cmd: &mut std::process::Command| {
+            cmd.env(KEPT_GRANTS_ENV, kept_grants_text(&package.manifest.permissions));
+            setup(cmd)
+        };
+        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, portal, setup, started) {
             Ok(status) => {
                 use std::os::unix::process::ExitStatusExt;
                 let code = match host.get() {
@@ -1430,6 +1504,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // guarded directory is mounted read-only here.
     if !namespace::inside() {
         record_package(std::process::id());
+    }
+    // Its portal, taken before the sandbox closes (the descriptor came
+    // from its anchor; nothing is opened for it here).
+    if namespace::inside() && let Some(conn) = loader::portal::inherited() {
+        loader.shared.drive_mgr.lock_or_recover().set_portal(loader::portal::client(conn));
     }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);

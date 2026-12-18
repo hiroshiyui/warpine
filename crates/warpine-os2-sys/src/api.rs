@@ -10437,6 +10437,10 @@ unsafe extern "C" {
     pub fn WrpSetSessionCountry(ulCountry: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpGrantFile(pszPackage: PCSZ, pszFile: PCSZ, fl: ULONG) -> APIRET;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _WRPBACKGROUND {
@@ -13913,6 +13917,10 @@ pub const MLM_WRPREDO: ULONG = 0xfb4;
 pub const MLM_WRPQUERYREDO: ULONG = 0xfb5;
 pub const XCPT_RET_TRAP: ULONG = 0x10003fd;
 pub const CALLBACK_RET_TRAP: ULONG = 0x10003fe;
+pub const WRP_GRANT_WRITE: ULONG = 0x1;
+pub const WRP_GRANT_KEEP: ULONG = 0x2;
+pub const WRP_FDS_KEEPBOX: ULONG = 0x40000000;
+pub const WRP_DID_KEEP_CB: ULONG = 0x7f02;
 pub const WRP_PP_BACKGROUNDIMAGE: ULONG = 0x7f00;
 pub const WRP_BG_NORMAL: ULONG = 0;
 pub const WRP_BG_TILED: ULONG = 1;

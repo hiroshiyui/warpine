@@ -138,6 +138,8 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// cannot be made. `link`, a link to the bus the broker made for the
 /// package, is passed to it (`WARPINE_BUS_FD`): inside a network namespace
 /// of its own the broker's abstract address is out of reach.
+/// `portal`, one end of its file portal's socket pair, is passed the same
+/// way (`WARPINE_PORTAL_FD`).
 /// `package` is the package's file as given on the command line and as an
 /// absolute path: inside, the working directory is not this one's, so the
 /// first argument naming it is passed absolute. `setup` adds what the
@@ -146,6 +148,7 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// when it did not start), before this waits for its status (the anchor
 /// settles what `setup` passed and registers its namespace then, step 2).
 pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<std::os::fd::OwnedFd>,
+                  portal: Option<std::os::fd::OwnedFd>,
                   setup: impl FnOnce(&mut std::process::Command) -> std::io::Result<()>,
                   started: impl FnOnce(Option<u32>)) -> std::io::Result<std::process::ExitStatus> {
     use std::os::fd::AsRawFd;
@@ -164,6 +167,10 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     crate::settings::pass_to(&mut cmd, &plan.binds.iter().map(|b| b.path.as_path()).collect::<Vec<_>>());
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
+    // Its file portal (ADR-0211 decision 3), passed the same way.
+    let portal_raw = portal.as_ref().map(AsRawFd::as_raw_fd);
+    cmd.env_remove(crate::loader::portal::PORTAL_FD_ENV);
+    if let Some(raw) = portal_raw { cmd.env(crate::loader::portal::PORTAL_FD_ENV, format!("{raw}:{}", std::process::id())); }
     let anchor = std::process::id();
     // The window's keys beside a data stdin (round eight C3): the variable
     // goes on in the environment, the descriptor with it.
@@ -175,6 +182,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
         cmd.pre_exec(move || {
             if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             if let Some(fd) = relay && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            if let Some(fd) = portal_raw && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             enter(&prepared)?;
             // The program ends with its anchor: what ends the anchor
             // (WinTerminateApp, a SAF_STARTCHILDAPP starter's end) ends
@@ -193,6 +201,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
         Err(e) => { started(None); return Err(e); }
     };
     drop(link);
+    drop(portal);
     started(Some(child.id()));
     child.wait()
 }

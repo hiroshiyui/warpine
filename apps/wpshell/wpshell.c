@@ -1143,6 +1143,56 @@ SOM_Scope boolean SOMLINK wrpshl_RecordSession( org_warpine_Shell *somSelf, Envi
     return( ok != 0 );
 }
 
+/* ---- The file portal (ADR-0211 decision 3) ---- */
+
+static BOOL choosing;      /* a file dialog for a package is open */
+static BOOL choose_keep;   /* its check box, read as it is accepted */
+
+static MRESULT EXPENTRY choose_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_COMMAND && SHORT1FROMMP( mp1 ) == DID_OK )
+        choose_keep = WinQueryButtonCheckstate( hwnd, WRP_DID_KEEP_CB ) != 0;
+    return( WinDefFileDlgProc( hwnd, msg, mp1, mp2 ) );
+}
+
+SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environment *ev, string title, string name,
+                                            unsigned long flags )
+{
+    FILEDLG     fd;
+    char        pkg[sizeof( ( (WRPBUSMSG *)0 )->szPackage )], caption[200];
+    const char *from = caller_package();
+    BOOL        save = ( flags & 1 ) != 0, picked;
+    APIRET      rc;
+    (void)somSelf;
+    if( !from ) { deny( ev, "a program outside packages shows its own dialog" ); return( answer_string( "" ) ); }
+    if( choosing ) { deny( ev, "a file dialog for a package is open already" ); return( answer_string( "" ) ); }
+    /* The call's record is another's while the dialog dispatches. */
+    snprintf( pkg, sizeof( pkg ), "%s", from );
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FDS_CENTER | WRP_FDS_KEEPBOX | ( save ? FDS_SAVEAS_DIALOG : FDS_OPEN_DIALOG );
+    snprintf( caption, sizeof( caption ), "%.100s - for %s", title && *title ? title : save ? "Save As" : "Open", pkg );
+    fd.pszTitle = caption;
+    fd.pfnDlgProc = choose_proc;
+    if( name ) snprintf( fd.szFullFile, sizeof( fd.szFullFile ), "%s", name );
+    choosing = TRUE;
+    choose_keep = FALSE;
+    printf( "wpshell: bus choose file for %s: %s\n", pkg, caption );
+    fflush( stdout );
+    picked = WinFileDlg( HWND_DESKTOP, HWND_DESKTOP, &fd ) && fd.lReturn == DID_OK;
+    choosing = FALSE;
+    if( !picked ) {
+        printf( "wpshell: bus choose file for %s: none picked\n", pkg );
+        fflush( stdout );
+        return( answer_string( "" ) );
+    }
+    rc = WrpGrantFile( pkg, fd.szFullFile, WRP_GRANT_WRITE | ( choose_keep ? WRP_GRANT_KEEP : 0 ) );
+    printf( "wpshell: bus choose file for %s: %s%s -> %lu\n", pkg, fd.szFullFile, choose_keep ? " (kept)" : "", (unsigned long)rc );
+    fflush( stdout );
+    if( rc != NO_ERROR ) { deny( ev, "the file cannot be granted to a package" ); return( answer_string( "" ) ); }
+    return( answer_string( fd.szFullFile ) );
+}
+
 /* What a notification's window shows: its text, its NotifyEx id (0 for
  * Notify's), whose caller hears when it ends, and that call's action
  * labels, a button each (round eight S6). */
@@ -1542,6 +1592,9 @@ static void serve_bus( void )
 {
     WRPBUSMSG m;
     any       args;
+    /* A call may be carried out inside another's (ChooseFile's dialog
+     * dispatches messages): the outer one is the call again after it. */
+    const WRPBUSMSG *outer = bus_msg;
     while( WrpBusReceive( bus, &m, &args, 0 ) == NO_ERROR ) {
         bus_msg = &m;
         if( !org_warpine_Shell_BusDispatch( bus, &m, &args, shell_service )
@@ -1549,7 +1602,7 @@ static void serve_bus( void )
             if( m.ulKind == WRPBUS_CALL ) WrpBusReplyError( bus, m.ulCall, "org.warpine.Error.UnknownInterface", m.szInterface );
             WrpBusFreeAny( &args );
         }
-        bus_msg = NULL;
+        bus_msg = outer;
     }
 }
 

@@ -1019,6 +1019,10 @@ static REGISTRY: &[ApiEntry] = &[
     // (ADR-0185 addendum: a WE program's memory above 4 GB).
     ApiEntry { ordinal: WARPINE_BASE + 45, module: "WARPINE", name: "WrpIoSubmit2", argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_submit2(a[0],a[1],a[2],a[3])) },
+    // The Workplace Shell records a file the user picked for a package
+    // (ADR-0211 decision 3: the file portal's grant).
+    ApiEntry { ordinal: WARPINE_BASE + 46, module: "WARPINE", name: "WrpGrantFile", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_grant_file(a[0],a[1],a[2])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

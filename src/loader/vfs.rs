@@ -479,6 +479,13 @@ pub trait VfsBackend: Send + Sync {
     /// child process. `None` if the backend has no host file.
     fn clone_host_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
 
+    /// Take `file`, opened elsewhere for `path` of this volume, as an open
+    /// file of it: a portal's file (ADR-0211 decision 3), which the
+    /// package's anchor opened and passed in. `path` only names it, in the
+    /// sharing table and for the handle's path; nothing is opened here.
+    fn adopt_host_file(&self, _path: &str, _file: std::fs::File, _mode: OpenMode, _sharing: SharingMode)
+        -> VfsResult<VfsFileHandle> { Err(Os2Error::ACCESS_DENIED) }
+
     /// The host file of an open handle that is a FIFO or a character
     /// device (a *stream*, ADR-0035 addendum): its I/O can wait for another
     /// program, so the caller waits in steps a signal can end. `None` for a
@@ -874,6 +881,11 @@ const LABEL_REFUSED: &str = "*?/\\|.,;:+=[]<>\"";
 /// Pipes and other non-filesystem handles are also not managed here
 /// (they continue to use HandleManager during the transition period,
 /// and will get their own mechanism in a future step).
+/// A portal's open (ADR-0211 decision 3): the file at a fully qualified
+/// OS/2 path, opened as asked, and what the open did; an error when the
+/// user granted no such file.
+pub type PortalOpen = dyn Fn(&str, OpenMode, OpenFlags) -> VfsResult<(std::fs::File, OpenAction)> + Send + Sync;
+
 pub struct DriveManager {
     /// Each drive's backend, shared with the I/O in flight on it (ADR-0168).
     drives: [Option<std::sync::Arc<dyn VfsBackend>>; 26],
@@ -911,6 +923,10 @@ pub struct DriveManager {
     /// The most file handles the process may have (`DosSetMaxFH`,
     /// `DosSetRelMaxFH`); opening more is `TOO_MANY_OPEN_FILES`.
     max_file_handles: u32,
+    /// The portal of a package's process (ADR-0211 decision 3): asked for
+    /// a file the drives refuse, it gives one the user granted, opened by
+    /// the package's anchor. `None` outside packages.
+    portal: Option<std::sync::Arc<PortalOpen>>,
     current_disk: u8,          // 0=A, 1=B, 2=C (internal), default 2
     current_dirs: [String; 26],
     /// Host folders the guest may read but not change, though the host
@@ -990,6 +1006,7 @@ impl DriveManager {
             closing: Vec::new(),
             next_file_handle: 3,
             max_file_handles: DEFAULT_MAX_FILE_HANDLES,
+            portal: None,
             current_disk: 2, // C:
             current_dirs: [EMPTY_STRING; 26],
             guest_read_only: Vec::new(),
@@ -1590,6 +1607,7 @@ impl DriveManager {
         // five: the drive was asked, so "create if new" refused a file the
         // package has).
         let inside = self.package_part(drive, &rel_path);
+        let in_package_file = inside.is_some();
         let exists = |dm: &Self, d: u8, p: &str| dm.slot(d).is_some_and(|b| b.query_path_info(p, 1).is_ok());
         let (drive, rel_path, changes) = match inside {
             Some((wap, inner)) => {
@@ -1621,6 +1639,20 @@ impl DriveManager {
         }
         let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
         let opened = backend.open(&rel_path, mode, sharing, flags, attributes);
+        // What the drive refuses or does not show a package's process, its
+        // portal may hold: a file the user granted it (ADR-0211 decision
+        // 3), adopted as the drive's own open file.
+        let opened = match (opened, &self.portal) {
+            (Err(e), Some(portal)) if !in_package_file
+                && [Os2Error::ACCESS_DENIED, Os2Error::PATH_NOT_FOUND, Os2Error::FILE_NOT_FOUND].contains(&e) => {
+                let full = format!("{}:\\{}", (b'A' + drive) as char, rel_path.trim_matches('/').replace('/', "\\"));
+                match portal(&full, mode, flags) {
+                    Ok((file, action)) => backend.adopt_host_file(&rel_path, file, mode, sharing).map(|h| (h, action)),
+                    Err(_) => Err(e),
+                }
+            }
+            (opened, _) => opened,
+        };
         // A failed open inside a package lets its view go when nothing else
         // uses it (code review, round six).
         let (vfs_handle, action) = match opened {
@@ -1805,6 +1837,17 @@ impl DriveManager {
             self.console_handles.insert(target, stream);
         }
         target
+    }
+
+    /// Give this process a portal (ADR-0211 decision 3): a package's
+    /// process, once, before its program runs.
+    pub fn set_portal(&mut self, portal: std::sync::Arc<PortalOpen>) {
+        self.portal = Some(portal);
+    }
+
+    /// Whether this process has a portal: a package's, in its namespaces.
+    pub fn has_portal(&self) -> bool {
+        self.portal.is_some()
     }
 
     /// Open file `handle`'s I/O, to run after this lock is let go

@@ -361,6 +361,23 @@ APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
  * or past 999, ERROR_ACCESS_DENIED in a package's process. */
 APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 
+/* The file portal's grant (ADR-0211 decision 3, Warpine's own call): the
+ * Workplace Shell records that the user picked file pszFile (fully
+ * qualified) for package pszPackage, in the permission store outside
+ * every package's reach; the package's process may then open it, to
+ * write too with WRP_GRANT_WRITE, in its later runs too with
+ * WRP_GRANT_KEEP. Only the installed Shell may call it
+ * (ERROR_ACCESS_DENIED); ERROR_INVALID_PARAMETER for a name that is no
+ * file's, no package ID, or a file of C:\OS2 or C:\WARPINE.
+ *
+ * WRP_FDS_KEEPBOX in a FILEDLG's fl adds a check box, WRP_DID_KEEP_CB,
+ * to the standard file dialog: "Keep for this program's next runs". */
+#define WRP_GRANT_WRITE  0x00000001
+#define WRP_GRANT_KEEP   0x00000002
+#define WRP_FDS_KEEPBOX  0x40000000
+#define WRP_DID_KEEP_CB  0x7F02
+APIRET APIENTRY WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl);
+
 /* A wallpaper behind a window (ADR-0208): Warpine's presentation
  * parameter WRP_PP_BACKGROUNDIMAGE, set with WinSetPresParam and inherited
  * as PP_BACKGROUNDCOLOR is. Its value is a WRPBACKGROUND of

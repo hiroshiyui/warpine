@@ -7701,6 +7701,56 @@ fn workplace_shell_process(we: bool) {
     assert_eq!(chosen, second, "and it noted the file in its own data folder\n{log}");
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
 
+    // The file portal (ADR-0211 decision 3): the package's file dialog is
+    // the Shell's, outside the package; the script checks "Keep" and
+    // accepts the file the dialog starts at, one outside the package's
+    // grants, which the package then opens, reads and writes through its
+    // first process, and a later run opens as a grant of its own. It needs
+    // that first process outside the package's namespaces. The state
+    // directory is one of its own here: the test's other one holds drive
+    // C, which a package's process would then reach whole.
+    std::fs::write(drive_c.join("OTHER/B.TXT"), "b").unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let run_at = |program: &std::path::Path, arg: Option<&str>| {
+        let mut c = run_at(program, arg);
+        c.env("XDG_STATE_HOME", &state).env("WARPINE_NAMESPACES", "on");
+        c
+    };
+    let script = dir.path().join("file.script");
+    std::fs::write(&script, "8500 key alt+k\n9000 key Enter\n").unwrap();
+    let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = run_at(&apps.join("Shell.wap"), Some("busfile")).output().expect("the file dialog from the package");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+    let out = run_at(&shell_exe, Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    if errors.contains("namespaces") && !text.contains("done") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{errors}");
+        eprintln!("skipping the file portal: no namespaces here");
+    } else {
+        assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 9/9"), "busfile:\n{text}\n{errors}\n{log}");
+        assert!(log.contains("bus choose file for org.warpine.tests.shell: Pick a file - for org.warpine.tests.shell")
+                && log.contains("bus choose file for org.warpine.tests.shell: C:\\OTHER\\B.SHTEST (kept) -> 0"), "{log}");
+        assert_eq!(std::fs::read_to_string(drive_c.join("OTHER/B.SHTEST")).unwrap(), "x+", "written through the portal");
+        // The store: outside drive C, the user's alone.
+        let store = state.join("warpine-package-grants/org.warpine.tests.shell");
+        assert_eq!(std::fs::read_to_string(&store).expect("the package's grants"),
+                   "warpine-grants 1\nsigner unsigned\nkeep rw C:\\OTHER\\B.SHTEST\n");
+        // A later run, no Shell running: the kept file is its grant.
+        std::fs::write(drive_c.join("OTHER/B.SHTEST"), "x").unwrap();
+        let out = run_at(&apps.join("Shell.wap"), Some("busfilekept")).output().expect("the kept file");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "busfilekept:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     // NotifyEx in the Shell's own window (round eight S6): no host asked,
     // the package's notification shows its actions as buttons; the script
     // presses the first (the window sits at the 1024 x 768 desktop's bottom

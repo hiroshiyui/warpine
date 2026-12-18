@@ -156,6 +156,9 @@ const SHELL_OBJECT_PATH: &str = "/org/warpine/Shell";
 /// How long a package's object call waits for the Shell (the broker's
 /// launcher may start it meanwhile, which stretches the wait).
 const SHELL_BUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a package's file dialog waits for the user's choice in the
+/// Shell's (`ChooseFile`): the user is reading folders meanwhile.
+const CHOOSE_FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// What the Shell's bus service said to a package's call.
 #[derive(Debug, PartialEq)]
@@ -749,13 +752,35 @@ impl<S: ShellStarter> Workplace<'_, S> {
         self.shared.bus.lock_or_recover().policy.as_ref().map(|p| p.package.clone())
     }
 
+    /// Ask the Shell to show the file dialog for this package's process
+    /// (`ChooseFile`, ADR-0211 decision 3): `title` and the name it starts
+    /// with (in the process codepage), a Save As dialog when `save`. The file the
+    /// user picked, which the Shell granted this package (`Some(None)`:
+    /// none picked); `None` when this is no package's process, it has no
+    /// portal to open the file through, or no Shell answered: the program
+    /// then gets the dialog of its own process, over its own grants.
+    pub(crate) fn choose_file_through_shell(&self, title: &[u8], name: &[u8], save: bool) -> Option<Option<Vec<u8>>> {
+        self.package()?;
+        if !self.shared.drive_mgr.lock_or_recover().has_portal() { return None; }
+        let args = shell_args("ChooseFile", &[("title", title), ("name", name)], Some(u32::from(save)), self.cp);
+        match self.shell_bus_within("ChooseFile", args, CHOOSE_FILE_TIMEOUT) {
+            BusAnswer::Value(v) => Some(shell_string(&v, self.cp).filter(|p| !p.is_empty())),
+            BusAnswer::Refused | BusAnswer::Unreachable => None,
+        }
+    }
+
     /// Call `member` of the Shell's bus service for this package's process.
     fn shell_bus(&self, member: &str, args: crate::bus::proto::Args) -> BusAnswer {
+        self.shell_bus_within(member, args, SHELL_BUS_TIMEOUT)
+    }
+
+    /// [`Self::shell_bus`], waiting up to `timeout` for the answer.
+    fn shell_bus_within(&self, member: &str, args: crate::bus::proto::Args, timeout: std::time::Duration) -> BusAnswer {
         use crate::bus::{client::{Outcome, Target}, proto::Kind};
         let Some(link) = self.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost()) else { return BusAnswer::Unreachable };
         let to = Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, member);
         let stop = || self.stopping();
-        match link.call(&to, args, SHELL_BUS_TIMEOUT, &stop) {
+        match link.call(&to, args, timeout, &stop) {
             Outcome::Answer(d) if d.kind == Kind::Reply => BusAnswer::Value(d.args),
             Outcome::Answer(d) => {
                 log::info!("[wps] the Workplace Shell refused {member}: {}", d.error);

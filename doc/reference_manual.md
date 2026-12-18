@@ -517,6 +517,15 @@ A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
 
 Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant). A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
 
+### The file portal
+
+A package needs no grant for the files its user picks (ADR-0211 decision 3; Warpine's own design). Its `WinFileDlg` is shown by the Workplace Shell, outside the package, over all the drives; the file picked is granted to the package, to read and write, for this run. The dialog's check box "Keep for this program's next runs" keeps the grant.
+
+- **This run:** the package's `DosOpen` of the file is carried out by its first process, outside its namespaces, which checks the grant and passes the open file in. Only opening works this way: the file's folder stays out of reach, and `DosQueryPathInfo`, `DosDelete` or `DosMove` of the file fail.
+- **Later runs:** a kept file is among the package's grants from its start, like a manifest grant of that one file.
+- **The store:** `$XDG_STATE_HOME/warpine-package-grants/<ID>`, written by the Shell through `WrpGrantFile` alone, out of every package's reach. It is emptied when the package's signer changes.
+- **Not through the portal:** a dialog with the program's own template or dialog procedure, a modeless one, one for several files; a program the package started; a package run without namespaces; a session without the Shell. These get the dialog of their own process, over the package's own grants. Files of `C:\OS2` and `C:\WARPINE` are never granted.
+
 `wap_packages_built_by_gcc_and_clang_verify` holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
 
 ## Logging and Tracing
@@ -1326,6 +1335,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 43 | `WrpLeaveCallback(ULONG ulCfa)` | the program leaves that call and every call made inside it, as if the API had returned: their frames dropped, a message another program sent answered as failed, a `DosLoadModule` whose `_DLL_InitTerm` is left failing with no handle (`*phmod` 0), a `DosFreeModule` or `WinDeleteLibrary` whose termination is left freeing the module but keeping its objects until the process ends, a `WinDestroyWindow` whose `WM_DESTROY` or destroy-window hook is left removing the windows with no more calls; the call is the one whose procedure's CFA is `ulCfa` exactly; the same errors, and nothing dropped then |
 | 44 | `WrpSetSessionCountry(ULONG ulCountry)` | the session's country for its running programs (round nine S6): the caller's `DosQueryCtryInfo` gives `ulCountry` at once with the formats it implies (date order and separator, clock, list separator, currency; an unknown country only its code), the code page and the host's number separators kept; through the desktop server (protocol 32, `Country`) every other program takes it as its message arrives, a program connecting later gets it too, and `org.warpine.Settings` signals `CountryChanged`. System Setup's Country page calls it when it saves. A program without a desktop link (a text-mode one outside the VIO window) started afterwards reads `CONFIG.SYS`, so a caller that does not save it there changes only the running programs. `ERROR_INVALID_PARAMETER` for 0 or past 999; `ERROR_ACCESS_DENIED` in a package's process. Sample: `pm_xcountry_test` |
 | 45 | `WrpIoSubmit2(HIOQ, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted)` | `WrpIoSubmit` with `WRPIOREQ2` records (32 bytes: a `WRPIOREQ`, then `ulBufferHigh` and `ulReserved`, 0), whose buffer address has an upper half, set with `WRPIO_SET_BUFFER`: a WE program's memory above 4 GB, the pool's or the reservation area's (a read's buffer there must be committed and writable when submitted). A 32-bit program's upper half is 0. ADR-0185 addendum |
+| 46 | `WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl)` | the file portal's grant (ADR-0211 decision 3): file `pszFile` (fully qualified) recorded for package `pszPackage` in the permission store, to write too with `WRP_GRANT_WRITE`, for its later runs too with `WRP_GRANT_KEEP`; only the installed Workplace Shell (`ERROR_ACCESS_DENIED`), `ERROR_INVALID_PARAMETER` for a name that is no file's, no package ID, or a file of `C:\OS2` or `C:\WARPINE` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1601,7 +1611,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 714 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 499 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 715 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 499 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|

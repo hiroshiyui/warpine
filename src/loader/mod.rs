@@ -75,6 +75,7 @@ pub mod vfs;
 pub mod vfs_beneath;
 pub mod vfs_hostdir;
 pub mod vfs_package;
+pub mod portal;
 pub mod vm_backend;
 pub mod api_trace;
 pub mod api_registry;

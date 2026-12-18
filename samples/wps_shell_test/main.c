@@ -39,6 +39,14 @@
  *                          as the package: the Shell asks the user which
  *                          program opens its file (ADR-0167 addendum
  *                          2026-12-16), the test's script choosing
+ *   wps_shell_test busfile
+ *                          as the package: its file dialog is the Shell's
+ *                          (ADR-0211 decision 3, the file portal), the
+ *                          test's script picking a file outside its
+ *                          grants, which it then opens, reads and writes
+ *   wps_shell_test busfilekept
+ *                          as the package, a later run: the file kept for
+ *                          it opens with no dialog
  *   wps_shell_test buslisten
  *                          started by buspkg: another program subscribed
  *                          to those signals, which must hear none
@@ -615,6 +623,53 @@ int main( int argc, char **argv )
     /* As Shut down marks the user profile, and the mark taken away. */
     if( argc > 1 && strcmp( argv[1], "mark" ) == 0 )
         return( PrfWriteProfileString( HINI_USERPROFILE, "WrpWPS:Session", "Recording", argc > 2 ? NULL : "1" ) ? 0 : 1 );
+    /* As the package (ADR-0211 decision 3): a file outside its grants,
+     * picked in the Shell's file dialog by the test's script, is then its
+     * to open; and in a later run, when the user kept it. */
+    if( argc > 1 && ( strcmp( argv[1], "busfile" ) == 0 || strcmp( argv[1], "busfilekept" ) == 0 ) ) {
+        static const char file[] = "C:\\OTHER\\B.SHTEST";
+        const ULONG       mode = OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE;
+        HFILE             hf = 0, second = 0;
+        ULONG             action = 0, n = 0, at = 0;
+        char              text[8] = "";
+        APIRET            rc;
+        if( argv[1][7] == 0 ) {
+            FILEDLG fd;
+            HAB     hab = WinInitialize( 0 );
+            HMQ     hmq = WinCreateMsgQueue( hab, 0 );
+            rc = DosOpen( file, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, mode, NULL );
+            check( "before the dialog the file is not the package's", rc != NO_ERROR );
+            check( "nor a file beside it", DosOpen( "C:\\OTHER\\B.TXT", &hf, &action, 0, FILE_NORMAL,
+                                                    OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, mode, NULL ) != NO_ERROR );
+            memset( &fd, 0, sizeof( fd ) );
+            fd.cbSize = sizeof( fd );
+            fd.fl = FDS_OPEN_DIALOG | FDS_CENTER;
+            fd.pszTitle = "Pick a file";
+            strcpy( fd.szFullFile, file );
+            check( "the Shell's dialog gives the file the user picked",
+                   WinFileDlg( HWND_DESKTOP, HWND_DESKTOP, &fd ) && fd.lReturn == DID_OK && stricmp( fd.szFullFile, file ) == 0 );
+            /* Recording a grant is the installed Shell's alone. */
+            check( "the package grants itself nothing",
+                   WrpGrantFile( "org.warpine.tests.shell", "C:\\OTHER\\B.TXT", WRP_GRANT_KEEP ) == ERROR_ACCESS_DENIED );
+            WinDestroyMsgQueue( hmq );
+            WinTerminate( hab );
+        }
+        rc = DosOpen( file, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, mode, NULL );
+        check( "the file opens, to write too", rc == NO_ERROR );
+        check( "and is read", DosRead( hf, text, 1, &n ) == NO_ERROR && n == 1 && text[0] == 'x' );
+        check( "and written", DosWrite( hf, "+", 1, &n ) == NO_ERROR && n == 1 );
+        /* A second open is a file of its own, at its own place. */
+        rc = DosOpen( file, &second, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, mode, NULL );
+        check( "a second open has its own position",
+               rc == NO_ERROR && DosSetFilePtr( second, 0, FILE_CURRENT, &at ) == NO_ERROR && at == 0
+               && DosRead( second, text, 2, &n ) == NO_ERROR && n == 2 && text[1] == '+' );
+        DosClose( second );
+        DosClose( hf );
+        check( "the file beside it stays out of reach", DosOpen( "C:\\OTHER\\B.TXT", &hf, &action, 0, FILE_NORMAL,
+                                                                 OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, mode, NULL ) != NO_ERROR );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     /* As the package (ADR-0167 addendum 2026-12-16): the Shell asks the
      * user which program opens its file; the test's script answers. */
     if( argc > 1 && strcmp( argv[1], "buschoose" ) == 0 ) {

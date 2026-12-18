@@ -270,6 +270,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "permission_store"
+path = "fuzz_targets/permission_store.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wap_imports"
 path = "fuzz_targets/wap_imports.rs"
 test = false

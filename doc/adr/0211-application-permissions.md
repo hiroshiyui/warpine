@@ -104,3 +104,27 @@ The user accepted this record with the plan for steps 2 to 6. Step 2, format `"4
 - **`network = "loopback"`** is the package's own network namespace with its loopback interface brought up by the process that makes the namespace, and a seccomp filter that allows only `AF_UNIX`, `AF_INET` and `AF_INET6` sockets. Where a package runs without namespaces (`WARPINE_NAMESPACES=off`), loopback narrows to no network: nothing else can hold the addresses.
 
 `wap new` still writes a format-1 manifest; `wap verify` prints a format-4 manifest's grants in its reads, writes and makes lines. Tested by `format_4_grants_files_by_name_and_access` and `wap_hello format4` (`samples/wap_hello/pkg4/WAP.TOML`).
+
+## Addendum (2026-12-18): step 3 built, the file portal and the permission store
+
+Built in `src/permission_store.rs`, `src/loader/portal.rs`, `pm_filedlg.rs`, `pmwp_objects.rs` and the Shell's `ChooseFile`. Every choice here is Warpine's own (unverified).
+
+**Who opens the file.** The plan said the Shell opens the picked file and passes its descriptor. Built otherwise, for two reasons: the bus carries no descriptors with a call's reply, and one descriptor passed once would give every `DosOpen` of the file the same file position. So:
+
+- **The Shell records, it does not open.** Its `ChooseFile` (`org.warpine.Shell`) shows the standard file dialog for the calling package, with a check box "Keep for this program's next runs" (`WRP_FDS_KEEPBOX`, `WRP_DID_KEEP_CB`), and records the picked file with `WrpGrantFile` (WARPINE.46), which only the installed Shell may call.
+- **The package's first process opens.** The `warpine X.WAP` process that stays outside the package's namespaces (its anchor) keeps a socket pair to the process inside (`WARPINE_PORTAL_FD`). When the package's `DosOpen` is refused by its own grants, it asks the anchor, which opens the file through its own drives only if the store grants it to this package, as granted (read, or write too), and sends the descriptor (`SCM_RIGHTS`). Each open is a file of its own.
+- **A kept grant** is added to the manifest's read or write list at the package's next start, so it is in its Landlock rules and namespaces like a manifest grant, and needs no portal.
+
+**The store.** One text file per package ID in `$XDG_STATE_HOME/warpine-package-grants` (mode 0700, files 0600; `warpine-grants 1`, a `signer` line, then `keep|once rw|ro <path>` lines; at most 256 grants, 128 KiB read). A package's process never reaches the directory: its Landlock rules leave it out, and the kept grants come to it from its anchor. A store whose signer differs from the package's is emptied at the start; grants of one run (`once`) are dropped when the package starts with no other run of it going. The reader is fuzzed as `permission_store`.
+
+**What a portal grant is.** One file, never a folder: `ChooseFile` grants what the dialog names, to write too (a Save As dialog's file is made by the package's open). Files of `C:\OS2` and `C:\WARPINE` are never granted, by the Shell's call and by the anchor alike.
+
+**Limits, left open in `doc/TODOs.md`:**
+
+- Only the package's first process has the portal: a program it starts shows its own dialog over the package's grants. Without namespaces (`WARPINE_NAMESPACES=off`) there is no anchor, so no portal.
+- Only opening goes through the portal: `DosQueryPathInfo`, `DosDelete`, `DosMove` and `DosFindFirst` of a granted file outside the package's grants fail as before, until the next start for a kept one.
+- The plain modal dialog only: one with the program's own template or procedure, a modeless one, or one for several files is drawn in the package's process over its own grants.
+- The package's thread waits for the Shell's answer (at most 15 minutes) without dispatching messages; one dialog at a time for all packages.
+- The portal's dialog is not yet checked on a real desktop (`ci/check_desktop.sh`).
+
+Tested by the store's and the portal's unit tests, `only_the_shell_records_a_grant`, and `wps_shell_test busfile` / `busfilekept` in `workplace_shell_process_carries_out_object_calls` (32-bit and WE Shells): a scripted Shell dialog, the file read and written through the portal, then opened in a later run as a kept grant.

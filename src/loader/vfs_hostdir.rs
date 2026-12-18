@@ -1169,6 +1169,18 @@ impl VfsBackend for HostDirBackend {
         self.files.lock().unwrap().get(&handle.0)?.file.try_clone().ok()
     }
 
+    fn adopt_host_file(&self, path: &str, file: File, mode: OpenMode, sharing: SharingMode) -> VfsResult<VfsFileHandle> {
+        // Only a regular file: a portal passes nothing else.
+        if !file.metadata().is_ok_and(|m| m.is_file()) { return Err(Os2Error::ACCESS_DENIED); }
+        // Its name on the drive, for the sharing table and the handle; the
+        // file itself came open.
+        let host_path = self.root.join(path.trim_matches('/'));
+        let handle_id = self.alloc_id();
+        self.sharing.lock().unwrap().check_and_add(&host_path, handle_id, mode, sharing)?;
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, stream: false }));
+        Ok(VfsFileHandle(handle_id))
+    }
+
     fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<File> {
         let (host, flags) = match how {
             super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, libc::O_RDONLY),
