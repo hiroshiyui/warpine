@@ -307,14 +307,15 @@ fn page_pte(gpa: u64, access: PageAccess, nx: bool) -> u64 {
 /// The page-frame bits of an entry (bits 12–51).
 const ENTRY_FRAME: u64 = 0x000F_FFFF_FFFF_F000;
 
-/// The directory entry mapping the 2 MB at guest-physical `chunk` whole,
-/// when its page table's 512 `entries` map it page by page, in order, all
-/// present with the same rights (ADR-0203 addendum, hardening: large pages
-/// for WE's memory past 4 GB); None when one differs. The entries'
-/// accessed and dirty bits are set from the start, so equal rights are
-/// equal low bits.
-pub fn large_pde_for(entries: &[u64], chunk: u64) -> Option<u64> {
+/// The directory entry mapping a 2 MB whole as one large page, when its
+/// page table's 512 `entries` map 2 MB of frames in order from an aligned
+/// first one, all present with the same rights (ADR-0203 addendum,
+/// hardening; ADR-0210: frames anywhere); None when one differs. The
+/// entries' accessed and dirty bits are set from the start, so equal
+/// rights are equal low bits.
+pub fn large_pde_for(entries: &[u64]) -> Option<u64> {
     let first = *entries.first()?;
+    let chunk = first & ENTRY_FRAME;
     let flags = first & !ENTRY_FRAME;
     let whole = entries.len() == ENTRIES as usize && chunk.is_multiple_of(1 << LARGE_PAGE_SHIFT) && first & PTE_PRESENT != 0
         && entries.iter().enumerate().all(|(i, &e)| e & !ENTRY_FRAME == flags && e & ENTRY_FRAME == chunk + (i as u64) * u64::from(PAGE_SIZE));

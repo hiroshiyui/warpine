@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **Frames on demand for WE memory past 4 GB** (ADR-0210's fourth stage): a committed page takes one of the region's frames only when first touched or written, a read of an untouched one gives zeros, frees and decommits give frames back to the host before reuse, and commits are counted against the frames so a touch always finds one.
 - **WE memory past 4 GB reached page by page** (ADR-0210's third stage): every access translates through the region's own page-table entries at the program's address, never as base plus offset, under the page states' lock, and no guest-physical address past 4 GB reaches it.
 - **The allocator and page states at 64 bits** (ADR-0210's second stage): `MemoryManager` and `PageMap` are generic over a 32- or 64-bit address width, 32 by default, for the reservation area to come.
 - **Page tables on demand for WE memory past 4 GB** (ADR-0210's first stage): the region's tables lie past its memory in its own slot, where no guest address maps them, giving the pool back 6 MB; a 2 MB's table is put in with its first page and taken out, its memory given back to the host, with its last.

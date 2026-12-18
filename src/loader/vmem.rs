@@ -180,6 +180,8 @@ pub struct SetOutcome<A = u32> {
     pub changes: Vec<Change<A>>,
     /// Pages committed now, which start zeroed.
     pub committed: Vec<A>,
+    /// Pages decommitted now, whose memory goes (WE's frames, ADR-0210).
+    pub decommitted: Vec<A>,
     /// Some page lost access: TLBs must be flushed.
     pub downgrade: bool,
 }
@@ -279,6 +281,23 @@ impl<A: Address> PageMap<A> {
     /// Whether `addr` lies in a tracked allocation.
     pub fn contains(&self, addr: A) -> bool {
         self.find(addr).is_some()
+    }
+
+    /// The access the page holding `addr` allows now (its state's, not
+    /// its entry's); None outside every tracked allocation.
+    pub fn access_at(&self, addr: A) -> Option<PageAccess> {
+        let (base, region) = self.find(addr)?;
+        Some(access_of(region.pages[index_of(base, addr)]))
+    }
+
+    /// How many pages of the allocation at `base` are committed.
+    pub fn committed_pages(&self, base: A) -> Option<usize> {
+        self.regions.get(&base).map(|r| r.pages.iter().filter(|&&s| s & PAG_COMMIT != 0).count())
+    }
+
+    /// How many pages of every tracked allocation are committed.
+    pub fn committed_total(&self) -> usize {
+        self.regions.values().map(|r| r.pages.iter().filter(|&&s| s & PAG_COMMIT != 0).count()).sum()
     }
 
     /// Record an allocation of `size` bytes (whole pages) at `base` with
@@ -419,12 +438,15 @@ fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u
         }
         PAG_COMMIT | access | guard
     };
-    let mut out = SetOutcome { changes: Vec::new(), committed: Vec::new(), downgrade: false };
+    let mut out = SetOutcome { changes: Vec::new(), committed: Vec::new(), decommitted: Vec::new(), downgrade: false };
     for i in pages {
         let page = page_of(base, i);
         let (old, new) = (access_of(region.pages[i]), access_of(new_state));
         if !committed(region.pages[i]) && committed(new_state) {
             out.committed.push(page);
+        }
+        if committed(region.pages[i]) && !committed(new_state) {
+            out.decommitted.push(page);
         }
         region.pages[i] = new_state;
         if old != new {

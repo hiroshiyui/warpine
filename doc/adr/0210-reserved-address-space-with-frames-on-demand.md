@@ -1,6 +1,6 @@
 # ADR-0210: WE address space reserved apart from its frames, page tables on demand
 
-- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered).
+- **Status:** Accepted (2026-12-18); its first stage, tables on demand for the region past 4 GB, implemented (2026-12-18); its second, the allocator and page states at 64 bits (2026-12-18); its third, accesses page by page through the entries (2026-12-18, stages reordered); its fourth, frames on demand and the commit count, for the region past 4 GB (2026-12-18).
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0187 (memory above 4 GB through a window), ADR-0203 (its region past 4 GB, stage 4's design and hardening).
 
@@ -78,3 +78,13 @@ The region's tables cost no host memory until written even before (the region is
 - **No physical address past 4 GB.** `we_lower_phys` no longer gives addresses in the region, and the 64-bit physical accessors (`guest_read_phys` and its kin) refuse every address past 4 GB. The region is reached only by its program's addresses, and its tables by Warpine alone.
 - **One hold.** An access translates and copies under the page states' lock. A free takes the same lock before its pages go, so no copy writes into a frame a free has given back, which a later allocation would get.
 - Tests: `we_ext.rs`'s `accesses_follow_each_pages_entry` (a page's entry pointed at another frame: a write across its edge split between the frames, read back whole at the program's address; a read-only page failing a write whole; no physical address past 4 GB reaching the region), with the region's other tests moved to the window's accessors.
+
+## Addendum 2026-12-18: the fourth stage, built
+
+- **Frames.** The region's 3 GB is a pool of 4 KB frames (`we_ext::Frames`: those given back, then those never handed out). A page's frame is in its own page-table entry, the only record of it: an empty entry is a page without one. A committed page gets a frame only when first touched, by the page fault's route (`ext_fault`, the touch backing it) or by a call writing it (`ext_translate`, `back_page`). A call reading a committed page no touch has backed gets zeros, and takes no frame. A page keeps its frame through a change of access, so a guard page keeps its memory.
+- **Given back.** `DosFreeMem` and `DosSetMem`'s decommit empty the pages' entries and flush every vCPU's TLB, then give the frames' host memory back (`release_frames`, runs of adjacent frames at once, zeroed where that fails), and only then put them on the free list. A frame handed out is therefore zero, so committing needs no zeroing.
+- **The commit count.** `ExtMemory::committed` counts the pages committed against the frames: `DosAllocMem(PAG_COMMIT)` and `DosSetMem(PAG_COMMIT)` past them fail at the call with `ERROR_NOT_ENOUGH_MEMORY`. A free or decommit counts its pages off only once their frames are free, so frames in use never exceed the count, and a touch always finds a frame. The invariants check both.
+- **Large pages** come from frames too (`paging::large_pde_for` takes 512 entries mapping frames in order from an aligned first one): a 2 MB touched in order from fresh frames is one large page.
+- **What it costs.** `we_hello high`, with its 2.25 GB in the pool and 1 GB past 4 GB, peaks at 71.9 MB resident (75.8 MB before).
+- **Not yet.** The window is still 3 GB, the size of the frames, so the commit count cannot yet be reached by a program. The reservation area, with more address space than frames, is the next stage, with page states as runs.
+- Tests: `we_ext.rs`'s `frames_are_taken_when_touched_and_given_back` (a committed gigabyte with no frame; a touch and a write taking one each; a decommit and a free giving them back and counting off; a frame given back taken again, zero; a commit past the frames refused while a reservation is not), with the region's other tests moved to frames.
