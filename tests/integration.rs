@@ -4247,9 +4247,11 @@ fn gdb_debugs_a_we_program() {
     let dbg = dir.path().join("g.dbg");
     let elf = std::fs::read(&dbg).expect("an ELF64 companion");
     assert_eq!((&elf[..4], elf[4], u16::from_le_bytes([elf[18], elf[19]])), (&b"\x7fELF"[..], 2, 62), "ELF64, EM_X86_64");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // A socket of the test's own: a TCP port picked, let go and given
+    // on could be taken by another test meanwhile.
+    let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied())
@@ -4259,7 +4261,7 @@ fn gdb_debugs_a_we_program() {
     let gdb = Command::new("timeout")
         .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
         .args(["-ex", &format!("symbol-file {}", dbg.display())])
-        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", &format!("target remote {}", sock.display())])
         .args(["-ex", "break add3", "-ex", "continue", "-ex", "print c", "-ex", "bt", "-ex", "finish", "-ex", "continue"])
         .output().expect("run gdb");
     let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
@@ -4312,9 +4314,11 @@ fn gdb_debugs_a_we_dll() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let elf = std::fs::read(dir.path().join("wegdll.dbg")).expect("the DLL's ELF64 companion");
     assert_eq!((&elf[..4], elf[4], u16::from_le_bytes([elf[18], elf[19]])), (&b"\x7fELF"[..], 2, 62), "ELF64, EM_X86_64");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // A socket of the test's own: a TCP port picked, let go and given
+    // on could be taken by another test meanwhile.
+    let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied())
@@ -4324,7 +4328,7 @@ fn gdb_debugs_a_we_dll() {
     let gdb = Command::new("timeout")
         .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
         .args(["-ex", &format!("symbol-file {}", dir.path().join("weg.dbg").display())])
-        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", &format!("target remote {}", sock.display())])
         .args(["-ex", "sharedlibrary", "-ex", "info sharedlibrary", "-ex", "set breakpoint pending on",
                "-ex", "break dll_mul", "-ex", "continue", "-ex", "print b", "-ex", "finish", "-ex", "continue"])
         .output().expect("run gdb");
@@ -4374,9 +4378,11 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe).output().expect("run lx-link");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let dbg = dir.path().join("h.dbg");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // A socket of the test's own: a TCP port picked, let go and given
+    // on could be taken by another test meanwhile.
+    let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied())
@@ -4386,7 +4392,7 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     let gdb = Command::new("timeout")
         .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
         .args(["-ex", &format!("symbol-file {}", dbg.display())])
-        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", &format!("target remote {}", sock.display())])
         .args(["-ex", "break look", "-ex", "continue", "-ex", "printf \"at %#lx\\n\", (unsigned long)p",
                "-ex", "x/s p", "-ex", "set var p[0] = 'H'", "-ex", "x/s p", "-ex", "continue"])
         .output().expect("run gdb");
@@ -5116,9 +5122,11 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/c_gdb_test"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // A socket of the test's own: a TCP port picked, let go and given
+    // on could be taken by another test meanwhile.
+    let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(dir.path().join("c_gdb_test.exe")).arg("spin")
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(dir.path().join("c_gdb_test.exe")).arg("spin")
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
@@ -5130,20 +5138,20 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
     // The stub listens once the program is loaded.
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut conn = loop {
-        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+        match std::os::unix::net::UnixStream::connect(&sock) {
             Ok(c) => break c,
             Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => { let _ = child.kill(); panic!("no stub on port {port}: {e}"); }
+            Err(e) => { let _ = child.kill(); panic!("no stub at {}: {e}", sock.display()); }
         }
     };
     conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-    let send = |conn: &mut std::net::TcpStream, body: &str| {
+    let send = |conn: &mut std::os::unix::net::UnixStream, body: &str| {
         let sum = body.bytes().fold(0u8, |a, b| a.wrapping_add(b));
         conn.write_all(format!("${body}#{sum:02x}").as_bytes()).unwrap();
     };
     // Every packet the stub sends until `deadline`, acknowledged; the
     // first whose body starts with one of `want`.
-    let wait_for = |conn: &mut std::net::TcpStream, want: &[&str], secs: u64| -> Option<String> {
+    let wait_for = |conn: &mut std::os::unix::net::UnixStream, want: &[&str], secs: u64| -> Option<String> {
         let until = std::time::Instant::now() + Duration::from_secs(secs);
         let mut buf = Vec::new();
         while std::time::Instant::now() < until {
@@ -5207,9 +5215,11 @@ fn gdb_debugs_a_c_program_at_the_source_level() {
 
         // A free port: bind to 0, note it, release it for warpine. GDB
         // retries the connection until the stub listens (tcp auto-retry).
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // A socket of the test's own: a TCP port picked, let go and given
+        // on could be taken by another test meanwhile.
+        let sock = dir.path().join("gdb.sock");
         let mut child = Command::new(warpine())
-            .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
+            .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
@@ -5221,7 +5231,7 @@ fn gdb_debugs_a_c_program_at_the_source_level() {
         let gdb = Command::new("timeout")
             .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
             .args(["-ex", &format!("symbol-file {}", dbg.display())])
-            .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+            .args(["-ex", &format!("target remote {}", sock.display())])
             // The DLLs' companions come from the stub's library list
             // (ADR-0104): gdbdll.dll's at the first stop, gdbdyn.dll's when
             // DosLoadModule loads it, which the pending breakpoint waits for.
