@@ -124,7 +124,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
 - [ ] **System and pop-up menus**
 - [ ] **PM errors**
-  - [ ] `WinCreateWindow` sends no `WM_CREATE` to a program's class (only `WinCreateStdWindow` does, to its client): the *PM Reference* has it sent before the call returns, with the `CREATESTRUCT` in `mp2` and a TRUE result discarding the window (found 2026-12-18 by `we_pm_test`).
+  - [ ] `WM_CREATE`'s rest: `mp2` is NULL, not the `CREATESTRUCT` (to be built at the program's width); `WinCreateStdWindow` ignores its client's TRUE result; a program class's windows made from a dialog template get no `WM_CREATE` (`WinCreateWindow` sends it since 2026-12-18, the control data in `mp1`, TRUE discarding the window).
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**

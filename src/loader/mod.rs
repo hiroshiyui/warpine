@@ -322,7 +322,9 @@ pub(crate) enum FrameKind {
     /// A WM_CREATE callback dispatched synchronously by WinCreateStdWindow.
     /// After the client window procedure returns, the frame window handle
     /// (`h_frame`) is written into EAX as the return value of WinCreateStdWindow.
-    WmCreate { h_frame: u32 },
+    /// `veto`: WinCreateWindow's, whose window (`h_frame`) a TRUE result
+    /// discards, the call returning NULLHANDLE (the PM Reference).
+    WmCreate { h_frame: u32, veto: bool },
     /// `WM_MINMAXFRAME` sent to a frame's client before the frame is
     /// minimized, maximized or restored (`op`, one `SWP_*` state flag) to
     /// `target`. A FALSE reply lets the change happen
@@ -403,10 +405,14 @@ pub(crate) enum ApiResult {
     /// After the client window procedure returns, `h_frame` is placed in EAX
     /// as the return value of WinCreateStdWindow (regardless of WM_CREATE's
     /// own return value).
+    /// `ctl_data` is `mp1` (WinCreateWindow's pCtlData); with `veto` a
+    /// TRUE result discards `h_frame` and the call returns NULLHANDLE.
     WmCreateCallback {
         wnd_proc: u32,
         hwnd:     u32,
         h_frame:  u32,
+        ctl_data: u32,
+        veto:     bool,
     },
     /// Send `WM_MINMAXFRAME` to `client` (procedure `wnd_proc`) before frame
     /// `frame` changes state (`op`) to `target`: `vcpu.rs` puts the `SWP`

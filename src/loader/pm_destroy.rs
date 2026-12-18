@@ -301,6 +301,15 @@ impl WindowManager {
 
 impl Loader {
     /// WinDestroyWindow (PMWIN 728) on thread `tid`.
+    /// Discard the window WinCreateWindow just made, whose WM_CREATE
+    /// answered TRUE: removed with its descendants, no window procedure
+    /// called (Warpine's choice: the Reference says only that the window
+    /// is discarded).
+    pub(crate) fn discard_created_window(&self, hwnd: u32) {
+        let start = self.shared.window_mgr.lock_or_recover().begin_destroy(hwnd, None, 0);
+        if let DestroyStart::Start(chain) = start { self.destroy_without_calls(chain); }
+    }
+
     pub(crate) fn win_destroy_window(&self, tid: u32, hwnd: u32) -> ApiResult {
         let start = self.shared.window_mgr.lock_or_recover().begin_destroy(hwnd, Some(tid), 1);
         match start {
@@ -340,8 +349,14 @@ impl Loader {
     /// a frame collected), the hooks not yet called are skipped and the
     /// thread leaves its hooks, and the windows are removed as at the
     /// chain's end. The destroying API's result goes nowhere.
-    pub(crate) fn destroy_left(&self, mut chain: Box<DestroyChain>) {
+    pub(crate) fn destroy_left(&self, chain: Box<DestroyChain>) {
         log::warn!("WinDestroyWindow: an exception left a WM_DESTROY or a destroy-window hook; the windows go without more calls");
+        self.destroy_without_calls(chain);
+    }
+
+    /// Remove `chain`'s windows as at its end, calling no procedure and
+    /// no hook.
+    fn destroy_without_calls(&self, mut chain: Box<DestroyChain>) {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             while wm.destroy_step(&mut chain).is_some() {}

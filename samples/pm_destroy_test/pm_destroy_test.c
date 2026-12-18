@@ -211,6 +211,44 @@ MRESULT EXPENTRY ModalProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 
 /* ---------- the checks ---------- */
 
+/* WinCreateWindow sends WM_CREATE to a program's class before it returns
+ * (the PM Reference): the control data in mp1, and a TRUE result discards
+ * the window, the call returning NULLHANDLE. */
+static LONG  probe_creates, probe_destroys, probe_exists;
+static PVOID probe_data;
+static BOOL  probe_veto;
+
+static MRESULT EXPENTRY ProbeProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_CREATE ) {
+        probe_creates++;
+        probe_data = PVOIDFROMMP( mp1 );
+        probe_exists = WinIsWindow( hab, hwnd );
+        return( (MRESULT)probe_veto );
+    }
+    if( msg == WM_DESTROY ) probe_destroys++;
+    return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+}
+
+static void create_sends_wm_create( HWND parent )
+{
+    static ULONG data[2] = { 8, 0x1234 };
+    HWND hwnd;
+    WinRegisterClass( hab, "CreateProbe", ProbeProc, 0, 0 );
+    hwnd = WinCreateWindow( parent, "CreateProbe", "", 0, 0, 0, 10, 10, parent, HWND_TOP, 4711, data, NULL );
+    check( "WinCreateWindow sends WM_CREATE before it returns", hwnd != NULLHANDLE && probe_creates == 1, TRUE );
+    check( "... its control data in mp1", probe_data == (PVOID)data, TRUE );
+    check( "... to a window that exists", probe_exists, TRUE );
+    WinDestroyWindow( hwnd );
+    check( "... and WM_DESTROY when it is destroyed", probe_destroys, 1 );
+    probe_veto = TRUE;
+    hwnd = WinCreateWindow( parent, "CreateProbe", "", 0, 0, 0, 10, 10, parent, HWND_TOP, 4712, NULL, NULL );
+    check( "a TRUE WM_CREATE makes WinCreateWindow return NULLHANDLE", hwnd == NULLHANDLE && probe_creates == 2, TRUE );
+    check( "... its window discarded", WinWindowFromID( parent, 4712 ) == NULLHANDLE, TRUE );
+    check( "... without a WM_DESTROY", probe_destroys, 1 );
+    probe_veto = FALSE;
+}
+
 static void destroy_tree( void )
 {
     ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
@@ -305,6 +343,7 @@ MRESULT EXPENTRY MainWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
     case WM_START:
+        create_sends_wm_create( hwnd );
         destroy_tree();
         destroy_child( hwnd );
         dialog_box( hwnd );

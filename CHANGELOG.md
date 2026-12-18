@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 - **`WrpIoSubmit2`** (WARPINE.45): asynchronous I/O requests whose buffer address has an upper half (`WRPIOREQ2`, `WRPIO_SET_BUFFER`), so a WE program reads and writes memory above 4 GB through a completion queue, which `WrpIoSubmit`'s 32-bit address could not name (ADR-0185 addendum).
+- **`WinCreateWindow` sends `WM_CREATE`** to a program's class before it returns, its control data in `mp1`; a TRUE result discards the window and the call returns `NULLHANDLE` (the *PM Reference*). Until now only `WinCreateStdWindow` sent it, to its client.
 - **System Setup's Keyboard page** (ADR-0204 addendum): the keyboard layout, typed or picked from the layouts Warpine has, saved as CONFIG.SYS's `DEVINFO=KBD` statement for the programs started afterwards; `CONFIG /LIST` prints it, `/PAGE KEYBOARD` opens on it.
 - **PM calls take strings past 4 GB** in WE programs: a class's name, a window's text, an atom's name and the other strings of 25 PMWIN / PMGPI calls, through copies kept while the call may still run the program and freed once it has returned (ADR-0210 addendum). Buffers PM calls write stay refused there.
 - **The rest of WE programs' socket calls take pointers past 4 GB**: socket addresses and their lengths, option values, `poll`'s records, host and interface names, `inet_pton` / `inet_ntop` (ADR-0210 addendum); `select`, `ioctl` and `getaddrinfo`'s records are left.

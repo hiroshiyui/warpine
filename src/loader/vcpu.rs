@@ -1372,12 +1372,19 @@ impl super::Loader {
                                         // the guest caller will do `add esp, N` itself.
                                         if !self.is_we() { regs.rax = result as u64; }
                                     }
-                                    FrameKind::WmCreate { h_frame } => {
-                                        // WM_CREATE returned; pass the frame window handle
-                                        // back to the WinCreateStdWindow caller.
-                                        // (Non-zero WM_CREATE return = veto creation; we
-                                        // ignore vetoes for now and always return h_frame.)
-                                        regs.rax = h_frame as u64;
+                                    FrameKind::WmCreate { h_frame, veto } => {
+                                        // WM_CREATE returned; pass the window handle
+                                        // back to the caller. WinCreateWindow's
+                                        // (`veto`): TRUE discards the window, with
+                                        // no more calls into the program, and the
+                                        // call returns NULLHANDLE. WinCreateStdWindow
+                                        // ignores the result still.
+                                        if veto && result != 0 {
+                                            self.discard_created_window(h_frame);
+                                            regs.rax = 0;
+                                        } else {
+                                            regs.rax = h_frame as u64;
+                                        }
                                     }
                                     FrameKind::MinMaxFrame { frame, op, target, ret } => {
                                         // FALSE: the client lets the frame change state.
@@ -1769,7 +1776,7 @@ impl super::Loader {
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
-                            ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame } => {
+                            ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame, ctl_data, veto } => {
                                 // Dispatch WM_CREATE synchronously; after the callback
                                 // returns CALLBACK_RET_TRAP, FrameKind::WmCreate writes
                                 // h_frame into EAX as WinCreateStdWindow's return value.
@@ -1779,11 +1786,15 @@ impl super::Loader {
                                     call_cfa: 0,
                                     saved_rip: return_addr,
                                     saved_rsp,
-                                    kind: FrameKind::WmCreate { h_frame },
+                                    kind: FrameKind::WmCreate { h_frame, veto },
                                 });
-                                // mp1 (CREATESTRUCT*) and mp2 (CTLDATA*) are NULL.
+                                // mp1 is the control data (a WE program's
+                                // pointer as its own address); mp2, the
+                                // CREATESTRUCT, is NULL still.
                                 let top = regs.rsp;
-                                set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc, &[hwnd, WM_CREATE, 0, 0]);
+                                let mp1 = if self.is_we() { self.we_raise(ctl_data) } else { u64::from(ctl_data) };
+                                set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc,
+                                                &[u64::from(hwnd), u64::from(WM_CREATE), mp1, 0]);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }

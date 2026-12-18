@@ -469,6 +469,8 @@ impl super::Loader {
                         wnd_proc: pfn_wp_client,
                         hwnd: h_client,
                         h_frame,
+                        ctl_data: 0,
+                        veto: false,
                     };
                 }
 
@@ -1877,6 +1879,14 @@ impl super::Loader {
                 // A visible new window is invalid: it draws itself on creation.
                 if fl_style & WS_VISIBLE != 0 {
                     self.shared.window_mgr.lock_or_recover().invalidate_window_only(hwnd);
+                }
+                // A program's class gets WM_CREATE before the call returns,
+                // its control data in mp1; TRUE discards the window (PM
+                // Reference, WM_CREATE). Built-in classes have no procedure
+                // of the program's.
+                let pfn_wp = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
+                if pfn_wp != 0 {
+                    return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true };
                 }
                 ApiResult::Normal(hwnd)
             }
