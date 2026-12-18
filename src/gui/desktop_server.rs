@@ -423,6 +423,10 @@ struct Server {
     next_frame: Instant,
     frame_period: Duration,
     clipboard: String,
+    /// The session's clipboard metafile in its stored form, as a program
+    /// gave it (ADR-0212 step 4); empty for none. Never on the host's
+    /// clipboard: no host program reads Warpine's metafiles.
+    clipboard_metafile: Vec<u8>,
     /// The host clipboard's reads and events (`ClipboardWatch`): once the
     /// host has reported an outside change, a program's `ClipboardGet`
     /// reads the host's text again only when the last read is older than
@@ -550,7 +554,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -1034,7 +1038,16 @@ impl Server {
                     // the callers' API calls (ADR-0108 addendum 2026-12-15);
                     // a confined client only while it is active, as below.
                     WinCall::ClipboardSet { .. } | WinCall::ClipboardGet
+                    | WinCall::ClipboardSetMetafile { .. } | WinCall::ClipboardGetMetafile
                         if self.is_confined(slot) && !self.is_active(slot) => WinReply::Failed,
+                    // A metafile on the clipboard (ADR-0212 step 4): kept
+                    // as given, within the protocol's bound, for the next
+                    // program that opens the clipboard.
+                    WinCall::ClipboardSetMetafile { bits } => {
+                        self.clipboard_metafile = bits;
+                        WinReply::Value(1)
+                    }
+                    WinCall::ClipboardGetMetafile => WinReply::Bytes(self.clipboard_metafile.clone()),
                     WinCall::ClipboardSet { text } => {
                         self.take_clipboard(slot, text);
                         WinReply::Value(1)

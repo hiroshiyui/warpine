@@ -196,6 +196,7 @@ WrpThreadFields *wrp_wps_thread_fields( void );
 #define WRP_WPS_PDF_QUEUE "PDF"
 void      wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop );
 BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title );
+BOOL      wrp_wps_print_metafile( PPRINTDEST pd, const char *path, const char *title );
 
 /* The session's desktop folder's path; making a system folder (the
  * desktop too) the first time its ID is asked for (wpdesk.c). */

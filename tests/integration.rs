@@ -7374,7 +7374,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 647/647"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 649/649"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -7403,7 +7403,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 647/647"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 649/649"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -11692,6 +11692,17 @@ fn gui_pm_password_test_tells_the_input_method_what_the_focus_takes() {
 #[test]
 fn gui_pm_xclip_test_reads_another_programs_clipboard_text_at_once() {
     assert_scripted_checks_pass("samples/pm_xclip_test/pm_xclip_test.exe", "pm_xclip_test", 9, "20000 quit\n");
+}
+
+/// pm_metaclip_test: a metafile on the clipboard between programs
+/// (ADR-0212 step 4). The program records one, puts it on the clipboard
+/// and waits for itself as a child, which finds CF_METAFILE there as a
+/// metafile of its own that plays the picture and has the description;
+/// once the parent emptied the clipboard, a second child finds none. No
+/// input: the script only ends a stuck run.
+#[test]
+fn gui_pm_metaclip_test_carries_a_metafile_between_programs() {
+    assert_scripted_checks_pass("samples/pm_metaclip_test/pm_metaclip_test.exe", "pm_metaclip_test", 11, "30000 quit\n");
 }
 
 /// pm_xshell_test: the session's shell services (ADR-0056). A parent and a

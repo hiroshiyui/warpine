@@ -3151,6 +3151,47 @@ static ULONG spooled( const char *pattern, ULONG *pages )
     return( files );
 }
 
+/* A metafile printed (ADR-0212 step 4): recorded and saved here, played
+ * on one page of the PDF printer by wpPrintMetaFile; a .MET file that is
+ * no metafile of Warpine's prints nothing. */
+static void metafile_print_checks( PRINTDEST *pd )
+{
+    HAB          hab = WinQueryAnchorBlock( HWND_DESKTOP );
+    DEVOPENSTRUC dop;
+    SIZEL        sizl = { 0, 0 };
+    HDC          hdc;
+    HPS          hps;
+    HMF          hmf;
+    POINTL       p;
+    WPObject    *meta, *other;
+    ULONG        pages = 0;
+    memset( &dop, 0, sizeof( dop ) );
+    dop.pszDriverName = "DISPLAY";
+    hdc = DevOpenDC( hab, OD_METAFILE, "*", 2, (PDEVOPENDATA)&dop, NULLHANDLE );
+    hps = GpiCreatePS( hab, hdc, &sizl, PU_PELS | GPIA_ASSOC );
+    GpiSetColor( hps, CLR_BLUE );
+    p.x = 100; p.y = 100; GpiMove( hps, &p );
+    p.x = 400; p.y = 300; GpiBox( hps, DRO_FILL, &p, 0, 0 );
+    GpiAssociate( hps, NULLHANDLE );
+    GpiDestroyPS( hps );
+    hmf = DevCloseDC( hdc );
+    DosDelete( "PRINTME.MET" );
+    make_file( "NOTONE.MET", "not a metafile" );
+    meta = GpiSaveMetaFile( hmf, "PRINTME.MET" ) ? _wpclsQueryObjectFromPath( _WPFileSystem, "PRINTME.MET" ) : NULL;
+    other = _wpclsQueryObjectFromPath( _WPFileSystem, "NOTONE.MET" );
+    if( !meta || !other ) { check( "print: a saved metafile and another file", FALSE ); return; }
+    check( "wpPrintObject: a metafile played on one page of a PDF in C:\\SPOOL",
+           ( _wpFilterPopupMenu( meta, CTXT_OPEN, NULLHANDLE, FALSE ) & CTXT_PRINT )
+           && _wpPrintObject( meta, pd, 0 ) && spooled( "C:\\SPOOL\\PRINTME_MET-*.PDF", &pages ) == 1 && pages == 1 );
+    check( "wpPrintMetaFile: a file that is no metafile, or no printer, prints nothing",
+           !_wpPrintObject( other, pd, 0 ) && !_wpPrintMetaFile( (WPFileSystem *)meta, NULL )
+           && spooled( "C:\\SPOOL\\NOTONE_MET-*.PDF", &pages ) == 0 );
+    _wpUnlockObject( meta );
+    _wpUnlockObject( other );
+    _wpDelete( meta, 0 );
+    _wpDelete( other, 0 );
+}
+
 /* The pop-up menu's Print (round nine S4): a plain text file printed on
  * the PDF printer, a form feed starting its second page. */
 static void print_checks( void )
@@ -3188,6 +3229,7 @@ static void print_checks( void )
     _wpUnlockObject( other );
     _wpDelete( text, 0 );
     _wpDelete( other, 0 );
+    metafile_print_checks( &pd );
 }
 
 /* The Program page above WPObject's. */

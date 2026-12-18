@@ -85,3 +85,19 @@ The reader refuses another signature (IBM's metafiles among them), another versi
 Unverified: the format, its bounds, which error each refusal gives, and what `GpiSetMetaFileBits` does with bits that are no whole metafile.
 
 Tested by the codec's four tests, `a_metafiles_bits_are_read_and_set`, `samples/pm_metafile_test` (55 checks) and the fuzz target (6.5 million runs in a minute on 2026-12-19, no finding).
+
+## Addendum (2026-12-19): step 4 built, the clipboard and printing
+
+**The clipboard.** The plan took `CF_BITMAP`'s way between programs as the model; there is none (only text crosses, ADR-0108 addendum 2026-12-15), so a metafile got its own:
+
+- `WinSetClipbrdData(CF_METAFILE, hmf, CFI_HANDLE)` gives the clipboard the handle (a handle that is no metafile is refused, `PMERR_INV_HMF`) and sends the metafile's stored form to the desktop server, which keeps the bytes as they are (`ClipboardSetMetafile`, protocol 33). The clipboard owns the handle from then on: it frees it when another replaces it or the clipboard is emptied, as the Reference has the clipboard own what is set on it.
+- `WinOpenClipbrd` reads the session's metafile (`ClipboardGetMetafile`). Bits that differ from what this process last gave or read replace the clipboard's metafile here: the reader decodes them (the bounded, fuzzed reader of step 3) into a metafile of its own, which `WinQueryClipbrdData(CF_METAFILE)` gives. Bits that are no metafile, or past the process's bounds, leave none.
+- `WinEmptyClipbrd` frees the clipboard's metafile and, when the session held one, clears it there.
+- **Bound:** a stored form over 96 KB (`MAX_CLIP_METAFILE`, within a protocol message of 128 KB) is not sent: such a metafile stays with its program, and the session's is cleared. A page of line drawing stores in a few kilobytes; one of dense text or pictures may not fit. A larger carrier (a memory file passed to the server) is left open in `doc/TODOs.md`.
+- A package's process reaches the session's metafile only while active, as its text. The metafile is never on the host's clipboard.
+
+**Printing.** `wpPrintMetaFile` (`WPFileSystem`, beside `wpPrintPlainTextFile`; appended to the release order) loads the file with `GpiLoadMetaFile` and plays it on one page of the `PRINTDEST`'s device context, pel for pel: the metafile's page is the PDF printer's size. `WPDataFile`'s `wpPrintObject` and Print menu item take a file for a metafile when its types hold `Metafile`, or it has no types and its name ends in `.MET`; a file that is not one of Warpine's prints nothing.
+
+Unverified: the 96 KB bound, that the clipboard frees the handle, the rule that takes a file for a metafile, and one page per metafile.
+
+Tested by `a_clipboard_metafile_keeps_to_its_bound`, `the_clipboard_owns_its_metafile`, `samples/pm_metaclip_test` (two programs through the desktop server) and two checks of `samples/wps_object_test`.

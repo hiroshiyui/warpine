@@ -56,6 +56,10 @@ interface WPFileSystem : WPObject
     BOOL wpPrintPlainTextFile(in PPRINTDEST pPrintDest);
     // The file printed as plain text on pPrintDest (wpprint.c's layout,
     // round nine S4); TRUE once the job is queued.
+    BOOL wpPrintMetaFile(in PPRINTDEST pPrintDest);
+    // The file, a metafile in Warpine's stored form (GpiSaveMetaFile's,
+    // ADR-0212), played on one page of pPrintDest; TRUE once the job is
+    // queued, FALSE for a file that is no such metafile.
     // The Menu page (its page id; SETTINGS_PAGE_REMOVED when the class has
     // none: a data file has one, listing the programs added to its Open as
     // submenu, wpdataf.idl).
@@ -66,7 +70,7 @@ interface WPFileSystem : WPObject
                       wpQueryFileSize, wpQueryEASize, wpQueryCreation, wpQueryLastAccess,
                       wpQueryLastWrite, wpQueryType, wpSetType, wpSetTitleAndRenameFile,
                       wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page,
-                      wpQueryDisk, wpAddFileMenuPage, wpPrintPlainTextFile;
+                      wpQueryDisk, wpAddFileMenuPage, wpPrintPlainTextFile, wpPrintMetaFile;
         callstyle = oidl;
         filestem = wpfsys;
         functionprefix = wpfs_;

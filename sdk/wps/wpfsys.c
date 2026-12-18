@@ -1150,6 +1150,15 @@ SOM_Scope BOOL SOMLINK wpfs_wpPrintPlainTextFile( WPFileSystem *somSelf, PPRINTD
     return( wrp_wps_print_text( pPrintDest, name, _wpQueryTitle( somSelf ) ) );
 }
 
+/* The Reference's metafile printing, over Warpine's metafiles (ADR-0212
+ * step 4); wpprint.c plays it on a page. */
+SOM_Scope BOOL SOMLINK wpfs_wpPrintMetaFile( WPFileSystem *somSelf, PPRINTDEST pPrintDest )
+{
+    char name[CCHMAXPATH];
+    if( !pPrintDest || !_wpQueryFilename( somSelf, name, TRUE ) ) return( FALSE );
+    return( wrp_wps_print_metafile( pPrintDest, name, _wpQueryTitle( somSelf ) ) );
+}
+
 SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PCLASSFIELDINFO *ppClassFieldInfo,
                                                      PULONG pSize )
 {

@@ -536,6 +536,11 @@ SOM_Scope BOOL SOMLINK wpdf_wpSetDefaultView( WPDataFile *somSelf, ULONG ulView 
     return( ok );
 }
 
+/* A metafile's type, and the extension of a file without types that is
+ * taken for one. */
+#define METAFILE_TYPE      "Metafile"
+#define METAFILE_EXTENSION ".MET"
+
 /* Plain text: its types hold "Plain Text", or it has none (the system's
  * default type, as wpQueryAssociatedProgram's -1). */
 static BOOL plain_text( WPDataFile *somSelf )
@@ -553,17 +558,41 @@ static BOOL plain_text( WPDataFile *somSelf )
     return( FALSE );
 }
 
-/* Print for a plain text file (round nine S4; files of other types have
- * no printing of their own yet). */
+/* A metafile: its types hold "Metafile", or it has none and its name
+ * ends in ".MET" (Warpine's own rule; whether it is one of Warpine's is
+ * found when it is loaded). */
+static BOOL metafile( WPDataFile *somSelf )
+{
+    PSZ         types = _wpQueryType( (WPFileSystem *)somSelf );
+    const char *p = types;
+    size_t      n = strlen( METAFILE_TYPE );
+    char        name[CCHMAXPATH];
+    size_t      len;
+    while( p && *p ) {
+        const char *end = strchr( p, '\n' );
+        len = end ? (size_t)( end - p ) : strlen( p );
+        if( len == n && memcmp( p, METAFILE_TYPE, n ) == 0 ) return( TRUE );
+        p = end ? end + 1 : NULL;
+    }
+    if( types && *types ) return( FALSE );
+    if( !_wpQueryFilename( (WPFileSystem *)somSelf, name, FALSE ) ) return( FALSE );
+    len = strlen( name );
+    return( len > 4 && stricmp( name + len - 4, METAFILE_EXTENSION ) == 0 );
+}
+
+/* Print for a plain text file (round nine S4) and for a metafile
+ * (ADR-0212 step 4); files of other types have no printing of their own
+ * yet. */
 SOM_Scope ULONG SOMLINK wpdf_wpFilterPopupMenu( WPDataFile *somSelf, ULONG ulFlags, HWND hwndCnr, BOOL fMultiSelect )
 {
-    if( plain_text( somSelf ) ) ulFlags |= CTXT_PRINT;
+    if( metafile( somSelf ) || plain_text( somSelf ) ) ulFlags |= CTXT_PRINT;
     return( WPDataFile_parent_WPFileSystem_wpFilterPopupMenu( somSelf, ulFlags, hwndCnr, fMultiSelect ) );
 }
 
 SOM_Scope BOOL SOMLINK wpdf_wpPrintObject( WPDataFile *somSelf, PPRINTDEST pPrintDest, ULONG ulReserved )
 {
     (void)ulReserved;
+    if( metafile( somSelf ) ) return( _wpPrintMetaFile( (WPFileSystem *)somSelf, pPrintDest ) );
     if( !plain_text( somSelf ) ) return( FALSE );
     return( _wpPrintPlainTextFile( (WPFileSystem *)somSelf, pPrintDest ) );
 }

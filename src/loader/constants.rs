@@ -894,6 +894,9 @@ pub const VK_F12:        u32 = 0x2b;
 // Clipboard format constants (CF_*)
 pub const CF_TEXT:   u32 = 1;
 pub const CF_BITMAP: u32 = 2;
+pub const CF_METAFILE: u32 = 5;
+/// `WinSetClipbrdData`'s format information: the data is a handle.
+pub const CFI_HANDLE: u32 = 0x0200;
 
 // Thread 1's TIB, the PIB and the environment page, in the system area
 // (ADR-0094); 16-bit code reaches them through the tiled selectors.

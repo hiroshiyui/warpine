@@ -109,6 +109,10 @@ pub struct Metafiles {
     /// The descriptions of open metafile device contexts, by `HDC`.
     recording: HashMap<u32, String>,
     next: u32,
+    /// The session's clipboard metafile in its stored form, as this
+    /// process last gave or read it (empty: none): what a later read is
+    /// compared with, to tell another program's change.
+    pub clip_bits: Vec<u8>,
 }
 
 impl Metafiles {
@@ -171,6 +175,11 @@ fn new_page(wm: &mut WindowManager) -> Option<u32> {
                                                         color: PAGE_WHITE, fill: true, mix: Mix::Overpaint });
     }
     Some(page)
+}
+
+/// Metafile `hmf` of `wm` and its picture go, if it is one.
+fn drop_metafile(wm: &mut WindowManager, hmf: u32) {
+    if let Some(file) = wm.metafiles.remove(hmf) { wm.remove_bitmap(file.bitmap); }
 }
 
 /// A bitmap of `picture` in `wm`; `None` past the process's bitmap pels.
@@ -422,6 +431,77 @@ impl super::Loader {
         if !wm.metafiles.room() { drop(wm); return fail(PMERR_TOO_MANY_METAFILES_IN_USE); }
         let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { drop(wm); return fail(PMERR_METAFILE_LIMIT_EXCEEDED) };
         wm.metafiles.add(Metafile { bitmap, description: picture.description, pending: None })
+    }
+
+    /// `WinSetClipbrdData(CF_METAFILE)`: metafile `hmf` is the clipboard's
+    /// now, here and, in its stored form, for the session's other
+    /// programs (the desktop server keeps the bits; a metafile stored
+    /// longer than the protocol carries stays with this program). The
+    /// clipboard owns the handle from here on and frees the one it held.
+    /// `false` for a handle that is none. Not under the window manager's
+    /// lock.
+    pub(super) fn clipboard_set_metafile(&self, tid: u32, hmf: u32) -> bool {
+        use crate::desktop::proto::{WinCall, MAX_CLIP_METAFILE, SERVER_ADDRESS};
+        let bits = match self.stored_metafile(hmf) {
+            Ok(bits) if bits.len() <= MAX_CLIP_METAFILE => bits,
+            Ok(bits) => {
+                log::debug!("  a clipboard metafile of {} bytes stays with its program", bits.len());
+                Vec::new()
+            }
+            Err(error) => { self.pm_error(tid, error); return false; }
+        };
+        if let Some(link) = self.shared.desktop_link.get() {
+            // A package's process that is not active is refused, and
+            // keeps the metafile to itself, as its text.
+            link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: bits.clone() });
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(old) = wm.clipboard.insert(CF_METAFILE, hmf).filter(|&old| old != hmf) { drop_metafile(&mut wm, old); }
+        wm.metafiles.clip_bits = bits;
+        true
+    }
+
+    /// `WinEmptyClipbrd`: the clipboard's metafile goes, here (its handle
+    /// freed) and for the session. Before the clipboard's own tables are
+    /// cleared; not under the window manager's lock.
+    pub(super) fn clipboard_empty_metafile(&self) {
+        use crate::desktop::proto::{WinCall, SERVER_ADDRESS};
+        let known = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if let Some(old) = wm.clipboard.remove(&CF_METAFILE) { drop_metafile(&mut wm, old); }
+            wm.clipboard_info.remove(&CF_METAFILE);
+            !std::mem::take(&mut wm.metafiles.clip_bits).is_empty()
+        };
+        // The clipboard was read when it was opened, so a metafile of the
+        // session's is known here: only then is the server asked.
+        if known && let Some(link) = self.shared.desktop_link.get() {
+            link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: Vec::new() });
+        }
+    }
+
+    /// `WinOpenClipbrd`: the session's clipboard metafile read from the
+    /// desktop server. One that changed since this process last gave or
+    /// read it replaces the clipboard's here, as a metafile of this
+    /// process made from the bits (none when they are no metafile, or
+    /// past the process's bounds). Nothing without a server, or when it
+    /// refuses. Not under the window manager's lock.
+    pub(super) fn clipboard_fetch_metafile(&self) {
+        use crate::desktop::proto::{WinCall, WinReply, SERVER_ADDRESS};
+        let Some(link) = self.shared.desktop_link.get() else { return };
+        let Some(WinReply::Bytes(bits)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGetMetafile) else { return };
+        if self.shared.window_mgr.lock_or_recover().metafiles.clip_bits == bits { return; }
+        // Decoded after the lock.
+        let picture = if bits.is_empty() { None } else { super::metafile_codec::decode(&bits).ok() };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(old) = wm.clipboard.remove(&CF_METAFILE) { drop_metafile(&mut wm, old); }
+        wm.clipboard_info.remove(&CF_METAFILE);
+        wm.metafiles.clip_bits = bits;
+        let Some(picture) = picture else { return };
+        if !wm.metafiles.room() { return; }
+        let Some(bitmap) = picture_bitmap(&mut wm, &picture) else { return };
+        let hmf = wm.metafiles.add(Metafile { bitmap, description: picture.description, pending: None });
+        wm.clipboard.insert(CF_METAFILE, hmf);
+        wm.clipboard_info.insert(CF_METAFILE, CFI_HANDLE);
     }
 
     /// GpiCopyMetaFile: a second metafile with the same picture and

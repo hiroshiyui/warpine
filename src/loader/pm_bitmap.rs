@@ -1175,6 +1175,37 @@ mod api_tests {
         assert_eq!(error(), PMERR_INV_HMF);
     }
 
+    /// ADR-0212 step 4: the clipboard owns a metafile set on it, gives
+    /// its handle back, and frees it when it is emptied or replaced.
+    #[test]
+    fn the_clipboard_owns_its_metafile() {
+        use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF};
+        let l = Loader::new_mock();
+        let record = || { let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]); gpi(&l, 604, &[hdc]) };
+        let (first, second) = (record(), record());
+        let held = |hmf: u32| l.shared.window_mgr.lock().unwrap().metafiles.get(hmf).is_some();
+        assert_eq!(win(&l, 793, &[0]), 1, "WinOpenClipbrd");
+        assert_eq!(win(&l, 854, &[0, 0xBAD, CF_METAFILE, CFI_HANDLE]), 0, "no metafile");
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HMF);
+        assert_eq!(win(&l, 806, &[0, CF_METAFILE]), 0);
+        assert_eq!(win(&l, 854, &[0, first, CF_METAFILE, CFI_HANDLE]), 1);
+        assert_eq!(win(&l, 806, &[0, CF_METAFILE]), first);
+        assert!(!l.shared.window_mgr.lock().unwrap().metafiles.clip_bits.is_empty(), "its stored form is remembered");
+        // Set again, it stays; replaced, it is freed.
+        assert_eq!(win(&l, 854, &[0, first, CF_METAFILE, CFI_HANDLE]), 1);
+        assert!(held(first));
+        assert_eq!(win(&l, 854, &[0, second, CF_METAFILE, CFI_HANDLE]), 1);
+        assert!(!held(first) && held(second));
+        assert_eq!(win(&l, 806, &[0, CF_METAFILE]), second);
+        // Emptied, the clipboard's metafile goes with its picture.
+        let picture = l.shared.window_mgr.lock().unwrap().metafiles.get(second).unwrap().bitmap;
+        assert_eq!(win(&l, 733, &[0]), 1, "WinEmptyClipbrd");
+        assert!(!held(second));
+        let wm = l.shared.window_mgr.lock().unwrap();
+        assert!(!wm.bitmaps.contains_key(&picture) && wm.metafiles.clip_bits.is_empty() && wm.metafiles.is_empty());
+        assert_eq!(wm.clipboard.get(&CF_METAFILE), None);
+    }
+
     /// GpiDrawBits and GpiWCBitBlt targets are world coordinates (mapped by
     /// the model transform); GpiBitBlt targets are device coordinates.
     #[test]

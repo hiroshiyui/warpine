@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * wpprint.c - printing a plain text file (round nine S4): the code behind
- * WPFileSystem's wpPrintPlainTextFile and the pop-up menu's Print item.
+ * wpprint.c - printing a plain text file (round nine S4) and a metafile
+ * (ADR-0212 step 4): the code behind WPFileSystem's wpPrintPlainTextFile
+ * and wpPrintMetaFile, and the pop-up menu's Print item.
  * The code is Warpine's own, from the Workplace Shell Programming
  * Reference's descriptions (wpPrintObject, wpPrintPlainTextFile: a
  * PRINTDEST holds DevOpenDC's parameters) and the Presentation Manager
@@ -14,6 +15,10 @@
  * printer named by the program, the menu's Print uses Warpine's PDF
  * printer (queue "PDF", ADR-0202), whose jobs become PDF files in
  * C:\SPOOL. The layout is Warpine's own (unverified).
+ *
+ * A metafile (Warpine's stored form, GpiSaveMetaFile's) is played on one
+ * page as it was recorded, pel for pel from the page's bottom left: its
+ * own page is the PDF printer's size.
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
@@ -150,5 +155,36 @@ BOOL wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title )
     GpiDestroyPS( p.hps );
     DevCloseDC( p.hdc );
     free( text );
+    return( ok );
+}
+
+BOOL wrp_wps_print_metafile( PPRINTDEST pd, const char *path, const char *title )
+{
+    HAB   hab = WinQueryAnchorBlock( HWND_DESKTOP );
+    SIZEL sizl = { 0, 0 };
+    LONG  out = 0;
+    HMF   hmf;
+    HDC   hdc;
+    HPS   hps;
+    BOOL  ok;
+    if( !pd || !path || pd->cb < sizeof( PRINTDEST ) ) return( FALSE );
+    /* A file that is no metafile of Warpine's prints nothing. */
+    if( !( hmf = GpiLoadMetaFile( hab, (PSZ)path ) ) ) return( FALSE );
+    hdc = DevOpenDC( hab, pd->lType, pd->pszToken, pd->lCount, pd->pdopData, NULLHANDLE );
+    if( hdc == DEV_ERROR ) { GpiDeleteMetaFile( hmf ); return( FALSE ); }
+    if( !( hps = GpiCreatePS( hab, hdc, &sizl, PU_PELS | GPIA_ASSOC ) ) ) {
+        DevCloseDC( hdc );
+        GpiDeleteMetaFile( hmf );
+        return( FALSE );
+    }
+    ok = DevEscape( hdc, DEVESC_STARTDOC, (LONG)strlen( title ? title : "" ), (PBYTE)( title ? title : "" ), NULL, NULL )
+         == DEV_OK;
+    if( ok ) ok = GpiPlayMetaFile( hps, hmf, 0, NULL, NULL, 0, NULL ) == GPI_OK;
+    if( ok ) ok = DevEscape( hdc, DEVESC_ENDDOC, 0, NULL, &out, NULL ) == DEV_OK;
+    else DevEscape( hdc, DEVESC_ABORTDOC, 0, NULL, NULL, NULL );
+    GpiAssociate( hps, NULLHANDLE );
+    GpiDestroyPS( hps );
+    DevCloseDC( hdc );
+    GpiDeleteMetaFile( hmf );
     return( ok );
 }

@@ -1195,7 +1195,9 @@ impl super::Loader {
             }
             733 => {
                 // WinEmptyClipbrd(HAB hab): the owner is posted WM_DESTROYCLIPBOARD
-                // and stops being the owner.
+                // and stops being the owner. A metafile there goes for the
+                // session too (pm_metafile.rs).
+                self.clipboard_empty_metafile();
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.clipboard.clear();
                 wm.clipboard_info.clear();
@@ -1311,6 +1313,7 @@ impl super::Loader {
                 // WinOpenClipbrd(HAB hab): what another program put on the
                 // clipboard is read first (ADR-0108 addendum 2026-12-15).
                 self.clipboard_fetch();
+                self.clipboard_fetch_metafile();
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.clipboard_open = true;
                 wm.clipboard_opener = vcpu_id;
@@ -1569,6 +1572,12 @@ impl super::Loader {
                 let data = read_stack(8);
                 let fmt = read_stack(12);
                 let flags = read_stack(16);
+                // A metafile is the session's too, in its stored form
+                // (pm_metafile.rs, ADR-0212 step 4); a handle that is none
+                // is refused.
+                if fmt == CF_METAFILE && data != 0 && !self.clipboard_set_metafile(vcpu_id, data) {
+                    return ApiResult::Normal(0);
+                }
                 {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.clipboard_info.insert(fmt, flags);
