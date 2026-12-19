@@ -86,14 +86,14 @@ modules = ["lx.rs", "lx/header.rs", "lx/exepack.rs", "lx/we.rs", "ne.rs", "ne/he
 id = "loading"
 zone = "host"
 label = "Loading and guest memory: objects, fixups, GDT / IDT, imports, page tables (ADR-0088), the guests' ring (ADR-0113), page states (ADR-0114)"
-modules = ["loader/lx_loader.rs", "loader/lx_fixup.rs", "loader/lx_image.rs", "loader/ne_fixup.rs", "loader/ne_exec.rs", "loader/descriptors.rs", "loader/guest_mem.rs", "loader/paging.rs", "loader/ring.rs", "loader/vmem.rs", "loader/we_ext.rs"]
+modules = ["loader/lx_loader.rs", "loader/lx_fixup.rs", "loader/lx_image.rs", "loader/ne_fixup.rs", "loader/ne_exec.rs", "loader/descriptors.rs", "loader/guest_mem.rs", "loader/guest_ptr.rs", "loader/paging.rs", "loader/ring.rs", "loader/vmem.rs", "loader/we_ext.rs"]
 
 [[layer]]
 id = "vcpu"
 zone = "host"
 label = "vCPUs and threads: VM exits, kicks, callbacks, exceptions, signals (ADR-0007, ADR-0023)"
 modules = [
-  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/we_exec.rs", "loader/we_xcpt.rs", "loader/we_calls.rs", "loader/threads.rs",
+  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/we_exec.rs", "loader/we_xcpt.rs", "loader/we_calls.rs", "loader/we_native.rs", "loader/threads.rs",
   "loader/critsec.rs", "loader/exitlist.rs", "loader/seh.rs", "loader/callback_leave.rs", "loader/signals.rs",
   "loader/host_signal.rs", "loader/interrupt.rs",
 ]

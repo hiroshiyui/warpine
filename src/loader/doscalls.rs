@@ -12,6 +12,7 @@
 // A handle number is in at most one of these tables; VFS file operations
 // never fall back to HandleManager and vice versa.
 
+use super::guest_ptr::GuestPtr;
 use std::fs::File;
 use std::io::{Read, Write, Seek, SeekFrom};
 use std::sync::Arc;
@@ -314,6 +315,24 @@ impl super::Loader {
             }
             None => ERROR_INVALID_HANDLE,
         }
+    }
+
+    /// DosRead (ordinal 281) at the program's width (ADR-0213): a buffer
+    /// in a WE program's reservation area read into in chunks
+    /// (`ext_read`), else [`Self::dos_read`] on the buffer's address below
+    /// 4 GB, the count's place copied below for it when it lies past.
+    pub(crate) fn dos_read_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
+        if let Some(off) = self.ext_of(buf) { return self.ext_read(hf, off, len, actual); }
+        let Some(buf) = self.low_of(buf) else { return ERROR_INVALID_PARAMETER };
+        self.through_low(actual, 4, true, |actual| self.dos_read(hf, buf, len, actual))
+    }
+
+    /// DosWrite (ordinal 282) at the program's width (see
+    /// [`Self::dos_read_at`]).
+    pub(crate) fn dos_write_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
+        if let Some(off) = self.ext_of(buf) { return self.ext_write(hf, off, len, actual); }
+        let Some(buf) = self.low_of(buf) else { return ERROR_INVALID_PARAMETER };
+        self.through_low(actual, 4, true, |actual| self.dos_write(hf, buf, len, actual))
     }
 
     pub fn dos_read(&self, hf: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {

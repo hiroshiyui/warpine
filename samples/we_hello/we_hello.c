@@ -434,6 +434,21 @@ static int run_high(void)
         check("DosExecPgm takes its arguments and environment past 4 GB", okay
               && DosExecPgm(fail, sizeof fail, EXEC_SYNC, block, env, &res, path) == NO_ERROR && res.codeResult == 7);
     }
+    /* Native calls (ADR-0213): DosWrite and DosRead with their buffers
+     * below 4 GB and their counts past it. */
+    {
+        PULONG pcount = e ? (PULONG)(e + 0xFF00) : 0;
+        char small[8] = { 0 };
+        ULONG pos = 0;
+        if (e) *pcount = 0;
+        check("DosWrite and DosRead with their counts past 4 GB", e
+              && DosOpen("C:\\WECOUNT.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                         OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+              && DosWrite(hf, "count", 5, pcount) == NO_ERROR && *pcount == 5
+              && DosSetFilePtr(hf, 0, FILE_BEGIN, &pos) == NO_ERROR && (*pcount = 0, DosRead(hf, small, 5, pcount)) == NO_ERROR
+              && *pcount == 5 && memcmp(small, "count", 5) == 0
+              && DosClose(hf) == NO_ERROR && DosDelete("C:\\WECOUNT.TXT") == NO_ERROR);
+    }
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;
      * a commit past the frames fails at its call. */

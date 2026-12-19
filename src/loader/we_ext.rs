@@ -13,6 +13,7 @@
 //! the pool has no room; the calls reach it through the call boundary's
 //! route of their own (`we_exec.rs`), page by page through its entries.
 
+use super::guest_ptr::GuestPtr;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
@@ -627,17 +628,17 @@ impl super::Loader {
 
     /// A WE program's count place `pcb` (0: none, as for the 32-bit
     /// calls); Err for one Warpine cannot reach.
-    fn count_place(&self, pcb: u64) -> Result<Option<u64>, u32> {
-        if pcb == 0 { return Ok(None); }
-        self.we_read_u32(pcb).map(|_| Some(pcb)).ok_or(ERROR_INVALID_PARAMETER)
+    fn count_place(&self, pcb: GuestPtr) -> Result<Option<GuestPtr>, u32> {
+        if pcb.is_null() { return Ok(None); }
+        self.read_at::<u32>(pcb).map(|_| Some(pcb)).ok_or(ERROR_INVALID_PARAMETER)
     }
 
     /// How a chunked read or write ends: a failed chunk after others
     /// counts what those moved (the data is in place) as done, else its
     /// error; the count goes to its place.
-    fn ext_io_end(&self, rc: u32, done: u32, count_at: Option<u64>) -> u32 {
+    fn ext_io_end(&self, rc: u32, done: u32, count_at: Option<GuestPtr>) -> u32 {
         let rc = if done > 0 { NO_ERROR } else { rc };
-        if rc == NO_ERROR && let Some(at) = count_at && self.we_write_u32(at, done).is_none() {
+        if rc == NO_ERROR && let Some(at) = count_at && self.write_at::<u32>(at, done).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         rc
@@ -649,7 +650,7 @@ impl super::Loader {
     /// at 64 bits; a file is read on while each chunk comes back whole, a
     /// pipe, device or the console gives one chunk, as one read of it
     /// would. `pcb`, the count's place, at 64 bits (0: none).
-    pub(crate) fn ext_read(&self, hf: u32, off: u64, len: u32, pcb: u64) -> u32 {
+    pub(crate) fn ext_read(&self, hf: u32, off: u64, len: u32, pcb: GuestPtr) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let file = self.handle_target(hf) == Some(super::doscalls::HandleTarget::File);
@@ -678,7 +679,7 @@ impl super::Loader {
     /// `off`: read at 64 bits a chunk at a time and written to the handle
     /// (`write_handle`, as the 32-bit call does), on while each chunk is
     /// taken whole.
-    pub(crate) fn ext_write(&self, hf: u32, off: u64, len: u32, pcb: u64) -> u32 {
+    pub(crate) fn ext_write(&self, hf: u32, off: u64, len: u32, pcb: GuestPtr) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let mut done = 0u32;
@@ -1162,10 +1163,10 @@ mod tests {
         // The counts' place: past 4 GB as well, at the destination's end.
         let count = dst + u64::from(len);
         let writer = std::thread::scope(|scope| {
-            let w = scope.spawn(|| l.ext_write(hw, so, len, count + 4));
+            let w = scope.spawn(|| l.ext_write(hw, so, len, GuestPtr::wide(count + 4)));
             let mut got = Vec::new();
             while got.len() < len as usize {
-                assert_eq!(l.ext_read(hr, dof + got.len() as u64, len - got.len() as u32, count), NO_ERROR);
+                assert_eq!(l.ext_read(hr, dof + got.len() as u64, len - got.len() as u32, GuestPtr::wide(count)), NO_ERROR);
                 let n = read_u32(&l, dof + u64::from(len)).unwrap();
                 assert!(n > 0 && n <= IO_CHUNK, "{n}");
                 got.extend(l.ext_read_bytes(dof + got.len() as u64, n as usize).unwrap());
@@ -1175,8 +1176,8 @@ mod tests {
         });
         assert_eq!(writer, NO_ERROR);
         assert_eq!(read_u32(&l, dof + u64::from(len) + 4), Some(len), "the write's count, whole");
-        assert_eq!(l.ext_read(hr, WE_EXT_AREA_DEFAULT - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER, "past the region's end");
-        assert_eq!(l.ext_write(hw, WE_EXT_AREA_DEFAULT - 0x10, 0x20, 0), ERROR_INVALID_PARAMETER);
-        assert_eq!(l.ext_read(hr, dof, 0x10, 0x8000_0000_0000), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
+        assert_eq!(l.ext_read(hr, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER, "past the region's end");
+        assert_eq!(l.ext_write(hw, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.ext_read(hr, dof, 0x10, GuestPtr::wide(0x8000_0000_0000)), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
     }
 }

@@ -82,9 +82,9 @@
 <text xml:space="preserve" text-anchor="start" x="1421.12" y="-2177.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0007, ADR&#45;0023)</text>
 <text xml:space="preserve" text-anchor="start" x="1369.75" y="-2169.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vm_backend.rs, loader/kvm_backend.rs, loader/vcpu.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1379.5" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_exec.rs, loader/we_xcpt.rs, loader/we_calls.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1389.62" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/threads.rs, loader/critsec.rs, loader/exitlist.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1381" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/seh.rs, loader/callback_leave.rs, loader/signals.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1409.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/host_signal.rs, loader/interrupt.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1382.12" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_native.rs, loader/threads.rs, loader/critsec.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1382.5" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/exitlist.rs, loader/seh.rs, loader/callback_leave.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1378" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/signals.rs, loader/host_signal.rs, loader/interrupt.rs</text>
 </g>
 <!-- thunks&#45;&gt;vcpu -->
 <g id="edge6" class="edge">
@@ -135,8 +135,8 @@
 <text xml:space="preserve" text-anchor="start" x="665.5" y="-2407.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0113), page states (ADR&#45;0114)</text>
 <text xml:space="preserve" text-anchor="start" x="660.25" y="-2399.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
 <text xml:space="preserve" text-anchor="start" x="655.38" y="-2391.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ne_fixup.rs, loader/ne_exec.rs, loader/descriptors.rs</text>
-<text xml:space="preserve" text-anchor="start" x="665.12" y="-2383.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_mem.rs, loader/paging.rs, loader/ring.rs</text>
-<text xml:space="preserve" text-anchor="start" x="700.38" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs, loader/we_ext.rs</text>
+<text xml:space="preserve" text-anchor="start" x="655.38" y="-2383.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_mem.rs, loader/guest_ptr.rs, loader/paging.rs</text>
+<text xml:space="preserve" text-anchor="start" x="674.5" y="-2375.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ring.rs, loader/vmem.rs, loader/we_ext.rs</text>
 </g>
 <!-- entry&#45;&gt;loading -->
 <g id="edge3" class="edge">

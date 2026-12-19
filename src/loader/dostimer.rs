@@ -221,7 +221,7 @@ mod tests {
     fn qsv_timer_interval_is_the_tick_in_tenths_of_a_millisecond() {
         let loader = Loader::new_mock();
         let buf = scratch(&loader);
-        assert_eq!(loader.dos_query_sys_info(QSV_TIMER_INTERVAL, QSV_TIMER_INTERVAL, buf, 4), NO_ERROR);
+        assert_eq!(loader.dos_query_sys_info(QSV_TIMER_INTERVAL, QSV_TIMER_INTERVAL, crate::loader::guest_ptr::GuestPtr::narrow(buf), 4), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(buf), Some(DOS_TIMER_TICK_MS * 10));
     }
 

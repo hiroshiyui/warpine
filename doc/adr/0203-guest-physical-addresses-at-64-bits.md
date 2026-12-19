@@ -121,6 +121,8 @@ Tests: `we_ext.rs`'s `reads_and_writes_reach_buffers_past_4_gb` (a write of more
 
 ### Registry calls taking whole addresses (2026-12-18)
 
+*Superseded by ADR-0213 (2026-12-19): `WIDE_POINTER_CALLS` and `wide_address` are gone; `DosQuerySysInfo` is a native call taking a `GuestPtr`.*
+
 The TODO had the registry's argument array (`ApiEntry::handler`'s `[u32; 10]`) become 64-bit words before any handler could take `GuestPhys`, a change to all 714 entries. Instead, as the PM handlers already get a call's whole message parameters (`WideMparams`, ADR-0188 addendum 2), a converted handler gets its whole addresses from beside the array:
 
 - **`we_exec::WIDE_POINTER_CALLS`** lists the registry calls whose handlers take named pointer arguments whole. For those, a pointer past 4 GB is not lowered to 32 bits (it would be refused); the array holds its low half, and the call's whole addresses are kept for the thread while the handler runs.

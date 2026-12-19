@@ -1155,7 +1155,7 @@ impl super::Loader {
 
     /// DosQuerySysInfo (ordinal 348): query system information.
     /// Returns an array of ULONG values for QSV_* indexes iStart through iLast.
-    pub fn dos_query_sys_info(&self, i_start: u32, i_last: u32, p_buf: u32, cb_buf: u32) -> u32 {
+    pub(crate) fn dos_query_sys_info(&self, i_start: u32, i_last: u32, p_buf: super::guest_ptr::GuestPtr, cb_buf: u32) -> u32 {
         debug!("  DosQuerySysInfo(iStart={}, iLast={})", i_start, i_last);
         if i_start == 0 || i_last < i_start {
             return ERROR_INVALID_LEVEL;
@@ -1169,7 +1169,7 @@ impl super::Loader {
         if cb_buf < count * 4 {
             return ERROR_BUFFER_OVERFLOW;
         }
-        if p_buf.checked_add(count * 4).is_none() {
+        if p_buf.checked_add(u64::from(count) * 4).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         // One reading for both halves, so they cannot straddle a carry.
@@ -1208,9 +1208,9 @@ impl super::Loader {
             out.extend(val.to_le_bytes());
         }
         // One write; a buffer that cannot take it fails the query
-        // (ADR-0193 rule 6). A WE program's buffer may lie past 4 GB
-        // (ADR-0203 stage 3, `we_exec::WIDE_POINTER_CALLS`).
-        if self.wide_write_bytes(2, p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
+        // (ADR-0193 rule 6). A WE program's buffer may lie past 4 GB (a
+        // native call, ADR-0213).
+        if self.write_bytes_at(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -1977,7 +1977,7 @@ mod tests {
     fn query_sys_info(loader: &Loader, first: u32, last: u32) -> Vec<u32> {
         let n = last - first + 1;
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(n * 4).unwrap();
-        assert_eq!(loader.dos_query_sys_info(first, last, buf, n * 4),
+        assert_eq!(loader.dos_query_sys_info(first, last, crate::loader::guest_ptr::GuestPtr::narrow(buf), n * 4),
                    super::super::constants::NO_ERROR);
         (0..n).map(|i| loader.guest_read::<u32>(buf + i * 4).unwrap()).collect()
     }
@@ -2026,7 +2026,7 @@ mod tests {
         use super::super::constants::*;
         let loader = Loader::new_mock();
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
-        assert_eq!(loader.dos_query_sys_info(1, u32::MAX, buf, u32::MAX), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_query_sys_info(1, u32::MAX, crate::loader::guest_ptr::GuestPtr::narrow(buf), u32::MAX), ERROR_INVALID_PARAMETER);
         assert_eq!(query_sys_info(&loader, QSV_MAX, QSV_MAX), [0], "the last index");
         assert_eq!(loader.dos_query_fs_info(259, 1, buf, 64), ERROR_INVALID_DRIVE, "not C:");
         assert_eq!(loader.dos_query_fs_info(27, 1, buf, 64), ERROR_INVALID_DRIVE);

@@ -61,3 +61,18 @@ A separate module for WE programs (a "WRPCALLS" beside DOSCALLS, taking 64-bit p
 ## Unverified
 
 Warpine's own design, with nothing in IBM's documentation to follow. What WE programs see is unchanged apart from calls that were refused now working. That `ERROR_INVALID_PARAMETER` answers a pointer that is no memory, as for 32-bit programs, is Warpine's choice.
+
+## Addendum 2026-12-19: stage 1 built
+
+- **`GuestPtr`** (`guest_ptr.rs`) is `Narrow(u32)` or `Wide(u64)`. A WE call that is not native still hands its handler an address lowered or copied below 4 GB, which is a guest-physical address the program's own lowering would refuse (the pool's own address). So the pointer remembers which kind it is, and a narrow one is reached as a 32-bit program's is.
+- **The accessors** are `read_bytes_at`, `write_bytes_at`, `read_at` / `write_at` (for `u16`, `u32` and `u64`, through a `GuestValue` trait, with no unsafe code), `low_of`, `ext_of` and `checked_add`. A string accessor comes with the first handler that needs one.
+- **`through_low(p, len, written, f)`** is the bridge for handlers whose insides still take 32-bit addresses. Below 4 GB it passes the lowered address; past it, a copy of exactly the length the handler names, at most 1 MB, written back when `written`. The handler knows its own lengths, so this copy cannot be cut short as a mark's could.
+- **The first native calls:**
+  - `DosQuerySysInfo` writes its buffer through `write_bytes_at`.
+  - `DosRead` / `DosWrite` (`dos_read_at` / `dos_write_at`) read and write a buffer in the reservation area a chunk at a time through `ext_read` / `ext_write`, as before. A buffer below 4 GB goes to the 32-bit handler, its count's place through `through_low`.
+  - The registry's 32-bit closures call the same `_at` handlers with narrow pointers.
+- **Retired:** `WIDE_POINTER_CALLS`, `wide_address`, `wide_write_bytes` and the thread-local of whole addresses, as well as `we_memory_call`'s `DosRead` / `DosWrite` cases. The `DosRead` / `DosWrite` transfer still goes through a scratch block below 4 GB a chunk at a time; reading straight into the area's frames is later work.
+- **The native path** (`we_exec`) reads the call's arguments whole (registers, then stack slots), checks the narrow values as before (`narrow_values_fit`), and calls the native handler. No marks are used, nothing is lowered or copied. A test holds every native entry to a registry call and a row with no place written back, no structure converted and no `MPARAM`.
+
+Tests: `guest_ptr.rs`'s `pointers_reach_memory_at_their_width` (protected memory refused at both widths, the window, the area across a page, past a block) and `through_low_copies_the_handlers_length`; `we_exec.rs`'s `native_calls_are_ones_their_path_can_make` and `dos_query_sys_info_writes_past_4_gb`; `we_hello high`'s check of `DosWrite` / `DosRead` with their counts past 4 GB (43 checks).
+

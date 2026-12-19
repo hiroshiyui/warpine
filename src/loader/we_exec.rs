@@ -548,12 +548,6 @@ pub(crate) fn pass_whole_mparam(k: usize, v: u64) {
     });
 }
 
-/// The registry calls whose handlers take a WE program's pointer
-/// arguments whole (ADR-0203 stage 3, its addendum of 2026-12-18): module,
-/// name and the arguments' bits. A pointer there past 4 GB (`we_ext.rs`)
-/// is not lowered to 32 bits, and the handler reads it whole through
-/// [`wide_address`]; every other call refuses it. A call's handler moves
-/// here when it reads and writes those arguments through `GuestPhys`.
 /// The modules whose calls take their marked strings and buffers past
 /// 4 GB (`WeCall::strings`, `WeCall::buffers`) through copies below it
 /// (ADR-0210 stage 6, its first slice): their handlers are done when they
@@ -563,7 +557,8 @@ const BOUNCE_MODULES: &[&str] = &["DOSCALLS"];
 /// name, well inside it.
 const BOUNCE_STRING_MAX: usize = 0x1_0000;
 /// The largest buffer past 4 GB a call takes through a copy; a larger one
-/// is refused as before (`DosRead` / `DosWrite` move theirs in chunks).
+/// is refused as before (`DosRead` / `DosWrite`, native calls, move theirs
+/// in chunks).
 const BOUNCE_BUFFER_MAX: u32 = 0x10_0000;
 
 /// A call's strings and buffers past 4 GB, copied into blocks of
@@ -662,62 +657,6 @@ thread_local! {
 /// ([`super::Loader::we_settle_returned`]).
 pub(crate) fn has_kept_copies() -> bool {
     KEPT_COPIES.with(|k| !k.borrow().0.is_empty())
-}
-
-pub(crate) static WIDE_POINTER_CALLS: &[(&str, &str, u16)] = &[
-    // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
-    ("DOSCALLS", "DosQuerySysInfo", 0b0100),
-];
-
-/// The whole addresses of the WE call this thread is making, for
-/// [`Loader::wide_write_bytes`]: argument i's low half and the program's
-/// own address past 4 GB, for the bits of the mask. Set only while its
-/// handler runs.
-#[derive(Clone, Copy, Default)]
-struct WideAddresses {
-    args: [(u32, u64); MAX_ARGS],
-    set: u16,
-}
-
-thread_local! {
-    static WIDE_ADDRESSES: std::cell::Cell<WideAddresses> = std::cell::Cell::new(WideAddresses::default());
-}
-
-/// Argument `k` of the call being made, a pointer whose low half is `low`:
-/// the program's own address past 4 GB when a WE program passed one there
-/// to a call of [`WIDE_POINTER_CALLS`], else None (`low` is the address).
-pub(crate) fn wide_address(k: usize, low: u32) -> Option<u64> {
-    let w = WIDE_ADDRESSES.with(|c| c.get());
-    match w.args.get(k) {
-        Some(&(l, va)) if w.set & (1 << k) != 0 && l == low => Some(va),
-        _ => None,
-    }
-}
-
-/// Tests: argument `k` of the next call passed past 4 GB, its low half
-/// `low` of the program's address `va`, as the call boundary does.
-#[cfg(test)]
-pub(crate) fn pass_wide_address(k: usize, low: u32, va: u64) {
-    WIDE_ADDRESSES.with(|c| {
-        let mut w = c.get();
-        w.args[k] = (low, va);
-        w.set |= 1 << k;
-        c.set(w);
-    });
-}
-
-impl super::Loader {
-    /// Write `data` to a call's pointer argument `k`, whose low half is
-    /// `low`: past 4 GB when the program passed it there to a call taking
-    /// whole addresses (ADR-0203 stage 3), page by page (ADR-0210), else
-    /// at `low` with the 32-bit checks.
-    #[must_use = "a failed write must fail the call"]
-    pub(crate) fn wide_write_bytes(&self, k: usize, low: u32, data: &[u8]) -> Option<()> {
-        match wide_address(k, low) {
-            Some(va) => self.we_write_bytes(va, data),
-            None => self.guest_write_bytes(low, data),
-        }
-    }
 }
 
 /// Whether a message parameter is past 32 bits.
@@ -1583,10 +1522,11 @@ impl super::Loader {
     /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
     /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool, else past 4 GB,
     /// its 8-byte address written whole; a block past 4 GB freed, changed
-    /// or queried; `DosRead` / `DosWrite` with a buffer there. None leaves the call to the generated table (a process
+    /// or queried (`DosRead` / `DosWrite` are native calls, ADR-0213). None
+    /// leaves the call to the generated table (a process
     /// without memory past 4 GB, an allocation without `OBJ_ANY`, a block
     /// below 4 GB).
-    fn we_memory_call(&self, name: &str, [a0, a1, a2, a3]: [u64; 4]) -> Option<u32> {
+    fn we_memory_call(&self, name: &str, [a0, a1, a2]: [u64; 3]) -> Option<u32> {
         if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
         // ULONGs in 64-bit registers: their low halves (System V).
         let (cb, flag) = (a1 as u32, a2 as u32);
@@ -1598,10 +1538,6 @@ impl super::Loader {
                 Some(if rc == ERROR_NOT_ENOUGH_MEMORY { self.ext_alloc_mem(cb, flag, write) } else { rc })
             }
             "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
-            // DosRead(hf, pbuf, cb, pcbActual) / DosWrite: a buffer past
-            // 4 GB (ADR-0203 addendum, stage 3's first calls).
-            "DosRead" => self.ext_offset(a1).map(|off| self.ext_read(a0 as u32, off, a2 as u32, a3)),
-            "DosWrite" => self.ext_offset(a1).map(|off| self.ext_write(a0 as u32, off, a2 as u32, a3)),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
             "DosQueryMem" => self.ext_offset(a0).map(|off| {
                 let (pcb, pflag) = (a1, a2);
@@ -1806,7 +1742,7 @@ impl super::Loader {
         }
         // Memory past 4 GB (ADR-0203 addendum): the four memory calls take
         // its 64-bit addresses; every other call refuses a pointer there.
-        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx, regs.rcx])) {
+        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx])) {
             return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
         // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
@@ -1974,6 +1910,31 @@ impl super::Loader {
                     ApiResult::Normal(ERROR_INVALID_FUNCTION)
                 }
             }
+            // A native call (ADR-0213): its pointers whole, no copies.
+            Some((entry, call)) if super::we_native::find(entry.module, entry.name).is_some() => {
+                let native = super::we_native::find(entry.module, entry.name).expect("found just now");
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
+                let argc = usize::from(call.args);
+                let mut args = [0u64; super::we_native::NATIVE_ARGS];
+                let mut read = narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack);
+                for (k, arg) in args.iter_mut().enumerate().take(argc) {
+                    match registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)) {
+                        Some(v) => *arg = v,
+                        None => read = Err(ArgError::StackUnreadable(k)),
+                    }
+                }
+                match read {
+                    Ok(()) => {
+                        debug!("[VCPU {vcpu_id}] WE {} natively({:x?})", entry.name, &args[..argc.min(super::we_native::NATIVE_ARGS)]);
+                        (native.handler)(self, vcpu, vcpu_id, args)
+                    }
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
+                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
+                    }
+                }
+            }
             Some((entry, call)) => {
                 let mut registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 // The built-in classes' window procedure takes its MPARAMs
@@ -1997,29 +1958,17 @@ impl super::Loader {
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
                 // A registry call takes no MPARAM whole (DrgSendTransferMsg):
                 // it must fit in 32 bits.
-                // Pointers past 4 GB to a call whose handler takes them
-                // whole (ADR-0203 stage 3): not lowered, read through
-                // `wide_address` while the handler runs.
-                let whole_bits = WIDE_POINTER_CALLS.iter().find(|w| w.0 == entry.module && w.1 == entry.name).map_or(0, |w| w.2);
-                let mut whole = WideAddresses::default();
-                for k in (0..argc.min(MAX_ARGS)).filter(|k| whole_bits & (1 << k) != 0) {
-                    let value = if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
-                    if let Some(va) = value.filter(|&v| self.ext_offset(v).is_some()) {
-                        whole.args[k] = (va as u32, va);
-                        whole.set |= 1 << k;
-                    }
-                }
                 // Strings and buffers past 4 GB of the generated marks: copied
                 // below it for the handler (ADR-0210 stage 6).
                 let bounced = if BOUNCE_MODULES.contains(&entry.module) {
-                    self.we_bounce_in(call, argc, registers, &stack, whole.set, true)
+                    self.we_bounce_in(call, argc, registers, &stack, 0, true)
                 } else {
                     Ok(Bounced { loader: self, copies: Vec::new() })
                 };
                 let lower = |v: u64| bounced.as_ref().ok().and_then(|b| b.lower(v)).or_else(|| self.we_lower(v));
                 let args = bounced.as_ref().map(|_| ()).map_err(|&e| e).and(lowered)
                     .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
-                    .and_then(|()| we_args(argc, (call.pointers | struct_mask) & !whole.set, call.null_only & !struct_mask, registers, stack, &lower));
+                    .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &lower));
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
@@ -2043,7 +1992,6 @@ impl super::Loader {
                             };
                         };
                         for (place, value) in writes { self.write_out::<u64>(place, value); }
-                        WIDE_ADDRESSES.with(|c| c.set(whole));
                         let result = if structs.is_empty() {
                             (entry.handler)(self, vcpu, vcpu_id, registry_args(args))
                         } else {
@@ -2051,12 +1999,10 @@ impl super::Loader {
                                 Ok(r) => r,
                                 // Nothing was called: no place to raise.
                                 Err(why) => {
-                                    WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
                                     return self.we_return(vcpu, vcpu_id, ordinal, self.we_refused(vcpu_id, call.refused, why));
                                 }
                             }
                         };
-                        WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
                         if let Ok(b) = &bounced && !b.write_back() {
                             warn!("[VCPU {vcpu_id}] WE {}: a buffer past 4 GB went during the call", entry.name);
                         }
@@ -2766,23 +2712,22 @@ mod tests {
         assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x400, pcount, FIL_QUERYEASFROMLIST), ERROR_INVALID_PARAMETER);
     }
 
+    /// The native calls (ADR-0213) are registry calls and rows of the
+    /// table whose arguments the native path may pass whole: no place
+    /// written back (`pointer_outs`, `INOUT_PLACES`), no structure
+    /// converted, no table of strings, no MPARAM, and the row's argument
+    /// count within the handler's.
     #[test]
-    fn the_calls_taking_whole_addresses_are_ones_that_may_pass_them() {
-        // Each row names a WE call whose bits are plain pointers: not a
-        // place written back (`pointer_outs`), not NULL only, not converted.
-        for &(module, name, bits) in WIDE_POINTER_CALLS {
-            let call = WE_CALLS.iter().find(|c| c.module == module && c.name == name).unwrap_or_else(|| panic!("{name} is a WE call"));
-            assert_eq!(call.pointers & bits, bits, "{name}: its bits are pointers");
-            assert_eq!((call.pointer_outs | call.null_only) & bits, 0, "{name}");
-            assert!(struct_args(module, name).is_empty(), "{name}: no structure converted");
+    fn native_calls_are_ones_their_path_can_make() {
+        for n in super::super::we_native::WE_NATIVE {
+            let entry = api_registry::find_by_module_and_name(n.module, n.name).and_then(api_registry::find).unwrap_or_else(|| panic!("{} is a registry call", n.name));
+            let call = WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).unwrap_or_else(|| panic!("{} is a WE call", n.name));
+            assert_eq!(call.pointer_outs | call.mparams, 0, "{}", n.name);
+            assert!(INOUT_PLACES.iter().all(|p| p.0 != n.name), "{}", n.name);
+            assert!(struct_args(n.module, n.name).is_empty(), "{}: no structure converted", n.name);
+            assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args == entry.argc, "{}", n.name);
+            assert!(!LOWERED_MPARAM_CALLS.contains(&(n.module, n.name)), "{}", n.name);
         }
-        // Not set: the low half as it is; set: whole for that low half only.
-        assert_eq!(wide_address(2, 0x1234), None);
-        pass_wide_address(2, 0x5000, WE_EXT_AREA + 0x5000);
-        assert_eq!(wide_address(2, 0x5000), Some(WE_EXT_AREA + 0x5000));
-        assert_eq!(wide_address(2, 0x6000), None, "another value than the one passed");
-        assert_eq!(wide_address(1, 0x5000), None, "another argument");
-        WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
     }
 
     /// Round fourteen W1: an array past 4 GB is copied below it whole, its
@@ -2880,13 +2825,12 @@ mod tests {
         assert!(l.enable_we_pool());
         let mut va = 0u64;
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
-        pass_wide_address(2, va as u32, va);
-        assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_PAGE_SIZE, va as u32, 4 * (QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH + 1)), NO_ERROR);
-        WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
+        let wide = crate::loader::guest_ptr::GuestPtr::wide(va);
+        assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_PAGE_SIZE, wide, 4 * (QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH + 1)), NO_ERROR);
         assert_eq!(l.we_read_u32(va), Some(260), "QSV_MAX_PATH_LENGTH");
         assert_eq!(l.we_read_u32(va + 4 * u64::from(QSV_PAGE_SIZE - QSV_MAX_PATH_LENGTH)), Some(4096), "QSV_PAGE_SIZE");
         l.guest_write::<u32>(0x9000, 0).unwrap();
-        assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, 0x9000, 4), NO_ERROR);
+        assert_eq!(l.dos_query_sys_info(QSV_MAX_PATH_LENGTH, QSV_MAX_PATH_LENGTH, crate::loader::guest_ptr::GuestPtr::narrow(0x9000), 4), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(0x9000), Some(260), "below 4 GB as before");
     }
 

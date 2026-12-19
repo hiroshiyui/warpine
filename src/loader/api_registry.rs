@@ -31,6 +31,7 @@ use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, T
 use super::pmspl::SplEnum;
 use super::rexxapi::{Kind, RexxSignal};
 use super::ApiResult;
+use super::guest_ptr::GuestPtr;
 use super::vm_backend::VcpuBackend;
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -281,9 +282,9 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 280, module: "DOSCALLS", name: "DosWaitChild",     argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_wait_child(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: 281, module: "DOSCALLS", name: "DosRead",          argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_read(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_read_at(a[0],GuestPtr::narrow(a[1]),a[2],GuestPtr::narrow(a[3]))) },
     ApiEntry { ordinal: 282, module: "DOSCALLS", name: "DosWrite",         argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_write(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_write_at(a[0],GuestPtr::narrow(a[1]),a[2],GuestPtr::narrow(a[3]))) },
     ApiEntry { ordinal: 283, module: "DOSCALLS", name: "DosExecPgm",       argc: 7,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_exec_pgm(a[0],a[1],a[2],a[3],a[4],a[5],a[6])) },
     ApiEntry { ordinal: 284, module: "DOSCALLS", name: "DosDevIOCtl",      argc: 9,
@@ -412,7 +413,7 @@ static REGISTRY: &[ApiEntry] = &[
 
     // ── DOSCALLS — system info ────────────────────────────────────────────
     ApiEntry { ordinal: 348, module: "DOSCALLS", name: "DosQuerySysInfo",  argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_sys_info(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_sys_info(a[0],a[1],GuestPtr::narrow(a[2]),a[3])) },
     ApiEntry { ordinal: 349, module: "DOSCALLS", name: "DosWaitThread",    argc: 2,
                handler: |l,_v,id,a| ApiResult::Normal(l.dos_wait_thread(id,a[0],a[1])) },
 
