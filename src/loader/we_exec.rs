@@ -991,7 +991,10 @@ pub(crate) fn route(ordinal: u32) -> Route {
 pub(crate) enum Reach {
     /// No pointer among its arguments.
     Values,
-    /// Every pointer, where it is: a native call, or a memory call.
+    /// Every pointer, where it is: a native call, or a memory call (whose
+    /// address in the area is taken whole; `DosAllocMem` without
+    /// `OBJ_ANY` is a registry call, its place below 4 GB or in the
+    /// window).
     Whole,
     /// Every pointer, through copies below 4 GB of the lengths its row's
     /// marks give.
@@ -1005,12 +1008,12 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 15), (Reach::Copied, 123), (Reach::Partly, 24), (Reach::Window, 509)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 15), (Reach::Copied, 115), (Reach::Partly, 32), (Reach::Window, 509)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
 pub(crate) fn reach(row: &WeCall) -> Reach {
-    let route = if matches!(row.module, "PMWIN" | "PMGPI") { Route::Pm } else { route(row.ordinal) };
+    let route = route(row.ordinal);
     let args = |marks: &mut dyn Iterator<Item = u8>| marks.fold(0u16, |m, k| m | (1 << k));
     let records = args(&mut row.buffers.iter().map(|b| b.0)) | args(&mut row.fixed.iter().map(|f| f.0))
         | args(&mut row.arrays.iter().map(|a| a.0));
@@ -1022,9 +1025,12 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     };
     // A pointer's place (`pointer_outs`) is raised after the call, not copied.
     let copied = copied & row.pointers & !row.pointer_outs;
+    // A converted structure (`STRUCT_CALLS`) is lowered, never copied: its
+    // call does not take every pointer there, whatever its marks say.
+    let structs = !struct_args(row.module, row.name).is_empty();
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
     else if matches!(route, Route::Native | Route::Memory) { Reach::Whole }
-    else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 { Reach::Copied }
+    else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
     else if copied != 0 { Reach::Partly }
     else { Reach::Window }
 }
@@ -2373,7 +2379,7 @@ mod tests {
         // Each row goes the route of its kind, and a call outside the
         // rows only one of the special ones.
         for c in WE_CALLS {
-            let r = if matches!(c.module, "PMWIN" | "PMGPI") { Route::Pm } else { route(c.ordinal) };
+            let r = route(c.ordinal);
             let expected: &[Route] = match c.module {
                 "PMWIN" | "PMGPI" => &[Route::Pm],
                 "VIOCALLS" | "KBDCALLS" | "MOUCALLS" => &[Route::Subsystem],

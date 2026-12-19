@@ -120,7 +120,7 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 
 ### What the review found
 
-1. **Nine mechanisms pass a call's arguments.** Pointers lowered into the pool's window; copies below 4 GB freed at return (DOSCALLS); copies kept until the call returns (40 PMWIN calls); structures converted (42 calls); small special tables (string tables, in/out places, lowered `MPARAM`s, SOM's specials); calls matched by name inside the dispatch (exceptions, memory, threads, exit lists); native pointers (this ADR); TCPIP64's own table; handlers branching on the width themselves (69 places in 22 files). No one place said how a given call is made.
+1. **Nine mechanisms pass a call's arguments.** Pointers lowered into the pool's window; copies below 4 GB freed at return (DOSCALLS); copies kept until the call returns (40 PMWIN calls); structures converted (41 calls); small special tables (string tables, in/out places, lowered `MPARAM`s, SOM's specials); calls matched by name inside the dispatch (exceptions, memory, threads, exit lists); native pointers (this ADR); TCPIP64's own table; handlers branching on the width themselves (69 places in 22 files). No one place said how a given call is made.
 2. **What works depends on where memory lands.** `DosAllocMem(OBJ_ANY)` gives memory from the 2.75 GB pool first, then from the reservation area. Most calls take pointers in the pool's window but not in the area, so the same call with the same buffer works until the pool is full and fails after. The tests rarely reached that state.
 3. **The call boundary was not fuzzed,** though every value it shapes is the program's.
 
@@ -134,8 +134,8 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
    |---|---:|---|
    | `Values` | 327 | no pointer among its arguments |
    | `Whole` | 15 | every pointer where it is (native calls, the memory calls) |
-   | `Copied` | 123 | every pointer, through copies of the lengths its row's marks give |
-   | `Partly` | 24 | some pointers through copies, the others refused there |
+   | `Copied` | 115 | every pointer, through copies of the lengths its row's marks give |
+   | `Partly` | 32 | some pointers through copies, the others (a converted structure among them) refused there |
    | `Window` | 509 | a pointer there is refused |
 
    The stages of this ADR bring `Window` and `Partly` to 0 and move `Copied` to `Whole`. They may only shrink otherwise.
@@ -144,7 +144,15 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 
 ### Left open
 
+- **`route` is worked out at every call,** with another search of the rows. A table by ordinal built once would do if it shows in a profile.
+
 - **One refusal rule.** A pointer that is no memory answers the row's refusal on the old routes and the handler's own code on the native one. It becomes the handler's everywhere as calls turn native.
 - **The kept copies' settling by stack pointer** (`KeptCopies`) stays until stage 5 removes the copies.
 - **Per-call tests at three places** (below 4 GB, the window, the area) are not generated yet: the area-first run covers what the samples call, not each of the 998 rows.
+
+### The review of this addendum's commit (2026-12-19)
+
+- It compared the dispatch before and after for every ordinal from 0 to 65,535: the same branch, the same memory-call attempt and the same result kind for each.
+- `reach` had counted a call with a converted structure (`STRUCT_CALLS`: `DosOpen`'s `EAOP2`, `WinQueryClassInfo`, `DevOpenDC` …) as `Copied`, though the structure is lowered and so refused in the area. Such a call is `Partly` now: 115 `Copied`, 32 `Partly`.
+- The area-first test took one passing line as a sample having run to its end, so a sample ending early would have read as gaps closed. It asks for the sample's `done` line now, and pins the area's size.
 

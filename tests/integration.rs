@@ -4323,14 +4323,19 @@ fn we_samples_with_memory_from_the_area_first() {
     for (sample, target, exe, args) in samples {
         let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}")]).args(target).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let (out, _) = run_sample_args(dir.path().join(exe).to_str().unwrap(), args, 30,
-                                       &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "area")]);
+        let (out, code) = run_sample_args(dir.path().join(exe).to_str().unwrap(), args, 30,
+                                       &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_HIGH_MEMORY_AREA", "64G")]);
         if out.contains("skipped: no memory past 4 GB") || out.contains("skip ") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{sample}: no memory past 4 GB, and it is required:\n{out}");
             return;
         }
-        // Each ran to its end: a gap fails a check, it ends no program.
-        assert!(out.contains("done") || out.contains("ok   "), "{sample} did not run to its end:\n{out}");
+        // Each ran to its end: a gap fails a check, it ends no program
+        // (one that ended early would hide its later checks, and read as
+        // gaps closed).
+        // we_hello's `high` mode prints no such line: it ends with its
+        // count of failed checks, 0 with no gap of its own listed.
+        let ended = if args.is_empty() { out.contains(&format!("{sample}: done")) } else { code == 0 };
+        assert!(ended, "{sample} did not run to its end (exit {code}):\n{out}");
         failing.extend(out.lines().filter(|l| l.contains("FAIL")).map(|l| l.trim().to_string()));
     }
     let listed: std::collections::BTreeSet<String> = std::fs::read_to_string(WE_AREA_GAPS).expect("the gaps' file")
