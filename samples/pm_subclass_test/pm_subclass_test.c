@@ -52,6 +52,7 @@
  * followed by "pm_subclass_test: done <passed>/<total>".
  */
 #define INCL_WIN
+#define INCL_WINSTDSPIN
 #define INCL_GPI
 #define INCL_DOS
 #include <os2.h>
@@ -78,6 +79,15 @@ static SWP   before_loop;
 static int   n_match = 0, n_dial_focus = 0;
 /* OK's subclass: the BM_CLICKs it passed on (round nine P3). */
 static PFNWP old_ok;
+/* A spin button's and a combination box's subclassed fields (round
+   thirteen P2): what WM_SETWINDOWPARAMS gave them; the combination box's
+   refuses while refuse_combo is set. */
+static PFNWP old_sfield, old_cfield;
+static int   n_sfield_set = 0, n_cfield_set = 0, refuse_combo = 0;
+static char  sfield_got[16], cfield_got[16];
+#ifndef CBID_EDIT
+#define CBID_EDIT 0x029B
+#endif
 static int   n_ok_click = 0;
 static USHORT last_match = 0;
 /* A radio button's subclass: the BM_SETCHECKs a click sent through it
@@ -86,6 +96,14 @@ static PFNWP old_radio;
 static int   n_radio_setcheck = 0;
 static LONG  last_radio_check = -1;
 static HWND  thread_frame = NULLHANDLE;
+/* Another thread setting and reading the field's text (round thirteen
+   P2): its calls' results, and whether the subclass saw them as sends
+   across threads. */
+static volatile int far_done = 0;
+static BOOL  far_set = FALSE;
+static LONG  far_len = 0;
+static char  far_text[16];
+static int   n_field_across = 0;
 static int   n_field_set = 0, n_field_query = 0;
 static int   n_own_set = 0;
 static char  own_got[16];
@@ -178,8 +196,40 @@ static MRESULT EXPENTRY FieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     if( msg == WM_CHAR ) n_field_char++;
     if( msg == WM_PAINT ) n_field_paint++;
     if( msg == WM_SETWINDOWPARAMS ) n_field_set++;
+    if( ( msg == WM_SETWINDOWPARAMS || msg == WM_QUERYWINDOWPARAMS ) && WinInSendMsg( hab ) ) n_field_across++;
     if( msg == WM_QUERYWINDOWPARAMS ) n_field_query++;
     return old_field( hwnd, msg, mp1, mp2 );
+}
+
+/* Copy WM_SETWINDOWPARAMS's text (at most n - 1 bytes) into got. */
+static void params_text( MPARAM mp1, char *got, int n )
+{
+    PWNDPARAMS wp = (PWNDPARAMS)mp1;
+    int        len = 0;
+    if( wp != NULL && ( wp->fsStatus & WPM_TEXT ) && wp->pszText != NULL ) {
+        len = (int)wp->cchText < n - 1 ? (int)wp->cchText : n - 1;
+        memcpy( got, wp->pszText, len );
+    }
+    got[len] = '\0';
+}
+
+static MRESULT EXPENTRY SpinFieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_SETWINDOWPARAMS ) {
+        n_sfield_set++;
+        params_text( mp1, sfield_got, sizeof( sfield_got ) );
+    }
+    return old_sfield( hwnd, msg, mp1, mp2 );
+}
+
+static MRESULT EXPENTRY ComboFieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_SETWINDOWPARAMS ) {
+        n_cfield_set++;
+        params_text( mp1, cfield_got, sizeof( cfield_got ) );
+        if( refuse_combo ) return (MRESULT)FALSE;
+    }
+    return old_cfield( hwnd, msg, mp1, mp2 );
 }
 
 /* A label whose subclass keeps its own text: it answers "secret" and
@@ -352,6 +402,18 @@ static void APIENTRY ThreadFn( ULONG arg )
     /* Ends without WinDestroyWindow or WinDestroyMsgQueue. */
 }
 
+static void APIENTRY FarTextFn( ULONG arg )
+{
+    HAB h = WinInitialize( 0 );
+    HMQ q = WinCreateMsgQueue( h, 0 );
+    (void)arg;
+    far_set = WinSetWindowText( field, "Far" );
+    far_len = WinQueryWindowText( field, sizeof( far_text ), far_text );
+    WinDestroyMsgQueue( q );
+    WinTerminate( h );
+    far_done = 1;
+}
+
 static void run_checks( void )
 {
     RECTL     r, rc0, rc1;
@@ -507,6 +569,66 @@ static void run_checks( void )
         check( "... with the sizes set to 0", wp.cchText == 0 && wp.cbCtlData == 0, TRUE );
         WinDestroyWindow( own );
         /* The field as it was, for the test's picture. */
+        WinSetWindowText( field, "A" );
+    }
+
+    /* Warpine's own changes of a spin button's and a combination box's
+       field go through the field's subclass (round thirteen P2). */
+    {
+        HWND spin = WinCreateWindow( client, WC_SPINBUTTON, "", SPBS_MASTER | SPBS_NUMERICONLY | WS_VISIBLE,
+                                     220, 200, 80, 22, client, HWND_TOP, 40, NULL, NULL );
+        HWND combo = WinCreateWindow( client, WC_COMBOBOX, "", CBS_DROPDOWN | WS_VISIBLE,
+                                      220, 100, 100, 90, client, HWND_TOP, 41, NULL, NULL );
+        HWND sfield = WinQueryWindow( spin, QW_TOP );
+        HWND cfield = WinWindowFromID( combo, CBID_EDIT );
+        char buf[16];
+        check( "a spin button has its field", sfield != NULLHANDLE, TRUE );
+        check( "a combination box its CBID_EDIT field", cfield != NULLHANDLE, TRUE );
+        old_sfield = WinSubclassWindow( sfield, SpinFieldProc );
+        old_cfield = WinSubclassWindow( cfield, ComboFieldProc );
+        WinSendMsg( spin, SPBM_SETLIMITS, MPFROMLONG( 20 ), MPFROMLONG( 0 ) );
+        n_sfield_set = 0;
+        WinSendMsg( spin, SPBM_SETCURRENTVALUE, MPFROMLONG( 12 ), 0 );
+        check( "SPBM_SETCURRENTVALUE reaches the subclassed field", n_sfield_set, 1 );
+        check( "... as WM_SETWINDOWPARAMS with \"12\"", strcmp( sfield_got, "12" ), 0 );
+        WinQueryWindowText( sfield, sizeof( buf ), buf );
+        check( "... which the field carried out", strcmp( buf, "12" ), 0 );
+        WinSendMsg( spin, SPBM_SPINUP, MPFROMLONG( 1 ), 0 );
+        check( "SPBM_SPINUP through it too", n_sfield_set == 2 && strcmp( sfield_got, "13" ) == 0, TRUE );
+
+        WinSendMsg( combo, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Apple" ) );
+        WinSendMsg( combo, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Pear" ) );
+        n_cfield_set = 0;
+        WinSendMsg( combo, LM_SELECTITEM, MPFROMSHORT( 1 ), MPFROMSHORT( TRUE ) );
+        check( "a combination box's selection reaches its subclassed field", n_cfield_set, 1 );
+        check( "... as WM_SETWINDOWPARAMS with \"Pear\"", strcmp( cfield_got, "Pear" ), 0 );
+        WinQueryWindowText( cfield, sizeof( buf ), buf );
+        check( "... which the field carried out", strcmp( buf, "Pear" ), 0 );
+        refuse_combo = 1;
+        WinSendMsg( combo, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
+        WinQueryWindowText( cfield, sizeof( buf ), buf );
+        check( "a subclass refusing it keeps the field's text",
+               n_cfield_set == 2 && strcmp( cfield_got, "Apple" ) == 0 && strcmp( buf, "Pear" ) == 0, TRUE );
+        refuse_combo = 0;
+        WinDestroyWindow( spin );
+        WinDestroyWindow( combo );
+    }
+
+    /* Another thread's WinSetWindowText / WinQueryWindowText reach the
+       field's subclass as sends across threads; this thread takes them
+       while it waits (round thirteen P2). */
+    {
+        QMSG q;
+        n_field_set = n_field_query = n_field_across = 0;
+        DosCreateThread( &tid, FarTextFn, 0, 0, 65536 );
+        while( !far_done ) {
+            if( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+            else DosSleep( 1 );
+        }
+        DosWaitThread( &tid, DCWW_WAIT );
+        check( "another thread's WinSetWindowText on the field", far_set, TRUE );
+        check( "... through its subclass, as a send across threads", n_field_set == 1 && n_field_across == 2, TRUE );
+        check( "... and its WinQueryWindowText", far_len == 3 && strcmp( far_text, "Far" ) == 0 && n_field_query == 1, TRUE );
         WinSetWindowText( field, "A" );
     }
 

@@ -349,9 +349,11 @@ impl Loader {
 
     /// Put the current value of spin button `hwnd` into its field; the
     /// owner is told `SPBN_CHANGE` when the text changed.
+    /// A subclassed field gets it through its subclass (round thirteen P2,
+    /// `show_field_text`).
     fn spin_show_current(&self, hwnd: u32) {
-        let changed = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
+        let (entry, text) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
             let Some(style) = wm.get_window(hwnd).map(|w| w.style) else { return };
             let Some(s) = wm.spin_state(hwnd) else { return };
             let entry = s.entry;
@@ -359,17 +361,10 @@ impl Loader {
                 wm.get_window(entry).map_or(0, |w| w.text_limit)
             } else { 0 };
             let Some(text) = s.text_of(s.current, pad) else { return };
-            let Some(e) = wm.get_window_mut(entry) else { return };
-            if e.text == text {
-                return;
-            }
-            let n = text.chars().count();
-            e.text = text;
-            (e.edit_anchor, e.edit_caret, e.edit_scroll) = (n, n, 0);
-            entry
+            if wm.get_window(entry).is_none_or(|e| e.text == text) { return; }
+            (entry, text)
         };
-        self.repaint_control(changed);
-        self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, SPBN_CHANGE, hwnd);
+        self.show_field_text(super::pm_dialog::FieldText { entry, text, control: hwnd, code: SPBN_CHANGE, select_all: false });
     }
 
     /// Spin `hwnd` `steps` values on (negative: back). FALSE when there is
@@ -672,6 +667,52 @@ mod tests {
     }
 
     fn pos(x: i32, y: i32) -> u32 { (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16) }
+
+    /// Round thirteen P2: a spin button whose field the program subclassed
+    /// gives it its value as WM_SETWINDOWPARAMS through the subclass, a
+    /// call chain returning the message's own result; the owner is told
+    /// SPBN_CHANGE once the chain has ended, not before. Outside a call of
+    /// the window's thread, and in a chain's built-in step, it is set at once.
+    #[test]
+    fn a_subclassed_field_gets_the_value_through_its_subclass() {
+        use crate::loader::pm_hook::{CallStep, ChainThen, ParamsAsk};
+        const SUBCLASS: u32 = 0x0002_0000;
+        let fx = fixture();
+        let (s, e) = fx.spin(0, 1);
+        fx.send(s, SPBM_SETLIMITS, 9, 0);
+        fx.notes();
+        fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(e).unwrap().pfn_wp = SUBCLASS;
+        // No call of the window's thread: at once, as before.
+        fx.send(s, SPBM_SETCURRENTVALUE, 3, 0);
+        assert_eq!(fx.text(s), "3");
+        assert_eq!(fx.notes(), vec![(1, SPBN_CHANGE, s)]);
+
+        crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
+        let r = fx.loader.dispatch_builtin_control(s, SPBM_SETCURRENTVALUE, 7, 0);
+        let ApiResult::CallChain(chain) = r else { panic!("a chain, got {r:?}") };
+        let CallStep::Guest { proc_addr, args, .. } = &chain.steps[0] else { panic!("a guest step") };
+        assert_eq!((*proc_addr, args[0], args[1]), (SUBCLASS, e, WM_SETWINDOWPARAMS));
+        let block = args[2];
+        assert_eq!(fx.loader.guest_read::<u32>(block + 4), Some(1), "cchText");
+        let psz = fx.loader.guest_read::<u32>(block + 8).unwrap();
+        assert_eq!(fx.loader.read_guest_string(psz), "7");
+        assert_eq!(fx.text(s), "3", "left to the subclass");
+        assert!(fx.notes().is_empty(), "the owner is told after");
+        let ChainThen::WindowParams { ask: ParamsAsk::Field { result, .. }, .. } = chain.then else { panic!("{:?}", chain.then) };
+        assert_eq!(result, 1, "SPBM_SETCURRENTVALUE's TRUE");
+        // The subclass passes it on: the built-in field takes it; the end
+        // settles it and tells the owner.
+        fx.loader.dispatch_builtin_at_once(e, WM_SETWINDOWPARAMS, block, 0);
+        let ChainThen::WindowParams { block, ask } = chain.then else { unreachable!() };
+        assert_eq!(fx.loader.window_params_done(block, ask, 1), 1);
+        assert_eq!(fx.text(s), "7");
+        assert_eq!(fx.notes(), vec![(1, SPBN_CHANGE, s)]);
+        // A chain's built-in step sets it at once.
+        let r = fx.loader.dispatch_builtin_at_once(s, SPBM_SETCURRENTVALUE, 2, 0);
+        assert!(matches!(r, ApiResult::Normal(1)), "{r:?}");
+        assert_eq!(fx.text(s), "2");
+        crate::loader::interrupt::end_call();
+    }
 
     #[test]
     fn values_spin_round_and_parse() {

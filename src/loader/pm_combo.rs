@@ -295,6 +295,8 @@ impl Loader {
     /// Put the text of the list's selected item into the entry field of
     /// combination box `hwnd` (all of it selected, as PM shows a picked
     /// item — unverified), telling the owner `CBN_EFCHANGE` when it changed.
+    /// A subclassed field gets it through its subclass (round thirteen P2,
+    /// `show_field_text`).
     pub(super) fn combo_take_selection(&self, hwnd: u32) {
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -303,15 +305,17 @@ impl Loader {
                 .and_then(|l| l.listbox_sel.next_after(None).and_then(|i| l.listbox_items.get(i).cloned()))
             else { return };
             let Some(e) = wm.get_window_mut(c.entry) else { return };
-            let changed = e.text != text;
-            let n = text.chars().count();
-            e.text = text;
-            (e.edit_anchor, e.edit_caret, e.edit_scroll) = (0, n, 0);
-            changed.then_some(c.entry)
+            if e.text == text {
+                // The same text: only shown selected again.
+                let n = text.chars().count();
+                (e.edit_anchor, e.edit_caret, e.edit_scroll) = (0, n, 0);
+                None
+            } else {
+                Some((c.entry, text))
+            }
         };
-        if let Some(entry) = changed {
-            self.repaint_control(entry);
-            self.notify_combo_owner(hwnd, CBN_EFCHANGE);
+        if let Some((entry, text)) = changed {
+            self.show_field_text(super::pm_dialog::FieldText { entry, text, control: hwnd, code: CBN_EFCHANGE, select_all: true });
         }
     }
 

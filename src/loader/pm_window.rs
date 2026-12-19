@@ -211,16 +211,27 @@ impl super::Loader {
     /// `WinQueryWindowTextLength` (and their dialog-item forms) send a
     /// window's parameters through (ADR-0209): the window's own, a program's
     /// class procedure or the one a built-in control or frame was subclassed
-    /// with, for a window of the calling thread in a 32-bit program. None:
-    /// Warpine sets or reads the text itself, as before (a built-in window
-    /// not subclassed, another thread's or program's window, a WE program's,
-    /// whose procedure would read a `WNDPARAMS` of 64 bits).
-    pub(crate) fn params_proc(&self, tid: u32, hwnd: u32) -> Option<u32> {
+    /// with, for a window of a thread of this 32-bit program (another
+    /// thread's as a send across threads, `params_across`, round thirteen
+    /// P2). None: Warpine sets or reads the text itself, as before (a
+    /// built-in window not subclassed, another program's window, a WE
+    /// program's, whose procedure would read a `WNDPARAMS` of 64 bits).
+    /// `tid` is the caller's thread.
+    pub(crate) fn params_proc(&self, hwnd: u32) -> Option<u32> {
         if self.is_we() { return None; }
         let wm = self.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(hwnd)?;
-        if wm.queue_thread(w.hmq) != Some(tid) { return None; }
+        wm.queue_thread(w.hmq)?;
         Some(wm.own_proc(hwnd)).filter(|&p| p != 0)
+    }
+
+    /// Whether `hwnd` belongs to another thread of the program than `tid`:
+    /// its window parameters are then sent across threads
+    /// (`WinInSendMsg` TRUE in its procedure, round thirteen P2; they were
+    /// set and read directly).
+    fn params_across(&self, tid: u32, hwnd: u32) -> bool {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        wm.get_window(hwnd).and_then(|w| wm.queue_thread(w.hmq)).is_some_and(|t| t != tid)
     }
 
     /// Send `msg` (WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS) to `hwnd`'s
@@ -233,7 +244,7 @@ impl super::Loader {
                                           text: &[u8]) -> Option<ApiResult> {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let ParamsRequest { status, cch, psz } = ask;
-        let proc_addr = self.params_proc(tid, hwnd)?;
+        let proc_addr = self.params_proc(hwnd)?;
         let text_len = u32::try_from(text.len()).ok()?;
         let size = WNDPARAMS_BYTES.checked_add(text_len)?.checked_add(1)?;
         let block = self.shared.mem_mgr.lock_or_recover().alloc_kept(size)?;
@@ -252,23 +263,42 @@ impl super::Loader {
             _ => super::pm_hook::ParamsAsk::Length,
         };
         let step = CallStep::send(proc_addr, hwnd, msg, block, 0);
-        Some(self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::WindowParams { block, ask })))
+        let mut chain = CallChain::new(tid, vec![step], false, ChainThen::WindowParams { block, ask });
+        chain.inter_thread_send = self.params_across(tid, hwnd);
+        Some(self.start_chain(chain))
     }
 
     /// `WinSetWindowText`'s text sent as WM_SETWINDOWPARAMS (ADR-0209),
     /// in the window's code page; None: set it directly.
     pub(crate) fn set_text_through_proc(&self, tid: u32, hwnd: u32, text: &str) -> Option<ApiResult> {
-        self.params_proc(tid, hwnd)?;
+        self.params_proc(hwnd)?;
         let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
         let cch = u32::try_from(bytes.len()).ok()?;
         self.ask_params_through_proc(tid, hwnd, WM_SETWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: None }, &bytes)
+    }
+
+    /// A spin button's or combination box's `field` text sent as
+    /// WM_SETWINDOWPARAMS through the field's subclass (round thirteen P2),
+    /// the chain's end settling it and giving `result`; None: set it
+    /// directly.
+    pub(crate) fn set_field_through_proc(&self, tid: u32, field: &super::pm_dialog::FieldText, result: u32) -> Option<ApiResult> {
+        self.params_proc(field.entry)?;
+        let bytes = super::codepage::cp_encode(&field.text, self.window_codepage(field.entry));
+        let cch = u32::try_from(bytes.len()).ok()?;
+        let r = self.ask_params_through_proc(tid, field.entry, WM_SETWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: None }, &bytes)?;
+        let ApiResult::CallChain(mut chain) = r else { return Some(r) };
+        if let super::pm_hook::ChainThen::WindowParams { block, .. } = chain.then {
+            chain.then = super::pm_hook::ChainThen::WindowParams { block, ask: super::pm_hook::ParamsAsk::Field {
+                entry: field.entry, control: field.control, code: field.code, select_all: field.select_all, result } };
+        }
+        Some(ApiResult::CallChain(chain))
     }
 
     /// `WinQueryWindowText`'s WM_QUERYWINDOWPARAMS (ADR-0209): the
     /// program's buffer as `pszText`, emptied first, so a procedure that
     /// writes nothing gives an empty string; None: read it directly.
     pub(crate) fn query_text_through_proc(&self, tid: u32, hwnd: u32, cch_max: usize, buf: u32) -> Option<ApiResult> {
-        self.params_proc(tid, hwnd)?;
+        self.params_proc(hwnd)?;
         let cch = u32::try_from(cch_max).ok()?;
         if cch == 0 { return Some(ApiResult::Normal(0)); }
         if self.guest_write::<u8>(buf, 0).is_none() { return Some(self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS)); }
@@ -286,6 +316,10 @@ impl super::Loader {
         self.shared.mem_mgr.lock_or_recover().free(block);
         match ask {
             ParamsAsk::Set => (answer != 0) as u32,
+            ParamsAsk::Field { entry, control, code, select_all, result } => {
+                self.field_text_settled(entry, control, code, select_all);
+                result
+            }
             ParamsAsk::Length => cch,
             ParamsAsk::Text { buf, max } => {
                 if max == 0 { return 0; }
@@ -552,14 +586,21 @@ mod tests {
     /// WinSetWindowText, WinQueryWindowText and WinQueryWindowTextLength on
     /// a window with a procedure of the program's send it its parameters
     /// (ADR-0209); the chain's end frees the block and gives the API's
-    /// result. Another thread's window is read and set directly.
+    /// result. Another thread's window gets them as a send across threads
+    /// (round thirteen P2: it was read and set directly).
     #[test]
     fn a_windows_text_goes_through_its_procedure() {
         use super::super::pm_hook::{CallStep, ChainEnd};
         let loader = Loader::new_mock();
         let (_, _, child, _) = tree(&loader);
-        assert_eq!(loader.params_proc(0, child), Some(0x1234));
-        assert_eq!(loader.params_proc(7, child), None, "another thread's window");
+        assert_eq!(loader.params_proc(child), Some(0x1234));
+        // Thread 7 asking thread 0's window: across threads.
+        let Some(ApiResult::CallChain(across)) = loader.set_text_through_proc(7, child, "Hi") else { panic!("a chain") };
+        assert!(across.inter_thread_send, "WinInSendMsg TRUE in its procedure");
+        loader.end_chain_state(&across);
+        let Some(ApiResult::CallChain(own)) = loader.set_text_through_proc(0, child, "Hi") else { panic!("a chain") };
+        assert!(!own.inter_thread_send, "its own thread's");
+        loader.end_chain_state(&own);
         let psz = loader.alloc_zeroed(32).unwrap();
         loader.guest_write_bytes(psz, b"Hi\0").unwrap();
         let read3 = |chain: &super::super::pm_hook::CallChain| {
@@ -602,7 +643,7 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             wm.create_window("WC_ENTRYFIELD".into(), child, hmq)
         };
-        assert_eq!(loader.params_proc(0, field), None);
+        assert_eq!(loader.params_proc(field), None);
         assert!(matches!(call_result(&loader, 877, &[field, psz]), ApiResult::Normal(1)));
     }
 

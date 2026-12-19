@@ -600,6 +600,10 @@ pub(crate) enum ParamsAsk {
     Text { buf: u32, max: u32 },
     /// `WinQueryWindowTextLength`: the `cchText` given back.
     Length,
+    /// A spin button's or combination box's field text through its
+    /// subclass (round thirteen P2): settled as
+    /// `Loader::field_text_settled`, then `result`, the control's handling's.
+    Field { entry: u32, control: u32, code: u32, select_all: bool, result: u32 },
 }
 
 impl ChainThen {

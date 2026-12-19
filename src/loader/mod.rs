@@ -1135,7 +1135,12 @@ impl Loader {
     /// Called from `WinDispatchMsg` when the window has no user-registered
     /// window procedure.  Covers the built-in WC_* controls that OS/2 PM
     /// provides without requiring the app to register a class.
-    pub(crate) fn dispatch_builtin_control(
+    pub(crate) fn dispatch_builtin_control(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        // A field text set inside goes through a subclass (round thirteen P2).
+        self.with_field_texts(|| self.dispatch_builtin_control_inner(hwnd, msg, mp1, mp2))
+    }
+
+    fn dispatch_builtin_control_inner(
         &self,
         hwnd: u32,
         msg: u32,

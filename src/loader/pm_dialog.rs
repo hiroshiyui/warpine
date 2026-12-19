@@ -314,6 +314,25 @@ thread_local! {
     /// This thread runs a built-in step of a call chain
     /// ([`Loader::dispatch_builtin_at_once`]).
     static BUILTIN_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How deep this thread is in [`Loader::dispatch_builtin_control`]:
+    /// a field change recorded inside ([`Loader::show_field_text`]) is
+    /// sent through the field's subclass when the outermost returns.
+    static FIELD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The field change waiting for that (round thirteen P2).
+    static PENDING_FIELD: std::cell::RefCell<Option<FieldText>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A spin button's or combination box's new field text (round thirteen
+/// P2): `text` for field `entry` of control `control`, whose owner is then
+/// told `code` (`SPBN_CHANGE` / `CBN_EFCHANGE`); `select_all` shows it
+/// selected (a combination box's picked item), else the caret after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FieldText {
+    pub entry: u32,
+    pub text: String,
+    pub control: u32,
+    pub code: u32,
+    pub select_all: bool,
 }
 
 impl Loader {
@@ -779,6 +798,68 @@ impl Loader {
         let tid = super::interrupt::current_vcpu().unwrap_or(0);
         let steps = sends.into_iter().map(|(pfn, h, state)| CallStep::send(pfn, h, BM_SETCHECK, state, 0)).collect();
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(result)))
+    }
+
+    /// Run `f`, a built-in control's handling of a message
+    /// ([`Self::dispatch_builtin_control`]): a field text it changed of a
+    /// spin button or combination box whose field the program subclassed
+    /// ([`Self::show_field_text`]) is sent `WM_SETWINDOWPARAMS` through that
+    /// subclass when the outermost handling returns, as a call chain giving
+    /// back its result, the owner told after it (round thirteen P2; it was
+    /// set directly, past the subclass). A handling whose result is a chain
+    /// already, or a built-in step of one, has it set directly.
+    pub(crate) fn with_field_texts(&self, f: impl FnOnce() -> ApiResult) -> ApiResult {
+        let outer = FIELD_DEPTH.with(|d| { let v = d.get(); d.set(v.saturating_add(1)); v == 0 });
+        let r = f();
+        FIELD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if !outer { return r; }
+        let Some(field) = PENDING_FIELD.with(|p| p.borrow_mut().take()) else { return r };
+        if let ApiResult::Normal(result) = r {
+            let tid = super::interrupt::current_vcpu().unwrap_or(0);
+            if let Some(chain) = self.set_field_through_proc(tid, &field, result) { return chain; }
+        }
+        self.set_field_directly(field);
+        r
+    }
+
+    /// Show `field`'s text: kept for its subclass when the field is
+    /// subclassed and this is a built-in control's handling on its thread
+    /// ([`Self::with_field_texts`]), else set at once with its caret, the
+    /// control repainted and its owner told.
+    pub(crate) fn show_field_text(&self, field: FieldText) {
+        let through = FIELD_DEPTH.with(std::cell::Cell::get) > 0 && !BUILTIN_STEP.with(std::cell::Cell::get)
+            && self.shared.window_mgr.lock_or_recover().subclass_proc(field.entry).is_some()
+            && super::interrupt::current_vcpu().is_some() && self.params_proc(field.entry).is_some();
+        if !through { return self.set_field_directly(field); }
+        // One change a handling: an earlier one is set at once.
+        if let Some(earlier) = PENDING_FIELD.with(|p| p.borrow_mut().replace(field)) {
+            self.set_field_directly(earlier);
+        }
+    }
+
+    /// Set `field`'s text in its entry field directly, its caret placed,
+    /// repaint it and tell the owner.
+    pub(crate) fn set_field_directly(&self, field: FieldText) {
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(e) = wm.get_window_mut(field.entry) else { return };
+            e.text = field.text;
+        }
+        self.field_text_settled(field.entry, field.control, field.code, field.select_all);
+    }
+
+    /// A field's text is in place (set directly or through its subclass):
+    /// its caret after it or all of it selected, the field repainted, the
+    /// control's owner told `code`.
+    pub(crate) fn field_text_settled(&self, entry: u32, control: u32, code: u32, select_all: bool) {
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(e) = wm.get_window_mut(entry) else { return };
+            let n = e.text.chars().count();
+            (e.edit_anchor, e.edit_caret, e.edit_scroll) = if select_all { (0, n, 0) } else { (n, n, 0) };
+        }
+        self.repaint_control(entry);
+        self.shared.window_mgr.lock_or_recover().notify_owner(control, code, control);
     }
 
     /// [`Self::dispatch_builtin_control`] for a built-in step of a call
