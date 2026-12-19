@@ -33,6 +33,8 @@ mod we_structs;
 use we_args::{lower_address, resource_mark};
 use we_structs::*;
 
+/// Where the structures are said to be.
+const AT: u32 = 0x0002_0000;
 /// The most structures one input converts.
 const MAX_COUNT: u8 = 4;
 
@@ -76,8 +78,12 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     let lower = |v: u64| lower_address(pool, v);
-    let read = |_: u32, len: usize| if short && len > 0 { None } else { wide.get(..len).map(<[u8]>::to_vec) };
-    let narrowed = narrow(&read, &lower, layout, 0, n);
+    // Read at the address asked, and nowhere else.
+    let read = |at: u32, len: usize| {
+        assert_eq!(at, AT, "the structures' own address");
+        if short && len > 0 { None } else { wide.get(..len).map(<[u8]>::to_vec) }
+    };
+    let narrowed = narrow(&read, &lower, layout, AT, n);
 
     // What each pointer member must become, or `None` for one that
     // refuses the whole.
@@ -119,6 +125,7 @@ fuzz_target!(|data: &[u8]| {
                 Member::Length16 { .. } => {
                     let (given, got) = (u16_at(one, at64), u16_at(out, at32));
                     assert!(usize::from(got) <= size32, "a length inside the 32-bit structure");
+                    assert_eq!(u32::from(got), narrow_length(layout, u32::from(given)));
                     if usize::from(given) >= size64 { assert_eq!(usize::from(got), size32); }
                 }
                 Member::Mparam { .. } => assert_eq!(u32_at(out, at32), u64_at(one, at64) as u32, "a message parameter's low half"),
@@ -128,7 +135,9 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // The handler wrote its copy: the input's bytes over it.
-    let written: Vec<u8> = narrow32.iter().map(|b| b ^ byte()).collect();
+    // (Every byte changed once the input has run out.)
+    let mut filler = 0u8;
+    let written: Vec<u8> = narrow32.iter().map(|b| { filler = filler.wrapping_add(0x3B); b ^ byte() ^ filler }).collect();
     let mut back = wide.clone();
     widen_back(layout, &mut back, &written);
     assert_eq!(back.len(), wide.len());
@@ -157,5 +166,5 @@ fuzz_target!(|data: &[u8]| {
     let mut same = wide.clone();
     widen_back(layout, &mut same, &narrow32);
     let read = |_: u32, len: usize| same.get(..len).map(<[u8]>::to_vec);
-    assert_eq!(narrow(&read, &lower, layout, 0, n).as_deref(), Some(&narrow32[..]), "a round trip");
+    assert_eq!(narrow(&read, &lower, layout, AT, n).as_deref(), Some(&narrow32[..]), "a round trip");
 });

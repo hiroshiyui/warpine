@@ -15,6 +15,7 @@
 
 use std::fmt::Write;
 
+use super::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
 use super::we_calls::WE_CALLS;
 use super::we_exec::{reach, Reach, WeCall, WeCount, WeResult};
 
@@ -79,6 +80,12 @@ struct Hint {
     result: Res,
 }
 
+/// A committed block to read and write, and the same without the commit.
+const COMMITTED: u64 = (PAG_COMMIT | PAG_READ | PAG_WRITE) as u64;
+const READ_WRITE: u64 = (PAG_READ | PAG_WRITE) as u64;
+/// The text `DosWrite` writes, "places..", as two words.
+const TEXT_WORDS: [u64; 2] = [u32::from_le_bytes(*b"plac") as u64, u32::from_le_bytes(*b"es..") as u64];
+
 const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
 
 use Res::{Into, Volatile};
@@ -110,7 +117,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosQueryFSInfo", values: &[(1, Lit(2))], sizes: &[(2, 64)], ..H },
     Hint { name: "DosRead", values: &[(0, Setup("FILE")), (2, Lit(32))], sizes: &[(1, 32)], before: "REWIND", ..H },
     Hint { name: "DosWrite", values: &[(0, Setup("FILE")), (2, Lit(16))], sizes: &[(1, 16)],
-           pokes: &[(1, 0, Lit(0x6361_6C70)), (1, 4, Lit(0x2E2E_7365))], before: "REWIND", ..H },
+           pokes: &[(1, 0, Lit(TEXT_WORDS[0])), (1, 4, Lit(TEXT_WORDS[1]))], before: "REWIND", ..H },
     Hint { name: "DosQueryAppType", strings: &[(0, "PLACES.DAT")], ..H },
     Hint { name: "DosCancelLockRequest", values: &[(0, Setup("FILE"))], ..H },
     Hint { name: "DosSetFileLocks", values: &[(0, Setup("FILE"))], ..H },
@@ -128,9 +135,9 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosWaitChild", values: &[(1, Lit(1))], ..H },
     Hint { name: "DosExecPgm", strings: &[(6, "NOSUCH.EXE")], sizes: &[(0, 64)], ..H },
     Hint { name: "DosQueryCp", values: &[(0, Lit(12))], ..H },
-    Hint { name: "DosAllocMem", values: &[(1, Lit(4096)), (2, Lit(0x13))], volatile: &[0], ..H },
+    Hint { name: "DosAllocMem", values: &[(1, Lit(4096)), (2, Lit(COMMITTED))], volatile: &[0], ..H },
     Hint { name: "DosFreeMem", skip: Some("its pointer is a block's address: it would free the place's own memory"), ..H },
-    Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(0x03))], sizes: &[(0, 4096)], ..H },
+    Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(READ_WRITE))], sizes: &[(0, 4096)], ..H },
     Hint { name: "DosQueryMem", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
     Hint { name: "DosQueryModuleHandle", strings: &[(0, "DOSCALLS")], ..H },
     Hint { name: "DosQueryModuleName", values: &[(0, Setup("HMTE")), (1, Lit(260))], sizes: &[(2, 260)], ..H },

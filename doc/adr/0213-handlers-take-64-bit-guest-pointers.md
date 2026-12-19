@@ -232,7 +232,8 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 - **The list is generated.** `samples/we_places/calls.inc` is written by `src/loader/we_places.rs` (test code) from `WE_CALLS`: every row `we_exec::reach` counts `Whole` or `Copied`. An argument's kind and size come from the row's marks; the values a call needs to do its work come from the module's `HINTS` (a file's handle from the sample's set-up, a level, a name).
 - **A call that becomes native joins it.** `the_three_place_table_is_the_rows` fails while the file is stale. A pointer its row does not size needs a hint, or the test says which. `WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places` rewrites the file.
 - **What is not compared** is marked in the hints: a handle made anew each time, the time, a name that must be new each time (`%c`, the place's digit).
-- **Today:** 126 calls made (74 DOSCALLS, 52 PMWIN and PMGPI), 4 left out with their reasons (`DosFreeMem` would free the place's own memory; `WinBeginPaint` needs `WinEndPaint`; `WinMessageBox` and `WinTrackRect` wait for the user). 57 of DOSCALLS' and 42 of PM's succeed; the others fail alike (a handle that is none, a pipe not there). The integration test `we_calls_answer_alike_at_three_places` holds these numbers.
+- **Today:** 126 calls made (74 DOSCALLS, 52 PMWIN and PMGPI), 4 left out with their reasons (`DosFreeMem` would free the place's own memory; `WinBeginPaint` needs `WinEndPaint`; `WinMessageBox` and `WinTrackRect` wait for the user). 57 of DOSCALLS' and 42 of PM's succeed; the others fail alike (a handle that is none, a pipe not there). The integration test `we_calls_answer_alike_at_three_places` holds the calls made exactly and the successes as the least there may be.
+- **What is made anew** is still checked for being written: whether the call changed such an argument's data must be the same at the three places.
 
 ### What it found
 
@@ -257,4 +258,14 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 - **One thread.** The sample makes its calls from one thread; a copy written back while another thread frees the memory is the unit tests' (`Bounced::write_back`).
 - **Not under `WARPINE_HIGH_MEMORY=area`.** There the window's place is the area's too, so the sample skips; `we_samples_with_memory_from_the_area_first` does not run it.
 
-**Warpine's choices (unverified):** a string inside another argument's copy shares it only for strings the call reads; a returned pointer is mapped back only for rows whose result is a pointer.
+**Warpine's choices (unverified):** a string inside another argument's copy shares it only for strings the call reads; a returned pointer is mapped back only for the calls whose result points into an argument (`RESULT_INTO_ARGUMENT`: `WinNextChar`, `WinPrevChar`).
+
+### The review of this round (2026-12-19)
+
+One reader, given the two commits and not their author's conclusions. Nothing against guest isolation. Fixed:
+
+- **A record at a string that shares a copy** (`DosSearchPath`'s buffer at its file name, the file name inside its path) got a short copy of its own, and the string was then read from it. The shared bytes serve the record when they hold it, else the argument is refused, as for one address given twice (`keep`).
+- **A pointer result was mapped for every pointer row**: `WinDdeRespond`'s `MRESULT` could by chance lie in a copy. Only the two calls above are mapped now.
+- **The mapping was lost through a chain**: focus notes owed at the call's end would have carried the copy's address. The mapped pointer returns at once; the notes go with the thread's next call.
+- **What is made anew was not checked at all** in the sample (16 calls compared by their result alone): whether the call wrote it is compared now.
+- Tests and words: a unit test for a layout without bytes; the fuzz target checks the address read, `Length16` against `narrow_length`, and changes every written byte; named constants in the sample and the hints; these choices in `doc/unverified.md`.

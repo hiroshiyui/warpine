@@ -305,6 +305,16 @@ mod tests {
     /// Lowering without a pool: below 4 GB as it is.
     fn low(v: u64) -> Option<u32> { u32::try_from(v).ok() }
 
+    /// A layout without bytes (`WIDE`, read by the handler where it is)
+    /// converts to nothing, whatever is asked (the fuzz target's finding).
+    #[test]
+    fn a_layout_without_bytes_converts_to_nothing() {
+        assert_eq!(narrow(&|_, _| None, &low, &WIDE, 0, 3), Some(Vec::new()));
+        let mut wide = [0xA5u8; 8];
+        widen_back(&WIDE, &mut wide, &[1, 2, 3, 4]);
+        assert_eq!(wide, [0xA5; 8]);
+    }
+
     /// Each converted structure's 32-bit layout is covered exactly once,
     /// its 64-bit members inside it.
     #[test]

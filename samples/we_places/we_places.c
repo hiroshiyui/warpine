@@ -9,7 +9,8 @@
  *   - in the reservation area at 512 GB (WRP_OBJ_AREA, ADR-0210),
  * with the same values, and the three answers are compared: the result,
  * and every byte of the data its pointers name (but what calls.inc marks
- * as made anew each time: a handle, the time). Each argument has a slot
+ * as made anew each time: a handle, the time; of those, whether the call
+ * wrote them at all is compared). Each argument has a slot
  * of its own in the place's block, twice its data's size: a byte written
  * past the data fails the call too.
  * An ok or FAIL line a call, then "we_places: done".
@@ -30,6 +31,9 @@
 #define SLOT (2 * MAX_DATA)
 #define BLOCK (MAX_ARGS * SLOT)
 #define PLACES 3
+/* Where the pool's window and the reservation area begin. */
+#define WINDOW_BASE 0x100000000UL
+#define AREA_BASE 0x8000000000UL
 
 typedef ULONG_PTR (*PLACEFN)(ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG_PTR,
                              ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG_PTR);
@@ -90,6 +94,8 @@ static unsigned char *block[PLACES];
 /* What each place's turn left: the result and the arguments' data. */
 static ULONG_PTR result[PLACES];
 static unsigned char left[PLACES][MAX_ARGS][MAX_DATA];
+/* A place's block as it was given to the call. */
+static unsigned char given[BLOCK];
 static int failed, succeeded, made;
 
 static void fail(const PLACECALL *c, const char *what, int place, int arg)
@@ -243,7 +249,12 @@ static void turn(const PLACECALL *c, int p)
             a[i] = (ULONG_PTR)slot;
             break;
         case A_INSIDE: a[i] = (ULONG_PTR)(base + (size_t)g->value * SLOT + g->size); break;
-        default: a[i] = (ULONG_PTR)slot; break;
+        default:
+            /* What is made anew starts as a pattern, so that a call
+             * writing zeros there has still written it. */
+            if (g->flags & AF_VOLATILE) memset(slot, 0xA5, g->size);
+            a[i] = (ULONG_PTR)slot;
+            break;
         }
     }
     for (int k = 0; k < c->pokes; k++) {
@@ -251,6 +262,7 @@ static void turn(const PLACECALL *c, int p)
         unsigned v = w->from_setup ? (unsigned)setup[w->value] : w->value;
         memcpy(base + (size_t)w->arg * SLOT + w->at, &v, sizeof v);
     }
+    memcpy(given, base, BLOCK);
     result[p] = c->fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
     if (c->result >= R_INTO) result[p] -= (ULONG_PTR)(base + (size_t)(c->result - R_INTO) * SLOT);
     else result[p] = (ULONG)result[p];
@@ -261,6 +273,8 @@ static void turn(const PLACECALL *c, int p)
         size_t size = g->kind == A_DATA ? g->size : g->kind == A_STRING ? strlen((const char *)slot) + 1 : 0;
         if (g->kind != A_DATA && g->kind != A_STRING) continue;
         if (!(g->flags & (AF_VOLATILE | AF_PER_PLACE))) memcpy(left[p][i], slot, size);
+        /* What is made anew each time: whether the call wrote it. */
+        else if (g->flags & AF_VOLATILE) left[p][i][0] = memcmp(slot, given + (size_t)i * SLOT, size) != 0;
         /* Nothing is written past the data: the rest of its slot is
          * still zeros. */
         for (size_t at = size; at < SLOT; at++) {
@@ -301,7 +315,7 @@ int main(int argc, char **argv)
         va = (ULONG_PTR)at;
         /* Each block is where its place is (a host without memory past
          * 4 GB gives OBJ_ANY memory below it). */
-        if ((p == 0) != (va < 0x100000000UL) || (p == 2) != (va >= 0x8000000000UL)) {
+        if ((p == 0) != (va < WINDOW_BASE) || (p == 2) != (va >= AREA_BASE)) {
             printf("skip the three places: memory %s is at 0x%llx\n", place_name[p], (unsigned long long)va);
             return 0;
         }

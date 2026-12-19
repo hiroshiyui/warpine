@@ -335,6 +335,12 @@ pub(crate) struct Bounced<'a> {
 /// whether the call may write it.
 type Copied = (u64, u32, u32, bool);
 
+/// The PM calls whose result points into one of their string arguments:
+/// only theirs is taken back from a copy to the program's address
+/// (`address_of_copy`). Another pointer result (`WinDdeRespond`'s
+/// `MRESULT`) is whatever a window procedure gave, never a copy's address.
+const RESULT_INTO_ARGUMENT: &[&str] = &["WinNextChar", "WinPrevChar"];
+
 /// The program's address of `v`, a pointer a call returned into one of
 /// its copies below 4 GB (`places`: the program's address, the copy's,
 /// its bytes), if it is one.
@@ -917,6 +923,16 @@ impl super::Loader {
             if let Some(c) = out.copies.iter_mut().find(|c| c.0 == va) {
                 if (c.2 as usize) < data.len() { return Err(ArgError::PointerAbove4Gb(k)); }
                 c.3 |= write;
+                return Ok(());
+            }
+            // The same of a string inside an earlier one's copy
+            // (`aliases`): its bytes to the copy's end serve the mark
+            // when they hold it, and the copy goes back if it is written
+            // (the review of round eighteen: the mark made a short copy
+            // of its own, which the string was then read from).
+            if let Some(&(_, at, left)) = out.aliases.iter().find(|a| a.0 == va) {
+                if (left as usize) < data.len() { return Err(ArgError::PointerAbove4Gb(k)); }
+                if let Some(c) = out.copies.iter_mut().find(|c| at.checked_sub(c.1).is_some_and(|d| d < c.2)) { c.3 |= write; }
                 return Ok(());
             }
             let len = u32::try_from(data.len()).map_err(|_| ArgError::PointerAbove4Gb(k))?;
@@ -1625,7 +1641,7 @@ impl super::Loader {
                     .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
                     .and_then(|()| we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask,
                                            registers, stack, &lower));
-                if call.result == WeResult::Pointer && let Ok(places) = &kept { result_places.clone_from(places); }
+                if RESULT_INTO_ARGUMENT.contains(&call.name) && let Ok(places) = &kept { result_places.clone_from(places); }
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
@@ -1821,12 +1837,14 @@ impl super::Loader {
             }
         };
         // WM_SETFOCUS owed for focus changes this call made (round five P1).
+        // A pointer into a copy returns at once, whole: a chain could carry
+        // only its low half. Focus notes owed go with the thread's next call.
+        if let ApiResult::Normal(v) = result && let Some(va) = address_of_copy(&result_places, v) {
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, va);
+        }
         let result = self.send_deferred_focus(vcpu_id, result);
         match result {
-            ApiResult::Normal(v) => {
-                let in_copy = address_of_copy(&result_places, v);
-                self.we_return_raw(vcpu, vcpu_id, ordinal, in_copy.unwrap_or_else(|| result_kind.rax(self, v)))
-            }
+            ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
     }
@@ -2682,6 +2700,24 @@ mod tests {
         let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 0x100, 0], &|_| None, 0, false).unwrap();
         assert_eq!(b.copies.len(), 2);
         assert!(b.aliases.is_empty());
+        drop(b);
+        // A buffer at a string that shares a copy (DosSearchPath(flag,
+        // pszPath, pszFilename, pBuf, cbBuf), the file name inside the
+        // path, the buffer at the file name): the shared bytes serve it
+        // when they hold it, and the copy is then written back; a longer
+        // buffer refuses the argument, as one address given twice does.
+        let search = WE_CALLS.iter().find(|c| c.name == "DosSearchPath").expect("DosSearchPath");
+        let b = l.we_bounce_in(search, 5, [0, va, va + 2, va + 2, 2, 0], &|_| None, 0, true).unwrap();
+        assert_eq!(b.copies.len(), 1, "no short copy of the buffer's own");
+        assert_eq!(b.lower(va + 2), b.lower(va).map(|c| c + 2), "the file name is still read from the string's copy");
+        assert!(b.copies[0].3, "written back");
+        drop(b);
+        assert!(matches!(l.we_bounce_in(search, 5, [0, va, va + 2, va + 2, 3, 0], &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(3))));
+        // Only these calls' results point into an argument.
+        for name in RESULT_INTO_ARGUMENT {
+            let row = WE_CALLS.iter().find(|c| c.name == *name).unwrap_or_else(|| panic!("{name}"));
+            assert!(row.result == WeResult::Pointer && row.strings != 0, "{name}");
+        }
     }
 
     /// Round fourteen W1: an array past 4 GB is copied below it whole, its
