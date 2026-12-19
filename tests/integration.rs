@@ -4287,6 +4287,60 @@ fn we_cnr_test_from_gcc_and_clang() {
     }
 }
 
+/// The file of the checks known to fail when a WE program's `OBJ_ANY`
+/// memory comes from the reservation area first (ADR-0213 addendum).
+const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
+
+/// WE samples with their `OBJ_ANY` memory from the reservation area first
+/// (`WARPINE_HIGH_MEMORY=area`, ADR-0213 addendum 2026-12-19): what a
+/// program sees once its pool is full, from its first allocation. A call
+/// that takes memory only in the pool's window fails here in every run,
+/// not only for a program large enough to fill 2.75 GB. The checks that
+/// fail are exactly those `tests/we_area_gaps.txt` lists: a new one is a
+/// call that lost the area (or a new check of a call that never had it),
+/// and one that passes now is a gap closed, to strike off the list. One
+/// compiler: the gaps are Warpine's, not the compiler's.
+#[test]
+fn we_samples_with_memory_from_the_area_first() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+    // (sample, make target, program, arguments)
+    let samples: [(&str, &[&str], &str, &[&str]); 7] = [
+        ("we_hello", &[], "we_hello.exe", &["high"]), ("we_vio_test", &[], "we_vio_test.exe", &[]),
+        ("we_pm_test", &[], "we_pm_test.exe", &[]), ("we_pm_controls", &[], "we_pm_controls.exe", &[]),
+        ("we_cnr_test", &[], "we_cnr_test.exe", &[]), ("we_socket_test", &[], "we_socket_test.exe", &[]),
+        ("c_som_test", &["we"], "c_som_test_we.exe", &[]),
+    ];
+    let mut failing = std::collections::BTreeSet::new();
+    for (sample, target, exe, args) in samples {
+        let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}")]).args(target).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let (out, _) = run_sample_args(dir.path().join(exe).to_str().unwrap(), args, 30,
+                                       &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "area")]);
+        if out.contains("skipped: no memory past 4 GB") || out.contains("skip ") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{sample}: no memory past 4 GB, and it is required:\n{out}");
+            return;
+        }
+        // Each ran to its end: a gap fails a check, it ends no program.
+        assert!(out.contains("done") || out.contains("ok   "), "{sample} did not run to its end:\n{out}");
+        failing.extend(out.lines().filter(|l| l.contains("FAIL")).map(|l| l.trim().to_string()));
+    }
+    let listed: std::collections::BTreeSet<String> = std::fs::read_to_string(WE_AREA_GAPS).expect("the gaps' file")
+        .lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+    let new: Vec<_> = failing.difference(&listed).collect();
+    let closed: Vec<_> = listed.difference(&failing).collect();
+    assert!(new.is_empty() && closed.is_empty(),
+            "with OBJ_ANY memory from the area first ({compiler}):\n  failing but not in {WE_AREA_GAPS} (a regression, or a new gap to list): {new:#?}\n  listed but passing (a gap closed: strike it off): {closed:#?}");
+}
+
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and
 /// the stub speaks x86-64 — a breakpoint by function name, arguments

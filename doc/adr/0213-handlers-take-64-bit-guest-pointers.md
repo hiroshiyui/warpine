@@ -114,3 +114,37 @@ Tests: `guest_ptr.rs`'s `through_low_all_refuses_before_the_handler_acts` covers
 - `DosQueryFSAttach`'s answer is checked (its type and drive name);
 - `DosCallNPipe` with its name, question, answer and count past 4 GB, answered by a server thread.
 
+## Addendum 2026-12-19: the review of the 64-bit support, and its foundations
+
+The user asked for a review of the whole 64-bit support, for a consistent and reliable design. It found no way into Warpine's memory, and three things that make the support unreliable for a program.
+
+### What the review found
+
+1. **Nine mechanisms pass a call's arguments.** Pointers lowered into the pool's window; copies below 4 GB freed at return (DOSCALLS); copies kept until the call returns (40 PMWIN calls); structures converted (42 calls); small special tables (string tables, in/out places, lowered `MPARAM`s, SOM's specials); calls matched by name inside the dispatch (exceptions, memory, threads, exit lists); native pointers (this ADR); TCPIP64's own table; handlers branching on the width themselves (69 places in 22 files). No one place said how a given call is made.
+2. **What works depends on where memory lands.** `DosAllocMem(OBJ_ANY)` gives memory from the 2.75 GB pool first, then from the reservation area. Most calls take pointers in the pool's window but not in the area, so the same call with the same buffer works until the pool is full and fails after. The tests rarely reached that state.
+3. **The call boundary was not fuzzed,** though every value it shapes is the program's.
+
+### Decisions
+
+1. **Failures are made deterministic.** `WARPINE_HIGH_MEMORY=area` gives `OBJ_ANY` memory from the reservation area first (`HighMemory::AreaFirst`, `SharedState::we_area_first`): what a program sees once its pool is full, from its first allocation. The integration test `we_samples_with_memory_from_the_area_first` runs the WE samples that allocate such memory under it and holds their failing checks to exactly `tests/we_area_gaps.txt`. A check that fails and is not listed is a regression (or a new gap, to list); a listed check that passes is a gap closed, and the test fails until it is struck off. On 2026-12-19 the list has 21 checks in five samples: SOM's `somRenew`, the container's structures and `pStorage`, dialogs' and controls' pointer parameters, `HK_FINDWORD`, `WinEnumObjectClasses`, `VioWrtTTY`.
+2. **One route a call.** `we_exec::route(ordinal)` alone decides how a call reaches its handler (`Route`: `Socket`, `Exception`, `Memory`, `StartProcess`, `SomSpecial`, `InfoBlocks`, `ExitList`, `CreateThread`, `Table`, `Pm`, `Subsystem`, `Native`, `Registry`, `Unavailable`), and the dispatch follows it. `every_call_has_one_route` holds every hand-kept list to it: each names calls that exist, and each call goes the route its list means.
+3. **The reach of every call is counted.** `we_exec::reach(row)` says what a call's pointers take of memory in the area (`Reach`), from its route and its marks, and a refused call's warning names it. `calls_reach_memory_past_4_gb_as_counted` pins the counts, so a change in them is a decision:
+
+   | Reach | Calls | What it means |
+   |---|---:|---|
+   | `Values` | 327 | no pointer among its arguments |
+   | `Whole` | 15 | every pointer where it is (native calls, the memory calls) |
+   | `Copied` | 123 | every pointer, through copies of the lengths its row's marks give |
+   | `Partly` | 24 | some pointers through copies, the others refused there |
+   | `Window` | 509 | a pointer there is refused |
+
+   The stages of this ADR bring `Window` and `Partly` to 0 and move `Copied` to `Whole`. They may only shrink otherwise.
+4. **The argument shaping is fuzzed.** `we_args`, `narrow_values_fit`, `som_special_args` and `lower_address` moved into `loader/we_args.rs`, which needs no loader. The fuzz target `we_args` gives them registers, stack slots and masks the input chooses and holds the result to the masks: a pointer the address Warpine reaches it at or a refusal naming its argument, never a 64-bit address cut to its low half, never the pool's own addresses or its tables.
+5. **The order of the stages is kept,** with these foundations first: stage 3 (the rest of DOSCALLS) next, then TCPIP64, then PMWIN / PMGPI, where most of the 21 gaps are. `we_exec.rs` is split further (the structure conversion, the copies) once stage 3 has shrunk it; `we_args.rs` is the first part out.
+
+### Left open
+
+- **One refusal rule.** A pointer that is no memory answers the row's refusal on the old routes and the handler's own code on the native one. It becomes the handler's everywhere as calls turn native.
+- **The kept copies' settling by stack pointer** (`KeptCopies`) stays until stage 5 removes the copies.
+- **Per-call tests at three places** (below 4 GB, the window, the area) are not generated yet: the area-first run covers what the samples call, not each of the 998 rows.
+

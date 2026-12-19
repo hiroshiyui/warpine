@@ -2115,6 +2115,7 @@ src/
     kvm_backend.rs     KVM-based VmBackend implementation
     guest_mem.rs       Guest memory read/write/translate helpers
     guest_ptr.rs       A program's pointer at its width (GuestPtr) and its accessors (ADR-0213)
+    we_args.rs         A WE call's arguments shaped for the handlers, without the loader (fuzzed as we_args)
     lx_loader.rs       LX executable loading into guest memory; the FixupHost of lx_fixup.rs
     lx_fixup.rs        LX fixup application without a Loader (apply_fixups over FixupHost), fuzzed as lx_fixup
     ne_exec.rs         NE executable loader: load_ne(), setup_guest_ne(), handle_ne_api_call(), ne_api_arg_bytes()
@@ -2391,7 +2392,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4020: 3815 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 29 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
+The unit tests (4024: 3819 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 29 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2572,6 +2573,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `lx_fixup`, `src/loader/lx_fixup.rs` (fixup application without a `Loader`, behind the `FixupHost` trait): an LX file parsed as `lx_parse` does, its objects placed at their bases or in tiles;
   - `loader_image`, `src/loader/lx_image.rs` with `lx_fixup.rs` and `ne_fixup.rs` (ADR-0112 addendum 2026-12-13): the whole of what the loader does with a module's bytes before it runs, every byte written inside an object or segment, and a module passing `check_resources` holding no resource past its object;
   - `loader_runtime`, `src/loader/module_table.rs` and `lx_image::module_request` (ADR-0112 addendum 2026-12-19): load, load-again, free, run-the-inits and lookup sequences against a model, the tables agreeing with it after every step; every write must lie in an object and inside the 32-bit address space (`seed.sh` copies MZ files into `corpus/lx_fixup`);
+  - `we_args`, `src/loader/we_args.rs` (ADR-0213 addendum 2026-12-19): a WE call's registers, stack slots and row masks as the input chooses them; a pointer comes out as the address Warpine reaches it at or the call is refused at that argument, never an address cut to its low half, never the pool's own addresses or its tables;
   - `msgfile`, where parsed files must round-trip;
   - `os2rc`, the whole of `src/bin/os2rc.rs`: `compile_in_memory` compiles a script to a .res file without reading any file (no `#include`, `RCINCLUDE` or resource file);
   - `somidl`, `src/cpp.rs` and `src/somidl/`: `parse_in_memory` preprocesses and parses an IDL file without reading any file, and a parsed file is dumped and given to every emitter (C, C++ and the bus's, ADR-0191);
@@ -2773,7 +2775,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4020 unit tests (3815 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 481 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4024 unit tests (3819 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 481 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

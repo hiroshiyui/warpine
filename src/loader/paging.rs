@@ -254,7 +254,9 @@ pub fn nx_setting(value: Option<&str>) -> bool {
 
 /// The environment variable that narrows a WE program's high memory for a
 /// run (ADR-0203 addendum, hardening): `pool` gives the pool alone (no
-/// memory past 4 GB), `off` neither, as on a host that refuses them.
+/// memory past 4 GB), `off` neither, as on a host that refuses them;
+/// `area` gives both with `OBJ_ANY` memory from the reservation area
+/// first (ADR-0213 addendum, for tests).
 pub const HIGH_MEMORY_ENV: &str = "WARPINE_HIGH_MEMORY";
 
 /// How much high memory a WE program gets.
@@ -262,17 +264,22 @@ pub const HIGH_MEMORY_ENV: &str = "WARPINE_HIGH_MEMORY";
 pub enum HighMemory {
     /// The pool and the memory past 4 GB (the default).
     All,
+    /// Both, `OBJ_ANY` memory from the reservation area first and from
+    /// the pool only when the area has none: what a program sees once its
+    /// pool is full, from its first allocation.
+    AreaFirst,
     /// The pool alone.
     Pool,
     /// Neither: `OBJ_ANY` allocates below 4 GB.
     Off,
 }
 
-/// `WARPINE_HIGH_MEMORY`'s value: `pool`, or `off` / `0` / `no` / `false`
-/// (any case); anything else, or nothing, is everything.
+/// `WARPINE_HIGH_MEMORY`'s value: `pool`, `area`, or `off` / `0` / `no` /
+/// `false` (any case); anything else, or nothing, is everything.
 pub fn high_memory_setting(value: Option<&str>) -> HighMemory {
     match value {
         Some(v) if v.eq_ignore_ascii_case("pool") => HighMemory::Pool,
+        Some(v) if v.eq_ignore_ascii_case("area") => HighMemory::AreaFirst,
         Some(v) if ["off", "0", "no", "false"].iter().any(|o| v.eq_ignore_ascii_case(o)) => HighMemory::Off,
         _ => HighMemory::All,
     }
@@ -817,8 +824,12 @@ impl super::Loader {
         }
         self.shared.we_pool.store(true, Ordering::Release);
         // Memory past 4 GB (ADR-0203 addendum): without it, the pool alone.
-        if high == HighMemory::All && !self.enable_we_ext() {
-            warn!("the WE memory past 4 GB could not be had: the program has the pool alone");
+        if high != HighMemory::Pool {
+            if self.enable_we_ext() {
+                self.shared.we_area_first.store(high == HighMemory::AreaFirst, Ordering::Release);
+            } else {
+                warn!("the WE memory past 4 GB could not be had: the program has the pool alone");
+            }
         }
         true
     }
@@ -1142,6 +1153,7 @@ mod tests {
     fn high_memory_can_be_narrowed_for_a_run() {
         assert_eq!(high_memory_setting(None), HighMemory::All);
         assert_eq!(high_memory_setting(Some("POOL")), HighMemory::Pool);
+        assert_eq!(high_memory_setting(Some("Area")), HighMemory::AreaFirst);
         assert_eq!(high_memory_setting(Some("off")), HighMemory::Off);
         assert_eq!(high_memory_setting(Some("0")), HighMemory::Off);
         assert_eq!(high_memory_setting(Some("on")), HighMemory::All);

@@ -26,6 +26,9 @@ use super::constants::*;
 use super::threads::ThreadEnd;
 use super::vm_backend::VcpuBackend;
 use super::ApiResult;
+pub use super::we_args::{ArgError, REGISTER_ARGS, we_args};
+pub(crate) use super::we_args::{is_canonical, lower_address, resource_mark};
+use super::we_args::{narrow_values_fit, registry_args, som_special_args, MAX_ARGS};
 
 /// What a WE program's exception is to Warpine (`Loader::we_fault_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,23 +44,8 @@ pub enum WeFault {
     Other,
 }
 
-/// The System V AMD64 psABI's integer argument registers, in order, as
-/// `we_args` takes them: RDI, RSI, RDX, RCX, R8, R9; more arguments are on
-/// the stack above the return address.
-pub const REGISTER_ARGS: usize = 6;
 /// The return address a call pushes: 8 bytes.
 const RETURN_ADDRESS_BYTES: u64 = 8;
-/// The most arguments a WE call passes on (the argument array the
-/// handlers' slots read; 16, as the rows' bit masks are `u16`). It was 12,
-/// which kept `WinCreateWindow` (13) from WE programs (2026-12-11).
-const MAX_ARGS: usize = 16;
-/// The arguments a registry handler takes (`api_registry::ApiEntry`).
-const REGISTRY_ARGS: usize = 10;
-
-/// The first `REGISTRY_ARGS` of a WE call's arguments, for a registry handler.
-fn registry_args(args: [u32; MAX_ARGS]) -> [u32; REGISTRY_ARGS] {
-    std::array::from_fn(|i| args[i])
-}
 /// The exception vectors the IDT holds (`setup_idt`'s stubs).
 const EXCEPTION_VECTORS: u32 = 32;
 /// A long-mode IDT gate's size.
@@ -478,21 +466,6 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("DOSCALLS", "DosSetFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
 ];
 
-/// A WE program's address `va` as the guest address Warpine reaches it at
-/// (ADR-0187), in a process with the pool or without (`pool`): below 4 GB
-/// as it is but the pool's own addresses; in the window, the pool's
-/// allocatable part, its pool address; None for any other. Calls lower
-/// their pointers through it (`Loader::we_lower`), and the GDB stub its
-/// client's addresses (`gdb_stub.rs`).
-pub(crate) fn lower_address(pool: bool, va: u64) -> Option<u32> {
-    if let Ok(low) = u32::try_from(va) {
-        return (!(pool && (WE_POOL_BASE..WE_POOL_END).contains(&low))).then_some(low);
-    }
-    if !pool { return None; }
-    let gpa = va.checked_sub(WE_HIGH_BASE)?.checked_add(u64::from(WE_POOL_BASE))?;
-    u32::try_from(gpa).ok().filter(|&g| g < WE_POOL_ALLOC_END)
-}
-
 /// The whole message parameters of the WE PM call this thread is making
 /// (ADR-0188 addendum 2). The PM handlers read their arguments as a
 /// 32-bit caller's stack slots; an `MPARAM` reaches them as its low half,
@@ -671,25 +644,6 @@ pub(crate) fn is_wide(v: u64) -> bool {
 /// nothing.
 const SOM_SPECIAL_CALLS: &[&str] = &["WrpSOMClass_somInitMIClass", "WrpSomMethodError", "WrpSomMethodNotImplemented"];
 
-/// The registry's argument words of SOM call `name` (`SOM_SPECIAL_CALLS`)
-/// from a WE caller's `registers` and `stack` slots, its pointers lowered
-/// by `lower`; None for one that cannot be.
-fn som_special_args(name: &str, registers: [u64; REGISTER_ARGS], stack: impl Fn(usize) -> Option<u64>,
-                    lower: &dyn Fn(u64) -> Option<u32>) -> Option<[u32; MAX_ARGS]> {
-    let mut a = [0u32; MAX_ARGS];
-    if name != "WrpSOMClass_somInitMIClass" { return Some(a); }
-    // somInitMIClass(self, inheritVars, className, parents (a 24-byte
-    // sequence: the stack's first three slots), dataSize, dataAlignment,
-    // maxStaticMethods, majorVersion, minorVersion): the registry takes
-    // the sequence as three words after className.
-    let ptr = |v: u64| if v == 0 { Some(0) } else { lower(v) };
-    let [this, inherit, name, size, align, max_static] = registers;
-    let words = [ptr(this)?, inherit as u32, ptr(name)?, stack(0)? as u32, stack(1)? as u32, ptr(stack(2)?)?,
-                 size as u32, align as u32, max_static as u32, stack(3)? as u32, stack(4)? as u32];
-    a[..words.len()].copy_from_slice(&words);
-    Some(a)
-}
-
 /// Structures one argument converts, at most (`DosListIO`'s entries).
 const MAX_STRUCTS: u32 = 1024;
 /// DEVOPENSTRUC's fields (`pszLogAddress` … `pszQueueProcParams`): the most
@@ -743,13 +697,6 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
         }
     }
     Some(out)
-}
-
-/// A resource's mark in a pointer's place, `MAKELONG(id, 0xFFFF)`, as its
-/// 32 bits: zero-extended or sign-extended to 64 (from a signed `LONG`).
-pub(crate) fn resource_mark(p: u64) -> Option<u32> {
-    let low = p as u32;
-    (low >> 16 == 0xFFFF && matches!(p >> 32, 0 | 0xFFFF_FFFF)).then_some(low)
 }
 
 /// The 32-bit structures `narrow32` copied back over the 64-bit ones
@@ -930,46 +877,6 @@ enum Refusal {
     NoMemory,
 }
 
-/// Why a WE call's arguments were refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArgError {
-    /// Argument `n` is a pointer Warpine does not reach: at or above 4 GB
-    /// outside the high-memory window, or at the pool's own addresses
-    /// (ADR-0180 point 3, ADR-0187).
-    PointerAbove4Gb(usize),
-    /// Argument `n` points to data whose 64-bit layout is not defined yet:
-    /// only NULL is taken.
-    LayoutNotYet(usize),
-    /// A stack argument could not be read.
-    StackUnreadable(usize),
-}
-
-/// The 32-bit argument array the registry's handlers take, from a WE
-/// call's System V arguments: `registers` (RDI … R9), then `stack(i)` for
-/// argument `REGISTER_ARGS + i`. Pointers (`pointers`, bit per argument)
-/// become the guest addresses `lower` gives (below 4 GB as they are, the
-/// high-memory window's in the pool, ADR-0187; refused otherwise), those of
-/// `null_only` must be NULL; the other values keep their low 32 bits.
-pub fn we_args(argc: usize, pointers: u16, null_only: u16, registers: [u64; REGISTER_ARGS],
-               stack: impl Fn(usize) -> Option<u64>, lower: &dyn Fn(u64) -> Option<u32>) -> Result<[u32; MAX_ARGS], ArgError> {
-    let mut args = [0u32; MAX_ARGS];
-    for (i, slot) in args.iter_mut().enumerate().take(argc.min(MAX_ARGS)) {
-        let value = match registers.get(i) {
-            Some(&v) => v,
-            None => stack(i - REGISTER_ARGS).ok_or(ArgError::StackUnreadable(i))?,
-        };
-        if null_only & (1 << i) != 0 && value != 0 {
-            return Err(ArgError::LayoutNotYet(i));
-        }
-        *slot = if pointers & (1 << i) != 0 && value != 0 {
-            lower(value).ok_or(ArgError::PointerAbove4Gb(i))?
-        } else {
-            value as u32
-        };
-    }
-    Ok(args)
-}
-
 /// The WE call made at thunk `ordinal`: its registry entry and the table's
 /// row, or None for a call WE programs cannot make yet.
 fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, &'static WeCall)> {
@@ -1011,15 +918,115 @@ fn we_pm(ordinal: u32) -> Option<(&'static str, u32, &'static WeCall)> {
 /// passes its messages on to (round thirteen's review).
 const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc")];
 
-/// Whether every argument of `narrow` (bit per argument) fits in 32 bits:
-/// a window procedure (code, below 4 GB) or a message parameter, which the
-/// host carries as 32 bits (ADR-0188); else the argument it fails at.
-fn narrow_values_fit(argc: usize, narrow: u16, registers: [u64; REGISTER_ARGS], stack: impl Fn(usize) -> Option<u64>) -> Result<(), ArgError> {
-    for i in (0..argc.min(MAX_ARGS)).filter(|i| narrow & (1 << i) != 0) {
-        let v = match registers.get(i) { Some(&v) => v, None => stack(i - REGISTER_ARGS).ok_or(ArgError::StackUnreadable(i))? };
-        if u32::try_from(v).is_err() { return Err(ArgError::PointerAbove4Gb(i)); }
+/// The calls taking WE's own 64-bit exception records (`we_xcpt.rs`).
+const EXCEPTION_CALLS: &[&str] = &["DosSetExceptionHandler", "DosUnsetExceptionHandler", "DosRaiseException", "DosUnwindException"];
+
+/// The memory calls, which take an address in the reservation area whole
+/// ([`super::Loader::we_memory_call`]) and are registry calls otherwise.
+const MEMORY_CALLS: &[&str] = &["DosAllocMem", "DosFreeMem", "DosSetMem", "DosQueryMem"];
+
+/// How a WE program's call reaches its handler (ADR-0213 addendum
+/// 2026-12-19): one route a call, decided by [`route`] alone, which the
+/// dispatch follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Route {
+    /// TCPIP64's sockets, through its own table (`tcpip64.rs`).
+    Socket,
+    /// [`EXCEPTION_CALLS`]: WE's own records.
+    Exception,
+    /// [`MEMORY_CALLS`].
+    Memory,
+    /// WARPINE.6 at a WE program's start.
+    StartProcess,
+    /// [`SOM_SPECIAL_CALLS`]: arguments the generated table cannot describe.
+    SomSpecial,
+    /// `DosGetInfoBlocks`: the 64-bit TIB and PIB.
+    InfoBlocks,
+    /// `DosExitList`: a 64-bit routine.
+    ExitList,
+    /// `DosCreateThread`: a WE thread, its parameter whole.
+    CreateThread,
+    /// [`TABLE_CALLS`]: a table of 8-byte string pointers.
+    Table,
+    /// PMWIN's and PMGPI's sub-dispatchers.
+    Pm,
+    /// VIOCALLS, KBDCALLS and MOUCALLS.
+    Subsystem,
+    /// `we_native::WE_NATIVE`: 64-bit pointers whole (ADR-0213).
+    Native,
+    /// A registry call through its generated row.
+    Registry,
+    /// No call a WE program can make.
+    Unavailable,
+}
+
+/// The route of the call at `ordinal`, in the order the routes take
+/// precedence.
+pub(crate) fn route(ordinal: u32) -> Route {
+    if ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).is_some() { return Route::Socket; }
+    let entry = api_registry::find(ordinal);
+    let named = |module: &str, names: &[&str]| entry.is_some_and(|e| e.module == module && names.contains(&e.name));
+    if named("DOSCALLS", EXCEPTION_CALLS) { return Route::Exception; }
+    if ordinal == WARPINE_BASE + WRP_START_PROCESS { return Route::StartProcess; }
+    let table = entry.is_some_and(|e| TABLE_CALLS.iter().any(|t| t.module == e.module && t.name == e.name));
+    match we_call(ordinal) {
+        None if named("SOM", SOM_SPECIAL_CALLS) => Route::SomSpecial,
+        None if named("DOSCALLS", &["DosGetInfoBlocks"]) => Route::InfoBlocks,
+        None if named("DOSCALLS", &["DosExitList"]) => Route::ExitList,
+        None if named("DOSCALLS", &["DosCreateThread"]) => Route::CreateThread,
+        _ if table => Route::Table,
+        None if we_pm(ordinal).is_some() => Route::Pm,
+        None if we_subsystem(ordinal).is_some() => Route::Subsystem,
+        None => Route::Unavailable,
+        Some(_) if named("DOSCALLS", MEMORY_CALLS) => Route::Memory,
+        Some((e, _)) if super::we_native::find(e.module, e.name).is_some() => Route::Native,
+        Some(_) => Route::Registry,
     }
-    Ok(())
+}
+
+/// What a call's pointers take of a program's memory past 4 GB, in the
+/// reservation area (ADR-0213 addendum 2026-12-19). Below 4 GB and in the
+/// pool's window every call takes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    /// No pointer among its arguments.
+    Values,
+    /// Every pointer, where it is: a native call, or a memory call.
+    Whole,
+    /// Every pointer, through copies below 4 GB of the lengths its row's
+    /// marks give.
+    Copied,
+    /// Some pointers through copies; the others are refused there.
+    Partly,
+    /// None: a pointer there is refused.
+    Window,
+}
+
+/// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
+/// it): the measure ADR-0213's stages bring down.
+#[cfg(test)]
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 15), (Reach::Copied, 123), (Reach::Partly, 24), (Reach::Window, 509)];
+
+/// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
+/// marks as [`super::Loader::we_bounce_in`] uses them.
+pub(crate) fn reach(row: &WeCall) -> Reach {
+    let route = if matches!(row.module, "PMWIN" | "PMGPI") { Route::Pm } else { route(row.ordinal) };
+    let args = |marks: &mut dyn Iterator<Item = u8>| marks.fold(0u16, |m, k| m | (1 << k));
+    let records = args(&mut row.buffers.iter().map(|b| b.0)) | args(&mut row.fixed.iter().map(|f| f.0))
+        | args(&mut row.arrays.iter().map(|a| a.0));
+    let copied = match route {
+        Route::Registry if BOUNCE_MODULES.contains(&row.module) => row.strings | records,
+        Route::Pm if PM_RECORD_CALLS.contains(&row.name) => row.strings | records,
+        Route::Pm => row.strings,
+        _ => 0,
+    };
+    // A pointer's place (`pointer_outs`) is raised after the call, not copied.
+    let copied = copied & row.pointers & !row.pointer_outs;
+    if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
+    else if matches!(route, Route::Native | Route::Memory) { Reach::Whole }
+    else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 { Reach::Copied }
+    else if copied != 0 { Reach::Partly }
+    else { Reach::Window }
 }
 
 /// What the run loop does after a WE call.
@@ -1040,12 +1047,6 @@ pub(crate) enum WeCallEnd {
     /// An exception nobody handled (`DosRaiseException`'s): the process
     /// ends after its exit list, whose routines get this termination code.
     Unhandled(u32),
-}
-
-/// Whether `addr` is canonical in 48-bit long mode: bits 63–47 all equal.
-pub(crate) fn is_canonical(addr: u64) -> bool {
-    let top = addr >> 47;
-    top == 0 || top == 0x1_FFFF
 }
 
 impl super::Loader {
@@ -1534,8 +1535,15 @@ impl super::Loader {
             "DosAllocMem" if flag & OBJ_ANY != 0 => {
                 if self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER) }
                 let write = |va: u64| self.we_write_u64(a0, va).is_some();
-                let rc = self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa)));
-                Some(if rc == ERROR_NOT_ENOUGH_MEMORY { self.ext_alloc_mem(cb, flag, write) } else { rc })
+                let pool = || self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa)));
+                // The pool first, then the area; the area first for tests
+                // (`WARPINE_HIGH_MEMORY=area`).
+                let rc = if self.shared.we_area_first.load(Ordering::Acquire) {
+                    match self.ext_alloc_mem(cb, flag, write) { ERROR_NOT_ENOUGH_MEMORY => pool(), rc => rc }
+                } else {
+                    match pool() { ERROR_NOT_ENOUGH_MEMORY => self.ext_alloc_mem(cb, flag, write), rc => rc }
+                };
+                Some(rc)
             }
             "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
@@ -1660,20 +1668,21 @@ impl super::Loader {
         };
         // DosGetInfoBlocks reads the caller's thread itself, and gives WE
         // programs their 64-bit blocks.
-        let get_info_blocks = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosGetInfoBlocks");
+        let route = route(ordinal);
+        let get_info_blocks = route == Route::InfoBlocks;
         // DosCreateThread(PTID, PFNTHREAD, ULONG param, ULONG flags, ULONG
         // cbStack): the function is WE code, run in long mode by a WE
         // thread (ADR-0180 addendum); the generated table leaves it out for
         // its function pointer.
-        let create_thread = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosCreateThread");
+        let create_thread = route == Route::CreateThread;
         // DosExitList(ULONG ordercode, PFNEXITLIST pfn): its routine is WE
         // code, called as a 64-bit function at the program's end.
-        let exit_list = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosExitList");
-        let table_call = api_registry::find(ordinal)
+        let exit_list = route == Route::ExitList;
+        let table_call = api_registry::find(ordinal).filter(|_| route == Route::Table)
             .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
         // its sign, a pointer without.
-        if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call) {
+        if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).filter(|_| route == Route::Socket) {
             let mut registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
             // A send's or receive's buffer past 4 GB, through a copy below
             // it (ADR-0210 stage 6).
@@ -1712,8 +1721,8 @@ impl super::Loader {
         // Exception handlers (ADR-0180 addendum, robustness part 7): their
         // records are WE's own 64-bit ones (`we_xcpt.rs`), which the
         // generated table, reading the 32-bit layouts, allows only NULL.
-        let xcpt = api_registry::find(ordinal).filter(|e| e.module == "DOSCALLS").map(|e| e.name);
-        match xcpt {
+        let doscall = api_registry::find(ordinal).filter(|e| e.module == "DOSCALLS").map(|e| e.name);
+        match doscall.filter(|_| route == Route::Exception) {
             Some("DosSetExceptionHandler") => {
                 let rc = self.we_set_exception_handler(vcpu_id, regs.rdi);
                 return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
@@ -1742,25 +1751,24 @@ impl super::Loader {
         }
         // Memory past 4 GB (ADR-0203 addendum): the four memory calls take
         // its 64-bit addresses; every other call refuses a pointer there.
-        if let Some(rc) = xcpt.and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx])) {
+        if let Some(rc) = doscall.filter(|_| route == Route::Memory).and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx])) {
             return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
         // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
         // _DLL_InitTerm calls, then the entry point with the entry
         // registers (the chain keeps them, `ChainThen::StartProcess`).
-        if ordinal == WARPINE_BASE + WRP_START_PROCESS {
+        if route == Route::StartProcess {
             let chain = self.dll_init_chain(vcpu_id, super::pm_hook::ChainThen::StartProcess);
             return self.we_return(vcpu, vcpu_id, ordinal, chain);
         }
-        let sub_call = we_subsystem(ordinal);
-        let pm_call = we_pm(ordinal);
+        let sub_call = we_subsystem(ordinal).filter(|_| route == Route::Subsystem);
+        let pm_call = we_pm(ordinal).filter(|_| route == Route::Pm);
         // How the result reaches RAX (a pointer raised, a long
         // sign-extended), as the call's row says.
         let result_kind = we_call(ordinal).map(|(_, c)| c.result)
             .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
             .unwrap_or(WeResult::Plain);
-        let som_special = api_registry::find(ordinal).filter(|e| e.module == "SOM").map(|e| e.name)
-            .filter(|n| SOM_SPECIAL_CALLS.contains(n));
+        let som_special = api_registry::find(ordinal).filter(|_| route == Route::SomSpecial).map(|e| e.name);
         let result = match we_call(ordinal) {
             None if som_special.is_some() => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1869,7 +1877,7 @@ impl super::Loader {
                         result
                     }
                     Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
                         self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
@@ -1890,7 +1898,7 @@ impl super::Loader {
                         }
                     }
                     Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
                         self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
@@ -1911,7 +1919,7 @@ impl super::Loader {
                 }
             }
             // A native call (ADR-0213): its pointers whole, no copies.
-            Some((entry, call)) if let Some(native) = super::we_native::find(entry.module, entry.name) => {
+            Some((entry, call)) if let Some(native) = super::we_native::find(entry.module, entry.name).filter(|_| route == Route::Native) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let argc = usize::from(call.args);
@@ -2017,7 +2025,7 @@ impl super::Loader {
                         result
                     }
                     Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", entry.name, reach(call));
                         self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
                     }
                 }
@@ -2334,6 +2342,60 @@ mod tests {
         l.guest_write::<u32>(prog + 4, 0xAAAA).unwrap();
         l.we_release_kept(&kept, false);
         assert_eq!(l.guest_read::<u32>(prog + 4).unwrap(), 0xAAAA, "left alone");
+    }
+
+    /// One route a call (ADR-0213 addendum 2026-12-19): every hand-kept
+    /// list names calls that exist, each goes the route its list means,
+    /// and no call is in two lists that would each claim it.
+    #[test]
+    fn every_call_has_one_route() {
+        fn flat(module: &str, name: &str) -> Option<u32> {
+            Some(api_registry::find_by_module_and_name(module, name)? + module_base(module)?)
+        }
+        // The flat ordinal: the module's own plus its base.
+        let ordinal = |module: &str, name: &str| flat(module, name).unwrap_or_else(|| panic!("{module}.{name} is no call"));
+        let row = |module: &str, name: &str| WE_CALLS.iter().any(|c| c.module == module && c.name == name);
+        for name in EXCEPTION_CALLS { assert_eq!(route(ordinal("DOSCALLS", name)), Route::Exception, "{name}"); }
+        for name in MEMORY_CALLS { assert_eq!(route(ordinal("DOSCALLS", name)), Route::Memory, "{name}"); }
+        for name in SOM_SPECIAL_CALLS { assert_eq!(route(ordinal("SOM", name)), Route::SomSpecial, "{name}"); }
+        for t in TABLE_CALLS { assert_eq!(route(ordinal(t.module, t.name)), Route::Table, "{}", t.name); }
+        for n in super::super::we_native::WE_NATIVE { assert_eq!(route(ordinal(n.module, n.name)), Route::Native, "{}", n.name); }
+        for (name, r) in [("DosGetInfoBlocks", Route::InfoBlocks), ("DosExitList", Route::ExitList), ("DosCreateThread", Route::CreateThread)] {
+            assert_eq!(route(ordinal("DOSCALLS", name)), r, "{name}");
+        }
+        assert_eq!(route(WARPINE_BASE + WRP_START_PROCESS), Route::StartProcess);
+        assert_eq!(route(TCPIP64_BASE + super::super::tcpip64::CALLS[0].ordinal), Route::Socket);
+        // The lists that shape a routed call's arguments name rows.
+        for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
+        for (name, _, _) in INOUT_PLACES { assert!(WE_CALLS.iter().any(|c| c.name == *name), "INOUT_PLACES: {name} is no row"); }
+        for (module, name) in LOWERED_MPARAM_CALLS { assert!(row(module, name), "LOWERED_MPARAM_CALLS: {module}.{name} is no row"); }
+        for module in BOUNCE_MODULES { assert!(WE_CALLS.iter().any(|c| c.module == *module), "BOUNCE_MODULES: {module}"); }
+        // Each row goes the route of its kind, and a call outside the
+        // rows only one of the special ones.
+        for c in WE_CALLS {
+            let r = if matches!(c.module, "PMWIN" | "PMGPI") { Route::Pm } else { route(c.ordinal) };
+            let expected: &[Route] = match c.module {
+                "PMWIN" | "PMGPI" => &[Route::Pm],
+                "VIOCALLS" | "KBDCALLS" | "MOUCALLS" => &[Route::Subsystem],
+                _ => &[Route::Registry, Route::Native, Route::Memory, Route::Table, Route::Exception],
+            };
+            assert!(expected.contains(&r), "{}.{}: {r:?}", c.module, c.name);
+            // A native call converts no structure and copies nothing.
+            if r == Route::Native { assert!(struct_args(c.module, c.name).is_empty(), "{}", c.name); }
+        }
+        assert_eq!(route(0xFFFF_0000), Route::Unavailable);
+    }
+
+    /// What the calls take of memory past 4 GB, counted (ADR-0213 addendum
+    /// 2026-12-19): the measure of the work left, pinned so a change in it
+    /// is a decision. `Window` and `Partly` may only shrink: a call that
+    /// joins them lost memory it took, or is a new call to convert.
+    #[test]
+    fn calls_reach_memory_past_4_gb_as_counted() {
+        let mut counts = std::collections::BTreeMap::new();
+        for c in WE_CALLS { *counts.entry(reach(c)).or_insert(0usize) += 1; }
+        let counts: Vec<(Reach, usize)> = counts.into_iter().collect();
+        assert_eq!(counts, REACH_COUNTS, "update REACH_COUNTS and ADR-0213's table");
     }
 
     /// Every call of `PM_RECORD_CALLS` is a PMWIN row with marks to copy.
