@@ -117,8 +117,11 @@ const IFCONF_ROOM_MAX: u32 = 0x1_0000;
 
 const fn read(len: u32) -> Span { Span::Bytes { len, written: false } }
 const fn written(len: u32) -> Span { Span::Bytes { len, written: true } }
-/// A `socklen_t` or an `int` the call writes (and may read first).
+/// An `int` the call writes (and may read first), and one it only reads.
 const PLACE: Span = written(4);
+const INT: Span = read(4);
+/// `sizeof(socklen_t)`.
+const SOCKLEN_LEN: u32 = 4;
 
 /// What a call answers when its memory cannot be taken (a span no copy
 /// holds, a copy that could not be written back).
@@ -161,7 +164,13 @@ impl Loader {
         let mut out = None;
         let rc = self.through_low_all(&ptrs, |p| { out = Some(f(p)); NO_ERROR });
         match (out, fail) {
-            (Some(v), _) if rc == NO_ERROR => v,
+            // The handler's answer, also when a copy could not be written
+            // back (its page freed meanwhile): the call has acted, a
+            // socket accepted or data taken, and the program must learn it.
+            (Some(v), _) => {
+                if rc != NO_ERROR { tracing::warn!("TCPIP64: a buffer past 4 GB went during the call"); }
+                v
+            }
             (_, Fail::Eai) => super::tcpip_addrinfo::EAI_FAIL,
             (_, Fail::Fault) => self.socket_failure(SOCE_FAULT),
             (_, Fail::Null) => { self.socket_failure(SOCE_FAULT); 0 }
@@ -171,20 +180,46 @@ impl Loader {
     /// A buffer as long as its `socklen_t`'s place says (an address, an
     /// option's value; at most [`PLACED_MAX`]), with the call's other
     /// pointers first: `f` gets the others, then the buffer and the place.
-    /// A place past 4 GB is given as its copy holding that length, so the
-    /// handler reads what the buffer's copy was sized by.
+    /// With both below 4 GB (or in the window) they go as they are. With
+    /// either in the area the handler is given a place of Warpine's
+    /// holding the length the buffer's copy was sized by, so it reads no
+    /// other; what it wrote there goes into the program's place when it
+    /// changed it.
     fn t64_placed(&self, others: &[(u64, Span)], buffer: u64, place: u64, f: impl FnOnce(&[u32]) -> u32) -> u32 {
-        let at = GuestPtr::wide(place);
-        let len = if place == 0 { 0 } else { self.read_at::<u32>(at).unwrap_or(0).min(PLACED_MAX) };
-        let copied = place != 0 && self.low_of(at).is_none();
+        let (at, wide) = (GuestPtr::wide(place), GuestPtr::wide);
         let mut ptrs = others.to_vec();
-        ptrs.extend_from_slice(&[(buffer, written(len)), (place, PLACE)]);
+        if let (Some(low_buffer), Some(low_place)) = (self.low_of(wide(buffer)), self.low_of(at)) {
+            return self.t64_low(&ptrs, Fail::Fault, |p| {
+                let mut all = p.to_vec();
+                all.extend_from_slice(&[low_buffer, low_place]);
+                f(&all)
+            });
+        }
+        let given = if place == 0 { None } else { self.read_at::<u32>(at).filter(|_| self.output_ok_at(at, SOCKLEN_LEN as usize)) };
+        let len = given.unwrap_or(0).min(PLACED_MAX);
+        ptrs.push((buffer, written(len)));
         self.t64_low(&ptrs, Fail::Fault, |p| {
-            let place = p[p.len() - 1];
-            // Written best effort: a copy that cannot be written is no
-            // memory the handler could read either.
-            if copied && place != NO_MEMORY { let _ = self.guest_write::<u32>(place, len); }
-            f(p)
+            let mut all = p.to_vec();
+            // No place, or one that is no memory: the handler's to answer.
+            let Some(given) = given else {
+                all.push(if place == 0 { 0 } else { NO_MEMORY });
+                return f(&all);
+            };
+            let Some(scratch) = self.alloc_for_warpine(SOCKLEN_LEN) else { return self.socket_failure(super::tcpip::SOCE_NOBUFS) };
+            let rc = match self.guest_write::<u32>(scratch, len) {
+                Some(()) => { all.push(scratch); f(&all) }
+                None => self.socket_failure(SOCE_FAULT),
+            };
+            // Written best effort, as a copy's write-back: the call has acted.
+            if let Some(now) = self.guest_read::<u32>(scratch).filter(|&now| now != len || len != given) {
+                // A place that said more than is taken, and that the
+                // handler left, keeps what the program wrote.
+                if now != len && self.write_at::<u32>(at, now).is_none() {
+                    tracing::warn!("TCPIP64: a length's place past 4 GB went during the call");
+                }
+            }
+            self.shared.mem_mgr.lock_or_recover().free(scratch);
+            rc
         })
     }
 
@@ -200,14 +235,17 @@ impl Loader {
         let v = |i: usize| a[i] as u32;
         let size = |i: usize| u32::try_from(a[i]).unwrap_or(u32::MAX);
         let data = |i: usize| size(i).min(MAX_SOCKET_BUF as u32);
-        let name = |i: usize| size(i).min(NAME_MAX);
+        // A `socklen_t` is 32 bits: its register's upper half is not its.
+        let name = |i: usize| v(i).min(NAME_MAX);
+        // What a handler reads of an address: at most the longest one.
+        let sockaddr = |i: usize| read(super::sockaddr::read_len(v(i)) as u32);
         let address = |af: u32| if af == AF_INET { IN_ADDR_LEN } else { IN6_ADDR_LEN };
         let set = written(OS2_FD_SET_BYTES as u32);
         let low = |ptrs: &[(u64, Span)], f: &dyn Fn(&[u32]) -> u32| self.t64_low(ptrs, Fail::Fault, f);
         match ordinal {
             // bind / connect(s, addr, addrlen)
-            2 => int(low(&[(a[1], read(v(2).min(PLACED_MAX)))], &|p| self.so_bind(v(0), p[0], v(2)))),
-            3 => int(low(&[(a[1], read(v(2).min(PLACED_MAX)))], &|p| self.so_connect(v(0), p[0], v(2)))),
+            2 => int(low(&[(a[1], sockaddr(2))], &|p| self.so_bind(v(0), p[0], v(2)))),
+            3 => int(low(&[(a[1], sockaddr(2))], &|p| self.so_connect(v(0), p[0], v(2)))),
             // accept / getsockname / getpeername(s, addr, addrlen*)
             5 => int(self.t64_placed(&[], a[1], a[2], |p| self.so_accept(v(0), p[0], p[1]))),
             12 => int(self.t64_placed(&[], a[1], a[2], |p| self.so_getsockname(v(0), p[0], p[1]))),
@@ -216,7 +254,7 @@ impl Loader {
             6 => int(low(&[(a[1], read(data(2)))], &|p| self.so_send(v(0), p[0], size(2), v(3)))),
             7 => int(low(&[(a[1], written(data(2)))], &|p| self.so_recv(v(0), p[0], size(2), v(3)))),
             // sendto(s, buf, len, flags, to, tolen)
-            8 => int(low(&[(a[1], read(data(2))), (a[4], read(v(5).min(PLACED_MAX)))],
+            8 => int(low(&[(a[1], read(data(2))), (a[4], sockaddr(5))],
                          &|p| self.so_sendto(v(0), p[0], size(2), v(3), p[1], v(5)))),
             // recvfrom(s, buf, len, flags, from, fromlen*)
             9 => int(self.t64_placed(&[(a[1], written(data(2)))], a[4], a[5],
@@ -240,7 +278,7 @@ impl Loader {
             // freeaddrinfo(res): the chain getaddrinfo made, below 4 GB.
             20 => int(self.net_freeaddrinfo(self.low_of(GuestPtr::wide(a[0])).unwrap_or(NO_MEMORY))),
             // getnameinfo(sa, salen, host, hostlen, serv, servlen, flags)
-            21 => int(self.t64_low(&[(a[0], read(v(1).min(PLACED_MAX))), (a[2], written(name(3))), (a[4], written(name(5)))], Fail::Eai,
+            21 => int(self.t64_low(&[(a[0], sockaddr(1)), (a[2], written(name(3))), (a[4], written(name(5)))], Fail::Eai,
                                    |p| self.net_getnameinfo(&[p[0], v(1), p[1], name(3), p[2], name(5), v(6), 0, 0, 0]))),
             // gai_strerror(code): a string of Warpine's below 4 GB.
             22 => self.we_raise(self.net_gai_strerror(v(0))),
@@ -252,8 +290,8 @@ impl Loader {
                                       |p| self.net_inet_ntop(v(0), p[0], p[1], name(3)));
                 if rc == 0 { 0 } else { a[2] }
             }
-            // gethostname(name, len)
-            25 => int(low(&[(a[0], written(name(1)))], &|p| self.so_gethostname(p[0], name(1)))),
+            // gethostname(name, len): a `size_t`.
+            25 => { let len = size(1).min(NAME_MAX); int(low(&[(a[0], written(len))], &|p| self.so_gethostname(p[0], len))) }
             26 => int(low(&[(a[0], Span::Str)], &|p| self.t64_if_nametoindex(p[0]))),
             // if_indextoname(index, buf): the program's `buf` back.
             27 => {
@@ -272,7 +310,15 @@ impl Loader {
     fn t64_ioctl_native(&self, s: u32, request: u32, argp: u64) -> u32 {
         use super::netif::IfRequest;
         let record = match super::netif::interface_ioctl(request) {
-            None => return self.t64_low(&[(argp, PLACE)], Fail::Fault, |p| self.t64_ioctl(s, request, p[0])),
+            // FIONBIO only reads its `int`; a request that is none reads nothing.
+            None => {
+                let span = match super::tcpip_util::socket_ioctl(request) {
+                    Some(super::tcpip_util::SocketIoctl::NonBlocking) => INT,
+                    Some(_) => PLACE,
+                    None => read(0),
+                };
+                return self.t64_low(&[(argp, span)], Fail::Fault, |p| self.t64_ioctl(s, request, p[0]));
+            }
             Some((IfRequest::Conf, _)) => GuestPtr::wide(argp),
             Some(_) => return self.t64_low(&[(argp, written(IFREQ_LEN))], Fail::Fault, |p| self.t64_ioctl(s, request, p[0])),
         };
@@ -592,9 +638,9 @@ mod tests {
                         Ret::Int => rax != 0,
                         Ret::Ptr => rax == 0,
                     };
-                    // freeaddrinfo of what is no chain frees nothing (0); a
-                    // receive's or accept's address is asked only once data
-                    // or a peer came, so those fail for their own reasons.
+                    // freeaddrinfo of what is no chain frees nothing (0).
+                    // This test holds that no call takes Warpine down or
+                    // succeeds; the sample checks `EFAULT` itself.
                     assert!(failed || c.name == "freeaddrinfo", "{} argument {k} at {bad:#x}: {rax:#x}", c.name);
                 }
             }
@@ -644,7 +690,35 @@ mod tests {
         assert_eq!(l.tcpip64_native(18, args(&[s, 0xC010_6924, conf])), u64::MAX);
         put(conf, &u64::MAX.to_le_bytes());
         assert_eq!(l.tcpip64_native(18, args(&[s, 0xC010_6924, conf])), u64::MAX);
-        // A send of 5 bytes from there, its size as passed.
+        // A `socklen_t`'s register may hold anything above its 32 bits.
+        assert_eq!(l.tcpip64_native(24, args(&[2, addr, out, 0x1_0000_0004])), 0, "inet_ntop's size is 4, not 64 KB");
+        // getsockopt(s, SOL_SOCKET, SO_RCVBUF, value, len*): the value in
+        // the area, its length's place below 4 GB saying far more than
+        // the value's copy holds; the handler reads the length taken.
+        const PLACE_LOW: u32 = 0x9000;
+        l.guest_write::<u32>(PLACE_LOW, 0x10_0000).unwrap();
+        assert_eq!(l.tcpip64_native(14, args(&[s, 0xFFFF, 0x1002, at + 0x6000, u64::from(PLACE_LOW)])), 0);
+        assert_eq!(l.guest_read::<u32>(PLACE_LOW), Some(4), "the option's length, into the program's place");
+        assert_ne!(u32::from_le_bytes(get(at + 0x6000, 4).try_into().unwrap()), 0);
+        // The place in the area too, and one that says more than is
+        // taken and is not asked for keeps the program's word.
+        put(at + 0x7800, &0x10_0000u32.to_le_bytes());
+        assert_eq!(l.tcpip64_native(14, args(&[s, 0xFFFF, 0x1002, at + 0x6000, at + 0x7800])), 0);
+        assert_eq!(get(at + 0x7800, 4), 4u32.to_le_bytes());
+        put(at + 0x7800, &0x10_0000u32.to_le_bytes());
+        assert_eq!(l.tcpip64_native(14, args(&[u64::from(u32::MAX - 1), 0xFFFF, 0x1002, at + 0x6000, at + 0x7800])), u64::MAX, "no socket");
+        assert_eq!(get(at + 0x7800, 4), 0x10_0000u32.to_le_bytes());
+        // FIONBIO reads its int from a page the program may not write.
+        use super::super::constants::PAG_READ;
+        put(at + 0x8000, &1u32.to_le_bytes());
+        assert_eq!(l.ext_set_mem(l.ext_offset(at + 0x8000).unwrap(), 0x1000, PAG_READ), NO_ERROR);
+        assert_eq!(l.tcpip64_native(18, args(&[s, 0x8004_667E, at + 0x8000])), 0, "FIONBIO");
+        // bind(s, addr, len): an address at its block's end, its length a
+        // sockaddr_storage's; what a handler reads of it is there.
+        let last = at + 0x1_0000 - 16;
+        put(last, &[16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(l.tcpip64_native(2, args(&[s, last, 16])), 0, "bind");
+        // A send of 5 bytes from memory that is none.
         assert_eq!(l.tcpip64_native(6, args(&[s, 0x7000_0000_0000, 5, 0])), u64::MAX, "no memory");
         l.so_close(s as u32);
         // A 32-bit program reaches none.

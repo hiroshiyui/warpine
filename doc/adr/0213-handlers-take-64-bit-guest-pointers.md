@@ -432,3 +432,12 @@ A pointer that is no memory fails the call as below 4 GB (`EFAULT`, `EAI_FAIL`, 
 TCPIP64's calls are no rows of `WE_CALLS`, so `REACH_COUNTS` does not change (`Window` 468, `Partly` 11), nor does `tests/we_area_gaps.txt` (21 lines). `we_socket_test` makes the three calls with their memory in the area, 43 checks.
 
 **Unverified (Warpine's own):** the caps of 4096 bytes for a placed buffer and 64 KB for names and an interface list in the area; a buffer shorter than its stated size failing where the size runs into memory that is none.
+
+### What the review of round twenty-one found
+
+- **A `socklen_t` was taken as a `size_t`** for `inet_ntop`'s size and `getnameinfo`'s lengths: with anything in its register's upper half it became 64 KB, so a short buffer was overrun below 4 GB or refused in the area. Only `gethostname`'s and the data calls' lengths are `size_t`s.
+- **A buffer in the area with its length's place below 4 GB** let the handler read a length larger than the buffer's copy. With either in the area the handler now gets a place of Warpine's holding the length taken, and its answer goes into the program's place when it changed it (a place that said more and was not asked for keeps the program's word).
+- **A copy that could not be written back turned the result into a failure** after the call had acted: an accepted socket was lost, received data dropped. The handler's result stands, as before the round.
+- **`FIONBIO`'s `int` had to be writable**, and an address was taken as long as its stated length where a handler reads at most the longest address: both failed valid calls in the area only.
+
+**Left open:** one set given to `select` twice in the area is refused (two written copies of one place); an output buffer in the area must be writable for its whole stated size, where below 4 GB only what is written must be.
