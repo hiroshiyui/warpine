@@ -228,6 +228,55 @@ int main(void)
                 memcpy(text, "lo", 3);
                 check("interface names past 4 GB", if_nametoindex(text) != 0
                       && if_indextoname(if_nametoindex(text), host) == host && strcmp(host, "lo") == 0);
+                /* Round twenty-one (ADR-0213 stage 4): the calls that
+                 * refused memory there. select's sets and its timeout;
+                 * ioctl's int, and an interface list whose record and
+                 * buffer both lie there; getaddrinfo's names, hints and
+                 * its result's place. */
+                {
+                    fd_set *fr = (fd_set *)(f + 0x9000);
+                    struct timeval *wait = (struct timeval *)(f + 0xA000);
+                    int *count = (int *)(f + 0xA100);
+                    struct ifconf *conf = (struct ifconf *)(f + 0xA200);
+                    struct ifreq *list = (struct ifreq *)(f + 0xBFF0); /* across two pages */
+                    struct addrinfo *hint = (struct addrinfo *)(f + 0xD000), **res = (struct addrinfo **)(f + 0xD100);
+                    char *node = f + 0xD200, *service = f + 0xD300;
+                    int i, n, lo = 0;
+                    FD_ZERO(fr);
+                    FD_SET(c, fr);
+                    wait->tv_sec = 2;
+                    wait->tv_usec = 0;
+                    *count = -1;
+                    check("select with its set and timeout past 4 GB",
+                          send(d, "sel", 3, 0) == 3
+                          && select(c + 1, fr, NULL, NULL, wait) == 1 && FD_ISSET(c, fr));
+                    check("ioctl(FIONREAD) writes its int past 4 GB", ioctl(c, FIONREAD, count) == 0 && *count == 3
+                          && recv(c, f + 0x8000, 16, 0) == 3);
+                    conf->ifc_len = 8 * (long)sizeof(struct ifreq);
+                    conf->ifc_req = list;
+                    n = ioctl(c, SIOCGIFCONF, conf) == 0 ? (int)(conf->ifc_len / (long)sizeof(struct ifreq)) : -1;
+                    for (i = 0; i < n; i++) lo |= strcmp(list[i].ifr_name, "lo") == 0;
+                    check("SIOCGIFCONF with its record and list past 4 GB", lo && conf->ifc_req == list);
+                    memcpy(list[0].ifr_name, "lo", 3);
+                    check("SIOCGIFFLAGS with its record past 4 GB",
+                          ioctl(c, SIOCGIFFLAGS, &list[0]) == 0 && (list[0].ifr_flags & IFF_LOOPBACK));
+                    memset(hint, 0, sizeof(*hint));
+                    hint->ai_family = AF_INET;
+                    hint->ai_socktype = SOCK_STREAM;
+                    hint->ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+                    memcpy(node, "127.0.0.1", 10);
+                    memcpy(service, "7", 2);
+                    *res = (struct addrinfo *)-1;
+                    check("getaddrinfo with its names, hints and result's place past 4 GB",
+                          getaddrinfo(node, service, hint, res) == 0 && *res && (*res)->ai_family == AF_INET
+                          && (*res)->ai_addrlen == sizeof(struct sockaddr_in)
+                          && ((struct sockaddr_in *)(*res)->ai_addr)->sin_port == htons(7));
+                    if (*res && *res != (struct addrinfo *)-1) freeaddrinfo(*res);
+                    /* A place that is no memory fails as below 4 GB. */
+                    check("a result's place that is no memory fails the call",
+                          getaddrinfo(node, service, hint, (struct addrinfo **)0x700000000000UL) != 0
+                          && send(d, (void *)0x700000000000UL, 4, 0) == -1 && sock_errno() == EFAULT);
+                }
                 close(c);
                 close(d);
             }

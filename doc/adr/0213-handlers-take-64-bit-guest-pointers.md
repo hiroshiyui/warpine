@@ -408,3 +408,27 @@ The three-place test makes 133 calls in its run without a desktop, 107 succeedin
 - **A queue's data word was lowered and raised as an address.** A queue does not read it, and a program may pass any word; one in the pool's range below 4 GB came back as the window's. It is kept and given back as written.
 - **`DosLoadModule` dropped a module's initialization** when a copy could not be written back after the load (the name buffer freed meanwhile): the module stayed loaded, never initialized. The chain goes on whenever the handler ran.
 - **A pool over two blocks of the area outlived the second one.** A pool ends when any of its memory is freed.
+
+## Addendum 2026-12-20: stage 4, TCPIP64 (round twenty-one)
+
+TCPIP64 is WE programs' own module, outside the generated rows: its table (`tcpip64::CALLS`) gave each call a pointer mask, the boundary lowered those pointers, and a second table (`tcpip64::bounces`) named the ones copied below 4 GB when they lay in the area. Three calls were left out of that table and refused memory there: `select`, `ioctl` and `getaddrinfo`.
+
+**Decision.** The boundary passes a TCPIP64 call's arguments whole to `tcpip64_native`, which is the one place that says what each argument is. Each pointer is taken where the program has it, through `through_low_all`, with the length its call gives:
+
+- **An address or an option's value** by its length argument, or by its `socklen_t`'s place (`t64_placed`: the place read once, at most 4096 bytes, and a place past 4 GB given to the handler as its copy holding that length).
+- **A send's or a receive's buffer** as long as the call moves at most, 64 KB (`MAX_SOCKET_BUF`), as below 4 GB. The megabyte a copy was capped at is gone with the special case. A `size_t` past 32 bits is taken as the most.
+- **Names and texts** as strings, or as long as their size says, at most 64 KB.
+- **`select`'s three sets** (written) and its 16-byte `timeval`.
+- **`ioctl`'s argument** by its request: an `int`, a `struct ifreq` of 32 bytes, or a `struct ifconf` whose buffer is taken where it lies too. The handler is given a record of Warpine's naming the buffer (the program's own address for one below 4 GB or in the window, the copy for one in the area, at most 64 KB of it), and the bytes written go back into the program's `ifc_len`; its pointer is not touched.
+- **`getaddrinfo`'s** names, the four `int`s of its hints, and its result's 8-byte place. The chain itself is Warpine's, below 4 GB, as before.
+- **A pointer result** (`inet_ntop`, `if_indextoname`) is the program's own argument.
+
+A pointer that is no memory fails the call as below 4 GB (`EFAULT`, `EAI_FAIL`, or the call's own answer: `inet_pton` 0, `if_nametoindex` 0). What the copying cannot do answers `EFAULT` (`EAI_FAIL` for the two resolver calls).
+
+**Removed:** `we_bounce_socket`, `tcpip64::bounces`, `BounceLen`, `size_args`, and `Bounced`'s write-back and raising, which only sockets used.
+
+**`WrpIoSubmit2`** reaches a request's buffer through the same reads and writes (`we_read_bytes` / `we_write_bytes`, which the `GuestPtr` accessors are). Its check of a read's buffer at the submit stays its own: it takes no frames for pages the I/O has not written yet, where `output_ok_at` backs them. A test holds the two to the same answer on committed, reserved, read-only and guard pages.
+
+TCPIP64's calls are no rows of `WE_CALLS`, so `REACH_COUNTS` does not change (`Window` 468, `Partly` 11), nor does `tests/we_area_gaps.txt` (21 lines). `we_socket_test` makes the three calls with their memory in the area, 43 checks.
+
+**Unverified (Warpine's own):** the caps of 4096 bytes for a placed buffer and 64 KB for names and an interface list in the area; a buffer shorter than its stated size failing where the size runs into memory that is none.

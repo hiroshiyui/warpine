@@ -329,12 +329,6 @@ fn address_of_copy(places: &[(u64, u32, u32)], v: u32) -> Option<u64> {
 }
 
 impl Bounced<'_> {
-    /// The program's address whose copy is at `copy`, if it is one (a
-    /// call that returns its destination, `inet_ntop`).
-    fn raised(&self, copy: u32) -> Option<u64> {
-        self.copies.iter().find(|c| c.1 == copy).map(|c| c.0)
-    }
-
     /// The copy of the program's address `va`, if it has one (the tests'
     /// way to a copy; the routes left take them through `places`).
     #[cfg(test)]
@@ -348,13 +342,6 @@ impl Bounced<'_> {
         self.copies.iter().map(|c| (c.0, c.1, c.2)).chain(self.aliases.iter().copied()).collect()
     }
 
-    /// Copy what the call wrote back to the program's memory; false when a
-    /// page there could not be written (freed by another thread meanwhile).
-    fn write_back(&self) -> bool {
-        self.copies.iter().filter(|c| c.3).all(|&(va, copy, len, _)| {
-            self.loader.guest_read_bytes(copy, len as usize).and_then(|data| self.loader.we_write_bytes(va, &data)).is_some()
-        })
-    }
 }
 
 impl Drop for Bounced<'_> {
@@ -936,51 +923,6 @@ impl super::Loader {
         Ok(pairs)
     }
 
-    /// A TCPIP64 call's pointers past 4 GB: the ones `tcpip64::bounces`
-    /// names, whole, and a data buffer (`send`, `recv`, `sendto`,
-    /// `recvfrom`: argument 1, its length argument 2), copied into a block
-    /// of Warpine's below it, the registers named after the copy (ADR-0210
-    /// stage 6). At most [`BOUNCE_BUFFER_MAX`] bytes a call: a longer
-    /// buffer moves that much, as a socket may move less than asked
-    /// anyway. A buffer that cannot be read is left in place, for the
-    /// call to refuse (`EFAULT`).
-    fn we_bounce_socket(&self, name: &str, registers: &mut [u64; REGISTER_ARGS]) -> Bounced<'_> {
-        let mut out = Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() };
-        // The other pointers of the call, whole (`tcpip64::bounces`):
-        // their lengths from the arguments as the program passed them.
-        let passed = *registers;
-        for &(k, len, write) in super::tcpip64::bounces(name) {
-            let va = passed[k];
-            if self.ext_offset(va).is_none() { continue; }
-            let data = match len {
-                super::tcpip64::BounceLen::Text => self.we_read_string(va, BOUNCE_STRING_MAX),
-                _ => super::tcpip64::bounce_len(len, &passed, |at| {
-                    self.we_read_bytes(at, 4).and_then(|b| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?)))
-                }).filter(|&n| n <= BOUNCE_BUFFER_MAX).and_then(|n| self.we_read_bytes(va, n as usize)),
-            };
-            let Some(data) = data else { continue };
-            let Some(copy) = self.alloc_for_warpine((data.len() as u32).max(1)) else { continue };
-            out.copies.push((va, copy, data.len() as u32, write));
-            if self.guest_write_bytes(copy, &data).is_some() { registers[k] = u64::from(copy); }
-        }
-        let write = match name {
-            "send" | "sendto" => false,
-            "recv" | "recvfrom" => true,
-            _ => return out,
-        };
-        let va = registers[1];
-        if self.ext_offset(va).is_none() { return out; }
-        let len = registers[2].min(u64::from(BOUNCE_BUFFER_MAX)) as u32;
-        let Some(data) = self.we_read_bytes(va, len as usize) else { return out };
-        let Some(copy) = self.alloc_for_warpine(len.max(1)) else { return out };
-        out.copies.push((va, copy, len, write));
-        if self.guest_write_bytes(copy, &data).is_some() {
-            registers[1] = u64::from(copy);
-            registers[2] = u64::from(len);
-        }
-        out
-    }
-
     /// The string at a WE program's address `va`, with its NUL, read a page
     /// at a time; None without a NUL in `max` bytes or past a page the
     /// program cannot read.
@@ -1376,41 +1318,26 @@ impl super::Loader {
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).filter(|_| route == Route::Socket) {
-            let mut registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-            // A send's or receive's buffer past 4 GB, through a copy below
-            // it (ADR-0210 stage 6).
-            let bounced = self.we_bounce_socket(call.name, &mut registers);
-            let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
-            let rc = match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
-                Ok(mut args) => {
-                    // A `size_t` above 4 GB is no smaller length: it saturates
-                    // (code review 2026-12-10), so the call moves what it can.
-                    for (i, arg) in args.iter_mut().enumerate().take(super::tcpip64::REGISTER_ARGS) {
-                        if super::tcpip64::size_args(call.name) & (1 << i) != 0 && registers[i] > u64::from(u32::MAX) {
-                            *arg = u32::MAX;
-                        }
-                    }
-                    debug!("[VCPU {vcpu_id}] WE tcpip64_{}({:?})", call.name, &args[..usize::from(call.args)]);
-                    self.tcpip64_call(call.ordinal, registry_args(args))
+            // Its arguments whole (ADR-0213 stage 4): each pointer is taken
+            // where the program has it, by the length its call gives.
+            let mut args = [0u64; super::tcpip64::NATIVE_ARGS];
+            args[..super::tcpip64::REGISTER_ARGS].copy_from_slice(&[regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]]);
+            let mut read = true;
+            for (i, arg) in args.iter_mut().enumerate().take(usize::from(call.args)).skip(super::tcpip64::REGISTER_ARGS) {
+                match self.we_stack_arg(regs.rsp, i - super::tcpip64::REGISTER_ARGS) {
+                    Some(v) => *arg = v,
+                    None => read = false,
                 }
-                Err(e) => {
-                    warn!("[VCPU {vcpu_id}] WE tcpip64_{}: {e:?}", call.name);
-                    // A pointer result: NULL, with the error as for the others.
-                    let failed = self.socket_failure(super::tcpip::SOCE_FAULT);
-                    match call.ret { super::tcpip64::Ret::Int => failed, super::tcpip64::Ret::Ptr => 0 }
-                }
-            };
-            if !bounced.write_back() {
-                warn!("[VCPU {vcpu_id}] WE tcpip64_{}: a buffer past 4 GB went during the call", call.name);
             }
-            let rax = match call.ret {
-                super::tcpip64::Ret::Int => rc as i32 as i64 as u64,
-                // A pointer it gives back (inet_ntop's, if_indextoname's
-                // destination) in the window's terms (ADR-0187), or as
-                // the program passed it when it went through a copy.
-                super::tcpip64::Ret::Ptr => bounced.raised(rc).unwrap_or_else(|| self.we_raise(rc)),
+            debug!("[VCPU {vcpu_id}] WE tcpip64_{}({:x?})", call.name, &args[..usize::from(call.args)]);
+            let rax = if read {
+                self.tcpip64_native(call.ordinal, args)
+            } else {
+                warn!("[VCPU {vcpu_id}] WE tcpip64_{}: a stack argument that cannot be read", call.name);
+                // A pointer result: NULL, with the error as for the others.
+                let failed = self.socket_failure(super::tcpip::SOCE_FAULT);
+                match call.ret { super::tcpip64::Ret::Int => failed as i32 as i64 as u64, super::tcpip64::Ret::Ptr => 0 }
             };
-            drop(bounced);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
         // Exception handlers (ADR-0180 addendum, robustness part 7): their

@@ -4832,7 +4832,13 @@ fn we_sockets_through_tcpip64_from_gcc_and_clang() {
                          "setsockopt and getsockopt with values past 4 GB", "poll with its records past 4 GB",
                          "recvfrom gives the sender's address past 4 GB",
                          "inet_pton and inet_ntop past 4 GB, the result the program's pointer",
-                         "getnameinfo and gethostname past 4 GB", "interface names past 4 GB"] {
+                         "getnameinfo and gethostname past 4 GB", "interface names past 4 GB",
+                         // Round twenty-one (ADR-0213 stage 4): the calls
+                         // that refused memory there.
+                         "select with its set and timeout past 4 GB", "ioctl(FIONREAD) writes its int past 4 GB",
+                         "SIOCGIFCONF with its record and list past 4 GB", "SIOCGIFFLAGS with its record past 4 GB",
+                         "getaddrinfo with its names, hints and result's place past 4 GB",
+                         "a result's place that is no memory fails the call"] {
                 assert!(out.contains(&format!("PASS  {line}")), "{compiler}: {line}\n{out}");
             }
         }

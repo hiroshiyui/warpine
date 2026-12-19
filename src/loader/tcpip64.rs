@@ -13,14 +13,19 @@
 // `sock_errno()` giving the BSD number `errno.h` names (`EWOULDBLOCK` 35
 // …), not TCP/IP 4.0's `SOCBASEERR` + n.
 //
-// `we_exec.rs` reads a call's System V arguments with `CALLS`' pointer
-// masks (each pointer below 4 GB) and returns a pointer zero-extended,
-// anything else sign-extended (`int`, `ssize_t`). A 32-bit program reaches
-// none of them (-1).
+// `we_exec.rs` passes a call's System V arguments whole to
+// `tcpip64_native` (ADR-0213 stage 4, round twenty-one): each pointer is
+// taken where the program has it (below 4 GB, in the pool's window or in
+// the reservation area) with the length its call gives it, through
+// `through_low_all`. A pointer result is the program's own pointer or
+// zero-extended, anything else sign-extended (`int`, `ssize_t`). A 32-bit
+// program reaches none of them (-1).
 //
 // Warpine's own (unverified): the ordinals, the import names, the errno
 // scheme, the calls left out (no `hostent`-era calls, no `sendmsg`).
 
+use super::constants::NO_ERROR;
+use super::guest_ptr::{GuestPtr, Span, NO_MEMORY};
 use super::mutex_ext::MutexExt;
 use super::netdb_records::PtrWidth;
 use super::tcpip::{TimevalWidth, SOCE_FAULT, SOCE_INVAL, SOCE_NXIO};
@@ -36,12 +41,14 @@ pub enum Ret {
 }
 
 /// One TCPIP64 call: its ordinal, name (the import is `tcpip64_<name>`),
-/// argument count, pointer arguments (bit per argument) and result.
+/// argument count and result. What each argument is, `tcpip64_native`
+/// says (the mask here documents the pointers, for the tests).
 #[derive(Debug)]
 pub struct Call {
     pub ordinal: u32,
     pub name: &'static str,
     pub args: u8,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub pointers: u16,
     pub ret: Ret,
 }
@@ -84,85 +91,45 @@ pub static CALLS: &[Call] = &[
 
 /// Arguments passed in registers (System V: RDI … R9).
 pub const REGISTER_ARGS: usize = 6;
+/// The most arguments a call has room for (`getnameinfo` takes seven).
+pub const NATIVE_ARGS: usize = 10;
 
-/// The `size_t` arguments of a call (bit per argument): a value above
-/// 4 GB saturates instead of losing its upper half (`we_exec.rs`). All are
-/// in registers.
-pub fn size_args(name: &str) -> u16 {
-    match name {
-        "send" | "recv" | "sendto" | "recvfrom" => 0b0100,
-        "gethostname" => 0b10,
-        _ => 0,
-    }
-}
-
-/// How long what a pointer argument names is (ADR-0210 stage 6: a
-/// buffer past 4 GB goes through a copy below it, so its length must be
-/// known before the call).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BounceLen {
-    /// The value of argument n (`bind`'s `addrlen`).
-    Arg(usize),
-    /// The `socklen_t` argument n points to (`accept`'s `*addrlen`).
-    At(usize),
-    /// So many bytes.
-    Fixed(u32),
-    /// A string, to its NUL.
-    Text,
-    /// An address of the family in argument n: 4 bytes for `AF_INET`,
-    /// else `in6_addr`'s 16.
-    Family(usize),
-    /// Argument n records of so many bytes each (`poll`'s `pollfd`s).
-    Records(usize, u32),
-}
-
-/// `AF_INET` (TCP/IP 4.0's and POSIX's value alike).
-const AF_INET: u64 = 2;
 /// `sizeof(struct in_addr)` and `sizeof(struct in6_addr)`.
 const IN_ADDR_LEN: u32 = 4;
 const IN6_ADDR_LEN: u32 = 16;
-/// `sizeof(socklen_t)`.
-const SOCKLEN_LEN: u32 = 4;
+/// `AF_INET` (TCP/IP 4.0's and POSIX's value alike).
+const AF_INET: u32 = 2;
+/// The most a call writes where a `socklen_t`'s place gives the room (a
+/// socket address, an option's value): a place that says more is taken
+/// as this much.
+const PLACED_MAX: u32 = 4096;
+/// The most a name's buffer is taken as (a host's name, a service's, an
+/// address's text): no name is longer.
+const NAME_MAX: u32 = 0x1_0000;
+/// `struct timeval`, `struct ifreq` and `struct ifconf` in 64-bit code,
+/// and the `int`s of `struct addrinfo` a hint gives.
+const TIMEVAL_LEN: u32 = 16;
+const IFREQ_LEN: u32 = 32;
+const IFCONF_LEN: u32 = 16;
+const HINTS_LEN: u32 = 16;
+/// The most of an interface list's buffer that is taken past 4 GB.
+const IFCONF_ROOM_MAX: u32 = 0x1_0000;
 
-/// The pointer arguments of call `name` that may lie past 4 GB, each with
-/// its length and whether the call writes it. `send` / `recv` / `sendto`
-/// / `recvfrom`'s data buffers are apart (they move a part of a longer
-/// buffer); `select`'s sets, `ioctl`'s argument and `getaddrinfo`'s hints
-/// and result are not here: refused past 4 GB.
-pub fn bounces(name: &str) -> &'static [(usize, BounceLen, bool)] {
-    use BounceLen::*;
-    match name {
-        "bind" | "connect" => &[(1, Arg(2), false)],
-        "accept" | "getsockname" | "getpeername" => &[(1, At(2), true), (2, Fixed(SOCKLEN_LEN), true)],
-        "sendto" => &[(4, Arg(5), false)],
-        "recvfrom" => &[(4, At(5), true), (5, Fixed(SOCKLEN_LEN), true)],
-        "getsockopt" => &[(3, At(4), true), (4, Fixed(SOCKLEN_LEN), true)],
-        "setsockopt" => &[(3, Arg(4), false)],
-        "poll" => &[(0, Records(1, POLLFD_LEN), true)],
-        "getaddrinfo" => &[(0, Text, false), (1, Text, false)],
-        "getnameinfo" => &[(0, Arg(1), false), (2, Arg(3), true), (4, Arg(5), true)],
-        "inet_pton" => &[(1, Text, false), (2, Family(0), true)],
-        "inet_ntop" => &[(1, Family(0), false), (2, Arg(3), true)],
-        "gethostname" => &[(0, Arg(1), true)],
-        "if_nametoindex" => &[(0, Text, false)],
-        "if_indextoname" => &[(1, Fixed(IF_NAMESIZE as u32), true)],
-        _ => &[],
-    }
-}
+const fn read(len: u32) -> Span { Span::Bytes { len, written: false } }
+const fn written(len: u32) -> Span { Span::Bytes { len, written: true } }
+/// A `socklen_t` or an `int` the call writes (and may read first).
+const PLACE: Span = written(4);
 
-/// The bytes a pointer argument names, from the call's register
-/// arguments; `at` reads the `socklen_t` at an address. None when it
-/// cannot be told (a length's place that cannot be read, a product past
-/// 32 bits), or for [`BounceLen::Text`], whose length is its NUL's.
-pub fn bounce_len(len: BounceLen, registers: &[u64; REGISTER_ARGS], at: impl Fn(u64) -> Option<u32>) -> Option<u32> {
-    match len {
-        BounceLen::Arg(n) => u32::try_from(registers[n]).ok(),
-        BounceLen::At(n) => at(registers[n]),
-        BounceLen::Fixed(n) => Some(n),
-        BounceLen::Text => None,
-        BounceLen::Family(n) => Some(if registers[n] as u32 as u64 == AF_INET { IN_ADDR_LEN } else { IN6_ADDR_LEN }),
-        BounceLen::Records(n, each) => u32::try_from(registers[n]).ok()?.checked_mul(each),
-    }
+/// What a call answers when its memory cannot be taken (a span no copy
+/// holds, a copy that could not be written back).
+#[derive(Clone, Copy)]
+enum Fail {
+    /// -1 with `EFAULT`.
+    Fault,
+    /// `EAI_FAIL` (`getaddrinfo`, `getnameinfo`).
+    Eai,
+    /// NULL with `EFAULT` (a pointer result).
+    Null,
 }
 
 /// The call at module ordinal `ordinal`.
@@ -187,9 +154,161 @@ pub const IF_NAMESIZE: usize = 16;
 const NOT_FOR_32_BIT: u32 = u32::MAX;
 
 impl Loader {
-    /// TCPIP64 call `ordinal` (a module ordinal) with its arguments, as
-    /// `we_exec.rs` read them (pointers checked below 4 GB): the result's
-    /// 32 bits (`Ret` says how they widen).
+    /// A call's pointers below 4 GB with the lengths it reads and writes
+    /// there (`through_low_all`), for the handlers SO32DLL shares.
+    fn t64_low(&self, ptrs: &[(u64, Span)], fail: Fail, f: impl FnOnce(&[u32]) -> u32) -> u32 {
+        let ptrs: Vec<(GuestPtr, Span)> = ptrs.iter().map(|&(p, s)| (GuestPtr::wide(p), s)).collect();
+        let mut out = None;
+        let rc = self.through_low_all(&ptrs, |p| { out = Some(f(p)); NO_ERROR });
+        match (out, fail) {
+            (Some(v), _) if rc == NO_ERROR => v,
+            (_, Fail::Eai) => super::tcpip_addrinfo::EAI_FAIL,
+            (_, Fail::Fault) => self.socket_failure(SOCE_FAULT),
+            (_, Fail::Null) => { self.socket_failure(SOCE_FAULT); 0 }
+        }
+    }
+
+    /// A buffer as long as its `socklen_t`'s place says (an address, an
+    /// option's value; at most [`PLACED_MAX`]), with the call's other
+    /// pointers first: `f` gets the others, then the buffer and the place.
+    /// A place past 4 GB is given as its copy holding that length, so the
+    /// handler reads what the buffer's copy was sized by.
+    fn t64_placed(&self, others: &[(u64, Span)], buffer: u64, place: u64, f: impl FnOnce(&[u32]) -> u32) -> u32 {
+        let at = GuestPtr::wide(place);
+        let len = if place == 0 { 0 } else { self.read_at::<u32>(at).unwrap_or(0).min(PLACED_MAX) };
+        let copied = place != 0 && self.low_of(at).is_none();
+        let mut ptrs = others.to_vec();
+        ptrs.extend_from_slice(&[(buffer, written(len)), (place, PLACE)]);
+        self.t64_low(&ptrs, Fail::Fault, |p| {
+            let place = p[p.len() - 1];
+            // Written best effort: a copy that cannot be written is no
+            // memory the handler could read either.
+            if copied && place != NO_MEMORY { let _ = self.guest_write::<u32>(place, len); }
+            f(p)
+        })
+    }
+
+    /// TCPIP64 call `ordinal` (a module ordinal) for a WE program, its
+    /// arguments as it passed them (ADR-0213 stage 4): RAX. Each pointer
+    /// is taken where it lies; a `size_t` above 4 GB is no smaller length
+    /// (it saturates, code review 2026-12-10), and a send or a receive
+    /// moves at most `MAX_SOCKET_BUF` bytes a call, as below 4 GB.
+    pub(crate) fn tcpip64_native(&self, ordinal: u32, a: [u64; NATIVE_ARGS]) -> u64 {
+        use super::tcpip::{MAX_SOCKET_BUF, OS2_FD_SET_BYTES};
+        let int = |rc: u32| rc as i32 as i64 as u64;
+        if !self.is_we() { return int(NOT_FOR_32_BIT); }
+        let v = |i: usize| a[i] as u32;
+        let size = |i: usize| u32::try_from(a[i]).unwrap_or(u32::MAX);
+        let data = |i: usize| size(i).min(MAX_SOCKET_BUF as u32);
+        let name = |i: usize| size(i).min(NAME_MAX);
+        let address = |af: u32| if af == AF_INET { IN_ADDR_LEN } else { IN6_ADDR_LEN };
+        let set = written(OS2_FD_SET_BYTES as u32);
+        let low = |ptrs: &[(u64, Span)], f: &dyn Fn(&[u32]) -> u32| self.t64_low(ptrs, Fail::Fault, f);
+        match ordinal {
+            // bind / connect(s, addr, addrlen)
+            2 => int(low(&[(a[1], read(v(2).min(PLACED_MAX)))], &|p| self.so_bind(v(0), p[0], v(2)))),
+            3 => int(low(&[(a[1], read(v(2).min(PLACED_MAX)))], &|p| self.so_connect(v(0), p[0], v(2)))),
+            // accept / getsockname / getpeername(s, addr, addrlen*)
+            5 => int(self.t64_placed(&[], a[1], a[2], |p| self.so_accept(v(0), p[0], p[1]))),
+            12 => int(self.t64_placed(&[], a[1], a[2], |p| self.so_getsockname(v(0), p[0], p[1]))),
+            13 => int(self.t64_placed(&[], a[1], a[2], |p| self.so_getpeername(v(0), p[0], p[1]))),
+            // send / recv(s, buf, len, flags)
+            6 => int(low(&[(a[1], read(data(2)))], &|p| self.so_send(v(0), p[0], size(2), v(3)))),
+            7 => int(low(&[(a[1], written(data(2)))], &|p| self.so_recv(v(0), p[0], size(2), v(3)))),
+            // sendto(s, buf, len, flags, to, tolen)
+            8 => int(low(&[(a[1], read(data(2))), (a[4], read(v(5).min(PLACED_MAX)))],
+                         &|p| self.so_sendto(v(0), p[0], size(2), v(3), p[1], v(5)))),
+            // recvfrom(s, buf, len, flags, from, fromlen*)
+            9 => int(self.t64_placed(&[(a[1], written(data(2)))], a[4], a[5],
+                                     |p| self.so_recvfrom(v(0), p[0], size(2), v(3), p[1], p[2]))),
+            // getsockopt(s, level, name, value, len*); setsockopt(…, len)
+            14 => int(self.t64_placed(&[], a[3], a[4], |p| self.get_socket_option(v(0), v(1), v(2), p[0], p[1], TimevalWidth::Bits64))),
+            15 => int(low(&[(a[3], read(v(4).min(PLACED_MAX)))],
+                          &|p| self.set_socket_option(v(0), v(1), v(2), p[0], v(4), TimevalWidth::Bits64))),
+            // poll(fds, nfds, timeout): more than it takes is the handler's to refuse.
+            16 => {
+                let records = if v(1) > MAX_POLL { 0 } else { v(1) * POLLFD_LEN };
+                int(low(&[(a[0], written(records))], &|p| self.t64_poll(p[0], v(1), v(2) as i32)))
+            }
+            // select(nfds, read, write, except, timeout)
+            17 => int(low(&[(a[1], set), (a[2], set), (a[3], set), (a[4], read(TIMEVAL_LEN))],
+                          &|p| self.select_with([p[0], p[1], p[2]], p[3], TimevalWidth::Bits64))),
+            18 => int(self.t64_ioctl_native(v(0), v(1), a[2])),
+            // getaddrinfo(node, service, hints, res): an 8-byte place.
+            19 => int(self.t64_low(&[(a[0], Span::Str), (a[1], Span::Str), (a[2], read(HINTS_LEN)), (a[3], written(8))], Fail::Eai,
+                                   |p| self.t64_getaddrinfo(p[0], p[1], p[2], p[3]))),
+            // freeaddrinfo(res): the chain getaddrinfo made, below 4 GB.
+            20 => int(self.net_freeaddrinfo(self.low_of(GuestPtr::wide(a[0])).unwrap_or(NO_MEMORY))),
+            // getnameinfo(sa, salen, host, hostlen, serv, servlen, flags)
+            21 => int(self.t64_low(&[(a[0], read(v(1).min(PLACED_MAX))), (a[2], written(name(3))), (a[4], written(name(5)))], Fail::Eai,
+                                   |p| self.net_getnameinfo(&[p[0], v(1), p[1], name(3), p[2], name(5), v(6), 0, 0, 0]))),
+            // gai_strerror(code): a string of Warpine's below 4 GB.
+            22 => self.we_raise(self.net_gai_strerror(v(0))),
+            // inet_pton(af, src, dst)
+            23 => int(low(&[(a[1], Span::Str), (a[2], written(address(v(0))))], &|p| self.net_inet_pton(v(0), p[0], p[1]))),
+            // inet_ntop(af, src, dst, size): the program's `dst` back.
+            24 => {
+                let rc = self.t64_low(&[(a[1], read(address(v(0)))), (a[2], written(name(3)))], Fail::Null,
+                                      |p| self.net_inet_ntop(v(0), p[0], p[1], name(3)));
+                if rc == 0 { 0 } else { a[2] }
+            }
+            // gethostname(name, len)
+            25 => int(low(&[(a[0], written(name(1)))], &|p| self.so_gethostname(p[0], name(1)))),
+            26 => int(low(&[(a[0], Span::Str)], &|p| self.t64_if_nametoindex(p[0]))),
+            // if_indextoname(index, buf): the program's `buf` back.
+            27 => {
+                let rc = self.t64_low(&[(a[1], written(IF_NAMESIZE as u32))], Fail::Null, |p| self.t64_if_indextoname(v(0), p[0]));
+                if rc == 0 { 0 } else { a[1] }
+            }
+            // The calls without pointers.
+            _ => int(self.tcpip64_call(ordinal, [v(0), v(1), v(2), 0, 0, 0, 0, 0, 0, 0])),
+        }
+    }
+
+    /// ioctl(s, request, argp) with `argp` where the program has it: an
+    /// `int`, a `struct ifreq`, or a `struct ifconf` whose buffer is taken
+    /// where it lies too (at most [`IFCONF_ROOM_MAX`] bytes of one past
+    /// 4 GB), the handler given a record of Warpine's that names it.
+    fn t64_ioctl_native(&self, s: u32, request: u32, argp: u64) -> u32 {
+        use super::netif::IfRequest;
+        let record = match super::netif::interface_ioctl(request) {
+            None => return self.t64_low(&[(argp, PLACE)], Fail::Fault, |p| self.t64_ioctl(s, request, p[0])),
+            Some((IfRequest::Conf, _)) => GuestPtr::wide(argp),
+            Some(_) => return self.t64_low(&[(argp, written(IFREQ_LEN))], Fail::Fault, |p| self.t64_ioctl(s, request, p[0])),
+        };
+        let conf = (self.read_at::<u64>(record), record.checked_add(8).and_then(|at| self.read_at::<u64>(at)));
+        // A record that is no memory, or a length that is none: the
+        // handler's to refuse.
+        let (Some(len), Some(buffer)) = conf else { return self.t64_ioctl(s, request, NO_MEMORY) };
+        if (len as i64) < 0 || !self.output_ok_at(record, IFCONF_LEN as usize) {
+            return self.t64_low(&[(argp, written(IFCONF_LEN))], Fail::Fault, |p| self.t64_ioctl(s, request, p[0]));
+        }
+        // A buffer below 4 GB or in the window stays as the program
+        // named it; one in the area is its copy, with the room the copy has.
+        let in_area = self.low_of(GuestPtr::wide(buffer)).is_none();
+        let room = if in_area { len.min(u64::from(IFCONF_ROOM_MAX)) } else { len };
+        let span = if in_area { written(room as u32) } else { read(0) };
+        self.t64_low(&[(buffer, span)], Fail::Fault, |p| {
+            let named = if in_area { u64::from(p[0]) } else { buffer };
+            let Some(copy) = self.alloc_for_warpine(IFCONF_LEN) else { return self.socket_failure(super::tcpip::SOCE_NOBUFS) };
+            let mut image = room.to_le_bytes().to_vec();
+            image.extend_from_slice(&named.to_le_bytes());
+            let mut rc = match self.guest_write_bytes(copy, &image) {
+                Some(()) => self.t64_ioctl(s, request, copy),
+                None => self.socket_failure(SOCE_FAULT),
+            };
+            // The bytes written, into the program's `ifc_len`.
+            if rc == 0 && self.guest_read::<u64>(copy).and_then(|n| self.write_at::<u64>(record, n)).is_none() {
+                rc = self.socket_failure(SOCE_FAULT);
+            }
+            self.shared.mem_mgr.lock_or_recover().free(copy);
+            rc
+        })
+    }
+
+    /// TCPIP64 call `ordinal` (a module ordinal) with its pointers below
+    /// 4 GB, as `tcpip64_native` gives them: the result's 32 bits (`Ret`
+    /// says how they widen).
     pub(crate) fn tcpip64_call(&self, ordinal: u32, a: [u32; 10]) -> u32 {
         if !self.is_we() { return NOT_FOR_32_BIT; }
         match ordinal {
@@ -417,46 +536,120 @@ mod tests {
         l.so_close(s);
     }
 
-    /// `size_t` arguments, which saturate above 4 GB (`we_exec.rs`).
+    /// A WE loader with a block in the reservation area.
+    fn loader_with_area() -> (Loader, u64) {
+        use super::super::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1_0000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        assert!(at >= WE_EXT_AREA);
+        (l, at)
+    }
+
+    fn args(a: &[u64]) -> [u64; NATIVE_ARGS] {
+        let mut out = [0u64; NATIVE_ARGS];
+        out[..a.len()].copy_from_slice(a);
+        out
+    }
+
+    /// Round twenty-one (ADR-0213 stage 4): every call with each of its
+    /// pointers at an address that is no memory (in the window's range,
+    /// past the area, in the last page of all) answers without taking
+    /// Warpine down, and a call that must read or write there fails.
     #[test]
-    fn pointers_past_4_gb_have_their_lengths() {
-        // Every argument named is a pointer of its call, within the
-        // registers, as is the argument its length comes from.
+    fn pointers_that_are_no_memory_fail_every_call() {
+        use super::super::constants::WE_EXT_AREA;
+        let (l, at) = loader_with_area();
+        let s = u64::from(l.so_socket(2, 2, 0));
+        let nowhere = [0x7000_0000_0000, WE_EXT_AREA + l.shared.ext_area.load(std::sync::atomic::Ordering::Acquire) - 0x1000, u64::MAX - 0xFFF, u64::MAX];
         for c in CALLS {
-            for &(k, len, _) in bounces(c.name) {
-                assert!(k < REGISTER_ARGS && c.pointers & (1 << k) != 0, "{} argument {k}", c.name);
-                match len {
-                    BounceLen::Arg(n) | BounceLen::Family(n) | BounceLen::Records(n, _) =>
-                        assert!(n < usize::from(c.args).min(REGISTER_ARGS) && c.pointers & (1 << n) == 0, "{} length {n}", c.name),
-                    BounceLen::At(n) => assert!(c.pointers & (1 << n) != 0, "{} length's place {n}", c.name),
-                    BounceLen::Fixed(_) | BounceLen::Text => {}
+            for k in (0..c.args).filter(|k| c.pointers & (1 << k) != 0) {
+                for bad in nowhere {
+                    // Lengths of 16 and a socket where one is asked; the
+                    // other pointers in the area, their places saying 16.
+                    let mut a = [16u64; NATIVE_ARGS];
+                    for i in (0..usize::from(c.args)).filter(|i| c.pointers & (1 << i) != 0) {
+                        a[i] = at + 0x1000 * (i as u64 + 1);
+                        l.write_at::<u64>(GuestPtr::wide(a[i]), 16).unwrap();
+                    }
+                    if !matches!(c.name, "poll" | "getaddrinfo" | "freeaddrinfo" | "getnameinfo" | "inet_pton" | "inet_ntop" | "gethostname"
+                                 | "if_nametoindex" | "if_indextoname" | "select") { a[0] = s; }
+                    if matches!(c.name, "inet_pton" | "inet_ntop") { a[0] = 2; }
+                    if c.name == "poll" { a[1] = 1; a[2] = 0; }
+                    if c.name == "select" { a[0] = 0; l.write_at::<u64>(GuestPtr::wide(a[4]), 0).unwrap(); l.write_at::<u64>(GuestPtr::wide(a[4] + 8), 0).unwrap(); }
+                    if c.name == "getsockopt" || c.name == "setsockopt" { a[1] = 0xFFFF; a[2] = 0x1006; }
+                    if c.name == "ioctl" { a[1] = 0x4004_667F; }
+                    a[usize::from(k)] = bad;
+                    let rax = l.tcpip64_native(c.ordinal, a);
+                    // inet_pton answers 1 for an address it read (0: text
+                    // that is none, as a string that cannot be read is).
+                    // if_nametoindex answers 0 for no interface.
+                    let failed = match c.ret {
+                        Ret::Int if c.name == "inet_pton" => rax != 1,
+                        Ret::Int if c.name == "if_nametoindex" => rax == 0,
+                        Ret::Int => rax != 0,
+                        Ret::Ptr => rax == 0,
+                    };
+                    // freeaddrinfo of what is no chain frees nothing (0); a
+                    // receive's or accept's address is asked only once data
+                    // or a peer came, so those fail for their own reasons.
+                    assert!(failed || c.name == "freeaddrinfo", "{} argument {k} at {bad:#x}: {rax:#x}", c.name);
                 }
             }
         }
-        let regs = [2, 0x80_0000_1000, 16, 0x80_0000_2000, 3, 0x1_0000_0000];
-        let at = |a: u64| (a == 0x80_0000_2000).then_some(28);
-        assert_eq!(bounce_len(BounceLen::Arg(2), &regs, at), Some(16));
-        assert_eq!(bounce_len(BounceLen::Arg(5), &regs, at), None, "a length past 32 bits");
-        assert_eq!(bounce_len(BounceLen::At(3), &regs, at), Some(28));
-        assert_eq!(bounce_len(BounceLen::At(1), &regs, at), None, "its place unreadable");
-        assert_eq!(bounce_len(BounceLen::Family(0), &regs, at), Some(4));
-        assert_eq!(bounce_len(BounceLen::Family(4), &regs, at), Some(16));
-        assert_eq!(bounce_len(BounceLen::Records(4, 8), &regs, at), Some(24));
-        assert_eq!(bounce_len(BounceLen::Records(1, 8), &regs, at), None);
-        assert_eq!(bounce_len(BounceLen::Text, &regs, at), None);
-        assert!(bounces("select").is_empty() && bounces("send").is_empty());
+        l.so_close(s as u32);
     }
 
+    /// The calls' memory in the reservation area: an address's text both
+    /// ways with the program's own pointer back, the host's name, an
+    /// interface list whose record and buffer both lie there, and a
+    /// `size_t` past 4 GB taken as the most a call moves.
     #[test]
-    fn size_arguments_are_named() {
-        assert_eq!(size_args("send"), 0b100);
-        assert_eq!(size_args("recvfrom"), 0b100);
-        assert_eq!(size_args("gethostname"), 0b10);
-        assert_eq!(size_args("connect"), 0);
-        for c in CALLS {
-            assert!(size_args(c.name) & c.pointers == 0, "{}: a size is no pointer", c.name);
-            assert!(size_args(c.name) >> REGISTER_ARGS == 0, "{}: in registers", c.name);
-        }
+    fn native_calls_take_memory_in_the_area() {
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let get = |va: u64, n: usize| l.read_bytes_at(GuestPtr::wide(va), n).expect("the area's memory");
+        let (text, addr, out) = (at + 0xFFA, at + 0x2000, at + 0x3000);
+        put(text, b"127.0.0.1\0");
+        assert_eq!(l.tcpip64_native(23, args(&[2, text, addr])), 1, "inet_pton, its text across two pages");
+        assert_eq!(get(addr, 4), [127, 0, 0, 1]);
+        assert_eq!(l.tcpip64_native(24, args(&[2, addr, out, 32])), out, "inet_ntop gives the program's pointer back");
+        assert_eq!(get(out, 10), b"127.0.0.1\0");
+        assert_eq!(l.tcpip64_native(24, args(&[2, addr, out, 4])), 0, "too short a buffer: NULL");
+        // The block is as long as the most a name's buffer is taken as.
+        assert_eq!(l.tcpip64_native(25, args(&[at, 0x1_0000_0040])), 0, "gethostname, its size past 4 GB");
+        assert_ne!(get(at, 1)[0], 0);
+        assert_eq!(l.tcpip64_native(25, args(&[out, 0x1_0000_0040])), u64::MAX, "a buffer shorter than it says");
+        // if_indextoname(index, buf) and back.
+        put(text, b"lo\0");
+        let index = l.tcpip64_native(26, args(&[text]));
+        assert_ne!(index, 0);
+        assert_eq!(l.tcpip64_native(27, args(&[index, out])), out);
+        assert_eq!(get(out, 3), b"lo\0");
+        // SIOCGIFCONF: `ifc_len` and `ifc_buf` in the area, the list too.
+        let s = u64::from(l.so_socket(2, 2, 0));
+        let (conf, list) = (at + 0x4000, at + 0x5FF0);
+        put(conf, &(32u64 * 32).to_le_bytes());
+        put(conf + 8, &list.to_le_bytes());
+        assert_eq!(l.tcpip64_native(18, args(&[s, 0xC010_6924, conf])), 0);
+        let len = u64::from_le_bytes(get(conf, 8).try_into().unwrap());
+        assert!(len > 0 && len % 32 == 0, "{len}");
+        assert_eq!(get(conf + 8, 8), list.to_le_bytes(), "the program's pointer kept");
+        assert!(get(list, len as usize).chunks(32).any(|e| e[20..24] == [127, 0, 0, 1]), "the loopback listed");
+        // A buffer that is no memory fails it, a negative length too.
+        put(conf, &(32u64 * 32).to_le_bytes());
+        put(conf + 8, &0x7000_0000_0000u64.to_le_bytes());
+        assert_eq!(l.tcpip64_native(18, args(&[s, 0xC010_6924, conf])), u64::MAX);
+        put(conf, &u64::MAX.to_le_bytes());
+        assert_eq!(l.tcpip64_native(18, args(&[s, 0xC010_6924, conf])), u64::MAX);
+        // A send of 5 bytes from there, its size as passed.
+        assert_eq!(l.tcpip64_native(6, args(&[s, 0x7000_0000_0000, 5, 0])), u64::MAX, "no memory");
+        l.so_close(s as u32);
+        // A 32-bit program reaches none.
+        l.shared.we_program.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(l.tcpip64_native(1, args(&[2, 1, 0])), u64::MAX);
     }
 
     /// sock_errno gives BSD's number, not SOCBASEERR + n; the loopback
