@@ -324,11 +324,23 @@ const BOUNCE_BUFFER_MAX: u32 = 0x10_0000;
 pub(crate) struct Bounced<'a> {
     loader: &'a super::Loader,
     copies: Vec<Copied>,
+    /// Strings that begin inside an earlier string's copy (`WinPrevChar`'s
+    /// start and position in one string): the program's address, its
+    /// place in that copy, the bytes to the copy's end. No copy of their
+    /// own, so a pointer the call returns into one string is one copy's.
+    aliases: Vec<(u64, u32, u32)>,
 }
 
 /// One copy below 4 GB: the program's address, the copy's, its length and
 /// whether the call may write it.
 type Copied = (u64, u32, u32, bool);
+
+/// The program's address of `v`, a pointer a call returned into one of
+/// its copies below 4 GB (`places`: the program's address, the copy's,
+/// its bytes), if it is one.
+fn address_of_copy(places: &[(u64, u32, u32)], v: u32) -> Option<u64> {
+    places.iter().find_map(|&(va, copy, len)| v.checked_sub(copy).filter(|&d| d < len).and_then(|d| va.checked_add(u64::from(d))))
+}
 
 impl Bounced<'_> {
     /// The program's address whose copy is at `copy`, if it is one (a
@@ -339,7 +351,13 @@ impl Bounced<'_> {
 
     /// The copy of the program's address `va`, if it has one.
     fn lower(&self, va: u64) -> Option<u32> {
-        self.copies.iter().find(|c| c.0 == va).map(|c| c.1)
+        self.copies.iter().find(|c| c.0 == va).map(|c| c.1).or_else(|| self.aliases.iter().find(|a| a.0 == va).map(|a| a.1))
+    }
+
+    /// Each address in the program with its copy's and the bytes there
+    /// (the copies, then the strings inside one).
+    fn places(&self) -> Vec<(u64, u32, u32)> {
+        self.copies.iter().map(|c| (c.0, c.1, c.2)).chain(self.aliases.iter().copied()).collect()
     }
 
     /// Copy what the call wrote back to the program's memory; false when a
@@ -712,9 +730,8 @@ pub(crate) enum Reach {
     /// No pointer among its arguments.
     Values,
     /// Every pointer, where it is: a native call, or a memory call (whose
-    /// address in the area is taken whole; `DosAllocMem` without
-    /// `OBJ_ANY` or `WRP_OBJ_AREA` is a registry call, its place below
-    /// 4 GB or in the window).
+    /// address in the area is taken whole, as is the place `DosAllocMem`
+    /// writes its block's address to, whatever its flags).
     Whole,
     /// Every pointer, through copies below 4 GB of the lengths its row's
     /// marks give.
@@ -889,7 +906,7 @@ impl super::Loader {
     /// past 4 GB was refused before.
     fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16,
                     records: bool) -> Result<Bounced<'_>, ArgError> {
-        let mut out = Bounced { loader: self, copies: Vec::new() };
+        let mut out = Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() };
         let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
         let keep = |out: &mut Bounced<'_>, k: usize, va: u64, data: &[u8], write: bool| -> Result<(), ArgError> {
@@ -909,6 +926,13 @@ impl super::Loader {
         };
         for k in (0..argc.min(MAX_ARGS)).filter(|k| call.strings & (1 << k) != 0) {
             let Some(va) = past(k) else { continue };
+            // A string that begins inside an earlier one's copy ends with
+            // it: the same copy, so the call sees one string.
+            let inside = out.copies.iter().find_map(|c| va.checked_sub(c.0).filter(|&d| d != 0 && d < u64::from(c.2)).map(|d| (c.1, c.2, d as u32)));
+            if let Some((copy, len, d)) = inside {
+                out.aliases.push((va, copy + d, len - d));
+                continue;
+            }
             let text = self.we_read_string(va, BOUNCE_STRING_MAX).ok_or(ArgError::PointerAbove4Gb(k))?;
             keep(&mut out, k, va, &text, false)?;
         }
@@ -995,14 +1019,15 @@ impl super::Loader {
     /// arguments of `skip` left alone): the thread's calls that have
     /// returned are settled, and this call's copies are made and kept
     /// ([`KeptCopies`]). Each address in the program with its copy's; one
-    /// that cannot be read, or is too long, refuses the argument.
+    /// that cannot be read, or is too long, refuses the argument. With
+    /// each, the bytes its copy holds from there.
     fn we_keep_copies(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16, rsp: u64)
-                      -> Result<Vec<(u64, u32)>, ArgError> {
+                      -> Result<Vec<(u64, u32, u32)>, ArgError> {
         self.we_settle_returned(rsp, true);
         let records = PM_RECORD_CALLS.contains(&call.name);
         let mut bounced = self.we_bounce_in(call, usize::from(call.args), registers, stack, skip, records)?;
+        let pairs = bounced.places();
         let copies = std::mem::take(&mut bounced.copies);
-        let pairs = copies.iter().map(|c| (c.0, c.1)).collect();
         if !copies.is_empty() { KEPT_COPIES.with(|k| k.borrow_mut().0.push((rsp, copies))); }
         Ok(pairs)
     }
@@ -1016,7 +1041,7 @@ impl super::Loader {
     /// anyway. A buffer that cannot be read is left in place, for the
     /// call to refuse (`EFAULT`).
     fn we_bounce_socket(&self, name: &str, registers: &mut [u64; REGISTER_ARGS]) -> Bounced<'_> {
-        let mut out = Bounced { loader: self, copies: Vec::new() };
+        let mut out = Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() };
         // The other pointers of the call, whole (`tcpip64::bounces`):
         // their lengths from the arguments as the program passed them.
         let passed = *registers;
@@ -1290,6 +1315,14 @@ impl super::Loader {
                 };
                 Some(rc)
             }
+            // Without either flag the block lies below 4 GB, but its
+            // address's place may lie in the area, where the row's
+            // lowering does not reach (found by the three-place test,
+            // round eighteen): written whole there.
+            "DosAllocMem" if self.ext_offset(a0).is_some() => {
+                if self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER) }
+                Some(self.alloc_mem_with(cb, flag, |gpa| self.we_write_u64(a0, u64::from(gpa)).is_some()))
+            }
             "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
             "DosQueryMem" => self.ext_offset(a0).map(|off| {
@@ -1520,6 +1553,10 @@ impl super::Loader {
             .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
             .unwrap_or(WeResult::Plain);
         let som_special = api_registry::find(ordinal).filter(|_| route == Route::SomSpecial).map(|e| e.name);
+        // The copies below 4 GB of a call that returns a pointer: one into
+        // a copy is the program's address there, not the copy's (found by
+        // the three-place test, round eighteen: `WinNextChar`).
+        let mut result_places: Vec<(u64, u32, u32)> = Vec::new();
         let result = match we_call(ordinal) {
             None if som_special.is_some() => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1588,6 +1625,7 @@ impl super::Loader {
                     .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
                     .and_then(|()| we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask,
                                            registers, stack, &lower));
+                if call.result == WeResult::Pointer && let Ok(places) = &kept { result_places.clone_from(places); }
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
@@ -1721,7 +1759,7 @@ impl super::Loader {
                 let bounced = if BOUNCE_MODULES.contains(&entry.module) {
                     self.we_bounce_in(call, argc, registers, &stack, 0, true)
                 } else {
-                    Ok(Bounced { loader: self, copies: Vec::new() })
+                    Ok(Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() })
                 };
                 let lower = |v: u64| bounced.as_ref().ok().and_then(|b| b.lower(v)).or_else(|| self.we_lower(v));
                 let args = bounced.as_ref().map(|_| ()).map_err(|&e| e).and(lowered)
@@ -1785,7 +1823,10 @@ impl super::Loader {
         // WM_SETFOCUS owed for focus changes this call made (round five P1).
         let result = self.send_deferred_focus(vcpu_id, result);
         match result {
-            ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
+            ApiResult::Normal(v) => {
+                let in_copy = address_of_copy(&result_places, v);
+                self.we_return_raw(vcpu, vcpu_id, ordinal, in_copy.unwrap_or_else(|| result_kind.rax(self, v)))
+            }
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
     }
@@ -2142,6 +2183,21 @@ mod tests {
             assert_eq!(l.we_memory_call(name, [0x9000, 0x1000, u64::from(rw | PAG_COMMIT)]), None, "{name}: below 4 GB, the handler's");
         }
         assert_eq!(l.we_memory_call("DosQueryMem", [0x7000_0000_0000, place, place]), None, "DosQueryMem: left to its row");
+        // An allocation without either flag whose address's place is in
+        // the area: the block below 4 GB, its address written whole there
+        // (the three-place test's finding); a place that cannot be
+        // written fails it as below 4 GB.
+        l.guest_write::<u64>(place as u32, 0).unwrap();
+        assert_eq!(l.we_memory_call("DosAllocMem", [place, 0x2000, u64::from(rw | PAG_COMMIT | WRP_OBJ_AREA)]), Some(NO_ERROR));
+        let far = l.guest_read::<u64>(place as u32).unwrap();
+        assert!(l.we_write_u64(far, u64::MAX).is_some());
+        assert_eq!(l.we_memory_call("DosAllocMem", [far, 0x1000, u64::from(rw | PAG_COMMIT)]), Some(NO_ERROR));
+        let low = l.we_read_u64(far).unwrap();
+        assert!(low != 0 && low < u64::from(WE_POOL_BASE), "a block below 4 GB, its address whole: {low:#x}");
+        assert_eq!(l.we_memory_call("DosAllocMem", [far, 0, u64::from(rw)]), Some(ERROR_INVALID_PARAMETER), "its arguments checked alike");
+        assert_eq!(l.we_memory_call("DosSetMem", [far, 0x1000, u64::from(PAG_DECOMMIT)]), Some(NO_ERROR));
+        assert_eq!(l.we_memory_call("DosAllocMem", [far, 0x1000, u64::from(rw)]), Some(ERROR_INVALID_PARAMETER), "a place that cannot be read");
+        assert_eq!(l.we_memory_call("DosAllocMem", [place, 0x1000, u64::from(rw)]), None, "a place below 4 GB: the row's");
         // The test mode: OBJ_ANY is the area.
         l.shared.we_area_first.store(true, Ordering::Release);
         let (rc, at) = alloc(0x10000, rw | OBJ_ANY);
@@ -2591,6 +2647,41 @@ mod tests {
             assert!(!LOWERED_MPARAM_CALLS.contains(&(n.module, n.name)), "{}", n.name);
             assert!(TABLE_CALLS.iter().all(|t| t.name != n.name), "{}: no table of strings", n.name);
         }
+    }
+
+    /// Round eighteen (the three-place test's findings): a string that
+    /// begins inside another's copy shares it, so `WinPrevChar` sees one
+    /// string, and a pointer returned into a copy is the program's address.
+    #[test]
+    fn strings_inside_one_another_share_a_copy_and_a_result_comes_back_from_it() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        l.we_write_bytes(va, b"abc\0").unwrap();
+        l.we_write_bytes(va + 0x100, b"xy\0").unwrap();
+        let prev = WE_CALLS.iter().find(|c| c.name == "WinPrevChar").expect("WinPrevChar");
+        // WinPrevChar(hab, idcp, idcc, pszStart, psz): psz inside pszStart's.
+        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 2, 0], &|_| None, 0, false).unwrap();
+        assert_eq!(b.copies.len(), 1, "one copy for the one string");
+        let copy = b.lower(va).expect("the string's copy");
+        assert_eq!(b.lower(va + 2), Some(copy + 2), "the position inside it");
+        assert_eq!(b.places(), [(va, copy, 4), (va + 2, copy + 2, 2)]);
+        // What the call returns into the copy is the program's address.
+        assert_eq!(address_of_copy(&b.places(), copy + 1), Some(va + 1));
+        assert_eq!(address_of_copy(&b.places(), copy + 3), Some(va + 3), "its end");
+        assert_eq!(address_of_copy(&b.places(), copy + 4), None, "past the copy: not the program's");
+        assert_eq!(address_of_copy(&b.places(), copy.wrapping_sub(1)), None);
+        assert_eq!(address_of_copy(&b.places(), 0), None, "NULL stays NULL");
+        drop(b);
+        // Its end (the NUL) is inside too; another string has its own copy.
+        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 3, 0], &|_| None, 0, false).unwrap();
+        assert_eq!((b.copies.len(), b.lower(va + 3)), (1, b.lower(va).map(|c| c + 3)));
+        drop(b);
+        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 0x100, 0], &|_| None, 0, false).unwrap();
+        assert_eq!(b.copies.len(), 2);
+        assert!(b.aliases.is_empty());
     }
 
     /// Round fourteen W1: an array past 4 GB is copied below it whole, its

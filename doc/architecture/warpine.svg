@@ -83,9 +83,9 @@
 <text xml:space="preserve" text-anchor="start" x="1369.75" y="-2177.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vm_backend.rs, loader/kvm_backend.rs, loader/vcpu.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1379.5" y="-2169.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_exec.rs, loader/we_xcpt.rs, loader/we_calls.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1372.38" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_native.rs, loader/we_args.rs, loader/we_structs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1389.62" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/threads.rs, loader/critsec.rs, loader/exitlist.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1381" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/seh.rs, loader/callback_leave.rs, loader/signals.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1409.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/host_signal.rs, loader/interrupt.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1381.38" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_places.rs, loader/threads.rs, loader/critsec.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1382.5" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/exitlist.rs, loader/seh.rs, loader/callback_leave.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1378" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/signals.rs, loader/host_signal.rs, loader/interrupt.rs</text>
 </g>
 <!-- thunks&#45;&gt;vcpu -->
 <g id="edge6" class="edge">

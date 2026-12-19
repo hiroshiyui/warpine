@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The three-place test's list of calls (ADR-0213 addendum 2026-12-19,
+//! round eighteen): `samples/we_places` makes each call a WE program can
+//! make with its memory anywhere (`we_exec::reach`: `Whole` or `Copied`)
+//! three times, its pointers below 4 GB, in the pool's window and in the
+//! reservation area, and the answers must be the same. This module writes
+//! that sample's table, `samples/we_places/calls.inc`, from `WE_CALLS`'
+//! rows: an argument's kind and size from the row's marks, the values a
+//! call needs to do something from [`HINTS`]. A test holds the file to the
+//! rows, so a call that becomes native joins the list (or the test says
+//! what its hint lacks); `WARPINE_UPDATE_PLACES=1 cargo test --bin warpine
+//! we_places` rewrites it.
+//!
+//! Test code only: the sample and its integration test are what runs.
+
+use std::fmt::Write;
+
+use super::we_calls::WE_CALLS;
+use super::we_exec::{reach, Reach, WeCall, WeCount, WeResult};
+
+/// The generated table, from the repository's root.
+const CALLS_INC: &str = "samples/we_places/calls.inc";
+/// The most a pointer argument's data takes: the sample gives each
+/// argument a slot of twice that, the rest watched for a write past it.
+const MAX_DATA: u16 = 4096;
+/// A buffer's size when its row gives none and no hint does.
+const DEFAULT_BUFFER: u16 = 256;
+/// A string's text when no hint gives one: a file that is not there.
+const DEFAULT_STRING: &str = "NOSUCH.TMP";
+/// The arguments the sample's generic call passes.
+const MAX_PLACE_ARGS: u8 = 10;
+/// The words a call's data is given before it, at most.
+const MAX_POKES: usize = 4;
+
+/// A value the sample passes: a number, or one its set-up made (`S_<NAME>`
+/// in `we_places.c`: a file's handle, a semaphore's, a window's).
+#[derive(Clone, Copy)]
+enum V {
+    Lit(u64),
+    Setup(&'static str),
+}
+
+/// How a call's result is compared between the places.
+#[derive(Clone, Copy)]
+enum Res {
+    /// The same value.
+    Same,
+    /// Not compared: a handle made anew each time.
+    Volatile,
+    /// A pointer into argument `.0`'s data: the same distance into it.
+    Into(u8),
+}
+
+/// What a listed call is made with, beyond what its row says.
+#[derive(Clone, Copy)]
+struct Hint {
+    name: &'static str,
+    /// Not made, and why.
+    skip: Option<&'static str>,
+    /// Value arguments (the others are 0; a buffer's length argument is
+    /// its buffer's size).
+    values: &'static [(u8, V)],
+    /// Strings' texts; `%c` becomes the place's digit, for a name that
+    /// must be new each time.
+    strings: &'static [(u8, &'static str)],
+    /// Pointers into another argument's string: argument, the string's
+    /// argument, the offset (`WinPrevChar`'s position in its string).
+    inside: &'static [(u8, u8, u16)],
+    /// Data sizes: of a buffer, or of a pointer its row does not mark (a
+    /// native call's).
+    sizes: &'static [(u8, u16)],
+    /// 32-bit words put into an argument's data before the call:
+    /// argument, offset, word.
+    pokes: &'static [(u8, u16, V)],
+    /// Arguments whose data is not compared: handles, times.
+    volatile: &'static [u8],
+    /// What the sample does before each of the three calls (`B_<NAME>`).
+    before: &'static str,
+    result: Res,
+}
+
+const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
+
+use Res::{Into, Volatile};
+use V::{Lit, Setup};
+
+/// The hints, by call. A call without one is made with zeros, default
+/// strings and its row's sizes: it must still answer alike.
+static HINTS: &[Hint] = &[
+    // Files.
+    Hint { name: "DosForceDelete", strings: &[(0, "FD%c.TMP")], ..H },
+    Hint { name: "DosErrClass", values: &[(0, Lit(2))], ..H },
+    Hint { name: "DosQueryHType", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosDeleteDir", strings: &[(0, "DD%c.TMP")], ..H },
+    Hint { name: "DosSearchPath", strings: &[(1, "."), (2, "PLACES.DAT")], ..H },
+    Hint { name: "DosGetDateTime", volatile: &[0], ..H },
+    Hint { name: "DosCreatePipe", values: &[(2, Lit(256))], volatile: &[0, 1], ..H },
+    Hint { name: "DosSetCurrentDir", strings: &[(0, ".")], ..H },
+    Hint { name: "DosSetFilePtr", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosCopy", strings: &[(0, "PLACES.DAT"), (1, "CP%c.TMP")], ..H },
+    Hint { name: "DosDelete", strings: &[(0, "DL%c.TMP")], ..H },
+    Hint { name: "DosDupHandle", values: &[(0, Setup("FILE"))], pokes: &[(1, 0, Lit(0xFFFF_FFFF))], volatile: &[1], ..H },
+    Hint { name: "DosFindFirst", strings: &[(0, "PLACES.DAT")], values: &[(4, Lit(512)), (6, Lit(1))], sizes: &[(3, 512)],
+           pokes: &[(1, 0, Lit(0xFFFF_FFFF)), (5, 0, Lit(1))], volatile: &[1], ..H },
+    Hint { name: "DosFindNext", values: &[(0, Setup("HDIR")), (2, Lit(512))], sizes: &[(1, 512)], pokes: &[(3, 0, Lit(1))], before: "FIND", ..H },
+    Hint { name: "DosMove", strings: &[(0, "MV%c.TMP"), (1, "MW%c.TMP")], ..H },
+    Hint { name: "DosQueryFHState", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosQueryFSAttach", strings: &[(0, "C:")], values: &[(2, Lit(1))], sizes: &[(3, 256)], pokes: &[(4, 0, Lit(256))], ..H },
+    // The volume's serial number and label: free space would move.
+    Hint { name: "DosQueryFSInfo", values: &[(1, Lit(2))], sizes: &[(2, 64)], ..H },
+    Hint { name: "DosRead", values: &[(0, Setup("FILE")), (2, Lit(32))], sizes: &[(1, 32)], before: "REWIND", ..H },
+    Hint { name: "DosWrite", values: &[(0, Setup("FILE")), (2, Lit(16))], sizes: &[(1, 16)],
+           pokes: &[(1, 0, Lit(0x6361_6C70)), (1, 4, Lit(0x2E2E_7365))], before: "REWIND", ..H },
+    Hint { name: "DosQueryAppType", strings: &[(0, "PLACES.DAT")], ..H },
+    Hint { name: "DosCancelLockRequest", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosSetFileLocks", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosSetExtLIBPATH", strings: &[(0, "C:\\PLACES")], values: &[(1, Lit(1))], ..H },
+    Hint { name: "DosQueryExtLIBPATH", values: &[(1, Lit(1))], sizes: &[(0, 1024)], ..H },
+    // Pipes.
+    Hint { name: "DosCallNPipe", strings: &[(0, "\\PIPE\\NOSUCH")], values: &[(2, Lit(16)), (4, Lit(16)), (6, Lit(1))], sizes: &[(1, 16), (3, 16)], ..H },
+    Hint { name: "DosCreateNPipe", strings: &[(0, "\\PIPE\\PLACE%c")], values: &[(2, Lit(2)), (3, Lit(1)), (4, Lit(256)), (5, Lit(256))], volatile: &[1], ..H },
+    Hint { name: "DosPeekNPipe", values: &[(0, Setup("NPIPE"))], sizes: &[(1, 16)], ..H },
+    Hint { name: "DosQueryNPHState", values: &[(0, Setup("NPIPE"))], ..H },
+    Hint { name: "DosQueryNPipeSemState", values: &[(0, Setup("EVENT"))], ..H },
+    Hint { name: "DosTransactNPipe", values: &[(0, Lit(0xFFF0)), (2, Lit(16)), (4, Lit(16))], sizes: &[(1, 16), (3, 16)], ..H },
+    Hint { name: "DosWaitNPipe", strings: &[(0, "\\PIPE\\NOSUCH")], values: &[(1, Lit(1))], ..H },
+    // Processes, modules, memory.
+    Hint { name: "DosWaitChild", values: &[(1, Lit(1))], ..H },
+    Hint { name: "DosExecPgm", strings: &[(6, "NOSUCH.EXE")], sizes: &[(0, 64)], ..H },
+    Hint { name: "DosQueryCp", values: &[(0, Lit(12))], ..H },
+    Hint { name: "DosAllocMem", values: &[(1, Lit(4096)), (2, Lit(0x13))], volatile: &[0], ..H },
+    Hint { name: "DosFreeMem", skip: Some("its pointer is a block's address: it would free the place's own memory"), ..H },
+    Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(0x03))], sizes: &[(0, 4096)], ..H },
+    Hint { name: "DosQueryMem", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
+    Hint { name: "DosQueryModuleHandle", strings: &[(0, "DOSCALLS")], ..H },
+    Hint { name: "DosQueryModuleName", values: &[(0, Setup("HMTE")), (1, Lit(260))], sizes: &[(2, 260)], ..H },
+    Hint { name: "DosWaitThread", values: &[(1, Lit(1))], pokes: &[(0, 0, Lit(99))], ..H },
+    Hint { name: "DosQuerySysInfo", values: &[(0, Lit(1)), (1, Lit(4))], sizes: &[(2, 16)], ..H },
+    // Semaphores and timers.
+    Hint { name: "DosCreateEventSem", strings: &[(0, "\\SEM32\\PLACE%c\\EV")], volatile: &[1], ..H },
+    Hint { name: "DosOpenEventSem", strings: &[(0, "\\SEM32\\PLACES\\EV")], volatile: &[1], ..H },
+    Hint { name: "DosResetEventSem", values: &[(0, Setup("EVENT"))], before: "POST", ..H },
+    Hint { name: "DosQueryEventSem", values: &[(0, Setup("EVENT"))], ..H },
+    Hint { name: "DosCreateMutexSem", strings: &[(0, "\\SEM32\\PLACE%c\\MTX")], volatile: &[1], ..H },
+    Hint { name: "DosOpenMutexSem", strings: &[(0, "\\SEM32\\PLACES\\MTX")], volatile: &[1], ..H },
+    Hint { name: "DosQueryMutexSem", values: &[(0, Setup("MUTEX"))], ..H },
+    Hint { name: "DosCreateMuxWaitSem", strings: &[(0, "\\SEM32\\PLACE%c\\MUX")], values: &[(2, Lit(1)), (4, Lit(2))],
+           pokes: &[(3, 0, Setup("EVENT2"))], volatile: &[1], ..H },
+    Hint { name: "DosOpenMuxWaitSem", strings: &[(0, "\\SEM32\\PLACES\\MUX")], volatile: &[1], ..H },
+    Hint { name: "DosWaitMuxWaitSem", values: &[(0, Setup("MUX"))], ..H },
+    Hint { name: "DosQueryMuxWaitSem", values: &[(0, Setup("MUX"))], sizes: &[(2, 32)], pokes: &[(1, 0, Lit(4))], ..H },
+    Hint { name: "DosProtectSetFilePtr", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosProtectQueryFHState", values: &[(0, Setup("FILE"))], ..H },
+    Hint { name: "DosAsyncTimer", values: &[(0, Lit(60_000)), (1, Setup("EVENT2"))], volatile: &[2], ..H },
+    Hint { name: "DosStartTimer", values: &[(0, Lit(60_000)), (1, Setup("EVENT2"))], volatile: &[2], ..H },
+    Hint { name: "DosTmrQueryTime", volatile: &[0], ..H },
+    Hint { name: "DosEnterMustComplete", volatile: &[0], ..H },
+    Hint { name: "DosExitMustComplete", volatile: &[0], ..H },
+    // PM: rectangles.
+    Hint { name: "WinSetRect", values: &[(0, Setup("HAB")), (2, Lit(1)), (3, Lit(2)), (4, Lit(30)), (5, Lit(40))], ..H },
+    Hint { name: "WinCopyRect", values: &[(0, Setup("HAB"))], pokes: &[(2, 0, Lit(1)), (2, 4, Lit(2)), (2, 8, Lit(30)), (2, 12, Lit(40))], ..H },
+    Hint { name: "WinEqualRect", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(5)), (1, 12, Lit(5)), (2, 8, Lit(5)), (2, 12, Lit(5))], ..H },
+    Hint { name: "WinInflateRect", values: &[(0, Setup("HAB")), (2, Lit(3)), (3, Lit(4))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinOffsetRect", values: &[(0, Setup("HAB")), (2, Lit(3)), (3, Lit(4))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinIntersectRect", values: &[(0, Setup("HAB"))], pokes: &[(2, 8, Lit(10)), (2, 12, Lit(10)), (3, 8, Lit(5)), (3, 12, Lit(20))], ..H },
+    Hint { name: "WinUnionRect", values: &[(0, Setup("HAB"))], pokes: &[(2, 8, Lit(10)), (2, 12, Lit(10)), (3, 8, Lit(5)), (3, 12, Lit(20))], ..H },
+    Hint { name: "WinSubtractRect", values: &[(0, Setup("HAB"))], pokes: &[(2, 8, Lit(10)), (2, 12, Lit(10)), (3, 8, Lit(5)), (3, 12, Lit(20))], ..H },
+    Hint { name: "WinPtInRect", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10)), (2, 0, Lit(3)), (2, 4, Lit(4))], ..H },
+    Hint { name: "WinIsRectEmpty", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinSetRectEmpty", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinMakeRect", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    // PM: windows.
+    Hint { name: "WinQueryWindowPos", values: &[(0, Setup("FRAME"))], ..H },
+    Hint { name: "WinQueryWindowRect", values: &[(0, Setup("HWND"))], ..H },
+    Hint { name: "WinQueryWindowProcess", values: &[(0, Setup("HWND"))], ..H },
+    Hint { name: "WinSetWindowText", values: &[(0, Setup("FRAME"))], strings: &[(1, "three places")], ..H },
+    Hint { name: "WinQueryUpdateRect", values: &[(0, Setup("HWND"))], ..H },
+    Hint { name: "WinInvalidateRect", values: &[(0, Setup("HWND"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinValidateRect", values: &[(0, Setup("HWND"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinCalcFrameRect", values: &[(0, Setup("FRAME"))], pokes: &[(1, 8, Lit(200)), (1, 12, Lit(100))], ..H },
+    Hint { name: "WinGetMaxPosition", values: &[(0, Setup("FRAME"))], ..H },
+    Hint { name: "WinGetMinPosition", values: &[(0, Setup("FRAME"))], ..H },
+    Hint { name: "WinSetPresParam", values: &[(0, Setup("HWND")), (1, Lit(1)), (2, Lit(4))], sizes: &[(3, 4)], pokes: &[(3, 0, Lit(0x00FF_0000))], ..H },
+    Hint { name: "WinQueryPresParam", values: &[(0, Setup("HWND")), (1, Lit(1)), (4, Lit(4))], sizes: &[(5, 4)], ..H },
+    Hint { name: "WinQueryCursorInfo", values: &[(0, Lit(1))], ..H },
+    Hint { name: "WinQueryPointerPos", values: &[(0, Lit(1))], ..H },
+    Hint { name: "WinQueryMsgPos", values: &[(0, Setup("HAB"))], ..H },
+    Hint { name: "WinWindowFromPoint", values: &[(0, Lit(1))], pokes: &[(1, 0, Lit(5)), (1, 4, Lit(5))], ..H },
+    Hint { name: "WinScrollWindow", values: &[(0, Setup("HWND")), (1, Lit(1)), (2, Lit(1))], ..H },
+    Hint { name: "WinCreateCursor", values: &[(0, Setup("HWND")), (3, Lit(2)), (4, Lit(10))], pokes: &[(6, 8, Lit(10)), (6, 12, Lit(10))], ..H },
+    Hint { name: "WinSetDlgItemText", values: &[(0, Setup("HWND")), (1, Lit(99))], strings: &[(2, "text")], ..H },
+    Hint { name: "WinQueryDlgItemShort", values: &[(0, Setup("HWND")), (1, Lit(99))], ..H },
+    Hint { name: "WinRealizePalette", values: &[(0, Setup("HWND")), (1, Setup("HPS"))], ..H },
+    Hint { name: "WinRegisterClass", values: &[(0, Setup("HAB")), (2, Setup("PROC"))], strings: &[(1, "Places%c")], ..H },
+    Hint { name: "WinCreateStdWindow", values: &[(0, Lit(1))], strings: &[(3, "PlacesClass"), (4, "a window")],
+           pokes: &[(2, 0, Lit(0x0000_0001))], volatile: &[8], result: Volatile, ..H },
+    Hint { name: "WinBeginPaint", skip: Some("it needs WinEndPaint after it"), ..H },
+    Hint { name: "WinMessageBox", skip: Some("it waits for the user"), ..H },
+    Hint { name: "WinTrackRect", skip: Some("it waits for the user"), ..H },
+    // PM: drawing.
+    Hint { name: "WinFillRect", values: &[(0, Setup("HPS")), (2, Lit(2))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinInvertRect", values: &[(0, Setup("HPS"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinDrawBorder", values: &[(0, Setup("HPS")), (2, Lit(1)), (3, Lit(1))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },
+    Hint { name: "WinDrawBitmap", values: &[(0, Setup("HPS"))], ..H },
+    // PM: strings and atoms.
+    Hint { name: "WinAddAtom", values: &[(0, Setup("ATOMS"))], strings: &[(1, "PlacesAtom")], ..H },
+    Hint { name: "WinFindAtom", values: &[(0, Setup("ATOMS"))], strings: &[(1, "PlacesAtom")], ..H },
+    Hint { name: "WinCompareStrings", values: &[(0, Setup("HAB"))], strings: &[(3, "abc"), (4, "abd")], ..H },
+    Hint { name: "WinNextChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], result: Into(3), ..H },
+    Hint { name: "WinPrevChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], inside: &[(4, 3, 2)], result: Into(3), ..H },
+    Hint { name: "WinLoadLibrary", values: &[(0, Setup("HAB"))], strings: &[(1, "NOSUCH")], ..H },
+];
+
+/// The rows the sample makes: every one whose call takes its memory
+/// anywhere.
+fn listed() -> impl Iterator<Item = &'static WeCall> {
+    WE_CALLS.iter().filter(|c| matches!(reach(c), Reach::Whole | Reach::Copied))
+}
+
+fn hint(name: &str) -> Hint {
+    HINTS.iter().find(|h| h.name == name).copied().unwrap_or(Hint { name: "", ..H })
+}
+
+fn value(v: V) -> String {
+    match v {
+        Lit(n) => format!("VALUE(0x{n:X})"),
+        Setup(s) => format!("SETUP(S_{s})"),
+    }
+}
+
+/// One call's entry, or why it cannot be written.
+fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
+    if c.args > MAX_PLACE_ARGS { return Err(format!("{} arguments, past the sample's {MAX_PLACE_ARGS}", c.args)); }
+    if h.pokes.len() > MAX_POKES { return Err(format!("{} words, past the sample's {MAX_POKES}", h.pokes.len())); }
+    let mut args: Vec<Option<String>> = vec![None; usize::from(c.args)];
+    let flag = |i: u8| if h.volatile.contains(&i) { "AF_VOLATILE" } else { "0" };
+    let size_of = |i: u8, row: u32| -> Result<u16, String> {
+        let n = h.sizes.iter().find(|s| s.0 == i).map_or(row, |s| u32::from(s.1));
+        u16::try_from(n).ok().filter(|n| (1..=MAX_DATA).contains(n)).ok_or(format!("argument {i}: {n} bytes"))
+    };
+    let lit = |i: u8| h.values.iter().find(|v| v.0 == i).map(|v| v.1);
+    let mut set = |i: u8, text: String| -> Result<(), String> {
+        let slot = args.get_mut(usize::from(i)).ok_or(format!("argument {i} of {}", c.args))?;
+        if slot.is_some() { return Err(format!("argument {i} is given twice")); }
+        *slot = Some(text);
+        Ok(())
+    };
+    for &(i, v) in h.values { set(i, value(v))?; }
+    for &(i, of, at) in h.inside {
+        let text = h.strings.iter().find(|s| s.0 == of).ok_or(format!("argument {i} points into argument {of}, which has no text"))?.1;
+        if usize::from(at) > text.len() || c.strings & (1 << i) == 0 { return Err(format!("argument {i} is no string inside argument {of}'s")); }
+        set(i, format!("INSIDE({of}, {at})"))?;
+    }
+    for i in 0..c.args {
+        if c.strings & (1 << i) == 0 || h.inside.iter().any(|n| n.0 == i) { continue; }
+        let text = h.strings.iter().find(|s| s.0 == i).map_or(DEFAULT_STRING, |s| s.1);
+        let per_place = if text.contains("%c") { "AF_PER_PLACE" } else { "0" };
+        set(i, format!("STRING({:?}, {per_place})", text))?;
+    }
+    for &(i, len, _) in c.buffers {
+        let n = size_of(i, u32::from(DEFAULT_BUFFER))?;
+        set(i, format!("DATA({n}, {})", flag(i)))?;
+        if lit(len).is_none() { set(len, format!("VALUE({n})"))?; }
+    }
+    for &(i, n, _) in c.fixed { set(i, format!("DATA({}, {})", size_of(i, n)?, flag(i)))?; }
+    for &(i, count, element, _) in c.arrays {
+        let n = match count {
+            WeCount::One => size_of(i, element)?,
+            WeCount::Count(a) => {
+                let items = match lit(a) { Some(Lit(k)) => u32::try_from(k).map_err(|_| "a count".to_string())?, Some(_) => return Err("a count from the set-up".into()), None => 1 };
+                if lit(a).is_none() { set(a, format!("VALUE({items})"))?; }
+                size_of(i, element.saturating_mul(items))?
+            }
+            WeCount::Bytes(a) => {
+                let n = size_of(i, 64)?;
+                if lit(a).is_none() { set(a, format!("VALUE({n})"))?; }
+                n
+            }
+            // The count is in another argument's data (a word the hint
+            // gives), or the strings end themselves: zeros are none.
+            WeCount::Through(_) => size_of(i, element.saturating_mul(4))?,
+            WeCount::Pair | WeCount::List => size_of(i, 64)?,
+        };
+        set(i, format!("DATA({n}, {})", flag(i)))?;
+    }
+    for i in 0..c.args {
+        let bit = 1u16 << i;
+        if args[usize::from(i)].is_some() { continue; }
+        let text = if c.pointers & c.pointer_outs & bit != 0 {
+            // A pointer's place: 8 bytes.
+            format!("DATA(8, {})", flag(i))
+        } else if c.pointers & bit != 0 {
+            let n = h.sizes.iter().find(|s| s.0 == i).ok_or(format!("argument {i} is a pointer its row does not size: give the hint a size"))?.1;
+            format!("DATA({}, {})", size_of(i, u32::from(n))?, flag(i))
+        } else if (c.null_only | c.mparams) & bit != 0 {
+            return Err(format!("argument {i} is no plain pointer"));
+        } else {
+            "VALUE(0)".to_string()
+        };
+        args[usize::from(i)] = Some(text);
+    }
+    for &(i, at, _) in h.pokes {
+        let data = args.get(usize::from(i)).and_then(|a| a.as_deref()).is_some_and(|a| a.starts_with("DATA("));
+        if !data { return Err(format!("a word for argument {i}, which has no data")); }
+        let n: u16 = args[usize::from(i)].as_deref().and_then(|a| a["DATA(".len()..].split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        if at.checked_add(4).is_none_or(|end| end > n) { return Err(format!("a word past argument {i}'s {n} bytes")); }
+    }
+    let result = match (h.result, c.result) {
+        (Res::Into(i), WeResult::Pointer) => format!("R_INTO + {i}"),
+        (Res::Into(_), _) => return Err("its result is no pointer".into()),
+        (_, WeResult::Pointer) => return Err("a pointer result needs the argument it points into".into()),
+        (Res::Volatile, _) => "R_VOLATILE".to_string(),
+        (Res::Same, _) => "R_SAME".to_string(),
+    };
+    let pokes: Vec<String> = h.pokes.iter().map(|&(i, at, v)| match v {
+        Lit(n) => format!("{{ {i}, {at}, 0, 0x{n:X} }}"),
+        Setup(s) => format!("{{ {i}, {at}, 1, S_{s} }}"),
+    }).collect();
+    let args: Vec<String> = args.into_iter().map(|a| a.expect("every argument was given")).collect();
+    Ok(format!("    {{ \"{name}\", F({name}), {argc}, {pm}, B_{before}, {result}, {{ {args} }}, {n}, {{ {pokes} }} }},\n",
+               name = c.name, argc = c.args, pm = u8::from(c.module != "DOSCALLS"), before = h.before,
+               args = args.join(", "), n = pokes.len(), pokes = if pokes.is_empty() { "{ 0, 0, 0, 0 }".to_string() } else { pokes.join(", ") }))
+}
+
+/// The table's text, and how many calls it makes and leaves out.
+fn render() -> Result<(String, usize, usize), String> {
+    let mut out = String::from(
+        "/* SPDX-License-Identifier: GPL-3.0-or-later */\n\
+         /* Generated from WE_CALLS by src/loader/we_places.rs: do not edit.\n\
+         \x20  WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places rewrites it.\n\
+         \x20  Each call a WE program can make with its memory anywhere, as\n\
+         \x20  we_places.c makes it at three places. */\n");
+    let (mut made, mut skipped) = (0, 0);
+    for c in listed() {
+        let h = hint(c.name);
+        match h.skip {
+            Some(why) => { skipped += 1; writeln!(out, "    /* {}: not made, {why}. */", c.name).expect("a string"); }
+            None => { made += 1; out += &entry(c, &h).map_err(|e| format!("{}: {e}", c.name))?; }
+        }
+    }
+    Ok((out, made, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CALLS_INC)
+    }
+
+    /// The sample's table is what the rows and the hints give: a call
+    /// that takes its memory anywhere is in it, or left out with a reason.
+    #[test]
+    fn the_three_place_table_is_the_rows() {
+        let (text, made, skipped) = render().unwrap_or_else(|e| panic!("the three-place table: {e}"));
+        if std::env::var_os("WARPINE_UPDATE_PLACES").is_some() {
+            std::fs::write(path(), &text).expect("write the table");
+        }
+        let on_disk = std::fs::read_to_string(path()).unwrap_or_default();
+        assert!(on_disk == text, "{CALLS_INC} is stale: WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places");
+        // Every call counted `Whole` or `Copied`, made or left out by name.
+        assert_eq!(made + skipped, listed().count());
+        assert_eq!(skipped, HINTS.iter().filter(|h| h.skip.is_some()).count());
+    }
+
+    /// A hint names a listed call, once: a stale one would say nothing.
+    #[test]
+    fn every_hint_is_a_listed_calls() {
+        for (i, h) in HINTS.iter().enumerate() {
+            assert!(listed().any(|c| c.name == h.name), "{}: not a call that takes its memory anywhere", h.name);
+            assert!(!HINTS[..i].iter().any(|o| o.name == h.name), "{}: twice", h.name);
+        }
+    }
+
+    /// What cannot be written is refused, not written wrong.
+    #[test]
+    fn a_row_the_sample_cannot_make_is_refused() {
+        let row = WE_CALLS.iter().find(|c| c.name == "DosRead").expect("DosRead");
+        let e = entry(row, &H).expect_err("its buffer has no mark");
+        assert!(e.contains("argument 1 is a pointer its row does not size"), "{e}");
+        let twice = Hint { values: &[(1, Lit(1))], sizes: &[(1, 16)], ..H };
+        assert!(entry(row, &Hint { sizes: &[(1, 16)], ..H }).is_ok());
+        assert!(entry(row, &twice).is_ok(), "a value given for a pointer is the hint's choice");
+        let past = Hint { sizes: &[(1, 16)], pokes: &[(1, 14, Lit(0))], ..H };
+        assert!(entry(row, &past).expect_err("a word past the data").contains("past argument 1's 16 bytes"));
+        let big = Hint { sizes: &[(1, MAX_DATA + 1)], ..H };
+        assert!(entry(row, &big).is_err(), "data past a slot's half");
+        let prev = WE_CALLS.iter().find(|c| c.name == "WinPrevChar").expect("WinPrevChar");
+        let past_text = Hint { strings: &[(3, "abc")], inside: &[(4, 3, 9)], result: Into(3), ..H };
+        assert!(entry(prev, &past_text).is_err(), "a pointer past its string");
+        assert!(entry(prev, &Hint { strings: &[(3, "abc"), (4, "c")], ..H }).is_err(), "a pointer result with nothing to point into");
+    }
+}

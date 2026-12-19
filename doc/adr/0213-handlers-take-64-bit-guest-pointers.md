@@ -220,3 +220,41 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 - Words: the reference manual's pointer rule, two changelog entries, and the address rule's wording (the pool's own range below 4 GB is no block either).
 - **Tests still indirect:** `DosWrite` from an area buffer partly unreadable, and a `DosRead` past 64 MB, have no test of their own (they need a file behind a mock loader); `ext_reachable` and the sample's decommitted-page read cover their parts.
 
+
+## Addendum 2026-12-19: the three-place test, and the structure conversion under a fuzzer (round eighteen)
+
+**The question.** The stages to come move hundreds of calls from copies to native pointers. Nothing held a call to one answer wherever its memory is: the samples test a few calls with memory past 4 GB, each by hand.
+
+### The three-place test
+
+- **What it is.** `samples/we_places` makes each listed call three times, its pointers below 4 GB, in the pool's window and in the reservation area, with the same values. The three answers must be the same: the result, and every byte of the data the pointers name.
+- **Each argument has a slot** of its own in the place's block, twice its data's size. A byte written past the data fails the call.
+- **The list is generated.** `samples/we_places/calls.inc` is written by `src/loader/we_places.rs` (test code) from `WE_CALLS`: every row `we_exec::reach` counts `Whole` or `Copied`. An argument's kind and size come from the row's marks; the values a call needs to do its work come from the module's `HINTS` (a file's handle from the sample's set-up, a level, a name).
+- **A call that becomes native joins it.** `the_three_place_table_is_the_rows` fails while the file is stale. A pointer its row does not size needs a hint, or the test says which. `WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places` rewrites the file.
+- **What is not compared** is marked in the hints: a handle made anew each time, the time, a name that must be new each time (`%c`, the place's digit).
+- **Today:** 126 calls made (74 DOSCALLS, 52 PMWIN and PMGPI), 4 left out with their reasons (`DosFreeMem` would free the place's own memory; `WinBeginPaint` needs `WinEndPaint`; `WinMessageBox` and `WinTrackRect` wait for the user). 57 of DOSCALLS' and 42 of PM's succeed; the others fail alike (a handle that is none, a pipe not there). The integration test `we_calls_answer_alike_at_three_places` holds these numbers.
+
+### What it found
+
+| Call | What happened in the area | Now |
+|---|---|---|
+| `DosAllocMem` without `OBJ_ANY` or `WRP_OBJ_AREA` | its result's place there was refused (87): only the flagged allocations wrote it whole | the block below 4 GB, its address written whole wherever the place is |
+| `WinNextChar` | it returned a pointer into Warpine's copy below 4 GB, freed when the call returned | a pointer a call returns into one of its copies is the program's address there (`address_of_copy`) |
+| `WinPrevChar` | its start and its position, one string's, were copied apart, so the step back left the copy | a string that begins inside an earlier string's copy shares that copy (`Bounced::aliases`) |
+
+`reach` counted all three `Whole` or `Copied` before: the count said more than was true.
+
+### The structure conversion
+
+- `Member`, `Layout`, the layouts, `narrow`, `widen_back` and `narrow_length` moved from `we_exec.rs` to `loader/we_structs.rs`, which needs no loader. Which call converts which argument stays in `we_exec.rs` (`STRUCT_CALLS`).
+- The fuzz target `we_structs` gives every layout arbitrary bytes and pointers: a pointer comes out as the address Warpine reaches it at or the whole is refused, a length stays inside the 32-bit structure, nothing is written back over a pointer, a length or padding, and what comes back unchanged narrows to the same bytes.
+- It found that a layout without bytes (`WIDE`, which no call converts) panicked in `narrow`. No call reached that; it converts to nothing now.
+
+### Left open
+
+- **Calls the test does not make.** The 541 rows counted `Partly` or `Window` join as they are converted (rounds 19 to 26); the four left out stay out.
+- **Calls that only fail alike.** 17 of DOSCALLS' and 10 of PM's are made with arguments that fail before any data moves (`DosTransactNPipe` on no pipe, `DosAddMuxWaitSem`, the `DosProtect*` calls). They show the refusal is the same at the three places, not that data is.
+- **One thread.** The sample makes its calls from one thread; a copy written back while another thread frees the memory is the unit tests' (`Bounced::write_back`).
+- **Not under `WARPINE_HIGH_MEMORY=area`.** There the window's place is the area's too, so the sample skips; `we_samples_with_memory_from_the_area_first` does not run it.
+
+**Warpine's choices (unverified):** a string inside another argument's copy shares it only for strings the call reads; a returned pointer is mapped back only for rows whose result is a pointer.

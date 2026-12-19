@@ -4347,6 +4347,51 @@ fn we_samples_with_memory_from_the_area_first() {
             "with OBJ_ANY memory from the area first ({compiler}):\n  failing but not in {WE_AREA_GAPS} (a regression, or a new gap to list): {new:#?}\n  listed but passing (a gap closed: strike it off): {closed:#?}");
 }
 
+/// The three-place test (ADR-0213 addendum 2026-12-19, round eighteen):
+/// samples/we_places makes every call a WE program can make with its
+/// memory anywhere (its generated calls.inc, held to Warpine's table by
+/// `loader::we_places`) three times, its pointers below 4 GB, in the pool's
+/// window and in the reservation area, and the three answers are the
+/// same: the result and every byte the pointers name, nothing written
+/// past them. DOSCALLS' calls, then PMWIN's and PMGPI's with a message
+/// queue and a window. Enough of them succeed that the comparison is of
+/// calls doing their work, not only of calls failing alike. GCC and clang.
+#[test]
+fn we_calls_answer_alike_at_three_places() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_places"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_places.exe");
+        // (arguments, the calls made, the fewest that succeed)
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 57), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
+            let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
+            if out.contains("skip the three places") {
+                assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+                continue;
+            }
+            assert!(!out.contains("FAIL") && code == 0, "{compiler} {args:?} (exit {code}):\n{out}");
+            assert_eq!(out.lines().filter(|l| l.starts_with("ok   ") && l.ends_with("at the three places")).count(), calls, "{compiler} {args:?}:\n{out}");
+            let done = out.lines().find_map(|l| l.strip_prefix("we_places: done, ")).unwrap_or_else(|| panic!("{compiler} {args:?}: not done\n{out}"));
+            let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+            assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
+            assert!(numbers[1] >= succeed, "{compiler} {args:?}: {} calls succeeded, fewer than {succeed}\n{out}", numbers[1]);
+        }
+    }
+}
+
+/// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
+/// (its calls.inc, which `loader::we_places` writes; a call that becomes
+/// native joins it, and these counts with it).
+const WE_PLACES_DOS_CALLS: usize = 74;
+const WE_PLACES_PM_CALLS: usize = 52;
+
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and
 /// the stub speaks x86-64 — a breakpoint by function name, arguments
