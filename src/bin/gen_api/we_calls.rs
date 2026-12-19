@@ -193,8 +193,8 @@ pub struct WeCallSpec {
 /// How an array's length is told (`we_exec::WeCount` in the rows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayCount {
-    /// One record, though the name says nothing (a `FILELOCK` the call
-    /// may be given NULL for).
+    /// One record the call only reads (a `FILELOCK`), which its type
+    /// alone would mark as written back.
     One,
     /// Argument i is the number of elements.
     Count(u8),
@@ -203,6 +203,10 @@ pub enum ArrayCount {
     /// Argument i points to the number of elements (a `ULONG` the call
     /// reads, and may write back).
     Through(u8),
+    /// Two strings, one after the other (`DosExecPgm`'s argument block).
+    Pair,
+    /// Strings up to an empty one (`DosExecPgm`'s environment).
+    List,
 }
 
 /// How [`ARRAY_PARAMS`] names an array's length: by its parameter's name.
@@ -212,6 +216,8 @@ pub enum ArrayLen {
     Count(&'static str),
     Bytes(&'static str),
     Through(&'static str),
+    Pair,
+    List,
 }
 
 /// Parameters that point to more than one of their type (or to one the
@@ -232,6 +238,9 @@ pub const ARRAY_PARAMS: &[(&str, &str, ArrayLen, bool)] = &[
     ("DosSetFileLocks", "pflLock", ArrayLen::One, false),
     ("DosProtectSetFileLocks", "pflUnlock", ArrayLen::One, false),
     ("DosProtectSetFileLocks", "pflLock", ArrayLen::One, false),
+    // Strings lists a PCSZ hides: the first NUL is not their end.
+    ("DosExecPgm", "pArg", ArrayLen::Pair, false),
+    ("DosExecPgm", "pEnv", ArrayLen::List, false),
 ];
 
 /// [`ARRAY_PARAMS`]' entry for parameter `param` of call `call`: how its
@@ -260,18 +269,21 @@ fn read_only_string(ty_words: &str) -> bool {
 }
 
 /// Pair each buffer with its length by their names (see [`BUFFER_PREFIXES`];
-/// `cb` or `cch` before the rest of the buffer's name):
-/// `names[i]` and whether parameter i is a plain pointer (`pointer`), a
-/// value (`value`), `const` (`constant`).
-fn pair_buffers(names: &[&str], pointer: u16, value: u16, constant: u16) -> Vec<(u8, u8, bool)> {
+/// `cb`, or for a pointer to bytes `cch`, before the rest of the buffer's
+/// name): `names[i]` and whether parameter i is a plain pointer
+/// (`pointer`), one to single bytes (`bytes`), a value (`value`), `const`
+/// (`constant`).
+fn pair_buffers(names: &[&str], pointer: u16, bytes: u16, value: u16, constant: u16) -> Vec<(u8, u8, bool)> {
     let mut out = Vec::new();
     for (b, name) in names.iter().enumerate().filter(|&(b, _)| pointer & (1 << b) != 0) {
         let Some(rest) = BUFFER_PREFIXES.iter().find_map(|p| name.strip_prefix(p).filter(|r| r.starts_with(|c: char| c.is_ascii_uppercase())))
         else { continue };
-        // Its length in bytes (`cb`) or in characters (`cch`, a byte each
-        // in the codepages these calls take; round fourteen W1).
-        let wants = [format!("cb{rest}"), format!("cch{rest}")];
-        if let Some(l) = names.iter().position(|n| wants.iter().any(|w| n == w)).filter(|&l| value & (1 << l) != 0) {
+        // Its length in bytes (`cb`), or in characters (`cch`) when each is
+        // a byte (round fourteen W1; a wider character's count is no
+        // length in bytes).
+        let cch = format!("cch{rest}");
+        let wants = |n: &str| n.strip_prefix("cb") == Some(rest) || (bytes & (1 << b) != 0 && n == cch);
+        if let Some(l) = names.iter().position(|n| wants(n)).filter(|&l| value & (1 << l) != 0) {
             out.push((b as u8, l as u8, constant & (1 << b) == 0));
         }
     }
@@ -842,6 +854,7 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     // to characters or bytes is a buffer, whose length the type hides).
     let mut pointees = vec![None; params.len()];
     let mut array_marks: Vec<(usize, (ArrayLen, bool), u32)> = Vec::new();
+    let mut bytes = 0u16;
     let all = params.iter().enumerate().all(|(i, p)| {
         // The type is the parameter but its name (when it has one).
         let p = p.split('[').next().unwrap_or(p);
@@ -852,11 +865,15 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
         let array = p.len() != params[i].len();
         names[i] = param_name(p, ty_words);
         if ty_words.contains("const") || ty_words.trim() == "PCSZ" || ty_words.trim() == "PCVOID" { constant |= 1 << i; }
-        if !array && read_only_string(ty_words) { spec.strings |= 1 << i; }
-        if !array && let Some(len) = array_param(name, names[i]) {
+        let listed = if array { None } else { array_param(name, names[i]) };
+        if !array && listed.is_none() && read_only_string(ty_words) { spec.strings |= 1 << i; }
+        if !array && types.pointee_size(ty_words) == Some(1) { bytes |= 1 << i; }
+        if let Some(len) = listed {
             // Its element: a type laid out alike at both widths, else the
-            // array stays unmarked (refused past 4 GB).
-            if let Some(size) = types.pointee_size(ty_words) { array_marks.push((i, len, size)); }
+            // array stays unmarked (refused past 4 GB); a list of strings
+            // is bytes.
+            let size = if matches!(len.0, ArrayLen::Pair | ArrayLen::List) { Some(1) } else { types.pointee_size(ty_words) };
+            if let Some(size) = size { array_marks.push((i, len, size)); }
         } else if !array {
             pointees[i] = types.pointee_size(ty_words).filter(|&s| s > 1);
         }
@@ -896,7 +913,7 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     });
     // Strings and buffers among the plain pointers only.
     spec.strings &= spec.pointers & !spec.pointer_outs;
-    spec.buffers = pair_buffers(&names, spec.pointers & !spec.pointer_outs & !spec.strings, values, constant);
+    spec.buffers = pair_buffers(&names, spec.pointers & !spec.pointer_outs & !spec.strings, bytes, values, constant);
     let plain = spec.pointers & !spec.pointer_outs & !spec.strings;
     spec.fixed = pointees.iter().enumerate()
         .filter(|&(i, _)| plain & (1 << i) != 0 && !spec.buffers.iter().any(|b| usize::from(b.0) == i))
@@ -912,6 +929,8 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
             ArrayLen::Count(n) => ArrayCount::Count(index(n).filter(|&l| values & (1 << l) != 0)? as u8),
             ArrayLen::Bytes(n) => ArrayCount::Bytes(index(n).filter(|&l| values & (1 << l) != 0)? as u8),
             ArrayLen::Through(n) => ArrayCount::Through(index(n).filter(|&l| plain & (1 << l) != 0)? as u8),
+            ArrayLen::Pair => ArrayCount::Pair,
+            ArrayLen::List => ArrayCount::List,
         };
         Some((i as u8, count, size, written))
     }).collect();
@@ -1156,7 +1175,8 @@ APIRET APIENTRY DosCreateMuxWaitSem(ULONG c, PREC pSemRec, PREC pOther);
     /// pointer or a single record, its element's size, and whether the
     /// call writes it as the list says; one whose length's parameter is
     /// missing, or whose element is laid out otherwise at 64 bits, stays
-    /// unmarked. A buffer pairs with a `cch` length as with a `cb` one.
+    /// unmarked; a list of strings is marked as one. A buffer of bytes
+    /// pairs with a `cch` length as with a `cb` one.
     #[test]
     fn listed_arrays_are_marked_with_their_lengths() {
         const DOS: &str = r#"
@@ -1174,6 +1194,8 @@ APIRET APIENTRY DosSetFileLocks(ULONG hFile, PFL pflUnlock, PFL pflLock, ULONG t
 APIRET APIENTRY DosQueryNPipeSemState(ULONG hsem, PREC pnpss, ULONG cbWrong);
 APIRET APIENTRY DosProtectSetFileLocks(ULONG hFile, PWIDE pflUnlock, PFL pflLock, ULONG timeout, ULONG flags, ULONG id);
 APIRET APIENTRY DosGetName(PCHAR pchName, ULONG cchName);
+APIRET APIENTRY DosGetWide(PULONG pchName, ULONG cchName, ULONG cbName);
+APIRET APIENTRY DosExecPgm(PCHAR pObjname, ULONG cbObjname, ULONG execFlag, PCSZ pArg, PCSZ pEnv, PULONG pRes, PCSZ pName);
 "#;
         let text = strip(DOS);
         let mut types = Types::default();
@@ -1190,6 +1212,9 @@ APIRET APIENTRY DosGetName(PCHAR pchName, ULONG cchName);
                 "no cbBuf: unmarked, not a single record");
         assert_eq!(c["DosProtectSetFileLocks"].arrays, vec![(2, ArrayCount::One, 8, false)], "a pointer member: unmarked");
         assert_eq!(c["DosGetName"].buffers, vec![(0, 1, true)], "pch with cch");
+        assert_eq!(c["DosGetWide"].buffers, vec![(0, 2, true)], "a count of wider characters is no length: cb");
+        assert_eq!(c["DosExecPgm"].arrays, vec![(3, ArrayCount::Pair, 1, false), (4, ArrayCount::List, 1, false)]);
+        assert_eq!(c["DosExecPgm"].strings, 1 << 6, "the lists are no plain strings, the name is");
     }
 
     /// SOM's calls (ADR-0189): the kernel's functions and the root

@@ -143,6 +143,17 @@ static int run_child(void)
     return res.codeResult == 11 ? 9 : 3;
 }
 
+/* "listed" mode (round fourteen W1's review): started by "high" with its
+ * argument block and environment past 4 GB; its exit code says what it
+ * got. It starts nothing. */
+static int run_listed(int argc, char **argv)
+{
+    PSZ value = NULL;
+    int args = argc == 3 && same(argv[2], "second-string");
+    int env = DosScanEnv("WE_LISTED", &value) == NO_ERROR && value && same(value, "second");
+    return args && env ? 7 : args ? 5 : 3;
+}
+
 /* WinStartApp mode: leave a mark the starter waits for. */
 static int run_startapp(void)
 {
@@ -382,14 +393,47 @@ static int run_high(void)
         if (ev[0]) DosCloseEventSem(ev[0]);
         if (ev[1]) DosCloseEventSem(ev[1]);
     }
-    PFILELOCK pfl = e ? (PFILELOCK)(e + 0xF900) : 0;
-    if (e) { pfl->lOffset = 0; pfl->lRange = 10; }
-    check("DosSetFileLocks takes FILELOCKs past 4 GB", e
-          && DosOpen("C:\\WELOCK.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
-                     OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
-          && DosWrite(hf, "0123456789ab", 12, &n) == NO_ERROR
-          && DosSetFileLocks(hf, NULL, pfl, 0, 0) == NO_ERROR && DosSetFileLocks(hf, pfl, NULL, 0, 0) == NO_ERROR
-          && DosClose(hf) == NO_ERROR && DosDelete("C:\\WELOCK.TXT") == NO_ERROR);
+    /* The lock holds: another handle's lock of the range fails until it is
+     * released through the same FILELOCK. */
+    {
+        PFILELOCK pfl = e ? (PFILELOCK)(e + 0xF900) : 0;
+        FILELOCK low = { 2, 4 };
+        HFILE other = 0;
+        if (e) { pfl->lOffset = 0; pfl->lRange = 10; }
+        int okay = e && DosOpen("C:\\WELOCK.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                                OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+                   && DosWrite(hf, "0123456789ab", 12, &n) == NO_ERROR
+                   && DosOpen("C:\\WELOCK.TXT", &other, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                              OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
+        check("DosSetFileLocks takes FILELOCKs past 4 GB, the lock held",
+              okay && DosSetFileLocks(hf, NULL, pfl, 0, 0) == NO_ERROR
+              && DosSetFileLocks(other, NULL, &low, 0, 0) == ERROR_LOCK_VIOLATION
+              && DosSetFileLocks(hf, pfl, NULL, 0, 0) == NO_ERROR
+              && DosSetFileLocks(other, NULL, &low, 0, 0) == NO_ERROR && DosSetFileLocks(other, &low, NULL, 0, 0) == NO_ERROR);
+        if (other) DosClose(other);
+        if (hf) DosClose(hf);
+        if (e) DosDelete("C:\\WELOCK.TXT");
+    }
+    /* DosExecPgm with its argument block and environment past 4 GB: both
+     * whole past their first NUL (the review of round fourteen). */
+    {
+        PTIB tib;
+        PPIB pib;
+        RESULTCODES res = { 0, 0 };
+        char fail[64], path[CCHMAXPATH], *block = e ? e + 0xFB00 : 0, *env = e ? e + 0xFE00 : 0;
+        int okay = e && DosGetInfoBlocks(&tib, &pib) == NO_ERROR && DosQueryModuleName(pib->pib_hmte, sizeof path, path) == NO_ERROR
+                   && strlen(path) < 0x200;
+        if (okay) {
+            size_t len = strlen(path);
+            memcpy(block, path, len + 1);
+            memcpy(block + len + 1, "listed second-string", 21);
+            block[len + 22] = 0;
+            memcpy(env, "WE_OTHER=first\0WE_LISTED=second\0", 33);
+            env[33] = 0;
+        }
+        check("DosExecPgm takes its arguments and environment past 4 GB", okay
+              && DosExecPgm(fail, sizeof fail, EXEC_SYNC, block, env, &res, path) == NO_ERROR && res.codeResult == 7);
+    }
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;
      * a commit past the frames fails at its call. */
@@ -454,6 +498,7 @@ int main(int argc, char **argv)
     if (argc >= 2 && same(argv[1], "high")) return run_high();
     if (argc >= 2 && same(argv[1], "area")) return run_area();
     if (argc >= 2 && same(argv[1], "child")) return run_child();
+    if (argc >= 2 && same(argv[1], "listed")) return run_listed(argc, argv);
     if (argc >= 2 && same(argv[1], "startapp")) return run_startapp();
     out("Hello from WE, Warpine's 64-bit platform!\r\n");
     check("ULONG is 32-bit", sizeof(ULONG) == 4);

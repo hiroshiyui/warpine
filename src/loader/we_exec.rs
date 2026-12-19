@@ -912,6 +912,10 @@ pub(crate) enum WeCount {
     Bytes(u8),
     /// Argument i points to the number of elements (a `ULONG`).
     Through(u8),
+    /// Two strings, one after the other (`DosExecPgm`'s arguments).
+    Pair,
+    /// Strings up to an empty one (`DosExecPgm`'s environment).
+    List,
 }
 
 /// What a WE call answers when its arguments cannot be passed (a pointer
@@ -1223,7 +1227,15 @@ impl super::Loader {
         let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
         let keep = |out: &mut Bounced<'_>, k: usize, va: u64, data: &[u8], write: bool| -> Result<(), ArgError> {
-            if out.lower(va).is_some() { return Ok(()); }
+            // One address given twice (`DosQueryMuxWaitSem(h, p, p, …)`):
+            // its copy serves both when it holds the longer one, which a
+            // later mark's would not (the call would read or write past
+            // what is copied back), so that refuses the argument.
+            if let Some(c) = out.copies.iter_mut().find(|c| c.0 == va) {
+                if (c.2 as usize) < data.len() { return Err(ArgError::PointerAbove4Gb(k)); }
+                c.3 |= write;
+                return Ok(());
+            }
             let len = u32::try_from(data.len()).map_err(|_| ArgError::PointerAbove4Gb(k))?;
             let copy = self.alloc_for_warpine(len.max(1)).ok_or(ArgError::PointerAbove4Gb(k))?;
             out.copies.push((va, copy, len, write));
@@ -1265,7 +1277,9 @@ impl super::Loader {
             let value = |l: u8| -> Result<u32, ArgError> {
                 let l = usize::from(l);
                 if l >= argc.min(MAX_ARGS) { return Err(refused); }
-                arg(l).and_then(|v| u32::try_from(v).ok()).ok_or(refused)
+                // Its low 32 bits, as the handler is given them (a ULONG's
+                // register may hold anything above them).
+                arg(l).map(|v| v as u32).ok_or(refused)
             };
             let len = match count {
                 WeCount::One => Some(size),
@@ -1273,8 +1287,18 @@ impl super::Loader {
                 WeCount::Bytes(l) => Some(value(l)?),
                 WeCount::Through(l) => {
                     let at = arg(usize::from(l)).filter(|_| usize::from(l) < argc.min(MAX_ARGS)).ok_or(refused)?;
-                    let n = self.we_read_bytes(at, 4).and_then(|b| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))).ok_or(refused)?;
-                    n.checked_mul(size)
+                    // From its copy when it has one (past 4 GB too, the
+                    // count's own mark), which the handler reads.
+                    let n = match out.lower(at) {
+                        Some(copy) => self.guest_read::<u32>(copy),
+                        None => self.we_read_u32(at),
+                    };
+                    n.ok_or(refused)?.checked_mul(size)
+                }
+                WeCount::Pair | WeCount::List => {
+                    let text = self.we_read_strings(va, count == WeCount::Pair).ok_or(refused)?;
+                    keep(&mut out, k, va, &text, write)?;
+                    continue;
                 }
             };
             let len = len.filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(refused)?;
@@ -1379,6 +1403,23 @@ impl super::Loader {
             at = at.checked_add(n as u64)?;
         }
         None
+    }
+
+    /// A list of strings at `va`, with their NULs: two (`pair`), else up
+    /// to an empty one (an environment, its first string empty for none);
+    /// at most [`BOUNCE_BUFFER_MAX`] bytes, else `None`.
+    fn we_read_strings(&self, va: u64, pair: bool) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut strings = 0;
+        loop {
+            let at = va.checked_add(out.len() as u64)?;
+            let left = (BOUNCE_BUFFER_MAX as usize).checked_sub(out.len())?;
+            let one = self.we_read_string(at, left.min(BOUNCE_STRING_MAX))?;
+            let empty = one.len() == 1;
+            out.extend_from_slice(&one);
+            strings += 1;
+            if if pair { strings == 2 } else { empty } { return Some(out); }
+        }
     }
 
     fn we_stack_arg(&self, rsp: u64, i: usize) -> Option<u64> {
@@ -2783,13 +2824,48 @@ mod tests {
         let b = l.we_bounce_in(call("DosQueryCp"), 3, regs, &|_| None, 0, true).unwrap();
         assert_eq!(copy_of(&b, va + 0x100), Some((12, true, records[..12].to_vec())));
         drop(b);
-        // A count whose records pass the bound, or a count past 32 bits:
-        // refused.
+        // A count whose records pass the bound: refused. A count's register
+        // with bits above 32: its low half, as the handler sees it.
         l.we_write_bytes(va, &(BOUNCE_BUFFER_MAX / 8 + 1).to_le_bytes()).unwrap();
         let regs = [7, va, va + 0x100, va + 0x200, 0, 0];
         assert!(matches!(l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(2))));
-        let regs = [0, 0x9000, 1 << 32, va + 0x100, 0, 0];
-        assert!(matches!(l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(3))));
+        let regs = [0, 0x9000, (1 << 32) | 2, va + 0x100, 0, 0];
+        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(16));
+        drop(b);
+        // The count read from below 4 GB, and zero records.
+        l.guest_write::<u32>(0x9100, 2).unwrap();
+        let regs = [7, 0x9100, va + 0x100, 0x9104, 0, 0];
+        let b = l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(16));
+        drop(b);
+        let regs = [0, 0x9000, 0, va + 0x100, 0, 0];
+        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(0));
+        drop(b);
+        // One address as the count and the records: the count's 4-byte
+        // copy would be too short for them, so the call is refused.
+        l.we_write_bytes(va, &2u32.to_le_bytes()).unwrap();
+        let regs = [7, va, va, 0x9104, 0, 0];
+        assert!(matches!(l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(2))));
+        // DosQueryNPipeSemState(hsem, pnpss, cbBuf): cbBuf bytes, written.
+        let regs = [3, va + 0x100, 18, 0, 0, 0];
+        let b = l.we_bounce_in(call("DosQueryNPipeSemState"), 3, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100), Some((18, true, records[..18].to_vec())));
+        drop(b);
+        // DosExecPgm's argument block (two strings) and environment
+        // (strings up to an empty one), whole past their first NUL.
+        l.we_write_bytes(va + 0x400, b"prog\0-x foo\0\0junk").unwrap();
+        l.we_write_bytes(va + 0x500, b"A=1\0B=2\0\0junk").unwrap();
+        l.we_write_bytes(va + 0x600, b"\0junk").unwrap();
+        let regs = [0x9000, 0, 0, va + 0x400, va + 0x500, 0x9200];
+        let b = l.we_bounce_in(call("DosExecPgm"), 7, regs, &|_| Some(0x9300), 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x400), Some((12, false, b"prog\0-x foo\0".to_vec())));
+        assert_eq!(copy_of(&b, va + 0x500), Some((9, false, b"A=1\0B=2\0\0".to_vec())));
+        drop(b);
+        let regs = [0x9000, 0, 0, 0x9400, va + 0x600, 0x9200];
+        let b = l.we_bounce_in(call("DosExecPgm"), 7, regs, &|_| Some(0x9300), 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x600), Some((1, false, b"\0".to_vec())), "no environment strings");
         // Records below 4 GB are no copies.
         let regs = [0, 0x9000, 2, 0xA000, 0, 0];
         assert!(l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap().copies.is_empty());
