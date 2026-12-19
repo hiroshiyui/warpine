@@ -67,7 +67,7 @@ typedef struct {
 } PLACEPOKE;
 
 /* What the set-up made. */
-enum { S_FILE, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE,
+enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE,
        S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_COUNT };
 /* What is done before each of a call's three turns. */
 enum { B_NONE, B_REWIND, B_POST, B_FIND };
@@ -129,6 +129,8 @@ static void set_up_dos(void)
     HMTX mutex = 0;
     HMUX mux = 0;
     ULONG action = 0;
+    HFILE pfile = 0;
+    FHLOCK lock = 0;
     SEMRECORD record;
     PTIB tib = NULL;
     PPIB pib = NULL;
@@ -145,6 +147,9 @@ static void set_up_dos(void)
     }
     DosOpen((PCSZ)"PLACES.DAT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
             OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
+    /* The same file once more, with a lock for the DosProtect calls. */
+    DosProtectOpen((PCSZ)"PLACES.DAT", &pfile, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL, &lock);
     DosCreateNPipe((PCSZ)"\\PIPE\\PLACES", &pipe, NP_ACCESS_DUPLEX, NP_NOWAIT | 1, 256, 256, 0);
     DosCreateEventSem((PCSZ)"\\SEM32\\PLACES\\EV", &event, 0, FALSE);
     /* Shared, as a named muxwait's semaphores and a timer's must be. */
@@ -155,6 +160,8 @@ static void set_up_dos(void)
     DosCreateMuxWaitSem((PCSZ)"\\SEM32\\PLACES\\MUX", &mux, 1, &record, DCMW_WAIT_ANY);
     DosGetInfoBlocks(&tib, &pib);
     setup[S_FILE] = file;
+    setup[S_PFILE] = pfile;
+    setup[S_LOCK] = lock;
     setup[S_HDIR] = HDIR_CREATE;
     setup[S_NPIPE] = pipe;
     setup[S_EVENT] = event;
@@ -169,6 +176,7 @@ static void clean_up_dos(void)
     char name[16];
     if (setup[S_HDIR] != HDIR_CREATE) DosFindClose((HDIR)setup[S_HDIR]);
     DosClose((HFILE)setup[S_FILE]);
+    DosProtectClose((HFILE)setup[S_PFILE], (FHLOCK)setup[S_LOCK]);
     DosClose((HFILE)setup[S_NPIPE]);
     DosDelete((PCSZ)"PLACES.DAT");
     for (int p = 0; p < PLACES; p++) {
@@ -210,6 +218,7 @@ static void before(int what)
     switch (what) {
     case B_REWIND:
         DosSetFilePtr((HFILE)setup[S_FILE], 0, FILE_BEGIN, &n);
+        DosProtectSetFilePtr((HFILE)setup[S_PFILE], 0, FILE_BEGIN, &n, (FHLOCK)setup[S_LOCK]);
         break;
     case B_POST:
         DosPostEventSem((HEV)setup[S_EVENT]);

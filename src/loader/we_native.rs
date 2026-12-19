@@ -7,11 +7,11 @@
 //! narrow pointers for 32-bit programs.
 
 use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
-                       FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, NO_ERROR};
+                       FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, FIL_QUERYEASIZEL, NO_ERROR};
 use super::guest_ptr::{GuestPtr, NO_MEMORY, Span};
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
-use super::we_structs::{narrow, widen_back, EAOP2};
+use super::we_structs::{widen_back, EAOP2};
 use super::ApiResult;
 
 /// The registry handler's argument count (`api_registry::ApiEntry`).
@@ -78,11 +78,14 @@ fn address(l: &super::Loader, a: u64) -> u32 {
 /// all be written is the handler's to fail.
 fn raised(l: &super::Loader, place: u32, f: impl FnOnce(u32) -> u32) -> u32 {
     let place = if place != 0 && !l.guest_output_ok(place, POINTER_BYTES as usize) { NO_MEMORY } else { place };
+    let before = l.guest_read::<u32>(place).filter(|_| place != 0);
     let rc = f(place);
-    // Whatever the call left there, as the boundary's lowering did: the
-    // place is 8 bytes of the program's own. One the program freed
-    // meanwhile fails the call.
+    // What the call wrote there, whole. A call that failed and wrote
+    // nothing leaves the program's eight bytes as they were (the review
+    // of round nineteen: the boundary's lowering cleared their upper
+    // half). A place the program freed meanwhile fails the call.
     match l.guest_read::<u32>(place).filter(|_| place != 0) {
+        Some(v) if rc != NO_ERROR && Some(v) == before => rc,
         Some(v) if l.guest_write::<u64>(place, l.we_raise(v)).is_none() => ERROR_INVALID_PARAMETER,
         _ => rc,
     }
@@ -92,10 +95,15 @@ fn raised(l: &super::Loader, place: u32, f: impl FnOnce(u32) -> u32) -> u32 {
 /// DosQueryCurrentDir; 0 when the place cannot be read: the handler fails
 /// the call then), with the call's other pointers: `f` gets the buffer,
 /// the place and the others. The handler is given that same length in
-/// the place's copy, so another thread changing the place meanwhile
-/// cannot make it write past the buffer's copy.
+/// the place (its copy, for one in the area). A program that changes a
+/// place below 4 GB meanwhile gets at most its buffer's copy filled,
+/// which is a block of Warpine's of whole pages, and that much written
+/// back. Without a place (`DosQueryCurrentDir` allows none) the buffer
+/// is taken as a path's.
 fn sized_by_place(l: &super::Loader, buffer: u64, place: u64, others: &[(u64, Span)], f: impl FnOnce(u32, u32, &[u32]) -> u32) -> ApiResult {
-    let len = l.read_at::<u32>(GuestPtr::wide(place)).unwrap_or(0);
+    /// `CCHMAXPATH`: the longest path with its NUL.
+    const PATH_BYTES: u32 = 260;
+    let len = if place == 0 { PATH_BYTES } else { l.read_at::<u32>(GuestPtr::wide(place)).unwrap_or(0) };
     let mut ptrs = vec![(buffer, written(len)), (place, PLACE)];
     ptrs.extend_from_slice(others);
     through(l, &ptrs, |p| {
@@ -118,7 +126,8 @@ fn with_eaop2(l: &super::Loader, p: u64, fea_written: bool, f: impl FnOnce(u32) 
     let at = GuestPtr::wide(p);
     let Some(mut wide) = l.read_bytes_at(at, EAOP2.size64 as usize) else { return f(NO_MEMORY) };
     let list = |at64: usize| u64::from_le_bytes(wide[at64..at64 + 8].try_into().expect("8 bytes"));
-    let (gea, fea) = (list(0), list(8));
+    // A call that only sets attributes reads no list of names.
+    let (gea, fea) = (if fea_written { list(0) } else { 0 }, list(8));
     // A list's first `ULONG` is its length; one that cannot be read is
     // asked for those four bytes, and so given to the handler as no memory.
     let len = |list: u64| match list {
@@ -126,8 +135,12 @@ fn with_eaop2(l: &super::Loader, p: u64, fea_written: bool, f: impl FnOnce(u32) 
         list => l.read_at::<u32>(GuestPtr::wide(list)).unwrap_or(0).max(4),
     };
     low(l, &[(gea, read(len(gea))), (fea, Span::Bytes { len: len(fea), written: fea_written })], |lists| {
-        let lower = |v: u64| Some(if v == gea { lists[0] } else { lists[1] });
-        let Some(narrowed) = narrow(&|_, _| Some(wide.clone()), &lower, &EAOP2, 0, 1) else { return ERROR_INVALID_PARAMETER };
+        // By position, not by value: the same address given for both
+        // lists has two copies, the names' read and the answer's written
+        // back (the review of round nineteen).
+        let mut narrowed = Vec::with_capacity(EAOP2.size32 as usize);
+        for list in lists { narrowed.extend_from_slice(&list.to_le_bytes()); }
+        narrowed.extend_from_slice(&wide[16..20]);
         let Some(copy) = l.alloc_for_warpine(EAOP2.size32) else { return ERROR_NOT_ENOUGH_MEMORY };
         let rc = match l.guest_write_bytes(copy, &narrowed) {
             Some(()) => f(copy),
@@ -157,7 +170,7 @@ fn info_buffer(l: &super::Loader, level: u32, levels: &[u32], buffer: u64, cb: u
 }
 /// The levels whose buffer is an `EAOP2`: of the queries, and of the sets.
 const QUERY_EA_LEVELS: &[u32] = &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL];
-const SET_EA_LEVELS: &[u32] = &[FIL_QUERYEASIZE];
+const SET_EA_LEVELS: &[u32] = &[FIL_QUERYEASIZE, FIL_QUERYEASIZEL];
 
 /// DosOpen's pointers (and DosProtectOpen's, with the place of its lock,
 /// 0 for none): the name, the handle's and the action's places, the
@@ -332,10 +345,10 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosFreeResource",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_free_resource(address(l, a[0]))) },
     // DosQueryModFromEIP(phMod, pObjNum, cbBuf, pBuf, pOffset, address): the
-    // address is a value, and one past 4 GB lies in no module.
+    // address is a `ULONG`, as the header has it.
     WeNative { module: "DOSCALLS", name: "DosQueryModFromEIP",
                handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE), (a[3], written(value(a[2]))), (a[4], PLACE)],
-                                              |p| l.dos_query_mod_from_eip(p[0], p[1], value(a[2]), p[2], p[3], u32::try_from(a[5]).unwrap_or(NO_MEMORY))) },
+                                              |p| l.dos_query_mod_from_eip(p[0], p[1], value(a[2]), p[2], p[3], value(a[5]))) },
     // DosAllocThreadLocalMemory(cb, p).
     WeNative { module: "DOSCALLS", name: "DosAllocThreadLocalMemory",
                handler: |l, _v, _i, a| through(l, &[(a[1], POINTER_PLACE)], |p| raised(l, p[0], |place| l.dos_alloc_thread_local_memory(value(a[0]), place))) },
@@ -420,12 +433,22 @@ mod tests {
     use crate::loader::we_exec::{WeRefused, WeResult};
     use std::sync::atomic::Ordering;
 
+    /// The calls that answer a pointer that is no memory with
+    /// `ERROR_INVALID_PARAMETER` whatever their other arguments.
+    const ONLY_REFUSALS: &[&str] = &[
+        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosSetFileLocksL", "DosDevConfig",
+        "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
+        "DosAllocThreadLocalMemory", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosQueryFHState", "DosDupHandle",
+        "DosSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks",
+    ];
+
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).
     const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0)];
 
     /// Calls that never read what their pointer names, and answer alike
     /// whatever it is (`DosFreeResource`: resources stay with their module).
-    const NEVER_READ: &[&str] = &["DosFreeResource"];
+    /// The lock calls' cancelling takes no range's bytes either.
+    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL"];
 
     /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
     /// call: a pointer that is no memory answers the same wherever it
@@ -452,7 +475,9 @@ mod tests {
             let c = crate::loader::we_calls::WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).expect(n.name);
             // A native call of another kind says first how it answers.
             assert!(c.refused == WeRefused::Code && c.result == WeResult::Plain && c.narrow_values | c.mparams == 0, "{}", n.name);
-            let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| c.pointers >> k & 1 != 0).collect();
+            // (`null_only` too: a structure the row left NULL only, which the
+            // native entry reads where it is.)
+            let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| (c.pointers | c.null_only) >> k & 1 != 0).collect();
             let mut answers = Vec::new();
             for &k in &pointers {
                 // An address the call is asked about, not memory it
@@ -475,6 +500,7 @@ mod tests {
                 }
             }
             if NEVER_READ.contains(&n.name) { continue; }
+            assert!(!answers.is_empty(), "{}: no pointer was tried", n.name);
             assert!(answers.iter().all(|&rc| rc != NO_ERROR), "{}: a call with a pointer that is no memory succeeded", n.name);
             if answers.iter().all(|&rc| rc == ERROR_INVALID_PARAMETER) { only_refusals.push(n.name); }
         }
@@ -483,10 +509,9 @@ mod tests {
         // its buffer before its handle); the others show the handler's
         // own earlier answers coming through (a bad handle, level or pipe
         // before the bad pointer).
-        for name in ["DosQuerySysInfo", "DosWrite"] { assert!(only_refusals.contains(&name), "{name}"); }
-        for name in ["DosRead", "DosFindNext", "DosQueryFileInfo", "DosQueryNPipeInfo"] {
-            assert!(!only_refusals.contains(&name), "{name} answers a bad handle first");
-        }
+        // Pinned, so a call that starts or stops checking its memory
+        // first is seen.
+        assert_eq!(only_refusals, ONLY_REFUSALS, "calls answering only ERROR_INVALID_PARAMETER");
     }
 
     /// A loader with a WE program's memory past 4 GB, 64 KB of it
@@ -554,6 +579,19 @@ mod tests {
         let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
         assert!(has(&answer, b"WANT\0yes"), "the full list, where the program has it: {answer:x?}");
         assert_eq!(l.read_bytes_at(GuestPtr::wide(eaop2), 16).unwrap(), wide[..16], "its list pointers left alone");
+        assert_eq!(l.read_at::<u32>(GuestPtr::wide(eaop2 + 16)), Some(0), "the error's offset, written back");
+        // One address for both lists (the names', with room for the
+        // answer): read whole, then answered there.
+        let mut both = list(b"WANT", b"", false);
+        both[..4].copy_from_slice(&ROOM.to_le_bytes());
+        put(gea, &both);
+        let mut same = wide.clone();
+        same[8..16].copy_from_slice(&gea.to_le_bytes());
+        put(eaop2, &same);
+        assert_eq!(query(&l), NO_ERROR);
+        assert!(has(&l.read_bytes_at(GuestPtr::wide(gea), ROOM as usize).unwrap(), b"WANT\0yes"), "answered over its own names");
+        put(gea, &list(b"WANT", b"", false));
+        put(eaop2, &wide);
         // Set from a list there, and asked back.
         put(fea, &list(b"MORE", b"new", true));
         assert_eq!(call(&l, "DosSetPathInfo", &[path, u64::from(FIL_QUERYEASIZE), eaop2, u64::from(EAOP2.size64), 0]), NO_ERROR);
@@ -585,6 +623,12 @@ mod tests {
         put(at, &u64::MAX.to_le_bytes());
         assert_eq!(call(&l, "DosAllocThreadLocalMemory", &[1, at]), NO_ERROR);
         assert_eq!(l.read_at::<u64>(GuestPtr::wide(at)), Some(u64::from(crate::loader::constants::TLM_PAGE)), "whole, its upper half cleared");
+        // A call that fails and writes nothing leaves the place alone.
+        put(at + 8, &u64::MAX.to_le_bytes());
+        assert_ne!(call(&l, "DosAllocThreadLocalMemory", &[0x1_0000, at + 8]), NO_ERROR);
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(at + 8)), Some(u64::MAX));
+        // Without a length's place the buffer is a path's.
+        assert_eq!(call(&l, "DosQueryCurrentDir", &[0, at + 0x400, 0]), NO_ERROR);
         // DosQueryCurrentDir(disk, pBuf, pcbBuf): too short says what it
         // needs, long enough is filled.
         let (buffer, length) = (at + 0x100, at + 0x200);

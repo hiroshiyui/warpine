@@ -276,7 +276,7 @@ One reader, given the two commits and not their author's conclusions. Nothing ag
 
 ### The calls that refused the area, or took it in part
 
-Of DOSCALLS' 45 rows counted `Partly` or `Window`, 32 are native calls now (`we_native.rs`'s `WE_NATIVE`), by four patterns:
+Of DOSCALLS' 45 rows counted `Partly` or `Window`, 31 are native calls now (`we_native.rs`'s `WE_NATIVE`), by four patterns:
 
 - **Lengths the handler knows** (`through`, stage 2's): the name a `PSZ` gives (`DosSetFileMode`, where no `PCSZ` marked it), a buffer with its length argument (`DosEditName`, `DosQueryNPipeInfo`, `DosQueryModFromEIP`, `DosEnumAttribute`, whose `pvFile` is a handle's place or a path as its reference type says), a buffer as long as its length's place says (`sized_by_place`: `DosQueryCurrentDir`, as `DosQueryFSAttach`), a `FILELOCKL` (16 bytes, alike at both widths).
 - **A pointer's place** (`raised`): the call writes an address into 8 bytes of the program's (`DosScanEnv`, `DosAllocSharedMem`, `DosGetNamedSharedMem`, `DosQueryProcAddr`, `DosGetResource`, `DosAllocThreadLocalMemory`). The handler writes its 32 bits in the place or its copy, and the place then holds them whole, an address in the pool as the window's. A native call's row may now have `pointer_outs`; the entry raises them, not the boundary.
@@ -309,7 +309,7 @@ The three-place test makes each of the 31 new `Whole` calls of the first step: 1
 
 ### Left open
 
-- **13 DOSCALLS rows stay `Partly` or `Window`:**
+- **14 DOSCALLS rows stay `Partly` or `Window`:**
   - `DosSubSetMem`, `DosSubAllocMem`, `DosSubFreeMem`, `DosSubUnsetMem`: the sub-allocator keeps its pools by 32-bit base, so a pool in the area needs it carried to `GuestPtr`;
   - `DosListIO`, `DosListIOL`: each entry holds a buffer pointer, which the conversion still lowers;
   - `DosLoadModule`: it may end as a call chain (a DLL's initialization), which `through` cannot carry;
@@ -318,4 +318,17 @@ The three-place test makes each of the 31 new `Whole` calls of the first step: 1
 - **An `EAOP2` is not made by the three-place sample,** which has no argument that points on: `we_native`'s unit test makes one in the area, with both lists there.
 - **Two `through` calls nested** (an `EAOP2`'s lists inside a call's other pointers) do not check their written spans against each other.
 
-**Warpine's choices (unverified):** each of the patterns above; `DosEditName`'s answer to a name that cannot be read, and `DosSetRelMaxFH`'s to a count.
+**Warpine's choices (unverified):** each of the patterns above; a buffer without a length's place taken as a path's 260 bytes; `DosEditName`'s answer to a name that cannot be read, and `DosSetRelMaxFH`'s to a count.
+
+### The review of this round (2026-12-19)
+
+One reader, given the two commits. Nothing against guest isolation, no copy leaked, each of the 54 entries' arguments and spans as its handler's. Fixed:
+
+- **The refusal test tried no `null_only` pointer,** so it made no call at all for the `FILELOCKL` calls and never gave an `EAOP2` a bad address. It tries every pointer now, fails a call nothing was tried for, and pins the list of calls that answer only `ERROR_INVALID_PARAMETER`. `DosCancelLockRequest` and its `L` form read no range, and are listed as such.
+- **An `EAOP2` with one address for both lists** got the read-only copy for both, so a query answered `NO_ERROR` into a copy that was thrown away. The copy is built by position: two copies, the answer's written back.
+- **A pointer's place lost its upper half when the call failed** and wrote nothing (as the boundary's lowering did). It is left as it was.
+- **`DosQueryCurrentDir` without a length's place** filled nothing in the area; the buffer is a path's there.
+- **`FIL_QUERYEASIZEL`** is a set's attribute level too (the handlers took it; the conversion never did).
+- **`DosQueryModFromEIP`'s address** is taken as the `ULONG` it is; a set's `EAOP2` gives no list of names to copy.
+- **The `DosProtect*` calls all stopped at the lock's check** in the three-place sample: its set-up opens a protected handle, and they are made with it and its lock (86 of the 105 calls succeed).
+- Counts: 31 calls in the first step (54 in the round), 14 rows left.
