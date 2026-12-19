@@ -13,11 +13,11 @@
 # console output with escape sequences for ansi, and a DosFileIO command
 # list for fileio16, the samples' REXX scripts for rexx_compile, and
 # the samples' first pages and small programs whole for lx_exepack.
-# desktop_proto, desktop_model, gpi_region, loader_runtime and we_args start from nothing;
+# desktop_proto, desktop_model, gpi_region, loader_runtime, we_args and we_structs start from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/we_args
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
