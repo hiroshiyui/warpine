@@ -967,6 +967,19 @@ mod tests {
         assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "past its block's end");
         put_request2(&l, 0, [WRPIO_READ, r, 0, 16, pos, 3, 0x7000, 0]);
         assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "no memory of the program's");
+        // Round twenty-one (ADR-0213 stage 4): a request's check of its
+        // buffer agrees with the native calls' (`output_ok_at`), which
+        // every other call's output goes through, on committed, reserved,
+        // guard and read-only pages, across their bounds and past the area.
+        let off = l.ext_offset(va).expect("in the area");
+        assert_eq!(l.ext_set_mem(off + 0x2000, 0x1000, PAG_READ), NO_ERROR, "a read-only page");
+        assert_eq!(l.ext_set_mem(off + 0x3000, 0x1000, RW | crate::loader::constants::PAG_GUARD), NO_ERROR, "a guard page");
+        let wide = crate::loader::guest_ptr::GuestPtr::wide;
+        for (at, len) in [(va, 1), (va, 0x2000), (va + 0x1FFF, 2), (va + 0x2000, 1), (va + 0x2FF0, 0x20), (va + 0x3000, 8),
+                          (va + 0x3FF8, 16), (reserved, 4), (0x7000_0000_0000, 4), (u64::MAX - 3, 4)] {
+            assert_eq!(l.area_writable(at, len), l.output_ok_at(wide(at), len), "{:#x}, {len} bytes", at - va.min(at));
+        }
+        assert!(l.area_writable(va, 0x2000) && !l.area_writable(va + 0x1FFF, 2));
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
     }
 
