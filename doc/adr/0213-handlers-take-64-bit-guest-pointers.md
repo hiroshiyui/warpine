@@ -332,3 +332,28 @@ One reader, given the two commits. Nothing against guest isolation, no copy leak
 - **`DosQueryModFromEIP`'s address** is taken as the `ULONG` it is; a set's `EAOP2` gives no list of names to copy.
 - **The `DosProtect*` calls all stopped at the lock's check** in the three-place sample: its set-up opens a protected handle, and they are made with it and its lock (86 of the 105 calls succeed).
 - Counts: 31 calls in the first step (54 in the round), 14 rows left.
+
+## Addendum 2026-12-19: stage 3b, the rest of DOSCALLS (round twenty)
+
+### The first step: DOSCALLS' own calls
+
+43 more DOSCALLS calls are native entries, all of the first pattern (the handler below 4 GB through `through`, its lengths its own):
+
+- **Semaphores:** `DosCreateEventSem`, `DosOpenEventSem`, `DosResetEventSem`, `DosQueryEventSem`, `DosCreateMutexSem`, `DosOpenMutexSem`, `DosQueryMutexSem`, `DosCreateMuxWaitSem`, `DosOpenMuxWaitSem`, `DosWaitMuxWaitSem`, `DosAddMuxWaitSem`, `DosQueryMuxWaitSem`. A muxwait's records are as many as the call's count says, or as its count's place says where the program has it, at most the 64 a muxwait holds.
+- **Pipes:** `DosCreatePipe`, `DosCreateNPipe`, `DosQueryNPHState`, `DosQueryNPipeSemState`, `DosWaitNPipe`.
+- **Processes and threads:** `DosExecPgm` (its argument strings and environment measured where they are, as the boundary's copy measured them; a list that cannot be measured is the handler's to fail), `DosWaitChild`, `DosWaitThread`, `DosSetSignalExceptionFocus`, `DosEnterMustComplete`, `DosExitMustComplete`, `DosFreeThreadLocalMemory`.
+- **Modules:** `DosQueryModuleHandle`, `DosQueryProcType`, `DosQueryResourceSize`, `DosSetExtLIBPATH`.
+- **Date, time and the rest:** `DosGetDateTime`, `DosSetDateTime`, `DosTmrQueryFreq`, `DosTmrQueryTime`, `DosAsyncTimer`, `DosStartTimer`, `DosGetInfoSeg`, `DosErrClass`, `DosQueryCp`.
+- **The four stubs:** `DosDevIOCtl` and `DosQuerySysState` read nothing of their pointers, `DosFSCtl` and `DosDebug` answer as the registry's stubs do.
+
+No DOSCALLS row is `Copied` any more. Left of DOSCALLS: the sub-allocator's four calls, `DosListIO` / `DosListIOL`, `DosLoadModule` and the three exception-handler calls.
+
+| Reach | Before | After the first step |
+|---|---:|---:|
+| `Values` | 327 | 327 |
+| `Whole` | 69 | 110 |
+| `Copied` | 92 | 55 |
+| `Partly` | 14 | 12 |
+| `Window` | 496 | 494 |
+
+The three-place test makes 109 DOSCALLS calls (the four stubs joined), 87 succeeding, none differing.

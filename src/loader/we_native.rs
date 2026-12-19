@@ -172,6 +172,25 @@ fn info_buffer(l: &super::Loader, level: u32, levels: &[u32], buffer: u64, cb: u
 const QUERY_EA_LEVELS: &[u32] = &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL];
 const SET_EA_LEVELS: &[u32] = &[FIL_QUERYEASIZE, FIL_QUERYEASIZEL];
 
+/// A `SEMRECORD`: a semaphore's handle and the user's word.
+const SEMRECORD_BYTES: u32 = 8;
+/// The most records a muxwait semaphore holds (`DCMW_MAX_SEMRECORDS`).
+const MAX_SEMRECORDS: u32 = 64;
+/// A `DATETIME` with its padding, and a `RESULTCODES`.
+const DATETIME_BYTES: u32 = 12;
+const RESULTCODES_BYTES: u32 = 8;
+
+/// DosExecPgm's argument strings (two, `pair`) or environment (strings
+/// to an empty one): as long as they are where the program has them; a
+/// list that cannot be measured is given as a string, for the handler
+/// to fail.
+fn strings(l: &super::Loader, at: u64, pair: bool) -> Span {
+    match l.we_read_strings(at, pair) {
+        Some(text) => read(text.len() as u32),
+        None => Span::Str,
+    }
+}
+
 /// DosOpen's pointers (and DosProtectOpen's, with the place of its lock,
 /// 0 for none): the name, the handle's and the action's places, the
 /// `EAOP2`.
@@ -417,6 +436,125 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                    info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], value(a[3]), false,
                                |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, value(a[3])))
                })) },
+    // Stage 3b (round twenty): the rest of DOSCALLS that went through the
+    // boundary's copies.
+    // DosGetInfoSeg(pselGlobal, pselLocal): two selectors.
+    WeNative { module: "DOSCALLS", name: "DosGetInfoSeg",
+               handler: |l, _v, i, a| through(l, &[(a[0], written(2)), (a[1], written(2))], |p| l.dos_get_info_seg(i, p[0], p[1])) },
+    // DosErrClass(code, pClass, pAction, pLocus).
+    WeNative { module: "DOSCALLS", name: "DosErrClass",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE), (a[2], PLACE), (a[3], PLACE)], |p| l.dos_err_class(value(a[0]), p[0], p[1], p[2])) },
+    // DosGetDateTime / DosSetDateTime(pdt).
+    WeNative { module: "DOSCALLS", name: "DosGetDateTime",
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(DATETIME_BYTES))], |p| l.dos_get_date_time(p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosSetDateTime",
+               handler: |l, _v, _i, a| through(l, &[(a[0], read(DATETIME_BYTES))], |p| l.dos_set_date_time(p[0])) },
+    // DosTmrQueryFreq(pulTmrFreq) / DosTmrQueryTime(pqwTmrTime).
+    WeNative { module: "DOSCALLS", name: "DosTmrQueryFreq", handler: |l, _v, _i, a| through(l, &[(a[0], PLACE)], |p| l.dos_tmr_query_freq(p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosTmrQueryTime", handler: |l, _v, _i, a| through(l, &[(a[0], written(8))], |p| l.dos_tmr_query_time(p[0])) },
+    // DosAsyncTimer / DosStartTimer(msec, hsem, phtimer).
+    WeNative { module: "DOSCALLS", name: "DosAsyncTimer",
+               handler: |l, _v, _i, a| through(l, &[(a[2], PLACE)], |p| l.dos_start_timer(value(a[0]), value(a[1]), p[0], false)) },
+    WeNative { module: "DOSCALLS", name: "DosStartTimer",
+               handler: |l, _v, _i, a| through(l, &[(a[2], PLACE)], |p| l.dos_start_timer(value(a[0]), value(a[1]), p[0], true)) },
+    // DosCreatePipe(phfRead, phfWrite, cb); DosCreateNPipe(pszName, pHpipe, …);
+    // DosQueryNPHState(hpipe, pState); DosWaitNPipe(pszName, msec).
+    WeNative { module: "DOSCALLS", name: "DosCreatePipe",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE)], |p| l.dos_create_pipe(p[0], p[1], value(a[2]))) },
+    WeNative { module: "DOSCALLS", name: "DosCreateNPipe",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| {
+                   l.dos_create_npipe(p[0], p[1], value(a[2]), value(a[3]), value(a[4]), value(a[5]), value(a[6]))
+               }) },
+    WeNative { module: "DOSCALLS", name: "DosQueryNPHState",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_nph_state(value(a[0]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosWaitNPipe",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_wait_npipe(p[0], value(a[1]))) },
+    // DosQueryNPipeSemState(hsem, pnpss, cbBuf).
+    WeNative { module: "DOSCALLS", name: "DosQueryNPipeSemState",
+               handler: |l, _v, _i, a| through(l, &[(a[1], written(value(a[2])))], |p| l.dos_query_npipe_sem_state(value(a[0]), p[0], value(a[2]))) },
+    // DosWaitChild(action, option, pres, ppid, pid).
+    WeNative { module: "DOSCALLS", name: "DosWaitChild",
+               handler: |l, _v, _i, a| through(l, &[(a[2], written(RESULTCODES_BYTES)), (a[3], PLACE)],
+                                              |p| l.dos_wait_child(value(a[0]), value(a[1]), p[0], p[1], value(a[4]))) },
+    // DosExecPgm(pObjname, cbObjname, execFlag, pArg, pEnv, pRes, pName).
+    WeNative { module: "DOSCALLS", name: "DosExecPgm",
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(value(a[1]))), (a[3], strings(l, a[3], true)), (a[4], strings(l, a[4], false)),
+                                                    (a[5], written(RESULTCODES_BYTES)), (a[6], Span::Str)],
+                                              |p| l.dos_exec_pgm(p[0], value(a[1]), value(a[2]), p[1], p[2], p[3], p[4])) },
+    // DosWaitThread(ptid, option).
+    WeNative { module: "DOSCALLS", name: "DosWaitThread",
+               handler: |l, _v, i, a| through(l, &[(a[0], PLACE)], |p| l.dos_wait_thread(i, p[0], value(a[1]))) },
+    // DosQueryCp(cb, arCP, pcCP).
+    WeNative { module: "DOSCALLS", name: "DosQueryCp",
+               handler: |l, _v, _i, a| through(l, &[(a[1], written(value(a[0]))), (a[2], PLACE)], |p| l.dos_query_cp(value(a[0]), p[0], p[1])) },
+    // DosQueryModuleHandle(pszModname, phmod); DosQueryProcType(hmod, ordinal,
+    // pszName, pulProcType); DosQueryResourceSize(hmod, idt, idn, pulSize);
+    // DosSetExtLIBPATH(pszExtLIBPATH, flags).
+    WeNative { module: "DOSCALLS", name: "DosQueryModuleHandle",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_query_module_handle(p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryProcType",
+               handler: |l, _v, _i, a| through(l, &[(a[2], Span::Str), (a[3], PLACE)], |p| l.dos_query_proc_type(value(a[0]), value(a[1]), p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryResourceSize",
+               handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| l.dos_query_resource_size(value(a[0]), value(a[1]), value(a[2]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosSetExtLIBPATH",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_set_ext_libpath(p[0], value(a[1]))) },
+    // Event and mutex semaphores: Create(pszName, ph, flAttr, state),
+    // Open(pszName, ph), Reset / Query(h, pulPostCt), DosQueryMutexSem(h,
+    // ppid, ptid, pulCount).
+    WeNative { module: "DOSCALLS", name: "DosCreateEventSem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_create_event_sem(p[0], p[1], value(a[2]), value(a[3]))) },
+    WeNative { module: "DOSCALLS", name: "DosOpenEventSem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_open_event_sem(p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosResetEventSem",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_reset_event_sem(value(a[0]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryEventSem",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_event_sem(value(a[0]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosCreateMutexSem",
+               handler: |l, _v, i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_create_mutex_sem(i, p[0], p[1], value(a[2]), value(a[3]))) },
+    WeNative { module: "DOSCALLS", name: "DosOpenMutexSem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_open_mutex_sem(p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryMutexSem",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE), (a[2], PLACE), (a[3], PLACE)], |p| l.dos_query_mutex_sem(value(a[0]), p[0], p[1], p[2])) },
+    // Muxwait semaphores: DosCreateMuxWaitSem(pszName, phmux, cSemRec,
+    // pSemRec, flAttr), its records as many as it says (the handler
+    // refuses more than it holds before it reads them).
+    WeNative { module: "DOSCALLS", name: "DosCreateMuxWaitSem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE), (a[3], read(value(a[2]).min(MAX_SEMRECORDS) * SEMRECORD_BYTES))],
+                                              |p| l.dos_create_mux_wait_sem(p[0], p[1], value(a[2]), p[2], value(a[4]))) },
+    WeNative { module: "DOSCALLS", name: "DosOpenMuxWaitSem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_open_mux_wait_sem(p[0], p[1])) },
+    // DosWaitMuxWaitSem(hmux, ulTimeout, pulUser); DosAddMuxWaitSem(hmux, pSemRec).
+    WeNative { module: "DOSCALLS", name: "DosWaitMuxWaitSem",
+               handler: |l, _v, i, a| through(l, &[(a[2], PLACE)], |p| l.dos_wait_mux_wait_sem(i, value(a[0]), value(a[1]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosAddMuxWaitSem",
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(SEMRECORD_BYTES))], |p| l.dos_add_mux_wait_sem(value(a[0]), p[0])) },
+    // DosQueryMuxWaitSem(hmux, pcSemRec, pSemRec, pflAttr): room for as
+    // many records as the count's place says, at most what a muxwait holds.
+    WeNative { module: "DOSCALLS", name: "DosQueryMuxWaitSem",
+               handler: |l, _v, _i, a| {
+                   let room = l.read_at::<u32>(GuestPtr::wide(a[1])).unwrap_or(0).min(MAX_SEMRECORDS);
+                   through(l, &[(a[1], PLACE), (a[2], written(room * SEMRECORD_BYTES)), (a[3], PLACE)],
+                           |p| l.dos_query_mux_wait_sem(value(a[0]), p[0], p[1], p[2]))
+               } },
+    // DosSetSignalExceptionFocus(flag, pulTimes); DosEnterMustComplete /
+    // DosExitMustComplete(pulNesting).
+    WeNative { module: "DOSCALLS", name: "DosSetSignalExceptionFocus",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_set_signal_exception_focus(value(a[0]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosEnterMustComplete", handler: |l, _v, i, a| through(l, &[(a[0], PLACE)], |p| l.dos_must_complete(i, p[0], true)) },
+    WeNative { module: "DOSCALLS", name: "DosExitMustComplete", handler: |l, _v, i, a| through(l, &[(a[0], PLACE)], |p| l.dos_must_complete(i, p[0], false)) },
+    // DosFreeThreadLocalMemory(p): the thread-local words' address, below 4 GB.
+    WeNative { module: "DOSCALLS", name: "DosFreeThreadLocalMemory",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_free_thread_local_memory(address(l, a[0]))) },
+    // Stubs that read nothing of their pointers.
+    WeNative { module: "DOSCALLS", name: "DosDevIOCtl",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_dev_ioctl(value(a[0]), value(a[1]), value(a[2]), address(l, a[3]), value(a[4]), address(l, a[5]),
+                                                                       address(l, a[6]), value(a[7]), address(l, a[8]))) },
+    // DosFSCtl and DosDebug answer as the registry's stubs do, whatever
+    // they are given.
+    WeNative { module: "DOSCALLS", name: "DosFSCtl", handler: |_l, _v, _i, _a| ApiResult::Normal(NO_ERROR) },
+    WeNative { module: "DOSCALLS", name: "DosDebug", handler: |_l, _v, _i, _a| ApiResult::Normal(ERROR_INVALID_PARAMETER) },
+    WeNative { module: "DOSCALLS", name: "DosQuerySysState",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_state(value(a[0]), value(a[1]), value(a[2]), value(a[3]), address(l, a[4]), value(a[5]))) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.
@@ -439,7 +577,10 @@ mod tests {
         "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosSetFileLocksL", "DosDevConfig",
         "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
         "DosAllocThreadLocalMemory", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosQueryFHState", "DosDupHandle",
-        "DosSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks",
+        "DosSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
+        "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
+        "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
+        "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
     ];
 
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).
@@ -448,7 +589,8 @@ mod tests {
     /// Calls that never read what their pointer names, and answer alike
     /// whatever it is (`DosFreeResource`: resources stay with their module).
     /// The lock calls' cancelling takes no range's bytes either.
-    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL"];
+    /// `DosFSCtl` is a stub that succeeds.
+    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL", "DosFSCtl"];
 
     /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
     /// call: a pointer that is no memory answers the same wherever it
@@ -691,5 +833,39 @@ mod tests {
         assert_eq!(call(&l, "DosSetRelMaxFH", &[place, place + 8]), NO_ERROR);
         assert!(l.read_at::<u32>(GuestPtr::wide(place + 8)).is_some_and(|max| max > 0));
         assert_eq!(call(&l, "DosSetRelMaxFH", &[u64::from(NO_MEMORY), place + 8]), ERROR_INVALID_PARAMETER);
+    }
+
+    /// Round twenty: semaphores with their handles' places and a
+    /// muxwait's records in the reservation area, the records' room read
+    /// from its count's place there.
+    #[test]
+    fn semaphores_and_their_records_in_the_area() {
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let word = |va: u64| l.read_at::<u32>(GuestPtr::wide(va)).expect("the area's memory");
+        let (event, mux, records, count, attr) = (at, at + 8, at + 0x100, at + 0x200, at + 0x208);
+        assert_eq!(call(&l, "DosCreateEventSem", &[0, event, 0, 0]), NO_ERROR);
+        let hev = word(event);
+        assert_ne!(hev, 0);
+        // DosCreateMuxWaitSem(pszName, phmux, cSemRec, pSemRec, flAttr).
+        put(records, &hev.to_le_bytes());
+        put(records + 4, &7u32.to_le_bytes());
+        const DCMW_WAIT_ANY: u64 = 2;
+        assert_eq!(call(&l, "DosCreateMuxWaitSem", &[0, mux, 1, records, DCMW_WAIT_ANY]), NO_ERROR);
+        // DosQueryMuxWaitSem(hmux, pcSemRec, pSemRec, pflAttr): too little
+        // room says how much, enough is filled.
+        put(records, &[0; 8]);
+        put(count, &0u32.to_le_bytes());
+        assert_eq!(call(&l, "DosQueryMuxWaitSem", &[u64::from(word(mux)), count, records, attr]), crate::loader::constants::ERROR_PARAM_TOO_SMALL);
+        assert_eq!(word(count), 1);
+        assert_eq!(call(&l, "DosQueryMuxWaitSem", &[u64::from(word(mux)), count, records, attr]), NO_ERROR);
+        assert_eq!((word(records), word(records + 4)), (hev, 7), "the record, where the program has it");
+        // DosQueryEventSem(hev, pulPostCt) and DosTmrQueryTime(pqwTmrTime).
+        put(count, &9u32.to_le_bytes());
+        assert_eq!(call(&l, "DosQueryEventSem", &[u64::from(hev), count]), NO_ERROR);
+        assert_eq!(word(count), 0);
+        put(attr, &[0; 8]);
+        assert_eq!(call(&l, "DosTmrQueryFreq", &[attr]), NO_ERROR);
+        assert_ne!(word(attr), 0);
     }
 }

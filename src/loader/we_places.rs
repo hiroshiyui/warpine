@@ -170,6 +170,11 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosFreeResource", sizes: &[(0, 16)], ..H },
     Hint { name: "DosQueryModFromEIP", values: &[(2, Lit(260))], sizes: &[(3, 260)], ..H },
     Hint { name: "DosAllocThreadLocalMemory", values: &[(0, Lit(1))], volatile: &[1], ..H },
+    // Stubs: they answer alike whatever they are given.
+    Hint { name: "DosDevIOCtl", sizes: &[(3, 16), (6, 16)], ..H },
+    Hint { name: "DosFSCtl", sizes: &[(0, 16), (3, 16)], ..H },
+    Hint { name: "DosDebug", sizes: &[(0, 16)], ..H },
+    Hint { name: "DosQuerySysState", sizes: &[(4, 16)], ..H },
     // Pipes.
     Hint { name: "DosCallNPipe", strings: &[(0, "\\PIPE\\NOSUCH")], values: &[(2, Lit(16)), (4, Lit(16)), (6, Lit(1))], sizes: &[(1, 16), (3, 16)], ..H },
     Hint { name: "DosCreateNPipe", strings: &[(0, "\\PIPE\\PLACE%c")], values: &[(2, Lit(2)), (3, Lit(1)), (4, Lit(256)), (5, Lit(256))], volatile: &[1], ..H },

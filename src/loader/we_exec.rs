@@ -739,7 +739,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 69), (Reach::Copied, 92), (Reach::Partly, 14), (Reach::Window, 496)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 110), (Reach::Copied, 55), (Reach::Partly, 12), (Reach::Window, 494)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -1103,7 +1103,7 @@ impl super::Loader {
     /// A list of strings at `va`, with their NULs: two (`pair`), else up
     /// to an empty one (an environment, its first string empty for none);
     /// at most [`BOUNCE_BUFFER_MAX`] bytes, else `None`.
-    fn we_read_strings(&self, va: u64, pair: bool) -> Option<Vec<u8>> {
+    pub(crate) fn we_read_strings(&self, va: u64, pair: bool) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let mut strings = 0;
         loop {
