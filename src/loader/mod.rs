@@ -669,6 +669,9 @@ pub struct SharedState {
     pub dos_timers: Mutex<dostimer::DosTimerTable>,
     /// `DosSubSetMem` pools, kept on the host (`suballoc.rs`).
     pub suballoc: Mutex<suballoc::SubAllocTable>,
+    /// A WE process's pools in its reservation area, by their 64-bit
+    /// base (`suballoc.rs`, ADR-0213 stage 3b).
+    pub suballoc_area: Mutex<std::collections::BTreeMap<u64, suballoc::SubAllocTable>>,
     /// Children `DosKillProcess` was used on; whether this process is
     /// being ended from outside (`signals.rs`).
     pub kills: Mutex<signals::KillTable>,
@@ -934,6 +937,7 @@ impl Loader {
             exit_reports: Default::default(),
             dos_timers: Default::default(),
             suballoc: Default::default(),
+            suballoc_area: Default::default(),
             kills: Default::default(),
             clock: clock::SessionClock::from_env(),
             infoseg_refresher: AtomicBool::new(false),
@@ -1088,6 +1092,7 @@ impl Loader {
             exit_reports: Default::default(),
             dos_timers:   Default::default(),
             suballoc:     Default::default(),
+            suballoc_area: Default::default(),
             kills:        Default::default(),
             clock:        Default::default(),
             infoseg_refresher: AtomicBool::new(false),

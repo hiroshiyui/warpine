@@ -1170,8 +1170,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
             let refused = if pm && !spec.ret_code { "PmFailure" } else { "Code" };
             let buffers = spec.buffers.iter().map(|(b, l, w)| format!("({b}, {l}, {w})")).collect::<Vec<_>>().join(", ");
             let fixed = spec.fixed.iter().map(|(k, n, w)| format!("({k}, {n}, {w})")).collect::<Vec<_>>().join(", ");
-            let arrays = spec.arrays.iter().map(|(k, c, n, w)| format!("({k}, WeCount::{c:?}, {n}, {w})")).collect::<Vec<_>>().join(", ");
-            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], fixed: &[{fixed}], arrays: &[{arrays}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",
+            let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], fixed: &[{fixed}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",
                                entry.module, spec.name, entry.flat_ordinal, spec.args, spec.pointers, spec.null_only, spec.pointer_outs, spec.narrow_values, spec.mparams, spec.strings, spec.ret);
             if !calls.iter().any(|(_, l)| *l == line) { calls.push((entry.flat_ordinal, line)); }
         }
@@ -1193,10 +1192,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // may write it, told by their names; `fixed`, each pointer to data of\n\
 // a size its type gives, with that size and whether the call may write\n\
 // it (ADR-0210 stage 6, copied through memory below 4 GB when they lie\n\
-// past it); `arrays`, each pointer to an array of a type laid out alike\n\
-// at both widths, with how its length is told, its element's size and\n\
-// whether the call may write it (round fourteen W1); the rest are\n\
-// 32-bit values;\n\
+// past it); the rest are 32-bit values;\n\
 // `result`: how the\n\
 // result reaches the program (zero- or sign-extended, or a pointer\n\
 // raised to the high-memory window); `refused`: what a call whose\n\
@@ -1204,7 +1200,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
 // failure with the PM error set)\n\
 // (`gen_api/we_calls.rs` says how they are told apart).\n\
 \n\
-use super::we_exec::{WeCall, WeCount, WeRefused, WeResult};\n\
+use super::we_exec::{WeCall, WeRefused, WeResult};\n\
 \n\
 pub(super) static WE_CALLS: &[WeCall] = &[\n");
     for (_, line) in calls {

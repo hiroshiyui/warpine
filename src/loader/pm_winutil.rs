@@ -763,7 +763,7 @@ impl super::Loader {
 
     /// The end of WinLoadLibrary's `_DLL_InitTerm` chain: the handle, or 0.
     pub(super) fn load_library_done(&self, hmod: u32, scratch: u32, chain: &super::pm_hook::CallChain) -> u32 {
-        let rc = self.dll_inits_done(hmod, scratch, chain);
+        let rc = self.dll_inits_done(hmod, super::guest_ptr::GuestPtr::narrow(scratch), chain);
         self.shared.mem_mgr.lock_or_recover().free(scratch);
         if rc == 0 { hmod } else { 0 }
     }

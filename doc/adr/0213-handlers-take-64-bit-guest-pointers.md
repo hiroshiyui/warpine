@@ -378,3 +378,26 @@ The three-place test makes 109 DOSCALLS calls (the four stubs joined), 87 succee
 The three-place test makes the 17 calls too, in its run without a desktop: 126 calls, 101 succeeding, none differing. The conversions fail alike there (their places point on to buffers, which the sample cannot make); `we_native`'s unit test converts both ways in the area, reads a queue's element back and inserts a message's strings from a table there.
 
 **Found:** `UniCreateUconvObject` took a name it could not read as an empty one, and made an object of the process codepage; it answers `ULS_INVALID` now, for 32-bit programs too.
+
+### The third step: the last rows, and the copying removed
+
+The ten DOSCALLS rows left take their memory anywhere, and the boundary copies nothing for a registry call any more:
+
+- **The sub-allocator** (`DosSubSetMem`, `DosSubAllocMem`, `DosSubFreeMem`, `DosSubUnsetMem`). A pool lies in memory the program names, and its blocks are addresses in it, so no copy can stand for it. A pool in the area is kept in a table of its own under its 64-bit base (`SharedState::suballoc_area`, `suballoc.rs`'s `area_sub_*`): the same table as below 4 GB, holding one pool at a fixed address, a block being its offset from there added to the base. The pool's memory must be a block's of the program's (reserved or committed) and no other area pool's; its block's address is written whole into the 8-byte place; it ends with `DosSubUnsetMem` or when its memory is freed. Pools below 4 GB or in the window go to the handlers as before.
+- **`DosListIO` / `DosListIOL`.** The list's entries are read where they are at their 64-bit layout (56 and 60 bytes), each buffer taken as long as its entry's count says and written by a read. The handler gets 32-bit entries below 4 GB, and what it wrote there (`Actual`, `RetCode`) goes back into the program's. Their rows in `STRUCT_CALLS` are gone.
+- **`DosLoadModule`.** Its handle's place is written after the module's `_DLL_InitTerm` ran, when the call's copies are gone. So `ChainThen::LoadModule` holds the place as a `GuestPtr`, and the native entry gives the chain the place as the program passed it (`we_load_module_result`, `give_module_handle`).
+- **The exception calls** (`DosSetExceptionHandler`, `DosUnsetExceptionHandler`, `DosUnwindException`, `DosRaiseException`, the route of their own). A report is read where the program has it. A registration record is on the thread's stack, by the API's own rule, and a WE thread's stack is below 4 GB: one elsewhere is refused as before. They count as `Whole`.
+
+**Removed:** `BOUNCE_MODULES` and the registry route's copies (`we_bounce_in` serves PM's calls alone now); `gen_api`'s list of array parameters (`ARRAY_PARAMS`), the rows' `arrays` and `WeCount`, as the calls they sized are native entries with their own lengths. `the_base_modules_calls_take_memory_anywhere` holds every row of DOSCALLS, QUECALLS, NLS, MSG and UCONV to `Values` or `Whole`.
+
+| Reach | After the second step | After the third |
+|---|---:|---:|
+| `Values` | 327 | 327 |
+| `Whole` | 127 | 137 |
+| `Copied` | 55 | 55 |
+| `Partly` | 12 | 11 |
+| `Window` | 477 | 468 |
+
+The three-place test makes 133 calls in its run without a desktop, 107 succeeding, none differing (the exception calls are not made there: their records are on the stack). `we_hello high` sets a pool in the area, takes and frees blocks, reads a queue's element back, maps a string's case and loads a module with its name there. `tests/we_area_gaps.txt` keeps its 21 lines: they are PM's, SOM's and VIO's.
+
+**Left open:** an exception's registration record outside the stack (refused, as the API asks); a pool in the area is the process's own, never a shared one (the area is no shared memory); `DosListIO` refuses two reads into one buffer of the area (their copies cannot both be written back).

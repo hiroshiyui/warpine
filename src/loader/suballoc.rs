@@ -62,6 +62,7 @@
 //! changes nothing there either.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::session_threads::SUBALLOC_TABLE;
 pub use super::suballoc_table::*;
@@ -182,6 +183,100 @@ impl super::Loader {
     /// DosSubUnsetMem (ordinal 347).
     pub fn dos_sub_unset_mem(&self, base: u32) -> u32 {
         self.with_pools(base, |t, me, _| t.unset(me, base))
+    }
+}
+
+/// Where a pool of the reservation area lies in its own table (ADR-0213
+/// stage 3b). The table's addresses are 32 bits and a pool's size a
+/// `ULONG`, so each pool there is a table of its own holding one pool at
+/// this address, kept under its 64-bit base: a block is its offset from
+/// here, added to the base.
+const AREA_POOL_AT: u32 = 0x1_0000;
+
+impl super::Loader {
+    /// Whether `size` bytes at offset `off` of the area lie in memory a
+    /// block of the program's holds (reserved or committed, as a sparse
+    /// pool's).
+    fn area_holds(&self, off: u64, size: u32) -> bool {
+        let Some(end) = off.checked_add(u64::from(size)) else { return false };
+        let mut at = off;
+        while at < end {
+            let (run, flags) = self.ext_query_mem(at, u32::try_from(end - at).unwrap_or(u32::MAX));
+            if flags & PAG_FREE != 0 || run == 0 { return false; }
+            at = (at & !u64::from(PAGE_SIZE - 1)) + u64::from(run);
+        }
+        true
+    }
+
+    /// DosSubSetMem on a pool at `base` in the reservation area: as below
+    /// 4 GB, the pool's memory a block's of the program's and no other
+    /// pool's. The process's own (the area is no shared memory).
+    pub(crate) fn area_sub_set_mem(&self, base: u64, flags: u32, size: u32) -> u32 {
+        let Some(off) = self.ext_offset(base) else { return ERROR_INVALID_PARAMETER };
+        let mut pools = self.shared.suballoc_area.lock_or_recover();
+        let mut table = pools.get(&base).cloned().unwrap_or_default();
+        let before = table.pool_size(AREA_POOL_AT);
+        let rc = table.set(0, AREA_POOL_AT, flags, size, u32::MAX);
+        if rc != NO_ERROR { return rc; }
+        let now = table.pool_size(AREA_POOL_AT).unwrap_or(0);
+        if before.is_none_or(|b| now > b) {
+            if !self.area_holds(off, now) { return ERROR_INVALID_PARAMETER; }
+            let end = base.saturating_add(u64::from(now));
+            let other = |(&b, t): (&u64, &SubAllocTable)| b != base && b < end && base < b.saturating_add(u64::from(t.pool_size(AREA_POOL_AT).unwrap_or(0)));
+            if pools.iter().any(other) { return ERROR_DOSSUB_OVERLAP; }
+            if before.is_none() && pools.len() >= MAX_SUBALLOC_POOLS { return ERROR_NOT_ENOUGH_MEMORY; }
+        }
+        pools.insert(base, table);
+        debug!("  DosSubSetMem({base:#x} in the area, flags={flags:#x}, size={size})");
+        NO_ERROR
+    }
+
+    /// DosSubAllocMem from the area's pool at `base`: the block's address
+    /// whole into the 8-byte place `pp_block`, which must be writable
+    /// before a block is taken.
+    pub(crate) fn area_sub_alloc_mem(&self, base: u64, pp_block: GuestPtr, size: u32) -> u32 {
+        if !self.output_ok_at(pp_block, 8) { return ERROR_INVALID_PARAMETER; }
+        let mut pools = self.shared.suballoc_area.lock_or_recover();
+        let Some(table) = pools.get_mut(&base) else { return ERROR_DOSSUB_CORRUPTED };
+        match table.alloc(AREA_POOL_AT, size) {
+            Ok(block) => {
+                let address = base + u64::from(block - AREA_POOL_AT);
+                if self.write_at::<u64>(pp_block, address).is_none() {
+                    // The place went meanwhile: the block is not taken.
+                    table.free(AREA_POOL_AT, block, size);
+                    return ERROR_INVALID_PARAMETER;
+                }
+                NO_ERROR
+            }
+            Err(e) => e,
+        }
+    }
+
+    /// DosSubFreeMem of `block` in the area's pool at `base`.
+    pub(crate) fn area_sub_free_mem(&self, base: u64, block: u64, size: u32) -> u32 {
+        let mut pools = self.shared.suballoc_area.lock_or_recover();
+        let Some(table) = pools.get_mut(&base) else { return ERROR_DOSSUB_CORRUPTED };
+        // A block outside the pool is none of its.
+        let Some(block) = block.checked_sub(base).and_then(|at| u32::try_from(at).ok()).and_then(|at| AREA_POOL_AT.checked_add(at)) else {
+            return ERROR_INVALID_PARAMETER;
+        };
+        table.free(AREA_POOL_AT, block, size)
+    }
+
+    /// DosSubUnsetMem of the area's pool at `base`: gone with its last attach.
+    pub(crate) fn area_sub_unset_mem(&self, base: u64) -> u32 {
+        let mut pools = self.shared.suballoc_area.lock_or_recover();
+        let Some(table) = pools.get_mut(&base) else { return ERROR_DOSSUB_CORRUPTED };
+        let rc = table.unset(0, AREA_POOL_AT);
+        if table.pool_size(AREA_POOL_AT).is_none() { pools.remove(&base); }
+        rc
+    }
+
+    /// The area's pools whose memory a `DosFreeMem` freed end, as below
+    /// 4 GB (`forget_range`), so the memory can hold a new pool later.
+    pub(crate) fn forget_area_pools(&self) {
+        let mut pools = self.shared.suballoc_area.lock_or_recover();
+        pools.retain(|&base, _| self.ext_offset(base).is_some_and(|off| self.ext_query_mem(off, 1).1 & PAG_FREE == 0));
     }
 }
 

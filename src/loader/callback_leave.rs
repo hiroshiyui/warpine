@@ -116,7 +116,7 @@ impl Loader {
         match frame.kind {
             FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
-            FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, phmod),
+            FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, super::guest_ptr::GuestPtr::narrow(phmod)),
             FrameKind::InitTermUnload { hmod, object_bases } => self.module_free_left(hmod, object_bases),
             // The windows go without more calls into the program.
             FrameKind::DestroyWindows { chain } => self.destroy_left(chain),
@@ -147,9 +147,9 @@ impl Loader {
     /// an exception left: as a failed initialization, the program gets no
     /// handle (`*phmod` 0); the call's own result goes nowhere, as the
     /// program goes on at its `catch`.
-    fn module_load_left(&self, hmod: u32, phmod: u32) {
+    fn module_load_left(&self, hmod: u32, phmod: super::guest_ptr::GuestPtr) {
         log::warn!("DosLoadModule: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
-        if phmod != 0 { self.write_out::<u32>(phmod, 0); }
+        self.give_module_handle(phmod, 0);
     }
 
     /// A `DosFreeModule` or `WinDeleteLibrary` whose `_DLL_InitTerm(hmod,
@@ -277,7 +277,7 @@ mod tests {
         assert!(stack.is_empty());
         assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle");
         assert!(l.guest_write::<u32>(PHMOD, 0x5555).is_some());
-        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::LoadModule { hmod: 0x1234, phmod: PHMOD }));
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::LoadModule { hmod: 0x1234, phmod: crate::loader::guest_ptr::GuestPtr::narrow(PHMOD) }));
         let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle from a chain either");

@@ -17,7 +17,7 @@ use std::fmt::Write;
 
 use super::constants::{ENUMEA_REFTYPE_PATH, PAG_COMMIT, PAG_READ, PAG_WRITE};
 use super::we_calls::WE_CALLS;
-use super::we_exec::{reach, Reach, WeCall, WeCount, WeResult};
+use super::we_exec::{reach, Reach, WeCall, WeResult};
 
 /// The generated table, from the repository's root.
 const CALLS_INC: &str = "samples/we_places/calls.inc";
@@ -92,6 +92,8 @@ const TEXT_WORDS: [u64; 2] = [u32::from_le_bytes(*b"plac") as u64, u32::from_le_
 const OPEN_EXISTING: u64 = 0x0001;
 const SHARE_DENY_NONE: u64 = 0x0040;
 const FIL_STANDARD: u64 = super::constants::FIL_STANDARD as u64;
+const DOSSUB_INIT: u64 = super::constants::DOSSUB_INIT as u64;
+const LISTIO_ORDERED: u64 = super::constants::LISTIO_ORDERED as u64;
 /// `DCWW_NOWAIT`: a queue's read that does not wait.
 const DCWW_NOWAIT: u64 = 1;
 const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
@@ -196,6 +198,19 @@ static HINTS: &[Hint] = &[
     Hint { name: "UniUconvToUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
     Hint { name: "UniUconvFromUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
     Hint { name: "UniFreeUconvObject", sizes: &[(0, 8)], ..H },
+    // A pool in the argument's own data, set, used and ended by the four
+    // calls in their order: the first block lies past the 64 control bytes.
+    Hint { name: "DosSubSetMem", values: &[(1, Lit(DOSSUB_INIT)), (2, Lit(1024))], sizes: &[(0, 1024)], ..H },
+    Hint { name: "DosSubAllocMem", values: &[(2, Lit(16))], sizes: &[(0, 1024)], volatile: &[1], ..H },
+    Hint { name: "DosSubFreeMem", values: &[(2, Lit(16))], sizes: &[(0, 1024)], inside: &[(1, 0, 64)], ..H },
+    Hint { name: "DosSubUnsetMem", sizes: &[(0, 1024)], ..H },
+    // List I/O with no entries; `we_native`'s unit test reads through one.
+    Hint { name: "DosListIO", values: &[(0, Lit(LISTIO_ORDERED))], sizes: &[(2, 56)], ..H },
+    Hint { name: "DosListIOL", values: &[(0, Lit(LISTIO_ORDERED))], sizes: &[(2, 60)], ..H },
+    Hint { name: "DosLoadModule", values: &[(1, Lit(32))], strings: &[(2, "NOSUCHDL")], sizes: &[(0, 32)], ..H },
+    Hint { name: "DosSetExceptionHandler", skip: Some("its record is on the thread's stack"), ..H },
+    Hint { name: "DosUnsetExceptionHandler", skip: Some("its record is on the thread's stack"), ..H },
+    Hint { name: "DosUnwindException", skip: Some("it unwinds the thread's stack"), ..H },
     // Stubs: they answer alike whatever they are given.
     Hint { name: "DosDevIOCtl", sizes: &[(3, 16), (6, 16)], ..H },
     Hint { name: "DosFSCtl", sizes: &[(0, 16), (3, 16)], ..H },
@@ -206,13 +221,13 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosCreateNPipe", strings: &[(0, "\\PIPE\\PLACE%c")], values: &[(2, Lit(2)), (3, Lit(1)), (4, Lit(256)), (5, Lit(256))], volatile: &[1], ..H },
     Hint { name: "DosPeekNPipe", values: &[(0, Setup("NPIPE"))], sizes: &[(1, 16)], ..H },
     Hint { name: "DosQueryNPHState", values: &[(0, Setup("NPIPE"))], ..H },
-    Hint { name: "DosQueryNPipeSemState", values: &[(0, Setup("EVENT"))], ..H },
+    Hint { name: "DosQueryNPipeSemState", values: &[(0, Setup("EVENT")), (2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "DosTransactNPipe", values: &[(0, Lit(0xFFF0)), (2, Lit(16)), (4, Lit(16))], sizes: &[(1, 16), (3, 16)], ..H },
     Hint { name: "DosWaitNPipe", strings: &[(0, "\\PIPE\\NOSUCH")], values: &[(1, Lit(1))], ..H },
     // Processes, modules, memory.
     Hint { name: "DosWaitChild", values: &[(1, Lit(1))], ..H },
-    Hint { name: "DosExecPgm", strings: &[(6, "NOSUCH.EXE")], sizes: &[(0, 64)], ..H },
-    Hint { name: "DosQueryCp", values: &[(0, Lit(12))], ..H },
+    Hint { name: "DosExecPgm", strings: &[(3, "NOSUCH"), (4, ""), (6, "NOSUCH.EXE")], sizes: &[(0, 64)], ..H },
+    Hint { name: "DosQueryCp", values: &[(0, Lit(12))], sizes: &[(1, 64)], ..H },
     Hint { name: "DosAllocMem", values: &[(1, Lit(4096)), (2, Lit(COMMITTED))], volatile: &[0], ..H },
     Hint { name: "DosFreeMem", skip: Some("its pointer is a block's address: it would free the place's own memory"), ..H },
     Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(READ_WRITE))], sizes: &[(0, 4096)], ..H },
@@ -335,8 +350,14 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
     };
     for &(i, v) in h.values { set(i, value(v))?; }
     for &(i, of, at) in h.inside {
-        let text = h.strings.iter().find(|s| s.0 == of).ok_or(format!("argument {i} points into argument {of}, which has no text"))?.1;
-        if usize::from(at) > text.len() || c.strings & (1 << i) == 0 { return Err(format!("argument {i} is no string inside argument {of}'s")); }
+        // Into another argument's string, or into its data when the
+        // hint sizes it (a block of a pool, round twenty).
+        let room = match h.strings.iter().find(|s| s.0 == of) {
+            Some(text) if c.strings & (1 << i) != 0 => text.1.len(),
+            Some(_) => return Err(format!("argument {i} is no string inside argument {of}'s")),
+            None => usize::from(h.sizes.iter().find(|s| s.0 == of).ok_or(format!("argument {i} points into argument {of}, which has no text"))?.1),
+        };
+        if usize::from(at) > room { return Err(format!("argument {i} is no string inside argument {of}'s")); }
         set(i, format!("INSIDE({of}, {at})"))?;
     }
     for i in 0..c.args {
@@ -354,26 +375,6 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         if lit(len).is_none() { set(len, format!("VALUE({n})"))?; }
     }
     for &(i, n, _) in c.fixed { set(i, format!("DATA({}, {})", size_of(i, n)?, flag(i)))?; }
-    for &(i, count, element, _) in c.arrays {
-        let n = match count {
-            WeCount::One => size_of(i, element)?,
-            WeCount::Count(a) => {
-                let items = match lit(a) { Some(Lit(k)) => u32::try_from(k).map_err(|_| "a count".to_string())?, Some(_) => return Err("a count from the set-up".into()), None => 1 };
-                if lit(a).is_none() { set(a, format!("VALUE({items})"))?; }
-                size_of(i, element.saturating_mul(items))?
-            }
-            WeCount::Bytes(a) => {
-                let n = size_of(i, 64)?;
-                if lit(a).is_none() { set(a, format!("VALUE({n})"))?; }
-                n
-            }
-            // The count is in another argument's data (a word the hint
-            // gives), or the strings end themselves: zeros are none.
-            WeCount::Through(_) => size_of(i, element.saturating_mul(4))?,
-            WeCount::Pair | WeCount::List => size_of(i, 64)?,
-        };
-        set(i, format!("DATA({n}, {})", flag(i)))?;
-    }
     for i in 0..c.args {
         let bit = 1u16 << i;
         if args[usize::from(i)].is_some() { continue; }

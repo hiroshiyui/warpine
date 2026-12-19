@@ -425,8 +425,11 @@ impl super::Loader {
     /// handled it (the program ends as a trap); `Some(rc)`: the call
     /// returns `rc` now (a report that cannot be read).
     pub(crate) fn we_raise_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, p_report: u64) -> Option<Option<u32>> {
-        let Some(at) = self.we_lower(p_report) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
-        let Some(b) = self.guest_read_bytes(at, report::SIZE as usize) else { return Some(Some(ERROR_INVALID_PARAMETER)) };
+        // The report where the program has it (ADR-0213 stage 3b): it is
+        // read once, and the handlers get Warpine's copy on the stack.
+        let Some(b) = self.read_bytes_at(super::guest_ptr::GuestPtr::wide(p_report), report::SIZE as usize) else {
+            return Some(Some(ERROR_INVALID_PARAMETER));
+        };
         let u32_at = |o: u32| u32::from_le_bytes(b[o as usize..o as usize + 4].try_into().expect("4 bytes"));
         let u64_at = |o: u32| u64::from_le_bytes(b[o as usize..o as usize + 8].try_into().expect("8 bytes"));
         let count = (u32_at(report::CPARAMS) as usize).min(report::MAX_PARAMS);
@@ -458,8 +461,9 @@ impl super::Loader {
             if let Some(head_at) = self.we_chain_head_at(vcpu_id) { self.write_out::<u64>(head_at, target); }
             return if self.we_resume_context(vcpu, &ctx, &[]) { None } else { Some(ERROR_INVALID_PARAMETER) };
         }
-        let (num, params) = match self.we_lower(p_report).filter(|_| p_report != 0)
-            .and_then(|at| self.guest_read::<u32>(at + report::NUM)) {
+        let report_at = super::guest_ptr::GuestPtr::wide(p_report);
+        let (num, params) = match report_at.checked_add(u64::from(report::NUM)).filter(|_| p_report != 0)
+            .and_then(|at| self.read_at::<u32>(at)) {
             Some(num) => (num, Vec::new()),
             None => (XCPT_UNWIND, Vec::new()),
         };

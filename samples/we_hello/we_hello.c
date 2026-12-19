@@ -593,6 +593,41 @@ static int run_high(void)
         if (tid) DosWaitThread(&tid, DCWW_WAIT);
         if (call_server) DosClose(call_server);
     }
+    /* ADR-0213 stage 3b (round twenty): the rest of DOSCALLS, queues and
+     * conversions with their memory past 4 GB. */
+    {
+        char *pool = e ? e + 0x24000 : 0;
+        PVOID *pblock = e ? (PVOID *)(e + 0x23000) : 0;
+        PHQUEUE phq = e ? (PHQUEUE)(e + 0x23010) : 0;
+        PREQUESTDATA request = e ? (PREQUESTDATA)(e + 0x23020) : 0;
+        PULONG pcb = e ? (PULONG)(e + 0x23030) : 0;
+        PVOID *pdata = e ? (PVOID *)(e + 0x23038) : 0;
+        PBYTE priority = e ? (PBYTE)(e + 0x23040) : 0;
+        char *element = e ? e + 0x23100 : 0, *text = e ? e + 0x23200 : 0, *name = e ? e + 0x23400 : 0;
+        PVOID first = NULL;
+        check("a pool past 4 GB gives blocks there, and takes them back", e
+              && DosSubSetMem(pool, DOSSUB_INIT, 4096) == NO_ERROR
+              && DosSubAllocMem(pool, pblock, 100) == NO_ERROR && (first = *pblock) == (PVOID)(pool + 64)
+              && (memset(first, 0x5A, 100), 1)
+              && DosSubAllocMem(pool, pblock, 100) == NO_ERROR && *pblock == (PVOID)(pool + 64 + 104)
+              && DosSubFreeMem(pool, first, 100) == NO_ERROR
+              && DosSubAllocMem(pool, pblock, 4000) == ERROR_DOSSUB_NOMEM
+              && DosSubSetMem(pool + 2048, DOSSUB_INIT, 1024) == ERROR_DOSSUB_OVERLAP
+              && DosSubUnsetMem(pool) == NO_ERROR && DosSubAllocMem(pool, pblock, 8) != NO_ERROR);
+        if (e) { memcpy(name, "\\QUEUES\\WEHIGH.QUE", 19); memcpy(element, "element", 8); *pdata = NULL; *pcb = 0; }
+        check("a queue's element past 4 GB comes back at its address", e
+              && DosCreateQueue(phq, QUE_FIFO, name) == NO_ERROR
+              && DosWriteQueue(*phq, 7, 8, element, 0) == NO_ERROR
+              && DosReadQueue(*phq, request, pcb, pdata, 0, DCWW_NOWAIT, priority, NULLHANDLE) == NO_ERROR
+              && *pdata == (PVOID)element && *pcb == 8 && request->ulData == 7
+              && DosCloseQueue(*phq) == NO_ERROR);
+        if (e) memcpy(text, "lower case", 11);
+        check("DosMapCase maps a string past 4 GB where it is", e
+              && DosMapCase(10, NULL, text) == NO_ERROR && same(text, "LOWER CASE"));
+        if (e) memcpy(name, "WENOMOD", 8);
+        check("DosLoadModule names the module it did not find past 4 GB", e
+              && DosLoadModule(text, 64, name, (PHMODULE)pcb) != NO_ERROR && same(text, "WENOMOD"));
+    }
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;
      * a commit past the frames fails at its call. */

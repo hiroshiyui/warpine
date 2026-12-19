@@ -30,7 +30,7 @@ pub use super::we_args::{ArgError, REGISTER_ARGS, we_args};
 pub(crate) use super::we_args::{is_canonical, lower_address, resource_mark};
 use super::we_args::{narrow_values_fit, registry_args, som_special_args, MAX_ARGS};
 pub(crate) use super::we_structs::{Layout, WideStruct};
-use super::we_structs::{narrow, widen_back, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, LISTIO, LISTIOL, POLYGON, PRFPROFILE,
+use super::we_structs::{narrow, widen_back, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, POLYGON, PRFPROFILE,
                         PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
 
 /// What a WE program's exception is to Warpine (`Loader::we_fault_kind`).
@@ -185,8 +185,6 @@ struct StructArg {
 /// (ADR-0180 addendum, robustness part 11): converted into a 32-bit copy
 /// in a Warpine allocation for the handler, where the generated table allowed them only NULL.
 static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
-    ("DOSCALLS", "DosListIO", &[StructArg { arg: 2, layout: &LISTIO, count: Some(1), back: true, levels: None }]),
-    ("DOSCALLS", "DosListIOL", &[StructArg { arg: 2, layout: &LISTIOL, count: Some(1), back: true, levels: None }]),
     ("PMSHAPI", "PrfQueryProfile", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: true, levels: None }]),
     ("PMSHAPI", "PrfReset", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: false, levels: None }]),
     // The program list's and WinStartApp's PROGDETAILS (ADR-0180 addendum
@@ -291,11 +289,6 @@ pub(crate) fn pass_whole_mparam(k: usize, v: u64) {
     });
 }
 
-/// The modules whose calls take their marked strings and buffers past
-/// 4 GB (`WeCall::strings`, `WeCall::buffers`) through copies below it
-/// (ADR-0210 stage 6, its first slice): their handlers are done when they
-/// return, so the copies can be written back and freed then.
-const BOUNCE_MODULES: &[&str] = &["DOSCALLS"];
 /// The longest string past 4 GB a call takes (with its NUL): a path or a
 /// name, well inside it.
 const BOUNCE_STRING_MAX: usize = 0x1_0000;
@@ -342,7 +335,9 @@ impl Bounced<'_> {
         self.copies.iter().find(|c| c.1 == copy).map(|c| c.0)
     }
 
-    /// The copy of the program's address `va`, if it has one.
+    /// The copy of the program's address `va`, if it has one (the tests'
+    /// way to a copy; the routes left take them through `places`).
+    #[cfg(test)]
     fn lower(&self, va: u64) -> Option<u32> {
         self.copies.iter().find(|c| c.0 == va).map(|c| c.1).or_else(|| self.aliases.iter().find(|a| a.0 == va).map(|a| a.1))
     }
@@ -499,31 +494,10 @@ pub(crate) struct WeCall {
     /// Pointers to data of a size the type gives (`PULONG`, a plain
     /// structure): the argument, the size, whether the call may write it.
     pub fixed: &'static [(u8, u32, bool)],
-    /// Pointers to arrays of a type laid out alike at both widths: the
-    /// argument, how its length is told, the element's size, whether the
-    /// call may write it (round fourteen W1).
-    pub arrays: &'static [(u8, WeCount, u32, bool)],
     /// How the call's result reaches the program in RAX.
     pub result: WeResult,
     /// What the call answers when its arguments are refused.
     pub refused: WeRefused,
-}
-
-/// How an array argument's length is told (`gen_api`'s `ARRAY_PARAMS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WeCount {
-    /// One element.
-    One,
-    /// Argument i is the number of elements.
-    Count(u8),
-    /// Argument i is the length in bytes.
-    Bytes(u8),
-    /// Argument i points to the number of elements (a `ULONG`).
-    Through(u8),
-    /// Two strings, one after the other (`DosExecPgm`'s arguments).
-    Pair,
-    /// Strings up to an empty one (`DosExecPgm`'s environment).
-    List,
 }
 
 /// What a WE call answers when its arguments cannot be passed (a pointer
@@ -718,17 +692,15 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 127), (Reach::Copied, 55), (Reach::Partly, 12), (Reach::Window, 477)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 137), (Reach::Copied, 55), (Reach::Partly, 11), (Reach::Window, 468)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
 pub(crate) fn reach(row: &WeCall) -> Reach {
     let route = route(row.ordinal);
     let args = |marks: &mut dyn Iterator<Item = u8>| marks.fold(0u16, |m, k| m | (1 << k));
-    let records = args(&mut row.buffers.iter().map(|b| b.0)) | args(&mut row.fixed.iter().map(|f| f.0))
-        | args(&mut row.arrays.iter().map(|a| a.0));
+    let records = args(&mut row.buffers.iter().map(|b| b.0)) | args(&mut row.fixed.iter().map(|f| f.0));
     let copied = match route {
-        Route::Registry if BOUNCE_MODULES.contains(&row.module) => row.strings | records,
         Route::Pm if PM_RECORD_CALLS.contains(&row.name) => row.strings | records,
         Route::Pm => row.strings,
         _ => 0,
@@ -739,7 +711,10 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // call does not take every pointer there, whatever its marks say.
     let structs = !struct_args(row.module, row.name).is_empty();
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
-    else if matches!(route, Route::Native | Route::Memory) { Reach::Whole }
+    // The exception calls' registration records are on the thread's
+    // stack, by the API's rule and below 4 GB; a report is read where the
+    // program has it (`we_xcpt.rs`).
+    else if matches!(route, Route::Native | Route::Memory | Route::Exception) { Reach::Whole }
     else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
     else if copied != 0 { Reach::Partly }
     else { Reach::Window }
@@ -922,46 +897,6 @@ impl super::Loader {
             if k >= argc.min(MAX_ARGS) || size > BOUNCE_BUFFER_MAX { continue; }
             let Some(va) = past(k) else { continue };
             let data = self.we_read_bytes(va, size as usize).ok_or(ArgError::PointerAbove4Gb(k))?;
-            keep(&mut out, k, va, &data, write)?;
-        }
-        // Arrays (round fourteen W1): their length's elements whole, at
-        // most BOUNCE_BUFFER_MAX bytes; a length that cannot be read, or is
-        // longer, refuses the argument.
-        let arrays = if records { call.arrays } else { &[] };
-        for &(k, count, size, write) in arrays {
-            let k = usize::from(k);
-            if k >= argc.min(MAX_ARGS) { continue; }
-            let Some(va) = past(k) else { continue };
-            let refused = ArgError::PointerAbove4Gb(k);
-            let value = |l: u8| -> Result<u32, ArgError> {
-                let l = usize::from(l);
-                if l >= argc.min(MAX_ARGS) { return Err(refused); }
-                // Its low 32 bits, as the handler is given them (a ULONG's
-                // register may hold anything above them).
-                arg(l).map(|v| v as u32).ok_or(refused)
-            };
-            let len = match count {
-                WeCount::One => Some(size),
-                WeCount::Count(l) => value(l)?.checked_mul(size),
-                WeCount::Bytes(l) => Some(value(l)?),
-                WeCount::Through(l) => {
-                    let at = arg(usize::from(l)).filter(|_| usize::from(l) < argc.min(MAX_ARGS)).ok_or(refused)?;
-                    // From its copy when it has one (past 4 GB too, the
-                    // count's own mark), which the handler reads.
-                    let n = match out.lower(at) {
-                        Some(copy) => self.guest_read::<u32>(copy),
-                        None => self.we_read_u32(at),
-                    };
-                    n.ok_or(refused)?.checked_mul(size)
-                }
-                WeCount::Pair | WeCount::List => {
-                    let text = self.we_read_strings(va, count == WeCount::Pair).ok_or(refused)?;
-                    keep(&mut out, k, va, &text, write)?;
-                    continue;
-                }
-            };
-            let len = len.filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(refused)?;
-            let data = self.we_read_bytes(va, len as usize).ok_or(refused)?;
             keep(&mut out, k, va, &data, write)?;
         }
         Ok(out)
@@ -1292,7 +1227,12 @@ impl super::Loader {
                 if self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER) }
                 Some(self.alloc_mem_with(cb, flag, |gpa| self.we_write_u64(a0, u64::from(gpa)).is_some()))
             }
-            "DosFreeMem" => self.ext_offset(a0).map(|off| self.ext_free_mem(off)),
+            "DosFreeMem" => self.ext_offset(a0).map(|off| {
+                let rc = self.ext_free_mem(off);
+                // Pools in it that were never unset end with it.
+                if rc == NO_ERROR { self.forget_area_pools(); }
+                rc
+            }),
             "DosSetMem" => self.ext_offset(a0).map(|off| self.ext_set_mem(off, cb, flag)),
             "DosQueryMem" => self.ext_offset(a0).map(|off| {
                 let (pcb, pflag) = (a1, a2);
@@ -1725,15 +1665,12 @@ impl super::Loader {
                 let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
                 // A registry call takes no MPARAM whole (DrgSendTransferMsg):
                 // it must fit in 32 bits.
-                // Strings and buffers past 4 GB of the generated marks: copied
-                // below it for the handler (ADR-0210 stage 6).
-                let bounced = if BOUNCE_MODULES.contains(&entry.module) {
-                    self.we_bounce_in(call, argc, registers, &stack, 0, true)
-                } else {
-                    Ok(Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() })
-                };
-                let lower = |v: u64| bounced.as_ref().ok().and_then(|b| b.lower(v)).or_else(|| self.we_lower(v));
-                let args = bounced.as_ref().map(|_| ()).map_err(|&e| e).and(lowered)
+                // No registry call takes memory past 4 GB through the
+                // boundary's copies any more (ADR-0213 stage 3b: DOSCALLS'
+                // calls are native entries); a pointer is in the window
+                // or below it.
+                let lower = |v: u64| self.we_lower(v);
+                let args = lowered
                     .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
                     .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &lower));
                 match args {
@@ -1761,9 +1698,6 @@ impl super::Loader {
                                 }
                             }
                         };
-                        if let Ok(b) = &bounced && !b.write_back() {
-                            warn!("[VCPU {vcpu_id}] WE {}: a buffer past 4 GB went during the call", entry.name);
-                        }
                         // What the call wrote in a pointer's place: an
                         // address in the pool is the window's (ADR-0187).
                         for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
@@ -1976,7 +1910,7 @@ impl super::Loader {
     /// it), called System V (RDI the module handle, RSI 0 or 1) as the one
     /// step of a chain, which `vcpu.rs` builds as a WE frame: a 32-bit
     /// program's `ApiResult::CallGuest` pushes a 32-bit one instead.
-    pub(crate) fn we_init_term_chain(&self, vcpu_id: u32, addr: u32, hmod: u32, phmod: u32, object_bases: Vec<u32>) -> ApiResult {
+    pub(crate) fn we_init_term_chain(&self, vcpu_id: u32, addr: u32, hmod: u32, phmod: super::guest_ptr::GuestPtr, object_bases: Vec<u32>) -> ApiResult {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let (flag, then) = if object_bases.is_empty() {
             (0, ChainThen::LoadModule { hmod, phmod })
@@ -1985,6 +1919,23 @@ impl super::Loader {
             (1, ChainThen::FreeModule { hmod })
         };
         self.start_chain(CallChain::new(vcpu_id, vec![CallStep::hook(addr, vec![hmod, flag], false)], false, then))
+    }
+
+    /// `DosLoadModule`'s result for a WE program whose handle place is
+    /// `phmod`, as it passed it (ADR-0213 stage 3b): the handler was given
+    /// the place below 4 GB, or a copy of it, which a chain of
+    /// `_DLL_InitTerm` calls must not write once the call's copies are
+    /// gone. The chain writes the handle where the program has the place.
+    pub(crate) fn we_load_module_result(&self, vcpu_id: u32, result: ApiResult, phmod: super::guest_ptr::GuestPtr) -> ApiResult {
+        use super::pm_hook::ChainThen;
+        match result {
+            ApiResult::CallGuest { addr, hmod, object_bases, .. } => self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases),
+            ApiResult::CallChain(mut chain) => {
+                if let ChainThen::LoadModule { hmod, .. } = chain.then { chain.then = ChainThen::LoadModule { hmod, phmod }; }
+                ApiResult::CallChain(chain)
+            }
+            other => other,
+        }
     }
 
     /// The end of a WE call with `result`: its return, or the thread's or
@@ -2006,7 +1957,7 @@ impl super::Loader {
             }
             // A WE DLL's _DLL_InitTerm (ADR-0198), as a chain.
             ApiResult::CallGuest { addr, hmod, phmod, object_bases } =>
-                WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases)),
+                WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, super::guest_ptr::GuestPtr::narrow(phmod), object_bases)),
             // The C++ unwinder's calls (ADR-0207, round nine follow-ups):
             // answered in `vcpu.rs`, which holds the thread's calls into
             // the program, and returned there over 8 bytes.
@@ -2176,7 +2127,6 @@ mod tests {
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
         for (module, name) in LOWERED_MPARAM_CALLS { assert!(row(module, name), "LOWERED_MPARAM_CALLS: {module}.{name} is no row"); }
-        for module in BOUNCE_MODULES { assert!(WE_CALLS.iter().any(|c| c.module == *module), "BOUNCE_MODULES: {module}"); }
         // Each row goes the route of its kind, and a call outside the
         // rows only one of the special ones.
         for c in WE_CALLS {
@@ -2203,6 +2153,16 @@ mod tests {
         for c in WE_CALLS { *counts.entry(reach(c)).or_insert(0usize) += 1; }
         let counts: Vec<(Reach, usize)> = counts.into_iter().collect();
         assert_eq!(counts, REACH_COUNTS, "update REACH_COUNTS and ADR-0213's table");
+    }
+
+    /// Round twenty (ADR-0213 stage 3b): every call of DOSCALLS, QUECALLS,
+    /// NLS, MSG and UCONV takes its memory wherever the program has it.
+    /// A new call of theirs is a native entry from its first day.
+    #[test]
+    fn the_base_modules_calls_take_memory_anywhere() {
+        for c in WE_CALLS.iter().filter(|c| matches!(c.module, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "UCONV")) {
+            assert!(matches!(reach(c), Reach::Values | Reach::Whole), "{}.{}: {:?}", c.module, c.name, reach(c));
+        }
     }
 
     /// Every call of `PM_RECORD_CALLS` is a PMWIN row with marks to copy.
@@ -2313,7 +2273,7 @@ mod tests {
         use super::super::pm_hook::{CallStep, ChainEnd, ChainThen};
         let l = super::super::Loader::new_mock();
         let phmod = l.shared.mem_mgr.lock_or_recover().alloc(4).expect("memory");
-        let ApiResult::CallChain(mut init) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, phmod, vec![]) else { panic!("a chain") };
+        let ApiResult::CallChain(mut init) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, crate::loader::guest_ptr::GuestPtr::narrow(phmod), vec![]) else { panic!("a chain") };
         assert!(matches!(&init.steps[0], CallStep::Guest { proc_addr: 0x0200_1000, args, .. } if args[..2] == [0x1234, 0]), "System V: hmod, 0");
         assert!(matches!(init.then, ChainThen::LoadModule { hmod: 0x1234, .. }));
         init.results.push(1);
@@ -2321,7 +2281,7 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(phmod), Some(0x1234), "the handle written");
 
         let object = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).expect("memory");
-        let ApiResult::CallChain(mut term) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, 0, vec![object]) else { panic!("a chain") };
+        let ApiResult::CallChain(mut term) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, crate::loader::guest_ptr::GuestPtr::narrow(0), vec![object]) else { panic!("a chain") };
         assert!(matches!(&term.steps[0], CallStep::Guest { args, .. } if args[..2] == [0x1234, 1]), "hmod, 1");
         term.results.push(1);
         assert!(matches!(l.finish_chain(&term), ChainEnd::Return(0)), "NO_ERROR");
@@ -2619,92 +2579,6 @@ mod tests {
             let row = WE_CALLS.iter().find(|c| c.name == *name).unwrap_or_else(|| panic!("{name}"));
             assert!(row.result == WeResult::Pointer && row.strings != 0, "{name}");
         }
-    }
-
-    /// Round fourteen W1: an array past 4 GB is copied below it whole, its
-    /// length told by a count behind a pointer, a count argument, a single
-    /// record or a length in bytes, each copy marked written as the row
-    /// says; a length past the bound refuses the argument.
-    #[test]
-    fn arrays_past_4_gb_are_copied_by_their_lengths() {
-        let l = crate::loader::Loader::new_mock();
-        l.shared.we_program.store(true, Ordering::Relaxed);
-        assert!(l.enable_we_pool());
-        let mut va = 0u64;
-        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
-        let call = |name: &str| WE_CALLS.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
-        let records: Vec<u8> = (0u8..24).collect();
-        l.we_write_bytes(va, &3u32.to_le_bytes()).unwrap();
-        l.we_write_bytes(va + 0x100, &records).unwrap();
-        let copy_of = |b: &Bounced<'_>, at: u64| b.copies.iter().find(|c| c.0 == at).map(|c| (c.2, c.3, l.guest_read_bytes(c.1, c.2 as usize).unwrap()));
-        // DosQueryMuxWaitSem(hmux, pcSemRec, pSemRec, pflAttr): three
-        // records, the count read through its pointer.
-        let regs = [7, va, va + 0x100, va + 0x200, 0, 0];
-        let b = l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100), Some((24, true, records.clone())));
-        assert_eq!(copy_of(&b, va).map(|c| c.0), Some(4), "the count itself, a fixed ULONG");
-        drop(b);
-        // DosCreateMuxWaitSem(pszName, phmux, cSemRec, pSemRec, flAttr):
-        // two records, only read.
-        let regs = [0, 0x9000, 2, va + 0x100, 0, 0];
-        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100), Some((16, false, records[..16].to_vec())));
-        drop(b);
-        // DosSetFileLocks(hFile, pflUnlock, pflLock, timeout, flags): one
-        // FILELOCK each; DosQueryCp(cb, arCP, pcCP): cb bytes.
-        let regs = [1, 0, va + 0x100, 0, 0, 0];
-        let b = l.we_bounce_in(call("DosSetFileLocks"), 5, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100), Some((8, false, records[..8].to_vec())));
-        drop(b);
-        let regs = [12, va + 0x100, 0x9000, 0, 0, 0];
-        let b = l.we_bounce_in(call("DosQueryCp"), 3, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100), Some((12, true, records[..12].to_vec())));
-        drop(b);
-        // A count whose records pass the bound: refused. A count's register
-        // with bits above 32: its low half, as the handler sees it.
-        l.we_write_bytes(va, &(BOUNCE_BUFFER_MAX / 8 + 1).to_le_bytes()).unwrap();
-        let regs = [7, va, va + 0x100, va + 0x200, 0, 0];
-        assert!(matches!(l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(2))));
-        let regs = [0, 0x9000, (1 << 32) | 2, va + 0x100, 0, 0];
-        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(16));
-        drop(b);
-        // The count read from below 4 GB, and zero records.
-        l.guest_write::<u32>(0x9100, 2).unwrap();
-        let regs = [7, 0x9100, va + 0x100, 0x9104, 0, 0];
-        let b = l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(16));
-        drop(b);
-        let regs = [0, 0x9000, 0, va + 0x100, 0, 0];
-        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100).map(|c| c.0), Some(0));
-        drop(b);
-        // One address as the count and the records: the count's 4-byte
-        // copy would be too short for them, so the call is refused.
-        l.we_write_bytes(va, &2u32.to_le_bytes()).unwrap();
-        let regs = [7, va, va, 0x9104, 0, 0];
-        assert!(matches!(l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(2))));
-        // DosQueryNPipeSemState(hsem, pnpss, cbBuf): cbBuf bytes, written.
-        let regs = [3, va + 0x100, 18, 0, 0, 0];
-        let b = l.we_bounce_in(call("DosQueryNPipeSemState"), 3, regs, &|_| None, 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x100), Some((18, true, records[..18].to_vec())));
-        drop(b);
-        // DosExecPgm's argument block (two strings) and environment
-        // (strings up to an empty one), whole past their first NUL.
-        l.we_write_bytes(va + 0x400, b"prog\0-x foo\0\0junk").unwrap();
-        l.we_write_bytes(va + 0x500, b"A=1\0B=2\0\0junk").unwrap();
-        l.we_write_bytes(va + 0x600, b"\0junk").unwrap();
-        let regs = [0x9000, 0, 0, va + 0x400, va + 0x500, 0x9200];
-        let b = l.we_bounce_in(call("DosExecPgm"), 7, regs, &|_| Some(0x9300), 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x400), Some((12, false, b"prog\0-x foo\0".to_vec())));
-        assert_eq!(copy_of(&b, va + 0x500), Some((9, false, b"A=1\0B=2\0\0".to_vec())));
-        drop(b);
-        let regs = [0x9000, 0, 0, 0x9400, va + 0x600, 0x9200];
-        let b = l.we_bounce_in(call("DosExecPgm"), 7, regs, &|_| Some(0x9300), 0, true).unwrap();
-        assert_eq!(copy_of(&b, va + 0x600), Some((1, false, b"\0".to_vec())), "no environment strings");
-        // Records below 4 GB are no copies.
-        let regs = [0, 0x9000, 2, 0xA000, 0, 0];
-        assert!(l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap().copies.is_empty());
     }
 
     /// DosQuerySysInfo writes a WE program's buffer past 4 GB (ADR-0203

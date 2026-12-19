@@ -1,18 +1,18 @@
 //! WE programs' native calls (ADR-0213): registry calls whose handlers take
 //! [`GuestPtr`]s, given a WE program's pointers whole, as it passed them.
 //! `we_exec` makes them without its copies below 4 GB: the row's marks
-//! (`strings`, `buffers`, `fixed`, `arrays`) and the lowering of the
+//! (`strings`, `buffers`, `fixed`) and the lowering of the
 //! pointers are not used, the row giving the argument count, the result's
 //! kind and the refusal. The registry's entry makes the same handler's
 //! narrow pointers for 32-bit programs.
 
-use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
+use super::constants::{LISTIO_READ, MAX_LISTIO_ENTRIES, ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
                        FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, FIL_QUERYEASIZEL, NO_ERROR};
 use super::guest_ptr::{GuestPtr, NO_MEMORY, Span};
 use super::mutex_ext::MutexExt;
 use super::uconv::Conversion;
 use super::vm_backend::VcpuBackend;
-use super::we_structs::{widen_back, EAOP2};
+use super::we_structs::{narrow, widen_back, Layout, Member, EAOP2, LISTIO, LISTIOL};
 use super::ApiResult;
 
 /// The registry handler's argument count (`api_registry::ApiEntry`).
@@ -261,6 +261,51 @@ pub(crate) fn get_message(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult
     ApiResult::Normal(message_table(l, a[1], count, |table| {
         low(l, &[(a[3], written(room)), (a[6], Span::Str), (a[7], PLACE)],
             |p| l.dos_get_message(address(l, a[0]), table, count, p[0], room, value(a[5]), p[1], p[2]))
+    }))
+}
+
+/// DosListIO / DosListIOL(mode, count, pList): the list's entries in a
+/// WE program's layout, read where they are, each with its buffer as
+/// long as its count says, written by a read. The handler gets a list of
+/// 32-bit entries below 4 GB, and what it wrote there (each entry's
+/// `Actual` and `RetCode`) goes back into the program's.
+fn list_io(l: &super::Loader, a: [u64; NATIVE_ARGS], layout: &Layout, large: bool) -> ApiResult {
+    let (mode, count) = (value(a[0]), value(a[1]));
+    let at = GuestPtr::wide(a[2]);
+    // No list, no entries or more than a list takes: the handler answers
+    // without reading one.
+    if at.is_null() || count == 0 || count > MAX_LISTIO_ENTRIES { return ApiResult::Normal(l.dos_list_io(mode, count, address(l, a[2]), large)); }
+    let (size64, size32) = (layout.size64 as usize, layout.size32 as usize);
+    let total = size64 * count as usize;
+    let whole = l.read_bytes_at(at, total).filter(|_| l.output_ok_at(at, total));
+    let Some(mut wide) = whole else { return ApiResult::Normal(l.dos_list_io(mode, count, NO_MEMORY, large)) };
+    let Some((buffer64, buffer32)) = layout.members.iter().find_map(|m| match *m {
+        Member::Pointer { at64, at32 } => Some((at64 as usize, at32 as usize)),
+        _ => None,
+    }) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
+    let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+    // The command is the entry's second `ULONG`, the count follows the buffer.
+    let buffers: Vec<(u64, Span)> = wide.chunks_exact(size64).map(|e| {
+        let buffer = u64::from_le_bytes(e[buffer64..buffer64 + 8].try_into().expect("8 bytes"));
+        (buffer, Span::Bytes { len: word(e, buffer64 + 8), written: word(e, 4) & LISTIO_READ != 0 })
+    }).collect();
+    ApiResult::Normal(low(l, &buffers, |lows| {
+        // The buffers by position: two entries may name one address.
+        let Some(mut narrowed) = narrow(&|_, _| Some(wide.clone()), &|_| Some(0), layout, 0, count) else { return ERROR_INVALID_PARAMETER };
+        for (entry, buffer) in narrowed.chunks_exact_mut(size32).zip(lows) {
+            entry[buffer32..buffer32 + 4].copy_from_slice(&buffer.to_le_bytes());
+        }
+        let Some(copy) = u32::try_from(narrowed.len()).ok().and_then(|len| l.alloc_for_warpine(len)) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let mut rc = match l.guest_write_bytes(copy, &narrowed) {
+            Some(()) => l.dos_list_io(mode, count, copy, large),
+            None => ERROR_INVALID_PARAMETER,
+        };
+        if let Some(after) = l.guest_read_bytes(copy, narrowed.len()).filter(|after| *after != narrowed) {
+            widen_back(layout, &mut wide, &after);
+            if l.write_bytes_at(at, &wide).is_none() { rc = ERROR_INVALID_PARAMETER; }
+        }
+        l.shared.mem_mgr.lock_or_recover().free(copy);
+        rc
     }))
 }
 
@@ -628,6 +673,48 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosDebug", handler: |_l, _v, _i, _a| ApiResult::Normal(ERROR_INVALID_PARAMETER) },
     WeNative { module: "DOSCALLS", name: "DosQuerySysState",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_state(value(a[0]), value(a[1]), value(a[2]), value(a[3]), address(l, a[4]), value(a[5]))) },
+    // The sub-allocator: a pool in the reservation area is the area's own
+    // (`suballoc.rs`), one below 4 GB or in the window the handlers'.
+    // DosSubSetMem(pbBase, flag, cb); DosSubAllocMem(pbBase, ppb, cb), the
+    // block's address in a pointer's place; DosSubFreeMem(pbBase, pb, cb);
+    // DosSubUnsetMem(pbBase).
+    WeNative { module: "DOSCALLS", name: "DosSubSetMem",
+               handler: |l, _v, _i, a| ApiResult::Normal(match l.ext_of(GuestPtr::wide(a[0])) {
+                   Some(_) => l.area_sub_set_mem(a[0], value(a[1]), value(a[2])),
+                   None => l.dos_sub_set_mem(address(l, a[0]), value(a[1]), value(a[2])),
+               }) },
+    WeNative { module: "DOSCALLS", name: "DosSubAllocMem",
+               handler: |l, _v, _i, a| match l.ext_of(GuestPtr::wide(a[0])) {
+                   Some(_) => ApiResult::Normal(l.area_sub_alloc_mem(a[0], GuestPtr::wide(a[1]), value(a[2]))),
+                   None => through(l, &[(a[1], POINTER_PLACE)], |p| raised(l, p[0], |place| l.dos_sub_alloc_mem(address(l, a[0]), place, value(a[2])))),
+               } },
+    WeNative { module: "DOSCALLS", name: "DosSubFreeMem",
+               handler: |l, _v, _i, a| ApiResult::Normal(match l.ext_of(GuestPtr::wide(a[0])) {
+                   Some(_) => l.area_sub_free_mem(a[0], a[1], value(a[2])),
+                   None => l.dos_sub_free_mem(address(l, a[0]), address(l, a[1]), value(a[2])),
+               }) },
+    WeNative { module: "DOSCALLS", name: "DosSubUnsetMem",
+               handler: |l, _v, _i, a| ApiResult::Normal(match l.ext_of(GuestPtr::wide(a[0])) {
+                   Some(_) => l.area_sub_unset_mem(a[0]),
+                   None => l.dos_sub_unset_mem(address(l, a[0])),
+               }) },
+    WeNative { module: "DOSCALLS", name: "DosListIO", handler: |l, _v, _i, a| list_io(l, a, &LISTIO, false) },
+    WeNative { module: "DOSCALLS", name: "DosListIOL", handler: |l, _v, _i, a| list_io(l, a, &LISTIOL, true) },
+    // DosLoadModule(pszFailName, cbFailName, pszModName, phmod): the
+    // handle's place is written after the module's `_DLL_InitTerm` ran,
+    // when the call's copies are gone, so a chain is given the place as
+    // the program passed it (`we_load_module_result`).
+    WeNative { module: "DOSCALLS", name: "DosLoadModule",
+               handler: |l, _v, i, a| {
+                   let mut result = ApiResult::Normal(NO_ERROR);
+                   let refused = low(l, &[(a[0], written(value(a[1]))), (a[2], Span::Str), (a[3], PLACE)], |p| {
+                       result = l.dos_load_module(p[0], value(a[1]), p[1], p[2]);
+                       NO_ERROR
+                   });
+                   // A span the copies cannot hold: the handler never ran.
+                   if refused != NO_ERROR { return ApiResult::Normal(refused); }
+                   l.we_load_module_result(i, result, GuestPtr::wide(a[3]))
+               } },
     // Queues (QUECALLS). An element's data is not read: its address goes
     // to the reader as the writer gave it, 64 bits of it.
     WeNative { module: "QUECALLS", name: "DosCreateQueue",
@@ -720,7 +807,7 @@ mod tests {
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
-        "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
+        "DosListIO", "DosListIOL", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
     ];
 
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).
@@ -1089,5 +1176,79 @@ mod tests {
         // An entry that is no memory fails the call.
         put(table + 8, &0x7000_0000_0000u64.to_le_bytes());
         assert_eq!(call(&l, "DosInsertMessage", &[table, 2, message, 9, buffer, 64, length]), ERROR_INVALID_PARAMETER);
+    }
+
+    /// Round twenty's last step: a pool in the area gives blocks there
+    /// and ends with its memory; a list's entries are read and answered
+    /// in the area; a loaded module's handle goes to a place there, also
+    /// when its initialization runs first.
+    #[test]
+    fn pools_lists_and_module_handles_in_the_area() {
+        use crate::loader::constants::{DOSSUB_INIT, ERROR_DOSSUB_CORRUPTED, ERROR_DOSSUB_OVERLAP, ERROR_INVALID_HANDLE, LISTIO_ORDERED, LISTIO_READ};
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let wide = |va: u64| l.read_at::<u64>(GuestPtr::wide(va)).expect("the area's memory");
+        // DosSubSetMem(pbBase, flag, cb), DosSubAllocMem(pbBase, ppb, cb).
+        let (pool, place) = (at + 0x1000, at + 0x800);
+        let init = u64::from(DOSSUB_INIT);
+        assert_eq!(call(&l, "DosSubAllocMem", &[pool, place, 16]), ERROR_DOSSUB_CORRUPTED, "no pool yet");
+        assert_eq!(call(&l, "DosSubSetMem", &[pool, init, 0x1000]), NO_ERROR);
+        assert_eq!(call(&l, "DosSubSetMem", &[pool + 0x800, init, 0x1000]), ERROR_DOSSUB_OVERLAP);
+        assert_eq!(call(&l, "DosSubSetMem", &[at + 0xF000, init, 0x2000]), ERROR_INVALID_PARAMETER, "past the block's end");
+        put(place, &[0xFF; 8]);
+        assert_eq!(call(&l, "DosSubAllocMem", &[pool, place, 16]), NO_ERROR);
+        assert_eq!(wide(place), pool + 64, "the block's address, whole");
+        assert_eq!(call(&l, "DosSubAllocMem", &[pool, 0x7000_0000_0000, 16]), ERROR_INVALID_PARAMETER);
+        assert_eq!(call(&l, "DosSubAllocMem", &[pool, place, 16]), NO_ERROR);
+        assert_eq!(wide(place), pool + 80, "the refused call took no block");
+        assert_eq!(call(&l, "DosSubFreeMem", &[pool, pool + 64, 16]), NO_ERROR);
+        assert_eq!(call(&l, "DosSubFreeMem", &[pool, at, 16]), ERROR_INVALID_PARAMETER, "a block outside the pool");
+        // The pool ends with the memory it lies in.
+        assert_eq!(l.ext_free_mem(l.ext_offset(at).expect("in the area")), NO_ERROR);
+        l.forget_area_pools();
+        assert!(l.shared.suballoc_area.lock_or_recover().is_empty());
+
+        // DosListIOL(mode, count, pList): two entries of 60 bytes, their
+        // handles no files; each gets its code where the program has it.
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let word = |va: u64| l.read_at::<u32>(GuestPtr::wide(va)).expect("the area's memory");
+        let (list, buffer) = (at + 0x100, at + 0x1000);
+        for i in 0..2u64 {
+            let entry = list + i * u64::from(LISTIOL.size64);
+            put(entry, &0xFFF0u32.to_le_bytes());
+            put(entry + 4, &LISTIO_READ.to_le_bytes());
+            put(entry + 16, &(buffer + i * 0x100).to_le_bytes());
+            put(entry + 24, &16u32.to_le_bytes());
+            put(entry + 28, &[0xEE; 8]);
+        }
+        assert_eq!(call(&l, "DosListIOL", &[u64::from(LISTIO_ORDERED), 2, list]), ERROR_INVALID_HANDLE);
+        for i in 0..2u64 {
+            let entry = list + i * u64::from(LISTIOL.size64);
+            assert_eq!((word(entry + 28), word(entry + 32)), (0, ERROR_INVALID_HANDLE), "entry {i}: Actual and RetCode");
+            assert_eq!(l.read_at::<u64>(GuestPtr::wide(entry + 16)), Some(buffer + i * 0x100), "its buffer's address kept whole");
+        }
+        // Two reads into one buffer there cannot both be written back
+        // (`through_low_all`): refused whole, nothing read.
+        put(list + u64::from(LISTIOL.size64) + 16, &buffer.to_le_bytes());
+        assert_eq!(call(&l, "DosListIOL", &[u64::from(LISTIO_ORDERED), 2, list]), ERROR_INVALID_PARAMETER);
+        assert_eq!(call(&l, "DosListIOL", &[u64::from(LISTIO_ORDERED), 2, 0x7000_0000_0000]), ERROR_INVALID_PARAMETER);
+
+        // DosLoadModule(pszFailName, cbFailName, pszModName, phmod): a
+        // built-in module's handle at once.
+        let (name, handle) = (at + 0x2000, at + 0x2100);
+        put(name, b"UCONV\0");
+        put(handle, &[0xFF; 4]);
+        assert_eq!(call(&l, "DosLoadModule", &[0, 0, name, handle]), NO_ERROR);
+        assert!(word(handle) != 0 && word(handle) != u32::MAX);
+        // A chain of initializations is given the place as the program
+        // passed it, and writes the handle there when it ends.
+        use crate::loader::pm_hook::ChainThen;
+        l.shared.dll_mgr.lock_or_recover().add_pending_init(0x1001, 0x5000);
+        let chain = l.dll_init_chain(0, ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::narrow(0x3000) });
+        let ApiResult::CallChain(chain) = l.we_load_module_result(0, chain, GuestPtr::wide(handle)) else { panic!("a chain") };
+        assert_eq!(chain.then, ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::wide(handle) });
+        l.give_module_handle(GuestPtr::wide(handle), 0x1001);
+        assert_eq!(word(handle), 0x1001);
     }
 }

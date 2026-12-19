@@ -481,7 +481,7 @@ impl super::Loader {
                     for (m, e) in pending { dll_mgr.add_pending_init(m, e); }
                     drop(dll_mgr);
                     let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
-                    return self.dll_init_chain(vcpu_id, super::pm_hook::ChainThen::LoadModule { hmod: h, phmod });
+                    return self.dll_init_chain(vcpu_id, super::pm_hook::ChainThen::LoadModule { hmod: h, phmod: super::guest_ptr::GuestPtr::narrow(phmod) });
                 }
                 let initterm = pending.first().map(|&(_, e)| e);
                 if let Some(addr) = initterm {

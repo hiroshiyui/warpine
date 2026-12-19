@@ -102,14 +102,25 @@ impl super::Loader {
     /// The chain of `DosLoadModule`'s `_DLL_InitTerm` calls returned: the
     /// handle goes to `*phmod` when every routine said TRUE; else
     /// `ERROR_INIT_ROUTINE_FAILED`.
-    pub(crate) fn dll_inits_done(&self, hmod: u32, phmod: u32, chain: &super::pm_hook::CallChain) -> u32 {
+    pub(crate) fn dll_inits_done(&self, hmod: u32, phmod: super::guest_ptr::GuestPtr, chain: &super::pm_hook::CallChain) -> u32 {
         if chain.results.contains(&0) {
             log::warn!("DosLoadModule: a _DLL_InitTerm of module {hmod:#x} or a module it imports failed");
-            if phmod != 0 { self.write_out::<u32>(phmod, 0); }
+            self.give_module_handle(phmod, 0);
             return super::constants::ERROR_INIT_ROUTINE_FAILED;
         }
-        if phmod != 0 { self.write_out::<u32>(phmod, hmod); }
+        self.give_module_handle(phmod, hmod);
         super::constants::NO_ERROR
+    }
+
+    /// A loaded module's handle (0: none) into `DosLoadModule`'s place,
+    /// at the caller's width (a WE program's wherever it has it, ADR-0213
+    /// stage 3b), after its initialization ran. The place was checked
+    /// before the load; one the program freed meanwhile is left.
+    pub(crate) fn give_module_handle(&self, phmod: super::guest_ptr::GuestPtr, hmod: u32) {
+        if phmod.is_null() { return; }
+        if self.write_at::<u32>(phmod, hmod).is_none() {
+            log::warn!("DosLoadModule: the handle's place {phmod:?} went during the module's initialization");
+        }
     }
 
     /// Write a `LONGLONG` at `p`.
@@ -614,7 +625,7 @@ mod tests {
             m.add_pending_init(0x1001, 0x5000);
             m.add_pending_init(0x1002, 0x6000);
         }
-        let ApiResult::CallChain(mut c) = l.dll_init_chain(0, ChainThen::LoadModule { hmod: 0x1002, phmod: 0x3000 })
+        let ApiResult::CallChain(mut c) = l.dll_init_chain(0, ChainThen::LoadModule { hmod: 0x1002, phmod: crate::loader::guest_ptr::GuestPtr::narrow(0x3000) })
             else { panic!() };
         assert_eq!(c.steps.front(), Some(&CallStep::hook(0x5000, vec![0x1001, 0], false)), "the imported one first");
         assert!(!l.shared.dll_mgr.lock_or_recover().has_pending_init());

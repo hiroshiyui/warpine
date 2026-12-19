@@ -505,7 +505,7 @@ pub(crate) enum ChainThen {
     /// `DosLoadModule` ran the `_DLL_InitTerm` of the module `hmod` and of
     /// the modules loaded with it: write the handle to `phmod` when all
     /// succeeded (`warpine_api.rs`).
-    LoadModule { hmod: u32, phmod: u32 },
+    LoadModule { hmod: u32, phmod: super::guest_ptr::GuestPtr },
     /// `WrpStartProcess` ran the `_DLL_InitTerm`s of the program's DLLs
     /// (`warpine_api.rs`): into the program, or end it when one failed.
     StartProcess,

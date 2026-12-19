@@ -3743,7 +3743,9 @@ fn test_we_hello_from_gcc_and_clang() {
         // copied by their lengths, and DosExecPgm's lists of strings
         // (ADR-0210 addendum 2026-12-19); native calls with their memory
         // there: counts, find buffers, names, a pipe's transaction
-        // (ADR-0213 stages 1 and 2).
+        // (ADR-0213 stages 1 and 2); a pool there with its blocks, a
+        // queue's element, DosMapCase's string and DosLoadModule's name
+        // (stage 3b, round twenty).
         // A host that refuses the memory gives skip lines (ADR-0203
         // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
         // they fail the test, so a green run shows the checks ran.
@@ -3755,7 +3757,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 59, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 63, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
@@ -4372,7 +4374,7 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 101), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 107), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -4391,7 +4393,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 126;
+const WE_PLACES_DOS_CALLS: usize = 133;
 const WE_PLACES_PM_CALLS: usize = 52;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
