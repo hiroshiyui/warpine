@@ -147,16 +147,15 @@ int main(void)
         close(s);
     }
 
-    /* Buffers past 4 GB (ADR-0210 stage 6): with the high-memory pool
-     * filled by a reservation, OBJ_ANY memory lies in the reservation
-     * area, and send / recv and sendto / recvfrom take buffers there. */
+    /* Buffers past 4 GB (ADR-0210 stage 6): memory asked for with
+     * WRP_OBJ_AREA lies in the reservation area (ADR-0213 addendum), and
+     * send / recv and sendto / recvfrom take buffers there. */
     {
-        PVOID fill = 0, far = 0;
+        PVOID far = 0;
         struct sockaddr_in at;
         int a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
         char *f;
-        DosAllocMem(&fill, 0xAF000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
-        if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR
+        if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR
             || (ULONG_PTR)far < 0x8000000000UL) {
             printf("skipped: no memory past 4 GB\n");
         } else {

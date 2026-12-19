@@ -729,8 +729,9 @@ pub struct SharedState {
     pub we_ext: AtomicBool,
     /// `DosAllocMem(OBJ_ANY)` takes from the reservation area before the
     /// pool (`WARPINE_HIGH_MEMORY=area`, ADR-0213 addendum): for tests,
-    /// so a call that cannot take memory there fails in every run and not
-    /// only once the pool is full.
+    /// so a call that cannot take memory there fails for every sample
+    /// that allocates with `OBJ_ANY`, not only those asking for the area
+    /// (`WRP_OBJ_AREA`).
     pub we_area_first: AtomicBool,
     /// Its allocator and page states, in offsets from `WE_EXT_BASE`.
     pub ext_mem: Mutex<we_ext::ExtMemory>,

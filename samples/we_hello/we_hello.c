@@ -259,22 +259,34 @@ static int run_high(void)
     char *last = (char *)big + bigsize - 0x1000;
     check("its last page committed and written",
           big && DosSetMem(last, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (last[0] = 'z', last[0xFFF] = 'z', last[0] == 'z'));
-    /* Memory past 4 GB of guest memory (ADR-0203 addendum, stage 4): 1 GB
-     * more does not fit in the pool beside the 2.25 GB, so it lies past
-     * it, in the reservation area from 512 GB (ADR-0210); the program uses it, DosQueryMem and DosSetMem reach
-     * it, a guard page there reaches the handler, and a call not converted
-     * yet refuses a pointer into it. */
+    /* OBJ_ANY is the pool and nowhere else (ADR-0213 addendum): 1 GB more
+     * does not fit beside the 2.25 GB and fails, and what fits is still
+     * given. Not with WARPINE_HIGH_MEMORY=area, where OBJ_ANY is the area
+     * for tests. */
+    if (big && (ULONG_PTR)big < 0x8000000000UL) {
+        PVOID none = 0, fits = 0;
+        check("DosAllocMem(OBJ_ANY) with the pool full is ERROR_NOT_ENOUGH_MEMORY",
+              DosAllocMem(&none, 0x40000000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == ERROR_NOT_ENOUGH_MEMORY && none == 0);
+        check("and the pool still gives what fits",
+              DosAllocMem(&fits, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+              && (ULONG_PTR)fits >= 0x100000000UL && (ULONG_PTR)fits < 0x8000000000UL && DosFreeMem(fits) == NO_ERROR);
+    }
+    /* Memory past 4 GB of guest memory (ADR-0203 addendum, stage 4): a
+     * program asks for it by name, WRP_OBJ_AREA, and it lies in the
+     * reservation area from 512 GB (ADR-0210); the program uses it,
+     * DosQueryMem and DosSetMem reach it, a guard page there reaches the
+     * handler, and a call not converted yet refuses a pointer into it. */
     PVOID ext = 0;
     ULONG extsize = 0x40000000UL, info = 0;
     /* The pool alone (WARPINE_HIGH_MEMORY=pool, or a host refusing the
-     * region past 4 GB): 1 GB more cannot be had. */
-    rc = DosAllocMem(&ext, extsize, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+     * region past 4 GB): there is no area to give it from. */
+    rc = DosAllocMem(&ext, extsize, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA);
     if (rc == ERROR_NOT_ENOUGH_MEMORY) {
         printf("skip memory past 4 GB: none to be had\n");
         check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
         return 0;
     }
-    check("DosAllocMem(OBJ_ANY) past the pool lies at 512 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x8000000000UL);
+    check("DosAllocMem(WRP_OBJ_AREA) lies at 512 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x8000000000UL);
     char *e = (char *)ext;
     if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
     check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');
@@ -563,7 +575,7 @@ static int run_high(void)
     int a, reserved = 1, touched = 1;
     for (a = 0; a < 8; a++) {
         area[a] = 0;
-        reserved &= DosAllocMem(&area[a], 0xFFFF0000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+        reserved &= DosAllocMem(&area[a], 0xFFFF0000UL, PAG_READ | PAG_WRITE | WRP_OBJ_AREA) == NO_ERROR
                     && (ULONG_PTR)area[a] >= 0x8000000000UL;
     }
     check("32 GB reserved past 4 GB", reserved);
@@ -576,7 +588,9 @@ static int run_high(void)
     check("a page of each committed and touched", reserved && touched);
     PVOID over = 0;
     check("committing past the frames fails at the call",
-          DosAllocMem(&over, 0xC0000000UL, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == ERROR_NOT_ENOUGH_MEMORY);
+          DosAllocMem(&over, 0xC0000000UL, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) == ERROR_NOT_ENOUGH_MEMORY);
+    check("WRP_OBJ_AREA with OBJ_TILE is refused",
+          DosAllocMem(&over, 0x1000, PAG_READ | PAG_WRITE | WRP_OBJ_AREA | OBJ_TILE) == ERROR_INVALID_PARAMETER);
     for (a = 0; a < 8; a++) if (area[a]) DosFreeMem(area[a]);
     check("DosFreeMem past 4 GB", e && DosFreeMem(ext) == NO_ERROR && DosFreeMem(ext) == ERROR_INVALID_ADDRESS);
     check("DosFreeMem of the 2.25 GB", big && DosFreeMem(big) == NO_ERROR);
@@ -608,7 +622,7 @@ static int run_area(void)
 {
     PVOID p;
     int n = 0;
-    while (n < 200 && DosAllocMem(&p, 0xFFFF0000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
+    while (n < 200 && DosAllocMem(&p, 0xFFFF0000UL, PAG_READ | PAG_WRITE | WRP_OBJ_AREA) == NO_ERROR
            && (ULONG_PTR)p >= 0x8000000000UL) n++;
     printf("the area holds %d blocks of 4 GB\n", n);
     return 0;

@@ -405,9 +405,9 @@ static void transfer_checks(HAB hab)
     if (classes) DosFreeMem(classes);
 }
 
-/* Strings past 4 GB (ADR-0210 stage 6, the PM modules' strings): with
- * the high-memory pool filled by a reservation, OBJ_ANY memory lies in
- * the reservation area, and PM calls take their strings from there. The
+/* Strings past 4 GB (ADR-0210 stage 6, the PM modules' strings): memory
+ * asked for with WRP_OBJ_AREA lies in the reservation area (ADR-0213
+ * addendum), and PM calls take their strings from there. The
  * class's procedure makes such a call itself from WM_CREATE, inside
  * WinCreateWindow's. */
 /* A window keeping its own text, and a subclassed entry field, sent their
@@ -519,17 +519,16 @@ static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 
 static void far_string_checks(HAB hab)
 {
-    PVOID fill = 0, far = 0, bare = 0;
+    PVOID far = 0, bare = 0;
     char *f, text[32];
     HWND hwnd, frame, *client;
     ULONG *flags;
     PRECTL r;
     PSWP swp;
 
-    DosAllocMem(&fill, 0xAF000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
-    /* 16 MB each: more than the pool has left. */
-    if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR || (ULONG_PTR)far < 0x8000000000UL
-        || DosAllocMem(&bare, 0x1000000, PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR || (ULONG_PTR)bare < 0x8000000000UL) {
+    /* 16 MB each, one committed and one only reserved. */
+    if (DosAllocMem(&far, 0x1000000, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR || (ULONG_PTR)far < 0x8000000000UL
+        || DosAllocMem(&bare, 0x1000000, PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR || (ULONG_PTR)bare < 0x8000000000UL) {
         say("skipped: no memory past 4 GB\n");
         return;
     }
@@ -584,7 +583,6 @@ static void far_string_checks(HAB hab)
     WinDestroyWindow(frame);
     DosFreeMem(bare);
     DosFreeMem(far);
-    DosFreeMem(fill);
 }
 
 /* A pointer past 4 GB outside the high-memory window: no call can pass

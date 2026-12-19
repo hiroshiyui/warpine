@@ -1081,6 +1081,17 @@ impl super::Loader {
 mod tests {
     use super::*;
 
+    /// `WRP_OBJ_AREA` is a WE program's (ADR-0213 addendum): a 32-bit
+    /// program's `DosAllocMem` refuses it as any bit it does not know.
+    #[test]
+    fn dos_alloc_mem_refuses_the_area_flag() {
+        let l = crate::loader::Loader::new_mock();
+        assert!(!crate::loader::Loader::alloc_mem_args_valid(0x1000, PAG_READ | PAG_WRITE | WRP_OBJ_AREA));
+        l.guest_write::<u32>(0x9000, 0).unwrap();
+        assert_eq!(l.dos_alloc_mem(0x9000, 0x1000, PAG_READ | PAG_WRITE | WRP_OBJ_AREA), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.guest_read::<u32>(0x9000), Some(0));
+    }
+
     /// Runs of page states (ADR-0210 stage 5) agree with one state a page
     /// through many changes, stay joined (no two neighbours equal), and a
     /// million pages in one state are one run.

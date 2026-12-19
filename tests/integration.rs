@@ -2726,7 +2726,7 @@ fn a_programs_breakpoint_raises_xcpt_breakpoint() {
 /// memory cannot be read.
 #[test]
 fn page_states_of_allocated_memory_hold() {
-    text_checks_pass_env("samples/mem_protect_test/mem_protect_test.exe", "mem_protect_test", 48, &[]);
+    text_checks_pass_env("samples/mem_protect_test/mem_protect_test.exe", "mem_protect_test", 49, &[]);
 }
 
 /// stack_grow_test (ADR-0114): a thread's stack is sparse, grows as it is
@@ -3730,8 +3730,9 @@ fn test_we_hello_from_gcc_and_clang() {
         assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
         // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
         // passed to calls, a guard page there; 2.25 GB of it reserved, past
-        // the 2 GB pool ADR-0187 gave, and 1 GB more past 4 GB of guest
-        // memory, used, queried, changed, written to a file and read back
+        // the 2 GB pool ADR-0187 gave; OBJ_ANY with the pool full failing;
+        // 1 GB more past 4 GB of guest memory, asked for with WRP_OBJ_AREA
+        // (ADR-0213 addendum), used, queried, changed, written to a file and read back
         // from it, refused by a call not converted and freed (ADR-0203
         // addenda); 32 GB reserved in the reservation area, a page of each
         // block touched, a commit past the frames refused; a name and a
@@ -3754,14 +3755,14 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 51, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 54, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
         assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
-        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 13
+        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 15
                 || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
@@ -4292,10 +4293,10 @@ fn we_cnr_test_from_gcc_and_clang() {
 const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 
 /// WE samples with their `OBJ_ANY` memory from the reservation area first
-/// (`WARPINE_HIGH_MEMORY=area`, ADR-0213 addendum 2026-12-19): what a
-/// program sees once its pool is full, from its first allocation. A call
-/// that takes memory only in the pool's window fails here in every run,
-/// not only for a program large enough to fill 2.75 GB. The checks that
+/// (`WARPINE_HIGH_MEMORY=area`, ADR-0213 addendum 2026-12-19): every
+/// `OBJ_ANY` block as if asked for with `WRP_OBJ_AREA`. A call that takes
+/// memory only in the pool's window fails here, whether or not a sample
+/// asks for area memory by name. The checks that
 /// fail are exactly those `tests/we_area_gaps.txt` lists: a new one is a
 /// call that lost the area (or a new check of a call that never had it),
 /// and one that passes now is a gap closed, to strike off the list. One
@@ -4481,8 +4482,8 @@ fn gdb_debugs_a_we_dll() {
 /// fills an allocation made with `DosAllocMem(OBJ_ANY)`; at a breakpoint
 /// GDB prints the string there and the pointer's value, and changes a byte,
 /// which the program then sees. Then the same past the pool, in the
-/// reservation area at 512 GB, through its entries (ADR-0210 addendum): a
-/// reservation fills the pool first.
+/// reservation area at 512 GB, through its entries (ADR-0210 addendum),
+/// asked for with `WRP_OBJ_AREA`.
 #[test]
 fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4499,8 +4500,8 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
             if (DosAllocMem((void **)&p, 4096, 0x1 | 0x2 | 0x10 | 0x400) || (unsigned long)p < 0x100000000UL) { say(\"no high memory\\n\"); DosExit(1, 1); }\n\
             for (int i = 0; i < 15; i++) p[i] = t[i];\n    look(p);\n\
             say(p[0] == 'H' ? \"changed by gdb\\n\" : \"unchanged\\n\");\n\
-            char *fill = 0, *q = 0;\n    const char *u = \"past the pool..\";\n\
-            if (DosAllocMem((void **)&fill, 0xAF000000UL, 0x1 | 0x2 | 0x400) || DosAllocMem((void **)&q, 0x1000000, 0x1 | 0x2 | 0x10 | 0x400)\n\
+            char *q = 0;\n    const char *u = \"past the pool..\";\n\
+            if (DosAllocMem((void **)&q, 0x1000000, 0x1 | 0x2 | 0x10 | 0x40000000)\n\
                 || (unsigned long)q < 0x8000000000UL) { say(\"no area\\n\"); DosExit(1, 1); }\n\
             for (int i = 0; i < 15; i++) q[i] = u[i];\n    look(q);\n\
             say(q[0] == 'P' ? \"area changed by gdb\\n\" : \"area unchanged\\n\");\n    DosExit(1, 0);\n}\n").unwrap();

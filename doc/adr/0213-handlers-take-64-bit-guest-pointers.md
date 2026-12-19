@@ -156,3 +156,21 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 - `reach` had counted a call with a converted structure (`STRUCT_CALLS`: `DosOpen`'s `EAOP2`, `WinQueryClassInfo`, `DevOpenDC` …) as `Copied`, though the structure is lowered and so refused in the area. Such a call is `Partly` now: 115 `Copied`, 32 `Partly`.
 - The area-first test took one passing line as a sample having run to its end, so a sample ending early would have read as gaps closed. It asks for the sample's `done` line now, and pins the area's size.
 
+## Addendum 2026-12-19: area memory is asked for (`WRP_OBJ_AREA`)
+
+**The user's decision.** Until every call takes pointers in the reservation area, where a block lies must not depend on how full the pool is.
+
+- **`OBJ_ANY` is the pool and nowhere else.** A full pool answers `ERROR_NOT_ENOUGH_MEMORY`. This supersedes ADR-0203's addendum, decision 5 ("the pool first, and the region past 4 GB when the pool has no room").
+- **`WRP_OBJ_AREA`** (`os2/warpine.h`, 0x40000000) asks for the reservation area and nowhere else, with `OBJ_ANY` beside it or without. It never falls back to the pool.
+- **Refusals:**
+  - `ERROR_NOT_ENOUGH_MEMORY` where the process has no area (`WARPINE_HIGH_MEMORY=pool` or `off`, or a host that refuses it), so a program's "no memory past 4 GB" path stays one test;
+  - `ERROR_INVALID_PARAMETER` with `OBJ_TILE`, as a tiled block cannot lie at 512 GB;
+  - `ERROR_INVALID_PARAMETER` to a 32-bit program, as for any bit `DosAllocMem` does not know (no code: `ALLOC_FLAGS` is unchanged).
+- **Elsewhere:** `DosQueryMem` does not report the flag (placement flags are not kept); a program tells area memory by its address, at 512 GB and up. `DosAllocSharedMem` and `DosSetMem` refuse the bit.
+- **`WARPINE_HIGH_MEMORY=area` stays the test mode:** `OBJ_ANY` is the area there, so the samples' ordinary `OBJ_ANY` memory shows which calls are not safe for area memory. `tests/we_area_gaps.txt` is that list, still 21 lines.
+- **Code:** `we_memory_call` (`we_exec.rs`) alone; `ext_alloc_mem` and `alloc_mem_with` are unchanged.
+
+**Warpine's choices (unverified):** the flag, its value (above the bits Open Watcom's `bsememf.h` defines for the memory calls), and the three refusals.
+
+**Tests:** `obj_any_stays_in_the_pool_and_the_area_is_asked_for`, `the_area_flag_without_an_area_is_no_memory` (`we_exec.rs`), `dos_alloc_mem_refuses_the_area_flag` (`vmem.rs`). `we_hello high` has 54 checks: `OBJ_ANY` with the pool full fails and the pool still gives what fits; the area's checks ask with the flag; the flag with `OBJ_TILE` is refused. `we_pm_test`, `we_socket_test` and the GDB test ask with the flag in place of filling the pool. `mem_protect_test` (49 checks) holds the 32-bit refusal.
+

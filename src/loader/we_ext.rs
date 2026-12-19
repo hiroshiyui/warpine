@@ -9,8 +9,8 @@
 //! start, its page states in runs (`vmem::Runs`), and its changes in spans
 //! walked 2 MB by 2 MB over those holding frames, so a reservation of
 //! gigabytes costs a few words and a call on it touches only memory in
-//! use. Only a WE program's `DosAllocMem(OBJ_ANY)` allocates there, once
-//! the pool has no room; the calls reach it through the call boundary's
+//! use. Only a WE program's `DosAllocMem(WRP_OBJ_AREA)` allocates there
+//! (`OBJ_ANY` too with `WARPINE_HIGH_MEMORY=area`, for tests); the calls reach it through the call boundary's
 //! route of their own (`we_exec.rs`), page by page through its entries.
 
 use super::guest_ptr::GuestPtr;

@@ -1530,6 +1530,9 @@ pub const OBJ_TILE: u32 = 0x0040;
 pub const OBJ_GETTABLE: u32 = 0x0100;
 pub const OBJ_GIVEABLE: u32 = 0x0200;
 pub const OBJ_ANY: u32 = 0x0400;
+/// `DosAllocMem` in a WE program: the block from the reservation area and
+/// nowhere else (`os2/warpine.h`, ADR-0213 addendum; Warpine's own bit).
+pub const WRP_OBJ_AREA: u32 = 0x4000_0000;
 
 // ── MOUCALLS error codes (<bseerr.h>) ────────────────────────────────────────
 pub const ERROR_MOUSE_NO_DEVICE: u32 = 385;

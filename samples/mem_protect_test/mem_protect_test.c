@@ -218,6 +218,8 @@ int main(void)
     check("COMMIT and DECOMMIT together: ERROR_INVALID_PARAMETER", DosSetMem(p, PAGE, PAG_COMMIT | PAG_DECOMMIT) == ERROR_INVALID_PARAMETER);
     check("DosAllocMem without access: ERROR_INVALID_PARAMETER", DosAllocMem(&q, PAGE, PAG_COMMIT) == ERROR_INVALID_PARAMETER);
     check("DosAllocMem of 0 bytes: ERROR_INVALID_PARAMETER", DosAllocMem(&q, 0, PAG_COMMIT | RW) == ERROR_INVALID_PARAMETER);
+    /* Warpine's WRP_OBJ_AREA (0x40000000), a WE program's alone. */
+    check("DosAllocMem with a WE program's area flag: ERROR_INVALID_PARAMETER", DosAllocMem(&q, PAGE, RW | 0x40000000) == ERROR_INVALID_PARAMETER);
     check("DosFreeMem", DosFreeMem(p) == NO_ERROR);
 
     /* Guard pages. */

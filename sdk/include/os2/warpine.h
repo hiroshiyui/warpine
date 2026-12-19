@@ -23,6 +23,17 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  * Warpine's own bit, above those IBM documents. */
 #define WRP_FAPPTYP_WE  0x00010000
 
+/* DosAllocMem in a WE program: the block from the reservation area past
+ * 4 GB (at 512 GB and up) and nowhere else (ADR-0213 addendum). OBJ_ANY
+ * alone gives memory from the high-memory pool, which every call takes,
+ * and fails with ERROR_NOT_ENOUGH_MEMORY when the pool is full; memory in
+ * the area is taken only by the calls that take pointers there, so a
+ * program asks for it by name. ERROR_NOT_ENOUGH_MEMORY where the process
+ * has no area; refused with OBJ_TILE, and to a 32-bit program
+ * (ERROR_INVALID_PARAMETER). Warpine's own bit, above those the memory
+ * calls use. */
+#define WRP_OBJ_AREA    0x40000000
+
 /* Warpine's program flags (ADR-0184): `lx-link --utf8` writes a resource of
  * type WRP_RT_FLAGS, id 1, holding "WRPF" and a ULONG of these flags, which
  * the loader reads before the program runs. WRP_FLAG_UTF8: the program
