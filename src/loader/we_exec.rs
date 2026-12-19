@@ -739,7 +739,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 46), (Reach::Copied, 115), (Reach::Partly, 14), (Reach::Window, 496)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 69), (Reach::Copied, 92), (Reach::Partly, 14), (Reach::Window, 496)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.

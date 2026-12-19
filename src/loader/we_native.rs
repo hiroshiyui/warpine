@@ -49,6 +49,8 @@ const POINTER_PLACE: Span = Span::Bytes { len: POINTER_BYTES, written: true };
 const POINTER_BYTES: u32 = 8;
 /// A `FILELOCKL` the call reads: two `LONGLONG`s, alike at both widths.
 const FILELOCKL: Span = Span::Bytes { len: 16, written: false };
+/// A `FILELOCK`: two `LONG`s.
+const FILELOCK: Span = Span::Bytes { len: 8, written: false };
 
 /// A handler whose insides take 32-bit addresses, given its pointers
 /// below 4 GB with the lengths it reads and writes there
@@ -337,6 +339,71 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosAllocThreadLocalMemory(cb, p).
     WeNative { module: "DOSCALLS", name: "DosAllocThreadLocalMemory",
                handler: |l, _v, _i, a| through(l, &[(a[1], POINTER_PLACE)], |p| raised(l, p[0], |place| l.dos_alloc_thread_local_memory(value(a[0]), place))) },
+    // Round nineteen, second step: the file calls that went through the
+    // boundary's copies, by the lengths their handlers read and write.
+    // DosDelete / DosForceDelete / DosDeleteDir / DosSetCurrentDir(psz).
+    WeNative { module: "DOSCALLS", name: "DosDelete", handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_delete(p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosForceDelete", handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_delete(p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosDeleteDir", handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_delete_dir(p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosSetCurrentDir",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_set_current_dir(p[0])) },
+    // DosMove(pszOld, pszNew) / DosCopy(pszOld, pszNew, option).
+    WeNative { module: "DOSCALLS", name: "DosMove",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], Span::Str)], |p| l.dos_move(p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosCopy",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], Span::Str)], |p| l.dos_copy(p[0], p[1], value(a[2]))) },
+    // DosSearchPath(flag, pszPathOrName, pszFilename, pBuf, cbBuf).
+    WeNative { module: "DOSCALLS", name: "DosSearchPath",
+               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(value(a[4])))],
+                                              |p| l.dos_search_path(value(a[0]), p[0], p[1], p[2], value(a[4]))) },
+    // DosQueryAppType(pszName, pFlags).
+    WeNative { module: "DOSCALLS", name: "DosQueryAppType",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_query_app_type(p[0], p[1])) },
+    // DosQueryFSInfo / DosSetFSInfo(disknum, infolevel, pBuf, cbBuf).
+    WeNative { module: "DOSCALLS", name: "DosQueryFSInfo",
+               handler: |l, _v, _i, a| through(l, &[(a[2], written(value(a[3])))], |p| l.dos_query_fs_info(value(a[0]), value(a[1]), p[0], value(a[3]))) },
+    WeNative { module: "DOSCALLS", name: "DosSetFSInfo",
+               handler: |l, _v, _i, a| through(l, &[(a[2], read(value(a[3])))], |p| l.dos_set_fs_info(value(a[0]), value(a[1]), p[0], value(a[3]))) },
+    // DosQueryCurrentDisk(pdisknum, plogical); DosQueryVerify(pBool).
+    WeNative { module: "DOSCALLS", name: "DosQueryCurrentDisk",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE)], |p| l.dos_query_current_disk(p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryVerify", handler: |l, _v, _i, a| through(l, &[(a[0], PLACE)], |p| l.dos_query_verify(p[0])) },
+    // DosQueryHType(hFile, pType, pAttr); DosQueryFHState(hFile, pMode) /
+    // DosProtectQueryFHState(…, fhFileHandleLockID); DosDupHandle(hFile, phNew).
+    WeNative { module: "DOSCALLS", name: "DosQueryHType",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE), (a[2], PLACE)], |p| l.dos_query_h_type(value(a[0]), p[0], p[1])) },
+    WeNative { module: "DOSCALLS", name: "DosQueryFHState",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_fh_state(value(a[0]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosProtectQueryFHState",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_protect(value(a[0]), value(a[2]), || l.dos_query_fh_state(value(a[0]), p[0]))) },
+    WeNative { module: "DOSCALLS", name: "DosDupHandle",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_dup_handle(value(a[0]), p[0])) },
+    // DosSetFilePtr(hFile, ib, method, ibActual) / DosProtectSetFilePtr(…, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosSetFilePtr",
+               handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| l.dos_set_file_ptr(value(a[0]), value(a[1]) as i32, value(a[2]), p[0])) },
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFilePtr",
+               handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| {
+                   l.dos_protect(value(a[0]), value(a[4]), || l.dos_set_file_ptr(value(a[0]), value(a[1]) as i32, value(a[2]), p[0]))
+               }) },
+    // DosSetRelMaxFH(pcbReqCount, pcbCurMaxFH).
+    WeNative { module: "DOSCALLS", name: "DosSetRelMaxFH",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE)], |p| l.dos_set_rel_max_fh(p[0], p[1])) },
+    // DosSetFileLocks(hFile, pflUnlock, pflLock, timeout, flags) /
+    // DosProtectSetFileLocks(…, fhFileHandleLockID); DosCancelLockRequest(hFile, pflLock).
+    WeNative { module: "DOSCALLS", name: "DosSetFileLocks",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK), (a[2], FILELOCK)],
+                                              |p| l.dos_set_file_locks(value(a[0]), p[0], p[1], value(a[3]), value(a[4]))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFileLocks",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK), (a[2], FILELOCK)],
+                                              |p| l.dos_protect_set_file_locks(value(a[0]), p[0], p[1], value(a[3]), value(a[4]), value(a[5]))) },
+    WeNative { module: "DOSCALLS", name: "DosCancelLockRequest",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK)], |p| l.dos_cancel_lock_request(value(a[0]), p[0])) },
+    // DosProtectSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFileInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
+                   info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], value(a[3]), false,
+                               |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, value(a[3])))
+               })) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.
@@ -535,5 +602,50 @@ mod tests {
         assert_eq!(call(&l, "DosQueryMemState", &[at, 0, at + 0x300]), ERROR_INVALID_PARAMETER);
         // A shared block is never in the area: as any address that is none.
         assert_eq!(call(&l, "DosGetSharedMem", &[at, u64::from(PAG_READ)]), call(&l, "DosGetSharedMem", &[u64::from(NO_MEMORY), u64::from(PAG_READ)]));
+    }
+
+    /// Round nineteen, second step: the file calls with their names,
+    /// places and buffers in the reservation area, by the lengths their
+    /// handlers know and no row's marks.
+    #[test]
+    fn file_calls_take_names_and_buffers_in_the_area() {
+        use crate::loader::vfs::DriveConfig;
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"three places").unwrap();
+        let (l, at) = loader_with_area();
+        {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        }
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let (from, to, place) = (at, at + 0x100, at + 0x200);
+        put(from, b"C:\\a.txt\0");
+        put(to, b"C:\\b.txt\0");
+        assert_eq!(call(&l, "DosCopy", &[from, to, 0]), NO_ERROR);
+        assert_eq!(std::fs::read(tmp.path().join("b.txt")).unwrap(), b"three places");
+        put(from, b"C:\\c.txt\0");
+        assert_eq!(call(&l, "DosMove", &[to, from]), NO_ERROR);
+        assert!(tmp.path().join("c.txt").exists() && !tmp.path().join("b.txt").exists());
+        assert_eq!(call(&l, "DosDelete", &[from]), NO_ERROR);
+        assert!(!tmp.path().join("c.txt").exists());
+        // DosSearchPath(flag, path, name, pBuf, cbBuf): the answer written
+        // over the name it was asked with (the buffer at the name: the
+        // name is read whole before, round eighteen's review).
+        put(from, b"C:\\\0");
+        put(to, b"a.txt\0");
+        assert_eq!(call(&l, "DosSearchPath", &[0, from, to, to, 64]), NO_ERROR);
+        let found = l.read_bytes_at(GuestPtr::wide(to), 9).unwrap();
+        assert!(found.eq_ignore_ascii_case(b"C:\\a.txt\0"), "{found:x?}");
+        // A place: the current disk and the drive map.
+        assert_eq!(call(&l, "DosQueryCurrentDisk", &[place, place + 8]), NO_ERROR);
+        assert!(l.read_at::<u32>(GuestPtr::wide(place)).is_some_and(|disk| (1..=26).contains(&disk)));
+        // DosSetRelMaxFH(pcbReqCount, pcbCurMaxFH): its count read there,
+        // and one that cannot be read is no count of 0.
+        put(place, &0u32.to_le_bytes());
+        assert_eq!(call(&l, "DosSetRelMaxFH", &[place, place + 8]), NO_ERROR);
+        assert!(l.read_at::<u32>(GuestPtr::wide(place + 8)).is_some_and(|max| max > 0));
+        assert_eq!(call(&l, "DosSetRelMaxFH", &[u64::from(NO_MEMORY), place + 8]), ERROR_INVALID_PARAMETER);
     }
 }

@@ -2712,7 +2712,9 @@ impl super::Loader {
     }
 
     pub fn dos_set_rel_max_fh(&self, p_req_count: u32, p_cur_max_fh: u32) -> u32 {
-        let req_count = self.guest_read::<i32>(p_req_count).unwrap_or(0);
+        // A count that cannot be read fails the call: it is not a count
+        // of 0 (round nineteen; one refusal rule).
+        let Some(req_count) = self.guest_read::<i32>(p_req_count) else { return ERROR_INVALID_PARAMETER };
         debug!("DosSetRelMaxFH(reqCount={}, pCurMaxFH=0x{:08X})", req_count, p_cur_max_fh);
         // Checked before the limit changes (ADR-0193 rule 6).
         if p_cur_max_fh != 0 && !self.guest_output_ok(p_cur_max_fh, 4) { return ERROR_INVALID_PARAMETER; }

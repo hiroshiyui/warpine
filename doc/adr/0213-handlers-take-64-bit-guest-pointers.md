@@ -285,22 +285,27 @@ Of DOSCALLS' 45 rows counted `Partly` or `Window`, 32 are native calls now (`we_
 
 `DosProtectRead` and `DosProtectWrite` are `DosRead` and `DosWrite`'s native handlers behind the lock's check.
 
+### The file calls that were copied
+
+23 more file calls leave the boundary's copies (`Copied`) for native entries of the first pattern, their lengths the handlers' own and no longer the row's marks: `DosDelete`, `DosForceDelete`, `DosDeleteDir`, `DosSetCurrentDir`, `DosMove`, `DosCopy`, `DosSearchPath`, `DosQueryAppType`, `DosQueryFSInfo`, `DosSetFSInfo`, `DosQueryCurrentDisk`, `DosQueryVerify`, `DosQueryHType`, `DosQueryFHState`, `DosDupHandle`, `DosSetFilePtr`, `DosSetRelMaxFH`, `DosSetFileLocks`, `DosCancelLockRequest`, and `DosProtectQueryFHState`, `DosProtectSetFilePtr`, `DosProtectSetFileLocks`, `DosProtectSetFileInfo`. Their rows' marks stay in `WE_CALLS` until round twenty removes the copying for DOSCALLS; the three-place sample still sizes its data from them.
+
 ### The measure
 
-| Reach | Before | Now |
-|---|---:|---:|
-| `Values` | 327 | 327 |
-| `Whole` | 15 | 46 |
-| `Copied` | 115 | 115 |
-| `Partly` | 32 | 14 |
-| `Window` | 509 | 496 |
+| Reach | Before | After the first step | Now |
+|---|---:|---:|---:|
+| `Values` | 327 | 327 | 327 |
+| `Whole` | 15 | 46 | 69 |
+| `Copied` | 115 | 115 | 92 |
+| `Partly` | 32 | 14 | 14 |
+| `Window` | 509 | 496 | 496 |
 
-The three-place test makes each of the 31 new `Whole` calls: 105 DOSCALLS calls now, 78 of them succeeding, none differing.
+The three-place test makes each of the 31 new `Whole` calls of the first step: 105 DOSCALLS calls now, 78 of them succeeding, none differing. The second step's calls were in it already and answer as before.
 
 ### What it found
 
 - **`DosEditName` took a name it could not read as an empty one** and succeeded. It fails with `ERROR_INVALID_PARAMETER` now, for 32-bit programs too.
 - **`we_hello` asserted the refusal** of `DosQueryCurrentDir`'s buffer past 4 GB; that check is the call working there now.
+- **`DosSetRelMaxFH` took a count it could not read as 0** and succeeded. It fails with `ERROR_INVALID_PARAMETER` now, for 32-bit programs too.
 
 ### Left open
 
@@ -313,4 +318,4 @@ The three-place test makes each of the 31 new `Whole` calls: 105 DOSCALLS calls 
 - **An `EAOP2` is not made by the three-place sample,** which has no argument that points on: `we_native`'s unit test makes one in the area, with both lists there.
 - **Two `through` calls nested** (an `EAOP2`'s lists inside a call's other pointers) do not check their written spans against each other.
 
-**Warpine's choices (unverified):** each of the patterns above; `DosEditName`'s answer to a name that cannot be read.
+**Warpine's choices (unverified):** each of the patterns above; `DosEditName`'s answer to a name that cannot be read, and `DosSetRelMaxFH`'s to a count.
