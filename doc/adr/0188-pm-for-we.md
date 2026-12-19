@@ -211,3 +211,17 @@ Addendum 13 left open a rendering conversation between a WE and a 32-bit program
 **Warpine's choices (unverified):** telling the width by `cb`; converting at the receiver; when copies are written back; the bound of 16.
 
 Tests: `pm_drag.rs`'s `drag_transfers_cross_between_the_widths`; `gui_pm_xdrag_test_drags_between_widths` runs `pm_xdrag_test` with a 32-bit parent and a WE child (`make we`, `we.mk`) and the other way round (32 checks each, `DM_RENDERPREPARE` among them). With the conversion off, its "its DRAGTRANSFER names the item and the target file" check fails.
+
+## Addendum 16 (2026-12-19): CREATESTRUCT and WNDPARAMS at 64 bits (round thirteen W3)
+
+Round twelve gave 32-bit window procedures `WM_CREATE`'s `CREATESTRUCT` and ADR-0209 sent them the window-parameter messages; a WE program's `mp2` stayed NULL, and its windows' text was set and read directly.
+
+- **The layouts.** `<os2/pm.h>`'s structures are packed at 2. A WE program's `CREATESTRUCT` is 68 bytes: `pPresParams` 0, `pCtlData` 8, `id` 16, `hwndInsertBehind` 20, `hwndOwner` 24, `cy` … `flStyle` 28–44, `pszText` 48, `pszClass` 56, `hwndParent` 64. Its `WNDPARAMS` is 40: `fsStatus` 0, `cchText` 4, `pszText` 8, `cbPresParams` 16, `pPresParams` 20, `cbCtlData` 28, `pCtlData` 32. Handles stay 4 bytes. `pm_structs.rs` holds both (`CreateStruct::words_we`, `WNDPARAMS_WE`), checked against the offsets `crates/warpine-os2-sys`'s generated bindings assert for x86-64.
+- **`WM_CREATE`.** `WinCreateWindow`, `WinCreateStdWindow` and a dialog template's items of the program's classes give a WE procedure the 64-bit structure, each pointer raised to the program's own address (a class atom as it is). The chain block grows to 72 bytes to hold it.
+- **Window parameters.** `WinSetWindowText`, `WinQueryWindowText`, `WinQueryWindowTextLength` and a spin button's or combination box's field changes reach a WE procedure as `WM_SETWINDOWPARAMS` / `WM_QUERYWINDOWPARAMS` with a 64-bit `WNDPARAMS`, as a 32-bit one's do. The built-in classes' processing and `WinDefWindowProc`'s read and write it at 64 bits, `pszText` lowered. One past 4 GB is not reached yet, and the message is FALSE.
+- **`WrpBuiltinWindowProc`** (WARPINE.5), the procedure `WinSubclassWindow` returns for a built-in window, was not among the calls a WE program may make, so a WE subclass could not pass a message on. `os2/warpine.h` now declares it, and `WE_CALLS` holds it (998 calls).
+
+**Warpine's choices (unverified):** a `pszText` past 4 GB refused by the built-in processing.
+
+Tests: `pm_structs.rs`'s `a_we_program_s_createstruct_and_wndparams_are_laid_out_at_64_bits`; `we_pm_test` (`WM_CREATE`'s structure, a procedure keeping its own text, a subclassed entry field passing the message on, a built-in field answering a 64-bit `WM_QUERYWINDOWPARAMS`, and window 77's text kept by its procedure from its `CREATESTRUCT`, past 4 GB), 62 checks.
+

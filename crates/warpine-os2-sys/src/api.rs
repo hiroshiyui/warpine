@@ -10275,6 +10275,10 @@ unsafe extern "C" {
     pub fn WrpLoadIcon(pszName: PCSZ, cx: ULONG) -> HPOINTER;
 }
 
+unsafe extern "C" {
+    pub fn WrpBuiltinWindowProc(hwnd: HWND, msg: ULONG, mp1: MPARAM, mp2: MPARAM) -> MRESULT;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _WRPPACKAGEINFO {

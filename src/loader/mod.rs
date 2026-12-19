@@ -416,8 +416,8 @@ pub(crate) enum ApiResult {
         h_frame:  u32,
         ctl_data: u32,
         veto:     bool,
-        /// `mp2`'s `CREATESTRUCT`, built below the caller's stack for a
-        /// 32-bit program (a WE program's is NULL still).
+        /// `mp2`'s `CREATESTRUCT`, built below the caller's stack at the
+        /// program's width (a WE program's since round thirteen W3).
         create:   pm_structs::CreateStruct,
         /// `WinCreateStdWindow`'s `phwndClient`, set to NULLHANDLE when
         /// the client vetoes (0: none).

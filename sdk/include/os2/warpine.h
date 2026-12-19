@@ -49,6 +49,13 @@ APIRET APIENTRY WrpQueryRuntimeBlock(PULONG *ppBlock);
  * name the library lacks. */
 HPOINTER APIENTRY WrpLoadIcon(PCSZ pszName, ULONG cx);
 
+/* The window procedure of the built-in classes (WC_ENTRYFIELD, WC_BUTTON,
+ * the frame …): what WinSubclassWindow returns for a built-in window and
+ * WinQueryClassInfo gives as its class's pfnWindowProc. A subclass passes
+ * the messages it does not take on to it; a program needs no name for it,
+ * calling the pointer it was given. Warpine's own. */
+MRESULT EXPENTRY WrpBuiltinWindowProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2);
+
 /* A Warpine Application Package's identity (ADR-0165), from its manifest
  * WAP.TOML: NUL-terminated strings, each cut to its field. szName is in
  * the process codepage; szIcon is an icon library name for WrpLoadIcon,

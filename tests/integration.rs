@@ -4180,9 +4180,9 @@ fn we_pm_program_from_gcc_and_clang() {
         // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
         let done = if out.contains("skipped: no memory past 4 GB") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-            "we_pm_test: done 44/44"
+            "we_pm_test: done 51/51"
         } else {
-            for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB",
+            for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
                          "WinCreateStdWindow with them there",
                          "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
                          "a string in memory not committed is refused",
@@ -4192,7 +4192,7 @@ fn we_pm_program_from_gcc_and_clang() {
                          "WinSetRect and WinInflateRect change one there", "a buffer no mark gives a length is refused still"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 55/55"
+            "we_pm_test: done 62/62"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");

@@ -36,12 +36,12 @@
 
 use super::constants::{
     HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE, QWP_PFNWP,
-    WM_ACTIVATE, WM_QUERYWINDOWPARAMS, WM_SETWINDOWPARAMS, WNDPARAMS_BYTES, WNDPARAMS_CB_CTLDATA,
-    WNDPARAMS_CB_PRESPARAMS, WNDPARAMS_CCH_TEXT, WNDPARAMS_PSZ_TEXT, WPM_CBCTLDATA, WPM_CBPRESPARAMS,
+    WM_ACTIVATE, WM_QUERYWINDOWPARAMS, WM_SETWINDOWPARAMS, WPM_CBCTLDATA, WPM_CBPRESPARAMS,
     WPM_CCHTEXT, WPM_CTLDATA, WPM_PRESPARAMS, WPM_TEXT, WRP_BUILTIN_WINDOW_PROC, WS_DISABLED, WS_MINIMIZED,
 };
 use super::guest_mem::MAX_WINDOW_TEXT_LEN;
 use super::mutex_ext::MutexExt;
+use super::pm_structs::{WndParamsLayout, WNDPARAMS_32, WNDPARAMS_WE};
 use super::pm_types::WindowManager;
 use super::ApiResult;
 
@@ -211,18 +211,21 @@ impl super::Loader {
     /// `WinQueryWindowTextLength` (and their dialog-item forms) send a
     /// window's parameters through (ADR-0209): the window's own, a program's
     /// class procedure or the one a built-in control or frame was subclassed
-    /// with, for a window of a thread of this 32-bit program (another
-    /// thread's as a send across threads, `params_across`, round thirteen
-    /// P2). None: Warpine sets or reads the text itself, as before (a
-    /// built-in window not subclassed, another program's window, a WE
-    /// program's, whose procedure would read a `WNDPARAMS` of 64 bits).
-    /// `tid` is the caller's thread.
+    /// with, for a window of a thread of this program (another thread's as
+    /// a send across threads, `params_across`, round thirteen P2; a WE
+    /// program's with a `WNDPARAMS` of 64 bits, round thirteen W3). None:
+    /// Warpine sets or reads the text itself, as before (a built-in window
+    /// not subclassed, another program's window).
     pub(crate) fn params_proc(&self, hwnd: u32) -> Option<u32> {
-        if self.is_we() { return None; }
         let wm = self.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(hwnd)?;
         wm.queue_thread(w.hmq)?;
         Some(wm.own_proc(hwnd)).filter(|&p| p != 0)
+    }
+
+    /// This program's `WNDPARAMS`: a WE program's has 8-byte pointers.
+    pub(crate) fn wndparams_layout(&self) -> WndParamsLayout {
+        if self.is_we() { WNDPARAMS_WE } else { WNDPARAMS_32 }
     }
 
     /// Whether `hwnd` belongs to another thread of the program than `tid`:
@@ -235,9 +238,10 @@ impl super::Loader {
     }
 
     /// Send `msg` (WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS) to `hwnd`'s
-    /// procedure with a `WNDPARAMS` of Warpine's holding `ask` (its
-    /// `pszText` None: `text` copied behind it and pointed to), as a call chain whose end frees the block and gives the
-    /// API's result ([`Self::window_params_done`]). None when the window has
+    /// procedure with a `WNDPARAMS` of Warpine's at the program's width
+    /// holding `ask` (its `pszText` None: `text` copied behind it and
+    /// pointed to; a WE program's pointer given back as its own address),
+    /// as a call chain whose end frees the block and gives the API's result ([`Self::window_params_done`]). None when the window has
     /// no such procedure ([`Self::params_proc`]) or no block could be had:
     /// the caller goes on as before.
     pub(crate) fn ask_params_through_proc(&self, tid: u32, hwnd: u32, msg: u32, ask: ParamsRequest,
@@ -245,12 +249,12 @@ impl super::Loader {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let ParamsRequest { status, cch, psz } = ask;
         let proc_addr = self.params_proc(hwnd)?;
+        let layout = self.wndparams_layout();
         let text_len = u32::try_from(text.len()).ok()?;
-        let size = WNDPARAMS_BYTES.checked_add(text_len)?.checked_add(1)?;
+        let size = layout.size.checked_add(text_len)?.checked_add(1)?;
         let block = self.shared.mem_mgr.lock_or_recover().alloc_kept(size)?;
-        let psz = psz.unwrap_or(block + WNDPARAMS_BYTES);
-        let mut bytes = Vec::with_capacity(size as usize);
-        for v in [status, cch, psz, 0, 0, 0, 0] { bytes.extend_from_slice(&v.to_le_bytes()); }
+        let psz = psz.unwrap_or(block + layout.size);
+        let mut bytes = layout.block(status, cch, self.we_raise(psz));
         bytes.extend_from_slice(text);
         bytes.push(0);
         if self.guest_write_bytes(block, &bytes).is_none() {
@@ -312,7 +316,7 @@ impl super::Loader {
     /// `cchText` the procedure gave (TODO(unverified): ADR-0209).
     pub(crate) fn window_params_done(&self, block: u32, ask: super::pm_hook::ParamsAsk, answer: u32) -> u32 {
         use super::pm_hook::ParamsAsk;
-        let cch = self.guest_read::<u32>(block + WNDPARAMS_CCH_TEXT).unwrap_or(0);
+        let cch = self.guest_read::<u32>(block + self.wndparams_layout().cch_text).unwrap_or(0);
         self.shared.mem_mgr.lock_or_recover().free(block);
         match ask {
             ParamsAsk::Set => (answer != 0) as u32,
@@ -347,8 +351,9 @@ impl super::Loader {
                 || wm.get_window(hwnd).is_some_and(|w| WindowManager::is_builtin_class(&w.class_name))
         };
         if class_keeps_text { return self.window_params_default(hwnd, msg, mp1); }
-        if msg == WM_QUERYWINDOWPARAMS && !self.is_we() && mp1 != 0 {
-            for off in [WNDPARAMS_CCH_TEXT, WNDPARAMS_CB_PRESPARAMS, WNDPARAMS_CB_CTLDATA] {
+        if msg == WM_QUERYWINDOWPARAMS && mp1 != 0 {
+            let l = self.wndparams_layout();
+            for off in [l.cch_text, l.cb_pres_params, l.cb_ctl_data] {
                 // best effort: the answer is FALSE whether or not it took.
                 let _ = self.guest_write::<u32>(mp1 + off, 0);
             }
@@ -365,15 +370,24 @@ impl super::Loader {
     /// query gives it, cut to `cchText`, its length for WPM_CCHTEXT, and
     /// sizes of 0 for presentation parameters and control data, each flag
     /// of `fsStatus` cleared as it is answered, TRUE when none is left.
-    /// Control data set is not taken (FALSE). None for any other message;
-    /// in a WE program FALSE, as its `WNDPARAMS` has 8-byte pointers this
-    /// does not read (TODO(unverified)).
+    /// Control data set is not taken (FALSE). None for any other message.
+    /// A WE program's `WNDPARAMS` is read at 64 bits (round thirteen W3),
+    /// its `pszText` lowered: one past 4 GB is not reached yet (FALSE).
     pub(crate) fn window_params_default(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
         if msg != WM_SETWINDOWPARAMS && msg != WM_QUERYWINDOWPARAMS { return None; }
-        if self.is_we() || mp1 == 0 { return Some(0); }
+        if mp1 == 0 { return Some(0); }
+        let l = self.wndparams_layout();
         let Some(status) = self.guest_read::<u32>(mp1) else { return Some(0) };
-        let cch = self.guest_read::<u32>(mp1 + WNDPARAMS_CCH_TEXT).unwrap_or(0);
-        let psz = self.guest_read::<u32>(mp1 + WNDPARAMS_PSZ_TEXT).unwrap_or(0);
+        let cch = self.guest_read::<u32>(mp1 + l.cch_text).unwrap_or(0);
+        let psz = if l.wide {
+            let wide = self.guest_read::<u64>(mp1 + l.psz_text).unwrap_or(0);
+            if wide == 0 { 0 } else {
+                let Some(low) = self.we_lower(wide) else { return Some(0) };
+                low
+            }
+        } else {
+            self.guest_read::<u32>(mp1 + l.psz_text).unwrap_or(0)
+        };
         let cp = self.window_codepage(hwnd);
         if msg == WM_SETWINDOWPARAMS {
             if status & WPM_TEXT == 0 || status & WPM_CTLDATA != 0 { return Some(0); }
@@ -398,9 +412,9 @@ impl super::Loader {
         // No presentation parameters or control data to give: their sizes 0,
         // nothing to copy.
         let mut writes = vec![];
-        if let Some(n) = out_cch { writes.push((WNDPARAMS_CCH_TEXT, n)); }
-        if status & WPM_CBPRESPARAMS != 0 { writes.push((WNDPARAMS_CB_PRESPARAMS, 0)); }
-        if status & WPM_CBCTLDATA != 0 { writes.push((WNDPARAMS_CB_CTLDATA, 0)); }
+        if let Some(n) = out_cch { writes.push((l.cch_text, n)); }
+        if status & WPM_CBPRESPARAMS != 0 { writes.push((l.cb_pres_params, 0)); }
+        if status & WPM_CBCTLDATA != 0 { writes.push((l.cb_ctl_data, 0)); }
         left &= !(WPM_CBPRESPARAMS | WPM_CBCTLDATA | WPM_PRESPARAMS | WPM_CTLDATA);
         for (off, v) in writes {
             if self.guest_write::<u32>(mp1 + off, v).is_none() { return Some(0); }

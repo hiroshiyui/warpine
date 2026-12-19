@@ -2799,7 +2799,7 @@ impl super::Loader {
                                p_create_params: u32, modal: bool) -> ApiResult {
         // Its items of the program's own classes first get WM_CREATE, in
         // template order, their control data in mp1 and the CREATESTRUCT
-        // in mp2 (round twelve P1; a WE program's mp2 NULL still), one item
+        // in mp2 (round twelve P1; a WE program's at 64 bits, W3), one item
         // at a time, so one answering TRUE is gone before its children are
         // asked (code review of round twelve).
         if let Some(chain) = self.dialog_item_chain(vcpu_id, made, pfn_dlg_proc, p_create_params, modal, 0) {
@@ -2820,7 +2820,8 @@ impl super::Loader {
             let items = wm.dialog_creates.get(&hwnd_dlg)?;
             items.iter().enumerate().skip(from).find(|(_, c)| wm.is_window(c.hwnd)).map(|(i, c)| (i, *c))?
         };
-        let block = if self.is_we() { Vec::new() } else { c.create.words32().to_vec() };
+        // A WE program's at 64 bits (round thirteen W3).
+        let block = if self.is_we() { c.create.words_we(|v| self.we_raise(v)) } else { c.create.words32().to_vec() };
         let step = CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block);
         Some(CallChain::new(tid, vec![step], false, ChainThen::DialogItemCreated {
             hwnd_dlg, hmq, focus, dlg_proc, modal, params, index: index as u32 }).positional())

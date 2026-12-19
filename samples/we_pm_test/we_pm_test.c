@@ -31,6 +31,8 @@
 
 static int passed, total;
 static int created, user_seen, posted_seen, painted, destroyed;
+/* WM_CREATE's mp2 read as a 64-bit CREATESTRUCT (round thirteen W3). */
+static int create_ok;
 
 static void say(const char *s)
 {
@@ -50,9 +52,14 @@ static void check(const char *what, int ok)
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
     switch (msg) {
-    case WM_CREATE:
+    case WM_CREATE: {
+        PCREATESTRUCT cs = (PCREATESTRUCT)PVOIDFROMMP(mp2);
         created++;
+        create_ok = cs != NULL && cs->id == FID_CLIENT && cs->hwndParent != NULLHANDLE
+                    && cs->hwndOwner == cs->hwndParent && cs->pszClass != NULL
+                    && strcmp(cs->pszClass, "WeClient") == 0 && cs->pCtlData == NULL;
         return 0;
+    }
     case WM_USER + 1:
         user_seen = LONGFROMMP(mp1) == 0x1234 && LONGFROMMP(mp2) == 0x5678;
         WinPostMsg(hwnd, WM_USER + 2, MPFROMLONG(7), 0);
@@ -403,13 +410,105 @@ static void transfer_checks(HAB hab)
  * the reservation area, and PM calls take their strings from there. The
  * class's procedure makes such a call itself from WM_CREATE, inside
  * WinCreateWindow's. */
+/* A window keeping its own text, and a subclassed entry field, sent their
+ * window parameters as a 64-bit WNDPARAMS (round thirteen W3). */
+static char  own_got[16];
+static ULONG own_got_cch;
+static int   own_set, own_query, field_set;
+static PFNWP old_field;
+
+static MRESULT EXPENTRY own_text_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    PWNDPARAMS wp = (PWNDPARAMS)PVOIDFROMMP(mp1);
+    if (msg == WM_SETWINDOWPARAMS) {
+        ULONG n = wp->cchText < sizeof(own_got) - 1 ? wp->cchText : sizeof(own_got) - 1;
+        own_set++;
+        own_got_cch = wp->cchText;
+        memcpy(own_got, wp->pszText, n);
+        own_got[n] = 0;
+        return (MRESULT)FALSE;
+    }
+    if (msg == WM_QUERYWINDOWPARAMS) {
+        own_query++;
+        if (wp->fsStatus & WPM_TEXT) {
+            ULONG n = wp->cchText > 6 ? 6 : wp->cchText;
+            memcpy(wp->pszText, "secret", n);
+            wp->cchText = n;
+        } else if (wp->fsStatus & WPM_CCHTEXT) {
+            wp->cchText = 6;
+        }
+        return (MRESULT)TRUE;
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static MRESULT EXPENTRY field_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_SETWINDOWPARAMS) field_set++;
+    return old_field(hwnd, msg, mp1, mp2);
+}
+
+static void params_checks(HAB hab)
+{
+    HWND own, field;
+    WNDPARAMS wp;
+    char buf[16];
+    check("WNDPARAMS and CREATESTRUCT are 40 and 68 bytes", sizeof(WNDPARAMS) == 40 && sizeof(CREATESTRUCT) == 68);
+    WinRegisterClass(hab, "WeOwnText", own_text_proc, 0, 0);
+    own = WinCreateWindow(HWND_DESKTOP, "WeOwnText", "", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 1, NULL, NULL);
+    check("WinSetWindowText sends a 64-bit WNDPARAMS, refused by the procedure",
+          own != NULLHANDLE && !WinSetWindowText(own, "new") && own_set == 1 && own_got_cch == 3 && strcmp(own_got, "new") == 0);
+    check("WinQueryWindowText gives the procedure's text",
+          WinQueryWindowText(own, sizeof(buf), buf) == 6 && strcmp(buf, "secret") == 0 && own_query == 1);
+    check("WinQueryWindowTextLength its length", WinQueryWindowTextLength(own) == 6 && own_query == 2);
+    field = WinCreateWindow(HWND_DESKTOP, WC_ENTRYFIELD, "", 0, 0, 0, 100, 20, NULLHANDLE, HWND_TOP, 2, NULL, NULL);
+    old_field = WinSubclassWindow(field, field_proc);
+    check("a subclassed entry field passes WM_SETWINDOWPARAMS on to the built-in one",
+          WinSetWindowText(field, "Hello") && field_set == 1 && WinQueryWindowText(field, sizeof(buf), buf) == 5
+          && strcmp(buf, "Hello") == 0);
+    memset(&wp, 0, sizeof(wp));
+    wp.fsStatus = WPM_CCHTEXT | WPM_CBCTLDATA;
+    wp.cbCtlData = 99;
+    check("a built-in field answers a 64-bit WM_QUERYWINDOWPARAMS",
+          (LONG)(LONG_PTR)WinSendMsg(field, WM_QUERYWINDOWPARAMS, MPFROMP(&wp), 0) == TRUE
+          && wp.cchText == 5 && wp.cbCtlData == 0 && wp.fsStatus == 0);
+    WinDestroyWindow(field);
+    WinDestroyWindow(own);
+}
+
 static char *far_atom_name;
 static ATOM far_atom;
 static PRECTL far_inner_rect;
 static BOOL far_inner_ok;
+/* The text of window 77, which its procedure keeps: a window of the
+ * program's class keeps none of its own (ADR-0209), given at its
+ * creation in the CREATESTRUCT (round thirteen W3). */
+static char far_text[32];
 
 static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
+    PWNDPARAMS wp = (PWNDPARAMS)PVOIDFROMMP(mp1);
+    if (msg == WM_CREATE) {
+        PCREATESTRUCT cs = (PCREATESTRUCT)PVOIDFROMMP(mp2);
+        if (cs && cs->id == 77 && cs->pszText) {
+            strncpy(far_text, cs->pszText, sizeof(far_text) - 1);
+        }
+    }
+    if (WinQueryWindowUShort(hwnd, QWS_ID) == 77) {
+        if (msg == WM_SETWINDOWPARAMS && (wp->fsStatus & WPM_TEXT)) {
+            ULONG n = wp->cchText < sizeof(far_text) - 1 ? wp->cchText : sizeof(far_text) - 1;
+            memcpy(far_text, wp->pszText, n);
+            far_text[n] = 0;
+            return (MRESULT)TRUE;
+        }
+        if (msg == WM_QUERYWINDOWPARAMS && (wp->fsStatus & WPM_TEXT)) {
+            ULONG n = strlen(far_text);
+            if (n > wp->cchText) n = wp->cchText;
+            memcpy(wp->pszText, far_text, n);
+            wp->cchText = n;
+            return (MRESULT)TRUE;
+        }
+    }
     if (msg == WM_CREATE && far_atom_name) {
         far_atom = WinAddAtom(WinQuerySystemAtomTable(), far_atom_name);
         /* A record written past 4 GB by a call made inside another. */
@@ -451,7 +550,7 @@ static void far_string_checks(HAB hab)
     check("WinRegisterClass with its name past 4 GB", WinRegisterClass(hab, f, far_proc, 0, 0));
     hwnd = WinCreateWindow(HWND_DESKTOP, f, f + 0xFFA, 0, 0, 0, 10, 10, HWND_DESKTOP, HWND_TOP, 77, NULL, NULL);
     memset(text, 0, sizeof(text));
-    check("WinCreateWindow with its class and text past 4 GB",
+    check("WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
           hwnd != NULLHANDLE && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "a title past 4 GB") == 0);
     frame = WinCreateStdWindow(HWND_DESKTOP, 0, flags, f, f + 0xFFA, 0, NULLHANDLE, 78, client);
     memset(text, 0, sizeof(text));
@@ -526,6 +625,7 @@ int main(void)
     check("WinRegisterClass with a 64-bit window procedure", WinRegisterClass(hab, "WeClient", client_proc, CS_SIZEREDRAW, 0));
     frame = WinCreateStdWindow(HWND_DESKTOP, WS_VISIBLE, &flags, "WeClient", "WE PM", 0, NULLHANDLE, 0, &client);
     check("WinCreateStdWindow calls WM_CREATE", frame != NULLHANDLE && client != NULLHANDLE && created == 1);
+    check("... with a 64-bit CREATESTRUCT in mp2", create_ok);
     r = WinSendMsg(client, WM_USER + 1, MPFROMLONG(0x1234), MPFROMLONG(0x5678));
     check("WinSendMsg: MPARAMs in, the MRESULT back", LONGFROMMR(r) == 0xABCD && user_seen);
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
@@ -537,6 +637,7 @@ int main(void)
     hook_checks(hab, hmq);
     transfer_checks(hab);
     refused_checks(hab);
+    params_checks(hab);
     far_string_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);

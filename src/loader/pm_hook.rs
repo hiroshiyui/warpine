@@ -174,9 +174,10 @@ pub const HLPM_MENU: i32 = -3;
 pub const MAX_HOOKS_PER_SCOPE: usize = 64;
 /// Bytes reserved below the API caller's stack for the structure a chained
 /// call passes (`SMHSTRUCT`, `RECTL`, `QMSG`, the `SWP` of `WM_MINMAXFRAME`,
-/// `WM_CREATE`'s `CREATESTRUCT`, 52 bytes: round twelve P1, it was 48).
-pub const CHAIN_BLOCK_BYTES: u32 = 64;
-const _: () = assert!(super::pm_structs::CREATESTRUCT_SIZE as u32 <= CHAIN_BLOCK_BYTES);
+/// `WM_CREATE`'s `CREATESTRUCT`, 52 bytes, round twelve P1, it was 48; a
+/// WE program's 68, round thirteen W3, it was 64).
+pub const CHAIN_BLOCK_BYTES: u32 = 72;
+const _: () = assert!(super::pm_structs::CREATESTRUCT_WE_SIZE as u32 <= CHAIN_BLOCK_BYTES);
 /// Most arguments of a chained call (the message-control hook takes 7).
 pub const MAX_CHAIN_ARGS: usize = 8;
 /// The most host frames (calls into the guest: window procedures, dialog

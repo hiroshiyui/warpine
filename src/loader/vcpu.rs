@@ -1809,14 +1809,21 @@ impl super::Loader {
                                 // pointer as its own address); mp2 the
                                 // CREATESTRUCT, just below the caller's
                                 // stack, above the callback's frame (round
-                                // twelve P1; a WE program's is NULL still).
+                                // twelve P1); a WE program's at 64 bits, its
+                                // pointers its own addresses (round thirteen W3).
                                 let mp1 = if self.is_we() { self.we_raise(ctl_data) } else { u64::from(ctl_data) };
-                                let (top, mp2) = if self.is_we() { (regs.rsp, 0) } else {
-                                    let pcs = guest_data_below(self, regs.rsp, super::pm_structs::CREATESTRUCT_SIZE as u64) as u32;
-                                    for (i, v) in create.words32().into_iter().enumerate() {
-                                        self.write_out::<u32>(pcs.wrapping_add((i as u32).wrapping_mul(4)), v);
+                                let words = if self.is_we() { create.words_we(|v| self.we_raise(v)) } else { create.words32().to_vec() };
+                                // A stack past 4 GB, which Warpine's calls
+                                // into a program never use: no structure.
+                                let below = guest_data_below(self, regs.rsp, 4 * words.len() as u64);
+                                let (top, mp2) = match u32::try_from(below) {
+                                    Ok(pcs) => {
+                                        for (i, v) in words.into_iter().enumerate() {
+                                            self.write_out::<u32>(pcs.wrapping_add((i as u32).wrapping_mul(4)), v);
+                                        }
+                                        (below, below)
                                     }
-                                    (u64::from(pcs), u64::from(pcs))
+                                    Err(_) => (regs.rsp, 0),
                                 };
                                 set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc,
                                                 &[u64::from(hwnd), u64::from(WM_CREATE), mp1, mp2]);

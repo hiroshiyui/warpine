@@ -45,12 +45,60 @@ pub struct CreateStruct {
 
 /// `sizeof(CREATESTRUCT)` in a 32-bit program: 13 words.
 pub const CREATESTRUCT_SIZE: usize = 13 * 4;
+/// The words of a `CREATESTRUCT` that are pointers: `pPresParams`,
+/// `pCtlData`, `pszText`, `pszClass` (8 bytes each in a WE program;
+/// handles, as `ULONG`s, stay 4).
+pub const CREATESTRUCT_PTRS: &[usize] = &[0, 1, 10, 11];
+/// `sizeof(CREATESTRUCT)` in a WE program (`<os2/pm.h>` packed at 2, round
+/// thirteen W3): 68 bytes.
+pub const CREATESTRUCT_WE_SIZE: usize = CREATESTRUCT_SIZE + 4 * CREATESTRUCT_PTRS.len();
 
 impl CreateStruct {
     /// Its words in a 32-bit program, in `<pmwin.h>`'s order.
     pub fn words32(&self) -> [u32; 13] {
         [self.pres_params, self.ctl_data, self.id, self.insert_behind, self.owner,
          self.cy as u32, self.cx as u32, self.y as u32, self.x as u32, self.style, self.text, self.class, self.parent]
+    }
+
+    /// Its words in a WE program (round thirteen W3): each pointer of the
+    /// program's given back as its own address (`raise`), a class atom
+    /// (`0xFFFF00nn`) as it is.
+    pub fn words_we(&self, raise: impl Fn(u32) -> u64) -> Vec<u32> {
+        widen_words(&self.words32(), CREATESTRUCT_PTRS, raise)
+    }
+}
+
+/// Where a `WNDPARAMS`'s members lie (`<os2/pm.h>`, packed at 2): in a
+/// 32-bit program, or in a WE program, whose `pszText`, `pPresParams` and
+/// `pCtlData` take 8 bytes (round thirteen W3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WndParamsLayout {
+    pub size: u32,
+    pub cch_text: u32,
+    pub psz_text: u32,
+    pub cb_pres_params: u32,
+    pub cb_ctl_data: u32,
+    /// The pointers take 8 bytes.
+    pub wide: bool,
+}
+
+/// A 32-bit program's `WNDPARAMS`: seven words.
+pub const WNDPARAMS_32: WndParamsLayout =
+    WndParamsLayout { size: 28, cch_text: 4, psz_text: 8, cb_pres_params: 12, cb_ctl_data: 20, wide: false };
+/// A WE program's `WNDPARAMS`: 40 bytes.
+pub const WNDPARAMS_WE: WndParamsLayout =
+    WndParamsLayout { size: 40, cch_text: 4, psz_text: 8, cb_pres_params: 16, cb_ctl_data: 28, wide: true };
+
+impl WndParamsLayout {
+    /// The block's bytes: `fsStatus`, `cchText` and `pszText` (`psz`, a WE
+    /// program's own address), the rest 0.
+    pub fn block(&self, status: u32, cch: u32, psz: u64) -> Vec<u8> {
+        let mut b = vec![0u8; self.size as usize];
+        b[0..4].copy_from_slice(&status.to_le_bytes());
+        b[self.cch_text as usize..][..4].copy_from_slice(&cch.to_le_bytes());
+        let at = self.psz_text as usize;
+        if self.wide { b[at..at + 8].copy_from_slice(&psz.to_le_bytes()) } else { b[at..at + 4].copy_from_slice(&(psz as u32).to_le_bytes()) }
+        b
     }
 }
 
@@ -411,6 +459,37 @@ pub fn narrow_words(wide: &[u32], n: usize, ptrs: &[usize], lower: impl Fn(u64) 
 mod tests {
     /// Round twelve P1: `CREATESTRUCT`'s words in `<pmwin.h>`'s order
     /// (the SDK's layout test holds the offsets to Open Watcom's).
+    /// Round thirteen W3: a WE program's CREATESTRUCT and WNDPARAMS at the
+    /// offsets `crates/warpine-os2-sys`'s bindings assert for x86-64
+    /// (generated from `<os2/pm.h>` by clang): CREATESTRUCT 68 bytes, its
+    /// pointers at 0, 8, 48, 56, `hwndParent` at 64; WNDPARAMS 40, its
+    /// pointers at 8, 20, 32.
+    #[test]
+    fn a_we_program_s_createstruct_and_wndparams_are_laid_out_at_64_bits() {
+        let cs = CreateStruct { pres_params: 0, ctl_data: 0x5000, id: 7, insert_behind: 3, owner: 4,
+                                cy: 20, cx: 30, y: 2, x: 1, style: 0x8000_0000, text: 0x6000, class: 0xFFFF_0003, parent: 9 };
+        let w = cs.words_we(|v| u64::from(v) + 0x1_0000_0000);
+        assert_eq!(w.len() * 4, CREATESTRUCT_WE_SIZE);
+        assert_eq!(CREATESTRUCT_WE_SIZE, 68);
+        let at = |off: usize| w[off / 4];
+        let at64 = |off: usize| u64::from(at(off)) | (u64::from(at(off + 4)) << 32);
+        assert_eq!(at64(0), 0, "NULL stays NULL");
+        assert_eq!(at64(8), 0x1_0000_5000, "pCtlData raised");
+        assert_eq!((at(16), at(20), at(24)), (7, 3, 4), "id, hwndInsertBehind, hwndOwner");
+        assert_eq!((at(28), at(32), at(36), at(40), at(44)), (20, 30, 2, 1, 0x8000_0000));
+        assert_eq!((at64(48), at64(56)), (0x1_0000_6000, 0x1_0000_0003 + 0xFFFF_0000));
+        assert_eq!(at(64), 9, "hwndParent");
+
+        let b = WNDPARAMS_WE.block(crate::loader::constants::WPM_TEXT, 5, 0x1_2345_6789);
+        assert_eq!(b.len(), 40);
+        assert_eq!(&b[4..8], &5u32.to_le_bytes());
+        assert_eq!(&b[8..16], &0x1_2345_6789u64.to_le_bytes());
+        assert_eq!((WNDPARAMS_WE.cb_pres_params, WNDPARAMS_WE.cb_ctl_data), (16, 28));
+        let b = WNDPARAMS_32.block(crate::loader::constants::WPM_TEXT, 5, 0x6000);
+        assert_eq!((b.len(), &b[8..12]), (28, &0x6000u32.to_le_bytes()[..]));
+        assert_eq!((WNDPARAMS_32.cb_pres_params, WNDPARAMS_32.cb_ctl_data), (12, 20));
+    }
+
     #[test]
     fn a_createstruct_is_laid_out_as_pmwin_h_has_it() {
         let cs = super::CreateStruct { pres_params: 1, ctl_data: 2, id: 3, insert_behind: 4, owner: 5, cy: -6, cx: 7, y: 8, x: -9,
