@@ -35,6 +35,3 @@ we_pm_controls: list box text above 4 GB, in and out: FAIL
 # Hooks and Workplace classes.
 we_pm_test: HK_FINDWORD gets the program's text above 4 GB whole: FAIL
 we_pm_test: WinEnumObjectClasses writes a chain of 64-bit OBJCLASS above 4 GB: FAIL
-
-# VIO.
-we_vio_test: VioWrtTTY from above 4 GB: FAIL

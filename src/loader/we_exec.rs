@@ -16,6 +16,7 @@
 // VIO window of its own (`DosRead` / `DosWrite`). Not yet (`doc/TODOs.md`,
 // "WE"): callbacks; PM, VIO, KBD and MOU calls.
 
+use super::guest_ptr::{GuestPtr, Span};
 use std::sync::atomic::Ordering;
 
 use tracing::{debug, warn};
@@ -679,7 +680,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 137), (Reach::Copied, 55), (Reach::Partly, 11), (Reach::Window, 468)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 205), (Reach::Copied, 55), (Reach::Partly, 11), (Reach::Window, 400)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -701,7 +702,8 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // The exception calls' registration records are on the thread's
     // stack, by the API's rule and below 4 GB; a report is read where the
     // program has it (`we_xcpt.rs`).
-    else if matches!(route, Route::Native | Route::Memory | Route::Exception) { Reach::Whole }
+    // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
+    else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem) { Reach::Whole }
     else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
     else if copied != 0 { Reach::Partly }
     else { Reach::Window }
@@ -743,6 +745,60 @@ impl super::Loader {
             "VIOCALLS" => self.viocalls_with(vcpu_id, ordinal, &slot),
             "KBDCALLS" => self.kbdcalls_with(ordinal, &slot),
             _ => self.moucalls_with(ordinal, &slot),
+        }
+    }
+
+    /// A subsystem call (`module`'s ordinal `relative`, row `call`) with a
+    /// WE program's arguments: the six `registers`, then `stack`'s words.
+    fn we_subsystem_from(&self, vcpu_id: u32, module: &'static str, relative: u32, call: &'static WeCall,
+                         registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>) -> ApiResult {
+        let structs = struct_args(module, call.name);
+        let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+        // The call with these arguments, its pointers below 4 GB
+        // or in the window.
+        let run = |registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>| {
+            match we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack,
+                          &|v| self.we_lower(v)) {
+                Ok(args) => {
+                    debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
+                    let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
+                    if structs.is_empty() { dispatch(args) } else {
+                        self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
+                    }
+                }
+                Err(e) => {
+                    warn!("[VCPU {vcpu_id}] WE {}: {e:?}", call.name);
+                    self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
+                }
+            }
+        };
+        // The pointers into the reservation area, each as long as
+        // its call reads or writes there (`we_sub.rs`): copies
+        // below 4 GB for the sub-dispatcher, written back after it
+        // (ADR-0213 addendum 2026-12-20). A converted structure is
+        // copied at its 64-bit layout and narrowed from the copy.
+        let raw: Vec<u64> = (0..usize::from(call.args))
+            .map(|k| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)).unwrap_or(0))
+            .collect();
+        let converted: Vec<(usize, u32, bool)> = structs.iter().map(|s| (s.arg, s.layout.size64, s.back)).collect();
+        let area: Vec<(usize, GuestPtr, Span)> = super::we_sub::sized(call, &converted).iter()
+            .filter(|s| self.ext_offset(raw[s.arg]).is_some())
+            .map(|s| (s.arg, GuestPtr::wide(raw[s.arg]), self.we_sub_span(s, &raw)))
+            .collect();
+        if area.is_empty() { run(registers, stack) } else {
+            let spans: Vec<(GuestPtr, Span)> = area.iter().map(|&(_, p, span)| (p, span)).collect();
+            let other = std::cell::RefCell::new(None);
+            let rc = self.through_low_all(&spans, |lows| {
+                let mut given = raw.clone();
+                for (&(arg, _, _), &low) in area.iter().zip(lows) { given[arg] = u64::from(low); }
+                let mut low_registers = registers;
+                for (r, &v) in low_registers.iter_mut().zip(&given) { *r = v; }
+                match run(low_registers, &|i| given.get(i + REGISTER_ARGS).copied().or_else(|| stack(i))) {
+                    ApiResult::Normal(v) => v,
+                    end => { *other.borrow_mut() = Some(end); NO_ERROR }
+                }
+            });
+            other.into_inner().unwrap_or(ApiResult::Normal(rc))
         }
     }
 
@@ -1514,23 +1570,7 @@ impl super::Loader {
             None if sub_call.is_some() => {
                 let (module, relative, call) = sub_call.expect("a subsystem call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
-                let structs = struct_args(module, call.name);
-                let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                match we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack,
-                              &|v| self.we_lower(v)) {
-                    Ok(args) => {
-                        debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
-                        let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
-                        if structs.is_empty() { dispatch(args) } else {
-                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
-                        }
-                    }
-                    Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
-                    }
-                }
+                self.we_subsystem_from(vcpu_id, module, relative, call, registers, &|i| self.we_stack_arg(regs.rsp, i))
             }
             None => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} ({}) is not available to 64-bit programs yet",
@@ -2277,6 +2317,79 @@ mod tests {
     fn layout_dependent_pointers_pass_only_as_null() {
         assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None, &low).is_ok(), "NULL");
         assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None, &low), Err(ArgError::LayoutNotYet(1)));
+    }
+
+    /// A subsystem call's pointers into the reservation area reach the
+    /// sub-dispatcher as copies as long as the call reads or writes there
+    /// (ADR-0213 addendum 2026-12-20, `we_sub.rs`), written back after it.
+    #[test]
+    fn subsystem_calls_take_pointers_in_the_area() {
+        use crate::loader::constants::{ERROR_VIO_INVALID_PARMS, PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA};
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        assert!(at >= WE_EXT_AREA);
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let get = |va: u64, n: usize| l.read_bytes_at(GuestPtr::wide(va), n).expect("the area's memory");
+        let call = |relative: u32, a: &[u64]| {
+            let (module, relative, row) = we_subsystem(VIOCALLS_BASE + relative).expect("a VIO call");
+            let mut registers = [0u64; REGISTER_ARGS];
+            for (r, &v) in registers.iter_mut().zip(a) { *r = v; }
+            let rest: Vec<u64> = a.iter().skip(REGISTER_ARGS).copied().collect();
+            match l.we_subsystem_from(0, module, relative, row, registers, &|i| rest.get(i).copied()) {
+                ApiResult::Normal(rc) => rc,
+                _ => panic!("a subsystem call ends at once"),
+            }
+        };
+        // VioSetCurPos(hvio, usColumn, usRow), VioGetCurPos(hvio, pusColumn, pusRow).
+        assert_eq!(call(15, &[0, 7, 5]), NO_ERROR);
+        assert_eq!(call(9, &[0, at + 4, at]), NO_ERROR);
+        assert_eq!((get(at, 2), get(at + 4, 2)), (vec![5, 0], vec![7, 0]));
+        // One place below 4 GB, the other in the area.
+        assert_eq!(call(9, &[0, 0x9004, at + 8]), NO_ERROR);
+        assert_eq!((get(at + 8, 2), l.guest_read::<u16>(0x9004)), (vec![5, 0], Some(7)));
+        // VioWrtCharStrAtt(hvio, pAttr, usColumn, usRow, cb, pch), its
+        // count's register holding more than a USHORT above it; then
+        // VioReadCellStr(hvio, usColumn, usRow, pcb, pch), as long as *pcb.
+        let (text, attr, pcb, cells) = (at + 0x100, at + 0x180, at + 0x200, at + 0xFFC);
+        put(text, b"area");
+        put(attr, &[0x2E]);
+        assert_eq!(call(48, &[0, attr, 3, 2, 0xABCD_0000_0004, text]), NO_ERROR);
+        put(pcb, &8u16.to_le_bytes());
+        put(cells, &[0xEE; 12]);
+        assert_eq!(call(24, &[0, 3, 2, pcb, cells]), NO_ERROR);
+        assert_eq!(get(cells, 12), b"a\x2Er\x2Ee\x2Ea\x2E\xEE\xEE\xEE\xEE", "eight bytes across two pages, no more");
+        assert_eq!(get(pcb, 2), [8, 0]);
+        // The count below 4 GB and the buffer in the area.
+        l.guest_write::<u16>(0x9010, 4).unwrap();
+        assert_eq!(call(24, &[0, 3, 2, 0x9010, cells]), NO_ERROR);
+        assert_eq!(l.guest_read::<u16>(0x9010), Some(4));
+        // VioScrollUp(hvio, pCell, cbLines, usRightCol, usBotRow,
+        // usLeftCol, usTopRow): its seventh argument from the stack.
+        put(at + 0x300, b"x\x07");
+        assert_eq!(call(7, &[0, at + 0x300, 1, 79, 24, 0, 0]), NO_ERROR);
+        // VioGetMode(hvio, pvioModeInfo): the 64-bit structure, narrowed
+        // from its copy and widened back into the area.
+        put(at + 0x400, &[0; 38]);
+        put(at + 0x400, &38u16.to_le_bytes());
+        assert_eq!(call(21, &[0, at + 0x400]), NO_ERROR);
+        let mode = get(at + 0x400, 38);
+        assert_eq!(u16::from_le_bytes([mode[0], mode[1]]), 38, "its cb, the 64-bit layout's");
+        assert!(u16::from_le_bytes([mode[4], mode[5]]) >= 80, "its columns");
+        // Where no memory is, the handler fails the call, and nothing is
+        // written to the other place.
+        put(at + 4, &[0xEE, 0xEE]);
+        assert_eq!(call(9, &[0, at + 4, at + 0x10_0000]), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(get(at + 4, 2), [0xEE, 0xEE]);
+        // One place given twice in the area: two copies of it, refused.
+        assert_eq!(call(9, &[0, at, at]), ERROR_INVALID_PARAMETER);
+        // A page the program may not write is no place for an answer.
+        assert_eq!(l.ext_set_mem(l.ext_offset(at + 0x1000).unwrap(), 0x1000, PAG_READ), NO_ERROR);
+        assert_eq!(call(9, &[0, at + 4, at + 0x1000]), ERROR_VIO_INVALID_PARMS);
+        // It is read from, though: VioWrtTTY(hvio, cb, pch).
+        assert_eq!(call(19, &[0, 4, at + 0x1000]), NO_ERROR);
     }
 
     /// VIO, KBD and MOU calls (ADR-0180 addendum, part 17): an ordinal in

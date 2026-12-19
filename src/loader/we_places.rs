@@ -309,10 +309,45 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinNextChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], result: Into(3), ..H },
     Hint { name: "WinPrevChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], inside: &[(4, 3, 2)], result: Into(3), ..H },
     Hint { name: "WinLoadLibrary", values: &[(0, Setup("HAB"))], strings: &[(1, "NOSUCH")], ..H },
+    // VIO, KBD and MOU (round twenty-two), their arguments in the rows'
+    // order, the last documented one first. Nothing waits for a key.
+    Hint { name: "KbdCharIn", values: &[(1, Lit(1))], ..H },
+    Hint { name: "KbdStringIn", values: &[(1, Lit(1))], sizes: &[(3, 16)], pokes: &[(2, 0, Lit(16))], ..H },
+    Hint { name: "KbdOpen", volatile: &[0], ..H },
+    Hint { name: "VioScrollUp", sizes: &[(1, 2)], ..H },
+    Hint { name: "VioScrollDn", sizes: &[(1, 2)], ..H },
+    Hint { name: "VioScrollLf", sizes: &[(1, 2)], ..H },
+    Hint { name: "VioScrollRt", sizes: &[(1, 2)], ..H },
+    Hint { name: "VioWrtCellStr", values: &[(3, Lit(8))], sizes: &[(4, 8)], ..H },
+    Hint { name: "VioWrtCharStr", values: &[(3, Lit(8))], sizes: &[(4, 8)], ..H },
+    Hint { name: "VioWrtCharStrAtt", values: &[(4, Lit(8))], sizes: &[(1, 1), (5, 8)], ..H },
+    Hint { name: "VioWrtNAttr", values: &[(3, Lit(2))], sizes: &[(4, 2)], ..H },
+    Hint { name: "VioWrtNCell", values: &[(3, Lit(2))], sizes: &[(4, 2)], ..H },
+    Hint { name: "VioWrtNChar", values: &[(3, Lit(2))], sizes: &[(4, 2)], ..H },
+    Hint { name: "VioScrLock", sizes: &[(1, 1)], ..H },
+    // As long as *pcb says.
+    Hint { name: "VioReadCellStr", sizes: &[(3, 4), (4, 16)], pokes: &[(3, 0, Lit(16))], ..H },
+    Hint { name: "VioReadCharStr", sizes: &[(3, 4), (4, 16)], pokes: &[(3, 0, Lit(16))], ..H },
+    // A request of 6 bytes for the overscan colour (cb, then type 1).
+    Hint { name: "VioGetState", sizes: &[(1, 38)], pokes: &[(1, 0, Lit(0x0001_0006))], ..H },
+    Hint { name: "VioSetState", sizes: &[(1, 38)], pokes: &[(1, 0, Lit(0x0001_0006))], ..H },
+    // The 64-bit layouts' sizes.
+    Hint { name: "VioGetMode", sizes: &[(1, 38)], pokes: &[(1, 0, Lit(38))], ..H },
+    Hint { name: "VioGetPhysBuf", sizes: &[(1, 16)], ..H },
+    Hint { name: "MouGetPtrShape", sizes: &[(2, 4)], pokes: &[(1, 0, Lit(4))], ..H },
+    Hint { name: "MouSetPtrShape", sizes: &[(2, 4)], pokes: &[(1, 0, Lit(4))], ..H },
+    Hint { name: "VioWrtTTY", skip: Some("its text goes where the sample's lines go; we_vio_test makes it"), ..H },
+    Hint { name: "VioSetMode", skip: Some("it changes the screen the sample writes to"), ..H },
+    Hint { name: "VioPopUp", skip: Some("a pop-up takes the screen"), ..H },
+    Hint { name: "VioSavRedrawWait", skip: Some("it waits for a session switch"), ..H },
+    Hint { name: "VioModeWait", skip: Some("it waits for a mode change"), ..H },
 ];
 
 /// The modules whose calls the sample makes without a PM desktop.
-const DOS_MODULES: &[&str] = &["DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV"];
+const DOS_MODULES: &[&str] = &["DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV", "VIOCALLS", "KBDCALLS", "MOUCALLS"];
+
+/// VIO, KBD and MOU: Pascal calls, made through their reversed imports.
+const SUBSYSTEM_MODULES: &[&str] = &["VIOCALLS", "KBDCALLS", "MOUCALLS"];
 
 /// The rows the sample makes: every one whose call takes its memory
 /// anywhere.
@@ -411,7 +446,9 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         Setup(s) => format!("{{ {i}, {at}, 1, S_{s} }}"),
     }).collect();
     let args: Vec<String> = args.into_iter().map(|a| a.expect("every argument was given")).collect();
-    Ok(format!("    {{ \"{name}\", F({name}), {argc}, {pm}, B_{before}, {result}, {{ {args} }}, {n}, {{ {pokes} }} }},\n",
+    // A subsystem call's row is its reversed import's (`os2/sub.h`).
+    let import = if SUBSYSTEM_MODULES.contains(&c.module) { "_os2p_" } else { "" };
+    Ok(format!("    {{ \"{name}\", F({import}{name}), {argc}, {pm}, B_{before}, {result}, {{ {args} }}, {n}, {{ {pokes} }} }},\n",
                name = c.name, argc = c.args, pm = u8::from(!DOS_MODULES.contains(&c.module)), before = h.before,
                args = args.join(", "), n = pokes.len(), pokes = if pokes.is_empty() { "{ 0, 0, 0, 0 }".to_string() } else { pokes.join(", ") }))
 }

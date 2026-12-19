@@ -4138,7 +4138,9 @@ fn we_structures_from_gcc_and_clang() {
 /// MOU calls through os2/sub.h, arguments in WE's order reaching the
 /// subsystems as Pascal stack slots: VioGetMode with the 64-bit
 /// VIOMODEINFO, cells written and read back, the cursor, VioWrtTTY from
-/// memory above 4 GB, KbdGetStatus, KbdCharIn, the mouse. GCC and clang.
+/// memory above 4 GB and with every pointer in the reservation area
+/// (ADR-0213 addendum 2026-12-20), KbdGetStatus, KbdCharIn, the mouse. GCC
+/// and clang.
 #[test]
 fn we_vio_kbd_mou_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -4153,7 +4155,13 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_vio_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 09/09"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 19/19"), "{compiler}:\n{out}");
+        // Every pointer of a call in the reservation area (round twenty-two).
+        for line in ["VioGetMode's VIOMODEINFO in the area", "VioWrtCharStrAtt and VioReadCellStr with everything in the area",
+                     "VioReadCharStr with its count below 4 GB and its buffer in the area", "VioWrtTTY from the area",
+                     "an answer into the area where no memory is fails the call"] {
+            assert!(out.contains(&format!("we_vio_test: {line}: ok")), "{compiler}: {line}\n{out}");
+        }
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }
@@ -4374,14 +4382,16 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 107), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
                 continue;
             }
             assert!(!out.contains("FAIL") && code == 0, "{compiler} {args:?} (exit {code}):\n{out}");
-            assert_eq!(out.lines().filter(|l| l.starts_with("ok   ") && l.ends_with("at the three places")).count(), calls, "{compiler} {args:?}:\n{out}");
+            // (A VIO call that writes to the screen puts its escape
+            // sequences before its own line.)
+            assert_eq!(out.lines().filter(|l| l.contains("ok   ") && l.ends_with("at the three places")).count(), calls, "{compiler} {args:?}:\n{out}");
             let done = out.lines().find_map(|l| l.strip_prefix("we_places: done, ")).unwrap_or_else(|| panic!("{compiler} {args:?}: not done\n{out}"));
             let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
             assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
@@ -4393,7 +4403,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 133;
+const WE_PLACES_DOS_CALLS: usize = 196;
 const WE_PLACES_PM_CALLS: usize = 52;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link

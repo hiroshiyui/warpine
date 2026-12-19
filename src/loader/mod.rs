@@ -102,6 +102,7 @@ mod we_exec;
 mod we_native;
 mod we_args;
 mod we_structs;
+mod we_sub;
 #[cfg(test)]
 mod we_places;
 /// WE programs' memory past 4 GB (ADR-0203 addendum, stage 4).

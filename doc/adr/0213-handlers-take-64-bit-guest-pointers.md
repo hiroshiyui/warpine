@@ -441,3 +441,20 @@ TCPIP64's calls are no rows of `WE_CALLS`, so `REACH_COUNTS` does not change (`W
 - **`FIONBIO`'s `int` had to be writable**, and an address was taken as long as its stated length where a handler reads at most the longest address: both failed valid calls in the area only.
 
 **Left open:** one set given to `select` twice in the area is refused (two written copies of one place); an output buffer in the area must be writable for its whole stated size, where below 4 GB only what is written must be.
+
+## Addendum 2026-12-20: VIO, KBD and MOU (round twenty-two)
+
+The 95 subsystem calls a WE program may make (68 with pointers) go to sub-dispatchers that read a 32-bit caller's Pascal slots, shared with 32-bit and 16-bit programs. They are not made native handlers: the boundary gives them copies.
+
+**Decision.**
+
+- A pointer argument that lies in the reservation area reaches the sub-dispatcher as a copy below 4 GB (`through_low_all`), as long as its call reads or writes there, written back after the call when the call writes it. Pointers below 4 GB or in the window go as before.
+- The lengths: `gen_api`'s `fixed` marks where the pointer's type gives its size, and `loader/we_sub.rs`'s table for the 22 calls it does not: a count argument (`VioWrtTTY`), the count a `PUSHORT` names (`VioReadCellStr`), a request's own `cb` (`VioGetState`), a string (`MouOpen`), one cell or attribute. A test holds every pointer of every row to exactly one length.
+- A converted structure (`VIOMODEINFO`, `VIOPHYSBUF`) is copied at its 64-bit layout, then narrowed from the copy as before.
+- A length is read from the program's memory once to size the copy; the handler reads it again. With nothing changing it between the two they agree, as no length is cut short of a `USHORT`'s range. A program that changes it meanwhile gets the handler's writes into Warpine's scratch memory of its own guest, never host memory (unverified, Warpine's own).
+- Where no memory is, the handler gets `NO_MEMORY` and fails the call as it fails such a pointer below 4 GB (`VioWrtTTY`, which writes what it can read, writes nothing).
+
+**Measures.** `REACH_COUNTS`: `Whole` 137 to 205, `Window` 468 to 400 (`Partly` 11). `tests/we_area_gaps.txt`: 21 lines to 20. The three-place test makes the subsystem calls too, through their reversed imports (`_os2p_<Name>`, the rows' order): 196 calls in its run without a desktop, 139 succeeding, none differing. The 22 MOU calls fail alike there, no pointer device being open without a display; `VioWrtTTY`, `VioSetMode`, `VioPopUp` and the two waits are left out of it (`we_vio_test` makes `VioWrtTTY`).
+
+**Left open.** One place given for two answers in the area (`VioGetCurPos(&x, &x)`) is refused, where below 4 GB the second answer wins. `VIOFONTINFO.pbData` is a 16:16 pointer by the API's shape and names no memory past 4 GB.
+

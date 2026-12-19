@@ -41,7 +41,7 @@ const _: () = assert!(NO_MEMORY >= WE_POOL_END);
 
 /// What a handler reads or writes at one of its pointers, for
 /// [`super::Loader::through_low_all`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Span {
     /// `len` bytes, written back when `written`.
     Bytes { len: u32, written: bool },
