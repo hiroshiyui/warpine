@@ -36,6 +36,15 @@ pub(crate) enum Span {
     Str,
 }
 
+/// Whether a written copy (`c`: the program's pointer and its length)
+/// overlaps `len` bytes at `p`; only wide pointers are copied.
+fn overlap(c: (GuestPtr, u32, u32, bool), p: GuestPtr, len: u32) -> bool {
+    match (c.0, p) {
+        (GuestPtr::Wide(a), GuestPtr::Wide(b)) => a < b.saturating_add(u64::from(len)) && b < a.saturating_add(u64::from(c.2)),
+        _ => false,
+    }
+}
+
 /// A program's pointer argument, at the width it was passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuestPtr {
@@ -90,7 +99,7 @@ macro_rules! guest_value {
         }
     )*};
 }
-guest_value!(u16, u32, u64);
+guest_value!(u32, u64);
 
 impl super::Loader {
     /// `len` bytes at `p`; None when they are not all the program's
@@ -119,6 +128,16 @@ impl super::Loader {
     #[must_use = "a failed write must fail the call"]
     pub(crate) fn write_at<T: GuestValue>(&self, p: GuestPtr, v: T) -> Option<()> {
         self.write_bytes_at(p, &v.to_le())
+    }
+
+    /// Whether `len` bytes at `p` are memory the program may write, checked
+    /// before a call acts on an output (ADR-0193 rule 6).
+    pub(crate) fn output_ok_at(&self, p: GuestPtr, len: usize) -> bool {
+        match (self.ext_of(p), self.low_of(p)) {
+            (Some(off), _) => self.ext_writable(off, len),
+            (None, Some(low)) => self.guest_output_ok(low, len),
+            (None, None) => false,
+        }
     }
 
     /// `p` as an address below 4 GB, for code that takes one: a narrow
@@ -154,10 +173,17 @@ impl super::Loader {
 
     /// [`Self::through_low`] for each of a call's pointers at once, each
     /// with what the handler reads or writes there: `f` gets their
-    /// addresses below 4 GB in order. A pointer given twice has a copy for
-    /// each, written back in order, as the program's own memory would see
-    /// two writes. Copies are freed when `f` returns.
+    /// addresses below 4 GB in order. Before `f` runs, every copied span
+    /// is read and every written one checked for writing (ADR-0193 rule
+    /// 6), so a call that cannot give back what it writes fails before it
+    /// acts; written spans past 4 GB that overlap are refused, as one
+    /// copy's write-back would undo the other's. When `f` runs, the
+    /// written copies go back after it; when it does not, none does.
     pub(crate) fn through_low_all(&self, ptrs: &[(GuestPtr, Span)], f: impl FnOnce(&[u32]) -> u32) -> u32 {
+        // Every pointer below 4 GB (all of a 32-bit program's): as they are.
+        if let Some(lows) = ptrs.iter().map(|&(p, _)| self.low_of(p)).collect::<Option<Vec<u32>>>() {
+            return f(&lows);
+        }
         let mut lows = Vec::with_capacity(ptrs.len());
         let mut copies: Vec<(GuestPtr, u32, u32, bool)> = Vec::new();
         let mut rc = None;
@@ -170,18 +196,28 @@ impl super::Loader {
             };
             let Some(data) = data else { rc = Some(ERROR_INVALID_PARAMETER); break };
             let len = data.len() as u32;
+            if written && (!self.output_ok_at(p, len as usize) || copies.iter().any(|c| c.3 && overlap(*c, p, len))) {
+                rc = Some(ERROR_INVALID_PARAMETER);
+                break;
+            }
             let Some(copy) = self.alloc_for_warpine(len.max(1)) else { rc = Some(ERROR_NOT_ENOUGH_MEMORY); break };
             copies.push((p, copy, len, written));
             if self.guest_write_bytes(copy, &data).is_none() { rc = Some(ERROR_INVALID_PARAMETER); break; }
             lows.push(copy);
         }
-        let mut rc = rc.unwrap_or_else(|| f(&lows));
-        for &(p, copy, len, written) in &copies {
-            // A page the program freed meanwhile fails the call.
-            if written && self.guest_read_bytes(copy, len as usize).and_then(|d| self.write_bytes_at(p, &d)).is_none() {
-                rc = ERROR_INVALID_PARAMETER;
+        let rc = match rc {
+            Some(refused) => refused,
+            None => {
+                let mut rc = f(&lows);
+                for &(p, copy, len, written) in &copies {
+                    // A page the program freed meanwhile fails the call.
+                    if written && self.guest_read_bytes(copy, len as usize).and_then(|d| self.write_bytes_at(p, &d)).is_none() {
+                        rc = ERROR_INVALID_PARAMETER;
+                    }
+                }
+                rc
             }
-        }
+        };
         let mut mem = self.shared.mem_mgr.lock_or_recover();
         for &(_, copy, _, _) in &copies { mem.free(copy); }
         rc
@@ -301,5 +337,41 @@ mod tests {
         let called = std::cell::Cell::new(false);
         assert_eq!(l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Str)], |_| { called.set(true); NO_ERROR }), ERROR_INVALID_PARAMETER);
         assert!(!called.get(), "refused before the handler runs");
+    }
+
+    /// The review of round fifteen: an output past 4 GB the program may
+    /// not write fails the call before the handler acts (ADR-0193 rule
+    /// 6); a refusal after an earlier copy writes nothing back; written
+    /// spans that overlap are refused.
+    #[test]
+    fn through_low_all_refuses_before_the_handler_acts() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va + 0x1000).unwrap();
+        assert_eq!(l.ext_set_mem(off, 0x1000, PAG_READ), NO_ERROR);
+        let ran = std::cell::Cell::new(false);
+        let handler = |a: &[u32]| { ran.set(true); for &c in a { l.guest_write::<u32>(c, 99).unwrap(); } NO_ERROR };
+        let read_only = [(GuestPtr::wide(va + 0x1000), Span::Bytes { len: 4, written: true })];
+        assert_eq!(l.through_low_all(&read_only, handler), ERROR_INVALID_PARAMETER);
+        assert!(!ran.get(), "a read-only output: the handler never ran");
+        assert_eq!(l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Bytes { len: 4, written: false })], |_| NO_ERROR), NO_ERROR,
+                   "only read: a read-only page will do");
+        // A first output copied, a second that cannot be read: nothing ran,
+        // nothing written back.
+        l.we_write_u32(va, 5).unwrap();
+        let ptrs = [(GuestPtr::wide(va), Span::Bytes { len: 4, written: true }), (GuestPtr::wide(va + 0x2000), Span::Bytes { len: 4, written: true })];
+        assert_eq!(l.through_low_all(&ptrs, handler), ERROR_INVALID_PARAMETER);
+        assert!(!ran.get());
+        assert_eq!(l.we_read_u32(va), Some(5), "not written back");
+        // Overlapping outputs: refused.
+        let ptrs = [(GuestPtr::wide(va), Span::Bytes { len: 8, written: true }), (GuestPtr::wide(va + 4), Span::Bytes { len: 4, written: true })];
+        assert_eq!(l.through_low_all(&ptrs, handler), ERROR_INVALID_PARAMETER);
+        assert!(!ran.get());
+        // A 32-bit program's pointers: as they are, no copies.
+        let low = [(GuestPtr::narrow(0x9000), Span::Bytes { len: 4, written: true }), (GuestPtr::narrow(0x9010), Span::Str)];
+        assert_eq!(l.through_low_all(&low, |a| { assert_eq!(a, &[0x9000, 0x9010]); NO_ERROR }), NO_ERROR);
     }
 }

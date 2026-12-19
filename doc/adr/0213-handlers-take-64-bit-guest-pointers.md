@@ -31,8 +31,8 @@ A separate module for WE programs (a "WRPCALLS" beside DOSCALLS, taking 64-bit p
 
 ## Decision
 
-1. **A guest pointer type.** `GuestPtr` (`guest_mem.rs`) is a program's address at its own width, held as 64 bits. It is made only from a call's argument at the call boundary: `GuestPtr::narrow(u32)` for a 32-bit program's word, `GuestPtr::wide(u64)` for a WE program's register or stack slot. Its arithmetic is checked (`checked_add`). It has no way back to a bare `u32`, so a handler cannot pass a truncated address on.
-2. **Accessors at the pointer's width.** These Loader methods take a `GuestPtr`: `read_at::<T>`, `read_bytes_at`, `write_at::<T>`, `write_bytes_at`, `output_ok_at`, `string_at` (decoded in the codepage, as `read_guest_string` does).
+1. **A guest pointer type.** `GuestPtr` (`guest_ptr.rs`, as built) is a program's address at its own width, held as 64 bits. It is made only from a call's argument at the call boundary: `GuestPtr::narrow(u32)` for a 32-bit program's word, `GuestPtr::wide(u64)` for a WE program's register or stack slot. Its arithmetic is checked (`checked_add`). It has no way back to a bare `u32` but through `low_of`, which gives an address below 4 GB only for memory below 4 GB or in the pool's window (`we_lower`), so a handler cannot pass a truncated address on.
+2. **Accessors at the pointer's width.** These Loader methods take a `GuestPtr`: `read_at::<T>`, `read_bytes_at`, `write_at::<T>`, `write_bytes_at`, `output_ok_at`; a string accessor decoded in the codepage, as `read_guest_string` does, comes with the first handler that needs one.
    - For a 32-bit program, they reach the low 4 GB through the existing calls. Those calls refuse Warpine's protected memory, as they do now.
    - For a WE program, they reach memory below 4 GB the same way, and the pool's window lowered to the pool (`we_lower_phys`). They reach the reservation area page by page through its entries (`ext_read_bytes` / `ext_write_bytes`, ADR-0210). Anything else is no memory.
    - Each handler keeps its own error codes, so a pointer that is no memory fails the call as a bad 32-bit pointer does (`ERROR_INVALID_PARAMETER`, or the call's own code).
@@ -53,7 +53,7 @@ A separate module for WE programs (a "WRPCALLS" beside DOSCALLS, taking 64-bit p
 
 ## Consequences
 
-- One handler serves both widths, and what a WE program passes is what the handler reads: no copy can disagree with the call, and nothing is cut short.
+- One handler serves both widths, and what a WE program passes is what the handler reads. A handler converted outright makes no copy; one that goes through `through_low_all` (stage 2) copies only the lengths it names, so nothing is cut short, and a length it reads from the program's memory is given to it from the same copy.
 - A pointer past 4 GB costs no copy. `DosRead` into a large buffer in the reservation area goes page by page into the program's own frames.
 - Until stage 6, two paths coexist. Every converted call removes some copying code; every unconverted call keeps its marks and their tests.
 - The accessors are the one place that turns a guest address into memory, so a guest address can be bounded and checked in one place for both widths. A handler that still takes `u32` addresses cannot be given a WE pointer past 4 GB: it is copied or refused, as now.
@@ -97,4 +97,20 @@ Tests: `guest_ptr.rs`'s `through_low_all_copies_strings_and_buffers_together` (a
 - `DosTransactNPipe` with a second thread replying.
 
 That makes 50 checks. `DosCallNPipe` is tested only indirectly: its copies are those of `DosTransactNPipe` and the name of `DosFindFirst`, and no sample makes it past 4 GB.
+
+## Addendum 2026-12-19: the review of round fifteen
+
+- **Outputs checked before the call acts** (ADR-0193 rule 6). `through_low_all` used to check a written span past 4 GB only by reading it, and the handler's own check then saw Warpine's copy. A `DosFindFirst` whose handle's place was read-only opened the search, failed at the write-back and leaked the handle. Every written span is now checked for writing (`output_ok_at`, `ext_writable`) before any copy is made, and so is `DosRead` / `DosWrite`'s count place past 4 GB (`count_place`).
+- **No write-back without the call.** When a span cannot be copied, the handler does not run and no copy is written back.
+- **Overlapping outputs.** Written spans past 4 GB that overlap are refused (`ERROR_INVALID_PARAMETER`): each would be written back whole, undoing the other's write. This matches `we_bounce_in`'s refusal of one address given with two lengths.
+- **`DosQueryFSAttach`'s length is read once.** The handler is given, in its place's copy, the very length its buffer's copy was made for, so another thread changing the place cannot make the two disagree.
+- **32-bit programs make no copies and take no lock.** When every pointer is below 4 GB, `through_low_all` calls the handler at once.
+
+**Warpine's choice (unverified):** past 4 GB, a buffer must be readable for its whole declared length (`cbBuf`, `cbIn`, `cbOut`, `*pcbBuffLength`), at most 1 MB. Below 4 GB the handlers take only what they use (a pipe's largest read, the attachment's size), so a length longer than the memory behind it fails past 4 GB where it works below.
+
+Tests: `guest_ptr.rs`'s `through_low_all_refuses_before_the_handler_acts` covers a read-only output refused before the handler, a refusal after an earlier copy writing nothing back, overlapping outputs, and a 32-bit program's pointers passed as they are. `we_hello high` has 51 checks:
+- the pipe's server end blocks before its reply thread starts;
+- `DosFindNext` finds a second file;
+- `DosQueryFSAttach`'s answer is checked (its type and drive name);
+- `DosCallNPipe` with its name, question, answer and count past 4 GB, answered by a server thread.
 

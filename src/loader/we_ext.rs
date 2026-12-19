@@ -353,6 +353,14 @@ impl super::Loader {
         Some(out)
     }
 
+    /// Whether `len` bytes at offset `off` of the area are committed and
+    /// writable: an output checked before the call acts (ADR-0193 rule 6),
+    /// its pages backed now as the write would back them.
+    pub(crate) fn ext_writable(&self, off: u64, len: usize) -> bool {
+        let mut ext = self.shared.ext_mem.lock_or_recover();
+        self.ext_pieces(&mut ext, off, len, true).is_some_and(|p| p.iter().all(|(piece, _)| matches!(piece, Piece::Memory(_))))
+    }
+
     /// Write `data` at offset `off` of the area: only committed, writable
     /// pages, all of them checked (and backed) before any byte is written
     /// (see [`Self::ext_read_bytes`]).
@@ -630,7 +638,9 @@ impl super::Loader {
     /// calls); Err for one Warpine cannot reach.
     fn count_place(&self, pcb: GuestPtr) -> Result<Option<GuestPtr>, u32> {
         if pcb.is_null() { return Ok(None); }
-        self.read_at::<u32>(pcb).map(|_| Some(pcb)).ok_or(ERROR_INVALID_PARAMETER)
+        // Written after the transfer: checked for writing before it.
+        if self.read_at::<u32>(pcb).is_none() || !self.output_ok_at(pcb, 4) { return Err(ERROR_INVALID_PARAMETER); }
+        Ok(Some(pcb))
     }
 
     /// How a chunked read or write ends: a failed chunk after others

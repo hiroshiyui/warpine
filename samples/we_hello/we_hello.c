@@ -155,6 +155,18 @@ static void APIENTRY pipe_reply(ULONG unused)
         DosWrite(pipe_server, "reply", 5, &n);
 }
 
+/* The server of "high"'s DosCallNPipe: a blocking instance that waits
+ * for the call's client, reads its question and answers. */
+static HPIPE call_server;
+static void APIENTRY call_reply(ULONG unused)
+{
+    char q[16];
+    ULONG n = 0;
+    (void)unused;
+    if (DosConnectNPipe(call_server) == NO_ERROR && DosRead(call_server, q, sizeof q, &n) == NO_ERROR && n == 1 && q[0] == 'q')
+        DosWrite(call_server, "answer", 6, &n);
+}
+
 /* "listed" mode (round fourteen W1's review): started by "high" with its
  * argument block and environment past 4 GB; its exit code says what it
  * got. It starts nothing. */
@@ -468,16 +480,23 @@ static int run_high(void)
         PHDIR phdir = e ? (PHDIR)(e + 0x20800) : 0;
         PULONG pcount = e ? (PULONG)(e + 0x20804) : 0, pcb = e ? (PULONG)(e + 0x20808) : 0;
         PFILEFINDBUF3 found = e ? (PFILEFINDBUF3)(e + 0x21000) : 0;
-        int okay = e && DosOpen("C:\\WEFIND.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
-                                OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR && DosClose(hf) == NO_ERROR;
-        if (okay) { memcpy(spec, "C:\\WEFIND.TXT", 14); *phdir = HDIR_CREATE; *pcount = 1; }
+        int okay = e && DosOpen("C:\\WEFIND1.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                                OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR && DosClose(hf) == NO_ERROR
+                   && DosOpen("C:\\WEFIND2.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                              OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR && DosClose(hf) == NO_ERROR;
+        char first[16] = { 0 };
+        if (okay) { memcpy(spec, "C:\\WEFIND?.TXT", 15); *phdir = HDIR_CREATE; *pcount = 1; }
         check("DosFindFirst with its name, handle, buffer and count past 4 GB", okay
               && DosFindFirst(spec, phdir, FILE_NORMAL, found, sizeof(FILEFINDBUF3), pcount, FIL_STANDARD) == NO_ERROR
-              && *pcount == 1 && same(found->achName, "WEFIND.TXT") && *phdir != HDIR_CREATE);
-        if (okay) *pcount = 1;
-        check("and DosFindNext, to their end", okay
-              && DosFindNext(*phdir, found, sizeof(FILEFINDBUF3), pcount) == ERROR_NO_MORE_FILES && DosFindClose(*phdir) == NO_ERROR);
-        if (e) DosDelete("C:\\WEFIND.TXT");
+              && *pcount == 1 && found->cchName == 11 && memcmp(found->achName, "WEFIND", 6) == 0 && *phdir != HDIR_CREATE
+              && (memcpy(first, found->achName, 12), 1));
+        if (okay) { *pcount = 1; memset(found, 0, sizeof(FILEFINDBUF3)); }
+        check("and DosFindNext the other file there, then the end", okay
+              && DosFindNext(*phdir, found, sizeof(FILEFINDBUF3), pcount) == NO_ERROR && *pcount == 1
+              && found->cchName == 11 && memcmp(found->achName, "WEFIND", 6) == 0 && !same(found->achName, first)
+              && (*pcount = 1, DosFindNext(*phdir, found, sizeof(FILEFINDBUF3), pcount)) == ERROR_NO_MORE_FILES
+              && DosFindClose(*phdir) == NO_ERROR);
+        if (e) { DosDelete("C:\\WEFIND1.TXT"); DosDelete("C:\\WEFIND2.TXT"); }
         PTIB tib;
         PPIB pib;
         char low[CCHMAXPATH];
@@ -488,8 +507,10 @@ static int run_high(void)
               && DosQueryExtLIBPATH(path, BEGIN_LIBPATH) == NO_ERROR && same(path, "C:\\WEPATH")
               && DosSetExtLIBPATH("", BEGIN_LIBPATH) == NO_ERROR);
         if (e) { memcpy(spec, "C:", 3); *pcb = 0x200; }
+        if (e) memset(found, 0xFF, 64);
         check("DosQueryFSAttach with its name, buffer and length past 4 GB", e
-              && DosQueryFSAttach(spec, 0, FSAIL_QUERYNAME, (PVOID)found, pcb) == NO_ERROR && *pcb > 0 && *pcb <= 0x200);
+              && DosQueryFSAttach(spec, 0, FSAIL_QUERYNAME, (PVOID)found, pcb) == NO_ERROR && *pcb > 10 && *pcb <= 0x200
+              && *(USHORT *)found == 3 && same((char *)found + 8, "C:"));
     }
     {
         HPIPE hc = 0;
@@ -503,7 +524,10 @@ static int run_high(void)
                    && DosOpen("\\PIPE\\WEHIGH", &hc, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
                               OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
         while (okay && DosConnectNPipe(pipe_server) == ERROR_PIPE_NOT_CONNECTED) DosSleep(1);
-        okay = okay && DosSetNPHState(hc, NP_READMODE_MESSAGE) == NO_ERROR;
+        /* Both ends block from here: the server's thread waits for the
+         * question rather than finding none yet. */
+        okay = okay && DosSetNPHState(hc, NP_READMODE_MESSAGE) == NO_ERROR
+               && DosSetNPHState(pipe_server, NP_READMODE_MESSAGE) == NO_ERROR;
         /* The server peeks at a message past 4 GB before its thread reads it. */
         if (okay) { memcpy(out, "ask", 3); memset(in, 0, 16); *pcb = 0; }
         ULONG n = 0;
@@ -520,6 +544,17 @@ static int run_high(void)
         if (tid) DosWaitThread(&tid, DCWW_WAIT);
         if (hc) DosClose(hc);
         if (pipe_server) DosClose(pipe_server);
+        /* DosCallNPipe: its name, question, answer and count past 4 GB. */
+        char *name = e ? e + 0x22300 : 0, *q = e ? e + 0x22400 : 0, *answer = e ? e + 0x22500 : 0;
+        tid = 0;
+        okay = e && DosCreateNPipe("\\PIPE\\WECALL", &call_server, NP_ACCESS_DUPLEX,
+                                   NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1, 512, 512, 0) == NO_ERROR
+               && DosCreateThread(&tid, call_reply, 0, 0, 65536) == NO_ERROR;
+        if (okay) { memcpy(name, "\\PIPE\\WECALL", 13); q[0] = 'q'; memset(answer, 0, 16); *pcb = 0; }
+        check("DosCallNPipe with its name, question, answer and count past 4 GB", okay
+              && DosCallNPipe(name, q, 1, answer, 16, pcb, 5000) == NO_ERROR && *pcb == 6 && memcmp(answer, "answer", 6) == 0);
+        if (tid) DosWaitThread(&tid, DCWW_WAIT);
+        if (call_server) DosClose(call_server);
     }
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;

@@ -109,6 +109,8 @@ Tests: `we_ext.rs`'s `the_regions_window_names_its_offsets` (its window's offset
 
 ### The first calls of stage 3: DosRead and DosWrite (2026-12-18)
 
+*Superseded in part by ADR-0213 (2026-12-19): `DosRead` / `DosWrite` are native calls (`dos_read_at` / `dos_write_at`), no longer `we_memory_call`'s cases; the chunked transfer through `ext_read` / `ext_write` stays.*
+
 `DosRead` and `DosWrite` with a buffer past 4 GB go through the call boundary's route too (`we_ext.rs`, `ext_read` / `ext_write`), as the calls a program with large buffers makes first:
 
 - **`DosWrite`** reads the buffer at 64 bits a chunk of 1 MB at a time and writes each to the handle through `write_handle`, as the 32-bit call does, going on while each chunk is taken whole.

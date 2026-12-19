@@ -1911,8 +1911,7 @@ impl super::Loader {
                 }
             }
             // A native call (ADR-0213): its pointers whole, no copies.
-            Some((entry, call)) if super::we_native::find(entry.module, entry.name).is_some() => {
-                let native = super::we_native::find(entry.module, entry.name).expect("found just now");
+            Some((entry, call)) if let Some(native) = super::we_native::find(entry.module, entry.name) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let argc = usize::from(call.args);
@@ -2727,6 +2726,7 @@ mod tests {
             assert!(struct_args(n.module, n.name).is_empty(), "{}: no structure converted", n.name);
             assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args == entry.argc, "{}", n.name);
             assert!(!LOWERED_MPARAM_CALLS.contains(&(n.module, n.name)), "{}", n.name);
+            assert!(TABLE_CALLS.iter().all(|t| t.name != n.name), "{}: no table of strings", n.name);
         }
     }
 

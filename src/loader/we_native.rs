@@ -48,11 +48,16 @@ fn through(l: &super::Loader, ptrs: &[(u64, Span)], f: impl FnOnce(&[u32]) -> u3
 }
 
 /// DosQueryFSAttach's buffer: as long as its length's place says (0
-/// when the place cannot be read: the handler fails the call then).
+/// when the place cannot be read: the handler fails the call then). The
+/// handler is given that same length in the place's copy, so another
+/// thread changing the place meanwhile cannot make it write past the
+/// buffer's copy.
 fn fs_attach(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
     let len = l.read_at::<u32>(GuestPtr::wide(a[4])).unwrap_or(0);
-    through(l, &[(a[0], Span::Str), (a[3], written(len)), (a[4], PLACE)],
-            |p| l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), p[1], p[2]))
+    through(l, &[(a[0], Span::Str), (a[3], written(len)), (a[4], PLACE)], |p| {
+        if p[2] != 0 && l.guest_write::<u32>(p[2], len).is_none() { return super::constants::ERROR_INVALID_PARAMETER; }
+        l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), p[1], p[2])
+    })
 }
 
 pub(crate) static WE_NATIVE: &[WeNative] = &[
