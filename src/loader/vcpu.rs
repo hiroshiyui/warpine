@@ -1387,9 +1387,16 @@ impl super::Loader {
                                         // with it), with no more calls into the
                                         // program, and the call returns NULLHANDLE,
                                         // `*phwndClient` too.
+                                        let given = self.shared.window_mgr.lock_or_recover().start_given.take();
                                         if veto && result != 0 {
+                                            warn!("WM_CREATE answered TRUE: window {h_frame:#x} discarded, its creation failed");
                                             self.discard_created_window(h_frame);
                                             if client_out != 0 { self.write_out::<u32>(client_out, 0); }
+                                            // WinStartApp's options wait for the
+                                            // next frame (code review of round twelve).
+                                            if let Some((frame, start)) = given && frame == h_frame {
+                                                self.shared.window_mgr.lock_or_recover().start_options = Some(start);
+                                            }
                                             regs.rax = 0;
                                         } else {
                                             regs.rax = h_frame as u64;
@@ -1788,7 +1795,8 @@ impl super::Loader {
                             ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame, ctl_data, veto, create, client_out } => {
                                 // Dispatch WM_CREATE synchronously; after the callback
                                 // returns CALLBACK_RET_TRAP, FrameKind::WmCreate writes
-                                // h_frame into EAX as WinCreateStdWindow's return value.
+                                // h_frame into EAX as the call's result, or
+                                // discards it on a TRUE answer (`veto`).
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let (return_addr, saved_rsp) = caller_return(self, regs.rsp);
                                 let made = push_frame(callback_stack, CallbackFrame {

@@ -479,7 +479,8 @@ impl super::Loader {
                     // the frame, owned by it, FID_CLIENT; no text, control
                     // data or presentation parameters (Warpine's reading).
                     let create = {
-                        let wm = self.shared.window_mgr.lock_or_recover();
+                        let mut wm = self.shared.window_mgr.lock_or_recover();
+                        wm.start_given = start.clone().map(|s| (h_frame, s));
                         let w = wm.get_window(h_client);
                         super::pm_structs::CreateStruct {
                             id: FID_CLIENT, insert_behind: HWND_TOP, owner: h_frame, parent: h_frame,
@@ -2789,43 +2790,64 @@ impl super::Loader {
     /// `p_create_params`) through its procedure before the call returns,
     /// as the PM Reference has it sent while the dialog is made (round
     /// eight R3; it was queued, so a modeless dialog destroyed at once
-    /// never saw it). Then [`ChainThen::DialogStarted`]: WM_PAINT, the
+    /// never saw it), after its template's items of the program's classes
+    /// got WM_CREATE ([`ChainThen::DialogItemCreated`], round twelve P1).
+    /// Then [`ChainThen::DialogStarted`]: WM_PAINT, the
     /// focus notification, and the modal loop (`modal`) or the handle.
     /// `made` is [`Self::make_dialog`]'s `(hwnd_dlg, hmq, focus)`.
     pub(super) fn start_dialog(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
                                p_create_params: u32, modal: bool) -> ApiResult {
-        use super::pm_hook::{CallChain, CallStep, ChainThen};
-        let (hwnd_dlg, hmq, focus) = made;
         // Its items of the program's own classes first get WM_CREATE, in
         // template order, their control data in mp1 and the CREATESTRUCT
-        // in mp2 (round twelve P1; a WE program's mp2 NULL still).
-        let creates = self.shared.window_mgr.lock_or_recover().dialog_creates.get(&hwnd_dlg).cloned().unwrap_or_default();
-        if !creates.is_empty() {
-            let steps = creates.iter().map(|c| {
-                let block = if self.is_we() { Vec::new() } else { c.create.words32().to_vec() };
-                CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block)
-            }).collect();
-            return self.start_chain(CallChain::new(vcpu_id, steps, false, ChainThen::DialogItemsCreated {
-                hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, params: p_create_params }).positional());
+        // in mp2 (round twelve P1; a WE program's mp2 NULL still), one item
+        // at a time, so one answering TRUE is gone before its children are
+        // asked (code review of round twelve).
+        if let Some(chain) = self.dialog_item_chain(vcpu_id, made, pfn_dlg_proc, p_create_params, modal, 0) {
+            return self.start_chain(chain);
         }
         self.start_chain(self.dialog_init_chain(vcpu_id, made, pfn_dlg_proc, p_create_params, modal))
     }
 
-    /// Dialog `made.0`'s items were sent WM_CREATE ([`Self::start_dialog`];
-    /// `results` one per item, in order): an item that answered TRUE is
-    /// discarded with its children, no more calls into it (Warpine's
-    /// reading of WinCreateWindow's veto for a template's item: left out of
-    /// the dialog, the dialog made without it), the focus moved on if it
-    /// was the one to get it; then WM_INITDLG.
-    pub(super) fn dialog_items_created(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
-                                       results: &[u32]) -> super::pm_hook::ChainEnd {
+    /// The chain sending WM_CREATE to dialog `made.0`'s first recorded item
+    /// at `from` or after it that is still a window (a refusing item's
+    /// children went with it), or `None` when none is left.
+    fn dialog_item_chain(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
+                         from: usize) -> Option<super::pm_hook::CallChain> {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let (hwnd_dlg, hmq, focus) = made;
+        let (index, c) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let items = wm.dialog_creates.get(&hwnd_dlg)?;
+            items.iter().enumerate().skip(from).find(|(_, c)| wm.is_window(c.hwnd)).map(|(i, c)| (i, *c))?
+        };
+        let block = if self.is_we() { Vec::new() } else { c.create.words32().to_vec() };
+        let step = CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block);
+        Some(CallChain::new(tid, vec![step], false, ChainThen::DialogItemCreated {
+            hwnd_dlg, hmq, focus, dlg_proc, modal, params, index: index as u32 }).positional())
+    }
+
+    /// Item `index` of dialog `made.0`'s recorded items answered WM_CREATE
+    /// with `answer` ([`Self::start_dialog`]): TRUE discards it with its
+    /// children, no more calls into them (Warpine's reading of
+    /// WinCreateWindow's veto for a template's item: left out of the
+    /// dialog, the dialog made without it); then the next item, or, when
+    /// none is left, the focus moved on if it was to go to a discarded
+    /// item, and WM_INITDLG.
+    pub(super) fn dialog_item_created(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
+                                      (index, answer): (u32, u32)) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let (hwnd_dlg, hmq, mut focus) = made;
-        let creates = self.shared.window_mgr.lock_or_recover().dialog_creates.remove(&hwnd_dlg).unwrap_or_default();
-        for (c, &r) in creates.iter().zip(results) {
-            if r != 0 { self.discard_created_window(c.hwnd); }
+        let item = self.shared.window_mgr.lock_or_recover().dialog_creates.get(&hwnd_dlg)
+            .and_then(|items| items.get(index as usize)).map(|c| c.hwnd);
+        if answer != 0 && let Some(hwnd) = item {
+            warn!("dialog {hwnd_dlg:#x}: item {hwnd:#x} answered WM_CREATE TRUE, left out of the dialog");
+            self.discard_created_window(hwnd);
+        }
+        if let Some(next) = self.dialog_item_chain(tid, made, dlg_proc, params, modal, index as usize + 1) {
+            return ChainEnd::Next(Box::new(next));
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        wm.dialog_creates.remove(&hwnd_dlg);
         // A procedure that destroyed the dialog: no WM_INITDLG, as
         // `dialog_started` ends one destroyed by it.
         if !wm.is_window(hwnd_dlg) { return ChainEnd::Return(if modal { DID_ERROR } else { hwnd_dlg }); }
@@ -3014,7 +3036,8 @@ impl super::Loader {
                 // P1; the hwndInsertBehind is Warpine's choice).
                 if let Some((base, size)) = at && let Some(w) = wm.get_window(ch).filter(|w| w.pfn_wp != 0) {
                     let o = &item.offsets;
-                    let ptr = |off: u16, len: usize| ItemOffsets::inside(off, len, size).map_or(0, |off| base.wrapping_add(u32::from(off)));
+                    let ptr = |off: u16, len: usize| ItemOffsets::inside(off, len, size)
+                        .and_then(|off| base.checked_add(u32::from(off))).unwrap_or(0);
                     let create = super::pm_structs::CreateStruct {
                         pres_params: ptr(o.pres_params, 4), ctl_data: ptr(o.ctl_data, 2), id: w.id, insert_behind: HWND_TOP,
                         owner: w.owner, cy: w.cy, cx: w.cx, y: w.y, x: w.x, style: w.style, text: ptr(o.text, 1),

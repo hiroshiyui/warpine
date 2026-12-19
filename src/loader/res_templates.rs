@@ -462,6 +462,17 @@ fn parse_menu_items(data: &[u8], offset: &mut usize, count: usize, codepage: u32
 mod tests {
     use super::*;
 
+    /// Round twelve P1: a part's offset counts only when the whole part
+    /// lies inside what was read of the template.
+    #[test]
+    fn an_items_offset_counts_only_inside_the_template() {
+        assert_eq!(ItemOffsets::inside(10, 4, 14), Some(10), "ending at the template's end");
+        assert_eq!(ItemOffsets::inside(11, 4, 14), None, "past it");
+        assert_eq!(ItemOffsets::inside(NO_OFFSET, 1, 100_000), None, "no part");
+        assert_eq!(ItemOffsets::inside(0xFFFE, usize::MAX, usize::MAX), None, "no overflow");
+        assert_eq!(ItemOffsets::default().ctl_data, NO_OFFSET);
+    }
+
     fn latin1(b: &[u8], _cp: u32) -> String { b.iter().map(|&c| c as char).collect() }
 
     /// A menu template: header, then items; `items` as (style, id, text).

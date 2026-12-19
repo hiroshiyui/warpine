@@ -1097,6 +1097,10 @@ pub struct WindowManager {
     /// `WinStartApp`'s options for this process's first frame, until it
     /// takes them (`pm_startapp.rs`).
     pub start_options: Option<super::pm_startapp::StartOptions>,
+    /// The frame that took [`Self::start_options`] while its client's
+    /// WM_CREATE runs, and the options: given back when the client refuses
+    /// its creation (code review of round twelve).
+    pub start_given: Option<(u32, super::pm_startapp::StartOptions)>,
 }
 
 /// The caret of a text control as last painted, in the surface coordinates
@@ -1274,6 +1278,7 @@ impl WindowManager {
             switch_list: Default::default(),
             apps: Default::default(),
             start_options: super::pm_startapp::StartOptions::inherited(),
+            start_given: None,
         }
     }
     pub fn register_class(&mut self, name: String, pfn_wp: u32, style: u32) {
@@ -2788,6 +2793,7 @@ impl WindowManager {
             self.hidden_with_owner.remove(&h);
             self.update_disabled.remove(&h);
             self.dialog_creates.remove(&h);
+            if self.start_given.as_ref().is_some_and(|(f, _)| *f == h) { self.start_given = None; }
             // The active frame too: with no other frame to activate it was
             // left naming a window that no longer exists.
             for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.capture_hwnd, &mut self.pressed_control] {
@@ -3289,7 +3295,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
-            hooks: _, atoms: _, start_options: _, playback: _,
+            hooks: _, atoms: _, start_options: _, start_given: _, playback: _,
         } = &wm;
     }
 

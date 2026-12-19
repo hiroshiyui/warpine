@@ -390,9 +390,11 @@ impl CallStep {
     /// Message `msg` sent to `hwnd`'s procedure `wnd_proc` with `mp1`, its
     /// mp2 the address of `block`, copied below the caller's stack (empty:
     /// mp2 NULL).
+    /// `mp1` is the program's own pointer, given back raised to a WE
+    /// procedure (code review of round twelve).
     pub fn send_block(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u32, block: Vec<u32>) -> Self {
         CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, 0], block, block_arg: 3,
-                          stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None }
+                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None }
     }
 
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
@@ -461,11 +463,11 @@ pub(crate) enum ChainThen {
     /// (`modal`, procedure `dlg_proc`, `owner` the frame it disabled) or
     /// return its handle.
     DialogStarted { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, owner: u32 },
-    /// The items of dialog `hwnd_dlg` of the program's own classes were
-    /// sent WM_CREATE (round twelve P1, positional): leave out those that
-    /// answered TRUE, then WM_INITDLG as [`Self::DialogStarted`] does
-    /// (`params` its mp2).
-    DialogItemsCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u32 },
+    /// Item `index` of dialog `hwnd_dlg`'s items of the program's own
+    /// classes was sent WM_CREATE (round twelve P1): discard it if it
+    /// answered TRUE, then the next item still there, then WM_INITDLG as
+    /// [`Self::DialogStarted`] does (`params` its mp2).
+    DialogItemCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u32, index: u32 },
     /// The message-filter hooks of a modal loop saw the message in the
     /// `QMSG` at `pqmsg`: dispatch it (unless swallowed) and go on with
     /// the loop.
@@ -850,8 +852,8 @@ impl Loader {
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc, modal, owner } =>
                 self.dialog_started(hwnd_dlg, hmq, focus, dlg_proc, modal, owner, chain.last),
-            ChainThen::DialogItemsCreated { hwnd_dlg, hmq, focus, dlg_proc, modal, params } =>
-                self.dialog_items_created(chain.tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal, &chain.results),
+            ChainThen::DialogItemCreated { hwnd_dlg, hmq, focus, dlg_proc, modal, params, index } =>
+                self.dialog_item_created(chain.tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal, (index, chain.last)),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);

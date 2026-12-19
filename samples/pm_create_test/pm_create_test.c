@@ -26,6 +26,7 @@
  * followed by "pm_create_test: done <passed>/<total>".
  */
 #define INCL_WIN
+#define INCL_DOSRESOURCES
 #include <os2.h>
 #include <string.h>
 #include "pm_create_test.h"
@@ -40,6 +41,7 @@ static int n_passed = 0;
 typedef struct { int seen; MPARAM mp1; int has_cs; CREATESTRUCT cs; } SEEN;
 static SEEN made, client_ok, client_veto, item, veto_item;
 static int n_initdlg_before_items = 0, n_creates = 0;
+static int item_order = 0, veto_order = 0;
 static ULONG item_word = 0;
 
 typedef struct { USHORT cb; USHORT magic; } CTLDATA;
@@ -93,6 +95,8 @@ static void record( SEEN *s, MPARAM mp1, MPARAM mp2 )
     s->seen++;
     s->mp1 = mp1;
     s->has_cs = mp2 != NULL;
+    if( s == &item ) item_order = n_creates + 1;
+    if( s == &veto_item ) veto_order = n_creates + 1;
     if( mp2 != NULL ) s->cs = *(PCREATESTRUCT)mp2;
     n_creates++;
 }
@@ -135,7 +139,19 @@ static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         check( "... its class", same( item.cs.pszClass, "CreateCls" ), TRUE );
         check( "... its style", ( item.cs.flStyle & WS_VISIBLE ) != 0, TRUE );
         check( "... the item is in the dialog", WinWindowFromID( hwnd, ID_ITEM ) != NULLHANDLE, TRUE );
+        check( "... in template order", item_order != 0 && item_order < veto_order, TRUE );
         check( "... the refusing item was asked", veto_item.seen, 1 );
+        check( "... with its own CREATESTRUCT", veto_item.has_cs && veto_item.cs.id == ID_VETO, TRUE );
+        {
+            PVOID res = NULL;
+            ULONG size = 0;
+            ULONG at = (ULONG)item.cs.pCtlData;
+            DosGetResource( NULLHANDLE, RT_DIALOG, ID_DLG, &res );
+            DosQueryResourceSize( NULLHANDLE, RT_DIALOG, ID_DLG, &size );
+            check( "... pCtlData points into the template",
+                   res != NULL && at >= (ULONG)res && at < (ULONG)res + size, TRUE );
+            check( "... and pszText", (ULONG)item.cs.pszText >= (ULONG)res && (ULONG)item.cs.pszText < (ULONG)res + size, TRUE );
+        }
         check( "... and is left out of the dialog", WinWindowFromID( hwnd, ID_VETO ) == NULLHANDLE, TRUE );
         check( "... the dialog's other items are there", WinWindowFromID( hwnd, ID_OK ) != NULLHANDLE, TRUE );
         WinPostMsg( hwnd, WM_COMMAND, MPFROMSHORT( ID_OK ), 0 );

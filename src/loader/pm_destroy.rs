@@ -301,8 +301,9 @@ impl WindowManager {
 
 impl Loader {
     /// WinDestroyWindow (PMWIN 728) on thread `tid`.
-    /// Discard the window WinCreateWindow just made, whose WM_CREATE
-    /// answered TRUE: removed with its descendants, no window procedure
+    /// Discard a window just made whose WM_CREATE answered TRUE
+    /// (WinCreateWindow's window, WinCreateStdWindow's frame, a dialog
+    /// template's item): removed with its descendants, no window procedure
     /// called (Warpine's choice: the Reference says only that the window
     /// is discarded).
     pub(crate) fn discard_created_window(&self, hwnd: u32) {

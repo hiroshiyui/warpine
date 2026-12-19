@@ -69,7 +69,9 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
 /// removed and no more calls made (third addendum). Dialogs' loops and
 /// drags have work left that the API must finish; a chain of
 /// SOM's that only gives its result back is left as any other such
-/// chain.
+/// chain. A `WM_CREATE` left by an exception never answered TRUE: its
+/// window stays and the call is left with it made (`*phwndClient` set),
+/// as Warpine's reading (code review of round twelve).
 fn leavable(kind: &FrameKind) -> bool {
     match kind {
         FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. }

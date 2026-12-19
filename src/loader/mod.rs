@@ -323,11 +323,12 @@ pub(crate) enum FrameKind {
         /// Guest memory blocks to free once exception handling is complete.
         guest_allocs: Vec<u32>,
     },
-    /// A WM_CREATE callback dispatched synchronously by WinCreateStdWindow.
-    /// After the client window procedure returns, the frame window handle
-    /// (`h_frame`) is written into EAX as the return value of WinCreateStdWindow.
-    /// `veto`: WinCreateWindow's, whose window (`h_frame`) a TRUE result
-    /// discards, the call returning NULLHANDLE (the PM Reference).
+    /// A WM_CREATE callback dispatched synchronously by WinCreateWindow or
+    /// WinCreateStdWindow. After the window procedure returns, `h_frame`
+    /// (the window, or the standard window's frame) is written into EAX as
+    /// the call's result; with `veto` a TRUE result discards it instead,
+    /// the call returning NULLHANDLE and `client_out` (WinCreateStdWindow's
+    /// `phwndClient`, 0: none) set to NULLHANDLE (the PM Reference).
     WmCreate { h_frame: u32, veto: bool, client_out: u32 },
     /// `WM_MINMAXFRAME` sent to a frame's client before the frame is
     /// minimized, maximized or restored (`op`, one `SWP_*` state flag) to
@@ -405,12 +406,10 @@ pub(crate) enum ApiResult {
         mp1: u64,
         mp2: u64,
     },
-    /// Dispatch WM_CREATE synchronously from WinCreateStdWindow.
-    /// After the client window procedure returns, `h_frame` is placed in EAX
-    /// as the return value of WinCreateStdWindow (regardless of WM_CREATE's
-    /// own return value).
-    /// `ctl_data` is `mp1` (WinCreateWindow's pCtlData); with `veto` a
-    /// TRUE result discards `h_frame` and the call returns NULLHANDLE.
+    /// Dispatch WM_CREATE synchronously from WinCreateWindow or
+    /// WinCreateStdWindow (`FrameKind::WmCreate`): `h_frame` is the call's
+    /// result unless `veto` and a TRUE answer discard it.
+    /// `ctl_data` is `mp1` (WinCreateWindow's pCtlData); `create` mp2.
     WmCreateCallback {
         wnd_proc: u32,
         hwnd:     u32,
