@@ -1545,8 +1545,10 @@ impl super::Loader {
             if flag & OBJ_TILE != 0 || self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER); }
             return Some(self.ext_alloc_mem(cb, flag & !WRP_OBJ_AREA, |va| self.we_write_u64(a0, va).is_some()));
         }
-        // A block address past 4 GB that is neither the pool's window nor
-        // the area (or the area's in a process without one) is no block:
+        // A block address the program has no memory at (past 4 GB in
+        // neither the pool's window nor the area, the area's in a process
+        // without one, or below 4 GB in the pool's own range, which is
+        // mapped only at `WE_HIGH_BASE`) is no block:
         // as the handlers answer one below 4 GB or in the area, not the
         // boundary's refusal (one refusal rule). DosQueryMem is left to
         // its row: no handler of it answers an address so.
@@ -2411,6 +2413,15 @@ mod tests {
                    "a place that is no memory");
         // A commit past the frames: no memory, and no fallback to the pool.
         assert_eq!(alloc(WE_EXT_SIZE + 0x1000, rw | PAG_COMMIT | WRP_OBJ_AREA).0, Some(ERROR_NOT_ENOUGH_MEMORY));
+        // A block address that is no block (one refusal rule): past the
+        // window and the area, and the pool's own range below 4 GB.
+        for name in ["DosFreeMem", "DosSetMem"] {
+            for at in [0x7000_0000_0000u64, u64::from(WE_POOL_BASE) + 0x1000] {
+                assert_eq!(l.we_memory_call(name, [at, 0x1000, u64::from(rw | PAG_COMMIT)]), Some(ERROR_INVALID_ADDRESS), "{name} {at:#x}");
+            }
+            assert_eq!(l.we_memory_call(name, [0x9000, 0x1000, u64::from(rw | PAG_COMMIT)]), None, "{name}: below 4 GB, the handler's");
+        }
+        assert_eq!(l.we_memory_call("DosQueryMem", [0x7000_0000_0000, place, place]), None, "DosQueryMem: left to its row");
         // The test mode: OBJ_ANY is the area.
         l.shared.we_area_first.store(true, Ordering::Release);
         let (rc, at) = alloc(0x10000, rw | OBJ_ANY);
@@ -2428,6 +2439,8 @@ mod tests {
         let none = crate::loader::Loader::new_mock();
         none.shared.we_program.store(true, Ordering::Relaxed);
         for l in [&pool_only, &none] {
+            // The area's addresses are no block without an area.
+            assert_eq!(l.we_memory_call("DosFreeMem", [WE_EXT_AREA + 0x1000, 0, 0]), Some(ERROR_INVALID_ADDRESS));
             l.guest_write::<u64>(0x9000, 0).unwrap();
             assert_eq!(l.we_memory_call("DosAllocMem", [0x9000, 0x1000, flag]), Some(ERROR_NOT_ENOUGH_MEMORY));
             assert_eq!(l.guest_read::<u64>(0x9000), Some(0));
@@ -2584,7 +2597,7 @@ mod tests {
             assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Pointer, why), ApiResult::Normal(0)));
         }
         let pointers = WE_CALLS.iter().filter(|c| c.refused == WeRefused::Code && c.result == WeResult::Pointer).count();
-        assert!(pointers > 0, "SOM's calls giving pointers");
+        assert_eq!(pointers, 59, "SOM's calls giving pointers");
     }
 
     /// A WE DLL's `_DLL_InitTerm` (ADR-0198) is one System V step of a

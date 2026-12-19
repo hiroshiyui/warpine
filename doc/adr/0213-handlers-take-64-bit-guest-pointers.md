@@ -126,7 +126,7 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 
 ### Decisions
 
-1. **Failures are made deterministic.** `WARPINE_HIGH_MEMORY=area` gives `OBJ_ANY` memory from the reservation area first (`HighMemory::AreaFirst`, `SharedState::we_area_first`): what a program sees once its pool is full, from its first allocation. The integration test `we_samples_with_memory_from_the_area_first` runs the WE samples that allocate such memory under it and holds their failing checks to exactly `tests/we_area_gaps.txt`. A check that fails and is not listed is a regression (or a new gap, to list); a listed check that passes is a gap closed, and the test fails until it is struck off. On 2026-12-19 the list has 21 checks in five samples: SOM's `somRenew`, the container's structures and `pStorage`, dialogs' and controls' pointer parameters, `HK_FINDWORD`, `WinEnumObjectClasses`, `VioWrtTTY`.
+1. **Failures are made deterministic.** `WARPINE_HIGH_MEMORY=area` gives `OBJ_ANY` memory from the reservation area first (`HighMemory::AreaFirst`, `SharedState::we_area_first`): what a program sees once its pool is full, from its first allocation *(since the addendum below, `OBJ_ANY` stays in the pool and fails when it is full; the mode now stands for memory asked for with `WRP_OBJ_AREA`)*. The integration test `we_samples_with_memory_from_the_area_first` runs the WE samples that allocate such memory under it and holds their failing checks to exactly `tests/we_area_gaps.txt`. A check that fails and is not listed is a regression (or a new gap, to list); a listed check that passes is a gap closed, and the test fails until it is struck off. On 2026-12-19 the list has 21 checks in five samples: SOM's `somRenew`, the container's structures and `pStorage`, dialogs' and controls' pointer parameters, `HK_FINDWORD`, `WinEnumObjectClasses`, `VioWrtTTY`.
 2. **One route a call.** `we_exec::route(ordinal)` alone decides how a call reaches its handler (`Route`: `Socket`, `Exception`, `Memory`, `StartProcess`, `SomSpecial`, `InfoBlocks`, `ExitList`, `CreateThread`, `Table`, `Pm`, `Subsystem`, `Native`, `Registry`, `Unavailable`), and the dispatch follows it. `every_call_has_one_route` holds every hand-kept list to it: each names calls that exist, and each call goes the route its list means.
 3. **The reach of every call is counted.** `we_exec::reach(row)` says what a call's pointers take of memory in the area (`Reach`), from its route and its marks, and a refused call's warning names it. `calls_reach_memory_past_4_gb_as_counted` pins the counts, so a change in them is a decision:
 
@@ -195,7 +195,7 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 | `DosQueryFSAttach`, a length's place not writable | 87 before the drive's checks | the handler's answer, after them |
 | a refused call whose result is a pointer (59 SOM rows) | 87 as the pointer | NULL |
 | a refused TCPIP64 call giving a pointer | NULL, no error | NULL with `SOCEFAULT` |
-| `DosFreeMem` / `DosSetMem`, an address past 4 GB in neither the window nor the area (or the area's without one) | 87 | `ERROR_INVALID_ADDRESS`, as the handlers answer no block |
+| `DosFreeMem` / `DosSetMem`, an address the program has no memory at: past 4 GB in neither the window nor the area, the area's without one, or below 4 GB in the pool's own range (mapped only at `WE_HIGH_BASE`) | 87 | `ERROR_INVALID_ADDRESS`, as the handlers answer no block |
 
 **Consequences the rule brings** (a handler now runs where the call was refused at once):
 - `DosRead` on an anonymous pipe with a bad buffer waits for data before it fails, as the 32-bit call does.
@@ -213,4 +213,10 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 - A refused socket call reports `SOCEFAULT` whatever the reason.
 
 **Tests:** `a_pointer_that_is_no_memory_fails_as_below_4_gb` (`we_native.rs`: every native call, each pointer at `NO_MEMORY`, outside the window and the area, and in the area where no block is, the three answers equal); `through_low_all_gives_no_memory_for_what_is_not_the_programs`, `through_low_all_copies_strings_and_buffers_together` (`guest_ptr.rs`); `we_hello high`, 59 checks (a bad buffer does not hide a bad handle, level or pipe; `DosFreeMem` of no block; a read into a decommitted page takes nothing), 19 with the pool alone.
+
+**The review of this round** (three readers, each finding put to a second reader to refute; nothing found against isolation):
+- `DosRead` into area memory checked the first 64 MB for writing and then read the whole length: a tail the program may not write lost a chunk the file had given. One length now, the 64 MB a read takes, for the check and the read, as for a 32-bit program.
+- Tests added: `a_span_is_reachable_by_its_pages_states_without_frames` (`we_ext.rs`); `DosFreeMem` / `DosSetMem` of no block and `DosQueryMem` left to its row (`we_exec.rs`); the 59 pointer rows counted.
+- Words: the reference manual's pointer rule, two changelog entries, and the address rule's wording (the pool's own range below 4 GB is no block either).
+- **Tests still indirect:** `DosWrite` from an area buffer partly unreadable, and a `DosRead` past 64 MB, have no test of their own (they need a file behind a mock loader); `ext_reachable` and the sample's decommitted-page read cover their parts.
 

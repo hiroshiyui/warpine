@@ -754,6 +754,36 @@ mod tests {
 
     const RW: u32 = PAG_READ | PAG_WRITE;
 
+    /// `ext_reachable`: a span's pages by their states, for reading and
+    /// for writing, at its edges, and without backing any page.
+    #[test]
+    fn a_span_is_reachable_by_its_pages_states_without_frames() {
+        let l = we_loader();
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va).unwrap();
+        // Pages: 0 read-write, 1 read-only, 2 decommitted, 3 read-write.
+        assert_eq!(l.ext_set_mem(off + 0x1000, 0x1000, PAG_READ), NO_ERROR);
+        assert_eq!(l.ext_set_mem(off + 0x2000, 0x1000, PAG_DECOMMIT), NO_ERROR);
+        let frames = l.shared.ext_mem.lock_or_recover().frames.in_use();
+        for (at, len, read, write) in [
+            (0u64, 0x1000u32, true, true), (0, 0, true, true), (0xFFF, 1, true, true), (0x800, 0x800, true, true),
+            (0, 0x1001, true, false), (0x1000, 0x1000, true, false), (0x1000, 0, true, false),
+            (0, 0x2001, false, false), (0x2000, 1, false, false), (0x2FFF, 2, false, false),
+            (0x3000, 0x1000, true, true), (0x3FFF, 1, true, true),
+        ] {
+            assert_eq!((l.ext_reachable(off + at, len, false), l.ext_reachable(off + at, len, true)), (read, write), "{at:#x} + {len:#x}");
+        }
+        assert_eq!(l.shared.ext_mem.lock_or_recover().frames.in_use(), frames, "no page backed by the check");
+        // Past the area's end, and a length that would wrap.
+        let size = l.shared.ext_mem.lock_or_recover().size;
+        assert!(!l.ext_reachable(size, 0, false) || l.ext_offset(WE_EXT_AREA + size).is_none());
+        assert!(!l.ext_reachable(size - 0x800, 0x1000, false) && !l.ext_reachable(u64::MAX - 4, 8, true));
+        // A page a write has backed stays reachable by its entry.
+        l.ext_write_bytes(off, b"x").unwrap();
+        assert!(l.ext_reachable(off, 0x1000, true) && l.ext_reachable(off, 0x1000, false));
+    }
+
     fn we_loader() -> crate::loader::Loader {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);

@@ -28,11 +28,11 @@ use super::managers::PIPE_HANDLE_BASE;
 use super::ipc::*;
 use super::vfs::*;
 
-/// How often a semaphore wait looks at the process end.
 /// The most one `DosRead` takes: far larger than any realistic single
 /// read, and a bound on what a program's length makes Warpine allocate.
 const MAX_READ_BYTES: u32 = 64 * 1024 * 1024;
 
+/// How often a semaphore wait looks at the process end.
 const SEM_POLL: Duration = Duration::from_millis(100);
 
 /// When a semaphore wait of `msec` ms (`SEM_INDEFINITE_WAIT`: forever) ends.
@@ -331,7 +331,11 @@ impl super::Loader {
     /// 32-bit program (ADR-0213 addendum, one refusal rule).
     pub(crate) fn dos_read_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
         let low = match self.ext_of(buf) {
-            Some(off) if self.ext_reachable(off, len.min(MAX_READ_BYTES), true) => return self.ext_read(hf, off, len, actual),
+            // One length for the check and the read: what a read takes,
+            // as for a 32-bit program (review of round seventeen).
+            Some(off) if self.ext_reachable(off, len.min(MAX_READ_BYTES), true) => {
+                return self.ext_read(hf, off, len.min(MAX_READ_BYTES), actual);
+            }
             Some(_) => NO_MEMORY,
             None => self.low_of(buf).unwrap_or(NO_MEMORY),
         };
