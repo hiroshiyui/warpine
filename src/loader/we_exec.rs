@@ -183,8 +183,7 @@ struct StructArg {
 
 /// The calls whose structures WE programs pass laid out for 64-bit code
 /// (ADR-0180 addendum, robustness part 11): converted into a 32-bit copy
-/// in a Warpine allocation for the handler, as `TABLE_CALLS` converts a
-/// table, where the generated table allowed them only NULL.
+/// in a Warpine allocation for the handler, where the generated table allowed them only NULL.
 static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("DOSCALLS", "DosListIO", &[StructArg { arg: 2, layout: &LISTIO, count: Some(1), back: true, levels: None }]),
     ("DOSCALLS", "DosListIOL", &[StructArg { arg: 2, layout: &LISTIOL, count: Some(1), back: true, levels: None }]),
@@ -450,15 +449,6 @@ fn struct_args(module: &str, name: &str) -> &'static [StructArg] {
     STRUCT_CALLS.iter().find(|(m, n, _)| *m == module && *n == name).map_or(&[], |(_, _, a)| a)
 }
 
-/// The calls whose 8-byte places (`pointer_outs`) are read as well as
-/// written, by argument mask, and which of them hold pointers: UCONV's
-/// conversions take the buffers' places (pointers, arguments 1 and 3) and
-/// the counts left (2, 4, 5) in and give them back moved on. A pointer
-/// there is lowered as an argument is (ADR-0187) and raised after the
-/// call; a count's upper half must be 0. The other calls' places are only
-/// written, so whatever they held is cleared.
-const INOUT_PLACES: &[(&str, u16, u16)] = &[("UniUconvToUcs", 0b11_1110, 0b1010), ("UniUconvFromUcs", 0b11_1110, 0b1010)];
-
 /// A WE exception's frame (`FRAME_WORDS`), as the crash report shows it:
 /// the vector, error code, RIP, CS and RFLAGS (below 4 GB, so 32-bit).
 pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashContext {
@@ -576,30 +566,19 @@ impl WeResult {
 
 use super::we_calls::{PM_FAILURE_MODULES, WE_CALLS};
 
-/// A message call whose first arguments are a table of string pointers and
-/// its count (ADR-0180 addendum): in a WE program the table's entries are 8
-/// bytes, so Warpine checks each below 4 GB and hands the handler a 4-byte
-/// copy. Their other pointers as `WeCall`'s (bit per argument).
+/// A message call that is no row of the generated table: `DosGetMessage`
+/// as its import takes it (MSG.6, the SDK's msgstub.c: the bound message
+/// segment first, then PCHAR *pTable, ULONG cTable, PCHAR pBuf, ULONG
+/// cbBuf, ULONG msgnumber, PCSZ pszFile, PULONG pcbMsg). Its pointers go
+/// whole to `we_native::get_message`, which reads the table's 8-byte
+/// entries where the program has them (ADR-0213 stage 3b).
 struct TableCall {
     module: &'static str,
     name: &'static str,
     args: u8,
-    pointers: u16,
-    table: usize,
-    count: usize,
 }
 
-static TABLE_CALLS: &[TableCall] = &[
-    // DosInsertMessage(PCHAR *pTable, ULONG cTable, PCSZ pszMsg, ULONG cbMsg,
-    //                  PCHAR pBuf, ULONG cbBuf, PULONG pcbMsg)
-    TableCall { module: "MSG", name: "DosInsertMessage", args: 7, pointers: 0b101_0101, table: 0, count: 1 },
-    // DosGetMessage as its import takes it (MSG.6, the SDK's msgstub.c): the
-    // bound message segment first, then PCHAR *pTable, ULONG cTable, PCHAR
-    // pBuf, ULONG cbBuf, ULONG msgnumber, PCSZ pszFile, PULONG pcbMsg.
-    TableCall { module: "MSG", name: "DosGetMessage", args: 8, pointers: 0b1100_1011, table: 1, count: 2 },
-];
-/// The most entries a message table holds (`%1` … `%9`).
-const MAX_TABLE_ENTRIES: u32 = 9;
+static TABLE_CALLS: &[TableCall] = &[TableCall { module: "MSG", name: "DosGetMessage", args: 8 }];
 /// Why a WE call was refused before its handler ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
@@ -678,7 +657,7 @@ pub(crate) enum Route {
     ExitList,
     /// `DosCreateThread`: a WE thread, its parameter whole.
     CreateThread,
-    /// [`TABLE_CALLS`]: a table of 8-byte string pointers.
+    /// [`TABLE_CALLS`]: a message call outside the rows, its pointers whole.
     Table,
     /// PMWIN's and PMGPI's sub-dispatchers.
     Pm,
@@ -739,7 +718,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 110), (Reach::Copied, 55), (Reach::Partly, 12), (Reach::Window, 494)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 127), (Reach::Copied, 55), (Reach::Partly, 12), (Reach::Window, 477)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -810,33 +789,19 @@ impl super::Loader {
     /// addresses, which the program has no mapping of; one in the
     /// high-memory window (`WE_HIGH_BASE` and up, the pool's allocatable
     /// part) the pool's; None for any other.
-    /// What a registry call's 8-byte places hold for the handler, planned
-    /// before any is written (code review 2026-12-12): each in/out place
-    /// (`inout`, its pointers `inout_pointers`) its value lowered (a
-    /// pointer, ADR-0187) or narrowed (a count), each output-only pointer
-    /// place (`pointer_outs`) its upper half cleared with the low half kept;
-    /// `None`, nothing written, when any value cannot be or a place is not
-    /// writable.
-    fn we_place_writes(&self, args: &[u32], inout: u16, inout_pointers: u16, pointer_outs: u16) -> Option<Vec<(u32, u64)>> {
+    /// What a registry call's 8-byte pointer places (`pointer_outs`) hold
+    /// for the handler, planned before any is written (code review
+    /// 2026-12-12): each its upper half cleared with the low half kept;
+    /// `None`, nothing written, when a place is not writable.
+    fn we_place_writes(&self, args: &[u32], pointer_outs: u16) -> Option<Vec<(u32, u64)>> {
         let mut writes = Vec::new();
         for (i, &place) in args.iter().enumerate() {
-            if place == 0 { continue; }
-            let bit = 1u16 << i;
-            if inout & bit != 0 {
-                let lowered = match self.guest_read::<u64>(place)? {
-                    0 => 0,
-                    v if inout_pointers & bit != 0 => self.we_lower(v)?,
-                    v => u32::try_from(v).ok()?,
-                };
-                if !self.guest_output_ok(place, 8) { return None; }
-                writes.push((place, u64::from(lowered)));
-            } else if pointer_outs & bit != 0 {
-                // A pointer's place is 8 bytes: its upper half cleared, the
-                // handler writes the low one.
-                let low = self.guest_read::<u32>(place)?;
-                if !self.guest_output_ok(place, 8) { return None; }
-                writes.push((place, u64::from(low)));
-            }
+            if place == 0 || pointer_outs & (1u16 << i) == 0 { continue; }
+            // A pointer's place is 8 bytes: its upper half cleared, the
+            // handler writes the low one.
+            let low = self.guest_read::<u32>(place)?;
+            if !self.guest_output_ok(place, 8) { return None; }
+            writes.push((place, u64::from(low)));
         }
         Some(writes)
     }
@@ -1604,15 +1569,17 @@ impl super::Loader {
                 }
             }
             _ if table_call.is_some() => {
-                let (entry, call) = table_call.expect("a table call");
+                let (_, call) = table_call.expect("a table call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
-                match we_args(usize::from(call.args), call.pointers, 0, registers, stack, &|v| self.we_lower(v)) {
-                    Ok(args) => self.we_table_call(vcpu, vcpu_id, entry, call, args),
-                    Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
-                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
-                    }
+                let mut args = [0u64; super::we_native::NATIVE_ARGS];
+                let read = args.iter_mut().enumerate().take(usize::from(call.args))
+                    .all(|(k, arg)| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)).map(|v| *arg = v).is_some());
+                if read {
+                    super::we_native::get_message(self, args)
+                } else {
+                    warn!("[VCPU {vcpu_id}] WE {}: its stack arguments cannot be read", call.name);
+                    ApiResult::Normal(ERROR_INVALID_PARAMETER)
                 }
             }
             None if pm_call.is_some() => {
@@ -1772,19 +1739,10 @@ impl super::Loader {
                 match args {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
-                        // A place the call reads as well (`INOUT_PLACES`)
-                        // holding a value above 32 bits is refused, not cut
-                        // to its low half (ADR-0180 addendum, robustness
-                        // part 4).
-                        // A pointer in it is lowered as an argument is
-                        // (ADR-0187) and raised again after the call; a
-                        // count must fit in 32 bits.
-                        let (inout, inout_pointers) = INOUT_PLACES.iter().find(|(n, _, _)| *n == entry.name)
-                            .map_or((0, 0), |&(_, m, p)| (m, p));
                         // Every place checked before any is written (code
                         // review 2026-12-12: a failing call left a pool
                         // address in a place lowered before the failure).
-                        let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], inout, inout_pointers, call.pointer_outs) else {
+                        let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], call.pointer_outs) else {
                             let refused = self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments);
                             return match refused {
                                 ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
@@ -1809,8 +1767,7 @@ impl super::Loader {
                         // What the call wrote in a pointer's place: an
                         // address in the pool is the window's (ADR-0187).
                         for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
-                            let raised = (call.pointer_outs | inout_pointers) & !(inout & !inout_pointers);
-                            if raised & (1 << i) != 0 && place != 0
+                            if call.pointer_outs & (1 << i) != 0 && place != 0
                                 && let Some(v) = self.guest_read::<u32>(place) {
                                 self.write_out::<u64>(place, self.we_raise(v));
                             }
@@ -1835,40 +1792,6 @@ impl super::Loader {
             ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
-    }
-
-    /// A message call with a table of string pointers (`TABLE_CALLS`): the
-    /// table's 8-byte entries, each below 4 GB, copied into a 4-byte table
-    /// the handler reads, freed after the call.
-    fn we_table_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry,
-                     call: &TableCall, mut args: [u32; MAX_ARGS]) -> ApiResult {
-        let count = args[call.count];
-        let table = args[call.table];
-        // No table, or more entries than a message takes: the handler
-        // answers (ERROR_MR_INV_IVCOUNT) without reading one.
-        if table == 0 || count == 0 || count > MAX_TABLE_ENTRIES {
-            return (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
-        }
-        let mut entries = Vec::with_capacity(count as usize);
-        for i in 0..count {
-            let Some(at) = table.checked_add(8 * i) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
-            match self.guest_read::<u64>(at).map(|p| if p == 0 { Some(0) } else { self.we_lower(p) }) {
-                Some(Some(p)) => entries.push(p),
-                _ => return ApiResult::Normal(ERROR_INVALID_PARAMETER),
-            }
-        }
-        let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc_kept(4 * count) else {
-            return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
-        };
-        let bytes: Vec<u8> = entries.iter().flat_map(|p| p.to_le_bytes()).collect();
-        let result = if self.guest_write_bytes(copy, &bytes).is_some() {
-            args[call.table] = copy;
-            (entry.handler)(self, vcpu, vcpu_id, registry_args(args))
-        } else {
-            ApiResult::Normal(ERROR_INVALID_PARAMETER)
-        };
-        self.shared.mem_mgr.lock_or_recover().free_block(copy);
-        result
     }
 
     /// A WE program's 64-bit structure `w` at `at` as a 32-bit copy in a
@@ -2252,7 +2175,6 @@ mod tests {
         assert_eq!(route(TCPIP64_BASE + super::super::tcpip64::CALLS[0].ordinal), Route::Socket);
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
-        for (name, _, _) in INOUT_PLACES { assert!(WE_CALLS.iter().any(|c| c.name == *name), "INOUT_PLACES: {name} is no row"); }
         for (module, name) in LOWERED_MPARAM_CALLS { assert!(row(module, name), "LOWERED_MPARAM_CALLS: {module}.{name} is no row"); }
         for module in BOUNCE_MODULES { assert!(WE_CALLS.iter().any(|c| c.module == *module), "BOUNCE_MODULES: {module}"); }
         // Each row goes the route of its kind, and a call outside the
@@ -2567,27 +2489,15 @@ mod tests {
     /// pool's own addresses and anything past the window are refused, and
     /// a pool address is given back as the window's.
     #[test]
-    fn in_out_places_are_all_checked_before_any_is_written() {
-        // Code review 2026-12-12: a failing call left a pool address in a
-        // place lowered before the one that failed.
+    fn a_pointer_place_keeps_its_low_half() {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
-        let (first, second) = (0x9000u32, 0x9008u32);
-        l.guest_write::<u64>(first, WE_HIGH_BASE + 0x10).unwrap();
-        l.guest_write::<u64>(second, 1 << 40).unwrap();
-        // The first a pointer place, the second a count that does not fit.
-        assert_eq!(l.we_place_writes(&[first, second], 0b11, 0b01, 0), None);
-        assert_eq!(l.guest_read::<u64>(first), Some(WE_HIGH_BASE + 0x10), "the first left as it was");
-        assert_eq!(l.guest_read::<u64>(second), Some(1 << 40));
-        // Both good: planned, the pointer lowered, nothing written yet.
-        l.guest_write::<u64>(second, 7).unwrap();
-        let writes = l.we_place_writes(&[first, second], 0b11, 0b01, 0).expect("both fit");
-        assert_eq!(writes, vec![(first, u64::from(WE_POOL_BASE + 0x10)), (second, 7)]);
-        assert_eq!(l.guest_read::<u64>(first), Some(WE_HIGH_BASE + 0x10), "planned, not written");
+        let first = 0x9000u32;
         // An output-only pointer place keeps its low half, its upper cleared.
         l.guest_write::<u64>(first, 0xDEAD_0000_1234).unwrap();
-        assert_eq!(l.we_place_writes(&[first], 0, 0, 0b1), Some(vec![(first, 0x1234)]));
+        assert_eq!(l.we_place_writes(&[first], 0b1), Some(vec![(first, 0x1234)]));
+        assert_eq!(l.guest_read::<u64>(first), Some(0xDEAD_0000_1234), "planned, not written");
     }
 
     /// Code review 2026-12-12: `DosFindFirst`'s `GEA2LIST` from a WE program
@@ -2638,18 +2548,19 @@ mod tests {
 
     /// The native calls (ADR-0213) are registry calls and rows of the
     /// table whose arguments the native path may pass whole: no place
-    /// the boundary lowers first (`INOUT_PLACES`), no structure the
-    /// boundary converts, no table of strings, no MPARAM, and the row's
+    /// the boundary lowers first, no structure the
+    /// boundary converts, no MPARAM, and the row's
     /// argument count within the handler's. A pointer's place the call
     /// writes (`pointer_outs`) is the entry's own to raise
     /// (`we_native::raised`), which the three-place test holds it to.
     #[test]
     fn native_calls_are_ones_their_path_can_make() {
         for n in super::super::we_native::WE_NATIVE {
-            let entry = api_registry::find_by_module_and_name(n.module, n.name).and_then(api_registry::find).unwrap_or_else(|| panic!("{} is a registry call", n.name));
+            let base = crate::loader::constants::module_base(n.module).expect("a module");
+            let entry = api_registry::find_by_module_and_name(n.module, n.name).and_then(|o| api_registry::find(base + o))
+                .unwrap_or_else(|| panic!("{} is a registry call", n.name));
             let call = WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).unwrap_or_else(|| panic!("{} is a WE call", n.name));
             assert_eq!(call.mparams, 0, "{}", n.name);
-            assert!(INOUT_PLACES.iter().all(|p| p.0 != n.name), "{}", n.name);
             assert!(struct_args(n.module, n.name).is_empty(), "{}: no structure converted", n.name);
             assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args == entry.argc, "{}", n.name);
             assert!(!LOWERED_MPARAM_CALLS.contains(&(n.module, n.name)), "{}", n.name);
@@ -2974,8 +2885,8 @@ mod tests {
             let ordinal = api_registry::find_by_module_and_name(t.module, t.name).expect("in the registry")
                 + crate::loader::constants::module_base(t.module).expect("a module");
             assert_eq!(api_registry::find(ordinal).expect("its entry").argc, t.args, "{}", t.name);
-            assert!(t.table < usize::from(t.args) && t.count < usize::from(t.args));
-            assert!(t.pointers & (1 << t.table) != 0, "{}'s table is checked below 4 GB", t.name);
+            assert!(usize::from(t.args) <= crate::loader::we_native::NATIVE_ARGS);
+            assert!(WE_CALLS.iter().all(|c| c.name != t.name), "{}: a row's call is a native entry", t.name);
         }
     }
 

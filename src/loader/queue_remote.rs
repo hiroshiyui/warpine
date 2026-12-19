@@ -462,7 +462,7 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Du
             // does not serve: no element.
             (Some(_), None) => (ERROR_ACCESS_DENIED, 0),
             (Some(r), Some(pid)) if r.op == OP_WRITE => {
-                let entry = QueueEntry { addr: r.addr, len: r.len, event: r.event, priority: r.priority, id: 0, pid };
+                let entry = QueueEntry { addr: u64::from(r.addr), len: r.len, event: r.event, priority: r.priority, id: 0, pid };
                 (insert_into(&shared, &r.name, entry), 0)
             }
             (Some(r), Some(_)) => {

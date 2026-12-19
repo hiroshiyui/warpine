@@ -2520,9 +2520,18 @@ impl super::Loader {
     }
 
     pub fn dos_write_queue(&self, hq: u32, event: u32, len: u32, buf_ptr: u32, priority: u32) -> u32 {
+        self.write_queue(hq, event, len, u64::from(buf_ptr), priority)
+    }
+
+    /// DosWriteQueue with the data's address at either width (a WE
+    /// program's past 4 GB as it is, ADR-0213 stage 3b). The address is
+    /// not read: the reader gets it back.
+    pub(crate) fn write_queue(&self, hq: u32, event: u32, len: u32, buf_ptr: u64, priority: u32) -> u32 {
         // Another process's queue: its owner takes the element (ADR-0172).
+        // An address past 4 GB names nothing two processes share.
         let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
         if let Some(q) = remote {
+            let Ok(buf_ptr) = u32::try_from(buf_ptr) else { return ERROR_INVALID_PARAMETER };
             return super::queue_remote::write_remote(&q, event, len, buf_ptr, priority, &|| self.killed_or_ending());
         }
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
@@ -2551,7 +2560,7 @@ impl super::Loader {
     /// Whether every write went (an output pointer the program cannot
     /// write fails the call: ADR-0193 rule 6).
     pub(crate) fn give_queue_element(&self, entry: &QueueEntry, preq: u32, pcb: u32, ppbuf: u32, pprio: u32) -> bool {
-        self.guest_write::<u32>(ppbuf, entry.addr).is_some()
+        u32::try_from(entry.addr).ok().and_then(|addr| self.guest_write::<u32>(ppbuf, addr)).is_some()
             && self.guest_write::<u32>(pcb, entry.len).is_some()
             && (preq == 0 || (self.guest_write::<u32>(preq, entry.pid).is_some()
                               && self.guest_write::<u32>(preq.wrapping_add(4), entry.event).is_some()))
@@ -2563,6 +2572,12 @@ impl super::Loader {
     /// whose element code DosPeekQueue gave; with DCWW_WAIT wait for one,
     /// with DCWW_NOWAIT return ERROR_QUE_EMPTY at once.
     pub fn dos_read_queue(&self, hq: u32, preq_ptr: u32, pcb_ptr: u32, ppbuf_ptr: u32, elem: u32, wait: u32, pprio_ptr: u32, _hev: u32) -> u32 {
+        self.read_queue(hq, elem, wait, &|entry| self.give_queue_element(entry, preq_ptr, pcb_ptr, ppbuf_ptr, pprio_ptr))
+    }
+
+    /// DosReadQueue's work, the element written out by `give` at the
+    /// caller's width (whether every write went).
+    pub(crate) fn read_queue(&self, hq: u32, elem: u32, wait: u32, give: &dyn Fn(&QueueEntry) -> bool) -> u32 {
         let (q_arc, cond, cond_lock) = {
             let queue_mgr = self.shared.queue_mgr.lock_or_recover();
             if let Some(q_arc) = queue_mgr.get(hq) {
@@ -2597,7 +2612,7 @@ impl super::Loader {
                     // Written out first: an element is not taken off for a
                     // program that cannot receive it (ADR-0193 rule 6).
                     let entry = q.items[p].clone();
-                    if !self.give_queue_element(&entry, preq_ptr, pcb_ptr, ppbuf_ptr, pprio_ptr) {
+                    if !give(&entry) {
                         return ERROR_INVALID_PARAMETER;
                     }
                     q.items.remove(p);

@@ -226,6 +226,16 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_peek_queue(&self, hq: u32, preq: u32, pcb: u32, ppbuf: u32, pelem: u32, wait: u32, pprio: u32) -> u32 {
         let after = self.guest_read::<u32>(pelem).unwrap_or(0);
+        // The writer's address, as DosReadQueue gives it.
+        self.peek_queue(hq, after, wait, &|entry| {
+            self.give_queue_element(entry, preq, pcb, ppbuf, pprio) && self.guest_write::<u32>(pelem, entry.id).is_some()
+        })
+    }
+
+    /// DosPeekQueue's work: the element after the one of code `after` (0:
+    /// the first), written out by `give` at the caller's width with its
+    /// code (whether every write went).
+    pub(crate) fn peek_queue(&self, hq: u32, after: u32, wait: u32, give: &dyn Fn(&super::ipc::QueueEntry) -> bool) -> u32 {
         let Some(q_arc) = self.shared.queue_mgr.lock_or_recover().get(hq) else {
             // Only the owner peeks at its queue (ADR-0172).
             return if self.shared.queue_mgr.lock_or_recover().get_remote(hq).is_some() { ERROR_QUE_PROC_NOT_OWNED }
@@ -253,12 +263,7 @@ impl super::Loader {
                 }
             };
             if let Some(entry) = found {
-                // The writer's address, as DosReadQueue gives it.
-                if !self.give_queue_element(&entry, preq, pcb, ppbuf, pprio)
-                    || self.guest_write::<u32>(pelem, entry.id).is_none() {
-                    return ERROR_INVALID_PARAMETER;
-                }
-                return NO_ERROR;
+                return if give(&entry) { NO_ERROR } else { ERROR_INVALID_PARAMETER };
             }
             if wait != DCWW_WAIT { return ERROR_QUE_EMPTY; }
             let guard = cond_lock.lock_or_recover();

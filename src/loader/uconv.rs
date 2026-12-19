@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use tracing::debug;
 use super::codepage::{cp_decode, cp_decode_strict, cp_encode, cp_encode_counted};
+use super::guest_ptr::GuestPtr;
 use super::MutexExt;
 
 // ── Return codes ──────────────────────────────────────────────────────────────
@@ -233,6 +234,56 @@ impl UconvManager {
 
 // ── API implementations ───────────────────────────────────────────────────────
 
+/// A conversion's places at its caller's width (ADR-0213 stage 3b): the
+/// input's and the output's pointers, what is left of each, and the
+/// substitution count (null for none). A 32-bit program's pointers and
+/// `size_t`s are four bytes and its data below 4 GB; a WE program's are
+/// eight, its data wherever it has it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Conversion {
+    pub pp_in: GuestPtr,
+    pub p_in_left: GuestPtr,
+    pub pp_out: GuestPtr,
+    pub p_out_left: GuestPtr,
+    pub p_subs: GuestPtr,
+}
+
+impl Conversion {
+    fn narrow(p: [u32; 5]) -> Self {
+        let [pp_in, p_in_left, pp_out, p_out_left, p_subs] = p.map(GuestPtr::narrow);
+        Conversion { pp_in, p_in_left, pp_out, p_out_left, p_subs }
+    }
+
+    /// A WE program's places, as it passed them.
+    pub(crate) fn wide(p: [u64; 5]) -> Self {
+        let [pp_in, p_in_left, pp_out, p_out_left, p_subs] = p.map(GuestPtr::wide);
+        Conversion { pp_in, p_in_left, pp_out, p_out_left, p_subs }
+    }
+
+    fn is_wide(&self) -> bool {
+        matches!(self.pp_in, GuestPtr::Wide(_))
+    }
+
+    /// The size of a pointer or a `size_t` in a place.
+    fn word(&self) -> usize {
+        if self.is_wide() { 8 } else { 4 }
+    }
+
+    /// The data at address `v` read from a place.
+    fn data(&self, v: u64) -> GuestPtr {
+        // A 32-bit program's address came from a 4-byte place.
+        if self.is_wide() { GuestPtr::wide(v) } else { GuestPtr::narrow(v as u32) }
+    }
+}
+
+/// A pointer's address, to write into its place.
+fn address(p: GuestPtr) -> u64 {
+    match p {
+        GuestPtr::Narrow(a) => u64::from(a),
+        GuestPtr::Wide(va) => va,
+    }
+}
+
 impl super::Loader {
     // ── UniCreateUconvObject (ordinal 1) ──────────────────────────────────────
     //
@@ -244,6 +295,9 @@ impl super::Loader {
 
     pub fn uni_create_uconv_object(&self, ucs_name_ptr: u32, p_uobj: u32) -> u32 {
         if ucs_name_ptr == 0 || p_uobj == 0 { return ULS_INVALID; }
+        // A name that cannot be read is no empty name (round twenty: it
+        // made an object of the process codepage).
+        if self.guest_read::<u16>(ucs_name_ptr).is_none() { return ULS_INVALID; }
 
         let name = self.read_guest_ucs2(ucs_name_ptr);
         debug!("UniCreateUconvObject name={:?}", name);
@@ -306,62 +360,96 @@ impl super::Loader {
     /// Whether a conversion's in / out pointers and counts, and its
     /// substitution count when given, can all be written: checked before
     /// any output is written (ADR-0193 rule 6).
-    fn conversion_outputs_ok(&self, places: &[u32], p_subs: u32) -> bool {
-        places.iter().all(|&p| self.guest_output_ok(p, 4)) && (p_subs == 0 || self.guest_output_ok(p_subs, 4))
+    fn conversion_outputs_ok(&self, c: &Conversion) -> bool {
+        let word = c.word();
+        [c.pp_in, c.p_in_left, c.pp_out, c.p_out_left].iter().all(|&p| self.output_ok_at(p, word))
+            && (c.p_subs.is_null() || self.output_ok_at(c.p_subs, word))
     }
 
-    pub fn uni_uconv_to_ucs(
-        &self,
-        uobj: u32,
-        pp_in: u32,   p_in_left: u32,
-        pp_out: u32,  p_out_left: u32,
-        p_subs: u32,
-    ) -> u32 {
+    /// A pointer or a `size_t` in a conversion's place.
+    fn conversion_word(&self, place: GuestPtr) -> Option<u64> {
+        match place {
+            GuestPtr::Narrow(_) => self.read_at::<u32>(place).map(u64::from),
+            GuestPtr::Wide(_) => self.read_at::<u64>(place),
+        }
+    }
+
+    #[must_use = "a failed write must fail the call"]
+    fn set_conversion_word(&self, place: GuestPtr, v: u64) -> Option<()> {
+        match place {
+            // A 32-bit program's values came from 4-byte places.
+            GuestPtr::Narrow(_) => self.write_at::<u32>(place, v as u32),
+            GuestPtr::Wide(_) => self.write_at::<u64>(place, v),
+        }
+    }
+
+    /// A conversion's input, `len` bytes of the program's.
+    fn conversion_input(&self, at: GuestPtr, len: usize) -> Option<Vec<u8>> {
+        match at {
+            GuestPtr::Narrow(a) => self.guest_read_buffer(a, len),
+            wide => self.read_bytes_at(wide, len),
+        }
+    }
+
+    /// What a conversion reads of its places: the input's and the
+    /// output's addresses and what is left of each. `None`: a place that
+    /// cannot be read or written.
+    fn conversion_state(&self, c: &Conversion) -> Option<[u64; 4]> {
+        let state = [self.conversion_word(c.pp_in)?, self.conversion_word(c.p_in_left)?,
+                     self.conversion_word(c.pp_out)?, self.conversion_word(c.p_out_left)?];
+        self.conversion_outputs_ok(c).then_some(state)
+    }
+
+    /// A conversion's places after it took `consumed` bytes of input and
+    /// made `produced` bytes in `units` of output, `in_units` of input
+    /// (the counts count UniChars on the UCS side); pointers advance
+    /// without wrapping (code review 2026-12-04). The output is written
+    /// in one write, which must succeed before anything is reported
+    /// consumed.
+    #[allow(clippy::too_many_arguments)]
+    fn conversion_done(&self, c: &Conversion, state: [u64; 4], consumed: u64, in_unit: u64, out: &[u8], out_unit: u64, subs: u64) -> bool {
+        let [in_ptr, in_left, out_ptr, out_left] = state;
+        let produced = out.len() as u64;
+        let (Some(in_end), Some(out_end)) = (c.data(in_ptr).checked_add(consumed), c.data(out_ptr).checked_add(produced)) else { return false };
+        if !out.is_empty() && self.write_bytes_at(c.data(out_ptr), out).is_none() { return false; }
+        self.set_conversion_word(c.pp_in, address(in_end)).is_some()
+            && self.set_conversion_word(c.p_in_left, in_left - consumed / in_unit).is_some()
+            && self.set_conversion_word(c.pp_out, address(out_end)).is_some()
+            && self.set_conversion_word(c.p_out_left, out_left - produced / out_unit).is_some()
+            && (c.p_subs.is_null() || self.set_conversion_word(c.p_subs, subs).is_some())
+    }
+
+    pub fn uni_uconv_to_ucs(&self, uobj: u32, pp_in: u32, p_in_left: u32, pp_out: u32, p_out_left: u32, p_subs: u32) -> u32 {
+        self.uni_uconv_to_ucs_at(uobj, Conversion::narrow([pp_in, p_in_left, pp_out, p_out_left, p_subs]))
+    }
+
+    /// UniUconvToUcs with its places at the caller's width.
+    pub(crate) fn uni_uconv_to_ucs_at(&self, uobj: u32, c: Conversion) -> u32 {
         let cp = match self.shared.uconv_mgr.lock_or_recover().lookup(uobj) {
             Some(cp) => cp,
             None => return ULS_BADOBJECT,
         };
-
-        let in_ptr   = match self.guest_read::<u32>(pp_in)     { Some(v) => v, None => return ULS_INVALID };
-        let in_left  = match self.guest_read::<u32>(p_in_left) { Some(v) => v, None => return ULS_INVALID };
-        let out_ptr  = match self.guest_read::<u32>(pp_out)    { Some(v) => v, None => return ULS_INVALID };
-        let out_left = match self.guest_read::<u32>(p_out_left){ Some(v) => v, None => return ULS_INVALID };
-        if !self.conversion_outputs_ok(&[pp_in, p_in_left, pp_out, p_out_left], p_subs) { return ULS_INVALID; }
-
+        let Some(state) = self.conversion_state(&c) else { return ULS_INVALID };
+        let [in_ptr, in_left, out_ptr, out_left] = state;
         debug!("UniUconvToUcs uobj=0x{:X} cp={} in=0x{:X} inLeft={} out=0x{:X} outLeft={}",
                uobj, cp, in_ptr, in_left, out_ptr, out_left);
 
         if in_ptr == 0 || out_ptr == 0 { return ULS_INVALID; }
 
         // Read input bytes from guest memory, as many as the call may take
-        // (code review 2026-12-03: the count is the guest's).
-        if in_left > MAX_CONVERSION { return ULS_INVALID; }
-        let window = to_ucs_window(in_left, out_left);
-        let Some(bytes) = self.guest_read_buffer(in_ptr, window as usize) else { return ULS_INVALID };
+        // (code review 2026-12-03: the count is the guest's). Room past
+        // what a `ULONG` counts is more than any input fills.
+        let Some(in_bytes) = u32::try_from(in_left).ok().filter(|&n| n <= MAX_CONVERSION) else { return ULS_INVALID };
+        let room = u32::try_from(out_left).unwrap_or(u32::MAX);
+        let window = to_ucs_window(in_bytes, room);
+        let Some(bytes) = self.conversion_input(c.data(in_ptr), window as usize) else { return ULS_INVALID };
 
         // As much as converts and fits (code review 2026-12-08: the call was
         // all or nothing): the pointers and counts advance past it, and an
         // invalid sequence or a full buffer stops it there.
-        let (consumed, ucs2, rc) = to_ucs_part(&bytes, cp, out_left as usize);
-
-        // The output in one write, which must succeed before anything is
-        // reported consumed; pointers advance without wrapping (code review
-        // 2026-12-04: a failed write still returned ULS_SUCCESS).
+        let (consumed, ucs2, rc) = to_ucs_part(&bytes, cp, room as usize);
         let out: Vec<u8> = ucs2.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let consumed = consumed as u32;
-        let produced = ucs2.len() as u32;
-        let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed), out_ptr.checked_add(produced * 2)) else {
-            return ULS_INVALID;
-        };
-        if !out.is_empty() && self.guest_write_bytes(out_ptr, &out).is_none() { return ULS_INVALID; }
-
-        // Update caller's pointers and counts.
-        self.write_out::<u32>(pp_in,   in_end);
-        self.write_out::<u32>(p_in_left, in_left - consumed);
-        self.write_out::<u32>(pp_out,  out_end);
-        self.write_out::<u32>(p_out_left, out_left - produced);
-        if p_subs != 0 { self.write_out::<u32>(p_subs, 0); }
-
+        if !self.conversion_done(&c, state, consumed as u64, 1, &out, 2, 0) { return ULS_INVALID; }
         rc
     }
 
@@ -375,32 +463,19 @@ impl super::Loader {
     //       size_t       *pOutBytesLeft, ← updated in place
     //       size_t       *pNumSubs       ← updated in place (may be null)
     //   )
-    //
-    //   args[0] = uobj
-    //   args[1] = ppInBuf        (ptr to ptr to UCS-2 input)
-    //   args[2] = pInCharsLeft   (ptr to u32 UniChar count)
-    //   args[3] = ppOutBuf       (ptr to ptr to output bytes)
-    //   args[4] = pOutBytesLeft  (ptr to u32 byte count)
-    //   args[5] = pNumSubs       (ptr to u32, may be null)
 
-    pub fn uni_uconv_from_ucs(
-        &self,
-        uobj: u32,
-        pp_in: u32,   p_in_left: u32,
-        pp_out: u32,  p_out_left: u32,
-        p_subs: u32,
-    ) -> u32 {
+    pub fn uni_uconv_from_ucs(&self, uobj: u32, pp_in: u32, p_in_left: u32, pp_out: u32, p_out_left: u32, p_subs: u32) -> u32 {
+        self.uni_uconv_from_ucs_at(uobj, Conversion::narrow([pp_in, p_in_left, pp_out, p_out_left, p_subs]))
+    }
+
+    /// UniUconvFromUcs with its places at the caller's width.
+    pub(crate) fn uni_uconv_from_ucs_at(&self, uobj: u32, c: Conversion) -> u32 {
         let cp = match self.shared.uconv_mgr.lock_or_recover().lookup(uobj) {
             Some(cp) => cp,
             None => return ULS_BADOBJECT,
         };
-
-        let in_ptr   = match self.guest_read::<u32>(pp_in)     { Some(v) => v, None => return ULS_INVALID };
-        let in_left  = match self.guest_read::<u32>(p_in_left) { Some(v) => v, None => return ULS_INVALID };
-        let out_ptr  = match self.guest_read::<u32>(pp_out)    { Some(v) => v, None => return ULS_INVALID };
-        let out_left = match self.guest_read::<u32>(p_out_left){ Some(v) => v, None => return ULS_INVALID };
-        if !self.conversion_outputs_ok(&[pp_in, p_in_left, pp_out, p_out_left], p_subs) { return ULS_INVALID; }
-
+        let Some(state) = self.conversion_state(&c) else { return ULS_INVALID };
+        let [in_ptr, in_left, out_ptr, out_left] = state;
         debug!("UniUconvFromUcs uobj=0x{:X} cp={} in=0x{:X} inLeft={} out=0x{:X} outLeft={}",
                uobj, cp, in_ptr, in_left, out_ptr, out_left);
 
@@ -408,27 +483,15 @@ impl super::Loader {
 
         // Read UCS-2 (u16 LE) input from guest memory, bounded (code
         // review 2026-12-03: the count is the guest's).
-        if in_left > MAX_CONVERSION / 2 { return ULS_INVALID; }
-        let window = from_ucs_window(in_left, out_left);
-        let Some(raw) = self.guest_read_buffer(in_ptr, window as usize * 2) else { return ULS_INVALID };
+        let Some(in_chars) = u32::try_from(in_left).ok().filter(|&n| n <= MAX_CONVERSION / 2) else { return ULS_INVALID };
+        let room = u32::try_from(out_left).unwrap_or(u32::MAX);
+        let window = from_ucs_window(in_chars, room);
+        let Some(raw) = self.conversion_input(c.data(in_ptr), window as usize * 2) else { return ULS_INVALID };
         let wchars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
 
         // As much as converts and fits, as UniUconvToUcs.
-        let (consumed, bytes, subs, rc) = from_ucs_part(&wchars, cp, out_left as usize);
-
-        let consumed = consumed as u32;
-        let produced = bytes.len() as u32;
-        let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed * 2), out_ptr.checked_add(produced)) else {
-            return ULS_INVALID;
-        };
-        if !bytes.is_empty() && self.guest_write_bytes(out_ptr, &bytes).is_none() { return ULS_INVALID; }
-
-        self.write_out::<u32>(pp_in,   in_end);
-        self.write_out::<u32>(p_in_left, in_left - consumed);
-        self.write_out::<u32>(pp_out,  out_end);
-        self.write_out::<u32>(p_out_left, out_left - produced);
-        if p_subs != 0 { self.write_out::<u32>(p_subs, subs as u32); }
-
+        let (consumed, bytes, subs, rc) = from_ucs_part(&wchars, cp, room as usize);
+        if !self.conversion_done(&c, state, consumed as u64 * 2, 2, &bytes, 1, subs as u64) { return ULS_INVALID; }
         rc
     }
 

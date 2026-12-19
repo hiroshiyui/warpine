@@ -839,8 +839,9 @@ pub struct QueueEntry {
     /// (code review 2026-12-04: each read copied the data into a block
     /// nobody freed, and a pointer passed with a count of 0 came back as
     /// another address). A queue belongs to its process, so the address
-    /// is the reader's too.
-    pub addr: u32,
+    /// is the reader's too. 64 bits: a WE program's data may lie past
+    /// 4 GB (ADR-0213 stage 3b); a 32-bit program's is below it.
+    pub addr: u64,
     pub len: u32,
     pub event: u32,
     pub priority: u32,

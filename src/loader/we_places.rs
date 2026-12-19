@@ -92,6 +92,8 @@ const TEXT_WORDS: [u64; 2] = [u32::from_le_bytes(*b"plac") as u64, u32::from_le_
 const OPEN_EXISTING: u64 = 0x0001;
 const SHARE_DENY_NONE: u64 = 0x0040;
 const FIL_STANDARD: u64 = super::constants::FIL_STANDARD as u64;
+/// `DCWW_NOWAIT`: a queue's read that does not wait.
+const DCWW_NOWAIT: u64 = 1;
 const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
 
 const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
@@ -170,6 +172,30 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosFreeResource", sizes: &[(0, 16)], ..H },
     Hint { name: "DosQueryModFromEIP", values: &[(2, Lit(260))], sizes: &[(3, 260)], ..H },
     Hint { name: "DosAllocThreadLocalMemory", values: &[(0, Lit(1))], volatile: &[1], ..H },
+    // Queues: an element's data is passed on unread, its address the
+    // reader's to compare (the hook's static data, the same each turn).
+    Hint { name: "DosCreateQueue", strings: &[(2, "\\QUEUES\\PL%c.QUE")], volatile: &[0], ..H },
+    Hint { name: "DosOpenQueue", strings: &[(2, "\\QUEUES\\PLACES.QUE")], volatile: &[0, 1], ..H },
+    Hint { name: "DosQueryQueue", values: &[(0, Setup("QUEUE"))], before: "ELEMENT", ..H },
+    Hint { name: "DosWriteQueue", values: &[(0, Setup("QUEUE")), (1, Lit(3)), (2, Lit(8))], sizes: &[(3, 8)], ..H },
+    Hint { name: "DosReadQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT))], sizes: &[(3, 8), (6, 1)], volatile: &[1], before: "ELEMENT", ..H },
+    Hint { name: "DosPeekQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT))], sizes: &[(3, 8), (6, 1)], pokes: &[(4, 0, Lit(0))],
+           volatile: &[1, 4], before: "ELEMENT", ..H },
+    // NLS, messages and conversions.
+    Hint { name: "DosQueryCtryInfo", values: &[(0, Lit(44))], ..H },
+    Hint { name: "DosQueryDBCSEnv", values: &[(0, Lit(12))], sizes: &[(2, 12)], ..H },
+    Hint { name: "DosMapCase", values: &[(0, Lit(5))], strings: &[(2, "abcde")], ..H },
+    Hint { name: "DosQueryCollate", values: &[(0, Lit(256))], sizes: &[(2, 256)], ..H },
+    Hint { name: "DosPutMessage", values: &[(0, Setup("FILE")), (1, Lit(4))], strings: &[(2, "note")], ..H },
+    Hint { name: "DosQueryMessageCP", values: &[(1, Lit(16))], strings: &[(2, "PLACES.DAT")], sizes: &[(0, 16)], ..H },
+    Hint { name: "DosInsertMessage", values: &[(3, Lit(10))], strings: &[(2, "plain text")], sizes: &[(0, 8)], ..H },
+    // An empty name is the process codepage's object. The conversions'
+    // places point on to their buffers, which the sample cannot make:
+    // they fail alike here, and `we_native`'s unit test converts.
+    Hint { name: "UniCreateUconvObject", volatile: &[1], ..H },
+    Hint { name: "UniUconvToUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
+    Hint { name: "UniUconvFromUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
+    Hint { name: "UniFreeUconvObject", sizes: &[(0, 8)], ..H },
     // Stubs: they answer alike whatever they are given.
     Hint { name: "DosDevIOCtl", sizes: &[(3, 16), (6, 16)], ..H },
     Hint { name: "DosFSCtl", sizes: &[(0, 16), (3, 16)], ..H },
@@ -269,6 +295,9 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinPrevChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], inside: &[(4, 3, 2)], result: Into(3), ..H },
     Hint { name: "WinLoadLibrary", values: &[(0, Setup("HAB"))], strings: &[(1, "NOSUCH")], ..H },
 ];
+
+/// The modules whose calls the sample makes without a PM desktop.
+const DOS_MODULES: &[&str] = &["DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV"];
 
 /// The rows the sample makes: every one whose call takes its memory
 /// anywhere.
@@ -382,7 +411,7 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
     }).collect();
     let args: Vec<String> = args.into_iter().map(|a| a.expect("every argument was given")).collect();
     Ok(format!("    {{ \"{name}\", F({name}), {argc}, {pm}, B_{before}, {result}, {{ {args} }}, {n}, {{ {pokes} }} }},\n",
-               name = c.name, argc = c.args, pm = u8::from(c.module != "DOSCALLS"), before = h.before,
+               name = c.name, argc = c.args, pm = u8::from(!DOS_MODULES.contains(&c.module)), before = h.before,
                args = args.join(", "), n = pokes.len(), pokes = if pokes.is_empty() { "{ 0, 0, 0, 0 }".to_string() } else { pokes.join(", ") }))
 }
 

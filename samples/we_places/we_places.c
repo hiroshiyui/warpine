@@ -67,10 +67,10 @@ typedef struct {
 } PLACEPOKE;
 
 /* What the set-up made. */
-enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE,
+enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE, S_QUEUE,
        S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_COUNT };
 /* What is done before each of a call's three turns. */
-enum { B_NONE, B_REWIND, B_POST, B_FIND };
+enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT };
 /* How the result is compared: the same value, not at all, or as a
  * pointer into argument (result - R_INTO)'s data. */
 enum { R_SAME, R_VOLATILE, R_INTO };
@@ -131,6 +131,7 @@ static void set_up_dos(void)
     ULONG action = 0;
     HFILE pfile = 0;
     FHLOCK lock = 0;
+    HQUEUE queue = 0;
     SEMRECORD record;
     PTIB tib = NULL;
     PPIB pib = NULL;
@@ -158,7 +159,9 @@ static void set_up_dos(void)
     record.hsemCur = (HSEM)(ULONG_PTR)event2;
     record.ulUser = 7;
     DosCreateMuxWaitSem((PCSZ)"\\SEM32\\PLACES\\MUX", &mux, 1, &record, DCMW_WAIT_ANY);
+    DosCreateQueue(&queue, QUE_FIFO, (PCSZ)"\\QUEUES\\PLACES.QUE");
     DosGetInfoBlocks(&tib, &pib);
+    setup[S_QUEUE] = queue;
     setup[S_FILE] = file;
     setup[S_PFILE] = pfile;
     setup[S_LOCK] = lock;
@@ -178,6 +181,7 @@ static void clean_up_dos(void)
     DosClose((HFILE)setup[S_FILE]);
     DosProtectClose((HFILE)setup[S_PFILE], (FHLOCK)setup[S_LOCK]);
     DosClose((HFILE)setup[S_NPIPE]);
+    DosCloseQueue((HQUEUE)setup[S_QUEUE]);
     DosDelete((PCSZ)"PLACES.DAT");
     for (int p = 0; p < PLACES; p++) {
         /* What the calls made, and what a failed one left. */
@@ -223,6 +227,14 @@ static void before(int what)
     case B_POST:
         DosPostEventSem((HEV)setup[S_EVENT]);
         break;
+    case B_ELEMENT: {
+        /* One element in the queue, its data the same each turn (the
+         * queue passes the address on, unread). */
+        static char data[4] = "abc";
+        DosPurgeQueue((HQUEUE)setup[S_QUEUE]);
+        DosWriteQueue((HQUEUE)setup[S_QUEUE], 5, sizeof data, data, 0);
+        break;
+    }
     case B_FIND: {
         /* A search at its first entry: DosFindNext gives the second. */
         static FILEFINDBUF3 first;

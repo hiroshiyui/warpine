@@ -4012,9 +4012,10 @@ fn a_we_program_ends_on_sigterm_through_its_exit_list() {
 
 /// A WE program's 64-bit values are passed whole or refused, never cut:
 /// a thread's parameter above 4 GB reaches the thread in RDI whole, and a
-/// UCONV conversion whose in/out count holds more than 32 bits is refused
-/// (`ERROR_INVALID_PARAMETER`) while the same call with a proper count
-/// converts.
+/// UCONV conversion whose input count holds more than 32 bits is refused
+/// by its handler (`ULS_INVALID`, as any count past what one call
+/// converts; round twenty), its places left as they were, while the same
+/// call with a proper count converts.
 #[test]
 fn we_values_are_passed_whole_or_refused() {
     if !kvm_available() || !compiler_available("gcc") { return; }
@@ -4030,7 +4031,8 @@ fn we_values_are_passed_whole_or_refused() {
             DosCreateThread(&tid, worker, 0x123456789aUL, 0, 65536); DosWaitThread(&tid, 0); \
             if (UniCreateUconvObject(name, &obj) != 0) { say(\"FAIL object\\n\"); DosExit(1, 1); } \
             void *in = text; UniChar *out = buf; size_t inleft = 0x100000003UL, outleft = 8, subst = 0; \
-            say(UniUconvToUcs(obj, &in, &inleft, &out, &outleft, &subst) == 87 ? \"ok refused\\n\" : \"FAIL refused\\n\"); \
+            say(UniUconvToUcs(obj, &in, &inleft, &out, &outleft, &subst) != 0 && inleft == 0x100000003UL && in == (void *)text \
+                ? \"ok refused\\n\" : \"FAIL refused\\n\"); \
             inleft = 3; \
             say(UniUconvToUcs(obj, &in, &inleft, &out, &outleft, &subst) == 0 && inleft == 0 && outleft == 5 && buf[0] == 'a' \
                 ? \"ok converted\\n\" : \"FAIL converted\\n\"); \
@@ -4370,7 +4372,7 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 87), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 101), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -4389,7 +4391,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 109;
+const WE_PLACES_DOS_CALLS: usize = 126;
 const WE_PLACES_PM_CALLS: usize = 52;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link

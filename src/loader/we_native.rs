@@ -10,6 +10,7 @@ use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NO
                        FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, FIL_QUERYEASIZEL, NO_ERROR};
 use super::guest_ptr::{GuestPtr, NO_MEMORY, Span};
 use super::mutex_ext::MutexExt;
+use super::uconv::Conversion;
 use super::vm_backend::VcpuBackend;
 use super::we_structs::{widen_back, EAOP2};
 use super::ApiResult;
@@ -189,6 +190,78 @@ fn strings(l: &super::Loader, at: u64, pair: bool) -> Span {
         Some(text) => read(text.len() as u32),
         None => Span::Str,
     }
+}
+
+/// A queue's data address as the queue keeps it: one below 4 GB or in
+/// the pool's window as the handlers' (so a 32-bit reader and the
+/// boundary's raising agree), any other whole. It is not read.
+fn queue_address(l: &super::Loader, a: u64) -> u64 {
+    l.low_of(GuestPtr::wide(a)).map_or(a, u64::from)
+}
+
+/// A queue's element written out for a WE program (DosReadQueue,
+/// DosPeekQueue): the data's address whole in its 8-byte place, the
+/// count, the `REQUESTDATA` and the priority where they are asked for.
+fn give_element(l: &super::Loader, e: &super::ipc::QueueEntry, request: u64, count: u64, data: u64, priority: u64) -> bool {
+    let at = GuestPtr::wide;
+    let address = u32::try_from(e.addr).map_or(e.addr, |low| l.we_raise(low));
+    l.write_at::<u64>(at(data), address).is_some()
+        && l.write_at::<u32>(at(count), e.len).is_some()
+        && (request == 0 || (l.write_at::<u32>(at(request), e.pid).is_some() && l.write_at::<u32>(at(request.wrapping_add(4)), e.event).is_some()))
+        && (priority == 0 || l.write_bytes_at(at(priority), &[e.priority as u8]).is_some())
+}
+
+/// A `COUNTRYCODE`, the most a `COUNTRYINFO` holds, and the most an NLS
+/// table does (a collating sequence's 256 weights).
+const COUNTRYCODE_BYTES: u32 = 8;
+const COUNTRYINFO_BYTES: u32 = 44;
+const NLS_TABLE_BYTES: u32 = 256;
+/// The most a message file's list of code pages takes.
+const MESSAGE_CP_BYTES: u32 = 64;
+/// The longest UCS-2 name a conversion object is made from, with its NUL.
+const UCS_NAME_UNITS: u64 = 514;
+
+/// A UCS-2 string as long as it is where the program has it, with its
+/// NUL; one that ends in no memory is given whole, for the handler to
+/// fail.
+fn ucs_string(l: &super::Loader, at: u64) -> Span {
+    let units = (0..UCS_NAME_UNITS).find(|i| l.read_at::<u16>(GuestPtr::wide(at.wrapping_add(i * 2))).is_none_or(|unit| unit == 0));
+    read(units.map_or(UCS_NAME_UNITS, |n| n + 1) as u32 * 2)
+}
+
+/// A message call's table of `count` string pointers at `table`, 8 bytes
+/// an entry in a WE program: `f` gets a table of 4-byte entries below
+/// 4 GB, each string there (a copy of one in the area). No table, no
+/// entries or more than a message takes: the handler answers without
+/// reading one; an entry that cannot be read is the handler's to fail.
+fn message_table(l: &super::Loader, table: u64, count: u32, f: impl FnOnce(u32) -> u32) -> u32 {
+    if table == 0 || count == 0 || count > super::msgcalls::MAX_INSERTIONS { return f(address(l, table)); }
+    let entries: Option<Vec<(u64, Span)>> = (0..u64::from(count))
+        .map(|i| l.read_at::<u64>(GuestPtr::wide(table.wrapping_add(8 * i))).map(|p| (p, Span::Str)))
+        .collect();
+    let Some(entries) = entries else { return f(NO_MEMORY) };
+    low(l, &entries, |strings| {
+        let Some(copy) = l.alloc_for_warpine(4 * count) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let bytes: Vec<u8> = strings.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let rc = match l.guest_write_bytes(copy, &bytes) {
+            Some(()) => f(copy),
+            None => ERROR_INVALID_PARAMETER,
+        };
+        l.shared.mem_mgr.lock_or_recover().free(copy);
+        rc
+    })
+}
+
+/// DosGetMessage as its import takes it (MSG.6; no row of the generated
+/// table, `we_exec`'s `TABLE_CALLS`): the bound message segment (the
+/// program's own data, below 4 GB), pTable, cTable, pBuf, cbBuf,
+/// msgnumber, pszFile, pcbMsg.
+pub(crate) fn get_message(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
+    let (count, room) = (value(a[2]), value(a[4]));
+    ApiResult::Normal(message_table(l, a[1], count, |table| {
+        low(l, &[(a[3], written(room)), (a[6], Span::Str), (a[7], PLACE)],
+            |p| l.dos_get_message(address(l, a[0]), table, count, p[0], room, value(a[5]), p[1], p[2]))
+    }))
 }
 
 /// DosOpen's pointers (and DosProtectOpen's, with the place of its lock,
@@ -555,6 +628,72 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosDebug", handler: |_l, _v, _i, _a| ApiResult::Normal(ERROR_INVALID_PARAMETER) },
     WeNative { module: "DOSCALLS", name: "DosQuerySysState",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_state(value(a[0]), value(a[1]), value(a[2]), value(a[3]), address(l, a[4]), value(a[5]))) },
+    // Queues (QUECALLS). An element's data is not read: its address goes
+    // to the reader as the writer gave it, 64 bits of it.
+    WeNative { module: "QUECALLS", name: "DosCreateQueue",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[2], Span::Str)], |p| l.dos_create_queue(p[0], value(a[1]), p[1])) },
+    WeNative { module: "QUECALLS", name: "DosOpenQueue",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE), (a[2], Span::Str)], |p| l.dos_open_queue(p[0], p[1], p[2])) },
+    WeNative { module: "QUECALLS", name: "DosQueryQueue",
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_queue(value(a[0]), p[0])) },
+    // DosWriteQueue(hq, request, cbData, pbData, priority).
+    WeNative { module: "QUECALLS", name: "DosWriteQueue",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.write_queue(value(a[0]), value(a[1]), value(a[2]), queue_address(l, a[3]), value(a[4]))) },
+    // DosReadQueue(hq, pRequest, pcbData, ppbuf, element, fWait, pbPriority, hsem).
+    WeNative { module: "QUECALLS", name: "DosReadQueue",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.read_queue(value(a[0]), value(a[4]), value(a[5]), &|e| give_element(l, e, a[1], a[2], a[3], a[6]))) },
+    // DosPeekQueue(hq, pRequest, pcbData, ppbuf, pElement, fWait, pbPriority, hsem).
+    WeNative { module: "QUECALLS", name: "DosPeekQueue",
+               handler: |l, _v, _i, a| {
+                   let element = GuestPtr::wide(a[4]);
+                   let after = l.read_at::<u32>(element).unwrap_or(0);
+                   ApiResult::Normal(l.peek_queue(value(a[0]), after, value(a[5]), &|e| {
+                       give_element(l, e, a[1], a[2], a[3], a[6]) && l.write_at::<u32>(element, e.id).is_some()
+                   }))
+               } },
+    // NLS: DosQueryCtryInfo(cb, pcc, pci, pcbActual), DosQueryDBCSEnv(cb,
+    // pcc, pBuf), DosMapCase(cb, pcc, pch), DosQueryCollate(cb, pcc, pch,
+    // pcch). A table is at most what its kind holds.
+    WeNative { module: "NLS", name: "DosQueryCtryInfo",
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(COUNTRYINFO_BYTES))), (a[3], PLACE)],
+                                              |p| l.dos_query_ctry_info(value(a[0]), p[0], p[1], p[2])) },
+    WeNative { module: "NLS", name: "DosQueryDBCSEnv",
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(NLS_TABLE_BYTES)))],
+                                              |p| l.dos_query_dbcs_env(value(a[0]), p[0], p[1])) },
+    WeNative { module: "NLS", name: "DosMapCase",
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0])))], |p| {
+                   // A buffer it cannot write is refused whole (ADR-0193 rule 6).
+                   if l.map_case_guest_buf(p[1], value(a[0]), l.nls_codepage(p[0])) { NO_ERROR } else { ERROR_INVALID_PARAMETER }
+               }) },
+    WeNative { module: "NLS", name: "DosQueryCollate",
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(NLS_TABLE_BYTES))), (a[3], PLACE)],
+                                              |p| l.dos_query_collate(value(a[0]), p[0], p[1], p[2])) },
+    // MSG: DosPutMessage(hf, cbMsg, pBuf); DosQueryMessageCP(pb, cb, pszFile,
+    // pcbBuf); DosInsertMessage(pTable, cTable, pszMsg, cbMsg, pBuf, cbBuf,
+    // pcbMsg), its table's 8-byte entries read where they are.
+    WeNative { module: "MSG", name: "DosPutMessage",
+               handler: |l, _v, _i, a| through(l, &[(a[2], read(value(a[1])))], |p| l.dos_put_message(value(a[0]), value(a[1]), p[0])) },
+    WeNative { module: "MSG", name: "DosQueryMessageCP",
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(value(a[1]).min(MESSAGE_CP_BYTES))), (a[2], Span::Str), (a[3], PLACE)],
+                                              |p| l.dos_query_message_cp(p[0], value(a[1]), p[1], p[2])) },
+    WeNative { module: "MSG", name: "DosInsertMessage",
+               handler: |l, _v, _i, a| {
+                   let (count, len, room) = (value(a[1]), value(a[3]), value(a[5]));
+                   ApiResult::Normal(message_table(l, a[0], count, |table| {
+                       low(l, &[(a[2], read(len)), (a[4], written(room)), (a[6], PLACE)], |p| l.dos_insert_message(table, count, p[0], len, p[1], room, p[2]))
+                   }))
+               } },
+    // UCONV: UniCreateUconvObject(ucsName, puobj), the object a pointer's
+    // place; the conversions' places and buffers at the program's width,
+    // read and written where they are (`uconv::Conversion`).
+    WeNative { module: "UCONV", name: "UniCreateUconvObject",
+               handler: |l, _v, _i, a| through(l, &[(a[0], ucs_string(l, a[0])), (a[1], POINTER_PLACE)],
+                                              |p| raised(l, p[1], |place| l.uni_create_uconv_object(p[0], place))) },
+    WeNative { module: "UCONV", name: "UniUconvToUcs",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.uni_uconv_to_ucs_at(address(l, a[0]), Conversion::wide([a[1], a[2], a[3], a[4], a[5]]))) },
+    WeNative { module: "UCONV", name: "UniUconvFromUcs",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.uni_uconv_from_ucs_at(address(l, a[0]), Conversion::wide([a[1], a[2], a[3], a[4], a[5]]))) },
+    WeNative { module: "UCONV", name: "UniFreeUconvObject", handler: |l, _v, _i, a| ApiResult::Normal(l.uni_free_uconv_object(address(l, a[0]))) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.
@@ -581,16 +720,22 @@ mod tests {
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
+        "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
     ];
 
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).
-    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0)];
+    /// And those the handler takes as none given when it cannot read
+    /// them, for 32-bit programs too: the NLS calls' `COUNTRYCODE` (the
+    /// process codepage then, `nls_codepage`).
+    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0), ("DosQueryCtryInfo", 1), ("DosQueryDBCSEnv", 1), ("DosMapCase", 1),
+                                            ("DosQueryCollate", 1)];
 
     /// Calls that never read what their pointer names, and answer alike
     /// whatever it is (`DosFreeResource`: resources stay with their module).
     /// The lock calls' cancelling takes no range's bytes either.
-    /// `DosFSCtl` is a stub that succeeds.
-    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL", "DosFSCtl"];
+    /// `DosFSCtl` is a stub that succeeds; a queue passes its element's
+    /// data on unread.
+    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL", "DosFSCtl", "DosWriteQueue"];
 
     /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
     /// call: a pointer that is no memory answers the same wherever it
@@ -616,7 +761,9 @@ mod tests {
         for n in WE_NATIVE {
             let c = crate::loader::we_calls::WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).expect(n.name);
             // A native call of another kind says first how it answers.
-            assert!(c.refused == WeRefused::Code && c.result == WeResult::Plain && c.narrow_values | c.mparams == 0, "{}", n.name);
+            // (UCONV's calls answer an `int`, a ULS code, 0 for success.)
+            let plain = c.result == WeResult::Plain || (c.result == WeResult::Signed && c.module == "UCONV");
+            assert!(c.refused == WeRefused::Code && plain && c.narrow_values | c.mparams == 0, "{}", n.name);
             // (`null_only` too: a structure the row left NULL only, which the
             // native entry reads where it is.)
             let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| (c.pointers | c.null_only) >> k & 1 != 0).collect();
@@ -671,7 +818,7 @@ mod tests {
     fn call(l: &crate::loader::Loader, name: &str, args: &[u64]) -> u32 {
         let mut a = [0u64; NATIVE_ARGS];
         a[..args.len()].copy_from_slice(args);
-        match (find("DOSCALLS", name).unwrap_or_else(|| panic!("{name}")).handler)(l, &mut MockVcpu::new(), 1, a) {
+        match (WE_NATIVE.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("{name}")).handler)(l, &mut MockVcpu::new(), 1, a) {
             ApiResult::Normal(rc) => rc,
             _ => panic!("{name}: not a plain result"),
         }
@@ -867,5 +1014,80 @@ mod tests {
         put(attr, &[0; 8]);
         assert_eq!(call(&l, "DosTmrQueryFreq", &[attr]), NO_ERROR);
         assert_ne!(word(attr), 0);
+    }
+
+    /// Round twenty: a queue's element whose data is in the area comes
+    /// back with its address whole; a conversion's places and buffers
+    /// there move on as below 4 GB; a message's table of 8-byte entries
+    /// is read there with its strings.
+    #[test]
+    fn queues_conversions_and_message_tables_in_the_area() {
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let word = |va: u64| l.read_at::<u32>(GuestPtr::wide(va)).expect("the area's memory");
+        let wide = |va: u64| l.read_at::<u64>(GuestPtr::wide(va)).expect("the area's memory");
+        // DosCreateQueue(phq, attr, pszName); DosWriteQueue(hq, request,
+        // cb, pb, priority); DosPeekQueue / DosReadQueue.
+        let (hq, name, data, request, count, place, element, priority) = (at, at + 0x10, at + 0x100, at + 0x200, at + 0x210, at + 0x218, at + 0x220, at + 0x228);
+        put(name, b"\\QUEUES\\AREA.QUE\0");
+        assert_eq!(call(&l, "DosCreateQueue", &[hq, 0, name]), NO_ERROR);
+        let queue = u64::from(word(hq));
+        assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 4, data, 0]), NO_ERROR);
+        const NOWAIT: u64 = 1;
+        put(place, &[0xFF; 8]);
+        put(element, &0u32.to_le_bytes());
+        assert_eq!(call(&l, "DosPeekQueue", &[queue, request, count, place, element, NOWAIT, priority, 0]), NO_ERROR);
+        assert_eq!((wide(place), word(count), word(request + 4)), (data, 4, 9), "the writer's address, whole");
+        assert_ne!(word(element), 0);
+        put(place, &[0xFF; 8]);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+        assert_eq!(wide(place), data);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), crate::loader::constants::ERROR_QUE_EMPTY);
+        // A place that is no memory takes no element off.
+        assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 4, data, 0]), NO_ERROR);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, 0x7000_0000_0000, 0, NOWAIT, priority, 0]), ERROR_INVALID_PARAMETER);
+        assert_eq!(call(&l, "DosQueryQueue", &[queue, count]), NO_ERROR);
+        assert_eq!(word(count), 1);
+
+        // UniCreateUconvObject(ucsName, puobj), an empty name the process
+        // codepage's; UniUconvToUcs(uobj, ppIn, pInLeft, ppOut, pOutLeft, pSubs).
+        let (uname, object, input, output, places) = (at + 0x300, at + 0x308, at + 0x400, at + 0x500, at + 0x600);
+        put(uname, &[0, 0]);
+        put(object, &[0xFF; 8]);
+        assert_eq!(call(&l, "UniCreateUconvObject", &[uname, object]), 0);
+        let uobj = wide(object);
+        assert!(uobj != 0 && uobj <= u64::from(u32::MAX), "the object, its place written whole: {uobj:#x}");
+        put(input, b"abc");
+        for (i, v) in [input, 3, output, 8, 0xFFFF].into_iter().enumerate() { put(places + 8 * i as u64, &v.to_le_bytes()); }
+        let conversion = [uobj, places, places + 8, places + 16, places + 24, places + 32];
+        assert_eq!(call(&l, "UniUconvToUcs", &conversion), 0);
+        assert_eq!([wide(places), wide(places + 8), wide(places + 16), wide(places + 24), wide(places + 32)], [input + 3, 0, output + 6, 5, 0]);
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(output), 6).expect("the area's memory"), b"a\0b\0c\0");
+        // And back, from the UniChars just made.
+        for (i, v) in [output, 3, input + 0x10, 8, 0xFFFF].into_iter().enumerate() { put(places + 8 * i as u64, &v.to_le_bytes()); }
+        assert_eq!(call(&l, "UniUconvFromUcs", &conversion), 0);
+        assert_eq!([wide(places), wide(places + 8), wide(places + 16), wide(places + 24)], [output + 6, 0, input + 0x13, 5]);
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(input + 0x10), 3).expect("the area's memory"), b"abc");
+        // A count past what a `ULONG` holds is no input; room past it is room.
+        for (i, v) in [input, 1 << 40, output, 8, 0].into_iter().enumerate() { put(places + 8 * i as u64, &v.to_le_bytes()); }
+        assert_ne!(call(&l, "UniUconvToUcs", &conversion), 0);
+        assert_eq!(wide(places + 8), 1 << 40, "left as it was");
+        for (i, v) in [input, 3, output, 1 << 40, 0].into_iter().enumerate() { put(places + 8 * i as u64, &v.to_le_bytes()); }
+        assert_eq!(call(&l, "UniUconvToUcs", &conversion), 0);
+        assert_eq!(wide(places + 24), (1 << 40) - 3);
+        assert_eq!(call(&l, "UniFreeUconvObject", &[uobj]), 0);
+
+        // DosInsertMessage(pTable, cTable, pszMsg, cbMsg, pBuf, cbBuf, pcbMsg).
+        let (table, first, second, message, buffer, length) = (at + 0x700, at + 0x720, at + 0x730, at + 0x740, at + 0x780, at + 0x7F0);
+        put(first, b"one\0");
+        put(second, b"two\0");
+        put(table, &first.to_le_bytes());
+        put(table + 8, &second.to_le_bytes());
+        put(message, b"%1 and %2");
+        assert_eq!(call(&l, "DosInsertMessage", &[table, 2, message, 9, buffer, 64, length]), NO_ERROR);
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(buffer), word(length) as usize).expect("the area's memory"), b"one and two");
+        // An entry that is no memory fails the call.
+        put(table + 8, &0x7000_0000_0000u64.to_le_bytes());
+        assert_eq!(call(&l, "DosInsertMessage", &[table, 2, message, 9, buffer, 64, length]), ERROR_INVALID_PARAMETER);
     }
 }

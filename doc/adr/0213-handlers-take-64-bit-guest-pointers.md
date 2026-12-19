@@ -357,3 +357,24 @@ No DOSCALLS row is `Copied` any more. Left of DOSCALLS: the sub-allocator's four
 | `Window` | 496 | 494 |
 
 The three-place test makes 109 DOSCALLS calls (the four stubs joined), 87 succeeding, none differing.
+
+### The second step: queues, NLS, messages and conversions
+
+17 calls of QUECALLS, NLS, MSG and UCONV, which took pointers in the pool's window only, are native entries, and the boundary's two special cases for them are gone:
+
+- **Queues** (`DosCreateQueue`, `DosOpenQueue`, `DosQueryQueue`, `DosWriteQueue`, `DosReadQueue`, `DosPeekQueue`). A queue passes its element's data on unread, so its entry keeps the address at 64 bits (`QueueEntry::addr`): one in the area comes back whole, one in the window as the window's. `DosReadQueue` and `DosPeekQueue` are of the second pattern: their work (`read_queue`, `peek_queue`) writes the element out through a function of the caller's width, a WE program's into its places where they are, the address in an 8-byte place. An element is still taken off only once every place was written. Another process's queue takes no address past 4 GB (`ERROR_INVALID_PARAMETER`): nothing there is shared.
+- **NLS** (`DosQueryCtryInfo`, `DosQueryDBCSEnv`, `DosMapCase`, `DosQueryCollate`): the first pattern, a table's span at most what its kind holds.
+- **Messages** (`DosPutMessage`, `DosQueryMessageCP`, `DosInsertMessage`, and `DosGetMessage`, which is no row). A table of string pointers has 8-byte entries in a WE program: `we_native::message_table` reads them where they are and gives the handler a 4-byte table of the strings below 4 GB (copies of those in the area). `TABLE_CALLS` keeps `DosGetMessage` alone, as a call outside the rows whose pointers go whole to `we_native::get_message`; `we_table_call` is gone.
+- **Conversions** (`UniCreateUconvObject`, `UniUconvToUcs`, `UniUconvFromUcs`, `UniFreeUconvObject`). The conversions are of the second pattern: one handler for both widths takes its places as `uconv::Conversion`, pointers and `size_t`s of 4 bytes or 8, and reads and writes the buffers they name where they are. `INOUT_PLACES`, the boundary's lowering of those places before the call and raising after, is gone. A count of input past what one call converts is the handler's `ULS_INVALID` (the boundary answered `ERROR_INVALID_PARAMETER` for one past 32 bits); room past 32 bits is room.
+
+| Reach | After the first step | After the second |
+|---|---:|---:|
+| `Values` | 327 | 327 |
+| `Whole` | 110 | 127 |
+| `Copied` | 55 | 55 |
+| `Partly` | 12 | 12 |
+| `Window` | 494 | 477 |
+
+The three-place test makes the 17 calls too, in its run without a desktop: 126 calls, 101 succeeding, none differing. The conversions fail alike there (their places point on to buffers, which the sample cannot make); `we_native`'s unit test converts both ways in the area, reads a queue's element back and inserts a message's strings from a table there.
+
+**Found:** `UniCreateUconvObject` took a name it could not read as an empty one, and made an object of the process codepage; it answers `ULS_INVALID` now, for 32-bit programs too.
