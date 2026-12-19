@@ -364,8 +364,11 @@ impl super::Loader {
     /// lock, so no free gives a frame back in between.
     pub(crate) fn ext_read_bytes(&self, off: u64, len: usize) -> Option<Vec<u8>> {
         let mut ext = self.shared.ext_mem.lock_or_recover();
+        // The range is checked before anything is allocated for it: a
+        // length the program gave is no size to ask the host for.
+        let pieces = self.ext_pieces(&mut ext, off, len, false)?;
         let mut out = Vec::with_capacity(len);
-        for (piece, n) in self.ext_pieces(&mut ext, off, len, false)? {
+        for (piece, n) in pieces {
             match piece {
                 Piece::Memory(gpa) => out.extend(self.shared.guest_mem.read_bytes_phys(gpa, n)?),
                 Piece::Zeros => out.resize(out.len() + n, 0),

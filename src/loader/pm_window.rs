@@ -332,8 +332,9 @@ impl super::Loader {
             ParamsAsk::Length => cch,
             ParamsAsk::Text { buf, max } => {
                 if max == 0 { return 0; }
-                let bytes = self.read_bytes_at(buf, max as usize).unwrap_or_default();
-                let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len()).min(max as usize - 1);
+                // Read up to its NUL, page by page: `max` is the program's
+                // word, not a size to read whole.
+                let n = self.text_bytes_at(buf, max as usize - 1).len();
                 // best effort: a buffer the program cannot write gave nothing.
                 if buf.checked_add(n as u64).and_then(|end| self.write_bytes_at(end, &[0])).is_none() { return 0; }
                 n as u32

@@ -550,7 +550,8 @@ static void far_string_checks(HAB hab)
     hwnd = WinCreateWindow(HWND_DESKTOP, f, f + 0xFFA, 0, 0, 0, 10, 10, HWND_DESKTOP, HWND_TOP, 77, NULL, NULL);
     memset(text, 0, sizeof(text));
     check("WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
-          hwnd != NULLHANDLE && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "a title past 4 GB") == 0);
+          hwnd != NULLHANDLE && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "a title past 4 GB") == 0
+          && strcmp(far_text, "a title past 4 GB") == 0);
     frame = WinCreateStdWindow(HWND_DESKTOP, 0, flags, f, f + 0xFFA, 0, NULLHANDLE, 78, client);
     memset(text, 0, sizeof(text));
     check("WinCreateStdWindow with them there",
@@ -581,7 +582,9 @@ static void far_string_checks(HAB hab)
     low_bare = 0;
     check("a string in memory not committed answers as one below 4 GB does",
           DosAllocMem(&low_bare, 4096, PAG_READ | PAG_WRITE) == NO_ERROR
-          && WinSetWindowText(hwnd, (PCSZ)bare) == WinSetWindowText(hwnd, (PCSZ)low_bare));
+          && WinSetWindowText(hwnd, f + 0x2100)
+          && WinSetWindowText(hwnd, (PCSZ)bare) == WinSetWindowText(hwnd, (PCSZ)low_bare)
+          && WinQueryWindowTextLength(hwnd) == 0);
     DosFreeMem(low_bare);
     far_atom_name = 0;
     far_inner_rect = 0;

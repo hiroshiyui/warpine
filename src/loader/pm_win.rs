@@ -1869,7 +1869,11 @@ impl super::Loader {
 
                 // MAKEINTATOM atoms have high word 0xFFFF; also accept bare
                 // small integers (< 0x10000) for robustness.
-                let class_name = if class_wide == 0 && ((psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000) {
+                // A name in the area has no 32-bit address (`psz_class` 0),
+                // and is a string, never an atom.
+                let class_name = if class_wide != 0 {
+                    self.string_at(class_ptr)
+                } else if (psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000 {
                     resolve_class_atom(psz_class, String::new())
                 } else {
                     resolve_class_atom(psz_class, self.string_at(class_ptr))
