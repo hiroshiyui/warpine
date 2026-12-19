@@ -4155,11 +4155,11 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_vio_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 19/19"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 20/20"), "{compiler}:\n{out}");
         // Every pointer of a call in the reservation area (round twenty-two).
         for line in ["VioGetMode's VIOMODEINFO in the area", "VioWrtCharStrAtt and VioReadCellStr with everything in the area",
                      "VioReadCharStr with its count below 4 GB and its buffer in the area", "VioWrtTTY from the area",
-                     "an answer into the area where no memory is fails the call"] {
+                     "an answer into the area where no memory is fails the call", "a call reads from a read-only page of the area"] {
             assert!(out.contains(&format!("we_vio_test: {line}: ok")), "{compiler}: {line}\n{out}");
         }
         assert_eq!(code, 0, "{compiler}:\n{out}");

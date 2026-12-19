@@ -353,6 +353,9 @@ impl super::Loader {
     /// the screen is `ERROR_VIO_ROW` / `ERROR_VIO_COL`. Cells are 2 bytes
     /// (the text modes Warpine has); an odd last byte is ignored.
     fn vio_wrt_cell_str(&self, p_cells: u32, cb: u32, row: u32, col: u32, hvio: u32) -> u32 {
+        // cb is a USHORT: its slot's upper half is not its (code review,
+        // round twenty-two).
+        let cb = cb & 0xFFFF;
         debug!("  VioWrtCellStr(cb={}, row={}, col={})", cb, row, col);
         let cp = self.vio_codepage();
         let mut console = self.vio_of(hvio);

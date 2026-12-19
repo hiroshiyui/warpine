@@ -13,8 +13,9 @@
 // reaches Warpine through WE's 64-bit IDT, goes to the program's
 // exception handlers (`we_xcpt.rs`) and, when none takes it, ends the
 // program as a trap, its exit list run. Its console is the terminal or a
-// VIO window of its own (`DosRead` / `DosWrite`). Not yet (`doc/TODOs.md`,
-// "WE"): callbacks; PM, VIO, KBD and MOU calls.
+// VIO window of its own (`DosRead` / `DosWrite`, the VIO, KBD and MOU
+// calls). Not yet (`doc/TODOs.md`, "WE"): callbacks other than window
+// procedures and hooks.
 
 use super::guest_ptr::{GuestPtr, Span};
 use std::sync::atomic::Ordering;
@@ -777,9 +778,10 @@ impl super::Loader {
         // below 4 GB for the sub-dispatcher, written back after it
         // (ADR-0213 addendum 2026-12-20). A converted structure is
         // copied at its 64-bit layout and narrowed from the copy.
-        let raw: Vec<u64> = (0..usize::from(call.args))
-            .map(|k| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)).unwrap_or(0))
-            .collect();
+        // (An argument that cannot be read: the call is refused as before.)
+        let Some(raw) = (0..usize::from(call.args))
+            .map(|k| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)))
+            .collect::<Option<Vec<u64>>>() else { return run(registers, stack) };
         let converted: Vec<(usize, u32, bool)> = structs.iter().map(|s| (s.arg, s.layout.size64, s.back)).collect();
         let area: Vec<(usize, GuestPtr, Span)> = super::we_sub::sized(call, &converted).iter()
             .filter(|s| self.ext_offset(raw[s.arg]).is_some())
@@ -2388,8 +2390,24 @@ mod tests {
         // A page the program may not write is no place for an answer.
         assert_eq!(l.ext_set_mem(l.ext_offset(at + 0x1000).unwrap(), 0x1000, PAG_READ), NO_ERROR);
         assert_eq!(call(9, &[0, at + 4, at + 0x1000]), ERROR_VIO_INVALID_PARMS);
-        // It is read from, though: VioWrtTTY(hvio, cb, pch).
-        assert_eq!(call(19, &[0, 4, at + 0x1000]), NO_ERROR);
+        // It is read from, though: VioWrtCharStr(hvio, usColumn, usRow,
+        // cb, pch), its cells read back; and a record a call only reads
+        // need not be writable: VioSetCurType(hvio, pvioCursorInfo).
+        assert_eq!(l.ext_set_mem(l.ext_offset(at + 0x1000).unwrap(), 0x1000, PAG_READ | PAG_WRITE), NO_ERROR);
+        put(at + 0x1000, b"read");
+        put(at + 0x1100, &[14, 0, 15, 0, 1, 0, 0, 0]);
+        assert_eq!(l.ext_set_mem(l.ext_offset(at + 0x1000).unwrap(), 0x1000, PAG_READ), NO_ERROR);
+        assert_eq!(call(13, &[0, 0, 6, 4, at + 0x1000]), NO_ERROR);
+        put(pcb, &4u16.to_le_bytes());
+        assert_eq!(call(30, &[0, 0, 6, pcb, at + 0x300]), NO_ERROR, "VioReadCharStr");
+        assert_eq!(get(at + 0x300, 4), b"read");
+        assert_eq!(call(32, &[0, at + 0x1100]), NO_ERROR, "VioSetCurType from a read-only page");
+        // A count of 65535 for a buffer as long as the screen's rest:
+        // no more is asked of the program's memory than is written.
+        let (rows, cols) = { let c = l.shared.console_mgr.lock_or_recover(); (u64::from(c.rows), u64::from(c.cols)) };
+        put(pcb, &u16::MAX.to_le_bytes());
+        assert_eq!(call(30, &[0, cols - 8, rows - 1, pcb, at + 0xFF8]), NO_ERROR, "the last 8 cells into the page's last 8 bytes");
+        assert_eq!(get(pcb, 2), [8, 0]);
     }
 
     /// VIO, KBD and MOU calls (ADR-0180 addendum, part 17): an ordinal in

@@ -13,6 +13,7 @@
 //! `os2/sub.h`'s reversed prototypes, the last documented argument first.
 
 use super::guest_ptr::{GuestPtr, Span};
+use super::mutex_ext::MutexExt;
 use super::we_exec::WeCall;
 
 /// How long the memory at a pointer is.
@@ -25,6 +26,11 @@ pub(crate) enum Len {
     /// The `USHORT` at the pointer argument `arg` counts its bytes, at
     /// most `max` (a `PUSHORT pcb`, a record's `cb`).
     CountedAt { arg: usize, max: u32 },
+    /// The `USHORT` at the pointer argument `count` counts its bytes, and
+    /// the call writes no more than the screen holds from the cell at
+    /// the arguments `row` and `col` on, `unit` bytes a cell (the
+    /// default screen's, `hvio` 0: another's is as long as its count).
+    Cells { count: usize, row: usize, col: usize, unit: u32 },
     /// Its own first `USHORT` counts its bytes, `min` at least (the
     /// header a handler reads whatever the word says) and `max` at most.
     Own { min: u32, max: u32 },
@@ -55,8 +61,6 @@ const STATE_MAX: u32 = STATE_MIN + 16 * 2;
 const STRING_IN_MAX: u32 = 255;
 /// A text pointer's shape: its AND and XOR masks.
 const PTR_SHAPE: u32 = super::moucalls::MOU_TEXT_SHAPE_LEN as u32;
-/// Every byte a `USHORT` can count.
-const USHORT_MAX: u32 = u16::MAX as u32;
 
 /// The pointers no type sizes: (module, call, its pointers).
 static UNSIZED: &[(&str, &str, &[Sized])] = &[
@@ -81,8 +85,8 @@ static UNSIZED: &[(&str, &str, &[Sized])] = &[
     // (hvio, pfNotLocked, fWait)
     ("VIOCALLS", "VioScrLock", &[written(1, Len::Bytes(1))]),
     // (hvio, usColumn, usRow, pcb, pch): as long as *pcb.
-    ("VIOCALLS", "VioReadCellStr", &[written(4, Len::CountedAt { arg: 3, max: USHORT_MAX })]),
-    ("VIOCALLS", "VioReadCharStr", &[written(4, Len::CountedAt { arg: 3, max: USHORT_MAX })]),
+    ("VIOCALLS", "VioReadCellStr", &[written(4, Len::Cells { count: 3, row: 2, col: 1, unit: CELL })]),
+    ("VIOCALLS", "VioReadCharStr", &[written(4, Len::Cells { count: 3, row: 2, col: 1, unit: 1 })]),
     // (hvio, pState): a request as long as its own cb.
     ("VIOCALLS", "VioGetState", &[written(1, Len::Own { min: STATE_MIN, max: STATE_MAX })]),
     ("VIOCALLS", "VioSetState", &[read(1, Len::Own { min: STATE_MIN, max: STATE_MAX })]),
@@ -96,12 +100,48 @@ static UNSIZED: &[(&str, &str, &[Sized])] = &[
     ("MOUCALLS", "MouInitReal", &[read(0, Len::Str)]),
 ];
 
+/// Marks of `gen_api`'s that say more than the handler does (code
+/// review, round twenty-two): (call, argument, its length when it is not
+/// its type's, whether the call writes there). A record a call only
+/// reads need not be writable and is not written back; one a handler
+/// fills by its own `cb` is as long as that.
+static RETYPED: &[(&str, usize, Option<Len>, bool)] = &[
+    ("KbdSetStatus", 1, None, false),
+    ("KbdSetHWID", 1, None, false),
+    ("KbdSetCustXt", 1, None, false),
+    ("KbdGetHWID", 1, Some(Len::Own { min: HWID_MIN, max: HWID_MAX }), true),
+    ("VioSetCurType", 1, None, false),
+    ("VioSetFont", 1, None, false),
+    ("VioPopUp", 1, None, false),
+    ("VioGetConfig", 1, Some(Len::Bytes(CONFIG_WRITTEN)), true),
+    ("MouSetHotKey", 1, None, false),
+    ("MouSetScaleFact", 1, None, false),
+    ("MouSetEventMask", 1, None, false),
+    ("MouSetPtrPos", 1, None, false),
+    ("MouSetDevStatus", 1, None, false),
+    ("MouSetThreshold", 1, None, false),
+    ("MouRemovePtr", 1, None, false),
+    ("MouSetPtrShape", 1, None, false),
+    ("MouReadEventQue", 1, None, false),
+];
+/// `KBDHWID`: `cb` and `idKbd` at least, the whole record at most.
+const HWID_MIN: u32 = 4;
+const HWID_MAX: u32 = 8;
+/// What `VioGetConfig` writes of a `VIOCONFIGINFO`.
+const CONFIG_WRITTEN: u32 = 10;
+
 /// Every pointer of `call` with its length: the row's marks, [`UNSIZED`]
 /// and its converted structures (`structs`: argument, the 64-bit
 /// layout's size, whether the call writes it).
 pub(crate) fn sized(call: &WeCall, structs: &[(usize, u32, bool)]) -> Vec<Sized> {
     let mut all: Vec<Sized> = call.fixed.iter()
-        .map(|&(arg, len, out)| Sized { arg: usize::from(arg), len: Len::Bytes(len), written: out })
+        .map(|&(arg, len, out)| {
+            let arg = usize::from(arg);
+            match RETYPED.iter().find(|r| r.0 == call.name && r.1 == arg) {
+                Some(&(_, _, retyped, written)) => Sized { arg, len: retyped.unwrap_or(Len::Bytes(len)), written },
+                None => Sized { arg, len: Len::Bytes(len), written: out },
+            }
+        })
         .collect();
     if let Some((_, _, more)) = UNSIZED.iter().find(|(m, n, _)| *m == call.module && *n == call.name) {
         all.extend_from_slice(more);
@@ -122,6 +162,16 @@ impl super::Loader {
             // A USHORT: its register's upper bits are not its.
             Len::Counted { arg: k } => u32::from(arg(k) as u16),
             Len::CountedAt { arg: k, max } => word(arg(k)).min(max),
+            Len::Cells { count, row, col, unit } => {
+                let said = word(arg(count));
+                // The default screen (`hvio`, the rows' first argument, 0).
+                if arg(0) as u16 != 0 { said } else {
+                    let (rows, cols) = { let c = self.shared.console_mgr.lock_or_recover(); (u64::from(c.rows), u64::from(c.cols)) };
+                    let before = u64::from(arg(row) as u16) * cols + u64::from(arg(col) as u16);
+                    let room = (rows * cols).saturating_sub(before).saturating_mul(u64::from(unit));
+                    said.min(u32::try_from(room).unwrap_or(u32::MAX))
+                }
+            }
             Len::Own { min, max } => word(arg(s.arg)).clamp(min, max),
             Len::Str => return Span::Str,
         };
@@ -133,6 +183,9 @@ impl super::Loader {
 mod tests {
     use super::*;
     use super::super::we_calls::WE_CALLS;
+
+    /// Every byte a `USHORT` can count.
+    const USHORT_MAX: u32 = u16::MAX as u32;
 
     fn subsystem() -> impl Iterator<Item = &'static WeCall> {
         WE_CALLS.iter().filter(|c| matches!(c.module, "VIOCALLS" | "KBDCALLS" | "MOUCALLS"))
@@ -155,6 +208,10 @@ mod tests {
                 match s.len {
                     Len::Counted { arg } => assert!(arg < usize::from(call.args) && call.pointers & (1 << arg) == 0, "{}", call.name),
                     Len::CountedAt { arg, .. } => assert!(call.pointers & (1 << arg) != 0 && arg != s.arg, "{}", call.name),
+                    Len::Cells { count, row, col, .. } => {
+                        assert!(call.pointers & (1 << count) != 0 && count != s.arg, "{}", call.name);
+                        assert!(call.pointers & ((1 << row) | (1 << col) | 1) == 0, "{}", call.name);
+                    }
                     Len::Own { min, max } => assert!(min <= max),
                     Len::Bytes(_) | Len::Str => {}
                 }
@@ -162,6 +219,16 @@ mod tests {
             assert_eq!(seen, call.pointers, "{}: its pointers and their lengths", call.name);
         }
         assert_eq!(rows, 95, "the subsystem calls");
+        for (name, arg, _, _) in RETYPED {
+            let call = subsystem().find(|c| c.name == *name).unwrap_or_else(|| panic!("{name} is no call"));
+            assert!(call.fixed.iter().any(|f| usize::from(f.0) == *arg), "{name}: argument {arg} has no mark");
+        }
+        // What a call only reads is not written back.
+        let of = |name: &str| sized(subsystem().find(|c| c.name == name).expect("a call"), &[]);
+        assert_eq!(of("KbdSetStatus"), [read(1, Len::Bytes(10))]);
+        assert_eq!(of("KbdGetStatus"), [written(1, Len::Bytes(10))]);
+        assert_eq!(of("VioGetConfig"), [written(1, Len::Bytes(10))]);
+        assert_eq!(of("MouReadEventQue"), [read(1, Len::Bytes(2)), written(2, Len::Bytes(10))]);
         for (module, name, _) in UNSIZED {
             assert!(subsystem().any(|c| c.module == *module && c.name == *name), "{name} is no call");
         }
@@ -184,5 +251,14 @@ mod tests {
         assert_eq!(span(Len::CountedAt { arg: 1, max: 255 }, &[0, u64::MAX - 1]), Span::Bytes { len: 0, written: true });
         assert_eq!(span(Len::Own { min: 6, max: 38 }, &[u64::MAX - 1]), Span::Bytes { len: 6, written: true });
         assert_eq!(l.we_sub_span(&read(0, Len::Str), &[at]), Span::Str);
+        // A screen's cells from (row, col) on: no more is written,
+        // whatever the count says (65535 for a small buffer is valid).
+        l.guest_write::<u16>(AT, u16::MAX).unwrap();
+        let (rows, cols) = { let c = l.shared.console_mgr.lock_or_recover(); (u32::from(c.rows), u32::from(c.cols)) };
+        let cells = |raw: &[u64]| l.we_sub_span(&written(4, Len::Cells { count: 3, row: 2, col: 1, unit: 2 }), raw);
+        assert_eq!(cells(&[0, 0, 0, at, 0]), Span::Bytes { len: (rows * cols * 2).min(65535), written: true });
+        assert_eq!(cells(&[0, u64::from(cols) - 3, u64::from(rows) - 1, at, 0]), Span::Bytes { len: 6, written: true });
+        assert_eq!(cells(&[0, 0, u64::from(rows), at, 0]), Span::Bytes { len: 0, written: true }, "past the screen");
+        assert_eq!(cells(&[1, 0, 0, at, 0]), Span::Bytes { len: 65535, written: true }, "another screen");
     }
 }

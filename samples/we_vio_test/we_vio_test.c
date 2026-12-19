@@ -110,10 +110,15 @@ int main(void)
             *pcol = 77;
             check("an answer into the area where no memory is fails the call",
                   VioGetCurPos((PUSHORT)(area + 0x100000), pcol, 0) != NO_ERROR && *pcol == 77);
+            memcpy(area + 0x1000, "read", 4);
             check("an answer into a read-only page of the area fails the call",
                   DosSetMem(area + 0x1000, 0x1000, PAG_READ) == NO_ERROR
-                  && VioGetCurPos((PUSHORT)(area + 0x1000), pcol, 0) != NO_ERROR
-                  && VioWrtTTY((PCCH)(area + 0x1000), 0, 0) == NO_ERROR);
+                  && VioGetCurPos((PUSHORT)(area + 0x1000), pcol, 0) != NO_ERROR);
+            *pcb = 4;
+            memset(back, 0, 8);
+            check("a call reads from a read-only page of the area",
+                  VioWrtCharStr((PCCH)(area + 0x1000), 4, 4, 0, 0) == NO_ERROR
+                  && VioReadCharStr((PCH)back, pcb, 4, 0, 0) == NO_ERROR && !memcmp(back, "read", 4));
             DosFreeMem(area);
         } else {
             check("memory in the reservation area", 0);

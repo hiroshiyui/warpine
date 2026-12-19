@@ -97,6 +97,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **`VioWrtCellStr` took the whole stack slot as its count**, where a count is a `USHORT`: a caller leaving anything in the slot's upper half had up to a screen of cells read past its string. The handler takes the low 16 bits.
 - **TCPIP64's `inet_ntop` and `getnameinfo` took their `socklen_t` sizes as 64-bit values** in the first cut of round twenty-one's native path, so stray upper bits made a short buffer look long; found and fixed by that round's review before any push.
 - **A WE program's `DosExecPgm` with its argument strings in the last page of the address space** ended Warpine with an overflow, and a queue's data word in the pool's range came back changed; both found by round twenty's review, in code of that round.
 - **`UniCreateUconvObject` with a name it cannot read** made an object of the process codepage, as for an empty name. It answers `ULS_INVALID` (found by round twenty's refusal test).

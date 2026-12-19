@@ -451,10 +451,19 @@ The 95 subsystem calls a WE program may make (68 with pointers) go to sub-dispat
 - A pointer argument that lies in the reservation area reaches the sub-dispatcher as a copy below 4 GB (`through_low_all`), as long as its call reads or writes there, written back after the call when the call writes it. Pointers below 4 GB or in the window go as before.
 - The lengths: `gen_api`'s `fixed` marks where the pointer's type gives its size, and `loader/we_sub.rs`'s table for the 22 calls it does not: a count argument (`VioWrtTTY`), the count a `PUSHORT` names (`VioReadCellStr`), a request's own `cb` (`VioGetState`), a string (`MouOpen`), one cell or attribute. A test holds every pointer of every row to exactly one length.
 - A converted structure (`VIOMODEINFO`, `VIOPHYSBUF`) is copied at its 64-bit layout, then narrowed from the copy as before.
-- A length is read from the program's memory once to size the copy; the handler reads it again. With nothing changing it between the two they agree, as no length is cut short of a `USHORT`'s range. A program that changes it meanwhile gets the handler's writes into Warpine's scratch memory of its own guest, never host memory (unverified, Warpine's own).
+- A length is read from the program's memory once to size the copy; the handler reads it again. With nothing changing it between the two the handler touches no more than the copy holds: each cap (`KbdStringIn`'s 255, a state request's 38, a pointer shape's 4, a screen's cells) is the handler's own. A program that changes it meanwhile gets the handler's writes into Warpine's scratch memory of its own guest, a block of whole pages, never host memory (unverified, Warpine's own).
 - Where no memory is, the handler gets `NO_MEMORY` and fails the call as it fails such a pointer below 4 GB (`VioWrtTTY`, which writes what it can read, writes nothing).
 
 **Measures.** `REACH_COUNTS`: `Whole` 137 to 205, `Window` 468 to 400 (`Partly` 11). `tests/we_area_gaps.txt`: 21 lines to 20. The three-place test makes the subsystem calls too, through their reversed imports (`_os2p_<Name>`, the rows' order): 196 calls in its run without a desktop, 139 succeeding, none differing. The 22 MOU calls fail alike there, no pointer device being open without a display; `VioWrtTTY`, `VioSetMode`, `VioPopUp` and the two waits are left out of it (`we_vio_test` makes `VioWrtTTY`).
 
 **Left open.** One place given for two answers in the area (`VioGetCurPos(&x, &x)`) is refused, where below 4 GB the second answer wins. `VIOFONTINFO.pbData` is a 16:16 pointer by the API's shape and names no memory past 4 GB.
+
+### What the review of round twenty-two found
+
+- **Records a call only reads had to be writable**, and were written back after the call: `gen_api` marks every sized pointer of these rows as written. `we_sub.rs`'s `RETYPED` names the 15 inputs (`KbdSetStatus`, `VioSetCurType`, the `MouSet*` calls, `MouReadEventQue`'s wait flag …).
+- **Spans longer than the handler touches** failed valid calls in the area only: `VioReadCellStr` / `VioReadCharStr` with a count past the screen's rest (65535 for a small buffer), `VioGetConfig` (10 bytes written, 32 marked), `KbdGetHWID` (as long as its `cb`). They are sized as the handler writes now.
+- **An argument on the stack that cannot be read** became 0 on the area's path; the call is refused as before.
+- **`VioWrtCellStr` took its count's whole slot** where the copy took a `USHORT`: the handler takes the low 16 bits now, for both widths.
+
+**Left open.** `VioWrtCellStr`, `VioWrtCharStr` and `VioWrtCharStrAtt` need their whole count readable in the area, where below 4 GB a string running into no memory is written as far as it reads. `VioGetState` with a `cb` under 6 answers `ERROR_VIO_INVALID_PARMS` there in place of `ERROR_VIO_INVALID_LENGTH`. `MouRegister` takes a name that ends with its block. `VIOMODEINFO`'s extended-data address, which no handler reads, is still lowered as a pointer, so one naming the area refuses the call. `KbdSetCustXt` keeps the address it was given, a copy's when the table is in the area; nothing reads it.
 
