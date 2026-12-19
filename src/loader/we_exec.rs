@@ -30,7 +30,7 @@ pub use super::we_args::{ArgError, REGISTER_ARGS, we_args};
 pub(crate) use super::we_args::{is_canonical, lower_address, resource_mark};
 use super::we_args::{narrow_values_fit, registry_args, som_special_args, MAX_ARGS};
 pub(crate) use super::we_structs::{Layout, WideStruct};
-use super::we_structs::{narrow, widen_back, CLASSINFO, EAOP2, FILEDLG_FQ_FILENAME_64, FILELOCKL, HELPINIT, LISTIO, LISTIOL, POLYGON, PRFPROFILE,
+use super::we_structs::{narrow, widen_back, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, LISTIO, LISTIOL, POLYGON, PRFPROFILE,
                         PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
 
 /// What a WE program's exception is to Warpine (`Loader::we_fault_kind`).
@@ -186,14 +186,6 @@ struct StructArg {
 /// in a Warpine allocation for the handler, as `TABLE_CALLS` converts a
 /// table, where the generated table allowed them only NULL.
 static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
-    ("DOSCALLS", "DosOpen", &[StructArg { arg: 7, layout: &EAOP2, count: None, back: true, levels: None }]),
-    ("DOSCALLS", "DosProtectOpen", &[StructArg { arg: 7, layout: &EAOP2, count: None, back: true, levels: None }]),
-    ("DOSCALLS", "DosCreateDir", &[StructArg { arg: 1, layout: &EAOP2, count: None, back: true, levels: None }]),
-    ("DOSCALLS", "DosSetFileLocksL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None },
-                                       StructArg { arg: 2, layout: &FILELOCKL, count: None, back: false, levels: None }]),
-    ("DOSCALLS", "DosProtectSetFileLocksL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None },
-                                              StructArg { arg: 2, layout: &FILELOCKL, count: None, back: false, levels: None }]),
-    ("DOSCALLS", "DosCancelLockRequestL", &[StructArg { arg: 1, layout: &FILELOCKL, count: None, back: false, levels: None }]),
     ("DOSCALLS", "DosListIO", &[StructArg { arg: 2, layout: &LISTIO, count: Some(1), back: true, levels: None }]),
     ("DOSCALLS", "DosListIOL", &[StructArg { arg: 2, layout: &LISTIOL, count: Some(1), back: true, levels: None }]),
     ("PMSHAPI", "PrfQueryProfile", &[StructArg { arg: 1, layout: &PRFPROFILE, count: None, back: true, levels: None }]),
@@ -243,10 +235,6 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
-    ("DOSCALLS", "DosQueryPathInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL])) }]),
-    ("DOSCALLS", "DosQueryFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL])) }]),
-    ("DOSCALLS", "DosSetPathInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
-    ("DOSCALLS", "DosSetFileInfo", &[StructArg { arg: 2, layout: &EAOP2, count: None, back: true, levels: Some((1, &[FIL_QUERYEASIZE])) }]),
 ];
 
 /// The whole message parameters of the WE PM call this thread is making
@@ -751,7 +739,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 15), (Reach::Copied, 115), (Reach::Partly, 32), (Reach::Window, 509)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 46), (Reach::Copied, 115), (Reach::Partly, 14), (Reach::Window, 496)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -2650,15 +2638,17 @@ mod tests {
 
     /// The native calls (ADR-0213) are registry calls and rows of the
     /// table whose arguments the native path may pass whole: no place
-    /// written back (`pointer_outs`, `INOUT_PLACES`), no structure
-    /// converted, no table of strings, no MPARAM, and the row's argument
-    /// count within the handler's.
+    /// the boundary lowers first (`INOUT_PLACES`), no structure the
+    /// boundary converts, no table of strings, no MPARAM, and the row's
+    /// argument count within the handler's. A pointer's place the call
+    /// writes (`pointer_outs`) is the entry's own to raise
+    /// (`we_native::raised`), which the three-place test holds it to.
     #[test]
     fn native_calls_are_ones_their_path_can_make() {
         for n in super::super::we_native::WE_NATIVE {
             let entry = api_registry::find_by_module_and_name(n.module, n.name).and_then(api_registry::find).unwrap_or_else(|| panic!("{} is a registry call", n.name));
             let call = WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).unwrap_or_else(|| panic!("{} is a WE call", n.name));
-            assert_eq!(call.pointer_outs | call.mparams, 0, "{}", n.name);
+            assert_eq!(call.mparams, 0, "{}", n.name);
             assert!(INOUT_PLACES.iter().all(|p| p.0 != n.name), "{}", n.name);
             assert!(struct_args(n.module, n.name).is_empty(), "{}: no structure converted", n.name);
             assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args == entry.argc, "{}", n.name);

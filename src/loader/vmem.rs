@@ -681,6 +681,15 @@ impl super::SharedState {
     }
 }
 
+/// `DosQueryMemState`'s state of pages with `DosQueryMem`'s `flags`:
+/// committed memory is present and swappable, any other not paged in.
+pub(crate) fn mem_state(flags: u32) -> u32 {
+    const PAG_PRESENT: u32 = 0x0001;
+    const PAG_SWAPPABLE: u32 = 0x0020;
+    const PAG_NPOUT: u32 = 0x0000;
+    if flags & PAG_COMMIT != 0 { PAG_PRESENT | PAG_SWAPPABLE } else { PAG_NPOUT }
+}
+
 impl super::Loader {
     /// Write `changes` into the process tables, which are written first if
     /// no thread has run yet (a program's objects are protected before
@@ -984,16 +993,12 @@ impl super::Loader {
     /// `ERROR_INVALID_ADDRESS`; an unreadable size or a zero one
     /// `ERROR_INVALID_PARAMETER`.
     pub fn dos_query_mem_state(&self, pmem: u32, psize: u32, pstate: u32) -> u32 {
-        const PAG_PRESENT: u32 = 0x0001;
-        const PAG_SWAPPABLE: u32 = 0x0020;
-        const PAG_NPOUT: u32 = 0x0000;
         let Some(end) = self.shared.guest_mem.region_end(pmem) else { return ERROR_INVALID_ADDRESS };
         let Some(cb) = self.guest_read::<u32>(psize).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
         let cb = cb.min(end - (pmem & !(PAGE_SIZE - 1)));
         let tracked = self.shared.vmem.lock_or_recover().query(pmem, cb);
         let (size, flags) = tracked.unwrap_or_else(|| self.query_untracked(pmem, cb));
-        let state = if flags & PAG_COMMIT != 0 { PAG_PRESENT | PAG_SWAPPABLE } else { PAG_NPOUT };
-        if self.guest_write::<u32>(psize, size).is_none() || self.guest_write::<u32>(pstate, state).is_none() {
+        if self.guest_write::<u32>(psize, size).is_none() || self.guest_write::<u32>(pstate, mem_state(flags)).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR

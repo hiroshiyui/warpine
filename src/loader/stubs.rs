@@ -660,6 +660,9 @@ impl super::Loader {
     /// Transforms source name using edit string pattern (e.g., *.txt + *.bak → file.bak).
     /// The result and its NUL must fit `cb_target` (`ERROR_BUFFER_OVERFLOW`).
     pub fn dos_edit_name(&self, _meta_level: u32, psz_source: u32, psz_edit: u32, psz_target: u32, cb_target: u32) -> u32 {
+        // A name that cannot be read fails the call: it is not an empty
+        // one (round nineteen; one refusal rule).
+        if self.guest_read::<u8>(psz_source).is_none() || self.guest_read::<u8>(psz_edit).is_none() { return ERROR_INVALID_PARAMETER; }
         let source = self.read_guest_string(psz_source);
         let edit = self.read_guest_string(psz_edit);
         debug!("  DosEditName('{}', '{}')", source, edit);

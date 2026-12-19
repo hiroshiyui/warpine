@@ -6,8 +6,12 @@
 //! kind and the refusal. The registry's entry makes the same handler's
 //! narrow pointers for 32-bit programs.
 
-use super::guest_ptr::{GuestPtr, Span};
+use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
+                       FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, NO_ERROR};
+use super::guest_ptr::{GuestPtr, NO_MEMORY, Span};
+use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
+use super::we_structs::{narrow, widen_back, EAOP2};
 use super::ApiResult;
 
 /// The registry handler's argument count (`api_registry::ApiEntry`).
@@ -39,27 +43,147 @@ fn read(len: u32) -> Span {
 /// A `ULONG` the call writes (and may read first).
 const PLACE: Span = Span::Bytes { len: 4, written: true };
 
+/// A pointer's place the call writes: 8 bytes in a WE program, of which
+/// the handler writes the low four (`raised`).
+const POINTER_PLACE: Span = Span::Bytes { len: POINTER_BYTES, written: true };
+const POINTER_BYTES: u32 = 8;
+/// A `FILELOCKL` the call reads: two `LONGLONG`s, alike at both widths.
+const FILELOCKL: Span = Span::Bytes { len: 16, written: false };
+
 /// A handler whose insides take 32-bit addresses, given its pointers
 /// below 4 GB with the lengths it reads and writes there
 /// (`Loader::through_low_all`, ADR-0213 stage 2).
-fn through(l: &super::Loader, ptrs: &[(u64, Span)], f: impl FnOnce(&[u32]) -> u32) -> ApiResult {
+fn low(l: &super::Loader, ptrs: &[(u64, Span)], f: impl FnOnce(&[u32]) -> u32) -> u32 {
     let ptrs: Vec<(GuestPtr, Span)> = ptrs.iter().map(|&(p, s)| (GuestPtr::wide(p), s)).collect();
-    ApiResult::Normal(l.through_low_all(&ptrs, f))
+    l.through_low_all(&ptrs, f)
+}
+fn through(l: &super::Loader, ptrs: &[(u64, Span)], f: impl FnOnce(&[u32]) -> u32) -> ApiResult {
+    ApiResult::Normal(low(l, ptrs, f))
 }
 
-/// DosQueryFSAttach's buffer: as long as its length's place says (0
-/// when the place cannot be read: the handler fails the call then). The
-/// handler is given that same length in the place's copy, so another
-/// thread changing the place meanwhile cannot make it write past the
-/// buffer's copy.
-fn fs_attach(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
-    let len = l.read_at::<u32>(GuestPtr::wide(a[4])).unwrap_or(0);
-    through(l, &[(a[0], Span::Str), (a[3], written(len)), (a[4], PLACE)], |p| {
+/// An address that names a block or a module's data below 4 GB (shared
+/// memory, a resource), or that a stub never reads: as it is there or in
+/// the pool's window; one in the reservation area is none of those, and
+/// the handler answers it as any address that is not ([`NO_MEMORY`]).
+fn address(l: &super::Loader, a: u64) -> u32 {
+    l.low_of(GuestPtr::wide(a)).unwrap_or(NO_MEMORY)
+}
+
+/// A call that writes an address into a pointer's place (`place`, one of
+/// `f`'s pointers given as [`POINTER_PLACE`]): the handler writes its 32
+/// bits, and the place then holds them whole, an address in the pool as
+/// the window's (ADR-0187). A place below 4 GB whose eight bytes cannot
+/// all be written is the handler's to fail.
+fn raised(l: &super::Loader, place: u32, f: impl FnOnce(u32) -> u32) -> u32 {
+    let place = if place != 0 && !l.guest_output_ok(place, POINTER_BYTES as usize) { NO_MEMORY } else { place };
+    let rc = f(place);
+    // Whatever the call left there, as the boundary's lowering did: the
+    // place is 8 bytes of the program's own. One the program freed
+    // meanwhile fails the call.
+    match l.guest_read::<u32>(place).filter(|_| place != 0) {
+        Some(v) if l.guest_write::<u64>(place, l.we_raise(v)).is_none() => ERROR_INVALID_PARAMETER,
+        _ => rc,
+    }
+}
+
+/// A buffer as long as its length's place says (DosQueryFSAttach,
+/// DosQueryCurrentDir; 0 when the place cannot be read: the handler fails
+/// the call then), with the call's other pointers: `f` gets the buffer,
+/// the place and the others. The handler is given that same length in
+/// the place's copy, so another thread changing the place meanwhile
+/// cannot make it write past the buffer's copy.
+fn sized_by_place(l: &super::Loader, buffer: u64, place: u64, others: &[(u64, Span)], f: impl FnOnce(u32, u32, &[u32]) -> u32) -> ApiResult {
+    let len = l.read_at::<u32>(GuestPtr::wide(place)).unwrap_or(0);
+    let mut ptrs = vec![(buffer, written(len)), (place, PLACE)];
+    ptrs.extend_from_slice(others);
+    through(l, &ptrs, |p| {
         // Written best effort: a place that cannot be written is the
-        // handler's to fail, after its checks of the name (one refusal rule).
-        if p[2] != 0 { let _ = l.guest_write::<u32>(p[2], len); }
-        l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), p[1], p[2])
+        // handler's to fail, after its other checks (one refusal rule).
+        if p[1] != 0 { let _ = l.guest_write::<u32>(p[1], len); }
+        f(p[0], p[1], &p[2..])
     })
+}
+
+/// A WE program's `EAOP2` at `p` (24 bytes: two list pointers and the
+/// error's offset) for a handler that reads the 32-bit one: `f` gets a
+/// 12-byte copy in a block of Warpine's, its lists below 4 GB (each as
+/// long as its own `cbList` says, the lists being laid out alike), the
+/// full list written back when the call writes it (`fea_written`: a
+/// query's). The error's offset goes back to the program's. NULL stays
+/// NULL; one that cannot be read is the handler's to fail.
+fn with_eaop2(l: &super::Loader, p: u64, fea_written: bool, f: impl FnOnce(u32) -> u32) -> u32 {
+    if p == 0 { return f(0); }
+    let at = GuestPtr::wide(p);
+    let Some(mut wide) = l.read_bytes_at(at, EAOP2.size64 as usize) else { return f(NO_MEMORY) };
+    let list = |at64: usize| u64::from_le_bytes(wide[at64..at64 + 8].try_into().expect("8 bytes"));
+    let (gea, fea) = (list(0), list(8));
+    // A list's first `ULONG` is its length; one that cannot be read is
+    // asked for those four bytes, and so given to the handler as no memory.
+    let len = |list: u64| match list {
+        0 => 0,
+        list => l.read_at::<u32>(GuestPtr::wide(list)).unwrap_or(0).max(4),
+    };
+    low(l, &[(gea, read(len(gea))), (fea, Span::Bytes { len: len(fea), written: fea_written })], |lists| {
+        let lower = |v: u64| Some(if v == gea { lists[0] } else { lists[1] });
+        let Some(narrowed) = narrow(&|_, _| Some(wide.clone()), &lower, &EAOP2, 0, 1) else { return ERROR_INVALID_PARAMETER };
+        let Some(copy) = l.alloc_for_warpine(EAOP2.size32) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let rc = match l.guest_write_bytes(copy, &narrowed) {
+            Some(()) => f(copy),
+            None => ERROR_INVALID_PARAMETER,
+        };
+        if let Some(after) = l.guest_read_bytes(copy, EAOP2.size32 as usize).filter(|after| *after != narrowed) {
+            let before = wide.clone();
+            widen_back(&EAOP2, &mut wide, &after);
+            // The error's offset alone: told best effort, as the call's
+            // own code already says that it failed.
+            if wide != before { let _ = l.write_bytes_at(at, &wide); }
+        }
+        l.shared.mem_mgr.lock_or_recover().free(copy);
+        rc
+    })
+}
+
+/// An information buffer that is an `EAOP2` at `levels` (a query's list
+/// written, `fea_written`) and `cb` bytes at any other, which the call
+/// writes or only reads (`written`).
+fn info_buffer(l: &super::Loader, level: u32, levels: &[u32], buffer: u64, cb: u32, is_written: bool, f: impl FnOnce(u32) -> u32) -> u32 {
+    if levels.contains(&level) {
+        with_eaop2(l, buffer, is_written, f)
+    } else {
+        low(l, &[(buffer, Span::Bytes { len: cb, written: is_written })], |p| f(p[0]))
+    }
+}
+/// The levels whose buffer is an `EAOP2`: of the queries, and of the sets.
+const QUERY_EA_LEVELS: &[u32] = &[FIL_QUERYEASFROMLIST, FIL_QUERYEASFROMLISTL];
+const SET_EA_LEVELS: &[u32] = &[FIL_QUERYEASIZE];
+
+/// DosOpen's pointers (and DosProtectOpen's, with the place of its lock,
+/// 0 for none): the name, the handle's and the action's places, the
+/// `EAOP2`.
+fn open(l: &super::Loader, a: [u64; NATIVE_ARGS], lock: u64, f: impl FnOnce(&[u32], u32) -> u32) -> ApiResult {
+    ApiResult::Normal(with_eaop2(l, a[7], false, |eaop2| low(l, &[(a[0], Span::Str), (a[1], PLACE), (a[2], PLACE), (lock, PLACE)], |p| f(p, eaop2))))
+}
+
+/// DosEnumAttribute(ulRefType, pvFile, ulEntry, pvBuf, cbBuf, pulCount,
+/// ulInfoLevel): `pvFile` is a handle's place or a path, as the reference
+/// type says.
+fn enum_attribute(l: &super::Loader, a: [u64; NATIVE_ARGS], f: impl FnOnce(&[u32]) -> u32) -> ApiResult {
+    let file = if value(a[0]) == ENUMEA_REFTYPE_FHANDLE { read(4) } else { Span::Str };
+    through(l, &[(a[1], file), (a[3], written(value(a[4]))), (a[5], PLACE)], f)
+}
+
+/// DosQueryMemState(pb, pcb, pflState): memory in the reservation area by
+/// its own page states (`ext_query_mem`), any other through the handler.
+fn query_mem_state(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
+    let (pcb, pstate) = (GuestPtr::wide(a[1]), GuestPtr::wide(a[2]));
+    let Some(off) = l.ext_of(GuestPtr::wide(a[0])) else {
+        return through(l, &[(a[1], PLACE), (a[2], PLACE)], |p| l.dos_query_mem_state(address(l, a[0]), p[0], p[1]));
+    };
+    let Some(cb) = l.read_at::<u32>(pcb).filter(|&cb| cb != 0) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
+    if !l.output_ok_at(pcb, 4) || !l.output_ok_at(pstate, 4) { return ApiResult::Normal(ERROR_INVALID_PARAMETER); }
+    let (size, flags) = l.ext_query_mem(off, cb);
+    let done = l.write_at::<u32>(pcb, size).and_then(|()| l.write_at::<u32>(pstate, super::vmem::mem_state(flags)));
+    ApiResult::Normal(if done.is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER })
 }
 
 pub(crate) static WE_NATIVE: &[WeNative] = &[
@@ -86,7 +210,9 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| through(l, &[(a[1], written(value(a[2]))), (a[3], PLACE)],
                                               |p| l.dos_find_next(value(a[0]), p[0], value(a[2]), p[1])) },
     // DosQueryFSAttach(pszDeviceName, ulOrdinal, ulFSAInfoLevel, pfsqb, pcbBuffLength).
-    WeNative { module: "DOSCALLS", name: "DosQueryFSAttach", handler: |l, _v, _i, a| fs_attach(l, a) },
+    WeNative { module: "DOSCALLS", name: "DosQueryFSAttach",
+               handler: |l, _v, _i, a| sized_by_place(l, a[3], a[4], &[(a[0], Span::Str)],
+                                                     |buffer, place, p| l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), buffer, place)) },
     // DosTransactNPipe(hpipe, pOutbuf (sent), cbOut, pInbuf (received), cbIn, pcbRead).
     WeNative { module: "DOSCALLS", name: "DosTransactNPipe",
                handler: |l, _v, _i, a| through(l, &[(a[1], read(value(a[2]))), (a[3], written(value(a[4]))), (a[5], PLACE)],
@@ -99,6 +225,118 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosPeekNPipe",
                handler: |l, _v, _i, a| through(l, &[(a[1], written(value(a[2]))), (a[3], PLACE), (a[4], PLACE), (a[5], PLACE)],
                                               |p| l.dos_peek_npipe(value(a[0]), p[0], value(a[2]), p[1], p[2], p[3])) },
+    // Stage 3a (round nineteen): DOSCALLS' files and paths, and its other
+    // calls that refused memory in the area or took it in part.
+    // DosOpen(pszFileName, phf, pulAction, cbFile, ulAttribute, fsOpenFlags, fsOpenMode, peaop2).
+    WeNative { module: "DOSCALLS", name: "DosOpen",
+               handler: |l, _v, _i, a| open(l, a, 0, |p, eaop2| l.dos_open_with_eas(p[0], p[1], p[2], value(a[5]), value(a[6]), eaop2)) },
+    // DosProtectOpen(…, peaop2, pfhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosProtectOpen",
+               handler: |l, _v, _i, a| open(l, a, a[8], |p, eaop2| l.dos_protect_open(p[0], p[1], p[2], value(a[5]), value(a[6]), eaop2, p[3])) },
+    // DosCreateDir(pszDirName, peaop2).
+    WeNative { module: "DOSCALLS", name: "DosCreateDir",
+               handler: |l, _v, _i, a| ApiResult::Normal(with_eaop2(l, a[1], false, |eaop2| low(l, &[(a[0], Span::Str)], |p| l.dos_create_dir_with_eas(p[0], eaop2)))) },
+    // DosQueryPathInfo(pszPathName, ulInfoLevel, pInfoBuf, cbInfoBuf).
+    WeNative { module: "DOSCALLS", name: "DosQueryPathInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], value(a[3]), true, |buffer| {
+                   low(l, &[(a[0], Span::Str)], |p| l.dos_query_path_info(p[0], value(a[1]), buffer, value(a[3])))
+               })) },
+    // DosQueryFileInfo(hf, ulInfoLevel, pInfo, cbInfoBuf) / DosProtectQueryFileInfo(…, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosQueryFileInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], value(a[3]), true,
+                                                                   |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, value(a[3])))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectQueryFileInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
+                   info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], value(a[3]), true,
+                               |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, value(a[3])))
+               })) },
+    // DosSetPathInfo(pszPathName, ulInfoLevel, pInfoBuf, cbInfoBuf, flOptions).
+    WeNative { module: "DOSCALLS", name: "DosSetPathInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], value(a[3]), false, |buffer| {
+                   low(l, &[(a[0], Span::Str)], |p| l.dos_set_path_info(p[0], value(a[1]), buffer, value(a[3]), value(a[4])))
+               })) },
+    // DosSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf).
+    WeNative { module: "DOSCALLS", name: "DosSetFileInfo",
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], value(a[3]), false,
+                                                                   |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, value(a[3])))) },
+    // DosSetFileMode(pszFileName, ulAttribute, ulReserved).
+    WeNative { module: "DOSCALLS", name: "DosSetFileMode",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_set_file_mode(p[0], value(a[1]))) },
+    // DosQueryCurrentDir(disknum, pBuf, pcbBuf).
+    WeNative { module: "DOSCALLS", name: "DosQueryCurrentDir",
+               handler: |l, _v, _i, a| sized_by_place(l, a[1], a[2], &[], |buffer, place, _| l.dos_query_current_dir(value(a[0]), buffer, place)) },
+    // DosEditName(metalevel, pszSource, pszEdit, pszTarget, cbTarget).
+    WeNative { module: "DOSCALLS", name: "DosEditName",
+               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(value(a[4])))],
+                                              |p| l.dos_edit_name(value(a[0]), p[0], p[1], p[2], value(a[4]))) },
+    // DosEnumAttribute / DosProtectEnumAttribute(…, fhFileHandleLockID): the
+    // lock is checked for a handle's reference alone.
+    WeNative { module: "DOSCALLS", name: "DosEnumAttribute",
+               handler: |l, _v, _i, a| enum_attribute(l, a, |p| l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], value(a[4]), p[2], value(a[6]))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectEnumAttribute",
+               handler: |l, _v, _i, a| enum_attribute(l, a, |p| {
+                   let call = || l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], value(a[4]), p[2], value(a[6]));
+                   if value(a[0]) == ENUMEA_REFTYPE_FHANDLE { l.dos_protect(l.guest_read::<u32>(p[0]).unwrap_or(0), value(a[7]), call) } else { call() }
+               }) },
+    // DosProtectRead / DosProtectWrite(hFile, pBuffer, cb, pcbActual, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosProtectRead",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]),
+                                                                     || l.dos_read_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3])))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectWrite",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]),
+                                                                     || l.dos_write_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3])))) },
+    // DosSetFileLocksL(hFile, pflUnlock, pflLock, timeout, flags) / DosProtectSetFileLocksL(…, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosSetFileLocksL",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL), (a[2], FILELOCKL)],
+                                              |p| l.dos_set_file_locks_l(value(a[0]), p[0], p[1], value(a[3]), value(a[4]))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFileLocksL",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL), (a[2], FILELOCKL)], |p| {
+                   l.dos_protect(value(a[0]), value(a[5]), || l.dos_protect_set_file_locks_l(value(a[0]), p[0], p[1], value(a[3]), value(a[4]), value(a[5])))
+               }) },
+    // DosCancelLockRequestL(hFile, pflLock).
+    WeNative { module: "DOSCALLS", name: "DosCancelLockRequestL",
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL)], |p| l.dos_cancel_lock_request(value(a[0]), p[0])) },
+    // DosQueryNPipeInfo(hpipe, infolevel, pBuf, cbBuf).
+    WeNative { module: "DOSCALLS", name: "DosQueryNPipeInfo",
+               handler: |l, _v, _i, a| through(l, &[(a[2], written(value(a[3])))], |p| l.dos_query_npipe_info(value(a[0]), value(a[1]), p[0], value(a[3]))) },
+    // DosScanEnv(pszName, ppszValue).
+    WeNative { module: "DOSCALLS", name: "DosScanEnv",
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], POINTER_PLACE)], |p| raised(l, p[1], |place| l.dos_scan_env(p[0], place))) },
+    // DosDevConfig(pdevinfo, item): one byte.
+    WeNative { module: "DOSCALLS", name: "DosDevConfig",
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(1))], |p| l.dos_dev_config(p[0], value(a[1]))) },
+    // DosAllocSharedMem(ppb, pszName, cb, flag) / DosGetNamedSharedMem(ppb, pszName, flag).
+    WeNative { module: "DOSCALLS", name: "DosAllocSharedMem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], POINTER_PLACE), (a[1], Span::Str)],
+                                              |p| raised(l, p[0], |place| l.dos_alloc_shared_mem(place, p[1], value(a[2]), value(a[3])))) },
+    WeNative { module: "DOSCALLS", name: "DosGetNamedSharedMem",
+               handler: |l, _v, _i, a| through(l, &[(a[0], POINTER_PLACE), (a[1], Span::Str)],
+                                              |p| raised(l, p[0], |place| l.dos_get_named_shared_mem(place, p[1], value(a[2])))) },
+    // DosGetSharedMem(pb, flag) / DosGiveSharedMem(pb, pid, flag): a shared
+    // block's address, never in the area.
+    WeNative { module: "DOSCALLS", name: "DosGetSharedMem",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_get_shared_mem(address(l, a[0]), value(a[1]))) },
+    WeNative { module: "DOSCALLS", name: "DosGiveSharedMem",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_give_shared_mem(address(l, a[0]), value(a[1]), value(a[2]))) },
+    WeNative { module: "DOSCALLS", name: "DosQueryMemState", handler: |l, _v, _i, a| query_mem_state(l, a) },
+    // DosQueryProcAddr(hmod, ordinal, pszName, ppfn).
+    WeNative { module: "DOSCALLS", name: "DosQueryProcAddr",
+               handler: |l, _v, _i, a| through(l, &[(a[2], Span::Str), (a[3], POINTER_PLACE)],
+                                              |p| raised(l, p[1], |place| l.dos_query_proc_addr(value(a[0]), value(a[1]), p[0], place))) },
+    // DosGetResource(hmod, idType, idName, ppb) / DosFreeResource(pb).
+    WeNative { module: "DOSCALLS", name: "DosGetResource",
+               handler: |l, _v, _i, a| through(l, &[(a[3], POINTER_PLACE)],
+                                              |p| raised(l, p[0], |place| l.dos_get_resource(value(a[0]), value(a[1]), value(a[2]), place))) },
+    WeNative { module: "DOSCALLS", name: "DosFreeResource",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_free_resource(address(l, a[0]))) },
+    // DosQueryModFromEIP(phMod, pObjNum, cbBuf, pBuf, pOffset, address): the
+    // address is a value, and one past 4 GB lies in no module.
+    WeNative { module: "DOSCALLS", name: "DosQueryModFromEIP",
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE), (a[3], written(value(a[2]))), (a[4], PLACE)],
+                                              |p| l.dos_query_mod_from_eip(p[0], p[1], value(a[2]), p[2], p[3], u32::try_from(a[5]).unwrap_or(NO_MEMORY))) },
+    // DosAllocThreadLocalMemory(cb, p).
+    WeNative { module: "DOSCALLS", name: "DosAllocThreadLocalMemory",
+               handler: |l, _v, _i, a| through(l, &[(a[1], POINTER_PLACE)], |p| raised(l, p[0], |place| l.dos_alloc_thread_local_memory(value(a[0]), place))) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.
@@ -114,6 +352,13 @@ mod tests {
     use crate::loader::vm_backend::mock::MockVcpu;
     use crate::loader::we_exec::{WeRefused, WeResult};
     use std::sync::atomic::Ordering;
+
+    /// Arguments that are an address to ask about (`DosQueryMemState`'s).
+    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0)];
+
+    /// Calls that never read what their pointer names, and answer alike
+    /// whatever it is (`DosFreeResource`: resources stay with their module).
+    const NEVER_READ: &[&str] = &["DosFreeResource"];
 
     /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
     /// call: a pointer that is no memory answers the same wherever it
@@ -143,6 +388,9 @@ mod tests {
             let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| c.pointers >> k & 1 != 0).collect();
             let mut answers = Vec::new();
             for &k in &pointers {
+                // An address the call is asked about, not memory it
+                // reaches: free pages of the area have a state too.
+                if ASKED_ABOUT.contains(&(n.name, k)) { continue; }
                 for others_good in [false, true] {
                     let call = |at: u64| {
                         let mut a = [0u64; NATIVE_ARGS];
@@ -159,14 +407,133 @@ mod tests {
                     answers.push(rcs[0]);
                 }
             }
+            if NEVER_READ.contains(&n.name) { continue; }
             assert!(answers.iter().all(|&rc| rc != NO_ERROR), "{}: a call with a pointer that is no memory succeeded", n.name);
             if answers.iter().all(|&rc| rc == ERROR_INVALID_PARAMETER) { only_refusals.push(n.name); }
         }
-        // The others show the handler's own earlier answers coming
-        // through (a bad handle, level or pipe before the bad pointer).
-        // These two check their arguments' memory first, as for a 32-bit
-        // program: DosQuerySysInfo its indexes with its buffer, DosWrite
-        // its buffer before its handle.
-        assert_eq!(only_refusals, ["DosQuerySysInfo", "DosWrite"], "calls answering only ERROR_INVALID_PARAMETER");
+        // Some calls check their arguments' memory first, as for a 32-bit
+        // program (DosQuerySysInfo its indexes with its buffer, DosWrite
+        // its buffer before its handle); the others show the handler's
+        // own earlier answers coming through (a bad handle, level or pipe
+        // before the bad pointer).
+        for name in ["DosQuerySysInfo", "DosWrite"] { assert!(only_refusals.contains(&name), "{name}"); }
+        for name in ["DosRead", "DosFindNext", "DosQueryFileInfo", "DosQueryNPipeInfo"] {
+            assert!(!only_refusals.contains(&name), "{name} answers a bad handle first");
+        }
+    }
+
+    /// A loader with a WE program's memory past 4 GB, 64 KB of it
+    /// committed in the reservation area.
+    fn loader_with_area() -> (crate::loader::Loader, u64) {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1_0000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        assert!(at >= WE_EXT_AREA);
+        (l, at)
+    }
+
+    fn call(l: &crate::loader::Loader, name: &str, args: &[u64]) -> u32 {
+        let mut a = [0u64; NATIVE_ARGS];
+        a[..args.len()].copy_from_slice(args);
+        match (find("DOSCALLS", name).unwrap_or_else(|| panic!("{name}")).handler)(l, &mut MockVcpu::new(), 1, a) {
+            ApiResult::Normal(rc) => rc,
+            _ => panic!("{name}: not a plain result"),
+        }
+    }
+
+    /// Round nineteen: an `EAOP2` a WE program passes, with its lists, all
+    /// in the reservation area (no copy of the boundary's reached them
+    /// there): a query's list is filled where the program has it, a set's
+    /// is read from there, and one that is no memory fails the call.
+    #[test]
+    fn an_eaop2_and_its_lists_in_the_area_are_taken() {
+        use crate::loader::vfs::{DriveConfig, EaEntry};
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
+        let (l, at) = loader_with_area();
+        {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+            dm.backend(2).unwrap().set_ea("a.txt", &EaEntry { name: "WANT".into(), value: b"yes".to_vec(), flags: 0 }).unwrap();
+        }
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let (eaop2, gea, fea, path) = (at, at + 0x100, at + 0x200, at + 0x400);
+        put(path, b"C:\\a.txt\0");
+        // The lists: a GEA2LIST asking for WANT, and room for the answer.
+        let list = |name: &[u8], value: &[u8], full: bool| {
+            let mut e = if full { vec![0, 0, 0, 0, 0, name.len() as u8, value.len() as u8, 0] } else { vec![0, 0, 0, 0, name.len() as u8] };
+            e.extend_from_slice(name);
+            e.push(0);
+            e.extend_from_slice(value);
+            e.resize(e.len().next_multiple_of(4), 0);
+            let mut out = ((e.len() + 4) as u32).to_le_bytes().to_vec();
+            out.extend(e);
+            out
+        };
+        put(gea, &list(b"WANT", b"", false));
+        const ROOM: u32 = 0x100;
+        put(fea, &ROOM.to_le_bytes());
+        let mut wide = Vec::new();
+        for p in [gea, fea] { wide.extend_from_slice(&p.to_le_bytes()); }
+        wide.extend_from_slice(&0xFFFFu32.to_le_bytes());
+        put(eaop2, &wide);
+        let query = |l: &crate::loader::Loader| call(l, "DosQueryPathInfo", &[path, u64::from(FIL_QUERYEASFROMLIST), eaop2, u64::from(EAOP2.size64)]);
+        assert_eq!(query(&l), NO_ERROR);
+        let answer = l.read_bytes_at(GuestPtr::wide(fea), ROOM as usize).unwrap();
+        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+        assert!(has(&answer, b"WANT\0yes"), "the full list, where the program has it: {answer:x?}");
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(eaop2), 16).unwrap(), wide[..16], "its list pointers left alone");
+        // Set from a list there, and asked back.
+        put(fea, &list(b"MORE", b"new", true));
+        assert_eq!(call(&l, "DosSetPathInfo", &[path, u64::from(FIL_QUERYEASIZE), eaop2, u64::from(EAOP2.size64), 0]), NO_ERROR);
+        put(gea, &list(b"MORE", b"", false));
+        put(fea, &ROOM.to_le_bytes());
+        assert_eq!(query(&l), NO_ERROR);
+        assert!(has(&l.read_bytes_at(GuestPtr::wide(fea), ROOM as usize).unwrap(), b"MORE\0new"));
+        // No memory: the structure itself, then its answer's list.
+        let nowhere = WE_EXT_AREA + l.shared.ext_area.load(Ordering::Acquire) - 0x1000;
+        assert_ne!(call(&l, "DosQueryPathInfo", &[path, u64::from(FIL_QUERYEASFROMLIST), nowhere, u64::from(EAOP2.size64)]), NO_ERROR);
+        let mut bad = wide.clone();
+        bad[8..16].copy_from_slice(&nowhere.to_le_bytes());
+        put(eaop2, &bad);
+        assert_ne!(query(&l), NO_ERROR, "a list that is no memory");
+        // NULL stays NULL: a directory made without attributes.
+        put(path, b"C:\\made\0");
+        assert_eq!(call(&l, "DosCreateDir", &[path, 0]), NO_ERROR);
+        assert!(tmp.path().join("made").is_dir());
+    }
+
+    /// Round nineteen: a pointer's place the call writes is 8 bytes of
+    /// the program's, whole after the call; a buffer sized by its
+    /// length's place is filled there; the area's own pages have a state.
+    #[test]
+    fn places_and_sized_buffers_in_the_area() {
+        let (l, at) = loader_with_area();
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        // DosAllocThreadLocalMemory(cb, p): the thread-local words' address.
+        put(at, &u64::MAX.to_le_bytes());
+        assert_eq!(call(&l, "DosAllocThreadLocalMemory", &[1, at]), NO_ERROR);
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(at)), Some(u64::from(crate::loader::constants::TLM_PAGE)), "whole, its upper half cleared");
+        // DosQueryCurrentDir(disk, pBuf, pcbBuf): too short says what it
+        // needs, long enough is filled.
+        let (buffer, length) = (at + 0x100, at + 0x200);
+        put(length, &0u32.to_le_bytes());
+        assert_eq!(call(&l, "DosQueryCurrentDir", &[0, buffer, length]), crate::loader::constants::ERROR_BUFFER_OVERFLOW);
+        let needed = l.read_at::<u32>(GuestPtr::wide(length)).unwrap();
+        assert!(needed >= 1);
+        put(buffer, &[0xA5; 8]);
+        assert_eq!(call(&l, "DosQueryCurrentDir", &[0, buffer, length]), NO_ERROR);
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(buffer), needed as usize).unwrap().last(), Some(&0), "the directory and its NUL");
+        // DosQueryMemState(pb, pcb, pflState): committed pages are present.
+        put(length, &0x1000u32.to_le_bytes());
+        assert_eq!(call(&l, "DosQueryMemState", &[at, length, at + 0x300]), NO_ERROR);
+        assert_eq!(l.read_at::<u32>(GuestPtr::wide(at + 0x300)), Some(crate::loader::vmem::mem_state(PAG_COMMIT)));
+        assert_eq!(call(&l, "DosQueryMemState", &[at, 0, at + 0x300]), ERROR_INVALID_PARAMETER);
+        // A shared block is never in the area: as any address that is none.
+        assert_eq!(call(&l, "DosGetSharedMem", &[at, u64::from(PAG_READ)]), call(&l, "DosGetSharedMem", &[u64::from(NO_MEMORY), u64::from(PAG_READ)]));
     }
 }

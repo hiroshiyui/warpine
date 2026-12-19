@@ -15,7 +15,7 @@
 
 use std::fmt::Write;
 
-use super::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+use super::constants::{ENUMEA_REFTYPE_PATH, PAG_COMMIT, PAG_READ, PAG_WRITE};
 use super::we_calls::WE_CALLS;
 use super::we_exec::{reach, Reach, WeCall, WeCount, WeResult};
 
@@ -86,6 +86,14 @@ const READ_WRITE: u64 = (PAG_READ | PAG_WRITE) as u64;
 /// The text `DosWrite` writes, "places..", as two words.
 const TEXT_WORDS: [u64; 2] = [u32::from_le_bytes(*b"plac") as u64, u32::from_le_bytes(*b"es..") as u64];
 
+/// DosOpen: an existing file, shared; the standard information level; an
+/// attribute list by its path.
+/// (`OPEN_ACTION_OPEN_IF_EXISTS`, `OPEN_SHARE_DENYNONE`, `bsedos.h`.)
+const OPEN_EXISTING: u64 = 0x0001;
+const SHARE_DENY_NONE: u64 = 0x0040;
+const FIL_STANDARD: u64 = super::constants::FIL_STANDARD as u64;
+const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
+
 const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
 
 use Res::{Into, Volatile};
@@ -123,6 +131,41 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosSetFileLocks", values: &[(0, Setup("FILE"))], ..H },
     Hint { name: "DosSetExtLIBPATH", strings: &[(0, "C:\\PLACES")], values: &[(1, Lit(1))], ..H },
     Hint { name: "DosQueryExtLIBPATH", values: &[(1, Lit(1))], sizes: &[(0, 1024)], ..H },
+    // Round nineteen's native calls. An `EAOP2` is NULL here: the sample
+    // has no argument that points on (`we_native`'s unit test makes one).
+    Hint { name: "DosOpen", strings: &[(0, "PLACES.DAT")], values: &[(5, Lit(OPEN_EXISTING)), (6, Lit(SHARE_DENY_NONE)), (7, Lit(0))], volatile: &[1], ..H },
+    Hint { name: "DosProtectOpen", strings: &[(0, "PLACES.DAT")], values: &[(5, Lit(OPEN_EXISTING)), (6, Lit(SHARE_DENY_NONE)), (7, Lit(0))],
+           volatile: &[1, 8], ..H },
+    Hint { name: "DosCreateDir", strings: &[(0, "CD%c.TMP")], values: &[(1, Lit(0))], ..H },
+    Hint { name: "DosQueryPathInfo", strings: &[(0, "PLACES.DAT")], values: &[(1, Lit(FIL_STANDARD))], sizes: &[(2, 24)], ..H },
+    Hint { name: "DosQueryFileInfo", values: &[(0, Setup("FILE")), (1, Lit(FIL_STANDARD)), (3, Lit(24))], sizes: &[(2, 24)], ..H },
+    Hint { name: "DosProtectQueryFileInfo", values: &[(0, Setup("FILE")), (1, Lit(FIL_STANDARD)), (3, Lit(24))], sizes: &[(2, 24)], ..H },
+    // A FILESTATUS3 of zeros leaves the times as they are.
+    Hint { name: "DosSetPathInfo", strings: &[(0, "PLACES.DAT")], values: &[(1, Lit(FIL_STANDARD))], sizes: &[(2, 24)], ..H },
+    Hint { name: "DosSetFileInfo", values: &[(0, Setup("FILE")), (1, Lit(FIL_STANDARD))], sizes: &[(2, 24)], ..H },
+    Hint { name: "DosSetFileMode", strings: &[(0, "PLACES.DAT")], ..H },
+    Hint { name: "DosQueryCurrentDir", sizes: &[(1, 260)], pokes: &[(2, 0, Lit(260))], ..H },
+    Hint { name: "DosEditName", values: &[(0, Lit(1)), (4, Lit(64))], strings: &[(1, "PLACES.DAT"), (2, "*.BAK")], sizes: &[(3, 64)], ..H },
+    Hint { name: "DosEnumAttribute", values: &[(0, Lit(ENUM_BY_PATH)), (6, Lit(1))], strings: &[(1, "PLACES.DAT")], pokes: &[(5, 0, Lit(1))], ..H },
+    Hint { name: "DosProtectEnumAttribute", values: &[(0, Lit(ENUM_BY_PATH)), (6, Lit(1))], strings: &[(1, "PLACES.DAT")], pokes: &[(5, 0, Lit(1))], ..H },
+    Hint { name: "DosProtectRead", values: &[(0, Setup("FILE")), (2, Lit(32))], sizes: &[(1, 32)], before: "REWIND", ..H },
+    Hint { name: "DosProtectWrite", values: &[(0, Setup("FILE")), (2, Lit(16))], sizes: &[(1, 16)], before: "REWIND", ..H },
+    Hint { name: "DosSetFileLocksL", values: &[(0, Setup("FILE"))], sizes: &[(1, 16), (2, 16)], ..H },
+    Hint { name: "DosProtectSetFileLocksL", values: &[(0, Setup("FILE"))], sizes: &[(1, 16), (2, 16)], ..H },
+    Hint { name: "DosCancelLockRequestL", values: &[(0, Setup("FILE"))], sizes: &[(1, 16)], ..H },
+    Hint { name: "DosQueryNPipeInfo", values: &[(0, Setup("NPIPE")), (1, Lit(1)), (3, Lit(64))], sizes: &[(2, 64)], ..H },
+    Hint { name: "DosScanEnv", strings: &[(0, "PATH")], ..H },
+    Hint { name: "DosDevConfig", values: &[(1, Lit(3))], sizes: &[(0, 1)], ..H },
+    Hint { name: "DosAllocSharedMem", strings: &[(1, "\\SHAREMEM\\PLACE%c")], values: &[(2, Lit(4096)), (3, Lit(COMMITTED))], volatile: &[0], ..H },
+    Hint { name: "DosGetNamedSharedMem", strings: &[(1, "\\SHAREMEM\\NOSUCH")], values: &[(2, Lit(READ_WRITE))], ..H },
+    // A place's own memory is no shared block, wherever it is.
+    Hint { name: "DosGetSharedMem", values: &[(1, Lit(READ_WRITE))], sizes: &[(0, 16)], ..H },
+    Hint { name: "DosGiveSharedMem", values: &[(2, Lit(READ_WRITE))], sizes: &[(0, 16)], ..H },
+    Hint { name: "DosQueryMemState", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
+    Hint { name: "DosQueryProcAddr", values: &[(0, Setup("HMTE"))], strings: &[(2, "NoSuchEntry")], ..H },
+    Hint { name: "DosFreeResource", sizes: &[(0, 16)], ..H },
+    Hint { name: "DosQueryModFromEIP", values: &[(2, Lit(260))], sizes: &[(3, 260)], ..H },
+    Hint { name: "DosAllocThreadLocalMemory", values: &[(0, Lit(1))], volatile: &[1], ..H },
     // Pipes.
     Hint { name: "DosCallNPipe", strings: &[(0, "\\PIPE\\NOSUCH")], values: &[(2, Lit(16)), (4, Lit(16)), (6, Lit(1))], sizes: &[(1, 16), (3, 16)], ..H },
     Hint { name: "DosCreateNPipe", strings: &[(0, "\\PIPE\\PLACE%c")], values: &[(2, Lit(2)), (3, Lit(1)), (4, Lit(256)), (5, Lit(256))], volatile: &[1], ..H },
@@ -259,7 +302,10 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         set(i, format!("INSIDE({of}, {at})"))?;
     }
     for i in 0..c.args {
-        if c.strings & (1 << i) == 0 || h.inside.iter().any(|n| n.0 == i) { continue; }
+        // A string by its row's mark, or by the hint's text (a `PSZ` a
+        // native call reads, `pvFile` when it is a path).
+        let hinted = h.strings.iter().any(|s| s.0 == i) && (c.pointers | c.null_only) & (1 << i) != 0;
+        if (c.strings & (1 << i) == 0 && !hinted) || h.inside.iter().any(|n| n.0 == i) { continue; }
         let text = h.strings.iter().find(|s| s.0 == i).map_or(DEFAULT_STRING, |s| s.1);
         let per_place = if text.contains("%c") { "AF_PER_PLACE" } else { "0" };
         set(i, format!("STRING({:?}, {per_place})", text))?;
@@ -296,7 +342,9 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         let text = if c.pointers & c.pointer_outs & bit != 0 {
             // A pointer's place: 8 bytes.
             format!("DATA(8, {})", flag(i))
-        } else if c.pointers & bit != 0 {
+        } else if c.pointers & bit != 0 || (c.null_only & bit != 0 && h.sizes.iter().any(|s| s.0 == i)) {
+            // (A structure the row left NULL only, which a native call
+            // reads where it is: by the hint's size.)
             let n = h.sizes.iter().find(|s| s.0 == i).ok_or(format!("argument {i} is a pointer its row does not size: give the hint a size"))?.1;
             format!("DATA({}, {})", size_of(i, u32::from(n))?, flag(i))
         } else if (c.null_only | c.mparams) & bit != 0 {

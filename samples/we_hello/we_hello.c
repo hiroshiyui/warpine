@@ -421,8 +421,12 @@ static int run_high(void)
         if (hf) { DosClose(hf); DosDelete("C:\\WEAIO.TXT"); }
     }
     n = 64;
-    check("a buffer no mark gives a length refuses a pointer past 4 GB",
-          e && DosQueryCurrentDir(0, (PBYTE)(e + 0x9100), &n) == ERROR_INVALID_PARAMETER);
+    /* Refused until round nineteen: no mark gives this buffer a length,
+     * and the call now takes it where it is, sized by its length's place. */
+    if (e) memset(e + 0x9100, 0x5A, 64);
+    check("DosQueryCurrentDir fills its buffer past 4 GB, as long as its length says",
+          e && DosQueryCurrentDir(0, (PBYTE)(e + 0x9100), &n) == NO_ERROR && n >= 1 && n <= 64
+          && e[0x9100 + n - 1] == 0 && (unsigned char)e[0x9100 + n] == 0x5A);
     /* Arrays past 4 GB (round fourteen W1): DosQueryCp's code pages, a
      * mux-wait semaphore's records given and queried there with the
      * count there too, and a file lock set and released through FILELOCKs

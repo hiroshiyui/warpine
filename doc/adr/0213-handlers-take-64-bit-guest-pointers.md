@@ -138,7 +138,7 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
    | `Partly` | 32 | some pointers through copies, the others (a converted structure among them) refused there |
    | `Window` | 509 | a pointer there is refused |
 
-   The stages of this ADR bring `Window` and `Partly` to 0 and move `Copied` to `Whole`. They may only shrink otherwise.
+   The stages of this ADR bring `Window` and `Partly` to 0 and move `Copied` to `Whole`. They may only shrink otherwise. *(The counts as they stand are in the latest stage's addendum below.)*
 4. **The argument shaping is fuzzed.** `we_args`, `narrow_values_fit`, `som_special_args` and `lower_address` moved into `loader/we_args.rs`, which needs no loader. The fuzz target `we_args` gives them registers, stack slots and masks the input chooses and holds the result to the masks: a pointer the address Warpine reaches it at or a refusal naming its argument, never a 64-bit address cut to its low half, never the pool's own addresses or its tables.
 5. **The order of the stages is kept,** with these foundations first: stage 3 (the rest of DOSCALLS) next, then TCPIP64, then PMWIN / PMGPI, where most of the 21 gaps are. `we_exec.rs` is split further (the structure conversion, the copies) once stage 3 has shrunk it; `we_args.rs` is the first part out.
 
@@ -269,3 +269,48 @@ One reader, given the two commits and not their author's conclusions. Nothing ag
 - **The mapping was lost through a chain**: focus notes owed at the call's end would have carried the copy's address. The mapped pointer returns at once; the notes go with the thread's next call.
 - **What is made anew was not checked at all** in the sample (16 calls compared by their result alone): whether the call wrote it is compared now.
 - Tests and words: a unit test for a layout without bytes; the fuzz target checks the address read, `Length16` against `narrow_length`, and changes every written byte; named constants in the sample and the hints; these choices in `doc/unverified.md`.
+
+## Addendum 2026-12-19: stage 3a, DOSCALLS' files and paths (round nineteen)
+
+**Status:** accepted, built.
+
+### The calls that refused the area, or took it in part
+
+Of DOSCALLS' 45 rows counted `Partly` or `Window`, 32 are native calls now (`we_native.rs`'s `WE_NATIVE`), by four patterns:
+
+- **Lengths the handler knows** (`through`, stage 2's): the name a `PSZ` gives (`DosSetFileMode`, where no `PCSZ` marked it), a buffer with its length argument (`DosEditName`, `DosQueryNPipeInfo`, `DosQueryModFromEIP`, `DosEnumAttribute`, whose `pvFile` is a handle's place or a path as its reference type says), a buffer as long as its length's place says (`sized_by_place`: `DosQueryCurrentDir`, as `DosQueryFSAttach`), a `FILELOCKL` (16 bytes, alike at both widths).
+- **A pointer's place** (`raised`): the call writes an address into 8 bytes of the program's (`DosScanEnv`, `DosAllocSharedMem`, `DosGetNamedSharedMem`, `DosQueryProcAddr`, `DosGetResource`, `DosAllocThreadLocalMemory`). The handler writes its 32 bits in the place or its copy, and the place then holds them whole, an address in the pool as the window's. A native call's row may now have `pointer_outs`; the entry raises them, not the boundary.
+- **An `EAOP2`** (`with_eaop2`): `DosOpen`, `DosProtectOpen`, `DosCreateDir`, and the information calls at their attribute levels (`DosQueryPathInfo`, `DosQueryFileInfo`, `DosProtectQueryFileInfo`, `DosSetPathInfo`, `DosSetFileInfo`). The 24-byte structure is read where it is; each list is as long as its own `cbList` says and is given to the handler below 4 GB, a query's full list written back; the handler reads a 12-byte copy, and the error's offset goes back. These calls left `STRUCT_CALLS`, whose conversion lowered the lists' pointers and so refused them in the area.
+- **An address that names something below 4 GB** (`address`): a shared block (`DosGetSharedMem`, `DosGiveSharedMem`) or a resource (`DosFreeResource`) is never in the area, and an address there answers as any that is none. `DosQueryMemState` asks the area's own page states for an address there.
+
+`DosProtectRead` and `DosProtectWrite` are `DosRead` and `DosWrite`'s native handlers behind the lock's check.
+
+### The measure
+
+| Reach | Before | Now |
+|---|---:|---:|
+| `Values` | 327 | 327 |
+| `Whole` | 15 | 46 |
+| `Copied` | 115 | 115 |
+| `Partly` | 32 | 14 |
+| `Window` | 509 | 496 |
+
+The three-place test makes each of the 31 new `Whole` calls: 105 DOSCALLS calls now, 78 of them succeeding, none differing.
+
+### What it found
+
+- **`DosEditName` took a name it could not read as an empty one** and succeeded. It fails with `ERROR_INVALID_PARAMETER` now, for 32-bit programs too.
+- **`we_hello` asserted the refusal** of `DosQueryCurrentDir`'s buffer past 4 GB; that check is the call working there now.
+
+### Left open
+
+- **13 DOSCALLS rows stay `Partly` or `Window`:**
+  - `DosSubSetMem`, `DosSubAllocMem`, `DosSubFreeMem`, `DosSubUnsetMem`: the sub-allocator keeps its pools by 32-bit base, so a pool in the area needs it carried to `GuestPtr`;
+  - `DosListIO`, `DosListIOL`: each entry holds a buffer pointer, which the conversion still lowers;
+  - `DosLoadModule`: it may end as a call chain (a DLL's initialization), which `through` cannot carry;
+  - `DosSetExceptionHandler`, `DosUnsetExceptionHandler`, `DosUnwindException`: NULL only, as WE programs have no registration records of this kind;
+  - `DosDevIOCtl`, `DosFSCtl`, `DosDebug`, `DosQuerySysState`: stubs, left to round twenty with the rest of DOSCALLS.
+- **An `EAOP2` is not made by the three-place sample,** which has no argument that points on: `we_native`'s unit test makes one in the area, with both lists there.
+- **Two `through` calls nested** (an `EAOP2`'s lists inside a call's other pointers) do not check their written spans against each other.
+
+**Warpine's choices (unverified):** each of the patterns above; `DosEditName`'s answer to a name that cannot be read.
