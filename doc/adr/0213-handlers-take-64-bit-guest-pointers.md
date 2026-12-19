@@ -1,0 +1,63 @@
+# ADR-0213: Handlers take 64-bit guest pointers
+
+- **Status:** Accepted (2026-12-19)
+- **Date:** 2026-12-19
+- **Relates to:** ADR-0180 (WE programs in long mode), ADR-0187 (the high-memory window), ADR-0203 (memory past 4 GB) and its addenda, ADR-0210 (the reservation area) and its addenda (strings, buffers, records and arrays copied below 4 GB), ADR-0188 (PM calls from WE programs)
+
+## Context
+
+A WE program's memory may lie past 4 GB: in the pool's window (`WE_HIGH_BASE`, ADR-0187) or in the reservation area from 512 GB (ADR-0210). Every API handler, though, takes ten 32-bit words (`ApiEntry::handler`, `[u32; 10]`). Every read or write of the program's memory goes through a 32-bit address (`guest_read(u32)`, `guest_write_bytes(u32, …)`, `read_guest_string(u32)`; about 3,600 call sites in `src/loader`).
+
+So far a pointer past 4 GB has reached a handler in one of three ways:
+
+- **Copied below 4 GB** (ADR-0210 stage 6 and its addenda). `gen_api` marks each pointer: a string, a buffer with its length's argument, a record of a size its type gives, an array with what tells its length. `we_bounce_in` copies what the marks name into Warpine's blocks below 4 GB, and the handler gets the copy's address. PM calls keep their copies until the call returns (`KeptCopies`), because a PM call may run the program before it returns.
+- **Taken whole by a few calls.** `DosQuerySysInfo` gets its whole address through a thread-local beside its low half (`WIDE_POINTER_CALLS`, `wide_address`). The memory calls and `DosRead` / `DosWrite` get it through `we_memory_call`'s special cases.
+- **Refused.** Any pointer no mark describes.
+
+Round fourteen's review showed the copying's limits:
+
+- **A wrong mark loses data silently.** `DosExecPgm`'s argument block was copied as one string, to its first NUL.
+- **One address passed twice, or a count another thread changes during the call,** makes the copy and the call disagree.
+- **Buffers no name ties to a length stay refused:** `DosFindFirst`, `DosDevIOCtl`, `DosTransactNPipe`, `DosQueryModuleName` and others.
+- **Large transfers move in pieces** through Warpine's memory.
+
+Every new call needs its marks right, and each kind of mark has its own failure.
+
+A separate module for WE programs (a "WRPCALLS" beside DOSCALLS, taking 64-bit pointers) was weighed and set aside:
+
+- It would double the API: about 700 more entry points, each with an ordinal, a row, documentation and a compatibility chart entry, kept in step with DOSCALLS for good.
+- WE programs and 32-bit ones would no longer share one API by name. The headers would have to rename every call under `__x86_64__`.
+- The work it needs, handlers that reach memory through 64-bit addresses, is the same. Once that work is done, the existing module can take 64-bit pointers itself.
+
+## Decision
+
+1. **A guest pointer type.** `GuestPtr` (`guest_mem.rs`) is a program's address at its own width, held as 64 bits. It is made only from a call's argument at the call boundary: `GuestPtr::narrow(u32)` for a 32-bit program's word, `GuestPtr::wide(u64)` for a WE program's register or stack slot. Its arithmetic is checked (`checked_add`). It has no way back to a bare `u32`, so a handler cannot pass a truncated address on.
+2. **Accessors at the pointer's width.** These Loader methods take a `GuestPtr`: `read_at::<T>`, `read_bytes_at`, `write_at::<T>`, `write_bytes_at`, `output_ok_at`, `string_at` (decoded in the codepage, as `read_guest_string` does).
+   - For a 32-bit program, they reach the low 4 GB through the existing calls. Those calls refuse Warpine's protected memory, as they do now.
+   - For a WE program, they reach memory below 4 GB the same way, and the pool's window lowered to the pool (`we_lower_phys`). They reach the reservation area page by page through its entries (`ext_read_bytes` / `ext_write_bytes`, ADR-0210). Anything else is no memory.
+   - Each handler keeps its own error codes, so a pointer that is no memory fails the call as a bad 32-bit pointer does (`ERROR_INVALID_PARAMETER`, or the call's own code).
+3. **One handler for both widths.** A converted handler takes `GuestPtr`s for its pointers and plain `u32`s for its values. The registry's entry keeps its 32-bit closure, which makes `GuestPtr::narrow` from the stack words. A table of native WE entries (`we_native.rs`, `WE_NATIVE`, by module and name) holds the WE closure. That closure makes `GuestPtr::wide` from the registers, and takes values by their low 32 bits, as System V passes a `ULONG`.
+4. **A native call is not copied.** When a WE call has a native entry, `we_exec` passes its pointers whole and skips its row's copy marks (`strings`, `buffers`, `fixed`, `arrays`). It also skips the lowering of those pointers and the refusal of one past the window. The row still gives the call's argument count, result kind and refusal.
+   - A test checks the table: every native entry is a registry call and a `WE_CALLS` row, and none takes a structure `STRUCT_CALLS` converts. A structure laid out otherwise at 64 bits still goes through its conversion.
+   - Calls with pointer-to-pointer outputs (`pointer_outs`), window procedures and `MPARAM`s stay with their existing paths until a stage takes them.
+5. **Incrementally, call by call.** Copying stays the fallback for calls not converted, and shrinks with each stage. `WIDE_POINTER_CALLS`, `wide_address` and `we_memory_call`'s `DosRead` / `DosWrite` cases go first, replaced by native entries. Once no row of a module needs them, its copy marks go, and the module leaves `BOUNCE_MODULES`. `Bounced` and `KeptCopies` go when no module needs them.
+
+## Stages
+
+1. **The foundation.** `GuestPtr`, the accessors and the native table. `DosQuerySysInfo`, `DosRead` and `DosWrite` become native, which retires `WIDE_POINTER_CALLS` and `we_memory_call`'s I/O cases.
+2. **DOSCALLS' refused buffers.** `DosFindFirst` / `DosFindNext`, `DosQueryModuleName`, `DosQueryFSAttach`, `DosTransactNPipe` / `DosCallNPipe` / `DosPeekNPipe`, `DosDevIOCtl`, `DosQueryExtLIBPATH`.
+3. **The rest of DOSCALLS,** file by file of the loader, then its marks removed.
+4. **TCPIP64,** in place of `we_bounce_socket` and `tcpip64::bounces`.
+5. **PMWIN and PMGPI.** Calls whose records are laid out alike at both widths become native: points, rectangles, `WinQueryWindowText`'s buffer, `GpiCharStringAt`'s characters. This retires `KeptCopies` for them; ADR-0210's addendum on PM records is superseded as each call becomes native. Structures laid out otherwise stay converted.
+6. **The copying removed.** `Bounced`, `KeptCopies` and the copy marks of `gen_api`'s rows go, once no call needs them.
+
+## Consequences
+
+- One handler serves both widths, and what a WE program passes is what the handler reads: no copy can disagree with the call, and nothing is cut short.
+- A pointer past 4 GB costs no copy. `DosRead` into a large buffer in the reservation area goes page by page into the program's own frames.
+- Until stage 6, two paths coexist. Every converted call removes some copying code; every unconverted call keeps its marks and their tests.
+- The accessors are the one place that turns a guest address into memory, so a guest address can be bounded and checked in one place for both widths. A handler that still takes `u32` addresses cannot be given a WE pointer past 4 GB: it is copied or refused, as now.
+
+## Unverified
+
+Warpine's own design, with nothing in IBM's documentation to follow. What WE programs see is unchanged apart from calls that were refused now working. That `ERROR_INVALID_PARAMETER` answers a pointer that is no memory, as for 32-bit programs, is Warpine's choice.
