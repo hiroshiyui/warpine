@@ -250,6 +250,14 @@ struct WideMparams {
     /// A `QMSG`'s `mp1` / `mp2` whole: the one `WinDispatchMsg` was given,
     /// or the one `WinGetMsg` / `WinPeekMsg` wrote (`note_qmsg_mparams`).
     qmsg: Option<[u64; 2]>,
+    /// The arguments of `args` that are pointers a converted handler
+    /// takes whole ([`pointer`], `we_pm.rs`): ones that are not memory
+    /// below 4 GB or in the pool's window, their slots
+    /// [`NO_MEMORY`](super::guest_ptr::NO_MEMORY).
+    ptrs: u16,
+    /// A pointer result whole, for a call that returns one into its
+    /// argument ([`note_pointer_result`]).
+    result: Option<u64>,
 }
 
 thread_local! {
@@ -261,6 +269,23 @@ thread_local! {
 pub(crate) fn mparam(k: usize, low: u32) -> u64 {
     let w = WIDE_MPARAMS.with(|c| c.get());
     if k < MAX_ARGS && w.set & (1 << k) != 0 && w.args[k] as u32 == low { w.args[k] } else { u64::from(low) }
+}
+
+/// Argument `k` of the PM call being made, a pointer whose slot reads
+/// `low`, at the program's width (ADR-0213 stage 5): a 32-bit program's,
+/// or a WE program's below 4 GB or lowered from the pool's window,
+/// narrow; any other of a WE program's whole, to be reached where it is
+/// (the reservation area) or to fail as no memory.
+pub(crate) fn pointer(k: usize, low: u32) -> GuestPtr {
+    let w = WIDE_MPARAMS.with(|c| c.get());
+    if k < MAX_ARGS && w.ptrs & (1 << k) != 0 && low == super::guest_ptr::NO_MEMORY { GuestPtr::wide(w.args[k]) } else { GuestPtr::narrow(low) }
+}
+
+/// The PM call being made returns the pointer `p`, one into an argument
+/// it took whole: the call boundary gives a WE program all of it, a
+/// 32-bit program the value returned beside it.
+pub(crate) fn note_pointer_result(p: GuestPtr) {
+    if let GuestPtr::Wide(va) = p { WIDE_MPARAMS.with(|c| c.set(WideMparams { result: Some(va), ..c.get() })); }
 }
 
 /// The `QMSG` `WinDispatchMsg` was given, whose `mp1` / `mp2` read as
@@ -299,51 +324,30 @@ const BOUNCE_STRING_MAX: usize = 0x1_0000;
 /// in chunks).
 const BOUNCE_BUFFER_MAX: u32 = 0x10_0000;
 
-/// A call's strings and buffers past 4 GB, copied into blocks of
-/// Warpine's below it for its handler (ADR-0210 stage 6): each one's
-/// address in the program, its copy's, its length and whether the call may
-/// write it. The copies are freed when this goes.
+/// A PMGPI call's strings past 4 GB, copied into blocks of Warpine's
+/// below it for its handler (ADR-0210 stage 6; PMWIN's calls take theirs
+/// where they are, `we_pm.rs`): each one's address in the program, its
+/// copy's and its length. The copies are freed when this goes.
 pub(crate) struct Bounced<'a> {
     loader: &'a super::Loader,
     copies: Vec<Copied>,
-    /// Strings that begin inside an earlier string's copy (`WinPrevChar`'s
-    /// start and position in one string): the program's address, its
-    /// place in that copy, the bytes to the copy's end. No copy of their
-    /// own, so a pointer the call returns into one string is one copy's.
-    aliases: Vec<(u64, u32, u32)>,
 }
 
 /// One copy below 4 GB: the program's address, the copy's, its length and
 /// whether the call may write it.
 type Copied = (u64, u32, u32, bool);
 
-/// The PM calls whose result points into one of their string arguments:
-/// only theirs is taken back from a copy to the program's address
-/// (`address_of_copy`). Another pointer result (`WinDdeRespond`'s
-/// `MRESULT`) is whatever a window procedure gave, never a copy's address.
-const RESULT_INTO_ARGUMENT: &[&str] = &["WinNextChar", "WinPrevChar"];
-
-/// The program's address of `v`, a pointer a call returned into one of
-/// its copies below 4 GB (`places`: the program's address, the copy's,
-/// its bytes), if it is one.
-fn address_of_copy(places: &[(u64, u32, u32)], v: u32) -> Option<u64> {
-    places.iter().find_map(|&(va, copy, len)| v.checked_sub(copy).filter(|&d| d < len).and_then(|d| va.checked_add(u64::from(d))))
-}
-
 impl Bounced<'_> {
-    /// The copy of the program's address `va`, if it has one (the tests'
-    /// way to a copy; the routes left take them through `places`).
+    /// The copy of the program's address `va`, if it has one.
     #[cfg(test)]
     fn lower(&self, va: u64) -> Option<u32> {
-        self.copies.iter().find(|c| c.0 == va).map(|c| c.1).or_else(|| self.aliases.iter().find(|a| a.0 == va).map(|a| a.1))
+        self.copies.iter().find(|c| c.0 == va).map(|c| c.1)
     }
 
-    /// Each address in the program with its copy's and the bytes there
-    /// (the copies, then the strings inside one).
+    /// Each address in the program with its copy's and the bytes there.
     fn places(&self) -> Vec<(u64, u32, u32)> {
-        self.copies.iter().map(|c| (c.0, c.1, c.2)).chain(self.aliases.iter().copied()).collect()
+        self.copies.iter().map(|c| (c.0, c.1, c.2)).collect()
     }
-
 }
 
 impl Drop for Bounced<'_> {
@@ -381,24 +385,6 @@ impl KeptCopies {
     #[cfg(test)]
     fn len(&self) -> usize { self.0.len() }
 }
-
-/// The PMWIN calls whose marked pointers besides strings are copied too:
-/// each a single record of its type's size (a `RECTL`, a `POINTL`, an
-/// `SWP`, a `ULONG`'s place) or a buffer with its length. The rows mark an
-/// array's pointer the same way (`WinMapWindowPoints`' points, with their
-/// count elsewhere), and a copy of one element would cut it short, so a
-/// call is named here once its pointers are known to be single. PMGPI's
-/// are mostly arrays of points and are not here yet.
-const PM_RECORD_CALLS: &[&str] = &[
-    "WinBeginPaint", "WinCalcFrameRect", "WinCopyRect", "WinCreateCursor", "WinCreateStdWindow", "WinDrawBitmap",
-    "WinDrawBorder", "WinDrawText", "WinEqualRect", "WinFillRect", "WinGetMaxPosition", "WinGetMinPosition",
-    "WinInflateRect", "WinIntersectRect", "WinInvalidateRect", "WinInvertRect", "WinIsRectEmpty", "WinMakeRect",
-    "WinOffsetRect", "WinPtInRect", "WinQueryCursorInfo", "WinQueryDlgItemShort", "WinQueryMsgPos",
-    "WinQueryPointerInfo", "WinQueryPointerPos", "WinQueryPresParam", "WinQueryUpdateRect", "WinQueryWindowPos",
-    "WinQueryWindowProcess", "WinQueryWindowRect", "WinRealizePalette", "WinScrollWindow", "WinSetPresParam",
-    "WinSetRect", "WinSetRectEmpty", "WinSubtractRect", "WinTrackRect", "WinUnionRect", "WinValidateRect",
-    "WinWindowFromPoint",
-];
 
 thread_local! {
     static KEPT_COPIES: std::cell::RefCell<KeptCopies> = std::cell::RefCell::new(KeptCopies::default());
@@ -479,6 +465,10 @@ pub(crate) struct WeCall {
     pub strings: u16,
     /// Buffers with their lengths (by their names, `pInfoBuf` / `cbInfoBuf`):
     /// the buffer's argument, its length's, whether the call may write it.
+    /// (No call copies by them since round twenty-three; the three-place
+    /// test sizes its data by them. They go with the other marks, ADR-0213
+    /// stage 6.)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub buffers: &'static [(u8, u8, bool)],
     /// Pointers to data of a size the type gives (`PULONG`, a plain
     /// structure): the argument, the size, whether the call may write it.
@@ -681,19 +671,16 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 205), (Reach::Copied, 55), (Reach::Partly, 11), (Reach::Window, 400)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 285), (Reach::Copied, 5), (Reach::Partly, 5), (Reach::Window, 376)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
 pub(crate) fn reach(row: &WeCall) -> Reach {
     let route = route(row.ordinal);
-    let args = |marks: &mut dyn Iterator<Item = u8>| marks.fold(0u16, |m, k| m | (1 << k));
-    let records = args(&mut row.buffers.iter().map(|b| b.0)) | args(&mut row.fixed.iter().map(|f| f.0));
-    let copied = match route {
-        Route::Pm if PM_RECORD_CALLS.contains(&row.name) => row.strings | records,
-        Route::Pm => row.strings,
-        _ => 0,
-    };
+    // A PMWIN call's pointers its handler takes whole (`we_pm.rs`).
+    let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 };
+    // PMGPI's strings are still copied (`we_bounce_in`).
+    let copied = if route == Route::Pm && row.module == "PMGPI" { row.strings } else { 0 };
     // A pointer's place (`pointer_outs`) is raised after the call, not copied.
     let copied = copied & row.pointers & !row.pointer_outs;
     // A converted structure (`STRUCT_CALLS`) is lowered, never copied: its
@@ -704,9 +691,11 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // stack, by the API's rule and below 4 GB; a report is read where the
     // program has it (`we_xcpt.rs`).
     // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
-    else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem) { Reach::Whole }
-    else if row.pointers != 0 && copied == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
-    else if copied != 0 { Reach::Partly }
+    // A PMWIN call whose every pointer its handler takes whole.
+    else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem)
+        || (row.pointers != 0 && whole == row.pointers && row.mparams == 0 && !structs) { Reach::Whole }
+    else if row.pointers != 0 && copied | whole == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
+    else if copied | whole != 0 { Reach::Partly }
     else { Reach::Window }
 }
 
@@ -877,74 +866,112 @@ impl super::Loader {
 
     /// The `i`th stack argument of a WE call (past its 8-byte return
     /// address) at `rsp`, read at 64 bits.
-    /// Copy a call's strings and buffers that lie past 4 GB (`call`'s
-    /// marks; arguments of `skip` left alone, taken whole) into blocks of
-    /// Warpine's below it (ADR-0210 stage 6). A string longer than
-    /// [`BOUNCE_STRING_MAX`], a buffer larger than [`BOUNCE_BUFFER_MAX`],
-    /// or one whose pages cannot be read, refuses the argument, as a pointer
-    /// past 4 GB was refused before.
-    fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16,
-                    records: bool) -> Result<Bounced<'_>, ArgError> {
-        let mut out = Bounced { loader: self, copies: Vec::new(), aliases: Vec::new() };
+    /// Copy a call's strings that lie past 4 GB (`call`'s marks; arguments
+    /// of `skip` left alone, taken whole) into blocks of Warpine's below
+    /// it (ADR-0210 stage 6). A string longer than [`BOUNCE_STRING_MAX`],
+    /// or one whose pages cannot be read, refuses the argument, as a
+    /// pointer past 4 GB was refused before.
+    fn we_bounce_in(&self, call: &WeCall, argc: usize, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16)
+                    -> Result<Bounced<'_>, ArgError> {
+        let mut out = Bounced { loader: self, copies: Vec::new() };
         let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
-        let keep = |out: &mut Bounced<'_>, k: usize, va: u64, data: &[u8], write: bool| -> Result<(), ArgError> {
-            // One address given twice (`WinQueryWindowPos(h, p)` beside `p`):
-            // its copy serves both when it holds the longer one, which a
-            // later mark's would not (the call would read or write past
-            // what is copied back), so that refuses the argument.
-            if let Some(c) = out.copies.iter_mut().find(|c| c.0 == va) {
-                if (c.2 as usize) < data.len() { return Err(ArgError::PointerAbove4Gb(k)); }
-                c.3 |= write;
-                return Ok(());
-            }
-            // The same of a string inside an earlier one's copy
-            // (`aliases`): its bytes to the copy's end serve the mark
-            // when they hold it, and the copy goes back if it is written
-            // (the review of round eighteen: the mark made a short copy
-            // of its own, which the string was then read from).
-            if let Some(&(_, at, left)) = out.aliases.iter().find(|a| a.0 == va) {
-                if (left as usize) < data.len() { return Err(ArgError::PointerAbove4Gb(k)); }
-                if let Some(c) = out.copies.iter_mut().find(|c| at.checked_sub(c.1).is_some_and(|d| d < c.2)) { c.3 |= write; }
-                return Ok(());
-            }
-            let len = u32::try_from(data.len()).map_err(|_| ArgError::PointerAbove4Gb(k))?;
-            let copy = self.alloc_for_warpine(len.max(1)).ok_or(ArgError::PointerAbove4Gb(k))?;
-            out.copies.push((va, copy, len, write));
-            self.guest_write_bytes(copy, data).ok_or(ArgError::PointerAbove4Gb(k))
-        };
         for k in (0..argc.min(MAX_ARGS)).filter(|k| call.strings & (1 << k) != 0) {
             let Some(va) = past(k) else { continue };
-            // A string that begins inside an earlier one's copy ends with
-            // it: the same copy, so the call sees one string.
-            let inside = out.copies.iter().find_map(|c| va.checked_sub(c.0).filter(|&d| d != 0 && d < u64::from(c.2)).map(|d| (c.1, c.2, d as u32)));
-            if let Some((copy, len, d)) = inside {
-                out.aliases.push((va, copy + d, len - d));
-                continue;
-            }
+            // One address given twice: its copy serves both.
+            if out.copies.iter().any(|c| c.0 == va) { continue; }
             let text = self.we_read_string(va, BOUNCE_STRING_MAX).ok_or(ArgError::PointerAbove4Gb(k))?;
-            keep(&mut out, k, va, &text, false)?;
-        }
-        // The strings alone for a call whose other marks are not known to
-        // be single records (`PM_RECORD_CALLS`).
-        let buffers = if records { call.buffers } else { &[] };
-        let fixed = if records { call.fixed } else { &[] };
-        for &(b, l, write) in buffers {
-            let (b, l) = (usize::from(b), usize::from(l));
-            if b >= argc.min(MAX_ARGS) || l >= argc.min(MAX_ARGS) { continue; }
-            let Some(va) = past(b) else { continue };
-            let len = arg(l).map(|v| v as u32).filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(ArgError::PointerAbove4Gb(b))?;
-            let data = self.we_read_bytes(va, len as usize).ok_or(ArgError::PointerAbove4Gb(b))?;
-            keep(&mut out, b, va, &data, write)?;
-        }
-        for &(k, size, write) in fixed {
-            let k = usize::from(k);
-            if k >= argc.min(MAX_ARGS) || size > BOUNCE_BUFFER_MAX { continue; }
-            let Some(va) = past(k) else { continue };
-            let data = self.we_read_bytes(va, size as usize).ok_or(ArgError::PointerAbove4Gb(k))?;
-            keep(&mut out, k, va, &data, write)?;
+            let len = u32::try_from(text.len()).map_err(|_| ArgError::PointerAbove4Gb(k))?;
+            let copy = self.alloc_for_warpine(len.max(1)).ok_or(ArgError::PointerAbove4Gb(k))?;
+            out.copies.push((va, copy, len, false));
+            self.guest_write_bytes(copy, &text).ok_or(ArgError::PointerAbove4Gb(k))?;
         }
         Ok(out)
+    }
+
+    /// A PMWIN or PMGPI call from a WE program's arguments (`stack`: its
+    /// stack arguments past the registers', `rsp` its stack pointer, by
+    /// which kept copies are settled): the call's result, and a pointer
+    /// result into an argument taken whole, all of it
+    /// ([`note_pointer_result`]).
+    pub(crate) fn we_pm_from(&self, vcpu_id: u32, relative: u32, call: &'static WeCall, registers: [u64; REGISTER_ARGS],
+                             stack: &impl Fn(usize) -> Option<u64>, rsp: u64) -> (ApiResult, Option<u64>) {
+        let module = call.module;
+        let structs = struct_args(module, call.name);
+        let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+        // PMWIN's pointers its handlers take whole (`we_pm.rs`, ADR-0213
+        // stage 5a): no copy, no lowering here, no refusal. PMGPI's
+        // strings past 4 GB still go through copies kept while the call
+        // may run the program (ADR-0210 stage 6).
+        let native = super::we_pm::whole(module, call.name) & !struct_mask;
+        let kept = self.we_keep_copies(call, registers, &stack, call.mparams | struct_mask | native, rsp);
+        let lower = |v: u64| kept.as_ref().ok().and_then(|c| c.iter().find(|c| c.0 == v).map(|c| c.1)).or_else(|| self.we_lower(v));
+        let whole = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
+        let mut wide = WideMparams::default();
+        let args = kept.as_ref().map(|_| ()).map_err(|&e| e)
+            .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
+            .and_then(|()| we_args(usize::from(call.args), (call.pointers | struct_mask) & !native, call.null_only & !struct_mask,
+                                   registers, stack, &lower))
+            .and_then(|mut args| {
+                for k in (0..usize::from(call.args).min(MAX_ARGS)).filter(|k| native & (1 << k) != 0) {
+                    let v = whole(k).ok_or(ArgError::StackUnreadable(k))?;
+                    match self.we_lower(v) {
+                        Some(low) => args[k] = low,
+                        None => {
+                            args[k] = super::guest_ptr::NO_MEMORY;
+                            wide.args[k] = v;
+                            wide.ptrs |= 1 << k;
+                        }
+                    }
+                }
+                Ok(args)
+            });
+        match args {
+            Ok(args) => {
+                debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
+                let mut dispatch = |a: [u32; MAX_ARGS]| {
+                    let slot = |off: u64| -> u32 {
+                        let k = (off / 4) as usize;
+                        if !off.is_multiple_of(4) || k == 0 || k > MAX_ARGS { 0 } else { a[k - 1] }
+                    };
+                    if module == "PMWIN" { self.pmwin_with(vcpu_id, relative, &slot) } else { self.pmgpi_with(vcpu_id, relative, &slot) }
+                };
+                // Message parameters whole (ADR-0188 addendum 2):
+                // the arguments, and a QMSG's that WinDispatchMsg
+                // or WinCallMsgFilter is given.
+                for k in 0..usize::from(call.args).min(MAX_ARGS) {
+                    if call.mparams & (1 << k) != 0 && let Some(v) = whole(k) {
+                        wide.args[k] = v;
+                        wide.set |= 1 << k;
+                    }
+                }
+                let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG))
+                    .and_then(|s| whole(s.arg)).filter(|&p| p != 0).and_then(|p| self.we_lower(p));
+                // WinCallMsgFilter's too, which its filters get
+                // whole (round nine W3).
+                if matches!(call.name, "WinDispatchMsg" | "WinCallMsgFilter") && let Some(at) = qmsg_at {
+                    let mp = |off: u32| self.guest_read::<u64>(at + QMSG_MP1_64 + off).unwrap_or(0);
+                    wide.qmsg = Some([mp(0), mp(8)]);
+                }
+                WIDE_MPARAMS.with(|c| c.set(wide));
+                let result = if structs.is_empty() { dispatch(args) } else {
+                    self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
+                };
+                // A QMSG written with whole message parameters (a
+                // message the program posted itself past 32 bits)
+                // got them with its copy's (`we_release_kept`).
+                let after = WIDE_MPARAMS.with(|c| c.replace(WideMparams::default()));
+                // A pointer into an argument taken whole returns
+                // at once, whole: a chain could carry only its
+                // low half.
+                let whole_result = after.result.filter(|_| matches!(result, ApiResult::Normal(_)));
+                (result, whole_result)
+            }
+            Err(e) => {
+                warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
+                (self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments), None)
+            }
+        }
     }
 
     /// Settle the PM calls of this thread that have returned by the time
@@ -973,8 +1000,7 @@ impl super::Loader {
     fn we_keep_copies(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &impl Fn(usize) -> Option<u64>, skip: u16, rsp: u64)
                       -> Result<Vec<(u64, u32, u32)>, ArgError> {
         self.we_settle_returned(rsp, true);
-        let records = PM_RECORD_CALLS.contains(&call.name);
-        let mut bounced = self.we_bounce_in(call, usize::from(call.args), registers, stack, skip, records)?;
+        let mut bounced = self.we_bounce_in(call, usize::from(call.args), registers, stack, skip)?;
         let pairs = bounced.places();
         let copies = std::mem::take(&mut bounced.copies);
         if !copies.is_empty() { KEPT_COPIES.with(|k| k.borrow_mut().0.push((rsp, copies))); }
@@ -1449,10 +1475,6 @@ impl super::Loader {
             .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
             .unwrap_or(WeResult::Plain);
         let som_special = api_registry::find(ordinal).filter(|_| route == Route::SomSpecial).map(|e| e.name);
-        // The copies below 4 GB of a call that returns a pointer: one into
-        // a copy is the program's address there, not the copy's (found by
-        // the three-place test, round eighteen: `WinNextChar`).
-        let mut result_places: Vec<(u64, u32, u32)> = Vec::new();
         let result = match we_call(ordinal) {
             None if som_special.is_some() => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1510,64 +1532,13 @@ impl super::Loader {
                 }
             }
             None if pm_call.is_some() => {
-                let (module, relative, call) = pm_call.expect("a PM call");
+                let (_, relative, call) = pm_call.expect("a PM call");
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
-                let structs = struct_args(module, call.name);
-                let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                // Strings and buffers past 4 GB, through copies kept while
-                // the call may still run the program (ADR-0210 stage 6).
-                let kept = self.we_keep_copies(call, registers, &stack, call.mparams | struct_mask, regs.rsp);
-                let lower = |v: u64| kept.as_ref().ok().and_then(|c| c.iter().find(|c| c.0 == v).map(|c| c.1)).or_else(|| self.we_lower(v));
-                let args = kept.as_ref().map(|_| ()).map_err(|&e| e)
-                    .and_then(|()| narrow_values_fit(usize::from(call.args), call.narrow_values, registers, stack))
-                    .and_then(|()| we_args(usize::from(call.args), call.pointers | struct_mask, call.null_only & !struct_mask,
-                                           registers, stack, &lower));
-                if RESULT_INTO_ARGUMENT.contains(&call.name) && let Ok(places) = &kept { result_places.clone_from(places); }
-                match args {
-                    Ok(args) => {
-                        debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
-                        let mut dispatch = |a: [u32; MAX_ARGS]| {
-                            let slot = |off: u64| -> u32 {
-                                let k = (off / 4) as usize;
-                                if !off.is_multiple_of(4) || k == 0 || k > MAX_ARGS { 0 } else { a[k - 1] }
-                            };
-                            if module == "PMWIN" { self.pmwin_with(vcpu_id, relative, &slot) } else { self.pmgpi_with(vcpu_id, relative, &slot) }
-                        };
-                        // Message parameters whole (ADR-0188 addendum 2):
-                        // the arguments, and a QMSG's that WinDispatchMsg
-                        // or WinCallMsgFilter is given.
-                        let whole = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
-                        let mut wide = WideMparams::default();
-                        for k in 0..usize::from(call.args).min(MAX_ARGS) {
-                            if call.mparams & (1 << k) != 0 && let Some(v) = whole(k) {
-                                wide.args[k] = v;
-                                wide.set |= 1 << k;
-                            }
-                        }
-                        let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG))
-                            .and_then(|s| whole(s.arg)).filter(|&p| p != 0).and_then(|p| self.we_lower(p));
-                        // WinCallMsgFilter's too, which its filters get
-                        // whole (round nine W3).
-                        if matches!(call.name, "WinDispatchMsg" | "WinCallMsgFilter") && let Some(at) = qmsg_at {
-                            let mp = |off: u32| self.guest_read::<u64>(at + QMSG_MP1_64 + off).unwrap_or(0);
-                            wide.qmsg = Some([mp(0), mp(8)]);
-                        }
-                        WIDE_MPARAMS.with(|c| c.set(wide));
-                        let result = if structs.is_empty() { dispatch(args) } else {
-                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
-                        };
-                        // A QMSG written with whole message parameters (a
-                        // message the program posted itself past 32 bits)
-                        // got them with its copy's (`we_release_kept`).
-                        WIDE_MPARAMS.with(|c| c.replace(WideMparams::default()));
-                        result
-                    }
-                    Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
-                    }
-                }
+                let (result, whole) = self.we_pm_from(vcpu_id, relative, call, registers, &|i| self.we_stack_arg(regs.rsp, i), regs.rsp);
+                // A pointer into an argument taken whole returns at once,
+                // whole: a chain could carry only its low half.
+                if let Some(va) = whole { return self.we_return_raw(vcpu, vcpu_id, ordinal, va); }
+                result
             }
             None if sub_call.is_some() => {
                 let (module, relative, call) = sub_call.expect("a subsystem call");
@@ -1687,11 +1658,6 @@ impl super::Loader {
             }
         };
         // WM_SETFOCUS owed for focus changes this call made (round five P1).
-        // A pointer into a copy returns at once, whole: a chain could carry
-        // only its low half. Focus notes owed go with the thread's next call.
-        if let ApiResult::Normal(v) = result && let Some(va) = address_of_copy(&result_places, v) {
-            return self.we_return_raw(vcpu, vcpu_id, ordinal, va);
-        }
         let result = self.send_deferred_focus(vcpu_id, result);
         match result {
             ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
@@ -2136,16 +2102,6 @@ mod tests {
         }
     }
 
-    /// Every call of `PM_RECORD_CALLS` is a PMWIN row with marks to copy.
-    #[test]
-    fn pm_record_calls_are_marked_rows() {
-        for name in PM_RECORD_CALLS {
-            let row = super::super::we_calls::WE_CALLS.iter().find(|c| c.module == "PMWIN" && c.name == *name)
-                .unwrap_or_else(|| panic!("{name} is no PMWIN row"));
-            assert!(!row.buffers.is_empty() || !row.fixed.is_empty(), "{name} has no marks");
-        }
-    }
-
     /// A PM call's copies stay while the thread's stack pointer is at or
     /// below the call's (the program run by the call, calling in turn),
     /// and are taken out once it is above (the call has returned) or a new
@@ -2491,6 +2447,88 @@ mod tests {
         assert!(is_wide(1 << 32) && !is_wide(u64::from(u32::MAX)));
     }
 
+    /// PMWIN's calls take their strings, buffers and records in the
+    /// reservation area (ADR-0213 stage 5a): read and written where they
+    /// are, by the handler's own lengths, no copy made; a call that runs
+    /// the program gives its procedure the buffer's own address and
+    /// settles it there afterwards; a pointer result into an argument
+    /// comes back whole.
+    #[test]
+    fn pmwin_calls_take_pointers_in_the_area() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA};
+        use crate::loader::pm_hook::{ChainThen, ParamsAsk};
+        const TID: u32 = 1;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        assert!(at >= WE_EXT_AREA);
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let get = |va: u64, n: usize| l.read_bytes_at(GuestPtr::wide(va), n).expect("the area's memory");
+        let call = |name: &str, a: &[u64]| {
+            let ordinal = WE_CALLS.iter().find(|c| c.module == "PMWIN" && c.name == name).unwrap_or_else(|| panic!("{name}")).ordinal;
+            let (_, relative, row) = we_pm(ordinal).unwrap_or_else(|| panic!("{name} is a PM call"));
+            let mut registers = [0u64; REGISTER_ARGS];
+            for (r, &v) in registers.iter_mut().zip(a) { *r = v; }
+            let rest: Vec<u64> = a.iter().skip(REGISTER_ARGS).copied().collect();
+            let made = l.we_pm_from(TID, relative, row, registers, &|i| rest.get(i).copied(), 0x8000);
+            assert!(!has_kept_copies(), "{name}: a copy was made");
+            made
+        };
+        let value = |r: (ApiResult, Option<u64>)| match r { (ApiResult::Normal(v), None) => v, other => panic!("{other:?}") };
+        let (hmq, frame, own) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(TID, hmq);
+            let frame = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            // A window of a program's class, with its procedure.
+            let own = wm.create_window("Own".to_string(), frame, hmq);
+            wm.get_window_mut(own).unwrap().pfn_wp = 0x4000;
+            (hmq, frame, own)
+        };
+        assert!(hmq != 0);
+        // WinSetRect(hab, prcl, …) / WinInflateRect: a record there.
+        assert_eq!(value(call("WinSetRect", &[0, at, 1, 2, 30, 40])), 1);
+        assert_eq!(value(call("WinInflateRect", &[0, at, 1, 1])), 1);
+        let words: Vec<i32> = get(at, 16).chunks(4).map(|w| i32::from_le_bytes(w.try_into().unwrap())).collect();
+        assert_eq!(words, [0, 1, 31, 41]);
+        // A string read there, across a page's end, and a buffer written
+        // there as long as the call says, no byte more.
+        let (text, buf) = (at + 0xFFA, at + 0x1FFC);
+        put(text, b"area's text\0");
+        assert_eq!(value(call("WinSetWindowText", &[u64::from(frame), text])), 1);
+        put(buf, &[0xEE; 12]);
+        assert_eq!(value(call("WinQueryWindowText", &[u64::from(frame), 8, buf])), 7);
+        assert_eq!(get(buf, 12), b"area's \0\xEE\xEE\xEE\xEE");
+        // One pointer below 4 GB, the other in the area.
+        l.guest_write_bytes(0x9000, b"area's text\0").unwrap();
+        assert_eq!(value(call("WinCompareStrings", &[0, 0, 0, 0x9000, text, 0])), WCS_EQ);
+        // No memory at all: the handler fails it, as below 4 GB.
+        assert_eq!(value(call("WinQueryWindowText", &[u64::from(frame), 8, at + 0x10_0000])), 0);
+        assert_eq!(value(call("WinSetRect", &[0, WE_EXT_AREA - 0x1000, 1, 2, 3, 4])), 0);
+        // WinNextChar(hab, idcp, idcc, psz): the next character's address,
+        // whole; WinPrevChar from the string's end.
+        assert!(matches!(call("WinNextChar", &[0, 0, 0, text]), (ApiResult::Normal(_), Some(next)) if next == text + 1));
+        assert!(matches!(call("WinPrevChar", &[0, 0, 0, text, text + 11]), (ApiResult::Normal(_), Some(prev)) if prev == text + 10));
+        // A window with a procedure of the program's: WM_QUERYWINDOWPARAMS
+        // carries the buffer's own address, and the chain's end ends the
+        // string there.
+        put(buf, &[0xEE; 12]);
+        let (r, whole) = call("WinQueryWindowText", &[u64::from(own), 8, buf]);
+        let ApiResult::CallChain(chain) = r else { panic!("{r:?}") };
+        assert_eq!(whole, None);
+        let ChainThen::WindowParams { block, ask } = chain.then else { panic!("{:?}", chain.then) };
+        assert_eq!(ask, ParamsAsk::Text { buf: GuestPtr::wide(buf), max: 8 });
+        let layout = l.wndparams_layout();
+        assert_eq!(l.guest_read::<u64>(block + layout.psz_text), Some(buf), "pszText is the program's buffer");
+        assert_eq!(get(buf, 1), [0], "emptied first");
+        // The procedure writes its text; the call's end bounds it.
+        put(buf, b"procedure's");
+        assert_eq!(l.window_params_done(block, ask, 1), 7);
+        assert_eq!(get(buf, 12), b"procedu\0e's\xEE");
+    }
+
     /// somInitMIClass (ADR-0189): the parents' sequence comes by value on
     /// the stack, the integers after it in registers, then the stack; the
     /// registry's words have the sequence after className.
@@ -2588,57 +2626,39 @@ mod tests {
         }
     }
 
-    /// Round eighteen (the three-place test's findings): a string that
-    /// begins inside another's copy shares it, so `WinPrevChar` sees one
-    /// string, and a pointer returned into a copy is the program's address.
+    /// What is left of the copies (round twenty-three): a PMGPI call's
+    /// string past 4 GB gets one copy below it, shared by an address given
+    /// twice; an argument the handler takes whole (`skip`) gets none, and
+    /// a string too long refuses its argument.
     #[test]
-    fn strings_inside_one_another_share_a_copy_and_a_result_comes_back_from_it() {
+    fn a_pmgpi_string_past_4_gb_is_copied_once() {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
         let mut va = 0u64;
         assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
         l.we_write_bytes(va, b"abc\0").unwrap();
-        l.we_write_bytes(va + 0x100, b"xy\0").unwrap();
-        let prev = WE_CALLS.iter().find(|c| c.name == "WinPrevChar").expect("WinPrevChar");
-        // WinPrevChar(hab, idcp, idcc, pszStart, psz): psz inside pszStart's.
-        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 2, 0], &|_| None, 0, false).unwrap();
-        assert_eq!(b.copies.len(), 1, "one copy for the one string");
+        let row = WE_CALLS.iter().find(|c| c.module == "PMGPI" && c.strings != 0).expect("a PMGPI call with a string");
+        let k = row.strings.trailing_zeros() as usize;
+        let args = |v: u64| { let mut a = [0u64; MAX_ARGS]; a[k] = v; a };
+        let registers = |v: u64| -> [u64; REGISTER_ARGS] { args(v)[..REGISTER_ARGS].try_into().unwrap() };
+        let on_stack = |v: u64| move |i: usize| args(v).get(REGISTER_ARGS + i).copied();
+        let b = l.we_bounce_in(row, MAX_ARGS, registers(va), &on_stack(va), 0).unwrap();
         let copy = b.lower(va).expect("the string's copy");
-        assert_eq!(b.lower(va + 2), Some(copy + 2), "the position inside it");
-        assert_eq!(b.places(), [(va, copy, 4), (va + 2, copy + 2, 2)]);
-        // What the call returns into the copy is the program's address.
-        assert_eq!(address_of_copy(&b.places(), copy + 1), Some(va + 1));
-        assert_eq!(address_of_copy(&b.places(), copy + 3), Some(va + 3), "its end");
-        assert_eq!(address_of_copy(&b.places(), copy + 4), None, "past the copy: not the program's");
-        assert_eq!(address_of_copy(&b.places(), copy.wrapping_sub(1)), None);
-        assert_eq!(address_of_copy(&b.places(), 0), None, "NULL stays NULL");
+        assert_eq!(b.places(), [(va, copy, 4)]);
+        assert_eq!(l.guest_read_bytes(copy, 4).as_deref(), Some(&b"abc\0"[..]));
         drop(b);
-        // Its end (the NUL) is inside too; another string has its own copy.
-        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 3, 0], &|_| None, 0, false).unwrap();
-        assert_eq!((b.copies.len(), b.lower(va + 3)), (1, b.lower(va).map(|c| c + 3)));
+        let b = l.we_bounce_in(row, MAX_ARGS, registers(va), &on_stack(va), 1 << k).unwrap();
+        assert!(b.places().is_empty(), "taken whole: no copy");
         drop(b);
-        let b = l.we_bounce_in(prev, 5, [0, 0, 0, va, va + 0x100, 0], &|_| None, 0, false).unwrap();
-        assert_eq!(b.copies.len(), 2);
-        assert!(b.aliases.is_empty());
-        drop(b);
-        // A buffer at a string that shares a copy (DosSearchPath(flag,
-        // pszPath, pszFilename, pBuf, cbBuf), the file name inside the
-        // path, the buffer at the file name): the shared bytes serve it
-        // when they hold it, and the copy is then written back; a longer
-        // buffer refuses the argument, as one address given twice does.
-        let search = WE_CALLS.iter().find(|c| c.name == "DosSearchPath").expect("DosSearchPath");
-        let b = l.we_bounce_in(search, 5, [0, va, va + 2, va + 2, 2, 0], &|_| None, 0, true).unwrap();
-        assert_eq!(b.copies.len(), 1, "no short copy of the buffer's own");
-        assert_eq!(b.lower(va + 2), b.lower(va).map(|c| c + 2), "the file name is still read from the string's copy");
-        assert!(b.copies[0].3, "written back");
-        drop(b);
-        assert!(matches!(l.we_bounce_in(search, 5, [0, va, va + 2, va + 2, 3, 0], &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(3))));
-        // Only these calls' results point into an argument.
-        for name in RESULT_INTO_ARGUMENT {
-            let row = WE_CALLS.iter().find(|c| c.name == *name).unwrap_or_else(|| panic!("{name}"));
-            assert!(row.result == WeResult::Pointer && row.strings != 0, "{name}");
-        }
+        // Below 4 GB: the program's own address serves.
+        assert!(l.we_bounce_in(row, MAX_ARGS, registers(0x3000), &on_stack(0x3000), 0).unwrap().places().is_empty());
+        // No NUL within the limit: the argument is refused.
+        let mut long = 0u64;
+        let size = (BOUNCE_STRING_MAX as u32 + 0x1000).next_multiple_of(0x1000);
+        assert_eq!(l.ext_alloc_mem(size, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { long = v; true }), NO_ERROR);
+        l.we_write_bytes(long, &vec![b'x'; BOUNCE_STRING_MAX + 0x100]).unwrap();
+        assert!(matches!(l.we_bounce_in(row, MAX_ARGS, registers(long), &on_stack(long), 0), Err(ArgError::PointerAbove4Gb(a)) if a == k));
     }
 
     /// DosQuerySysInfo writes a WE program's buffer past 4 GB (ADR-0203

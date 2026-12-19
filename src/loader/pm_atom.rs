@@ -30,6 +30,7 @@
 // ordinary string name, and `PMERR_HEAP_OUT_OF_MEMORY` for a full table or
 // too many tables.
 
+use super::guest_ptr::GuestPtr;
 use std::collections::{BTreeSet, HashMap};
 
 use super::constants::*;
@@ -279,11 +280,12 @@ impl super::Loader {
     }
 
     /// The atom name a program passes at `psz`.
-    fn atom_name(&self, psz: u32) -> AtomResult<AtomName> {
-        if psz >> 16 == INT_ATOM_MARK {
-            return Ok(AtomName::Int(psz & 0xFFFF));
+    fn atom_name(&self, psz: GuestPtr) -> AtomResult<AtomName> {
+        // An integer atom is a value below 4 GB at either width.
+        if let Some(v) = self.low_of(psz).filter(|v| v >> 16 == INT_ATOM_MARK) {
+            return Ok(AtomName::Int(v & 0xFFFF));
         }
-        self.guest_cstr(psz, MAX_ATOM_NAME).map(|b| AtomName::from_bytes(&b))
+        self.cstr_at(psz, MAX_ATOM_NAME).map(|b| AtomName::from_bytes(&b))
             .ok_or(PMERR_INVALID_ATOM_NAME)
     }
 
@@ -359,7 +361,7 @@ impl super::Loader {
     }
 
     /// `WinAddAtom(hAtomTbl, pszAtomName)` → ATOM (0 on error).
-    pub(super) fn win_add_atom(&self, tid: u32, h: u32, psz: u32) -> ApiResult {
+    pub(super) fn win_add_atom(&self, tid: u32, h: u32, psz: GuestPtr) -> ApiResult {
         let r = (|| {
             let name = self.atom_name(psz)?;
             if let Some(link) = self.session_atoms(h) {
@@ -371,7 +373,7 @@ impl super::Loader {
     }
 
     /// `WinFindAtom(hAtomTbl, pszAtomName)` → ATOM (0 when not there).
-    pub(super) fn win_find_atom(&self, tid: u32, h: u32, psz: u32) -> ApiResult {
+    pub(super) fn win_find_atom(&self, tid: u32, h: u32, psz: GuestPtr) -> ApiResult {
         let r = (|| {
             let name = self.atom_name(psz)?;
             if let Some(link) = self.session_atoms(h) {
@@ -413,14 +415,14 @@ impl super::Loader {
     /// `WinQueryAtomName(hAtomTbl, atom, pchBuffer, cchBufferMax)` → the
     /// length copied, without the NUL; the name is cut to fit and always
     /// NUL-terminated (0 on error or for a zero-sized buffer).
-    pub(super) fn win_query_atom_name(&self, tid: u32, h: u32, atom: u32, pch: u32, cch: u32) -> ApiResult {
+    pub(super) fn win_query_atom_name(&self, tid: u32, h: u32, atom: u32, pch: GuestPtr, cch: u32) -> ApiResult {
         let r = (|| {
             let mut name = self.atom_name_bytes(tid, h, atom)?;
-            if cch == 0 || pch == 0 { return Err(PMERR_PARAMETER_OUT_OF_RANGE); }
+            if cch == 0 || pch.is_null() { return Err(PMERR_PARAMETER_OUT_OF_RANGE); }
             name.truncate(cch as usize - 1);
             let len = name.len() as u32;
             name.push(0);
-            self.guest_write_bytes(pch, &name).ok_or(PMERR_INVALID_STRING_PARM)?;
+            self.write_bytes_at(pch, &name).ok_or(PMERR_INVALID_STRING_PARM)?;
             Ok(len)
         })();
         self.atom_result(tid, r)
@@ -543,35 +545,35 @@ mod tests {
         let l = Loader::new_mock();
         l.guest_write_bytes(NAME, b"Topic\0").unwrap();
         let sys = value(l.win_query_system_atom_table());
-        let a = value(l.win_add_atom(TID, sys, NAME));
+        let a = value(l.win_add_atom(TID, sys, GuestPtr::narrow(NAME)));
         assert_eq!(a, FIRST_STRING_ATOM);
-        assert_eq!(value(l.win_find_atom(TID, sys, NAME)), a);
+        assert_eq!(value(l.win_find_atom(TID, sys, GuestPtr::narrow(NAME))), a);
         assert_eq!(value(l.win_query_atom_length(TID, sys, a)), 5);
-        assert_eq!(value(l.win_query_atom_name(TID, sys, a, BUF, 4)), 3);
+        assert_eq!(value(l.win_query_atom_name(TID, sys, a, GuestPtr::narrow(BUF), 4)), 3);
         assert_eq!(l.guest_read_bytes(BUF, 4).unwrap(), b"Top\0");
         // MAKEINTATOM(42).
         let int = (INT_ATOM_MARK << 16) | 42;
-        assert_eq!(value(l.win_add_atom(TID, sys, int)), 42);
-        assert_eq!(value(l.win_query_atom_name(TID, sys, 42, BUF, 16)), 3);
+        assert_eq!(value(l.win_add_atom(TID, sys, GuestPtr::narrow(int))), 42);
+        assert_eq!(value(l.win_query_atom_name(TID, sys, 42, GuestPtr::narrow(BUF), 16)), 3);
         assert_eq!(l.guest_read_bytes(BUF, 4).unwrap(), b"#42\0");
         // Errors.
-        assert_eq!(value(l.win_add_atom(TID, 0x1234, NAME)), 0);
+        assert_eq!(value(l.win_add_atom(TID, 0x1234, GuestPtr::narrow(NAME))), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_HATOMTBL);
-        assert_eq!(value(l.win_add_atom(TID, sys, 0)), 0);
+        assert_eq!(value(l.win_add_atom(TID, sys, GuestPtr::narrow(0))), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_ATOM_NAME);
-        assert_eq!(value(l.win_add_atom(TID, sys, INT_ATOM_MARK << 16)), 0);
+        assert_eq!(value(l.win_add_atom(TID, sys, GuestPtr::narrow(INT_ATOM_MARK << 16))), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_INTEGER_ATOM);
-        assert_eq!(value(l.win_query_atom_name(TID, sys, a, BUF, 0)), 0);
+        assert_eq!(value(l.win_query_atom_name(TID, sys, a, GuestPtr::narrow(BUF), 0)), 0);
         assert_eq!(value(l.win_delete_atom(TID, sys, 0xC123)), 0xC123);
         assert_eq!(last_error(&l), PMERR_INVALID_ATOM);
         // An unterminated name at the end of guest memory.
         let end = l.shared.guest_mem.size() as u32 - 2;
         l.guest_write_bytes(end, b"ab").unwrap();
-        assert_eq!(value(l.win_add_atom(TID, sys, end)), 0);
+        assert_eq!(value(l.win_add_atom(TID, sys, GuestPtr::narrow(end))), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_ATOM_NAME);
         // Private tables.
         let h = value(l.win_create_atom_table(TID));
-        assert_eq!(value(l.win_find_atom(TID, h, NAME)), 0);
+        assert_eq!(value(l.win_find_atom(TID, h, GuestPtr::narrow(NAME))), 0);
         assert_eq!(last_error(&l), PMERR_ATOM_NAME_NOT_FOUND);
         assert_eq!(value(l.win_destroy_atom_table(TID, h)), 0);
         assert_eq!(value(l.win_destroy_atom_table(TID, h)), h);

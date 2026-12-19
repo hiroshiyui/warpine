@@ -25,6 +25,7 @@
 //! anything else or out of range, and leaves `*psResult` alone when it
 //! fails; a missing string or bundle fails with `PMERR_RESOURCE_NOT_FOUND`.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
@@ -85,21 +86,21 @@ impl Loader {
     /// String `id` of the `rt` bundles (`RT_STRING`, `RT_MESSAGE`) of
     /// module `hmod`, copied to `buf` as `WinLoadString` does. Returns the
     /// length copied, or `None` without such a string.
-    pub(super) fn load_bundle_string(&self, hmod: u32, rt: u16, id: u32, cch_max: i32, buf: u32) -> Option<u32> {
+    pub(super) fn load_bundle_string(&self, hmod: u32, rt: u16, id: u32, cch_max: i32, buf: GuestPtr) -> Option<u32> {
         let (bundle, index) = bundle_of(id);
         let found = self.shared.resource_mgr.lock_or_recover().find(hmod, rt, bundle);
         let text = found
             .and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize))
             .and_then(|data| bundle_string(&data, index).map(<[u8]>::to_vec));
         let copied = match (&text, cch_max) {
-            (Some(t), n) if n > 0 && buf != 0 => {
+            (Some(t), n) if n > 0 && !buf.is_null() => {
                 let len = t.len().min(n as usize - 1);
-                self.guest_write_bytes(buf, &t[..len])?;
-                self.guest_write::<u8>(buf.wrapping_add(len as u32), 0)?;
+                self.write_bytes_at(buf, &t[..len])?;
+                self.write_bytes_at(buf.checked_add(len as u64)?, &[0])?;
                 len as u32
             }
             _ => {
-                if cch_max > 0 && buf != 0 { self.guest_write::<u8>(buf, 0)?; }
+                if cch_max > 0 && !buf.is_null() { self.write_bytes_at(buf, &[0])?; }
                 0
             }
         };
@@ -107,7 +108,7 @@ impl Loader {
     }
 
     /// `WinLoadString` (`RT_STRING`) / `WinLoadMessage` (`RT_MESSAGE`).
-    pub(super) fn win_load_bundle_string(&self, tid: u32, rt: u16, hmod: u32, id: u32, cch_max: i32, buf: u32) -> ApiResult {
+    pub(super) fn win_load_bundle_string(&self, tid: u32, rt: u16, hmod: u32, id: u32, cch_max: i32, buf: GuestPtr) -> ApiResult {
         match self.load_bundle_string(hmod, rt, id, cch_max, buf) {
             Some(n) => ApiResult::Normal(n),
             None => self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND),
@@ -156,14 +157,14 @@ impl Loader {
     }
 
     /// `WinQueryDlgItemShort(hwndDlg, idItem, psResult, fSigned)`.
-    pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: u32, signed: bool) -> ApiResult {
+    pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: GuestPtr, signed: bool) -> ApiResult {
         let text = {
             let Some(wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
             let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else { return ApiResult::Normal(0) };
             wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default()
         };
         match parse_short(&text, signed) {
-            Some(v) if presult != 0 && self.guest_write::<u16>(presult, v).is_some() => ApiResult::Normal(1),
+            Some(v) if !presult.is_null() && self.write_at::<u16>(presult, v).is_some() => ApiResult::Normal(1),
             _ => ApiResult::Normal(0),
         }
     }

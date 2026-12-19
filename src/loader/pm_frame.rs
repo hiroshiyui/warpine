@@ -63,6 +63,7 @@
 //!   restores a frame does so without sending `WM_MINMAXFRAME`; any
 //!   invalid window handle fails the call before a window is changed.
 
+use super::guest_ptr::GuestPtr;
 use std::collections::HashSet;
 
 use log::debug;
@@ -443,9 +444,9 @@ pub struct Swp {
 
 impl Loader {
     /// Read `SWP` number `i` of the array at `pswp`.
-    fn read_swp(&self, pswp: u32, i: u32) -> Option<Swp> {
-        let base = pswp.checked_add(i.checked_mul(SWP_SIZE_BYTES)?)?;
-        let at = |off: u32| self.guest_read::<u32>(base.checked_add(off)?);
+    fn read_swp(&self, pswp: GuestPtr, i: u32) -> Option<Swp> {
+        let base = pswp.checked_add(u64::from(i.checked_mul(SWP_SIZE_BYTES)?))?;
+        let at = |off: u32| self.u32_at(base, u64::from(off));
         Some(Swp {
             fl: at(SWP_FL)?,
             cy: at(SWP_CY)? as i32,
@@ -472,20 +473,20 @@ impl Loader {
     }
 
     /// `WinCreateFrameControls(hwndFrame, pfcdata, pszTitle)`.
-    pub(super) fn win_create_frame_controls(&self, tid: u32, frame: u32, pfcdata: u32, psz_title: u32) -> ApiResult {
+    pub(super) fn win_create_frame_controls(&self, tid: u32, frame: u32, pfcdata: GuestPtr, psz_title: GuestPtr) -> ApiResult {
         // check only: the controls are made in steps that send messages,
         // each looking the frame up again.
         if !self.pm_check_hwnd(tid, frame, false) { return ApiResult::Normal(0); }
-        let Some(cb) = self.guest_read::<u16>(pfcdata).filter(|_| pfcdata != 0) else {
+        let Some(cb) = self.read_at::<u16>(pfcdata).filter(|_| !pfcdata.is_null()) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
-        let read16 = |off: u32| self.guest_read::<u16>(pfcdata.wrapping_add(off));
+        let read16 = |off: u32| pfcdata.checked_add(u64::from(off)).and_then(|p| self.read_at::<u16>(p));
         let (Some(fl), Some(hmod), Some(id)) = (
-            self.guest_read::<u32>(pfcdata.wrapping_add(FRAMECDATA_FL_CREATE_FLAGS)),
+            self.u32_at(pfcdata, u64::from(FRAMECDATA_FL_CREATE_FLAGS)),
             read16(FRAMECDATA_HMOD_RESOURCES), read16(FRAMECDATA_ID_RESOURCES),
         ) else { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) };
         if cb < FRAMECDATA_SIZE { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        let title = (psz_title != 0).then(|| self.read_guest_string_cp(psz_title, self.thread_codepage(tid)));
+        let title = (!psz_title.is_null()).then(|| self.string_cp_at(psz_title, self.thread_codepage(tid)));
         debug!("  [VCPU {}] WinCreateFrameControls frame={} fcf=0x{:08X} hmod={} id={}", tid, frame, fl, hmod, id);
         let (hmod, id) = (hmod as u32, id as u32);
         let menu_items = if fl & FCF_MENU != 0 { self.load_menu_resource(hmod, id, tid) } else { None };
@@ -652,7 +653,7 @@ impl Loader {
     }
 
     /// `WinCalcFrameRect(hwndFrame, prcl, fClient)`.
-    pub(super) fn win_calc_frame_rect(&self, tid: u32, frame: u32, prcl: u32, from_frame: bool) -> ApiResult {
+    pub(super) fn win_calc_frame_rect(&self, tid: u32, frame: u32, prcl: GuestPtr, from_frame: bool) -> ApiResult {
         // A subclassed frame answers WM_CALCFRAMERECT itself.
         let pfn = {
             let Some(wm) = self.checked_hwnd(tid, frame, false) else { return ApiResult::Normal(0) };
@@ -660,7 +661,8 @@ impl Loader {
         };
         if pfn != 0 {
             use super::pm_hook::{CallChain, CallStep, ChainThen};
-            let step = CallStep::send(pfn, frame, WM_CALCFRAMERECT, prcl, from_frame as u32);
+            // The rectangle's address as the program has it, whole.
+            let step = CallStep::send_whole(pfn, frame, WM_CALCFRAMERECT, self.mparam_of(prcl), u64::from(from_frame));
             return self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::ReturnLast));
         }
         ApiResult::Normal(self.calc_frame_rect(frame, prcl, from_frame) as u32)
@@ -669,15 +671,15 @@ impl Loader {
     /// The `RECTL` at `prcl` turned from a frame rectangle into the client
     /// rectangle (`from_frame`) or the other way; false for a window that
     /// is no frame, a bad pointer or an empty result.
-    fn calc_frame_rect(&self, frame: u32, prcl: u32, from_frame: bool) -> bool {
+    fn calc_frame_rect(&self, frame: u32, prcl: GuestPtr, from_frame: bool) -> bool {
         let shape = {
             let wm = self.shared.window_mgr.lock_or_recover();
             if !wm.is_frame_window(frame) { return false; }
             wm.frame_shape(frame)
         };
-        let (Some(shape), Some(r)) = (shape, self.read_rectl(prcl)) else { return false };
+        let (Some(shape), Some(r)) = (shape, self.read_rectl_at(prcl)) else { return false };
         let out = if from_frame { client_rect_from_frame(r, &shape) } else { frame_rect_from_client(r, &shape) };
-        self.write_rectl(prcl, out) && !out.is_empty()
+        self.write_rectl_at(prcl, out) && !out.is_empty()
     }
 
     /// Owner call `FrameFormat` for subclassed frame `frame`: ask its
@@ -791,7 +793,7 @@ impl Loader {
             WM_QUERYFRAMECTLCOUNT => places.len() as u32,
             WM_CALCFRAMERECT => {
                 // mp1 = PRECTL, mp2 = TRUE when it is the frame rectangle.
-                self.calc_frame_rect(hwnd, mp1, mp2 != 0) as u32
+                self.calc_frame_rect(hwnd, GuestPtr::narrow(mp1), mp2 != 0) as u32
             }
             _ => {
                 // mp1 = SWP array, mp2 = PRECTL that receives the client
@@ -940,11 +942,11 @@ impl Loader {
     }
 
     /// `WinSetMultWindowPos(hab, pswp, cswp)`: apply each `SWP` in turn.
-    pub(super) fn win_set_mult_window_pos(&self, tid: u32, pswp: u32, cswp: u32) -> ApiResult {
+    pub(super) fn win_set_mult_window_pos(&self, tid: u32, pswp: GuestPtr, cswp: u32) -> ApiResult {
         if cswp > MAX_MULT_SWP { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         if cswp == 0 { return ApiResult::Normal(1); }
         let Some(swps) = (0..cswp).map(|i| self.read_swp(pswp, i)).collect::<Option<Vec<Swp>>>()
-            .filter(|_| pswp != 0) else {
+            .filter(|_| !pswp.is_null()) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
         // check only: set_window_pos takes the lock in steps, sending
@@ -1246,7 +1248,7 @@ mod tests {
         // The system menu (FCF_SYSMENU's control) first, then the bars and the client.
         assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_QUERYFRAMECTLCOUNT, 0, 0]), 4);
         assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_FORMATFRAME, BUF, BUF2]), 4);
-        let swp = |i: u32| loader.read_swp(BUF, i).unwrap();
+        let swp = |i: u32| loader.read_swp(GuestPtr::narrow(BUF), i).unwrap();
         let sys = call(&loader, ORD_WIN_WINDOW_FROM_ID, &[frame, FID_SYSMENU]);
         assert_eq!([swp(0).hwnd, swp(1).hwnd, swp(2).hwnd, swp(3).hwnd], [sys, vbar, hbar, client]);
         assert_eq!((swp(0).cx, swp(0).cy), (CHROME_BTN_W, chrome_title_height()), "the system menu's square in the title bar");
@@ -1465,7 +1467,7 @@ mod tests {
         });
         let maximize = |hwnd: u32| {
             assert!(loader.write_swp(BUF, 0, &Swp { fl: SWP_MAXIMIZE, x: 0, y: 0, cx: 0, cy: 0, behind: 0, hwnd }));
-            let ApiResult::CallChain(mut chain) = loader.win_set_mult_window_pos(0, BUF, 1) else { panic!("a chain") };
+            let ApiResult::CallChain(mut chain) = loader.win_set_mult_window_pos(0, GuestPtr::narrow(BUF), 1) else { panic!("a chain") };
             chain.steps.clear();
             chain.results = vec![0];
             chain
@@ -1549,9 +1551,9 @@ mod tests {
         let loader = Loader::new_mock();
         let s = Swp { fl: 3, x: -5, y: 7, cx: 100, cy: 50, behind: HWND_TOP, hwnd: 0x1234 };
         assert!(loader.write_swp(BUF, 1, &s));
-        assert_eq!(loader.read_swp(BUF, 1), Some(s));
+        assert_eq!(loader.read_swp(GuestPtr::narrow(BUF), 1), Some(s));
         assert!(!loader.write_swp(0xFFFF_FFF0, 0, &s), "past the end of guest memory");
-        assert_eq!(loader.read_swp(0xFFFF_FFF0, 0), None);
+        assert_eq!(loader.read_swp(GuestPtr::narrow(0xFFFF_FFF0), 0), None);
     }
 
     /// The frame procedure's formatting messages reach an unsubclassed

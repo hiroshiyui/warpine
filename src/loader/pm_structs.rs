@@ -41,6 +41,11 @@ pub struct CreateStruct {
     pub text: u32,
     pub class: u32,
     pub parent: u32,
+    /// `pszText` and `pszClass` whole, when a WE program's string lies
+    /// where no 32-bit address reaches (the reservation area, ADR-0213
+    /// stage 5a): given back as they are; 0: `text` / `class`.
+    pub text_wide: u64,
+    pub class_wide: u64,
 }
 
 /// `sizeof(CREATESTRUCT)` in a 32-bit program: 13 words.
@@ -49,6 +54,9 @@ pub const CREATESTRUCT_SIZE: usize = 13 * 4;
 /// `pCtlData`, `pszText`, `pszClass` (8 bytes each in a WE program;
 /// handles, as `ULONG`s, stay 4).
 pub const CREATESTRUCT_PTRS: &[usize] = &[0, 1, 10, 11];
+/// The words of `pszText` and `pszClass` among them.
+const CREATESTRUCT_TEXT: usize = 10;
+const CREATESTRUCT_CLASS: usize = 11;
 /// `sizeof(CREATESTRUCT)` in a WE program (`<os2/pm.h>` packed at 2, round
 /// thirteen W3): 68 bytes.
 pub const CREATESTRUCT_WE_SIZE: usize = CREATESTRUCT_SIZE + 4 * CREATESTRUCT_PTRS.len();
@@ -64,7 +72,16 @@ impl CreateStruct {
     /// program's given back as its own address (`raise`), a class atom
     /// (`0xFFFF00nn`) as it is.
     pub fn words_we(&self, raise: impl Fn(u32) -> u64) -> Vec<u32> {
-        widen_words(&self.words32(), CREATESTRUCT_PTRS, raise)
+        let mut words = widen_words(&self.words32(), CREATESTRUCT_PTRS, raise);
+        // A pointer's two words lie past one more word for each pointer
+        // before it.
+        for (field, whole) in [(CREATESTRUCT_TEXT, self.text_wide), (CREATESTRUCT_CLASS, self.class_wide)] {
+            if whole == 0 { continue; }
+            let at = field + CREATESTRUCT_PTRS.iter().filter(|&&p| p < field).count();
+            words[at] = whole as u32;
+            words[at + 1] = (whole >> 32) as u32;
+        }
+        words
     }
 }
 
@@ -465,7 +482,7 @@ mod tests {
     #[test]
     fn a_we_program_s_createstruct_and_wndparams_are_laid_out_at_64_bits() {
         let cs = CreateStruct { pres_params: 0, ctl_data: 0x5000, id: 7, insert_behind: 3, owner: 4,
-                                cy: 20, cx: 30, y: 2, x: 1, style: 0x8000_0000, text: 0x6000, class: 0xFFFF_0003, parent: 9 };
+                                cy: 20, cx: 30, y: 2, x: 1, style: 0x8000_0000, text: 0x6000, class: 0xFFFF_0003, parent: 9, ..Default::default() };
         let w = cs.words_we(|v| u64::from(v) + 0x1_0000_0000);
         assert_eq!(w.len() * 4, CREATESTRUCT_WE_SIZE);
         assert_eq!(CREATESTRUCT_WE_SIZE, 68);
@@ -477,6 +494,12 @@ mod tests {
         assert_eq!((at(28), at(32), at(36), at(40), at(44)), (20, 30, 2, 1, 0x8000_0000));
         assert_eq!((at64(48), at64(56)), (0x1_0000_6000, 0x1_0000_0003 + 0xFFFF_0000));
         assert_eq!(at(64), 9, "hwndParent");
+        // A string where no 32-bit address reaches (ADR-0213 stage 5a) is
+        // given back whole, the others as before.
+        let wide = CreateStruct { text_wide: 0x80_0000_1000, class_wide: 0x80_0000_2000, ..cs }.words_we(|v| u64::from(v) + 0x1_0000_0000);
+        let wide64 = |off: usize| u64::from(wide[off / 4]) | (u64::from(wide[off / 4 + 1]) << 32);
+        assert_eq!((wide64(48), wide64(56)), (0x80_0000_1000, 0x80_0000_2000));
+        assert_eq!((wide64(8), wide[64 / 4]), (0x1_0000_5000, 9));
 
         let b = WNDPARAMS_WE.block(crate::loader::constants::WPM_TEXT, 5, 0x1_2345_6789);
         assert_eq!(b.len(), 40);
@@ -493,7 +516,7 @@ mod tests {
     #[test]
     fn a_createstruct_is_laid_out_as_pmwin_h_has_it() {
         let cs = super::CreateStruct { pres_params: 1, ctl_data: 2, id: 3, insert_behind: 4, owner: 5, cy: -6, cx: 7, y: 8, x: -9,
-                                       style: 10, text: 11, class: 0xFFFF_0003, parent: 13 };
+                                       style: 10, text: 11, class: 0xFFFF_0003, parent: 13, ..Default::default() };
         assert_eq!(cs.words32(), [1, 2, 3, 4, 5, (-6i32) as u32, 7, 8, (-9i32) as u32, 10, 11, 0xFFFF_0003, 13]);
         assert_eq!(super::CREATESTRUCT_SIZE, cs.words32().len() * 4);
     }

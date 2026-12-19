@@ -34,6 +34,7 @@
 //!   that had it, and `rclTrack` holds the rectangle (the starting one
 //!   after a cancel). Returns TRUE when accepted, FALSE when cancelled.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_win::Taken;
@@ -52,7 +53,7 @@ pub struct TrackSession {
     /// The window the rectangle is in.
     pub hwnd: u32,
     /// The call: its return address and `TRACKINFO` pointer.
-    call: (u32, u32),
+    call: (u32, GuestPtr),
     tracker: Tracker,
     /// The rectangle now.
     current: Rectl,
@@ -264,7 +265,7 @@ impl super::Loader {
         };
         let Some(block) = self.alloc_for_warpine(TRACKINFO_SIZE) else { return self.pm_fail(vcpu, PMERR_HEAP_OUT_OF_MEMORY) };
         let s = TrackSession {
-            hwnd: HWND_DESKTOP, call: (0, frame), tracker: Tracker::new(TrackInfo::default(), (0, 0)),
+            hwnd: HWND_DESKTOP, call: (0, GuestPtr::narrow(frame)), tracker: Tracker::new(TrackInfo::default(), (0, 0)),
             current: Rectl::default(), hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0,
             capture: 0, prev_capture: capture, end_on: 0, resuming: false, frame, ask_block: block, answered: None,
         };
@@ -323,7 +324,7 @@ impl super::Loader {
 
     /// WinTrackRect(HWND hwnd, HPS hps, PTRACKINFO pti) -> BOOL. `ret` is
     /// the call's return address (see [`TrackSession::call`]).
-    pub(super) fn win_track_rect(&self, vcpu: u32, ordinal: u32, ret: u32, hwnd: u32, hps: u32, pti: u32) -> ApiResult {
+    pub(super) fn win_track_rect(&self, vcpu: u32, ordinal: u32, ret: u32, hwnd: u32, hps: u32, pti: GuestPtr) -> ApiResult {
         let existing = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied();
         if let Some(mut s) = existing {
             if s.resuming && s.call == (ret, pti) {
@@ -339,12 +340,12 @@ impl super::Loader {
         // check only: the track runs later as a modal loop, which looks
         // the window up as it goes.
         if !desktop && !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
-        let Some(info) = self.guest_read_bytes(pti, TRACKINFO_SIZE as usize).and_then(|b| TrackInfo::parse(&b)) else {
+        let Some(info) = self.read_bytes_at(pti, TRACKINFO_SIZE as usize).and_then(|b| TrackInfo::parse(&b)) else {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
         };
         // The tracked rectangle is written back into `rclTrack` when the
         // tracking ends: checked now (ADR-0193 rule 6).
-        if !self.guest_output_ok(pti.wrapping_add(TI_RCL_TRACK), RECTL_BYTES) {
+        if !pti.checked_add(u64::from(TI_RCL_TRACK)).is_some_and(|at| self.output_ok_at(at, RECTL_BYTES)) {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
         }
         // The pointer goes to the tracking window; for the desktop to the
@@ -533,9 +534,10 @@ impl super::Loader {
             debug!("  [VCPU {}] WM_TRACKFRAME ends: {} {:?}", vcpu, if accept { "accepted" } else { "cancelled" }, r);
             return ApiResult::Normal(accept as u32);
         }
-        let at = s.call.1.wrapping_add(TI_RCL_TRACK);
         let rect: Vec<u8> = [r.left, r.bottom, r.right, r.top].iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.write_out_bytes(at, &rect);
+        // best effort: checked when the call began (ADR-0193 rule 6); a
+        // page the program freed meanwhile is not written.
+        let _ = s.call.1.checked_add(u64::from(TI_RCL_TRACK)).and_then(|at| self.write_bytes_at(at, &rect));
         debug!("  [VCPU {}] WinTrackRect ends: {} {:?}", vcpu, if accept { "accepted" } else { "cancelled" }, r);
         ApiResult::Normal(accept as u32)
     }
@@ -777,7 +779,7 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
         }
-        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI)) else { panic!("a chain") };
         assert_eq!(chain.then, ChainThen::TrackFilter { ordinal: 890 });
         let CallStep::Guest { proc_addr, args, block, block_arg, .. } = chain.steps[0].clone() else { panic!() };
         assert_eq!((proc_addr, args[2], block[1], block_arg), (0x7100, MSGF_TRACK, WM_MOUSEMOVE, 1));
@@ -787,11 +789,11 @@ mod tests {
         assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
         assert!(l.shared.window_mgr.lock_or_recover().track_held.is_empty(), "dropped");
         // The release goes to the filter too; let through, it ends the call.
-        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        let ApiResult::CallChain(mut chain) = l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI)) else { panic!("a chain") };
         chain.steps.pop_front();
         chain.returned(0, true);
         assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1, "accepted by the release let through");
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1, "accepted by the release let through");
         assert_eq!(rect(&l), [10, 10, 60, 40], "the swallowed move moved nothing");
     }
 
@@ -811,7 +813,7 @@ mod tests {
             let mq = wm.get_mq(hmq).unwrap();
             mq.lock_or_recover().messages[0].wide = Some(whole);
         }
-        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI)) else { panic!("a chain") };
         assert_eq!(chain.qmsg_whole, Some((QMSG_WHOLE_IN_BLOCK, whole)));
         let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3)]);
         {
@@ -819,7 +821,7 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             assert!(wm.hooks.set(hmq, HK_MSGFILTER, 0x7100));
         }
-        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, PTI) else { panic!("a chain") };
+        let ApiResult::CallChain(chain) = l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI)) else { panic!("a chain") };
         assert_eq!(chain.qmsg_whole, None);
     }
 
@@ -829,7 +831,7 @@ mod tests {
     fn the_pointer_moves_and_a_release_accepts() {
         let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3), mouse(20, 5), (WM_BUTTON1UP, 0, 0)]);
         l.shared.window_mgr.lock_or_recover().capture_hwnd = 0;
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1);
         assert_eq!(rect(&l), [30, 15, 80, 45], "moved by the last pointer offset");
         let wm = l.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.capture_hwnd, 0, "the capture went back");
@@ -851,7 +853,7 @@ mod tests {
             q.last_msg_time = 1;
             q.last_msg_pos = (0, 0);      // the press
         }
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1);
         assert_eq!(rect(&l), [30, 15, 80, 45], "moved by the drag's offset");
     }
 
@@ -859,7 +861,7 @@ mod tests {
     #[test]
     fn keys_step_the_edges_and_enter_accepts() {
         let (l, hwnd) = setup(TF_RIGHT | TF_TOP, &[(WM_TIMER, 1, 0), key(VK_RIGHT), key(VK_RIGHT), key(VK_UP), key(VK_NEWLINE)]);
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1);
         assert_eq!(rect(&l), [10, 10, 70, 45]);
         let wm = l.shared.window_mgr.lock_or_recover();
         let hmq = wm.tid_to_hmq[&0];
@@ -873,7 +875,7 @@ mod tests {
     fn esc_cancels_and_keeps_the_start() {
         let up = (WM_CHAR, KC_VIRTUALKEY | KC_KEYUP, VK_RIGHT << WM_CHAR_VKEY_SHIFT);
         let (l, hwnd) = setup(TF_MOVE, &[key(VK_RIGHT), up, (WM_CHAR, 0, 0), key(VK_ESC)]);
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 0);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 0);
         assert_eq!(rect(&l), [10, 10, 60, 40]);
     }
 
@@ -881,7 +883,7 @@ mod tests {
     #[test]
     fn wm_quit_cancels_and_stays_queued() {
         let (l, hwnd) = setup(TF_MOVE, &[(WM_QUIT, 0, 0)]);
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 0);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 0);
         let wm = l.shared.window_mgr.lock_or_recover();
         let hmq = wm.tid_to_hmq[&0];
         assert!(wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter().any(|m| m.msg == WM_QUIT));
@@ -893,13 +895,13 @@ mod tests {
     fn a_second_tracking_fails_and_the_same_call_resumes() {
         let (l, hwnd) = setup(TF_MOVE, &[]);
         let mut s = TrackSession {
-            hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
+            hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
             hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: 0,
             end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
-        assert_eq!(val(l.win_track_rect(0, 890, RET + 4, hwnd, 0, PTI)), 0, "another call: fails");
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 0, "not resuming: fails");
+        assert_eq!(val(l.win_track_rect(0, 890, RET + 4, hwnd, 0, GuestPtr::narrow(PTI))), 0, "another call: fails");
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 0, "not resuming: fails");
         s.resuming = true;
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
         // Resumed: the loop finds Esc and ends.
@@ -909,7 +911,7 @@ mod tests {
             let (m, mp1, mp2) = key(VK_ESC);
             wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(OS2Message { hwnd, msg: m, mp1, mp2, time: 0, x: 0, y: 0, wide: None });
         }
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 0);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 0);
         assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "ended");
     }
 
@@ -919,7 +921,7 @@ mod tests {
         let (l, hwnd) = setup(TF_MOVE, &[]);
         assert_eq!(val(l.win_show_track_rect(0, hwnd, false)), 0, "no tracking");
         let s = TrackSession {
-            hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
+            hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
             hps: 0, own_ps: false, border: (1, 1), shown: Some(Rectl::default()), hidden: 0, capture: hwnd,
             prev_capture: 0, end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
@@ -947,7 +949,7 @@ mod tests {
         let hps = l.shared.window_mgr.lock_or_recover().create_ps(hwnd);
         let r = Rectl { left: 1, bottom: 1, right: 9, top: 9 };
         let s = TrackSession {
-            hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: r,
+            hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: r,
             hps, own_ps: false, border: (1, 1), shown: Some(r), hidden: 0, capture: hwnd,
             prev_capture: 0, end_on: 0, resuming: true, frame: 0, ask_block: 0, answered: None,
         };
@@ -971,7 +973,7 @@ mod tests {
     #[test]
     fn an_unreadable_trackinfo_fails() {
         let (l, hwnd) = setup(TF_MOVE, &[]);
-        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, 0xFFFF_FFF0)), 0);
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(0xFFFF_FFF0))), 0);
         assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty());
     }
 

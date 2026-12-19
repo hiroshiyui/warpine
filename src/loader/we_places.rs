@@ -309,6 +309,32 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinNextChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], result: Into(3), ..H },
     Hint { name: "WinPrevChar", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], inside: &[(4, 3, 2)], result: Into(3), ..H },
     Hint { name: "WinLoadLibrary", values: &[(0, Setup("HAB"))], strings: &[(1, "NOSUCH")], ..H },
+    // PMWIN's other calls (round twenty-three): their strings, buffers
+    // and records where the place has them.
+    Hint { name: "WinUpper", values: &[(0, Setup("HAB"))], strings: &[(3, "abc")], ..H },
+    Hint { name: "WinCpTranslateString", values: &[(0, Setup("HAB")), (1, Lit(437)), (3, Lit(850)), (4, Lit(16))], strings: &[(2, "abc")],
+           sizes: &[(5, 16)], ..H },
+    Hint { name: "WinLoadString", values: &[(0, Setup("HAB")), (3, Lit(64))], sizes: &[(4, 64)], ..H },
+    Hint { name: "WinLoadMessage", values: &[(0, Setup("HAB")), (3, Lit(64))], sizes: &[(4, 64)], ..H },
+    Hint { name: "WinLoadProcedure", values: &[(0, Setup("HAB"))], strings: &[(2, "NoSuchEntry")], ..H },
+    Hint { name: "WinQueryAtomName", values: &[(0, Setup("ATOMS")), (1, Lit(100)), (3, Lit(32))], sizes: &[(2, 32)], ..H },
+    Hint { name: "WinQueryClassName", values: &[(0, Setup("HWND")), (1, Lit(32))], sizes: &[(2, 32)], ..H },
+    Hint { name: "WinQueryWindowText", values: &[(0, Setup("FRAME")), (1, Lit(32))], sizes: &[(2, 32)], ..H },
+    Hint { name: "WinQueryDlgItemText", values: &[(0, Setup("HWND")), (1, Lit(99)), (2, Lit(32))], sizes: &[(3, 32)], ..H },
+    Hint { name: "WinQueryClipbrdFmtInfo", values: &[(0, Setup("HAB")), (1, Lit(1))], ..H },
+    Hint { name: "WinQueryCpList", values: &[(0, Setup("HAB")), (1, Lit(2))], sizes: &[(2, 8)], ..H },
+    Hint { name: "WinCreateAccelTable", values: &[(0, Setup("HAB"))], result: Volatile, ..H },
+    Hint { name: "WinSetClassMsgInterest", values: &[(0, Setup("HAB"))], strings: &[(1, "PlacesClass")], ..H },
+    Hint { name: "WinMapWindowPoints", values: &[(0, Setup("HWND")), (1, Lit(1)), (3, Lit(1))], pokes: &[(2, 0, Lit(4)), (2, 4, Lit(8))], ..H },
+    Hint { name: "WinMapDlgPoints", values: &[(0, Setup("HWND")), (2, Lit(1)), (3, Lit(1))], pokes: &[(1, 0, Lit(4)), (1, 4, Lit(8))], ..H },
+    Hint { name: "WinMakePoints", values: &[(0, Setup("HAB")), (2, Lit(1))], ..H },
+    Hint { name: "WinDrawText", values: &[(0, Setup("HPS")), (1, Lit(3))], strings: &[(2, "abc")], pokes: &[(3, 8, Lit(100)), (3, 12, Lit(20))], ..H },
+    Hint { name: "WinDdeInitiate", values: &[(0, Setup("HWND"))], strings: &[(1, "PlacesApp"), (2, "Topic")], ..H },
+    Hint { name: "WinWaitMuxWaitSem", values: &[(0, Setup("MUX"))], ..H },
+    // A menu of no items, a window made anew each time.
+    Hint { name: "WinCreateMenu", values: &[(0, Setup("HWND"))], sizes: &[(1, 16)], result: Volatile, ..H },
+    Hint { name: "WinDdeRespond", skip: Some("its result is the client's answer to a message"), ..H },
+    Hint { name: "WinMessageBox2", skip: Some("it waits for the user"), ..H },
     // VIO, KBD and MOU (round twenty-two), their arguments in the rows'
     // order, the last documented one first. Nothing waits for a key.
     Hint { name: "KbdCharIn", values: &[(1, Lit(1))], ..H },

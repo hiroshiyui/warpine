@@ -22,6 +22,7 @@
 //! `MAX_ACCEL_TABLES` tables (`PMERR_HEAP_OUT_OF_MEMORY` beyond), whose
 //! handles wrap and skip the ones in use.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_dialog::{parse_accel_table, ACCEL_SIZE, AT_HEADER_SIZE};
@@ -73,17 +74,17 @@ impl WindowManager {
 
 impl Loader {
     /// Read the `ACCELTABLE` at `ptr`: its entries and codepage.
-    fn read_accel_table(&self, ptr: u32) -> Option<(Vec<AccelEntry>, u16)> {
-        if ptr == 0 { return None; }
-        let count = self.guest_read::<u16>(ptr)? as usize;
-        let codepage = self.guest_read::<u16>(ptr.checked_add(2)?)?;
+    fn read_accel_table(&self, ptr: GuestPtr) -> Option<(Vec<AccelEntry>, u16)> {
+        if ptr.is_null() { return None; }
+        let count = self.read_at::<u16>(ptr)? as usize;
+        let codepage = self.read_at::<u16>(ptr.checked_add(2)?)?;
         // cAccel is a USHORT: at most 64K entries of 6 bytes.
-        let data = self.guest_read_bytes(ptr, AT_HEADER_SIZE + count * ACCEL_SIZE)?;
+        let data = self.read_bytes_at(ptr, AT_HEADER_SIZE + count * ACCEL_SIZE)?;
         Some((parse_accel_table(&data), codepage))
     }
 
     /// `WinCreateAccelTable(hab, pAccelTable)` → HACCEL.
-    pub(super) fn win_create_accel_table(&self, tid: u32, pacct: u32) -> ApiResult {
+    pub(super) fn win_create_accel_table(&self, tid: u32, pacct: GuestPtr) -> ApiResult {
         let Some((entries, codepage)) = self.read_accel_table(pacct) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
@@ -102,13 +103,13 @@ impl Loader {
 
     /// `WinCopyAccelTable(haccel, pAccelTable, cbCopyMax)` → bytes copied,
     /// or with a NULL `pAccelTable` the size of the table.
-    pub(super) fn win_copy_accel_table(&self, tid: u32, haccel: u32, pacct: u32, cb_max: u32) -> ApiResult {
+    pub(super) fn win_copy_accel_table(&self, tid: u32, haccel: u32, pacct: GuestPtr, cb_max: u32) -> ApiResult {
         let Some(bytes) = self.shared.window_mgr.lock_or_recover().accel_table_bytes(haccel) else {
             return self.pm_fail(tid, PMERR_INVALID_HACCEL);
         };
-        if pacct == 0 { return ApiResult::Normal(bytes.len() as u32); }
+        if pacct.is_null() { return ApiResult::Normal(bytes.len() as u32); }
         let n = bytes.len().min(cb_max as usize);
-        if self.guest_write_bytes(pacct, &bytes[..n]).is_none() {
+        if self.write_bytes_at(pacct, &bytes[..n]).is_none() {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         ApiResult::Normal(n as u32)

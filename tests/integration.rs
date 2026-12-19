@@ -4202,11 +4202,11 @@ fn we_pm_program_from_gcc_and_clang() {
             for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
                          "WinCreateStdWindow with them there",
                          "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
-                         "a string in memory not committed is refused",
+                         "a string in memory not committed answers as one below 4 GB does",
                          "... its client's handle written past 4 GB after WM_CREATE ran",
                          "... and the record its procedure asked for from inside the call",
                          "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
-                         "WinSetRect and WinInflateRect change one there", "a buffer no mark gives a length is refused still"] {
+                         "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
             "we_pm_test: done 62/62"
@@ -4382,7 +4382,7 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 42)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 57)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -4404,7 +4404,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 196;
-const WE_PLACES_PM_CALLS: usize = 52;
+const WE_PLACES_PM_CALLS: usize = 80;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and

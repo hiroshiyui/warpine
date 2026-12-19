@@ -87,6 +87,15 @@ impl GuestPtr {
         }
     }
 
+    /// The bytes from here to the end of its page: what one read takes
+    /// of a string or a template, so that one next to memory that is not
+    /// the program's is still read as far as it goes.
+    pub(crate) fn page_left(self) -> usize {
+        const PAGE: u64 = 0x1000;
+        let at = match self { GuestPtr::Narrow(a) => u64::from(a), GuestPtr::Wide(va) => va };
+        (PAGE - (at & (PAGE - 1))) as usize
+    }
+
     pub(crate) fn is_null(self) -> bool {
         matches!(self, GuestPtr::Narrow(0) | GuestPtr::Wide(0))
     }
@@ -141,6 +150,22 @@ impl super::Loader {
     #[must_use = "a failed write must fail the call"]
     pub(crate) fn write_at<T: GuestValue>(&self, p: GuestPtr, v: T) -> Option<()> {
         self.write_bytes_at(p, &v.to_le())
+    }
+
+    /// The `u32` at `off` bytes past `p` (a record's member).
+    pub(crate) fn u32_at(&self, p: GuestPtr, off: u64) -> Option<u32> {
+        self.read_at::<u32>(p.checked_add(off)?)
+    }
+
+    /// The `LONG` at `off` bytes past `p`.
+    pub(crate) fn i32_at(&self, p: GuestPtr, off: u64) -> Option<i32> {
+        self.u32_at(p, off).map(|v| v as i32)
+    }
+
+    /// Write `v` at `off` bytes past `p`.
+    #[must_use = "a failed write must fail the call"]
+    pub(crate) fn put_u32_at(&self, p: GuestPtr, off: u64, v: u32) -> Option<()> {
+        self.write_at::<u32>(p.checked_add(off)?, v)
     }
 
     /// Whether `len` bytes at `p` are memory the program may write, checked
@@ -248,6 +273,117 @@ impl super::Loader {
         rc
     }
 
+    /// The NUL-terminated string at `p` decoded in the process's
+    /// codepage, as `read_guest_string` reads one below 4 GB: as far as
+    /// it is the program's memory, at most 4096 bytes.
+    pub(crate) fn string_at(&self, p: GuestPtr) -> String {
+        self.string_cp_at(p, self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// [`Self::string_at`] decoded with codepage `cp` (PM text uses its
+    /// message queue's).
+    pub(crate) fn string_cp_at(&self, p: GuestPtr, cp: u32) -> String {
+        self.text_at(p, cp, STRING_PREFIX_MAX)
+    }
+
+    /// A window's text at `p` (`read_window_text`: up to
+    /// `MAX_WINDOW_TEXT_LEN` bytes, the whole text of an MLE).
+    pub(crate) fn window_text_at(&self, p: GuestPtr, cp: u32) -> String {
+        self.text_at(p, cp, super::guest_mem::MAX_WINDOW_TEXT_LEN)
+    }
+
+    /// The NUL-terminated byte string at `p`, at most `max` bytes before
+    /// its NUL, as `guest_cstr` reads one below 4 GB: `None` for NULL, for
+    /// one that runs out of the program's memory, or a longer one.
+    pub(crate) fn cstr_at(&self, p: GuestPtr, max: usize) -> Option<Vec<u8>> {
+        if let Some(low) = self.low_of(p) { return self.guest_cstr(low, max); }
+        let mut out = Vec::new();
+        let mut at = p;
+        while out.len() <= max {
+            let to_page = at.page_left();
+            let n = to_page.min(max + 1 - out.len());
+            let piece = self.read_bytes_at(at, n)?;
+            if let Some(end) = piece.iter().position(|&c| c == 0) {
+                out.extend_from_slice(&piece[..end]);
+                return Some(out);
+            }
+            out.extend_from_slice(&piece);
+            at = at.checked_add(n as u64)?;
+        }
+        None
+    }
+
+    /// `p` for a structure a program's procedure is given, whose pointer
+    /// members Warpine keeps as 32-bit words raised when the structure is
+    /// built: the address below 4 GB (the pool's lowered) with 0, or 0
+    /// with the program's whole address, where no 32-bit one reaches.
+    pub(crate) fn split_pointer(&self, p: GuestPtr) -> (u32, u64) {
+        match (self.low_of(p), p) {
+            (Some(low), _) => (low, 0),
+            (None, GuestPtr::Wide(va)) => (0, va),
+            (None, GuestPtr::Narrow(_)) => (0, 0),
+        }
+    }
+
+    /// `p` as a message parameter for the program's own procedure: its
+    /// address as the program has it (a pool address lowered at the call
+    /// boundary raised to the window again).
+    pub(crate) fn mparam_of(&self, p: GuestPtr) -> u64 {
+        match p {
+            GuestPtr::Narrow(a) => self.we_raise(a),
+            GuestPtr::Wide(va) => va,
+        }
+    }
+
+    /// The bytes at `p`, at most `max`: all of them, or as many as are
+    /// the program's memory before the first page that is not (a
+    /// template whose stated size runs past its block).
+    pub(crate) fn prefix_at(&self, p: GuestPtr, max: usize) -> Vec<u8> {
+        if let Some(all) = self.read_bytes_at(p, max) { return all; }
+        let mut out = Vec::new();
+        let mut at = p;
+        while out.len() < max {
+            let to_page = at.page_left();
+            let n = to_page.min(max - out.len());
+            let Some(piece) = self.read_bytes_at(at, n) else { break };
+            out.extend_from_slice(&piece);
+            let Some(next) = at.checked_add(n as u64) else { break };
+            at = next;
+        }
+        out
+    }
+
+    /// The string's bytes at `p` without their NUL, at most `max`: as far
+    /// as they are the program's memory, as `read_guest_text` reads them.
+    pub(crate) fn text_bytes_at(&self, p: GuestPtr, max: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut at = p;
+        while out.len() < max {
+            let to_page = at.page_left();
+            let n = to_page.min(max - out.len());
+            let Some(piece) = self.read_bytes_at(at, n) else { break };
+            if let Some(end) = piece.iter().position(|&c| c == 0) {
+                out.extend_from_slice(&piece[..end]);
+                break;
+            }
+            out.extend_from_slice(&piece);
+            let Some(next) = at.checked_add(n as u64) else { break };
+            at = next;
+        }
+        out
+    }
+
+    /// The string at `p`, at most `max` bytes, decoded with `cp`: below
+    /// 4 GB (or in the pool's window) by the 32-bit calls' reader, which
+    /// ends it where the program's memory does; in the reservation area
+    /// page by page, ending the same way.
+    fn text_at(&self, p: GuestPtr, cp: u32, max: usize) -> String {
+        match self.low_of(p) {
+            Some(low) => self.read_guest_text(low, cp, max),
+            None => super::codepage::cp_decode(&self.text_bytes_at(p, max), cp),
+        }
+    }
+
     /// The string at `p` with its NUL, read page by page, as a handler
     /// would read it below 4 GB: None when its first byte is not the
     /// program's memory (an empty string to `read_guest_string`); one
@@ -258,10 +394,7 @@ impl super::Loader {
         let mut out = Vec::new();
         let mut at = p;
         while out.len() < THROUGH_LOW_STRING_MAX {
-            let to_page = match at {
-                GuestPtr::Narrow(a) => 0x1000 - (a & 0xFFF) as usize,
-                GuestPtr::Wide(va) => 0x1000 - (va & 0xFFF) as usize,
-            };
+            let to_page = at.page_left();
             let n = to_page.min(THROUGH_LOW_STRING_MAX - out.len());
             let Some(piece) = self.read_bytes_at(at, n) else { break };
             if let Some(end) = piece.iter().position(|&c| c == 0) {

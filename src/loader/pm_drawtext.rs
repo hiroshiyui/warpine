@@ -29,6 +29,7 @@
 // external leading); the text is not clipped to the rectangle; the current
 // position does not move.
 
+use super::guest_ptr::GuestPtr;
 use super::ApiResult;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -158,7 +159,7 @@ fn place(rc: &Rectl, flags: u32, text_w: i32, ascent: i32, descent: i32) -> (i32
 impl super::Loader {
     /// WinDrawText(hps, cchText, lpchText, prcl, clrFore, clrBack, flCmd).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_draw_text(&self, tid: u32, hps: u32, cch: i32, pch: u32, prcl: u32,
+    pub(super) fn win_draw_text(&self, tid: u32, hps: u32, cch: i32, pch: GuestPtr, prcl: GuestPtr,
                                 fore: u32, back: u32, flags: u32) -> ApiResult {
         // The find-word hooks' answer is for this call alone, the rerun of
         // the one that called them: taken first, so a rerun that fails
@@ -172,7 +173,7 @@ impl super::Loader {
             return self.pm_fail(tid, PMERR_INV_HPS);
         }
         let Some(bytes) = self.draw_text_bytes(cch, pch) else { return ApiResult::Normal(0) };
-        let Some(rc) = self.read_rectl(prcl) else { return ApiResult::Normal(0) };
+        let Some(rc) = self.read_rectl_at(prcl) else { return ApiResult::Normal(0) };
         let cp = self.ps_codepage(hps);
         let font = FontSpec { cjk: CjkRegion::from_codepage(cp), ..self.ps_font(hps) };
         let mnemonic = flags & DT_MNEMONIC != 0;
@@ -204,7 +205,7 @@ impl super::Loader {
 
         if flags & DT_QUERYEXTENT != 0 {
             let extent = Rectl::new(x, y - m.descent, x + text_w - 1, y + m.ascent - 1);
-            if !self.write_rectl(prcl, extent) { return ApiResult::Normal(0); }
+            if !self.write_rectl_at(prcl, extent) { return ApiResult::Normal(0); }
             return ApiResult::Normal(layout.count as u32);
         }
 
@@ -257,8 +258,12 @@ impl super::Loader {
     /// `DT_WORDBREAK` line broken at character `ich`: "called from within
     /// WinDrawText" (the PM Reference); `None` without hooks. The first
     /// returning TRUE decides; `WinDrawText` is then made again.
-    fn find_word_hooks(&self, tid: u32, cp: u32, pch: u32, cch: i32, ich: usize) -> Option<ApiResult> {
+    fn find_word_hooks(&self, tid: u32, cp: u32, pch: GuestPtr, cch: i32, ich: usize) -> Option<ApiResult> {
         use super::pm_hook::{CallChain, CallStep, ChainThen, HK_FINDWORD};
+        // A hook's arguments are 32-bit words, raised for a WE hook: a
+        // text no 32-bit address reaches (the reservation area) is drawn
+        // with the default breaks (`tests/we_area_gaps.txt`).
+        let pch = self.low_of(pch)?;
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid)?;
         let procs = self.hooks_to_call(tid, hmq, HK_FINDWORD);
         if procs.is_empty() { return None; }
@@ -293,17 +298,26 @@ impl super::Loader {
     /// The string of a WinDrawText call: `cch` bytes, or up to the NUL for
     /// -1, at most `MAX_DRAW_TEXT_CHARS`; `None` for a count below -1 or an
     /// unreadable string.
-    fn draw_text_bytes(&self, cch: i32, pch: u32) -> Option<Vec<u8>> {
+    fn draw_text_bytes(&self, cch: i32, pch: GuestPtr) -> Option<Vec<u8>> {
         let len = match cch {
             CCH_NUL_TERMINATED => MAX_DRAW_TEXT_CHARS,
             n if n < CCH_NUL_TERMINATED => return None,
             n => (n as usize).min(MAX_DRAW_TEXT_CHARS),
         };
+        if len == 0 { return Some(Vec::new()); }
+        if cch != CCH_NUL_TERMINATED { return self.read_bytes_at(pch, len); }
+        // To the NUL, a page at a time: every byte before it must read.
         let mut bytes = Vec::with_capacity(len.min(256));
-        for i in 0..len as u32 {
-            let b = self.guest_read::<u8>(pch.wrapping_add(i))?;
-            if cch == CCH_NUL_TERMINATED && b == 0 { break; }
-            bytes.push(b);
+        let mut at = pch;
+        while bytes.len() < len {
+            let n = at.page_left().min(len - bytes.len());
+            let piece = self.read_bytes_at(at, n)?;
+            if let Some(end) = piece.iter().position(|&b| b == 0) {
+                bytes.extend_from_slice(&piece[..end]);
+                break;
+            }
+            bytes.extend_from_slice(&piece);
+            at = at.checked_add(n as u64)?;
         }
         Some(bytes)
     }
@@ -414,7 +428,7 @@ mod tests {
     }
 
     fn draw(loader: &Loader, hps: u32, cch: i32, flags: u32) -> u32 {
-        match loader.win_draw_text(0, hps, cch, TEXT, RC, CLR_RED_VALUE, CLR_WHITE_VALUE, flags) {
+        match loader.win_draw_text(0, hps, cch, GuestPtr::narrow(TEXT), GuestPtr::narrow(RC), CLR_RED_VALUE, CLR_WHITE_VALUE, flags) {
             ApiResult::Normal(v) => v,
             _ => panic!("unexpected ApiResult"),
         }
@@ -502,6 +516,6 @@ mod tests {
         assert_eq!(draw(&loader, hps, -2, DT_LEFT), 0);
         assert_eq!(draw(&loader, 0xBAD, -1, DT_LEFT), 0);
         assert_eq!(loader.shared.pm_errors.take(0), error_id(SEVERITY_ERROR, PMERR_INV_HPS));
-        assert!(matches!(loader.win_draw_text(0, hps, -1, TEXT, 0, 0, 0, DT_LEFT), ApiResult::Normal(0)), "NULL prcl");
+        assert!(matches!(loader.win_draw_text(0, hps, -1, GuestPtr::narrow(TEXT), GuestPtr::narrow(0), 0, 0, DT_LEFT), ApiResult::Normal(0)), "NULL prcl");
     }
 }

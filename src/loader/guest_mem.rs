@@ -959,7 +959,7 @@ impl super::Loader {
 
     /// The NUL-terminated string at `ptr`, at most `max` bytes, decoded
     /// with codepage `cp`.
-    fn read_guest_text(&self, ptr: u32, cp: u32, max: usize) -> String {
+    pub(crate) fn read_guest_text(&self, ptr: u32, cp: u32, max: usize) -> String {
         let base = ptr as usize;
         // The end of the memory it lies in (the pool's, ADR-0187).
         let Some(mem_end) = self.shared.guest_mem.region_end(ptr) else { return String::new() };

@@ -519,7 +519,7 @@ static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 
 static void far_string_checks(HAB hab)
 {
-    PVOID far = 0, bare = 0;
+    PVOID far = 0, bare = 0, low_bare = 0;
     char *f, text[32];
     HWND hwnd, frame, *client;
     ULONG *flags;
@@ -568,14 +568,21 @@ static void far_string_checks(HAB hab)
     check("WinSetRect and WinInflateRect change one there",
           WinSetRect(hab, r, 1, 2, 3, 4) && WinInflateRect(hab, r, 1, 1)
           && r->xLeft == 0 && r->yBottom == 1 && r->xRight == 4 && r->yTop == 5);
-    check("a buffer no mark gives a length is refused still",
-          WinQueryWindowText(hwnd, 16, f + 0x3200) == 0
-          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    /* (Round twenty-three: its length is the call's own, it was refused.) */
+    memset(f + 0x3200, 0x55, 32);
+    check("WinQueryWindowText writes a buffer there, as long as the call says",
+          WinQueryWindowText(hwnd, 16, f + 0x3200) == 15 && memcmp(f + 0x3200, "a title past 4 ", 16) == 0
+          && f[0x3210] == 0x55);
     memset(text, 0, sizeof(text));
     check("WinSetWindowText from the area", WinSetWindowText(hwnd, f + 0x2100)
           && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "set from the area") == 0);
-    check("a string in memory not committed is refused",
-          !WinSetWindowText(hwnd, (PCSZ)bare) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
+    /* No memory there: the handler's own answer, as for an address below
+       4 GB that is none (it was refused at the call's boundary). */
+    low_bare = 0;
+    check("a string in memory not committed answers as one below 4 GB does",
+          DosAllocMem(&low_bare, 4096, PAG_READ | PAG_WRITE) == NO_ERROR
+          && WinSetWindowText(hwnd, (PCSZ)bare) == WinSetWindowText(hwnd, (PCSZ)low_bare));
+    DosFreeMem(low_bare);
     far_atom_name = 0;
     far_inner_rect = 0;
     WinDeleteAtom(WinQuerySystemAtomTable(), far_atom);

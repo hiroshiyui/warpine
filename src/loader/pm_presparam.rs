@@ -28,6 +28,7 @@
 //! (and their `*INDEX` forms) and `PP_FONTNAMESIZE` ("10.Helv": a size in
 //! points, a dot, a face name mapped through `FontSpec::from_facename`).
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{default_color, WindowManager};
@@ -444,7 +445,7 @@ impl WindowManager {
 
 impl Loader {
     /// WinSetPresParam(HWND hwnd, ULONG id, ULONG cbParam, PVOID pbParam) -> BOOL
-    pub(super) fn win_set_pres_param(&self, tid: u32, hwnd: u32, id: u32, cb: u32, pb: u32) -> ApiResult {
+    pub(super) fn win_set_pres_param(&self, tid: u32, hwnd: u32, id: u32, cb: u32, pb: GuestPtr) -> ApiResult {
         // Unverified: PM's limits; id 0 names no attribute. The value is
         // read from guest memory first, not under the lock; its errors come
         // after the window's, as before.
@@ -453,7 +454,7 @@ impl Loader {
         } else if cb == 0 {
             Some(Vec::new())
         } else {
-            self.guest_read_bytes(pb, cb as usize).filter(|_| pb != 0)
+            self.read_bytes_at(pb, cb as usize).filter(|_| !pb.is_null())
         };
         if let Some(v) = &value { warm_font(id, v); }
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
@@ -505,8 +506,8 @@ impl Loader {
     /// WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId,
     /// ULONG cbBuf, PVOID pbBuf, ULONG fs) -> ULONG bytes returned.
     /// A value longer than `cbBuf` is cut to it (unverified).
-    pub(super) fn win_query_pres_param(&self, tid: u32, args: [u32; 7]) -> ApiResult {
-        let [hwnd, id1, id2, pul_id, cb_buf, pb_buf, flags] = args;
+    pub(super) fn win_query_pres_param(&self, tid: u32, args: [u32; 7], pul_id: GuestPtr, pb_buf: GuestPtr) -> ApiResult {
+        let [hwnd, id1, id2, _, cb_buf, _, flags] = args;
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         if flags & !QPF_VALIDFLAGS != 0 {
             drop(wm);
@@ -516,10 +517,10 @@ impl Loader {
         drop(wm);
         let Some((id, value)) = found else { return ApiResult::Normal(0) };
         let n = value.len().min(cb_buf as usize);
-        if n > 0 && (pb_buf == 0 || self.guest_write_bytes(pb_buf, &value[..n]).is_none()) {
+        if n > 0 && (pb_buf.is_null() || self.write_bytes_at(pb_buf, &value[..n]).is_none()) {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
-        if pul_id != 0 && self.guest_write::<u32>(pul_id, id).is_none() {
+        if !pul_id.is_null() && self.write_at::<u32>(pul_id, id).is_none() {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         ApiResult::Normal(n as u32)

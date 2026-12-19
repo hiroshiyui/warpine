@@ -598,7 +598,7 @@ pub(crate) enum ParamsAsk {
     /// `WinSetWindowText`: the procedure's BOOL.
     Set,
     /// `WinQueryWindowText`: the string's length in the program's buffer.
-    Text { buf: u32, max: u32 },
+    Text { buf: super::guest_ptr::GuestPtr, max: u32 },
     /// `WinQueryWindowTextLength`: the `cchText` given back.
     Length,
     /// A spin button's or combination box's field text through its

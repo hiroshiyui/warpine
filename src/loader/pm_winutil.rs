@@ -6,6 +6,7 @@
 // information, libraries, user message types and min / max positions. `handle_pmwin_call` hands them here.
 // Signatures from Open Watcom's `pmwin.h` and the Toolkit's (ADR-0072).
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_win::Got;
@@ -71,15 +72,22 @@ use super::pm_records::{encode_window_pos, parse_window_pos};
 impl super::Loader {
     /// A PMWIN utility call, or `None` when `ordinal` is not one.
     pub(super) fn pmwin_util_call(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> Option<ApiResult> {
+        // Argument `k` as a pointer at the program's width (ADR-0213
+        // stage 5a, `we_pm.rs`).
+        let ptr = |k: usize| super::we_exec::pointer(k, read_stack(4 + 4 * k as u64));
         Some(match ordinal {
             893 => {
                 // WinUpper(HAB hab, ULONG idcp, ULONG idcc, PSZ psz) -> ULONG: the string in
                 // upper case, in place; its length.
-                let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), read_stack(16));
-                let len = self.helper_strlen(psz);
+                let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), ptr(3));
+                let mut text = self.helper_bytes_at(psz);
                 // A string it cannot write is left whole: 0 converted.
-                if len > 0 && !self.map_case_guest_buf(psz, len, cp) { return Some(ApiResult::Normal(0)); }
-                ApiResult::Normal(len)
+                if !text.is_empty() {
+                    if !self.output_ok_at(psz, text.len()) { return Some(ApiResult::Normal(0)); }
+                    super::stubs::map_case_bytes(&mut text, cp);
+                    if self.write_bytes_at(psz, &text).is_none() { return Some(ApiResult::Normal(0)); }
+                }
+                ApiResult::Normal(text.len() as u32)
             }
             894 => {
                 // WinUpperChar(HAB hab, ULONG idcp, ULONG idcc, ULONG c) -> ULONG
@@ -89,32 +97,34 @@ impl super::Loader {
             791 => {
                 // WinNextChar(HAB hab, ULONG idcp, ULONG idcc, PSZ psz) -> PSZ: the next
                 // character (a DBCS pair counts as one); the null stays.
-                let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), read_stack(16));
-                ApiResult::Normal(self.next_char(psz, cp))
+                let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), ptr(3));
+                self.pointer_result(self.next_char(psz, cp))
             }
             795 => {
                 // WinPrevChar(HAB hab, ULONG idcp, ULONG idcc, PSZ pszStart, PSZ psz) -> PSZ
                 let cp = self.helper_cp(vcpu_id, read_stack(8));
-                let (start, at) = (read_stack(16), read_stack(20));
-                if at <= start { return Some(ApiResult::Normal(start)); }
+                // Both in one string: compared as the program's addresses.
+                let (start, at) = (ptr(3), ptr(4));
+                let (first, end) = (self.mparam_of(start), self.mparam_of(at));
+                if end <= first { return Some(self.pointer_result(start)); }
                 let (mut prev, mut p) = (start, start);
-                while p < at && p - start < MAX_HELPER_STRING {
+                while self.mparam_of(p) < end && self.mparam_of(p) - first < u64::from(MAX_HELPER_STRING) {
                     prev = p;
                     let next = self.next_char(p, cp);
                     if next == p { break; }
                     p = next;
                 }
-                ApiResult::Normal(prev)
+                self.pointer_result(prev)
             }
             708 => {
                 // WinCompareStrings(HAB hab, ULONG idcp, ULONG idcc, PSZ psz1, PSZ psz2,
                 // ULONG reserved) -> WCS_EQ / WCS_LT / WCS_GT by the codepage's collating
                 // sequence (DosQueryCollate's).
                 let cp = self.helper_cp(vcpu_id, read_stack(8));
-                let (a, b) = (read_stack(16), read_stack(20));
-                if a == 0 || b == 0 { return Some(ApiResult::Normal(WCS_ERROR)); }
+                let (a, b) = (ptr(3), ptr(4));
+                if a.is_null() || b.is_null() { return Some(ApiResult::Normal(WCS_ERROR)); }
                 let table = super::codepage::collate_table(cp);
-                let key = |p: u32| -> Vec<u8> { self.helper_bytes(p).iter().map(|&c| table[c as usize]).collect() };
+                let key = |p: GuestPtr| -> Vec<u8> { self.helper_bytes_at(p).iter().map(|&c| table[c as usize]).collect() };
                 ApiResult::Normal(match key(a).cmp(&key(b)) {
                     std::cmp::Ordering::Equal => WCS_EQ,
                     std::cmp::Ordering::Less => WCS_LT,
@@ -131,13 +141,13 @@ impl super::Loader {
                 // WinCpTranslateString(HAB hab, ULONG cpSrc, PSZ pszSrc, ULONG cpDst,
                 // ULONG cchDestMax, PSZ pchDest) -> BOOL: at most cchDestMax bytes, the null
                 // included.
-                let (src, psz, dst, max, out) = (read_stack(8), read_stack(12), read_stack(16), read_stack(20), read_stack(24));
-                if psz == 0 || out == 0 || max == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
-                let text = super::codepage::cp_decode(&self.helper_bytes(psz), src);
+                let (src, psz, dst, max, out) = (read_stack(8), ptr(2), read_stack(16), read_stack(20), ptr(5));
+                if psz.is_null() || out.is_null() || max == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                let text = super::codepage::cp_decode(&self.helper_bytes_at(psz), src);
                 let mut bytes = super::codepage::cp_encode(&text, dst);
                 bytes.truncate(max as usize - 1);
                 bytes.push(0);
-                ApiResult::Normal(self.guest_write_bytes(out, &bytes).is_some() as u32)
+                ApiResult::Normal(self.write_bytes_at(out, &bytes).is_some() as u32)
             }
             750 => {
                 // WinGetCurrentTime(HAB hab) -> ULONG: milliseconds, on the clock of the
@@ -160,21 +170,19 @@ impl super::Loader {
             787 => {
                 // WinMapDlgPoints(HWND hwndDlg, PPOINTL prgwptl, ULONG cwpt, BOOL fCalcWindowCoords)
                 // -> BOOL: dialog units to window coordinates, or back.
-                let (hwnd, pts, n, to_window) = (read_stack(4), read_stack(8), read_stack(12), read_stack(16) != 0);
+                let (hwnd, pts, n, to_window) = (read_stack(4), ptr(1), read_stack(12), read_stack(16) != 0);
                 // check only: the points are mapped with the system font's
                 // dialog units; the window itself is not used.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
-                if n > MAX_DLG_POINTS || (n > 0 && pts == 0) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                if n > MAX_DLG_POINTS || (n > 0 && pts.is_null()) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 // The points are changed in place: all of them checked
                 // first (ADR-0193 rule 6).
-                if n > 0 && !self.guest_output_ok(pts, (n * POINTL_SIZE) as usize) {
+                if n > 0 && !self.output_ok_at(pts, (n * POINTL_SIZE) as usize) {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
                 let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
                 for k in 0..n {
-                    // Wrapping: `pts` is the program's (code review 2026-12-04).
-                    let at = pts.wrapping_add(k * POINTL_SIZE);
-                    let (Some(x), Some(y)) = (self.guest_read::<i32>(at), self.guest_read::<i32>(at.wrapping_add(4))) else {
+                    let Some((at, (x, y))) = pts.checked_add(u64::from(k * POINTL_SIZE)).and_then(|at| Some((at, self.read_pointl_at(at)?))) else {
                         return Some(ApiResult::Normal(0));
                     };
                     let (x, y) = if to_window {
@@ -184,8 +192,8 @@ impl super::Loader {
                         (px_to_dlg_units(x, metrics.avg_char_width, DLG_UNITS_PER_CHAR_W),
                          px_to_dlg_units(y, metrics.line_height, DLG_UNITS_PER_CHAR_H))
                     };
-                    self.write_out::<i32>(at, x);
-                    self.write_out::<i32>(at.wrapping_add(4), y);
+                    // Checked whole above; a page freed meanwhile ends it.
+                    if !self.write_pointl_at(at, (x, y)) { return Some(ApiResult::Normal(0)); }
                 }
                 ApiResult::Normal(1)
             }
@@ -222,7 +230,7 @@ impl super::Loader {
             890 => {
                 // WinTrackRect(HWND hwnd, HPS hps, PTRACKINFO pti) -> BOOL: track a rectangle
                 // with the pointer or keyboard until accepted (TRUE) or cancelled (pm_track.rs).
-                self.win_track_rect(vcpu_id, ordinal, read_stack(0), read_stack(4), read_stack(8), read_stack(12))
+                self.win_track_rect(vcpu_id, ordinal, read_stack(0), read_stack(4), read_stack(8), ptr(2))
             }
             882 => {
                 // WinShowTrackRect(HWND hwnd, BOOL fShow) -> BOOL: hide or show the outline.
@@ -253,8 +261,8 @@ impl super::Loader {
             }
             767 => {
                 // WinInvertRect(HPS hps, PRECTL prcl) -> BOOL: every pel inverted.
-                let (hps, prcl) = (read_stack(4), read_stack(8));
-                let r = |i: u32| self.guest_read::<i32>(prcl.wrapping_add(4 * i));
+                let (hps, prcl) = (read_stack(4), ptr(1));
+                let r = |i: u64| self.i32_at(prcl, 4 * i);
                 let (Some(x1), Some(y1), Some(x2), Some(y2)) = (r(0), r(1), r(2), r(3)) else { return Some(ApiResult::Normal(0)) };
                 let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
                 self.draw_ps(&t, DrawOp::Box {
@@ -265,11 +273,11 @@ impl super::Loader {
             786 => {
                 // WinMakeRect(HAB hab, PRECTL pwrc) -> BOOL: a WRECT and a RECTL are the same
                 // in 32-bit PM, so nothing changes.
-                ApiResult::Normal((read_stack(8) != 0) as u32)
+                ApiResult::Normal(!ptr(1).is_null() as u32)
             }
             785 => {
                 // WinMakePoints(HAB hab, PPOINTL pwpt, ULONG cwpt) -> BOOL: likewise.
-                ApiResult::Normal((read_stack(8) != 0 || read_stack(12) == 0) as u32)
+                ApiResult::Normal((!ptr(1).is_null() || read_stack(12) == 0) as u32)
             }
             774 => {
                 // WinIsWindowShowing(HWND hwnd) -> BOOL: visible, not minimized, with a
@@ -311,12 +319,12 @@ impl super::Loader {
             807 => {
                 // WinQueryClipbrdFmtInfo(HAB hab, ULONG fmt, PULONG prgfFmtInfo) -> BOOL:
                 // whether the format is there, and the CFI_* flags it was set with.
-                let (fmt, out) = (read_stack(8), read_stack(12));
+                let (fmt, out) = (read_stack(8), ptr(2));
                 let wm = self.shared.window_mgr.lock_or_recover();
                 if !wm.clipboard.contains_key(&fmt) { return Some(ApiResult::Normal(0)); }
                 let info = wm.clipboard_info.get(&fmt).copied().unwrap_or(0);
                 drop(wm);
-                if out != 0 && self.guest_write::<u32>(out, info).is_none() {
+                if !out.is_null() && self.write_at::<u32>(out, info).is_none() {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
                 ApiResult::Normal(1)
@@ -325,7 +333,9 @@ impl super::Loader {
                 // WinWaitMuxWaitSem(HMUX hmux, ULONG ulTimeout, PULONG pulUser) -> APIRET:
                 // as DosWaitMuxWaitSem (no sent messages to process meanwhile, as
                 // WinWaitEventSem).
-                ApiResult::Normal(self.dos_wait_mux_wait_sem(vcpu_id, read_stack(4), read_stack(8), read_stack(12)))
+                // The user word's place: written after the wait, by the
+                // handler's own length (ADR-0213, `through_low`).
+                ApiResult::Normal(self.through_low(ptr(2), 4, true, |user| self.dos_wait_mux_wait_sem(vcpu_id, read_stack(4), read_stack(8), user)))
             }
             998 => {
                 // WinCheckInput(HAB hab) -> BOOL: input waits in the system queue.
@@ -349,11 +359,11 @@ impl super::Loader {
                 // WinCreatePointerIndirect(HWND hwndDesktop, PPOINTERINFO pptri) -> HPOINTER:
                 // the masks, a colour bitmap when hbmColor is given, and the mini icon's
                 // masks and colours when hbmMiniPointer is (DP_MINI draws it).
-                let p = read_stack(8);
+                let p = ptr(1);
                 let mut info = [0u32; 7];
                 for (k, v) in info.iter_mut().enumerate() {
-                    match self.guest_read::<u32>(p.wrapping_add(4 * k as u32)) {
-                        Some(x) if p != 0 => *v = x,
+                    match self.u32_at(p, 4 * k as u64) {
+                        Some(x) if !p.is_null() => *v = x,
                         _ => return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)),
                     }
                 }
@@ -362,7 +372,7 @@ impl super::Loader {
             822 => {
                 // WinQueryPointerInfo(HPOINTER hptr, PPOINTERINFO pptri) -> BOOL: what it was
                 // made from; for other pointers fPointer and the hot spot, no bitmaps.
-                let (hptr, p) = (read_stack(4), read_stack(8));
+                let (hptr, p) = (read_stack(4), ptr(1));
                 let mgr = self.shared.pointers.lock_or_recover();
                 let info = match (mgr.info(hptr), mgr.shape(hptr)) {
                     (Some(i), _) => i,
@@ -374,7 +384,7 @@ impl super::Loader {
                 };
                 drop(mgr);
                 let bytes: Vec<u8> = info.iter().flat_map(|v| v.to_le_bytes()).collect();
-                ApiResult::Normal(self.guest_write_bytes(p, &bytes).is_some() as u32)
+                ApiResult::Normal(self.write_bytes_at(p, &bytes).is_some() as u32)
             }
             732 => {
                 // WinDrawPointer(HPS hps, LONG x, LONG y, HPOINTER hptr, ULONG fs) -> BOOL:
@@ -428,8 +438,9 @@ impl super::Loader {
             748 => {
                 // WinFreeErrorInfo(PERRINFO perrinfo) -> BOOL: only a block WinGetErrorInfo gave
                 // this thread (PM Reference: FALSE for one not "for the current thread").
-                let p = read_stack(4);
-                ApiResult::Normal(self.free_error_info(vcpu_id, p) as u32)
+                // A block of Warpine's is below 4 GB (or in the pool).
+                let p = self.low_of(ptr(0));
+                ApiResult::Normal(p.is_some_and(|p| self.free_error_info(vcpu_id, p)) as u32)
             }
             977 => {
                 // WinSetErrorInfo(ERRORID errorcode, ULONG fsErrorInfo, ...) -> ERRORID: the
@@ -442,12 +453,13 @@ impl super::Loader {
             777 => {
                 // WinLoadLibrary(HAB hab, PSZ pszLibname) -> HLIB: as DosLoadModule, the
                 // handle returned (0 on failure).
-                self.win_load_library(vcpu_id, read_stack(8))
+                self.win_load_library(vcpu_id, ptr(1))
             }
             986 => {
                 // WinLoadProcedure(HAB hab, HLIB hlib, PSZ pszProcname) -> PFNWP
                 let Some(scratch) = self.alloc_zeroed(4) else { return Some(ApiResult::Normal(0)) };
-                let rc = self.dos_query_proc_addr(read_stack(8), 0, read_stack(12), scratch);
+                let rc = self.through_low_all(&[(ptr(2), super::guest_ptr::Span::Str)],
+                                              |p| self.dos_query_proc_addr(read_stack(8), 0, p[0], scratch));
                 let pfn = if rc == 0 { self.guest_read::<u32>(scratch).unwrap_or(0) } else { 0 };
                 self.shared.mem_mgr.lock_or_recover().free(scratch);
                 ApiResult::Normal(pfn)
@@ -487,11 +499,11 @@ impl super::Loader {
             845 => {
                 // WinRegisterUserDatatype(HAB hab, LONG datatype, LONG count, PLONG types)
                 // -> BOOL: recorded.
-                let (dt, n, p) = (read_stack(8) as i32, read_stack(12) as i32, read_stack(16));
-                if dt < DTYP_USER || n <= 0 || n > MAX_USER_TYPE_FIELDS || p == 0 {
+                let (dt, n, p) = (read_stack(8) as i32, read_stack(12) as i32, ptr(3));
+                if dt < DTYP_USER || n <= 0 || n > MAX_USER_TYPE_FIELDS || p.is_null() {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
-                let Some(fields) = (0..n as u32).map(|k| self.guest_read::<i32>(p.wrapping_add(k.wrapping_mul(4)))).collect::<Option<Vec<i32>>>() else {
+                let Some(fields) = (0..n as u64).map(|k| self.i32_at(p, k * 4)).collect::<Option<Vec<i32>>>() else {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -505,7 +517,7 @@ impl super::Loader {
             754 => {
                 // WinGetMaxPosition(HWND hwnd, PSWP pswp) -> BOOL: where a frame goes when
                 // maximized.
-                let (hwnd, pswp) = (read_stack(4), read_stack(8));
+                let (hwnd, pswp) = (read_stack(4), ptr(1));
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let Some(w) = wm.get_window(hwnd).filter(|_| wm.frame_to_client.contains_key(&hwnd)) else {
                     drop(wm);
@@ -521,7 +533,7 @@ impl super::Loader {
                 // WinGetMinPosition(HWND hwnd, PSWP pswp, PPOINTL pptl) -> BOOL: where a
                 // frame goes when minimized: at pptl when given, else its remembered or
                 // first free icon position.
-                let (hwnd, pswp, pptl) = (read_stack(4), read_stack(8), read_stack(12));
+                let (hwnd, pswp, pptl) = (read_stack(4), ptr(1), ptr(2));
                 let wm = self.shared.window_mgr.lock_or_recover();
                 if !wm.frame_to_client.contains_key(&hwnd) {
                     drop(wm);
@@ -531,7 +543,7 @@ impl super::Loader {
                     (Some(x), Some(y)) if (x, y) != (-1, -1) => Some((x, y)),
                     _ => None,
                 };
-                let given = (pptl != 0).then(|| (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4))));
+                let given = (!pptl.is_null()).then(|| (self.i32_at(pptl, 0), self.i32_at(pptl, 4)));
                 let (x, y) = match given {
                     Some((Some(x), Some(y))) => (x, y),
                     Some(_) => return Some(ApiResult::Normal(0)),
@@ -617,10 +629,10 @@ impl super::Loader {
     }
 
     /// Write an SWP: `fl`, the size and position of `r`, `hwnd`.
-    fn write_min_max_swp(&self, pswp: u32, hwnd: u32, fl: u32, r: super::pm_minmax::WinRect) -> bool {
+    fn write_min_max_swp(&self, pswp: GuestPtr, hwnd: u32, fl: u32, r: super::pm_minmax::WinRect) -> bool {
         let words = [fl, r.cy as u32, r.cx as u32, r.y as u32, r.x as u32, 0, hwnd, 0, 0];
         let bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
-        pswp != 0 && self.guest_write_bytes(pswp, &bytes).is_some()
+        !pswp.is_null() && self.write_bytes_at(pswp, &bytes).is_some()
     }
 
     /// A pointer from POINTERINFO `info` (fPointer, xHotspot, yHotspot,
@@ -740,10 +752,21 @@ impl super::Loader {
 
     /// WinLoadLibrary: DosLoadModule into a scratch word; the handle, after
     /// the module's `_DLL_InitTerm` calls when it has some.
-    fn win_load_library(&self, vcpu_id: u32, psz: u32) -> ApiResult {
+    fn win_load_library(&self, vcpu_id: u32, psz: GuestPtr) -> ApiResult {
         let Some(scratch) = self.alloc_zeroed(4) else { return ApiResult::Normal(0) };
         let then = |hmod| super::pm_hook::ChainThen::LoadLibrary { hmod, scratch };
-        match self.dos_load_module(0, 0, psz, scratch) {
+        // The name is read before anything runs, so a copy of it serves
+        // (ADR-0213: `through_low_all`, the handler's own length).
+        let mut loaded = None;
+        self.through_low_all(&[(psz, super::guest_ptr::Span::Str)], |p| {
+            loaded = Some(self.dos_load_module(0, 0, p[0], scratch));
+            NO_ERROR
+        });
+        let Some(loaded) = loaded else {
+            self.shared.mem_mgr.lock_or_recover().free(scratch);
+            return ApiResult::Normal(0);
+        };
+        match loaded {
             ApiResult::Normal(rc) => {
                 let h = if rc == 0 { self.guest_read::<u32>(scratch).unwrap_or(0) } else { 0 };
                 self.shared.mem_mgr.lock_or_recover().free(scratch);
@@ -796,15 +819,32 @@ impl super::Loader {
         out
     }
 
-    fn helper_strlen(&self, p: u32) -> u32 { self.helper_bytes(p).len() as u32 }
+    /// [`Self::helper_bytes`] at a pointer of the program's width.
+    fn helper_bytes_at(&self, p: GuestPtr) -> Vec<u8> {
+        if p.is_null() { Vec::new() } else { self.text_bytes_at(p, MAX_HELPER_STRING as usize) }
+    }
+
+    /// A call's result that points into a string it was given: the
+    /// address below 4 GB, or a WE program's past it noted whole for the
+    /// call boundary (`we_exec::note_pointer_result`).
+    fn pointer_result(&self, p: GuestPtr) -> ApiResult {
+        super::we_exec::note_pointer_result(p);
+        ApiResult::Normal(match p {
+            GuestPtr::Narrow(at) => at,
+            // The low half; the boundary returns the noted whole.
+            GuestPtr::Wide(va) => va as u32,
+        })
+    }
 
     /// The character after the one at `p`: two bytes for a DBCS lead byte
     /// with its trail byte, one otherwise; `p` itself at the null.
-    fn next_char(&self, p: u32, cp: u32) -> u32 {
-        match self.guest_read::<u8>(p) {
+    fn next_char(&self, p: GuestPtr, cp: u32) -> GuestPtr {
+        let byte = |q: GuestPtr| self.read_bytes_at(q, 1).map(|b| b[0]);
+        let on = |n: u64| p.checked_add(n).unwrap_or(p);
+        match byte(p) {
             Some(0) | None => p,
-            Some(b) if super::locale::is_dbcs_lead_byte(b, cp) && self.guest_read::<u8>(p.wrapping_add(1)).is_some_and(|t| t != 0) => p + 2,
-            Some(_) => p + 1,
+            Some(b) if super::locale::is_dbcs_lead_byte(b, cp) && byte(on(1)).is_some_and(|t| t != 0) => on(2),
+            Some(_) => on(1),
         }
     }
 }

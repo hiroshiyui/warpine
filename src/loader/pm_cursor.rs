@@ -20,6 +20,7 @@
 //! `CURSOR_FLASH` cursor blinks at the `SV_CURSORRATE` rate (the renderer
 //! toggles `WindowManager::cursor_blink_off`; not in scripted sessions).
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::pm_types::WindowManager;
 use super::pm_xform::COORD_LIMIT;
@@ -123,7 +124,7 @@ impl Loader {
     /// WinCreateCursor(hwnd, x, y, cx, cy, fs, prclClip).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn win_create_cursor(&self, tid: u32, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32),
-                                    fs: u32, prcl_clip: u32) -> ApiResult {
+                                    fs: u32, prcl_clip: GuestPtr) -> ApiResult {
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         if fs & !CURSOR_FLAGS != 0 {
             drop(wm);
@@ -142,10 +143,10 @@ impl Loader {
             wm.mark_dirty(hwnd);
             return ApiResult::Normal(1);
         }
-        let clip = if prcl_clip == 0 {
+        let clip = if prcl_clip.is_null() {
             None
         } else {
-            let read = |i: u32| self.guest_read::<i32>(prcl_clip.wrapping_add(i * 4));
+            let read = |i: u64| self.i32_at(prcl_clip, i * 4);
             match (read(0), read(1), read(2), read(3)) {
                 (Some(l), Some(b), Some(r), Some(t)) =>
                     Some((cursor_coord(l), cursor_coord(b), cursor_coord(r), cursor_coord(t))),
@@ -208,7 +209,7 @@ impl Loader {
     /// WinQueryCursorInfo(hwndDesktop, pCursorInfo): the queue's cursor as
     /// created (`CURSORINFO`); the clip rectangle is the window's when none
     /// was given. FALSE, writing nothing, without a cursor.
-    pub(super) fn win_query_cursor_info(&self, tid: u32, hwnd_desktop: u32, pci: u32) -> ApiResult {
+    pub(super) fn win_query_cursor_info(&self, tid: u32, hwnd_desktop: u32, pci: GuestPtr) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd_desktop, true) else { return ApiResult::Normal(0) };
         let Some(hmq) = wm.thread_queue(tid) else {
             drop(wm);
@@ -219,14 +220,14 @@ impl Loader {
             let window = wm.get_window(c.hwnd).map_or((0, 0), |w| (w.cx, w.cy));
             (c, window)
         };
-        if pci == 0 {
+        if pci.is_null() {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         let (l, b, r, t) = c.clip.unwrap_or((0, 0, window.0, window.1));
         let fields = [c.hwnd, c.x as u32, c.y as u32, c.cx as u32, c.cy as u32, c.fs,
                       l as u32, b as u32, r as u32, t as u32];
         for (i, v) in fields.into_iter().enumerate() {
-            if self.guest_write::<u32>(pci.wrapping_add(i as u32 * 4), v).is_none() {
+            if self.put_u32_at(pci, i as u64 * 4, v).is_none() {
                 return ApiResult::Normal(0);
             }
         }

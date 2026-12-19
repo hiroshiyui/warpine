@@ -102,6 +102,7 @@ mod we_exec;
 mod we_native;
 mod we_args;
 mod we_structs;
+mod we_pm;
 mod we_sub;
 #[cfg(test)]
 mod we_places;
@@ -336,7 +337,7 @@ pub(crate) enum FrameKind {
     /// the call's result; with `veto` a TRUE result discards it instead,
     /// the call returning NULLHANDLE and `client_out` (WinCreateStdWindow's
     /// `phwndClient`, 0: none) set to NULLHANDLE (the PM Reference).
-    WmCreate { h_frame: u32, veto: bool, client_out: u32 },
+    WmCreate { h_frame: u32, veto: bool, client_out: guest_ptr::GuestPtr },
     /// `WM_MINMAXFRAME` sent to a frame's client before the frame is
     /// minimized, maximized or restored (`op`, one `SWP_*` state flag) to
     /// `target`. A FALSE reply lets the change happen
@@ -427,8 +428,8 @@ pub(crate) enum ApiResult {
         /// program's width (a WE program's since round thirteen W3).
         create:   pm_structs::CreateStruct,
         /// `WinCreateStdWindow`'s `phwndClient`, set to NULLHANDLE when
-        /// the client vetoes (0: none).
-        client_out: u32,
+        /// the client vetoes (NULL: none).
+        client_out: guest_ptr::GuestPtr,
     },
     /// Send `WM_MINMAXFRAME` to `client` (procedure `wnd_proc`) before frame
     /// `frame` changes state (`op`) to `target`: `vcpu.rs` puts the `SWP`

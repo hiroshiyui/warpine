@@ -50,6 +50,7 @@
 //! client, as all frame messages in Warpine); `WinQuerySysColor` returns 0 on
 //! error; `LCOL_PURECOLOR` changes nothing (Warpine draws in true colour).
 
+use super::guest_ptr::GuestPtr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::constants::*;
@@ -214,15 +215,15 @@ impl super::Loader {
 
     /// WinSetSysColors(HWND hwndDesktop, ULONG flOptions, ULONG flFormat,
     /// LONG clrFirst, ULONG cColorData, PLONG pColorData) -> BOOL
-    pub(super) fn win_set_sys_colors(&self, tid: u32, args: [u32; 6]) -> ApiResult {
-        let [hwnd, options, format, start, count, data_ptr] = args;
+    pub(super) fn win_set_sys_colors(&self, tid: u32, args: [u32; 5], data_ptr: GuestPtr) -> ApiResult {
+        let [hwnd, options, format, start, count] = args;
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
         if count > MAX_SYS_COLOR_DATA { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         // The table read once, bounded above, and decoded by pm_records.
         let data: Vec<u8> = if count == 0 {
             Vec::new()
         } else {
-            match self.guest_read_bytes(data_ptr, count as usize * 4).filter(|_| data_ptr != 0) {
+            match self.read_bytes_at(data_ptr, count as usize * 4).filter(|_| !data_ptr.is_null()) {
                 Some(bytes) => bytes,
                 None => return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE),
             }

@@ -72,6 +72,7 @@
 //! Posted message parameters are passed as they are: a pointer means
 //! something in the other program only for shared memory, as in PM.
 
+use super::guest_ptr::GuestPtr;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -369,8 +370,8 @@ impl Loader {
     /// Text in the calling thread's codepage, written as `WinQueryWindowText`
     /// does: at most `cch_max - 1` bytes and a null. Returns the bytes copied;
     /// 0 with `PMERR_INVALID_PARAMETERS` when the buffer cannot take them.
-    fn write_text(&self, tid: u32, text: &str, cch_max: usize, buf: u32) -> u32 {
-        if cch_max == 0 || buf == 0 { return 0; }
+    fn write_text(&self, tid: u32, text: &str, cch_max: usize, buf: GuestPtr) -> u32 {
+        if cch_max == 0 || buf.is_null() { return 0; }
         let bytes = super::codepage::cp_encode(text, self.thread_codepage(tid));
         self.write_text_out(buf, cch_max, &bytes).unwrap_or_else(|| {
             self.pm_error(tid, PMERR_INVALID_PARAMETERS);
@@ -379,6 +380,9 @@ impl Loader {
     }
 
     fn remote_call(&self, tid: u32, ordinal: u32, hwnd: u32, arg: &dyn Fn(u64) -> u32) -> ApiResult {
+        // The argument at stack offset `off` as a pointer at the program's
+        // width (ADR-0213 stage 5a).
+        let ptr = |off: u64| super::we_exec::pointer((off / 4) as usize - 1, arg(off));
         let done = |ok: bool| ApiResult::Normal(ok as u32);
         match ordinal {
             ORD_SEND_MSG => match self.remote_wait(tid, ORD_SEND_MSG, hwnd, WinCall::Send { msg: arg(8), mp1: mparam(2, arg(12)), mp2: mparam(3, arg(16)) }) {
@@ -393,7 +397,7 @@ impl Loader {
             },
             ORD_SET_WINDOW_TEXT => {
                 // In the calling thread's codepage, as text comes back.
-                let text = self.read_guest_string_cp(arg(8), self.thread_codepage(tid));
+                let text = self.string_cp_at(ptr(8), self.thread_codepage(tid));
                 ApiResult::Normal(self.value_remote(tid, hwnd, WinCall::SetText { text }))
             }
             ORD_POST_MSG => {
@@ -405,38 +409,38 @@ impl Loader {
                                            Some(WinReply::Info(_)))),
             ORD_QUERY_WINDOW_PROCESS => {
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
-                for (ptr, value) in [(arg(8), i.pid), (arg(12), i.tid)] {
-                    if ptr != 0 && self.guest_write::<u32>(ptr, value).is_none() {
+                for (ptr, value) in [(ptr(8), i.pid), (ptr(12), i.tid)] {
+                    if !ptr.is_null() && self.write_at::<u32>(ptr, value).is_none() {
                         return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
                     }
                 }
                 done(true)
             }
             ORD_QUERY_WINDOW_POS => {
-                let pswp = arg(8);
-                if pswp == 0 { return done(false); }
+                let pswp = ptr(8);
+                if pswp.is_null() { return done(false); }
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
                 let words = [i.swp_fl, i.cy as u32, i.cx as u32, i.y as u32, i.x as u32, 0, hwnd, 0, 0];
-                for (n, w) in words.iter().enumerate() {
-                    if self.guest_write::<u32>(pswp.wrapping_add((n as u32).wrapping_mul(4)), *w).is_none() {
-                        return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-                    }
+                // In one piece (ADR-0193 rule 6).
+                let swp: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                if self.write_bytes_at(pswp, &swp).is_none() {
+                    return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
                 done(true)
             }
             ORD_QUERY_WINDOW_RECT => {
-                let prcl = arg(8);
+                let prcl = ptr(8);
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
-                if prcl != 0 {
+                if !prcl.is_null() {
                     let rect: Vec<u8> = [0, 0, i.cx, i.cy].iter().flat_map(|v: &i32| v.to_le_bytes()).collect();
-                    if self.guest_write_bytes(prcl, &rect).is_none() {
+                    if self.write_bytes_at(prcl, &rect).is_none() {
                         return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
                     }
                 }
                 done(true)
             }
             ORD_QUERY_WINDOW_TEXT => {
-                let (cch_max, buf) = (arg(8) as usize, arg(12));
+                let (cch_max, buf) = (arg(8) as usize, ptr(12));
                 let text = self.describe_remote(tid, hwnd).map(|i| i.text).unwrap_or_default();
                 ApiResult::Normal(self.write_text(tid, &text, cch_max, buf))
             }
@@ -460,9 +464,9 @@ impl Loader {
                 ApiResult::Normal(self.value_remote(tid, hwnd, WinCall::Query { code }))
             }
             ORD_QUERY_CLASS_NAME => {
-                let (cch_max, pch) = (arg(8) as i32, arg(12));
+                let (cch_max, pch) = (arg(8) as i32, ptr(12));
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
-                if cch_max <= 0 || pch == 0 { return self.pm_fail(tid, PMERR_INVALID_STRING_PARM); }
+                if cch_max <= 0 || pch.is_null() { return self.pm_fail(tid, PMERR_INVALID_STRING_PARM); }
                 ApiResult::Normal(self.write_text(tid, &i.class, cch_max as usize, pch))
             }
             ORD_SET_WINDOW_POS => {

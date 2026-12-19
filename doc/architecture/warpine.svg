@@ -76,23 +76,23 @@
 <!-- vcpu -->
 <g id="node6" class="node">
 <title>vcpu</title>
-<path fill="#bbdefb" stroke="black" d="M1591.3,-2231.05C1591.3,-2231.05 1368.7,-2231.05 1368.7,-2231.05 1362.7,-2231.05 1356.7,-2225.05 1356.7,-2219.05 1356.7,-2219.05 1356.7,-2142.53 1356.7,-2142.53 1356.7,-2136.53 1362.7,-2130.53 1368.7,-2130.53 1368.7,-2130.53 1591.3,-2130.53 1591.3,-2130.53 1597.3,-2130.53 1603.3,-2136.53 1603.3,-2142.53 1603.3,-2142.53 1603.3,-2219.05 1603.3,-2219.05 1603.3,-2225.05 1597.3,-2231.05 1591.3,-2231.05"/>
+<path fill="#bbdefb" stroke="black" d="M1589.05,-2231.05C1589.05,-2231.05 1370.95,-2231.05 1370.95,-2231.05 1364.95,-2231.05 1358.95,-2225.05 1358.95,-2219.05 1358.95,-2219.05 1358.95,-2142.53 1358.95,-2142.53 1358.95,-2136.53 1364.95,-2130.53 1370.95,-2130.53 1370.95,-2130.53 1589.05,-2130.53 1589.05,-2130.53 1595.05,-2130.53 1601.05,-2136.53 1601.05,-2142.53 1601.05,-2142.53 1601.05,-2219.05 1601.05,-2219.05 1601.05,-2225.05 1595.05,-2231.05 1589.05,-2231.05"/>
 <text xml:space="preserve" text-anchor="start" x="1385.88" y="-2215.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">vCPUs and threads: VM exits, kicks,</text>
 <text xml:space="preserve" text-anchor="start" x="1402.38" y="-2204.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">callbacks, exceptions, signals</text>
 <text xml:space="preserve" text-anchor="start" x="1421.12" y="-2193.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0007, ADR&#45;0023)</text>
 <text xml:space="preserve" text-anchor="start" x="1369.75" y="-2185.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vm_backend.rs, loader/kvm_backend.rs, loader/vcpu.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1379.5" y="-2177.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_exec.rs, loader/we_xcpt.rs, loader/we_calls.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1372.38" y="-2169.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_native.rs, loader/we_args.rs, loader/we_structs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1378.75" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sub.rs, loader/we_places.rs, loader/threads.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1396.75" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/critsec.rs, loader/exitlist.rs, loader/seh.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1367.5" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/callback_leave.rs, loader/signals.rs, loader/host_signal.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1448.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/interrupt.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1379.12" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sub.rs, loader/we_pm.rs, loader/we_places.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1389.62" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/threads.rs, loader/critsec.rs, loader/exitlist.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1381" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/seh.rs, loader/callback_leave.rs, loader/signals.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1409.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/host_signal.rs, loader/interrupt.rs</text>
 </g>
 <!-- thunks&#45;&gt;vcpu -->
 <g id="edge6" class="edge">
 <title>thunks&#45;&gt;vcpu</title>
-<path fill="none" stroke="#455a64" d="M520.57,-2285.62C596.09,-2278.61 698.09,-2268.9 788,-2259.55 981.76,-2239.4 1205.77,-2213.81 1345.17,-2197.61"/>
-<polygon fill="#455a64" stroke="#455a64" points="1345.28,-2201.12 1354.81,-2196.49 1344.47,-2194.17 1345.28,-2201.12"/>
+<path fill="none" stroke="#455a64" d="M520.57,-2285.62C596.09,-2278.61 698.09,-2268.9 788,-2259.55 982.78,-2239.29 1208.14,-2213.53 1347.38,-2197.35"/>
+<polygon fill="#455a64" stroke="#455a64" points="1347.47,-2200.86 1357,-2196.23 1346.66,-2193.91 1347.47,-2200.86"/>
 <text xml:space="preserve" text-anchor="middle" x="914.8" y="-2251" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">INT 3 → VM exit</text>
 </g>
 <!-- entry -->
@@ -174,7 +174,7 @@
 <!-- vcpu&#45;&gt;program -->
 <g id="edge9" class="edge">
 <title>vcpu&#45;&gt;program</title>
-<path fill="none" stroke="#455a64" d="M1356.22,-2187.25C1138.87,-2197.66 674.67,-2223.48 285,-2269.55 266.95,-2271.68 247.86,-2274.31 229.29,-2277.07"/>
+<path fill="none" stroke="#455a64" d="M1358.8,-2187.13C1142.57,-2197.45 676.22,-2223.3 285,-2269.55 266.95,-2271.68 247.86,-2274.31 229.29,-2277.07"/>
 <polygon fill="#455a64" stroke="#455a64" points="228.97,-2273.58 219.6,-2278.53 230.01,-2280.5 228.97,-2273.58"/>
 <text xml:space="preserve" text-anchor="middle" x="568.1" y="-2251" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">callbacks: window procedures, exception handlers, exit lists</text>
 </g>
@@ -205,7 +205,7 @@
 <!-- vcpu&#45;&gt;kvm -->
 <g id="edge7" class="edge">
 <title>vcpu&#45;&gt;kvm</title>
-<path fill="none" stroke="#455a64" d="M1603.51,-2156.42C2013.43,-2071.01 3303,-1736.24 3303,-904.63 3303,-904.63 3303,-904.63 3303,-287.53 3303,-261.98 3293.15,-252.52 3271,-239.77 3209.24,-204.23 3022.12,-223.62 2951,-219.27 2935.78,-218.34 2827.25,-218.81 2814,-211.27 2781.38,-192.7 2759.93,-153.69 2748.38,-126.87"/>
+<path fill="none" stroke="#455a64" d="M1601.38,-2156.86C2008.93,-2072.18 3303,-1737.69 3303,-904.63 3303,-904.63 3303,-904.63 3303,-287.53 3303,-261.98 3293.15,-252.52 3271,-239.77 3209.24,-204.23 3022.12,-223.62 2951,-219.27 2935.78,-218.34 2827.25,-218.81 2814,-211.27 2781.38,-192.7 2759.93,-153.69 2748.38,-126.87"/>
 <polygon fill="#455a64" stroke="#455a64" points="2751.62,-125.55 2744.61,-117.61 2745.14,-128.19 2751.62,-125.55"/>
 <text xml:space="preserve" text-anchor="middle" x="3323.75" y="-953.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">KVM_RUN</text>
 </g>
@@ -222,7 +222,7 @@
 <!-- vcpu&#45;&gt;children -->
 <g id="edge19" class="edge">
 <title>vcpu&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M1603.77,-2177.54C1958.68,-2170.67 2958.43,-2148.23 3019,-2112.53 3042.46,-2098.7 3051,-2087.51 3051,-2060.27 3051,-2060.27 3051,-2060.27 3051,-1049.65 3051,-1006.2 3027.48,-989.05 3050,-951.89 3098.07,-872.58 3180.17,-930.17 3235,-855.37 3260.62,-820.42 3252,-802.69 3252,-759.36 3252,-759.36 3252,-759.36 3252,-287.53 3252,-190.08 3133.93,-256.91 3038,-239.77 2970.9,-227.78 2953.92,-225.05 2886,-219.27 2861.18,-217.16 2685.01,-220.79 2662,-211.27 2622.47,-194.91 2587.93,-159.43 2565.99,-132.65"/>
+<path fill="none" stroke="#455a64" d="M1601.25,-2177.59C1953.92,-2170.77 2958.28,-2148.31 3019,-2112.53 3042.46,-2098.7 3051,-2087.51 3051,-2060.27 3051,-2060.27 3051,-2060.27 3051,-1049.65 3051,-1006.2 3027.48,-989.05 3050,-951.89 3098.07,-872.58 3180.17,-930.17 3235,-855.37 3260.62,-820.42 3252,-802.69 3252,-759.36 3252,-759.36 3252,-759.36 3252,-287.53 3252,-190.08 3133.93,-256.91 3038,-239.77 2970.9,-227.78 2953.92,-225.05 2886,-219.27 2861.18,-217.16 2685.01,-220.79 2662,-211.27 2622.47,-194.91 2587.93,-159.43 2565.99,-132.65"/>
 <polygon fill="#455a64" stroke="#455a64" points="2568.95,-130.76 2559.98,-125.13 2563.48,-135.13 2568.95,-130.76"/>
 <text xml:space="preserve" text-anchor="middle" x="3161" y="-953.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">signals and DosKillProcess as real&#45;time signals (pidfd)</text>
 </g>

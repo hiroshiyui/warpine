@@ -67,6 +67,7 @@
 //! subclass procedure can chain to it (`pm_window.rs`);
 //! application class names are case-sensitive.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{group_range, step_from, DeviceContext, WindowManager};
@@ -303,16 +304,8 @@ impl WindowManager {
 }
 
 impl super::Loader {
-    /// Write a POINTL; false for a NULL or unwritable pointer.
-    pub(super) fn put_pointl(&self, ptr: u32, (x, y): (i32, i32)) -> bool {
-        let mut bytes = [0u8; 8];
-        bytes[..4].copy_from_slice(&x.to_le_bytes());
-        bytes[4..].copy_from_slice(&y.to_le_bytes());
-        ptr != 0 && self.guest_write_bytes(ptr, &bytes).is_some()
-    }
-
     /// WinMapWindowPoints(HWND hwndFrom, HWND hwndTo, PPOINTL aptl, LONG cwpt) -> BOOL
-    pub(super) fn win_map_window_points(&self, tid: u32, from: u32, to: u32, aptl: u32, count: i32) -> ApiResult {
+    pub(super) fn win_map_window_points(&self, tid: u32, from: u32, to: u32, aptl: GuestPtr, count: i32) -> ApiResult {
         let Some(wm) = self.checked_hwnds(tid, &[(from, false), (to, false)]) else { return ApiResult::Normal(0) };
         let Ok(n) = usize::try_from(count) else {
             drop(wm);
@@ -326,7 +319,7 @@ impl super::Loader {
         };
         drop(wm);
         if n == 0 { return ApiResult::Normal(1); }
-        let Some(mut bytes) = self.guest_read_bytes(aptl, n * 8).filter(|_| aptl != 0) else {
+        let Some(mut bytes) = n.checked_mul(8).and_then(|len| self.read_bytes_at(aptl, len)).filter(|_| !aptl.is_null()) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
         for p in bytes.as_chunks_mut::<8>().0 {
@@ -335,17 +328,17 @@ impl super::Loader {
             p[..4].copy_from_slice(&x.to_le_bytes());
             p[4..].copy_from_slice(&y.to_le_bytes());
         }
-        if self.guest_write_bytes(aptl, &bytes).is_none() {
+        if self.write_bytes_at(aptl, &bytes).is_none() {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         ApiResult::Normal(1)
     }
 
     /// WinWindowFromPoint(HWND hwndParent, PPOINTL pptl, BOOL fChildren) -> HWND
-    pub(super) fn win_window_from_point(&self, tid: u32, parent: u32, pptl: u32, deep: bool) -> ApiResult {
+    pub(super) fn win_window_from_point(&self, tid: u32, parent: u32, pptl: GuestPtr, deep: bool) -> ApiResult {
         // The point is read first, not under the lock; its error comes
         // after the window's, as before.
-        let point = self.read_pointl(pptl).filter(|_| pptl != 0);
+        let point = self.read_pointl_at(pptl).filter(|_| !pptl.is_null());
         let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
         let Some((x, y)) = point else {
             drop(wm);
@@ -385,12 +378,12 @@ impl super::Loader {
     }
 
     /// WinQueryWindowProcess(HWND hwnd, PPID ppid, PTID ptid) -> BOOL
-    pub(super) fn win_query_window_process(&self, tid: u32, hwnd: u32, ppid: u32, ptid: u32) -> ApiResult {
+    pub(super) fn win_query_window_process(&self, tid: u32, hwnd: u32, ppid: GuestPtr, ptid: GuestPtr) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let thread = wm.window_thread(hwnd).unwrap_or(super::threads::MAIN_TID);
         drop(wm);
         for (ptr, value) in [(ppid, self.shared.process_id()), (ptid, thread)] {
-            if ptr != 0 && self.guest_write::<u32>(ptr, value).is_none() {
+            if !ptr.is_null() && self.write_at::<u32>(ptr, value).is_none() {
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             }
         }
@@ -398,7 +391,7 @@ impl super::Loader {
     }
 
     /// WinMultWindowFromIDs(HWND hwndParent, PHWND ahwnd, ULONG idFirst, ULONG idLast) -> LONG
-    pub(super) fn win_mult_window_from_ids(&self, tid: u32, parent: u32, ahwnd: u32, first: u32, last: u32) -> ApiResult {
+    pub(super) fn win_mult_window_from_ids(&self, tid: u32, parent: u32, ahwnd: GuestPtr, first: u32, last: u32) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
         if first > 0xFFFF || last > 0xFFFF || first > last {
             drop(wm);
@@ -417,7 +410,7 @@ impl super::Loader {
             drop(wm);
         }
         let bytes: Vec<u8> = found.iter().flat_map(|h| h.to_le_bytes()).collect();
-        if ahwnd == 0 || self.guest_write_bytes(ahwnd, &bytes).is_none() {
+        if ahwnd.is_null() || self.write_bytes_at(ahwnd, &bytes).is_none() {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         ApiResult::Normal(found.iter().filter(|&&h| h != 0).count() as u32)
@@ -434,7 +427,7 @@ impl super::Loader {
     }
 
     /// WinQueryClassName(HWND hwnd, LONG cchMax, PCH pch) -> LONG
-    pub(super) fn win_query_class_name(&self, tid: u32, hwnd: u32, cch_max: i32, pch: u32) -> ApiResult {
+    pub(super) fn win_query_class_name(&self, tid: u32, hwnd: u32, cch_max: i32, pch: GuestPtr) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let name = wm.public_class_name(hwnd);
         drop(wm);
@@ -442,23 +435,24 @@ impl super::Loader {
             // The desktop and object pseudo windows have no class here.
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         };
-        if cch_max <= 0 || pch == 0 { return self.pm_fail(tid, PMERR_INVALID_STRING_PARM); }
+        if cch_max <= 0 || pch.is_null() { return self.pm_fail(tid, PMERR_INVALID_STRING_PARM); }
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let mut bytes = super::codepage::cp_encode(&name, cp);
         bytes.truncate(cch_max as usize - 1);
         let len = bytes.len() as u32;
         bytes.push(0);
-        if self.guest_write_bytes(pch, &bytes).is_none() {
+        if self.write_bytes_at(pch, &bytes).is_none() {
             return self.pm_fail(tid, PMERR_INVALID_STRING_PARM);
         }
         ApiResult::Normal(len)
     }
 
     /// WinQueryClassInfo(HAB hab, PCSZ pszClassName, PCLASSINFO pClassInfo) -> BOOL
-    pub(super) fn win_query_class_info(&self, tid: u32, psz: u32, pci: u32) -> ApiResult {
-        let atom = if psz & 0xFFFF_0000 == 0xFFFF_0000 {
-            Some(psz & 0xFFFF)
-        } else if psz == 0 {
+    pub(super) fn win_query_class_info(&self, tid: u32, psz: GuestPtr, pci: u32) -> ApiResult {
+        // An atom in place of the name is a value below 4 GB at either width.
+        let atom = if let Some(v) = self.low_of(psz).filter(|v| v & 0xFFFF_0000 == 0xFFFF_0000) {
+            Some(v & 0xFFFF)
+        } else if psz.is_null() {
             return self.pm_fail(tid, PMERR_INVALID_ATOM_NAME);
         } else {
             None
@@ -466,7 +460,7 @@ impl super::Loader {
         let info = match atom {
             Some(atom) => self.builtin_class_info(atom),
             None => {
-                let name = self.read_guest_string(psz);
+                let name = self.string_at(psz);
                 if name.is_empty() { return self.pm_fail(tid, PMERR_INVALID_ATOM_NAME); }
                 match class_atom_of_name(&name) {
                     Some(atom) => self.builtin_class_info(atom),
@@ -578,7 +572,7 @@ mod tests {
 
     fn put_points(loader: &Loader, pts: &[(i32, i32)]) {
         for (i, &p) in pts.iter().enumerate() {
-            assert!(loader.put_pointl(BUF + 8 * i as u32, p));
+            assert!(loader.write_pointl_at(GuestPtr::narrow(BUF + 8 * i as u32), p));
         }
     }
 
@@ -637,7 +631,7 @@ mod tests {
         let loader = Loader::new_mock();
         let t = tree(&loader);
         let at = |parent: u32, p: (i32, i32), deep: bool| {
-            assert!(loader.put_pointl(BUF2, p));
+            assert!(loader.write_pointl_at(GuestPtr::narrow(BUF2), p));
             call(&loader, ORD_WIN_WINDOW_FROM_POINT, &[parent, BUF2, deep as u32])
         };
         // Desktop coordinates: the grandchild at (117..127, 75..85).

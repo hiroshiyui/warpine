@@ -1257,6 +1257,19 @@ impl super::Loader {
         Some((self.guest_read::<i32>(ptr)?, self.guest_read::<i32>(ptr.wrapping_add(4))?))
     }
 
+    /// A POINTL at a pointer of the program's width (ADR-0213).
+    pub(super) fn read_pointl_at(&self, p: super::guest_ptr::GuestPtr) -> Option<(i32, i32)> {
+        let b = self.read_bytes_at(p, 8)?;
+        let at = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+        Some((at(0), at(4)))
+    }
+
+    /// Write a POINTL at a pointer of the program's width, in one piece.
+    pub(super) fn write_pointl_at(&self, p: super::guest_ptr::GuestPtr, (x, y): (i32, i32)) -> bool {
+        let bytes: Vec<u8> = [x, y].iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.write_bytes_at(p, &bytes).is_some()
+    }
+
     /// Write a POINTL to guest memory; `GPI_OK` or `GPI_ERROR`.
     fn write_pointl(&self, ptr: u32, (x, y): (i32, i32)) -> u32 {
         let ok = self.guest_write::<i32>(ptr, x).is_some()

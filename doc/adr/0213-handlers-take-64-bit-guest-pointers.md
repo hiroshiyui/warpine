@@ -467,3 +467,29 @@ The 95 subsystem calls a WE program may make (68 with pointers) go to sub-dispat
 
 **Left open.** `VioWrtCellStr`, `VioWrtCharStr` and `VioWrtCharStrAtt` need their whole count readable in the area, where below 4 GB a string running into no memory is written as far as it reads. `VioGetState` with a `cb` under 6 answers `ERROR_VIO_INVALID_PARMS` there in place of `ERROR_VIO_INVALID_LENGTH`. `MouRegister` takes a name that ends with its block. `VIOMODEINFO`'s extended-data address, which no handler reads, is still lowered as a pointer, so one naming the area refuses the call. `KbdSetCustXt` keeps the address it was given, a copy's when the table is in the area; nothing reads it.
 
+
+## Addendum 2026-12-20: stage 5a, PMWIN's calls (round twenty-three)
+
+PMWIN's handlers read their arguments as a 32-bit caller's stack slots, through a sub-dispatcher shared with 32-bit programs. Until this round a WE program's string past 4 GB was copied below it for the call, the single records of 40 calls too (`PM_RECORD_CALLS`), the copies kept while the call might run the program and settled by the thread's stack pointer; a buffer without a mark (`WinQueryWindowText`'s) was refused.
+
+**Decision.**
+
+- A PMWIN handler takes its pointers as `GuestPtr`s. `loader/we_pm.rs`'s `PM_WHOLE` names each converted call with the arguments its handler takes that way, 85 calls. For those arguments the boundary copies nothing and refuses nothing: a pointer below 4 GB or in the pool's window goes in its slot as before; one that does not lower goes whole beside the slots (the thread-local that carries whole message parameters), its slot holding `NO_MEMORY`, and the handler's `ptr(k)` (`we_exec::pointer`) gives it back. A 32-bit caller's argument is the slot, as it was.
+- Each access happens when the handler makes it, at the program's address, with the handler's own length. So a call that runs the program before it returns needs nothing kept: `WinQueryWindowText` on a window of the program's class sends `WM_QUERYWINDOWPARAMS` with the buffer's own address as `pszText`, and ends the string there when the procedure has returned; `WinCalcFrameRect` sends the program's rectangle. `WinCreateStdWindow` writes the client's handle to its place after `WM_CREATE` ran, and takes it back there on a veto.
+- A pointer result into an argument (`WinNextChar`, `WinPrevChar`) is noted whole by the handler (`note_pointer_result`) and returned whole by the boundary. Positions in one string are compared as the program's addresses.
+- `WM_CREATE`'s `CREATESTRUCT` gives `pszClass` and `pszText` back as the program passed them, whole when they lie in the area (`text_wide` / `class_wide`).
+- Memory that is below 4 GB by its nature stays so: a `DDESTRUCT` is shared memory, an error-information block is Warpine's, an integer atom is a value. A pointer elsewhere is no such block and fails the call.
+- A handler too long to convert reads its string through a copy with the handler's own length (`through_low_all`): `WinLoadLibrary` and `WinLoadProcedure`'s names, `WinWaitMuxWaitSem`'s user word.
+- Where no memory is, the handler fails the call as it fails such a pointer below 4 GB. `WinSetWindowText` with a string in memory not committed sets an empty text at both widths; the boundary refused it before.
+
+**Removed:** `PM_RECORD_CALLS`, the copying of PMWIN's strings and records, `RESULT_INTO_ARGUMENT`, `address_of_copy`, the copies' aliases for strings inside one another, and the buffers' and records' part of `we_bounce_in`. PMGPI's strings are still copied and kept (stage 5c).
+
+**Measures.** `REACH_COUNTS`: `Whole` 205 to 285, `Copied` 55 to 5, `Partly` 11 to 5, `Window` 400 to 376. PMWIN's rows left are the 18 of stage 5b: message parameters, converted structures, `WinSetWindowPtr`, a dialog's creation parameters, `WinCreateWindow`'s control data and presentation parameters. A test holds every string of a PMWIN row to a handler that takes it whole. The three-place test makes 80 PM calls (52), 57 succeeding. `tests/we_area_gaps.txt` stays at 20 lines: its PM lines are stage 5b's.
+
+**Found on the way.** `WinQueryCpList`'s mark gave its buffer one `ULONG`, whatever its count said: the copy was short for two code pages. The handler's own length has no such gap.
+
+**Left open.**
+
+- `HK_FINDWORD`'s hooks are not called for a text in the area (a hook's arguments are 32-bit words): the text is drawn with the default breaks. Stage 5b.
+- `WinCreateMenu`'s template in the area is read as far as it is the program's memory, where below 4 GB the stated size must be readable whole (unverified, Warpine's own).
+- `WinTrackRect` writes its rectangle at the end of the tracking best effort, as below 4 GB.

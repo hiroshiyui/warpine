@@ -47,6 +47,7 @@
 //! `WM_MSGBOXDISMISS` are posted, not sent; that a box without
 //! `MB_MOVEABLE` keeps its title bar.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::pm_edit::EditBuffer;
 use super::{ApiResult, Loader, MutexExt, Painter};
@@ -360,10 +361,10 @@ impl Loader {
     /// the reference names only `PMERR_INVALID_FLAG` and
     /// `PMERR_INVALID_HWND`), `PMERR_INVALID_HWND` for an owner that is no
     /// window. A NULL title shows "Error", as documented.
-    pub(super) fn win_message_box2(&self, vcpu_id: u32, owner: u32, text_ptr: u32, title_ptr: u32,
-                                   id_window: u32, info: u32) -> ApiResult {
+    pub(super) fn win_message_box2(&self, vcpu_id: u32, owner: u32, text_ptr: GuestPtr, title_ptr: GuestPtr,
+                                   id_window: u32, info: GuestPtr) -> ApiResult {
         let err = |code| { self.pm_error(vcpu_id, code); ApiResult::Normal(MBID_ERROR) };
-        let read = |off: u32| self.guest_read::<u32>(info.wrapping_add(off));
+        let read = |off: u32| self.u32_at(info, u64::from(off));
         let (Some(cb), Some(hicon), Some(count), Some(style), Some(notify)) = (read(0), read(MB2INFO_HICON),
             read(MB2INFO_CBUTTONS), read(MB2INFO_FLSTYLE), read(MB2INFO_HWNDNOTIFY)) else {
             return err(PMERR_PARAMETER_OUT_OF_RANGE);
@@ -381,13 +382,13 @@ impl Loader {
         let mut buttons = Vec::new();
         let mut default = 0;
         for i in 0..count {
-            let b = info + MB2INFO_MB2D + i * MB2D_SIZE;
-            let Some(bytes) = self.guest_read_bytes(b, MAX_MBDTEXT as usize + 1) else {
+            let Some((b, bytes)) = info.checked_add(u64::from(MB2INFO_MB2D + i * MB2D_SIZE))
+                .and_then(|b| Some((b, self.read_bytes_at(b, MAX_MBDTEXT as usize + 1)?))) else {
                 return err(PMERR_PARAMETER_OUT_OF_RANGE);
             };
             let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
             let label = super::codepage::cp_decode(&bytes[..end], cp);
-            let (Some(idb), Some(bs)) = (self.guest_read::<u32>(b.wrapping_add(MB2D_IDBUTTON)), self.guest_read::<u32>(b.wrapping_add(MB2D_FLSTYLE)))
+            let (Some(idb), Some(bs)) = (self.u32_at(b, u64::from(MB2D_IDBUTTON)), self.u32_at(b, u64::from(MB2D_FLSTYLE)))
                 else { return err(PMERR_PARAMETER_OUT_OF_RANGE) };
             if bs & BS_DEFAULT != 0 && default == 0 { default = i as usize; }
             buttons.push((idb, label));
@@ -397,8 +398,8 @@ impl Loader {
             style, icon: if custom { 0 } else { icon(style) }, hicon: if custom { hicon } else { 0 },
             buttons, default, id_window, notify,
         };
-        let text = self.read_guest_string_cp(text_ptr, cp);
-        let title = if title_ptr == 0 { "Error".to_string() } else { self.read_guest_string_cp(title_ptr, cp) };
+        let text = self.string_cp_at(text_ptr, cp);
+        let title = if title_ptr.is_null() { "Error".to_string() } else { self.string_cp_at(title_ptr, cp) };
         if self.shared.window_mgr.lock_or_recover().gui_tx.is_none() {
             // A program without a PM desktop: the default button at once.
             return ApiResult::Normal(spec.buttons[spec.default].0);
@@ -930,7 +931,7 @@ mod tests {
         let hicon = super::super::pm_pointer::PointerManager::system_handle(SPTR_ICONWARNING);
         write_mb2info(&loader, INFO, MB_CUSTOMICON | MB_MOVEABLE, hicon, 0,
                       &[("~Keep", 501, 0), ("A much longer label than usual", 502, BS_DEFAULT)]);
-        let dlg = match loader.win_message_box2(0, frame, 0, 0, 77, INFO) {
+        let dlg = match loader.win_message_box2(0, frame, GuestPtr::narrow(0), GuestPtr::narrow(0), 77, GuestPtr::narrow(INFO)) {
             ApiResult::DlgRunLoop { hwnd_dlg, .. } => hwnd_dlg,
             other => panic!("expected the dialog loop, got {other:?}"),
         };
@@ -957,7 +958,7 @@ mod tests {
         let client = loader.shared.window_mgr.lock_or_recover().frame_to_client[&frame];
         write_mb2info(&loader, INFO, MB_NONMODAL, 0, client, &[("OK", 1, 0)]);
         take_messages(&loader);
-        let dlg = match loader.win_message_box2(0, frame, 0, 0, 9, INFO) {
+        let dlg = match loader.win_message_box2(0, frame, GuestPtr::narrow(0), GuestPtr::narrow(0), 9, GuestPtr::narrow(INFO)) {
             ApiResult::Normal(h) => h,
             other => panic!("expected the handle, got {other:?}"),
         };
@@ -982,11 +983,11 @@ mod tests {
             (0, vec![], PMERR_PARAMETER_OUT_OF_RANGE),
         ] {
             write_mb2info(&loader, INFO, style, 0, 0, &buttons);
-            assert!(matches!(loader.win_message_box2(0, frame, 0, 0, 0, INFO), ApiResult::Normal(MBID_ERROR)));
+            assert!(matches!(loader.win_message_box2(0, frame, GuestPtr::narrow(0), GuestPtr::narrow(0), 0, GuestPtr::narrow(INFO)), ApiResult::Normal(MBID_ERROR)));
             assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, code);
         }
         write_mb2info(&loader, INFO, 0, 0, 0, &[("OK", 1, 0)]);
-        assert!(matches!(loader.win_message_box2(0, 0xDEAD, 0, 0, 0, INFO), ApiResult::Normal(MBID_ERROR)));
+        assert!(matches!(loader.win_message_box2(0, 0xDEAD, GuestPtr::narrow(0), GuestPtr::narrow(0), 0, GuestPtr::narrow(INFO)), ApiResult::Normal(MBID_ERROR)));
         assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, PMERR_INVALID_HWND);
     }
 

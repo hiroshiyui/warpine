@@ -1391,7 +1391,8 @@ impl super::Loader {
                                         if veto && result != 0 {
                                             warn!("WM_CREATE answered TRUE: window {h_frame:#x} discarded, its creation failed");
                                             self.discard_created_window(h_frame);
-                                            if client_out != 0 { self.write_out::<u32>(client_out, 0); }
+                                            // best effort: checked before the window was made.
+                                            if !client_out.is_null() { let _ = self.write_at::<u32>(client_out, 0); }
                                             // WinStartApp's options wait for the
                                             // next frame (code review of round twelve).
                                             if let Some((frame, start)) = given && frame == h_frame {

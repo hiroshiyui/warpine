@@ -122,58 +122,73 @@ impl Rectl {
     }
 }
 
+use super::guest_ptr::GuestPtr;
+
 impl super::Loader {
     /// A `RECTL` from guest memory; `None` for a NULL or unreadable pointer.
     pub(super) fn read_rectl(&self, ptr: u32) -> Option<Rectl> {
-        if ptr == 0 { return None; }
-        let at = |i: u32| self.guest_read::<i32>(ptr.wrapping_add(4 * i));
-        Some(Rectl::new(at(0)?, at(1)?, at(2)?, at(3)?))
+        self.read_rectl_at(GuestPtr::narrow(ptr))
+    }
+
+    /// [`Self::read_rectl`] at a pointer of the program's width (ADR-0213).
+    pub(super) fn read_rectl_at(&self, p: GuestPtr) -> Option<Rectl> {
+        if p.is_null() { return None; }
+        let b = self.read_bytes_at(p, RECTL_SIZE as usize)?;
+        let at = |i: usize| i32::from_le_bytes(b[4 * i..4 * i + 4].try_into().expect("4 bytes"));
+        Some(Rectl::new(at(0), at(1), at(2), at(3)))
     }
 
     /// Write a `RECTL` to guest memory; false for a NULL or unwritable pointer.
     pub(super) fn write_rectl(&self, ptr: u32, r: Rectl) -> bool {
-        if ptr == 0 || self.guest_slice_mut(ptr, RECTL_SIZE as usize).is_none() { return false; }
-        [r.x_left, r.y_bottom, r.x_right, r.y_top].iter().enumerate()
-            .all(|(i, &v)| self.guest_write::<i32>(ptr.wrapping_add(4 * i as u32), v).is_some())
+        self.write_rectl_at(GuestPtr::narrow(ptr), r)
+    }
+
+    /// [`Self::write_rectl`] at a pointer of the program's width, in one
+    /// piece (ADR-0193 rule 6).
+    pub(super) fn write_rectl_at(&self, p: GuestPtr, r: Rectl) -> bool {
+        if p.is_null() { return false; }
+        let bytes: Vec<u8> = [r.x_left, r.y_bottom, r.x_right, r.y_top].iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.write_bytes_at(p, &bytes).is_some()
     }
 
     /// The rectangle calls of PMWIN by ordinal, `args` the stack arguments
-    /// after `hab`. Returns the BOOL result.
-    pub(super) fn win_rect_call(&self, ordinal: u32, args: [u32; 5]) -> u32 {
-        let r = |ptr: u32| self.read_rectl(ptr);
+    /// after `hab` as values and `ptrs` the same as pointers at the
+    /// program's width (ADR-0213). Returns the BOOL result.
+    pub(super) fn win_rect_call(&self, ordinal: u32, args: [u32; 5], ptrs: [GuestPtr; 3]) -> u32 {
+        let r = |p: GuestPtr| self.read_rectl_at(p);
         let ok = match ordinal {
-            WIN_SET_RECT => self.write_rectl(args[0], Rectl::new(
+            WIN_SET_RECT => self.write_rectl_at(ptrs[0], Rectl::new(
                 args[1] as i32, args[2] as i32, args[3] as i32, args[4] as i32)),
-            WIN_SET_RECT_EMPTY => self.write_rectl(args[0], EMPTY_RECTL),
-            WIN_COPY_RECT => r(args[1]).is_some_and(|src| self.write_rectl(args[0], src)),
-            WIN_OFFSET_RECT => r(args[0])
-                .is_some_and(|rc| self.write_rectl(args[0], rc.offset(args[1] as i32, args[2] as i32))),
-            WIN_INFLATE_RECT => r(args[0])
-                .is_some_and(|rc| self.write_rectl(args[0], rc.inflate(args[1] as i32, args[2] as i32))),
-            WIN_PT_IN_RECT => match (r(args[0]), self.read_pointl_nonnull(args[1])) {
+            WIN_SET_RECT_EMPTY => self.write_rectl_at(ptrs[0], EMPTY_RECTL),
+            WIN_COPY_RECT => r(ptrs[1]).is_some_and(|src| self.write_rectl_at(ptrs[0], src)),
+            WIN_OFFSET_RECT => r(ptrs[0])
+                .is_some_and(|rc| self.write_rectl_at(ptrs[0], rc.offset(args[1] as i32, args[2] as i32))),
+            WIN_INFLATE_RECT => r(ptrs[0])
+                .is_some_and(|rc| self.write_rectl_at(ptrs[0], rc.inflate(args[1] as i32, args[2] as i32))),
+            WIN_PT_IN_RECT => match (r(ptrs[0]), self.read_pointl_nonnull(ptrs[1])) {
                 (Some(rc), Some(pt)) => rc.contains(pt),
                 _ => false,
             },
-            WIN_IS_RECT_EMPTY => r(args[0]).is_none_or(|rc| rc.is_empty()),
-            WIN_EQUAL_RECT => matches!((r(args[0]), r(args[1])), (Some(a), Some(b)) if a.equals(&b)),
-            WIN_INTERSECT_RECT => match (r(args[1]), r(args[2])) {
+            WIN_IS_RECT_EMPTY => r(ptrs[0]).is_none_or(|rc| rc.is_empty()),
+            WIN_EQUAL_RECT => matches!((r(ptrs[0]), r(ptrs[1])), (Some(a), Some(b)) if a.equals(&b)),
+            WIN_INTERSECT_RECT => match (r(ptrs[1]), r(ptrs[2])) {
                 (Some(a), Some(b)) => {
                     let common = a.intersect(&b);
-                    self.write_rectl(args[0], common.unwrap_or(EMPTY_RECTL)) && common.is_some()
+                    self.write_rectl_at(ptrs[0], common.unwrap_or(EMPTY_RECTL)) && common.is_some()
                 }
                 _ => false,
             },
-            WIN_UNION_RECT => match (r(args[1]), r(args[2])) {
+            WIN_UNION_RECT => match (r(ptrs[1]), r(ptrs[2])) {
                 (Some(a), Some(b)) => {
                     let u = a.union(&b);
-                    self.write_rectl(args[0], u) && !u.is_empty()
+                    self.write_rectl_at(ptrs[0], u) && !u.is_empty()
                 }
                 _ => false,
             },
-            WIN_SUBTRACT_RECT => match (r(args[1]), r(args[2])) {
+            WIN_SUBTRACT_RECT => match (r(ptrs[1]), r(ptrs[2])) {
                 (Some(a), Some(b)) => {
                     let d = a.subtract(&b);
-                    self.write_rectl(args[0], d) && !d.is_empty()
+                    self.write_rectl_at(ptrs[0], d) && !d.is_empty()
                 }
                 _ => false,
             },
@@ -183,8 +198,8 @@ impl super::Loader {
     }
 
     /// A POINTL, `None` for a NULL or unreadable pointer.
-    fn read_pointl_nonnull(&self, ptr: u32) -> Option<(i32, i32)> {
-        if ptr == 0 { None } else { self.read_pointl(ptr) }
+    fn read_pointl_nonnull(&self, p: GuestPtr) -> Option<(i32, i32)> {
+        if p.is_null() { None } else { self.read_pointl_at(p) }
     }
 }
 
@@ -194,6 +209,11 @@ mod tests {
     use crate::loader::Loader;
 
     const A: Rectl = Rectl::new(10, 20, 30, 40);
+
+    /// A rectangle call with its arguments below 4 GB, as a 32-bit program makes it.
+    fn rect_call(loader: &Loader, ordinal: u32, a: [u32; 5]) -> u32 {
+        loader.win_rect_call(ordinal, a, std::array::from_fn(|i| GuestPtr::narrow(a[i])))
+    }
 
     #[test]
     fn empty_means_no_area() {
@@ -277,53 +297,53 @@ mod tests {
     fn calls_through_guest_memory() {
         let loader = Loader::new_mock();
         let args = |a: &[u32]| { let mut v = [0u32; 5]; v[..a.len()].copy_from_slice(a); v };
-        assert_eq!(loader.win_rect_call(WIN_SET_RECT, args(&[R1, 10, 20, 30, 40])), 1);
+        assert_eq!(rect_call(&loader, WIN_SET_RECT, args(&[R1, 10, 20, 30, 40])), 1);
         assert_eq!(loader.read_rectl(R1), Some(A));
-        assert_eq!(loader.win_rect_call(WIN_COPY_RECT, args(&[R2, R1])), 1);
+        assert_eq!(rect_call(&loader, WIN_COPY_RECT, args(&[R2, R1])), 1);
         assert_eq!(loader.read_rectl(R2), Some(A));
-        assert_eq!(loader.win_rect_call(WIN_OFFSET_RECT, args(&[R2, (-5i32) as u32, 5])), 1);
+        assert_eq!(rect_call(&loader, WIN_OFFSET_RECT, args(&[R2, (-5i32) as u32, 5])), 1);
         assert_eq!(loader.read_rectl(R2), Some(Rectl::new(5, 25, 25, 45)));
-        assert_eq!(loader.win_rect_call(WIN_INFLATE_RECT, args(&[R2, 1, 1])), 1);
+        assert_eq!(rect_call(&loader, WIN_INFLATE_RECT, args(&[R2, 1, 1])), 1);
         assert_eq!(loader.read_rectl(R2), Some(Rectl::new(4, 24, 26, 46)));
 
-        assert_eq!(loader.win_rect_call(WIN_INTERSECT_RECT, args(&[R3, R1, R2])), 1);
+        assert_eq!(rect_call(&loader, WIN_INTERSECT_RECT, args(&[R3, R1, R2])), 1);
         assert_eq!(loader.read_rectl(R3), Some(Rectl::new(10, 24, 26, 40)));
-        assert_eq!(loader.win_rect_call(WIN_UNION_RECT, args(&[R3, R1, R2])), 1);
+        assert_eq!(rect_call(&loader, WIN_UNION_RECT, args(&[R3, R1, R2])), 1);
         assert_eq!(loader.read_rectl(R3), Some(Rectl::new(4, 20, 30, 46)));
-        assert_eq!(loader.win_rect_call(WIN_EQUAL_RECT, args(&[R1, R1])), 1);
-        assert_eq!(loader.win_rect_call(WIN_EQUAL_RECT, args(&[R1, R2])), 0);
+        assert_eq!(rect_call(&loader, WIN_EQUAL_RECT, args(&[R1, R1])), 1);
+        assert_eq!(rect_call(&loader, WIN_EQUAL_RECT, args(&[R1, R2])), 0);
 
         // No intersection: FALSE and the empty rectangle.
         put(&loader, R2, Rectl::new(100, 100, 110, 110));
-        assert_eq!(loader.win_rect_call(WIN_INTERSECT_RECT, args(&[R3, R1, R2])), 0);
+        assert_eq!(rect_call(&loader, WIN_INTERSECT_RECT, args(&[R3, R1, R2])), 0);
         assert_eq!(loader.read_rectl(R3), Some(EMPTY_RECTL));
 
         // Subtracting a covering rectangle: FALSE (empty result).
         put(&loader, R2, Rectl::new(0, 0, 99, 99));
-        assert_eq!(loader.win_rect_call(WIN_SUBTRACT_RECT, args(&[R3, R1, R2])), 0);
+        assert_eq!(rect_call(&loader, WIN_SUBTRACT_RECT, args(&[R3, R1, R2])), 0);
         assert_eq!(loader.read_rectl(R3), Some(EMPTY_RECTL));
 
         loader.guest_write::<i32>(PT, 10).unwrap();
         loader.guest_write::<i32>(PT + 4, 39).unwrap();
-        assert_eq!(loader.win_rect_call(WIN_PT_IN_RECT, args(&[R1, PT])), 1);
+        assert_eq!(rect_call(&loader, WIN_PT_IN_RECT, args(&[R1, PT])), 1);
         loader.guest_write::<i32>(PT, 30).unwrap();
-        assert_eq!(loader.win_rect_call(WIN_PT_IN_RECT, args(&[R1, PT])), 0);
+        assert_eq!(rect_call(&loader, WIN_PT_IN_RECT, args(&[R1, PT])), 0);
 
-        assert_eq!(loader.win_rect_call(WIN_IS_RECT_EMPTY, args(&[R1])), 0);
-        assert_eq!(loader.win_rect_call(WIN_SET_RECT_EMPTY, args(&[R1])), 1);
+        assert_eq!(rect_call(&loader, WIN_IS_RECT_EMPTY, args(&[R1])), 0);
+        assert_eq!(rect_call(&loader, WIN_SET_RECT_EMPTY, args(&[R1])), 1);
         assert_eq!(loader.read_rectl(R1), Some(EMPTY_RECTL));
-        assert_eq!(loader.win_rect_call(WIN_IS_RECT_EMPTY, args(&[R1])), 1);
+        assert_eq!(rect_call(&loader, WIN_IS_RECT_EMPTY, args(&[R1])), 1);
     }
 
     #[test]
     fn null_pointers_fail() {
         let loader = Loader::new_mock();
-        assert_eq!(loader.win_rect_call(WIN_SET_RECT, [0, 1, 2, 3, 4]), 0);
-        assert_eq!(loader.win_rect_call(WIN_COPY_RECT, [R1, 0, 0, 0, 0]), 0);
-        assert_eq!(loader.win_rect_call(WIN_PT_IN_RECT, [R1, 0, 0, 0, 0]), 0);
-        assert_eq!(loader.win_rect_call(WIN_UNION_RECT, [0, R1, R2, 0, 0]), 0);
-        assert_eq!(loader.win_rect_call(WIN_EQUAL_RECT, [0, 0, 0, 0, 0]), 0);
+        assert_eq!(rect_call(&loader, WIN_SET_RECT, [0, 1, 2, 3, 4]), 0);
+        assert_eq!(rect_call(&loader, WIN_COPY_RECT, [R1, 0, 0, 0, 0]), 0);
+        assert_eq!(rect_call(&loader, WIN_PT_IN_RECT, [R1, 0, 0, 0, 0]), 0);
+        assert_eq!(rect_call(&loader, WIN_UNION_RECT, [0, R1, R2, 0, 0]), 0);
+        assert_eq!(rect_call(&loader, WIN_EQUAL_RECT, [0, 0, 0, 0, 0]), 0);
         // Out of guest memory.
-        assert_eq!(loader.win_rect_call(WIN_SET_RECT_EMPTY, [u32::MAX - 3, 0, 0, 0, 0]), 0);
+        assert_eq!(rect_call(&loader, WIN_SET_RECT_EMPTY, [u32::MAX - 3, 0, 0, 0, 0]), 0);
     }
 }

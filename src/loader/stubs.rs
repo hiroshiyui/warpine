@@ -1456,7 +1456,7 @@ fn expand_ext_libpath(value: &str, begin: &str, end: &str) -> String {
 /// by `cp_map_case_upper`; a DBCS lead and its trail decoded, upper-cased
 /// as one Unicode character when that maps to one, and re-encoded as a
 /// pair; an orphaned lead at the end left as it is.
-fn map_case_bytes(buf: &mut [u8], cp: u32) {
+pub(super) fn map_case_bytes(buf: &mut [u8], cp: u32) {
     use super::codepage::{cp_map_case_upper, decode_dbcs};
     use super::locale::is_dbcs_lead_byte;
     let mut i = 0;

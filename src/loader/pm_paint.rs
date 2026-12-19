@@ -28,6 +28,7 @@
 //! `WinDrawBorder` draws a rectangle's border (and interior) with a pattern
 //! raster operation.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use crate::gui::region::{RRect, Region, SetOp};
@@ -396,10 +397,10 @@ impl WindowManager {
 impl Loader {
     /// WinInvalidateRect(hwnd, prcl, fIncludeChildren) → BOOL.
     /// `HWND_DESKTOP` invalidates every frame with its children.
-    pub(super) fn win_invalidate_rect(&self, tid: u32, hwnd: u32, prcl: u32, include: u32) -> ApiResult {
+    pub(super) fn win_invalidate_rect(&self, tid: u32, hwnd: u32, prcl: GuestPtr, include: u32) -> ApiResult {
         // The rectangle read first, from guest memory, not under the lock;
         // the errors come in the order they did.
-        let rect = match prcl { 0 => Some(None), p => self.read_rectl(p).map(Some) };
+        let rect = if prcl.is_null() { Some(None) } else { self.read_rectl_at(prcl).map(Some) };
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         // fIncludeChildren is a BOOL: another bit is PMERR_INVALID_FLAG
         // (PM Reference, WinInvalidateRect errors).
@@ -422,8 +423,8 @@ impl Loader {
     }
 
     /// WinValidateRect(hwnd, prcl, fIncludeClippedChildren) → BOOL.
-    pub(super) fn win_validate_rect(&self, tid: u32, hwnd: u32, prcl: u32, include: u32) -> ApiResult {
-        let rect = match prcl { 0 => Some(None), p => self.read_rectl(p).map(Some) };
+    pub(super) fn win_validate_rect(&self, tid: u32, hwnd: u32, prcl: GuestPtr, include: u32) -> ApiResult {
+        let rect = if prcl.is_null() { Some(None) } else { self.read_rectl_at(prcl).map(Some) };
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let Some(rect) = rect else { return ApiResult::Normal(0) };
         if hwnd == HWND_DESKTOP {
@@ -439,21 +440,21 @@ impl Loader {
     /// WinQueryUpdateRect(hwnd, prcl) → BOOL: TRUE when `hwnd` has
     /// something to paint; `prcl` (may be NULL) receives the update
     /// rectangle, (0,0,0,0) when there is none.
-    pub(super) fn win_query_update_rect(&self, tid: u32, hwnd: u32, prcl: u32) -> ApiResult {
+    pub(super) fn win_query_update_rect(&self, tid: u32, hwnd: u32, prcl: GuestPtr) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let r = wm.update_rect(hwnd);
         drop(wm);
         let r = if r.is_empty() { EMPTY_RECTL } else { r };
-        if prcl != 0 && !self.write_rectl(prcl, r) { return ApiResult::Normal(0); }
+        if !prcl.is_null() && !self.write_rectl_at(prcl, r) { return ApiResult::Normal(0); }
         ApiResult::Normal(!r.is_empty() as u32)
     }
 
     /// WinBeginPaint's update region, its bounding rectangle written to
     /// `prcl` (if not NULL).
-    pub(super) fn begin_paint_region(&self, hwnd: u32, prcl: u32) -> Region {
+    pub(super) fn begin_paint_region(&self, hwnd: u32, prcl: GuestPtr) -> Region {
         let r = self.shared.window_mgr.lock_or_recover().begin_paint(hwnd);
-        if prcl != 0 {
-            self.write_rectl(prcl, bounds_of(&r));
+        if !prcl.is_null() {
+            self.write_rectl_at(prcl, bounds_of(&r));
         }
         r
     }
@@ -471,8 +472,8 @@ impl Loader {
     /// rectangle, those that intersect it). `hrgnUpdate`, when given, is set
     /// to the uncovered area (window coordinates).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_scroll_window(&self, tid: u32, hwnd: u32, dx: i32, dy: i32, prcl_scroll: u32,
-                                    prcl_clip: u32, hrgn: u32, prcl_update: u32, fl: u32) -> ApiResult {
+    pub(super) fn win_scroll_window(&self, tid: u32, hwnd: u32, dx: i32, dy: i32, prcl_scroll: GuestPtr,
+                                    prcl_clip: GuestPtr, hrgn: u32, prcl_update: GuestPtr, fl: u32) -> ApiResult {
         if fl & !(SW_SCROLLCHILDREN | SW_INVALIDATERGN) != 0 {
             self.pm_error(tid, PMERR_INVALID_FLAG);
             return ApiResult::Normal(RGN_ERROR);
@@ -482,8 +483,8 @@ impl Loader {
         // looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
         if hwnd == HWND_DESKTOP || hwnd == HWND_OBJECT { return ApiResult::Normal(RGN_ERROR); }
-        let read = |p: u32| -> Result<Option<Rectl>, ()> {
-            if p == 0 { Ok(None) } else { self.read_rectl(p).map(Some).ok_or(()) }
+        let read = |p: GuestPtr| -> Result<Option<Rectl>, ()> {
+            if p.is_null() { Ok(None) } else { self.read_rectl_at(p).map(Some).ok_or(()) }
         };
         let (Ok(scroll), Ok(clip)) = (read(prcl_scroll), read(prcl_clip)) else {
             return ApiResult::Normal(RGN_ERROR);
@@ -553,9 +554,9 @@ impl Loader {
 
         let in_window: Vec<Rectl> = uncovered.iter().map(|r| r.offset(-ox, -oy)).collect();
         self.set_region_rects(hrgn, &in_window);
-        if prcl_update != 0 {
+        if !prcl_update.is_null() {
             let out = if bound.is_empty() { EMPTY_RECTL } else { bound.offset(-ox, -oy) };
-            self.write_rectl(prcl_update, out);
+            self.write_rectl_at(prcl_update, out);
         }
         ApiResult::Normal(complexity)
     }
@@ -572,7 +573,7 @@ impl Loader {
     /// `DB_DLGBORDER` draws in the active (with `DB_PATCOPY`) or inactive
     /// (with `DB_PATINVERT`) title-bar colour, the interior in `clrBack`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_draw_border(&self, tid: u32, hps: u32, prcl: u32, cx: i32, cy: i32,
+    pub(super) fn win_draw_border(&self, tid: u32, hps: u32, prcl: GuestPtr, cx: i32, cy: i32,
                                   fore: u32, back: u32, fl: u32) -> ApiResult {
         if fl & !DB_ALL_FLAGS != 0 {
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
@@ -582,7 +583,7 @@ impl Loader {
             return self.pm_fail(tid, PMERR_INV_DRAW_BORDER_OPTION);
         }
         let Some(t) = self.ps_target(hps) else { return self.pm_fail(tid, PMERR_INV_HPS) };
-        let Some(rc) = self.read_rectl(prcl) else { return ApiResult::Normal(0) };
+        let Some(rc) = self.read_rectl_at(prcl) else { return ApiResult::Normal(0) };
         let (cx, cy) = if fl & DB_STANDARD != 0 {
             (cx.saturating_mul(super::pm_win::sys_value(SV_CXBORDER)),
              cy.saturating_mul(super::pm_win::sys_value(SV_CYBORDER)))

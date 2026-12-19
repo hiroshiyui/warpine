@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::thread;
+use super::guest_ptr::GuestPtr;
 use super::vm_backend::VcpuBackend;
 use log::{debug, info, warn};
 
@@ -229,6 +230,12 @@ impl super::Loader {
         // The five arguments after `hab` of the rectangle calls; ones a call
         // does not take are read without failing (and ignored).
         let rect_args = || -> [u32; 5] { std::array::from_fn(|i| read_stack(8 + 4 * i as u64)) };
+        // Argument `k` (0 the first) as a pointer at the program's width
+        // (ADR-0213 stage 5a): whole for a WE program's in the
+        // reservation area, `we_pm.rs`.
+        let ptr = |k: usize| super::we_exec::pointer(k, read_stack(4 + 4 * k as u64));
+        // The rectangle calls' three pointers after `hab`.
+        let rect_ptrs = || -> [GuestPtr; 3] { std::array::from_fn(|i| ptr(1 + i)) };
 
         // A call on another program's window goes through the desktop
         // server (pm_remote.rs).
@@ -294,11 +301,11 @@ impl super::Loader {
             926 => {
                 // WinRegisterClass(hab, pszClassName, pfnWndProc, flStyle, cbWindowData)
                 let _hab = read_stack(4);
-                let psz_class_name_ptr = read_stack(8);
+                let psz_class_name_ptr = ptr(1);
                 let pfn_wp = read_stack(12);
                 let style = read_stack(16);
                 let cb_window_data = read_stack(20);
-                let name = self.read_guest_string(psz_class_name_ptr);
+                let name = self.string_at(psz_class_name_ptr);
                 debug!("  [VCPU {}] WinRegisterClass: name='{}', pfn_wp=0x{:08X}", vcpu_id, name, pfn_wp);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.register_class(name.clone(), pfn_wp, style);
@@ -315,25 +322,25 @@ impl super::Loader {
                 // each looking its parent up again; a parent gone fails there.
                 if !self.pm_check_hwnd(vcpu_id, parent, true) { return ApiResult::Normal(0); }
                 let style = read_stack(8);
-                let pfc_flags_ptr = read_stack(12);
-                let psz_class_name_ptr = read_stack(16);
-                let psz_title_ptr = read_stack(20);
+                let pfc_flags_ptr = ptr(2);
+                let psz_class_name_ptr = ptr(3);
+                let psz_title_ptr = ptr(4);
                 let client_style = read_stack(24);
                 let hmod = read_stack(28);
                 let id_resources = read_stack(32);
-                let phwnd_client_ptr = read_stack(36);
+                let phwnd_client_ptr = ptr(8);
                 // The client's handle goes there: checked before anything is
                 // made (ADR-0193 rule 6).
-                if phwnd_client_ptr != 0 && !self.guest_output_ok(phwnd_client_ptr, 4) {
+                if !phwnd_client_ptr.is_null() && !self.output_ok_at(phwnd_client_ptr, 4) {
                     return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                 }
-                let class_name = self.read_guest_string(psz_class_name_ptr);
-                let title = if psz_title_ptr != 0 {
-                    self.read_guest_string_cp(psz_title_ptr, self.thread_codepage(vcpu_id))
+                let class_name = self.string_at(psz_class_name_ptr);
+                let title = if !psz_title_ptr.is_null() {
+                    self.string_cp_at(psz_title_ptr, self.thread_codepage(vcpu_id))
                 } else { "Warpine Window".to_string() };
                 // VDR-C1: read the flCreateFlags (FCF_* bits) from the PULONG argument.
-                let fl_create_flags = if pfc_flags_ptr != 0 {
-                    self.guest_read::<u32>(pfc_flags_ptr).unwrap_or(0)
+                let fl_create_flags = if !pfc_flags_ptr.is_null() {
+                    self.read_at::<u32>(pfc_flags_ptr).unwrap_or(0)
                 } else { 0 };
                 debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}", vcpu_id, class_name, title, parent, style, fl_create_flags);
 
@@ -460,8 +467,9 @@ impl super::Loader {
                     if sc != 0 { self.post_to_window(h_frame, WM_SYSCOMMAND, sc, 0); }
                 }
 
-                if phwnd_client_ptr != 0 {
-                    self.write_out::<u32>(phwnd_client_ptr, h_client);
+                if !phwnd_client_ptr.is_null() {
+                    // best effort: checked before anything was made.
+                    let _ = self.write_at::<u32>(phwnd_client_ptr, h_client);
                 }
                 // The user's kept background choices (ADR-0208).
                 self.apply_user_presparams_on_create(h_frame);
@@ -478,6 +486,7 @@ impl super::Loader {
                     // The client as made: its class, its style and place in
                     // the frame, owned by it, FID_CLIENT; no text, control
                     // data or presentation parameters (Warpine's reading).
+                    let (class_low, class_wide) = self.split_pointer(psz_class_name_ptr);
                     let create = {
                         let mut wm = self.shared.window_mgr.lock_or_recover();
                         wm.start_given = start.clone().map(|s| (h_frame, s));
@@ -485,7 +494,7 @@ impl super::Loader {
                         super::pm_structs::CreateStruct {
                             id: FID_CLIENT, insert_behind: HWND_TOP, owner: h_frame, parent: h_frame,
                             cy: w.map_or(0, |w| w.cy), cx: w.map_or(0, |w| w.cx), y: w.map_or(0, |w| w.y), x: w.map_or(0, |w| w.x),
-                            style: client_style, class: psz_class_name_ptr, ..Default::default()
+                            style: client_style, class: class_low, class_wide, ..Default::default()
                         }
                     };
                     return ApiResult::WmCreateCallback {
@@ -717,9 +726,9 @@ impl super::Loader {
             }
             853 => {
                 // WinSetClassMsgInterest(HAB hab, PSZ pszClassName, ULONG ulMsgClass, LONG lControl) -> BOOL
-                let p_class = read_stack(8);
-                if p_class == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
-                let class = self.read_guest_string(p_class);
+                let p_class = ptr(1);
+                if p_class.is_null() { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+                let class = self.string_at(p_class);
                 self.win_set_msg_interest(vcpu_id, super::pm_interest::InterestTarget::Class(class), read_stack(12), read_stack(16))
             }
             928 => {
@@ -750,7 +759,7 @@ impl super::Loader {
                 // and freed by WinEndPaint; otherwise the given one is used.
                 let hwnd = read_stack(4);
                 let hps_in = read_stack(8);
-                let prcl = read_stack(12);
+                let prcl = ptr(2);
                 // Checked and the PS made under one lock (ADR-0191 rule 2).
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 // A presentation space given must be one (PM Reference:
@@ -868,15 +877,15 @@ impl super::Loader {
                 // select the raster operation; DBM_HALFTONE / DBM_IMAGEATTRS
                 // (monochrome colouring) are ignored.
                 let (hps, hbm, psrc, pdst, fl) =
-                    (read_stack(4), read_stack(8), read_stack(12), read_stack(16), read_stack(28));
+                    (read_stack(4), read_stack(8), ptr(2), ptr(3), read_stack(28));
                 if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
                     return self.pm_fail(vcpu_id, PMERR_INV_HPS);
                 }
-                let rect = |p: u32| -> Option<(i64, i64, i64, i64)> {
-                    let v = |i: u32| self.guest_read::<i32>(p.wrapping_add(4 * i)).map(|v| v as i64);
+                let rect = |p: GuestPtr| -> Option<(i64, i64, i64, i64)> {
+                    let v = |i: u64| self.i32_at(p, 4 * i).map(|v| v as i64);
                     Some((v(0)?, v(1)?, v(2)?, v(3)?))
                 };
-                let src = if psrc != 0 {
+                let src = if !psrc.is_null() {
                     match rect(psrc) { Some(r) => Some(r), None => return ApiResult::Normal(0) }
                 } else { None };
                 let dst = if fl & DBM_STRETCH != 0 {
@@ -889,7 +898,7 @@ impl super::Loader {
                             (s.width as i64, s.height as i64)
                         })
                     });
-                    match (self.guest_read::<i32>(pdst), self.guest_read::<i32>(pdst.wrapping_add(4)), size) {
+                    match (self.i32_at(pdst, 0), self.i32_at(pdst, 4), size) {
                         (Some(x), Some(y), Some((w, h))) => Some((x as i64, y as i64, x as i64 + w, y as i64 + h)),
                         _ => None,
                     }
@@ -919,14 +928,14 @@ impl super::Loader {
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
                     return ApiResult::Normal(MBID_ERROR);
                 }
-                let psz_text_ptr    = read_stack(12);
-                let psz_caption_ptr = read_stack(16);
+                let psz_text_ptr    = ptr(2);
+                let psz_caption_ptr = ptr(3);
                 let _id             = read_stack(20);
                 let style           = read_stack(24);
 
                 let cp      = self.thread_codepage(vcpu_id);
-                let text    = self.read_guest_string_cp(psz_text_ptr, cp);
-                let caption = self.read_guest_string_cp(psz_caption_ptr, cp);
+                let text    = self.string_cp_at(psz_text_ptr, cp);
+                let caption = self.string_cp_at(psz_caption_ptr, cp);
                 info!("  [VCPU {}] WinMessageBox '{}' : '{}'", vcpu_id, caption, text);
                 let has_desktop = self.shared.window_mgr.lock_or_recover().gui_tx.is_some();
                 if !has_desktop {
@@ -938,7 +947,7 @@ impl super::Loader {
                 // WinMessageBox2(hwndParent, hwndOwner, pszText, pszTitle,
                 // ulWindow, PMB2INFO): the box of an MB2INFO (pm_msgbox.rs).
                 let hwnd_owner = read_stack(8);
-                let (text_ptr, title_ptr, id, info) = (read_stack(12), read_stack(16), read_stack(20), read_stack(24));
+                let (text_ptr, title_ptr, id, info) = (ptr(2), ptr(3), read_stack(20), ptr(5));
                 self.win_message_box2(vcpu_id, hwnd_owner, text_ptr, title_ptr, id, info)
             }
             883 => {
@@ -955,14 +964,14 @@ impl super::Loader {
             840 => {
                 // WinQueryWindowRect(HWND hwnd, PRECTL prcl)
                 let hwnd = read_stack(4);
-                let prcl_ptr = read_stack(8);
+                let prcl_ptr = ptr(1);
                 let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 let (cx, cy) = wm.get_window(hwnd).map(|w| (w.cx, w.cy)).unwrap_or((640, 480));
                 drop(wm);
-                if prcl_ptr != 0 {
+                if !prcl_ptr.is_null() {
                     // RECTL: xLeft, yBottom, xRight, yTop.
                     let rect: Vec<u8> = [0, 0, cx, cy].iter().flat_map(|v| v.to_le_bytes()).collect();
-                    if self.guest_write_bytes(prcl_ptr, &rect).is_none() {
+                    if self.write_bytes_at(prcl_ptr, &rect).is_none() {
                         return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                     }
                 }
@@ -1144,11 +1153,11 @@ impl super::Loader {
                 // the codepages a message queue can use; up to ccpMax are
                 // written, and the number available is returned.
                 let max = read_stack(8) as usize;
-                let list = read_stack(12);
+                let list = ptr(2);
                 let cps = super::stubs::pm_codepages();
-                if list != 0 {
+                if !list.is_null() {
                     let out: Vec<u8> = cps.iter().take(max).flat_map(|cp| cp.to_le_bytes()).collect();
-                    if self.guest_write_bytes(list, &out).is_none() {
+                    if self.write_bytes_at(list, &out).is_none() {
                         return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                     }
                 }
@@ -1165,15 +1174,15 @@ impl super::Loader {
             907 => {
                 // WinCreateMenu(HWND hwndParent, PVOID pvmt)
                 let hwnd_parent = read_stack(4);
-                let pvmt        = read_stack(8);
+                let pvmt        = ptr(1);
                 // A parent that is no window (PMERR_INVALID_HWND): the menu
                 // was made under it all the same, a child its parent never
                 // listed (round three's PMWIN table).
                 // check only: the template is read from guest memory first;
                 // create_menu_window looks the parent up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) { return ApiResult::Normal(0); }
-                let items = self.read_menu_template(pvmt);
-                debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
+                let items = self.read_menu_template_at(pvmt);
+                debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt={:x?}",
                        vcpu_id, items.len(), pvmt);
                 // Shown once the frame gets WM_UPDATEFRAME(FCF_MENU).
                 ApiResult::Normal(self.create_menu_window(hwnd_parent, items))
@@ -1227,7 +1236,7 @@ impl super::Loader {
             743 => {
                 // WinFillRect(HPS hps, PRECTL prcl, LONG lColor)
                 let hps = read_stack(4);
-                let prcl = read_stack(8);
+                let prcl = ptr(1);
                 let color_idx = read_stack(12);
                 // The colour as the presentation space's colour table gives it
                 // (RGB after GpiCreateLogColorTable(LCOLF_RGB)), as WinDrawText's.
@@ -1235,10 +1244,10 @@ impl super::Loader {
                     .map(|ps| ps.resolve_color(color_idx));
                 let color = resolved.unwrap_or_else(|| self.map_color(color_idx));
                 let (x_left, y_bottom, x_right, y_top) = (
-                    self.guest_read::<i32>(prcl).unwrap_or(0),
-                    self.guest_read::<i32>(prcl.wrapping_add(4)).unwrap_or(0),
-                    self.guest_read::<i32>(prcl.wrapping_add(8)).unwrap_or(0),
-                    self.guest_read::<i32>(prcl.wrapping_add(12)).unwrap_or(0),
+                    self.i32_at(prcl, 0).unwrap_or(0),
+                    self.i32_at(prcl, 4).unwrap_or(0),
+                    self.i32_at(prcl, 8).unwrap_or(0),
+                    self.i32_at(prcl, 12).unwrap_or(0),
                 );
                 // Into whatever the PS draws into (its window or a bitmap),
                 // through its clip region.
@@ -1268,24 +1277,24 @@ impl super::Loader {
             }
             765 => {
                 // WinInvalidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeChildren) (pm_paint.rs)
-                self.win_invalidate_rect(vcpu_id, read_stack(4), read_stack(8), read_stack(12))
+                self.win_invalidate_rect(vcpu_id, read_stack(4), ptr(1), read_stack(12))
             }
             895 => {
                 // WinValidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeClippedChildren) (pm_paint.rs)
-                self.win_validate_rect(vcpu_id, read_stack(4), read_stack(8), read_stack(12))
+                self.win_validate_rect(vcpu_id, read_stack(4), ptr(1), read_stack(12))
             }
             831 => {
                 // WinQueryUpdateRect(HWND hwnd, PRECTL prcl) (pm_paint.rs)
-                self.win_query_update_rect(vcpu_id, read_stack(4), read_stack(8))
+                self.win_query_update_rect(vcpu_id, read_stack(4), ptr(1))
             }
             849 => {
                 // WinScrollWindow(hwnd, lDx, lDy, prclScroll, prclClip, hrgnUpdate, prclUpdate, flOptions)
                 self.win_scroll_window(vcpu_id, read_stack(4), read_stack(8) as i32, read_stack(12) as i32,
-                    read_stack(16), read_stack(20), read_stack(24), read_stack(28), read_stack(32))
+                    ptr(3), ptr(4), read_stack(24), ptr(6), read_stack(32))
             }
             731 => {
                 // WinDrawBorder(hps, prcl, cx, cy, clrFore, clrBack, flCmd) (pm_paint.rs)
-                self.win_draw_border(vcpu_id, read_stack(4), read_stack(8), read_stack(12) as i32,
+                self.win_draw_border(vcpu_id, read_stack(4), ptr(1), read_stack(12) as i32,
                     read_stack(16) as i32, read_stack(20), read_stack(24), read_stack(28))
             }
             776 => {
@@ -1320,12 +1329,12 @@ impl super::Loader {
             781 => {
                 // WinLoadString(HAB hab, HMODULE hmod, ULONG id, LONG cchMax, PSZ pszBuffer) (pm_winmisc.rs)
                 self.win_load_bundle_string(vcpu_id, RT_STRING, read_stack(8), read_stack(12),
-                                            read_stack(16) as i32, read_stack(20))
+                                            read_stack(16) as i32, ptr(4))
             }
             779 => {
                 // WinLoadMessage(HAB hab, HMODULE hmod, ULONG id, LONG cchMax, PSZ pszBuffer) (pm_winmisc.rs)
                 self.win_load_bundle_string(vcpu_id, RT_MESSAGE, read_stack(8), read_stack(12),
-                                            read_stack(16) as i32, read_stack(20))
+                                            read_stack(16) as i32, ptr(4))
             }
             793 => {
                 // WinOpenClipbrd(HAB hab): what another program put on the
@@ -1431,7 +1440,7 @@ impl super::Loader {
                 let hwnd_dlg = read_stack(4);
                 let id_item = read_stack(8);
                 let cch_max = read_stack(12) as usize;
-                let buffer_ptr = read_stack(16);
+                let buffer_ptr = ptr(3);
                 let process_cp = self.process_codepage();
                 let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
                 let cp = wm.queue_codepage(hwnd_dlg).unwrap_or(process_cp);
@@ -1446,7 +1455,7 @@ impl super::Loader {
                 if item.is_none() {
                     self.pm_error(vcpu_id, PMERR_INVALID_HWND);
                     // The empty string, where there is room.
-                    if cch_max > 0 { let _ = self.guest_write::<u8>(buffer_ptr, 0); } // best effort: the call fails with PMERR_INVALID_HWND either way
+                    if cch_max > 0 { let _ = self.write_bytes_at(buffer_ptr, &[0]); } // best effort: the call fails with PMERR_INVALID_HWND either way
                     return ApiResult::Normal(0);
                 }
                 // WinQueryWindowText on the item (ADR-0209).
@@ -1487,7 +1496,7 @@ impl super::Loader {
                 // WinQueryWindowText(HWND hwnd, LONG cchBufferMax, PCH pchBuffer)
                 let hwnd = read_stack(4);
                 let cch_max = read_stack(8) as usize;
-                let buffer_ptr = read_stack(12);
+                let buffer_ptr = ptr(2);
                 // A window that is none gets the error and an empty string.
                 let process_cp = self.process_codepage();
                 let (cp, text) = match self.checked_hwnd(vcpu_id, hwnd, false) {
@@ -1619,11 +1628,11 @@ impl super::Loader {
                 // WinSetDlgItemText(HWND hwndDlg, ULONG idItem, PCSZ pszText)
                 let hwnd_dlg = read_stack(4);
                 let id_item = read_stack(8);
-                let psz_text = read_stack(12);
+                let psz_text = ptr(2);
                 // check only: the text is read from guest memory first;
                 // set_dlg_item_text looks the item up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
-                let text = self.read_window_text(psz_text, self.window_codepage(hwnd_dlg));
+                let text = self.window_text_at(psz_text, self.window_codepage(hwnd_dlg));
                 // An item with a procedure of the program's sets it itself
                 // (ADR-0209: WinSetWindowText on the item).
                 let item = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd_dlg, id_item);
@@ -1642,7 +1651,7 @@ impl super::Loader {
             }
             814 => {
                 // WinQueryDlgItemShort(HWND hwndDlg, ULONG idItem, PSHORT psResult, BOOL fSigned) (pm_winmisc.rs)
-                self.win_query_dlg_item_short(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16) != 0)
+                self.win_query_dlg_item_short(vcpu_id, read_stack(4), read_stack(8), ptr(2), read_stack(16) != 0)
             }
             873 => {
                 // WinSetSysValue(HWND hwndDesktop, LONG iSysValue, LONG lValue)
@@ -1655,7 +1664,7 @@ impl super::Loader {
                 // WinCreateCursor(HWND hwnd, LONG x, LONG y, LONG cx, LONG cy, ULONG fs, PRECTL prclClip)
                 let rect = (read_stack(8) as i32, read_stack(12) as i32,
                             read_stack(16) as i32, read_stack(20) as i32);
-                self.win_create_cursor(vcpu_id, read_stack(4), rect, read_stack(24), read_stack(28))
+                self.win_create_cursor(vcpu_id, read_stack(4), rect, read_stack(24), ptr(6))
             }
             880 => {
                 // WinShowCursor(HWND hwnd, BOOL fShow) (pm_cursor.rs)
@@ -1667,7 +1676,7 @@ impl super::Loader {
             }
             812 => {
                 // WinQueryCursorInfo(HWND hwndDesktop, PCURSORINFO pCursorInfo) (pm_cursor.rs)
-                self.win_query_cursor_info(vcpu_id, read_stack(4), read_stack(8))
+                self.win_query_cursor_info(vcpu_id, read_stack(4), ptr(1))
             }
             866 => {
                 // WinSetPointer(HWND hwndDesktop, HPOINTER hptrNew)
@@ -1696,16 +1705,16 @@ impl super::Loader {
             }
             863 => {
                 // WinSetMultWindowPos(HAB hab, PSWP pswp, ULONG cswp) (pm_frame.rs)
-                self.win_set_mult_window_pos(vcpu_id, read_stack(8), read_stack(12))
+                self.win_set_mult_window_pos(vcpu_id, ptr(1), read_stack(12))
             }
             877 => {
                 // WinSetWindowText(HWND hwnd, PCSZ pszText)
                 let hwnd = read_stack(4);
-                let psz_text = read_stack(8);
+                let psz_text = ptr(1);
                 // check only: the text is read from guest memory first;
                 // set_window_text looks the window up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let text = self.read_window_text(psz_text, self.window_codepage(hwnd));
+                let text = self.window_text_at(psz_text, self.window_codepage(hwnd));
                 // Through the window's procedure, when it has one of the
                 // program's (ADR-0209); else set here.
                 if let Some(r) = self.set_text_through_proc(vcpu_id, hwnd, &text) { return r; }
@@ -1730,11 +1739,11 @@ impl super::Loader {
             }
             906 => {
                 // WinCreateFrameControls(HWND hwndFrame, PFRAMECDATA pfcdata, PCSZ pszTitle) (pm_frame.rs)
-                self.win_create_frame_controls(vcpu_id, read_stack(4), read_stack(8), read_stack(12))
+                self.win_create_frame_controls(vcpu_id, read_stack(4), ptr(1), ptr(2))
             }
             704 => {
                 // WinCalcFrameRect(HWND hwndFrame, PRECTL prcl, BOOL fClient) (pm_frame.rs)
-                self.win_calc_frame_rect(vcpu_id, read_stack(4), read_stack(8), read_stack(12) != 0)
+                self.win_calc_frame_rect(vcpu_id, read_stack(4), ptr(1), read_stack(12) != 0)
             }
             745 => {
                 // WinFlashWindow(HWND hwnd, BOOL fFlash) (pm_frame.rs)
@@ -1742,7 +1751,7 @@ impl super::Loader {
             }
             713 => {
                 // WinCreateAccelTable(HAB hab, PACCELTABLE pAccelTable) (pm_accel.rs)
-                self.win_create_accel_table(vcpu_id, read_stack(8))
+                self.win_create_accel_table(vcpu_id, ptr(1))
             }
             723 => {
                 // WinDestroyAccelTable(HACCEL haccel) (pm_accel.rs)
@@ -1750,7 +1759,7 @@ impl super::Loader {
             }
             709 => {
                 // WinCopyAccelTable(HACCEL haccel, PACCELTABLE pAccelTable, ULONG cbCopyMax) (pm_accel.rs)
-                self.win_copy_accel_table(vcpu_id, read_stack(4), read_stack(8), read_stack(12))
+                self.win_copy_accel_table(vcpu_id, read_stack(4), ptr(1), read_stack(12))
             }
             798 => {
                 // WinQueryAccelTable(HAB hab, HWND hwnd) (pm_accel.rs)
@@ -1829,8 +1838,11 @@ impl super::Loader {
                 //                 x, y, cx, cy, hwndOwner, hwndInsertBehind,
                 //                 id, pCtlData, pPresParams)
                 let hwnd_parent     = read_stack(4);
-                let psz_class       = read_stack(8);
-                let psz_name        = read_stack(12);
+                // The class and the text where the program has them
+                // (ADR-0213 stage 5a): an atom is a value below 4 GB.
+                let (class_ptr, name_ptr) = (ptr(1), ptr(2));
+                let (psz_class, class_wide) = self.split_pointer(class_ptr);
+                let (psz_name, text_wide) = self.split_pointer(name_ptr);
                 let fl_style        = read_stack(16);
                 let (x, y, cx, cy)  = bound_window_geometry(
                     read_stack(20) as i32, read_stack(24) as i32,
@@ -1857,10 +1869,10 @@ impl super::Loader {
 
                 // MAKEINTATOM atoms have high word 0xFFFF; also accept bare
                 // small integers (< 0x10000) for robustness.
-                let class_name = if (psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000 {
+                let class_name = if class_wide == 0 && ((psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000) {
                     resolve_class_atom(psz_class, String::new())
                 } else {
-                    resolve_class_atom(psz_class, self.read_guest_string(psz_class))
+                    resolve_class_atom(psz_class, self.string_at(class_ptr))
                 };
                 // A WC_MENU window is a menu like WinCreateMenu's (class
                 // "#Menu", which the menu code knows); its pCtlData is the
@@ -1871,7 +1883,7 @@ impl super::Loader {
                 } else {
                     (class_name, None)
                 };
-                let text = if psz_name != 0 { self.read_window_text(psz_name, self.thread_codepage(vcpu_id)) } else { String::new() };
+                let text = if !name_ptr.is_null() { self.window_text_at(name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
                 debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                        vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
 
@@ -1929,9 +1941,10 @@ impl super::Loader {
                     let create = super::pm_structs::CreateStruct {
                         pres_params: p_pres_params, ctl_data: p_ctl_data, id, insert_behind, owner: hwnd_owner,
                         cy, cx, y, x, style: fl_style, text: psz_name, class: psz_class, parent: hwnd_parent,
+                        text_wide, class_wide,
                     };
                     return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true,
-                                                         create, client_out: 0 };
+                                                         create, client_out: GuestPtr::narrow(0) };
                 }
                 ApiResult::Normal(hwnd)
             }
@@ -2010,11 +2023,11 @@ impl super::Loader {
             // ── Presentation parameters (pm_presparam.rs) ──
             938 => {
                 // WinSetPresParam(HWND hwnd, ULONG id, ULONG cbParam, PVOID pbParam) -> BOOL
-                self.win_set_pres_param(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                self.win_set_pres_param(vcpu_id, read_stack(4), read_stack(8), read_stack(12), ptr(3))
             }
             939 => {
                 // WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId, ULONG cbBuf, PVOID pbBuf, ULONG fs) -> ULONG
-                self.win_query_pres_param(vcpu_id, std::array::from_fn(|i| read_stack(4 + 4 * i as u64)))
+                self.win_query_pres_param(vcpu_id, std::array::from_fn(|i| read_stack(4 + 4 * i as u64)), ptr(3), ptr(5))
             }
             940 => {
                 // WinRemovePresParam(HWND hwnd, ULONG id) -> BOOL
@@ -2022,7 +2035,7 @@ impl super::Loader {
             }
             941 => {
                 // WinRealizePalette(HWND hwnd, HPS hps, PULONG pcclr) -> LONG (pm_palette.rs)
-                ApiResult::Normal(self.win_realize_palette(vcpu_id, read_stack(4), read_stack(8), read_stack(12)))
+                ApiResult::Normal(self.win_realize_palette(vcpu_id, read_stack(4), read_stack(8), ptr(2)))
             }
             784 => {
                 // WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate) -> BOOL (pm_paint.rs)
@@ -2061,9 +2074,9 @@ impl super::Loader {
                 //   ULONG  ulReserved1;      +28 0
                 //   ULONG  ulReserved2;      +32 0
                 let hwnd     = read_stack(4);
-                let pswp_ptr = read_stack(8);
+                let pswp_ptr = ptr(1);
                 let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
-                if pswp_ptr == 0 {
+                if pswp_ptr.is_null() {
                     drop(wm);
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
@@ -2077,69 +2090,69 @@ impl super::Loader {
                 // hwndInsertBehind, hwnd, the two reserved words.
                 let swp: Vec<u8> = [fl, cy as u32, cx as u32, y as u32, x as u32, 0, hwnd, 0, 0]
                     .iter().flat_map(|v| v.to_le_bytes()).collect();
-                if self.guest_write_bytes(pswp_ptr, &swp).is_none() {
+                if self.write_bytes_at(pswp_ptr, &swp).is_none() {
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
                 ApiResult::Normal(1) // TRUE
             }
             913 => {
                 // WinDrawText(HPS hps, LONG cchText, PCH lpchText, PRECTL prcl, LONG clrFore, LONG clrBack, ULONG flCmd)
-                self.win_draw_text(vcpu_id, read_stack(4), read_stack(8) as i32, read_stack(12), read_stack(16),
+                self.win_draw_text(vcpu_id, read_stack(4), read_stack(8) as i32, ptr(2), ptr(3),
                                    read_stack(20), read_stack(24), read_stack(28))
             }
             // ── Rectangle helpers (pm_rect.rs); the first argument is hab ──
             868 => {
                 // WinSetRect(HAB hab, PRECTL prcl, LONG xLeft, LONG yBottom, LONG xRight, LONG yTop)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             869 => {
                 // WinSetRectEmpty(HAB hab, PRECTL prcl)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             710 => {
                 // WinCopyRect(HAB hab, PRECTL prclDst, PRECTL prclSrc)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             792 => {
                 // WinOffsetRect(HAB hab, PRECTL prcl, LONG cx, LONG cy)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             762 => {
                 // WinInflateRect(HAB hab, PRECTL prcl, LONG cx, LONG cy)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             797 => {
                 // WinPtInRect(HAB hab, PRECTL prcl, PPOINTL pptl)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             764 => {
                 // WinIntersectRect(HAB hab, PRECTL prclDst, PRECTL prclSrc1, PRECTL prclSrc2)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             891 => {
                 // WinUnionRect(HAB hab, PRECTL prclDst, PRECTL prclSrc1, PRECTL prclSrc2)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             887 => {
                 // WinSubtractRect(HAB hab, PRECTL prclDst, PRECTL prclSrc1, PRECTL prclSrc2)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             770 => {
                 // WinIsRectEmpty(HAB hab, PRECTL prcl)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             741 => {
                 // WinEqualRect(HAB hab, PRECTL prcl1, PRECTL prcl2)
-                ApiResult::Normal(self.win_rect_call(ordinal, rect_args()))
+                ApiResult::Normal(self.win_rect_call(ordinal, rect_args(), rect_ptrs()))
             }
             // ── Coordinates and lookups (pm_query.rs) ──
             788 => {
                 // WinMapWindowPoints(HWND hwndFrom, HWND hwndTo, PPOINTL aptl, LONG cwpt) -> BOOL
-                self.win_map_window_points(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16) as i32)
+                self.win_map_window_points(vcpu_id, read_stack(4), read_stack(8), ptr(2), read_stack(16) as i32)
             }
             900 => {
                 // WinWindowFromPoint(HWND hwndParent, PPOINTL pptl, BOOL fChildren) -> HWND
-                self.win_window_from_point(vcpu_id, read_stack(4), read_stack(8), read_stack(12) != 0)
+                self.win_window_from_point(vcpu_id, read_stack(4), ptr(1), read_stack(12) != 0)
             }
             813 => {
                 // WinQueryDesktopWindow(HAB hab, HDC hdc) -> HWND
@@ -2155,11 +2168,11 @@ impl super::Loader {
             }
             838 => {
                 // WinQueryWindowProcess(HWND hwnd, PPID ppid, PTID ptid) -> BOOL
-                self.win_query_window_process(vcpu_id, read_stack(4), read_stack(8), read_stack(12))
+                self.win_query_window_process(vcpu_id, read_stack(4), ptr(1), ptr(2))
             }
             917 => {
                 // WinMultWindowFromIDs(HWND hwndParent, PHWND ahwnd, ULONG idFirst, ULONG idLast) -> LONG
-                self.win_mult_window_from_ids(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                self.win_mult_window_from_ids(vcpu_id, read_stack(4), ptr(1), read_stack(12), read_stack(16))
             }
             740 => {
                 // WinEnumDlgItem(HWND hwndDlg, HWND hwnd, ULONG code) -> HWND
@@ -2167,11 +2180,11 @@ impl super::Loader {
             }
             805 => {
                 // WinQueryClassName(HWND hwnd, LONG cchMax, PCH pch) -> LONG
-                self.win_query_class_name(vcpu_id, read_stack(4), read_stack(8) as i32, read_stack(12))
+                self.win_query_class_name(vcpu_id, read_stack(4), read_stack(8) as i32, ptr(2))
             }
             925 => {
                 // WinQueryClassInfo(HAB hab, PCSZ pszClassName, PCLASSINFO pClassInfo) -> BOOL
-                self.win_query_class_info(vcpu_id, read_stack(8), read_stack(12))
+                self.win_query_class_info(vcpu_id, ptr(1), read_stack(12))
             }
             // ── Input state (pm_keystate.rs) ──
             752 => {
@@ -2184,7 +2197,7 @@ impl super::Loader {
             }
             818 => {
                 // WinQueryMsgPos(HAB hab, PPOINTL pptl) -> BOOL
-                self.win_query_msg_pos(vcpu_id, read_stack(8))
+                self.win_query_msg_pos(vcpu_id, ptr(1))
             }
             819 => {
                 // WinQueryMsgTime(HAB hab) -> ULONG
@@ -2192,7 +2205,7 @@ impl super::Loader {
             }
             823 => {
                 // WinQueryPointerPos(HWND hwndDesktop, PPOINTL pptl) -> BOOL
-                self.win_query_pointer_pos(vcpu_id, read_stack(4), read_stack(8))
+                self.win_query_pointer_pos(vcpu_id, read_stack(4), ptr(1))
             }
             867 => {
                 // WinSetPointerPos(HWND hwndDesktop, LONG x, LONG y) -> BOOL
@@ -2213,7 +2226,7 @@ impl super::Loader {
             }
             871 => {
                 // WinSetSysColors(HWND hwndDesktop, ULONG flOptions, ULONG flFormat, LONG clrFirst, ULONG cColorData, PLONG pColorData) -> BOOL
-                self.win_set_sys_colors(vcpu_id, std::array::from_fn(|i| read_stack(4 + 4 * i as u64)))
+                self.win_set_sys_colors(vcpu_id, std::array::from_fn(|i| read_stack(4 + 4 * i as u64)), ptr(5))
             }
             // ── Atom tables (pm_atom.rs) ──
             714 => {
@@ -2230,11 +2243,11 @@ impl super::Loader {
             }
             700 => {
                 // WinAddAtom(HATOMTBL hAtomTbl, PCSZ pszAtomName) -> ATOM
-                self.win_add_atom(vcpu_id, read_stack(4), read_stack(8))
+                self.win_add_atom(vcpu_id, read_stack(4), ptr(1))
             }
             744 => {
                 // WinFindAtom(HATOMTBL hAtomTbl, PCSZ pszAtomName) -> ATOM
-                self.win_find_atom(vcpu_id, read_stack(4), read_stack(8))
+                self.win_find_atom(vcpu_id, read_stack(4), ptr(1))
             }
             721 => {
                 // WinDeleteAtom(HATOMTBL hAtomTbl, ATOM atom) -> ATOM
@@ -2246,7 +2259,7 @@ impl super::Loader {
             }
             802 => {
                 // WinQueryAtomName(HATOMTBL hAtomTbl, ATOM atom, PSZ pchBuffer, ULONG cchBufferMax) -> ULONG
-                self.win_query_atom_name(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                self.win_query_atom_name(vcpu_id, read_stack(4), read_stack(8), ptr(2), read_stack(16))
             }
             803 => {
                 // WinQueryAtomUsage(HATOMTBL hAtomTbl, ATOM atom) -> ULONG
@@ -2255,17 +2268,15 @@ impl super::Loader {
             // ── Dynamic Data Exchange (pm_dde.rs) ──
             718 => {
                 // WinDdeInitiate(HWND hwndClient, PCSZ pszAppName, PCSZ pszTopicName, PCONVCONTEXT pcctxt) -> BOOL
-                self.win_dde_initiate(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16))
+                self.win_dde_initiate(vcpu_id, read_stack(4), ptr(1), ptr(2), ptr(3))
             }
             720 => {
                 // WinDdeRespond(HWND hwndClient, HWND hwndServer, PCSZ pszAppName, PCSZ pszTopicName, PCONVCONTEXT pcctxt) -> MRESULT
-                self.win_dde_respond(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16),
-                                     read_stack(20))
+                self.win_dde_respond(vcpu_id, read_stack(4), read_stack(8), ptr(2), ptr(3), ptr(4))
             }
             719 => {
                 // WinDdePostMsg(HWND hwndTo, HWND hwndFrom, ULONG wm, PDDESTRUCT pddest, ULONG flOptions) -> BOOL
-                self.win_dde_post_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16),
-                                      read_stack(20))
+                self.win_dde_post_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12), ptr(3), read_stack(20))
             }
             _ => {
                 if let Some(r) = self.pmwin_util_call(vcpu_id, ordinal, &read_stack) { return r; }
@@ -2337,12 +2348,12 @@ impl super::Loader {
     /// `buf` (ADR-0193 rule 6): `text` cut to fit and written in one piece.
     /// The bytes copied, NUL not counted; `None` when the buffer cannot
     /// take them. Nothing is written for a buffer of no bytes.
-    pub(super) fn write_text_out(&self, buf: u32, cch_max: usize, text: &[u8]) -> Option<u32> {
+    pub(super) fn write_text_out(&self, buf: GuestPtr, cch_max: usize, text: &[u8]) -> Option<u32> {
         if cch_max == 0 { return Some(0); }
         let n = text.len().min(cch_max - 1);
         let mut out = text[..n].to_vec();
         out.push(0);
-        self.guest_write_bytes(buf, &out)?;
+        self.write_bytes_at(buf, &out)?;
         Some(n as u32)
     }
 
@@ -2467,6 +2478,17 @@ impl super::Loader {
         let cb = self.guest_read::<u32>(pvmt).unwrap_or(0);
         let size = if cb < MENU_TEMPLATE_MIN { MENU_TEMPLATE_GUESS } else { cb.min(MAX_MENU_TEMPLATE) };
         self.parse_menu_template(pvmt, size)
+    }
+
+    /// [`Self::read_menu_template`] at a pointer of the program's width
+    /// (ADR-0213 stage 5a): below 4 GB as before; in the reservation area
+    /// the template's bytes as far as they are the program's.
+    fn read_menu_template_at(&self, pvmt: GuestPtr) -> Vec<super::pm_types::MenuItem> {
+        if let Some(low) = self.low_of(pvmt) { return self.read_menu_template(low); }
+        let cb = self.read_at::<u32>(pvmt).unwrap_or(0);
+        let size = if cb < MENU_TEMPLATE_MIN { MENU_TEMPLATE_GUESS } else { cb.min(MAX_MENU_TEMPLATE) };
+        let data = self.prefix_at(pvmt, size as usize);
+        super::res_templates::parse_menu_template(&data, self.process_codepage(), &super::codepage::cp_decode)
     }
 
     fn create_menu_window(&self, parent: u32, items: Vec<super::pm_types::MenuItem>) -> u32 {
@@ -3043,7 +3065,7 @@ impl super::Loader {
                         pres_params: ptr(o.pres_params, 4), ctl_data: ptr(o.ctl_data, 2), id: w.id, insert_behind: HWND_TOP,
                         owner: w.owner, cy: w.cy, cx: w.cx, y: w.y, x: w.x, style: w.style, text: ptr(o.text, 1),
                         class: if o.class_is_atom { 0xFFFF_0000 | u32::from(o.class) } else { ptr(o.class, 1) },
-                        parent,
+                        parent, text_wide: 0, class_wide: 0,
                     };
                     let entry = super::pm_types::DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create };
                     wm.dialog_creates.entry(h).or_default().push(entry);

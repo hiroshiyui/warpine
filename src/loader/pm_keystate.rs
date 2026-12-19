@@ -47,6 +47,7 @@
 //! keys pressed before Warpine started count as up; the lock keys' toggle
 //! bits taken from the host (lock on = toggled) at the first key event.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::OS2Message;
@@ -224,9 +225,9 @@ impl super::Loader {
     }
 
     /// WinQueryMsgPos(HAB hab, PPOINTL pptl) -> BOOL
-    pub(super) fn win_query_msg_pos(&self, tid: u32, pptl: u32) -> ApiResult {
+    pub(super) fn win_query_msg_pos(&self, tid: u32, pptl: GuestPtr) -> ApiResult {
         let Some((_, pos)) = self.last_message(tid) else { return ApiResult::Normal(0) };
-        if !self.put_pointl(pptl, pos) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+        if pptl.is_null() || !self.write_pointl_at(pptl, pos) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         ApiResult::Normal(1)
     }
 
@@ -236,10 +237,10 @@ impl super::Loader {
     }
 
     /// WinQueryPointerPos(HWND hwndDesktop, PPOINTL pptl) -> BOOL
-    pub(super) fn win_query_pointer_pos(&self, tid: u32, hwnd: u32, pptl: u32) -> ApiResult {
+    pub(super) fn win_query_pointer_pos(&self, tid: u32, hwnd: u32, pptl: GuestPtr) -> ApiResult {
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
         let pos = self.shared.window_mgr.lock_or_recover().key_state.pointer;
-        if !self.put_pointl(pptl, pos) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+        if pptl.is_null() || !self.write_pointl_at(pptl, pos) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         ApiResult::Normal(1)
     }
 

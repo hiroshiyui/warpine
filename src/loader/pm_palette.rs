@@ -17,6 +17,7 @@
 //! of 0 answers the palette's size, and with `hpal` 0 asks about the one
 //! selected in `hps`.
 
+use super::guest_ptr::GuestPtr;
 use std::collections::HashMap;
 
 use super::constants::{LCOLF_CONSECRGB, PMERR_INV_HPS, PMERR_INV_LENGTH_OR_COUNT};
@@ -233,7 +234,7 @@ impl super::Loader {
     /// `WinRealizePalette(hwnd, hps, pcclr)` (PMWIN 941): nothing to
     /// realize on true-colour surfaces: 0 colours changed (`*pcclr` 0 too),
     /// `PAL_ERROR` for an unknown presentation space.
-    pub(super) fn win_realize_palette(&self, tid: u32, hwnd: u32, hps: u32, pcclr: u32) -> u32 {
+    pub(super) fn win_realize_palette(&self, tid: u32, hwnd: u32, hps: u32, pcclr: GuestPtr) -> u32 {
         // The window first, as the call names it (round four: it was not
         // checked at all).
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return PAL_ERROR };
@@ -242,7 +243,7 @@ impl super::Loader {
         if !has_ps {
             return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR);
         }
-        if pcclr != 0 && self.guest_write::<u32>(pcclr, 0).is_none() {
+        if !pcclr.is_null() && self.write_at::<u32>(pcclr, 0).is_none() {
             return self.pm_fail_value(tid, super::constants::PMERR_INVALID_PARAMETERS, PAL_ERROR);
         }
         0
@@ -301,9 +302,9 @@ mod tests {
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HPAL);
         assert_eq!(gpi(&l, 578, &[hps, hpal]), PAL_ERROR, "a deleted palette");
         assert_eq!(gpi(&l, 579, &[0xDEAD]), PAL_ERROR);
-        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, OUT), 0);
-        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, 0xDEAD, OUT), PAL_ERROR);
-        assert_eq!(l.win_realize_palette(0, 0xDEAD_0001, hps, OUT), PAL_ERROR, "a window that is gone");
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, GuestPtr::narrow(OUT)), 0);
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, 0xDEAD, GuestPtr::narrow(OUT)), PAL_ERROR);
+        assert_eq!(l.win_realize_palette(0, 0xDEAD_0001, hps, GuestPtr::narrow(OUT)), PAL_ERROR, "a window that is gone");
     }
 
     #[test]

@@ -34,6 +34,7 @@
 //! replaces the window procedure as `WinSubclassWindow` does; the window
 //! position stays relative to the new parent (the reference does not say).
 
+use super::guest_ptr::GuestPtr;
 use super::constants::{
     HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE, QWP_PFNWP,
     WM_ACTIVATE, WM_QUERYWINDOWPARAMS, WM_SETWINDOWPARAMS, WPM_CBCTLDATA, WPM_CBPRESPARAMS,
@@ -178,7 +179,7 @@ impl WindowManager {
 pub(crate) struct ParamsRequest {
     pub status: u32,
     pub cch: u32,
-    pub psz: Option<u32>,
+    pub psz: Option<GuestPtr>,
 }
 
 impl super::Loader {
@@ -196,7 +197,7 @@ impl super::Loader {
         // check only: params_proc looks the window up again, and one gone
         // by then is counted below, where checked_hwnd reports it.
         if self.pm_check_hwnd(tid, hwnd, false)
-            && let Some(r) = self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_CCHTEXT, cch: 0, psz: Some(0) }, &[]) {
+            && let Some(r) = self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_CCHTEXT, cch: 0, psz: Some(GuestPtr::narrow(0)) }, &[]) {
             return r;
         }
         let process_cp = self.process_codepage();
@@ -253,8 +254,10 @@ impl super::Loader {
         let text_len = u32::try_from(text.len()).ok()?;
         let size = layout.size.checked_add(text_len)?.checked_add(1)?;
         let block = self.shared.mem_mgr.lock_or_recover().alloc_kept(size)?;
-        let psz = psz.unwrap_or(block + layout.size);
-        let mut bytes = layout.block(status, cch, self.we_raise(psz));
+        let psz = psz.unwrap_or(GuestPtr::narrow(block + layout.size));
+        // The text's address as the program has it (ADR-0213 stage 5a:
+        // its own buffer, wherever it is).
+        let mut bytes = layout.block(status, cch, self.mparam_of(psz));
         bytes.extend_from_slice(text);
         bytes.push(0);
         if self.guest_write_bytes(block, &bytes).is_none() {
@@ -301,11 +304,11 @@ impl super::Loader {
     /// `WinQueryWindowText`'s WM_QUERYWINDOWPARAMS (ADR-0209): the
     /// program's buffer as `pszText`, emptied first, so a procedure that
     /// writes nothing gives an empty string; None: read it directly.
-    pub(crate) fn query_text_through_proc(&self, tid: u32, hwnd: u32, cch_max: usize, buf: u32) -> Option<ApiResult> {
+    pub(crate) fn query_text_through_proc(&self, tid: u32, hwnd: u32, cch_max: usize, buf: GuestPtr) -> Option<ApiResult> {
         self.params_proc(hwnd)?;
         let cch = u32::try_from(cch_max).ok()?;
         if cch == 0 { return Some(ApiResult::Normal(0)); }
-        if self.guest_write::<u8>(buf, 0).is_none() { return Some(self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS)); }
+        if self.write_bytes_at(buf, &[0]).is_none() { return Some(self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS)); }
         self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: Some(buf) }, &[])
     }
 
@@ -329,10 +332,10 @@ impl super::Loader {
             ParamsAsk::Length => cch,
             ParamsAsk::Text { buf, max } => {
                 if max == 0 { return 0; }
-                let bytes = self.guest_read_bytes(buf, max as usize).unwrap_or_default();
+                let bytes = self.read_bytes_at(buf, max as usize).unwrap_or_default();
                 let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len()).min(max as usize - 1);
                 // best effort: a buffer the program cannot write gave nothing.
-                if self.guest_write::<u8>(buf + n as u32, 0).is_none() { return 0; }
+                if buf.checked_add(n as u64).and_then(|end| self.write_bytes_at(end, &[0])).is_none() { return 0; }
                 n as u32
             }
         }
@@ -410,7 +413,7 @@ impl super::Loader {
         let mut left = status;
         let mut out_cch = None;
         if status & WPM_CCHTEXT != 0 { out_cch = Some(encoded.len() as u32); left &= !WPM_CCHTEXT; }
-        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(psz, cch as usize, &encoded) {
+        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(GuestPtr::narrow(psz), cch as usize, &encoded) {
             out_cch = Some(n);
             left &= !WPM_TEXT;
         }

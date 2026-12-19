@@ -43,6 +43,7 @@
 // `DDEPM_RETRY` ignored (queues do not fill up); a message outside
 // `WM_DDE_FIRST`..`WM_DDE_LAST` failing with `PMERR_PARAMETER_OUT_OF_RANGE`.
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::managers::SharedBlock;
 use super::mutex_ext::MutexExt;
@@ -183,15 +184,15 @@ impl super::Loader {
     }
 
     /// A DDE name (NULL: empty), bounded.
-    fn dde_name(&self, psz: u32) -> Result<Vec<u8>, u32> {
-        if psz == 0 { return Ok(Vec::new()); }
-        self.guest_cstr(psz, MAX_DDE_NAME).ok_or(PMERR_INVALID_STRING_PARM)
+    fn dde_name(&self, psz: GuestPtr) -> Result<Vec<u8>, u32> {
+        if psz.is_null() { return Ok(Vec::new()); }
+        self.cstr_at(psz, MAX_DDE_NAME).ok_or(PMERR_INVALID_STRING_PARM)
     }
 
     /// The `CONVCONTEXT` at `p` (none for NULL).
-    fn dde_context(&self, p: u32) -> Result<Option<[u8; CONVCONTEXT_SIZE]>, u32> {
-        if p == 0 { return Ok(None); }
-        let b = self.guest_read_bytes(p, CONVCONTEXT_SIZE).ok_or(PMERR_INVALID_PARM)?;
+    fn dde_context(&self, p: GuestPtr) -> Result<Option<[u8; CONVCONTEXT_SIZE]>, u32> {
+        if p.is_null() { return Ok(None); }
+        let b = self.read_bytes_at(p, CONVCONTEXT_SIZE).ok_or(PMERR_INVALID_PARM)?;
         Ok(Some(b.try_into().map_err(|_| PMERR_INVALID_PARM)?))
     }
 
@@ -229,8 +230,8 @@ impl super::Loader {
 
     /// `WinDdeInitiate(hwndClient, pszAppName, pszTopicName, pcctxt)` →
     /// BOOL: send `WM_DDE_INITIATE` to the frames of the process.
-    pub(super) fn win_dde_initiate(&self, tid: u32, client: u32, psz_app: u32, psz_topic: u32,
-                                   pctx: u32) -> ApiResult {
+    pub(super) fn win_dde_initiate(&self, tid: u32, client: u32, psz_app: GuestPtr, psz_topic: GuestPtr,
+                                   pctx: GuestPtr) -> ApiResult {
         // check only: the initiate is sent to other programs and windows,
         // each send looking its windows up again.
         if !self.pm_check_hwnd(tid, client, false) { return ApiResult::Normal(0); }
@@ -266,8 +267,8 @@ impl super::Loader {
     /// `WinDdeRespond(hwndClient, hwndServer, pszAppName, pszTopicName,
     /// pcctxt)` → MRESULT: send `WM_DDE_INITIATEACK` to the client and
     /// return its result.
-    pub(super) fn win_dde_respond(&self, tid: u32, client: u32, server: u32, psz_app: u32,
-                                  psz_topic: u32, pctx: u32) -> ApiResult {
+    pub(super) fn win_dde_respond(&self, tid: u32, client: u32, server: u32, psz_app: GuestPtr,
+                                  psz_topic: GuestPtr, pctx: GuestPtr) -> ApiResult {
         if self.shared.window_mgr.lock_or_recover().is_foreign(client) {
             // check only: the answer is sent to the other program.
             if !self.pm_check_hwnd(tid, server, false) { return ApiResult::Normal(0); }
@@ -294,8 +295,11 @@ impl super::Loader {
 
     /// `WinDdePostMsg(hwndTo, hwndFrom, wm, pddest, flOptions)` → BOOL:
     /// post a DDE message.
-    pub(super) fn win_dde_post_msg(&self, tid: u32, to: u32, from: u32, msg: u32, pddes: u32,
+    pub(super) fn win_dde_post_msg(&self, tid: u32, to: u32, from: u32, msg: u32, pddes: GuestPtr,
                                    fl: u32) -> ApiResult {
+        // A DDESTRUCT is shared memory, which lies below 4 GB: any other
+        // pointer is no such block (ADR-0213 stage 5a).
+        let Some(pddes) = self.low_of(pddes) else { return self.pm_fail(tid, PMERR_INVALID_PARM) };
         let foreign = self.shared.window_mgr.lock_or_recover().is_foreign(to);
         // check only: the message is posted, which looks the window up again.
         if (!foreign && !self.pm_check_hwnd(tid, to, false)) || !self.pm_check_hwnd(tid, from, true) {
@@ -327,8 +331,8 @@ impl super::Loader {
 impl super::Loader {
     /// `WinDdeRespond` to another program's client: `WM_DDE_INITIATEACK`
     /// with a `DDEINIT` given to its process, waited for as a send.
-    fn respond_to_other_program(&self, tid: u32, client: u32, server: u32, psz_app: u32, psz_topic: u32,
-                                pctx: u32) -> ApiResult {
+    fn respond_to_other_program(&self, tid: u32, client: u32, server: u32, psz_app: GuestPtr, psz_topic: GuestPtr,
+                                pctx: GuestPtr) -> ApiResult {
         let calls = if self.remote_resuming(tid) { Vec::new() } else {
             let r = (|| {
                 let app = self.dde_name(psz_app)?;
@@ -436,7 +440,7 @@ mod tests {
         l.guest_write_bytes(APP, b"Srv\0").unwrap();
         l.guest_write_bytes(TOPIC, b"Sys\0").unwrap();
         l.guest_write_bytes(CTX, &[1u8; CONVCONTEXT_SIZE]).unwrap();
-        let chain = match l.win_dde_initiate(TID, client, APP, TOPIC, CTX) {
+        let chain = match l.win_dde_initiate(TID, client, GuestPtr::narrow(APP), GuestPtr::narrow(TOPIC), GuestPtr::narrow(CTX)) {
             ApiResult::CallChain(c) => c,
             other => panic!("a call chain, got {other:?}"),
         };
@@ -456,10 +460,10 @@ mod tests {
     #[test]
     fn initiate_and_respond_check_their_windows() {
         let (l, _, client) = setup();
-        assert!(matches!(l.win_dde_initiate(TID, 0x7777, 0, 0, 0), ApiResult::Normal(0)));
+        assert!(matches!(l.win_dde_initiate(TID, 0x7777, GuestPtr::narrow(0), GuestPtr::narrow(0), GuestPtr::narrow(0)), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_HWND);
-        assert!(matches!(l.win_dde_respond(TID, client, 0x7777, 0, 0, 0), ApiResult::Normal(0)));
-        let chain = match l.win_dde_respond(TID, client, client, 0, 0, 0) {
+        assert!(matches!(l.win_dde_respond(TID, client, 0x7777, GuestPtr::narrow(0), GuestPtr::narrow(0), GuestPtr::narrow(0)), ApiResult::Normal(0)));
+        let chain = match l.win_dde_respond(TID, client, client, GuestPtr::narrow(0), GuestPtr::narrow(0), GuestPtr::narrow(0)) {
             ApiResult::CallChain(c) => c,
             other => panic!("a call chain, got {other:?}"),
         };
@@ -471,19 +475,19 @@ mod tests {
     #[test]
     fn post_msg_queues_the_message_and_checks_it() {
         let (l, hmq, client) = setup();
-        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_DATA, DDES, DDEPM_RETRY),
+        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_DATA, GuestPtr::narrow(DDES), DDEPM_RETRY),
                          ApiResult::Normal(1)));
         let mq = l.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
         let m = mq.lock_or_recover().messages.pop_back().unwrap();
         assert_eq!((m.hwnd, m.msg, m.mp1, m.mp2), (client, WM_DDE_DATA, client, DDES));
-        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_USER, DDES, 0), ApiResult::Normal(0)));
+        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_USER, GuestPtr::narrow(DDES), 0), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_PARAMETER_OUT_OF_RANGE);
-        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_ACK, DDES, 4), ApiResult::Normal(0)));
+        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_ACK, GuestPtr::narrow(DDES), 4), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_FLAG);
         let end = l.shared.guest_mem.size() as u32 - 4;
-        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_ACK, end, 0), ApiResult::Normal(0)));
+        assert!(matches!(l.win_dde_post_msg(TID, client, client, WM_DDE_ACK, GuestPtr::narrow(end), 0), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_PARM);
-        assert!(matches!(l.win_dde_post_msg(TID, 0x7777, client, WM_DDE_ACK, 0, 0), ApiResult::Normal(0)));
+        assert!(matches!(l.win_dde_post_msg(TID, 0x7777, client, WM_DDE_ACK, GuestPtr::narrow(0), 0), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_HWND);
     }
 }
