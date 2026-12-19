@@ -4155,6 +4155,83 @@ pub type CLASSINFO = _CLASSINFO;
 
 pub type PCLASSINFO = *mut _CLASSINFO;
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _CREATESTRUCT {
+    pub pPresParams: PVOID,
+    pub pCtlData: PVOID,
+    pub id: ULONG,
+    pub hwndInsertBehind: HWND,
+    pub hwndOwner: HWND,
+    pub cy: LONG,
+    pub cx: LONG,
+    pub y: LONG,
+    pub x: LONG,
+    pub flStyle: ULONG,
+    pub pszText: PSZ,
+    pub pszClass: PSZ,
+    pub hwndParent: HWND,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_CREATESTRUCT>() == 52);
+    assert!(align_of::<_CREATESTRUCT>() == 2);
+    assert!(offset_of!(_CREATESTRUCT, pPresParams) == 0);
+    assert!(offset_of!(_CREATESTRUCT, pCtlData) == 4);
+    assert!(offset_of!(_CREATESTRUCT, id) == 8);
+    assert!(offset_of!(_CREATESTRUCT, hwndInsertBehind) == 12);
+    assert!(offset_of!(_CREATESTRUCT, hwndOwner) == 16);
+    assert!(offset_of!(_CREATESTRUCT, cy) == 20);
+    assert!(offset_of!(_CREATESTRUCT, cx) == 24);
+    assert!(offset_of!(_CREATESTRUCT, y) == 28);
+    assert!(offset_of!(_CREATESTRUCT, x) == 32);
+    assert!(offset_of!(_CREATESTRUCT, flStyle) == 36);
+    assert!(offset_of!(_CREATESTRUCT, pszText) == 40);
+    assert!(offset_of!(_CREATESTRUCT, pszClass) == 44);
+    assert!(offset_of!(_CREATESTRUCT, hwndParent) == 48);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _CREATESTRUCT {
+    pub pPresParams: PVOID,
+    pub pCtlData: PVOID,
+    pub id: ULONG,
+    pub hwndInsertBehind: HWND,
+    pub hwndOwner: HWND,
+    pub cy: LONG,
+    pub cx: LONG,
+    pub y: LONG,
+    pub x: LONG,
+    pub flStyle: ULONG,
+    pub pszText: PSZ,
+    pub pszClass: PSZ,
+    pub hwndParent: HWND,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_CREATESTRUCT>() == 68);
+    assert!(align_of::<_CREATESTRUCT>() == 2);
+    assert!(offset_of!(_CREATESTRUCT, pPresParams) == 0);
+    assert!(offset_of!(_CREATESTRUCT, pCtlData) == 8);
+    assert!(offset_of!(_CREATESTRUCT, id) == 16);
+    assert!(offset_of!(_CREATESTRUCT, hwndInsertBehind) == 20);
+    assert!(offset_of!(_CREATESTRUCT, hwndOwner) == 24);
+    assert!(offset_of!(_CREATESTRUCT, cy) == 28);
+    assert!(offset_of!(_CREATESTRUCT, cx) == 32);
+    assert!(offset_of!(_CREATESTRUCT, y) == 36);
+    assert!(offset_of!(_CREATESTRUCT, x) == 40);
+    assert!(offset_of!(_CREATESTRUCT, flStyle) == 44);
+    assert!(offset_of!(_CREATESTRUCT, pszText) == 48);
+    assert!(offset_of!(_CREATESTRUCT, pszClass) == 56);
+    assert!(offset_of!(_CREATESTRUCT, hwndParent) == 64);
+};
+
+pub type CREATESTRUCT = _CREATESTRUCT;
+
+pub type PCREATESTRUCT = *mut _CREATESTRUCT;
+
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _MENUITEM {

@@ -18,6 +18,41 @@
 //!   64-bit layout is the 32-bit one with each pointer word widened to 8
 //!   bytes in place ([`widen_words`], [`narrow_words`], [`wide_offset`];
 //!   the pointer words of each in [`cnr`]).
+//!
+//! And one Warpine hands a program: `WM_CREATE`'s `CREATESTRUCT`
+//! ([`CreateStruct`], round twelve P1).
+
+/// `WM_CREATE`'s `mp2` (PM Reference, `WM_CREATE`; `<pmwin.h>`'s
+/// `CREATESTRUCT`): what the window was created with. The pointers are
+/// the program's own, as it passed them (its class name, text, control
+/// data and presentation parameters; an atom's `0xFFFFxxxx` as it is).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CreateStruct {
+    pub pres_params: u32,
+    pub ctl_data: u32,
+    pub id: u32,
+    pub insert_behind: u32,
+    pub owner: u32,
+    pub cy: i32,
+    pub cx: i32,
+    pub y: i32,
+    pub x: i32,
+    pub style: u32,
+    pub text: u32,
+    pub class: u32,
+    pub parent: u32,
+}
+
+/// `sizeof(CREATESTRUCT)` in a 32-bit program: 13 words.
+pub const CREATESTRUCT_SIZE: usize = 13 * 4;
+
+impl CreateStruct {
+    /// Its words in a 32-bit program, in `<pmwin.h>`'s order.
+    pub fn words32(&self) -> [u32; 13] {
+        [self.pres_params, self.ctl_data, self.id, self.insert_behind, self.owner,
+         self.cy as u32, self.cx as u32, self.y as u32, self.x as u32, self.style, self.text, self.class, self.parent]
+    }
+}
 
 /// `MAXNAMEL` (`<pmwin.h>`): longest switch-list title.
 pub const MAXNAMEL: usize = 60;
@@ -374,6 +409,16 @@ pub fn narrow_words(wide: &[u32], n: usize, ptrs: &[usize], lower: impl Fn(u64) 
 
 #[cfg(test)]
 mod tests {
+    /// Round twelve P1: `CREATESTRUCT`'s words in `<pmwin.h>`'s order
+    /// (the SDK's layout test holds the offsets to Open Watcom's).
+    #[test]
+    fn a_createstruct_is_laid_out_as_pmwin_h_has_it() {
+        let cs = super::CreateStruct { pres_params: 1, ctl_data: 2, id: 3, insert_behind: 4, owner: 5, cy: -6, cx: 7, y: 8, x: -9,
+                                       style: 10, text: 11, class: 0xFFFF_0003, parent: 13 };
+        assert_eq!(cs.words32(), [1, 2, 3, 4, 5, (-6i32) as u32, 7, 8, (-9i32) as u32, 10, 11, 0xFFFF_0003, 13]);
+        assert_eq!(super::CREATESTRUCT_SIZE, cs.words32().len() * 4);
+    }
+
     use super::*;
 
     /// The 64-bit offsets are those `crates/warpine-os2-sys` asserts for

@@ -1378,15 +1378,18 @@ impl super::Loader {
                                         // the guest caller will do `add esp, N` itself.
                                         if !self.is_we() { regs.rax = result as u64; }
                                     }
-                                    FrameKind::WmCreate { h_frame, veto } => {
+                                    FrameKind::WmCreate { h_frame, veto, client_out } => {
                                         // WM_CREATE returned; pass the window handle
-                                        // back to the caller. WinCreateWindow's
-                                        // (`veto`): TRUE discards the window, with
-                                        // no more calls into the program, and the
-                                        // call returns NULLHANDLE. WinCreateStdWindow
-                                        // ignores the result still.
+                                        // back to the caller. With `veto` (both
+                                        // WinCreateWindow and WinCreateStdWindow,
+                                        // round twelve P1) TRUE discards the window
+                                        // (the standard window's frame, its client
+                                        // with it), with no more calls into the
+                                        // program, and the call returns NULLHANDLE,
+                                        // `*phwndClient` too.
                                         if veto && result != 0 {
                                             self.discard_created_window(h_frame);
+                                            if client_out != 0 { self.write_out::<u32>(client_out, 0); }
                                             regs.rax = 0;
                                         } else {
                                             regs.rax = h_frame as u64;
@@ -1782,7 +1785,7 @@ impl super::Loader {
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
-                            ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame, ctl_data, veto } => {
+                            ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame, ctl_data, veto, create, client_out } => {
                                 // Dispatch WM_CREATE synchronously; after the callback
                                 // returns CALLBACK_RET_TRAP, FrameKind::WmCreate writes
                                 // h_frame into EAX as WinCreateStdWindow's return value.
@@ -1792,15 +1795,23 @@ impl super::Loader {
                                     call_cfa: 0,
                                     saved_rip: return_addr,
                                     saved_rsp,
-                                    kind: FrameKind::WmCreate { h_frame, veto },
+                                    kind: FrameKind::WmCreate { h_frame, veto, client_out },
                                 });
                                 // mp1 is the control data (a WE program's
-                                // pointer as its own address); mp2, the
-                                // CREATESTRUCT, is NULL still.
-                                let top = regs.rsp;
+                                // pointer as its own address); mp2 the
+                                // CREATESTRUCT, just below the caller's
+                                // stack, above the callback's frame (round
+                                // twelve P1; a WE program's is NULL still).
                                 let mp1 = if self.is_we() { self.we_raise(ctl_data) } else { u64::from(ctl_data) };
+                                let (top, mp2) = if self.is_we() { (regs.rsp, 0) } else {
+                                    let pcs = guest_data_below(self, regs.rsp, super::pm_structs::CREATESTRUCT_SIZE as u64) as u32;
+                                    for (i, v) in create.words32().into_iter().enumerate() {
+                                        self.write_out::<u32>(pcs.wrapping_add((i as u32).wrapping_mul(4)), v);
+                                    }
+                                    (u64::from(pcs), u64::from(pcs))
+                                };
                                 set_up_callback(&mut *vcpu, self, &mut regs, callback_stack, top, wnd_proc,
-                                                &[u64::from(hwnd), u64::from(WM_CREATE), mp1, 0]);
+                                                &[u64::from(hwnd), u64::from(WM_CREATE), mp1, mp2]);
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }

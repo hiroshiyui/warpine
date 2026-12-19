@@ -772,10 +772,12 @@ This mechanism is **re-entrant** — a window procedure can call `WinSendMsg`, w
 
 In real OS/2 PM, `WinCreateStdWindow` dispatches `WM_CREATE` **synchronously** to the client window procedure before returning the frame handle to the caller.  Warpine replicates this via a dedicated `ApiResult` variant:
 
-1. `WinCreateStdWindow` (ordinal 908) creates the frame and client `OS2Window` entries, then — if the registered class has a non-zero `pfn_wp` — returns `ApiResult::WmCreateCallback { wnd_proc, hwnd: h_client, h_frame }`.
-2. The VMEXIT loop saves the original return address (from `WinCreateStdWindow`'s call site) as `FrameKind::WmCreate { h_frame }` on the callback stack, then pushes `WM_CREATE` arguments onto the guest stack and jumps to `wnd_proc`.
+1. `WinCreateStdWindow` (ordinal 908) creates the frame and client `OS2Window` entries, then — if the registered class has a non-zero `pfn_wp` — returns `ApiResult::WmCreateCallback { wnd_proc, hwnd: h_client, h_frame, create, client_out, .. }`; `WinCreateWindow` (909) the same for its window, `create` holding what the call was given.
+2. The VMEXIT loop saves the original return address (from the call site) as `FrameKind::WmCreate { h_frame, veto, client_out }` on the callback stack, writes the `CREATESTRUCT` (`pm_structs::CreateStruct::words32`, 52 bytes) just below the caller's stack, then pushes `WM_CREATE`'s arguments (mp1 the control data, mp2 that structure; a WE program's mp2 NULL still) and jumps to `wnd_proc`.
 3. The WndProc executes (typically creating child controls via `WinCreateWindow`), then returns to `CALLBACK_RET_TRAP`.
-4. `FrameKind::WmCreate` causes the trap handler to write `h_frame` into guest EAX — the correct return value of `WinCreateStdWindow`.
+4. `FrameKind::WmCreate` causes the trap handler to write `h_frame` into guest EAX — the call's return value — or, when the procedure answered TRUE (`veto`, both calls since round twelve P1), to discard the window (`discard_created_window`, no calls into it), write NULLHANDLE to `*phwndClient` and return NULLHANDLE.
+
+A dialog template's items of the program's own classes (`WinDlgBox`, `WinLoadDlg`, `WinCreateDlg`) are recorded in `WindowManager::dialog_creates` as they are made, with their `CREATESTRUCT` pointing into the template (`res_templates::ItemOffsets`); `start_dialog` sends them `WM_CREATE` as a call chain (`CallStep::send_block`, the structure as the step's block, `CHAIN_BLOCK_BYTES` 64) before `WM_INITDLG`, and `ChainThen::DialogItemsCreated` discards those that answered TRUE.
 
 Applications that create their child controls inside `WM_CREATE` (the standard OS/2 pattern) require this synchronous dispatch.  Without it, `WinCreateStdWindow` returns before any controls exist.
 
@@ -2388,7 +2390,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4009: 3805 warpine + 40 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 29 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
+The unit tests (4010: 3806 warpine + 40 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 29 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2770,7 +2772,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4009 unit tests (3805 warpine + 40 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 480 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4010 unit tests (3806 warpine + 40 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 481 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

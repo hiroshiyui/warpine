@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_create_test.rc - a dialog with two items of the program's own
+   classes: one keeps its creation, one refuses it (WM_CREATE TRUE) */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_create_test.h"
+
+DLGTEMPLATE ID_DLG LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Created items", ID_DLG, 40, 60, 200, 90, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        /* Control data: a ULONG size (two words, as wrc writes every
+           CTLDATA number in two bytes), then two words of its own. */
+        CONTROL "Item", ID_ITEM, 8, 50, 80, 20, "CreateCls", WS_VISIBLE
+                CTLDATA 8, 0, 0x5A5A, 0x1234
+        CONTROL "Vetoed", ID_VETO, 100, 50, 80, 20, "VetoCls", WS_VISIBLE
+        PUSHBUTTON "OK", ID_OK, 8, 8, 50, 14
+    END
+END

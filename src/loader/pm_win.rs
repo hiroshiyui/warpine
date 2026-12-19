@@ -470,14 +470,31 @@ impl super::Loader {
                 // before returning h_frame to the guest.  This mirrors real OS/2 PM
                 // behaviour: controls and timers set up in WM_CREATE are ready before
                 // WinCreateStdWindow returns.
+                // Its TRUE fails the call: the frame is destroyed and
+                // NULLHANDLE returned (PM Reference, WM_CREATE; round twelve
+                // P1, it was ignored).
                 if pfn_wp_client != 0 {
                     debug!("  [VCPU {}] WinCreateStdWindow: dispatching WM_CREATE to pfn_wp=0x{:08X}", vcpu_id, pfn_wp_client);
+                    // The client as made: its class, its style and place in
+                    // the frame, owned by it, FID_CLIENT; no text, control
+                    // data or presentation parameters (Warpine's reading).
+                    let create = {
+                        let wm = self.shared.window_mgr.lock_or_recover();
+                        let w = wm.get_window(h_client);
+                        super::pm_structs::CreateStruct {
+                            id: FID_CLIENT, insert_behind: HWND_TOP, owner: h_frame, parent: h_frame,
+                            cy: w.map_or(0, |w| w.cy), cx: w.map_or(0, |w| w.cx), y: w.map_or(0, |w| w.y), x: w.map_or(0, |w| w.x),
+                            style: client_style, class: psz_class_name_ptr, ..Default::default()
+                        }
+                    };
                     return ApiResult::WmCreateCallback {
                         wnd_proc: pfn_wp_client,
                         hwnd: h_client,
                         h_frame,
                         ctl_data: 0,
-                        veto: false,
+                        veto: true,
+                        create,
+                        client_out: phwnd_client_ptr,
                     };
                 }
 
@@ -1818,7 +1835,9 @@ impl super::Loader {
                     read_stack(20) as i32, read_stack(24) as i32,
                     read_stack(28) as i32, read_stack(32) as i32);
                 let hwnd_owner      = read_stack(36);
-                // hwndInsertBehind (+40) — ignored for now
+                // hwndInsertBehind (+40): only WM_CREATE's CREATESTRUCT
+                // shows it yet.
+                let insert_behind   = read_stack(40);
                 let id              = read_stack(44);
                 let p_ctl_data      = read_stack(48);
                 let p_pres_params   = read_stack(52);
@@ -1904,7 +1923,14 @@ impl super::Loader {
                 // of the program's.
                 let pfn_wp = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
                 if pfn_wp != 0 {
-                    return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true };
+                    // mp2: what it was made with, the program's own
+                    // pointers (round twelve P1).
+                    let create = super::pm_structs::CreateStruct {
+                        pres_params: p_pres_params, ctl_data: p_ctl_data, id, insert_behind, owner: hwnd_owner,
+                        cy, cx, y, x, style: fl_style, text: psz_name, class: psz_class, parent: hwnd_parent,
+                    };
+                    return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true,
+                                                         create, client_out: 0 };
                 }
                 ApiResult::Normal(hwnd)
             }
@@ -2685,6 +2711,9 @@ impl super::Loader {
     pub(super) fn load_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                    hmod: u32, id_dlg: u32, p_create_params: u32) -> (u32, u32) {
         let (hwnd_dlg, hmq, focus) = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
+        // A notebook page's items of the program's classes get no WM_CREATE
+        // yet: its WM_INITDLG is queued, not sent (doc/TODOs.md).
+        self.shared.window_mgr.lock_or_recover().dialog_creates.remove(&hwnd_dlg);
         if hwnd_dlg != 0 { self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params); }
         (hwnd_dlg, hmq)
     }
@@ -2706,14 +2735,15 @@ impl super::Loader {
         }
         let codepage = self.thread_codepage(vcpu_id);
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_DIALOG, id_dlg as u16);
-        let template = res
-            .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)))
-            .and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage));
+        let read = res
+            .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)).map(|d| (addr, d)));
+        let at = read.as_ref().map(|(addr, data)| (*addr, data.len()));
+        let template = read.and_then(|(_, data)| super::pm_dialog::parse_dlg_template(&data, codepage));
         if template.is_none() {
             warn!("  [VCPU {}] dialog {}: no usable RT_DIALOG resource", vcpu_id, id_dlg);
         }
-        let (hwnd_dlg, hmq, focus) = self.create_dialog(
-            vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
+        let (hwnd_dlg, hmq, focus) = self.create_dialog_at(
+            vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, at);
         // Its statics' pictures come from the same module (round seven P5).
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd_dlg) {
             w.resource_module = hmod;
@@ -2728,6 +2758,8 @@ impl super::Loader {
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32, p_create_params: u32) -> u32 {
         let (hwnd_dlg, hmq, focus) = self.make_dialog_template(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, addr);
+        // As load_dialog's: no WM_CREATE for a notebook page's items yet.
+        self.shared.window_mgr.lock_or_recover().dialog_creates.remove(&hwnd_dlg);
         if hwnd_dlg != 0 { self.queue_dialog_start(hwnd_dlg, hmq, focus, p_create_params); }
         hwnd_dlg
     }
@@ -2742,13 +2774,14 @@ impl super::Loader {
             return (0, 0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
-        let template = self.guest_read::<u16>(addr)
-            .and_then(|cb| self.guest_read_bytes(addr, (cb as usize).min(MAX_DLG_TEMPLATE)))
-            .and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage));
+        let read = self.guest_read::<u16>(addr)
+            .and_then(|cb| self.guest_read_bytes(addr, (cb as usize).min(MAX_DLG_TEMPLATE)));
+        let at = read.as_ref().map(|data| (addr, data.len()));
+        let template = read.and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage));
         if template.is_none() {
             warn!("  [VCPU {}] dialog template at 0x{:08X} not usable", vcpu_id, addr);
         }
-        self.create_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template)
+        self.create_dialog_at(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, at)
     }
 
     /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg`: send the new dialog
@@ -2761,6 +2794,52 @@ impl super::Loader {
     /// `made` is [`Self::make_dialog`]'s `(hwnd_dlg, hmq, focus)`.
     pub(super) fn start_dialog(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
                                p_create_params: u32, modal: bool) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let (hwnd_dlg, hmq, focus) = made;
+        // Its items of the program's own classes first get WM_CREATE, in
+        // template order, their control data in mp1 and the CREATESTRUCT
+        // in mp2 (round twelve P1; a WE program's mp2 NULL still).
+        let creates = self.shared.window_mgr.lock_or_recover().dialog_creates.get(&hwnd_dlg).cloned().unwrap_or_default();
+        if !creates.is_empty() {
+            let steps = creates.iter().map(|c| {
+                let block = if self.is_we() { Vec::new() } else { c.create.words32().to_vec() };
+                CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block)
+            }).collect();
+            return self.start_chain(CallChain::new(vcpu_id, steps, false, ChainThen::DialogItemsCreated {
+                hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, params: p_create_params }).positional());
+        }
+        self.start_chain(self.dialog_init_chain(vcpu_id, made, pfn_dlg_proc, p_create_params, modal))
+    }
+
+    /// Dialog `made.0`'s items were sent WM_CREATE ([`Self::start_dialog`];
+    /// `results` one per item, in order): an item that answered TRUE is
+    /// discarded with its children, no more calls into it (Warpine's
+    /// reading of WinCreateWindow's veto for a template's item: left out of
+    /// the dialog, the dialog made without it), the focus moved on if it
+    /// was the one to get it; then WM_INITDLG.
+    pub(super) fn dialog_items_created(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
+                                       results: &[u32]) -> super::pm_hook::ChainEnd {
+        use super::pm_hook::ChainEnd;
+        let (hwnd_dlg, hmq, mut focus) = made;
+        let creates = self.shared.window_mgr.lock_or_recover().dialog_creates.remove(&hwnd_dlg).unwrap_or_default();
+        for (c, &r) in creates.iter().zip(results) {
+            if r != 0 { self.discard_created_window(c.hwnd); }
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // A procedure that destroyed the dialog: no WM_INITDLG, as
+        // `dialog_started` ends one destroyed by it.
+        if !wm.is_window(hwnd_dlg) { return ChainEnd::Return(if modal { DID_ERROR } else { hwnd_dlg }); }
+        if focus != 0 && !wm.is_window(focus) {
+            focus = wm.initial_dialog_focus(hwnd_dlg, None).unwrap_or(0);
+            if focus != 0 { wm.focus_hwnd = focus; }
+        }
+        drop(wm);
+        ChainEnd::Next(Box::new(self.dialog_init_chain(tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal)))
+    }
+
+    /// The chain sending dialog `made.0` WM_INITDLG ([`Self::start_dialog`]).
+    fn dialog_init_chain(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
+                         p_create_params: u32, modal: bool) -> super::pm_hook::CallChain {
         let (hwnd_dlg, hmq, focus) = made;
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         // A WE program's creation parameters above 4 GB were lowered at
@@ -2777,8 +2856,8 @@ impl super::Loader {
             wm.begin_modal_dialog(hwnd_dlg, true);
             wm.get_window(hwnd_dlg).map_or(0, |w| w.modal_owner)
         } else { 0 };
-        self.start_chain(CallChain::new(vcpu_id, vec![step], false,
-            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, owner }))
+        CallChain::new(vcpu_id, vec![step], false,
+            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, owner })
     }
 
     /// A dialog's procedure answered WM_INITDLG ([`Self::start_dialog`]):
@@ -2839,13 +2918,23 @@ impl super::Loader {
     /// dialog and its controls after their own.
     pub(super) fn create_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                      template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
-        let made = self.create_dialog_windows(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template);
+        self.create_dialog_at(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, None)
+    }
+
+    /// [`Self::create_dialog`] from the program's template at `at`
+    /// (`(address, bytes read)`): its items of the program's own classes
+    /// are recorded for WM_CREATE, their CREATESTRUCT's pointers into the
+    /// template ([`WindowManager::dialog_creates`], round twelve P1).
+    pub(super) fn create_dialog_at(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
+                     template: Option<super::pm_dialog::DlgTemplate>, at: Option<(u32, usize)>) -> (u32, u32, u32) {
+        let made = self.create_dialog_windows(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, at);
         if made.0 != 0 { self.apply_user_presparams_on_create(made.0); }
         made
     }
 
     fn create_dialog_windows(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
-                     template: Option<super::pm_dialog::DlgTemplate>) -> (u32, u32, u32) {
+                     template: Option<super::pm_dialog::DlgTemplate>, at: Option<(u32, usize)>) -> (u32, u32, u32) {
+        use super::res_templates::ItemOffsets;
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
         for (id, v) in template.iter().flat_map(|t| t.dialog.pres_params.iter().chain(t.items.iter().flat_map(|i| &i.pres_params))) {
             super::pm_presparam::warm_font(*id, v);
@@ -2919,6 +3008,22 @@ impl super::Loader {
                 wm.build_picture_button(ch, &item.ctl_data);
                 wm.build_notebook(ch);
                 wm.build_container(ch);
+                // An item of the program's own class: WM_CREATE before the
+                // dialog's WM_INITDLG, with pointers into the template
+                // where its parts lie inside what was read (round twelve
+                // P1; the hwndInsertBehind is Warpine's choice).
+                if let Some((base, size)) = at && let Some(w) = wm.get_window(ch).filter(|w| w.pfn_wp != 0) {
+                    let o = &item.offsets;
+                    let ptr = |off: u16, len: usize| ItemOffsets::inside(off, len, size).map_or(0, |off| base.wrapping_add(u32::from(off)));
+                    let create = super::pm_structs::CreateStruct {
+                        pres_params: ptr(o.pres_params, 4), ctl_data: ptr(o.ctl_data, 2), id: w.id, insert_behind: HWND_TOP,
+                        owner: w.owner, cy: w.cy, cx: w.cx, y: w.y, x: w.x, style: w.style, text: ptr(o.text, 1),
+                        class: if o.class_is_atom { 0xFFFF_0000 | u32::from(o.class) } else { ptr(o.class, 1) },
+                        parent,
+                    };
+                    let entry = super::pm_types::DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create };
+                    wm.dialog_creates.entry(h).or_default().push(entry);
+                }
                 controls.push(ch);
             }
             // The title bar, system menu and min / max controls the
@@ -3825,6 +3930,7 @@ mod tests {
         let item = |class: &str, text: &str, x, y, cx, cy, id| DlgItem {
             class_name: class.to_string(), text: text.to_string(),
             x, y, cx, cy, id, style: WS_VISIBLE, parent: None, pres_params: Vec::new(), ctl_data: Vec::new(),
+            offsets: Default::default(),
         };
         let template = DlgTemplate {
             dialog: item("WC_FRAME", "About", 40, 40, 180, 80, 101),

@@ -951,6 +951,24 @@ typedef struct _CLASSINFO {
     ULONG cbWindowData;
 } CLASSINFO, *PCLASSINFO;
 
+/* WM_CREATE's mp2: what the window was created with (PM Reference,
+ * WM_CREATE; Open Watcom's pmwin.h layout). */
+typedef struct _CREATESTRUCT {
+    PVOID pPresParams;
+    PVOID pCtlData;
+    ULONG id;
+    HWND  hwndInsertBehind;
+    HWND  hwndOwner;
+    LONG  cy;
+    LONG  cx;
+    LONG  y;
+    LONG  x;
+    ULONG flStyle;
+    PSZ   pszText;
+    PSZ   pszClass;
+    HWND  hwndParent;
+} CREATESTRUCT, *PCREATESTRUCT;
+
 typedef struct _MENUITEM {
     SHORT  iPosition;
     USHORT afStyle;

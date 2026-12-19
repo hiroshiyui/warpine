@@ -173,8 +173,10 @@ pub const HLPM_MENU: i32 = -3;
 /// Most hooks one queue (or the process) can have at once.
 pub const MAX_HOOKS_PER_SCOPE: usize = 64;
 /// Bytes reserved below the API caller's stack for the structure a chained
-/// call passes (`SMHSTRUCT`, `RECTL`, `QMSG`, the `SWP` of `WM_MINMAXFRAME`).
-pub const CHAIN_BLOCK_BYTES: u32 = 48;
+/// call passes (`SMHSTRUCT`, `RECTL`, `QMSG`, the `SWP` of `WM_MINMAXFRAME`,
+/// `WM_CREATE`'s `CREATESTRUCT`, 52 bytes: round twelve P1, it was 48).
+pub const CHAIN_BLOCK_BYTES: u32 = 64;
+const _: () = assert!(super::pm_structs::CREATESTRUCT_SIZE as u32 <= CHAIN_BLOCK_BYTES);
 /// Most arguments of a chained call (the message-control hook takes 7).
 pub const MAX_CHAIN_ARGS: usize = 8;
 /// The most host frames (calls into the guest: window procedures, dialog
@@ -385,6 +387,14 @@ impl CallStep {
         }
     }
 
+    /// Message `msg` sent to `hwnd`'s procedure `wnd_proc` with `mp1`, its
+    /// mp2 the address of `block`, copied below the caller's stack (empty:
+    /// mp2 NULL).
+    pub fn send_block(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u32, block: Vec<u32>) -> Self {
+        CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, 0], block, block_arg: 3,
+                          stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None }
+    }
+
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
     /// a guest procedure gets them whole (ADR-0188 addendum 5). A window
     /// without one gets the low halves (`Self::send`): a caller of the
@@ -451,6 +461,11 @@ pub(crate) enum ChainThen {
     /// (`modal`, procedure `dlg_proc`, `owner` the frame it disabled) or
     /// return its handle.
     DialogStarted { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, owner: u32 },
+    /// The items of dialog `hwnd_dlg` of the program's own classes were
+    /// sent WM_CREATE (round twelve P1, positional): leave out those that
+    /// answered TRUE, then WM_INITDLG as [`Self::DialogStarted`] does
+    /// (`params` its mp2).
+    DialogItemsCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u32 },
     /// The message-filter hooks of a modal loop saw the message in the
     /// `QMSG` at `pqmsg`: dispatch it (unless swallowed) and go on with
     /// the loop.
@@ -835,6 +850,8 @@ impl Loader {
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc, modal, owner } =>
                 self.dialog_started(hwnd_dlg, hmq, focus, dlg_proc, modal, owner, chain.last),
+            ChainThen::DialogItemsCreated { hwnd_dlg, hmq, focus, dlg_proc, modal, params } =>
+                self.dialog_items_created(chain.tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal, &chain.results),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);

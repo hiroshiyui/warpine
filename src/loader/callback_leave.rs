@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn only_calls_with_nothing_left_to_finish_are_left() {
         assert!(leavable(&FrameKind::PmCallback));
-        assert!(leavable(&FrameKind::WmCreate { h_frame: 1, veto: false }));
+        assert!(leavable(&FrameKind::WmCreate { h_frame: 1, veto: false, client_out: 0 }));
         assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
         assert!(leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination (second addendum)");
         assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));

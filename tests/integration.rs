@@ -12933,6 +12933,15 @@ fn gui_pm_presparam_test_matches_golden() {
                      "2000 dump {dump}\n2100 quit\n");
 }
 
+/// pm_create_test (round twelve P1): WM_CREATE's CREATESTRUCT from
+/// WinCreateWindow and WinCreateStdWindow, a client answering TRUE failing
+/// WinCreateStdWindow, and a dialog template's items of the program's
+/// classes getting WM_CREATE before WM_INITDLG, the refusing one left out.
+#[test]
+fn gui_pm_create_test_gives_createstruct_and_honours_a_refusal() {
+    assert_sample_checks_pass("samples/pm_create_test/pm_create_test.exe", "pm_create_test", 40);
+}
+
 /// pm_ctldata_test: a wrc dialog whose slider and value set take SLDCDATA /
 /// VSCDATA from CTLDATA, VN_HELP from a value set, and a circular slider
 /// asking its owner for the background (CSN_QUERYBACKGROUNDCOLOR).

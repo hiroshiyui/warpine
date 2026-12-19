@@ -74,6 +74,35 @@ pub struct DlgItem {
     /// The item's control data (`CTLDATA`, e.g. a slider's `SLDCDATA`), at
     /// most [`MAX_DLG_CTL_DATA`] bytes; empty when it has none.
     pub ctl_data: Vec<u8>,
+    /// Where its parts lie in the template, as its `DLGTITEM` gives them
+    /// ([`NO_OFFSET`]: none): `WM_CREATE`'s `CREATESTRUCT` points into
+    /// the template's own memory (round twelve P1).
+    pub offsets: ItemOffsets,
+}
+
+/// A `DLGTITEM`'s offsets into its template (each [`NO_OFFSET`] when it
+/// has none; `class` an atom when `class_is_atom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemOffsets {
+    pub class: u16,
+    pub class_is_atom: bool,
+    pub text: u16,
+    pub pres_params: u16,
+    pub ctl_data: u16,
+}
+
+impl Default for ItemOffsets {
+    fn default() -> Self {
+        ItemOffsets { class: NO_OFFSET, class_is_atom: false, text: NO_OFFSET, pres_params: NO_OFFSET, ctl_data: NO_OFFSET }
+    }
+}
+
+impl ItemOffsets {
+    /// The offset `off` of a part `len` bytes long when it lies inside a
+    /// template of `size` bytes, else `None`.
+    pub fn inside(off: u16, len: usize, size: usize) -> Option<u16> {
+        (off != NO_OFFSET && usize::from(off).checked_add(len).is_some_and(|end| end <= size)).then_some(off)
+    }
 }
 
 /// Most control data bytes kept for a dialog item: enough for the
@@ -176,6 +205,13 @@ fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom:
         parent: None,
         pres_params,
         ctl_data,
+        offsets: ItemOffsets {
+            class: w(DI_OFF_CLASS),
+            class_is_atom: w(DI_CCH_CLASS) == 0,
+            text: w(DI_OFF_TEXT),
+            pres_params: w(DI_OFF_PRESPARAMS),
+            ctl_data: w(DI_OFF_CTLDATA),
+        },
     }, w(DI_CHILDREN), w(DI_OFF_CTLDATA)))
 }
 

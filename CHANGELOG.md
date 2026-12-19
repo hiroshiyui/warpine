@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **`WM_CREATE`'s `CREATESTRUCT`** (round twelve P1): `mp2` holds what the window was created with (PM Reference, `WM_CREATE`), for `WinCreateWindow`, a standard window's client and a dialog template's items of the program's classes; the SDK declares `CREATESTRUCT` (Open Watcom's layout, `tests/sdk_layout`; the Rust bindings too). Those items now get `WM_CREATE` at all, before the dialog's `WM_INITDLG`, their control data in `mp1`; one answering TRUE is left out of the dialog. `samples/pm_create_test`.
 - **The loader's module tables under a fuzzer** (round eleven K3, ADR-0112 addendum 2026-12-19): `DllManager` and `ResourceManager` move into `module_table.rs`, and `DosLoadModule`'s name shaping into `lx_image::module_request`; the new fuzz target `loader_runtime` drives load, load-again, free and initialisation sequences against a model.
 - **The desktop's default wallpaper is `wallpaper-07.png`** (was `wallpaper-05.png`, ADR-0208 addendum 2026-12-19): the session's desktop, its background never set, shows it.
 - **Five more wallpapers**: `wallpaper-08.png` … `wallpaper-12.png` (brushed metal, a rain forest, a campfire, coffee beans, a bowl of ramen; 1920 × 1072, AI-assisted, CC0, with the same disclosure in their metadata as the others) join the set the Workplace Shell installs in `C:\WARPINE\WALLPAPERS` and its Wallpaper Palette lists.
@@ -80,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **`WinCreateStdWindow` ignored its client's TRUE to `WM_CREATE`** (round twelve P1): the frame now goes and the call returns NULLHANDLE, `*phwndClient` NULLHANDLE too. A call chain's block had room for 48 bytes, so a structure of more was cut short; it has 64, checked at compile time against the `CREATESTRUCT`.
 - **A DLL a module imports that is found but refused stops the load** (code review of round eleven): a damaged file, one of the other width or one with a resource past its object was only logged, and the program started with its imports from it left at 0 (or `DosLoadModule` of a module importing it succeeded); the program now does not start, naming the module, and `DosLoadModule` fails with the DLL's error. A DLL not found is still only logged, as before.
 - **`DosLoadModule("mydll.dll")` loaded a second copy** of a module the program imports as `MYDLL`, with its own data and a second `_DLL_InitTerm`: a plain name is named without `.DLL`, as a static import is (code review of round eleven).
 - **A module freed before its `_DLL_InitTerm` ran** left that call waiting, to run code in its freed objects; `.DLL` alone was taken as a module name and searched for as the file `.DLL`, and is refused now (both found by `loader_runtime`, round eleven K3).

@@ -1140,7 +1140,7 @@ pub(super) mod tests {
 
     fn item(class: &str, text: &str, (x, y, cx, cy): (i16, i16, i16, i16), id: u16, style: u32) -> DlgItem {
         DlgItem { class_name: class.into(), text: text.into(), x, y, cx, cy, id, style: WS_VISIBLE | style, parent: None,
-                  pres_params: Vec::new(), ctl_data: Vec::new() }
+                  pres_params: Vec::new(), ctl_data: Vec::new(), offsets: Default::default() }
     }
 
     /// A dialog with a label, an entry field, a list box, a check box and

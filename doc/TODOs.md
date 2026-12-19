@@ -134,7 +134,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
 - [ ] **System and pop-up menus**
 - [ ] **PM errors**
-  - [ ] `WM_CREATE`'s rest: `mp2` is NULL, not the `CREATESTRUCT` (to be built at the program's width); `WinCreateStdWindow` ignores its client's TRUE result; a program class's windows made from a dialog template get no `WM_CREATE` (`WinCreateWindow` sends it since 2026-12-18, the control data in `mp1`, TRUE discarding the window).
+  - [ ] `WM_CREATE`'s rest (round twelve P1 gave `mp2` its `CREATESTRUCT` for 32-bit programs, `WinCreateStdWindow` its client's veto and a dialog template's items of the program's classes their `WM_CREATE`): a WE program's `mp2` is NULL still (round thirteen W3, LP64's layout); a notebook page's items get none, as its `WM_INITDLG` is queued, not sent; a template's items get theirs once all of them are made (PM sends each as its item is created, so an item's `WM_CREATE` sees the later ones already there), and `hwndInsertBehind` is `HWND_TOP` for them and for a standard window's client.
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
