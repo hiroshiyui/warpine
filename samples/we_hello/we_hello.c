@@ -250,6 +250,19 @@ static int run_high(void)
     check("a guard page above 4 GB reaches the handler", high_guard_seen == 1 && h[0x4000] == 'g');
     DosUnsetExceptionHandler(&rec);
     check("DosFreeMem above 4 GB", DosFreeMem(high) == NO_ERROR && DosFreeMem(low) == NO_ERROR);
+    /* One refusal rule (ADR-0213 addendum): a pointer past 4 GB that is no
+     * memory fails as the handler fails one below 4 GB, after the checks
+     * it makes first; it does not hide a bad handle or level. */
+    {
+        PVOID nowhere = (PVOID)0x700000000000UL;
+        HDIR nodir = HDIR_CREATE;
+        ULONG one = 1, got = 0, state = 0;
+        AVAILDATA avail;
+        check("a buffer that is no memory does not hide a bad handle", DosRead(0xFFF0, nowhere, 4, &got) == ERROR_INVALID_HANDLE);
+        check("nor a bad level", DosFindFirst("C:\\*", &nodir, FILE_NORMAL, nowhere, 64, &one, 99) == ERROR_INVALID_LEVEL);
+        check("nor a handle that is no pipe's", DosPeekNPipe(0xFFF0, nowhere, 4, &got, &avail, &state) == ERROR_BAD_PIPE);
+        check("DosFreeMem of an address that is no block", DosFreeMem(nowhere) == ERROR_INVALID_ADDRESS);
+    }
     /* More than 2 GB (ADR-0203 addendum, the larger pool): 2.25 GB
      * reserved, its last page committed and written, then freed. */
     PVOID big = 0;
@@ -307,6 +320,14 @@ static int run_high(void)
     DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
     check("DosRead into past 4 GB", e && DosRead(hf, e + 0x400000, io, &n) == NO_ERROR && n == io
           && memcmp(e + 0x400000, e + 0x100000, io) == 0);
+    /* A buffer past 4 GB the program may not write: the read takes
+     * nothing from the file (ADR-0193 rule 6). */
+    ULONG pos = 1;
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    check("DosRead into a decommitted page past 4 GB takes nothing",
+          e && DosSetMem(e + 0x30000, 0x1000, PAG_DECOMMIT) == NO_ERROR
+          && DosRead(hf, e + 0x30000, 4, &n) == ERROR_INVALID_PARAMETER
+          && DosSetFilePtr(hf, 0, FILE_CURRENT, &pos) == NO_ERROR && pos == 0);
     DosClose(hf);
     DosDelete("C:\\WEEXT.TXT");
     /* The first registry call that takes a pointer past 4 GB whole. */

@@ -3755,14 +3755,14 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 54, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 59, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
         assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
-        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 15
+        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 19
                 || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);

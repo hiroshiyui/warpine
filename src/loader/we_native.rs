@@ -55,7 +55,9 @@ fn through(l: &super::Loader, ptrs: &[(u64, Span)], f: impl FnOnce(&[u32]) -> u3
 fn fs_attach(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
     let len = l.read_at::<u32>(GuestPtr::wide(a[4])).unwrap_or(0);
     through(l, &[(a[0], Span::Str), (a[3], written(len)), (a[4], PLACE)], |p| {
-        if p[2] != 0 && l.guest_write::<u32>(p[2], len).is_none() { return super::constants::ERROR_INVALID_PARAMETER; }
+        // Written best effort: a place that cannot be written is the
+        // handler's to fail, after its checks of the name (one refusal rule).
+        if p[2] != 0 { let _ = l.guest_write::<u32>(p[2], len); }
         l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), p[1], p[2])
     })
 }
@@ -102,4 +104,69 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
 /// The native entry of call `name` of `module`, if it has one.
 pub(crate) fn find(module: &str, name: &str) -> Option<&'static WeNative> {
     WE_NATIVE.iter().find(|n| n.module == module && n.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::constants::{ERROR_INVALID_PARAMETER, NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA};
+    use crate::loader::guest_ptr::NO_MEMORY;
+    use crate::loader::vm_backend::mock::MockVcpu;
+    use crate::loader::we_exec::{WeRefused, WeResult};
+    use std::sync::atomic::Ordering;
+
+    /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
+    /// call: a pointer that is no memory answers the same wherever it
+    /// points, as the handler answers such a pointer below 4 GB: the
+    /// address that is none there, one in neither the window nor the
+    /// area, and one in the area that no block holds.
+    #[test]
+    fn a_pointer_that_is_no_memory_fails_as_below_4_gb() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        // Each pointer argument its own 64 KB of committed zeros, so two
+        // written spans never overlap.
+        const SLICE: u64 = 0x1_0000;
+        let mut good = 0u64;
+        assert_eq!(l.ext_alloc_mem((NATIVE_ARGS as u64 * SLICE) as u32, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { good = v; true }), NO_ERROR);
+        // An invalid handle (a pipe's range), level and index; a length
+        // inside each slice.
+        const VALUE: u64 = 0xFFF0;
+        let nowhere = [u64::from(NO_MEMORY), 0x7000_0000_0000, WE_EXT_AREA + l.shared.ext_area.load(Ordering::Acquire) - 0x1000];
+        let mut vcpu = MockVcpu::new();
+        let mut only_refusals = Vec::new();
+        for n in WE_NATIVE {
+            let c = crate::loader::we_calls::WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).expect(n.name);
+            // A native call of another kind says first how it answers.
+            assert!(c.refused == WeRefused::Code && c.result == WeResult::Plain && c.narrow_values | c.mparams == 0, "{}", n.name);
+            let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| c.pointers >> k & 1 != 0).collect();
+            let mut answers = Vec::new();
+            for &k in &pointers {
+                for others_good in [false, true] {
+                    let call = |at: u64| {
+                        let mut a = [0u64; NATIVE_ARGS];
+                        for (j, slot) in a.iter_mut().enumerate().take(usize::from(c.args)) {
+                            *slot = if !pointers.contains(&j) { VALUE } else if j == k { at } else if others_good { good + j as u64 * SLICE } else { 0 };
+                        }
+                        match (n.handler)(&l, &mut vcpu, 1, a) {
+                            ApiResult::Normal(rc) => rc,
+                            _ => panic!("{}: not a plain result", n.name),
+                        }
+                    };
+                    let rcs = nowhere.map(call);
+                    assert!(rcs.iter().all(|&rc| rc == rcs[0]), "{} argument {k} (others good: {others_good}): {rcs:?}", n.name);
+                    answers.push(rcs[0]);
+                }
+            }
+            assert!(answers.iter().all(|&rc| rc != NO_ERROR), "{}: a call with a pointer that is no memory succeeded", n.name);
+            if answers.iter().all(|&rc| rc == ERROR_INVALID_PARAMETER) { only_refusals.push(n.name); }
+        }
+        // The others show the handler's own earlier answers coming
+        // through (a bad handle, level or pipe before the bad pointer).
+        // These two check their arguments' memory first, as for a 32-bit
+        // program: DosQuerySysInfo its indexes with its buffer, DosWrite
+        // its buffer before its handle.
+        assert_eq!(only_refusals, ["DosQuerySysInfo", "DosWrite"], "calls answering only ERROR_INVALID_PARAMETER");
+    }
 }

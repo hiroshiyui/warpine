@@ -12,7 +12,7 @@
 // A handle number is in at most one of these tables; VFS file operations
 // never fall back to HandleManager and vice versa.
 
-use super::guest_ptr::GuestPtr;
+use super::guest_ptr::{GuestPtr, NO_MEMORY};
 use std::fs::File;
 use std::io::{Read, Write, Seek, SeekFrom};
 use std::sync::Arc;
@@ -29,6 +29,10 @@ use super::ipc::*;
 use super::vfs::*;
 
 /// How often a semaphore wait looks at the process end.
+/// The most one `DosRead` takes: far larger than any realistic single
+/// read, and a bound on what a program's length makes Warpine allocate.
+const MAX_READ_BYTES: u32 = 64 * 1024 * 1024;
+
 const SEM_POLL: Duration = Duration::from_millis(100);
 
 /// When a semaphore wait of `msec` ms (`SEM_INDEFINITE_WAIT`: forever) ends.
@@ -320,19 +324,31 @@ impl super::Loader {
     /// DosRead (ordinal 281) at the program's width (ADR-0213): a buffer
     /// in a WE program's reservation area read into in chunks
     /// (`ext_read`), else [`Self::dos_read`] on the buffer's address below
-    /// 4 GB, the count's place copied below for it when it lies past.
+    /// 4 GB, the count's place copied below for it when it lies past. A
+    /// buffer that is not the program's memory to write (checked as far
+    /// as a read goes, without backing its pages) is `NO_MEMORY` to the
+    /// handler, which fails it after the checks it makes first, as for a
+    /// 32-bit program (ADR-0213 addendum, one refusal rule).
     pub(crate) fn dos_read_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
-        if let Some(off) = self.ext_of(buf) { return self.ext_read(hf, off, len, actual); }
-        let Some(buf) = self.low_of(buf) else { return ERROR_INVALID_PARAMETER };
-        self.through_low(actual, 4, true, |actual| self.dos_read(hf, buf, len, actual))
+        let low = match self.ext_of(buf) {
+            Some(off) if self.ext_reachable(off, len.min(MAX_READ_BYTES), true) => return self.ext_read(hf, off, len, actual),
+            Some(_) => NO_MEMORY,
+            None => self.low_of(buf).unwrap_or(NO_MEMORY),
+        };
+        self.through_low(actual, 4, true, |actual| self.dos_read(hf, low, len, actual))
     }
 
     /// DosWrite (ordinal 282) at the program's width (see
     /// [`Self::dos_read_at`]).
+    /// The whole buffer is checked for reading before any of it is
+    /// written, as the 32-bit call reads it whole first.
     pub(crate) fn dos_write_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
-        if let Some(off) = self.ext_of(buf) { return self.ext_write(hf, off, len, actual); }
-        let Some(buf) = self.low_of(buf) else { return ERROR_INVALID_PARAMETER };
-        self.through_low(actual, 4, true, |actual| self.dos_write(hf, buf, len, actual))
+        let low = match self.ext_of(buf) {
+            Some(off) if self.ext_reachable(off, len, false) => return self.ext_write(hf, off, len, actual),
+            Some(_) => NO_MEMORY,
+            None => self.low_of(buf).unwrap_or(NO_MEMORY),
+        };
+        self.through_low(actual, 4, true, |actual| self.dos_write(hf, low, len, actual))
     }
 
     pub fn dos_read(&self, hf: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
@@ -347,8 +363,7 @@ impl super::Loader {
         }
 
         // Cap read length to prevent OOM from untrusted guest-supplied sizes.
-        // 64 MB is far larger than any realistic single OS/2 file read.
-        let len = len.min(64 * 1024 * 1024);
+        let len = len.min(MAX_READ_BYTES);
 
         if target == Some(HandleTarget::Pipe) || hf >= PIPE_HANDLE_BASE {
             // A pipe: the read may block, so it runs without the table's

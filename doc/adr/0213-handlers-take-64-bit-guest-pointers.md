@@ -101,7 +101,7 @@ That makes 50 checks. `DosCallNPipe` is tested only indirectly: its copies are t
 ## Addendum 2026-12-19: the review of round fifteen
 
 - **Outputs checked before the call acts** (ADR-0193 rule 6). `through_low_all` used to check a written span past 4 GB only by reading it, and the handler's own check then saw Warpine's copy. A `DosFindFirst` whose handle's place was read-only opened the search, failed at the write-back and leaked the handle. Every written span is now checked for writing (`output_ok_at`, `ext_writable`) before any copy is made, and so is `DosRead` / `DosWrite`'s count place past 4 GB (`count_place`).
-- **No write-back without the call.** When a span cannot be copied, the handler does not run and no copy is written back.
+- **No write-back without the call.** When a span cannot be copied, the handler does not run and no copy is written back. *(Superseded in part by the addendum of 2026-12-19, one refusal rule: a span that is not the program's memory no longer stops the handler, which gets an address that is no memory for it; nothing is written back to a span that was not copied, as before.)*
 - **Overlapping outputs.** Written spans past 4 GB that overlap are refused (`ERROR_INVALID_PARAMETER`): each would be written back whole, undoing the other's write. This matches `we_bounce_in`'s refusal of one address given with two lengths.
 - **`DosQueryFSAttach`'s length is read once.** The handler is given, in its place's copy, the very length its buffer's copy was made for, so another thread changing the place cannot make the two disagree.
 - **32-bit programs make no copies and take no lock.** When every pointer is below 4 GB, `through_low_all` calls the handler at once.
@@ -173,4 +173,44 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 **Warpine's choices (unverified):** the flag, its value (above the bits Open Watcom's `bsememf.h` defines for the memory calls), and the three refusals.
 
 **Tests:** `obj_any_stays_in_the_pool_and_the_area_is_asked_for`, `the_area_flag_without_an_area_is_no_memory` (`we_exec.rs`), `dos_alloc_mem_refuses_the_area_flag` (`vmem.rs`). `we_hello high` has 54 checks: `OBJ_ANY` with the pool full fails and the pool still gives what fits; the area's checks ask with the flag; the flag with `OBJ_TILE` is refused. `we_pm_test`, `we_socket_test` and the GDB test ask with the flag in place of filling the pool. `mem_protect_test` (49 checks) holds the 32-bit refusal.
+
+## Addendum 2026-12-19: one refusal rule
+
+**The question.** A pointer that is no memory answered differently by route: the native route refused it with `ERROR_INVALID_PARAMETER` before the handler ran, so a bad buffer hid a bad handle or level that a 32-bit program would be told of first.
+
+**The rule.** Two kinds of failure, kept apart:
+
+- **N, not the program's memory** (unreadable, or written and not writable): the handler fails it, where and as it fails such a pointer below 4 GB. The boundary gives the handler `guest_ptr::NO_MEMORY` (0xF8000000) in its place: an address past the pool's end, in no region of guest memory, never chosen by the program. The handlers already check their outputs before they act (ADR-0193 rule 6), so nothing is taken or made.
+- **L, a limit of the copying itself**: refused at the boundary with `ERROR_INVALID_PARAMETER` (a span past 1 MB, written spans past 4 GB that overlap) or `ERROR_NOT_ENOUGH_MEMORY` (no memory for a copy).
+
+**What changed:**
+
+| Where | Before | Now |
+|---|---|---|
+| `through_low_all` (`DosFindFirst`, `DosFindNext`, `DosQueryFSAttach`, `DosTransactNPipe`, `DosCallNPipe`, `DosPeekNPipe`) | 87 before the handler | `NO_MEMORY` to the handler |
+| a string with no NUL it could reach | 87 | its readable start, at most 4096 bytes, as `read_guest_string` reads one below 4 GB; `NO_MEMORY` when its first byte is no memory |
+| `DosRead` / `DosWrite`, a buffer that is nowhere | 87 before the handle | `NO_MEMORY` to the handler: a bad pipe handle answers first |
+| `DosRead` into area memory not writable | the data taken, then 87 | checked first (`we_ext::ext_reachable`, which backs no page, over at most the 64 MB a read takes): nothing taken |
+| `DosWrite` from area memory part unreadable | the readable start written | the whole buffer checked first, as the 32-bit call reads it whole |
+| `DosQueryFSAttach`, a length's place not writable | 87 before the drive's checks | the handler's answer, after them |
+| a refused call whose result is a pointer (59 SOM rows) | 87 as the pointer | NULL |
+| a refused TCPIP64 call giving a pointer | NULL, no error | NULL with `SOCEFAULT` |
+| `DosFreeMem` / `DosSetMem`, an address past 4 GB in neither the window nor the area (or the area's without one) | 87 | `ERROR_INVALID_ADDRESS`, as the handlers answer no block |
+
+**Consequences the rule brings** (a handler now runs where the call was refused at once):
+- `DosRead` on an anonymous pipe with a bad buffer waits for data before it fails, as the 32-bit call does.
+- `DosCallNPipe` with a valid name and a bad buffer connects and waits before it fails.
+
+**Left as it is, on purpose:**
+- `DosQueryMem` of such an address stays 87: no handler of it answers `ERROR_INVALID_ADDRESS`.
+- A stack slot that cannot be read refuses the call (a 32-bit call reads it as 0).
+
+**Warpine's choices (unverified):** `NO_MEMORY`'s value; 87 for the copying's limits; NULL for pointer results; `DosSetMem`'s `ERROR_INVALID_ADDRESS` past 4 GB (the 32-bit handler leaves an untracked address alone with `NO_ERROR`).
+
+**Left open:**
+- The old routes (copies by the row's marks, PM, the subsystems) still answer the row's refusal for kind N; they follow as their calls become native (rounds 19 to 26).
+- No memory for a copy on the old routes answers as an argument (87, or `PMERR_INVALID_PARAMETERS`), not as no memory.
+- A refused socket call reports `SOCEFAULT` whatever the reason.
+
+**Tests:** `a_pointer_that_is_no_memory_fails_as_below_4_gb` (`we_native.rs`: every native call, each pointer at `NO_MEMORY`, outside the window and the area, and in the area where no block is, the three answers equal); `through_low_all_gives_no_memory_for_what_is_not_the_programs`, `through_low_all_copies_strings_and_buffers_together` (`guest_ptr.rs`); `we_hello high`, 59 checks (a bad buffer does not hide a bad handle, level or pipe; `DosFreeMem` of no block; a read into a decommitted page takes nothing), 19 with the pool alone.
 

@@ -1545,6 +1545,14 @@ impl super::Loader {
             if flag & OBJ_TILE != 0 || self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER); }
             return Some(self.ext_alloc_mem(cb, flag & !WRP_OBJ_AREA, |va| self.we_write_u64(a0, va).is_some()));
         }
+        // A block address past 4 GB that is neither the pool's window nor
+        // the area (or the area's in a process without one) is no block:
+        // as the handlers answer one below 4 GB or in the area, not the
+        // boundary's refusal (one refusal rule). DosQueryMem is left to
+        // its row: no handler of it answers an address so.
+        if matches!(name, "DosFreeMem" | "DosSetMem") && self.we_lower(a0).is_none() && self.ext_offset(a0).is_none() {
+            return Some(ERROR_INVALID_ADDRESS);
+        }
         if !self.shared.we_ext.load(Ordering::Acquire) { return None; }
         match name {
             "DosAllocMem" if flag & OBJ_ANY != 0 => {
@@ -1673,9 +1681,13 @@ impl super::Loader {
 
     /// A call from a WE program at thunk `ordinal` (ADR-0180 point 4): its
     /// arguments from the registers, the registry's handler, the result in
-    /// RAX and a return past the 8-byte return address. A call WE programs
-    /// cannot make yet returns `ERROR_INVALID_FUNCTION`; a pointer above
-    /// 4 GB, `ERROR_INVALID_PARAMETER`.
+    /// RAX and a return past the 8-byte return address, by the call's one
+    /// route (`route`). A call WE programs cannot make ends the program;
+    /// a pointer a route cannot pass answers the row's refusal
+    /// (`we_refused`: `ERROR_INVALID_PARAMETER`, a PM call 0 with
+    /// `PMERR_INVALID_PARAMETERS`, a pointer result NULL), and on the
+    /// native route a pointer that is no memory is the handler's to fail
+    /// (`guest_ptr::NO_MEMORY`, ADR-0213 addendum 2026-12-19).
     pub(crate) fn we_api_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> WeCallEnd {
         let (Ok(regs), Ok(upper)) = (vcpu.get_regs(), vcpu.get_upper_regs()) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the registers cannot be read");
@@ -1717,7 +1729,9 @@ impl super::Loader {
                 }
                 Err(e) => {
                     warn!("[VCPU {vcpu_id}] WE tcpip64_{}: {e:?}", call.name);
-                    match call.ret { super::tcpip64::Ret::Int => self.socket_failure(super::tcpip::SOCE_FAULT), super::tcpip64::Ret::Ptr => 0 }
+                    // A pointer result: NULL, with the error as for the others.
+                    let failed = self.socket_failure(super::tcpip::SOCE_FAULT);
+                    match call.ret { super::tcpip64::Ret::Int => failed, super::tcpip64::Ret::Ptr => 0 }
                 }
             };
             if !bounced.write_back() {
@@ -1883,7 +1897,7 @@ impl super::Loader {
                         }
                         WIDE_MPARAMS.with(|c| c.set(wide));
                         let result = if structs.is_empty() { dispatch(args) } else {
-                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, why))
+                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
                         };
                         // A QMSG written with whole message parameters (a
                         // message the program posted itself past 32 bits)
@@ -1893,7 +1907,7 @@ impl super::Loader {
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
+                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
                     }
                 }
             }
@@ -1909,12 +1923,12 @@ impl super::Loader {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
                         let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
                         if structs.is_empty() { dispatch(args) } else {
-                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, why))
+                            self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
                         }
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", call.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
+                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
                     }
                 }
             }
@@ -1953,7 +1967,7 @@ impl super::Loader {
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
-                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
+                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
                     }
                 }
             }
@@ -2007,7 +2021,7 @@ impl super::Loader {
                         // review 2026-12-12: a failing call left a pool
                         // address in a place lowered before the failure).
                         let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], inout, inout_pointers, call.pointer_outs) else {
-                            let refused = self.we_refused(vcpu_id, call.refused, Refusal::Arguments);
+                            let refused = self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments);
                             return match refused {
                                 ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
                                 r => self.we_return(vcpu, vcpu_id, ordinal, r),
@@ -2021,7 +2035,7 @@ impl super::Loader {
                                 Ok(r) => r,
                                 // Nothing was called: no place to raise.
                                 Err(why) => {
-                                    return self.we_return(vcpu, vcpu_id, ordinal, self.we_refused(vcpu_id, call.refused, why));
+                                    return self.we_return(vcpu, vcpu_id, ordinal, self.we_refused(vcpu_id, call.refused, call.result, why));
                                 }
                             }
                         };
@@ -2041,7 +2055,7 @@ impl super::Loader {
                     }
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", entry.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, Refusal::Arguments)
+                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
                     }
                 }
             }
@@ -2224,8 +2238,11 @@ impl super::Loader {
     }
 
     /// What a refused call answers (ADR-0188 addendum 7): its row's kind
-    /// (`WeRefused`), and why (`Refusal`).
-    fn we_refused(&self, vcpu_id: u32, kind: WeRefused, why: Refusal) -> ApiResult {
+    /// (`WeRefused`), and why (`Refusal`). A call whose result is a
+    /// pointer answers NULL, never an error code a program would take
+    /// for an address (ADR-0213 addendum 2026-12-19: SOM's 59 such rows).
+    fn we_refused(&self, vcpu_id: u32, kind: WeRefused, result: WeResult, why: Refusal) -> ApiResult {
+        if kind == WeRefused::Code && result == WeResult::Pointer { return ApiResult::Normal(0); }
         match (kind, why) {
             (WeRefused::Code, Refusal::Arguments) => ApiResult::Normal(ERROR_INVALID_PARAMETER),
             (WeRefused::Code, Refusal::NoMemory) => ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY),
@@ -2556,12 +2573,18 @@ mod tests {
             assert_eq!(row(module, name), WeRefused::Code, "{name}");
         }
         let l = super::super::Loader::new_mock();
-        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, Refusal::Arguments), ApiResult::Normal(0)));
+        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, WeResult::Plain, Refusal::Arguments), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(1) & 0xFFFF, PMERR_INVALID_PARAMETERS, "the thread's PM error");
-        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, Refusal::NoMemory), ApiResult::Normal(0)));
+        assert!(matches!(l.we_refused(1, WeRefused::PmFailure, WeResult::Plain, Refusal::NoMemory), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(1) & 0xFFFF, PMERR_INSUFFICIENT_MEMORY);
-        assert!(matches!(l.we_refused(1, WeRefused::Code, Refusal::Arguments), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
-        assert!(matches!(l.we_refused(1, WeRefused::Code, Refusal::NoMemory), ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY)));
+        assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Plain, Refusal::Arguments), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
+        assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Plain, Refusal::NoMemory), ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY)));
+        // A pointer result: NULL, not a code read as an address.
+        for why in [Refusal::Arguments, Refusal::NoMemory] {
+            assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Pointer, why), ApiResult::Normal(0)));
+        }
+        let pointers = WE_CALLS.iter().filter(|c| c.refused == WeRefused::Code && c.result == WeResult::Pointer).count();
+        assert!(pointers > 0, "SOM's calls giving pointers");
     }
 
     /// A WE DLL's `_DLL_InitTerm` (ADR-0198) is one System V step of a

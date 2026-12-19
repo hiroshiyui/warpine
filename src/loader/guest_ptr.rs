@@ -14,7 +14,7 @@
 //! pool; the reservation area page by page through its entries. There is
 //! no way back to a bare `u32`.
 
-use super::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY};
+use super::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, WE_POOL_END};
 use super::mutex_ext::MutexExt;
 
 /// The most bytes [`super::Loader::through_low`] copies below 4 GB for a
@@ -25,6 +25,19 @@ pub(crate) const THROUGH_LOW_MAX: u32 = 0x10_0000;
 /// The longest string [`super::Loader::through_low_all`] copies below
 /// 4 GB, with its NUL (a path or a name, well inside it).
 pub(crate) const THROUGH_LOW_STRING_MAX: usize = 0x1_0000;
+
+/// What a handler reads of a string that has no NUL it could reach, as
+/// the calls below 4 GB read one (`read_guest_string`'s 4096 bytes).
+const STRING_PREFIX_MAX: usize = 4096;
+
+/// An address below 4 GB that is no memory in any process, given to a
+/// handler in place of a pointer past 4 GB that is not the program's
+/// memory (ADR-0213 addendum 2026-12-19, one refusal rule): the handler
+/// fails it where, and as, it fails a bad pointer of a 32-bit program,
+/// after the checks it makes before it. It lies past the pool's end, in
+/// no region of guest memory, and is never chosen by the program.
+pub(crate) const NO_MEMORY: u32 = 0xF800_0000;
+const _: () = assert!(NO_MEMORY >= WE_POOL_END);
 
 /// What a handler reads or writes at one of its pointers, for
 /// [`super::Loader::through_low_all`].
@@ -165,20 +178,29 @@ impl super::Loader {
     /// `f` when `written`. The handler names the length, which is what
     /// its own code reads or writes there, so the copy holds all of it
     /// (unlike a length guessed from the call's prototype, ADR-0213). A
-    /// length past [`THROUGH_LOW_MAX`], or bytes that are not the
-    /// program's, fail with `ERROR_INVALID_PARAMETER`.
+    /// length past [`THROUGH_LOW_MAX`] fails with
+    /// `ERROR_INVALID_PARAMETER`; bytes that are not the program's reach
+    /// `f` as [`NO_MEMORY`] (see [`Self::through_low_all`]).
     pub(crate) fn through_low(&self, p: GuestPtr, len: u32, written: bool, f: impl FnOnce(u32) -> u32) -> u32 {
         self.through_low_all(&[(p, Span::Bytes { len, written })], |a| f(a[0]))
     }
 
     /// [`Self::through_low`] for each of a call's pointers at once, each
     /// with what the handler reads or writes there: `f` gets their
-    /// addresses below 4 GB in order. Before `f` runs, every copied span
-    /// is read and every written one checked for writing (ADR-0193 rule
-    /// 6), so a call that cannot give back what it writes fails before it
-    /// acts; written spans past 4 GB that overlap are refused, as one
-    /// copy's write-back would undo the other's. When `f` runs, the
-    /// written copies go back after it; when it does not, none does.
+    /// addresses below 4 GB in order.
+    ///
+    /// One refusal rule (ADR-0213 addendum 2026-12-19): a span that is
+    /// not the program's memory (unreadable, or written and not
+    /// writable; ADR-0193 rule 6) is not copied, and `f` gets
+    /// [`NO_MEMORY`] for it, so the handler fails the call as it fails
+    /// such a pointer below 4 GB, after its earlier checks and before it
+    /// acts, and nothing is written back there. Only what the copying
+    /// itself cannot do is refused here, before `f`: a span past
+    /// [`THROUGH_LOW_MAX`] and written spans past 4 GB that overlap (one
+    /// copy's write-back would undo the other's) with
+    /// `ERROR_INVALID_PARAMETER`, no memory for a copy with
+    /// `ERROR_NOT_ENOUGH_MEMORY`. When `f` runs, the written copies go
+    /// back after it; when it does not, none does.
     pub(crate) fn through_low_all(&self, ptrs: &[(GuestPtr, Span)], f: impl FnOnce(&[u32]) -> u32) -> u32 {
         // Every pointer below 4 GB (all of a 32-bit program's): as they are.
         if let Some(lows) = ptrs.iter().map(|&(p, _)| self.low_of(p)).collect::<Option<Vec<u32>>>() {
@@ -191,12 +213,15 @@ impl super::Loader {
             if let Some(low) = self.low_of(p) { lows.push(low); continue; }
             let (data, written) = match span {
                 Span::Bytes { len, .. } if len > THROUGH_LOW_MAX => { rc = Some(ERROR_INVALID_PARAMETER); break; }
-                Span::Bytes { len, written } => (self.read_bytes_at(p, len as usize), written),
+                Span::Bytes { len, written } => {
+                    (self.read_bytes_at(p, len as usize).filter(|_| !written || self.output_ok_at(p, len as usize)), written)
+                }
                 Span::Str => (self.string_bytes_at(p), false),
             };
-            let Some(data) = data else { rc = Some(ERROR_INVALID_PARAMETER); break };
+            // Not the program's memory: the handler fails it.
+            let Some(data) = data else { lows.push(NO_MEMORY); continue };
             let len = data.len() as u32;
-            if written && (!self.output_ok_at(p, len as usize) || copies.iter().any(|c| c.3 && overlap(*c, p, len))) {
+            if written && copies.iter().any(|c| c.3 && overlap(*c, p, len)) {
                 rc = Some(ERROR_INVALID_PARAMETER);
                 break;
             }
@@ -223,8 +248,12 @@ impl super::Loader {
         rc
     }
 
-    /// The string at `p` with its NUL, read page by page; None past
-    /// [`THROUGH_LOW_STRING_MAX`] or memory that is not the program's.
+    /// The string at `p` with its NUL, read page by page, as a handler
+    /// would read it below 4 GB: None when its first byte is not the
+    /// program's memory (an empty string to `read_guest_string`); one
+    /// that runs into such memory, or past [`THROUGH_LOW_STRING_MAX`],
+    /// before its NUL is what was readable, at most
+    /// [`STRING_PREFIX_MAX`] bytes, ended with a NUL.
     fn string_bytes_at(&self, p: GuestPtr) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let mut at = p;
@@ -234,15 +263,19 @@ impl super::Loader {
                 GuestPtr::Wide(va) => 0x1000 - (va & 0xFFF) as usize,
             };
             let n = to_page.min(THROUGH_LOW_STRING_MAX - out.len());
-            let piece = self.read_bytes_at(at, n)?;
+            let Some(piece) = self.read_bytes_at(at, n) else { break };
             if let Some(end) = piece.iter().position(|&c| c == 0) {
                 out.extend_from_slice(&piece[..=end]);
                 return Some(out);
             }
             out.extend_from_slice(&piece);
-            at = at.checked_add(n as u64)?;
+            let Some(next) = at.checked_add(n as u64) else { break };
+            at = next;
         }
-        None
+        if out.is_empty() { return None; }
+        out.truncate(STRING_PREFIX_MAX);
+        out.push(0);
+        Some(out)
     }
 }
 
@@ -309,12 +342,16 @@ mod tests {
         assert_eq!(l.through_low(p, 8, false, |a| { l.guest_write_bytes(a, b"zz").unwrap(); NO_ERROR }), NO_ERROR);
         assert_eq!(l.we_read_bytes(va, 2).as_deref(), Some(&b"AB"[..]), "only read: not written back");
         assert_eq!(l.through_low(p, THROUGH_LOW_MAX + 1, false, |_| NO_ERROR), ERROR_INVALID_PARAMETER);
-        assert_eq!(l.through_low(p, 0x2000, false, |_| NO_ERROR), ERROR_INVALID_PARAMETER, "past the block");
+        // Past the block: not the program's memory, so the handler gets an
+        // address that is none and fails it itself (one refusal rule).
+        assert_eq!(l.through_low(p, 0x2000, false, |a| { assert_eq!(a, NO_MEMORY); 5 }), 5, "past the block");
     }
 
     /// `through_low_all`: a string to its NUL across a page, bytes
     /// written back, a pointer below 4 GB as it is, all at once; a string
-    /// with no NUL in the program's memory refuses the call before `f`.
+    /// with no NUL in the program's memory is what a handler would read
+    /// of it below 4 GB (its readable start, ended), and one whose first
+    /// byte is no memory is an address that is none.
     #[test]
     fn through_low_all_copies_strings_and_buffers_together() {
         let l = crate::loader::Loader::new_mock();
@@ -334,17 +371,32 @@ mod tests {
         assert_eq!(rc, NO_ERROR);
         assert_eq!(l.we_read_u32(va + 0x1800), Some(77));
         l.we_write_bytes(va + 0x1000, &[b'x'; 0x1000]).unwrap();
-        let called = std::cell::Cell::new(false);
-        assert_eq!(l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Str)], |_| { called.set(true); NO_ERROR }), ERROR_INVALID_PARAMETER);
-        assert!(!called.get(), "refused before the handler runs");
+        // 0x1000 bytes without a NUL, then memory that is nobody's.
+        let rc = l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Str)], |a| {
+            assert_eq!(l.read_guest_string(a[0]).len(), 0x1000, "the readable start, as below 4 GB");
+            NO_ERROR
+        });
+        assert_eq!(rc, NO_ERROR);
+        // No memory at its first byte: an empty string to a handler.
+        let rc = l.through_low_all(&[(GuestPtr::wide(va + 0x2000), Span::Str)], |a| {
+            assert_eq!(a[0], NO_MEMORY);
+            l.read_guest_string(a[0]).len() as u32
+        });
+        assert_eq!(rc, 0);
+        // Longer than a handler reads: its first 4096 bytes.
+        let mut long = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { long = v; true }), NO_ERROR);
+        l.we_write_bytes(long, &[b'y'; 0x3000]).unwrap();
+        assert_eq!(l.through_low_all(&[(GuestPtr::wide(long + 1), Span::Str)], |a| l.read_guest_string(a[0]).len() as u32), STRING_PREFIX_MAX as u32);
     }
 
-    /// The review of round fifteen: an output past 4 GB the program may
-    /// not write fails the call before the handler acts (ADR-0193 rule
-    /// 6); a refusal after an earlier copy writes nothing back; written
-    /// spans that overlap are refused.
+    /// One refusal rule (ADR-0213 addendum 2026-12-19): an output past
+    /// 4 GB the program may not write, or a span that is no memory, is
+    /// an address that is none to the handler, which fails the call
+    /// itself before it acts (ADR-0193 rule 6), and nothing is written
+    /// back there; written spans that overlap are refused here.
     #[test]
-    fn through_low_all_refuses_before_the_handler_acts() {
+    fn through_low_all_gives_no_memory_for_what_is_not_the_programs() {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
@@ -353,20 +405,33 @@ mod tests {
         let off = l.ext_offset(va + 0x1000).unwrap();
         assert_eq!(l.ext_set_mem(off, 0x1000, PAG_READ), NO_ERROR);
         let ran = std::cell::Cell::new(false);
-        let handler = |a: &[u32]| { ran.set(true); for &c in a { l.guest_write::<u32>(c, 99).unwrap(); } NO_ERROR };
+        // A handler as Warpine's are: its outputs checked before it acts.
+        let handler = |a: &[u32]| {
+            ran.set(true);
+            if a.iter().any(|&c| !l.guest_output_ok(c, 4)) { return ERROR_INVALID_PARAMETER; }
+            for &c in a { l.guest_write::<u32>(c, 99).unwrap(); }
+            NO_ERROR
+        };
         let read_only = [(GuestPtr::wide(va + 0x1000), Span::Bytes { len: 4, written: true })];
-        assert_eq!(l.through_low_all(&read_only, handler), ERROR_INVALID_PARAMETER);
-        assert!(!ran.get(), "a read-only output: the handler never ran");
+        assert_eq!(l.through_low_all(&read_only, |a| { assert_eq!(a, &[NO_MEMORY]); handler(a) }), ERROR_INVALID_PARAMETER);
+        assert!(ran.get(), "a read-only output: the handler fails it");
+        assert_eq!(l.we_read_u32(va + 0x1000), Some(0), "and it is not written");
         assert_eq!(l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Bytes { len: 4, written: false })], |_| NO_ERROR), NO_ERROR,
                    "only read: a read-only page will do");
-        // A first output copied, a second that cannot be read: nothing ran,
-        // nothing written back.
+        // A first output copied, a second that is no memory: the handler
+        // fails the call before it writes, so nothing changes.
         l.we_write_u32(va, 5).unwrap();
         let ptrs = [(GuestPtr::wide(va), Span::Bytes { len: 4, written: true }), (GuestPtr::wide(va + 0x2000), Span::Bytes { len: 4, written: true })];
-        assert_eq!(l.through_low_all(&ptrs, handler), ERROR_INVALID_PARAMETER);
-        assert!(!ran.get());
-        assert_eq!(l.we_read_u32(va), Some(5), "not written back");
-        // Overlapping outputs: refused.
+        assert_eq!(l.through_low_all(&ptrs, |a| { assert_eq!(a[1], NO_MEMORY); handler(a) }), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.we_read_u32(va), Some(5), "unchanged");
+        // NO_MEMORY is no memory to any accessor, at any length.
+        for len in [0usize, 1, 4, 0x1000, 0x0800_0000, 0x1000_0000] {
+            assert!(!l.guest_output_ok(NO_MEMORY, len) && l.guest_read_bytes(NO_MEMORY, len.max(1)).is_none(), "{len:#x}");
+        }
+        assert!(l.guest_write::<u32>(NO_MEMORY, 1).is_none() && l.guest_read::<u32>(NO_MEMORY).is_none());
+        assert_eq!(l.read_guest_string(NO_MEMORY), "");
+        // Overlapping outputs: refused before the handler.
+        ran.set(false);
         let ptrs = [(GuestPtr::wide(va), Span::Bytes { len: 8, written: true }), (GuestPtr::wide(va + 4), Span::Bytes { len: 4, written: true })];
         assert_eq!(l.through_low_all(&ptrs, handler), ERROR_INVALID_PARAMETER);
         assert!(!ran.get());

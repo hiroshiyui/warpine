@@ -338,6 +338,27 @@ impl super::Loader {
         Some(pieces)
     }
 
+    /// Whether `len` bytes at offset `off` of the area are the program's
+    /// to read, or to write when `write`: every page committed with that
+    /// access, by its entry or its state. Unlike [`Self::ext_writable`]
+    /// it backs no page, so checking a large buffer before a call takes
+    /// no frames (ADR-0210); the access itself backs what it touches.
+    pub(crate) fn ext_reachable(&self, off: u64, len: u32, write: bool) -> bool {
+        let ext = self.shared.ext_mem.lock_or_recover();
+        let Some(end) = off.checked_add(u64::from(len)).filter(|&e| e <= ext.size) else { return false };
+        let mut at = off & !(PAGE - 1);
+        loop {
+            let ok = self.table_entry(pte_at(at)).is_some_and(|entry| {
+                let access = pte_access(entry);
+                if access.present() { return !write || access.writable(); }
+                entry == 0 && ext.pages.access_at(at).is_some_and(|state| state.present() && (!write || state.writable()))
+            });
+            if !ok { return false; }
+            at += PAGE;
+            if at >= end { return true; }
+        }
+    }
+
     /// Read `len` bytes at offset `off` of the area: only committed pages
     /// (see `ext_translate`). Translated and copied under the page states'
     /// lock, so no free gives a frame back in between.
