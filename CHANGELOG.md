@@ -95,6 +95,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **A WE program's `DosExecPgm` with its argument strings in the last page of the address space** ended Warpine with an overflow, and a queue's data word in the pool's range came back changed; both found by round twenty's review, in code of that round.
 - **`UniCreateUconvObject` with a name it cannot read** made an object of the process codepage, as for an empty name. It answers `ULS_INVALID` (found by round twenty's refusal test).
 - **`DosEditName` took a name it could not read as an empty one** and succeeded (found by round nineteen's refusal test): it fails with `ERROR_INVALID_PARAMETER`. `DosSetRelMaxFH` did the same with its count, read as 0.
 - **`DosAllocMem` writes its block's address into area memory** (WE programs; found by the three-place test): an allocation without `OBJ_ANY` or `WRP_OBJ_AREA` whose result variable lay in the reservation area was refused with `ERROR_INVALID_PARAMETER`. The block is below 4 GB as before; its address is written whole wherever the variable is.

@@ -844,7 +844,7 @@ impl super::Loader {
         let arg = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let past = |k: usize| arg(k).filter(|&v| skip & (1 << k) == 0 && self.ext_offset(v).is_some());
         let keep = |out: &mut Bounced<'_>, k: usize, va: u64, data: &[u8], write: bool| -> Result<(), ArgError> {
-            // One address given twice (`DosQueryMuxWaitSem(h, p, p, …)`):
+            // One address given twice (`WinQueryWindowPos(h, p)` beside `p`):
             // its copy serves both when it holds the longer one, which a
             // later mark's would not (the call would read or write past
             // what is copied back), so that refuses the argument.
@@ -988,7 +988,9 @@ impl super::Loader {
         let mut out = Vec::new();
         let mut at = va;
         while out.len() < max {
-            let n = (((at | u64::from(PAGE_SIZE - 1)) + 1 - at) as usize).min(max - out.len());
+            // To the page's end: no sum that an address in the last page
+            // could carry past 64 bits.
+            let n = ((u64::from(PAGE_SIZE) - (at & u64::from(PAGE_SIZE - 1))) as usize).min(max - out.len());
             let piece = self.we_read_bytes(at, n)?;
             if let Some(end) = piece.iter().position(|&c| c == 0) {
                 out.extend_from_slice(&piece[..=end]);

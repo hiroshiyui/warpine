@@ -1035,8 +1035,8 @@ APIRET APIENTRY DosUnnamed(PVOID, ULONG);
     /// second slice): a scalar's, a plain structure's laid out as the C
     /// compilers do (padding, arrays with constant bounds, nested
     /// structures and unions), through pointer typedefs and their aliases;
-    /// not a byte's (a buffer), a `long`'s, a bit field's, a packed
-    /// header's or a listed array parameter's.
+    /// not a byte's (a buffer), a `long`'s, a bit field's or a packed
+    /// header's.
     #[test]
     fn pointees_are_sized_from_their_types() {
         const DOS: &str = r#"

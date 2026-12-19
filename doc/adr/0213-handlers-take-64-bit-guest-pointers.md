@@ -401,3 +401,10 @@ The ten DOSCALLS rows left take their memory anywhere, and the boundary copies n
 The three-place test makes 133 calls in its run without a desktop, 107 succeeding, none differing (the exception calls are not made there: their records are on the stack). `we_hello high` sets a pool in the area, takes and frees blocks, reads a queue's element back, maps a string's case and loads a module with its name there. `tests/we_area_gaps.txt` keeps its 21 lines: they are PM's, SOM's and VIO's.
 
 **Left open:** an exception's registration record outside the stack (refused, as the API asks); a pool in the area is the process's own, never a shared one (the area is no shared memory); `DosListIO` refuses two reads into one buffer of the area (their copies cannot both be written back).
+
+### What the review of round twenty found
+
+- **A list of strings in the last page of the address space** (`DosExecPgm`'s arguments or environment at `0xFFFFFFFFFFFFF000` and up) made the measuring sum pass 64 bits: a panic of Warpine's, by the program's choice. The native entry measures an address before anything sorts it, which the copies never did. The page's rest is computed without the sum, and the refusal test tries that page for every call.
+- **A queue's data word was lowered and raised as an address.** A queue does not read it, and a program may pass any word; one in the pool's range below 4 GB came back as the window's. It is kept and given back as written.
+- **`DosLoadModule` dropped a module's initialization** when a copy could not be written back after the load (the name buffer freed meanwhile): the module stayed loaded, never initialized. The chain goes on whenever the handler ran.
+- **A pool over two blocks of the area outlived the second one.** A pool ends when any of its memory is freed.

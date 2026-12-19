@@ -276,7 +276,8 @@ impl super::Loader {
     /// 4 GB (`forget_range`), so the memory can hold a new pool later.
     pub(crate) fn forget_area_pools(&self) {
         let mut pools = self.shared.suballoc_area.lock_or_recover();
-        pools.retain(|&base, _| self.ext_offset(base).is_some_and(|off| self.ext_query_mem(off, 1).1 & PAG_FREE == 0));
+        // Whole: a pool over two blocks ends when either is freed.
+        pools.retain(|&base, table| self.ext_offset(base).is_some_and(|off| self.area_holds(off, table.pool_size(AREA_POOL_AT).unwrap_or(0).max(1))));
     }
 }
 

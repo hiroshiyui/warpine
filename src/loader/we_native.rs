@@ -192,20 +192,15 @@ fn strings(l: &super::Loader, at: u64, pair: bool) -> Span {
     }
 }
 
-/// A queue's data address as the queue keeps it: one below 4 GB or in
-/// the pool's window as the handlers' (so a 32-bit reader and the
-/// boundary's raising agree), any other whole. It is not read.
-fn queue_address(l: &super::Loader, a: u64) -> u64 {
-    l.low_of(GuestPtr::wide(a)).map_or(a, u64::from)
-}
 
 /// A queue's element written out for a WE program (DosReadQueue,
-/// DosPeekQueue): the data's address whole in its 8-byte place, the
+/// DosPeekQueue): the data's word as its writer passed it (a queue does
+/// not read it, and it may be no address: neither lowered nor raised),
+/// whole in its 8-byte place, the
 /// count, the `REQUESTDATA` and the priority where they are asked for.
 fn give_element(l: &super::Loader, e: &super::ipc::QueueEntry, request: u64, count: u64, data: u64, priority: u64) -> bool {
     let at = GuestPtr::wide;
-    let address = u32::try_from(e.addr).map_or(e.addr, |low| l.we_raise(low));
-    l.write_at::<u64>(at(data), address).is_some()
+    l.write_at::<u64>(at(data), e.addr).is_some()
         && l.write_at::<u32>(at(count), e.len).is_some()
         && (request == 0 || (l.write_at::<u32>(at(request), e.pid).is_some() && l.write_at::<u32>(at(request.wrapping_add(4)), e.event).is_some()))
         && (priority == 0 || l.write_bytes_at(at(priority), &[e.priority as u8]).is_some())
@@ -706,14 +701,18 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // the program passed it (`we_load_module_result`).
     WeNative { module: "DOSCALLS", name: "DosLoadModule",
                handler: |l, _v, i, a| {
-                   let mut result = ApiResult::Normal(NO_ERROR);
+                   let mut result = None;
                    let refused = low(l, &[(a[0], written(value(a[1]))), (a[2], Span::Str), (a[3], PLACE)], |p| {
-                       result = l.dos_load_module(p[0], value(a[1]), p[1], p[2]);
+                       result = Some(l.dos_load_module(p[0], value(a[1]), p[1], p[2]));
                        NO_ERROR
                    });
-                   // A span the copies cannot hold: the handler never ran.
-                   if refused != NO_ERROR { return ApiResult::Normal(refused); }
-                   l.we_load_module_result(i, result, GuestPtr::wide(a[3]))
+                   // No result: a span the copies cannot hold, the handler
+                   // never ran. With one the module's initialization goes
+                   // on, also when a copy could not be written back.
+                   match result {
+                       Some(result) => l.we_load_module_result(i, result, GuestPtr::wide(a[3])),
+                       None => ApiResult::Normal(refused),
+                   }
                } },
     // Queues (QUECALLS). An element's data is not read: its address goes
     // to the reader as the writer gave it, 64 bits of it.
@@ -725,7 +724,7 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_queue(value(a[0]), p[0])) },
     // DosWriteQueue(hq, request, cbData, pbData, priority).
     WeNative { module: "QUECALLS", name: "DosWriteQueue",
-               handler: |l, _v, _i, a| ApiResult::Normal(l.write_queue(value(a[0]), value(a[1]), value(a[2]), queue_address(l, a[3]), value(a[4]))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.write_queue(value(a[0]), value(a[1]), value(a[2]), a[3], value(a[4]))) },
     // DosReadQueue(hq, pRequest, pcbData, ppbuf, element, fWait, pbPriority, hsem).
     WeNative { module: "QUECALLS", name: "DosReadQueue",
                handler: |l, _v, _i, a| ApiResult::Normal(l.read_queue(value(a[0]), value(a[4]), value(a[5]), &|e| give_element(l, e, a[1], a[2], a[3], a[6]))) },
@@ -842,7 +841,8 @@ mod tests {
         // An invalid handle (a pipe's range), level and index; a length
         // inside each slice.
         const VALUE: u64 = 0xFFF0;
-        let nowhere = [u64::from(NO_MEMORY), 0x7000_0000_0000, WE_EXT_AREA + l.shared.ext_area.load(Ordering::Acquire) - 0x1000];
+        // The last page of all too: nothing may sum past 64 bits there.
+        let nowhere = [u64::from(NO_MEMORY), 0x7000_0000_0000, WE_EXT_AREA + l.shared.ext_area.load(Ordering::Acquire) - 0x1000, u64::MAX - 0xFFF];
         let mut vcpu = MockVcpu::new();
         let mut only_refusals = Vec::new();
         for n in WE_NATIVE {
@@ -1135,6 +1135,14 @@ mod tests {
         assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, 0x7000_0000_0000, 0, NOWAIT, priority, 0]), ERROR_INVALID_PARAMETER);
         assert_eq!(call(&l, "DosQueryQueue", &[queue, count]), NO_ERROR);
         assert_eq!(word(count), 1);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+        // The data's word is not an address to a queue: one that looks
+        // like the pool's, or the window's, comes back as it was written.
+        for cookie in [u64::from(crate::loader::constants::WE_POOL_BASE) + 0x1000, crate::loader::constants::WE_HIGH_BASE + 0x1000, 7] {
+            assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 0, cookie, 0]), NO_ERROR);
+            assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+            assert_eq!(wide(place), cookie);
+        }
 
         // UniCreateUconvObject(ucsName, puobj), an empty name the process
         // codepage's; UniUconvToUcs(uobj, ppIn, pInLeft, ppOut, pOutLeft, pSubs).
@@ -1203,7 +1211,15 @@ mod tests {
         assert_eq!(wide(place), pool + 80, "the refused call took no block");
         assert_eq!(call(&l, "DosSubFreeMem", &[pool, pool + 64, 16]), NO_ERROR);
         assert_eq!(call(&l, "DosSubFreeMem", &[pool, at, 16]), ERROR_INVALID_PARAMETER, "a block outside the pool");
-        // The pool ends with the memory it lies in.
+        // The pool ends with the memory it lies in, and a pool over two
+        // blocks with either of them.
+        let mut next = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1_0000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { next = v; true }), NO_ERROR);
+        assert_eq!(next, at + 0x1_0000, "the area's blocks follow one another");
+        assert_eq!(call(&l, "DosSubSetMem", &[at + 0xF000, init, 0x2000]), NO_ERROR, "over both blocks");
+        assert_eq!(l.ext_free_mem(l.ext_offset(next).expect("in the area")), NO_ERROR);
+        l.forget_area_pools();
+        assert_eq!(l.shared.suballoc_area.lock_or_recover().keys().copied().collect::<Vec<_>>(), [pool], "the pool over the freed block is gone");
         assert_eq!(l.ext_free_mem(l.ext_offset(at).expect("in the area")), NO_ERROR);
         l.forget_area_pools();
         assert!(l.shared.suballoc_area.lock_or_recover().is_empty());
@@ -1228,6 +1244,17 @@ mod tests {
             assert_eq!((word(entry + 28), word(entry + 32)), (0, ERROR_INVALID_HANDLE), "entry {i}: Actual and RetCode");
             assert_eq!(l.read_at::<u64>(GuestPtr::wide(entry + 16)), Some(buffer + i * 0x100), "its buffer's address kept whole");
         }
+        // DosListIO's entries of 56 bytes: the buffer at 12, its count at
+        // 20, Actual and RetCode at 24 and 28.
+        let short = at + 0x400;
+        put(short, &0xFFF0u32.to_le_bytes());
+        put(short + 4, &LISTIO_READ.to_le_bytes());
+        put(short + 12, &(buffer + 0x800).to_le_bytes());
+        put(short + 20, &16u32.to_le_bytes());
+        put(short + 24, &[0xEE; 8]);
+        assert_eq!(call(&l, "DosListIO", &[u64::from(LISTIO_ORDERED), 1, short]), ERROR_INVALID_HANDLE);
+        assert_eq!((word(short + 24), word(short + 28)), (0, ERROR_INVALID_HANDLE));
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(short + 12)), Some(buffer + 0x800));
         // Two reads into one buffer there cannot both be written back
         // (`through_low_all`): refused whole, nothing read.
         put(list + u64::from(LISTIOL.size64) + 16, &buffer.to_le_bytes());
@@ -1250,5 +1277,10 @@ mod tests {
         assert_eq!(chain.then, ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::wide(handle) });
         l.give_module_handle(GuestPtr::wide(handle), 0x1001);
         assert_eq!(word(handle), 0x1001);
+        // One initialization alone (the handler's `CallGuest`) becomes
+        // the chain, with the program's place too.
+        let one = ApiResult::CallGuest { addr: 0x0200_1000, hmod: 0x1002, phmod: 0x3000, object_bases: vec![] };
+        let ApiResult::CallChain(chain) = l.we_load_module_result(0, one, GuestPtr::wide(handle)) else { panic!("a chain") };
+        assert_eq!(chain.then, ChainThen::LoadModule { hmod: 0x1002, phmod: GuestPtr::wide(handle) });
     }
 }
