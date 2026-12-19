@@ -3740,8 +3740,9 @@ fn test_we_hello_from_gcc_and_clang() {
         // handle and action and DosQueryCurrentDisk's values written there
         // by the sizes their types give (ADR-0210); DOSCALLS' arrays there,
         // copied by their lengths, and DosExecPgm's lists of strings
-        // (ADR-0210 addendum 2026-12-19); native calls' counts there
-        // (ADR-0213).
+        // (ADR-0210 addendum 2026-12-19); native calls with their memory
+        // there: counts, find buffers, names, a pipe's transaction
+        // (ADR-0213 stages 1 and 2).
         // A host that refuses the memory gives skip lines (ADR-0203
         // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
         // they fail the test, so a green run shows the checks ran.
@@ -3753,7 +3754,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 43, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 50, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.

@@ -225,7 +225,8 @@ impl super::Loader {
     }
 
     /// DosQueryModuleName (ordinal 320).
-    pub fn dos_query_module_name(&self, hmod: u32, cb_name: u32, pch: u32) -> u32 {
+    /// DosQueryModuleName (ordinal 320), at the program's width (ADR-0213).
+    pub(crate) fn dos_query_module_name(&self, hmod: u32, cb_name: u32, pch: super::guest_ptr::GuestPtr) -> u32 {
         let Some(name) = self.module_name(hmod) else { return ERROR_INVALID_HANDLE };
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let mut bytes = cp_encode(&name, cp);
@@ -233,7 +234,7 @@ impl super::Loader {
         if bytes.len() as u64 > cb_name as u64 {
             return ERROR_BAD_LENGTH;
         }
-        match self.guest_write_bytes(pch, &bytes) {
+        match self.write_bytes_at(pch, &bytes) {
             Some(()) => NO_ERROR,
             None => ERROR_INVALID_PARAMETER,
         }
@@ -383,7 +384,7 @@ mod tests {
     }
 
     fn module_name(l: &Loader, hmod: u32, cb: u32) -> Result<String, u32> {
-        let rc = l.dos_query_module_name(hmod, cb, BUF);
+        let rc = l.dos_query_module_name(hmod, cb, crate::loader::guest_ptr::GuestPtr::narrow(BUF));
         if rc != NO_ERROR { return Err(rc); }
         Ok(l.read_guest_string(BUF))
     }
@@ -401,7 +402,7 @@ mod tests {
         // "C:\MYAPP.EXE" + NUL is 13 bytes.
         assert_eq!(module_name(&l, EXE_MODULE_HANDLE, 13), Ok("C:\\MYAPP.EXE".into()));
         assert_eq!(module_name(&l, EXE_MODULE_HANDLE, 12), Err(ERROR_BAD_LENGTH));
-        assert_eq!(l.dos_query_module_name(EXE_MODULE_HANDLE, 260, u32::MAX - 2), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_query_module_name(EXE_MODULE_HANDLE, 260, crate::loader::guest_ptr::GuestPtr::narrow(u32::MAX - 2)), ERROR_INVALID_PARAMETER);
         // The last DosFreeModule forgets the path.
         assert!(l.shared.dll_mgr.lock_or_recover().decrement_refcount(dll).is_some());
         assert_eq!(module_name(&l, dll, 260), Err(ERROR_INVALID_HANDLE));

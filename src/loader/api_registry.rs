@@ -347,7 +347,7 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_module_handle(a[0],a[1])) },
     // DosQueryModuleName(hmod, cbName, pch) (`modpath.rs`)
     ApiEntry { ordinal: 320, module: "DOSCALLS", name: "DosQueryModuleName", argc: 3,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_module_name(a[0],a[1],a[2])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_module_name(a[0],a[1],GuestPtr::narrow(a[2]))) },
     ApiEntry { ordinal: 321, module: "DOSCALLS", name: "DosQueryProcAddr", argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_proc_addr(a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: 322, module: "DOSCALLS", name: "DosFreeModule",    argc: 1,
@@ -518,7 +518,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 873, module: "DOSCALLS", name: "DosSetExtLIBPATH",   argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_ext_libpath(a[0],a[1])) },
     ApiEntry { ordinal: 874, module: "DOSCALLS", name: "DosQueryExtLIBPATH", argc: 2,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_ext_libpath(a[0],a[1])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_ext_libpath(GuestPtr::narrow(a[0]),a[1])) },
 
     // ── DOSCALLS — large files (LONGLONG arguments take two stack words) ──
     ApiEntry { ordinal: 981, module: "DOSCALLS", name: "DosOpenL",          argc: 9,

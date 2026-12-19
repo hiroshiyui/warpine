@@ -22,6 +22,20 @@ use super::mutex_ext::MutexExt;
 /// 1 MB).
 pub(crate) const THROUGH_LOW_MAX: u32 = 0x10_0000;
 
+/// The longest string [`super::Loader::through_low_all`] copies below
+/// 4 GB, with its NUL (a path or a name, well inside it).
+pub(crate) const THROUGH_LOW_STRING_MAX: usize = 0x1_0000;
+
+/// What a handler reads or writes at one of its pointers, for
+/// [`super::Loader::through_low_all`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Span {
+    /// `len` bytes, written back when `written`.
+    Bytes { len: u32, written: bool },
+    /// A string the call only reads, to its NUL.
+    Str,
+}
+
 /// A program's pointer argument, at the width it was passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuestPtr {
@@ -135,18 +149,64 @@ impl super::Loader {
     /// length past [`THROUGH_LOW_MAX`], or bytes that are not the
     /// program's, fail with `ERROR_INVALID_PARAMETER`.
     pub(crate) fn through_low(&self, p: GuestPtr, len: u32, written: bool, f: impl FnOnce(u32) -> u32) -> u32 {
-        if let Some(low) = self.low_of(p) { return f(low); }
-        if len > THROUGH_LOW_MAX { return ERROR_INVALID_PARAMETER; }
-        let Some(data) = self.read_bytes_at(p, len as usize) else { return ERROR_INVALID_PARAMETER };
-        let Some(copy) = self.alloc_for_warpine(len.max(1)) else { return ERROR_NOT_ENOUGH_MEMORY };
-        let mut rc = if self.guest_write_bytes(copy, &data).is_some() { f(copy) } else { ERROR_INVALID_PARAMETER };
-        if written {
-            // A page the program freed meanwhile fails the call.
-            let back = self.guest_read_bytes(copy, len as usize).and_then(|d| self.write_bytes_at(p, &d));
-            if back.is_none() { rc = ERROR_INVALID_PARAMETER; }
+        self.through_low_all(&[(p, Span::Bytes { len, written })], |a| f(a[0]))
+    }
+
+    /// [`Self::through_low`] for each of a call's pointers at once, each
+    /// with what the handler reads or writes there: `f` gets their
+    /// addresses below 4 GB in order. A pointer given twice has a copy for
+    /// each, written back in order, as the program's own memory would see
+    /// two writes. Copies are freed when `f` returns.
+    pub(crate) fn through_low_all(&self, ptrs: &[(GuestPtr, Span)], f: impl FnOnce(&[u32]) -> u32) -> u32 {
+        let mut lows = Vec::with_capacity(ptrs.len());
+        let mut copies: Vec<(GuestPtr, u32, u32, bool)> = Vec::new();
+        let mut rc = None;
+        for &(p, span) in ptrs {
+            if let Some(low) = self.low_of(p) { lows.push(low); continue; }
+            let (data, written) = match span {
+                Span::Bytes { len, .. } if len > THROUGH_LOW_MAX => { rc = Some(ERROR_INVALID_PARAMETER); break; }
+                Span::Bytes { len, written } => (self.read_bytes_at(p, len as usize), written),
+                Span::Str => (self.string_bytes_at(p), false),
+            };
+            let Some(data) = data else { rc = Some(ERROR_INVALID_PARAMETER); break };
+            let len = data.len() as u32;
+            let Some(copy) = self.alloc_for_warpine(len.max(1)) else { rc = Some(ERROR_NOT_ENOUGH_MEMORY); break };
+            copies.push((p, copy, len, written));
+            if self.guest_write_bytes(copy, &data).is_none() { rc = Some(ERROR_INVALID_PARAMETER); break; }
+            lows.push(copy);
         }
-        self.shared.mem_mgr.lock_or_recover().free(copy);
+        let mut rc = rc.unwrap_or_else(|| f(&lows));
+        for &(p, copy, len, written) in &copies {
+            // A page the program freed meanwhile fails the call.
+            if written && self.guest_read_bytes(copy, len as usize).and_then(|d| self.write_bytes_at(p, &d)).is_none() {
+                rc = ERROR_INVALID_PARAMETER;
+            }
+        }
+        let mut mem = self.shared.mem_mgr.lock_or_recover();
+        for &(_, copy, _, _) in &copies { mem.free(copy); }
         rc
+    }
+
+    /// The string at `p` with its NUL, read page by page; None past
+    /// [`THROUGH_LOW_STRING_MAX`] or memory that is not the program's.
+    fn string_bytes_at(&self, p: GuestPtr) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = p;
+        while out.len() < THROUGH_LOW_STRING_MAX {
+            let to_page = match at {
+                GuestPtr::Narrow(a) => 0x1000 - (a & 0xFFF) as usize,
+                GuestPtr::Wide(va) => 0x1000 - (va & 0xFFF) as usize,
+            };
+            let n = to_page.min(THROUGH_LOW_STRING_MAX - out.len());
+            let piece = self.read_bytes_at(at, n)?;
+            if let Some(end) = piece.iter().position(|&c| c == 0) {
+                out.extend_from_slice(&piece[..=end]);
+                return Some(out);
+            }
+            out.extend_from_slice(&piece);
+            at = at.checked_add(n as u64)?;
+        }
+        None
     }
 }
 
@@ -214,5 +274,32 @@ mod tests {
         assert_eq!(l.we_read_bytes(va, 2).as_deref(), Some(&b"AB"[..]), "only read: not written back");
         assert_eq!(l.through_low(p, THROUGH_LOW_MAX + 1, false, |_| NO_ERROR), ERROR_INVALID_PARAMETER);
         assert_eq!(l.through_low(p, 0x2000, false, |_| NO_ERROR), ERROR_INVALID_PARAMETER, "past the block");
+    }
+
+    /// `through_low_all`: a string to its NUL across a page, bytes
+    /// written back, a pointer below 4 GB as it is, all at once; a string
+    /// with no NUL in the program's memory refuses the call before `f`.
+    #[test]
+    fn through_low_all_copies_strings_and_buffers_together() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        l.we_write_bytes(va + 0xFFC, b"C:\\X.TXT\0").unwrap();
+        let ptrs = [(GuestPtr::wide(va + 0xFFC), Span::Str), (GuestPtr::wide(va + 0x1800), Span::Bytes { len: 4, written: true }),
+                    (GuestPtr::wide(0x9000), Span::Bytes { len: 4, written: true })];
+        let rc = l.through_low_all(&ptrs, |a| {
+            assert_eq!(l.guest_read_bytes(a[0], 9).as_deref(), Some(&b"C:\\X.TXT\0"[..]), "the string whole, across the page");
+            assert_eq!(a[2], 0x9000, "below 4 GB as it is");
+            l.guest_write::<u32>(a[1], 77).unwrap();
+            NO_ERROR
+        });
+        assert_eq!(rc, NO_ERROR);
+        assert_eq!(l.we_read_u32(va + 0x1800), Some(77));
+        l.we_write_bytes(va + 0x1000, &[b'x'; 0x1000]).unwrap();
+        let called = std::cell::Cell::new(false);
+        assert_eq!(l.through_low_all(&[(GuestPtr::wide(va + 0x1000), Span::Str)], |_| { called.set(true); NO_ERROR }), ERROR_INVALID_PARAMETER);
+        assert!(!called.get(), "refused before the handler runs");
     }
 }

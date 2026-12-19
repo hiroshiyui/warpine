@@ -1393,9 +1393,9 @@ impl super::Loader {
     /// The caller provides a pre-allocated buffer of at least CCHMAXPATH (260)
     /// bytes at pszExtLIBPATH.  Writes the stored path as a NUL-terminated
     /// string.
-    pub fn dos_query_ext_libpath(&self, psz_path: u32, flags: u32) -> u32 {
+    pub(crate) fn dos_query_ext_libpath(&self, psz_path: super::guest_ptr::GuestPtr, flags: u32) -> u32 {
         debug!("  DosQueryExtLIBPATH(flags={})", flags);
-        if psz_path == 0 { return ERROR_INVALID_FUNCTION; }
+        if psz_path.is_null() { return ERROR_INVALID_FUNCTION; }
         let stored = match flags {
             BEGIN_LIBPATH => self.shared.begin_libpath.lock_or_recover().clone(),
             END_LIBPATH   => self.shared.end_libpath.lock_or_recover().clone(),
@@ -1405,7 +1405,7 @@ impl super::Loader {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let mut bytes = super::codepage::cp_encode(&stored, cp);
         bytes.push(0);
-        match self.guest_write_bytes(psz_path, &bytes) {
+        match self.write_bytes_at(psz_path, &bytes) {
             Some(()) => NO_ERROR,
             None => ERROR_INVALID_PARAMETER,
         }
@@ -2156,7 +2156,7 @@ mod tests {
         assert_eq!(loader.dos_set_ext_libpath(buf, BEGIN_LIBPATH), NO_ERROR);
 
         let out_buf = loader.shared.mem_mgr.lock_or_recover().alloc(512).unwrap();
-        assert_eq!(loader.dos_query_ext_libpath(out_buf, BEGIN_LIBPATH), NO_ERROR);
+        assert_eq!(loader.dos_query_ext_libpath(crate::loader::guest_ptr::GuestPtr::narrow(out_buf), BEGIN_LIBPATH), NO_ERROR);
         assert_eq!(loader.read_guest_string(out_buf), "C:\\MYLIB");
 
         // Set and query ENDLIBPATH
@@ -2165,23 +2165,23 @@ mod tests {
         assert_eq!(loader.dos_set_ext_libpath(buf, END_LIBPATH), NO_ERROR);
 
         let out_buf2 = loader.shared.mem_mgr.lock_or_recover().alloc(512).unwrap();
-        assert_eq!(loader.dos_query_ext_libpath(out_buf2, END_LIBPATH), NO_ERROR);
+        assert_eq!(loader.dos_query_ext_libpath(crate::loader::guest_ptr::GuestPtr::narrow(out_buf2), END_LIBPATH), NO_ERROR);
         assert_eq!(loader.read_guest_string(out_buf2), "D:\\EXTRA");
 
         // BEGINLIBPATH is still independent
         let out_begin = loader.shared.mem_mgr.lock_or_recover().alloc(512).unwrap();
-        assert_eq!(loader.dos_query_ext_libpath(out_begin, BEGIN_LIBPATH), NO_ERROR);
+        assert_eq!(loader.dos_query_ext_libpath(crate::loader::guest_ptr::GuestPtr::narrow(out_begin), BEGIN_LIBPATH), NO_ERROR);
         assert_eq!(loader.read_guest_string(out_begin), "C:\\MYLIB");
 
         // Invalid flag
-        assert_ne!(loader.dos_query_ext_libpath(out_buf, 99), NO_ERROR);
+        assert_ne!(loader.dos_query_ext_libpath(crate::loader::guest_ptr::GuestPtr::narrow(out_buf), 99), NO_ERROR);
 
         // A name outside ASCII comes back in the guest's codepage (437:
         // é is 0x82), as it was set, not as UTF-8.
         loader.shared.active_codepage.store(437, std::sync::atomic::Ordering::Relaxed);
         loader.guest_write_bytes(buf, b"C:\\CAF\x82\0").unwrap();
         assert_eq!(loader.dos_set_ext_libpath(buf, BEGIN_LIBPATH), NO_ERROR);
-        assert_eq!(loader.dos_query_ext_libpath(out_begin, BEGIN_LIBPATH), NO_ERROR);
+        assert_eq!(loader.dos_query_ext_libpath(crate::loader::guest_ptr::GuestPtr::narrow(out_begin), BEGIN_LIBPATH), NO_ERROR);
         assert_eq!(loader.guest_read_bytes(out_begin, 8).as_deref(), Some(&b"C:\\CAF\x82\0"[..]));
     }
 

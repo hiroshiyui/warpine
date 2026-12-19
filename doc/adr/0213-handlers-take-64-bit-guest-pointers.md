@@ -76,3 +76,25 @@ Warpine's own design, with nothing in IBM's documentation to follow. What WE pro
 
 Tests: `guest_ptr.rs`'s `pointers_reach_memory_at_their_width` (protected memory refused at both widths, the window, the area across a page, past a block) and `through_low_copies_the_handlers_length`; `we_exec.rs`'s `native_calls_are_ones_their_path_can_make` and `dos_query_sys_info_writes_past_4_gb`; `we_hello high`'s check of `DosWrite` / `DosRead` with their counts past 4 GB (43 checks).
 
+## Addendum 2026-12-19: stage 2 built
+
+- **`through_low_all(ptrs, f)`** takes each of a call's pointers with what the handler reads or writes there: `Span::Bytes { len, written }`, or `Span::Str`, a string the call only reads, copied to its NUL (64 KB at most) page by page. `f` gets their addresses below 4 GB in order. If one pointer cannot be copied, the call fails before `f` runs. A pointer given twice gets a copy for each, written back in order. `through_low` is its one-pointer case.
+- **Native now**, their memory anywhere a WE program has it:
+  - `DosFindFirst` / `DosFindNext`: the name, the handle's place, the buffer of `cbBuf` and the count's place.
+  - `DosQueryFSAttach`: the name, and the buffer as long as its length's place says (read before the call), with that place.
+  - `DosTransactNPipe`: the sent buffer only read, the received one written.
+  - `DosCallNPipe`: the name, the sent buffer and the received one.
+  - `DosPeekNPipe`: the buffer, the count, the `AVAILDATA` and the state.
+  - `DosQueryModuleName` and `DosQueryExtLIBPATH` write through `write_bytes_at` themselves, without copies.
+- **Left:** `DosDevIOCtl` is a stub that reads no memory (`ERROR_INVALID_FUNCTION`), so nothing is gained by making it native. A WE program passing it pointers past 4 GB still gets the refusal.
+
+Tests: `guest_ptr.rs`'s `through_low_all_copies_strings_and_buffers_together` (a string across a page, a buffer written back, a pointer below 4 GB as it is, a string without its NUL refused before the handler); `we_hello high`'s seven checks:
+- `DosFindFirst` and `DosFindNext` with every pointer past 4 GB;
+- `DosQueryModuleName`'s name the same as below 4 GB;
+- `DosQueryExtLIBPATH`;
+- `DosQueryFSAttach`;
+- `DosPeekNPipe`'s four outputs;
+- `DosTransactNPipe` with a second thread replying.
+
+That makes 50 checks. `DosCallNPipe` is tested only indirectly: its copies are those of `DosTransactNPipe` and the name of `DosFindFirst`, and no sample makes it past 4 GB.
+
