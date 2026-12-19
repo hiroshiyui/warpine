@@ -1166,7 +1166,8 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
                 continue;
             }
             // How a refused call answers (ADR-0188 addendum 7).
-            let refused = if we_calls::PM_FAILURE_MODULES.contains(&entry.module.as_str()) && !spec.ret_code { "PmFailure" } else { "Code" };
+            let pm = we_calls::PM_FAILURE_MODULES.contains(&entry.module.as_str()) || we_calls::PM_FAILURE_CALLS.contains(&spec.name.as_str());
+            let refused = if pm && !spec.ret_code { "PmFailure" } else { "Code" };
             let buffers = spec.buffers.iter().map(|(b, l, w)| format!("({b}, {l}, {w})")).collect::<Vec<_>>().join(", ");
             let fixed = spec.fixed.iter().map(|(k, n, w)| format!("({k}, {n}, {w})")).collect::<Vec<_>>().join(", ");
             let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, strings: {:#06b}, buffers: &[{buffers}], fixed: &[{fixed}], result: WeResult::{:?}, refused: WeRefused::{refused} }},",

@@ -1045,6 +1045,12 @@ fn we_pm(ordinal: u32) -> Option<(&'static str, u32, &'static WeCall)> {
     WE_CALLS.iter().find(|c| c.ordinal == ordinal && c.module == module).map(|c| (module, ordinal - base, c))
 }
 
+/// Registry calls whose MPARAMs are lowered as a built-in window's
+/// handling lowers them (`Loader::builtin_mparam`), not refused past 32
+/// bits: the built-in classes' window procedure, which a WE subclass
+/// passes its messages on to (round thirteen's review).
+const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc")];
+
 /// Whether every argument of `narrow` (bit per argument) fits in 32 bits:
 /// a window procedure (code, below 4 GB) or a message parameter, which the
 /// host carries as 32 bits (ADR-0188); else the argument it fails at.
@@ -1883,7 +1889,20 @@ impl super::Loader {
                 }
             }
             Some((entry, call)) => {
-                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let mut registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                // The built-in classes' window procedure takes its MPARAMs
+                // as a built-in window's handling does: a pointer into the
+                // pool lowered, anything else past 32 bits refused (round
+                // thirteen's review; its MPARAMs are register arguments).
+                let mut lowered = Ok(());
+                if LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name)) {
+                    for k in (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0) {
+                        match self.builtin_mparam(registers[k]) {
+                            Some(low) => registers[k] = u64::from(low),
+                            None => lowered = Err(ArgError::PointerAbove4Gb(k)),
+                        }
+                    }
+                }
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let argc = usize::from(call.args);
                 // Structures converted (`STRUCT_CALLS`): pointers checked
@@ -1912,7 +1931,7 @@ impl super::Loader {
                     Ok(Bounced { loader: self, copies: Vec::new() })
                 };
                 let lower = |v: u64| bounced.as_ref().ok().and_then(|b| b.lower(v)).or_else(|| self.we_lower(v));
-                let args = bounced.as_ref().map(|_| ()).map_err(|&e| e)
+                let args = bounced.as_ref().map(|_| ()).map_err(|&e| e).and(lowered)
                     .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
                     .and_then(|()| we_args(argc, (call.pointers | struct_mask) & !whole.set, call.null_only & !struct_mask, registers, stack, &lower));
                 match args {

@@ -145,7 +145,7 @@ Drive C is `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/warpine/drive_c` by
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4013 unit tests and 481 integration tests (these need /dev/kvm)
+cargo test                                  # 4014 unit tests and 481 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)

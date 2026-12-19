@@ -118,6 +118,11 @@ pub enum RetKind {
 /// addendum 7), but for those returning an error code ([`CODE_RESULTS`]).
 pub const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP"];
 
+/// Calls of other modules that fail as PM's do: window procedures, whose
+/// answer is an `MRESULT` that an error code would read as TRUE or an
+/// index (`WrpBuiltinWindowProc`, round thirteen's review).
+pub const PM_FAILURE_CALLS: &[&str] = &["WrpBuiltinWindowProc"];
+
 /// The return types that are error codes, which a refused call answers
 /// with `ERROR_INVALID_PARAMETER` in any module.
 pub const CODE_RESULTS: &[&str] = &["APIRET", "APIRET16", "SPLERR"];

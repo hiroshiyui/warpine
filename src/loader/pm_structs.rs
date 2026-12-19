@@ -457,8 +457,6 @@ pub fn narrow_words(wide: &[u32], n: usize, ptrs: &[usize], lower: impl Fn(u64) 
 
 #[cfg(test)]
 mod tests {
-    /// Round twelve P1: `CREATESTRUCT`'s words in `<pmwin.h>`'s order
-    /// (the SDK's layout test holds the offsets to Open Watcom's).
     /// Round thirteen W3: a WE program's CREATESTRUCT and WNDPARAMS at the
     /// offsets `crates/warpine-os2-sys`'s bindings assert for x86-64
     /// (generated from `<os2/pm.h>` by clang): CREATESTRUCT 68 bytes, its
@@ -490,6 +488,8 @@ mod tests {
         assert_eq!((WNDPARAMS_32.cb_pres_params, WNDPARAMS_32.cb_ctl_data), (12, 20));
     }
 
+    /// Round twelve P1: `CREATESTRUCT`'s words in `<pmwin.h>`'s order
+    /// (the SDK's layout test holds the offsets to Open Watcom's).
     #[test]
     fn a_createstruct_is_laid_out_as_pmwin_h_has_it() {
         let cs = super::CreateStruct { pres_params: 1, ctl_data: 2, id: 3, insert_behind: 4, owner: 5, cy: -6, cx: 7, y: 8, x: -9,

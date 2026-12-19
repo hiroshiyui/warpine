@@ -562,6 +562,49 @@ mod tests {
 
     fn pos(x: i32, y: i32) -> u32 { (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16) }
 
+    /// Round thirteen P2 and its review: a combination box whose field the
+    /// program subclassed gives it the selected item as WM_SETWINDOWPARAMS
+    /// through the subclass. A refusal leaves the field as it was, with no
+    /// CBN_EFCHANGE; a change the subclass passes on is selected whole and
+    /// told to the owner once the chain has ended.
+    #[test]
+    fn a_subclassed_field_gets_the_selection_through_its_subclass() {
+        use crate::loader::pm_hook::{CallStep, ChainThen, ParamsAsk};
+        const SUBCLASS: u32 = 0x0002_0000;
+        let fx = fixture();
+        let (h, c) = fx.combo(CBS_DROPDOWN, (10, 10, 120, 100));
+        fx.insert(h, &["Apple", "Pear"]);
+        fx.posted();
+        fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(c.entry).unwrap().pfn_wp = SUBCLASS;
+        let ef_changes = |fx: &Fx| fx.posted().iter().filter(|m| m.hwnd == fx.client && m.msg == WM_CONTROL
+                                                              && m.mp1 >> 16 == CBN_EFCHANGE).count();
+        crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
+        let chain_of = |r: ApiResult| {
+            let ApiResult::CallChain(chain) = r else { panic!("a chain, got {r:?}") };
+            let CallStep::Guest { proc_addr, args, .. } = &chain.steps[0] else { panic!("a guest step") };
+            assert_eq!((*proc_addr, args[0], args[1]), (SUBCLASS, c.entry, WM_SETWINDOWPARAMS));
+            let ChainThen::WindowParams { block, ask } = chain.then else { panic!("{:?}", chain.then) };
+            assert!(matches!(ask, ParamsAsk::Field { select_all: true, result: 1, .. }), "{ask:?}");
+            (args[2], block, ask)
+        };
+        // Refused: the field keeps its text, and the owner hears nothing.
+        let (mp1, block, ask) = chain_of(fx.loader.dispatch_builtin_control(h, LM_SELECTITEM, 1, 1));
+        let psz = fx.loader.guest_read::<u32>(mp1 + 8).unwrap();
+        assert_eq!(fx.loader.read_guest_string(psz), "Pear");
+        assert_eq!(fx.loader.window_params_done(block, ask, 0), 1, "LM_SELECTITEM's own TRUE");
+        assert_eq!(fx.text(h), "");
+        assert_eq!(ef_changes(&fx), 0);
+        // Passed on: the built-in field takes it, all of it selected.
+        let (mp1, block, ask) = chain_of(fx.loader.dispatch_builtin_control(h, LM_SELECTITEM, 0, 1));
+        fx.loader.dispatch_builtin_at_once(c.entry, WM_SETWINDOWPARAMS, mp1, 0);
+        assert_eq!(fx.loader.window_params_done(block, ask, 1), 1);
+        assert_eq!(fx.text(h), "Apple");
+        let sel = fx.loader.shared.window_mgr.lock_or_recover().get_window(c.entry).map(|e| (e.edit_anchor, e.edit_caret)).unwrap();
+        assert_eq!(sel, (0, 5), "selected whole");
+        assert_eq!(ef_changes(&fx), 1);
+        crate::loader::interrupt::end_call();
+    }
+
     #[test]
     fn the_layout_puts_the_entry_field_on_top_and_the_list_below() {
         let [entry, list, arrow] = combo_layout(CBS_DROPDOWN, 120, 100);

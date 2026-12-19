@@ -463,11 +463,14 @@ impl Loader {
     }
 
     /// Select item `index` of the list of combination box (or list box)
-    /// `id` of dialog `dlg`, its text going into the entry field.
+    /// `id` of dialog `dlg`, its text going into the entry field: at once,
+    /// as the result is not returned to the program, so a chain through a
+    /// subclassed field would be dropped (round thirteen's review).
     pub(super) fn std_select_item(&self, dlg: u32, id: u32, index: usize) {
         let h = self.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, id);
         if let Some(h) = h {
-            self.dispatch_builtin_control(h, LM_SELECTITEM, index as u32, 1);
+            // best effort: LM_SELECTITEM's BOOL is not needed here.
+            let _ = self.dispatch_builtin_at_once(h, LM_SELECTITEM, index as u32, 1);
         }
     }
 

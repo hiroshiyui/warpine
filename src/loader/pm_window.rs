@@ -320,8 +320,10 @@ impl super::Loader {
         self.shared.mem_mgr.lock_or_recover().free(block);
         match ask {
             ParamsAsk::Set => (answer != 0) as u32,
+            // A refused change left the field as it was: nothing to show
+            // or tell the owner (round thirteen's review).
             ParamsAsk::Field { entry, control, code, select_all, result } => {
-                self.field_text_settled(entry, control, code, select_all);
+                if answer != 0 { self.field_text_settled(entry, control, code, select_all); }
                 result
             }
             ParamsAsk::Length => cch,
@@ -354,8 +356,11 @@ impl super::Loader {
         if msg == WM_QUERYWINDOWPARAMS && mp1 != 0 {
             let l = self.wndparams_layout();
             for off in [l.cch_text, l.cb_pres_params, l.cb_ctl_data] {
+                // An address that overflows is no place (round thirteen's
+                // review).
+                let Some(at) = mp1.checked_add(off) else { continue };
                 // best effort: the answer is FALSE whether or not it took.
-                let _ = self.guest_write::<u32>(mp1 + off, 0);
+                let _ = self.guest_write::<u32>(at, 0);
             }
         }
         Some(0)
@@ -531,6 +536,9 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::super::constants::*;
+    use super::super::pm_structs::WNDPARAMS_32;
+    const WNDPARAMS_BYTES: u32 = WNDPARAMS_32.size;
+    const WNDPARAMS_CCH_TEXT: u32 = WNDPARAMS_32.cch_text;
     use super::super::mutex_ext::MutexExt;
     use super::super::pm_error::error_id;
     use super::super::vm_backend::mock::MockVcpu;

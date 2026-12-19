@@ -823,8 +823,10 @@ impl Loader {
     }
 
     /// Show `field`'s text: kept for its subclass when the field is
-    /// subclassed and this is a built-in control's handling on its thread
-    /// ([`Self::with_field_texts`]), else set at once with its caret, the
+    /// subclassed and this is a built-in control's handling inside an API
+    /// call of any thread of the program ([`Self::with_field_texts`]; a
+    /// field of another thread's gets it as a send across threads), else
+    /// set at once with its caret, the
     /// control repainted and its owner told.
     pub(crate) fn show_field_text(&self, field: FieldText) {
         let through = FIELD_DEPTH.with(std::cell::Cell::get) > 0 && !BUILTIN_STEP.with(std::cell::Cell::get)
