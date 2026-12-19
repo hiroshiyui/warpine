@@ -179,3 +179,17 @@ The strings' slice freed a call's copies at the thread's next call. That is too 
 - **Which records.** The rows mark an array's pointer as they mark a single record's (`WinMapWindowPoints`' points, their count elsewhere), and one element's copy would cut an array short. So the records and buffers are copied only for the PMWIN calls of `PM_RECORD_CALLS` (40: the rectangle calls, `WinQueryWindowPos`, `WinQueryPointerPos`, `WinCreateStdWindow`'s flags and client handle, `WinQueryPresParam` …), each known to take single records. PMGPI's marked pointers are mostly arrays of points and stay refused, as do buffers without a mark (`WinQueryWindowText`'s); `doc/TODOs.md` has both.
 
 Tests: `we_exec`'s `kept_copies_are_settled_once_their_call_has_returned` and `pm_record_calls_are_marked_rows`; `we_pm_test`'s five more checks (`WinCreateStdWindow`'s client handle written past 4 GB after `WM_CREATE` ran; a record its procedure asked for from inside that call; `WinQueryWindowRect` and `WinQueryWindowPos`; `WinSetRect` and `WinInflateRect` on a record across two pages; an unmarked buffer refused).
+
+## Addendum 2026-12-19: DOSCALLS' arrays (round fourteen W1)
+
+The arrays the second slice listed and left unmarked are copied too.
+
+- **What gives an array's length.** `ARRAY_PARAMS` names each array's length by its parameter, in one of four forms. `DosQueryCp`'s `arCP` and `DosQueryNPipeSemState`'s `pnpss` have a length in bytes (`cb`, `cbBuf`). `DosCreateMuxWaitSem`'s `pSemRec` has a count (`cSemRec`). `DosQueryMuxWaitSem`'s `pSemRec` has a count behind a pointer (`*pcSemRec`, which the call reads, then writes back). The file-lock calls' `FILELOCK`s are one record each, which the call may be given NULL for. Each entry also says whether the call writes the array: the prototypes have no `const` to tell.
+- **The rows.** `gen_api` writes each mark into a row's `arrays` (the argument, a `WeCount`, the element's size from its type, written). An array whose element is laid out otherwise at 64 bits, or whose length's parameter is missing, stays unmarked.
+- **The copy.** `we_bounce_in` copies an array past 4 GB below it whole for the call, `count × size` bytes. A length that cannot be read, overflows, or passes `BOUNCE_BUFFER_MAX` (1 MB) refuses the argument. The copy is written back after the call when the call writes the array.
+- **`cch`.** A buffer also pairs with a length named `cch` and the rest of its name (`pchName` / `cchName`), as with `cb`. No row of the present headers changes by it.
+
+**Warpine's choices (unverified):** the 1 MB bound for arrays; the written flags, read from the references' parameter descriptions.
+
+Tests: `gen_api`'s `listed_arrays_are_marked_with_their_lengths`; `we_exec`'s `arrays_past_4_gb_are_copied_by_their_lengths`; `we_hello high`'s four checks (`DosQueryCp`'s array, a mux-wait semaphore made from and queried into records past 4 GB with the count there, a file lock set and released through `FILELOCK`s there), 41 checks.
+

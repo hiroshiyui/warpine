@@ -891,10 +891,27 @@ pub(crate) struct WeCall {
     /// Pointers to data of a size the type gives (`PULONG`, a plain
     /// structure): the argument, the size, whether the call may write it.
     pub fixed: &'static [(u8, u32, bool)],
+    /// Pointers to arrays of a type laid out alike at both widths: the
+    /// argument, how its length is told, the element's size, whether the
+    /// call may write it (round fourteen W1).
+    pub arrays: &'static [(u8, WeCount, u32, bool)],
     /// How the call's result reaches the program in RAX.
     pub result: WeResult,
     /// What the call answers when its arguments are refused.
     pub refused: WeRefused,
+}
+
+/// How an array argument's length is told (`gen_api`'s `ARRAY_PARAMS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeCount {
+    /// One element.
+    One,
+    /// Argument i is the number of elements.
+    Count(u8),
+    /// Argument i is the length in bytes.
+    Bytes(u8),
+    /// Argument i points to the number of elements (a `ULONG`).
+    Through(u8),
 }
 
 /// What a WE call answers when its arguments cannot be passed (a pointer
@@ -1234,6 +1251,34 @@ impl super::Loader {
             if k >= argc.min(MAX_ARGS) || size > BOUNCE_BUFFER_MAX { continue; }
             let Some(va) = past(k) else { continue };
             let data = self.we_read_bytes(va, size as usize).ok_or(ArgError::PointerAbove4Gb(k))?;
+            keep(&mut out, k, va, &data, write)?;
+        }
+        // Arrays (round fourteen W1): their length's elements whole, at
+        // most BOUNCE_BUFFER_MAX bytes; a length that cannot be read, or is
+        // longer, refuses the argument.
+        let arrays = if records { call.arrays } else { &[] };
+        for &(k, count, size, write) in arrays {
+            let k = usize::from(k);
+            if k >= argc.min(MAX_ARGS) { continue; }
+            let Some(va) = past(k) else { continue };
+            let refused = ArgError::PointerAbove4Gb(k);
+            let value = |l: u8| -> Result<u32, ArgError> {
+                let l = usize::from(l);
+                if l >= argc.min(MAX_ARGS) { return Err(refused); }
+                arg(l).and_then(|v| u32::try_from(v).ok()).ok_or(refused)
+            };
+            let len = match count {
+                WeCount::One => Some(size),
+                WeCount::Count(l) => value(l)?.checked_mul(size),
+                WeCount::Bytes(l) => Some(value(l)?),
+                WeCount::Through(l) => {
+                    let at = arg(usize::from(l)).filter(|_| usize::from(l) < argc.min(MAX_ARGS)).ok_or(refused)?;
+                    let n = self.we_read_bytes(at, 4).and_then(|b| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))).ok_or(refused)?;
+                    n.checked_mul(size)
+                }
+            };
+            let len = len.filter(|&n| n <= BOUNCE_BUFFER_MAX).ok_or(refused)?;
+            let data = self.we_read_bytes(va, len as usize).ok_or(refused)?;
             keep(&mut out, k, va, &data, write)?;
         }
         Ok(out)
@@ -2697,6 +2742,57 @@ mod tests {
         assert_eq!(wide_address(2, 0x6000), None, "another value than the one passed");
         assert_eq!(wide_address(1, 0x5000), None, "another argument");
         WIDE_ADDRESSES.with(|c| c.set(WideAddresses::default()));
+    }
+
+    /// Round fourteen W1: an array past 4 GB is copied below it whole, its
+    /// length told by a count behind a pointer, a count argument, a single
+    /// record or a length in bytes, each copy marked written as the row
+    /// says; a length past the bound refuses the argument.
+    #[test]
+    fn arrays_past_4_gb_are_copied_by_their_lengths() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        let call = |name: &str| WE_CALLS.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
+        let records: Vec<u8> = (0u8..24).collect();
+        l.we_write_bytes(va, &3u32.to_le_bytes()).unwrap();
+        l.we_write_bytes(va + 0x100, &records).unwrap();
+        let copy_of = |b: &Bounced<'_>, at: u64| b.copies.iter().find(|c| c.0 == at).map(|c| (c.2, c.3, l.guest_read_bytes(c.1, c.2 as usize).unwrap()));
+        // DosQueryMuxWaitSem(hmux, pcSemRec, pSemRec, pflAttr): three
+        // records, the count read through its pointer.
+        let regs = [7, va, va + 0x100, va + 0x200, 0, 0];
+        let b = l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100), Some((24, true, records.clone())));
+        assert_eq!(copy_of(&b, va).map(|c| c.0), Some(4), "the count itself, a fixed ULONG");
+        drop(b);
+        // DosCreateMuxWaitSem(pszName, phmux, cSemRec, pSemRec, flAttr):
+        // two records, only read.
+        let regs = [0, 0x9000, 2, va + 0x100, 0, 0];
+        let b = l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100), Some((16, false, records[..16].to_vec())));
+        drop(b);
+        // DosSetFileLocks(hFile, pflUnlock, pflLock, timeout, flags): one
+        // FILELOCK each; DosQueryCp(cb, arCP, pcCP): cb bytes.
+        let regs = [1, 0, va + 0x100, 0, 0, 0];
+        let b = l.we_bounce_in(call("DosSetFileLocks"), 5, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100), Some((8, false, records[..8].to_vec())));
+        drop(b);
+        let regs = [12, va + 0x100, 0x9000, 0, 0, 0];
+        let b = l.we_bounce_in(call("DosQueryCp"), 3, regs, &|_| None, 0, true).unwrap();
+        assert_eq!(copy_of(&b, va + 0x100), Some((12, true, records[..12].to_vec())));
+        drop(b);
+        // A count whose records pass the bound, or a count past 32 bits:
+        // refused.
+        l.we_write_bytes(va, &(BOUNCE_BUFFER_MAX / 8 + 1).to_le_bytes()).unwrap();
+        let regs = [7, va, va + 0x100, va + 0x200, 0, 0];
+        assert!(matches!(l.we_bounce_in(call("DosQueryMuxWaitSem"), 4, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(2))));
+        let regs = [0, 0x9000, 1 << 32, va + 0x100, 0, 0];
+        assert!(matches!(l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true), Err(ArgError::PointerAbove4Gb(3))));
+        // Records below 4 GB are no copies.
+        let regs = [0, 0x9000, 2, 0xA000, 0, 0];
+        assert!(l.we_bounce_in(call("DosCreateMuxWaitSem"), 5, regs, &|_| None, 0, true).unwrap().copies.is_empty());
     }
 
     /// DosQuerySysInfo writes a WE program's buffer past 4 GB (ADR-0203

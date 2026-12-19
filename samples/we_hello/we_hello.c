@@ -355,6 +355,41 @@ static int run_high(void)
     n = 64;
     check("a buffer no mark gives a length refuses a pointer past 4 GB",
           e && DosQueryCurrentDir(0, (PBYTE)(e + 0x9100), &n) == ERROR_INVALID_PARAMETER);
+    /* Arrays past 4 GB (round fourteen W1): DosQueryCp's code pages, a
+     * mux-wait semaphore's records given and queried there with the
+     * count there too, and a file lock set and released through FILELOCKs
+     * there (they were refused). */
+    PULONG cps = e ? (PULONG)(e + 0xF600) : 0, pcps = e ? (PULONG)(e + 0xF640) : 0;
+    check("DosQueryCp fills an array past 4 GB", e
+          && DosQueryCp(3 * sizeof(ULONG), cps, pcps) == NO_ERROR && *pcps >= sizeof(ULONG) && cps[0] != 0);
+    {
+        HEV ev[2] = { 0, 0 };
+        HMUX mux = 0;
+        ULONG user = 0;
+        PSEMRECORD recs = e ? (PSEMRECORD)(e + 0xF700) : 0, got = e ? (PSEMRECORD)(e + 0xF780) : 0;
+        PULONG pc = e ? (PULONG)(e + 0xF800) : 0, pattr = e ? (PULONG)(e + 0xF804) : 0;
+        int okay = e && DosCreateEventSem(NULL, &ev[0], 0, FALSE) == NO_ERROR && DosCreateEventSem(NULL, &ev[1], 0, FALSE) == NO_ERROR;
+        if (okay) { recs[0].hsemCur = ev[0]; recs[0].ulUser = 11; recs[1].hsemCur = ev[1]; recs[1].ulUser = 22; }
+        check("DosCreateMuxWaitSem takes its records past 4 GB",
+              okay && DosCreateMuxWaitSem(NULL, &mux, 2, recs, DCMW_WAIT_ANY) == NO_ERROR
+              && DosPostEventSem(ev[1]) == NO_ERROR && DosWaitMuxWaitSem(mux, 1000, &user) == NO_ERROR && user == 22);
+        if (okay) { *pc = 2; memset(got, 0, 2 * sizeof(SEMRECORD)); }
+        check("DosQueryMuxWaitSem writes them there, its count read there", okay && mux
+              && DosQueryMuxWaitSem(mux, pc, got, pattr) == NO_ERROR && *pc == 2
+              && got[0].hsemCur == ev[0] && got[0].ulUser == 11 && got[1].hsemCur == ev[1] && got[1].ulUser == 22
+              && (*pattr & DCMW_WAIT_ANY));
+        if (mux) DosCloseMuxWaitSem(mux);
+        if (ev[0]) DosCloseEventSem(ev[0]);
+        if (ev[1]) DosCloseEventSem(ev[1]);
+    }
+    PFILELOCK pfl = e ? (PFILELOCK)(e + 0xF900) : 0;
+    if (e) { pfl->lOffset = 0; pfl->lRange = 10; }
+    check("DosSetFileLocks takes FILELOCKs past 4 GB", e
+          && DosOpen("C:\\WELOCK.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                     OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR
+          && DosWrite(hf, "0123456789ab", 12, &n) == NO_ERROR
+          && DosSetFileLocks(hf, NULL, pfl, 0, 0) == NO_ERROR && DosSetFileLocks(hf, pfl, NULL, 0, 0) == NO_ERROR
+          && DosClose(hf) == NO_ERROR && DosDelete("C:\\WELOCK.TXT") == NO_ERROR);
     /* The reservation area (ADR-0210 stage 5): 32 GB reserved in eight
      * blocks, ten times the frames, a page of each committed and touched;
      * a commit past the frames fails at its call. */
