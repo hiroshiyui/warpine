@@ -800,7 +800,12 @@ impl super::Loader {
             made = Some(run(low_registers, &|i| given.get(i + REGISTER_ARGS).copied().or_else(|| stack(i))));
             NO_ERROR
         });
-        made.ok_or(rc)
+        // A copy that could not go back (its page freed meanwhile) fails
+        // the call, as the subsystem calls' does.
+        match made {
+            Some(made) if rc == NO_ERROR => Ok(made),
+            _ => Err(rc),
+        }
     }
 
     /// A PM call's pointers into the reservation area with the lengths

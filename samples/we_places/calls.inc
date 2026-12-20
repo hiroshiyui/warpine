@@ -238,7 +238,7 @@
     /* GpiPlayMetaFile: not made, it needs a metafile. */
     { "GpiPointArc", F(GpiPointArc), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiPolyFillet", F(GpiPolyFillet), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "GpiPolyFilletSharp", F(GpiPolyFilletSharp), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPolyFilletSharp", F(GpiPolyFilletSharp), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x4), DATA(32, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiPolyLine", F(GpiPolyLine), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiPolySpline", F(GpiPolySpline), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiPtInRegion", F(GpiPtInRegion), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },

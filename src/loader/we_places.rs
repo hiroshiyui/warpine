@@ -400,7 +400,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "GpiPlayMetaFile", skip: Some("it needs a metafile"), ..H },
     Hint { name: "GpiPointArc", values: &[(0, Setup("HPS"))], sizes: &[(1, 16)], ..H },
     Hint { name: "GpiPolyFillet", values: &[(0, Setup("HPS")), (1, Lit(3))], sizes: &[(2, 24)], ..H },
-    Hint { name: "GpiPolyFilletSharp", values: &[(0, Setup("HPS")), (1, Lit(3))], sizes: &[(2, 24), (3, 64)], ..H },
+    Hint { name: "GpiPolyFilletSharp", values: &[(0, Setup("HPS")), (1, Lit(4))], sizes: &[(2, 32), (3, 8)], ..H },
     Hint { name: "GpiPolyLine", values: &[(0, Setup("HPS")), (1, Lit(3))], sizes: &[(2, 24)], ..H },
     Hint { name: "GpiPolySpline", values: &[(0, Setup("HPS")), (1, Lit(3))], sizes: &[(2, 24)], ..H },
     Hint { name: "GpiPtInRegion", values: &[(0, Setup("HPS"))], ..H },
