@@ -885,6 +885,35 @@ mod tests {
         l
     }
 
+    /// Round thirty: a `DDEINIT` another program gave at its width is
+    /// rewritten at this one's when its message arrives; memory that is
+    /// no given `DDEINIT` is left alone.
+    #[test]
+    fn a_given_ddeinit_of_the_other_width_is_rewritten_for_the_receiver() {
+        use super::super::pm_dde::{ddeinit_bytes, DDEINIT_ROOM, DDEINIT_SIZE, DDEINIT_WE_SIZE, WM_DDE_INITIATE, WM_DDE_INITIATEACK, WM_DDE_REQUEST};
+        let d = tempfile::tempdir().unwrap();
+        let l = loader_in_session(d.path());
+        let ppb = DYNAMIC_ALLOC_BASE;
+        assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
+        let at = l.guest_read::<u32>(ppb).unwrap();
+        l.guest_write_bytes(at, &ddeinit_bytes(at, b"Srv", b"Sys", None, true)).unwrap();
+        // Not marked: a forged message's block stays as it is.
+        l.ddeinit_for_receiver(WM_DDE_INITIATE, at.into());
+        assert_eq!(l.guest_read::<u32>(at), Some(DDEINIT_WE_SIZE as u32));
+        l.shared.with_arena_table(|t, _, _| t.mark_given_ddeinit(at - SHARED_ARENA_BASE)).unwrap();
+        l.ddeinit_for_receiver(WM_DDE_REQUEST, at.into());
+        assert_eq!(l.guest_read::<u32>(at), Some(DDEINIT_WE_SIZE as u32), "another message");
+        l.ddeinit_for_receiver(WM_DDE_INITIATE, at.into());
+        let b = l.guest_read_bytes(at, DDEINIT_ROOM).unwrap();
+        let word = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+        assert_eq!((word(0), word(3)), (DDEINIT_SIZE as u32, 0));
+        assert_eq!((l.read_guest_string(word(1)), l.read_guest_string(word(2))), ("Srv".to_string(), "Sys".to_string()));
+        // Already this program's: unchanged. An address that is none: nothing.
+        l.ddeinit_for_receiver(WM_DDE_INITIATEACK, at.into());
+        assert_eq!(l.guest_read_bytes(at, DDEINIT_ROOM).unwrap(), b);
+        l.ddeinit_for_receiver(WM_DDE_INITIATE, 0x80_0000_0000);
+    }
+
     /// Code review 2026-12-04: a DDEINIT another program gave, which the
     /// window procedure leaves to WinDefWindowProc, is let go; code review
     /// 2026-12-06: only such a block, not the program's own memory a
