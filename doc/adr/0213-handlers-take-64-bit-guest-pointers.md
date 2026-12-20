@@ -573,3 +573,48 @@ SOM's 143 calls with pointers and WARPINE's 35 took a WE program's memory below 
 **The round's review** (its own commit) closed: `somPrintf`'s `%s` with a string in the area printed nothing; a root method applied by `somDispatch` / `somApply` stored the low half of a pointer result (its whole 64-bit result now, a negative `long` too) and was refused an object in the pool's window (its pointers are raised on the way back through the boundary); `somDispatchA`'s and a program's own `SOMError`'s results reached a WE caller unraised; `somvalistSetTarget` cut a target past 4 GB to its low half (`LOWERED_VALUES`); `somDataResolve` in an object without a run; WARPINE's strings read by `guest_cstr` are whole or no memory (`Strz`), and its `ULONG` lengths are unsigned (`UCount`: a count past 1 MB of copy is refused, where below 4 GB the handler would take it).
 
 **Tests that are indirect.** Several of WARPINE's three-place calls fail before they touch their buffers (no such package, no such handle), so their lengths are agreed on but not exercised; `somApply` / `somDispatch` with a result place, `somSetException`, the TypeCode calls and `somBuildClass`'s structures are not made with memory in the area by any sample.
+
+
+## Addendum 2026-12-20: stage 6, the copying removed (round twenty-seven)
+
+After stage 5d, 37 calls still took a pointer in the pool's window only, 7 took only some of their pointers anywhere, and the boundary still carried the copying of ADR-0210's stage 6 (`we_bounce_in`, `Bounced`, `KeptCopies`, `we_keep_copies`), which no call reached any more.
+
+**Decision.**
+
+- **A converted structure may lie anywhere** (`we_convert.rs`'s `we_struct_places`). A structure the boundary narrows into a 32-bit copy (`STRUCT_CALLS`: a `QMSG`, a `CLASSINFO`, a `PRFPROFILE`, a `PROGDETAILS` …) was itself lowered first, so one in the reservation area was refused. It is read where it is and written back there; its address travels beside the call, with no stand-in used up.
+- **What a structure's pointers name is copied by `POINTEES`**: `PROGDETAILS`' strings and its environment (strings up to an empty one), `PRFPROFILE`'s two name buffers by their lengths, a `DEVOPENSTRUC`'s strings and its driver data by the length it holds itself (at most 64 KB), a `POLYGON`'s points by its count, `HELPINIT`'s strings. The copies are freed with the structure's; a buffer is written back. A pointee that cannot be read is no memory for the handler; more than 1 MB in all refuses the call.
+- **A help table is kept as a stand-in** (`HELPINIT`'s `phtHelpTable`, `WinCreateHelpTable`): Warpine reads it when help is asked for, long after the call. `helpmgr.rs` follows the stand-in, reads the table's 12-byte entries where they are and lowers each subtable's pointer the same way.
+- **A structure a handler reads at the program's width is its stand-in for the handler** (`WIDE`: the standard dialogs' `FILEDLG` / `FONTDLG`, `DRAGTRANSFER`): the dialogs' helpers follow it when they narrow, widen back and write the file list.
+- **Registry handlers take a pointer whole where a copy would not do** (`we_sized.rs`'s `REGISTRY_WHOLE`, through `we_exec::pointer`): `WrpQueryCallbackCaller`'s two places, written after the call when the callback's frames are walked, and `PrfQueryDefinition`'s / `PrfQueryProgramTitles`' buffers, whose records hold their own addresses.
+- **The last sized pointers** (`we_sized.rs`, where nothing is left unsized): the spooler's eight queries and enumerations (their handlers answer without touching the buffer: `Extent::Unused`), `DrgDrag` / `DrgLazyDrag`'s images (read before the drag begins), `DevPostDeviceModes`' driver data, and the unwind tables' three calls (the place of a table's address; the table itself is in the program's image).
+- **The default file and font dialog procedures take message parameters as the built-in classes' procedure does** (`LOWERED_MPARAM_CALLS`).
+- **The old copying is removed**: `we_bounce_in`, `Bounced`, `KeptCopies`, `we_keep_copies`, and the run loop's settling of kept copies by the thread's stack pointer. A test holds that every string of a PMWIN or PMGPI row is taken where it is or has a length in `we_sized.rs`.
+- **The generated marks stay, as facts and not as copy lengths.** The plan removed `gen_api`'s `strings`, `buffers`, `fixed` and `arrays`. `arrays` went in stage 3b. The other three are what a prototype says of each pointer (a string only read, a buffer named with its length, data of a size its type gives): the three-place test writes its data by them (`we_places.rs`), the subsystem calls' copies are as long as `fixed` says (`we_sub.rs`), and tests check the tables against them. The boundary copies by none of them; removing them would mean writing the same facts by hand in three places.
+- **`Reach` is `Values`, `Whole` or `Partly`.** `Copied` and `Window` are gone. The four rows of `Partly` are named with their reasons in `we_exec::PARTLY`, which the count test compares, so a fifth is a decision.
+- **`we_exec.rs` is split in three.** It keeps the call boundary. A thread's set-up (descriptors, IDT, TSS, the 64-bit TIB and PIB, exception frames) is `we_thread.rs`; the loader's side of the structure conversion is `we_convert.rs`. The plan named `we_structs.rs` for the conversions; that file must need no loader, as its fuzz target includes it, so the loader's side got a module of its own.
+
+**`OBJ_ANY` stays in the pool.** The plan left this to an addendum: whether `OBJ_ANY` may fall over to the reservation area once the pool is full, now that nearly every call takes memory there. It may not, and `WRP_OBJ_AREA` stays the way to ask (Warpine's own choice, unverified):
+
+- four calls still take only some pointers there (below);
+- a pointer that goes through a copy is bounded at 1 MB a call, which memory in the pool is not;
+- the stand-in table holds 65536 steps a process and is never emptied;
+- a call through copies costs an allocation and two copies that the same call from the pool does not.
+
+So a program that never asks for the area never meets these limits, and one that asks has been told of them. `WARPINE_HIGH_MEMORY=area` stays for the tests.
+
+**Measures.** `REACH_COUNTS`: `Values` 327, `Whole` 667 (626), `Partly` 4 (7), `Window` 0 (37), `Copied` 0. The three-place test makes 196 DOSCALLS calls and 226 PM calls (213). `we_pm_test` has 77 checks (68), nine of them with structures, and what they name, past 4 GB. `tests/we_area_gaps.txt` holds no line.
+
+**Left open: the four rows of `Partly`.**
+
+- `WinCreateWindow`: its control data and presentation parameters. The control data's length is each class's own, and a program's class gets the pointer back in `WM_CREATE`; the presentation parameters are kept by the window.
+- `WinFileDlg` / `WinFontDlg`: the structure may lie anywhere, the strings it names (a title, a button's text, the list of types, the family name's buffer) only below 4 GB or in the window. They are read while the dialog runs, so a copy must live as long as the dialog.
+- `DrgSendTransferMsg`: its message parameters are 32-bit values by the call's prototype (`MPARAM` there carries a `DRAGTRANSFER`'s address, which the handler takes as a stand-in already), so whether the row is partly or a decided limit is open.
+
+**Also open.**
+
+- The stand-in table is never emptied (stage 5d's note); stage 6 adds help tables and their subtables to what uses it.
+- A structure's pointees are copied before the handler runs and written back after it: a handler that kept such a pointer past the call would keep the copy's address. None of `POINTEES`' does (the help table, which is kept, is a stand-in instead).
+- The 1 MB bound applies to a structure's pointees in all, as to a call's sized pointers.
+- `POINTEES`' lengths are Warpine's reading of each structure (unverified where the PM reference gives none: a `DEVOPENSTRUC`'s driver data by its own first field, an environment up to its empty string).
+
+**Tests that are indirect.** The spooler's queries and `DevPostDeviceModes` are in the three-place test, but their handlers do not touch the buffers, so only the lengths are agreed on. `DrgDrag`'s images in the area are covered by the sized table's unit test, not by a drag in a sample. A program-list buffer in the area is checked by the image's unit test (`program_list_images_are_at_the_programs_width`) and by the handler's own refusal, as the program list is empty. `WinFreeFileDlgList` and `DrgFreeDragtransfer` with an address in the area are checked to answer as the handler does, not with memory Warpine gave (which is never there).
