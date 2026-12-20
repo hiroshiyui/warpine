@@ -1115,6 +1115,42 @@ pub mod pm {
             &buf[..(n as usize).min(buf.len())]
         }
 
+        /// A `BOOKPAGEINFO` naming nothing, its `cb` set, for `fl`'s parts.
+        fn page_info(fl: u32) -> sys::BOOKPAGEINFO {
+            use core::ptr::null_mut;
+            sys::BOOKPAGEINFO {
+                cb: core::mem::size_of::<sys::BOOKPAGEINFO>() as u32, fl, bLoadDlg: 0, ulPageData: 0, hwndPage: 0,
+                pfnPageDlgProc: None, idPageDlg: 0, hmodPageDlg: 0, pPageDlgCreateParams: null_mut(), pdlgtPage: null_mut(),
+                cbStatusLine: 0, pszStatusLine: null_mut(), hbmMajorTab: 0, hbmMinorTab: 0, cbMajorTab: 0,
+                pszMajorTab: null_mut(), cbMinorTab: 0, pszMinorTab: null_mut(), pBidiInfo: null_mut(),
+            }
+        }
+
+        /// `BKM_SETPAGEINFO` (its `BOOKPAGEINFO`, `BFA_PAGEDATA` and
+        /// `BFA_STATUSLINE`): page `page`'s data word and its status line
+        /// (the notebook copies the text).
+        pub fn set_page_info(self, page: u32, data: u32, status: &CStr) -> bool {
+            let mut info = Self::page_info(sys::BFA_PAGEDATA | sys::BFA_STATUSLINE);
+            info.ulPageData = data;
+            info.cbStatusLine = u32::try_from(status.to_bytes().len()).unwrap_or(u32::MAX);
+            info.pszStatusLine = status.as_ptr().cast_mut().cast();
+            send(self.0, sys::BKM_SETPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize != 0
+        }
+
+        /// `BKM_QUERYPAGEINFO`: page `page`'s data word, and its status
+        /// line in `buf` (as much as fits, without its NUL); `None` for
+        /// no such page.
+        pub fn page_info_of<'b>(self, page: u32, buf: &'b mut [u8]) -> Option<(u32, &'b [u8])> {
+            let mut info = Self::page_info(sys::BFA_PAGEDATA | sys::BFA_STATUSLINE);
+            info.cbStatusLine = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+            info.pszStatusLine = buf.as_mut_ptr().cast();
+            if send(self.0, sys::BKM_QUERYPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize == 0 {
+                return None;
+            }
+            let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            Some((info.ulPageData, &buf[..n]))
+        }
+
         /// `BKM_SETPAGEWINDOWHWND`: the window page `page` shows.
         pub fn set_page_window(self, page: u32, window: sys::HWND) -> bool {
             send(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0

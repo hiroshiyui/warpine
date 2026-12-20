@@ -218,6 +218,11 @@ fn control_checks(client: sys::HWND) {
                    book.set_tab_text(first, c"First") && book.tab_text(first, &mut buf) == b"First"
                    && book.tab_text(first, &mut buf[..4]) == b"Fir" && book.tab_text(second, &mut buf).is_empty());
             report("BKM_QUERYTABTEXT of a page that is not there", book.tab_text(first.wrapping_add(1000), &mut buf).is_empty());
+            report("BKM_SETPAGEINFO, BKM_QUERYPAGEINFO (BOOKPAGEINFO at this program's width): a page's data and status line",
+                   book.set_page_info(first, 0xDA7A, c"Ready") && book.page_info_of(first, &mut buf) == Some((0xDA7A, &b"Ready"[..]))
+                   && book.page_info_of(first, &mut buf[..3]) == Some((0xDA7A, &b"Re"[..]))
+                   && book.page_info_of(second, &mut buf) == Some((0, &b""[..])));
+            report("BKM_QUERYPAGEINFO of a page that is not there", book.page_info_of(first.wrapping_add(1000), &mut buf).is_none());
             report("BKM_DELETEPAGE (BKA_SINGLE): one page left, the other on top",
                    book.turn_to(first) && book.remove_page(first) && book.page_count() == 1 && book.top_page() == Some(second));
             report("BKM_DELETEPAGE of a page that is gone fails", !book.remove_page(first));

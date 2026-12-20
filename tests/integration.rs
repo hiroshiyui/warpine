@@ -3600,7 +3600,7 @@ fn rust_pm_more_runs_as_lx_and_we() {
         std::fs::write(&script, "1500 key enter\n2200 key ctrl+o\n2800 key f5\n3500 rdrag 300 250 380 250\n15000 quit\n").unwrap();
         let out = run_gui_script_env(&exe, &script, true, &[]);
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
-        assert_eq!(out.matches("rust_pm_more: ok").count(), 66, "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_more: ok").count(), 68, "{target}:\n{out}");
         assert!(out.contains("rust_pm_more: done"), "{target}:\n{out}");
     }
 }
