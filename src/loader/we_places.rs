@@ -532,7 +532,6 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinStoreWindowPos", skip: Some("it writes the user profile"), ..H },
     Hint { name: "WinRestoreWindowPos", ..H },
     Hint { name: "WinLoadFileIcon", skip: Some("it makes a pointer each time"), ..H },
-    Hint { name: "WinSetFileIcon", skip: Some("it changes a file"), ..H },
     Hint { name: "WinReplaceObjectClass", skip: Some("it changes the Workplace classes"), ..H },
     Hint { name: "WinSetObjectData", skip: Some("it changes a Workplace object"), ..H },
     Hint { name: "WinQueryObject", skip: Some("it asks the Workplace Shell"), ..H },

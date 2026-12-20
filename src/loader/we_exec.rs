@@ -440,12 +440,13 @@ const PARTLY: &[(&str, &str, &str)] = &[
     ("PMCTLS", "WinFileDlg", "the strings its FILEDLG names, kept while the dialog runs"),
     ("PMCTLS", "WinFontDlg", "the strings its FONTDLG names, kept while the dialog runs"),
     ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
+    ("PMWP", "WinSetFileIcon", "its ICONINFO holds pointers and is not converted: NULL only, wherever it lies"),
 ];
 
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 667), (Reach::Partly, 4)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 666), (Reach::Partly, 5)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -476,14 +477,15 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
         || LOWERED_MPARAM_CALLS.contains(&(row.module, row.name)) { 0 } else { row.mparams };
     // A pointer that passes only as NULL (a structure laid out otherwise
     // that no table converts) is refused wherever it points.
-    let needed = row.pointers | (row.null_only & structs);
+    // (Code review: such a row was counted whole.)
+    let needed = row.pointers | row.null_only;
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
     // The exception calls' registration records are on the thread's
     // stack, by the API's rule and below 4 GB; a report is read where the
     // program has it (`we_xcpt.rs`).
     // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
     else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem)
-        || (needed & !(whole | struct_whole) == 0 && mparams == 0) { Reach::Whole }
+        || (needed & !(whole | struct_whole) == 0 && row.null_only & !(structs | whole) == 0 && mparams == 0) { Reach::Whole }
     else { Reach::Partly }
 }
 
@@ -734,7 +736,7 @@ impl super::Loader {
         let given = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
         let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG)).and_then(|s| given(s.arg)).filter(|&p| p != 0)
             .and_then(|p| if self.ext_offset(p).is_some() { Some(GuestPtr::wide(p)) } else { self.we_lower(p).map(GuestPtr::narrow) });
-        let (registers, far) = self.we_struct_places(structs, registers, stack);
+        let (registers, far) = self.we_struct_places(call.name, structs, registers, stack);
         let below = stack;
         let no_memory = u64::from(super::guest_ptr::NO_MEMORY);
         let stack: StackArgs = &|i| if far.iter().any(|f| f.0 == i + REGISTER_ARGS) { Some(no_memory) } else { below(i) };
@@ -1274,7 +1276,7 @@ impl super::Loader {
         // whole, no longer NULL only.
         let structs = struct_args(entry.module, entry.name);
         let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-        let (registers, far) = self.we_struct_places(structs, registers, stack);
+        let (registers, far) = self.we_struct_places(call.name, structs, registers, stack);
         let below = stack;
         let no_memory = u64::from(super::guest_ptr::NO_MEMORY);
         let stack: StackArgs = &|i| if far.iter().any(|f| f.0 == i + REGISTER_ARGS) { Some(no_memory) } else { below(i) };
@@ -1645,7 +1647,7 @@ mod tests {
         assert!(matches!(l.we_registry_from(&mut vcpu, 0, entry, call, [at, 0, 0, 0, 0, 0], &|_| None), ApiResult::Normal(0)));
         // A structure the handler reads at the program's width is its
         // stand-in for the handler.
-        let (registers, far) = l.we_struct_places(struct_args("PMCTLS", "WinFileDlg"), [1, 1, at + 8, 0, 0, 0], &|_| None);
+        let (registers, far) = l.we_struct_places("WinFileDlg", struct_args("PMCTLS", "WinFileDlg"), [1, 1, at + 8, 0, 0, 0], &|_| None);
         assert!(far.is_empty());
         assert_eq!(l.alias_address(registers[2] as u32), Some(at + 8));
         // ... which the dialogs' helpers follow: a FILEDLG there is

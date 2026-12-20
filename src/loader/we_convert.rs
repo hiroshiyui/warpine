@@ -192,6 +192,10 @@ pub(super) fn pointees_whole(layout: &Layout) -> bool {
     })
 }
 
+/// The calls whose structure is memory Warpine gave, which is never in
+/// the reservation area: an address there is no memory to them.
+const NOT_WARPINES_THERE: &[&str] = &["DrgFreeDragtransfer", "DrgPostTransferMsg", "DrgSendTransferMsg", "WinFreeFileDlgList"];
+
 /// Structures one argument converts, at most (`DosListIO`'s entries).
 const MAX_STRUCTS: u32 = 1024;
 /// DEVOPENSTRUC's fields (`pszLogAddress` … `pszQueueProcParams`): the most
@@ -264,9 +268,8 @@ impl super::Loader {
             // Read by the handler at its 64-bit layout (`WIDE`).
             if args[s.arg] == 0 || std::ptr::eq(s.layout, &WIDE) { continue; }
             // Where the program has it: below 4 GB, or in the reservation
-            // area (`far`, `we_struct_places`); read once, whole.
+            // area (`far`, `we_struct_places`).
             let at = far.iter().find(|f| f.0 == s.arg).map_or(GuestPtr::narrow(args[s.arg]), |f| GuestPtr::wide(f.1));
-            let read = |_: u32, len: usize| self.read_bytes_at(at, len);
             if s.levels.is_some_and(|(l, levels)| !levels.contains(&args[l])) { continue; }
             let n = s.count.map_or(1, |c| args[c]);
             // An open data's count is a LONG of at most DEVOPENSTRUC's
@@ -291,7 +294,13 @@ impl super::Loader {
                 MAX_STRUCTS
             };
             if n > max { free(&copies); return Err(Refusal::Arguments); }
-            let placed = match self.we_struct_pointees(s, at, n, &mut copies, &mut taken) {
+            // Read once, whole: the pointers and counts the copies are
+            // made by are the ones the handler's structure holds (code
+            // review: read twice, another thread could raise a count
+            // past its copy between the reads).
+            let image = (s.layout.size64 as usize).checked_mul(n as usize).and_then(|len| self.read_bytes_at(at, len));
+            let read = |_: u32, len: usize| image.as_deref().and_then(|b| b.get(..len)).map(<[u8]>::to_vec);
+            let placed = match self.we_struct_pointees(s, image.as_deref().unwrap_or(&[]), &mut copies, &mut taken) {
                 Ok(placed) => placed,
                 Err(why) => { free(&copies); return Err(why); }
             };
@@ -338,7 +347,7 @@ impl super::Loader {
     /// its handler sees a copy at the 32-bit layout, as of any converted
     /// structure (ADR-0213 stage 6). A structure read at its 64-bit
     /// layout (`WIDE`) becomes its stand-in, and its handler follows it.
-    pub(super) fn we_struct_places(&self, structs: &[StructArg], mut registers: [u64; REGISTER_ARGS], stack: StackArgs) -> StructPlaces {
+    pub(super) fn we_struct_places(&self, name: &str, structs: &[StructArg], mut registers: [u64; REGISTER_ARGS], stack: StackArgs) -> StructPlaces {
         let mut far = Vec::new();
         for s in structs {
             let value = if s.arg < REGISTER_ARGS { Some(registers[s.arg]) } else { stack(s.arg - REGISTER_ARGS) };
@@ -347,8 +356,12 @@ impl super::Loader {
             // which a handler that takes one there follows (the standard
             // dialogs, a help table); for any other it is no memory, as
             // it is none of Warpine's (a `DRAGTRANSFER`, a file list).
+            // (No stand-in is spent on those: code review.)
             if std::ptr::eq(s.layout, &WIDE) {
-                if s.arg < REGISTER_ARGS && let Some(alias) = self.alias_lower(va) { registers[s.arg] = u64::from(alias); }
+                if s.arg < REGISTER_ARGS {
+                    let alias = if NOT_WARPINES_THERE.contains(&name) { None } else { self.alias_lower(va) };
+                    registers[s.arg] = u64::from(alias.unwrap_or(super::guest_ptr::NO_MEMORY));
+                }
                 continue;
             }
             if s.arg < REGISTER_ARGS { registers[s.arg] = u64::from(super::guest_ptr::NO_MEMORY); }
@@ -357,29 +370,34 @@ impl super::Loader {
         (registers, far)
     }
 
-    /// What the pointers of `n` structures `s` at `at` name in the
-    /// reservation area (`POINTEES`), copied below 4 GB for the call:
-    /// each such pointer with its copy's address, the copies added to
-    /// `copies` to be released with the structures' (what the call wrote
-    /// going back first). A pointer whose memory cannot be read, or has
-    /// no length, is [`super::guest_ptr::NO_MEMORY`] for the handler, as
-    /// one below 4 GB that is no memory; more than
-    /// [`super::guest_ptr::THROUGH_LOW_MAX`] bytes in all refuses the call.
-    fn we_struct_pointees(&self, s: &StructArg, base: GuestPtr, n: u32, copies: &mut Vec<WeKept>, taken: &mut u32) -> Result<Vec<(u64, u32)>, Refusal> {
+    /// What the pointers of the structures `s` in `image` (their bytes
+    /// at the 64-bit layout, read once) name in the reservation area
+    /// (`POINTEES`), copied below 4 GB for the call: each such pointer
+    /// with its copy's address, the copies added to `copies` to be
+    /// released with the structures' (what the call wrote going back
+    /// first). A pointer whose memory cannot be read, has no length, or
+    /// cannot be written where the call writes it, is
+    /// [`super::guest_ptr::NO_MEMORY`] for the handler, as one below 4 GB
+    /// that is no memory; more than [`super::guest_ptr::THROUGH_LOW_MAX`]
+    /// bytes in all refuses the call, before any of them is read.
+    fn we_struct_pointees(&self, s: &StructArg, image: &[u8], copies: &mut Vec<WeKept>, taken: &mut u32) -> Result<Vec<(u64, u32)>, Refusal> {
         use super::guest_ptr::{NO_MEMORY, THROUGH_LOW_MAX};
         let mut placed: Vec<(u64, u32)> = Vec::new();
-        for i in 0..n {
-            let Some(one) = u64::from(i).checked_mul(u64::from(s.layout.size64)).and_then(|off| base.checked_add(off)) else { break };
+        // Each address once, as long as its longest use, written if any
+        // use writes it (code review: two fields naming one address
+        // shared the first one's copy, too short for the second).
+        let mut wanted: Vec<(u64, Option<u32>, bool)> = Vec::new();
+        for (i, one) in image.chunks_exact(s.layout.size64.max(1) as usize).enumerate() {
             for &(_, at64, kind) in POINTEES.iter().filter(|p| std::ptr::eq(p.0, s.layout)) {
-                let field = |off: u32| one.checked_add(u64::from(off));
-                let Some(p) = field(at64).and_then(|f| self.read_at::<u64>(f)) else { continue };
-                if self.ext_offset(p).is_none() || placed.iter().any(|c| c.0 == p) { continue; }
+                let word = |off: u32, len: usize| one.get(off as usize..(off as usize).checked_add(len)?);
+                let Some(p) = word(at64, 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { continue };
+                if self.ext_offset(p).is_none() { continue; }
                 let there = GuestPtr::wide(p);
-                let count = |off: u32| field(off).and_then(|f| self.read_at::<u32>(f));
+                let count = |off: u32| word(off, 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
                 let string = || self.whole_string_len(there);
                 let (len, written) = match kind {
                     Pointee::Kept => {
-                        placed.push((p, self.alias_lower(p).unwrap_or(NO_MEMORY)));
+                        if !placed.iter().any(|c| c.0 == p) { placed.push((p, self.alias_lower(p).unwrap_or(NO_MEMORY))); }
                         continue;
                     }
                     Pointee::Text => (string(), false),
@@ -387,20 +405,41 @@ impl super::Loader {
                     Pointee::Buffer { count_at64 } if s.back => (count(count_at64), true),
                     Pointee::Buffer { .. } => (string(), false),
                     Pointee::Counted { count_at64, unit } => (count(count_at64).and_then(|c| c.checked_mul(unit)), false),
-                    Pointee::OpenData if i == DEVOPENSTRUC_PDRIV => (self.read_at::<u32>(there).map(|cb| cb.clamp(4, DRIVDATA_MAX)), false),
+                    // (The copy's own length field keeps what the program
+                    // wrote: a handler that came to read driver data
+                    // would have to hold it to the copy's length.)
+                    Pointee::OpenData if i == DEVOPENSTRUC_PDRIV as usize => (self.read_at::<u32>(there).map(|cb| cb.clamp(4, DRIVDATA_MAX)), false),
                     Pointee::OpenData => (string(), false),
                 };
-                let bytes = len.filter(|&l| l > 0).and_then(|l| self.read_bytes_at(there, l as usize).map(|b| (l, b)));
-                let Some((len, bytes)) = bytes else {
-                    placed.push((p, NO_MEMORY));
-                    continue;
-                };
-                *taken = taken.checked_add(len).filter(|&t| t <= THROUGH_LOW_MAX).ok_or(Refusal::Arguments)?;
-                let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(len).ok_or(Refusal::NoMemory)?;
-                copies.push(WeKept { layout: &WIDE, at: GuestPtr::narrow(0), copy, n: 0, back: false, whole: None, whole_msg: 0, pointee: written.then_some((p, len)) });
-                if self.guest_write_bytes(copy, &bytes).is_none() { return Err(Refusal::NoMemory); }
-                placed.push((p, copy));
+                let len = len.filter(|&l| l > 0);
+                match wanted.iter_mut().find(|w| w.0 == p) {
+                    // No length for one use: no memory for all of them.
+                    Some(w) => *w = (p, w.1.zip(len).map(|(a, b)| a.max(b)), w.2 || written),
+                    None => wanted.push((p, len, written)),
+                }
             }
+        }
+        for (p, len, written) in wanted {
+            if placed.iter().any(|c| c.0 == p) { continue; }
+            let there = GuestPtr::wide(p);
+            let Some(len) = len else {
+                placed.push((p, NO_MEMORY));
+                continue;
+            };
+            // The bound before the read (code review: a count from the
+            // program's memory was read at its full length first).
+            *taken = taken.checked_add(len).filter(|&t| t <= THROUGH_LOW_MAX).ok_or(Refusal::Arguments)?;
+            // What the call writes must be writable now, as a 32-bit
+            // caller's buffer is checked by its handler (code review).
+            let bytes = Some(()).filter(|()| !written || self.output_ok_at(there, len as usize)).and_then(|()| self.read_bytes_at(there, len as usize));
+            let Some(bytes) = bytes else {
+                placed.push((p, NO_MEMORY));
+                continue;
+            };
+            let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(len).ok_or(Refusal::NoMemory)?;
+            copies.push(WeKept { layout: &WIDE, at: GuestPtr::narrow(0), copy, n: 0, back: false, whole: None, whole_msg: 0, pointee: written.then_some((p, len)) });
+            if self.guest_write_bytes(copy, &bytes).is_none() { return Err(Refusal::NoMemory); }
+            placed.push((p, copy));
         }
         Ok(placed)
     }
@@ -593,10 +632,10 @@ mod tests {
         let far = at + 0xFF0;
         let mut registers = [0u64; REGISTER_ARGS];
         registers[k] = far;
-        let (placed, places) = l.we_struct_places(structs, registers, &|_| None);
+        let (placed, places) = l.we_struct_places("", structs, registers, &|_| None);
         assert_eq!((placed[k], &places[..]), (u64::from(crate::loader::guest_ptr::NO_MEMORY), &[(k, far)][..]));
         registers[k] = 0x3000;
-        let (placed, none) = l.we_struct_places(structs, registers, &|_| None);
+        let (placed, none) = l.we_struct_places("", structs, registers, &|_| None);
         assert_eq!((placed[k], none.len()), (0x3000, 0), "below 4 GB: as it is");
         // The call's structure: read there at 64 bits, the handler's
         // copy at 32, what it wrote given back there.
@@ -615,6 +654,76 @@ mod tests {
         assert!(matches!(result, Ok(ApiResult::Normal(1))));
         assert_eq!(seen, 0x222, "the message, narrowed from the area");
         assert_eq!(l.read_at::<u32>(GuestPtr::wide(far + 4)), Some(0x777), "and written back there");
+    }
+
+    /// The review of round twenty-seven: a length from the program's
+    /// memory is bounded before anything is read by it; two fields
+    /// naming one address share a copy as long as the longer; a buffer
+    /// the call writes must be writable before the call; and no stand-in
+    /// is spent on a structure that is memory only Warpine gives.
+    #[test]
+    fn a_structures_pointees_are_bounded_shared_and_checked() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use crate::loader::guest_ptr::NO_MEMORY;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let (mut at, mut fixed) = (0u64, 0u64);
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ, |v| { fixed = v; true }), NO_ERROR);
+        let u32_at = |p: u32| l.guest_read::<u32>(p).expect("a copy");
+        let profile = |cch: u32, user: u64, cch2: u32, sys: u64| {
+            let mut b = Vec::new();
+            b.extend(cch.to_le_bytes());
+            b.extend(user.to_le_bytes());
+            b.extend(cch2.to_le_bytes());
+            b.extend(sys.to_le_bytes());
+            l.write_bytes_at(GuestPtr::wide(at), &b).expect("the area");
+        };
+        let structs = struct_args("PMSHAPI", "PrfQueryProfile");
+        let mut args = [0u32; MAX_ARGS];
+        args[1] = NO_MEMORY;
+        let far = [(1usize, at)];
+        let blocks = || l.shared.mem_mgr.lock_or_recover().largest_free();
+
+        // A count of gigabytes: refused, nothing read, nothing kept.
+        let before = blocks();
+        profile(0xBFFF_F000, at + 0x1000, 8, at + 0x2000);
+        let result = l.we_struct_call(&mut |_| panic!("the handler must not run"), structs, args, &far);
+        assert!(matches!(result, Err(Refusal::Arguments)));
+        assert_eq!(blocks(), before, "no copy is left");
+
+        // One address for both names: one copy, as long as the longer.
+        profile(1, at + 0x1000, 260, at + 0x1000);
+        let result = l.we_struct_call(&mut |a| {
+            let (psz, psz2) = (u32_at(a[1] + 4), u32_at(a[1] + 12));
+            assert_eq!(psz, psz2);
+            assert!(l.shared.mem_mgr.lock_or_recover().block_size(psz).is_some_and(|n| n >= 260), "room for the longer");
+            l.guest_write_bytes(psz, &[b'S'; 260]).expect("the copy");
+            ApiResult::Normal(1)
+        }, structs, args, &far);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(at + 0x1000), 260), Some(vec![b'S'; 260]), "all of it goes back");
+
+        // A buffer the program cannot write: no memory for the handler,
+        // which fails it as a 32-bit caller's.
+        profile(16, fixed, 8, at + 0x2000);
+        let result = l.we_struct_call(&mut |a| {
+            assert_eq!(u32_at(a[1] + 4), NO_MEMORY);
+            assert_ne!(u32_at(a[1] + 12), NO_MEMORY);
+            ApiResult::Normal(0)
+        }, structs, args, &far);
+        assert!(matches!(result, Ok(ApiResult::Normal(0))));
+
+        // A file list or a DRAGTRANSFER in the area is none of Warpine's:
+        // no memory, and no stand-in used; a dialog's structure gets one.
+        for name in NOT_WARPINES_THERE {
+            let (registers, far) = l.we_struct_places(name, &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }],
+                                                      [at + 0x800, 0, 0, 0, 0, 0], &|_| None);
+            assert!(far.is_empty());
+            assert_eq!(registers[0], u64::from(NO_MEMORY), "{name}");
+        }
+        assert_eq!(l.alias_lower(at + 0x800).and_then(|w| l.alias_address(w)), Some(at + 0x800));
     }
 
     /// What a converted structure's pointers name in the reservation
@@ -676,7 +785,7 @@ mod tests {
         // points are no memory is none for the handler.
         let points = at + 0x2000;
         let mut polygons = Vec::new();
-        for (n, p) in [(2u32, points), (0x4_0000u32, points + 16)] {
+        for (n, p) in [(2u32, points), (0x1000u32, points + 16)] {
             polygons.extend(n.to_le_bytes());
             polygons.extend(p.to_le_bytes());
         }

@@ -344,7 +344,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // (hwndSource, pdinfo, pdimg, cdimg, vkTerminate, pRsvd)
     ("PMDRAG", "DrgDrag", &[r(1, Warpines), r(2, UCount { arg: 3, unit: DRAGIMAGE }), r(5, Unused)]),
     // (hwndSource, pdinfo, pdimg, cdimg, pRsvd)
-    ("PMDRAG", "DrgLazyDrag", &[r(1, Warpines), r(2, UCount { arg: 3, unit: DRAGIMAGE }), r(4, Unused)]),
+    // (A lazy drag shows no image: its handler never reads them.)
+    ("PMDRAG", "DrgLazyDrag", &[r(1, Warpines), r(2, Unused), r(4, Unused)]),
     ("PMDRAG", "DrgAccessDraginfo", &[r(0, Warpines)]),
     ("PMDRAG", "DrgAddStrHandle", &[r(0, Str)]),
     ("PMDRAG", "DrgDeleteDraginfoStrHandles", &[r(0, Warpines)]),

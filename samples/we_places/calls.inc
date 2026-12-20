@@ -521,7 +521,6 @@
     /* WinStoreWindowPos: not made, it writes the user profile. */
     { "WinRestoreWindowPos", F(WinRestoreWindowPos), 3, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* WinLoadFileIcon: not made, it makes a pointer each time. */
-    /* WinSetFileIcon: not made, it changes a file. */
     /* WinReplaceObjectClass: not made, it changes the Workplace classes. */
     /* WinSetObjectData: not made, it changes a Workplace object. */
     /* WinQueryObject: not made, it asks the Workplace Shell. */
