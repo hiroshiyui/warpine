@@ -4315,6 +4315,37 @@ fn we_program_is_called_with_its_structures_at_64_bits() {
     }
 }
 
+/// we_big_test (round thirty-three, ADR-0210 addendum 2026-12-20): a
+/// memory object of more than 4 GB in a WE program, through Warpine's
+/// memory calls with 64-bit sizes (WrpAllocMem / WrpSetMem / WrpQueryMem).
+/// 6 GB reserved as one block in the reservation area, its run told whole,
+/// pages committed at both ends and across its 4 GB mark, written, read
+/// and taken by other calls; what cannot be given refused; a second block
+/// of 8 GB; the calls at the places DosAllocMem has. GCC and clang.
+/// Skipped by the sample without the host's memory past 4 GB, required
+/// with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
+#[test]
+fn we_program_holds_a_memory_object_of_more_than_4_gb() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_big_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_big_test.exe");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        if out.contains("skipped: no memory past 4 GB") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+            continue;
+        }
+        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
+    }
+}
+
 /// dde_width_test (round thirty): WinDdeInitiate from a 32-bit program to a
 /// WE one and the other way. The DDEINIT, whose two pointers make its
 /// layout differ, is written at the sender's width and rewritten at the
