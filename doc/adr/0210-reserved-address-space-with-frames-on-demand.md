@@ -196,3 +196,40 @@ The arrays the second slice listed and left unmarked are copied too.
 
 Tests: `gen_api`'s `listed_arrays_are_marked_with_their_lengths`; `we_exec`'s `arrays_past_4_gb_are_copied_by_their_lengths`; `we_hello high`'s five checks (`DosQueryCp`'s array, a mux-wait semaphore made from and queried into records past 4 GB with the count there, a file lock set through a `FILELOCK` there and held against another handle until released, `DosExecPgm` with its argument block and environment there, the child, `we_hello listed`, reporting both whole), 42 checks.
 
+## Addendum 2026-12-20: one object of 4 GB and more (round thirty-three)
+
+**Context.** The reservation area holds 64 GB of address space by default, and its allocator, page states and tables are kept in 64-bit offsets. A single object still stayed below 4 GB, because `DosAllocMem`, `DosSetMem` and `DosQueryMem` take their sizes as `ULONG`s, and every length between the call boundary and the area's tables was a `u32`. There were two ways on: Warpine's own calls with 64-bit sizes, or a stated limit with several objects for more. The user chose the calls (2026-12-20).
+
+**Decision.**
+
+1. **Three calls of Warpine's own**, WARPINE.48 to 50, declared in `os2/warpine.h`:
+
+   | Call | What it is |
+   |---|---|
+   | `WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag)` | `DosAllocMem` of `*pcb` bytes; the size given, in whole pages, written back to `*pcb` |
+   | `WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag)` | `DosSetMem` on `*pcb` bytes at `pb` (`*pcb` only read) |
+   | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, the run's size in `*pcb` |
+
+   Flags, results and page states are those of the call each is named after. There is no `WrpFreeMem`: `DosFreeMem` takes no size.
+2. **The size goes through a pointer.** A call's arguments are 32-bit values or pointers at both widths (the boundary's rows, the 32-bit stack), so a `ULONGLONG` by value would be a new kind of argument for one call. Behind a pointer the prototype is the same for a 32-bit program and a WE one, and `DosQueryMem`'s size is a pointer already.
+3. **A block goes where `DosAllocMem`'s flags put it** (none: below 4 GB; `OBJ_ANY`: the pool; `WRP_OBJ_AREA`: the area). A size of 4 GB or more fits the area alone: anywhere else, and in a 32-bit program, it is `ERROR_NOT_ENOUGH_MEMORY`, as is a size larger than the area. Where a block lies still never depends on how full another place is.
+4. **`DosSetMem` and `DosQueryMem` work on such a block** with their `ULONG` sizes. `DosQueryMem` cannot tell a run of 4 GB or more: it answers the largest whole pages a `ULONG` holds, `0xFFFFF000`; `WrpQueryMem` tells it whole.
+5. **The frames stay as they are** (3 GB a process). A large object is address space: what is committed at once is bounded by the frames, and a commit past them fails with `ERROR_NOT_ENOUGH_MEMORY` at its call, as before.
+
+**What was 32 bits wide, and is not any more:** `PageMap::set`, `set_spans` and `query` take and give lengths at the map's width (a `u32` map's callers are unchanged); `ext_alloc_mem`, `ext_set_mem` and `ext_query_mem` take 64-bit lengths, `ext_query_mem_32` bounds an answer for `DosQueryMem`; page counts on the way are 64 bits, and become `u32` only where they are compared with the frames, saturating (more pages than a `u32` counts are more than the frames). A size that no area holds is refused before it is rounded, so none wraps to a small one.
+
+**What the plan named and needed no change:** `process_pte_at`, the allocator below 4 GB and `vmem`'s 32-bit page states serve memory below 4 GB and the pool, where no object of 4 GB fits; the area has its own tables (`we_ext.rs`), reached by offsets that were 64 bits wide already.
+
+**At the call boundary** a WE program's three calls take the Memory route: `we_wide_memory_call` reads and writes the size and the places wherever the program has them, takes a block address in the area whole, and one below 4 GB or in the pool's window as the 32-bit calls take it. They are rows of `WE_CALLS` (1001), in the three-place list, and `REACH_COUNTS`'s whole calls (674).
+
+**Warpine's choices (unverified):** the three calls, their names and ordinals; the size behind a pointer; `WrpAllocMem` writing the size given back; `ERROR_NOT_ENOUGH_MEMORY` for 4 GB anywhere but the area and for a 32-bit program; `ERROR_INVALID_ADDRESS` for `WrpSetMem` with a size past 4 GB on a block below it; `DosQueryMem`'s `0xFFFFF000` for a longer run.
+
+**Left open:**
+
+- more frames than 3 GB (regions added as needed), so that more can be committed at once;
+- a memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`);
+- `warpine-os2`'s `memory` module has no wrapper for the three calls (the raw bindings have them);
+- no fuzz target drives the page map: the test `a_wide_map_takes_lengths_of_4_gb_and_more` runs a fixed pseudo-random sequence of 64-bit offsets and lengths instead;
+- a decommitted page is a run of its own beside pages never committed, at both widths, so `WrpQueryMem` tells such a stretch in pieces.
+
+Tests: `vmem`'s `a_wide_map_takes_lengths_of_4_gb_and_more` and `the_wide_memory_calls_of_a_32_bit_program`; `we_ext`'s `an_object_of_more_than_4_gb_is_one_block`; `we_exec`'s `the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does`; `samples/we_big_test` (29 checks, GCC and clang: 6 GB reserved, pages committed at both ends and across the 4 GB mark, a second block of 8 GB), test `we_program_holds_a_memory_object_of_more_than_4_gb`; the three calls at three places (`samples/we_places`).

@@ -1111,7 +1111,7 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 998 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1001 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1375,6 +1375,9 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 45 | `WrpIoSubmit2(HIOQ, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted)` | `WrpIoSubmit` with `WRPIOREQ2` records (32 bytes: a `WRPIOREQ`, then `ulBufferHigh` and `ulReserved`, 0), whose buffer address has an upper half, set with `WRPIO_SET_BUFFER`: a WE program's memory above 4 GB, the pool's or the reservation area's (a read's buffer there must be committed and writable when submitted). A 32-bit program's upper half is 0. ADR-0185 addendum |
 | 46 | `WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl)` | the file portal's grant (ADR-0211 decision 3): file `pszFile` (fully qualified) recorded for package `pszPackage` in the permission store, to write too with `WRP_GRANT_WRITE`, for its later runs too with `WRP_GRANT_KEEP`; only the installed Workplace Shell (`ERROR_ACCESS_DENIED`), `ERROR_INVALID_PARAMETER` for a name that is no file's, no package ID, or a file of `C:\OS2` or `C:\WARPINE` |
 | 47 | `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)` | what System Setup shows of package file `pszPackage` beside its manifest's grants (ADR-0211 decisions 4 and 5), as lines: `dangerous NAME` (with ` (allowed)` once the user allowed it), `deny GRANT` / `allow GRANT` (the host settings' overrides), then `keep rw|ro FILE` / `once rw|ro FILE` (the file portal's); `ERROR_ACCESS_DENIED` in a package's process, `ERROR_BAD_FORMAT` for a file that is no package, `ERROR_BUFFER_OVERFLOW` |
+| 48 | `WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag)` | `DosAllocMem` with a 64-bit size (ADR-0210 addendum 2026-12-20): `*pcb` bytes, the size given (whole pages) written back. The block lies where `DosAllocMem`'s flags put it; a size of 4 GB or more is given only in a WE program's reservation area (`WRP_OBJ_AREA`), else `ERROR_NOT_ENOUGH_MEMORY` (a 32-bit program's always; a size larger than the area too). Freed with `DosFreeMem`. `ERROR_INVALID_PARAMETER` for a size of 0 or a place that cannot be read or written |
+| 49 | `WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag)` | `DosSetMem` on `*pcb` bytes at `pb`. A range past its block's end, or a size past 4 GB on a block below it, is `ERROR_INVALID_ADDRESS`; a commit past the area's frames `ERROR_NOT_ENOUGH_MEMORY` |
+| 50 | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, `*pcb` the run of pages in one state, whole where `DosQueryMem` answers at most `0xFFFFF000` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1654,7 +1657,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 716 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 719 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1726,12 +1729,12 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 - **A process may have no pool or no area** (the host gives none, or `WARPINE_HIGH_MEMORY=off` or `pool`): without a pool `OBJ_ANY` allocates below 4 GB, as the flag allows. `WARPINE_HIGH_MEMORY=area` is for tests: `OBJ_ANY` memory from the area first. `WRP_OBJ_AREA` is refused with `OBJ_TILE` and to a 32-bit program, and answers `ERROR_NOT_ENOUGH_MEMORY` where the process has no area.
 - **The area's frames are taken as pages are first touched:** reserving and committing cost address space, and a commit past the frames fails with `ERROR_NOT_ENOUGH_MEMORY`.
 - **Page states** (`DosSetMem`, `DosQueryMem`, guard pages, read-only pages, `PAG_EXECUTE`) work alike in all three places. `DosFreeMem` / `DosSetMem` of an address the program has no memory at answer `ERROR_INVALID_ADDRESS`.
-- **An object's size is a `ULONG`:** no single object of 4 GB or more.
+- **One object of 4 GB or more** is allocated with Warpine's own `WrpAllocMem` (WARPINE.48; `WrpSetMem`, `WrpQueryMem`: the memory calls with their sizes as `ULONGLONG`s behind a pointer, ADR-0210 addendum 2026-12-20), in the reservation area only (`WRP_OBJ_AREA`): the `Dos` calls' sizes are `ULONG`s. It is address space; what is committed at once stays bounded by the area's frames. `DosSetMem` and `DosQueryMem` work on it within their `ULONG`s (a longer run is told as `0xFFFFF000`), and `DosFreeMem` frees it.
 - **Code:** a program's image and every address Warpine calls (procedures, thread functions, handlers) lie below 4 GB. Only code objects and `PAG_EXECUTE` memory may run.
 
 ### What a WE program may call
 
-Only the 998 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1001 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 
@@ -1743,11 +1746,11 @@ Only the 998 calls of Warpine's table of WE calls (generated from the SDK header
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
 | PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's bits where they are |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
-| WARPINE | 42 | the bus calls as SOM's; the others as copies |
+| WARPINE | 45 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
 ### Where a call's memory may lie
 
-A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 422 calls to it). The limits:
+A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 425 calls to it). The limits:
 
 - **Every call takes its pointers there** (since round twenty-nine). `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
 - **Some built-in controls' structures in messages** are read below 4 GB or in the window only: the MLE's import and export buffer, the notebook's page information (`BOOKPAGEINFO`, which is also read at the 32-bit layout: a WE program cannot use `BKM_QUERYPAGEINFO` / `BKM_SETPAGEINFO` yet), the spin button's array.

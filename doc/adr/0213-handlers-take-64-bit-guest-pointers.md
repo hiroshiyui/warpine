@@ -680,3 +680,8 @@ Left as it is:
 - **A stand-in for an address in no allocated block** (the area's range is all `alias_lower` checks) is released only when a later block there is freed.
 - `value_message_parameters_are_held_to_32_bits` tests the narrowing function with the row's mask, not the registry route's use of it.
 
+## Addendum 2026-12-20: three memory calls more (round thirty-three)
+
+`WrpAllocMem`, `WrpSetMem` and `WrpQueryMem` (ADR-0210's addendum of this date) are new rows of `WE_CALLS`, taken whole on the Memory route.
+
+**Measures.** `REACH_COUNTS`: `Values` 327, `Whole` 674 (671). The three-place test makes 425 calls (422).
