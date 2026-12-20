@@ -13,10 +13,10 @@
 
 > ⚠️ **Experimental — not for production use.** A research and hobby project: APIs are incomplete, behaviour may be wrong, and security is not hardened.
 
-Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linux under KVM, much as WINE does for Windows — but its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
-- **API-compatible, not a clone:** programs written to the documented OS/2 APIs run on it; legacy applications are handled case by case.
-- **Source-level compatible where binaries cannot be:** where no public source gives a DLL's ordinals, Warpine numbers the calls itself and programs built with its tools link by name ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
-- **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe; anything needing proprietary IP is left out.
+Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs on Linux under KVM, as WINE does for Windows. Its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
+- **API-compatible, not a clone:** programs written to the documented OS/2 APIs run; legacy applications are handled case by case.
+- **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
+- **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.
 
 ![The built-in CMD.EXE in its 80×25 text window: ver, mkdir, echo into a file, dir and type](doc/screenshots/cmd.png)
 
@@ -52,6 +52,9 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 ![Lines of text in IBM Plex Sans, Mono and Serif, and in Japanese, Chinese and Korean](doc/screenshots/pm_font_test.png)
 
 **Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages.
+
+<details>
+<summary>More screenshots (15)</summary>
 
 ![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp)
 
@@ -113,104 +116,81 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 **The Wallpaper Palette** (animated): a picture dropped on a program's window, kept for that program.
 
+</details>
+
 ### Work in progress
 
-- **Applications** — the Text Editor, System Setup and the tools install on drive C or build as a `.WAP` package or as WE programs ([apps/README.md](apps/README.md)); more are to come.
-- **More GPI** — palettes, pattern sets, transformed line widths, glyphs and blits, and elliptic and polygon regions are missing.
-- **HiDPI** — the pointer, and icons with no larger picture, are still enlarged pels.
-- **Games and video** — DIVE and OpenGL are not implemented; printing makes PDF files (ADR-0202), and the spooler lists no queues.
+- **Applications** — a Text Editor, System Setup and a few tools so far ([apps/README.md](apps/README.md)).
+- **More GPI** — palettes, pattern sets, glyphs and blits, elliptic and polygon regions.
+- **HiDPI** — the pointer and small icons are still enlarged pels.
+- **Games and video** — no DIVE or OpenGL; printing makes PDF files only.
 
-_Screenshots captured between 2026-12-13 and 2026-12-19 (`d50f54c4` to `bb0f22ac`)._
+_Captured between 2026-12-13 and 2026-12-19._
 <!-- screenshots:end -->
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1226 API entry points (`warpine --compat`); 16-bit OS/2 1.x programs in every memory model.
-- **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS, shared memory; Warpine's own UTF-8 codepage, asynchronous I/O and service manager.
-- **Presentation Manager:** windows and messages, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, the clipboard and DDE, on one desktop per session: Warp 4-style controls in Warp 3's colours, Breeze icons, IBM Plex text.
-- **Text mode:** VIO, KBD and MOU in a PM window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
-- **Help:** Help Manager instances, help tables and a viewer for INF / HLP panels.
-- **SOM and the Workplace Shell:** the SOM kernel and the Workplace Shell classes as SDK libraries, and a [Workplace Shell process](doc/adr/0162-workplace-shell-process.md) that [shows the desktop](doc/adr/0190-the-shells-desktop.md) with its Task Bar and LaunchPad and is Warpine's file manager.
-- **Files and sound:** an HPFS-like VFS on host directories (drive C: in `$XDG_DATA_HOME/warpine/drive_c`); `DosBeep` and MCI `waveaudio` through SDL3.
-- **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory, supervisor-only system structures; `.WAP` packages confined to their manifest's grants (ADR-0165).
-- **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, C and C++ runtimes, `os2rc`, `somidl`, `lx-link`, `wap`, GDB debugging); Rust through `crates/`.
-- **WE (Warpine Executable):** Warpine's own 64-bit platform with an OS/2-style API, not a 64-bit OS/2 (ADR-0179, 0180): built by GCC, clang and Rust, with Control Program, PM, VIO, SOM, DLLs and its own socket module with IPv6.
-- **Applications of its own:** the [Text Editor](apps/README.md), System Setup and command-line tools (`PING`, `HOST`, `FIND`, `SORT`, `MORE` …).
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1226 API entry points (`warpine --compat`).
+- **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
+- **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
+- **Text mode:** VIO, KBD and MOU in a window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
+- **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
+- **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
+- **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants.
+- **Toolchains:** GCC, clang and Rust build OS/2 programs through Warpine's SDK (`<os2.h>`, runtimes, `os2rc`, `somidl`, `lx-link`, `wap`, GDB debugging); Open Watcom builds the test programs.
+- **WE (Warpine Executable):** Warpine's own 64-bit platform with an OS/2-style API, not a 64-bit OS/2.
 
-The [reference manual](doc/reference_manual.md) describes what each API does; the [compatibility chart](doc/compat/SOURCES.md) shows how much is there.
+The [reference manual](doc/reference_manual.md) describes what each API does.
 
 ## Architecture
 
 [![Warpine architecture diagram](doc/architecture/warpine.svg)](doc/architecture/warpine.svg)
 
-Generated from [`doc/architecture/layers.toml`](doc/architecture/layers.toml) by `cargo run --bin gen_arch -- render` ([ADR-0021](doc/adr/0021-generated-architecture-diagram.md)).
-
 | Directory | What it holds |
 |---|---|
-| `src/` | Warpine: the parsers, the loader and vCPUs, the API modules (`src/loader/`), the PM renderer (`src/gui/`), the desktop server, and the tools (`src/bin/`) |
-| `sdk/` | The SDK for GCC and clang: headers, a C and a C++ runtime, the Workplace Shell and Interface Repository classes, `os2.mk` |
-| `apps/` | Warpine's own applications ([apps/README.md](apps/README.md)) |
-| `samples/` | OS/2 programs that test Warpine ([samples/README.md](samples/README.md)) |
-| `tests/` | Integration tests, golden pictures, the SDK layout check |
-| `crates/`, `targets/` | Rust guest crates; `os2api.def` (every ordinal) and the Rust guest target |
+| `src/` | Warpine: parsers, loader, API modules (`src/loader/`), PM renderer (`src/gui/`), tools (`src/bin/`) |
+| `sdk/` | The SDK for GCC and clang: headers, C and C++ runtimes, the Workplace Shell classes |
+| `apps/`, `samples/` | Warpine's own applications ([apps/README.md](apps/README.md)); OS/2 programs that test it ([samples/README.md](samples/README.md)) |
+| `crates/`, `targets/` | Rust guest crates; `os2api.def` (every ordinal) and the guest targets |
 | `doc/` | [Developer guide](doc/developer_guide.md), [reference manual](doc/reference_manual.md), [ADRs](doc/adr/README.md), [TODOs](doc/TODOs.md), [glossary](doc/glossary.md) |
-| `fuzz/`, `ci/`, `vendor/`, `githooks/` | Fuzz targets, the CI matrix, pinned third-party tools, the commit and push hooks |
-
-## Prerequisites
-
-- x86_64 Linux with KVM (`/dev/kvm` accessible to the user).
-- Rust 1.100.0 (edition 2024), pinned in `rust-toolchain.toml`; `libsdl3-dev` (SDL 3, through pkg-config).
-- For the samples: Open Watcom v2, vendored by `./vendor/setup_watcom.sh` (a pinned snapshot checked by SHA-256).
+| `tests/`, `fuzz/`, `ci/`, `vendor/` | Tests, fuzz targets, the CI matrix, pinned third-party tools |
 
 ## Getting started
 
+Needs x86_64 Linux with `/dev/kvm`, Rust 1.100.0 (pinned in `rust-toolchain.toml`) and `libsdl3-dev`.
+
 ```bash
 cargo build
-./vendor/setup_watcom.sh && make -C samples        # the Open Watcom samples
-cargo run -- samples/hello/hello.exe               # a text-mode program, in a window on the PM desktop
+cargo run -- CMD.EXE                               # the built-in shell
+./vendor/setup_watcom.sh && make -C samples        # the Open Watcom samples (a pinned snapshot)
 cargo run -- samples/pm_demo/pm_demo.exe           # a PM program
-cargo run -- CMD.EXE                               # the built-in shell (CMD.EXE /C "…" runs one command)
-WARPINE_HEADLESS=1 cargo run -- CMD.EXE            # in the host terminal; WARPINE_VIO=fullscreen: a full-screen text window
 
 cargo build --bin lx_link --bin os2rc
-make -C apps && cargo run -- apps/textedit/textedit.exe   # the Text Editor (GCC; CC=clang for clang)
-make -C samples/c_pm_test && cargo run -- samples/c_pm_test/c_pm_test.exe   # a C program on the SDK
-samples/build_sdk.sh gcc                            # every C sample with GCC (or clang)
-
-cargo run -- --compat                               # the implemented APIs; --licenses: licences and notices
-cargo run -- --install-desktop-entries              # packages, CMD.EXE and the shell in the host's menus (--remove-desktop-entries)
-RUST_LOG=debug WARPINE_TRACE=strace cargo run -- samples/hello/hello.exe   # an strace-like API log (or json)
-cargo run -- --gdb unix:/tmp/h.gdb samples/hello/hello.exe   # then: gdb -ex 'target remote /tmp/h.gdb' (a port needs WARPINE_GDB_TCP=1)
+make -C apps && cargo run -- apps/textedit/textedit.exe   # the Text Editor, built by GCC with the SDK
 ```
 
-Rust guests, C++, pinned compilers, running the CI matrix locally (`ci/run.sh`) and source-level debugging are described in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
-
-### Running the Workplace Shell
+### The Workplace Shell
 
 ```bash
-cargo build --bin lx_link --bin os2rc
-make -C apps && make -C apps install                # the shell into C:\WARPINE\SHELL, with WPSHELL.SVC
+make -C apps install                                # after the build above: the shell into C:\WARPINE\SHELL
 cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 ```
 
-Drive C is `$XDG_DATA_HOME/warpine/drive_c`. The shell shows the desktop (`C:\Desktop`) with the Task Bar at the top and the LaunchPad at the bottom ([ADR-0190](doc/adr/0190-the-shells-desktop.md), [ADR-0192](doc/adr/0192-trash-bin-launchpad-task-bar.md)).
+- **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List. **Shut down** is in the desktop's pop-up menu.
+- **As a login session:** with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen ([ADR-0206](doc/adr/0206-login-session-level-one.md)).
+- **Settings:** `warpine --settings` maps host folders as drives, sets the desktop's size and a package's permissions (ADR-0204).
 
-- **As a login session** ([ADR-0206](doc/adr/0206-login-session-level-one.md)): with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen.
-- **Other ways to start it:** `cargo run -- --install-desktop-entries` adds it to the host's menus; once installed, starting any OS/2 program starts the desktop too (`WARPINE_SERVICES=off` stops that).
-- **Things to try:** open the Drives, System and Trash Bin folders; drag files between folder views; open an object's Settings; press Ctrl+Esc for the Window List.
-- **Ending the session:** **Shut down** in the desktop's pop-up menu (a right click on an empty spot).
-- **Settings:** `warpine --settings` shows and changes the host settings (ADR-0204): `map-drive D: DIR`, `desktop-size 1280x800`, `sound off`, `high-memory-area 128G`, and `deny-grant` / `allow-grant` / `forget-grant ID GRANT` for a package's [permissions](doc/reference_manual.md#application-packages-the-default-sandbox). **System Setup** shows them and sets the country, code page and colours.
+Other toolchains, debugging, tracing and the environment variables are in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
 
 ## Tests and contributing
 
 ```bash
 cargo test                                  # 4098 unit tests and 487 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
-WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
-git config core.hooksPath githooks          # once: the hooks (clippy and cargo deny per commit, the tests per push)
+git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
 
-The push hook runs the tests under hard memory and task caps. See [doc/TODOs.md](doc/TODOs.md) for open work and [doc/unverified.md](doc/unverified.md) for behaviour still to be checked against OS/2.
+Open work is in [doc/TODOs.md](doc/TODOs.md); behaviour still to be checked against OS/2 in [doc/unverified.md](doc/unverified.md).
 
 ## Status
 
@@ -218,16 +198,15 @@ The push hook runs the tests under hard memory and task caps. See [doc/TODOs.md]
 |---|---|
 | LX loader, KVM, Control Program, VFS, threads, IPC, processes | ✅ |
 | Presentation Manager, text mode, CMD.EXE, REXX, MMPM/2 audio, 16-bit NE programs | ✅ |
-| Application compatibility (case by case), SOM and the Workplace Shell, Warpine's own applications | 🔄 In progress |
-| WE (Warpine Executable): a 64-bit platform with an OS/2-style API | 🔄 In progress |
+| Application compatibility, SOM and the Workplace Shell, Warpine's own applications | 🔄 In progress |
+| WE (Warpine Executable) | 🔄 In progress |
 
 ## License
 
-GNU General Public License, version 3 or (at your option) any later version ([LICENSE](LICENSE)); the guest crates in `crates/` too ([ADR-0076](doc/adr/0076-guest-crates-stay-gpl-and-the-binary-carries-its-font-notices.md)). Built into the binary, their notices printed by `warpine --licenses`:
-- the IBM Plex fonts ([`vendor/ibm-plex`](vendor/ibm-plex), SIL OFL 1.1) and GNU Unifont (`vendor/unifont`, GPL-2.0-or-later with the font embedding exception, or OFL 1.1); the VIO ROM fonts' glyphs of Terminus Font (`vendor/terminus`, SIL OFL 1.1) and unscii-8 (`vendor/unscii`, public domain);
-- KDE's [Breeze Icons](https://github.com/KDE/breeze-icons) and [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) (LGPL-3.0-or-later; sources in [`assets/src`](assets/src), [ADR-0147](doc/adr/0147-breeze-icons-and-pointers.md), [ADR-0164](doc/adr/0164-breeze-icon-library.md));
-- the [Tango Icon Theme](https://git.golem.linux.it/matteobin/tango-icon-theme) (CC0-1.0, its PDF icons LGPL-2.1) and KDE's [Oxygen Icons](https://github.com/KDE/oxygen-icons) (LGPL-3.0-or-later) as named icon packs ([ADR-0194](doc/adr/0194-named-icon-packs.md));
-- Warpine's own sounds and help library in [`assets/`](assets/README.md), CC-BY-SA 4.0.
+GNU General Public License, version 3 or (at your option) any later version ([LICENSE](LICENSE)). Built into the binary, their notices printed by `warpine --licenses`:
+- the IBM Plex fonts and Terminus Font's glyphs (SIL OFL 1.1), GNU Unifont (GPL-2.0-or-later with the font embedding exception, or OFL 1.1) and unscii-8 (public domain), in [`vendor/`](vendor);
+- KDE's [Breeze Icons](https://github.com/KDE/breeze-icons), [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) and [Oxygen Icons](https://github.com/KDE/oxygen-icons) (LGPL-3.0-or-later), and the [Tango Icon Theme](https://git.golem.linux.it/matteobin/tango-icon-theme) (CC0-1.0, its PDF icons LGPL-2.1);
+- Warpine's own sounds and help library in [`assets/`](assets/README.md) (CC-BY-SA 4.0).
 
 ## Trademarks
 
@@ -235,18 +214,8 @@ Warpine is an independent Free Software project, not affiliated with, endorsed o
 
 ## Sources
 
-Warpine follows a near-clean-room policy: API behaviour comes from public documentation and from what programs built with Open Watcom observe, never from IBM binaries or their disassembly (ADR-0004 addendum). The main sources:
-- IBM's OS/2 Toolkit documentation ([EDM/2](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation), [the Toolkit 4.5 books on os2.kr](https://www.os2.kr/komh/os2books/os2tk45/), [bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/)) and EDM/2's API pages;
-- the [OS/2 Warp 4 Toolkit documents](https://archive.org/details/ToolkitDocs1) and the [SOMobjects 3.0 books](https://archive.org/details/SOMobjectsDevelopersToolkitBooks/) for SOM and the Workplace Shell;
-- [Open Watcom](https://github.com/open-watcom/open-watcom-v2)'s headers and import libraries for the ordinals, and [osFree](https://github.com/osfree-project/osfree) for `SOM.DLL`'s ordinals 1–47;
-- screenshots of real OS/2 Warp 3 systems for the look ([zxnet](https://www.zx.net.nz/netware/client/os2-3-212/), [Wikipedia](https://en.wikipedia.org/wiki/File:Os2-warp-3.png)).
+Near-clean-room: API behaviour comes from public documentation and from what programs built with Open Watcom observe, never from IBM binaries or their disassembly. Every source is listed in [doc/sources.md](doc/sources.md); the main ones:
+- IBM's OS/2 Toolkit documentation ([EDM/2](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation), [os2.kr](https://www.os2.kr/komh/os2books/os2tk45/), [bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/)), the [Warp 4 Toolkit documents](https://archive.org/details/ToolkitDocs1) and the [SOMobjects 3.0 books](https://archive.org/details/SOMobjectsDevelopersToolkitBooks/);
+- [Open Watcom](https://github.com/open-watcom/open-watcom-v2)'s headers and import libraries, and [osFree](https://github.com/osfree-project/osfree) for `SOM.DLL`'s ordinals 1–47.
 
-Every source, with what was taken from it, is listed in [doc/sources.md](doc/sources.md).
-
-### Related projects
-
-- [osFree](https://github.com/osfree-project/osfree) — an open-source OS/2-compatible operating system.
-- [2ine](https://github.com/icculus/2ine) — runs OS/2 LX binaries on Linux by reimplementing the APIs.
-- [OS2Linux](https://github.com/OS2World/LINUX-SYSTEM-OS2Linux) — an earlier OS/2 API layer for Linux, preserved by OS2World.
-
-Thanks to Martin Iturbide for collecting these references in [issue #1](https://github.com/hiroshiyui/warpine/issues/1).
+Related projects: [osFree](https://github.com/osfree-project/osfree), [2ine](https://github.com/icculus/2ine) and [OS2Linux](https://github.com/OS2World/LINUX-SYSTEM-OS2Linux). Thanks to Martin Iturbide for collecting these references in [issue #1](https://github.com/hiroshiyui/warpine/issues/1).
