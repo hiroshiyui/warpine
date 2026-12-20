@@ -59,6 +59,9 @@
 //! replacing the text, and the arrows scrolling without turning a page.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
+use super::pm_structs::wide_offset;
+use super::we_exec::message_pointer;
 use super::pm_owner::{OwnerCall, OwnerCallKind};
 use super::pm_types::{default_color, WindowManager};
 use super::{ApiResult, Loader, MutexExt, Painter};
@@ -152,7 +155,9 @@ const BFA_MAJORTABBITMAP: u32 = 0x0000_0020;
 const BFA_MINORTABBITMAP: u32 = 0x0000_0040;
 const BFA_MAJORTABTEXT: u32 = 0x0000_0080;
 const BFA_MINORTABTEXT: u32 = 0x0000_0100;
-/// `BOOKPAGEINFO` field offsets (ULONGs / pointers, 4 bytes each).
+/// `BOOKPAGEINFO` field offsets in a 32-bit program (ULONGs / pointers,
+/// 4 bytes each); a WE program's lie after its 8-byte pointers
+/// ([`BPI_PTRS`], `Loader::bpi`).
 const BPI_FL: u32 = 4;
 const BPI_PAGEDATA: u32 = 12;
 const BPI_LOADDLG: u32 = 8;
@@ -170,8 +175,14 @@ const BPI_CBMAJORTAB: u32 = 56;
 const BPI_PSZMAJORTAB: u32 = 60;
 const BPI_CBMINORTAB: u32 = 64;
 const BPI_PSZMINORTAB: u32 = 68;
+/// `BOOKPAGEINFO`'s pointer words: `pfnPageDlgProc`,
+/// `pPageDlgCreateParams`, `pdlgtPage`, `pszStatusLine`, `pszMajorTab`,
+/// `pszMinorTab`, `pBidiInfo`.
+const BPI_PTRS: &[usize] = &[5, 8, 9, 11, 15, 17, 18];
 /// `NOTEBOOKBUTTON`: `pszText`, `idButton`, `hImage`, `flStyle`.
 const NOTEBOOK_BUTTON_BYTES: u32 = 16;
+/// Its pointer word, `pszText`.
+const NOTEBOOK_BUTTON_PTRS: &[usize] = &[0];
 /// At most this many notebook buttons.
 pub const MAX_NOTEBOOK_BUTTONS: usize = 32;
 
@@ -775,9 +786,15 @@ impl Loader {
     }
 
     /// Read the text at `ptr` (a `PSZ`; 0 = empty) in the notebook's codepage.
-    fn notebook_text(&self, hwnd: u32, ptr: u32) -> String {
-        if ptr == 0 { return String::new(); }
-        clip_text(self.read_guest_string_cp(ptr, self.window_codepage(hwnd)))
+    fn notebook_text(&self, hwnd: u32, ptr: GuestPtr) -> String {
+        if ptr.is_null() { return String::new(); }
+        clip_text(self.string_cp_at(ptr, self.window_codepage(hwnd)))
+    }
+
+    /// The offset of `BOOKPAGEINFO` field `off` (its 32-bit offset) at the
+    /// program's width.
+    fn bpi(&self, off: u32) -> u64 {
+        u64::from(wide_offset(off, BPI_PTRS, self.is_we()))
     }
 
     /// Answer a `BOOKTEXT` query at `pbt` with `text`.
@@ -862,14 +879,14 @@ impl Loader {
                 ok(set)
             }
             BKM_SETTABTEXT => {
-                let text = self.notebook_text(hwnd, mp2);
+                let text = self.notebook_text(hwnd, message_pointer(2, mp2));
                 let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.tab_text = text)).flatten().is_some();
                 if set { self.repaint_control(hwnd); }
                 ok(set)
             }
             BKM_QUERYTABTEXT => s.page(mp1).map_or(err, |p| ApiResult::Normal(self.notebook_text_out(hwnd, &p.tab_text, mp2))),
             BKM_SETSTATUSLINETEXT => {
-                let text = self.notebook_text(hwnd, mp2);
+                let text = self.notebook_text(hwnd, message_pointer(2, mp2));
                 let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.status = text)).flatten().is_some();
                 if set { self.repaint_control(hwnd); }
                 ok(set)
@@ -941,15 +958,20 @@ impl Loader {
     /// `BKM_SETPAGEINFO` (mp1 = page, mp2 = `PBOOKPAGEINFO`): the fields
     /// `fl` names; a page dialog (`BFA_PAGEFROMDLGRES` /
     /// `BFA_PAGEFROMDLGTEMPLATE`) is loaded now or kept for the first turn
-    /// to the page, as `bLoadDlg` says.
+    /// to the page, as `bLoadDlg` says. The structure is read at the
+    /// program's width, where the program has it; its strings too. (A
+    /// dialog template in the reservation area is not read: no page.)
     fn notebook_set_page_info(&self, hwnd: u32, id: u32, pbpi: u32) -> bool {
-        let rd = |o: u32| self.guest_read::<u32>(pbpi.wrapping_add(o));
-        let (Some(fl), true) = (rd(BPI_FL), pbpi != 0) else { return false };
+        let at = message_pointer(2, pbpi);
+        let rd = |o: u32| self.u32_at(at, self.bpi(o));
+        // A pointer member, as the word Warpine keeps.
+        let ptr = |o: u32| self.ptr_word_at(at, self.bpi(o));
+        let (Some(fl), false) = (rd(BPI_FL), at.is_null()) else { return false };
         if self.notebook_info(hwnd).and_then(|(_, _, _, s)| s.index(id)).is_none() {
             return false;
         }
         let field = |flag: u32, o: u32| if fl & flag != 0 { rd(o) } else { None };
-        let text = |flag: u32, o: u32| (fl & flag != 0).then(|| self.notebook_text(hwnd, rd(o).unwrap_or(0)));
+        let text = |flag: u32, o: u32| (fl & flag != 0).then(|| self.notebook_text(hwnd, self.alias_ptr(ptr(o).unwrap_or(0))));
         let (data, page, status) = (field(BFA_PAGEDATA, BPI_PAGEDATA), field(BFA_PAGEFROMHWND, BPI_HWNDPAGE),
                                     text(BFA_STATUSLINE, BPI_PSZSTATUSLINE));
         let tab = text(BFA_MAJORTABTEXT, BPI_PSZMAJORTAB).or_else(|| text(BFA_MINORTABTEXT, BPI_PSZMINORTAB));
@@ -957,12 +979,12 @@ impl Loader {
         let source = if fl & BFA_PAGEFROMDLGRES != 0 {
             Some(DialogSource::Resource { hmod: rd(BPI_HMODDLG).unwrap_or(0), id: rd(BPI_IDDLG).unwrap_or(0) })
         } else if fl & BFA_PAGEFROMDLGTEMPLATE != 0 {
-            rd(BPI_PDLGT).filter(|&a| a != 0).map(DialogSource::Template)
+            ptr(BPI_PDLGT).filter(|&a| a != 0).map(DialogSource::Template)
         } else {
             None
         };
         let dialog = source.map(|source| PageDialog {
-            proc_addr: rd(BPI_PFNDLGPROC).unwrap_or(0), params: rd(BPI_CREATEPARAMS).unwrap_or(0), source,
+            proc_addr: ptr(BPI_PFNDLGPROC).unwrap_or(0), params: ptr(BPI_CREATEPARAMS).unwrap_or(0), source,
         });
         // bLoadDlg TRUE: the dialog now; FALSE: when the page is turned to.
         let (dialog, loaded) = match dialog {
@@ -988,19 +1010,23 @@ impl Loader {
     /// than `MAX_NOTEBOOK_BUTTONS`, an unreadable array or an id above
     /// `BKA_MAXBUTTONID`. `hImage` is drawn on the button (`paint_button`).
     fn notebook_set_buttons(&self, hwnd: u32, count: u32, array: u32) -> bool {
-        if count as usize > MAX_NOTEBOOK_BUTTONS || (count != 0 && array == 0) {
+        let array = message_pointer(2, array);
+        if count as usize > MAX_NOTEBOOK_BUTTONS || (count != 0 && array.is_null()) {
             return false;
         }
-        let rd = |o: u32| self.guest_read::<u32>(array.wrapping_add(o));
+        // Each at the program's width: a WE program's `pszText` is 8 bytes.
+        let we = self.is_we();
+        let off = |o: u32| u64::from(wide_offset(o, NOTEBOOK_BUTTON_PTRS, we));
         let mut specs = Vec::with_capacity(count as usize);
         for i in 0..count {
-            let at = i * NOTEBOOK_BUTTON_BYTES;
-            let (Some(text), Some(id), Some(image), Some(style)) = (rd(at), rd(at + 4), rd(at + 8), rd(at + 12))
+            let Some(at) = array.checked_add(u64::from(i) * off(NOTEBOOK_BUTTON_BYTES)) else { return false };
+            let (Some(text), Some(id), Some(image), Some(style)) =
+                (self.ptr_word_at(at, 0), self.u32_at(at, off(4)), self.u32_at(at, off(8)), self.u32_at(at, off(12)))
                 else { return false };
             if id > BKA_MAXBUTTONID {
                 return false;
             }
-            specs.push((self.notebook_text(hwnd, text), id, image, style));
+            specs.push((self.notebook_text(hwnd, self.alias_ptr(text)), id, image, style));
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1033,20 +1059,26 @@ impl Loader {
     /// their `cb*` buffers allow).
     fn notebook_query_page_info(&self, hwnd: u32, s: &NotebookState, id: u32, pbpi: u32) -> bool {
         let Some(p) = s.page(id) else { return false };
-        let Some(fl) = (pbpi != 0).then(|| self.guest_read::<u32>(pbpi.wrapping_add(BPI_FL))).flatten() else { return false };
+        let at = message_pointer(2, pbpi);
+        let Some(fl) = (!at.is_null()).then(|| self.u32_at(at, self.bpi(BPI_FL))).flatten() else { return false };
         // The words asked for, all checked before any is written (ADR-0193
         // rule 6): the message is FALSE when one cannot take its value.
         let words: Vec<(u32, u32)> = [
             (BFA_PAGEDATA, BPI_PAGEDATA, p.data), (BFA_PAGEFROMHWND, BPI_HWNDPAGE, p.hwnd),
             (BFA_MAJORTABBITMAP, BPI_HBMMAJORTAB, p.bitmap), (BFA_MINORTABBITMAP, BPI_HBMMINORTAB, p.bitmap),
         ].into_iter().filter(|&(bit, _, _)| fl & bit != 0).map(|(_, o, v)| (o, v)).collect();
-        if !words.iter().all(|&(o, _)| self.guest_output_ok(pbpi.wrapping_add(o), 4)) { return false; }
-        let wr = |o: u32, v: u32| self.write_out::<u32>(pbpi.wrapping_add(o), v);
+        if !words.iter().all(|&(o, _)| at.checked_add(self.bpi(o)).is_some_and(|p| self.output_ok_at(p, 4))) { return false; }
+        let wr = |o: u32, v: u32| {
+            // Writable, as checked above.
+            let _ = self.put_u32_at(at, self.bpi(o), v);
+        };
         let text_into = |cb: u32, psz: u32, text: &str| {
-            let (Some(len), Some(buf)) = (self.guest_read::<u32>(pbpi.wrapping_add(cb)), self.guest_read::<u32>(pbpi.wrapping_add(psz)))
-            else { return };
+            let (Some(len), Some(buf)) = (self.u32_at(at, self.bpi(cb)), self.ptr_word_at(at, self.bpi(psz))) else { return };
+            if len == 0 || buf == 0 { return; }
             let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
-            self.copy_text_out(&bytes, buf, len as usize);
+            // Best effort: a text whose buffer cannot take it is left out,
+            // as before (the words above decide the message's answer).
+            let _ = self.write_text_out(self.alias_ptr(buf), len as usize, &bytes);
         };
         if fl & BFA_PAGEDATA != 0 { wr(BPI_PAGEDATA, p.data); }
         if fl & BFA_PAGEFROMHWND != 0 { wr(BPI_HWNDPAGE, p.hwnd); }
@@ -1629,6 +1661,94 @@ mod tests {
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 1, 0), 0);
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 0, 0), 1, "no buttons");
         assert!(fx.state().buttons.is_empty());
+    }
+
+    /// A WE program's `BOOKPAGEINFO` and `NOTEBOOKBUTTON`s (round
+    /// thirty-four): read and written at its layout, 104 and 20 bytes with
+    /// pointers of 8, where the 32-bit offsets hold other fields; the
+    /// structure and its strings below 4 GB and in the reservation area.
+    #[test]
+    fn a_we_programs_page_info_is_read_at_its_width() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let fx = fixture(0);
+        let l = &fx.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let page = fx.insert(BKA_MAJOR | BKA_STATUSTEXTON);
+        // (where the structure lies, where its strings do)
+        for (info, strings) in [(u64::from(BUF), 0x8000u64), (far, far + 0x2000), (u64::from(BUF), far + 0x3000)] {
+            let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
+            let get = |at: u64, n: usize| l.read_bytes_at(GuestPtr::wide(at), n).unwrap();
+            let u32_at = |at: u64| u32::from_le_bytes(get(at, 4).try_into().unwrap());
+            put(strings, b"Status here\0");
+            put(strings + 0x40, b"A tab\0");
+            // cb, fl, bLoadDlg, ulPageData, hwndPage at 0..20; then
+            // pfnPageDlgProc 20, idPageDlg 28, hmodPageDlg 32,
+            // pPageDlgCreateParams 36, pdlgtPage 44, cbStatusLine 52,
+            // pszStatusLine 56, hbmMajorTab 64, hbmMinorTab 68,
+            // cbMajorTab 72, pszMajorTab 76, cbMinorTab 84, pszMinorTab 88,
+            // pBidiInfo 96: 104 bytes.
+            let mut b = vec![0u8; 104];
+            let mut w32 = |o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            w32(0, 104);
+            w32(4, BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP);
+            w32(12, 0xDA7A);
+            w32(64, 0x77);
+            b[56..64].copy_from_slice(&strings.to_le_bytes());
+            b[76..84].copy_from_slice(&(strings + 0x40).to_le_bytes());
+            put(info, &b);
+            let send = |msg: u32| l.with_builtin_mparams(u64::from(page), info, |mp1, mp2| fx.send(msg, mp1, mp2)).unwrap();
+            assert_eq!(send(BKM_SETPAGEINFO), 1, "{info:#x} {strings:#x}");
+            let st = fx.state();
+            let pg = st.page(page).unwrap();
+            assert_eq!((pg.data, pg.status.as_str(), pg.tab_text.as_str(), pg.bitmap), (0xDA7A, "Status here", "A tab", 0x77), "{info:#x}");
+            // Asked back: the words at the wide offsets, the texts into
+            // the buffers the 8-byte pointers name.
+            let mut b = vec![0u8; 104];
+            let mut w32 = |o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            w32(0, 104);
+            w32(4, BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP);
+            w32(52, 7);
+            w32(72, 32);
+            b[56..64].copy_from_slice(&(strings + 0x100).to_le_bytes());
+            b[76..84].copy_from_slice(&(strings + 0x140).to_le_bytes());
+            put(info, &b);
+            put(strings + 0x100, &[0xEE; 16]);
+            assert_eq!(send(BKM_QUERYPAGEINFO), 1, "{info:#x}");
+            assert_eq!((u32_at(info + 12), u32_at(info + 64)), (0xDA7A, 0x77), "ulPageData, hbmMajorTab");
+            assert_eq!(get(strings + 0x100, 8), b"Status\0\xEE", "cut to cbStatusLine");
+            assert_eq!(get(strings + 0x140, 6), b"A tab\0");
+            assert_eq!(get(info + 56, 8), (strings + 0x100).to_le_bytes(), "the pointers are left as they were");
+            // Reset for the next place.
+            let fl = BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP;
+            put(info, &[104u32.to_le_bytes(), fl.to_le_bytes()].concat());
+            put(info + 8, &[0u8; 96]);
+            assert_eq!(send(BKM_SETPAGEINFO), 1);
+            assert_eq!(fx.state().page(page).unwrap().status, "");
+            // Notebook buttons: 20 bytes each, pszText first.
+            put(strings + 0x80, b"Apply\0");
+            put(strings + 0x90, b"Undo\0");
+            let mut two = Vec::new();
+            for (text, id) in [(strings + 0x80, 11u32), (strings + 0x90, 12)] {
+                two.extend(text.to_le_bytes());
+                two.extend([id.to_le_bytes(), 0u32.to_le_bytes(), 0u32.to_le_bytes()].concat());
+            }
+            put(info, &two);
+            assert_eq!(l.with_builtin_mparams(2, info, |mp1, mp2| fx.send(BKM_SETNOTEBOOKBUTTONS, mp1, mp2)), Some(1), "{info:#x}");
+            let st = fx.state();
+            let texts: Vec<&str> = st.buttons.iter().map(|b| b.text.as_str()).collect();
+            assert_eq!(texts, ["Apply", "Undo"]);
+            let ids: Vec<u32> = st.buttons.iter().map(|b| fx.window(b.hwnd).id).collect();
+            assert_eq!(ids, [11, 12]);
+            // A tab text and a status line by their own messages.
+            put(strings + 0xA0, b"Second\0");
+            assert_eq!(l.with_builtin_mparams(u64::from(page), strings + 0xA0, |mp1, mp2| fx.send(BKM_SETTABTEXT, mp1, mp2)), Some(1));
+            assert_eq!(l.with_builtin_mparams(u64::from(page), strings + 0xA0, |mp1, mp2| fx.send(BKM_SETSTATUSLINETEXT, mp1, mp2)), Some(1));
+            let st = fx.state();
+            assert_eq!((st.page(page).unwrap().tab_text.as_str(), st.page(page).unwrap().status.as_str()), ("Second", "Second"));
+        }
     }
 
     /// Write a `BOOKPAGEINFO` at `BUF` for a page dialog from `fl`.

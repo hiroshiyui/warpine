@@ -107,6 +107,8 @@
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::OS2Window;
+use super::guest_ptr::GuestPtr;
+use super::we_exec::message_pointer;
 use super::pm_presparam::{PP_BACKGROUNDCOLOR, PP_BACKGROUNDCOLORINDEX, PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR,
                            PP_FOREGROUNDCOLORINDEX};
 
@@ -484,18 +486,31 @@ impl super::Loader {
             }
             MLM_SETTEXTLIMIT => self.with_mle(hwnd, |w| { w.text_limit = mp1 as usize; 0 }),
             MLM_QUERYTEXTLIMIT => self.with_mle(hwnd, |w| w.text_limit as u32),
-            MLM_INSERT => self.mle_insert(hwnd, mp1),
+            MLM_INSERT => self.mle_insert(hwnd, message_pointer(1, mp1)),
             MLM_DELETE => self.mle_delete(hwnd, mp1 as usize, mp2 as usize),
-            MLM_SEARCH => self.mle_search(hwnd, mp1, mp2),
-            MLM_SETIMPORTEXPORT => self.with_mle(hwnd, |w| {
-                if mp1 == 0 || mp2 == 0 || mp2 > MAX_TRANSFER { return 0; }
-                w.mle.transfer = (mp1, mp2);
-                1
-            }),
+            MLM_SEARCH => self.mle_search(hwnd, mp1, message_pointer(2, mp2)),
+            MLM_SETIMPORTEXPORT => {
+                // The buffer's address as the word Warpine keeps: a WE
+                // program's in the reservation area as a stand-in, which
+                // `MLM_IMPORT` / `MLM_EXPORT` follow (`alias_ptr`).
+                let buf = self.alias_of_message(1, mp1);
+                self.with_mle(hwnd, |w| {
+                    if buf == 0 || buf == super::guest_ptr::NO_MEMORY || mp2 == 0 || mp2 > MAX_TRANSFER { return 0; }
+                    w.mle.transfer = (buf, mp2);
+                    1
+                })
+            }
             MLM_QUERYIMPORTEXPORT => {
                 let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
-                let ok = (mp1 == 0 || self.write_at::<u32>(super::we_exec::message_pointer(1, mp1), buf).is_some())
-                    && (mp2 == 0 || self.write_at::<u32>(super::we_exec::message_pointer(2, mp2), size).is_some());
+                // The buffer's address at the program's width, as it gave it.
+                let place = message_pointer(1, mp1);
+                let address = if self.is_we() {
+                    self.write_at::<u64>(place, if buf == 0 { 0 } else { self.we_raise(buf) })
+                } else {
+                    self.write_at::<u32>(place, buf)
+                };
+                let ok = (mp1 == 0 || address.is_some())
+                    && (mp2 == 0 || self.write_at::<u32>(message_pointer(2, mp2), size).is_some());
                 (ok && buf != 0) as u32
             }
             MLM_FORMAT => self.with_mle(hwnd, |w| {
@@ -503,11 +518,11 @@ impl super::Loader {
                 w.mle.format = mp1;
                 1
             }),
-            MLM_IMPORT => self.mle_import(hwnd, mp1, mp2),
-            MLM_EXPORT => self.mle_export(hwnd, mp1, mp2),
+            MLM_IMPORT => self.mle_import(hwnd, message_pointer(1, mp1), mp2),
+            MLM_EXPORT => self.mle_export(hwnd, message_pointer(1, mp1), message_pointer(2, mp2)),
             MLM_QUERYFORMATTEXTLENGTH => self.mle_formatted_len(hwnd, mp1 as usize, Some(mp2 as usize)),
             MLM_QUERYFORMATLINELENGTH => self.mle_formatted_len(hwnd, mp1 as usize, None),
-            MLM_QUERYSELTEXT => self.mle_query_sel_text(hwnd, mp1),
+            MLM_QUERYSELTEXT => self.mle_query_sel_text(hwnd, message_pointer(1, mp1)),
             MLM_SETTABSTOP => {
                 let pels = (mp1 & 0xFFFF) as i16 as i32;
                 if pels > 0 {
@@ -529,14 +544,14 @@ impl super::Loader {
                 self.repaint_control(hwnd);
                 1
             }
-            MLM_SETFORMATRECT => self.mle_set_format_rect(hwnd, mp1, mp2),
-            MLM_SETFONT => self.mle_set_font(hwnd, mp1),
-            MLM_QUERYFONT => self.mle_query_font(hwnd, mp1),
+            MLM_SETFORMATRECT => self.mle_set_format_rect(hwnd, message_pointer(1, mp1), mp2),
+            MLM_SETFONT => self.mle_set_font(hwnd, message_pointer(1, mp1)),
+            MLM_QUERYFONT => self.mle_query_font(hwnd, message_pointer(1, mp1)),
             MLM_SETTEXTCOLOR => self.mle_set_color(hwnd, PP_FOREGROUNDCOLOR, mp1, mp2),
             MLM_SETBACKCOLOR => self.mle_set_color(hwnd, PP_BACKGROUNDCOLOR, mp1, mp2),
             MLM_QUERYTEXTCOLOR => self.mle_color(hwnd, PP_FOREGROUNDCOLOR, mp1),
             MLM_QUERYBACKCOLOR => self.mle_color(hwnd, PP_BACKGROUNDCOLOR, mp1),
-            MLM_QUERYFORMATRECT => self.mle_query_format_rect(hwnd, mp1, mp2),
+            MLM_QUERYFORMATRECT => self.mle_query_format_rect(hwnd, message_pointer(1, mp1), message_pointer(2, mp2)),
             _ => return None,
         };
         Some(r)
@@ -546,12 +561,12 @@ impl super::Loader {
     /// becomes the MLE's own `PP_FONTNAMESIZE` (its face, style, the size
     /// whose line is nearest `lMaxBaselineExt`, underscore and strikeout),
     /// and it is drawn again. TRUE, or FALSE for an unreadable `FATTRS`.
-    fn mle_set_font(&self, hwnd: u32, pfat: u32) -> u32 {
+    fn mle_set_font(&self, hwnd: u32, pfat: GuestPtr) -> u32 {
         use super::pm_fontdlg::FATTRS_SIZE;
-        let value = if pfat == 0 {
+        let value = if pfat.is_null() {
             None
         } else {
-            let Some(b) = self.guest_read_bytes(pfat, FATTRS_SIZE) else { return 0 };
+            let Some(b) = self.read_bytes_at(pfat, FATTRS_SIZE) else { return 0 };
             Some(super::pm_fontdlg::choice_from_fattrs(&b).pres_param())
         };
         if let Some(v) = &value { super::pm_presparam::warm_font(PP_FONTNAMESIZE, v); }
@@ -649,7 +664,7 @@ impl super::Loader {
     /// MLM_QUERYFONT: the MLE's font (its `PP_FONTNAMESIZE`, inherited, else
     /// the system font) written as a `FATTRS` at `pfat`; TRUE when it is the
     /// system font.
-    fn mle_query_font(&self, hwnd: u32, pfat: u32) -> u32 {
+    fn mle_query_font(&self, hwnd: u32, pfat: GuestPtr) -> u32 {
         // The codepage first: it takes the window manager's lock itself.
         let cp = self.window_codepage(hwnd);
         let value = self.shared.window_mgr.lock_or_recover()
@@ -658,7 +673,7 @@ impl super::Loader {
         let system = choice.is_none();
         let choice = choice.unwrap_or_else(super::pm_fontdlg::system_choice);
         let fattrs = super::pm_fontdlg::fattrs_for(&choice, cp as u16);
-        if pfat == 0 || self.guest_write_bytes(pfat, &fattrs).is_none() { return 0; }
+        if pfat.is_null() || self.write_bytes_at(pfat, &fattrs).is_none() { return 0; }
         system as u32
     }
 
@@ -736,13 +751,13 @@ impl super::Loader {
     }
 
     /// `MLM_IMPORT`: `cb` bytes of the transfer buffer inserted at `*pipt`.
-    fn mle_import(&self, hwnd: u32, pipt: u32, cb: u32) -> u32 {
+    fn mle_import(&self, hwnd: u32, pipt: GuestPtr, cb: u32) -> u32 {
         let ((buf, size), format) = self.with_mle_value(hwnd, |w| (w.mle.transfer, w.mle.format));
         if buf == 0 || cb == 0 || cb > size { return 0; }
         // `*pipt` is moved past the import: checked before the text changes
         // (ADR-0193 rule 6).
-        if !self.guest_output_ok(pipt, 4) { return 0; }
-        let (Some(at), Some(bytes)) = (self.guest_read::<u32>(pipt), self.guest_read_bytes(buf, cb as usize)) else { return 0 };
+        if !self.output_ok_at(pipt, 4) { return 0; }
+        let (Some(at), Some(bytes)) = (self.read_at::<u32>(pipt), self.read_bytes_at(self.alias_ptr(buf), cb as usize)) else { return 0 };
         let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)), format).chars().collect();
         let len = self.with_mle_value(hwnd, |w| w.text.chars().count());
         let at = (at as usize).min(len);
@@ -750,20 +765,22 @@ impl super::Loader {
         let (a, c) = self.edit_selection(hwnd, true);
         let shift = |p: usize| if p >= at { p + text.len() } else { p };
         if !self.mle_replace(hwnd, at, at, &text, (shift(a), shift(c)), true) { return 0; }
-        self.write_out::<u32>(pipt, (at + text.len()) as u32);
+        // Writable, as checked above.
+        let _ = self.write_at::<u32>(pipt, (at + text.len()) as u32);
         cb
     }
 
     /// `MLM_EXPORT`: text from `*pipt` into the transfer buffer, at most
     /// `*pcb` bytes.
-    fn mle_export(&self, hwnd: u32, pipt: u32, pcb: u32) -> u32 {
+    fn mle_export(&self, hwnd: u32, pipt: GuestPtr, pcb: GuestPtr) -> u32 {
         let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
-        let (Some(at), Some(want)) = (self.guest_read::<u32>(pipt), self.guest_read::<u32>(pcb)) else { return 0 };
-        if buf == 0 || !self.guest_output_ok(pipt, 4) || !self.guest_output_ok(pcb, 4) { return 0; }
+        let (Some(at), Some(want)) = (self.read_at::<u32>(pipt), self.read_at::<u32>(pcb)) else { return 0 };
+        if buf == 0 || !self.output_ok_at(pipt, 4) || !self.output_ok_at(pcb, 4) { return 0; }
         let (bytes, next) = self.mle_export_bytes(hwnd, at as usize, None, want.min(size) as usize);
-        if self.guest_write_bytes(buf, &bytes).is_none() { return 0; }
-        self.write_out::<u32>(pipt, next as u32);
-        self.write_out::<u32>(pcb, want - bytes.len() as u32);
+        if self.write_bytes_at(self.alias_ptr(buf), &bytes).is_none() { return 0; }
+        // Both writable, as checked above.
+        let _ = self.write_at::<u32>(pipt, next as u32);
+        let _ = self.write_at::<u32>(pcb, want - bytes.len() as u32);
         bytes.len() as u32
     }
 
@@ -785,21 +802,21 @@ impl super::Loader {
     }
 
     /// `MLM_QUERYSELTEXT`: the selection, exported, at `buf` with a NUL.
-    fn mle_query_sel_text(&self, hwnd: u32, buf: u32) -> u32 {
+    fn mle_query_sel_text(&self, hwnd: u32, buf: GuestPtr) -> u32 {
         let (a, c) = self.edit_selection(hwnd, true);
-        let (bytes, _) = self.mle_export_bytes(hwnd, a.min(c), Some(a.max(c)), MAX_MLE_TEXT);
-        if buf == 0 || self.guest_write_bytes(buf, &bytes).is_none() || self.guest_write::<u8>(buf + bytes.len() as u32, 0).is_none() {
-            return 0;
-        }
-        bytes.len() as u32
+        let (mut bytes, _) = self.mle_export_bytes(hwnd, a.min(c), Some(a.max(c)), MAX_MLE_TEXT);
+        let len = bytes.len() as u32;
+        bytes.push(0);
+        if buf.is_null() || self.write_bytes_at(buf, &bytes).is_none() { return 0; }
+        len
     }
 
     /// `MLM_SETFORMATRECT`: the size of the `RECTL` at `prcl` and `flags`.
-    fn mle_set_format_rect(&self, hwnd: u32, prcl: u32, flags: u32) -> u32 {
+    fn mle_set_format_rect(&self, hwnd: u32, prcl: GuestPtr, flags: u32) -> u32 {
         if flags & MLFFMTRECT_MATCHWINDOW != 0 {
             self.with_mle(hwnd, |w| { w.mle.format_rect = None; 1 });
         } else {
-            let Some(r) = self.guest_read_bytes(prcl, 16) else { return 0 };
+            let Some(r) = self.read_bytes_at(prcl, 16) else { return 0 };
             let at = |i: usize| i32::from_le_bytes(r[i..i + 4].try_into().expect("4 bytes"));
             let (cx, cy) = ((at(8) - at(0)).max(0), (at(12) - at(4)).max(0));
             let limits = flags & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT);
@@ -812,7 +829,7 @@ impl super::Loader {
                 let mut out = r.clone();
                 out[8..12].copy_from_slice(&left.saturating_add(hover).to_le_bytes());
                 out[12..16].copy_from_slice(&bottom.saturating_add(vover).to_le_bytes());
-                let _ = self.guest_write_bytes(prcl, &out); // best effort: the message fails (FALSE) either way
+                let _ = self.write_bytes_at(prcl, &out); // best effort: the message fails (FALSE) either way
                 return 0;
             }
             self.with_mle(hwnd, |w| { w.mle.format_rect = Some((cx, cy, limits)); 1 });
@@ -844,7 +861,7 @@ impl super::Loader {
         (across, down)
     }
 
-    fn mle_query_format_rect(&self, hwnd: u32, prcl: u32, pfl: u32) -> u32 {
+    fn mle_query_format_rect(&self, hwnd: u32, prcl: GuestPtr, pfl: GuestPtr) -> u32 {
         let Some((cx, cy, flags)) = self.with_mle_value(hwnd, |w| Some(w.mle.format_rect.unwrap_or_else(|| {
             let [(_, _, cx, cy), ..] = mle_layout(w.style, w.cx, w.cy);
             (cx, cy, MLFFMTRECT_MATCHWINDOW)
@@ -852,8 +869,8 @@ impl super::Loader {
         let mut rect = [0u8; 16];
         rect[8..12].copy_from_slice(&cx.to_le_bytes());
         rect[12..16].copy_from_slice(&cy.to_le_bytes());
-        let ok = (prcl == 0 || self.guest_write_bytes(prcl, &rect).is_some())
-            && (pfl == 0 || self.guest_write::<u32>(pfl, flags).is_some());
+        let ok = (prcl.is_null() || self.write_bytes_at(prcl, &rect).is_some())
+            && (pfl.is_null() || self.write_at::<u32>(pfl, flags).is_some());
         ok as u32
     }
 
@@ -899,8 +916,8 @@ impl super::Loader {
     }
 
     /// `MLM_INSERT`: the text at `psz` replaces the selection; bytes inserted.
-    fn mle_insert(&self, hwnd: u32, psz: u32) -> u32 {
-        let Some(bytes) = self.guest_cstr(psz, MAX_MLE_TEXT) else { return 0 };
+    fn mle_insert(&self, hwnd: u32, psz: GuestPtr) -> u32 {
+        let Some(bytes) = self.cstr_at(psz, MAX_MLE_TEXT) else { return 0 };
         let text: Vec<char> = super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)).chars().collect();
         let (a, c) = self.edit_selection(hwnd, true);
         let (from, to) = (a.min(c), a.max(c));
@@ -918,22 +935,23 @@ impl super::Loader {
 
     /// A string of `MLE_SEARCHDATA`: `cch` bytes at `ptr`, or up to its NUL
     /// when `cch` is -1.
-    fn search_string(&self, ptr: u32, cch: i16, cp: u32) -> Option<Vec<char>> {
-        let bytes = if cch < 0 { self.guest_cstr(ptr, MAX_MLE_TEXT)? } else { self.guest_read_bytes(ptr, cch as usize)? };
+    fn search_string(&self, ptr: GuestPtr, cch: i16, cp: u32) -> Option<Vec<char>> {
+        let bytes = if cch < 0 { self.cstr_at(ptr, MAX_MLE_TEXT)? } else { self.read_bytes_at(ptr, cch as usize)? };
         Some(super::codepage::cp_decode(&bytes, cp).chars().collect())
     }
 
     /// `MLM_SEARCH`: see the module comment.
-    fn mle_search(&self, hwnd: u32, flags: u32, pdata: u32) -> u32 {
+    fn mle_search(&self, hwnd: u32, flags: u32, pdata: GuestPtr) -> u32 {
         let layout = if self.is_we() { SEARCH_64 } else { SEARCH_32 };
-        let read = |off: u32| self.guest_read_bytes(pdata.wrapping_add(off), 4);
-        // One of its pointers: a WE program's lowered (ADR-0187), None when
-        // it cannot be.
-        let pointer = |off: u32| -> Option<u32> {
+        let member = |off: u32| pdata.checked_add(u64::from(off));
+        let read = |off: u32| self.read_bytes_at(member(off)?, 4);
+        // One of its pointers, at the program's width and wherever the
+        // program has the string (round thirty-four).
+        let pointer = |off: u32| -> Option<GuestPtr> {
             if layout.pointer == 8 {
-                self.we_lower(self.guest_read::<u64>(pdata.wrapping_add(off))?)
+                Some(GuestPtr::wide(self.read_at::<u64>(member(off)?)?))
             } else {
-                self.guest_read::<u32>(pdata.wrapping_add(off))
+                Some(GuestPtr::narrow(self.read_at::<u32>(member(off)?)?))
             }
         };
         let (Some(find_p), Some(cch)) = (pointer(layout.find), read(layout.cch_find)) else { return 0 };
@@ -963,12 +981,12 @@ impl super::Loader {
             return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start)), false) as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
-        let found_ok = self.guest_output_ok(pdata.wrapping_add(layout.start), 4)
-            && self.guest_output_ok(pdata.wrapping_add(layout.cch_found), 2);
-        if !found_ok { return 0; }
+        let (Some(p_start), Some(p_found)) = (member(layout.start), member(layout.cch_found)) else { return 0 };
+        if !self.output_ok_at(p_start, 4) || !self.output_ok_at(p_found, 2) { return 0; }
         let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
-        self.write_out_bytes(pdata.wrapping_add(layout.start), &(at as i32).to_le_bytes());
-        self.write_out_bytes(pdata.wrapping_add(layout.cch_found), &(pat.len() as u16).to_le_bytes());
+        // Both writable, as checked above.
+        let _ = self.write_bytes_at(p_start, &(at as i32).to_le_bytes());
+        let _ = self.write_bytes_at(p_found, &(pat.len() as u16).to_le_bytes());
         if flags & MLFSEARCH_SELECTMATCH != 0 {
             self.edit_set_selection(hwnd, true, at, at + pat.len());
         }
@@ -1246,14 +1264,92 @@ mod tests {
         b[24..28].copy_from_slice(&3i32.to_le_bytes());
         b[28..32].copy_from_slice(&(-1i32).to_le_bytes());
         l.guest_write_bytes(DATA, &b).unwrap();
-        assert_eq!(l.mle_search(h, 0, DATA), 1, "found past iptStart");
+        assert_eq!(l.mle_search(h, 0, GuestPtr::narrow(DATA)), 1, "found past iptStart");
         assert_eq!(l.guest_read::<i32>(DATA + 24), Some(12), "iptStart at 24");
         assert_eq!(l.guest_read::<u16>(DATA + 32), Some(3), "cchFound at 32");
         l.guest_write_bytes(DATA + 24, &0i32.to_le_bytes()).unwrap();
-        assert_eq!(l.mle_search(h, MLFSEARCH_CHANGEALL, DATA), 1);
+        assert_eq!(l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(DATA)), 1);
         let text = l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
         assert_eq!(text, "a dog and a dog", "pchReplace through its 8-byte place");
         assert_eq!((SEARCH_32.replace, SEARCH_32.cch_found), (8, 24), "the 32-bit layout");
+    }
+
+    /// A WE program's MLE messages with their memory in the reservation
+    /// area (round thirty-four): the transfer buffer kept as a stand-in
+    /// and given back whole at 8 bytes, MLM_IMPORT / MLM_EXPORT through
+    /// it with their IPT and count there, MLM_SEARCH's structure and
+    /// strings there, MLM_INSERT, MLM_QUERYSELTEXT, the format rectangle
+    /// and the font.
+    #[test]
+    fn a_we_programs_mle_takes_its_memory_in_the_area() {
+        let l = super::super::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window(super::super::pm_controls::CLASS_MLE.into(), HWND_DESKTOP, 0);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy) = (300, 100);
+            h
+        };
+        let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
+        let get = |at: u64, n: usize| l.read_bytes_at(GuestPtr::wide(at), n).unwrap();
+        let send = |msg: u32, mp1: u64, mp2: u64| l.with_builtin_mparams(mp1, mp2, |a, b| l.mle_message(h, msg, a, b)).unwrap().unwrap();
+        let text = || l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
+        // The transfer buffer at far + 0x1000, 64 bytes.
+        let buf = far + 0x1000;
+        assert_eq!(send(MLM_SETIMPORTEXPORT, buf, 64), 1);
+        assert_eq!(send(MLM_QUERYIMPORTEXPORT, far + 0x100, far + 0x110), 1);
+        assert_eq!(get(far + 0x100, 8), buf.to_le_bytes(), "the buffer's address whole, 8 bytes");
+        assert_eq!(get(far + 0x110, 4), 64u32.to_le_bytes());
+        // Import 11 bytes at IPT 0 (the IPT in the area), export them back.
+        put(buf, b"a cat, a Cat");
+        put(far + 0x200, &0u32.to_le_bytes());
+        assert_eq!(send(MLM_IMPORT, far + 0x200, 12), 12);
+        assert_eq!(text(), "a cat, a Cat");
+        assert_eq!(get(far + 0x200, 4), 12u32.to_le_bytes(), "the IPT moved past the import");
+        put(buf, &[0xEE; 16]);
+        put(far + 0x200, &2u32.to_le_bytes());
+        put(far + 0x210, &3u32.to_le_bytes());
+        assert_eq!(send(MLM_EXPORT, far + 0x200, far + 0x210), 3);
+        assert_eq!(get(buf, 4), b"cat\xEE");
+        assert_eq!((get(far + 0x200, 4), get(far + 0x210, 4)), (5u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()));
+        // MLM_SEARCH: the structure, pchFind and pchReplace all there.
+        put(far + 0x300, b"cat\0");
+        put(far + 0x310, b"dog\0");
+        let mut b = [0u8; 36];
+        b[0..2].copy_from_slice(&36u16.to_le_bytes());
+        b[4..12].copy_from_slice(&(far + 0x300).to_le_bytes());
+        b[12..20].copy_from_slice(&(far + 0x310).to_le_bytes());
+        b[20..22].copy_from_slice(&(-1i16).to_le_bytes());
+        b[22..24].copy_from_slice(&(-1i16).to_le_bytes());
+        b[24..28].copy_from_slice(&3i32.to_le_bytes());
+        b[28..32].copy_from_slice(&(-1i32).to_le_bytes());
+        put(far + 0x400, &b);
+        assert_eq!(send(MLM_SEARCH, 0, far + 0x400), 1);
+        assert_eq!((get(far + 0x400 + 24, 4), get(far + 0x400 + 32, 2)), (9i32.to_le_bytes().to_vec(), 3u16.to_le_bytes().to_vec()));
+        put(far + 0x400 + 24, &0i32.to_le_bytes());
+        assert_eq!(send(MLM_SEARCH, u64::from(MLFSEARCH_CHANGEALL), far + 0x400), 1);
+        assert_eq!(text(), "a dog, a dog");
+        // A string inserted from the area, the selection read into it.
+        l.edit_set_selection(h, true, 0, 1);
+        put(far + 0x500, b"The\0");
+        assert_eq!(send(MLM_INSERT, far + 0x500, 0), 3);
+        assert_eq!(text(), "The dog, a dog");
+        l.edit_set_selection(h, true, 4, 7);
+        put(far + 0x600, &[0xEE; 8]);
+        assert_eq!(send(MLM_QUERYSELTEXT, far + 0x600, 0), 3);
+        assert_eq!(get(far + 0x600, 5), b"dog\0\xEE");
+        // The format rectangle and the font, written there.
+        assert_eq!(send(MLM_QUERYFORMATRECT, far + 0x700, far + 0x720), 1);
+        assert_ne!(get(far + 0x708, 4), [0; 4], "a width");
+        assert_eq!(get(far + 0x720, 4), MLFFMTRECT_MATCHWINDOW.to_le_bytes());
+        put(far + 0x800, &[0xEE; 64]);
+        send(MLM_QUERYFONT, far + 0x800, 0);
+        assert_eq!(get(far + 0x800, 2), (crate::loader::pm_fontdlg::FATTRS_SIZE as u16).to_le_bytes(), "a FATTRS written");
+        assert_eq!(send(MLM_SETFONT, far + 0x800, 0), 1);
     }
 
     #[test]

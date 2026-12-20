@@ -269,14 +269,18 @@ impl Loader {
             }
             SPBM_SETARRAY => {
                 let count = (mp2 & 0xFFFF) as usize;
-                if mp1 == 0 || count == 0 || count > MAX_SPIN_ITEMS {
+                // The array at the program's width: pointers of 4 bytes, a
+                // WE program's of 8, it and its strings where they lie.
+                let array = super::we_exec::message_pointer(1, mp1);
+                if array.is_null() || count == 0 || count > MAX_SPIN_ITEMS {
                     return Some(ok(false));
                 }
                 let cp = self.window_codepage(hwnd);
+                let step: u64 = if self.is_we() { 8 } else { 4 };
                 let mut items = Vec::with_capacity(count);
-                for i in 0..count as u32 {
-                    let Some(p) = self.guest_read::<u32>(mp1.wrapping_add(4 * i)) else { return Some(ok(false)) };
-                    let mut s = if p != 0 { self.read_guest_string_cp(p, cp) } else { String::new() };
+                for i in 0..count as u64 {
+                    let Some(p) = self.ptr_word_at(array, step * i) else { return Some(ok(false)) };
+                    let mut s = if p != 0 { self.string_cp_at(self.alias_ptr(p), cp) } else { String::new() };
                     if s.len() > MAX_SPIN_ITEM_LEN {
                         let mut end = MAX_SPIN_ITEM_LEN;
                         while !s.is_char_boundary(end) { end -= 1; }
@@ -776,6 +780,35 @@ mod tests {
         let at = 0x0008_0200;
         assert_eq!(fx.send(spin, SPBM_QUERYVALUE, at, 8 | (SPBQ_DONOTUPDATE << 16)), 1);
         assert_eq!(fx.loader.guest_read_bytes(at, 3).unwrap(), b"42\0");
+    }
+
+    /// A WE program's array (round thirty-four): pointers of 8 bytes,
+    /// the array and its strings below 4 GB and in the reservation area.
+    #[test]
+    fn a_we_programs_array_has_pointers_of_8_bytes() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let fx = fixture();
+        let l = &fx.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let (spin, _) = fx.spin(SPBS_MASTER | SPBS_READONLY, 1);
+        for (arr, strs) in [(0x0008_0000u64, 0x0008_0100u64), (far, far + 0x1000), (0x0008_0000, far + 0x1800)] {
+            for (i, t) in ["Mon", "Tue", "Wed"].iter().enumerate() {
+                let p = strs + 16 * i as u64;
+                l.write_bytes_at(GuestPtr::wide(p), format!("{t}\0").as_bytes()).unwrap();
+                l.write_bytes_at(GuestPtr::wide(arr + 8 * i as u64), &p.to_le_bytes()).unwrap();
+            }
+            assert_eq!(l.with_builtin_mparams(arr, 3, |mp1, mp2| fx.send(spin, SPBM_SETARRAY, mp1, mp2)), Some(1), "{arr:#x}");
+            assert_eq!(fx.text(spin), "Mon");
+            fx.send(spin, SPBM_SPINDOWN, 1, 0);
+            assert_eq!(fx.text(spin), "Wed", "{arr:#x}: the third 8-byte pointer");
+            fx.send(spin, SPBM_SPINDOWN, 1, 0);
+            assert_eq!(fx.text(spin), "Tue");
+            // Back at the first item for the next place.
+            fx.send(spin, SPBM_SPINDOWN, 1, 0);
+        }
     }
 
     #[test]
