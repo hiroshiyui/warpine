@@ -2710,7 +2710,10 @@ impl Loader {
             bytes.truncate(cb.saturating_sub(1) as usize);
             bytes.push(0);
             // The owner's string, at the end of the chain: no error to give.
-            if ptr != 0 { self.write_out_bytes(ptr, &bytes); }
+            // (One in the reservation area through its stand-in.)
+            if ptr != 0 && self.write_bytes_at(self.alias_ptr(ptr), &bytes).is_none() {
+                tracing::warn!("container: the edited text could not be written at {ptr:#x}");
+            }
             // The title: the string the cell now names (the owner may
             // have given it a new one).
             if block[2] == 0 && block[6] == CID_CNRTITLEWND {

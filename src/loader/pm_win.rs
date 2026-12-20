@@ -2648,7 +2648,13 @@ impl super::Loader {
         let mut step = match wide {
             Some([w1, w2]) if pfn != 0 => CallStep::send_whole(pfn, hwnd, msg, w1, w2),
             // A built-in control: a pointer lowered, as WinSendMsg does.
-            Some([w1, w2]) => CallStep::send(0, hwnd, msg, self.builtin_mparam(w1).unwrap_or(mp1), self.builtin_mparam(w2).unwrap_or(mp2)),
+            // (One into the reservation area has no 32-bit address: a
+            // step's parameters are words, so the control reads no memory.)
+            Some([w1, w2]) => {
+                let low = |w: u64, half: u32| self.builtin_mparam(w)
+                    .unwrap_or(if self.ext_offset(w).is_some() { super::guest_ptr::NO_MEMORY } else { half });
+                CallStep::send(0, hwnd, msg, low(w1, mp1), low(w2, mp2))
+            }
             None => CallStep::send(pfn, hwnd, msg, mp1, mp2),
         };
         if let CallStep::Guest { window, .. } = &mut step { *window = hwnd; }
@@ -3275,7 +3281,9 @@ impl super::Loader {
                 wm.get_window(hwnd).map_or(0, |w| w.owner)
             };
             let ok = owner != 0 && owner != hwnd && self.shared.window_mgr.lock_or_recover().is_window(owner);
-            return if ok { self.win_send_msg(vcpu_id, owner, msg, mp1.into(), mp2.into()) } else { ApiResult::Normal(0) };
+            // (Passed on as they came: a pointer into the area whole.)
+            let whole = |k: usize, mp: u32| self.mparam_of(super::we_exec::message_pointer(k, mp));
+            return if ok { self.win_send_msg(vcpu_id, owner, msg, whole(1, mp1), whole(2, mp2)) } else { ApiResult::Normal(0) };
         }
         // A frame's tracking with the pointer and its limits (ADR-0089
         // phase 2, pm_track.rs).
@@ -3311,7 +3319,7 @@ impl super::Loader {
                     else { None }
                 };
                 if let Some(client) = client {
-                    return self.win_send_msg(vcpu_id, client, WM_CLOSE, mp1.into(), mp2.into());
+                    return self.win_send_msg(vcpu_id, client, WM_CLOSE, mp1.into(), mp2.into()); // values, by the message
                 }
                 self.post_wm_quit(hwnd);
             }

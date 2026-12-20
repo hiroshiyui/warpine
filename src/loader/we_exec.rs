@@ -678,7 +678,10 @@ pub(crate) enum Reach {
     Values,
     /// Every pointer, where it is: a native call, or a memory call (whose
     /// address in the area is taken whole, as is the place `DosAllocMem`
-    /// writes its block's address to, whatever its flags).
+    /// writes its block's address to, whatever its flags). For PMWIN's
+    /// calls carrying message parameters (`we_pm::WHOLE_MPARAMS`) it says
+    /// the call passes them on whole: what Warpine's own handling of a
+    /// message does with a pointer is the message's handler's.
     Whole,
     /// Every pointer, through copies below 4 GB of the lengths its row's
     /// marks give.
@@ -2128,7 +2131,12 @@ mod tests {
         assert_eq!(route(TCPIP64_BASE + super::super::tcpip64::CALLS[0].ordinal), Route::Socket);
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
-        for (module, name) in LOWERED_MPARAM_CALLS { assert!(row(module, name), "LOWERED_MPARAM_CALLS: {module}.{name} is no row"); }
+        for (module, name) in LOWERED_MPARAM_CALLS {
+            assert!(row(module, name), "LOWERED_MPARAM_CALLS: {module}.{name} is no row");
+            // Its whole message pointers are kept only around a call
+            // without converted structures.
+            assert!(struct_args(module, name).is_empty(), "{name}");
+        }
         // Each row goes the route of its kind, and a call outside the
         // rows only one of the special ones.
         for c in WE_CALLS {
@@ -2569,6 +2577,21 @@ mod tests {
         assert!(matches!(call("WinQueryWindowPtr", &[u64::from(list), 0]), (ApiResult::Normal(_), Some(p)) if p == at + 0x20));
         assert_eq!(value(call("WinSetWindowPtr", &[u64::from(list), 0, 0x9000])), 1);
         assert_eq!(value(call("WinQueryWindowPtr", &[u64::from(list), 0])), 0x9000);
+        // WinPostMsg to a built-in window keeps such a pointer whole in
+        // the queue; one taken out to be sent by itself is a step of
+        // words, so the control reads no memory, never the low half.
+        assert_eq!(value(call("WinPostMsg", &[u64::from(list), u64::from(LM_INSERTITEM), u64::from(LIT_END), text])), 1);
+        let posted = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.find_hmq_for_hwnd(list).unwrap();
+            let mq = wm.get_mq(hmq).unwrap();
+            let last = mq.lock_or_recover().messages.back().cloned();
+            last.expect("the posted message")
+        };
+        assert_eq!(posted.wide, Some([u64::from(LIT_END), text]));
+        let ApiResult::CallChain(chain) = l.auto_dispatch(TID, [list, LM_INSERTITEM, posted.mp1, posted.mp2], posted.wide, 0) else { panic!("a chain") };
+        assert_eq!(chain.steps.front(), Some(&crate::loader::pm_hook::CallStep::Builtin { hwnd: list, msg: LM_INSERTITEM, mp1: LIT_END, mp2: NO_MEMORY }));
+        assert_eq!(value(call("WinPostMsg", &[u64::from(list), u64::from(LM_INSERTITEM), 0, 0x7000_0000_0000])), 0, "no pointer: refused");
         // A kept word for a pointer there: a stand-in that is no memory,
         // resolved to read it, and given back whole.
         let word = l.alias_lower(text).expect("a stand-in");

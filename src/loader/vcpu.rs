@@ -2717,7 +2717,13 @@ fn dispatch_dlg_message(
     let msg = &routed;
     if wnd_proc == 0 {
         if !(msg.msg == WM_PAINT && loader.repaint_control(msg.hwnd)) {
-            loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);
+            // A posted pointer into the reservation area is in `wide`
+            // alone (its low half is no address): the handler takes it
+            // there, or fails it as no memory (ADR-0213 stage 5b).
+            let [w1, w2] = msg.wide.unwrap_or([u64::from(msg.mp1), u64::from(msg.mp2)]);
+            if loader.with_builtin_mparams(w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2)).is_none() {
+                loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);
+            }
         }
         // Owner drawing the control queued runs now; the loop goes
         // on when it is done (pm_owner.rs).

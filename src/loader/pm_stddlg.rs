@@ -519,7 +519,8 @@ impl Loader {
                 wm.begin_modal_dialog(hwnd, true);
             }
         }
-        self.queue_dialog_start(hwnd, hmq, focus, u64::from(pstruct));
+        // As the program has it: its own structure's address raised (ADR-0187).
+        self.queue_dialog_start(hwnd, hmq, focus, self.we_raise(pstruct));
         if modeless {
             super::ApiResult::Normal(hwnd)
         } else {

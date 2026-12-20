@@ -265,8 +265,9 @@ impl super::Loader {
         // A hook's arguments are 32-bit words, raised for a WE hook; a
         // text no 32-bit address reaches (the reservation area) goes to it
         // whole (ADR-0213 stage 5b).
+        // (One that is neither, as before: the default breaks.)
+        if self.low_of(pch).is_none() && self.ext_of(pch).is_none() { return None; }
         let (pch, pch_whole) = self.split_pointer(pch);
-        if pch == 0 && pch_whole == 0 { return None; }
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid)?;
         let procs = self.hooks_to_call(tid, hmq, HK_FINDWORD);
         if procs.is_empty() { return None; }

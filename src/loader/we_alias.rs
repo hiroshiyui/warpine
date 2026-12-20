@@ -35,13 +35,21 @@ const _: () = assert!(ALIAS_BASE > NO_MEMORY && ALIAS_END <= 0xFFFF_0000);
 pub struct Aliases {
     by_address: HashMap<u64, u32>,
     addresses: Vec<u64>,
+    /// The table filled, and that was logged, once.
+    full_logged: bool,
 }
 
 impl Aliases {
     /// The alias of `va`, made at its first use; None once the table is full.
     fn of(&mut self, va: u64) -> Option<u32> {
         if let Some(&a) = self.by_address.get(&va) { return Some(a); }
-        if self.addresses.len() >= ALIAS_MAX { return None; }
+        if self.addresses.len() >= ALIAS_MAX {
+            if !self.full_logged {
+                self.full_logged = true;
+                tracing::warn!("the stand-ins for pointers into the reservation area are used up ({ALIAS_MAX}): further ones are refused");
+            }
+            return None;
+        }
         let alias = ALIAS_BASE + ALIAS_STEP * self.addresses.len() as u32;
         self.addresses.push(va);
         self.by_address.insert(va, alias);
