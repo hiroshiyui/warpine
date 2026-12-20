@@ -152,7 +152,10 @@ pub const MSGF_TRACK: u32 = 8;
 /// the input, message-filter, send-message and journal kinds, given a
 /// `QMSG` or `SMHSTRUCT` at the program's 64-bit layout (a step's `qmsg`,
 /// `smhstruct`). An allow-list (code review): a kind Warpine comes to call
-/// later stays refused until its arguments are checked at 64 bits.
+/// later stays refused until its arguments are checked at 64 bits. Since
+/// round thirty the list is every kind Warpine calls for any program,
+/// each with a WE sample's check, and the refused ones are those it
+/// calls for none; `we_calls_in.rs` holds both to this rule by name.
 pub(crate) fn we_hook_kind(kind: i32) -> bool {
     matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL
         | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK)
@@ -1085,8 +1088,12 @@ impl Loader {
         // A WE program's hooks are called System V as its window procedures
         // are (round eight W2), given their QMSG and SMHSTRUCT at 64 bits
         // (round nine W3); the kinds not on the list are refused
-        // (unverified error code).
+        // (unverified error code). They are the kinds Warpine calls for
+        // no program (round thirty, `we_calls_in.rs`): a 32-bit program's
+        // is stored and never called, which the log says to a WE
+        // program's developer in place of a hook that stays silent.
         if self.is_we() && !we_hook_kind(kind) {
+            tracing::warn!("WinSetHook: hook kind {kind} is refused to a WE program: Warpine calls it for no program");
             return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         {
@@ -1218,9 +1225,11 @@ mod tests {
         for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK] {
             assert!(we_hook_kind(k), "{k}: its structure at 64 bits");
         }
-        for k in [HK_CHECKMSGFILTER, HK_MSGINPUT] { assert!(!we_hook_kind(k), "{k}: not converted"); }
-        // Kinds Warpine does not call (yet): refused, not left unchecked.
-        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF] {
+        // Kinds Warpine calls for no program (round thirty: the two
+        // message-filter kinds are among them): refused, not left
+        // unchecked. `we_calls_in.rs` fails when one comes to be called.
+        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF,
+                  HK_CHECKMSGFILTER, HK_MSGINPUT] {
             assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
     }

@@ -12,7 +12,8 @@
  *   - the help hook (five arguments, a RECTL), the message-control hook
  *     (seven arguments: the seventh on the stack, a class name and a
  *     place for its answer), a message dispatched by interest
- *     (SMI_AUTODISPATCH), the journal-playback hook filling a 64-bit QMSG;
+ *     (SMI_AUTODISPATCH), the journal-playback hook filling a 64-bit QMSG,
+ *     and the ten hook kinds Warpine calls for no program, refused;
  *   - WM_DDE_INITIATE and WM_DDE_INITIATEACK with a DDEINIT at 64 bits
  *     (the names' pointers of 8 bytes, the conversation context);
  *   - a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY, and a
@@ -31,6 +32,17 @@
 #define ID_BOOK   78
 #define ID_BUTTON 79
 #define HOOK(f) ((PFN)(void (*)(void))(f))
+/* Three of the Toolkit's hook kinds the SDK's header does not declare
+ * (their values: the Toolkit's pmwin.h). */
+#ifndef HK_PLIST_ENTRY
+#define HK_PLIST_ENTRY 9
+#endif
+#ifndef HK_PLIST_EXIT
+#define HK_PLIST_EXIT 10
+#endif
+#ifndef HK_CALLHOOK
+#define HK_CALLHOOK 13
+#endif
 
 static int passed, total;
 static HAB hab;
@@ -248,6 +260,18 @@ static void hook_checks(HMQ hmq)
     WinSendMsg(frame, WM_HELP, 0, MPFROM2SHORT(CMDSRC_OTHER, FALSE));
     check("... called with its five arguments, the window's RECTL the fifth", help_calls == 1 && help_ok);
     WinReleaseHook(hab, hmq, HK_HELP, HOOK(help_hook), NULLHANDLE);
+
+    /* The kinds Warpine calls for no program are refused, not stored to
+       stay silent. */
+    {
+        static const LONG never[] = { HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK,
+                                      HK_WINDOWDC, HK_CHECKMSGFILTER, HK_MSGINPUT, HK_LOCKUP, HK_FLUSHBUF };
+        unsigned i, refused = 0;
+        for (i = 0; i < sizeof never / sizeof never[0]; i++)
+            if (!WinSetHook(hab, hmq, never[i], HOOK(help_hook), NULLHANDLE)
+                && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS) refused++;
+        check("the ten hook kinds Warpine calls for no program are refused by name", refused == 10);
+    }
 
     check("WinSetHook HK_MSGCONTROL", WinSetHook(hab, hmq, HK_MSGCONTROL, HOOK(control_hook), NULLHANDLE));
     check("WinSetMsgInterest asks it: seven arguments, the seventh the place of its answer",

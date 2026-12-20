@@ -74,6 +74,10 @@ const fn refused_hook(name: &'static str) -> CallIn {
              we: We::Refused(NEVER_CALLED) }
 }
 
+/// The sample check that shows the refusals.
+#[cfg(test)]
+const REFUSED_CHECK: (&str, &str) = (CALLIN, "the ten hook kinds Warpine calls for no program are refused by name");
+
 /// Why `WinSetHook` refuses a WE program the kinds Warpine calls for no
 /// program: a 32-bit program's is stored and never called, which a new
 /// platform need not copy, and a kind Warpine comes to call stays
@@ -379,6 +383,33 @@ mod tests {
         let hooks = CALLS_IN.iter().filter(|r| r.name.starts_with("HK_")).count();
         assert_eq!(hooks, KNOWN_HOOKS.len(), "a row for a hook kind WinSetHook does not know");
         assert_eq!(hook_row(99), None);
+    }
+
+    /// A hook kind refused to WE programs is one no module calls: its
+    /// name is in no source but the hooks' own module and this one. A
+    /// module that comes to call it fails here, and the kind is then
+    /// made for WE programs or its refusal given another reason.
+    #[test]
+    fn a_refused_hook_kind_is_called_by_no_module() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader");
+        let refused: Vec<&str> = CALLS_IN.iter().filter(|r| r.we == We::Refused(NEVER_CALLED)).map(|r| r.name).collect();
+        assert_eq!(refused.len(), 10);
+        let sample = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(REFUSED_CHECK.0)).unwrap();
+        assert!(sample.contains(REFUSED_CHECK.1), "the refusals' check");
+        for name in &refused { assert!(sample.contains(name), "{name}: not in the refusals' check"); }
+        let mut used = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let Some(file) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".rs")) else { continue };
+            if matches!(file, "pm_hook.rs" | "we_calls_in.rs") { continue; }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // A whole name: HK_MSGINPUT, not HK_MSGINTEREST's start.
+            let names = |name: &str| text.match_indices(name).any(|(at, _)| {
+                !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+            used.extend(refused.iter().filter(|n| names(n)).map(|n| format!("{file}: {n}")));
+        }
+        assert!(used.is_empty(), "hook kinds refused to WE programs as never called, yet named by a module: {used:?}");
     }
 
     /// Every owner call and every result that enters the program names a
