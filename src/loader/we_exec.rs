@@ -695,15 +695,18 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 296), (Reach::Copied, 5), (Reach::Partly, 5), (Reach::Window, 365)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 452), (Reach::Copied, 1), (Reach::Partly, 7), (Reach::Window, 211)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
 pub(crate) fn reach(row: &WeCall) -> Reach {
     let route = route(row.ordinal);
     // A PMWIN call's pointers its handler takes whole (`we_pm.rs`).
-    let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 };
-    // PMGPI's strings are still copied (`we_bounce_in`).
+    // A PM call's pointers copied by their lengths or taken whole
+    // (`we_sized.rs`).
+    let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 } | super::we_sized::covered(row);
+    // PMGPI's strings the boundary's kept copies would still take
+    // (`we_bounce_in`): none since `we_sized.rs` sizes them.
     let copied = if route == Route::Pm && row.module == "PMGPI" { row.strings } else { 0 };
     // A pointer's place (`pointer_outs`) is raised after the call, not copied.
     let copied = copied & row.pointers & !row.pointer_outs;
@@ -762,6 +765,59 @@ impl super::Loader {
             "KBDCALLS" => self.kbdcalls_with(ordinal, &slot),
             _ => self.moucalls_with(ordinal, &slot),
         }
+    }
+
+}
+
+/// A WE call's arguments past the registers, by index.
+type StackArgs<'a> = &'a dyn Fn(usize) -> Option<u64>;
+/// A WE call made with these registers and stack arguments.
+type MadeWith<'a, T> = &'a mut dyn FnMut([u64; REGISTER_ARGS], StackArgs) -> T;
+/// A call's pointers into the reservation area: the argument, and how
+/// far the call reaches there (`None`: no memory for the handler).
+type AreaSpans = Vec<(usize, Option<Span>)>;
+
+impl super::Loader {
+    /// A call some of whose pointers lie in the reservation area, made
+    /// through copies below 4 GB as long as `spans` says (argument, the
+    /// pointer, how far the call reaches there; `None`: no memory for the
+    /// handler), written back after it (ADR-0213 addendum 2026-12-20):
+    /// `run` gets the arguments with the copies' addresses. `Err` with
+    /// `through_low_all`'s code when the copying itself was refused and
+    /// `run` did not run.
+    fn we_through_copies<T>(&self, raw: &[u64], spans: &[(usize, Option<Span>)], registers: [u64; REGISTER_ARGS],
+                            stack: StackArgs, run: MadeWith<T>) -> Result<T, u32> {
+        let copied: Vec<(GuestPtr, Span)> = spans.iter().filter_map(|&(arg, span)| Some((GuestPtr::wide(raw[arg]), span?))).collect();
+        let mut made = None;
+        let rc = self.through_low_all(&copied, |lows| {
+            let mut given = raw.to_vec();
+            let mut lows = lows.iter();
+            for &(arg, span) in spans {
+                given[arg] = u64::from(match span { Some(_) => *lows.next().expect("a copy for each span"), None => super::guest_ptr::NO_MEMORY });
+            }
+            let mut low_registers = registers;
+            for (r, &v) in low_registers.iter_mut().zip(&given) { *r = v; }
+            made = Some(run(low_registers, &|i| given.get(i + REGISTER_ARGS).copied().or_else(|| stack(i))));
+            NO_ERROR
+        });
+        made.ok_or(rc)
+    }
+
+    /// A PM call's pointers into the reservation area with the lengths
+    /// `we_sized.rs` gives them; empty when none lies there (or an
+    /// argument cannot be read: the call is refused as before).
+    fn we_sized_spans(&self, call: &WeCall, registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>)
+        -> Option<(Vec<u64>, AreaSpans)> {
+        let sized = super::we_sized::sized(call.module, call.name);
+        if sized.is_empty() { return None; }
+        let raw = (0..usize::from(call.args))
+            .map(|k| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)))
+            .collect::<Option<Vec<u64>>>()?;
+        let spans: Vec<(usize, Option<Span>)> = sized.iter()
+            .filter(|s| self.ext_offset(raw[s.arg]).is_some())
+            .map(|s| (s.arg, self.we_sized_span(s, &raw)))
+            .collect();
+        if spans.is_empty() { None } else { Some((raw, spans)) }
     }
 
     /// A subsystem call (`module`'s ordinal `relative`, row `call`) with a
@@ -921,14 +977,24 @@ impl super::Loader {
     /// result into an argument taken whole, all of it
     /// ([`note_pointer_result`]).
     pub(crate) fn we_pm_from(&self, vcpu_id: u32, relative: u32, call: &'static WeCall, registers: [u64; REGISTER_ARGS],
-                             stack: &impl Fn(usize) -> Option<u64>, rsp: u64) -> (ApiResult, Option<u64>) {
+                             stack: &dyn Fn(usize) -> Option<u64>, rsp: u64) -> (ApiResult, Option<u64>) {
         let module = call.module;
+        // PMGPI's pointers into the reservation area: copies below 4 GB
+        // as long as `we_sized.rs` says, for the call made again with
+        // them (ADR-0213 stage 5c). No PMGPI call runs the program.
+        if let Some((raw, spans)) = self.we_sized_spans(call, registers, stack) {
+            return self.we_through_copies(&raw, &spans, registers, stack, &mut |r, s| self.we_pm_from(vcpu_id, relative, call, r, s, rsp))
+                .unwrap_or_else(|rc| {
+                    warn!("[VCPU {vcpu_id}] WE {}: its memory past 4 GB cannot be copied ({rc})", call.name);
+                    (self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments), None)
+                });
+        }
         let structs = struct_args(module, call.name);
         let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
         // PMWIN's pointers its handlers take whole (`we_pm.rs`, ADR-0213
-        // stage 5a): no copy, no lowering here, no refusal. PMGPI's
-        // strings past 4 GB still go through copies kept while the call
-        // may run the program (ADR-0210 stage 6).
+        // stage 5a): no copy, no lowering here, no refusal; so a
+        // bitmap's bits (`we_sized::WHOLE`). The kept copies (ADR-0210
+        // stage 6) find no string to take since stage 5c.
         let native = super::we_pm::whole(module, call.name) & !struct_mask;
         let kept = self.we_keep_copies(call, registers, &stack, call.mparams | struct_mask | native, rsp);
         let lower = |v: u64| kept.as_ref().ok().and_then(|c| c.iter().find(|c| c.0 == v).map(|c| c.1)).or_else(|| self.we_lower(v));
@@ -1641,87 +1707,21 @@ impl super::Loader {
                 }
             }
             Some((entry, call)) => {
-                let mut registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-                // The built-in classes' window procedure takes its MPARAMs
-                // as a built-in window's handling does: a pointer into the
-                // pool lowered, anything else past 32 bits refused (round
-                // thirteen's review; its MPARAMs are register arguments).
-                // One into the reservation area is kept whole for the
-                // handler that takes it there (`message_pointer`, ADR-0213
-                // stage 5b), its 32-bit value `NO_MEMORY`.
-                let mut lowered = Ok(());
-                let mut wide_message = [0u64; 2];
-                if LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name)) {
-                    let mparams = (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0);
-                    for (i, k) in mparams.enumerate() {
-                        match self.builtin_mparam(registers[k]) {
-                            Some(low) => registers[k] = u64::from(low),
-                            None if i < wide_message.len() && self.ext_offset(registers[k]).is_some() => {
-                                wide_message[i] = registers[k];
-                                registers[k] = u64::from(super::guest_ptr::NO_MEMORY);
-                            }
-                            None => lowered = Err(ArgError::PointerAbove4Gb(k)),
-                        }
-                    }
-                }
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
-                let argc = usize::from(call.args);
-                // Structures converted (`STRUCT_CALLS`): pointers checked
-                // whole, no longer NULL only.
-                let structs = struct_args(entry.module, entry.name);
-                let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
-                // A registry call takes no MPARAM whole (DrgSendTransferMsg):
-                // it must fit in 32 bits.
-                // No registry call takes memory past 4 GB through the
-                // boundary's copies any more (ADR-0213 stage 3b: DOSCALLS'
-                // calls are native entries); a pointer is in the window
-                // or below it.
-                let lower = |v: u64| self.we_lower(v);
-                let args = lowered
-                    .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
-                    .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &lower));
-                match args {
-                    Ok(args) => {
-                        debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
-                        // Every place checked before any is written (code
-                        // review 2026-12-12: a failing call left a pool
-                        // address in a place lowered before the failure).
-                        let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], call.pointer_outs) else {
-                            let refused = self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments);
-                            return match refused {
-                                ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
-                                r => self.we_return(vcpu, vcpu_id, ordinal, r),
-                            };
-                        };
-                        for (place, value) in writes { self.write_out::<u64>(place, value); }
-                        let result = if structs.is_empty() {
-                            let before = WIDE_MESSAGE.with(|c| c.replace(wide_message));
-                            let r = (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
-                            WIDE_MESSAGE.with(|c| c.set(before));
-                            r
-                        } else {
-                            match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args) {
-                                Ok(r) => r,
-                                // Nothing was called: no place to raise.
-                                Err(why) => {
-                                    return self.we_return(vcpu, vcpu_id, ordinal, self.we_refused(vcpu_id, call.refused, call.result, why));
-                                }
-                            }
-                        };
-                        // What the call wrote in a pointer's place: an
-                        // address in the pool is the window's (ADR-0187).
-                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
-                            if call.pointer_outs & (1 << i) != 0 && place != 0
-                                && let Some(v) = self.guest_read::<u32>(place) {
-                                self.write_out::<u64>(place, self.we_raise(v));
-                            }
-                        }
-                        result
+                // A PM module's pointers into the reservation area: copies
+                // below 4 GB as long as `we_sized.rs` says, for the call
+                // made with them (ADR-0213 stage 5c).
+                match self.we_sized_spans(call, registers, &stack) {
+                    Some((raw, spans)) => {
+                        let made = self.we_through_copies(&raw, &spans, registers, &stack,
+                                                          &mut |r, s| self.we_registry_from(vcpu, vcpu_id, entry, call, r, s));
+                        made.unwrap_or_else(|rc| {
+                            warn!("[VCPU {vcpu_id}] WE {}: its memory past 4 GB cannot be copied ({rc})", entry.name);
+                            self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
+                        })
                     }
-                    Err(e) => {
-                        warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", entry.name, reach(call));
-                        self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
-                    }
+                    None => self.we_registry_from(vcpu, vcpu_id, entry, call, registers, &stack),
                 }
             }
         };
@@ -1731,6 +1731,88 @@ impl super::Loader {
             ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
+    }
+
+    /// A registry call that is no native one, with these arguments:
+    /// its pointers below 4 GB or in the pool's window, lowered; its
+    /// converted structures narrowed; its pointers' places raised.
+    fn we_registry_from(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry, call: &'static WeCall,
+                        mut registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>) -> ApiResult {
+        // The built-in classes' window procedure takes its MPARAMs
+        // as a built-in window's handling does: a pointer into the
+        // pool lowered, anything else past 32 bits refused (round
+        // thirteen's review; its MPARAMs are register arguments).
+        // One into the reservation area is kept whole for the
+        // handler that takes it there (`message_pointer`, ADR-0213
+        // stage 5b), its 32-bit value `NO_MEMORY`.
+        let mut lowered = Ok(());
+        let mut wide_message = [0u64; 2];
+        if LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name)) {
+            let mparams = (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0);
+            for (i, k) in mparams.enumerate() {
+                match self.builtin_mparam(registers[k]) {
+                    Some(low) => registers[k] = u64::from(low),
+                    None if i < wide_message.len() && self.ext_offset(registers[k]).is_some() => {
+                        wide_message[i] = registers[k];
+                        registers[k] = u64::from(super::guest_ptr::NO_MEMORY);
+                    }
+                    None => lowered = Err(ArgError::PointerAbove4Gb(k)),
+                }
+            }
+        }
+        let argc = usize::from(call.args);
+        // Structures converted (`STRUCT_CALLS`): pointers checked
+        // whole, no longer NULL only.
+        let structs = struct_args(entry.module, entry.name);
+        let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+        // A registry call takes no MPARAM whole (DrgSendTransferMsg):
+        // it must fit in 32 bits.
+        // No registry call takes memory past 4 GB through the
+        // boundary's copies any more (ADR-0213 stage 3b: DOSCALLS'
+        // calls are native entries); a pointer is in the window
+        // or below it.
+        let lower = |v: u64| self.we_lower(v);
+        let args = lowered
+            .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
+            .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &lower));
+        match args {
+            Ok(args) => {
+                debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
+                // Every place checked before any is written (code
+                // review 2026-12-12: a failing call left a pool
+                // address in a place lowered before the failure).
+                let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], call.pointer_outs) else {
+                    return self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments);
+                };
+                for (place, value) in writes { self.write_out::<u64>(place, value); }
+                let result = if structs.is_empty() {
+                    let before = WIDE_MESSAGE.with(|c| c.replace(wide_message));
+                    let r = (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
+                    WIDE_MESSAGE.with(|c| c.set(before));
+                    r
+                } else {
+                    match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args) {
+                        Ok(r) => r,
+                        // Nothing was called: no place to raise.
+                        Err(why) => return self.we_refused(vcpu_id, call.refused, call.result, why),
+                    }
+                };
+                // What the call wrote in a pointer's place: an
+                // address in the pool is the window's (ADR-0187).
+                for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
+                    if call.pointer_outs & (1 << i) != 0 && place != 0
+                        && let Some(v) = self.guest_read::<u32>(place) {
+                        self.write_out::<u64>(place, self.we_raise(v));
+                    }
+                }
+                result
+            }
+            Err(e) => {
+                warn!("[VCPU {vcpu_id}] WE {}: {e:?} (its pointers past 4 GB: {:?})", entry.name, reach(call));
+                self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
+            }
+        }
+
     }
 
     /// A WE program's 64-bit structure `w` at `at` as a 32-bit copy in a
@@ -2517,6 +2599,63 @@ mod tests {
         WIDE_MPARAMS.with(|c| c.set(WideMparams::default()));
         assert_eq!(qmsg_mparams([1, 2]), [1, 2]);
         assert!(is_wide(1 << 32) && !is_wide(u64::from(u32::MAX)));
+    }
+
+    /// PMGPI's pointers into the reservation area reach its handlers as
+    /// copies as long as `we_sized.rs` says, written back after the call;
+    /// a bitmap's bits are read where they are (ADR-0213 stage 5c).
+    #[test]
+    fn pmgpi_calls_take_pointers_in_the_area() {
+        use crate::loader::constants::{CBM_INIT, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        const TID: u32 = 1;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let get = |va: u64, n: usize| l.read_bytes_at(GuestPtr::wide(va), n).expect("the area's memory");
+        let call = |name: &str, a: &[u64]| {
+            let ordinal = WE_CALLS.iter().find(|c| c.module == "PMGPI" && c.name == name).unwrap_or_else(|| panic!("{name}")).ordinal;
+            let (_, relative, row) = we_pm(ordinal).unwrap_or_else(|| panic!("{name} is a PM call"));
+            let mut registers = [0u64; REGISTER_ARGS];
+            for (r, &v) in registers.iter_mut().zip(a) { *r = v; }
+            match l.we_pm_from(TID, relative, row, registers, &|_| None, 0x8000) { (ApiResult::Normal(v), None) => v, other => panic!("{other:?}") }
+        };
+        // A 4 x 2 bitmap of 24 bits a pel: its header across a page's end,
+        // its bits and their format in the area too.
+        let (header, info, bits) = (at + 0xFF8, at + 0x1100, at + 0x1FF0);
+        let mut h = Vec::new();
+        for word in [16u32, 4, 2, 1 | 24 << 16] { h.extend(word.to_le_bytes()); }
+        put(header, &h);
+        put(info, &h);
+        put(bits, &[0x40; 24]);
+        let hbm = call("GpiCreateBitmap", &[0, header, u64::from(CBM_INIT), bits, info]);
+        assert_ne!(hbm, 0, "a bitmap from memory in the area");
+        // Its header comes back into the area.
+        let back = at + 0x2FF0;
+        put(back, &[16, 0, 0, 0, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+        assert_eq!(call("GpiQueryBitmapInfoHeader", &[u64::from(hbm), back]), 1);
+        assert_eq!(get(back, 16), h);
+        // No memory there: the handler fails it. A count no copy can
+        // hold: refused.
+        assert_eq!(call("GpiQueryBitmapInfoHeader", &[u64::from(hbm), at + 0x10_0000]), 0);
+        assert_eq!(call("GpiPolyLine", &[1, 0x0100_0000, at]), 0);
+        // An argument on the stack is given its copy as well.
+        let raw = [0, 0, 0, 0, 0, 0, at + 0x20];
+        put(at + 0x20, b"seventh\0");
+        let seen = l.we_through_copies(&raw, &[(6, Some(Span::Bytes { len: 8, written: true }))], [0; REGISTER_ARGS], &|_| None,
+                                       &mut |_, stack| {
+                                           let low = u32::try_from(stack(0).expect("the seventh argument")).expect("below 4 GB");
+                                           let was = l.guest_read_bytes(low, 8).expect("the copy");
+                                           l.guest_write_bytes(low, b"written\0").expect("the copy");
+                                           was
+                                       });
+        assert_eq!(seen.expect("made"), b"seventh\0");
+        assert_eq!(get(at + 0x20, 8), b"written\0");
+        // Memory the table says is Warpine's own: none for the handler.
+        let none = l.we_through_copies(&raw, &[(6, None)], [0; REGISTER_ARGS], &|_| None, &mut |_, stack| stack(0));
+        assert_eq!(none.expect("made"), Some(u64::from(crate::loader::guest_ptr::NO_MEMORY)));
     }
 
     /// ADR-0213 stage 5b: Warpine's own handling of a message takes a

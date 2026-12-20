@@ -44,6 +44,7 @@ pub fn parse_bitmap_resource(res: &[u8]) -> Option<(BitmapFormat, Surface)> {
 // ── The GPI / DEV entry points (dispatched from pm_gpi.rs / pm_win.rs) ──────
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{DeviceContext, DrawTarget};
 use crate::gui::surface::{DrawOp, HostSource, SharedSurface};
@@ -245,15 +246,15 @@ impl super::Loader {
 
     /// GpiCreateBitmap: a bitmap of the size and format in the header at
     /// `pbmp`, with `CBM_INIT` initialised from `init` in the format at `pbmi`.
-    pub(super) fn gpi_create_bitmap(&self, pbmp: u32, opts: u32, init: u32, pbmi: u32) -> u32 {
+    pub(super) fn gpi_create_bitmap(&self, pbmp: u32, opts: u32, init: GuestPtr, pbmi: u32) -> u32 {
         let Some(fmt) = self.read_format(pbmp, false) else { return GPI_ERROR };
         if fmt.cx == 0 || fmt.cy == 0 { return GPI_ERROR; }
         if !self.shared.window_mgr.lock_or_recover().bitmap_room(fmt.cx, fmt.cy) { return GPI_ERROR; }
         let mut surface = Surface::new(fmt.cx, fmt.cy);
-        if opts & CBM_INIT != 0 && init != 0 {
+        if opts & CBM_INIT != 0 && !init.is_null() {
             let Some(src_fmt) = self.read_format(pbmi, true) else { return GPI_ERROR };
             let Some(len) = src_fmt.data_len(src_fmt.cy) else { return GPI_ERROR };
-            let Some(data) = self.guest_read_bytes(init, len) else { return GPI_ERROR };
+            let Some(data) = self.read_bytes_at(init, len) else { return GPI_ERROR };
             decode_into(&mut surface, 0, &src_fmt, &data, src_fmt.cy.min(fmt.cy));
         }
         self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes)
@@ -328,7 +329,7 @@ impl super::Loader {
     /// row `start` between the bitmap selected into `hps` and `buf`, in the
     /// format described at `pbmi`. A query fills in that header's size and
     /// colour table. Returns the rows copied, or `BMB_ERROR`.
-    pub(super) fn bitmap_bits(&self, hps: u32, start: u32, scans: u32, buf: u32, pbmi: u32, set: bool) -> u32 {
+    pub(super) fn bitmap_bits(&self, hps: u32, start: u32, scans: u32, buf: GuestPtr, pbmi: u32, set: bool) -> u32 {
         let err = BMB_ERROR as u32;
         let surface = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -349,7 +350,7 @@ impl super::Loader {
         };
         if set {
             let Some(len) = fmt.data_len(n) else { return err };
-            let Some(data) = self.guest_read_bytes(buf, len) else { return err };
+            let Some(data) = self.read_bytes_at(buf, len) else { return err };
             decode_into(&mut surface.lock_or_recover(), start_i, &fmt, &data, n);
         } else {
             // Always returned uncompressed; the header says so (BCA_UNCOMP).
@@ -360,13 +361,13 @@ impl super::Loader {
                 table.extend_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 0][..el]);
             }
             if self.guest_write_bytes(pbmi.wrapping_add(fmt.header_len), &table).is_none() { return err; }
-            if buf != 0 {
+            if !buf.is_null() {
                 let out: Vec<u8> = {
                     let s = surface.lock_or_recover();
                     (0..n as i32).flat_map(|i| encode_row(&fmt, &s.row_pels(start_i + i).unwrap_or_default()))
                         .collect()
                 };
-                if self.guest_write_bytes(buf, &out).is_none() { return err; }
+                if self.write_bytes_at(buf, &out).is_none() { return err; }
             }
         }
         n
@@ -521,12 +522,12 @@ impl super::Loader {
 
     /// GpiDrawBits: draw bitmap data at `bits` (format at `pbmi`) like
     /// GpiWCBitBlt — target inclusive, source exclusive.
-    pub(super) fn gpi_draw_bits(&self, hps: u32, bits: u32, pbmi: u32, count: u32, aptl: u32, rop: u32) -> u32 {
+    pub(super) fn gpi_draw_bits(&self, hps: u32, bits: GuestPtr, pbmi: u32, count: u32, aptl: u32, rop: u32) -> u32 {
         if !(3..=BLT_MAX_POINTS).contains(&count) { return GPI_ERROR; }
         let Some(p) = self.read_points(aptl, count) else { return GPI_ERROR };
         let Some(fmt) = self.read_format(pbmi, true) else { return GPI_ERROR };
         let Some(len) = fmt.data_len(fmt.cy) else { return GPI_ERROR };
-        let Some(data) = self.guest_read_bytes(bits, len) else { return GPI_ERROR };
+        let Some(data) = self.read_bytes_at(bits, len) else { return GPI_ERROR };
         let image = decode_surface(&fmt, &data);
         let (x0, y0, x1, y1) = self.world_target(hps, (p[0].0, p[0].1, p[1].0, p[1].1));
         let target = (x0, y0, x1 + 1, y1 + 1);
@@ -868,11 +869,11 @@ mod api_tests {
         let l = Loader::new_mock();
         let side = 4096;
         let fit = MAX_PROCESS_BITMAP_PELS / (side * side);
-        let hbms: Vec<u32> = (0..fit).map(|_| l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0)).collect();
+        let hbms: Vec<u32> = (0..fit).map(|_| l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0)).collect();
         assert!(hbms.iter().all(|&h| h != GPI_ERROR), "{hbms:?}");
-        assert_eq!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0), GPI_ERROR, "full");
+        assert_eq!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0), GPI_ERROR, "full");
         assert_eq!(l.gpi_delete_bitmap(hbms[0]), GPI_OK);
-        assert_ne!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0), GPI_ERROR, "room again");
+        assert_ne!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0), GPI_ERROR, "room again");
     }
 
     /// Drawing through a memory PS lands in its bitmap, GpiBitBlt copies it

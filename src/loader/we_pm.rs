@@ -118,8 +118,12 @@ pub(crate) const WHOLE_MPARAMS: &[&str] = &[
 /// The pointer arguments of `module`'s call `name` that its handler takes
 /// whole; 0 for a call not converted.
 pub(crate) fn whole(module: &str, name: &str) -> u16 {
-    if module != "PMWIN" { return 0; }
-    PM_WHOLE.iter().find(|c| c.0 == name).map_or(0, |c| c.1)
+    let table = match module {
+        "PMWIN" => PM_WHOLE,
+        "PMGPI" => super::we_sized::WHOLE,
+        _ => return 0,
+    };
+    table.iter().find(|c| c.0 == name).map_or(0, |c| c.1)
 }
 
 #[cfg(test)]

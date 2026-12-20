@@ -219,11 +219,109 @@
     { "WinWaitMuxWaitSem", F(WinWaitMuxWaitSem), 3, 1, B_NONE, R_SAME, { SETUP(S_MUX), VALUE(0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinLoadProcedure", F(WinLoadProcedure), 3, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), STRING("NoSuchEntry", 0) }, 0, { { 0, 0, 0, 0 } } },
     /* WinMessageBox2: not made, it waits for the user. */
-    { "GpiLoadFonts", F(GpiLoadFonts), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "GpiLoadMetaFile", F(GpiLoadMetaFile), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "GpiSaveMetaFile", F(GpiSaveMetaFile), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "GpiLoadPublicFonts", F(GpiLoadPublicFonts), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "GpiUnloadPublicFonts", F(GpiUnloadPublicFonts), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiBitBlt", F(GpiBitBlt), 6, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0x3), DATA(24, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiBox", F(GpiBox), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(8, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiCharString", F(GpiCharString), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiCharStringAt", F(GpiCharStringAt), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiConvert", F(GpiConvert), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiCreateLogFont: not made, it makes a font each time. */
+    /* GpiCreatePS: not made, it makes a presentation space each time. */
+    /* GpiCreateRegion: not made, it makes a region each time. */
+    { "GpiExcludeClipRectangle", F(GpiExcludeClipRectangle), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiIntersectClipRectangle", F(GpiIntersectClipRectangle), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiLine", F(GpiLine), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiLoadFonts: not made, it changes the fonts. */
+    /* GpiLoadMetaFile: not made, it makes a metafile from a file. */
+    { "GpiMove", F(GpiMove), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiOffsetClipRegion", F(GpiOffsetClipRegion), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiOffsetRegion", F(GpiOffsetRegion), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiPlayMetaFile: not made, it needs a metafile. */
+    { "GpiPointArc", F(GpiPointArc), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPolyFillet", F(GpiPolyFillet), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPolyFilletSharp", F(GpiPolyFilletSharp), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPolyLine", F(GpiPolyLine), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPolySpline", F(GpiPolySpline), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPtInRegion", F(GpiPtInRegion), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryArcParams", F(GpiQueryArcParams), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharAngle", F(GpiQueryCharAngle), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharBox", F(GpiQueryCharBox), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharShear", F(GpiQueryCharShear), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryClipBox", F(GpiQueryClipBox), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCurrentPosition", F(GpiQueryCurrentPosition), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryDefaultViewMatrix", F(GpiQueryDefaultViewMatrix), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryDeviceBitmapFormats", F(GpiQueryDeviceBitmapFormats), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryFontMetrics", F(GpiQueryFontMetrics), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryGraphicsField", F(GpiQueryGraphicsField), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryMetaFileBits", F(GpiQueryMetaFileBits), 4, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryModelTransformMatrix", F(GpiQueryModelTransformMatrix), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryPS", F(GpiQueryPS), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryPageViewport", F(GpiQueryPageViewport), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryPatternRefPoint", F(GpiQueryPatternRefPoint), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryPel", F(GpiQueryPel), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryRegionBox", F(GpiQueryRegionBox), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQuerySegmentNames", F(GpiQuerySegmentNames), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryTextBox", F(GpiQueryTextBox), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x10), DATA(16, 0), VALUE(0x3), DATA(24, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryViewingLimits", F(GpiQueryViewingLimits), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryViewingTransformMatrix", F(GpiQueryViewingTransformMatrix), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryWidthTable", F(GpiQueryWidthTable), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiRectInRegion", F(GpiRectInRegion), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiSaveMetaFile: not made, it needs a metafile. */
+    { "GpiSetArcParams", F(GpiSetArcParams), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetCharAngle", F(GpiSetCharAngle), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetCharBox", F(GpiSetCharBox), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetCharShear", F(GpiSetCharShear), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiSetClipRegion: not made, it needs a region. */
+    { "GpiSetDefaultViewMatrix", F(GpiSetDefaultViewMatrix), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetGraphicsField", F(GpiSetGraphicsField), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetMetaFileBits", F(GpiSetMetaFileBits), 4, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetModelTransformMatrix", F(GpiSetModelTransformMatrix), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiSetPS: not made, it resets the presentation space. */
+    { "GpiSetPageViewport", F(GpiSetPageViewport), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetPatternRefPoint", F(GpiSetPatternRefPoint), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetPel", F(GpiSetPel), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetRegion", F(GpiSetRegion), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0x3), DATA(48, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetViewingLimits", F(GpiSetViewingLimits), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetViewingTransformMatrix", F(GpiSetViewingTransformMatrix), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(12, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiWCBitBlt", F(GpiWCBitBlt), 6, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0x3), DATA(24, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiTranslate", F(GpiTranslate), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(36, 0), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiScale", F(GpiScale), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(36, 0), VALUE(0), DATA(8, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiRotate", F(GpiRotate), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(36, 0), VALUE(0), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryDefArcParams", F(GpiQueryDefArcParams), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryDefViewingLimits", F(GpiQueryDefViewingLimits), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetDefArcParams", F(GpiSetDefArcParams), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetDefViewingLimits", F(GpiSetDefViewingLimits), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryBitmapParameters", F(GpiQueryBitmapParameters), 2, 1, B_NONE, R_SAME, { VALUE(0), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiCharStringPos", F(GpiCharStringPos), 6, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(16, 0), VALUE(0), VALUE(0x10), DATA(16, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiCharStringPosAt", F(GpiCharStringPosAt), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), DATA(16, 0), VALUE(0), VALUE(0x10), DATA(16, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryAttrs", F(GpiQueryAttrs), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharStringPos", F(GpiQueryCharStringPos), 6, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0x10), DATA(16, 0), DATA(64, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharStringPosAt", F(GpiQueryCharStringPosAt), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), VALUE(0), VALUE(0x10), DATA(16, 0), DATA(64, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryFonts", F(GpiQueryFonts), 6, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), STRING("NOSUCH.TMP", 0), DATA(4, 0), VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryRegionRects", F(GpiQueryRegionRects), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(16, 0), DATA(16, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetAttrs", F(GpiSetAttrs), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryDefAttrs", F(GpiQueryDefAttrs), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetDefAttrs", F(GpiSetDefAttrs), 4, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiCreateLogColorTable: not made, it changes the colours. */
+    { "GpiQueryLogColorTable", F(GpiQueryLogColorTable), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiCreatePalette: not made, it makes a palette each time. */
+    { "GpiAnimatePalette", F(GpiAnimatePalette), 5, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetPaletteEntries", F(GpiSetPaletteEntries), 5, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryPaletteInfo", F(GpiQueryPaletteInfo), 6, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiCreateBitmap: not made, it makes a bitmap each time. */
+    { "GpiQueryBitmapBits", F(GpiQueryBitmapBits), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), DATA(256, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryBitmapInfoHeader", F(GpiQueryBitmapInfoHeader), 2, 1, B_NONE, R_SAME, { VALUE(0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiSetBitmapBits", F(GpiSetBitmapBits), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), VALUE(0), DATA(256, 0), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiDrawBits", F(GpiDrawBits), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(256, 0), DATA(64, 0), VALUE(0x3), DATA(24, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DevEscape: not made, no device to escape to. */
+    { "DevQueryCaps", F(DevQueryCaps), 4, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiPartialArc", F(GpiPartialArc), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), VALUE(0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharExtra", F(GpiQueryCharExtra), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiQueryCharBreakExtra", F(GpiQueryCharBreakExtra), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiFrameRegion", F(GpiFrameRegion), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "GpiConvertWithMatrix", F(GpiConvertWithMatrix), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), DATA(24, 0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiLoadPublicFonts: not made, it changes the fonts. */
+    /* GpiUnloadPublicFonts: not made, it changes the fonts. */
+    { "GpiQueryTextAlignment", F(GpiQueryTextAlignment), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdSetCustXt", F(_os2p_KbdSetCustXt), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdGetCp", F(_os2p_KbdGetCp), 3, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdCharIn", F(_os2p_KbdCharIn), 3, 0, B_NONE, R_SAME, { VALUE(0), VALUE(0x1), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -303,4 +401,58 @@
     { "MouInitReal", F(_os2p_MouInitReal), 1, 0, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "MouGetThreshold", F(_os2p_MouGetThreshold), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "MouSetThreshold", F(_os2p_MouSetThreshold), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "PrfQueryProfileSize", F(PrfQueryProfileSize), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* PrfOpenProfile: not made, it opens a profile file. */
+    { "PrfQueryProfileInt", F(PrfQueryProfileInt), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "PrfQueryProfileString", F(PrfQueryProfileString), 6, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
+    /* PrfWriteProfileString: not made, it writes the user profile. */
+    { "PrfQueryProfileData", F(PrfQueryProfileData), 5, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(64, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* PrfWriteProfileData: not made, it writes the user profile. */
+    /* WinAddSwitchEntry: not made, it adds a Window List entry. */
+    /* WinCreateSwitchEntry: not made, it adds a Window List entry. */
+    { "WinQuerySessionTitle", F(WinQuerySessionTitle), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinChangeSwitchEntry: not made, it changes a Window List entry. */
+    { "WinQuerySwitchEntry", F(WinQuerySwitchEntry), 2, 1, B_NONE, R_VOLATILE, { VALUE(0), DATA(96, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinQuerySwitchList", F(WinQuerySwitchList), 3, 1, B_NONE, R_VOLATILE, { SETUP(S_HAB), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinQueryTaskSizePos", F(WinQueryTaskSizePos), 3, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinQueryTaskTitle", F(WinQueryTaskTitle), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
+    /* SplQmStartDoc: not made, no spooler handle. */
+    /* SplQmWrite: not made, no spooler handle. */
+    /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgAddStrHandle: not made, a handle made anew each time. */
+    /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgFreeDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgPushDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgQueryDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgQueryDragitemCount: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgQueryDragitemPtr: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    { "DrgQueryNativeRMF", F(DrgQueryNativeRMF), 3, 1, B_NONE, R_SAME, { DATA(36, 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgQueryNativeRMFLen", F(DrgQueryNativeRMFLen), 1, 1, B_NONE, R_SAME, { DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgQueryStrName", F(DrgQueryStrName), 3, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgQueryTrueType", F(DrgQueryTrueType), 3, 1, B_NONE, R_SAME, { DATA(36, 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgQueryTrueTypeLen", F(DrgQueryTrueTypeLen), 1, 1, B_NONE, R_SAME, { DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DrgSetDragPointer: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgSetDragImage: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgSetDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    { "DrgVerifyNativeRMF", F(DrgVerifyNativeRMF), 2, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgVerifyRMF", F(DrgVerifyRMF), 3, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgVerifyTrueType", F(DrgVerifyTrueType), 2, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgVerifyType", F(DrgVerifyType), 2, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DrgVerifyTypeSet", F(DrgVerifyTypeSet), 4, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DrgAcceptDroppedFiles: not made, it changes the window. */
+    /* DrgLazyDrop: not made, no lazy drag is on. */
+    /* DrgQueryDraginfoPtr: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgQueryDraginfoPtrFromDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgReallocDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* WinRegisterObjectClass: not made, it changes the Workplace classes. */
+    /* WinDeregisterObjectClass: not made, it changes the Workplace classes. */
     /* WinEnumObjectClasses: not made, its chain holds the buffer's own addresses, which differ by place. */
+    /* WinStoreWindowPos: not made, it writes the user profile. */
+    { "WinRestoreWindowPos", F(WinRestoreWindowPos), 3, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinLoadFileIcon: not made, it makes a pointer each time. */
+    /* WinSetFileIcon: not made, it changes a file. */
+    /* WinReplaceObjectClass: not made, it changes the Workplace classes. */
+    /* WinSetObjectData: not made, it changes a Workplace object. */
+    /* WinQueryObject: not made, it asks the Workplace Shell. */
+    /* WinQueryObjectPath: not made, it asks the Workplace Shell. */
+    /* WinCreateObject: not made, it makes a Workplace object. */

@@ -104,6 +104,7 @@ mod we_args;
 mod we_structs;
 mod we_pm;
 mod we_alias;
+mod we_sized;
 mod we_sub;
 #[cfg(test)]
 mod we_places;

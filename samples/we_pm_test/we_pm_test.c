@@ -604,6 +604,38 @@ static void far_string_checks(HAB hab)
         WinSubclassWindow(label, passed_on_to);
         WinDestroyWindow(label);
     }
+    /* PMGPI and the registry's PM modules (ADR-0213 stage 5c): their
+       points, strings and buffers past 4 GB, by the lengths the calls say. */
+    {
+        HPS hps = WinGetPS(hwnd);
+        PPOINTL p = (PPOINTL)(f + 0x3FFC), q = (PPOINTL)(f + 0x4100), box = (PPOINTL)(f + 0x4FE8);
+        POINTL low_box[TXTBOX_COUNT];
+        HSTR hstr;
+        p->x = 7;                                  /* across two pages */
+        p->y = 9;
+        q->x = q->y = -1;
+        check("GpiMove and GpiQueryCurrentPosition with their points past 4 GB",
+              hps != NULLHANDLE && GpiMove(hps, p) && GpiQueryCurrentPosition(hps, q) && q->x == 7 && q->y == 9);
+        strcpy(f + 0x4200, "a text box");
+        memset(box, 0x55, TXTBOX_COUNT * sizeof(POINTL));
+        check("GpiQueryTextBox with its string and its points past 4 GB",
+              GpiQueryTextBox(hps, 10, f + 0x4200, TXTBOX_COUNT, box) && GpiQueryTextBox(hps, 10, "a text box", TXTBOX_COUNT, low_box)
+              && box[TXTBOX_TOPRIGHT].x > 0 && memcmp(box, low_box, sizeof(low_box)) == 0);
+        WinReleasePS(hps);
+        strcpy(f + 0x5000, "WePmTest");
+        strcpy(f + 0x5100, "NoSuchKey");
+        strcpy(f + 0x5FFA, "the default");           /* across two pages */
+        memset(f + 0x6FF8, 0x55, 32);
+        check("PrfQueryProfileString with its names, default and buffer past 4 GB",
+              PrfQueryProfileString(HINI_USERPROFILE, f + 0x5000, f + 0x5100, f + 0x5FFA, f + 0x6FF8, 32) == 12
+              && strcmp(f + 0x6FF8, "the default") == 0);
+        strcpy(f + 0x7000, "a drag string");
+        hstr = DrgAddStrHandle(f + 0x7000);
+        memset(f + 0x7FF8, 0x55, 32);
+        check("DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
+              hstr != NULLHANDLE && DrgQueryStrName(hstr, 32, f + 0x7FF8) == 13 && strcmp(f + 0x7FF8, "a drag string") == 0);
+        DrgDeleteStrHandle(hstr);
+    }
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */
     low_bare = 0;

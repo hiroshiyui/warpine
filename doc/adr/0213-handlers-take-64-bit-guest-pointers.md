@@ -523,3 +523,25 @@ A program's own window procedure got its message parameters whole already (ADR-0
 - `WinQueryWindowPtr` gives the whole pointer back as long as the window word still reads its low half.
 - A stand-in is a value in `0xF810_0000`..`0xF910_0000`: a program that keeps an integer in that range where Warpine raises pointers (a window word read by `WinQueryWindowPtr`) gets an address back once a stand-in of that value exists (unverified, Warpine's own).
 
+## Addendum 2026-12-20: stage 5c, PMGPI and the other PM modules (round twenty-five)
+
+PMGPI's 106 calls with pointers took them below 4 GB or in the pool's window (its strings through the boundary's kept copies), as did the PM modules in the registry: PMSHAPI, PMSPL, PMDRAG, PMWP, HELPMGR, PMCTLS (83 calls).
+
+**Decision.**
+
+- **A table of lengths, as for VIO, KBD and MOU** (`loader/we_sized.rs`; round twenty-two's `we_sub.rs` is the model). Each pointer of a covered call has an extent written from what the call reads and writes there, not from its prototype's types: so many bytes, a string, a count argument times a unit (a `PPOINTL` is as many points as `lCount`), a count read from the program's memory (`PrfQueryProfileData`'s `*pulBuffLen`), a structure's own `cb`, or a function of the arguments (a `BITMAPINFO2` with its colour table, a bundle by its primitive type, `GpiQueryFonts`' metrics). A pointer into the reservation area reaches the 32-bit handler as a copy below 4 GB (`through_low_all`), written back after the call when the call writes there. One helper makes the copies for both routes (`we_through_copies`): PMGPI's sub-dispatcher and the registry's calls, whose arm became `we_registry_from` so that it can be made again with the copies' addresses (arguments on the stack too).
+- **A bitmap's bits are taken where they are** (`we_sized::WHOLE`; `GpiCreateBitmap`, `GpiSetBitmapBits`, `GpiQueryBitmapBits`, `GpiDrawBits`): they may be longer than a copy may be (1 MB), so their handlers take a `GuestPtr` as PMWIN's do.
+- **Memory that is Warpine's own** (a `DRAGINFO`, which `DrgAllocDraginfo` gives in shared memory) is never in the area: a pointer there is no memory for the handler, which fails it as any address that is no `DRAGINFO`.
+- **Why copies and not `GuestPtr`s in every handler:** these 150 handlers read points, rectangles and short strings, and none runs the program while it holds them; a copy of the call's own length is exact, and converting each handler would change 32-bit code paths for no gain. The cost is the 1 MB bound of a copy, which only bitmap bits and metafile bits meet (the first taken whole, the second refused past it).
+
+**Measures.** `REACH_COUNTS`: `Whole` 296 to 452, `Copied` 5 to 1, `Partly` 5 to 7, `Window` 365 to 211 (SOM's 143, WARPINE's 35 and 33 PM calls left below). The three-place test makes 184 PM calls (81), 124 succeeding. PMGPI's strings no longer go through the boundary's kept copies (`we_keep_copies` finds none: its removal is stage 6's).
+
+**Left open.**
+
+- Calls whose structures hold pointers, or are converted at the boundary and must themselves lie below 4 GB or in the window: `DevOpenDC`'s open data, `GpiPolygons`, `PrfQueryProfile` / `PrfReset` / `PrfAddProgram` / `PrfChangeProgram` / `PrfQueryDefinition` / `PrfQueryProgramTitles`' titles, `WinStartApp`'s `PROGDETAILS`, `SplQmOpen`'s open data, `WinCreateHelpInstance` / `WinCreateHelpTable`, `WinFileDlg` / `WinFontDlg` and their procedures, `WinFreeFileDlgList`, `DrgDragFiles`, `WinSetFileIcon`'s `ICONINFO`, the transfer calls' `DRAGTRANSFER`.
+- The spooler's query and enumeration calls (8): their records hold pointers into their own buffer, which a copy's would misname.
+- `DrgDrag` / `DrgLazyDrag`: a drag runs the program while it lasts, so its images would have to be kept through it.
+- `DevPostDeviceModes`' driver data (as long as the driver says).
+- A copy is at most 1 MB: `GpiQueryMetaFileBits` / `GpiSetMetaFileBits` past it are refused.
+- The lengths are Warpine's reading of each call (unverified where the PM reference gives no length, as a `MATRIXLF` array's count of elements); a handler that read past its length would read the copy's page, not the program's memory.
+

@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! How far a PM call outside PMWIN reaches through each of its pointers
+//! (ADR-0213 stage 5c, round twenty-five).
+//!
+//! PMGPI's handlers, and those of the PM modules in the registry
+//! (PMSHAPI, PMSPL, PMDRAG, PMWP), read 32-bit addresses. A WE program's
+//! pointer into the reservation area goes to them as a copy below 4 GB
+//! ([`super::Loader::through_low_all`]) as long as the call reads or
+//! writes there, written back after the call: the lengths are this
+//! table's, written from what each call's handler reads and writes, not
+//! from the prototype's types (a `PPOINTL` is as many points as the
+//! call's count says). `we_sub.rs` is the same for VIO, KBD and MOU.
+//!
+//! Arguments are numbered as the rows number them, from 0, in the
+//! documented order.
+
+use super::guest_ptr::{GuestPtr, Span};
+use super::we_exec::WeCall;
+
+/// How long the memory at a pointer is.
+#[derive(Clone, Copy)]
+pub(crate) enum Extent {
+    /// So many bytes.
+    Bytes(u32),
+    /// A string, to its NUL.
+    Str,
+    /// `unit` bytes for each of the count in the `LONG` argument `arg`
+    /// (none for a negative one).
+    Count { arg: usize, unit: u32 },
+    /// `unit` bytes for each of the count in the `ULONG` at the pointer
+    /// argument `arg`.
+    CountAt { arg: usize, unit: u32 },
+    /// Its own first `ULONG` counts its bytes, `min` at least and `max`
+    /// at most.
+    Own { min: u32, max: u32 },
+    /// What this says of the call's arguments (`None`: not known, the
+    /// handler gets no memory).
+    With(fn(&super::Loader, &[u64]) -> Option<u32>),
+    /// Memory Warpine gave the program, never in the reservation area (a
+    /// `DRAGINFO`, a drag's string handle's place): a pointer there is no
+    /// memory for the handler.
+    Warpines,
+}
+
+/// A pointer argument, how long its memory is and whether the call
+/// writes there.
+#[derive(Clone, Copy)]
+pub(crate) struct Sized {
+    pub arg: usize,
+    pub extent: Extent,
+    pub written: bool,
+}
+
+const fn r(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: false } }
+const fn w(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: true } }
+use Extent::{Bytes, Count, CountAt, Own, Str, Warpines, With};
+
+const POINTL: u32 = 8;
+const RECTL: u32 = 16;
+const SIZEL: u32 = 8;
+const LONG: u32 = 4;
+/// A `MATRIXLF`, or as many of its nine elements as a count says.
+const MATRIXLF: u32 = 36;
+const FATTRS: u32 = 56;
+const STR8: u32 = 8;
+const ARCPARAMS: u32 = 16;
+const RGNRECT: u32 = 16;
+/// `BITMAPINFOHEADER`, and the shortest and the whole `BITMAPINFOHEADER2`.
+const BMP_OLD: u32 = 12;
+const BMP2_MIN: u32 = 16;
+const BMP2_MAX: u32 = 64;
+const SWP: u32 = 36;
+/// `SWCNTRL`: seven words, the title's 64 bytes, the program type.
+const SWCNTRL: u32 = 96;
+const DRAGITEM: u32 = 36;
+const DRAGIMAGE: u32 = 24;
+
+/// A bundle of attributes, as long as its primitive type's (the `LONG`
+/// argument 1): `LINEBUNDLE`, `CHARBUNDLE`, `MARKERBUNDLE`, `AREABUNDLE`,
+/// `IMAGEBUNDLE`.
+fn bundle(_: &super::Loader, a: &[u64]) -> Option<u32> {
+    Some(match a.get(1).copied()? as u32 {
+        1 => 28,
+        2 => 52,
+        3 | 4 => 24,
+        5 => 12,
+        _ => return None,
+    })
+}
+
+fn long(a: &[u64], k: usize) -> Option<u32> {
+    let v = a.get(k).copied()? as u32;
+    Some(if (v as i32) < 0 { 0 } else { v })
+}
+
+/// A `BITMAPINFO2` (or the old `BITMAPINFO`) at argument `K`: its header,
+/// as long as its first word says, and its colour table, as many entries
+/// as its bit count has colours.
+fn bitmap_info<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    let at = a.get(K).copied()?;
+    let cb = l.read_at::<u32>(GuestPtr::wide(at))?;
+    let (bits_at, entry) = if cb == BMP_OLD { (10, 3) } else { (14, 4) };
+    if cb != BMP_OLD && !(BMP2_MIN..=BMP2_MAX).contains(&cb) { return None; }
+    let bits = l.read_at::<u16>(GuestPtr::wide(at.checked_add(bits_at)?))?;
+    let colours = if bits <= 8 { 1u32 << bits } else { 0 };
+    cb.checked_add(colours * entry)
+}
+
+/// `GpiQueryCharStringPos(At)`'s positions: one more than the count in
+/// argument `K`.
+fn positions<const K: usize>(_: &super::Loader, a: &[u64]) -> Option<u32> {
+    long(a, K)?.checked_add(1)?.checked_mul(POINTL)
+}
+
+/// `GpiQueryFonts`' metrics: as many as `*plReqFonts`, each as long as
+/// `lMetricsLength`.
+fn fonts(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    let n = l.read_at::<u32>(GuestPtr::wide(a.get(3).copied()?))?;
+    if (n as i32) < 0 { return Some(0); }
+    n.checked_mul(long(a, 4)?)
+}
+
+
+
+/// `GpiQueryRegionRects`' rectangles: as many as its `RGNRECT.crc`.
+fn region_rects(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    l.read_at::<u32>(GuestPtr::wide(a.get(3).copied()?.checked_add(4)?))?.checked_mul(RECTL)
+}
+
+/// `DevEscape`'s output: as long as `*plOutCount`.
+fn escape_out(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    let n = l.read_at::<u32>(GuestPtr::wide(a.get(4).copied()?))?;
+    Some(if (n as i32) < 0 { 0 } else { n })
+}
+
+/// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
+/// fillet two points.
+fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
+
+/// The calls' pointers: (module, call, its pointers).
+static SIZED: &[(&str, &str, &[Sized])] = &[
+    ("PMGPI", "GpiBitBlt", &[r(3, Count { arg: 2, unit: POINTL })]),
+    ("PMGPI", "GpiBox", &[r(2, Bytes(POINTL))]),
+    ("PMGPI", "GpiCharString", &[r(2, Count { arg: 1, unit: 1 })]),
+    ("PMGPI", "GpiCharStringAt", &[r(1, Bytes(POINTL)), r(3, Count { arg: 2, unit: 1 })]),
+    ("PMGPI", "GpiConvert", &[w(4, Count { arg: 3, unit: POINTL })]),
+    ("PMGPI", "GpiCreateLogFont", &[r(1, Bytes(STR8)), r(3, Bytes(FATTRS))]),
+    ("PMGPI", "GpiCreatePS", &[r(2, Bytes(SIZEL))]),
+    ("PMGPI", "GpiCreateRegion", &[r(2, Count { arg: 1, unit: RECTL })]),
+    ("PMGPI", "GpiExcludeClipRectangle", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiIntersectClipRectangle", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiLine", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiLoadFonts", &[r(1, Str)]),
+    ("PMGPI", "GpiLoadMetaFile", &[r(1, Str)]),
+    ("PMGPI", "GpiMove", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiOffsetClipRegion", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiOffsetRegion", &[r(2, Bytes(POINTL))]),
+    // (hps, hmf, lCount1, alOptarray, plSegCount, lCount2, pszDesc)
+    ("PMGPI", "GpiPlayMetaFile", &[r(3, Count { arg: 2, unit: LONG }), w(4, Bytes(LONG)), w(6, Count { arg: 5, unit: 1 })]),
+    // Two points: one on the arc and its end.
+    ("PMGPI", "GpiPointArc", &[r(1, Bytes(2 * POINTL))]),
+    ("PMGPI", "GpiPolyFillet", &[r(2, Count { arg: 1, unit: POINTL })]),
+    ("PMGPI", "GpiPolyFilletSharp", &[r(2, Count { arg: 1, unit: POINTL }), r(3, With(sharpness))]),
+    ("PMGPI", "GpiPolyLine", &[r(2, Count { arg: 1, unit: POINTL })]),
+    ("PMGPI", "GpiPolySpline", &[r(2, Count { arg: 1, unit: POINTL })]),
+    ("PMGPI", "GpiPtInRegion", &[r(2, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryArcParams", &[w(1, Bytes(ARCPARAMS))]),
+    ("PMGPI", "GpiQueryCharAngle", &[w(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryCharBox", &[w(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiQueryCharShear", &[w(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryClipBox", &[w(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiQueryCurrentPosition", &[w(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryDefaultViewMatrix", &[w(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiQueryDeviceBitmapFormats", &[w(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiQueryFontMetrics", &[w(2, Count { arg: 1, unit: 1 })]),
+    ("PMGPI", "GpiQueryGraphicsField", &[w(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiQueryMetaFileBits", &[w(3, Count { arg: 2, unit: 1 })]),
+    ("PMGPI", "GpiQueryModelTransformMatrix", &[w(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiQueryPS", &[w(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiQueryPageViewport", &[w(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiQueryPatternRefPoint", &[w(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryPel", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryRegionBox", &[w(2, Bytes(RECTL))]),
+    ("PMGPI", "GpiQuerySegmentNames", &[w(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiQueryTextBox", &[r(2, Count { arg: 1, unit: 1 }), w(4, Count { arg: 3, unit: POINTL })]),
+    ("PMGPI", "GpiQueryViewingLimits", &[w(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiQueryViewingTransformMatrix", &[w(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiQueryWidthTable", &[w(3, Count { arg: 2, unit: LONG })]),
+    ("PMGPI", "GpiRectInRegion", &[r(2, Bytes(RECTL))]),
+    ("PMGPI", "GpiSaveMetaFile", &[r(1, Str)]),
+    ("PMGPI", "GpiSetArcParams", &[r(1, Bytes(ARCPARAMS))]),
+    ("PMGPI", "GpiSetCharAngle", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiSetCharBox", &[r(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiSetCharShear", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiSetClipRegion", &[w(2, Bytes(LONG))]),
+    ("PMGPI", "GpiSetDefaultViewMatrix", &[r(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiSetGraphicsField", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiSetMetaFileBits", &[r(3, Count { arg: 2, unit: 1 })]),
+    ("PMGPI", "GpiSetModelTransformMatrix", &[r(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiSetPS", &[r(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiSetPageViewport", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiSetPatternRefPoint", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiSetPel", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiSetRegion", &[r(3, Count { arg: 2, unit: RECTL })]),
+    ("PMGPI", "GpiSetViewingLimits", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiSetViewingTransformMatrix", &[r(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiWCBitBlt", &[r(3, Count { arg: 2, unit: POINTL })]),
+    ("PMGPI", "GpiTranslate", &[w(1, Bytes(MATRIXLF)), r(3, Bytes(POINTL))]),
+    // (hps, pmatrixlf, lOptions, afxScale, pptlCenter): two scale factors.
+    ("PMGPI", "GpiScale", &[w(1, Bytes(MATRIXLF)), r(3, Bytes(2 * LONG)), r(4, Bytes(POINTL))]),
+    ("PMGPI", "GpiRotate", &[w(1, Bytes(MATRIXLF)), r(4, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryDefArcParams", &[w(1, Bytes(ARCPARAMS))]),
+    ("PMGPI", "GpiQueryDefViewingLimits", &[w(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiSetDefArcParams", &[r(1, Bytes(ARCPARAMS))]),
+    ("PMGPI", "GpiSetDefViewingLimits", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiQueryBitmapParameters", &[w(1, Bytes(BMP_OLD))]),
+    // (hps, prclRect, flOptions, lCount, pchString, alAdx)
+    ("PMGPI", "GpiCharStringPos", &[r(1, Bytes(RECTL)), r(4, Count { arg: 3, unit: 1 }), r(5, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiCharStringPosAt", &[r(1, Bytes(POINTL)), r(2, Bytes(RECTL)), r(5, Count { arg: 4, unit: 1 }), r(6, Count { arg: 4, unit: LONG })]),
+    ("PMGPI", "GpiQueryAttrs", &[w(3, With(bundle))]),
+    // (hps, flOptions, lCount, pchString, alXincrements, aptlPositions)
+    ("PMGPI", "GpiQueryCharStringPos", &[r(3, Count { arg: 2, unit: 1 }), r(4, Count { arg: 2, unit: LONG }), w(5, With(positions::<2>))]),
+    ("PMGPI", "GpiQueryCharStringPosAt", &[r(1, Bytes(POINTL)), r(4, Count { arg: 3, unit: 1 }), r(5, Count { arg: 3, unit: LONG }), w(6, With(positions::<3>))]),
+    // (hps, flOptions, pszFacename, plReqFonts, lMetricsLength, afmMetrics)
+    ("PMGPI", "GpiQueryFonts", &[r(2, Str), w(3, Bytes(LONG)), w(5, With(fonts))]),
+    // (hps, hrgn, prclBound, prgnrcControl, prclRect)
+    ("PMGPI", "GpiQueryRegionRects", &[r(2, Bytes(RECTL)), w(3, Bytes(RGNRECT)), w(4, With(region_rects))]),
+    ("PMGPI", "GpiSetAttrs", &[r(4, With(bundle))]),
+    ("PMGPI", "GpiQueryDefAttrs", &[w(3, With(bundle))]),
+    ("PMGPI", "GpiSetDefAttrs", &[r(3, With(bundle))]),
+    ("PMGPI", "GpiCreateLogColorTable", &[r(5, Count { arg: 4, unit: LONG })]),
+    ("PMGPI", "GpiQueryLogColorTable", &[w(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiCreatePalette", &[r(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiAnimatePalette", &[r(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiSetPaletteEntries", &[r(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiQueryPaletteInfo", &[w(5, Count { arg: 4, unit: LONG })]),
+    // The bits themselves are taken where they are (`WHOLE`).
+    ("PMGPI", "GpiCreateBitmap", &[r(1, Own { min: BMP_OLD, max: BMP2_MAX }), r(4, With(bitmap_info::<4>))]),
+    ("PMGPI", "GpiQueryBitmapBits", &[w(4, With(bitmap_info::<4>))]),
+    ("PMGPI", "GpiQueryBitmapInfoHeader", &[w(1, Own { min: BMP2_MIN, max: BMP2_MAX })]),
+    ("PMGPI", "GpiSetBitmapBits", &[r(4, With(bitmap_info::<4>))]),
+    ("PMGPI", "GpiDrawBits", &[r(2, With(bitmap_info::<2>)), r(4, Count { arg: 3, unit: POINTL })]),
+    // (hdc, lCode, lInCount, pbInData, plOutCount, pbOutData)
+    ("PMGPI", "DevEscape", &[r(3, Count { arg: 2, unit: 1 }), w(4, Bytes(LONG)), w(5, With(escape_out))]),
+    ("PMGPI", "DevQueryCaps", &[w(3, Count { arg: 2, unit: LONG })]),
+    ("PMGPI", "GpiPartialArc", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiQueryCharExtra", &[w(1, Bytes(LONG))]),
+    ("PMGPI", "GpiQueryCharBreakExtra", &[w(1, Bytes(LONG))]),
+    ("PMGPI", "GpiFrameRegion", &[r(2, Bytes(SIZEL))]),
+    // (hps, lCountp, aptlPoints, lCount, pmatlfArray)
+    ("PMGPI", "GpiConvertWithMatrix", &[w(2, Count { arg: 1, unit: POINTL }), r(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiLoadPublicFonts", &[r(1, Str)]),
+    ("PMGPI", "GpiUnloadPublicFonts", &[r(1, Str)]),
+    ("PMGPI", "GpiQueryTextAlignment", &[w(1, Bytes(LONG)), w(2, Bytes(LONG))]),
+    // Their strings; the open data and the driver data are left
+    // (`LEFT`).
+    ("PMGPI", "DevOpenDC", &[r(2, Str)]),
+    ("PMGPI", "DevPostDeviceModes", &[r(2, Str), r(3, Str), r(4, Str)]),
+
+    // ── PMSHAPI ─────────────────────────────────────────────────────────
+    ("PMSHAPI", "PrfQueryProfileSize", &[r(1, Str), r(2, Str), w(3, Bytes(LONG))]),
+    ("PMSHAPI", "PrfOpenProfile", &[r(1, Str)]),
+    ("PMSHAPI", "PrfQueryProfileInt", &[r(1, Str), r(2, Str)]),
+    // (hini, pszApp, pszKey, pszDefault, pBuffer, cchBufferMax)
+    ("PMSHAPI", "PrfQueryProfileString", &[r(1, Str), r(2, Str), r(3, Str), w(4, Count { arg: 5, unit: 1 })]),
+    ("PMSHAPI", "PrfWriteProfileString", &[r(1, Str), r(2, Str), r(3, Str)]),
+    // (hini, pszApp, pszKey, pBuffer, pulBuffLen): as long as *pulBuffLen.
+    ("PMSHAPI", "PrfQueryProfileData", &[r(1, Str), r(2, Str), w(3, CountAt { arg: 4, unit: 1 }), w(4, Bytes(LONG))]),
+    ("PMSHAPI", "PrfWriteProfileData", &[r(1, Str), r(2, Str), r(3, Count { arg: 4, unit: 1 })]),
+    ("PMSHAPI", "PrfQueryProgramTitles", &[w(4, Bytes(LONG))]),
+    // (hwndNotify, pDetails, pszParams, Reserved, fbOptions)
+    ("PMSHAPI", "WinStartApp", &[r(2, Str), r(3, Warpines)]),
+    ("PMSHAPI", "WinAddSwitchEntry", &[r(0, Bytes(SWCNTRL))]),
+    ("PMSHAPI", "WinCreateSwitchEntry", &[r(1, Bytes(SWCNTRL))]),
+    ("PMSHAPI", "WinChangeSwitchEntry", &[r(1, Bytes(SWCNTRL))]),
+    ("PMSHAPI", "WinQuerySwitchEntry", &[w(1, Bytes(SWCNTRL))]),
+    ("PMSHAPI", "WinQuerySwitchList", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("PMSHAPI", "WinQuerySessionTitle", &[w(2, Count { arg: 3, unit: 1 })]),
+    ("PMSHAPI", "WinQueryTaskTitle", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("PMSHAPI", "WinQueryTaskSizePos", &[w(2, Bytes(SWP))]),
+    // ── PMSPL ───────────────────────────────────────────────────────────
+    ("PMSPL", "SplQmOpen", &[r(0, Str)]),
+    ("PMSPL", "SplQmStartDoc", &[r(1, Str)]),
+    ("PMSPL", "SplQmWrite", &[r(2, Count { arg: 1, unit: 1 })]),
+    // ── PMDRAG ──────────────────────────────────────────────────────────
+    // A DRAGINFO is shared memory Warpine gave (DrgAllocDraginfo): never
+    // in the area. A DRAGITEM may be the program's own copy of one.
+    ("PMDRAG", "DrgAccessDraginfo", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgAddStrHandle", &[r(0, Str)]),
+    ("PMDRAG", "DrgDeleteDraginfoStrHandles", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgFreeDraginfo", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgPushDraginfo", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgQueryDragitem", &[r(0, Warpines), w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryDragitemCount", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgQueryDragitemPtr", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgQueryNativeRMF", &[r(0, Bytes(DRAGITEM)), w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryNativeRMFLen", &[r(0, Bytes(DRAGITEM))]),
+    ("PMDRAG", "DrgQueryStrName", &[w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryTrueType", &[r(0, Bytes(DRAGITEM)), w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryTrueTypeLen", &[r(0, Bytes(DRAGITEM))]),
+    ("PMDRAG", "DrgSetDragPointer", &[r(0, Warpines)]),
+    // (pdinfo, pdimg, cdimg, pRsvd)
+    ("PMDRAG", "DrgSetDragImage", &[r(0, Warpines), r(1, Count { arg: 2, unit: DRAGIMAGE }), r(3, Warpines)]),
+    ("PMDRAG", "DrgSetDragitem", &[r(0, Warpines), r(1, Count { arg: 2, unit: 1 })]),
+    ("PMDRAG", "DrgVerifyNativeRMF", &[r(0, Bytes(DRAGITEM)), r(1, Str)]),
+    ("PMDRAG", "DrgVerifyRMF", &[r(0, Bytes(DRAGITEM)), r(1, Str), r(2, Str)]),
+    ("PMDRAG", "DrgVerifyTrueType", &[r(0, Bytes(DRAGITEM)), r(1, Str)]),
+    ("PMDRAG", "DrgVerifyType", &[r(0, Bytes(DRAGITEM)), r(1, Str)]),
+    // (pditem, pszType, cbMatch, pszMatch)
+    ("PMDRAG", "DrgVerifyTypeSet", &[r(0, Bytes(DRAGITEM)), r(1, Str), w(3, Count { arg: 2, unit: 1 })]),
+    ("PMDRAG", "DrgAcceptDroppedFiles", &[r(1, Str), r(2, Str)]),
+    ("PMDRAG", "DrgLazyDrop", &[r(2, Bytes(POINTL))]),
+    ("PMDRAG", "DrgQueryDraginfoPtr", &[r(0, Warpines)]),
+    // An item of a DRAGINFO, told by its address there.
+    ("PMDRAG", "DrgQueryDraginfoPtrFromDragitem", &[r(0, Warpines)]),
+    ("PMDRAG", "DrgReallocDraginfo", &[r(0, Warpines)]),
+    // ── PMWP ────────────────────────────────────────────────────────────
+    ("PMWP", "WinRegisterObjectClass", &[r(0, Str), r(1, Str)]),
+    ("PMWP", "WinDeregisterObjectClass", &[r(0, Str)]),
+    ("PMWP", "WinStoreWindowPos", &[r(0, Str), r(1, Str)]),
+    ("PMWP", "WinRestoreWindowPos", &[r(0, Str), r(1, Str)]),
+    ("PMWP", "WinLoadFileIcon", &[r(0, Str)]),
+    ("PMWP", "WinSetFileIcon", &[r(0, Str)]),
+    ("PMWP", "WinReplaceObjectClass", &[r(0, Str), r(1, Str)]),
+    ("PMWP", "WinSetObjectData", &[r(1, Str)]),
+    ("PMWP", "WinQueryObject", &[r(0, Str)]),
+    ("PMWP", "WinQueryObjectPath", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("PMWP", "WinCreateObject", &[r(0, Str), r(1, Str), r(2, Str), r(3, Str)]),
+];
+
+/// PMGPI's pointers its handlers take where they are, as PMWIN's of
+/// `we_pm.rs`'s `PM_WHOLE` (`we_exec::pointer`): a bitmap's bits, which
+/// may be longer than a copy may be.
+pub(crate) const WHOLE: &[(&str, u16)] = &[
+    ("GpiCreateBitmap", 0b01000),
+    ("GpiQueryBitmapBits", 0b01000),
+    ("GpiSetBitmapBits", 0b01000),
+    ("GpiDrawBits", 0b00010),
+];
+
+/// The pointers of `module`'s call `name` this table sizes.
+pub(crate) fn sized(module: &str, name: &str) -> &'static [Sized] {
+    SIZED.iter().find(|c| c.0 == module && c.1 == name).map_or(&[], |c| c.2)
+}
+
+/// The pointer arguments of `call` that reach memory anywhere through
+/// this table: copied by their lengths, or taken whole.
+pub(crate) fn covered(call: &WeCall) -> u16 {
+    let copied = sized(call.module, call.name).iter().fold(0u16, |m, s| m | (1 << s.arg));
+    let whole = if call.module == "PMGPI" { WHOLE.iter().find(|c| c.0 == call.name).map_or(0, |c| c.1) } else { 0 };
+    copied | whole
+}
+
+impl super::Loader {
+    /// The span of `s` for a call with the arguments `raw`; `None` for
+    /// memory the handler is to get as none.
+    pub(crate) fn we_sized_span(&self, s: &Sized, raw: &[u64]) -> Option<Span> {
+        let arg = |k: usize| raw.get(k).copied();
+        let len = match s.extent {
+            Bytes(len) => len,
+            Str => return Some(Span::Str),
+            Count { arg: k, unit } => long(raw, k)?.checked_mul(unit)?,
+            CountAt { arg: k, unit } => self.read_at::<u32>(GuestPtr::wide(arg(k)?))?.checked_mul(unit)?,
+            Own { min, max } => self.read_at::<u32>(GuestPtr::wide(arg(s.arg)?))?.clamp(min, max),
+            With(f) => f(self, raw)?,
+            Warpines => return None,
+        };
+        Some(Span::Bytes { len, written: s.written })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::we_calls::WE_CALLS;
+
+    /// The pointers of these modules' calls no length is written for
+    /// yet, with why (ADR-0213 stage 5c's addendum).
+    pub(crate) const LEFT: &[(&str, u16)] = &[
+        // The driver's data: as long as the driver says.
+        ("DevPostDeviceModes", 0b00010),
+        // The spooler's records hold pointers into their own buffer: a
+        // copy's would name the copy.
+        ("SplQueryDevice", 0b101011),
+        ("SplEnumDevice", 0b11110101),
+        ("SplQueryQueue", 0b101011),
+        ("SplEnumQueue", 0b11110101),
+        ("SplEnumDriver", 0b11110101),
+        ("SplEnumQueueProcessor", 0b11110101),
+        ("SplEnumPort", 0b11110101),
+        ("SplEnumPrinter", 0b111101001),
+        // A drag runs the program while it lasts: its images would have
+        // to be kept through it.
+        ("DrgDrag", 0b100110),
+        ("DrgLazyDrag", 0b10110),
+    ];
+
+    /// Every entry names a row, once, its arguments pointers of that
+    /// row, each once; and every pointer of a covered module's row has a
+    /// length, is taken whole, or is listed as left.
+    #[test]
+    fn every_pointer_has_one_length() {
+        for (i, (module, name, all)) in SIZED.iter().enumerate() {
+            assert!(SIZED[..i].iter().all(|c| (c.0, c.1) != (*module, *name)), "{name} twice");
+            let row = WE_CALLS.iter().find(|c| c.module == *module && c.name == *name).unwrap_or_else(|| panic!("{name} is no row"));
+            let mut seen = 0u16;
+            for s in *all {
+                assert!(row.pointers & (1 << s.arg) != 0, "{name}: argument {} is no pointer", s.arg);
+                assert_eq!(seen & (1 << s.arg), 0, "{name}: argument {} twice", s.arg);
+                seen |= 1 << s.arg;
+                match s.extent {
+                    Count { arg, .. } => assert!(arg < usize::from(row.args) && row.pointers & (1 << arg) == 0, "{name}"),
+                    CountAt { arg, .. } => assert!(row.pointers & (1 << arg) != 0 && arg != s.arg, "{name}"),
+                    Own { min, max } => assert!(min <= max, "{name}"),
+                    _ => {}
+                }
+            }
+        }
+        for (name, mask) in WHOLE {
+            let row = WE_CALLS.iter().find(|c| c.module == "PMGPI" && c.name == *name).unwrap_or_else(|| panic!("{name} is no row"));
+            assert!(mask & !row.pointers == 0, "{name}");
+            assert_eq!(sized("PMGPI", name).iter().fold(0u16, |m, s| m | (1 << s.arg)) & mask, 0, "{name}: copied and whole");
+        }
+        let mut wrong = Vec::new();
+        let native = |c: &WeCall| super::super::we_native::find(c.module, c.name).is_some();
+        for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c)) {
+            let left = LEFT.iter().find(|c| c.0 == row.name).map_or(0, |c| c.1);
+            assert_eq!(covered(row) & left, 0, "{}: left and covered", row.name);
+            if covered(row) | left != row.pointers { wrong.push(format!("(\"{}\", {:#b}),", row.name, row.pointers & !covered(row))); }
+        }
+        assert!(wrong.is_empty(), "pointers neither sized nor left:\n{}", wrong.join("\n"));
+    }
+
+    /// The modules whose every call is in the table.
+    const MODULES: &[&str] = &["PMGPI", "PMSHAPI", "PMSPL", "PMDRAG", "PMWP"];
+}

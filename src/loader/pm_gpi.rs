@@ -1130,7 +1130,7 @@ impl super::Loader {
                 // GpiCreateBitmap(HPS hps, PBITMAPINFOHEADER2 pbmpNew, ULONG flOptions,
                 //                 PBYTE pbInitData, PBITMAPINFO2 pbmiInfoTable) → HBITMAP
                 ApiResult::Normal(self.gpi_create_bitmap(
-                    read_stack(8), read_stack(12), read_stack(16), read_stack(20)))
+                    read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16)), read_stack(20)))
             }
             399 => {
                 // GpiLoadBitmap(HPS hps, HMODULE hmod, ULONG idBitmap, LONG cx, LONG cy) → HBITMAP
@@ -1160,13 +1160,13 @@ impl super::Loader {
                 // GpiSetBitmapBits(HPS hps, LONG lScanStart, LONG lScans,
                 //                  PBYTE pbBuffer, PBITMAPINFO2 pbmiInfoTable) → LONG
                 ApiResult::Normal(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12),
-                                                   read_stack(16), read_stack(20), true))
+                                                   super::we_exec::pointer(3, read_stack(16)), read_stack(20), true))
             }
             599 => {
                 // GpiQueryBitmapBits(HPS hps, LONG lScanStart, LONG lScans,
                 //                    PBYTE pbBuffer, PBITMAPINFO2 pbmiInfoTable) → LONG
                 ApiResult::Normal(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12),
-                                                   read_stack(16), read_stack(20), false))
+                                                   super::we_exec::pointer(3, read_stack(16)), read_stack(20), false))
             }
             355 => {
                 // GpiBitBlt(HPS hpsTarget, HPS hpsSource, LONG lCount,
@@ -1183,7 +1183,7 @@ impl super::Loader {
             603 => {
                 // GpiDrawBits(HPS hps, PVOID pBits, PBITMAPINFO2 pbmiInfoTable,
                 //             LONG lCount, PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
-                ApiResult::Normal(self.gpi_draw_bits(read_stack(4), read_stack(8), read_stack(12),
+                ApiResult::Normal(self.gpi_draw_bits(read_stack(4), super::we_exec::pointer(1, read_stack(8)), read_stack(12),
                                                      read_stack(16), read_stack(20), read_stack(24)))
             }
 
