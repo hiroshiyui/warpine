@@ -631,3 +631,36 @@ So a program that never asks for the area never meets these limits, and one that
 - **`DrgLazyDrag`'s images** were copied though its handler never reads them (`Extent::Unused` now), so unreadable ones no longer refuse a call a 32-bit caller's succeeds with.
 
 Checked and found sound: every refusal frees its copies; the program keeps its own pointers after the way back; the whole message parameters' state is restored on every path; the split of `we_exec.rs` moved code without changing it; no test was lost.
+
+
+## Addendum 2026-12-20: what stage 6 left (round twenty-nine)
+
+Stage 6 left five calls taking only some of their pointers in the reservation area, a stand-in table that was never emptied, and SOM calls no sample made with memory there.
+
+**Decision.**
+
+- **Stand-ins are released with the memory they name** (`we_alias.rs`'s `Aliases::release`, called by `DosFreeMem` of an object in the area, before the block can be given out again). The plan named the keepers to follow (a window destroyed, a record removed, a help instance or a SOM object freed). One rule replaces them: a stand-in lives as long as the memory, as a pointer does. A word still holding a released stand-in names no memory. A released step is given out again only once no step is left that was never used, so a stale word resolves to nothing for as long as the table allows; after that it may name other memory of the program's own, as a dangling pointer does (Warpine's own choice, unverified). An address's earlier, shorter stand-ins (what `somRenew` with a larger class left) go with the memory too. A run that began before the freed memory keeps all its steps.
+- **`WinSetFileIcon`'s `ICONINFO` is converted** (`we_structs.rs`'s `ICONINFO`, 36 bytes at 64 bits and 28 at 32; `STRUCT_CALLS`; `POINTEES`: the icon file's name as a string, the icon's bytes by `cbIconData`).
+- **The standard dialogs follow stand-ins for what their structure names.** Stage 6 expected a copy that lives as long as the dialog. The strings are read when the dialog opens, and only the font's family name is written, when it ends. So the 32-bit copy of a `FILEDLG` / `FONTDLG` holds a stand-in for a pointer into the area (`we_narrow_copy` lowers with `alias_lower`), and the dialogs' readers follow it: `std_string`, `read_psz_array` (a list's entries at the program's width), `std_write_string`.
+- **`WinCreateWindow` takes its control data and presentation parameters at the program's width** (`we_pm.rs`'s mask, arguments 11 and 12). The presentation parameters are read where they are, by their own `cb`. A built-in class reads its control data there (a menu's template, `SBCDATA`, a slider's or value set's data, `BTNCDATA`). A program's class gets both pointers back whole in `WM_CREATE`, in `mp1` and in its `CREATESTRUCT` (`CreateStruct`'s `ctl_data_wide` / `pres_params_wide`, as its text and class name). No stand-in is used.
+- **`DrgSendTransferMsg`'s message parameters are values, by decision** (`we_exec::VALUE_MPARAM_CALLS`). `mp1` is a `DRAGTRANSFER`, which only `DrgAllocDragtransfer` makes and Warpine places below 4 GB; `mp2` is the operation's flags. A value past 32 bits fails the call. The row counts as whole.
+
+**Measures.** `REACH_COUNTS`: `Values` 327, `Whole` 671 (666), `Partly` 0 (5): every call a WE program can make takes its memory wherever the program has it. `PARTLY` holds no row; a call that joins it is a regression or a new call to convert. `we_pm_test` has 84 checks (77), `c_som_test` 57 (49), `som_idl_test` 73 (71).
+
+**The SOM calls round twenty-six left to indirect tests** are made with memory anywhere (a WE program's in the area): `somSetException` / `somExceptionFree` with an `Environment` and a name there; `somDispatch` and `somApply`, of a root method and through an apply stub `somidl` wrote, with the result's place, the method data and the `va_list` there; `TypeCodeNew` and `TypeCode_parameter` with names and an `Environment` there; `somBuildClass` from static class information held there entirely. All passed without a change to the kernel.
+
+**`OBJ_ANY` still stays in the pool** (the user's decision of 2026-12-19, and stage 6's addendum). What is left of the reasons:
+
+- a pointer that goes through a copy is bounded at 1 MB a call;
+- the stand-in table holds 65536 steps, released only when a whole object of the area is freed: a program that names more than 65536 distinct addresses inside objects it keeps (pieces of one long-lived heap) has further ones refused;
+- some built-in controls' structures in messages are read below 4 GB or in the window only (the MLE's import and export buffer, the notebook's `BOOKTEXT` and page information, the spin button's array);
+- a call through copies costs an allocation and two copies.
+
+**Left open.**
+
+- The three limits above.
+- A control's data for the built-in classes that read none at creation today (an entry field's `ENTRYFDATA`, a frame's `FRAMECDATA`, an MLE's) is not read at either width; when one is, it takes a `GuestPtr` as the others.
+- A kept word of a program's class (a window word it set with a stand-in's value) is the program's own business: Warpine keeps only what a call gave it.
+
+**Tests that are indirect.** A table that fills and is reused is tested on `Aliases` itself and through `ext_free_mem` in a unit test, not by a sample that names 65536 addresses. `WinSetFileIcon`'s icon bytes in the area are covered by the unit test (`win_set_file_icon_takes_a_we_programs_iconinfo_anywhere`); the sample makes `ICON_CLEAR` and a file name there. A menu's template, a slider's and a picture button's control data in the area are read by the same accessor as the scroll bar's, which the sample checks.
+

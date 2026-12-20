@@ -1749,9 +1749,10 @@ Only the 998 calls of Warpine's table of WE calls (generated from the SDK header
 
 A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 422 calls to it). The limits:
 
-- **Five calls take only some of their pointers in the reservation area:** `WinCreateWindow` (its control data and presentation parameters), `WinFileDlg` and `WinFontDlg` (the strings their structure names; the structure itself may lie there), `DrgSendTransferMsg` (its message parameters) and `WinSetFileIcon` (its `ICONINFO` passes only as NULL, anywhere). So do some built-in controls' structures in messages: the MLE's import and export buffer, the notebook's `BOOKTEXT` and page information, the spin button's array.
+- **Every call takes its pointers there** (since round twenty-nine). `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
+- **Some built-in controls' structures in messages** are read below 4 GB or in the window only: the MLE's import and export buffer, the notebook's `BOOKTEXT` and page information, the spin button's array.
 - **A pointer that goes as a copy** is bounded at 1 MB a call, for all of a call's copies together (`GpiQueryMetaFileBits` past it is refused).
-- **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused.
+- **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused. A stand-in is released when the program frees the object of the area its address lies in (`DosFreeMem`); a word still holding it then names no memory.
 - **These limits are why area memory is asked for** and never given by `OBJ_ANY`.
 
 **Refusals.** A pointer that is no memory is failed by the call's handler as a bad pointer below 4 GB is, after the checks the handler makes first, so a bad buffer does not hide a bad handle. An argument the call cannot take at all (a window or hook procedure's address past 4 GB, a pointer the call takes only below 4 GB or in the window) fails the call before it runs; the upper half of a register that carries a 32-bit value is ignored, never refused:
@@ -1769,11 +1770,11 @@ A call for whose copies Warpine has no memory answers `ERROR_NOT_ENOUGH_MEMORY` 
 
 ### Structures laid out otherwise
 
-A structure holding pointers, `long` or 64-bit members has a 64-bit layout of its own. Warpine converts these, at the call boundary or in the call's own handler; the one such structure no call converts is `WinSetFileIcon`'s `ICONINFO`, which passes only as NULL.
+A structure holding pointers, `long` or 64-bit members has a 64-bit layout of its own. Warpine converts these, at the call boundary or in the call's own handler.
 
 Converted: `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`, and `DosQueryPathInfo` / `DosQueryFileInfo` at `FIL_QUERYEASFROMLIST`, `DosSetPathInfo` / `DosSetFileInfo` at `FIL_QUERYEASIZE`), `FILELOCKL` (`DosSetFileLocksL`, `DosProtectSetFileLocksL`, `DosCancelLockRequestL`), `PRFPROFILE` (`PrfQueryProfile`, `PrfReset`), `PROGDETAILS` (`WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`; its `Length` narrowed to the 32-bit size it covers), `PROGTITLE` (`PrfQueryProgramTitles`) and arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, at most 1024). Each is passed in its 64-bit layout, as the SDK headers declare it under `__x86_64__`; what the call writes (a count, `oError`, `Actual` / `RetCode`) comes back into it. `samples/we_struct_test`.
 
-`VIOMODEINFO` (`VioGetMode` / `VioSetMode`, its `cb` narrowed) and `VIOPHYSBUF` are converted too. A converted structure may lie anywhere in the program's memory, and so may what its pointers name: a `PROGDETAILS`' strings and environment, `PRFPROFILE`'s buffers, `DevOpenDC`'s and `SplQmOpen`'s open data, a `POLYGON`'s points, `HELPINIT`'s strings and its help table.
+`VIOMODEINFO` (`VioGetMode` / `VioSetMode`, its `cb` narrowed) and `VIOPHYSBUF` are converted too. A converted structure may lie anywhere in the program's memory, and so may what its pointers name: a `PROGDETAILS`' strings and environment, `PRFPROFILE`'s buffers, `DevOpenDC`'s and `SplQmOpen`'s open data, a `POLYGON`'s points, `HELPINIT`'s strings and its help table, an `ICONINFO`'s file name and icon bytes (`WinSetFileIcon`), the strings and lists a `FILEDLG` or `FONTDLG` names.
 
 ### PM
 
