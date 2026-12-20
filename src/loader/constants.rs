@@ -1288,6 +1288,8 @@ pub const ERROR_LABEL_TOO_LONG: u32 = 154;
 /// `DosQueryFSInfo` / `DosSetFSInfo` levels.
 pub const FSIL_ALLOC: u32 = 1;
 pub const FSIL_VOLSER: u32 = 2;
+/// `FSQBUFFER2.iType` of a local drive (`DosQueryFSAttach`).
+pub const FSAT_LOCALDRV: u16 = 3;
 pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const ERROR_PROC_NOT_FOUND: u32 = 127;
 /// A module that is no executable of the kind asked for: a damaged one,

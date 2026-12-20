@@ -6760,7 +6760,8 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings).output().expect("warpine --settings");
         assert_eq!(refused.status.code(), Some(2), "{what}: Warpine's own folder is never allowed");
         let list = run(&["/LIST"], None);
-        assert!(list.contains("config: drive C: OS2") && list.contains("config: drive D: DATA"), "{what}:\n{list}");
+        // Each drive's file system, from DosQueryFSAttach's FSQBUFFER2.
+        assert!(list.contains("config: drive C: OS2 (HPFS)") && list.contains("config: drive D: DATA (HPFS)"), "{what}:\n{list}");
         assert!(list.contains("config: package org.warpine.tests.risky") && list.contains("config:   ! Dangerous: write D:")
                 && list.contains("config:   ! Dangerous: network server"), "{what}: its dangerous grants marked:\n{list}");
         if package.exists() {

@@ -1061,10 +1061,10 @@ impl super::Loader {
         if pcb_buf != 0 { self.write_out::<u32>(pcb_buf, total_size as u32); }
 
         if p_buf != 0 {
-            // FSQBUFFER2: iType 3 (a local drive), cbName, cbFSDName,
+            // FSQBUFFER2: iType FSAT_LOCALDRV, cbName, cbFSDName,
             // cbFSAData 0, then szName and szFSDName with their NULs.
             let mut out = Vec::with_capacity(total_size);
-            for v in [3u16, dev_name_bytes.len() as u16, fsd_name_bytes.len() as u16, 0] {
+            for v in [FSAT_LOCALDRV, dev_name_bytes.len() as u16, fsd_name_bytes.len() as u16, 0] {
                 out.extend(v.to_le_bytes());
             }
             out.extend_from_slice(dev_name_bytes);

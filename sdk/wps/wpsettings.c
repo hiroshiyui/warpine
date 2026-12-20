@@ -22,6 +22,7 @@
 #define INCL_WIN
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1317,18 +1318,17 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     case WRP_PAGE_DISK: {
         ULONG      drive = _wpQueryLogicalDrive( (WPDisk *)obj );
         char       line[96], device[3] = { (char)( 'A' + drive - 1 ), ':', '\0' };
-        BYTE       buf[300];
+        ULONG      buf[75];
         ULONG      cb = sizeof( buf );
         FSALLOCATE a;
+        PFSQBUFFER2 q = (PFSQBUFFER2)buf;
         snprintf( line, sizeof( line ), "Drive: %s", device );
         text_line( page, &y, cx, line, ID_DISK_DRIVE );
-        /* FSQBUFFER2: iType, cbName, cbFSDName, cbFSAData (USHORTs), then
-         * the device name and the file system's, each with its NUL. */
+        /* The file system driver's name follows the device's and its NUL. */
         strcpy( line, "File system: " );
-        if( DosQueryFSAttach( device, 0, FSAIL_QUERYNAME, buf, &cb ) == NO_ERROR && cb > 8 ) {
-            USHORT name = *(PUSHORT)( buf + 2 ), fsd = *(PUSHORT)( buf + 4 );
-            if( 8UL + name + 1 + fsd < cb ) strncat( line, (char *)buf + 8 + name + 1, sizeof( line ) - strlen( line ) - 1 );
-        }
+        if( DosQueryFSAttach( device, 0, FSAIL_QUERYNAME, q, &cb ) == NO_ERROR
+            && offsetof( FSQBUFFER2, szName ) + q->cbName + 1UL + q->cbFSDName < cb )
+            strncat( line, (char *)q->szName + q->cbName + 1, sizeof( line ) - strlen( line ) - 1 );
         text_line( page, &y, cx, line, ID_DISK_FS );
         /* FSIL_VOLSER: the serial number (ULONG), then the label's length
          * (BYTE) and the label. */

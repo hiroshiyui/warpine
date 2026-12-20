@@ -277,8 +277,28 @@ APIRET APIENTRY DosEnumAttribute(ULONG ulRefType, PVOID pvFile, ULONG ulEntry, P
 APIRET APIENTRY DosQueryFSInfo(ULONG disknum, ULONG infolevel, PVOID pBuf, ULONG cbBuf);
 /* Level FSIL_VOLSER: the drive's volume label from a VOLUMELABEL. */
 APIRET APIENTRY DosSetFSInfo(ULONG disknum, ULONG infolevel, PVOID pBuf, ULONG cbBuf);
+
+/* FSQBUFFER2's iType: what the name is attached to. */
+#define FSAT_CHARDEV   1
+#define FSAT_PSEUDODEV 2
+#define FSAT_LOCALDRV  3
+#define FSAT_REMOTEDRV 4
+
+/* What DosQueryFSAttach returns: the counts, then the device's name, the
+ * file system driver's name and the driver's own data, each name with
+ * its NUL after it (szFSDName is at szName + cbName + 1). */
+typedef struct _FSQBUFFER2 {
+    USHORT iType;
+    USHORT cbName;
+    USHORT cbFSDName;
+    USHORT cbFSAData;
+    UCHAR  szName[1];
+    UCHAR  szFSDName[1];
+    UCHAR  rgFSAData[1];
+} FSQBUFFER2, *PFSQBUFFER2;
+
 APIRET APIENTRY DosQueryFSAttach(PCSZ pszDeviceName, ULONG ulOrdinal, ULONG ulFSAInfoLevel,
-                                 PVOID pfsqb, PULONG pcbBuffLength);
+                                 PFSQBUFFER2 pfsqb, PULONG pcbBuffLength);
 APIRET APIENTRY DosSetVerify(BOOL32 fVerify);
 APIRET APIENTRY DosQueryVerify(PBOOL32 pBool);
 APIRET APIENTRY DosSearchPath(ULONG flag, PCSZ pszPathOrName, PCSZ pszFilename,

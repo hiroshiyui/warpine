@@ -1966,7 +1966,7 @@ WINE uses a hybrid wineserver + `fcntl()` approach because `fcntl()` locks are p
 
 ### Filesystem Type Reporting
 
-`DosQueryFSInfo` and `DosQueryFSAttach` report the filesystem type to applications. WINE learned that reporting incorrect types breaks apps in both directions: reporting `UNIXFS` broke apps expecting NTFS, but claiming unsupported features also broke apps. Warpine reports `HPFS` as the FSD name with **accurate** capability flags — only claim features we actually implement.
+`DosQueryFSInfo` and `DosQueryFSAttach` report the filesystem type to applications. WINE learned that reporting incorrect types breaks apps in both directions: reporting `UNIXFS` broke apps expecting NTFS, but claiming unsupported features also broke apps. Warpine reports `HPFS` as the FSD name with **accurate** capability flags — only claim features we actually implement. `DosQueryFSAttach` fills an `FSQBUFFER2` (`os2/dos.h`): `iType` `FSAT_LOCALDRV`, the drive's name (`C:`) and the driver's (`HPFS`, or `WAP` for a package's drive), no driver data. It takes the drive from the name at every level: `FSAIL_DRVNUMBER`'s `ulOrdinal` and `FSAIL_DEVNUMBER`'s device list are not read yet (`doc/TODOs.md`).
 
 ### Device Name Handling
 

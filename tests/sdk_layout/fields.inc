@@ -85,6 +85,13 @@
     P("EAOP2.fpGEA2List", offsetof(EAOP2, fpGEA2List));
     P("EAOP2.fpFEA2List", offsetof(EAOP2, fpFEA2List));
     P("EAOP2.oError", offsetof(EAOP2, oError));
+    P("FSQBUFFER2", sizeof(FSQBUFFER2));
+    P("FSQBUFFER2.cbName", offsetof(FSQBUFFER2, cbName));
+    P("FSQBUFFER2.cbFSDName", offsetof(FSQBUFFER2, cbFSDName));
+    P("FSQBUFFER2.cbFSAData", offsetof(FSQBUFFER2, cbFSAData));
+    P("FSQBUFFER2.szName", offsetof(FSQBUFFER2, szName));
+    P("FSQBUFFER2.szFSDName", offsetof(FSQBUFFER2, szFSDName));
+    P("FSQBUFFER2.rgFSAData", offsetof(FSQBUFFER2, rgFSAData));
     P("FSALLOCATE", sizeof(FSALLOCATE));
     P("FSALLOCATE.idFileSystem", offsetof(FSALLOCATE, idFileSystem));
     P("FSALLOCATE.cSectorUnit", offsetof(FSALLOCATE, cSectorUnit));

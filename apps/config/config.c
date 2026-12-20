@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * apps/config/config.c - System Setup, Warpine's configuration program
  * (ADR-0204): a notebook of five pages.
- * - Drives: the session's drives and their labels; drives D: to Z: are
+ * - Drives: the session's drives, their labels and file systems; drives D: to Z: are
  *   mapped on the host (`warpine --settings map-drive`), never here.
  * - Country: the country code and code page, saved in C:\CONFIG.SYS as
  *   COUNTRY= and CODEPAGE= lines for the programs started afterwards;
@@ -22,6 +22,7 @@
 #include <os2.h>
 #include <os2/warpine.h>
 #include <ctype.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +96,20 @@ static BOOL drive_label( ULONG d, char *label, size_t cb )
     if( DosQueryFSInfo( d + 1, FSIL_VOLSER, &fi, sizeof( fi ) ) == NO_ERROR )
         snprintf( label, cb, "%.*s", (int)fi.vol.cch, fi.vol.szVolLabel );
     return( TRUE );
+}
+
+/* Drive `d`'s file system (DosQueryFSAttach's FSQBUFFER2): "HPFS" for a
+ * host directory, "WAP" for a package; empty if it has none. */
+static void drive_fs( ULONG d, char *fs, size_t cb )
+{
+    char        device[3] = { (char)( 'A' + d ), ':', 0 };
+    ULONG       buf[64];
+    ULONG       len = sizeof( buf );
+    PFSQBUFFER2 q = (PFSQBUFFER2)buf;
+    fs[0] = 0;
+    if( DosQueryFSAttach( device, 0, FSAIL_QUERYNAME, q, &len ) == NO_ERROR
+        && offsetof( FSQBUFFER2, szName ) + q->cbName + 1UL + q->cbFSDName < len )
+        snprintf( fs, cb, "%.*s", (int)q->cbFSDName, (char *)q->szName + q->cbName + 1 );
 }
 
 /* The country code and code page programs started now get. */
@@ -437,10 +452,11 @@ static void fill_drives( HWND page )
 {
     HWND  list = WinWindowFromID( page, IDD_DRIVE_LIST );
     ULONG d;
-    char  label[16], line[64];
+    char  label[16], fs[16], line[64];
     for( d = FIRST_DRIVE; d < DRIVES; d++ ) {
         if( !drive_label( d, label, sizeof( label ) ) ) continue;
-        snprintf( line, sizeof( line ), "%c:   %s", (char)( 'A' + d ), label[0] ? label : "(no label)" );
+        drive_fs( d, fs, sizeof( fs ) );
+        snprintf( line, sizeof( line ), "%c:   %-12s %s", (char)( 'A' + d ), label[0] ? label : "(no label)", fs );
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
     }
 }
@@ -741,10 +757,13 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
 static void list_facts( void )
 {
     ULONG d, country, codepage, i;
-    char  label[16];
+    char  label[16], fs[16];
     static char perms[4096];
     for( d = FIRST_DRIVE; d < DRIVES; d++ )
-        if( drive_label( d, label, sizeof( label ) ) ) printf( "config: drive %c: %s\n", (char)( 'A' + d ), label );
+        if( drive_label( d, label, sizeof( label ) ) ) {
+            drive_fs( d, fs, sizeof( fs ) );
+            printf( "config: drive %c: %s (%s)\n", (char)( 'A' + d ), label, fs );
+        }
     country_now( &country, &codepage );
     printf( "config: country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
     keyboard_now( label, sizeof( label ) );

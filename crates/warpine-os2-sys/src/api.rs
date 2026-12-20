@@ -719,8 +719,35 @@ unsafe extern "C" {
     pub fn DosSetFSInfo(disknum: ULONG, infolevel: ULONG, pBuf: PVOID, cbBuf: ULONG) -> APIRET;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _FSQBUFFER2 {
+    pub iType: USHORT,
+    pub cbName: USHORT,
+    pub cbFSDName: USHORT,
+    pub cbFSAData: USHORT,
+    pub szName: [UCHAR; 1],
+    pub szFSDName: [UCHAR; 1],
+    pub rgFSAData: [UCHAR; 1],
+}
+const _: () = {
+    assert!(size_of::<_FSQBUFFER2>() == 12);
+    assert!(align_of::<_FSQBUFFER2>() == 2);
+    assert!(offset_of!(_FSQBUFFER2, iType) == 0);
+    assert!(offset_of!(_FSQBUFFER2, cbName) == 2);
+    assert!(offset_of!(_FSQBUFFER2, cbFSDName) == 4);
+    assert!(offset_of!(_FSQBUFFER2, cbFSAData) == 6);
+    assert!(offset_of!(_FSQBUFFER2, szName) == 8);
+    assert!(offset_of!(_FSQBUFFER2, szFSDName) == 9);
+    assert!(offset_of!(_FSQBUFFER2, rgFSAData) == 10);
+};
+
+pub type FSQBUFFER2 = _FSQBUFFER2;
+
+pub type PFSQBUFFER2 = *mut _FSQBUFFER2;
+
 unsafe extern "C" {
-    pub fn DosQueryFSAttach(pszDeviceName: PCSZ, ulOrdinal: ULONG, ulFSAInfoLevel: ULONG, pfsqb: PVOID, pcbBuffLength: PULONG) -> APIRET;
+    pub fn DosQueryFSAttach(pszDeviceName: PCSZ, ulOrdinal: ULONG, ulFSAInfoLevel: ULONG, pfsqb: PFSQBUFFER2, pcbBuffLength: PULONG) -> APIRET;
 }
 
 unsafe extern "C" {
@@ -11693,6 +11720,10 @@ pub const ENUMEA_LEVEL_NO_VALUE: ULONG = 1;
 pub const ENUMEA_REFTYPE_FHANDLE: ULONG = 0;
 pub const ENUMEA_REFTYPE_PATH: ULONG = 1;
 pub const ENUMEA_REFTYPE_MVMT: ULONG = 2;
+pub const FSAT_CHARDEV: ULONG = 1;
+pub const FSAT_PSEUDODEV: ULONG = 2;
+pub const FSAT_LOCALDRV: ULONG = 3;
+pub const FSAT_REMOTEDRV: ULONG = 4;
 pub const SEARCH_PATH: ULONG = 0x0;
 pub const SEARCH_CUR_DIRECTORY: ULONG = 0x1;
 pub const SEARCH_ENVIRONMENT: ULONG = 0x2;
