@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* more.rc - rust_pm_more's resources, compiled by os2rc (build.rs) and
+ * linked by lx-link: the frame's menu, a pop-up menu and the accelerator
+ * keys. The ids are main.rs's constants. */
+#define INCL_WIN
+#include <os2.h>
+
+#define ID_MAIN     1
+#define ID_POPUP    2
+#define IDM_FILE    100
+#define IDM_OPEN    101
+#define IDM_COPY    110
+#define IDM_PASTE   111
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~Open", IDM_OPEN
+    END
+END
+
+MENU ID_POPUP
+BEGIN
+    MENUITEM "~Copy", IDM_COPY
+    MENUITEM "~Paste", IDM_PASTE
+END
+
+ACCELTABLE ID_MAIN
+BEGIN
+    "o", IDM_OPEN, CONTROL
+    VK_F5, IDM_COPY, VIRTUALKEY
+END

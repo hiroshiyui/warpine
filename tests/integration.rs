@@ -62,7 +62,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
     const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
-                                  "rust_hello", "rust_pm_hello", "rust_pm_controls", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
+                                  "rust_hello", "rust_pm_hello", "rust_pm_controls", "rust_pm_more", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
     let lower = rest.to_ascii_lowercase();
@@ -3578,6 +3578,30 @@ fn rust_pm_controls_run_as_lx_and_we() {
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
         assert_eq!(out.matches("rust_pm_controls: ok").count(), 55, "{target}:\n{out}");
         assert!(out.contains("rust_pm_controls: done"), "{target}:\n{out}");
+    }
+}
+
+/// More of PM from Rust (round thirty-two): samples/rust_pm_more, one
+/// source for 32-bit and WE, over `warpine-os2`'s `pm`: menu items added,
+/// renamed and removed, accelerator tables, a value set, a container's
+/// records by index and its selection, a notebook's page removed, the
+/// clipboard's text, a help instance and a DRAGINFO read back. Then the
+/// script picks the pop-up menu's highlighted item with Enter, presses the
+/// accelerator table's keys (Ctrl+O, F5) and drags with button 2 inside
+/// the client, which offers the item (`WM_BEGINDRAG`), accepts it
+/// (`DM_DRAGOVER`) and takes its drop (`DM_DROP`).
+#[test]
+fn rust_pm_more_runs_as_lx_and_we() {
+    if !kvm_available() { return; }
+    for target in ["i686-warpine-os2", "x86_64-warpine-we"] {
+        let Some(exe) = build_rust_sample("rust_pm_more", target) else { return };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("session.script");
+        std::fs::write(&script, "1500 key enter\n2200 key ctrl+o\n2800 key f5\n3500 rdrag 300 250 380 250\n15000 quit\n").unwrap();
+        let out = run_gui_script_env(&exe, &script, true, &[]);
+        assert!(!out.contains("FAIL"), "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_more: ok").count(), 57, "{target}:\n{out}");
+        assert!(out.contains("rust_pm_more: done"), "{target}:\n{out}");
     }
 }
 
