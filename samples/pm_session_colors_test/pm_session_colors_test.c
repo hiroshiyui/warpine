@@ -42,11 +42,14 @@ static void write_str( const char *s )
     DosWrite( 1, (PVOID)s, strlen( s ), &written );
 }
 
+/* One line in one write: the setter process writes to the same output,
+ * and a line written in pieces let its text in between (seen on CI). */
 static void check( const char *name, int ok )
 {
-    write_str( "pm_session_colors_test: " );
-    write_str( name );
-    write_str( ok ? ": ok\r\n" : ": FAIL\r\n" );
+    char line[160] = "pm_session_colors_test: ";
+    strncat( line, name, sizeof( line ) - strlen( line ) - 10 );
+    strcat( line, ok ? ": ok\r\n" : ": FAIL\r\n" );
+    write_str( line );
     n_checks++;
     if( ok ) n_passed++;
 }
