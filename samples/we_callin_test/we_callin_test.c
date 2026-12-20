@@ -72,6 +72,9 @@ static int dlg_item_ok;
 static int auto_calls, typed;
 static int initiate_ok, ack_ok;
 static int select_calls, select_ok, paint_calls, paint_ok;
+/* A deleted page's DELETENOTIFY: its data, pointer-sized (ADR-0214). */
+static int delete_calls;
+static ULONG_PTR deleted_data;
 static ULONG page_cur, page_new;
 static HWND book, button;
 
@@ -117,6 +120,11 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             select_calls++;
             select_ok = n != NULL && n->hwndBook == book;
             if (n != NULL) { page_cur = n->ulPageIdCur; page_new = n->ulPageIdNew; }
+            return 0;
+        }
+        if (SHORT1FROMMP(mp1) == ID_BOOK && SHORT2FROMMP(mp1) == BKN_PAGEDELETED) {
+            PDELETENOTIFY n = (PDELETENOTIFY)PVOIDFROMMP(mp2);
+            if (n != NULL && n->hwndBook == book) { delete_calls++; deleted_data = n->ulAppPageData; }
             return 0;
         }
         if (SHORT1FROMMP(mp1) == ID_BUTTON && SHORT2FROMMP(mp1) == BN_PAINT) {
@@ -319,6 +327,18 @@ static void control_checks(void)
     check("a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY",
           book != NULLHANDLE && first != 0 && second != 0 && select_calls == 1 && select_ok && page_new == second
           && page_cur == first);
+    {
+        /* The page's data: a pointer into the reservation area where the
+         * host gives one, else a value of 64 bits that is no address. */
+        PVOID far = NULL;
+        ULONG_PTR data = DosAllocMem(&far, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) == NO_ERROR
+                         ? (ULONG_PTR)far + 0x10 : 0x123456789ABCDEF0UL;
+        WinSendMsg(book, BKM_SETPAGEDATA, MPFROMLONG(first), (MPARAM)data);
+        WinSendMsg(book, BKM_DELETEPAGE, MPFROMLONG(first), MPFROMSHORT(BKA_SINGLE));
+        check("a notebook's BKN_PAGEDELETED with its DELETENOTIFY: the page's data, whole",
+              sizeof(DELETENOTIFY) == 20 && delete_calls == 1 && deleted_data == data && data > 0xFFFFFFFFUL);
+        if (far != NULL) DosFreeMem(far);
+    }
     button = WinCreateWindow(client, WC_BUTTON, (PCSZ)"", WS_VISIBLE | BS_USERBUTTON, 210, 0, 40, 20, client, HWND_TOP,
                              ID_BUTTON, NULL, NULL);
     /* The frame is painted from the message loop, and the button's owner

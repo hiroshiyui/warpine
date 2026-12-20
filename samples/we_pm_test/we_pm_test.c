@@ -548,8 +548,11 @@ static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
  * 0x1000 bytes at `m`, which the caller has below 4 GB or in the
  * reservation area. */
 
-/* A notebook page's BOOKPAGEINFO (104 bytes here, its pointers 8): set,
- * then asked back into buffers the structure names. */
+/* A notebook page's BOOKPAGEINFO (108 bytes here: its pointers 8, and its
+ * page data pointer-sized, ADR-0214): set, then asked back into buffers
+ * the structure names. The page's data is a pointer into `m`, whole both
+ * ways, by the structure and by BKM_SETPAGEDATA / BKM_QUERYPAGEDATA; so is
+ * a value of 64 bits that is no address. */
 static int notebook_ok(char *m)
 {
     HWND book = WinCreateWindow(HWND_DESKTOP, WC_NOTEBOOK, "", 0, 0, 0, 300, 200, NULLHANDLE, HWND_TOP, 41, NULL, NULL);
@@ -563,10 +566,10 @@ static int notebook_ok(char *m)
     memset(info, 0, sizeof *info);
     info->cb = sizeof *info;
     info->fl = BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT;
-    info->ulPageData = 0xDA7A;
+    info->ulPageData = (ULONG_PTR)(m + 0x400);
     info->pszStatusLine = status;
     info->pszMajorTab = tab;
-    ok = book != NULLHANDLE && page != 0 && sizeof *info == 104
+    ok = book != NULLHANDLE && page != 0 && sizeof *info == 108 && sizeof(DELETENOTIFY) == 20
          && LONGFROMMR(WinSendMsg(book, BKM_SETPAGEINFO, MPFROMLONG(page), MPFROMP(info)));
     memset(info, 0, sizeof *info);
     memset(out_status, 0x7E, 16);
@@ -577,8 +580,13 @@ static int notebook_ok(char *m)
     info->cbMajorTab = 32;
     info->pszMajorTab = out_tab;
     ok = ok && LONGFROMMR(WinSendMsg(book, BKM_QUERYPAGEINFO, MPFROMLONG(page), MPFROMP(info)))
-         && info->ulPageData == 0xDA7A && strcmp(out_status, "Status") == 0 && out_status[7] == 0x7E
-         && strcmp(out_tab, "A tab") == 0 && info->pszStatusLine == out_status;
+         && info->ulPageData == (ULONG_PTR)(m + 0x400) && strcmp(out_status, "Status") == 0 && out_status[7] == 0x7E
+         && strcmp(out_tab, "A tab") == 0 && info->pszStatusLine == out_status
+         && (ULONG_PTR)WinSendMsg(book, BKM_QUERYPAGEDATA, MPFROMLONG(page), 0) == (ULONG_PTR)(m + 0x400)
+         && WinSendMsg(book, BKM_SETPAGEDATA, MPFROMLONG(page), MPFROMP(m + 0x408))
+         && (ULONG_PTR)WinSendMsg(book, BKM_QUERYPAGEDATA, MPFROMLONG(page), 0) == (ULONG_PTR)(m + 0x408)
+         && WinSendMsg(book, BKM_SETPAGEDATA, MPFROMLONG(page), (MPARAM)0xFEDCBA9876543210UL)
+         && (ULONG_PTR)WinSendMsg(book, BKM_QUERYPAGEDATA, MPFROMLONG(page), 0) == 0xFEDCBA9876543210UL;
     /* The tab's text by its own message, from the same place. */
     strcpy(tab, "Second");
     ok = ok && LONGFROMMR(WinSendMsg(book, BKM_SETTABTEXT, MPFROMLONG(page), MPFROMP(tab)));

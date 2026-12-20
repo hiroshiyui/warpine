@@ -175,10 +175,10 @@ const BPI_CBMAJORTAB: u32 = 56;
 const BPI_PSZMAJORTAB: u32 = 60;
 const BPI_CBMINORTAB: u32 = 64;
 const BPI_PSZMINORTAB: u32 = 68;
-/// `BOOKPAGEINFO`'s pointer words: `pfnPageDlgProc`,
-/// `pPageDlgCreateParams`, `pdlgtPage`, `pszStatusLine`, `pszMajorTab`,
-/// `pszMinorTab`, `pBidiInfo`.
-const BPI_PTRS: &[usize] = &[5, 8, 9, 11, 15, 17, 18];
+/// `BOOKPAGEINFO`'s pointer-sized words: `ulPageData` (a `ULONG_PTR`,
+/// ADR-0214), `pfnPageDlgProc`, `pPageDlgCreateParams`, `pdlgtPage`,
+/// `pszStatusLine`, `pszMajorTab`, `pszMinorTab`, `pBidiInfo`.
+const BPI_PTRS: &[usize] = &[3, 5, 8, 9, 11, 15, 17, 18];
 /// `NOTEBOOKBUTTON`: `pszText`, `idButton`, `hImage`, `flStyle`.
 const NOTEBOOK_BUTTON_BYTES: u32 = 16;
 /// Its pointer word, `pszText`.
@@ -225,7 +225,7 @@ const FOCUS_COLOR: u32 = 0x0000_0080;
 pub struct Page {
     pub id: u32,
     pub style: u16,
-    pub data: u32,
+    pub data: u64,
     pub hwnd: u32,
     pub tab_text: String,
     pub status: String,
@@ -870,8 +870,16 @@ impl Loader {
             BKM_QUERYPAGEID => s.query_id(mp1, mp2 as u16, (mp2 >> 16) as u16).map_or(err, ApiResult::Normal),
             BKM_QUERYPAGECOUNT => s.count(mp1, mp2).map_or(err, ApiResult::Normal),
             BKM_QUERYPAGESTYLE => s.page(mp1).map_or(err, |p| ApiResult::Normal(p.style as u32)),
-            BKM_QUERYPAGEDATA => s.page(mp1).map_or(err, |p| ApiResult::Normal(p.data)),
-            BKM_SETPAGEDATA => ok(self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.data = mp2)).flatten().is_some()),
+            // The program's value, a WE program's pointer-sized and whole
+            // both ways (ADR-0214).
+            BKM_QUERYPAGEDATA => s.page(mp1).map_or(err, |p| {
+                super::we_exec::note_whole_result(p.data);
+                ApiResult::Normal(p.data as u32)
+            }),
+            BKM_SETPAGEDATA => {
+                let data = super::we_exec::message_value(2, mp2);
+                ok(self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.data = data)).flatten().is_some())
+            }
             BKM_QUERYPAGEWINDOWHWND => s.page(mp1).map_or(err, |p| ApiResult::Normal(p.hwnd)),
             BKM_SETPAGEWINDOWHWND => {
                 let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.hwnd = mp2)).flatten().is_some();
@@ -974,8 +982,13 @@ impl Loader {
         // A string is read now: followed without a stand-in.
         let text = |flag: u32, o: u32| (fl & flag != 0)
             .then(|| self.notebook_text(hwnd, self.ptr_at(at, self.bpi(o)).unwrap_or(GuestPtr::narrow(0))));
-        let (data, page, status) = (field(BFA_PAGEDATA, BPI_PAGEDATA), field(BFA_PAGEFROMHWND, BPI_HWNDPAGE),
-                                    text(BFA_STATUSLINE, BPI_PSZSTATUSLINE));
+        // The page's data is the program's value, pointer-sized (ADR-0214).
+        let data = if fl & BFA_PAGEDATA == 0 { None } else if self.is_we() {
+            at.checked_add(self.bpi(BPI_PAGEDATA)).and_then(|p| self.read_at::<u64>(p))
+        } else {
+            rd(BPI_PAGEDATA).map(u64::from)
+        };
+        let (page, status) = (field(BFA_PAGEFROMHWND, BPI_HWNDPAGE), text(BFA_STATUSLINE, BPI_PSZSTATUSLINE));
         let tab = text(BFA_MAJORTABTEXT, BPI_PSZMAJORTAB).or_else(|| text(BFA_MINORTABTEXT, BPI_PSZMINORTAB));
         let bitmap = field(BFA_MAJORTABBITMAP, BPI_HBMMAJORTAB).or_else(|| field(BFA_MINORTABBITMAP, BPI_HBMMINORTAB));
         let source = if fl & BFA_PAGEFROMDLGRES != 0 {
@@ -1066,10 +1079,14 @@ impl Loader {
         // The words asked for, all checked before any is written (ADR-0193
         // rule 6): the message is FALSE when one cannot take its value.
         let words: Vec<(u32, u32)> = [
-            (BFA_PAGEDATA, BPI_PAGEDATA, p.data), (BFA_PAGEFROMHWND, BPI_HWNDPAGE, p.hwnd),
+            (BFA_PAGEFROMHWND, BPI_HWNDPAGE, p.hwnd),
             (BFA_MAJORTABBITMAP, BPI_HBMMAJORTAB, p.bitmap), (BFA_MINORTABBITMAP, BPI_HBMMINORTAB, p.bitmap),
         ].into_iter().filter(|&(bit, _, _)| fl & bit != 0).map(|(_, o, v)| (o, v)).collect();
         if !words.iter().all(|&(o, _)| at.checked_add(self.bpi(o)).is_some_and(|p| self.output_ok_at(p, 4))) { return false; }
+        // ulPageData is pointer-sized (ADR-0214): 8 bytes in a WE program.
+        let data_bytes = if self.is_we() { 8 } else { 4 };
+        let data_at = at.checked_add(self.bpi(BPI_PAGEDATA));
+        if fl & BFA_PAGEDATA != 0 && !data_at.is_some_and(|p| self.output_ok_at(p, data_bytes)) { return false; }
         let wr = |o: u32, v: u32| {
             // Writable, as checked above.
             let _ = self.put_u32_at(at, self.bpi(o), v);
@@ -1082,7 +1099,10 @@ impl Loader {
             // as before (the words above decide the message's answer).
             let _ = self.write_text_out(buf, len as usize, &bytes);
         };
-        if fl & BFA_PAGEDATA != 0 { wr(BPI_PAGEDATA, p.data); }
+        if let (true, Some(place)) = (fl & BFA_PAGEDATA != 0, data_at) {
+            // Writable, as checked above.
+            let _ = self.write_bytes_at(place, &p.data.to_le_bytes()[..data_bytes]);
+        }
         if fl & BFA_PAGEFROMHWND != 0 { wr(BPI_HWNDPAGE, p.hwnd); }
         if fl & BFA_STATUSLINE != 0 { text_into(BPI_CBSTATUSLINE, BPI_PSZSTATUSLINE, &p.status); }
         if fl & BFA_MAJORTABTEXT != 0 { text_into(BPI_CBMAJORTAB, BPI_PSZMAJORTAB, &p.tab_text); }
@@ -1666,8 +1686,8 @@ mod tests {
     }
 
     /// A WE program's `BOOKPAGEINFO` and `NOTEBOOKBUTTON`s (round
-    /// thirty-four): read and written at its layout, 104 and 20 bytes with
-    /// pointers of 8, where the 32-bit offsets hold other fields; the
+    /// thirty-four): read and written at its layout, 108 and 20 bytes with
+    /// pointers of 8 and a pointer-sized `ulPageData` (ADR-0214), where the 32-bit offsets hold other fields; the
     /// structure and its strings below 4 GB and in the reservation area.
     #[test]
     fn a_we_programs_page_info_is_read_at_its_width() {
@@ -1686,47 +1706,50 @@ mod tests {
             let u32_at = |at: u64| u32::from_le_bytes(get(at, 4).try_into().unwrap());
             put(strings, b"Status here\0");
             put(strings + 0x40, b"A tab\0");
-            // cb, fl, bLoadDlg, ulPageData, hwndPage at 0..20; then
-            // pfnPageDlgProc 20, idPageDlg 28, hmodPageDlg 32,
-            // pPageDlgCreateParams 36, pdlgtPage 44, cbStatusLine 52,
-            // pszStatusLine 56, hbmMajorTab 64, hbmMinorTab 68,
-            // cbMajorTab 72, pszMajorTab 76, cbMinorTab 84, pszMinorTab 88,
-            // pBidiInfo 96: 104 bytes.
-            let mut b = vec![0u8; 104];
+            // cb, fl, bLoadDlg at 0..12; ulPageData 12 (8 bytes),
+            // hwndPage 20, pfnPageDlgProc 24, idPageDlg 32, hmodPageDlg 36,
+            // pPageDlgCreateParams 40, pdlgtPage 48, cbStatusLine 56,
+            // pszStatusLine 60, hbmMajorTab 68, hbmMinorTab 72,
+            // cbMajorTab 76, pszMajorTab 80, cbMinorTab 88, pszMinorTab 92,
+            // pBidiInfo 100: 108 bytes.
+            // The page's data: a pointer into the area, whole.
+            let data = far + 0x3F00;
+            let mut b = vec![0u8; 108];
             let mut w32 = |o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-            w32(0, 104);
+            w32(0, 108);
             w32(4, BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP);
-            w32(12, 0xDA7A);
-            w32(64, 0x77);
-            b[56..64].copy_from_slice(&strings.to_le_bytes());
-            b[76..84].copy_from_slice(&(strings + 0x40).to_le_bytes());
+            w32(68, 0x77);
+            b[12..20].copy_from_slice(&data.to_le_bytes());
+            b[60..68].copy_from_slice(&strings.to_le_bytes());
+            b[80..88].copy_from_slice(&(strings + 0x40).to_le_bytes());
             put(info, &b);
             let send = |msg: u32| l.with_builtin_mparams(u64::from(page), info, |mp1, mp2| fx.send(msg, mp1, mp2)).unwrap();
             assert_eq!(send(BKM_SETPAGEINFO), 1, "{info:#x} {strings:#x}");
             let st = fx.state();
             let pg = st.page(page).unwrap();
-            assert_eq!((pg.data, pg.status.as_str(), pg.tab_text.as_str(), pg.bitmap), (0xDA7A, "Status here", "A tab", 0x77), "{info:#x}");
+            assert_eq!((pg.data, pg.status.as_str(), pg.tab_text.as_str(), pg.bitmap), (data, "Status here", "A tab", 0x77), "{info:#x}");
             // Asked back: the words at the wide offsets, the texts into
             // the buffers the 8-byte pointers name.
-            let mut b = vec![0u8; 104];
+            let mut b = vec![0u8; 108];
             let mut w32 = |o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-            w32(0, 104);
+            w32(0, 108);
             w32(4, BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP);
-            w32(52, 7);
-            w32(72, 32);
-            b[56..64].copy_from_slice(&(strings + 0x100).to_le_bytes());
-            b[76..84].copy_from_slice(&(strings + 0x140).to_le_bytes());
+            w32(56, 7);
+            w32(76, 32);
+            b[60..68].copy_from_slice(&(strings + 0x100).to_le_bytes());
+            b[80..88].copy_from_slice(&(strings + 0x140).to_le_bytes());
             put(info, &b);
             put(strings + 0x100, &[0xEE; 16]);
             assert_eq!(send(BKM_QUERYPAGEINFO), 1, "{info:#x}");
-            assert_eq!((u32_at(info + 12), u32_at(info + 64)), (0xDA7A, 0x77), "ulPageData, hbmMajorTab");
+            assert_eq!(get(info + 12, 8), data.to_le_bytes(), "ulPageData, whole");
+            assert_eq!(u32_at(info + 68), 0x77, "hbmMajorTab");
             assert_eq!(get(strings + 0x100, 8), b"Status\0\xEE", "cut to cbStatusLine");
             assert_eq!(get(strings + 0x140, 6), b"A tab\0");
-            assert_eq!(get(info + 56, 8), (strings + 0x100).to_le_bytes(), "the pointers are left as they were");
+            assert_eq!(get(info + 60, 8), (strings + 0x100).to_le_bytes(), "the pointers are left as they were");
             // Reset for the next place.
             let fl = BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT | BFA_MAJORTABBITMAP;
-            put(info, &[104u32.to_le_bytes(), fl.to_le_bytes()].concat());
-            put(info + 8, &[0u8; 96]);
+            put(info, &[108u32.to_le_bytes(), fl.to_le_bytes()].concat());
+            put(info + 8, &[0u8; 100]);
             assert_eq!(send(BKM_SETPAGEINFO), 1);
             assert_eq!(fx.state().page(page).unwrap().status, "");
             // Notebook buttons: 20 bytes each, pszText first.
@@ -1753,6 +1776,40 @@ mod tests {
         }
     }
 
+    /// ADR-0214: a page's data is the program's value, pointer-sized in a
+    /// WE program. `BKM_SETPAGEDATA` keeps a pointer into the pool's
+    /// window, one into the reservation area and a value that is no
+    /// address as given; `BKM_QUERYPAGEDATA` and the `DELETENOTIFY` of a
+    /// deleted page give it back whole.
+    #[test]
+    fn a_we_programs_page_data_is_kept_whole() {
+        use crate::loader::pm_owner::{OwnerCallKind, OwnerSetup};
+        use crate::loader::we_exec::take_whole_result;
+        let fx = fixture(0);
+        let l = &fx.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let page = fx.insert(BKA_MAJOR);
+        for data in [crate::loader::constants::WE_HIGH_BASE + 0x2000, 0x80_0000_3000, 0xFEDC_BA98_7654_3210, 0x1234] {
+            assert_eq!(l.with_builtin_message(fx.nb, BKM_SETPAGEDATA, u64::from(page), data, |a, b| fx.send(BKM_SETPAGEDATA, a, b)), Some(1), "{data:#x}");
+            assert_eq!(take_whole_result(fx.send(BKM_QUERYPAGEDATA, page, 0)), data);
+        }
+        assert_eq!(l.with_builtin_message(fx.nb, BKM_SETPAGEDATA, u64::from(page), 0x80_1234_5678, |a, b| fx.send(BKM_SETPAGEDATA, a, b)), Some(1));
+        // Only the data is a value: a page id past 32 bits is none.
+        assert_eq!(l.with_builtin_message(fx.nb, BKM_SETPAGEDATA, 0xFEDC_BA98_7654_3210, 1, |_, _| ()), None);
+        // The page deleted: its DELETENOTIFY of 20 bytes, the data's two
+        // words between the page's window and the tab's bitmap.
+        fx.calls();
+        assert_eq!(fx.send(BKM_DELETEPAGE, page, BKA_SINGLE), 1);
+        let calls = std::mem::take(&mut l.shared.window_mgr.lock_or_recover().owner_calls);
+        let deleted = calls.iter().find(|c| matches!(c.kind, OwnerCallKind::NotebookDeleted { .. })).expect("BKN_PAGEDELETED");
+        assert!(matches!(deleted.kind, OwnerCallKind::NotebookDeleted { data: 0x80_1234_5678, .. }), "{:?}", deleted.kind);
+        match l.owner_call_setup(deleted) {
+            OwnerSetup::Call { block, .. } => assert_eq!(block, [fx.nb, 0, 0x1234_5678, 0x80, 0]),
+            OwnerSetup::Skip => panic!("the notification is made"),
+        }
+    }
+
     /// Write a `BOOKPAGEINFO` at `BUF` for a page dialog from `fl`.
     fn page_info(fx: &Fx, fl: u32, load: bool, template: u32) {
         for o in (0..76).step_by(4) { fx.loader.guest_write::<u32>(BUF + o, 0).unwrap(); }
@@ -1776,14 +1833,14 @@ mod tests {
         assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
         l.write_bytes_at(GuestPtr::wide(far + 0x1000), ABOUT_DIALOG).unwrap();
         let page = fx.insert(BKA_MAJOR | BKA_AUTOPAGESIZE);
-        // The BOOKPAGEINFO of 104 bytes there too: bLoadDlg 8,
-        // pfnPageDlgProc 20, pdlgtPage 44.
-        let mut b = vec![0u8; 104];
-        b[0..4].copy_from_slice(&104u32.to_le_bytes());
+        // The BOOKPAGEINFO of 108 bytes there too: bLoadDlg 8,
+        // pfnPageDlgProc 24, pdlgtPage 48.
+        let mut b = vec![0u8; 108];
+        b[0..4].copy_from_slice(&108u32.to_le_bytes());
         b[4..8].copy_from_slice(&BFA_PAGEFROMDLGTEMPLATE.to_le_bytes());
         b[8..12].copy_from_slice(&1u32.to_le_bytes());
-        b[20..28].copy_from_slice(&0x6000u64.to_le_bytes());
-        b[44..52].copy_from_slice(&(far + 0x1000).to_le_bytes());
+        b[24..32].copy_from_slice(&0x6000u64.to_le_bytes());
+        b[48..56].copy_from_slice(&(far + 0x1000).to_le_bytes());
         l.write_bytes_at(GuestPtr::wide(far), &b).unwrap();
         assert_eq!(l.with_builtin_mparams(u64::from(page), far, |mp1, mp2| fx.send(BKM_SETPAGEINFO, mp1, mp2)), Some(1));
         let hwnd = fx.send(BKM_QUERYPAGEWINDOWHWND, page, 0);

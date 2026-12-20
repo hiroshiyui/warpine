@@ -118,7 +118,7 @@ pub enum OwnerCallKind {
     NotebookSelected { cur: u32, new: u32 },
     /// `WM_CONTROL(BKN_PAGEDELETED)` with a `DELETENOTIFY` for a deleted
     /// page (its window, data and tab bitmap).
-    NotebookDeleted { page: u32, data: u32, bitmap: u32 },
+    NotebookDeleted { page: u32, data: u64, bitmap: u32 },
     /// `WM_CONTROL(code)` from a container with a three-ULONG structure
     /// (`NOTIFYRECORDEMPHASIS`, `NOTIFYRECORDENTER`; `pm_container.rs`).
     ContainerNotify { code: u16, block: [u32; 3] },
@@ -427,7 +427,15 @@ impl Loader {
             OwnerCallKind::NotebookDeleted { page, data, bitmap } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (super::pm_notebook::BKN_PAGEDELETED << 16) | (id & 0xFFFF), mp2: 0,
-                block: vec![call.control, page, data, bitmap], hps: 0,
+                // DELETENOTIFY: ulAppPageData is pointer-sized (ADR-0214),
+                // two words in a WE program.
+                block: {
+                    let mut block = vec![call.control, page, data as u32];
+                    if self.is_we() { block.push((data >> 32) as u32); }
+                    block.push(bitmap);
+                    block
+                },
+                hps: 0,
             },
             // The container's structures at the program's width (round
             // seven W3, pm_structs.rs): NOTIFYRECORDEMPHASIS' pRecord is

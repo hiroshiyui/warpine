@@ -1131,7 +1131,7 @@ typedef struct _PAGESELECTNOTIFY {
 typedef struct _DELETENOTIFY {
     HWND    hwndBook;
     HWND    hwndPage;
-    ULONG   ulAppPageData;
+    ULONG_PTR ulAppPageData;   /* pointer-sized (ADR-0214) */
     HBITMAP hbmTab;
 } DELETENOTIFY, *PDELETENOTIFY;
 
@@ -1144,7 +1144,7 @@ typedef struct _BOOKPAGEINFO {
     ULONG        cb;
     ULONG        fl;
     BOOL         bLoadDlg;
-    ULONG        ulPageData;
+    ULONG_PTR    ulPageData;   /* pointer-sized (ADR-0214): a ULONG in a 32-bit program */
     HWND         hwndPage;
     PFN          pfnPageDlgProc;
     ULONG        idPageDlg;

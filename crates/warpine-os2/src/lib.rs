@@ -1131,20 +1131,22 @@ pub mod pm {
         }
 
         /// `BKM_SETPAGEINFO` (its `BOOKPAGEINFO`, `BFA_PAGEDATA` and
-        /// `BFA_STATUSLINE`): page `page`'s data word and its status line
-        /// (the notebook copies the text).
-        pub fn set_page_info(self, page: u32, data: u32, status: &CStr) -> bool {
+        /// `BFA_STATUSLINE`): page `page`'s data and its status line
+        /// (the notebook copies the text). The data is the program's own
+        /// value, pointer-sized (ADR-0214): a pointer fits at either width.
+        pub fn set_page_info(self, page: u32, data: usize, status: &CStr) -> bool {
             let mut info = Self::page_info(sys::BFA_PAGEDATA | sys::BFA_STATUSLINE);
-            info.ulPageData = data;
+            // Lossless: ULONG_PTR is the pointer's width.
+            info.ulPageData = data as sys::ULONG_PTR;
             info.cbStatusLine = u32::try_from(status.to_bytes().len()).unwrap_or(u32::MAX);
             info.pszStatusLine = status.as_ptr().cast_mut().cast();
             send(self.0, sys::BKM_SETPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize != 0
         }
 
-        /// `BKM_QUERYPAGEINFO`: page `page`'s data word, and its status
+        /// `BKM_QUERYPAGEINFO`: page `page`'s data, and its status
         /// line in `buf` (as much as fits, without its NUL); `None` for
         /// no such page.
-        pub fn page_info_of<'b>(self, page: u32, buf: &'b mut [u8]) -> Option<(u32, &'b [u8])> {
+        pub fn page_info_of<'b>(self, page: u32, buf: &'b mut [u8]) -> Option<(usize, &'b [u8])> {
             let mut info = Self::page_info(sys::BFA_PAGEDATA | sys::BFA_STATUSLINE);
             info.cbStatusLine = u32::try_from(buf.len()).unwrap_or(u32::MAX);
             info.pszStatusLine = buf.as_mut_ptr().cast();
@@ -1152,7 +1154,7 @@ pub mod pm {
                 return None;
             }
             let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            Some((info.ulPageData, &buf[..n]))
+            Some((info.ulPageData as usize, &buf[..n]))
         }
 
         /// `BKM_SETPAGEWINDOWHWND`: the window page `page` shows.

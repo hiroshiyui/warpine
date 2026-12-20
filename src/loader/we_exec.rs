@@ -956,6 +956,7 @@ impl super::Loader {
         match msg {
             // A combination box passes the message to its list.
             LM_SETITEMHANDLE if class == super::pm_controls::CLASS_LISTBOX || class == super::pm_combo::CLASS_COMBOBOX => MP2,
+            super::pm_notebook::BKM_SETPAGEDATA if class == super::pm_notebook::CLASS_NOTEBOOK => MP2,
             _ => 0,
         }
     }

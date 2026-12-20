@@ -4316,7 +4316,7 @@ fn we_program_is_called_with_its_structures_at_64_bits() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_callin_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 23/23"), "{compiler} (exit {code:?}):\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 24/24"), "{compiler} (exit {code:?}):\n{out}");
     }
 }
 

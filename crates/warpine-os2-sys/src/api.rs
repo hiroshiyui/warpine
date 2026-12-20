@@ -8610,14 +8610,16 @@ pub type PAGESELECTNOTIFY = _PAGESELECTNOTIFY;
 
 pub type PPAGESELECTNOTIFY = *mut _PAGESELECTNOTIFY;
 
+#[cfg(target_arch = "x86")]
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _DELETENOTIFY {
     pub hwndBook: HWND,
     pub hwndPage: HWND,
-    pub ulAppPageData: ULONG,
+    pub ulAppPageData: ULONG_PTR,
     pub hbmTab: HBITMAP,
 }
+#[cfg(target_arch = "x86")]
 const _: () = {
     assert!(size_of::<_DELETENOTIFY>() == 16);
     assert!(align_of::<_DELETENOTIFY>() == 2);
@@ -8625,6 +8627,24 @@ const _: () = {
     assert!(offset_of!(_DELETENOTIFY, hwndPage) == 4);
     assert!(offset_of!(_DELETENOTIFY, ulAppPageData) == 8);
     assert!(offset_of!(_DELETENOTIFY, hbmTab) == 12);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _DELETENOTIFY {
+    pub hwndBook: HWND,
+    pub hwndPage: HWND,
+    pub ulAppPageData: ULONG_PTR,
+    pub hbmTab: HBITMAP,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_DELETENOTIFY>() == 20);
+    assert!(align_of::<_DELETENOTIFY>() == 2);
+    assert!(offset_of!(_DELETENOTIFY, hwndBook) == 0);
+    assert!(offset_of!(_DELETENOTIFY, hwndPage) == 4);
+    assert!(offset_of!(_DELETENOTIFY, ulAppPageData) == 8);
+    assert!(offset_of!(_DELETENOTIFY, hbmTab) == 16);
 };
 
 pub type DELETENOTIFY = _DELETENOTIFY;
@@ -8671,7 +8691,7 @@ pub struct _BOOKPAGEINFO {
     pub cb: ULONG,
     pub fl: ULONG,
     pub bLoadDlg: BOOL,
-    pub ulPageData: ULONG,
+    pub ulPageData: ULONG_PTR,
     pub hwndPage: HWND,
     pub pfnPageDlgProc: PFN,
     pub idPageDlg: ULONG,
@@ -8719,7 +8739,7 @@ pub struct _BOOKPAGEINFO {
     pub cb: ULONG,
     pub fl: ULONG,
     pub bLoadDlg: BOOL,
-    pub ulPageData: ULONG,
+    pub ulPageData: ULONG_PTR,
     pub hwndPage: HWND,
     pub pfnPageDlgProc: PFN,
     pub idPageDlg: ULONG,
@@ -8738,27 +8758,27 @@ pub struct _BOOKPAGEINFO {
 }
 #[cfg(target_arch = "x86_64")]
 const _: () = {
-    assert!(size_of::<_BOOKPAGEINFO>() == 104);
+    assert!(size_of::<_BOOKPAGEINFO>() == 108);
     assert!(align_of::<_BOOKPAGEINFO>() == 2);
     assert!(offset_of!(_BOOKPAGEINFO, cb) == 0);
     assert!(offset_of!(_BOOKPAGEINFO, fl) == 4);
     assert!(offset_of!(_BOOKPAGEINFO, bLoadDlg) == 8);
     assert!(offset_of!(_BOOKPAGEINFO, ulPageData) == 12);
-    assert!(offset_of!(_BOOKPAGEINFO, hwndPage) == 16);
-    assert!(offset_of!(_BOOKPAGEINFO, pfnPageDlgProc) == 20);
-    assert!(offset_of!(_BOOKPAGEINFO, idPageDlg) == 28);
-    assert!(offset_of!(_BOOKPAGEINFO, hmodPageDlg) == 32);
-    assert!(offset_of!(_BOOKPAGEINFO, pPageDlgCreateParams) == 36);
-    assert!(offset_of!(_BOOKPAGEINFO, pdlgtPage) == 44);
-    assert!(offset_of!(_BOOKPAGEINFO, cbStatusLine) == 52);
-    assert!(offset_of!(_BOOKPAGEINFO, pszStatusLine) == 56);
-    assert!(offset_of!(_BOOKPAGEINFO, hbmMajorTab) == 64);
-    assert!(offset_of!(_BOOKPAGEINFO, hbmMinorTab) == 68);
-    assert!(offset_of!(_BOOKPAGEINFO, cbMajorTab) == 72);
-    assert!(offset_of!(_BOOKPAGEINFO, pszMajorTab) == 76);
-    assert!(offset_of!(_BOOKPAGEINFO, cbMinorTab) == 84);
-    assert!(offset_of!(_BOOKPAGEINFO, pszMinorTab) == 88);
-    assert!(offset_of!(_BOOKPAGEINFO, pBidiInfo) == 96);
+    assert!(offset_of!(_BOOKPAGEINFO, hwndPage) == 20);
+    assert!(offset_of!(_BOOKPAGEINFO, pfnPageDlgProc) == 24);
+    assert!(offset_of!(_BOOKPAGEINFO, idPageDlg) == 32);
+    assert!(offset_of!(_BOOKPAGEINFO, hmodPageDlg) == 36);
+    assert!(offset_of!(_BOOKPAGEINFO, pPageDlgCreateParams) == 40);
+    assert!(offset_of!(_BOOKPAGEINFO, pdlgtPage) == 48);
+    assert!(offset_of!(_BOOKPAGEINFO, cbStatusLine) == 56);
+    assert!(offset_of!(_BOOKPAGEINFO, pszStatusLine) == 60);
+    assert!(offset_of!(_BOOKPAGEINFO, hbmMajorTab) == 68);
+    assert!(offset_of!(_BOOKPAGEINFO, hbmMinorTab) == 72);
+    assert!(offset_of!(_BOOKPAGEINFO, cbMajorTab) == 76);
+    assert!(offset_of!(_BOOKPAGEINFO, pszMajorTab) == 80);
+    assert!(offset_of!(_BOOKPAGEINFO, cbMinorTab) == 88);
+    assert!(offset_of!(_BOOKPAGEINFO, pszMinorTab) == 92);
+    assert!(offset_of!(_BOOKPAGEINFO, pBidiInfo) == 100);
 };
 
 pub type BOOKPAGEINFO = _BOOKPAGEINFO;
