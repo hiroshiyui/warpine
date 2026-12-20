@@ -46,7 +46,11 @@ All of this is Warpine's own: no public source describes a 64-bit form of these 
 - **The call boundary** (`we_exec.rs`): `with_builtin_message` runs a built-in window's handling of a message. When a parameter is past 32 bits it asks `value_mparams` whether the window's class keeps that parameter as a value (`LM_SETITEMHANDLE` for a list or combination box, `MM_SETITEMHANDLE` for a menu, `BKM_SETPAGEDATA` for a notebook); if so the handler gets the low half and takes the whole with `message_value`. A 32-bit program's parameters never ask.
 - **Results:** a handler that returns such a value notes it (`note_whole_result`); the call boundary (`WinSendMsg`, `WinSendDlgItemMsg`) and a chain's step for a built-in window (`take_whole_result`) hand it back whole. `WinPostMsg` and an auto-dispatched message (`SMI_AUTODISPATCH`) carry the value whole to the window; a send from another thread to a built-in window is handled on the sender's thread, as any send to one.
 - **Structures:** `owner_item` builds every `OWNERITEM` at the program's width; `MENUITEM` is read and written at `menuitem_size`; `BOOKPAGEINFO`'s `ulPageData` is one of its pointer-sized words; `DELETENOTIFY` has the data's two words in a WE program.
-- **Also changed:** an owner-drawn menu item's `OWNERITEM.hItem` is now the item's handle (it was 0), at both widths.
+- **Also changed:** an owner-drawn menu item's `OWNERITEM.hItem` is now the item's handle (it was 0), at both widths, in `WM_MEASUREITEM` and `WM_DRAWITEM`.
+- **The round's review (2026-12-21):**
+  - the built-in classes' procedure (`WrpBuiltinWindowProc`, which a WE subclass passes messages on to) takes and returns a value as `WinSendMsg` does: before, a subclassed control lowered or refused it;
+  - every such result is noted, one of 32 bits too: unnoted, a handle that reads as a pool address or a stand-in was raised as a pointer result is;
+  - a note is dropped before a chain's step for a built-in window and after a posted message, so none outlives its message.
 - **Left open:**
   - `WinBroadcastMsg` narrows a value as before (a broadcast of a set-handle message is no use);
   - `FILEDLG.ulUser`, `FONTDLG.ulUser` and `WrpNotify`'s `ulUser` (`doc/TODOs.md`);

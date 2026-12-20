@@ -1753,7 +1753,7 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 425 calls to it). The limits:
 
 - **Every call takes its pointers there** (since round twenty-nine). `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
-- **A built-in control's structures in messages** are read where the program has them, at its width (since round thirty-four): a notebook's `BOOKPAGEINFO` (108 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does. A message parameter that is a value by the API (an item handle, a page's data word) is 32 bits wide: a pointer there does not come back whole.
+- **A built-in control's structures in messages** are read where the program has them, at its width (since round thirty-four): a notebook's `BOOKPAGEINFO` (108 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does.
 - **A pointer that goes as a copy** is bounded at 1 MB a call, for all of a call's copies together (`GpiQueryMetaFileBits` past it is refused).
 - **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused. A stand-in is released when the program frees the object of the area its address lies in (`DosFreeMem`); a word still holding it then names no memory (once the table has been used up and its steps are given out again, it may name other memory of the program's own, as a dangling pointer does).
 - **These limits are why area memory is asked for** and never given by `OBJ_ANY`.
@@ -1785,12 +1785,12 @@ ADR-0188. PMWIN and PMGPI calls; a window or dialog procedure (`PFNWP`) is code 
 
 A value past 32 bits in a message parameter given to Warpine's own handling (a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to) is taken as a pointer and read where it points, in the reservation area too.
 
-**Values a control keeps for the program** (ADR-0214, Warpine's own) are pointer-sized, and are values Warpine never follows: a pointer anywhere in the program's memory, or any 64 bits that are no address, is kept as given and comes back whole.
+**Values a control keeps for the program** (ADR-0214, Warpine's own) are pointer-sized, and are values Warpine never follows: a pointer anywhere in the program's memory, or any 64 bits that are no address, is kept as given and comes back whole. A value of 32 bits that reads as an address of Warpine's comes back unchanged too, and a control the program subclassed keeps the value as one it did not (the subclass passes the message on to the old procedure).
 
 | The value | Set by | Given back by |
 |---|---|---|
 | a list box item's handle | `LM_SETITEMHANDLE` | `LM_QUERYITEMHANDLE`; `WM_DRAWITEM`'s `OWNERITEM.hItem` |
-| a menu item's handle | `MM_SETITEMHANDLE`; `MENUITEM.hItem` of `MM_INSERTITEM` and `MM_SETITEM` | `MM_QUERYITEM`'s `MENUITEM.hItem`; an owner-drawn item's `OWNERITEM.hItem` |
+| a menu item's handle | `MM_SETITEMHANDLE`; `MENUITEM.hItem` of `MM_INSERTITEM` and `MM_SETITEM` | `MM_QUERYITEM`'s `MENUITEM.hItem`; an owner-drawn item's `OWNERITEM.hItem` (`WM_MEASUREITEM` and `WM_DRAWITEM`) |
 | a notebook page's data | `BKM_SETPAGEDATA`; `BOOKPAGEINFO.ulPageData` of `BKM_SETPAGEINFO` | `BKM_QUERYPAGEDATA`; `BKM_QUERYPAGEINFO`; `BKN_PAGEDELETED`'s `DELETENOTIFY.ulAppPageData` |
 
 These members are `ULONG_PTR`s, so in a WE program the structures are `OWNERITEM` 52 bytes, `MENUITEM` 20, `BOOKPAGEINFO` 108 and `DELETENOTIFY` 20 (2-byte packed, as all of PM's); in a 32-bit program they are the Toolkit's. Two limits:

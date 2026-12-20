@@ -271,6 +271,7 @@ Built: console and PM programs from GCC, clang and Rust, WE DLLs (ADR-0198), SOM
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`), which no public header declares, so neither the SDK nor WE programs have them.
 - [ ] **The Rust crates' PM for WE programs:** `warpine-os2`'s `pm` wrappers are built and tested for both widths as far as they go; what they lack is under *Rust as a first-class SDK language* below, and each new wrapper needs its WE build and sample check too.
 - [ ] **Integers still too narrow for a pointer** (ADR-0214's survey, round thirty-five): `FILEDLG.ulUser` and `FONTDLG.ulUser` pass through a converted copy (`we_structs.rs`), so widening them needs a member the conversion keeps whole; `WrpNotify`'s `ulUser` (Warpine's own call) returns as a message parameter and could be a `ULONG_PTR`. `DRAGITEM.ulItemID`, `REQUESTDATA.ulData` and `SEMRECORD.ulUser` stay 32 bits by decision (shared between programs of both widths, or returned through a `PULONG`).
+- [ ] **Kept values, proof and one gap** (round thirty-five): `WinBroadcastMsg` gives a built-in window a handle's low half; no sample draws an owner-drawn menu item in a WE program (its `OWNERITEM.hItem` is unit-tested), posts a handle message or sets a handle through a combination box (round thirty-seven's scripted sample).
 - [ ] **C++ exceptions through Warpine's other calls** into a program: under *CI and C++* below, for both widths.
 
 ## Development toolchain

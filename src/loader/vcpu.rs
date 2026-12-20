@@ -2718,6 +2718,8 @@ fn dispatch_dlg_message(
             if loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2)).is_none() {
                 loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);
             }
+            // A posted message's result goes nowhere.
+            super::we_exec::drop_whole_result();
         }
         // Owner drawing the control queued runs now; the loop goes
         // on when it is done (pm_owner.rs).
@@ -2971,6 +2973,7 @@ fn continue_call_chain(
                 if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
                     continue; // destroyed by an earlier call (ADR-0191)
                 }
+                super::we_exec::drop_whole_result();
                 match loader.dispatch_builtin_at_once(hwnd, msg, mp1, mp2) {
                     ApiResult::Normal(v) => chain.returned_wide(super::we_exec::take_whole_result(v), v, false),
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
@@ -2982,6 +2985,7 @@ fn continue_call_chain(
                 if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
                     continue;
                 }
+                super::we_exec::drop_whole_result();
                 match loader.with_builtin_message(hwnd, msg, mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b)) {
                     // A value kept for the program comes back whole
                     // (ADR-0214).

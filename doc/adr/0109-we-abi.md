@@ -71,7 +71,7 @@ WE's first milestone begins (`doc/TODOs.md`, "WE"). The container and the execut
 - **The container:** neither ELF nor a new format. It is the LX layout with signature `WE` and a 64-bit extension (ADR-0179); the psABI's ELF-specific parts reach it through `lx-link`, which maps the x86-64 relocations onto LX fixups.
 - **The red zone:** no deviation. Guests run at ring 3 since ADR-0113, so a trap or interrupt switches to the ring-0 stack and the 128 bytes below RSP are never touched (ADR-0180).
 - **Types:** fixed-width types keep their widths, as Windows kept its `DWORD32`-style ones: `ULONG` and `LONG` 32-bit.
-  - Pointer-sized integer types are added under Windows' naming pattern: `ULONG_PTR`, `LONG_PTR`, `INT_PTR`, `UINT_PTR`, defined from `<stdint.h>`'s `uintptr_t` / `intptr_t`.
+  - Pointer-sized integer types are added under Windows' naming pattern: `ULONG_PTR`, `LONG_PTR`, `INT_PTR`, `UINT_PTR`, defined from `<stdint.h>`'s `uintptr_t` / `intptr_t`. (Since ADR-0214, `ULONG_PTR` and `LONG_PTR` are `unsigned long` and `long` in both models, the same widths.)
   - `MPARAM` and `MRESULT` become pointer-sized: they carry pointers in PM messages (Warpine's own choice).
 - **Handles:** values of 32 significant bits in every process kind, as 64-bit Windows shares handles with 32-bit programs, so LX, NE and WE programs share windows, files and semaphores (ADR-0180 point 6).
 - **OS/2 exceptions: table-based.** x64 Windows replaced stack-registered handlers with function tables (`.pdata` / `.xdata`). WE likewise drops OS/2's chain of per-thread registration records (`FS:[0]`, the TIB's `pexchain`):

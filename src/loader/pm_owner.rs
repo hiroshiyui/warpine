@@ -619,10 +619,14 @@ impl Loader {
         let menu_id = wm.get_window(menu).map_or(0, |m| m.id);
         if wnd_proc == 0 { return OwnerSetup::Skip; }
         let face = wm.menu_face(menu);
-        let w = super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, face);
+        let mut items = m_items(&wm, menu);
+        let w = super::pm_menuitems::owner_item_w(&items, id, face);
+        // hItem: the item's handle, as WM_DRAWITEM's (code review
+        // 2026-12-21: a program reading its data there found 0).
+        let handle = find_menu_item(&mut items, id).map_or(0, |i| i.handle);
         // The default row in the menu's font (round eight P1).
         let h = super::pm_types::pulldown_row_h(face);
-        let block = self.owner_item([menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32], 0);
+        let block = self.owner_item([menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32], handle);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_MEASUREITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps: 0 }
     }
 
@@ -925,6 +929,10 @@ mod tests {
         l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
         let b = block(0x80_0000_6000);
         assert_eq!((b.len(), b[10], b[11], b[12]), (13, 5, 0x6000, 0x80), "hItem's halves");
+        // WM_MEASUREITEM names the same handle (code review 2026-12-21).
+        let measure = OwnerCall { control: menu, kind: OwnerCallKind::MeasureMenuItem { id: 5 } };
+        let b = match l.owner_call_setup(&measure) { OwnerSetup::Call { block, msg: WM_MEASUREITEM, .. } => block, other => panic!("{other:?}") };
+        assert_eq!((b[10], b[11], b[12]), (5, 0x6000, 0x80));
     }
 
     #[test]

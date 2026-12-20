@@ -62,6 +62,16 @@ static void check(const char *what, int ok)
     say(ok ? ": ok\n" : ": FAIL\n");
 }
 
+/* A subclass that passes everything on to the list box's own procedure. */
+static PFNWP list_proc;
+static int subclass_calls, subclass_ok;
+
+static MRESULT EXPENTRY list_subclass(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    subclass_calls++;
+    return list_proc(hwnd, msg, mp1, mp2);
+}
+
 static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
     switch (msg) {
@@ -90,6 +100,25 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
         handles_ok = handles_ok
             && (ULONG_PTR)WinSendMsg(WinWindowFromID(hwnd, ID_OWNER), LM_QUERYITEMHANDLE, MPFROMSHORT(1), 0) == handles[1]
             && WinSendDlgItemMsg(hwnd, ID_LIST, LM_QUERYITEMHANDLE, MPFROMSHORT(0), 0) == 0;
+        /* A subclassed list keeps a handle as any does, and one of 32
+         * bits that reads as an address of Warpine's comes back as set. */
+        {
+            HWND list = WinWindowFromID(hwnd, ID_LIST);
+            ULONG_PTR low = 0x40001000UL;
+            list_proc = WinSubclassWindow(list, list_subclass);
+            subclass_ok = list_proc != NULL;
+            for (i = 0; i < 3 && subclass_ok; i++) {
+                subclass_ok = WinSendMsg(list, LM_SETITEMHANDLE, MPFROMSHORT(i), (MPARAM)handles[i])
+                    && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(i), 0) == handles[i];
+            }
+            subclass_ok = subclass_ok && subclass_calls >= 6
+                && WinSendMsg(list, LM_SETITEMHANDLE, MPFROMSHORT(3), (MPARAM)low)
+                && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(3), 0) == low;
+            if (list_proc) WinSubclassWindow(list, list_proc);
+            subclass_ok = subclass_ok
+                && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(3), 0) == low
+                && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(2), 0) == handles[2];
+        }
         WinInvalidateRect(WinWindowFromID(hwnd, ID_OWNER), NULL, FALSE);
         /* Dismissed once the owner-drawn items have been painted. */
         WinStartTimer(WinQueryAnchorBlock(hwnd), hwnd, TIMER_ID, 300);
@@ -285,6 +314,7 @@ int main(void)
     check("WM_DRAWITEM with an OWNERITEM", drawn >= 1 && draw_ok == drawn);
     check("LM_SETITEMHANDLE keeps a pointer past 4 GB, LM_QUERYITEMHANDLE gives it whole", handles_ok);
     check("OWNERITEM.hItem is the item's handle, whole", handle_draws >= 1 && draw_handle_ok == handle_draws);
+    check("a subclassed list keeps handles whole, and one that reads as a pool address as set", subclass_ok);
     check("BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox", dlg_result == DLG_RESULT);
     check("WM_CLOSE ends the loop, WinDestroyWindow", WinDestroyWindow(frame));
     DosFreeMem(mem);

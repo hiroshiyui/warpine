@@ -706,3 +706,17 @@ Stage 5b gave a built-in handler a message's pointer whole (`with_builtin_mparam
 **Tests.** Unit tests place each structure below 4 GB and in the area (`pm_notebook`, `pm_mle`, `pm_spin`, `pm_container`, `pm_circslider`, `pm_slider`, `pm_track`, `pm_window`, `pm_message`). `samples/we_pm_test` (94 checks) and `we_cnr_test` (27) make the messages with all their memory in the area; `rust_pm_more` sets and asks a `BOOKPAGEINFO` at both widths. Unit tests only: the default `WM_QUERYTRACKINFO`, and a page's dialog template in the area, whose test has built-in items alone (the `CREATESTRUCT` pointers of an item of the program's class there are not tested). A posted message with such a pointer that Warpine dispatches itself is checked up to its step; the step's run is checked by `we_pm_test`'s broadcast.
 
 **Measures.** `REACH_COUNTS` is unchanged (messages are not calls): `Values` 327, `Whole` 674.
+
+## Addendum 2026-12-21: values a control keeps for the program (round thirty-five)
+
+Round thirty-four left a message parameter that is a value by the API at 32 bits. ADR-0214 decides it: such a value is pointer-sized in a WE program, and it is never a pointer to this ADR's mechanisms, so it is not lowered, not followed, not given a stand-in and not bounded by a copy.
+
+- **What:** a list box item's handle, a menu item's, a notebook page's data; and a thread's parameter (`PFNTHREAD` takes a `ULONG_PTR`).
+- **How:** `with_builtin_message` asks `value_mparams` which parameter the window's class keeps as a value; the handler takes it with `message_value` and returns one with `note_whole_result`. The built-in classes' procedure (`WrpBuiltinWindowProc`) does the same for a control the program subclassed.
+- **Measures:** `REACH_COUNTS` is unchanged (`Values` 327, `Whole` 674); `tests/we_area_gaps.txt` stays empty.
+
+**Left open.**
+- `WinBroadcastMsg` does not carry such a value whole.
+- `FILEDLG.ulUser`, `FONTDLG.ulUser` and `WrpNotify`'s `ulUser` stay 32 bits (`doc/TODOs.md`).
+- An owner-drawn menu item's `OWNERITEM` in a WE program, a posted handle message and a combination box passing a handle on to its list are checked by unit tests or not at all, by no sample (round thirty-seven's scripted sample).
+

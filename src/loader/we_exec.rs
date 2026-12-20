@@ -55,8 +55,10 @@ struct WideMparams {
     /// below 4 GB or in the pool's window, their slots
     /// [`NO_MEMORY`](super::guest_ptr::NO_MEMORY).
     ptrs: u16,
-    /// A pointer result whole, for a call that returns one into its
-    /// argument ([`note_pointer_result`]).
+    /// A result as the program is to get it: a pointer whole, for a call
+    /// that returns one into its argument ([`note_pointer_result`]), or
+    /// a value a control keeps for the program ([`note_whole_result`]),
+    /// which is never raised as an address would be.
     result: Option<u64>,
 }
 
@@ -132,8 +134,26 @@ pub(crate) fn message_value(k: usize, low: u32) -> u64 {
 /// (ADR-0214), whose low half is the handler's result: a WE program gets
 /// all of it where the result goes back whole (the call boundary, a
 /// chain's step).
+///
+/// A value of 32 bits is noted too: unnoted it would go back as a
+/// pointer result does, and one that reads as a pool address or a
+/// stand-in would be raised to another value (code review 2026-12-21).
 pub(crate) fn note_whole_result(v: u64) {
-    if is_wide(v) { WIDE_MPARAMS.with(|c| c.set(WideMparams { result: Some(v), ..c.get() })); }
+    WIDE_MPARAMS.with(|c| c.set(WideMparams { result: Some(v), ..c.get() }));
+}
+
+/// No result is noted any more: before a message whose result a chain
+/// takes, and after one whose result nobody takes (a posted message),
+/// so a note never outlives its message (code review 2026-12-21).
+pub(crate) fn drop_whole_result() {
+    WIDE_MPARAMS.with(|c| c.set(WideMparams { result: None, ..c.get() }));
+}
+
+thread_local! {
+    /// What the built-in classes' procedure noted as its result
+    /// ([`note_whole_result`]) in the registry call being made, for the
+    /// call's return (`we_registry_from` to `we_api_call`).
+    static KEPT_RESULT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// The whole result a handler noted for the result `low` it returned
@@ -1394,8 +1414,13 @@ impl super::Loader {
         };
         // WM_SETFOCUS owed for focus changes this call made (round five P1).
         let result = self.send_deferred_focus(vcpu_id, result);
+        // Taken whatever the result, so none is left for a later call.
+        let kept = KEPT_RESULT.with(std::cell::Cell::take);
         match result {
-            ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
+            ApiResult::Normal(v) => {
+                let rax = kept.filter(|&w| w as u32 == v).unwrap_or_else(|| result_kind.rax(self, v));
+                self.we_return_raw(vcpu, vcpu_id, ordinal, rax)
+            }
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
     }
@@ -1412,11 +1437,26 @@ impl super::Loader {
         // One into the reservation area is kept whole for the
         // handler that takes it there (`message_pointer`, ADR-0213
         // stage 5b), its 32-bit value `NO_MEMORY`.
+        // A parameter the window keeps as a value for the program
+        // (`value_mparams`, ADR-0214) goes whole, as `WinSendMsg` gives
+        // it: a subclassed list box, menu or notebook keeps a handle as
+        // one not subclassed does (code review 2026-12-21).
         let mut lowered = Ok(());
         let mut wide_message = [0u64; 2];
-        if LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name)) {
-            let mparams = (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0);
-            for (i, k) in mparams.enumerate() {
+        let mut whole_values = [None; 2];
+        let builtin_proc = LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name));
+        if builtin_proc {
+            let mparams: Vec<usize> = (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0).collect();
+            let mp = |i: usize| mparams.get(i).map_or(0, |&k| registers[k]);
+            // (hwnd, msg, mp1, mp2), as every row of the list takes them.
+            let values = self.value_mparams(registers[0] as u32, registers[1] as u32, mp(0), mp(1));
+            for (i, k) in mparams.into_iter().enumerate() {
+                if i < whole_values.len() && values & (1 << i) != 0 {
+                    let low = registers[k] as u32;
+                    whole_values[i] = Some((low, registers[k]));
+                    registers[k] = u64::from(low);
+                    continue;
+                }
                 match self.builtin_mparam(registers[k]) {
                     Some(low) => registers[k] = u64::from(low),
                     None if i < wide_message.len() && self.ext_offset(registers[k]).is_some() => {
@@ -1477,8 +1517,10 @@ impl super::Loader {
                 let before_whole = WIDE_MPARAMS.with(|c| c.replace(wide));
                 let result = if structs.is_empty() {
                     let before = WIDE_MESSAGE.with(|c| c.replace(wide_message));
+                    let before_values = WHOLE_VALUES.with(|c| c.replace(whole_values));
                     let r = (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
                     WIDE_MESSAGE.with(|c| c.set(before));
+                    WHOLE_VALUES.with(|c| c.set(before_values));
                     r
                 } else {
                     match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args, &far) {
@@ -1490,7 +1532,10 @@ impl super::Loader {
                         }
                     }
                 };
-                WIDE_MPARAMS.with(|c| c.set(before_whole));
+                // A value the built-in procedure returns for the program
+                // goes back as it is (`we_api_call`).
+                let noted = WIDE_MPARAMS.with(|c| c.replace(before_whole)).result;
+                KEPT_RESULT.with(|c| c.set(noted.filter(|_| builtin_proc)));
                 // What the call wrote in a pointer's place: an
                 // address in the pool is the window's (ADR-0187).
                 for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
@@ -2238,6 +2283,89 @@ mod tests {
         // Memory the table says is Warpine's own: none for the handler.
         let none = l.we_through_copies(&raw, &[(6, None)], [0; REGISTER_ARGS], &|_| None, &mut |_, stack| stack(0));
         assert_eq!(none.expect("made"), Some(u64::from(crate::loader::guest_ptr::NO_MEMORY)));
+    }
+
+    /// ADR-0214, code review 2026-12-21: a handle comes back from the
+    /// call boundary as it was set, whatever it reads as: one past 32
+    /// bits, and one of 32 bits that reads as a pool address (never
+    /// raised to the window's). A result noted for one call is not the
+    /// next call's.
+    #[test]
+    fn a_kept_value_returns_from_the_boundary_as_it_was_set() {
+        use crate::loader::constants::{LIT_END, LM_INSERTITEM, LM_QUERYITEMCOUNT, LM_QUERYITEMHANDLE, LM_SETITEMHANDLE, WE_POOL_BASE};
+        const TID: u32 = 1;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let call = |name: &str, a: &[u64]| {
+            let ordinal = WE_CALLS.iter().find(|c| c.module == "PMWIN" && c.name == name).unwrap_or_else(|| panic!("{name}")).ordinal;
+            let (_, relative, row) = we_pm(ordinal).unwrap_or_else(|| panic!("{name} is a PM call"));
+            let mut registers = [0u64; REGISTER_ARGS];
+            for (r, &v) in registers.iter_mut().zip(a) { *r = v; }
+            l.we_pm_from(TID, relative, row, registers, &|_| None)
+        };
+        let list = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(TID, hmq);
+            let frame = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            wm.create_window("WC_LISTBOX".to_string(), frame, hmq)
+        };
+        let text = 0x0010_0000u32;
+        l.guest_write_bytes(text, b"one\0").unwrap();
+        assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_INSERTITEM), u64::from(LIT_END), u64::from(text)]), (ApiResult::Normal(0), None)));
+        let pool = u64::from(WE_POOL_BASE) + 0x1000;
+        assert_ne!(l.we_raise(pool as u32), pool, "a pointer result of this value would be raised");
+        for handle in [pool, 0xFEDC_BA98_7654_3210, WE_HIGH_BASE + 0x2000, 7] {
+            assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_SETITEMHANDLE), 0, handle]), (ApiResult::Normal(1), None)), "{handle:#x}");
+            match call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMHANDLE), 0, 0]) {
+                (ApiResult::Normal(low), Some(whole)) => assert_eq!((low, whole), (handle as u32, handle)),
+                other => panic!("{handle:#x}: {other:?}"),
+            }
+            // The next call's result is its own.
+            assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMCOUNT), 0, 0]), (ApiResult::Normal(1), None)));
+        }
+        // A posted query's note is dropped: a later taker gets its own.
+        note_whole_result(0x1_0000_0005);
+        drop_whole_result();
+        assert_eq!(take_whole_result(5), 5);
+    }
+
+    /// Code review 2026-12-21: a WE subclass passes a message on to the
+    /// built-in classes' procedure (`WrpBuiltinWindowProc`), which keeps
+    /// a handle whole and gives it back whole, as an unsubclassed list
+    /// does through `WinSendMsg`.
+    #[test]
+    fn the_builtin_procedure_keeps_a_subclassed_controls_value_whole() {
+        use crate::loader::constants::{LIT_END, LM_INSERTITEM, LM_QUERYITEMHANDLE, LM_SETITEMHANDLE, WE_POOL_BASE};
+        use crate::loader::vm_backend::mock::MockVcpu;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut vcpu = MockVcpu::new();
+        let (entry, call) = WE_CALLS.iter().find(|c| c.name == "WrpBuiltinWindowProc").and_then(|c| we_call(c.ordinal)).expect("a row");
+        let list = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let frame = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            wm.create_window("WC_LISTBOX".to_string(), frame, hmq)
+        };
+        let text = 0x0010_0000u32;
+        l.guest_write_bytes(text, b"one\0").unwrap();
+        let mut send = |msg: u32, mp1: u64, mp2: u64| {
+            let r = l.we_registry_from(&mut vcpu, 0, entry, call, [u64::from(list), u64::from(msg), mp1, mp2, 0, 0], &|_| None);
+            (r, KEPT_RESULT.with(std::cell::Cell::take))
+        };
+        assert!(matches!(send(LM_INSERTITEM, u64::from(LIT_END), u64::from(text)), (ApiResult::Normal(0), None)));
+        for handle in [WE_HIGH_BASE + 0x2000, 0x80_0000_4000, 0xFEDC_BA98_7654_3210, u64::from(WE_POOL_BASE) + 0x1000] {
+            assert!(matches!(send(LM_SETITEMHANDLE, 0, handle), (ApiResult::Normal(1), None)), "{handle:#x}");
+            match send(LM_QUERYITEMHANDLE, 0, 0) {
+                (ApiResult::Normal(low), Some(whole)) => assert_eq!((low, whole), (handle as u32, handle)),
+                other => panic!("{handle:#x}: {other:?}"),
+            }
+        }
+        // An index past 32 bits is still no value.
+        assert!(matches!(send(LM_SETITEMHANDLE, 0xFEDC_BA98_7654_3210, 1), (ApiResult::Normal(0), None)));
     }
 
     /// ADR-0213 stage 5b: Warpine's own handling of a message takes a
