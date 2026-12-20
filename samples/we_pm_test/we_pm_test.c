@@ -686,8 +686,8 @@ static int sliders_ok(char *m)
     return ok;
 }
 
-/* A broadcast to a frame's built-in children with a pointer: the title
- * bar takes its text from where the program has it. */
+/* A broadcast to a frame's built-in children with a pointer: the spin
+ * button among them takes its array from where the program has it. */
 static int broadcast_ok(char *m)
 {
     ULONG flags = FCF_TITLEBAR;

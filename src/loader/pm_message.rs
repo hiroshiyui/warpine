@@ -516,9 +516,11 @@ mod tests {
         let c = chain(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, far, BMSG_SEND));
         assert!(c.steps.contains(&CallStep::BuiltinWhole { hwnd: frame, msg: WM_USER, mp1: 7, mp2: far }), "{:?}", c.steps);
         // A pointer of the window stays a word, as before.
-        let window = l.we_raise(0x0200_0000);
+        use crate::loader::constants::{WE_HIGH_BASE, WE_POOL_BASE};
+        let window = l.we_raise(WE_POOL_BASE + 0x1000);
+        assert!(window >= WE_HIGH_BASE);
         let c = chain(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, window, BMSG_SEND));
-        assert!(c.steps.contains(&CallStep::Builtin { hwnd: frame, msg: WM_USER, mp1: 7, mp2: 0x0200_0000 }), "{:?}", c.steps);
+        assert!(c.steps.contains(&CallStep::Builtin { hwnd: frame, msg: WM_USER, mp1: 7, mp2: WE_POOL_BASE + 0x1000 }), "{:?}", c.steps);
         // Posted: the queue holds the address whole.
         assert!(matches!(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER + 1, far, 3, BMSG_POST), ApiResult::Normal(1)));
         let wm = l.shared.window_mgr.lock_or_recover();

@@ -2857,16 +2857,16 @@ impl Loader {
         // The GRIDINFO and its squares where the program has them.
         let gi = self.alias_ptr(gi);
         let rd16 = |o: u32| self.read_at::<u16>(gi.checked_add(u64::from(o))?).map(|v| i32::from(v as i16));
-        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.ptr_word_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))))
+        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.ptr_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))))
         else { return false };
-        if pgrid != 0 {
+        if !pgrid.is_null() {
             // One GRIDSQUARE for each square of the grid: their marks.
             let Some(g) = self.cnr_grid(hwnd) else { return false };
             // In i64: a window 2^20 wide with one-pel squares has 2^40
             // (code review 2026-12-04: the i32 product overflowed).
             let count = usize::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(0).min(MAX_GRID_SQUARES);
             let mut unavail = HashSet::new();
-            let squares = self.alias_ptr(pgrid);
+            let squares = pgrid;
             for k in 0..count as u64 {
                 let at = k * u64::from(GRIDSQUARE_SIZE);
                 let (Some(number), Some(state)) = (self.u32_at(squares, at), self.u32_at(squares, at + 4))
@@ -2902,9 +2902,8 @@ impl Loader {
             .and(self.put_u32_at(gi, u64::from(GI_SQUARES), count)).is_none() {
             return false;
         }
-        let Some(pgrid) = self.ptr_word_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
-        if pgrid == 0 { return true; }
-        let squares = self.alias_ptr(pgrid);
+        let Some(squares) = self.ptr_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
+        if squares.is_null() { return true; }
         let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
         (1..=(count as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
             let at = u64::from(n - 1) * u64::from(GRIDSQUARE_SIZE);

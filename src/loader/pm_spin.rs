@@ -279,8 +279,8 @@ impl Loader {
                 let step: u64 = if self.is_we() { 8 } else { 4 };
                 let mut items = Vec::with_capacity(count);
                 for i in 0..count as u64 {
-                    let Some(p) = self.ptr_word_at(array, step * i) else { return Some(ok(false)) };
-                    let mut s = if p != 0 { self.string_cp_at(self.alias_ptr(p), cp) } else { String::new() };
+                    let Some(p) = self.ptr_at(array, step * i) else { return Some(ok(false)) };
+                    let mut s = if p.is_null() { String::new() } else { self.string_cp_at(p, cp) };
                     if s.len() > MAX_SPIN_ITEM_LEN {
                         let mut end = MAX_SPIN_ITEM_LEN;
                         while !s.is_char_boundary(end) { end -= 1; }
@@ -808,6 +808,9 @@ mod tests {
             assert_eq!(fx.text(spin), "Wed", "{arr:#x}: the third 8-byte pointer");
             fx.send(spin, SPBM_SPINDOWN, 1, 0);
             assert_eq!(fx.text(spin), "Tue");
+            // Strings read for the call's length take no stand-in (code
+            // review of round thirty-four: each took a step for good).
+            assert_eq!(l.shared.we_aliases.lock_or_recover().made(), 0);
             // The value's text and its index, asked into the same place.
             let out = strs + 0x80;
             assert_eq!(l.with_builtin_mparams(out, 16 | (SPBQ_DONOTUPDATE << 16) as u64, |mp1, mp2| fx.send(spin, SPBM_QUERYVALUE, mp1, mp2)), Some(1));

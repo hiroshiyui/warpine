@@ -162,6 +162,16 @@ impl super::Loader {
     /// pointer lowered, or a stand-in for one into the reservation area
     /// (`alias_ptr` follows either). None when it cannot be read or is no
     /// memory of the program.
+    /// The pointer member at `p + off`, at the program's width, to follow
+    /// now: no stand-in is made for it, so a pointer read only for the
+    /// call's length takes no step of the table (code review of round
+    /// thirty-four). [`Self::ptr_word_at`] is for a pointer Warpine keeps.
+    pub(crate) fn ptr_at(&self, p: GuestPtr, off: u64) -> Option<GuestPtr> {
+        let at = p.checked_add(off)?;
+        if !self.is_we() { return self.read_at::<u32>(at).map(GuestPtr::narrow); }
+        self.read_at::<u64>(at).map(GuestPtr::wide)
+    }
+
     pub(crate) fn ptr_word_at(&self, p: GuestPtr, off: u64) -> Option<u32> {
         let at = p.checked_add(off)?;
         if !self.is_we() { return self.read_at::<u32>(at); }

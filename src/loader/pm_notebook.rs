@@ -971,7 +971,9 @@ impl Loader {
             return false;
         }
         let field = |flag: u32, o: u32| if fl & flag != 0 { rd(o) } else { None };
-        let text = |flag: u32, o: u32| (fl & flag != 0).then(|| self.notebook_text(hwnd, self.alias_ptr(ptr(o).unwrap_or(0))));
+        // A string is read now: followed without a stand-in.
+        let text = |flag: u32, o: u32| (fl & flag != 0)
+            .then(|| self.notebook_text(hwnd, self.ptr_at(at, self.bpi(o)).unwrap_or(GuestPtr::narrow(0))));
         let (data, page, status) = (field(BFA_PAGEDATA, BPI_PAGEDATA), field(BFA_PAGEFROMHWND, BPI_HWNDPAGE),
                                     text(BFA_STATUSLINE, BPI_PSZSTATUSLINE));
         let tab = text(BFA_MAJORTABTEXT, BPI_PSZMAJORTAB).or_else(|| text(BFA_MINORTABTEXT, BPI_PSZMINORTAB));
@@ -1021,12 +1023,12 @@ impl Loader {
         for i in 0..count {
             let Some(at) = array.checked_add(u64::from(i) * off(NOTEBOOK_BUTTON_BYTES)) else { return false };
             let (Some(text), Some(id), Some(image), Some(style)) =
-                (self.ptr_word_at(at, 0), self.u32_at(at, off(4)), self.u32_at(at, off(8)), self.u32_at(at, off(12)))
+                (self.ptr_at(at, 0), self.u32_at(at, off(4)), self.u32_at(at, off(8)), self.u32_at(at, off(12)))
                 else { return false };
             if id > BKA_MAXBUTTONID {
                 return false;
             }
-            specs.push((self.notebook_text(hwnd, self.alias_ptr(text)), id, image, style));
+            specs.push((self.notebook_text(hwnd, text), id, image, style));
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1073,12 +1075,12 @@ impl Loader {
             let _ = self.put_u32_at(at, self.bpi(o), v);
         };
         let text_into = |cb: u32, psz: u32, text: &str| {
-            let (Some(len), Some(buf)) = (self.u32_at(at, self.bpi(cb)), self.ptr_word_at(at, self.bpi(psz))) else { return };
-            if len == 0 || buf == 0 { return; }
+            let (Some(len), Some(buf)) = (self.u32_at(at, self.bpi(cb)), self.ptr_at(at, self.bpi(psz))) else { return };
+            if len == 0 || buf.is_null() { return; }
             let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
             // Best effort: a text whose buffer cannot take it is left out,
             // as before (the words above decide the message's answer).
-            let _ = self.write_text_out(self.alias_ptr(buf), len as usize, &bytes);
+            let _ = self.write_text_out(buf, len as usize, &bytes);
         };
         if fl & BFA_PAGEDATA != 0 { wr(BPI_PAGEDATA, p.data); }
         if fl & BFA_PAGEFROMHWND != 0 { wr(BPI_HWNDPAGE, p.hwnd); }

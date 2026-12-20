@@ -495,6 +495,8 @@ impl super::Loader {
                 // `MLM_IMPORT` / `MLM_EXPORT` follow (`alias_ptr`).
                 let buf = self.alias_of_message(1, mp1);
                 self.with_mle(hwnd, |w| {
+                    // (NO_MEMORY is no address of any program's: a
+                    // pointer the boundary could not place.)
                     if buf == 0 || buf == super::guest_ptr::NO_MEMORY || mp2 == 0 || mp2 > MAX_TRANSFER { return 0; }
                     w.mle.transfer = (buf, mp2);
                     1
@@ -504,12 +506,14 @@ impl super::Loader {
                 let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
                 // The buffer's address at the program's width, as it gave it.
                 let place = message_pointer(1, mp1);
-                let address = if self.is_we() {
-                    self.write_at::<u64>(place, if buf == 0 { 0 } else { self.we_raise(buf) })
+                // (None is written for NULL: code review of round
+                // thirty-four.)
+                let address = place.is_null() || if self.is_we() {
+                    self.write_at::<u64>(place, if buf == 0 { 0 } else { self.we_raise(buf) }).is_some()
                 } else {
-                    self.write_at::<u32>(place, buf)
+                    self.write_at::<u32>(place, buf).is_some()
                 };
-                let ok = (mp1 == 0 || address.is_some())
+                let ok = address
                     && (mp2 == 0 || self.write_at::<u32>(message_pointer(2, mp2), size).is_some());
                 (ok && buf != 0) as u32
             }
