@@ -374,8 +374,20 @@ int main( void )
                            vb == (somVaBuf)( far + 0x600 ) && somVaBuf_add( vb, (char *)&big, tk_pointer ) == 1
                            && somVaBuf_add( vb, (char *)n, tk_long ) == 1
                            && ( somVaBuf_get_valist( vb, args ), somvalistGetTarget( *args ) == (unsigned long)big ) );
+                    somvalistSetTarget( *args, (unsigned long)deep );
+                    check( "somvalistSetTarget / GetTarget: an object anywhere, whole",
+                           somvalistGetTarget( *args ) == (unsigned long)deep );
                     somVaBuf_destroy( vb );
                 }
+
+                /* A string there, printed. */
+                strcpy( far + 0x700, "from afar" );
+                printed[0] = '\0';
+                somSetOutChar( catch_char );
+                somPrintf( "<%s>", far + 0x700 );
+                somSetOutChar( 0 );
+                check( "somPrintf: a string anywhere", strcmp( printed, "<from afar>" ) == 0 );
+                printed[0] = '\0';
                 DosFreeMem( far );
             } else {
                 check( "DosAllocMem for the SOM calls' memory", 0 );

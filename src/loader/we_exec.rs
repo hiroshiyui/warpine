@@ -597,10 +597,6 @@ fn we_pm(ordinal: u32) -> Option<(&'static str, u32, &'static WeCall)> {
     WE_CALLS.iter().find(|c| c.ordinal == ordinal && c.module == module).map(|c| (module, ordinal - base, c))
 }
 
-/// Registry calls whose MPARAMs are lowered as a built-in window's
-/// handling lowers them (`Loader::builtin_mparam`), not refused past 32
-/// bits: the built-in classes' window procedure, which a WE subclass
-/// passes its messages on to (round thirteen's review).
 /// Whether `module`'s call `name` has a handler that follows a stand-in
 /// (`we_alias.rs`) for a pointer into the reservation area: the boundary
 /// lowers such a pointer to one, and every access of the handler to
@@ -616,6 +612,21 @@ pub(crate) fn aliased(module: &str, name: &str) -> bool {
 /// first argument, the object of a method call, as an `unsigned long`.
 const RAISED_RESULTS: &[(&str, &str)] = &[("SOM", "somvalistGetTarget")];
 
+/// Calls with an argument that is an integer by its type and a pointer
+/// by its use (the call, the argument): lowered as a SOM word is
+/// (`som_lower`), not cut to its low half. `somvalistSetTarget`'s value.
+const LOWERED_VALUES: &[(&str, &str, usize)] = &[("SOM", "somvalistSetTarget", 1)];
+
+/// The pointer arguments of `module`'s call `name`, as a call step's
+/// mask of arguments to raise (its first eight).
+pub(crate) fn pointer_mask(module: &str, name: &str) -> u8 {
+    WE_CALLS.iter().find(|c| c.module == module && c.name == name).map_or(0, |c| (c.pointers & 0xFF) as u8)
+}
+
+/// Registry calls whose MPARAMs are lowered as a built-in window's
+/// handling lowers them (`Loader::builtin_mparam`), not refused past 32
+/// bits: the built-in classes' window procedure, which a WE subclass
+/// passes its messages on to (round thirteen's review).
 const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc")];
 
 /// The calls taking WE's own 64-bit exception records (`we_xcpt.rs`).
@@ -719,7 +730,7 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // A PMWIN call's pointers its handler takes whole (`we_pm.rs`).
     // A PM call's pointers copied by their lengths or taken whole
     // (`we_sized.rs`).
-    // A SOM call's, as stand-ins the kernel follows (`ALIASED_MODULES`).
+    // A SOM or bus call's, as stand-ins its handler follows (`aliased`).
     let aliased = if route == Route::Registry && aliased(row.module, row.name) { row.pointers } else { 0 };
     let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 } | super::we_sized::covered(row) | aliased;
     // PMGPI's strings the boundary's kept copies would still take
@@ -1783,6 +1794,9 @@ impl super::Loader {
                     None => lowered = Err(ArgError::PointerAbove4Gb(k)),
                 }
             }
+        }
+        for &(_, _, k) in LOWERED_VALUES.iter().filter(|v| (v.0, v.1) == (entry.module, entry.name)) {
+            if k < REGISTER_ARGS { registers[k] = u64::from(self.som_lower(registers[k])); }
         }
         let argc = usize::from(call.args);
         // Structures converted (`STRUCT_CALLS`): pointers checked

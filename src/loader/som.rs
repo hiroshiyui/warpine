@@ -1206,8 +1206,11 @@ impl Loader {
     /// A WE program's 8-byte word as the kernel keeps it: 32 bits as they
     /// are, a pointer into the window lowered, one into the reservation
     /// area its stand-in, any other (a sign-extended integer) its low half.
+    /// A pointer into the area that no stand-in is left for is no memory,
+    /// never its low half, which may be an address of the program's.
     pub(super) fn som_lower(&self, v: u64) -> u32 {
-        u32::try_from(v).ok().or_else(|| self.alias_lower(v)).unwrap_or(v as u32)
+        let none = || if self.ext_offset(v).is_some() { super::guest_ptr::NO_MEMORY } else { v as u32 };
+        u32::try_from(v).ok().or_else(|| self.alias_lower(v)).unwrap_or_else(none)
     }
 
     /// Where the kernel's address `at` is in the program's memory: the
@@ -1513,7 +1516,13 @@ impl Loader {
             }
         });
         if off.is_none() { log::warn!("SOM: no instance data {token:#x} in object {obj:#x}"); }
-        off.map(|off| obj.wrapping_add(off))
+        // In an object in the reservation area the place is counted at
+        // the program's address: the object's stand-in may stand for
+        // fewer bytes than the object has (no run left for it).
+        off.and_then(|off| match self.alias_address(obj) {
+            Some(va) => self.alias_lower(va.checked_add(u64::from(off))?),
+            None => Some(obj.wrapping_add(off)),
+        })
     }
 
     /// The table of `somInitInfo` entries of ready class `cls` (made once):
@@ -2299,9 +2308,9 @@ impl Loader {
     /// it cannot be read.
     fn som_format(&self, fmt: u32, args: &mut dyn FormatArgs) -> Vec<u8> {
         let Some(fmt) = self.som_bytes(fmt, MAX_PRINT) else { return Vec::new() };
-        // A string's pointer: a WE program's in the high window lowered.
-        let string_at = |p: u64| u32::try_from(p).ok().or_else(|| self.we_lower(p))
-            .and_then(|p| self.som_bytes(p, MAX_PRINT)).unwrap_or_default();
+        // A string's pointer: a WE program's in the high window lowered,
+        // one into the reservation area its stand-in.
+        let string_at = |p: u64| self.som_bytes(self.som_lower(p), MAX_PRINT).unwrap_or_default();
         let mut out = c_format(&fmt, args, &string_at);
         out.truncate(MAX_PRINT);
         out
@@ -2393,7 +2402,8 @@ impl Loader {
         }
         let file = if file == 0 { self.som_kernel_file() } else { file };
         let step = CallStep::hook_raised(routine, vec![code, file, line], 0b10, false);
-        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(result)))
+        // The result may be an object: a WE caller gets its own address.
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::ReturnRaised(result)))
     }
 
     /// The default `SOMError(code, file, line)`: a message on standard

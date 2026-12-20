@@ -3058,6 +3058,8 @@ fn continue_call_chain(
             regs.rax = match chain.then {
                 super::pm_hook::ChainThen::ReturnLast if loader.is_we() && chain.last == v => chain.last_wide,
                 super::pm_hook::ChainThen::ReturnRaised(_) if loader.is_we() => loader.we_raise(v),
+                // A dispatched method's result may be a pointer.
+                super::pm_hook::ChainThen::SomReturnScratch { .. } if loader.is_we() => loader.we_raise(v),
                 super::pm_hook::ChainThen::ReturnWide(w) if loader.is_we() => w,
                 _ => v as u64,
             };

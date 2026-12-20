@@ -885,7 +885,7 @@ impl Loader {
             ChainThen::LoadModule { hmod, phmod } => ChainEnd::Return(self.dll_inits_done(hmod, phmod, chain)),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),
             ChainThen::SomConstructed { cds } => ChainEnd::Return(self.som_constructed(cds)),
-            ChainThen::SomStoreLast { at } => ChainEnd::Return(self.som_store_last(at, chain.last)),
+            ChainThen::SomStoreLast { at } => ChainEnd::Return(self.som_store_last(at, chain.last, chain.last_wide)),
             ChainThen::SomReturnScratch { at } => ChainEnd::Return(self.som_return_scratch(at)),
             ChainThen::SomWalkDone { ctrl, obj, result } => ChainEnd::Return(self.som_walk_done(ctrl, obj, result)),
             ChainThen::LoadLibrary { hmod, scratch } => ChainEnd::Return(self.load_library_done(hmod, scratch, chain)),

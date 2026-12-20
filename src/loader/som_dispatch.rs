@@ -301,7 +301,10 @@ impl Loader {
             let bytes = self.guest_read_buffer(args, 4 * argc as usize)?;
             bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
         };
-        let step = CallStep::hook(method, words, false);
+        // The method is Warpine's own thunk: a WE program's pointers go
+        // back through the call boundary as the program's addresses.
+        let raised = if self.is_we() { super::we_exec::pointer_mask(entry.module, entry.name) } else { 0 };
+        let step = CallStep::hook_raised(method, words, raised, false);
         Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomStoreLast { at: ret })))
     }
 
@@ -373,8 +376,12 @@ impl Loader {
     }
 
     /// The end of a root method's apply: its result word to `at`; TRUE.
-    pub(crate) fn som_store_last(&self, at: u32, last: u32) -> u32 {
-        if at != 0 { let _ = self.set_som_word(at, last); }
+    /// A WE program's is the method's whole 64-bit result (`wide`): a
+    /// pointer past 4 GB, a negative `long`.
+    pub(crate) fn som_store_last(&self, at: u32, last: u32, wide: u64) -> u32 {
+        if at != 0 {
+            let _ = if self.is_we() { self.write_at::<u64>(self.som_at(at), wide) } else { self.set_som_word(at, last) };
+        }
         1
     }
 

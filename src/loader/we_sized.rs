@@ -27,6 +27,8 @@ pub(crate) enum Extent {
     /// A string a handler fails when it has no NUL within 64 KB: no
     /// memory then, never a part of it.
     Strz,
+    /// A `ULONG` count of `unit` bytes (no negative one).
+    UCount { arg: usize, unit: u32 },
     /// As `Count`, `max` bytes at most: what the handler itself stops at.
     CountMax { arg: usize, unit: u32, max: u32 },
     /// `unit` bytes for each of the count in the `LONG` argument `arg`
@@ -58,7 +60,7 @@ pub(crate) struct Sized {
 
 const fn r(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: false } }
 const fn w(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: true } }
-use Extent::{Bytes, Count, CountAt, CountMax, Own, Str, Strz, Warpines, With};
+use Extent::{Bytes, Count, CountAt, CountMax, Own, Str, Strz, UCount, Warpines, With};
 
 const POINTL: u32 = 8;
 const RECTL: u32 = 16;
@@ -150,8 +152,6 @@ fn escape_out(l: &super::Loader, a: &[u64]) -> Option<u32> {
     Some(if (n as i32) < 0 { 0 } else { n })
 }
 
-/// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
-/// fillet two points.
 /// A list of strings ended by an empty one, at argument `K`: to its
 /// last NUL, when it ends within [`STRING_LIST_MAX`] bytes.
 fn string_list<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
@@ -165,6 +165,8 @@ fn string_list<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
     None
 }
 
+/// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
+/// fillet two points.
 fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
 
 /// The modules whose calls the table sizes.
@@ -359,27 +361,28 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMWP", "WinQueryObject", &[r(0, Str)]),
     ("PMWP", "WinQueryObjectPath", &[w(1, Count { arg: 2, unit: 1 })]),
     ("PMWP", "WinCreateObject", &[r(0, Str), r(1, Str), r(2, Str), r(3, Str)]),
-    // WARPINE's own calls (round twenty-six); the bus calls take their
+    // WARPINE's own calls (round twenty-six); a string is `Strz` where
+    // its handler fails one without its NUL (`guest_cstr`). The bus calls take their
     // pointers as stand-ins instead (`we_exec::aliased`).
     ("WARPINE", "WrpQueryRuntimeBlock", &[w(0, Bytes(PLACE))]),
-    ("WARPINE", "WrpLoadIcon", &[r(0, Str)]),
-    ("WARPINE", "WrpLoadPackageIcon", &[r(0, Str)]),
+    ("WARPINE", "WrpLoadIcon", &[r(0, Strz)]),
+    ("WARPINE", "WrpLoadPackageIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadModuleIcon", &[r(0, Str)]),
-    ("WARPINE", "WrpQueryPackageInfo", &[r(0, Str), w(1, Bytes(WRPPACKAGEINFO))]),
-    ("WARPINE", "WrpQueryPackageSigner", &[r(0, Str), w(1, Count { arg: 2, unit: 1 })]),
-    ("WARPINE", "WrpQueryPackageGrants", &[r(0, Str), w(1, Count { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpQueryPackageInfo", &[r(0, Strz), w(1, Bytes(WRPPACKAGEINFO))]),
+    ("WARPINE", "WrpQueryPackageSigner", &[r(0, Strz), w(1, UCount { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpQueryPackageGrants", &[r(0, Strz), w(1, UCount { arg: 2, unit: 1 })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
-    ("WARPINE", "WrpShowHostNotification", &[r(0, Str), r(1, Str)]),
-    ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Str), r(1, Str)]),
-    ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Str), r(1, Str), r(3, With(string_list::<3>))]),
-    ("WARPINE", "WrpWpsReserveHandle", &[r(0, Str), w(1, Bytes(LONG))]),
-    ("WARPINE", "WrpQueryPipeClient", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
+    ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),
+    ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Strz), r(1, Strz), r(3, With(string_list::<3>))]),
+    ("WARPINE", "WrpWpsReserveHandle", &[r(0, Strz), w(1, Bytes(LONG))]),
+    ("WARPINE", "WrpQueryPipeClient", &[w(1, UCount { arg: 2, unit: 1 })]),
     // The requests are read at the call; a request's own buffer is an
     // address in it, which the workers reach where it is.
     ("WARPINE", "WrpIoOpenQueue", &[w(0, Bytes(LONG))]),
-    ("WARPINE", "WrpIoSubmit", &[r(1, Count { arg: 2, unit: WRPIOREQ }), w(3, Bytes(LONG))]),
-    ("WARPINE", "WrpIoSubmit2", &[r(1, Count { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
-    ("WARPINE", "WrpIoWait", &[w(1, Count { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
+    ("WARPINE", "WrpIoSubmit", &[r(1, UCount { arg: 2, unit: WRPIOREQ }), w(3, Bytes(LONG))]),
+    ("WARPINE", "WrpIoSubmit2", &[r(1, UCount { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
+    ("WARPINE", "WrpIoWait", &[w(1, UCount { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
 ];
 
 /// PMGPI's pointers its handlers take where they are, as PMWIN's of
@@ -416,6 +419,7 @@ impl super::Loader {
             Str => return Some(Span::Str),
             Strz => self.whole_string_len(GuestPtr::wide(arg(s.arg)?))?,
             Count { arg: k, unit } => long(raw, k)?.checked_mul(unit)?,
+            UCount { arg: k, unit } => (*raw.get(k)? as u32).checked_mul(unit)?,
             CountMax { arg: k, unit, max } => long(raw, k)?.checked_mul(unit)?.min(max),
             CountAt { arg: k, unit } => self.read_at::<u32>(GuestPtr::wide(arg(k)?))?.checked_mul(unit)?,
             Own { min, max } => self.read_at::<u32>(GuestPtr::wide(arg(s.arg)?))?.clamp(min, max),
@@ -495,7 +499,7 @@ mod tests {
                 assert_eq!(seen & (1 << s.arg), 0, "{name}: argument {} twice", s.arg);
                 seen |= 1 << s.arg;
                 match s.extent {
-                    Count { arg, .. } | CountMax { arg, .. } => assert!(arg < usize::from(row.args) && row.pointers & (1 << arg) == 0, "{name}"),
+                    Count { arg, .. } | CountMax { arg, .. } | UCount { arg, .. } => assert!(arg < usize::from(row.args) && row.pointers & (1 << arg) == 0, "{name}"),
                     CountAt { arg, .. } => assert!(row.pointers & (1 << arg) != 0 && arg != s.arg, "{name}"),
                     Own { min, max } => assert!(min <= max, "{name}"),
                     _ => {}
