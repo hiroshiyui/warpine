@@ -113,3 +113,48 @@ The third refused kind undone: a `WM_DESTROY` or a destroy-window hook (`HK_DEST
 **Warpine's choice (unverified):** the windows left without their `WM_DESTROY` once one has thrown.
 
 Tests: `callback_leave.rs`'s `leaving_a_destruction_removes_its_windows` and `only_calls_with_nothing_left_to_finish_are_left`; `cxx_callback_test` (19 checks at both widths): a throw out of `WM_DESTROY` caught around `WinDestroyWindow`, the frame and its client gone, a second `WinDestroyWindow` FALSE. Its `refused` mode now throws from a message-control hook.
+
+## Addendum 2026-12-20: the calls with work left are finished by Warpine (round thirty-one)
+
+Decision 3 refused every call whose API has something to finish after the program returns. Most of them are left now, at both widths: Warpine finishes what the API had begun, with no more calls into the program, and the program goes on at its `catch`.
+
+- **Every kind is decided in one place.** `callback_leave.rs`'s `leave_of` answers for each kind of frame and each ending of a chain: nothing held, finished by Warpine, or refused with its reason. Both it and `Loader::chain_left`, which does the finishing, name every ending: a new one does not compile until it is decided.
+- **A thread that ends inside a call is let go the same way** (`DosExit` in a dialog procedure, a killed thread): the same code runs for its frames, the refused kinds' too, before its queue and windows go. Until now only a chain's block was freed and a sent message answered there.
+
+What Warpine finishes:
+
+| The call left | What is finished |
+|---|---|
+| A modal loop: `WinDlgBox`, `WinProcessDlg`, `WinMessageBox`, a modal standard dialog (the dialog's procedure, a window's the loop dispatched to, the loop's message-filter hooks, a sent message, a `WM_HITTEST` or a journal playback it ran) | The loop is ended as a dismissed dialog's: off the screen, the windows it disabled enabled again. A dialog its call destroys (`WinDlgBox`, a message box, a standard dialog) is destroyed, no procedure called; `WinProcessDlg`'s stays, as after `WinDismissDlg`. |
+| A dialog's creation (`WM_INITDLG`, an item's `WM_CREATE`) | The dialog is destroyed, no procedure called: no caller has its handle. |
+| Owner drawing and the other calls to a control's owner (`WM_DRAWITEM`, `BN_PAINT`, `WM_MEASUREITEM`, a menu's notifications, `WM_FORMATFRAME` …) | The call is finished as one answered FALSE, its presentation space freed. The thread's owner calls still waiting are made at its next message read. A modal loop it ran in is ended as above. |
+| `WinSetMsgInterest`'s hooks | The interest stays as it was. |
+| `WinDrawText`'s find-word hooks, a window's parameters through its procedure (`WinSetWindowText`, `WinQueryWindowText`), a standard dialog's `FDM_` / `FNTM_` messages | Warpine's block is freed; nothing is drawn or changed. |
+| `WinSendMsg`'s send hooks, `WinGetMsg`'s input hooks, an auto-dispatched message | Nothing is held: the send is not made; the message the input hook saw is dropped. |
+| `WinSetMultWindowPos` asking clients (`WM_MINMAXFRAME`) | No frame of the call changes its state. |
+| A container's sort or filter function | The job is dropped, the records as they were. |
+| `WinTrackRect`'s message filters, a frame's `WM_QUERYTRACKINFO` | The tracking ends: the capture goes back, the outline off the screen. |
+| A journal-playback hook | The message is not played; the hook is asked again. |
+| A `WM_HITTEST` | The pointer event that waited for the answer is dropped. |
+| A message another program sent, in a modal loop or asking a frame to change state | The sender is answered as failed; the frame keeps its state. |
+| `WinLoadLibrary`'s `_DLL_InitTerm`s | As `DosLoadModule`'s: nothing freed, no handle. |
+| SOM: `somFree`'s `somUninit`, an initializer or destructor walk, a class's init routine, `somDispatch`'s scratch word, the class manager's loading steps | Warpine's blocks are freed; the object stays and may be freed again; a class being built is no longer marked so, and a thread waiting for it goes on. |
+| A drop's `DM_DRAGERROR` | The source hears that this item and the rest failed. |
+
+**Still refused**, each with its reason (the unwinder stops there and the program ends through `std::terminate`, as before):
+
+- **A drag** (`DrgDrag`'s conversation, a drag message or a host drop another program sent, a lazy drag's step): a drag ends with messages to the windows that took part (`DM_DRAGLEAVE`, `DM_DROPHELP`, `DM_ENDCONVERSATION`), some in other programs that hold its `DRAGINFO`. Those are calls that cannot be made while the program unwinds.
+- **A message answered during a send of the thread's own** (`WinSendMsg`, `WinSetWindowPos` waiting for another program): the thread's call is half made, and its answer would arrive for a call that is gone.
+- **A REXX handler** (`RexxStart`): the interpreter runs on a host thread of its own and waits for the handler's answer in the middle of a script.
+- **A DLL's `_DLL_InitTerm` before the program's entry** (`WrpStartProcess`): there is no caller to go on in.
+
+**Warpine's choices (unverified):** all of the table above: OS/2 has no C++ ABI of its own, and no reference says what an API left by an exception does. In particular that a dialog left this way is destroyed without `WM_DESTROY`, that an owner call left is one answered FALSE, and that a message an input hook threw on is dropped.
+
+Tests: `callback_leave.rs`'s `the_refused_kinds_have_their_reasons`, `leaving_a_dialogs_loop_ends_it`, `leaving_an_owner_call_releases_what_it_held`, `leaving_a_chain_lets_go_what_it_holds` and `leaving_a_hit_test_drops_its_event`. `cxx_callback_test` (38 checks at both widths, built by g++ and clang++): a throw caught around `WinMessageBox`, `WinProcessDlg`, `WinLoadDlg` (`WM_INITDLG`), `WinDlgBox`, `WinSetMsgInterest`, `WinSendMsg` (its send hook), `WinGetMsg` (its input hook), `WinDrawText` (its find-word hook) and the message loop (an owner's `BN_PAINT`), each with a check of what follows (the owner enabled, the next dialog made, the hook called again, the next paint asked). Its `refused` mode throws from a drag's `DM_DRAGOVER`.
+
+Left open:
+
+- The kinds still refused, above.
+- Kinds without a sample check, shown by unit tests only: a container's sort and filter functions, `WinSetMultWindowPos`, the tracking's filters, a journal playback, a `WM_HITTEST`, a sent message in a modal loop, a standard dialog's messages, `WinLoadLibrary` and SOM's.
+- A dialog's item of the program's own class whose `WM_CREATE` throws is finished as a dialog's creation, with no check of its own.
+
