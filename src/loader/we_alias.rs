@@ -44,8 +44,9 @@ pub struct Aliases {
     /// An address's alias, and how many steps of the table it has: one,
     /// or a run for a longer object ([`Aliases::spanning`]).
     by_address: HashMap<u64, (u32, usize)>,
-    /// Each step's address; None for one released.
-    addresses: Vec<Option<u64>>,
+    /// Each step's address and the address its run began at; None for
+    /// one released.
+    addresses: Vec<Option<(u64, u64)>>,
     /// How many steps are released, and that none lies below this one.
     released: usize,
     lowest_released: usize,
@@ -85,18 +86,26 @@ impl Aliases {
             if first == self.lowest_released { self.lowest_released += steps; }
             first
         } else {
-            if !self.full_logged {
+            // Logged when not even one step is left (code review: a run
+            // that did not fit said so while single steps still did).
+            if !self.full_logged && self.addresses.len() >= ALIAS_MAX && self.released == 0 {
                 self.full_logged = true;
                 tracing::warn!("the stand-ins for pointers into the reservation area are used up ({ALIAS_MAX}): further ones are refused");
             }
             return None;
         };
         for (i, slot) in self.addresses[first..first + steps].iter_mut().enumerate() {
-            *slot = Some(va + i as u64 * u64::from(ALIAS_STEP));
+            *slot = Some((va + i as u64 * u64::from(ALIAS_STEP), va));
         }
         let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
         self.by_address.insert(va, (alias, steps));
         Some(alias)
+    }
+
+    /// How many steps hold an address (tests).
+    #[cfg(test)]
+    pub(crate) fn made(&self) -> usize {
+        self.addresses.len() - self.released
     }
 
     /// The first of `steps` released steps in a row, if there are such.
@@ -110,22 +119,18 @@ impl Aliases {
         None
     }
 
-    /// The memory from `start` to `end` is freed: the aliases of the
-    /// addresses in it are released, their steps free for others. A run
-    /// that began before `start` keeps its steps (its object is not the
-    /// one freed).
+    /// The memory from `start` to `end` is freed: every run that began
+    /// in it is released whole, its steps free for others, also the
+    /// steps that name addresses past `end` and a run the address has
+    /// since replaced. A run that began outside keeps all its steps (its
+    /// object is not the one freed). (Code review: a run across the end
+    /// of its block left its later steps behind for good.)
     pub(crate) fn release(&mut self, start: u64, end: u64) {
         if self.addresses.len() == self.released { return; }
         let freed = |va: &u64| (start..end).contains(va);
-        // Runs that began outside keep every step, also one past `start`.
-        let mut kept = vec![false; self.addresses.len()];
-        for (_, &(alias, steps)) in self.by_address.iter().filter(|(va, _)| !freed(va)) {
-            let first = ((alias - ALIAS_BASE) / ALIAS_STEP) as usize;
-            kept[first..first + steps].fill(true);
-        }
         self.by_address.retain(|va, _| !freed(va));
-        for (i, (slot, kept)) in self.addresses.iter_mut().zip(kept).enumerate() {
-            if !kept && slot.as_ref().is_some_and(freed) {
+        for (i, slot) in self.addresses.iter_mut().enumerate() {
+            if slot.as_ref().is_some_and(|(_, began)| freed(began)) {
                 *slot = None;
                 self.lowest_released = if self.released == 0 { i } else { self.lowest_released.min(i) };
                 self.released += 1;
@@ -138,7 +143,7 @@ impl Aliases {
     fn resolve(&self, word: u32) -> Option<u64> {
         if !(ALIAS_BASE..ALIAS_END).contains(&word) { return None; }
         let off = word - ALIAS_BASE;
-        let va = (*self.addresses.get((off / ALIAS_STEP) as usize)?)?;
+        let (va, _) = (*self.addresses.get((off / ALIAS_STEP) as usize)?)?;
         va.checked_add(u64::from(off % ALIAS_STEP))
     }
 }
@@ -314,5 +319,16 @@ mod tests {
         assert_eq!(a.released, a.addresses.len());
         assert!(a.by_address.is_empty());
         a.release(0, u64::MAX);
+
+        // A run across the end of its block (an object the program says
+        // is longer than its memory): the next block's free leaves it,
+        // its own block's takes all of it.
+        let mut a = Aliases::default();
+        let (block, next) = (0x80_0000_0000u64, 0x80_0000_1000u64);
+        let across = a.spanning(next - 0x100, 4 * ALIAS_STEP).unwrap();
+        a.release(next, next + 0x1000);
+        assert_eq!((a.released, a.resolve(across + 3 * ALIAS_STEP)), (0, Some(next + 0x200)));
+        a.release(block, next);
+        assert_eq!((a.released, a.resolve(across), a.resolve(across + ALIAS_STEP)), (4, None, None));
     }
 }

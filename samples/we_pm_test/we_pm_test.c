@@ -774,8 +774,12 @@ static void far_string_checks(HAB hab)
         check("WinSetFileIcon with its ICONINFO past 4 GB", made && WinSetFileIcon(f + 0xE100, ii));
         ii->fFormat = ICON_FILE;
         ii->pszFileName = f + 0xE200;
+        /* A file that is not there, then one that is there and is no
+           icon: two answers only a name that was read can give. */
         check("... and its icon file's name read there: no such file",
-              !WinSetFileIcon(f + 0xE100, ii) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_RESOURCE_NOT_FOUND);
+              !WinSetFileIcon(f + 0xE100, ii) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_RESOURCE_NOT_FOUND
+              && (strcpy(f + 0xE200, "C:\\WEICON.TMP"), !WinSetFileIcon(f + 0xE100, ii))
+              && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS);
         DosDelete("C:\\WEICON.TMP");
     }
     /* ... and WinCreateWindow's control data and presentation

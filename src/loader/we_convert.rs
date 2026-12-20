@@ -16,7 +16,7 @@ use super::mutex_ext::MutexExt;
 use super::we_args::{MAX_ARGS, REGISTER_ARGS};
 use super::we_exec::{noted_qmsg_mparams, Refusal, StackArgs};
 use super::we_structs::{narrow, widen_back, Layout, Member, WideStruct, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, ICONINFO,
-                        ICONINFO_CB_ICON_DATA_64, POLYGON, PRFPROFILE, PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
+                        ICONINFO_CB_ICON_DATA_64, ICONINFO_FILE_NAME_64, ICONINFO_FORMAT_64, ICONINFO_ICON_DATA_64, POLYGON, STD_DLG_PROC_64, PRFPROFILE, PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
 use super::ApiResult;
 
 /// A 32-bit copy of a WE call's structure (`we_struct_call`), kept with
@@ -184,7 +184,9 @@ static POINTEES: &[(&Layout, u32, Pointee)] = &[
     // and the libraries.
     (&HELPINIT, 8, Pointee::Text), (&HELPINIT, 16, Pointee::Kept), (&HELPINIT, 40, Pointee::Text), (&HELPINIT, 52, Pointee::Text),
     // The icon file's name, and the icon's bytes by `cbIconData`.
-    (&ICONINFO, 8, Pointee::Text), (&ICONINFO, 28, Pointee::Counted { count_at64: ICONINFO_CB_ICON_DATA_64, unit: 1 }),
+    // Each only for the format that uses it (`we_struct_pointees`).
+    (&ICONINFO, ICONINFO_FILE_NAME_64, Pointee::Text),
+    (&ICONINFO, ICONINFO_ICON_DATA_64, Pointee::Counted { count_at64: ICONINFO_CB_ICON_DATA_64, unit: 1 }),
 ];
 
 /// Whether every pointer a structure of `layout` holds may name memory
@@ -223,7 +225,15 @@ impl super::Loader {
     /// reservation area (ADR-0213 stage 6), as for the two calls below.
     pub(crate) fn we_narrow_copy(&self, w: WideStruct, at: u32) -> Option<u32> {
         let there = self.alias_ptr(at);
-        let read = |_: u32, len: usize| self.read_bytes_at(there, len);
+        let image = self.read_bytes_at(there, w.layout().size64 as usize)?;
+        // The dialog's procedure is code, below 4 GB, and the file list
+        // is Warpine's to give: one in the area is refused, no stand-in
+        // made for it (code review: a stand-in became the dialog's
+        // procedure, and the program ended by a fault).
+        let word = |off: u32| image.get(off as usize..off as usize + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+        let fixed: &[u32] = match w { WideStruct::FileDlg => &[STD_DLG_PROC_64, FILEDLG_FQ_FILENAME_64], _ => &[STD_DLG_PROC_64] };
+        if fixed.iter().any(|&off| word(off).is_none_or(|p| self.ext_offset(p).is_some())) { return None; }
+        let read = |_: u32, len: usize| image.get(..len).map(<[u8]>::to_vec);
         let bytes = narrow(&read, &|p| self.alias_lower(p), w.layout(), 0, 1)?;
         let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32)?;
         if self.guest_write_bytes(copy, &bytes).is_none() {
@@ -311,7 +321,13 @@ impl super::Loader {
                 Ok(placed) => placed,
                 Err(why) => { free(&copies); return Err(why); }
             };
-            let lower = |p: u64| placed.iter().find(|c| c.0 == p).map(|c| c.1).or_else(|| self.we_lower(p));
+            // An `ICONINFO`'s pointer that is no address of the program's
+            // is no memory to the handler, which reads only the one its
+            // format uses (code review: garbage in the unused field, which
+            // a 32-bit program's call ignores, refused the call).
+            let lenient = std::ptr::eq(s.layout, &ICONINFO);
+            let lower = |p: u64| placed.iter().find(|c| c.0 == p).map(|c| c.1).or_else(|| self.we_lower(p))
+                .or(lenient.then_some(super::guest_ptr::NO_MEMORY));
             let Some(bytes) = narrow(&read, &lower, s.layout, 0, n) else {
                 free(&copies);
                 return Err(Refusal::Arguments);
@@ -399,6 +415,16 @@ impl super::Loader {
                 let word = |off: u32, len: usize| one.get(off as usize..(off as usize).checked_add(len)?);
                 let Some(p) = word(at64, 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { continue };
                 if self.ext_offset(p).is_none() { continue; }
+                // An `ICONINFO`'s pointer its format does not use is not
+                // read by the handler: no copy.
+                if std::ptr::eq(s.layout, &ICONINFO) {
+                    let format = word(ICONINFO_FORMAT_64, 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+                    let used = match at64 {
+                        ICONINFO_FILE_NAME_64 => super::pm_pointer::ICON_FILE,
+                        _ => super::pm_pointer::ICON_DATA,
+                    };
+                    if format != Some(used) { continue; }
+                }
                 let there = GuestPtr::wide(p);
                 let count = |off: u32| word(off, 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
                 let string = || self.whole_string_len(there);

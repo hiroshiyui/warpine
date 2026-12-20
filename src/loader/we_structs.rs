@@ -187,6 +187,12 @@ pub(crate) static FILEDLG: Layout = Layout { size64: 360, size32: 328, members: 
     Member::Pointer { at64: 340, at32: 312 },
     Member::Bytes { at64: 348, at32: 316, len: 12 },
 ] };
+/// Where a 64-bit `FILEDLG`'s and `FONTDLG`'s `pfnDlgProc` lies.
+pub(crate) const STD_DLG_PROC_64: u32 = 36;
+/// Where a 64-bit `ICONINFO`'s `fFormat`, `pszFileName` and `pIconData` lie.
+pub(crate) const ICONINFO_FORMAT_64: u32 = 4;
+pub(crate) const ICONINFO_FILE_NAME_64: u32 = 8;
+pub(crate) const ICONINFO_ICON_DATA_64: u32 = 28;
 /// Where a 64-bit `FILEDLG`'s `papszFQFilename` lies.
 pub(crate) const FILEDLG_FQ_FILENAME_64: u32 = 340;
 

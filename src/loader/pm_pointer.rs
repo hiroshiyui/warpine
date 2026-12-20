@@ -1030,6 +1030,7 @@ pub(crate) mod tests {
         // The file's name below 4 GB, in memory of its own (the copies
         // are allocated there too).
         let name = l.shared.mem_mgr.lock_or_recover().alloc_kept(32).unwrap();
+        let name_low = name;
         l.guest_write_bytes(name, b"C:\\NOTE.TXT\0").unwrap();
         l.write_bytes_at(GuestPtr::wide(far + 0x1000), b"C:\\PIC.ICO\0").unwrap();
         l.write_bytes_at(GuestPtr::wide(far + 0x2000), &icon).unwrap();
@@ -1059,6 +1060,26 @@ pub(crate) mod tests {
         assert!(l.file_icon_ea("C:\\NOTE.TXT").is_some());
         assert_eq!(set(ICONINFO.size64 - 1, ICON_CLEAR, 0), 0, "a short structure, as below 4 GB");
         assert_eq!(set(ICONINFO.size64, ICON_DATA, 0), 0, "no bytes");
+        // Garbage in the field the format does not use is not read, as
+        // in a 32-bit program's call (code review): a length of
+        // gigabytes with ICON_FILE, and pointers that are no address.
+        assert_eq!(set(ICONINFO.size64, ICON_FILE, 0xBFFF_F000), 1, "the data's length is not ICON_FILE's");
+        let garbage = |format: u32, name: u64, data: u64, len: u32| {
+            let mut b = Vec::new();
+            b.extend(ICONINFO.size64.to_le_bytes());
+            b.extend(format.to_le_bytes());
+            b.extend(name.to_le_bytes());
+            b.extend([0u8; 8]);
+            b.extend(len.to_le_bytes());
+            b.extend(data.to_le_bytes());
+            l.write_bytes_at(GuestPtr::wide(far), &b).unwrap();
+            let mut args = [0u32; super::super::we_args::MAX_ARGS];
+            (args[0], args[1]) = (name_low, NO_MEMORY);
+            matches!(l.we_struct_call(&mut |a| l.win_set_file_icon(0, a[0], a[1]), structs, args, &[(1, far)]), Ok(ApiResult::Normal(1)))
+        };
+        assert!(garbage(ICON_FILE, far + 0x1000, 0x7000_0000_0000, 5), "ICON_FILE with a data pointer that is none");
+        assert!(garbage(ICON_CLEAR, 0x7000_0000_0000, 0x7000_0000_0008, 0xFFFF_FFFF), "ICON_CLEAR reads neither");
+        assert!(!garbage(ICON_FILE, 0x7000_0000_0000, far + 0x2000, 0), "the name ICON_FILE uses is no memory");
     }
 
     /// WinSetFileIcon (PMWP.210, round seven K7): an icon file's icon or

@@ -1297,6 +1297,16 @@ mod tests {
         wide[44..52].copy_from_slice(&0x7000_0000_0000u64.to_le_bytes());
         put(far + 0x100, &wide);
         assert_eq!(l.we_narrow_copy(WideStruct::FontDlg, at), None);
+        // So does a dialog procedure in the area: code is below 4 GB,
+        // and no stand-in is made for it.
+        wide[44..52].copy_from_slice(&(far + 0x2FFA).to_le_bytes());
+        wide[36..44].copy_from_slice(&(far + 0x3000).to_le_bytes());
+        put(far + 0x100, &wide);
+        assert_eq!(l.we_narrow_copy(WideStruct::FontDlg, at), None);
+        assert_eq!(l.alias_lower(far + 0x3000).and_then(|a| l.alias_address(a)), Some(far + 0x3000));
+        let made = l.shared.we_aliases.lock_or_recover().made();
+        assert_eq!(l.we_narrow_copy(WideStruct::FontDlg, at), None);
+        assert_eq!(l.shared.we_aliases.lock_or_recover().made(), made, "refused before any stand-in");
     }
 
     #[test]

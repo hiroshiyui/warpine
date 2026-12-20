@@ -664,3 +664,19 @@ Stage 6 left five calls taking only some of their pointers in the reservation ar
 
 **Tests that are indirect.** A table that fills and is reused is tested on `Aliases` itself and through `ext_free_mem` in a unit test, not by a sample that names 65536 addresses. `WinSetFileIcon`'s icon bytes in the area are covered by the unit test (`win_set_file_icon_takes_a_we_programs_iconinfo_anywhere`); the sample makes `ICON_CLEAR` and a file name there. A menu's template, a slider's and a picture button's control data in the area are read by the same accessor as the scroll bar's, which the sample checks.
 
+### What the review of round twenty-nine found
+
+No defect that reaches the host. Fixed in the review's commit:
+
+- **`WinSetFileIcon` refused garbage a 32-bit program's call ignores.** Both pointers of an `ICONINFO` were converted whatever `fFormat` said, so an uninitialized `pIconData` with `ICON_FILE` (or a huge `cbIconData`) refused the call. A pointee is copied only for the format that uses it, and a pointer that is no address of the program's is no memory to the handler.
+- **A dialog procedure in the area became a stand-in**, which the dialog then called: the program ended by a fault where the call used to fail. `pfnDlgProc` and `papszFQFilename` in the area refuse the copy again, with no stand-in made.
+- **A run across the end of its block left its later steps behind** when the block was freed, and a replaced run could be released in part. Each step now knows where its run began, and a run is released whole when that address is freed.
+- **The "used up" log** was written when a run did not fit though single steps still did, and then never again.
+- **A sample check passed without the feature**: an icon file's name that was never read also gave "not found". It now also names a file that exists and is no icon, which answers differently.
+
+Left as it is:
+
+- **SOM's tables may hold a stale stand-in** when a program frees an area block holding an object without `somFree`. Once the table's steps are reused, another address may get that word, and `somIsObj` answers TRUE for it. Method resolution stays safe (the method table's word must be one of the kernel's). A 32-bit program's stale entry can only match the same address.
+- **A stand-in for an address in no allocated block** (the area's range is all `alias_lower` checks) is released only when a later block there is freed.
+- `value_message_parameters_are_held_to_32_bits` tests the narrowing function with the row's mask, not the registry route's use of it.
+
