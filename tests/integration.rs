@@ -4221,7 +4221,7 @@ fn we_pm_program_from_gcc_and_clang() {
         // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
         let done = if out.contains("skipped: no memory past 4 GB") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-            "we_pm_test: done 54/54"
+            "we_pm_test: done 56/56"
         } else {
             for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
                          "WinCreateStdWindow with them there",
@@ -4237,6 +4237,8 @@ fn we_pm_program_from_gcc_and_clang() {
                          "a notebook page's BOOKPAGEINFO and its strings past 4 GB",
                          "a spin button's array and its strings past 4 GB",
                          "an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB",
+                         "a slider's scale text, a circular slider's SHORTs and CSBITMAPDATA past 4 GB",
+                         "WinBroadcastMsg(BMSG_SEND) gives a built-in window its pointer past 4 GB",
                          "WinQueryClassInfo with its CLASSINFO past 4 GB",
                          "WinDispatchMsg with its QMSG past 4 GB, its message parameters whole",
                          "DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
@@ -4256,7 +4258,7 @@ fn we_pm_program_from_gcc_and_clang() {
                          "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 90/90"
+            "we_pm_test: done 94/94"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
@@ -4433,7 +4435,21 @@ fn we_cnr_test_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_cnr_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_cnr_test: done 23/23"), "{compiler}:\n{out}");
+        // The structures past 4 GB (round thirty-four) need the
+        // reservation area.
+        let done = if out.contains("skipped: no reservation area") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
+            "we_cnr_test: done 23/23"
+        } else {
+            for line in ["CM_SETCNRINFO and CM_INSERTRECORD with their structures past 4 GB",
+                         "CM_SEARCHSTRING with its SEARCHSTRING past 4 GB",
+                         "CM_QUERYRECORDRECT and CM_QUERYRECORDFROMRECT with their structures past 4 GB",
+                         "CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB"] {
+                assert!(out.contains(&format!("we_cnr_test: {line}: ok")), "{compiler}: {line}\n{out}");
+            }
+            "we_cnr_test: done 27/27"
+        };
+        assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

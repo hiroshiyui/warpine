@@ -656,6 +656,62 @@ static int mle_ok(char *m)
     return ok;
 }
 
+/* A slider's scale text asked into a buffer, a circular slider's SHORTs
+ * and its CSBITMAPDATA. */
+static int sliders_ok(char *m)
+{
+    HWND slider = WinCreateWindow(HWND_DESKTOP, WC_SLIDER, "", 0, 0, 0, 200, 40, NULLHANDLE, HWND_TOP, 44, NULL, NULL);
+    HWND dial = WinCreateWindow(HWND_DESKTOP, WC_CIRCULARSLIDER, "", 0, 0, 0, 120, 120, NULLHANDLE, HWND_TOP, 45, NULL, NULL);
+    PSHORT n = (PSHORT)m;
+    PCSBITMAPDATA bits = (PCSBITMAPDATA)(m + 0x40);
+    char *text = m + 0x100, *out = m + 0x140;
+    int ok;
+
+    strcpy(text, "Mid");
+    memset(out, 0x7E, 8);
+    ok = slider != NULLHANDLE && dial != NULLHANDLE
+         && LONGFROMMR(WinSendMsg(slider, SLM_SETSCALETEXT, MPFROMLONG(0), MPFROMP(text)))
+         && LONGFROMMR(WinSendMsg(slider, SLM_QUERYSCALETEXT, MPFROM2SHORT(0, 3), MPFROMP(out))) == 2
+         && memcmp(out, "Mi\0\x7E", 4) == 0;
+    n[0] = n[1] = n[2] = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(dial, CSM_SETRANGE, MPFROMLONG(10), MPFROMLONG(90)))
+         && LONGFROMMR(WinSendMsg(dial, CSM_SETVALUE, MPFROMLONG(42), 0))
+         && LONGFROMMR(WinSendMsg(dial, CSM_QUERYRANGE, MPFROMP(&n[0]), MPFROMP(&n[1])))
+         && LONGFROMMR(WinSendMsg(dial, CSM_QUERYVALUE, MPFROMP(&n[2]), 0))
+         && n[0] == 10 && n[1] == 90 && n[2] == 42;
+    memset(bits, 0, sizeof *bits);
+    ok = ok && LONGFROMMR(WinSendMsg(dial, CSM_SETBITMAPDATA, MPFROMP(bits), 0));
+    WinDestroyWindow(slider);
+    WinDestroyWindow(dial);
+    return ok;
+}
+
+/* A broadcast to a frame's built-in children with a pointer: the title
+ * bar takes its text from where the program has it. */
+static int broadcast_ok(char *m)
+{
+    ULONG flags = FCF_TITLEBAR;
+    HWND client = NULLHANDLE;
+    HWND frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, WC_STATIC, "before", 0, NULLHANDLE, 46, &client);
+    HWND spin = WinCreateWindow(frame, WC_SPINBUTTON, "", SPBS_MASTER | SPBS_READONLY, 0, 0, 100, 24, NULLHANDLE, HWND_TOP, 47, NULL, NULL);
+    PSZ *array = (PSZ *)m;
+    char *out = m + 0x300;
+    int ok;
+
+    strcpy(m + 0x100, "North");
+    strcpy(m + 0x110, "South");
+    array[0] = m + 0x100; array[1] = m + 0x110;
+    /* Sent to every child of the frame; only the spin button knows it. */
+    ok = frame != NULLHANDLE && spin != NULLHANDLE
+         && WinBroadcastMsg(frame, SPBM_SETARRAY, MPFROMP(array), MPFROMLONG(2), BMSG_SEND);
+    out[0] = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(spin, SPBM_SETCURRENTVALUE, MPFROMLONG(1), 0))
+         && LONGFROMMR(WinSendMsg(spin, SPBM_QUERYVALUE, MPFROMP(out), MPFROM2SHORT(16, SPBQ_DONOTUPDATE)))
+         && strcmp(out, "South") == 0;
+    WinDestroyWindow(frame);
+    return ok;
+}
+
 static char low_block[0x1000];
 
 static void control_structure_checks(void)
@@ -663,6 +719,8 @@ static void control_structure_checks(void)
     check("a notebook page's BOOKPAGEINFO at this program's width, set and asked back", notebook_ok(low_block));
     check("a spin button's array of 8-byte pointers", spin_ok(low_block));
     check("an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA", mle_ok(low_block));
+    check("a slider's scale text, a circular slider's SHORTs and CSBITMAPDATA", sliders_ok(low_block));
+    check("WinBroadcastMsg(BMSG_SEND) gives a built-in window its pointer", broadcast_ok(low_block));
 }
 
 static void far_string_checks(HAB hab)
@@ -978,6 +1036,8 @@ static void far_string_checks(HAB hab)
     check("a notebook page's BOOKPAGEINFO and its strings past 4 GB", notebook_ok(f + 0x20000));
     check("a spin button's array and its strings past 4 GB", spin_ok(f + 0x21000));
     check("an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB", mle_ok(f + 0x22000));
+    check("a slider's scale text, a circular slider's SHORTs and CSBITMAPDATA past 4 GB", sliders_ok(f + 0x23000));
+    check("WinBroadcastMsg(BMSG_SEND) gives a built-in window its pointer past 4 GB", broadcast_ok(f + 0x24000));
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */
     low_bare = 0;

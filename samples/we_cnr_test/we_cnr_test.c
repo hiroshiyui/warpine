@@ -11,6 +11,8 @@
  * CNRDRAWITEMINFO); CM_QUERYRECORDRECT; CM_SORTRECORD calling the
  * program's comparison with its records and a pStorage above 4 GB, given
  * back whole (round eight W3), and CM_FILTER calling the filter with it.
+ * A second container gets the structures and arrays its messages name
+ * from the reservation area (round thirty-four).
  * Each check prints an ok / FAIL line through
  * DosWrite, then "done N/M". */
 #define INCL_WIN
@@ -181,6 +183,88 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
+/* The structures and arrays a container's messages name, all in the
+ * reservation area (round thirty-four): they were read through a
+ * 32-bit address, so none was memory. */
+static void area_checks(HWND client)
+{
+    char *f = NULL;
+    HWND c2;
+    PRECORDCORE a, b;
+    PCNRINFO ci;
+    PRECORDINSERT ri;
+    PSEARCHSTRING ss;
+    PQUERYRECORDRECT qr;
+    PQUERYRECFROMRECT qf;
+    PRECTL rc;
+    PRECORDCORE *array;
+    int ok;
+
+    if (DosAllocMem((PPVOID)&f, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR
+        || (ULONG_PTR)f < 0x8000000000UL) {
+        say("we_cnr_test: skipped: no reservation area\n");
+        return;
+    }
+    c2 = WinCreateWindow(client, WC_CONTAINER, "", WS_VISIBLE | CCS_SINGLESEL, 10, 10, 320, 200,
+                         NULLHANDLE, HWND_TOP, CNR_ID + 1, NULL, NULL);
+    a = (PRECORDCORE)WinSendMsg(c2, CM_ALLOCRECORD, 0, MPFROMSHORT(2));
+    b = a ? a->preccNextRecord : NULL;
+    if (!b) { check("a second container's records", 0); return; }
+    strcpy(f + 0x100, "one");
+    strcpy(f + 0x140, "two");
+    a->pszIcon = a->pszText = a->pszName = a->pszTree = (PSZ)(f + 0x100);
+    b->pszIcon = b->pszText = b->pszName = b->pszTree = (PSZ)(f + 0x140);
+
+    ci = (PCNRINFO)(f + 0x200);
+    memset(ci, 0, sizeof *ci);
+    ci->cb = sizeof *ci;
+    ci->flWindowAttr = CV_TEXT;
+    ok = WinSendMsg(c2, CM_SETCNRINFO, MPFROMP(ci), MPFROMLONG(CMA_FLWINDOWATTR)) != 0;
+    ri = (PRECORDINSERT)(f + 0x400);
+    memset(ri, 0, sizeof *ri);
+    ri->cb = sizeof *ri;
+    ri->pRecordOrder = (PRECORDCORE)CMA_END;
+    ri->fInvalidateRecord = TRUE;
+    ri->zOrder = CMA_TOP;
+    ri->cRecordsInsert = 2;
+    check("CM_SETCNRINFO and CM_INSERTRECORD with their structures past 4 GB",
+          ok && LONGFROMMR(WinSendMsg(c2, CM_INSERTRECORD, MPFROMP(a), MPFROMP(ri))) == 2);
+
+    ss = (PSEARCHSTRING)(f + 0x500);
+    memset(ss, 0, sizeof *ss);
+    ss->cb = sizeof *ss;
+    strcpy(f + 0x540, "tw");
+    ss->pszSearch = (PSZ)(f + 0x540);
+    ss->fsPrefix = TRUE;
+    ss->usView = CV_TEXT;
+    check("CM_SEARCHSTRING with its SEARCHSTRING past 4 GB",
+          (PRECORDCORE)WinSendMsg(c2, CM_SEARCHSTRING, MPFROMP(ss), MPFROMLONG(CMA_FIRST)) == b);
+
+    qr = (PQUERYRECORDRECT)(f + 0x600);
+    rc = (PRECTL)(f + 0x640);
+    memset(qr, 0, sizeof *qr);
+    memset(rc, 0, sizeof *rc);
+    qr->cb = sizeof *qr;
+    qr->pRecord = b;
+    qr->fsExtent = CMA_TEXT;
+    ok = WinSendMsg(c2, CM_QUERYRECORDRECT, MPFROMP(rc), MPFROMP(qr)) != 0 && rc->xRight > rc->xLeft;
+    /* The record lying in that rectangle, asked by a QUERYRECFROMRECT. */
+    qf = (PQUERYRECFROMRECT)(f + 0x680);
+    qf->cb = sizeof *qf;
+    qf->rect = *rc;
+    qf->fsSearch = CMA_PARTIAL;
+    check("CM_QUERYRECORDRECT and CM_QUERYRECORDFROMRECT with their structures past 4 GB",
+          ok && (PRECORDCORE)WinSendMsg(c2, CM_QUERYRECORDFROMRECT, MPFROMLONG(CMA_FIRST), MPFROMP(qf)) == b);
+
+    array = (PRECORDCORE *)(f + 0x700);
+    array[0] = b;
+    check("CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB",
+          WinSendMsg(c2, CM_INVALIDATERECORD, MPFROMP(array), MPFROM2SHORT(1, CMA_TEXTCHANGED)) != 0
+          && LONGFROMMR(WinSendMsg(c2, CM_REMOVERECORD, MPFROMP(array), MPFROM2SHORT(1, 0))) == 1
+          && (PRECORDCORE)WinSendMsg(c2, CM_QUERYRECORD, MPFROMP(a), MPFROM2SHORT(CMA_NEXT, CMA_ITEMORDER)) == NULL);
+    WinDestroyWindow(c2);
+}
+
 int main(void)
 {
     HAB hab = WinInitialize(0);
@@ -278,6 +362,7 @@ int main(void)
           LONGFROMMR(WinSendMsg(cnr, CM_INSERTDETAILFIELDINFO, MPFROMP(fi), MPFROMP(&fii))) == 2
           && (PFIELDINFO)WinSendMsg(cnr, CM_QUERYDETAILFIELDINFO, 0, MPFROMSHORT(CMA_FIRST)) == fi);
 
+    area_checks(client);
     WinPostMsg(client, WM_STEP2, 0, 0);
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
     WinDestroyWindow(frame);
