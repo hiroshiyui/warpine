@@ -1028,7 +1028,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: WARPINE_BASE + 47, module: "WARPINE", name: "WrpQueryPackageGrants", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_package_grants(a[0],a[1],a[2])) },
     // The memory calls with 64-bit sizes (ADR-0210 addendum 2026-12-20):
-    // a 32-bit program's here; a WE program's are `we_memory_call`'s.
+    // a 32-bit program's here; a WE program's are `we_wide_memory_call`'s.
     ApiEntry { ordinal: WARPINE_BASE + 48, module: "WARPINE", name: "WrpAllocMem", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_alloc_mem(a[0],a[1],a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 49, module: "WARPINE", name: "WrpSetMem", argc: 3,

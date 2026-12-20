@@ -595,6 +595,8 @@ impl super::Loader {
             let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
             // Committed pages are counted against the frames: within u32.
             let committed = u32::try_from(ext.pages.committed_pages(off).unwrap_or(0)).unwrap_or(u32::MAX);
+            // (A block is no larger than the area, 512 GB at most: its
+            // pages are counted in a `usize`.)
             // A second free of the block finds no page states: refused.
             if ext.pages.free_spans(off).is_none() { return ERROR_INVALID_ADDRESS; }
             let (frames, _) = self.drop_frames(&mut ext, &[(off, usize::try_from(size / PAGE).unwrap_or(usize::MAX))]);
@@ -628,7 +630,9 @@ impl super::Loader {
             // More pages than `u32` counts are more than the frames.
             let commit = if flag & PAG_COMMIT != 0 { u32::try_from(pages_spanned(off, cb)).unwrap_or(u32::MAX) } else { 0 };
             if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) {
-                return if ext.pages.contains(off) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
+                // A range no block holds is that first, as `set` answers
+                // it: only a range of a block has no memory.
+                return if ext.pages.holds(off, cb) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
             }
             let outcome = match ext.pages.set_spans(off, cb, flag) {
                 None => return ERROR_INVALID_ADDRESS,
@@ -655,21 +659,22 @@ impl super::Loader {
     }
 
     /// `DosQueryMem` at offset `off` for at most `cb` bytes: the run's size
-    /// and flags; memory no block holds is free, up to `cb` (whole pages)
-    /// or the area's end. Sizes at 64 bits ([`Self::ext_query_mem_32`]
+    /// and flags; memory no block holds is free, up to `cb` (whole pages),
+    /// the next block or the area's end. Sizes at 64 bits ([`Self::ext_query_mem_32`]
     /// for `DosQueryMem`'s `ULONG`s).
     pub(crate) fn ext_query_mem(&self, off: u64, cb: u64) -> (u64, u32) {
         let ext = self.shared.ext_mem.lock_or_recover();
         ext.pages.query(off, cb).unwrap_or_else(|| {
             let page = off & !(PAGE - 1);
             let want = cb.checked_next_multiple_of(PAGE).unwrap_or(u64::MAX);
-            (want.min(ext.size.saturating_sub(page)).max(PAGE), PAG_FREE)
+            let end = ext.pages.next_base(off).unwrap_or(ext.size);
+            (want.min(end.saturating_sub(page)).max(PAGE), PAG_FREE)
         })
     }
 
     /// `DosQueryMem`'s answer for the area: [`Self::ext_query_mem`] in a
-    /// `ULONG`. `cb` bounds the run, so only a free stretch's size can
-    /// pass 4 GB, told as the largest whole pages a `ULONG` holds.
+    /// `ULONG`. `cb` bounds the run, which rounded up to whole pages can
+    /// be 4 GB: told as the largest whole pages a `ULONG` holds.
     pub(crate) fn ext_query_mem_32(&self, off: u64, cb: u32) -> (u32, u32) {
         let (size, flags) = self.ext_query_mem(off, u64::from(cb));
         (u32::try_from(size).unwrap_or(!(PAGE_SIZE - 1)), flags)
@@ -1169,11 +1174,9 @@ mod tests {
         assert!((0..WE_EXT_AREA_DEFAULT >> LARGE_SHIFT).all(|c| l.table_entry(pde_at(c)) == Some(0)));
     }
 
-    /// An allocation there: its pages' entries, committed ones present at
-    /// the region's guest-physical addresses, its memory reached past 4 GB,
-    /// `DosQueryMem`'s runs, `DosSetMem` committing, a guard page's fault,
-    /// a free making every page not present and the block given again
-    /// zeroed.
+    /// One block of 6 GB (ADR-0210 addendum 2026-12-20): pages committed
+    /// at both ends, its runs told at 64 bits, what cannot be given
+    /// refused, and a free stretch told up to the next block.
     #[test]
     fn an_object_of_more_than_4_gb_is_one_block() {
         const GB: u64 = 1 << 30;
@@ -1203,6 +1206,28 @@ mod tests {
         assert_eq!(l.ext_set_mem(off + PAGE, 5 * GB, PAG_READ), ERROR_ACCESS_DENIED, "5 GB of reserved pages: no access to change");
         assert_eq!(l.ext_set_mem(off, 6 * GB + 2 * PAGE, PAG_READ), ERROR_INVALID_ADDRESS, "past the block's end");
         assert_eq!(l.ext_set_mem(off, u64::MAX, PAG_READ), ERROR_INVALID_ADDRESS, "a length that wraps");
+        // ... and a commit of such a range is no block's first, not a
+        // lack of memory (the review of round thirty-three).
+        for cb in [6 * GB + 2 * PAGE, 7 * GB, u64::MAX, 0] {
+            assert_eq!(l.ext_set_mem(off, cb, PAG_COMMIT | RW), l.ext_set_mem(off, cb, PAG_READ), "{cb:#x}: as without the commit");
+        }
+        assert_eq!(l.ext_set_mem(off, 7 * GB, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
+        // A free stretch ends where the next block starts: freed between
+        // two blocks, it is told up to the second, not to the area's end.
+        let (mut b, mut c) = (0u64, 0u64);
+        assert_eq!(l.ext_alloc_mem(5 * GB, RW, |v| { b = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(PAGE, RW, |v| { c = v; true }), NO_ERROR);
+        let (b, c) = (l.ext_offset(b).unwrap(), l.ext_offset(c).unwrap());
+        assert_eq!(l.ext_free_mem(b), NO_ERROR);
+        if c > b {
+            assert_eq!(l.ext_query_mem(b, u64::MAX), (c - b, PAG_FREE), "up to the next block");
+            assert_eq!(l.ext_query_mem(b + PAGE + 1, u64::MAX), (c - b - PAGE, PAG_FREE));
+        }
+        assert_eq!(l.ext_query_mem(b, 2 * PAGE), (2 * PAGE, PAG_FREE), "or what was asked about");
+        let size = l.shared.ext_mem.lock_or_recover().size;
+        assert_eq!(l.ext_query_mem(c + PAGE, u64::MAX).1, PAG_FREE);
+        assert!(l.ext_query_mem(c + PAGE, u64::MAX).0 <= size - c - PAGE, "the last stretch ends with the area");
+        assert_eq!(l.ext_free_mem(c), NO_ERROR);
         // Sizes the area cannot hold are no memory, never a wrapped one.
         for cb in [WE_EXT_AREA_DEFAULT + 1, u64::MAX, u64::MAX - PAGE + 2] {
             assert_eq!(l.ext_alloc_mem(cb, RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "{cb:#x}");
@@ -1214,6 +1239,11 @@ mod tests {
         ext.check_invariants().unwrap();
     }
 
+    /// An allocation there: its pages' entries, committed ones present at
+    /// the region's guest-physical addresses, its memory reached past 4 GB,
+    /// `DosQueryMem`'s runs, `DosSetMem` committing, a guard page's fault,
+    /// a free making every page not present and the block given again
+    /// zeroed.
     #[test]
     fn memory_past_4_gb_is_allocated_changed_and_freed() {
         let l = we_loader();

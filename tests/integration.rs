@@ -4342,7 +4342,7 @@ fn we_program_holds_a_memory_object_of_more_than_4_gb() {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
             continue;
         }
-        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 31/31"), "{compiler} (exit {code:?}):\n{out}");
     }
 }
 

@@ -923,6 +923,36 @@ static void test_vio(void)
           "VioWrtCharStrAtt writes characters with the attribute");
 }
 
+/* Warpine's memory calls with 64-bit sizes from a 32-bit program
+ * (WARPINE.48 to 50, ADR-0210 addendum 2026-12-20): the sizes ULONGLONGs
+ * behind a pointer, the calls as DosAllocMem / DosSetMem / DosQueryMem,
+ * and no room for 4 GB. */
+static void test_wide_memory(void)
+{
+    PVOID p = NULL;
+    ULONGLONG cb = 0x2001, big = 0x100000000ULL, both = 0x1000;
+    ULONG flags = 0;
+    APIRET rc = WrpAllocMem(&p, &cb, PAG_READ | PAG_WRITE | PAG_COMMIT);
+    check(rc == NO_ERROR && p != NULL && cb == 0x3000, "WrpAllocMem gives a block and writes its size in whole pages back");
+    if (rc != NO_ERROR) return;
+    memset(p, 0x5A, 0x3000);
+    cb = 0x1000;
+    rc = WrpSetMem((char *)p + 0x1000, &cb, PAG_READ);
+    cb = ~0ULL;
+    check(rc == NO_ERROR && WrpQueryMem(p, &cb, &flags) == NO_ERROR && cb == 0x1000
+          && flags == (PAG_COMMIT | PAG_READ | PAG_WRITE | PAG_BASE),
+          "WrpSetMem changes a page; WrpQueryMem tells the run before it");
+    cb = ~0ULL;
+    check(WrpQueryMem((char *)p + 0x1000, &cb, &flags) == NO_ERROR && cb == 0x1000 && flags == (PAG_COMMIT | PAG_READ),
+          "... and the changed page");
+    check(WrpSetMem(p, &big, PAG_READ) == ERROR_INVALID_ADDRESS && DosFreeMem(p) == NO_ERROR,
+          "a size of 4 GB is in no block of a 32-bit program; DosFreeMem frees the block");
+    p = NULL;
+    check(WrpAllocMem(&p, &big, PAG_READ | PAG_WRITE) == ERROR_NOT_ENOUGH_MEMORY && p == NULL && big == 0x100000000ULL
+          && WrpAllocMem((PPVOID)&both, &both, PAG_READ | PAG_WRITE) == ERROR_INVALID_PARAMETER && both == 0x1000,
+          "WrpAllocMem of 4 GB: no memory; one place for the size and the address refused");
+}
+
 int main(int argc, char **argv, char **envp)
 {
 #ifdef __clang__
@@ -955,6 +985,7 @@ int main(int argc, char **argv, char **envp)
     test_threads();
     test_exceptions();
     test_vio();
+    test_wide_memory();
     printf("c_sdk_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }

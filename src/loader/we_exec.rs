@@ -927,16 +927,6 @@ impl super::Loader {
         self.shared.we_program.load(Ordering::Relaxed)
     }
 
-    /// `DosAllocMem(ppb, cb, flag)`, `DosFreeMem(pb)`, `DosSetMem(pb, cb,
-    /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
-    /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool and nowhere
-    /// else, `WRP_OBJ_AREA` memory from the reservation area and nowhere
-    /// else (ADR-0213 addendum 2026-12-19: where a block lies never
-    /// depends on how full the pool is), its 8-byte address written whole;
-    /// a block past 4 GB freed, changed or queried (`DosRead` / `DosWrite`
-    /// are native calls, ADR-0213). None leaves the call to the generated
-    /// table (a process without memory past 4 GB, an allocation without
-    /// either flag, a block below 4 GB).
     /// `WrpAllocMem(ppb, pcb, flag)`, `WrpSetMem(pb, pcb, flag)` and
     /// `WrpQueryMem(pb, pcb, pflag)` of a WE program (WARPINE.48 to 50,
     /// ADR-0210 addendum 2026-12-20): the memory calls with their sizes
@@ -950,17 +940,20 @@ impl super::Loader {
         match name {
             "WrpAllocMem" => {
                 let flag = a2 as u32;
-                // The places are checked before a block is made.
-                if self.we_read_u64(a0).is_none() || self.we_write_u64(a1, cb).is_none() { return ERROR_INVALID_PARAMETER; }
+                // The places are checked before a block is made: both
+                // written, so apart (the size would overwrite the block's
+                // address and leave it unnamed).
+                if a0.abs_diff(a1) < 8 || self.we_read_u64(a0).is_none() || self.we_write_u64(a1, cb).is_none() { return ERROR_INVALID_PARAMETER; }
                 let low = u32::try_from(cb);
                 let rc = if flag & WRP_OBJ_AREA != 0 {
                     if flag & OBJ_TILE != 0 { return ERROR_INVALID_PARAMETER; }
                     self.ext_alloc_mem(cb, flag & !WRP_OBJ_AREA, |va| self.we_write_u64(a0, va).is_some())
                 } else if let Ok(cb) = low {
                     // As DosAllocMem: the pool for OBJ_ANY, below 4 GB
-                    // otherwise, its address written whole.
+                    // otherwise, its address written whole (a process
+                    // without the area: the pool's at its window).
                     self.we_memory_call("DosAllocMem", [a0, u64::from(cb), a2]).unwrap_or_else(|| {
-                        self.alloc_mem_with(cb, flag, |gpa| self.we_write_u64(a0, u64::from(gpa)).is_some())
+                        self.alloc_mem_with(cb, flag, |gpa| self.we_write_u64(a0, self.we_raise(gpa)).is_some())
                     })
                 } else {
                     // 4 GB and more fit the area alone.
@@ -994,6 +987,16 @@ impl super::Loader {
         }
     }
 
+    /// `DosAllocMem(ppb, cb, flag)`, `DosFreeMem(pb)`, `DosSetMem(pb, cb,
+    /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
+    /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool and nowhere
+    /// else, `WRP_OBJ_AREA` memory from the reservation area and nowhere
+    /// else (ADR-0213 addendum 2026-12-19: where a block lies never
+    /// depends on how full the pool is), its 8-byte address written whole;
+    /// a block past 4 GB freed, changed or queried (`DosRead` / `DosWrite`
+    /// are native calls, ADR-0213). None leaves the call to the generated
+    /// table (a process without memory past 4 GB, an allocation without
+    /// either flag, a block below 4 GB).
     fn we_memory_call(&self, name: &str, [a0, a1, a2]: [u64; 3]) -> Option<u32> {
         // ULONGs in 64-bit registers: their low halves (System V).
         let (cb, flag) = (a1 as u32, a2 as u32);
@@ -1526,9 +1529,9 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
-    /// Where a block lies never depends on how full the pool is (ADR-0213
-    /// addendum 2026-12-19): `OBJ_ANY` is the pool and fails when it is
-    /// full, `WRP_OBJ_AREA` the reservation area alone.
+    /// The memory calls with 64-bit sizes (ADR-0210 addendum 2026-12-20):
+    /// a block where `DosAllocMem`'s flags put it, 4 GB and more in the
+    /// area alone, sizes and places read and written whole.
     #[test]
     fn the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does() {
         const GB: u64 = 1 << 30;
@@ -1596,6 +1599,9 @@ mod tests {
         }
     }
 
+    /// Where a block lies never depends on how full the pool is (ADR-0213
+    /// addendum 2026-12-19): `OBJ_ANY` is the pool and fails when it is
+    /// full, `WRP_OBJ_AREA` the reservation area alone.
     #[test]
     fn obj_any_stays_in_the_pool_and_the_area_is_asked_for() {
         let l = crate::loader::Loader::new_mock();
@@ -1656,6 +1662,39 @@ mod tests {
         l.shared.we_area_first.store(true, Ordering::Release);
         let (rc, at) = alloc(0x10000, rw | OBJ_ANY);
         assert!(rc == Some(NO_ERROR) && at >= WE_EXT_AREA, "area first: {at:#x}");
+    }
+
+    /// A process with the pool and no area (the review of round
+    /// thirty-three): `WrpAllocMem` with `OBJ_ANY` names its block at the
+    /// pool's window, as `DosAllocMem` does, not at the pool's own
+    /// guest-physical address, which the program has no memory at. The
+    /// size's place and the block's must lie apart.
+    #[test]
+    fn wrpallocmem_names_a_pool_block_at_its_window_without_an_area() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_high_memory(crate::loader::paging::HighMemory::Pool));
+        let (place, pcb) = (0x9000u64, 0x9010u64);
+        let flag = u64::from(PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY);
+        l.guest_write::<u64>(place as u32, 0).unwrap();
+        l.guest_write::<u64>(pcb as u32, 0x1000).unwrap();
+        assert_eq!(l.we_wide_memory_call("WrpAllocMem", [place, pcb, flag]), NO_ERROR);
+        let va = l.guest_read::<u64>(place as u32).unwrap();
+        assert!(va >= WE_HIGH_BASE && l.we_lower(va).is_some(), "at the window: {va:#x}");
+        // Written, changed, asked about and freed by that address.
+        assert!(l.we_write_u64(va, 0x1122_3344_5566_7788).is_some());
+        assert_eq!(l.we_read_u64(va), Some(0x1122_3344_5566_7788));
+        assert_eq!(l.we_wide_memory_call("WrpSetMem", [va, pcb, u64::from(PAG_READ)]), NO_ERROR);
+        l.guest_write::<u64>(pcb as u32, u64::MAX).unwrap();
+        assert_eq!(l.we_wide_memory_call("WrpQueryMem", [va, pcb, 0x9020]), NO_ERROR);
+        assert_eq!((l.guest_read::<u64>(pcb as u32), l.guest_read::<u32>(0x9020)), (Some(0x1000), Some(PAG_COMMIT | PAG_READ | PAG_BASE)));
+        assert_eq!(l.dos_free_mem(l.we_lower(va).unwrap()), NO_ERROR);
+        // One place for both: refused, no block made.
+        l.guest_write::<u64>(place as u32, 0x1000).unwrap();
+        for (a, b) in [(place, place), (place, place + 4), (place + 7, place)] {
+            assert_eq!(l.we_wide_memory_call("WrpAllocMem", [a, b, flag]), ERROR_INVALID_PARAMETER, "{a:#x} {b:#x}");
+        }
+        assert_eq!(l.guest_read::<u64>(place as u32), Some(0x1000));
     }
 
     /// A process without the area has no memory for `WRP_OBJ_AREA`: the

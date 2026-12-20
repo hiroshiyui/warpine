@@ -54,8 +54,10 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  * are looked at, and *pcb gets the size of the run of pages in one state,
  * whole where DosQueryMem's ULONG would cut a run of 4 GB or more.
  *
- * ERROR_INVALID_PARAMETER for a pointer that cannot be read or written, or
- * a size of 0. */
+ * ERROR_INVALID_PARAMETER for a pointer that cannot be read or written, a
+ * size of 0 for WrpAllocMem and WrpQueryMem (WrpSetMem: as DosSetMem), and
+ * WrpAllocMem with ppb and pcb at one place. ERROR_INVALID_ADDRESS for a
+ * block address that is no memory, WrpQueryMem's too. */
 APIRET APIENTRY WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag);
 APIRET APIENTRY WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag);
 APIRET APIENTRY WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag);

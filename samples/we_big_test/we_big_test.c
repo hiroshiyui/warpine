@@ -10,7 +10,9 @@
  *   - pages committed at both ends and across the block's 4 GB mark,
  *     written and read back, and taken by another call as a buffer;
  *   - committing all of it refused (no memory for it), as are sizes no
- *     area holds and 4 GB anywhere but the area;
+ *     area holds, 4 GB anywhere but the area, a range past the block and
+ *     one place for the size and the address;
+ *   - a free stretch told up to the next block;
  *   - a second block of 8 GB beside it; small blocks at each place
  *     DosAllocMem has; everything freed with DosFreeMem.
  * Without memory past 4 GB (the host gave none) it prints "skipped".
@@ -95,6 +97,8 @@ int main(void)
     rc = DosQueryMem(big, &cb32, &flags);
     check("DosQueryMem of it: bounded by its ULONG, to whole pages", rc == NO_ERROR && cb32 == 0xFFFFF000 && flags == (RW | PAG_BASE));
 
+    check("committing all 6 GB at once: no memory for it", set(big, 6 * GB + PAGE, PAG_COMMIT | RW) == ERROR_NOT_ENOUGH_MEMORY);
+
     /* Pages at both ends, and two across the block's 4 GB mark. */
     check("WrpSetMem commits its first page and its last, 6 GB apart",
           set(big, PAGE, PAG_COMMIT | RW) == NO_ERROR && set(big + 6 * GB, PAGE, PAG_COMMIT | RW) == NO_ERROR);
@@ -116,9 +120,16 @@ int main(void)
     check("... a reserved run of nearly 2 GB after it", query(big + 4 * GB + PAGE, ~0ULL, &flags) == 2 * GB - PAGE && flags == RW);
 
     /* What cannot be given. */
-    check("committing all 6 GB at once: no memory for it", set(big + PAGE, 4 * GB - 2 * PAGE, PAG_COMMIT | RW) == ERROR_NOT_ENOUGH_MEMORY);
-    check("a size past the block's end: no such block", set(big, 7 * GB, PAG_DECOMMIT) == ERROR_INVALID_ADDRESS);
+    check("a size past the block's end: no such block, committing or not",
+          set(big, 7 * GB, PAG_DECOMMIT) == ERROR_INVALID_ADDRESS && set(big, 7 * GB, PAG_COMMIT | RW) == ERROR_INVALID_ADDRESS
+          && set(big, ~0ULL, PAG_COMMIT | RW) == ERROR_INVALID_ADDRESS);
     check("a size of 0", set(big, 0, PAG_COMMIT | RW) == ERROR_INVALID_PARAMETER && query(big, 0, &flags) == 0);
+    {
+        /* The size's place and the block's are both written: one place
+         * for both is refused, and no block is made. */
+        ULONGLONG both = PAGE;
+        check("one place for the size and the block's address", WrpAllocMem((PPVOID)&both, &both, RW | WRP_OBJ_AREA) == ERROR_INVALID_PARAMETER && both == PAGE);
+    }
     check("a size no area holds", alloc(~0ULL, RW | WRP_OBJ_AREA, &p, &given) == ERROR_NOT_ENOUGH_MEMORY && p == NULL && given == ~0ULL);
     check("4 GB below 4 GB, or in the pool: no room",
           alloc(4 * GB, RW, &p, &given) == ERROR_NOT_ENOUGH_MEMORY && alloc(4 * GB, RW | OBJ_ANY, &p, &given) == ERROR_NOT_ENOUGH_MEMORY);
@@ -152,6 +163,20 @@ int main(void)
     check("DosFreeMem of the 6 GB block", DosFreeMem(big) == NO_ERROR);
     check("... free memory afterwards, and not freed twice",
           query(big, PAGE, &flags) == PAGE && flags == PAG_FREE && DosFreeMem(big) == ERROR_INVALID_ADDRESS);
+    {
+        /* A free stretch is told up to the next block. */
+        char *a = NULL, *b = NULL, *c = NULL;
+        ULONGLONG run;
+        rc = alloc(5 * GB, RW | WRP_OBJ_AREA, &a, &given);
+        rc = rc ? rc : alloc(5 * GB, RW | WRP_OBJ_AREA, &b, &given);
+        rc = rc ? rc : alloc(PAGE, RW | WRP_OBJ_AREA, &c, &given);
+        rc = rc ? rc : DosFreeMem(b);
+        run = rc == NO_ERROR ? query(b, ~0ULL, &flags) : 0;
+        check("a freed stretch of 5 GB between two blocks: free up to the next one",
+              rc == NO_ERROR && flags == PAG_FREE && (c > b ? run == (ULONGLONG)(c - b) : run >= 5 * GB));
+        if (a) DosFreeMem(a);
+        if (c) DosFreeMem(c);
+    }
     {
         char line[48] = "we_big_test: done ";
         char *q = line + strlen(line);

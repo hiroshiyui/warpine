@@ -389,6 +389,20 @@ impl<A: Address> PageMap<A> {
         self.find(addr).is_some()
     }
 
+    /// Whether the `cb` bytes at `addr` lie in one tracked allocation
+    /// (what `set` asks of a range before it changes a page).
+    pub fn holds(&self, addr: A, cb: A) -> bool {
+        let Some((base, region)) = self.find(addr) else { return false };
+        cb.wide() != 0 && addr.wide().checked_add(cb.wide()).is_some_and(|end| end <= region.end(base))
+    }
+
+    /// Where the first tracked allocation above `addr` starts: what
+    /// bounds a free stretch.
+    pub fn next_base(&self, addr: A) -> Option<A> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.regions.range((Excluded(addr), Unbounded)).next().map(|(&base, _)| base)
+    }
+
     /// The access the page holding `addr` allows now (its state's, not
     /// its entry's); None outside every tracked allocation.
     pub fn access_at(&self, addr: A) -> Option<PageAccess> {
@@ -998,7 +1012,9 @@ impl super::Loader {
     /// 32-bit program has room for 4 GB: `ERROR_NOT_ENOUGH_MEMORY`.
     pub fn wrp_alloc_mem(&self, ppb: u32, pcb: u32, flag: u32) -> u32 {
         let Some(cb) = self.guest_read::<u64>(pcb) else { return ERROR_INVALID_PARAMETER };
-        if !self.guest_output_ok(pcb, 8) { return ERROR_INVALID_PARAMETER; }
+        // Both places are written, so apart (the size would overwrite
+        // the block's address and leave it unnamed).
+        if !self.guest_output_ok(pcb, 8) || ppb.abs_diff(pcb) < 8 { return ERROR_INVALID_PARAMETER; }
         let Ok(cb) = u32::try_from(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
         let rc = self.dos_alloc_mem(ppb, cb, flag);
         if rc == NO_ERROR {

@@ -222,14 +222,24 @@ Tests: `gen_api`'s `listed_arrays_are_marked_with_their_lengths`; `we_exec`'s `a
 
 **At the call boundary** a WE program's three calls take the Memory route: `we_wide_memory_call` reads and writes the size and the places wherever the program has them, takes a block address in the area whole, and one below 4 GB or in the pool's window as the 32-bit calls take it. They are rows of `WE_CALLS` (1001), in the three-place list, and `REACH_COUNTS`'s whole calls (674).
 
-**Warpine's choices (unverified):** the three calls, their names and ordinals; the size behind a pointer; `WrpAllocMem` writing the size given back; `ERROR_NOT_ENOUGH_MEMORY` for 4 GB anywhere but the area and for a 32-bit program; `ERROR_INVALID_ADDRESS` for `WrpSetMem` with a size past 4 GB on a block below it; `DosQueryMem`'s `0xFFFFF000` for a longer run.
+**Warpine's choices (unverified):** the three calls, their names and ordinals; the size behind a pointer; `WrpAllocMem` writing the size given back; `ERROR_NOT_ENOUGH_MEMORY` for 4 GB anywhere but the area and for a 32-bit program; `ERROR_INVALID_ADDRESS` for `WrpSetMem` with a size past 4 GB on a block below it; `DosQueryMem`'s `0xFFFFF000` for a longer run; `ERROR_INVALID_PARAMETER` for `WrpAllocMem` with one place for the size and the address.
+
+**What the review of the round changed (2026-12-20):**
+
+- `WrpAllocMem` with `OBJ_ANY` in a process with the pool and no area wrote the pool's guest-physical address, where the program has no memory; it writes the window's, as `DosAllocMem` does.
+- A free stretch in the area is told up to the next block (it was told to the area's end, across the blocks after it; `DosQueryMem`'s too).
+- A commit of a range no block holds answers `ERROR_INVALID_ADDRESS` as any other change of it, not `ERROR_NOT_ENOUGH_MEMORY` from the count of its pages.
+- `WrpAllocMem` refuses one place for the size and the block's address (`ERROR_INVALID_PARAMETER`): both are written, and the size would overwrite the address.
+- A 32-bit program makes the three calls in `samples/c_sdk_test`.
 
 **Left open:**
 
+- `WrpAllocMem` of 4 GB or more with flags that are no flags answers `ERROR_NOT_ENOUGH_MEMORY` before the flags are looked at; `WrpQueryMem` at an address that is no memory answers `ERROR_INVALID_ADDRESS` where `DosQueryMem`'s row answers the boundary's refusal;
+- reserving costs no frames, and nothing bounds the number of blocks in the area but the session's memory limit (as before this round);
 - more frames than 3 GB (regions added as needed), so that more can be committed at once;
 - a memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`);
 - `warpine-os2`'s `memory` module has no wrapper for the three calls (the raw bindings have them);
 - no fuzz target drives the page map: the test `a_wide_map_takes_lengths_of_4_gb_and_more` runs a fixed pseudo-random sequence of 64-bit offsets and lengths instead;
 - a decommitted page is a run of its own beside pages never committed, at both widths, so `WrpQueryMem` tells such a stretch in pieces.
 
-Tests: `vmem`'s `a_wide_map_takes_lengths_of_4_gb_and_more` and `the_wide_memory_calls_of_a_32_bit_program`; `we_ext`'s `an_object_of_more_than_4_gb_is_one_block`; `we_exec`'s `the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does`; `samples/we_big_test` (29 checks, GCC and clang: 6 GB reserved, pages committed at both ends and across the 4 GB mark, a second block of 8 GB), test `we_program_holds_a_memory_object_of_more_than_4_gb`; the three calls at three places (`samples/we_places`).
+Tests: `vmem`'s `a_wide_map_takes_lengths_of_4_gb_and_more` and `the_wide_memory_calls_of_a_32_bit_program`; `we_ext`'s `an_object_of_more_than_4_gb_is_one_block`; `we_exec`'s `the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does` and `wrpallocmem_names_a_pool_block_at_its_window_without_an_area`; `samples/c_sdk_test`'s five checks from a 32-bit program; `samples/we_big_test` (31 checks, GCC and clang: 6 GB reserved, pages committed at both ends and across the 4 GB mark, a second block of 8 GB), test `we_program_holds_a_memory_object_of_more_than_4_gb`; the three calls at three places (`samples/we_places`).
