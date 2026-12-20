@@ -15,8 +15,8 @@ use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::we_args::{MAX_ARGS, REGISTER_ARGS};
 use super::we_exec::{noted_qmsg_mparams, Refusal, StackArgs};
-use super::we_structs::{narrow, widen_back, Layout, Member, WideStruct, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, POLYGON, PRFPROFILE,
-                        PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
+use super::we_structs::{narrow, widen_back, Layout, Member, WideStruct, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, ICONINFO,
+                        ICONINFO_CB_ICON_DATA_64, POLYGON, PRFPROFILE, PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
 use super::ApiResult;
 
 /// A 32-bit copy of a WE call's structure (`we_struct_call`), kept with
@@ -130,6 +130,8 @@ pub(super) static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
                                  StructArg { arg: 3, layout: &PSZ_LIST, count: Some(4), back: false, levels: None }]),
     ("PMCTLS", "WinFreeFileDlgList", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMCTLS", "WinFontDlg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
+    // A file's icon (round twenty-nine): read only.
+    ("PMWP", "WinSetFileIcon", &[StructArg { arg: 1, layout: &ICONINFO, count: None, back: false, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
@@ -181,6 +183,8 @@ static POINTEES: &[(&Layout, u32, Pointee)] = &[
     // help is asked for, at the program's width), the window's title
     // and the libraries.
     (&HELPINIT, 8, Pointee::Text), (&HELPINIT, 16, Pointee::Kept), (&HELPINIT, 40, Pointee::Text), (&HELPINIT, 52, Pointee::Text),
+    // The icon file's name, and the icon's bytes by `cbIconData`.
+    (&ICONINFO, 8, Pointee::Text), (&ICONINFO, 28, Pointee::Counted { count_at64: ICONINFO_CB_ICON_DATA_64, unit: 1 }),
 ];
 
 /// Whether every pointer a structure of `layout` holds may name memory

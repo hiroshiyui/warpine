@@ -440,13 +440,12 @@ const PARTLY: &[(&str, &str, &str)] = &[
     ("PMCTLS", "WinFileDlg", "the strings its FILEDLG names, kept while the dialog runs"),
     ("PMCTLS", "WinFontDlg", "the strings its FONTDLG names, kept while the dialog runs"),
     ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
-    ("PMWP", "WinSetFileIcon", "its ICONINFO holds pointers and is not converted: NULL only, wherever it lies"),
 ];
 
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 666), (Reach::Partly, 5)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 667), (Reach::Partly, 4)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.

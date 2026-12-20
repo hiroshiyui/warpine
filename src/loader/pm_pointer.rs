@@ -1008,6 +1008,59 @@ pub(crate) mod tests {
         assert_eq!(load("C:\\X.WAP\\ART\\NONE.ICO"), 0, "not in the package");
     }
 
+    /// A WE program's ICONINFO (round twenty-nine): the structure, its
+    /// icon file's name and its icon's bytes are taken in the reservation
+    /// area, the structure's length as the 64-bit layout's.
+    #[test]
+    fn win_set_file_icon_takes_a_we_programs_iconinfo_anywhere() {
+        use super::super::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use super::super::guest_ptr::{GuestPtr, NO_MEMORY};
+        use super::super::we_structs::ICONINFO;
+        let dir = tempfile::tempdir().unwrap();
+        let icon = mono_rect(16, 16);
+        std::fs::write(dir.path().join("PIC.ICO"), &icon).unwrap();
+        std::fs::write(dir.path().join("NOTE.TXT"), b"note").unwrap();
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        // The file's name below 4 GB, in memory of its own (the copies
+        // are allocated there too).
+        let name = l.shared.mem_mgr.lock_or_recover().alloc_kept(32).unwrap();
+        l.guest_write_bytes(name, b"C:\\NOTE.TXT\0").unwrap();
+        l.write_bytes_at(GuestPtr::wide(far + 0x1000), b"C:\\PIC.ICO\0").unwrap();
+        l.write_bytes_at(GuestPtr::wide(far + 0x2000), &icon).unwrap();
+        let structs = super::super::we_convert::struct_args("PMWP", "WinSetFileIcon");
+        let set = |cb: u32, format: u32, len: u32| {
+            let mut b = Vec::new();
+            b.extend(cb.to_le_bytes());
+            b.extend(format.to_le_bytes());
+            b.extend((far + 0x1000).to_le_bytes());
+            b.extend([0u8; 8]);
+            b.extend(len.to_le_bytes());
+            b.extend((far + 0x2000).to_le_bytes());
+            assert_eq!(b.len(), ICONINFO.size64 as usize);
+            l.write_bytes_at(GuestPtr::wide(far), &b).unwrap();
+            let mut args = [0u32; super::super::we_args::MAX_ARGS];
+            (args[0], args[1]) = (name, NO_MEMORY);
+            match l.we_struct_call(&mut |a| l.win_set_file_icon(0, a[0], a[1]), structs, args, &[(1, far)]) {
+                Ok(ApiResult::Normal(v)) => v,
+                other => panic!("{:?}", other.is_ok()),
+            }
+        };
+        assert_eq!(set(ICONINFO.size64, ICON_FILE, 0), 1, "the file's name read in the area");
+        assert!(l.file_icon_ea("C:\\NOTE.TXT").is_some());
+        assert_eq!(set(ICONINFO.size64, ICON_CLEAR, 0), 1);
+        assert!(l.file_icon_ea("C:\\NOTE.TXT").is_none());
+        assert_eq!(set(ICONINFO.size64, ICON_DATA, icon.len() as u32), 1, "the icon's bytes read in the area");
+        assert!(l.file_icon_ea("C:\\NOTE.TXT").is_some());
+        assert_eq!(set(ICONINFO.size64 - 1, ICON_CLEAR, 0), 0, "a short structure, as below 4 GB");
+        assert_eq!(set(ICONINFO.size64, ICON_DATA, 0), 0, "no bytes");
+    }
+
     /// WinSetFileIcon (PMWP.210, round seven K7): an icon file's icon or
     /// the bytes given become the file's `.ICON` EA, which WinLoadFileIcon
     /// then shows; ICON_CLEAR removes it; bytes that are no icon, a short

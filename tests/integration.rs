@@ -4218,13 +4218,14 @@ fn we_pm_program_from_gcc_and_clang() {
                          "PrfQueryProfile with its PRFPROFILE and its buffers past 4 GB",
                          "GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
                          "WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
+                         "WinSetFileIcon with its ICONINFO past 4 GB", "... and its icon file's name read there: no such file",
                          "... its client's handle written past 4 GB after WM_CREATE ran",
                          "... and the record its procedure asked for from inside the call",
                          "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
                          "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 77/77"
+            "we_pm_test: done 79/79"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");

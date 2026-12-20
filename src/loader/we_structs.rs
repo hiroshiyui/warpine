@@ -91,6 +91,16 @@ pub(crate) static PRFPROFILE: Layout = Layout { size64: 24, size32: 16, members:
     Member::Bytes { at64: 0, at32: 0, len: 4 }, Member::Pointer { at64: 4, at32: 4 },
     Member::Bytes { at64: 12, at32: 8, len: 4 }, Member::Pointer { at64: 16, at32: 12 },
 ] };
+/// `ICONINFO` (`os2/pmctl.h`, 2-byte packed; round twenty-nine): its
+/// length and format, the icon file's name, the module and resource, the
+/// data's length and the data.
+pub(crate) static ICONINFO: Layout = Layout { size64: 36, size32: 28, members: &[
+    Member::Length { at64: 0, at32: 0 }, Member::Bytes { at64: 4, at32: 4, len: 4 },
+    Member::Pointer { at64: 8, at32: 8 }, Member::Bytes { at64: 16, at32: 12, len: 12 },
+    Member::Pointer { at64: 28, at32: 24 },
+] };
+/// Where a 64-bit `ICONINFO`'s `cbIconData` lies.
+pub(crate) const ICONINFO_CB_ICON_DATA_64: u32 = 24;
 /// `LISTIO` (packed): the handle, command and offset, the buffer pointer,
 /// then the counts, results and reserved words.
 pub(crate) static LISTIO: Layout = Layout { size64: 56, size32: 52, members: &[
@@ -229,7 +239,7 @@ pub(crate) static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
                                        ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG),
                                        ("CLASSINFO", &CLASSINFO), ("FILEDLG", &FILEDLG), ("FONTDLG", &FONTDLG), ("HELPINIT", &HELPINIT),
-                                       ("POLYGON", &POLYGON)];
+                                       ("POLYGON", &POLYGON), ("ICONINFO", &ICONINFO)];
 
 /// `n` structures of `layout` at `at` (64-bit) as the 32-bit layout's
 /// bytes, each pointer as `lower` gives it (ADR-0187); `None` for one that
@@ -511,6 +521,7 @@ mod tests {
                            "hmodAccelActionBarModule", "idAccelTable", "idActionBar", "pszHelpWindowTitle", "fShowPanelId",
                            "pszHelpLibraryName"]),
             ("POLYGON", &["ulPoints", "aPointl"]),
+            ("ICONINFO", &["cb", "fFormat", "pszFileName", "hmod", "resid", "cbIconData", "pIconData"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {
@@ -540,7 +551,7 @@ mod tests {
                 let v = get(&format!("{name}.{f}"));
                 let (at, len) = (v[0], v[1]);
                 // The headers' pointers must be the table's pointers.
-                let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer")
+                let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer" | "pIconData")
                     || f.starts_with("psz") || matches!(*f, "ext_data_addr" | "pBuf");
                 let inside = l.members.iter().any(|m| match *m {
                     Member::Pointer { at64, .. } | Member::PointerOrResource { at64, .. } => at == at64 && len == 8,

@@ -585,6 +585,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinCallMsgFilter", skip: Some("its QMSG is converted as WinDispatchMsg's, which we_pm_test makes past 4 GB"), ..H },
     Hint { name: "DevOpenDC", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
     Hint { name: "GpiPolygons", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinSetFileIcon", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
     Hint { name: "PrfQueryProfile", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
     Hint { name: "SplQmOpen", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
     Hint { name: "WinCreateHelpInstance", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },

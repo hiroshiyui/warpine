@@ -739,6 +739,29 @@ static void far_string_checks(HAB hab)
               help != NULLHANDLE && hi->ulReturnCode == 0 && hi->pszHelpWindowTitle == f + 0xD200);
         if (help) WinDestroyHelpInstance(help);
     }
+    /* Round twenty-nine: WinSetFileIcon's ICONINFO, laid out otherwise
+       in a WE program, is converted, and may lie in the area with the
+       icon file's name it holds. */
+    {
+        PICONINFO ii = (PICONINFO)(f + 0xDFF0);        /* across two pages */
+        HFILE hf = 0;
+        ULONG action = 0;
+        BOOL made = DosOpen("C:\\WEICON.TMP", &hf, &action, 0, FILE_NORMAL,
+                            OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                            OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
+        if (made) DosClose(hf);
+        strcpy(f + 0xE100, "C:\\WEICON.TMP");
+        strcpy(f + 0xE200, "C:\\NOSUCH.ICO");
+        memset(ii, 0, sizeof(*ii));
+        ii->cb = sizeof(*ii);
+        ii->fFormat = ICON_CLEAR;
+        check("WinSetFileIcon with its ICONINFO past 4 GB", made && WinSetFileIcon(f + 0xE100, ii));
+        ii->fFormat = ICON_FILE;
+        ii->pszFileName = f + 0xE200;
+        check("... and its icon file's name read there: no such file",
+              !WinSetFileIcon(f + 0xE100, ii) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_RESOURCE_NOT_FOUND);
+        DosDelete("C:\\WEICON.TMP");
+    }
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */
     low_bare = 0;
