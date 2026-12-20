@@ -384,8 +384,9 @@ pub struct MenuItem {
     /// `pm_owner.rs`); 0 = not measured.
     pub col_w: i32,
     /// The item handle (`hItem`): a bitmap for `MIS_BITMAP`, the
-    /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`).
-    pub handle: u32,
+    /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`); a WE
+    /// program's is pointer-sized (ADR-0214).
+    pub handle: u64,
 }
 
 /// The `MENUTEMPLATE` header (and a submenu's child-block header) as Open

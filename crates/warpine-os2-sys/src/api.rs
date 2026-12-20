@@ -4234,6 +4234,7 @@ pub type CREATESTRUCT = _CREATESTRUCT;
 
 pub type PCREATESTRUCT = *mut _CREATESTRUCT;
 
+#[cfg(target_arch = "x86")]
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _MENUITEM {
@@ -4242,10 +4243,33 @@ pub struct _MENUITEM {
     pub afAttribute: USHORT,
     pub id: USHORT,
     pub hwndSubMenu: HWND,
-    pub hItem: ULONG,
+    pub hItem: ULONG_PTR,
 }
+#[cfg(target_arch = "x86")]
 const _: () = {
     assert!(size_of::<_MENUITEM>() == 16);
+    assert!(align_of::<_MENUITEM>() == 2);
+    assert!(offset_of!(_MENUITEM, iPosition) == 0);
+    assert!(offset_of!(_MENUITEM, afStyle) == 2);
+    assert!(offset_of!(_MENUITEM, afAttribute) == 4);
+    assert!(offset_of!(_MENUITEM, id) == 6);
+    assert!(offset_of!(_MENUITEM, hwndSubMenu) == 8);
+    assert!(offset_of!(_MENUITEM, hItem) == 12);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _MENUITEM {
+    pub iPosition: SHORT,
+    pub afStyle: USHORT,
+    pub afAttribute: USHORT,
+    pub id: USHORT,
+    pub hwndSubMenu: HWND,
+    pub hItem: ULONG_PTR,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_MENUITEM>() == 20);
     assert!(align_of::<_MENUITEM>() == 2);
     assert!(offset_of!(_MENUITEM, iPosition) == 0);
     assert!(offset_of!(_MENUITEM, afStyle) == 2);

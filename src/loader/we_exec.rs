@@ -849,7 +849,10 @@ impl super::Loader {
                 // A pointer into an argument taken whole returns
                 // at once, whole: a chain could carry only its
                 // low half.
-                let whole_result = after.result.filter(|_| matches!(result, ApiResult::Normal(_)));
+                // Only the whole of what the call returned: a value a
+                // handler noted for another message it sent on the way
+                // is not this call's (ADR-0214).
+                let whole_result = after.result.filter(|&w| matches!(result, ApiResult::Normal(v) if v == w as u32));
                 (result, whole_result)
             }
             Err(e) => {
@@ -957,6 +960,7 @@ impl super::Loader {
             // A combination box passes the message to its list.
             LM_SETITEMHANDLE if class == super::pm_controls::CLASS_LISTBOX || class == super::pm_combo::CLASS_COMBOBOX => MP2,
             super::pm_notebook::BKM_SETPAGEDATA if class == super::pm_notebook::CLASS_NOTEBOOK => MP2,
+            MM_SETITEMHANDLE if class == "#Menu" => MP2,
             _ => 0,
         }
     }

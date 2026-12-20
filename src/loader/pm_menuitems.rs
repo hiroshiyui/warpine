@@ -42,6 +42,8 @@ const MENUITEM_STYLE: u32 = 2;
 const MENUITEM_ATTR: u32 = 4;
 const MENUITEM_ID: u32 = 6;
 const MENUITEM_SUBMENU: u32 = 8;
+/// Its size in a 32-bit program; a WE program's `hItem` is pointer-sized
+/// (ADR-0214), 4 bytes more (`Loader::menuitem_size`).
 const MENUITEM_SIZE: usize = 16;
 /// `MIT_END` / `MIT_NONE` / `MIT_ERROR` (-1) as a reply.
 const MIT_ERROR_REPLY: u32 = 0xFFFF_FFFF;
@@ -51,6 +53,23 @@ const MIT_END: i16 = -1;
 const MIT_NONE: i16 = -1;
 /// `MENUITEM.hItem`.
 const MENUITEM_HANDLE: usize = 12;
+/// `MENUITEM.hItem` of the structure's bytes `raw`: the 4 bytes a 32-bit
+/// program has there, the 8 a WE program has (ADR-0214).
+fn menuitem_handle(raw: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    let n = raw.len().saturating_sub(MENUITEM_HANDLE).min(8);
+    b[..n].copy_from_slice(&raw[MENUITEM_HANDLE..MENUITEM_HANDLE + n]);
+    u64::from_le_bytes(b)
+}
+
+impl Loader {
+    /// `sizeof(MENUITEM)` at the program's width: 16, or 20 in a WE
+    /// program, whose `hItem` is pointer-sized (ADR-0214).
+    pub(crate) fn menuitem_size(&self) -> usize {
+        MENUITEM_SIZE + if self.is_we() { 4 } else { 0 }
+    }
+}
+
 /// A conditional cascade menu's default item, in its window words (after
 /// the menu mode's private keys, `pm_menubar.rs`).
 pub const DEFAULT_ITEM_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 7;
@@ -488,10 +507,11 @@ impl Loader {
                     })
                 };
                 let Some((pos, style, attr, item_id, sub, handle)) = found else { return ok(false) };
-                let mut b = Vec::with_capacity(MENUITEM_SIZE);
+                let mut b = Vec::with_capacity(self.menuitem_size());
                 for v in [pos as u16, style, attr, item_id] { b.extend_from_slice(&v.to_le_bytes()); }
                 b.extend_from_slice(&sub.to_le_bytes());
-                b.extend_from_slice(&handle.to_le_bytes());
+                // hItem at the program's width, whole (ADR-0214).
+                b.extend_from_slice(&handle.to_le_bytes()[..self.menuitem_size() - MENUITEM_HANDLE]);
                 self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &b).is_some()
             }
             MM_INSERTITEM => return Some(ApiResult::Normal(self.menu_insert_item(menu, message_pointer(1, mp1), message_pointer(2, mp2), cp))),
@@ -500,7 +520,9 @@ impl Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.menu_list_mut(menu).is_some_and(|l| {
                     let Some(path) = item_path(l, id, true) else { return false };
-                    item_at(l, &path).map(|i| i.handle = mp2).is_some()
+                    // The program's value as given, a WE program's whole
+                    // (ADR-0214).
+                    item_at(l, &path).map(|i| i.handle = super::we_exec::message_value(2, mp2)).is_some()
                 })
             }
             MM_SELECTITEM => return ok(self.menu_select_item(root, id, root_deep, (mp2 >> 16) as u16 != 0)),
@@ -564,11 +586,11 @@ impl Loader {
     /// its style, attributes, handle and submenu (`hwndSubMenu`, its items
     /// copied as in `MM_INSERTITEM`); its position and text stay.
     fn menu_set_item(&self, menu: u32, deep: bool, pitem: GuestPtr) -> bool {
-        let Some(raw) = self.read_bytes_at(pitem, MENUITEM_SIZE) else { return false };
+        let Some(raw) = self.read_bytes_at(pitem, self.menuitem_size()) else { return false };
         let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
         let long = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap_or([0; 4]));
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
-        let (sub, handle) = (long(MENUITEM_SUBMENU as usize), long(MENUITEM_HANDLE));
+        let (sub, handle) = (long(MENUITEM_SUBMENU as usize), menuitem_handle(&raw));
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let children = wm.submenu_items(sub, menu);
         if let Some(c) = &children {
@@ -687,7 +709,7 @@ impl Loader {
     /// `ptext` for an `MIS_TEXT` item, at its `iPosition` (`MIT_END`: last).
     /// Returns its index, or `MIT_ERROR`.
     fn menu_insert_item(&self, menu: u32, pitem: GuestPtr, ptext: GuestPtr, cp: u32) -> u32 {
-        let Some(raw) = self.read_bytes_at(pitem, MENUITEM_SIZE) else { return MIT_ERROR_REPLY };
+        let Some(raw) = self.read_bytes_at(pitem, self.menuitem_size()) else { return MIT_ERROR_REPLY };
         let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
         let pos = word(0) as i16;
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
@@ -701,7 +723,7 @@ impl Loader {
         let root = wm.menu_root(menu);
         let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
-        let handle = u32::from_le_bytes(raw[MENUITEM_HANDLE..MENUITEM_HANDLE + 4].try_into().unwrap_or([0; 4]));
+        let handle = menuitem_handle(&raw);
         l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
         let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
@@ -960,6 +982,47 @@ mod tests {
     /// MM_SETITEM, MM_SETITEMHANDLE (MM_QUERYITEM's hItem), MM_SELECTITEM /
     /// MM_QUERYSELITEMID through the menu mode, MM_QUERYITEMRECT on the
     /// bar and in a pull-down, a conditional cascade's default item.
+    /// ADR-0214: a WE program's `MENUITEM` is 20 bytes, its `hItem`
+    /// pointer-sized. `MM_SETITEMHANDLE` keeps a pointer past 4 GB or a
+    /// value that is no address as given; `MM_QUERYITEM` writes it whole;
+    /// `MM_SETITEM` and `MM_INSERTITEM` read all 8 bytes.
+    #[test]
+    fn a_we_programs_menu_item_handle_is_kept_whole() {
+        let (l, _frame, menu) = fixture();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        assert_eq!(l.menuitem_size(), 20);
+        let deep = 1 << 16;
+        let pitem = 0x0010_0000;
+        let handle_at = |at: u32| u64::from_le_bytes(l.guest_read_bytes(at + 12, 8).unwrap().try_into().unwrap());
+        for handle in [WE_HIGH_BASE + 0x3000, 0x80_0000_4000u64, 0xFEDC_BA98_7654_3210, 0x1234] {
+            assert_eq!(l.with_builtin_message(menu, MM_SETITEMHANDLE, 11, handle, |a, b| send(&l, menu, MM_SETITEMHANDLE, a, b)), Some(1), "{handle:#x}");
+            l.guest_write_bytes(pitem, &[0xEE; 24]).unwrap();
+            assert_eq!(send(&l, menu, MM_QUERYITEM, 11 | deep, pitem), 1);
+            assert_eq!(handle_at(pitem), handle, "whole");
+            assert_eq!(l.guest_read_bytes(pitem + 20, 4).unwrap(), [0xEE; 4], "20 bytes written, no more");
+        }
+        // Only the handle is a value: an id past 32 bits is none.
+        assert_eq!(l.with_builtin_message(menu, MM_SETITEMHANDLE, 0xFEDC_BA98_7654_3210, 1, |_, _| ()), None);
+        // MM_SETITEM and MM_INSERTITEM: the structure's 8 bytes of hItem.
+        let item = |id: u16, handle: u64| {
+            let mut mi = Vec::new();
+            for v in [MIT_END as u16, MIS_TEXT, 0, id] { mi.extend_from_slice(&v.to_le_bytes()); }
+            mi.extend_from_slice(&0u32.to_le_bytes());
+            mi.extend_from_slice(&handle.to_le_bytes());
+            mi
+        };
+        l.guest_write_bytes(pitem, &item(12, 0x80_0000_5000)).unwrap();
+        assert_eq!(send(&l, menu, MM_SETITEM, deep, pitem), 1);
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 12 | deep, pitem + 0x100), 1);
+        assert_eq!(handle_at(pitem + 0x100), 0x80_0000_5000);
+        l.guest_write_bytes(pitem, &item(77, 0xFEDC_BA98_0000_0001)).unwrap();
+        l.guest_write_bytes(pitem + 0x40, b"New\0").unwrap();
+        assert_ne!(send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x40), MIT_ERROR_REPLY);
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 77, pitem + 0x100), 1);
+        assert_eq!(handle_at(pitem + 0x100), 0xFEDC_BA98_0000_0001);
+    }
+
     #[test]
     fn set_select_rect_and_default_items() {
         let (l, _frame, menu) = fixture();

@@ -557,7 +557,7 @@ impl Loader {
     fn menu_item_setup(&self, menu: u32, id: u16, hilite: Option<bool>) -> OwnerSetup {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(m) = wm.get_window_mut(menu) else { return OwnerSetup::Skip };
-        let Some(attr) = find_menu_item(&mut m.menu_items, id).map(|i| i.attr as u32) else { return OwnerSetup::Skip };
+        let Some((attr, handle)) = find_menu_item(&mut m.menu_items, id).map(|i| (i.attr as u32, i.handle)) else { return OwnerSetup::Skip };
         let owner = wm.notify_target(menu);
         let owner = wm.frame_to_client.get(&owner).copied().unwrap_or(owner);
         let wnd_proc = wm.get_window(owner).map_or(0, |o| o.pfn_wp);
@@ -582,7 +582,8 @@ impl Loader {
         };
         let menu_id = wm.get_window(menu).map_or(0, |m| m.id);
         drop(wm);
-        let block = self.owner_item([menu, hps, now, now, old, old, 0, 0, w as u32, h as u32, id as u32], 0);
+        // hItem: the item's handle (MM_SETITEMHANDLE), whole.
+        let block = self.owner_item([menu, hps, now, now, old, old, 0, 0, w as u32, h as u32, id as u32], handle);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps }
     }
 
@@ -902,6 +903,28 @@ mod tests {
         let draw = sent.iter().find(|s| s.1 == WM_DRAWITEM).expect("drawn");
         assert_eq!(draw.3.len(), 13, "{:?}", draw.3);
         assert_eq!((draw.3[10], draw.3[11], draw.3[12]), (0, 0x2000, 0x80), "idItem, hItem's halves");
+    }
+
+    /// An owner-drawn menu item's `OWNERITEM.hItem` is the item's handle
+    /// (`MM_SETITEMHANDLE`; it was 0), whole for a WE program (ADR-0214).
+    #[test]
+    fn an_owner_drawn_menu_items_owner_item_names_its_handle() {
+        use crate::loader::MenuItem;
+        let fx = fixture();
+        let l = &fx.loader;
+        let menu = fx.control("#Menu", 0, (0, 0, 100, 20), FID_MENU);
+        let item = |handle: u64| MenuItem { id: 5, style: MIS_OWNERDRAW, attr: 0, text: String::new(), children: vec![],
+                                           image: None, row_h: 0, col_w: 0, handle };
+        let draw = OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id: 5, hilite: None } };
+        let block = |handle: u64| {
+            l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items = vec![item(handle)];
+            match l.owner_call_setup(&draw) { OwnerSetup::Call { block, msg: WM_DRAWITEM, .. } => block, other => panic!("{other:?}") }
+        };
+        let b = block(0xBEEF);
+        assert_eq!((b.len(), b[10], b[11]), (12, 5, 0xBEEF), "idItem, hItem");
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let b = block(0x80_0000_6000);
+        assert_eq!((b.len(), b[10], b[11], b[12]), (13, 5, 0x6000, 0x80), "hItem's halves");
     }
 
     #[test]

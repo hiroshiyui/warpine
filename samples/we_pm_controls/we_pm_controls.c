@@ -231,6 +231,13 @@ int main(void)
     check("MM_QUERYITEM fills a MENUITEM",
           WinSendMsg(menu, MM_QUERYITEM, MPFROM2SHORT(IDM_HELLO, TRUE), MPFROMP(&mi)) && mi.id == IDM_HELLO
           && SHORT1FROMMR(WinSendMsg(menu, MM_QUERYITEMCOUNT, 0, 0)) == 1);
+    /* A menu item's handle is pointer-sized (ADR-0214): a MENUITEM of 20
+     * bytes here, the handle a value of 64 bits, whole both ways. */
+    memset(&mi, 0, sizeof mi);
+    check("MM_SETITEMHANDLE keeps a value of 64 bits, MM_QUERYITEM gives it whole",
+          sizeof mi == 20 && WinSendMsg(menu, MM_SETITEMHANDLE, MPFROMSHORT(IDM_HELLO), (MPARAM)WIDE_VALUE)
+          && WinSendMsg(menu, MM_QUERYITEM, MPFROM2SHORT(IDM_HELLO, TRUE), MPFROMP(&mi)) && mi.hItem == WIDE_VALUE
+          && mi.id == IDM_HELLO);
     check("DosAllocMem(OBJ_ANY) above 4 GB",
           DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) == 0 && (ULONG_PTR)mem > 0xFFFFFFFFUL);
     high = mem;
