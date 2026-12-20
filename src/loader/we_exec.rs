@@ -993,7 +993,9 @@ impl super::Loader {
     /// A call from a WE program at thunk `ordinal` (ADR-0180 point 4): its
     /// arguments from the registers, the registry's handler, the result in
     /// RAX and a return past the 8-byte return address, by the call's one
-    /// route (`route`). A call WE programs cannot make ends the program;
+    /// route (`route`). A call WE programs cannot make answers
+    /// `ERROR_INVALID_FUNCTION` (a PM module's 0 with
+    /// `PMERR_INVALID_PARAMETERS`);
     /// a pointer a route cannot pass answers the row's refusal
     /// (`we_refused`: `ERROR_INVALID_PARAMETER`, a PM call 0 with
     /// `PMERR_INVALID_PARAMETERS`, a pointer result NULL), and on the
