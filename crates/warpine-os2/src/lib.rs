@@ -729,6 +729,22 @@ pub mod pm {
             u16::try_from(at).ok()
         }
 
+        /// Item `id`'s handle (`MM_SETITEMHANDLE`, searched in submenus
+        /// too): the program's own value, pointer-sized (ADR-0214), so a
+        /// pointer fits at either width.
+        pub fn set_item_handle(&self, id: u16, handle: usize) -> bool {
+            long_from_mp(send(self.0, sys::MM_SETITEMHANDLE, mp_from_long(u32::from(id)), handle as sys::MPARAM)) != 0
+        }
+
+        /// Item `id`'s handle (`MM_QUERYITEM`'s `hItem`, searched in
+        /// submenus too), whole; `None` for no such item.
+        pub fn item_handle(&self, id: u16) -> Option<usize> {
+            let mut item = sys::MENUITEM { iPosition: 0, afStyle: 0, afAttribute: 0, id: 0, hwndSubMenu: 0, hItem: 0 };
+            let found = long_from_mp(send(self.0, sys::MM_QUERYITEM, mp_from_2short(id, 1),
+                                          mp_from_ptr(core::ptr::addr_of_mut!(item).cast_const())));
+            (found != 0).then_some(item.hItem as usize)
+        }
+
         /// Item `id`'s text (`MM_SETITEMTEXT`, searched in submenus too).
         pub fn set_item_text(&self, id: u16, text: &CStr) -> bool {
             long_from_mp(send(self.0, sys::MM_SETITEMTEXT, mp_from_long(u32::from(id)), mp_from_ptr(text.as_ptr()))) != 0
@@ -945,6 +961,18 @@ pub mod pm {
             long_from_mp(send(self.0, sys::LM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
         }
 
+        /// `LM_SETITEMHANDLE`: item `i`'s handle, the program's own value,
+        /// pointer-sized (ADR-0214), so a pointer fits at either width.
+        pub fn set_item_handle(self, i: u32, handle: usize) -> bool {
+            Self::index(i).is_some_and(|i| send(self.0, sys::LM_SETITEMHANDLE, i, handle as sys::MPARAM) as usize != 0)
+        }
+
+        /// `LM_QUERYITEMHANDLE`: item `i`'s handle, whole; 0 for an item
+        /// given none or not there.
+        pub fn item_handle(self, i: u32) -> usize {
+            Self::index(i).map_or(0, |i| send(self.0, sys::LM_QUERYITEMHANDLE, i, core::ptr::null_mut()) as usize)
+        }
+
         /// `LM_QUERYITEMTEXT`: item `i`'s text, in `buf`.
         pub fn item_text<'b>(self, i: u32, buf: &'b mut [u8]) -> &'b [u8] {
             let Some(cch) = u16::try_from(buf.len()).ok().filter(|&n| n > 0) else { return &[] };
@@ -1101,6 +1129,21 @@ pub mod pm {
             let id = long_from_mp(send(self.0, sys::BKM_INSERTPAGE, core::ptr::null_mut(),
                                        mp_from_2short((sys::BKA_MAJOR | sys::BKA_AUTOPAGESIZE) as u16, sys::BKA_LAST as u16)));
             (id != 0).then_some(id)
+        }
+
+        /// `BKM_SETPAGEDATA`: page `page`'s data, the program's own value,
+        /// pointer-sized (ADR-0214), so a pointer fits at either width.
+        pub fn set_page_data(self, page: u32, data: usize) -> bool {
+            send(self.0, sys::BKM_SETPAGEDATA, mp_from_long(page), data as sys::MPARAM) as usize != 0
+        }
+
+        /// `BKM_QUERYPAGEDATA`: page `page`'s data, whole; `None` for no
+        /// such page (`BOOKERR_INVALID_PARAMETERS`, which a page's data
+        /// cannot be told from: a program that keeps that value asks
+        /// with [`Self::page_info_of`]).
+        pub fn page_data(self, page: u32) -> Option<usize> {
+            let data = send(self.0, sys::BKM_QUERYPAGEDATA, mp_from_long(page), core::ptr::null_mut()) as usize;
+            (data != sys::BOOKERR_INVALID_PARAMETERS as u32 as usize).then_some(data)
         }
 
         /// `BKM_SETTABTEXT`: page `page`'s tab text (the notebook copies it).

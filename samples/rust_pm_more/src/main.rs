@@ -41,6 +41,10 @@ const IDM_FILE: u16 = 100;
 const IDM_OPEN: u16 = 101;
 const IDM_COPY: u16 = 110;
 const IDM_PASTE: u16 = 111;
+/// What an item's handle points to in this program's checks.
+static HANDLE_TARGET: u32 = 0x600D;
+/// The list box the handle checks make.
+const ID_HANDLE_LIST: u32 = 77;
 /// An item this program adds to the File menu.
 const IDM_ADDED: u16 = 120;
 
@@ -146,6 +150,13 @@ fn menu_checks(frame: sys::HWND) {
     let mut buf = [0u8; 32];
     report("the menu bar from the resources: one item", bar.item_count() == 1 && bar.item_text(IDM_FILE, &mut buf) == b"~File");
     report("MM_INSERTITEM: a second item on the bar, at position 1", bar.push_item(IDM_ADDED, c"~Added") == Some(1) && bar.item_count() == 2);
+    // Handles are pointer-sized (ADR-0214): a pointer, and a value with
+    // every high bit the program's width has.
+    let (pointer, token) = (&raw const HANDLE_TARGET as usize, usize::MAX - 0x1234);
+    report("MM_SETITEMHANDLE, MM_QUERYITEM's hItem: a pointer and a value of this program's width, whole",
+           bar.set_item_handle(IDM_ADDED, pointer) && bar.item_handle(IDM_ADDED) == Some(pointer)
+           && bar.set_item_handle(IDM_ADDED, token) && bar.item_handle(IDM_ADDED) == Some(token)
+           && bar.item_handle(IDM_ADDED + 500).is_none());
     report("... its text read back", bar.item_text(IDM_ADDED, &mut buf) == b"~Added");
     report("MM_SETITEMTEXT, in the bar and in a submenu",
            bar.set_item_text(IDM_ADDED, c"~Renamed") && bar.item_text(IDM_ADDED, &mut buf) == b"~Renamed"
@@ -223,6 +234,18 @@ fn control_checks(client: sys::HWND) {
                    && book.page_info_of(first, &mut buf[..3]) == Some((0xDA7A, &b"Re"[..]))
                    && book.page_info_of(second, &mut buf) == Some((0, &b""[..])));
             report("BKM_QUERYPAGEINFO of a page that is not there", book.page_info_of(first.wrapping_add(1000), &mut buf).is_none());
+            let (pointer, token) = (&raw const HANDLE_TARGET as usize, usize::MAX - 0x1234);
+            report("BKM_SETPAGEDATA, BKM_QUERYPAGEDATA: a pointer and a value of this program's width, whole",
+                   book.set_page_data(second, pointer) && book.page_data(second) == Some(pointer)
+                   && book.set_page_data(second, token) && book.page_data(second) == Some(token)
+                   && book.page_info_of(second, &mut buf).map(|(data, _)| data) == Some(token)
+                   && book.page_data(first.wrapping_add(1000)).is_none());
+            let list = pm::create_child(client, Class::BuiltIn(sys::WC_LISTBOX), c"", 0, at(10, 140, 100, 60), ID_HANDLE_LIST)
+                .map(warpine_os2::pm::ListBox);
+            report("LM_SETITEMHANDLE, LM_QUERYITEMHANDLE: a pointer and a value of this program's width, whole",
+                   list.is_some_and(|list| list.push(c"one") == Some(0) && list.push(c"two") == Some(1)
+                       && list.set_item_handle(0, pointer) && list.set_item_handle(1, token)
+                       && list.item_handle(0) == pointer && list.item_handle(1) == token && list.item_handle(7) == 0));
             report("BKM_DELETEPAGE (BKA_SINGLE): one page left, the other on top",
                    book.turn_to(first) && book.remove_page(first) && book.page_count() == 1 && book.top_page() == Some(second));
             report("BKM_DELETEPAGE of a page that is gone fails", !book.remove_page(first));
