@@ -2324,6 +2324,20 @@ RUST_BACKTRACE=full cargo run -- samples/pm_demo/pm_demo.exe  # with full symbol
 
 ## Developer Tooling
 
+### Helper scripts
+
+Small tools for steps that come up in every change. Each prints a short summary and keeps the full output in a log whose path it names.
+
+| Script | Use |
+|---|---|
+| `samples/build_we.sh [-B] [--apps] [sample...]` | Builds every sample that has a WE build (a Makefile using the `OS2_WE_` variables, or a `we.mk`) and, with no sample named or with `--apps`, the applications as WE programs. Only failures are printed. `-B` rebuilds everything, which shows what a changed header breaks. Needs `lx_link`, `os2rc`, `somidl` and `os2msg` built, and `make -C sdk we`. |
+| `tools/quiet.sh COMMAND...` | Runs a build command and prints only its error and warning lines, then `ok` or `FAILED`. A flag such as `-Werror` in an echoed command line is not shown. |
+| `tools/run_sample.sh [-t SECONDS] [-v] PROGRAM [ARGUMENT...]` | Runs a sample on SDL's dummy driver under a timeout (30 s). Prints the number of ok lines, each line with `FAIL` or `skip`, the last line and the exit code, then waits up to 20 s for the session's servers to end and reports the Warpine processes the run left. It stops no process. Exit code 1 for a `FAIL` line or a timeout. |
+| `tools/layout.sh TYPE...` | A structure's field offsets, size and alignment as the C SDK declares it, for a 32-bit program and a WE program side by side, from clang's record layout. Fields whose offsets differ are marked. `LAYOUT_INCLUDES` adds headers beside `os2.h`. |
+| `ci/gen.sh [check\|write\|render]` | The generators' checks, one line each (`gen_api check`, `validate-doc`, `check-headers`, `check-we-calls`, `check-rust-sys`; `gen_arch check`). `write` first regenerates `we_calls.rs` and the Rust bindings (after a header changes); `render` also renders the architecture diagram and the compatibility chart. |
+| `tools/test_counts.sh [--check\|--write]` | Lists the tests without running them and prints the counts. `--check` fails when `CLAUDE.md`'s line differs, `--write` rewrites it; both list the lines of `README.md` and `doc/*.md` that still name the old totals, to be corrected by hand. |
+| `python3 tools/patch.py SPEC.py [--dry-run]` | Applies the replacements a spec names (`sub(path, old, new, count=1)`, `insert_after`, `insert_before`), all of them or none: when one text is not found as often as expected, no file is written. |
+
 ### GDB Remote Stub
 
 **Module:** `src/loader/gdb_stub.rs`

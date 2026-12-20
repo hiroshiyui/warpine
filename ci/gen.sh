@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ci/gen.sh - Warpine's generators and their checks in one go, one line
+# for each.
+#
+#   ci/gen.sh            # the checks: nothing is written
+#   ci/gen.sh write      # regenerate what follows the headers, then check
+#   ci/gen.sh render     # also render the architecture diagram and the
+#                        # compatibility chart (gen_arch needs Graphviz)
+#
+# write runs gen_api's gen-we-calls (src/loader/we_calls.rs) and
+# gen-rust-sys (the Rust crate's bindings, with clang): run it after a
+# header of sdk/include changes. The checks are gen_api's check,
+# validate-doc, check-headers, check-we-calls and check-rust-sys, and
+# gen_arch's check. A failing step prints its output; the exit code is
+# the number of failed steps.
+
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT" || exit 2
+mode=${1:-check}
+case "$mode" in check|write|render) ;; *) echo "usage: ci/gen.sh [check|write|render]" >&2; exit 2 ;; esac
+
+cargo build -q --bin gen_api --bin gen_arch --bin gen_compat || { echo "FAILED: building the generators"; exit 1; }
+failed=0
+# step BINARY SUBCOMMAND: run it, print its summary line (its last line
+# that says something), or all of its output when it fails.
+step() {
+    local out
+    if out=$(cargo run -q --bin "$1" -- "$2" 2>&1); then
+        # Its line with the check mark, else its last line.
+        printf 'ok      %-9s %-15s %s\n' "$1" "$2" "$( { printf '%s\n' "$out" | grep -m1 '✓' || printf '%s\n' "$out" | grep -v '^ *$' | tail -1; } | cut -c1-150)"
+    else
+        printf 'FAILED  %-9s %-15s\n' "$1" "$2"
+        printf '%s\n' "$out" | sed 's/^/    /' | head -40
+        failed=$((failed + 1))
+    fi
+}
+
+if [ "$mode" != check ]; then
+    step gen_api gen-we-calls
+    step gen_api gen-rust-sys
+fi
+if [ "$mode" = render ]; then
+    step gen_arch render
+    step gen_compat render
+fi
+step gen_api check
+step gen_api validate-doc
+step gen_api check-headers
+step gen_api check-we-calls
+step gen_api check-rust-sys
+step gen_arch check
+[ $failed -eq 0 ] && echo "gen.sh: all steps ok" || echo "gen.sh: $failed step(s) failed"
+exit $failed
