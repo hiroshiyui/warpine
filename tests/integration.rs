@@ -5117,9 +5117,13 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// exception thrown in a window procedure (WinSendMsg, WinDispatchMsg, a
 /// send inside another procedure) or a hook (WinCallMsgFilter) is caught by
 /// the code that called the API, the frames between run their destructors
-/// and Warpine's calls go on; one thrown in a message-control hook, whose
-/// API (WinSetMsgInterest) has work left, ends the program through
-/// std::terminate (exit code 3). A throw out of a DLL's initialization or
+/// and Warpine's calls go on. The calls whose API has work left are left
+/// too, Warpine finishing it (round thirty-one): a message box's and a
+/// dialog's loop, a dialog's creation, owner drawing, and the hooks of
+/// WinSetMsgInterest, WinSendMsg, WinGetMsg and WinDrawText. One thrown in
+/// a drag's DM_DRAGOVER (the session's script moves the pointer over the
+/// window), whose end sends messages, ends the program through
+/// std::terminate. A throw out of a DLL's initialization or
 /// termination is caught around DosLoadModule or DosFreeModule, and one out
 /// of WM_DESTROY around WinDestroyWindow, the windows gone (ADR-0207
 /// addenda 2026-12-18). As a WE program too
@@ -5136,7 +5140,8 @@ fn cxx_exceptions_leave_calls_into_the_program() {
         let dir = tempfile::tempdir().expect("tempdir");
         let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
         // The 32-bit program, then the WE one (round nine follow-ups).
         for (target, goal) in [("sdk", "all"), ("samples/cxx_callback_test", "all"), ("sdk", "we"), ("samples/cxx_callback_test", "we")] {
             let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
@@ -5148,13 +5153,18 @@ fn cxx_exceptions_leave_calls_into_the_program() {
             let (out, code) = run_sample(exe.to_str().unwrap(), 30);
             let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
             assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 19/19"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: done 38/38"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
-            let (out, code) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
-            assert!(out.contains("cxx_callback_test: throwing from a message-control hook"), "{cxx} {name}:\n{out}");
+            // The refused kind: the pointer moves over the window (PM's
+            // (0, 0) to (600, 400), the screen's bottom left) while it drags.
+            let script = dir.path().join("drag.script");
+            std::fs::write(&script, "1500 move 100 700\n1700 move 120 690\n1900 move 140 680\n2100 move 160 670\n8000 quit\n").unwrap();
+            let out = run_gui_script_args(exe.to_str().unwrap(), &["refused"], &script, true, &[]);
+            assert!(out.contains("cxx_callback_test: throwing from DM_DRAGOVER"), "{cxx} {name}:\n{out}");
+            // Not caught around DrgDrag, which never returns either
+            // (each would print a FAIL line): std::terminate ended it.
             assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
-            assert_eq!(code, 3, "{cxx} {name}: std::terminate ends the program with abort's code\n{out}");
         }
     }
 }

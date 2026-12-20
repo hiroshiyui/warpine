@@ -5,9 +5,15 @@
 // WinCallMsgFilter), destructors of the frames between run, and Warpine's
 // calls go on as before. An exception thrown in WM_DESTROY is caught
 // around WinDestroyWindow, the windows gone (ADR-0207 addendum
-// 2026-12-18, the third). With the argument "refused", an exception thrown
-// in a message-control hook (whose API, WinSetMsgInterest, has work left)
-// ends the program through std::terminate. An exception thrown in a DLL's
+// 2026-12-18, the third). The calls whose API has something to finish are
+// left too, Warpine finishing it (round thirty-one): a modal loop
+// (WinMessageBox, WinProcessDlg), a dialog's creation (WM_INITDLG), owner
+// drawing (BN_PAINT), and the hooks of WinSetMsgInterest, WinSendMsg,
+// WinGetMsg and WinDrawText. With the argument "refused", an exception
+// thrown in a drag's DM_DRAGOVER (a drag ends with messages to its windows,
+// calls that cannot be made while the program unwinds) ends the program
+// through std::terminate; the session's script moves the pointer over the
+// window. An exception thrown in a DLL's
 // initialization (cbinit.cc) is caught around DosLoadModule, which gives
 // no handle (ADR-0207 addendum 2026-12-18); one thrown in a DLL's
 // termination (cbterm.cc) around DosFreeModule, the module gone (second
@@ -34,7 +40,9 @@ struct Guard { ~Guard() { guards_ended++; } };
 static const ULONG UM_THROW = WM_USER + 1;   // throws Thrown{mp1}
 static const ULONG UM_NESTED = WM_USER + 2;  // sends UM_THROW, catches it, returns 42
 static const ULONG UM_PLAIN = WM_USER + 3;   // returns 7
-static bool throw_destroy;
+static const ULONG ID_BUTTON = 7;
+static bool throw_destroy, throw_paint, throw_init;
+static int paints, dlg_destroys;
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
@@ -52,6 +60,21 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         return MRFROMLONG(0);
     case UM_PLAIN:
         return MRFROMLONG(7);
+    case WM_CONTROL:
+        // A user button asks its owner to paint it.
+        if (SHORT1FROMMP(mp1) == ID_BUTTON && SHORT2FROMMP(mp1) == BN_PAINT) {
+            paints++;
+            if (throw_paint) {
+                Guard g;
+                throw Thrown{16};
+            }
+            return 0;
+        }
+        break;
+    case DM_DRAGOVER:
+        std::printf("cxx_callback_test: throwing from DM_DRAGOVER\n");
+        std::fflush(stdout);
+        throw Thrown{10};
     case WM_DESTROY:
         if (throw_destroy) {
             Guard g;
@@ -69,17 +92,214 @@ static BOOL EXPENTRY filter_hook(HAB, PQMSG, ULONG msgf)
 }
 
 // A message-control hook: its API, WinSetMsgInterest, has its interest
-// still to set, so an exception may not leave it.
+// still to set; left by an exception, the interest stays as it was.
 static BOOL EXPENTRY control_hook(HAB, LONG, HWND, PCSZ, ULONG, LONG, PBOOL)
 {
-    std::printf("cxx_callback_test: throwing from a message-control hook\n");
-    std::fflush(stdout);
+    Guard g;
     throw Thrown{10};
+}
+
+// A send hook: WinSendMsg makes its call after it.
+static VOID EXPENTRY send_hook(HAB, PSMHSTRUCT, BOOL)
+{
+    Guard g;
+    throw Thrown{14};
+}
+
+// An input hook: WinGetMsg gives the message back after it.
+static BOOL EXPENTRY input_hook(HAB, PQMSG, ULONG)
+{
+    Guard g;
+    throw Thrown{15};
+}
+
+// A find-word hook: WinDrawText breaks its line after it.
+static BOOL EXPENTRY word_hook(USHORT, PSZ, ULONG, ULONG, PULONG, PULONG, PULONG)
+{
+    Guard g;
+    throw Thrown{18};
+}
+
+static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    switch (msg) {
+    case WM_INITDLG:
+        if (throw_init) {
+            Guard g;
+            throw Thrown{13};
+        }
+        break;
+    case UM_THROW: {
+        Guard g;
+        throw Thrown{(int)(LONG)LONGFROMMP(mp1)};
+    }
+    case WM_DESTROY:
+        dlg_destroys++;
+        break;
+    }
+    return WinDefDlgProc(hwnd, msg, mp1, mp2);
+}
+
+// The dialog of the program's resources (cxx_callback_test.rc).
+static const ULONG ID_DLG = 100;
+static HWND make_dialog(HWND owner) { return WinLoadDlg(HWND_DESKTOP, owner, dlg_proc, NULLHANDLE, ID_DLG, NULL); }
+
+// Read and dispatch what waits, up to `tries` times 20 ms, until `*seen`.
+static void drain(HAB hab, const int *seen, int tries)
+{
+    QMSG q;
+    for (int i = 0; i < tries && *seen == 0; i++) {
+        while (WinPeekMsg(hab, &q, NULLHANDLE, 0, 0, PM_REMOVE)) WinDispatchMsg(hab, &q);
+        if (*seen == 0) DosSleep(20);
+    }
+}
+
+template <typename F> static PFN as_pfn(F *f) { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(f)); }
+
+// The calls whose API has something to finish after the program returns
+// (round thirty-one): left by an exception, Warpine finishes it.
+static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
+{
+    QMSG qmsg;
+    int caught = 0;
+
+    // A modal loop: the message box dispatches the thread's messages.
+    WinPostMsg(client, UM_THROW, MPFROMLONG(11), 0);
+    try {
+        WinMessageBox(HWND_DESKTOP, frame, "text", "title", 0, MB_OK);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in a message box's loop, caught around WinMessageBox", caught == 11);
+    check("-> its owner takes input again", WinIsWindowEnabled(frame));
+
+    // A dialog's own loop: the dialog stays, dismissed (WinProcessDlg
+    // destroys none).
+    HWND dlg = make_dialog(frame);
+    caught = 0;
+    guards_ended = 0;
+    WinPostMsg(dlg, UM_THROW, MPFROMLONG(12), 0);
+    try {
+        WinProcessDlg(dlg);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in a dialog procedure, caught around WinProcessDlg", dlg != NULLHANDLE && caught == 12 && guards_ended == 1);
+    check("-> the owner enabled, the dialog still there", WinIsWindowEnabled(frame) && WinIsWindow(hab, dlg));
+    check("-> and destroyed as any window", WinDestroyWindow(dlg) && dlg_destroys == 1);
+
+    // A dialog being made: it goes without more calls.
+    caught = 0;
+    dlg_destroys = 0;
+    throw_init = true;
+    try {
+        make_dialog(frame);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    throw_init = false;
+    check("thrown in WM_INITDLG, caught around WinLoadDlg", caught == 13 && dlg_destroys == 0);
+    dlg = make_dialog(frame);
+    check("-> the next dialog is made", dlg != NULLHANDLE && WinDestroyWindow(dlg));
+
+    // WinDlgBox: its dialog is destroyed with the loop, no call made.
+    caught = 0;
+    dlg_destroys = 0;
+    WinPostMsg(client, UM_THROW, MPFROMLONG(19), 0);
+    try {
+        WinDlgBox(HWND_DESKTOP, frame, dlg_proc, NULLHANDLE, ID_DLG, NULL);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    check("thrown in WinDlgBox's loop, caught around it", caught == 19);
+    check("-> the owner enabled, the dialog gone without WM_DESTROY", WinIsWindowEnabled(frame) && dlg_destroys == 0);
+
+    // The message-control hook: the interest is not changed.
+    caught = 0;
+    WinSetHook(hab, hmq, HK_MSGCONTROL, as_pfn(control_hook), NULLHANDLE);
+    try {
+        WinSetMsgInterest(client, UM_PLAIN, SMI_NOINTEREST);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    WinReleaseHook(hab, hmq, HK_MSGCONTROL, as_pfn(control_hook), NULLHANDLE);
+    check("thrown in a message-control hook, caught around WinSetMsgInterest", caught == 10);
+    WinPostMsg(client, UM_PLAIN, 0, 0);
+    check("-> the interest as it was: the message is still read", WinPeekMsg(hab, &qmsg, client, UM_PLAIN, UM_PLAIN, PM_REMOVE));
+
+    // The send hook: the send is not made; the next one is, with its hooks.
+    caught = 0;
+    WinSetHook(hab, hmq, HK_SENDMSG, as_pfn(send_hook), NULLHANDLE);
+    try {
+        WinSendMsg(client, UM_PLAIN, 0, 0);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    int again = 0;
+    try {
+        WinSendMsg(client, UM_PLAIN, 0, 0);
+    } catch (const Thrown &t) {
+        again = t.code;
+    }
+    WinReleaseHook(hab, hmq, HK_SENDMSG, as_pfn(send_hook), NULLHANDLE);
+    check("thrown in a send hook, caught around WinSendMsg, twice", caught == 14 && again == 14);
+    check("-> a send without the hook returns its result", LONGFROMMR(WinSendMsg(client, UM_PLAIN, 0, 0)) == 7);
+
+    // The input hook: the message it saw is dropped; the next is read.
+    caught = 0;
+    WinPostMsg(client, UM_PLAIN, MPFROMLONG(1), 0);
+    WinSetHook(hab, hmq, HK_INPUT, as_pfn(input_hook), NULLHANDLE);
+    try {
+        WinGetMsg(hab, &qmsg, client, UM_PLAIN, UM_PLAIN);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    WinReleaseHook(hab, hmq, HK_INPUT, as_pfn(input_hook), NULLHANDLE);
+    check("thrown in an input hook, caught around WinGetMsg", caught == 15);
+    WinPostMsg(client, UM_PLAIN, MPFROMLONG(2), 0);
+    check("-> the next message is read", WinGetMsg(hab, &qmsg, client, UM_PLAIN, UM_PLAIN) && LONGFROMMP(qmsg.mp1) == 2);
+
+    // The find-word hook: the text is not drawn; the next call draws it.
+    {
+        static CHAR text[] = "aaaa bbbb cccc";
+        HPS hps = WinGetPS(client);
+        RECTL rc = { 0, 0, 0, 40 };
+        caught = 0;
+        WinSetHook(hab, hmq, HK_FINDWORD, as_pfn(word_hook), NULLHANDLE);
+        try {
+            WinDrawText(hps, 14, text, &rc, 0, 0, DT_WORDBREAK);
+        } catch (const Thrown &t) {
+            caught = t.code;
+        }
+        WinReleaseHook(hab, hmq, HK_FINDWORD, as_pfn(word_hook), NULLHANDLE);
+        check("thrown in a find-word hook, caught around WinDrawText", caught == 18);
+        check("-> the next WinDrawText breaks the line itself", WinDrawText(hps, 14, text, &rc, 0, 0, DT_WORDBREAK) == 4);
+        WinReleasePS(hps);
+    }
+
+    // Owner drawing: the button's owner is asked from the message loop.
+    HWND button = WinCreateWindow(client, WC_BUTTON, "", WS_VISIBLE | BS_USERBUTTON, 10, 10, 40, 20, client, HWND_TOP,
+                                  ID_BUTTON, NULL, NULL);
+    caught = 0;
+    guards_ended = 0;
+    throw_paint = true;
+    WinInvalidateRect(frame, NULL, TRUE);
+    try {
+        drain(hab, &caught, 50);
+    } catch (const Thrown &t) {
+        caught = t.code;
+    }
+    throw_paint = false;
+    check("thrown in an owner's BN_PAINT, caught around the message loop", button != NULLHANDLE && caught == 16 && guards_ended == 1);
+    paints = 0;
+    WinInvalidateRect(frame, NULL, TRUE);
+    drain(hab, &paints, 50);
+    check("-> the owner is asked again at the next paint", paints >= 1);
+    WinDestroyWindow(button);
 }
 
 // A hook as WinSetHook takes it (through a function type any converts to).
 static PFN hook_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(filter_hook)); }
-static PFN control_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(control_hook)); }
 
 int main(int argc, char **argv)
 {
@@ -92,15 +312,36 @@ int main(int argc, char **argv)
     HWND frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, "CxxCallback", "cxx_callback_test", 0, NULLHANDLE, 1, &client);
     check("the window made", frame != NULLHANDLE && client != NULLHANDLE);
 
+    WinSetWindowPos(frame, HWND_TOP, 0, 0, 600, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE);
+
     if (refused) {
-        WinSetHook(hab, hmq, HK_MSGCONTROL, control_pfn(), NULLHANDLE);
+        // A drag over the program's own window: the session's script
+        // moves the pointer, and the client is sent DM_DRAGOVER.
+        DRAGITEM di;
+        DRAGIMAGE img;
+        PDRAGINFO pdi = DrgAllocDraginfo(1);
+        std::memset(&di, 0, sizeof di);
+        di.hwndItem = client;
+        di.ulItemID = 1;
+        di.hstrType = DrgAddStrHandle("Plain Text");
+        di.hstrRMF = DrgAddStrHandle("<DRM_SHAREDMEM,DRF_TEXT>");
+        di.hstrContainerName = DrgAddStrHandle("C:\\");
+        di.hstrSourceName = DrgAddStrHandle("a.txt");
+        di.hstrTargetName = DrgAddStrHandle("a.txt");
+        di.fsSupportedOps = DO_COPYABLE | DO_MOVEABLE;
+        DrgSetDragitem(pdi, &di, sizeof di, 0);
+        pdi->hwndSource = client;
+        std::memset(&img, 0, sizeof img);
+        img.cb = sizeof img;
+        img.hImage = WinQuerySysPointer(HWND_DESKTOP, SPTR_FILE, FALSE);
+        img.fl = DRG_ICON;
         try {
-            WinSetMsgInterest(client, SMIM_ALL, SMI_NOINTEREST);
+            DrgDrag(client, pdi, &img, 1, VK_ENDDRAG, NULL);
         } catch (const Thrown &) {
-            std::printf("cxx_callback_test: FAIL caught around WinSetMsgInterest\n");
+            std::printf("cxx_callback_test: FAIL caught around DrgDrag\n");
             return 1;
         }
-        std::printf("cxx_callback_test: FAIL WinSetMsgInterest returned\n");
+        std::printf("cxx_callback_test: FAIL DrgDrag returned\n");
         return 1;
     }
 
@@ -153,6 +394,8 @@ int main(int argc, char **argv)
     check("the hook called again after a throw out of it", caught == 4);
     WinReleaseHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE);
     check("no hook: WinCallMsgFilter returns FALSE", !WinCallMsgFilter(hab, &qmsg, 3));
+
+    work_left_checks(hab, hmq, frame, client);
 
     // The unwinder's calls outside every call into the program.
     ULONG eip = 0, esp = 0;

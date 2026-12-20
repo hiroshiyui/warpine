@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* cxx_callback_test.rc - the dialog whose procedure throws (ADR-0207
+ * addendum of round thirty-one), compiled by os2rc and linked by lx-link. */
+#define INCL_WIN
+#include <os2.h>
+
+DLGTEMPLATE 100
+BEGIN
+    DIALOG "Throws", 100, 20, 20, 120, 40, 0, FCF_TITLEBAR
+    BEGIN
+        DEFPUSHBUTTON "OK", DID_OK, 8, 4, 40, 14
+    END
+END
