@@ -399,8 +399,10 @@ pub mod kbd {
 /// programs alike: the thread's anchor block and message queue (each
 /// released when dropped), a window class with its procedure, a standard
 /// frame window (its menu and other resources from the program's, linked
-/// from an `os2rc` script), menus, dialogs from resources, painting and
-/// the message loop. Anything else is reached
+/// from an `os2rc` script), menus (pop-ups too) and accelerator keys,
+/// dialogs from resources and the standard ones, the built-in controls'
+/// own messages, the clipboard, help instances, drag and drop
+/// ([`pm::drag`]), painting and the message loop. Anything else is reached
 /// through [`sys`](crate::sys), whose bindings are generated from the C
 /// SDK's headers.
 pub mod pm {
@@ -711,6 +713,94 @@ pub mod pm {
         /// Whether item `id` is enabled.
         pub fn is_enabled(&self, id: u16) -> bool {
             !self.attr(id, sys::MIA_DISABLED)
+        }
+
+        /// A text item `id` after this menu's last (`MM_INSERTITEM`, the
+        /// menu copies `text`): its position.
+        pub fn push_item(&self, id: u16, text: &CStr) -> Option<u16> {
+            let item = sys::MENUITEM { iPosition: sys::MIT_END as i16, afStyle: sys::MIS_TEXT as u16, afAttribute: 0, id,
+                                       hwndSubMenu: 0, hItem: 0 };
+            let at = long_from_mp(send(self.0, sys::MM_INSERTITEM, mp_from_ptr(&item as *const sys::MENUITEM),
+                                       mp_from_ptr(text.as_ptr()))) as u16 as i16;
+            u16::try_from(at).ok()
+        }
+
+        /// Item `id`'s text (`MM_SETITEMTEXT`, searched in submenus too).
+        pub fn set_item_text(&self, id: u16, text: &CStr) -> bool {
+            long_from_mp(send(self.0, sys::MM_SETITEMTEXT, mp_from_long(u32::from(id)), mp_from_ptr(text.as_ptr()))) != 0
+        }
+
+        /// Remove item `id`, a submenu of its own destroyed with it
+        /// (`MM_DELETEITEM`, searched in submenus too): how many items
+        /// the menu it was in has left.
+        pub fn delete_item(&self, id: u16) -> u32 {
+            u32::from(short1_from_mp(send(self.0, sys::MM_DELETEITEM, mp_from_2short(id, 1), core::ptr::null_mut())))
+        }
+
+        /// The program's menu resource `id` as a menu of its own, to show
+        /// with [`Menu::popup`] (`WinLoadMenu` under `HWND_OBJECT`).
+        pub fn load_popup(id: u32) -> Option<Menu> {
+            // SAFETY: plain values; module 0 is the program.
+            let hwnd = unsafe { sys::WinLoadMenu(sys::HWND_OBJECT, 0, id) };
+            (hwnd != 0).then_some(Menu(hwnd))
+        }
+
+        /// Show the menu as a pop-up at (`x`, `y`) of `owner`, which gets
+        /// its `WM_COMMAND` (`WinPopupMenu`; `flags`: `PU_*`), with item
+        /// `select` highlighted if one is named (`PU_SELECTITEM`).
+        pub fn popup(&self, owner: sys::HWND, x: i32, y: i32, select: Option<u16>, flags: u32) -> bool {
+            let (item, flags) = match select {
+                Some(id) => (i32::from(id), flags | sys::PU_SELECTITEM),
+                None => (0, flags),
+            };
+            // SAFETY: plain values.
+            unsafe { sys::WinPopupMenu(owner, owner, self.0, x, y, item, flags) != 0 }
+        }
+
+        /// Take the menu off the screen (`MM_ENDMENUMODE`, dismissed).
+        pub fn end(&self) {
+            send(self.0, sys::MM_ENDMENUMODE, mp_from_long(1), core::ptr::null_mut());
+        }
+    }
+
+    /// A table of accelerator keys (`ACCELTABLE` resource): keys that
+    /// become `WM_COMMAND`s for a frame's window, or for the whole queue.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Accelerators(sys::HACCEL);
+
+    impl Accelerators {
+        /// The program's accelerator-table resource `id`
+        /// (`WinLoadAccelTable`).
+        pub fn load(anchor: &Anchor, id: u32) -> Option<Accelerators> {
+            // SAFETY: plain values; module 0 is the program.
+            let h = unsafe { sys::WinLoadAccelTable(anchor.handle(), 0, id) };
+            (h != 0).then_some(Accelerators(h))
+        }
+
+        /// The table `frame` uses (`None`: the queue's), if it has one
+        /// (`WinQueryAccelTable`).
+        pub fn of(anchor: &Anchor, frame: Option<sys::HWND>) -> Option<Accelerators> {
+            // SAFETY: plain values.
+            let h = unsafe { sys::WinQueryAccelTable(anchor.handle(), frame.unwrap_or(0)) };
+            (h != 0).then_some(Accelerators(h))
+        }
+
+        /// Make it `frame`'s table (`None`: the queue's, for every window
+        /// of the thread; `WinSetAccelTable`).
+        pub fn set_for(self, anchor: &Anchor, frame: Option<sys::HWND>) -> bool {
+            // SAFETY: plain values.
+            unsafe { sys::WinSetAccelTable(anchor.handle(), self.0, frame.unwrap_or(0)) != 0 }
+        }
+
+        /// Its handle, for the calls of [`sys`](crate::sys).
+        pub fn handle(self) -> sys::HACCEL {
+            self.0
+        }
+
+        /// Free it (`WinDestroyAccelTable`); a frame that used it has none.
+        pub fn destroy(self) -> bool {
+            // SAFETY: plain values.
+            unsafe { sys::WinDestroyAccelTable(self.0) != 0 }
         }
     }
 
@@ -1033,6 +1123,11 @@ pub mod pm {
             send(self.0, sys::BKM_TURNTOPAGE, mp_from_long(page), core::ptr::null_mut()) as usize != 0
         }
 
+        /// `BKM_DELETEPAGE` (`BKA_SINGLE`): page `page` removed.
+        pub fn remove_page(self, page: u32) -> bool {
+            send(self.0, sys::BKM_DELETEPAGE, mp_from_long(page), mp_from_long(sys::BKA_SINGLE)) as usize != 0
+        }
+
         /// `BKM_QUERYPAGEID` (`BKA_TOP`): the page shown.
         pub fn top_page(self) -> Option<u32> {
             let id = long_from_mp(send(self.0, sys::BKM_QUERYPAGEID, core::ptr::null_mut(),
@@ -1106,11 +1201,402 @@ pub mod pm {
             &buf[..n]
         }
 
+        /// Record `index` in the order they are shown (`CM_QUERYRECORD`,
+        /// `CMA_FIRST` then `CMA_NEXT`); NULL past the last.
+        fn record(self, index: u32) -> sys::PRECORDCORE {
+            let order = |from: u32| mp_from_2short(from as u16, sys::CMA_ITEMORDER as u16);
+            let mut rec = send(self.0, sys::CM_QUERYRECORD, core::ptr::null_mut(), order(sys::CMA_FIRST)) as sys::PRECORDCORE;
+            for _ in 0..index {
+                // A failed query answers -1.
+                if rec.is_null() || rec as usize == usize::MAX { break; }
+                rec = send(self.0, sys::CM_QUERYRECORD, rec.cast(), order(sys::CMA_NEXT)) as sys::PRECORDCORE;
+            }
+            if rec as usize == usize::MAX { core::ptr::null_mut() } else { rec }
+        }
+
+        /// The text of `rec`, a record of this container or NULL, in `buf`.
+        fn record_text(rec: sys::PRECORDCORE, buf: &mut [u8]) -> &[u8] {
+            if rec.is_null() { return &[]; }
+            // SAFETY: a record of this container, as it gave it; its text
+            // is one of this program's `'static` strings.
+            let text = unsafe { core::ptr::addr_of!((*rec).pszText).read_unaligned() };
+            if text.is_null() { return &[]; }
+            // SAFETY: the string is NUL-terminated (`push`).
+            let bytes = unsafe { CStr::from_ptr(text.cast()) }.to_bytes();
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            &buf[..n]
+        }
+
+        /// Record `index`'s text, in `buf` (empty past the last record).
+        pub fn text_at<'b>(self, index: u32, buf: &'b mut [u8]) -> &'b [u8] {
+            Self::record_text(self.record(index), buf)
+        }
+
+        /// `CM_SETRECORDEMPHASIS` (`CRA_SELECTED`): select record `index`,
+        /// or take its selection away.
+        pub fn select(self, index: u32, on: bool) -> bool {
+            let rec = self.record(index);
+            !rec.is_null()
+                && send(self.0, sys::CM_SETRECORDEMPHASIS, rec.cast(), mp_from_2short(u16::from(on), sys::CRA_SELECTED as u16)) as usize != 0
+        }
+
+        /// `CM_QUERYRECORDEMPHASIS` (`CRA_SELECTED`): the first selected
+        /// record's text, in `buf`; `None` when none is selected.
+        pub fn selected<'b>(self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+            let rec = send(self.0, sys::CM_QUERYRECORDEMPHASIS, mp_from_long(sys::CMA_FIRST), mp_from_long(sys::CRA_SELECTED))
+                as sys::PRECORDCORE;
+            if rec.is_null() || rec as usize == usize::MAX { return None; }
+            Some(Self::record_text(rec, buf))
+        }
+
+        /// `CM_REMOVERECORD` of record `index`, freed (`CMA_FREE`).
+        pub fn remove(self, index: u32) -> bool {
+            let mut rec = self.record(index);
+            if rec.is_null() { return false; }
+            // -1 says the record was not removed.
+            long_from_mp(send(self.0, sys::CM_REMOVERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE),
+                              mp_from_2short(1, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16))) as i32 != -1
+        }
+
         /// `CM_REMOVERECORD` of every record, freed (`CMA_FREE`); how many
         /// are left.
         pub fn clear(self) -> u32 {
             long_from_mp(send(self.0, sys::CM_REMOVERECORD, core::ptr::null_mut(),
                               mp_from_2short(0, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16)))
+        }
+    }
+
+    /// A value set (`WC_VALUESET`): a grid of items, one of them
+    /// selected (`VM_*`). Rows and columns count from 1.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ValueSet(pub sys::HWND);
+
+    impl ValueSet {
+        /// A value set child of `parent` with `id`, of `rows` by
+        /// `columns` items (its `VSCDATA`); `style`: `VS_TEXT`,
+        /// `VS_BORDER` …
+        pub fn create(parent: sys::HWND, style: u32, at: Place, id: u32, rows: u16, columns: u16) -> Option<ValueSet> {
+            let data = sys::VSCDATA { cbSize: core::mem::size_of::<sys::VSCDATA>() as u32, usRowCount: rows, usColumnCount: columns };
+            // SAFETY: the class is PM's value set, whose control data is
+            // the VSCDATA given, alive for the call; no presentation
+            // parameters.
+            let hwnd = unsafe {
+                sys::WinCreateWindow(parent, sys::WC_VALUESET.cast_const().cast(), c"".as_ptr().cast(), style, at.x, at.y, at.cx,
+                                     at.cy, parent, sys::HWND_TOP as sys::HWND, id,
+                                     (&data as *const sys::VSCDATA).cast_mut().cast(), core::ptr::null_mut())
+            };
+            (hwnd != 0).then_some(ValueSet(hwnd))
+        }
+
+        /// `VM_SETITEM`: the text of the item at (`row`, `column`) of a
+        /// `VS_TEXT` value set. `'static`: the control may keep the
+        /// pointer.
+        pub fn set_text(self, row: u16, column: u16, text: &'static CStr) -> bool {
+            send(self.0, sys::VM_SETITEM, mp_from_2short(row, column), mp_from_ptr(text.as_ptr())) as usize != 0
+        }
+
+        /// `VM_SELECTITEM`: the item at (`row`, `column`) selected.
+        pub fn select(self, row: u16, column: u16) -> bool {
+            send(self.0, sys::VM_SELECTITEM, mp_from_2short(row, column), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// `VM_QUERYSELECTEDITEM`: the selected item's row and column.
+        pub fn selected(self) -> (u16, u16) {
+            let r = send(self.0, sys::VM_QUERYSELECTEDITEM, core::ptr::null_mut(), core::ptr::null_mut());
+            (short1_from_mp(r), short2_from_mp(r))
+        }
+    }
+
+    // ── The clipboard ────────────────────────────────────────────────────
+
+    /// The clipboard, open for this thread (`WinOpenClipbrd`) and closed
+    /// when dropped.
+    pub struct Clipboard(sys::HAB);
+
+    impl Clipboard {
+        /// Open it; `None` when it cannot be opened.
+        pub fn open(anchor: &Anchor) -> Option<Clipboard> {
+            // SAFETY: plain values.
+            (unsafe { sys::WinOpenClipbrd(anchor.handle()) } != 0).then_some(Clipboard(anchor.handle()))
+        }
+
+        /// Empty it (`WinEmptyClipbrd`).
+        pub fn clear(&self) -> bool {
+            // SAFETY: plain values.
+            unsafe { sys::WinEmptyClipbrd(self.0) != 0 }
+        }
+
+        /// Put `text` on it as `CF_TEXT`, in place of what it holds: a
+        /// copy with its NUL in giveable shared memory, which the
+        /// clipboard owns from then on. FALSE for a text with a NUL in it
+        /// or without memory.
+        pub fn set_text(&self, text: &[u8]) -> bool {
+            if text.contains(&0) { return false; }
+            let Some(size) = u32::try_from(text.len()).ok().and_then(|n| n.checked_add(1)) else { return false };
+            let mut block: sys::PVOID = core::ptr::null_mut();
+            let flags = sys::PAG_COMMIT | sys::PAG_READ | sys::PAG_WRITE | sys::OBJ_GIVEABLE;
+            // SAFETY: `block` is a valid place for the address.
+            if unsafe { sys::DosAllocSharedMem(&mut block, core::ptr::null(), size, flags) } != 0 || block.is_null() { return false; }
+            // Shared memory lies below 4 GB at both widths: the address
+            // is the call's ULONG.
+            let Ok(addr) = u32::try_from(block as usize) else {
+                // SAFETY: the block just allocated.
+                unsafe { sys::DosFreeMem(block) };
+                return false;
+            };
+            // SAFETY: the block holds `size` bytes, `text` and its NUL.
+            unsafe {
+                core::ptr::copy_nonoverlapping(text.as_ptr(), block.cast::<u8>(), text.len());
+                block.cast::<u8>().add(text.len()).write(0);
+            }
+            self.clear();
+            // SAFETY: plain values; the clipboard takes the memory.
+            if unsafe { sys::WinSetClipbrdData(self.0, addr, sys::CF_TEXT, sys::CFI_POINTER) } != 0 { return true; }
+            // SAFETY: the block is still this program's.
+            unsafe { sys::DosFreeMem(block) };
+            false
+        }
+
+        /// Its `CF_TEXT`, in `buf` (as much as fits, without the NUL);
+        /// `None` when it holds no text.
+        pub fn text<'b>(&self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+            // SAFETY: plain values.
+            let addr = unsafe { sys::WinQueryClipbrdData(self.0, sys::CF_TEXT) };
+            if addr == 0 { return None; }
+            // SAFETY: the clipboard's CF_TEXT is a NUL-terminated string
+            // in memory this process can read while the clipboard is open.
+            let bytes = unsafe { CStr::from_ptr(addr as usize as *const core::ffi::c_char) }.to_bytes();
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            Some(&buf[..n])
+        }
+    }
+
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            // SAFETY: plain values; opened in `open`.
+            unsafe { sys::WinCloseClipbrd(self.0) };
+        }
+    }
+
+    // ── Help ─────────────────────────────────────────────────────────────
+
+    /// A Help Manager instance (`WinCreateHelpInstance`), destroyed when
+    /// dropped.
+    pub struct Help(sys::HWND);
+
+    impl Help {
+        /// An instance whose help window is titled `title`, showing the
+        /// panels of `library` (a `.HLP` file's name; `None`: none yet).
+        /// The Help Manager's error code when it cannot be made.
+        pub fn create(anchor: &Anchor, title: &CStr, library: Option<&CStr>) -> Result<Help, u32> {
+            // SAFETY: HELPINIT is plain data, valid zeroed.
+            let mut init: sys::HELPINIT = unsafe { core::mem::zeroed() };
+            init.cb = core::mem::size_of::<sys::HELPINIT>() as u32;
+            init.pszHelpWindowTitle = title.as_ptr().cast_mut().cast();
+            init.pszHelpLibraryName = library.map_or(core::ptr::null_mut(), |l| l.as_ptr().cast_mut().cast());
+            // SAFETY: `init` is a valid HELPINIT; its strings live until
+            // the call returns.
+            let hwnd = unsafe { sys::WinCreateHelpInstance(anchor.handle(), &mut init) };
+            let rc = init.ulReturnCode;
+            if hwnd == 0 { return Err(if rc != 0 { rc } else { u32::MAX }); }
+            if rc != 0 {
+                // SAFETY: the instance just made.
+                unsafe { sys::WinDestroyHelpInstance(hwnd) };
+                return Err(rc);
+            }
+            Ok(Help(hwnd))
+        }
+
+        /// Serve `frame` and the windows it owns (`WinAssociateHelpInstance`).
+        pub fn associate(&self, frame: sys::HWND) -> bool {
+            // SAFETY: plain values.
+            unsafe { sys::WinAssociateHelpInstance(self.0, frame) != 0 }
+        }
+
+        /// The help window's handle, for the `HM_*` messages ([`send`]).
+        pub fn handle(&self) -> sys::HWND {
+            self.0
+        }
+    }
+
+    impl Drop for Help {
+        fn drop(&mut self) {
+            // SAFETY: plain values; made in `create`.
+            unsafe { sys::WinDestroyHelpInstance(self.0) };
+        }
+    }
+
+    // ── Drag and drop ────────────────────────────────────────────────────
+
+    /// Direct manipulation (`Drg*`): what a source offers, and what a
+    /// target is told in its `DM_*` messages.
+    pub mod drag {
+        use super::sys;
+        use core::ffi::CStr;
+
+        /// One object offered: its type (`"Plain Text"`), rendering
+        /// mechanisms and formats (`"<DRM_OS2FILE,DRF_TEXT>"`), where it
+        /// is and what it is called there and at the target, the
+        /// operations allowed (`DO_COPYABLE`, `DO_MOVEABLE` …) and the
+        /// source's own number for it.
+        #[derive(Clone, Copy, Debug)]
+        pub struct Item<'a> {
+            pub kind: &'a CStr,
+            pub rmf: &'a CStr,
+            pub container: &'a CStr,
+            pub source_name: &'a CStr,
+            pub target_name: &'a CStr,
+            pub operations: u16,
+            pub id: u32,
+        }
+
+        /// The fields of a drag item that are strings.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Name {
+            Kind,
+            Rmf,
+            Container,
+            Source,
+            Target,
+        }
+
+        /// A `DRAGINFO`: the source's own ([`Info::new`], freed with its
+        /// string handles when dropped), or the one a `DM_*` message
+        /// names ([`Info::access`], let go when dropped).
+        pub struct Info {
+            info: sys::PDRAGINFO,
+            own: bool,
+        }
+
+        impl Info {
+            /// What `source` offers: `items`, at least one.
+            pub fn new(source: sys::HWND, items: &[Item]) -> Option<Info> {
+                let count = u32::try_from(items.len()).ok().filter(|&n| n > 0)?;
+                // SAFETY: plain values.
+                let info = unsafe { sys::DrgAllocDraginfo(count) };
+                if info.is_null() { return None; }
+                let made = Info { info, own: true };
+                // SAFETY: the DRAGINFO just allocated, written in place
+                // (packed: unaligned).
+                unsafe { core::ptr::addr_of_mut!((*info).hwndSource).write_unaligned(source) };
+                for (i, item) in items.iter().enumerate() {
+                    // SAFETY: the strings are NUL-terminated.
+                    let handle = |s: &CStr| unsafe { sys::DrgAddStrHandle(s.as_ptr().cast()) };
+                    let mut di = sys::DRAGITEM {
+                        hwndItem: source, ulItemID: item.id, hstrType: handle(item.kind), hstrRMF: handle(item.rmf),
+                        hstrContainerName: handle(item.container), hstrSourceName: handle(item.source_name),
+                        hstrTargetName: handle(item.target_name), cxOffset: 0, cyOffset: 0, fsControl: 0,
+                        fsSupportedOps: item.operations,
+                    };
+                    // SAFETY: `di` is a DRAGITEM of the size given; `i` is
+                    // below the count allocated.
+                    if unsafe { sys::DrgSetDragitem(info, &mut di, core::mem::size_of::<sys::DRAGITEM>() as u32, i as u32) } == 0 {
+                        // The item's handles are in no DRAGINFO: deleted
+                        // here; dropping `made` frees the items before it.
+                        for hstr in [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName] {
+                            // SAFETY: a handle made above.
+                            unsafe { sys::DrgDeleteStrHandle(hstr) };
+                        }
+                        return None;
+                    }
+                }
+                Some(made)
+            }
+
+            /// The `DRAGINFO` a `DM_DRAGOVER`, `DM_DROP` or `DM_DRAGLEAVE`
+            /// names in its first parameter (`DrgAccessDraginfo`).
+            ///
+            /// # Safety
+            /// `mp1` must be the first parameter of such a message, while
+            /// its window procedure handles it.
+            pub unsafe fn access(mp1: sys::MPARAM) -> Option<Info> {
+                let info = mp1 as sys::PDRAGINFO;
+                // SAFETY: the caller's word: a drag's DRAGINFO.
+                (!info.is_null() && unsafe { sys::DrgAccessDraginfo(info) } != 0).then_some(Info { info, own: false })
+            }
+
+            /// How many items it holds.
+            pub fn count(&self) -> u32 {
+                // SAFETY: a DRAGINFO this value holds.
+                unsafe { sys::DrgQueryDragitemCount(self.info) }
+            }
+
+            fn item(&self, index: u32) -> sys::PDRAGITEM {
+                // SAFETY: a DRAGINFO this value holds; NULL past the last.
+                unsafe { sys::DrgQueryDragitemPtr(self.info, index) }
+            }
+
+            /// String `name` of item `index`, in `buf` (as much as fits;
+            /// empty past the last item).
+            pub fn name<'b>(&self, index: u32, name: Name, buf: &'b mut [u8]) -> &'b [u8] {
+                let item = self.item(index);
+                if item.is_null() || buf.is_empty() { return &[]; }
+                // SAFETY: an item of this DRAGINFO, read in place (packed).
+                let hstr = unsafe {
+                    match name {
+                        Name::Kind => core::ptr::addr_of!((*item).hstrType).read_unaligned(),
+                        Name::Rmf => core::ptr::addr_of!((*item).hstrRMF).read_unaligned(),
+                        Name::Container => core::ptr::addr_of!((*item).hstrContainerName).read_unaligned(),
+                        Name::Source => core::ptr::addr_of!((*item).hstrSourceName).read_unaligned(),
+                        Name::Target => core::ptr::addr_of!((*item).hstrTargetName).read_unaligned(),
+                    }
+                };
+                let max = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+                // SAFETY: `buf` is writable for `max` bytes.
+                let n = unsafe { sys::DrgQueryStrName(hstr, max, buf.as_mut_ptr().cast()) } as usize;
+                &buf[..n.min(buf.len())]
+            }
+
+            /// The operations item `index` allows (0 past the last).
+            pub fn operations(&self, index: u32) -> u16 {
+                let item = self.item(index);
+                if item.is_null() { return 0; }
+                // SAFETY: an item of this DRAGINFO, read in place (packed).
+                unsafe { core::ptr::addr_of!((*item).fsSupportedOps).read_unaligned() }
+            }
+
+            /// Whether item `index` is of type `kind` (`DrgVerifyType`).
+            pub fn is_kind(&self, index: u32, kind: &CStr) -> bool {
+                let item = self.item(index);
+                // SAFETY: an item of this DRAGINFO; a NUL-terminated string.
+                !item.is_null() && unsafe { sys::DrgVerifyType(item, kind.as_ptr().cast()) } != 0
+            }
+
+            /// Whether item `index` can be rendered by `mechanism` in
+            /// `format` (`DrgVerifyRMF`).
+            pub fn renders(&self, index: u32, mechanism: &CStr, format: &CStr) -> bool {
+                let item = self.item(index);
+                // SAFETY: an item of this DRAGINFO; NUL-terminated strings.
+                !item.is_null() && unsafe { sys::DrgVerifyRMF(item, mechanism.as_ptr().cast(), format.as_ptr().cast()) } != 0
+            }
+
+            /// Drag it from `source` under the pointer `icon` until the
+            /// user drops it or ends the drag (`DrgDrag`): the window it
+            /// was dropped on, `None` for no drop.
+            pub fn drag(&self, source: sys::HWND, icon: sys::HPOINTER) -> Option<sys::HWND> {
+                // SAFETY: DRAGIMAGE is plain data, valid zeroed.
+                let mut image: sys::DRAGIMAGE = unsafe { core::mem::zeroed() };
+                image.cb = core::mem::size_of::<sys::DRAGIMAGE>() as u16;
+                image.hImage = icon;
+                image.fl = sys::DRG_ICON;
+                // SAFETY: a DRAGINFO this value holds and one DRAGIMAGE,
+                // alive for the call.
+                let target = unsafe { sys::DrgDrag(source, self.info, &mut image, 1, sys::VK_ENDDRAG as i32, core::ptr::null_mut()) };
+                (target != 0).then_some(target)
+            }
+        }
+
+        impl Drop for Info {
+            fn drop(&mut self) {
+                // SAFETY: the DRAGINFO this value holds: the source's own
+                // with its string handles, or the access a message gave.
+                unsafe {
+                    if self.own { sys::DrgDeleteDraginfoStrHandles(self.info); }
+                    sys::DrgFreeDraginfo(self.info);
+                }
+            }
         }
     }
 
