@@ -263,8 +263,8 @@ impl Loader {
                     _ => None,
                 };
                 let Some((high, low)) = range else { return Some(ok(false)) };
-                let w1 = mp1 == 0 || self.guest_write::<i32>(mp1, high).is_some();
-                let w2 = mp2 == 0 || self.guest_write::<i32>(mp2, low).is_some();
+                let w1 = mp1 == 0 || self.write_at::<i32>(super::we_exec::message_pointer(1, mp1), high).is_some();
+                let w2 = mp2 == 0 || self.write_at::<i32>(super::we_exec::message_pointer(2, mp2), low).is_some();
                 ok(w1 && w2)
             }
             SPBM_SETARRAY => {

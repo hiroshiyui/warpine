@@ -127,11 +127,13 @@ impl Loader {
         if pfn_wp == 0 {
             // No guest window procedure: the built-in control handler
             // (LM_INSERTITEM, LM_QUERYITEMCOUNT, ...).
-            let (Some(mp1), Some(mp2)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else {
+            // A pointer into the reservation area whole, for the handlers
+            // that take one where it is (ADR-0213 stage 5b).
+            let Some(r) = self.with_builtin_mparams(mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2)) else {
                 tracing::warn!("WinSendMsg: message {msg:#x} to a built-in window with a parameter past 32 bits that is no pointer");
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             };
-            return self.dispatch_builtin_control(to, msg, mp1, mp2);
+            return r;
         }
         if inter_thread {
             // The step carries the parameters whole.
@@ -181,7 +183,11 @@ impl Loader {
         // any other wide value its low half (a frame's descendants always
         // include its built-in controls, which a broadcast of the program's
         // own message passes by; Warpine's own, unverified).
-        let (low1, low2) = (self.builtin_mparam(mp1).unwrap_or(mp1_32), self.builtin_mparam(mp2).unwrap_or(mp2_32));
+        // A pointer into the reservation area has no 32-bit address: a
+        // built-in window reads it as no memory.
+        let low = |mp: u64, half: u32| self.builtin_mparam(mp)
+            .unwrap_or(if self.ext_offset(mp).is_some() { super::guest_ptr::NO_MEMORY } else { half });
+        let (low1, low2) = (low(mp1, mp1_32), low(mp2, mp2_32));
         // The desktop's children and the queues of the session include
         // other programs' (pm_remote.rs).
         if fl & BMSG_POSTQUEUE != 0 || is_desktop(hwnd) {

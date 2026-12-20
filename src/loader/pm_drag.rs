@@ -1806,7 +1806,7 @@ impl Loader {
             return Some(CallStep::Guest {
                 proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
                 block: self.cnr_block(vec![pdinfo, at], super::pm_structs::cnr::FIRST_POINTER, false),
-                block_arg: 3, stop_on_true: false, window: owner, wide: None, raised: 0, qmsg: None,
+                block_arg: 3, stop_on_true: false, window: owner, wide: None, raised: 0, qmsg: None, whole: None,
             });
         }
         if class != super::pm_container::CLASS_CONTAINER { return None; }
@@ -1832,7 +1832,7 @@ impl Loader {
         let block = self.cnr_block(block, super::pm_structs::cnr::TWO_POINTERS, false);
         Some(CallStep::Guest {
             proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
-            block, block_arg: 3, stop_on_true: false, window: owner, wide: None, raised: 0, qmsg: None,
+            block, block_arg: 3, stop_on_true: false, window: owner, wide: None, raised: 0, qmsg: None, whole: None,
         })
     }
 

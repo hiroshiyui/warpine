@@ -432,7 +432,7 @@ impl super::Loader {
         match msg {
             HM_DISPLAY_HELP => {
                 let key = if mp2 & 0xFFFF == HM_PANELNAME {
-                    match self.guest_cstr(mp1, MAX_PANEL_NAME) {
+                    match self.cstr_at(super::we_exec::message_pointer(1, mp1), MAX_PANEL_NAME) {
                         Some(name) if !name.is_empty() => PanelKey::Name(name),
                         _ => return HMERR_PANEL_NOT_FOUND,
                     }

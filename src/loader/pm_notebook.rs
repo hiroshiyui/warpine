@@ -739,8 +739,8 @@ impl Loader {
     fn notebook_load_dialog(&self, hwnd: u32, d: PageDialog) -> u32 {
         let vcpu = super::interrupt::current_vcpu().unwrap_or(0);
         match d.source {
-            DialogSource::Resource { hmod, id } => self.load_dialog(vcpu, hwnd, hwnd, d.proc_addr, hmod, id, d.params).0,
-            DialogSource::Template(addr) => self.load_dialog_template(vcpu, hwnd, hwnd, d.proc_addr, addr, d.params),
+            DialogSource::Resource { hmod, id } => self.load_dialog(vcpu, hwnd, hwnd, d.proc_addr, hmod, id, u64::from(d.params)).0,
+            DialogSource::Template(addr) => self.load_dialog_template(vcpu, hwnd, hwnd, d.proc_addr, addr, u64::from(d.params)),
         }
     }
 
@@ -901,7 +901,7 @@ impl Loader {
             }
             // mp1 = PRECTL, mp2 = TRUE: notebook → page rectangle, FALSE: page → notebook.
             BKM_CALCPAGERECT => {
-                let Some(r) = self.read_rectl(mp1) else { return Some(ok(false)) };
+                let Some(r) = self.read_rectl_at(super::we_exec::message_pointer(1, mp1)) else { return Some(ok(false)) };
                 let lay = self.notebook_layout(hwnd, &s, style, cx, cy);
                 let (px, py, pcx, pcy) = lay.page;
                 let (dl, db, dr, dt) = (px, py, cx - px - pcx, cy - py - pcy);
@@ -912,7 +912,7 @@ impl Loader {
                     super::pm_rect::Rectl { x_left: r.x_left - dl, y_bottom: r.y_bottom - db,
                                             x_right: r.x_right + dr, y_top: r.y_top + dt }
                 };
-                ok(self.write_rectl(mp1, out))
+                ok(self.write_rectl_at(super::we_exec::message_pointer(1, mp1), out))
             }
             // mp1 = colour, mp2 = BKA_* attribute (index or RGB form).
             BKM_SETNOTEBOOKCOLORS => {

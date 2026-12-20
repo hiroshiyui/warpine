@@ -16,6 +16,7 @@
 //! process; the class is checked only then (it must be registered there
 //! and descend from `WPAbstract`).
 
+use super::guest_ptr::GuestPtr;
 use super::constants::HINI_USERPROFILE;
 use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
@@ -694,7 +695,14 @@ impl Loader {
     /// own (raised into the high-memory window with its buffer; round nine
     /// W4).
     pub fn win_enum_object_classes(&self, p_buf: u32, p_size: u32) -> u32 {
-        if p_size == 0 { return 0; }
+        self.win_enum_object_classes_at(GuestPtr::narrow(p_buf), GuestPtr::narrow(p_size))
+    }
+
+    /// [`Self::win_enum_object_classes`] with its buffer and size where
+    /// the program has them (ADR-0213 stage 5b): the chain's pointers are
+    /// the program's own addresses in the buffer.
+    pub(crate) fn win_enum_object_classes_at(&self, p_buf: GuestPtr, p_size: GuestPtr) -> u32 {
+        if p_size.is_null() { return 0; }
         let list = self.workplace().classes();
         let we = self.is_we();
         let one = if we { OBJCLASS_SIZE_WE } else { OBJCLASS_SIZE };
@@ -704,40 +712,39 @@ impl Loader {
         });
         let Some(needed) = strings.and_then(|s| u32::try_from(list.len()).ok()?.checked_mul(one)?.checked_add(s))
             else { return 0 };
-        if p_buf == 0 {
-            return self.guest_write::<u32>(p_size, needed).is_some() as u32;
+        if p_buf.is_null() {
+            return self.write_at::<u32>(p_size, needed).is_some() as u32;
         }
-        let Some(have) = self.guest_read::<u32>(p_size) else { return 0 };
-        if have < needed || p_buf.checked_add(needed).is_none() {
-            let _ = self.guest_write::<u32>(p_size, needed); // best effort: the call is FALSE either way; the size needed is a courtesy
+        let Some(have) = self.read_at::<u32>(p_size) else { return 0 };
+        if have < needed || p_buf.checked_add(u64::from(needed)).is_none() {
+            let _ = self.write_at::<u32>(p_size, needed); // best effort: the call is FALSE either way; the size needed is a courtesy
             return 0;
         }
-        let raise = |v: u32| if we { self.we_raise(v) } else { u64::from(v) };
-        let out = objclass_chain(&list, p_buf, if we { 8 } else { 4 }, &raise);
+        // The buffer's address as the program has it.
+        let out = objclass_chain(&list, self.mparam_of(p_buf), if we { 8 } else { 4 });
         debug_assert_eq!(out.len(), needed as usize);
-        self.guest_write_bytes(p_buf, &out).is_some() as u32
+        self.write_bytes_at(p_buf, &out).is_some() as u32
     }
 }
 
 /// `WinEnumObjectClasses`' buffer at `p_buf`: a chain of `OBJCLASS`
 /// (`pNext`, `pszClassName`, `pszModName`) of pointers `ptr` bytes wide
 /// (4, or 8 for a WE program), the last `pNext` NULL, then the names; each
-/// pointer an address in the buffer given to the program by `raise`.
-fn objclass_chain(list: &[(Vec<u8>, Vec<u8>)], p_buf: u32, ptr: usize, raise: &dyn Fn(u32) -> u64) -> Vec<u8> {
+/// pointer an address in the buffer as the program has it (`p_buf`).
+fn objclass_chain(list: &[(Vec<u8>, Vec<u8>)], p_buf: u64, ptr: usize) -> Vec<u8> {
     let one = 3 * ptr;
     let strings: usize = list.iter().map(|(c, m)| c.len() + m.len() + 2).sum();
     let mut out = vec![0u8; list.len() * one + strings];
-    let put = |out: &mut [u8], at: usize, v: u32| {
-        let v = if v == 0 { 0 } else { raise(v) };
+    let put = |out: &mut [u8], at: usize, v: u64| {
         out[at..at + ptr].copy_from_slice(&v.to_le_bytes()[..ptr]);
     };
     let mut text = list.len() * one;
     for (i, (class, module)) in list.iter().enumerate() {
         let at = i * one;
-        let next = if i + 1 < list.len() { p_buf + (at + one) as u32 } else { 0 };
+        let next = if i + 1 < list.len() { p_buf.wrapping_add((at + one) as u64) } else { 0 };
         put(&mut out, at, next);
         for (field, name) in [(ptr, class), (2 * ptr, module)] {
-            put(&mut out, at + field, p_buf + text as u32);
+            put(&mut out, at + field, p_buf.wrapping_add(text as u64));
             out[text..text + name.len()].copy_from_slice(name);
             text += name.len() + 1;
         }
@@ -1598,11 +1605,11 @@ mod tests {
     fn a_we_programs_class_chain_is_at_its_width() {
         let list = vec![(b"WPObject".to_vec(), b"PMWP".to_vec()), (b"WPFolder".to_vec(), b"WPSCLS".to_vec())];
         let rd = |b: &[u8], at: usize, w: usize| { let mut v = [0u8; 8]; v[..w].copy_from_slice(&b[at..at + w]); u64::from_le_bytes(v) };
-        let narrow = objclass_chain(&list, 0x1000, 4, &|v| u64::from(v));
+        let narrow = objclass_chain(&list, 0x1000, 4);
         assert_eq!((rd(&narrow, 0, 4), rd(&narrow, 4, 4), rd(&narrow, 8, 4)), (0x100C, 0x1018, 0x1021), "12-byte records");
         assert_eq!(rd(&narrow, 12, 4), 0, "the last pNext NULL");
         const HIGH: u64 = 0x1_0000_0000;
-        let wide = objclass_chain(&list, 0x1000, 8, &|v| HIGH + u64::from(v));
+        let wide = objclass_chain(&list, HIGH + 0x1000, 8);
         assert_eq!(wide.len(), 2 * 24 + 9 + 5 + 9 + 7, "the records, then each name with its NUL");
         assert_eq!((rd(&wide, 0, 8), rd(&wide, 8, 8), rd(&wide, 16, 8)), (HIGH + 0x1018, HIGH + 0x1030, HIGH + 0x1039),
                    "24-byte records, the pointers raised");

@@ -132,6 +132,10 @@ pub struct OS2Window {
     pub hmq: u32,
     pub text: String,
     pub window_ulong: HashMap<i32, u32>,
+    /// Pointers `WinSetWindowPtr` was given in a WE program's reservation
+    /// area, whole (ADR-0213 stage 5b): the word of `window_ulong` holds
+    /// the low half, and one that no longer matches it was set since.
+    pub window_ptr: HashMap<i32, u64>,
     pub window_ushort: HashMap<i32, u16>,
     pub id: u32,
     pub children: Vec<u32>,
@@ -1298,6 +1302,7 @@ impl WindowManager {
             handle: h, class_name, pfn_wp, parent, hmq,
             text: String::new(),
             window_ulong: HashMap::new(),
+            window_ptr: HashMap::new(),
             window_ushort: HashMap::new(),
             id: 0,
             children: Vec::new(),

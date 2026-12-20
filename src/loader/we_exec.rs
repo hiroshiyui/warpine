@@ -225,7 +225,6 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     // tables of names converted, as many as its count.
     ("PMDRAG", "DrgFreeDragtransfer", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMDRAG", "DrgPostTransferMsg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
-    ("PMWP", "WinEnumObjectClasses", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
     ("PMDRAG", "DrgDragFiles", &[StructArg { arg: 1, layout: &PSZ_LIST, count: Some(4), back: false, levels: None },
                                  StructArg { arg: 2, layout: &PSZ_LIST, count: Some(4), back: false, levels: None },
                                  StructArg { arg: 3, layout: &PSZ_LIST, count: Some(4), back: false, levels: None }]),
@@ -279,6 +278,28 @@ pub(crate) fn mparam(k: usize, low: u32) -> u64 {
 pub(crate) fn pointer(k: usize, low: u32) -> GuestPtr {
     let w = WIDE_MPARAMS.with(|c| c.get());
     if k < MAX_ARGS && w.ptrs & (1 << k) != 0 && low == super::guest_ptr::NO_MEMORY { GuestPtr::wide(w.args[k]) } else { GuestPtr::narrow(low) }
+}
+
+thread_local! {
+    /// The message parameters, whole, of the message Warpine's own
+    /// handling is processing on this thread, for the ones that are
+    /// pointers into the reservation area (0: none): their 32-bit values
+    /// read [`NO_MEMORY`](super::guest_ptr::NO_MEMORY), and
+    /// [`message_pointer`] gives them back (ADR-0213 stage 5b).
+    static WIDE_MESSAGE: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Message parameter `k` (1 or 2) of the message a built-in handler is
+/// processing, a pointer whose 32-bit value reads `low`, at the program's
+/// width: narrow for a 32-bit program's, or a WE program's below 4 GB or
+/// lowered from the pool's window; a WE program's pointer into the
+/// reservation area whole, to be reached where it is.
+pub(crate) fn message_pointer(k: usize, low: u32) -> GuestPtr {
+    let wide = WIDE_MESSAGE.with(|c| c.get());
+    match k.checked_sub(1).and_then(|i| wide.get(i)) {
+        Some(&va) if va != 0 && low == super::guest_ptr::NO_MEMORY => GuestPtr::wide(va),
+        _ => GuestPtr::narrow(low),
+    }
 }
 
 /// The PM call being made returns the pointer `p`, one into an argument
@@ -671,7 +692,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 285), (Reach::Copied, 5), (Reach::Partly, 5), (Reach::Window, 376)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 296), (Reach::Copied, 5), (Reach::Partly, 5), (Reach::Window, 365)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -686,6 +707,8 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // A converted structure (`STRUCT_CALLS`) is lowered, never copied: its
     // call does not take every pointer there, whatever its marks say.
     let structs = !struct_args(row.module, row.name).is_empty();
+    // PMWIN's message parameters go whole wherever they point (`we_pm.rs`).
+    let mparams = if row.module == "PMWIN" && super::we_pm::WHOLE_MPARAMS.contains(&row.name) { 0 } else { row.mparams };
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
     // The exception calls' registration records are on the thread's
     // stack, by the API's rule and below 4 GB; a report is read where the
@@ -693,8 +716,8 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
     // A PMWIN call whose every pointer its handler takes whole.
     else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem)
-        || (row.pointers != 0 && whole == row.pointers && row.mparams == 0 && !structs) { Reach::Whole }
-    else if row.pointers != 0 && copied | whole == row.pointers && row.mparams == 0 && !structs { Reach::Copied }
+        || (row.pointers | row.mparams != 0 && whole == row.pointers && mparams == 0 && row.null_only == 0 && !structs) { Reach::Whole }
+    else if row.pointers != 0 && copied | whole == row.pointers && mparams == 0 && !structs { Reach::Copied }
     else if copied | whole != 0 { Reach::Partly }
     else { Reach::Window }
 }
@@ -1059,6 +1082,32 @@ impl super::Loader {
         u32::try_from(v).ok().or_else(|| self.we_lower(v))
     }
 
+    /// Run Warpine's own handling `f` of a message whose parameters are
+    /// `mp1` / `mp2` whole (ADR-0213 stage 5b): each as
+    /// [`Self::builtin_mparam`] gives it, or, a pointer into the
+    /// reservation area, as `NO_MEMORY` with the whole value kept for the
+    /// handler's [`message_pointer`] while `f` runs. A handler that does
+    /// not take its pointer so fails it as no memory. None, `f` not run,
+    /// for a parameter past 32 bits that is neither.
+    pub(crate) fn with_builtin_mparams<R>(&self, mp1: u64, mp2: u64, f: impl FnOnce(u32, u32) -> R) -> Option<R> {
+        let mut wide = [0u64; 2];
+        let mut low = [0u32; 2];
+        for (i, v) in [mp1, mp2].into_iter().enumerate() {
+            low[i] = match self.builtin_mparam(v) {
+                Some(l) => l,
+                None => {
+                    self.ext_offset(v)?;
+                    wide[i] = v;
+                    super::guest_ptr::NO_MEMORY
+                }
+            };
+        }
+        let before = WIDE_MESSAGE.with(|c| c.replace(wide));
+        let r = f(low[0], low[1]);
+        WIDE_MESSAGE.with(|c| c.set(before));
+        Some(r)
+    }
+
     /// A WE procedure's 64-bit result as Warpine takes it (round nine W1):
     /// a value below 4 GB as it is, a pointer into the high-memory window
     /// lowered (`we_lower`), anything else its low half, as before.
@@ -1066,10 +1115,14 @@ impl super::Loader {
         u32::try_from(rax).ok().or_else(|| self.we_lower(rax)).unwrap_or(rax as u32)
     }
 
-    /// The other way: a pool address as the window's, any other as it is.
+    /// The other way: a pool address as the window's, the stand-in of a
+    /// pointer into the reservation area as that pointer (`we_alias.rs`),
+    /// any other as it is.
     pub(crate) fn we_raise(&self, gpa: u32) -> u64 {
         if self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&gpa) {
             WE_HIGH_BASE + u64::from(gpa - WE_POOL_BASE)
+        } else if let Some(va) = self.alias_address(gpa) {
+            va
         } else {
             u64::from(gpa)
         }
@@ -1590,11 +1643,20 @@ impl super::Loader {
                 // as a built-in window's handling does: a pointer into the
                 // pool lowered, anything else past 32 bits refused (round
                 // thirteen's review; its MPARAMs are register arguments).
+                // One into the reservation area is kept whole for the
+                // handler that takes it there (`message_pointer`, ADR-0213
+                // stage 5b), its 32-bit value `NO_MEMORY`.
                 let mut lowered = Ok(());
+                let mut wide_message = [0u64; 2];
                 if LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name)) {
-                    for k in (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0) {
+                    let mparams = (0..usize::from(call.args).min(REGISTER_ARGS)).filter(|k| call.mparams & (1 << k) != 0);
+                    for (i, k) in mparams.enumerate() {
                         match self.builtin_mparam(registers[k]) {
                             Some(low) => registers[k] = u64::from(low),
+                            None if i < wide_message.len() && self.ext_offset(registers[k]).is_some() => {
+                                wide_message[i] = registers[k];
+                                registers[k] = u64::from(super::guest_ptr::NO_MEMORY);
+                            }
                             None => lowered = Err(ArgError::PointerAbove4Gb(k)),
                         }
                     }
@@ -1630,7 +1692,10 @@ impl super::Loader {
                         };
                         for (place, value) in writes { self.write_out::<u64>(place, value); }
                         let result = if structs.is_empty() {
-                            (entry.handler)(self, vcpu, vcpu_id, registry_args(args))
+                            let before = WIDE_MESSAGE.with(|c| c.replace(wide_message));
+                            let r = (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
+                            WIDE_MESSAGE.with(|c| c.set(before));
+                            r
                         } else {
                             match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args) {
                                 Ok(r) => r,
@@ -2402,7 +2467,6 @@ mod tests {
         for name in ["DrgFreeDragtransfer", "DrgPostTransferMsg"] {
             assert!(std::ptr::eq(struct_args("PMDRAG", name)[0].layout, &WIDE), "{name}: at the program's width");
         }
-        assert!(std::ptr::eq(struct_args("PMWP", "WinEnumObjectClasses")[0].layout, &WIDE));
     }
 
     /// What a call only writes (`WinQueryClassInfo`'s `CLASSINFO`) is never
@@ -2445,6 +2509,75 @@ mod tests {
         WIDE_MPARAMS.with(|c| c.set(WideMparams::default()));
         assert_eq!(qmsg_mparams([1, 2]), [1, 2]);
         assert!(is_wide(1 << 32) && !is_wide(u64::from(u32::MAX)));
+    }
+
+    /// ADR-0213 stage 5b: Warpine's own handling of a message takes a
+    /// pointer into the reservation area where it is (a list box's text
+    /// in and out, `WinSendMsg` and `WinDefWindowProc`'s frame rectangle),
+    /// a value past 32 bits that is no pointer is still refused, a pointer
+    /// `WinSetWindowPtr` kept comes back whole, and a word Warpine keeps
+    /// for such a pointer is a stand-in that goes back whole.
+    #[test]
+    fn builtin_messages_take_pointers_in_the_area() {
+        use crate::loader::constants::{LIT_END, LM_INSERTITEM, LM_QUERYITEMTEXT, PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA, WM_CALCFRAMERECT};
+        use crate::loader::guest_ptr::NO_MEMORY;
+        const TID: u32 = 1;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
+        let get = |va: u64, n: usize| l.read_bytes_at(GuestPtr::wide(va), n).expect("the area's memory");
+        let call = |name: &str, a: &[u64]| {
+            let ordinal = WE_CALLS.iter().find(|c| c.module == "PMWIN" && c.name == name).unwrap_or_else(|| panic!("{name}")).ordinal;
+            let (_, relative, row) = we_pm(ordinal).unwrap_or_else(|| panic!("{name} is a PM call"));
+            let mut registers = [0u64; REGISTER_ARGS];
+            for (r, &v) in registers.iter_mut().zip(a) { *r = v; }
+            l.we_pm_from(TID, relative, row, registers, &|_| None, 0x8000)
+        };
+        let value = |r: (ApiResult, Option<u64>)| match r { (ApiResult::Normal(v), None) => v, other => panic!("{other:?}") };
+        let (frame, list) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(TID, hmq);
+            let frame = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            let list = wm.create_window("WC_LISTBOX".to_string(), frame, hmq);
+            (frame, list)
+        };
+        // A list box's text from the area, across a page's end, and back
+        // into the area.
+        let (text, buf) = (at + 0xFFC, at + 0x1FFE);
+        put(text, b"area item\0");
+        assert_eq!(value(call("WinSendMsg", &[u64::from(list), u64::from(LM_INSERTITEM), u64::from(LIT_END), text])), 0, "its index");
+        put(buf, &[0xEE; 8]);
+        assert_eq!(value(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMTEXT), 6 << 16, buf])), 5);
+        assert_eq!(get(buf, 8), b"area \0\xEE\xEE");
+        // Nothing is kept past the message.
+        assert_eq!(message_pointer(2, NO_MEMORY), GuestPtr::narrow(NO_MEMORY));
+        // No memory there: the handler fails it; a value past 32 bits
+        // that is no pointer is refused as before.
+        assert_eq!(value(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMTEXT), 6 << 16, at + 0x10_0000])), 0);
+        assert_eq!(value(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMTEXT), 6 << 16, 0x7000_0000_0000])), 0);
+        // WinDefWindowProc's WM_CALCFRAMERECT with the rectangle there.
+        put(at, &[0; 16]);
+        l.write_rectl_at(GuestPtr::wide(at), crate::loader::pm_rect::Rectl::new(0, 0, 200, 100));
+        assert_eq!(value(call("WinDefWindowProc", &[u64::from(frame), u64::from(WM_CALCFRAMERECT), at, 1])), 1);
+        // WinSetWindowPtr / WinQueryWindowPtr: the pointer whole; the
+        // word reads its low half, and a word set since wins.
+        assert_eq!(value(call("WinSetWindowPtr", &[u64::from(list), 0, at + 0x20])), 1);
+        assert!(matches!(call("WinQueryWindowPtr", &[u64::from(list), 0]), (ApiResult::Normal(_), Some(p)) if p == at + 0x20));
+        assert_eq!(value(call("WinSetWindowPtr", &[u64::from(list), 0, 0x9000])), 1);
+        assert_eq!(value(call("WinQueryWindowPtr", &[u64::from(list), 0])), 0x9000);
+        // A kept word for a pointer there: a stand-in that is no memory,
+        // resolved to read it, and given back whole.
+        let word = l.alias_lower(text).expect("a stand-in");
+        assert!(l.guest_read::<u8>(word).is_none());
+        assert_eq!(l.we_raise(word), text);
+        assert_eq!(l.string_at(l.alias_ptr(word)), "area item");
+        assert_eq!(l.alias_lower(text), Some(word), "the same word again");
+        assert_eq!(l.alias_lower(WE_EXT_AREA - 0x1000), None, "no address of the area");
+        assert_eq!(l.alias_lower(0x9000), Some(0x9000), "below 4 GB as it is");
     }
 
     /// PMWIN's calls take their strings, buffers and records in the

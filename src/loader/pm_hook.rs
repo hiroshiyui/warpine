@@ -339,6 +339,10 @@ pub(crate) enum CallStep {
         /// a WE procedure gets a 64-bit copy of it below the stack, and its
         /// changes are narrowed back when it returns (round nine W3).
         qmsg: Option<u8>,
+        /// Argument i whole: a pointer of a WE program's that no 32-bit
+        /// word holds (the reservation area), given to its procedure as
+        /// it is (ADR-0213 stage 5b); `args[i]` is 0.
+        whole: Option<(u8, u64)>,
     },
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
@@ -349,7 +353,7 @@ impl CallStep {
     /// A hook call of `proc_addr` with `args` (which stop the chain on TRUE
     /// when `stop_on_true`).
     pub fn hook(proc_addr: u32, args: Vec<u32>, stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None }
+        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: None }
     }
 
     /// [`Self::hook`] whose argument `at` points to a 32-bit `QMSG`, given
@@ -369,10 +373,17 @@ impl CallStep {
         step
     }
 
+    /// [`Self::hook`] whose argument `at` is `va` whole for a WE procedure.
+    pub fn hook_whole(proc_addr: u32, args: Vec<u32>, at: u8, va: u64, stop_on_true: bool) -> Self {
+        let mut step = Self::hook(proc_addr, args, stop_on_true);
+        if let CallStep::Guest { whole, .. } = &mut step { *whole = Some((at, va)); }
+        step
+    }
+
     /// A hook call passing `block` as argument `block_arg`.
     pub fn hook_with_block(proc_addr: u32, args: Vec<u32>, block: Vec<u32>, block_arg: usize,
                            stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None }
+        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: None }
     }
 
     /// Message `msg` sent to `hwnd`: its procedure `wnd_proc`, or the
@@ -383,7 +394,7 @@ impl CallStep {
         } else {
             CallStep::Guest {
                 proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, mp2], block: Vec::new(),
-                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None,
+                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: None,
             }
         }
     }
@@ -395,7 +406,7 @@ impl CallStep {
     /// procedure (code review of round twelve).
     pub fn send_block(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u32, block: Vec<u32>) -> Self {
         CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, 0], block, block_arg: 3,
-                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None }
+                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None, whole: None }
     }
 
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
@@ -468,7 +479,7 @@ pub(crate) enum ChainThen {
     /// classes was sent WM_CREATE (round twelve P1): discard it if it
     /// answered TRUE, then the next item still there, then WM_INITDLG as
     /// [`Self::DialogStarted`] does (`params` its mp2).
-    DialogItemCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u32, index: u32 },
+    DialogItemCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u64, index: u32 },
     /// The message-filter hooks of a modal loop saw the message in the
     /// `QMSG` at `pqmsg`: dispatch it (unless swallowed) and go on with
     /// the loop.

@@ -460,16 +460,21 @@ impl Loader {
 
     /// Write `swp` as `SWP` number `i` of the array at `pswp` (the
     /// reserved fields zeroed); false when it does not fit guest memory.
+    #[cfg(test)]
     fn write_swp(&self, pswp: u32, i: u32, swp: &Swp) -> bool {
-        let Some(base) = i.checked_mul(SWP_SIZE_BYTES).and_then(|o| pswp.checked_add(o)) else { return false };
-        if self.guest_read_bytes(base, SWP_SIZE_BYTES as usize).is_none() { return false; }
+        self.write_swp_at(GuestPtr::narrow(pswp), i, swp)
+    }
+
+    /// [`Self::write_swp`] at a pointer of the program's width.
+    fn write_swp_at(&self, pswp: GuestPtr, i: u32, swp: &Swp) -> bool {
+        let Some(base) = i.checked_mul(SWP_SIZE_BYTES).and_then(|o| pswp.checked_add(u64::from(o))) else { return false };
         let mut bytes = [0u8; SWP_SIZE_BYTES as usize];
         for (off, v) in [(SWP_FL, swp.fl), (SWP_CY, swp.cy as u32), (SWP_CX, swp.cx as u32),
                          (SWP_Y, swp.y as u32), (SWP_X, swp.x as u32),
                          (SWP_HWND_INSERT_BEHIND, swp.behind), (SWP_HWND, swp.hwnd)] {
             bytes[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
         }
-        self.guest_write_bytes(base, &bytes).is_some()
+        self.write_bytes_at(base, &bytes).is_some()
     }
 
     /// `WinCreateFrameControls(hwndFrame, pfcdata, pszTitle)`.
@@ -793,7 +798,7 @@ impl Loader {
             WM_QUERYFRAMECTLCOUNT => places.len() as u32,
             WM_CALCFRAMERECT => {
                 // mp1 = PRECTL, mp2 = TRUE when it is the frame rectangle.
-                self.calc_frame_rect(hwnd, GuestPtr::narrow(mp1), mp2 != 0) as u32
+                self.calc_frame_rect(hwnd, super::we_exec::message_pointer(1, mp1), mp2 != 0) as u32
             }
             _ => {
                 // mp1 = SWP array, mp2 = PRECTL that receives the client
@@ -801,13 +806,13 @@ impl Loader {
                 let mut n = 0;
                 for (hwnd, r) in &places {
                     let swp = Swp { fl: SWP_SIZE | SWP_MOVE, x: r.x, y: r.y, cx: r.cx, cy: r.cy, behind: HWND_TOP, hwnd: *hwnd };
-                    if mp1 == 0 || !self.write_swp(mp1, n, &swp) { break; }
+                    if mp1 == 0 || !self.write_swp_at(super::we_exec::message_pointer(1, mp1), n, &swp) { break; }
                     n += 1;
                 }
                 let client = self.shared.window_mgr.lock_or_recover().frame_shape(hwnd)
                     .map(|s| format_frame(&s).client);
                 if let Some(c) = client && mp2 != 0 {
-                    self.write_rectl(mp2, Rectl::new(c.x, c.y, c.x + c.cx, c.y + c.cy));
+                    self.write_rectl_at(super::we_exec::message_pointer(2, mp2), Rectl::new(c.x, c.y, c.x + c.cx, c.y + c.cy));
                 }
                 n
             }
@@ -971,7 +976,7 @@ impl Loader {
             steps.push(super::pm_hook::CallStep::Guest {
                 proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
                 block: super::pm_minmax::minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
-                stop_on_true: false, window: client, wide: None, raised: 0, qmsg: None,
+                stop_on_true: false, window: client, wide: None, raised: 0, qmsg: None, whole: None,
             });
             asked.push((s.hwnd, client, op, target));
         }

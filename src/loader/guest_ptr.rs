@@ -121,7 +121,7 @@ macro_rules! guest_value {
         }
     )*};
 }
-guest_value!(u16, u32, u64);
+guest_value!(u16, u32, u64, i32);
 
 impl super::Loader {
     /// `len` bytes at `p`; None when they are not all the program's

@@ -189,6 +189,7 @@
     { "WinSetRect", F(WinSetRect), 6, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0), VALUE(0x1), VALUE(0x2), VALUE(0x1E), VALUE(0x28) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetRectEmpty", F(WinSetRectEmpty), 2, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0) }, 2, { { 1, 8, 0, 0xA }, { 1, 12, 0, 0xA } } },
     { "WinSetSysColors", F(WinSetSysColors), 6, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0), VALUE(0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinSetWindowPtr", F(WinSetWindowPtr), 3, 1, B_NONE, R_SAME, { SETUP(S_FRAME), VALUE(0x0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetWindowText", F(WinSetWindowText), 2, 1, B_NONE, R_SAME, { SETUP(S_FRAME), STRING("three places", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSubtractRect", F(WinSubtractRect), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0), DATA(16, 0), DATA(16, 0) }, 4, { { 2, 8, 0, 0xA }, { 2, 12, 0, 0xA }, { 3, 8, 0, 0x5 }, { 3, 12, 0, 0x14 } } },
     /* WinTrackRect: not made, it waits for the user. */
@@ -196,11 +197,20 @@
     { "WinUpper", F(WinUpper), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), VALUE(0), STRING("abc", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinValidateRect", F(WinValidateRect), 3, 1, B_NONE, R_SAME, { SETUP(S_HWND), DATA(16, 0), VALUE(0) }, 2, { { 1, 8, 0, 0xA }, { 1, 12, 0, 0xA } } },
     { "WinWindowFromPoint", F(WinWindowFromPoint), 3, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(8, 0), VALUE(0) }, 2, { { 1, 0, 0, 0x5 }, { 1, 4, 0, 0x5 } } },
+    /* WinBroadcastMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinPostQueueMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinSendDlgItemMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     { "WinCreateFrameControls", F(WinCreateFrameControls), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(10, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateMenu", F(WinCreateMenu), 2, 1, B_NONE, R_VOLATILE, { SETUP(S_HWND), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateStdWindow", F(WinCreateStdWindow), 9, 1, B_NONE, R_VOLATILE, { VALUE(0x1), VALUE(0), DATA(4, 0), STRING("PlacesClass", 0), STRING("a window", 0), VALUE(0), VALUE(0), VALUE(0), DATA(4, AF_VOLATILE) }, 1, { { 2, 0, 0, 0x1 } } },
+    /* WinDefDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinDefWindowProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     { "WinDrawText", F(WinDrawText), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), STRING("abc", 0), DATA(16, 0), VALUE(0), VALUE(0), VALUE(0) }, 2, { { 3, 8, 0, 0x64 }, { 3, 12, 0, 0x14 } } },
     { "WinMultWindowFromIDs", F(WinMultWindowFromIDs), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(4, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinPostMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinSendMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinDlgBox: not made, it waits for the user. */
+    /* WinLoadDlg: not made, it needs a dialog template of the program's. */
     { "WinRegisterClass", F(WinRegisterClass), 5, 1, B_NONE, R_SAME, { SETUP(S_HAB), STRING("Places%c", AF_PER_PLACE), SETUP(S_PROC), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetPresParam", F(WinSetPresParam), 4, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x1), VALUE(0x4), DATA(4, 0) }, 1, { { 3, 0, 0, 0xFF0000 } } },
     { "WinQueryPresParam", F(WinQueryPresParam), 7, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x1), VALUE(0), DATA(4, 0), VALUE(0x4), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
@@ -293,3 +303,4 @@
     { "MouInitReal", F(_os2p_MouInitReal), 1, 0, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "MouGetThreshold", F(_os2p_MouGetThreshold), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "MouSetThreshold", F(_os2p_MouSetThreshold), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinEnumObjectClasses: not made, its chain holds the buffer's own addresses, which differ by place. */

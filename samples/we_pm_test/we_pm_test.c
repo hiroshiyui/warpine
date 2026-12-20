@@ -483,6 +483,14 @@ static BOOL far_inner_ok;
 /* The text of window 77, which its procedure keeps: a window of the
  * program's class keeps none of its own (ADR-0209), given at its
  * creation in the CREATESTRUCT (round thirteen W3). */
+/* A subclass that passes every message on to the built-in procedure
+ * (ADR-0213 stage 5b: its message parameters may point past 4 GB). */
+static PFNWP passed_on_to;
+static MRESULT EXPENTRY pass_on(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    return passed_on_to(hwnd, msg, mp1, mp2);
+}
+
 static char far_text[32];
 
 static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
@@ -577,6 +585,25 @@ static void far_string_checks(HAB hab)
     memset(text, 0, sizeof(text));
     check("WinSetWindowText from the area", WinSetWindowText(hwnd, f + 0x2100)
           && WinQueryWindowText(hwnd, sizeof(text), text) == 17 && strcmp(text, "set from the area") == 0);
+    /* Round twenty-four: Warpine's own handling of a message takes such a
+       pointer too, here behind a subclass that passes the message on. */
+    {
+        HWND label = WinCreateWindow(hwnd, WC_STATIC, "a label", SS_TEXT, 0, 0, 10, 10, hwnd, HWND_TOP, 79, NULL, NULL);
+        passed_on_to = WinSubclassWindow(frame, pass_on);
+        r->xLeft = r->yBottom = 0;
+        r->xRight = 200;
+        r->yTop = 100;
+        check("WinCalcFrameRect through a subclass, its rectangle past 4 GB",
+              passed_on_to != NULL && WinCalcFrameRect(frame, r, TRUE) && r->yTop - r->yBottom < 100);
+        WinSubclassWindow(frame, passed_on_to);
+        passed_on_to = WinSubclassWindow(label, pass_on);
+        memset(f + 0x3300, 0x55, 16);
+        check("WinQueryWindowText on a subclassed control, its buffer past 4 GB",
+              label != NULLHANDLE && passed_on_to != NULL && WinQueryWindowText(label, 16, f + 0x3300) == 7
+              && strcmp(f + 0x3300, "a label") == 0);
+        WinSubclassWindow(label, passed_on_to);
+        WinDestroyWindow(label);
+    }
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */
     low_bare = 0;

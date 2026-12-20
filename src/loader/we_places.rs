@@ -335,6 +335,18 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinCreateMenu", values: &[(0, Setup("HWND"))], sizes: &[(1, 16)], result: Volatile, ..H },
     Hint { name: "WinDdeRespond", skip: Some("its result is the client's answer to a message"), ..H },
     Hint { name: "WinMessageBox2", skip: Some("it waits for the user"), ..H },
+    // Round twenty-four (ADR-0213 stage 5b).
+    Hint { name: "WinDlgBox", skip: Some("it waits for the user"), ..H },
+    Hint { name: "WinLoadDlg", skip: Some("it needs a dialog template of the program's"), ..H },
+    Hint { name: "WinSetWindowPtr", values: &[(0, Setup("FRAME")), (1, Lit(0))], sizes: &[(2, 8)], ..H },
+    Hint { name: "WinBroadcastMsg", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinDefDlgProc", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinDefWindowProc", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinPostMsg", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinPostQueueMsg", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinSendDlgItemMsg", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinSendMsg", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinEnumObjectClasses", skip: Some("its chain holds the buffer's own addresses, which differ by place"), ..H },
     // VIO, KBD and MOU (round twenty-two), their arguments in the rows'
     // order, the last documented one first. Nothing waits for a key.
     Hint { name: "KbdCharIn", values: &[(1, Lit(1))], ..H },

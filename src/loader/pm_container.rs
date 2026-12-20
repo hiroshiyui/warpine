@@ -1613,7 +1613,7 @@ impl Loader {
     fn read_gptr(&self, at: u32) -> Option<u32> {
         if !self.is_we() { return self.guest_read::<u32>(at); }
         let v = self.guest_read::<u64>(at)?;
-        if v == 0 { Some(0) } else { self.we_lower(v) }
+        if v == 0 { Some(0) } else { self.alias_lower(v) }
     }
 
     /// Write pointer `v` at `at` of the container's own memory, at the
@@ -1633,7 +1633,7 @@ impl Loader {
         let count = if self.is_we() { n + ptrs.iter().filter(|&&p| p < n).count() } else { n };
         let raw: Vec<u32> = (0..count as u32).map(|i| self.guest_read::<u32>(at.wrapping_add(i.wrapping_mul(4)))).collect::<Option<_>>()?;
         if !self.is_we() { return Some(raw); }
-        narrow_words(&raw, n, ptrs, |v| self.we_lower(v))
+        narrow_words(&raw, n, ptrs, |v| self.alias_lower(v))
     }
 
     /// A structure's words as the program takes them: widened for a WE
@@ -1739,7 +1739,7 @@ impl Loader {
 
     fn cnr_text(&self, hwnd: u32, ptr: u32) -> String {
         if ptr == 0 { return String::new(); }
-        self.read_guest_string_cp(ptr, self.window_codepage(hwnd))
+        self.string_cp_at(self.alias_ptr(ptr), self.window_codepage(hwnd))
     }
 
     /// The text record `rec` shows in `view`.
@@ -1998,6 +1998,10 @@ impl Loader {
         let (style, core, mini) = self.with_cnr(hwnd, |s, style| (style, s.core_size(), s.mini))?;
         // The core at the program's width (round seven W3).
         let core = self.cnr_size(core, cnr::RECORDCORE);
+        // The container keeps pointers as 32-bit words: one into a WE
+        // program's reservation area as its stand-in (`we_alias.rs`,
+        // ADR-0213 stage 5b), followed through `alias_ptr`.
+        let (mp1, mp2) = (self.alias_of_message(1, mp1), self.alias_of_message(2, mp2));
         let c = CnrCall { hwnd, msg, mp1, mp2, style, core, mini, vcpu: super::interrupt::current_vcpu() };
         // Each message is in one group only: the first that knows it answers.
         self.cnr_input_message(&c)
@@ -2237,7 +2241,7 @@ impl Loader {
                 let words = self.cnr_block(words.to_vec(), cnr::CNRINFO, true);
                 let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
                 let n = (mp2 as usize).min(bytes.len());
-                if mp1 == 0 || self.guest_write_bytes(mp1, &bytes[..n]).is_none() { return Some(ApiResult::Normal(0)); }
+                if mp1 == 0 || self.write_bytes_at(self.alias_ptr(mp1), &bytes[..n]).is_none() { return Some(ApiResult::Normal(0)); }
                 ApiResult::Normal(n as u32)
             }
             // mp1 = PCNRINFO, mp2 = CMA_* flags.
@@ -2409,7 +2413,7 @@ impl Loader {
                 let (rec, extent) = (rd(QRR_RECORD), rd(QRR_EXTENT));
                 let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
                 let Some((x, y, w, h)) = self.record_rect(hwnd, &snap, rec, extent) else { return Some(ok(false)) };
-                ok(self.write_rectl(mp1, super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
+                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
             }
             // mp1 = search after (CMA_FIRST = from the start), mp2 = PQUERYRECFROMRECT.
             CM_QUERYRECORDFROMRECT => self.cnr_record_from_rect(hwnd, mp1, mp2).map_or(minus1, ApiResult::Normal),
@@ -2477,7 +2481,7 @@ impl Loader {
             CM_QUERYVIEWPORTRECT => {
                 if lo == u32::from(CMA_WORKSPACE) {
                     let Some(r) = self.snapshot(hwnd).and_then(|snap| self.cnr_workspace(hwnd, &snap)) else { return Some(ok(false)) };
-                    return Some(ok(self.write_rectl(mp1, r)));
+                    return Some(ok(self.write_rectl_at(self.alias_ptr(mp1), r)));
                 }
                 if lo != u32::from(CMA_WINDOW) { return Some(ok(false)); }
                 let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
@@ -2490,7 +2494,7 @@ impl Loader {
                 } else if hi != 0 {
                     return Some(ok(false));
                 }
-                ok(self.write_rectl(mp1, super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
+                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
             }
             _ => return None,
         })

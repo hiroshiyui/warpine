@@ -631,16 +631,14 @@ impl super::Loader {
                     debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1: wide1, mp2: wide2 };
                 }
-                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(wide1), self.builtin_mparam(wide2)) else {
-                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
-                };
                 // pfn_wp == 0: route to built-in control handler (WC_BUTTON, WC_STATIC, …)
                 // A queued WM_PAINT for a control (creation, focus change) is
                 // painted and presented; nothing else will present it.
                 if msg == WM_PAINT && self.repaint_control(to) {
                     return ApiResult::Normal(0);
                 }
-                self.dispatch_builtin_control(to, msg, mp1, mp2)
+                self.with_builtin_mparams(wide1, wide2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2))
+                    .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             919 => {
                 // WinPostMsg(hwnd, msg, mp1, mp2)
@@ -653,11 +651,15 @@ impl super::Loader {
                 // under the lock; it looks the window up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 // A window of Warpine's own handling reads 32 bits: a
-                // pointer above 4 GB is lowered for it.
+                // pointer above 4 GB is lowered for it; one into the
+                // reservation area stays whole in the queue, for the
+                // handler that takes it there when it is dispatched
+                // (ADR-0213 stage 5b).
                 let builtin = hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.pfn_wp == 0);
                 let (mp1, mp2) = if builtin {
-                    let (Some(a), Some(b)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
-                    (u64::from(a), u64::from(b))
+                    let low = |v: u64| self.builtin_mparam(v).map(u64::from).or_else(|| self.ext_offset(v).map(|_| v));
+                    let (Some(a), Some(b)) = (low(mp1), low(mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
+                    (a, b)
                 } else { (mp1, mp2) };
                 let wm = self.shared.window_mgr.lock_or_recover();
                 // NULLHANDLE posts to the calling thread's queue (PM
@@ -747,11 +749,11 @@ impl super::Loader {
                 // WinDefWindowProc(hwnd, msg, mp1, mp2)
                 // A WE program's parameter past 32 bits: a pointer, lowered
                 // (ADR-0188 addendum 2).
-                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
-                                              self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
-                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
-                };
-                self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), mp1, mp2)
+                // (ADR-0188 addendum 2), one into the reservation area whole
+                // for the handlers that take it there (ADR-0213 stage 5b).
+                self.with_builtin_mparams(super::we_exec::mparam(2, read_stack(12)), super::we_exec::mparam(3, read_stack(16)),
+                                          |mp1, mp2| self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), mp1, mp2))
+                    .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             703 => {
                 // WinBeginPaint(HWND hwnd, HPS hps, PRECTL prclPaint) → HPS
@@ -1189,11 +1191,9 @@ impl super::Loader {
             }
             910 => {
                 // WinDefDlgProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
-                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
-                                              self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
-                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
-                };
-                self.def_dlg_proc(read_stack(4), read_stack(8), mp1, mp2)
+                self.with_builtin_mparams(super::we_exec::mparam(2, read_stack(12)), super::we_exec::mparam(3, read_stack(16)),
+                                          |mp1, mp2| self.def_dlg_proc(read_stack(4), read_stack(8), mp1, mp2))
+                    .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             729 => {
                 // WinDismissDlg(HWND hwndDlg, ULONG usResult)
@@ -1218,7 +1218,7 @@ impl super::Loader {
                 // No dialog made (a parent or owner that is gone): no loop.
                 if hwnd_dlg == 0 { return ApiResult::Normal(DID_ERROR); }
                 // WM_INITDLG sent, then the modal loop (round eight R3).
-                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, read_stack(24), true)
+                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, self.mparam_of(ptr(5)), true)
             }
             733 => {
                 // WinEmptyClipbrd(HAB hab): the owner is posted WM_DESTROYCLIPBOARD
@@ -1308,7 +1308,7 @@ impl super::Loader {
                     pfn_dlg_proc, read_stack(16), read_stack(20));
                 if hwnd_dlg == 0 { return ApiResult::Normal(0); }
                 // WM_INITDLG sent before WinLoadDlg returns (round eight R3).
-                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, read_stack(24), false)
+                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, self.mparam_of(ptr(5)), false)
             }
             778 => {
                 // WinLoadMenu(HWND hwndFrame, HMODULE hmod, ULONG idMenu)
@@ -1558,10 +1558,8 @@ impl super::Loader {
                 if pfn_wp != 0 {
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
                 }
-                let (Some(mp1), Some(mp2)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else {
-                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
-                };
-                self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2)
+                self.with_builtin_mparams(mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2))
+                    .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             850 => {
                 // WinSetAccelTable(HAB hab, HACCEL haccel, HWND hwnd)
@@ -1974,7 +1972,7 @@ impl super::Loader {
             }
             876 => {
                 // WinSetWindowPtr(HWND hwnd, LONG index, PVOID p) -> BOOL
-                self.win_set_window_ptr(vcpu_id, read_stack(4), read_stack(8) as i32, read_stack(12))
+                self.win_set_window_ptr(vcpu_id, read_stack(4), read_stack(8) as i32, ptr(2))
             }
             929 => {
                 // WinSubclassWindow(HWND hwnd, PFNWP pfnwp) → PFNWP (old proc)
@@ -2736,7 +2734,7 @@ impl super::Loader {
     /// ([`Self::start_dialog`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
-                   hmod: u32, id_dlg: u32, p_create_params: u32) -> (u32, u32) {
+                   hmod: u32, id_dlg: u32, p_create_params: u64) -> (u32, u32) {
         let (hwnd_dlg, hmq, focus) = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
         // A notebook page's items of the program's classes get no WM_CREATE
         // yet: its WM_INITDLG is queued, not sent (doc/TODOs.md).
@@ -2783,7 +2781,7 @@ impl super::Loader {
     /// queue its first messages, as `load_dialog` does; the dialog's
     /// window. An unreadable template gives an empty dialog.
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
-                                       addr: u32, p_create_params: u32) -> u32 {
+                                       addr: u32, p_create_params: u64) -> u32 {
         let (hwnd_dlg, hmq, focus) = self.make_dialog_template(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, addr);
         // As load_dialog's: no WM_CREATE for a notebook page's items yet.
         self.shared.window_mgr.lock_or_recover().dialog_creates.remove(&hwnd_dlg);
@@ -2822,7 +2820,7 @@ impl super::Loader {
     /// focus notification, and the modal loop (`modal`) or the handle.
     /// `made` is [`Self::make_dialog`]'s `(hwnd_dlg, hmq, focus)`.
     pub(super) fn start_dialog(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
-                               p_create_params: u32, modal: bool) -> ApiResult {
+                               p_create_params: u64, modal: bool) -> ApiResult {
         // Its items of the program's own classes first get WM_CREATE, in
         // template order, their control data in mp1 and the CREATESTRUCT
         // in mp2 (round twelve P1; a WE program's at 64 bits, W3), one item
@@ -2837,7 +2835,7 @@ impl super::Loader {
     /// The chain sending WM_CREATE to dialog `made.0`'s first recorded item
     /// at `from` or after it that is still a window (a refusing item's
     /// children went with it), or `None` when none is left.
-    fn dialog_item_chain(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
+    fn dialog_item_chain(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u64, modal: bool,
                          from: usize) -> Option<super::pm_hook::CallChain> {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let (hwnd_dlg, hmq, focus) = made;
@@ -2860,7 +2858,7 @@ impl super::Loader {
     /// dialog, the dialog made without it); then the next item, or, when
     /// none is left, the focus moved on if it was to go to a discarded
     /// item, and WM_INITDLG.
-    pub(super) fn dialog_item_created(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u32, modal: bool,
+    pub(super) fn dialog_item_created(&self, tid: u32, made: (u32, u32, u32), dlg_proc: u32, params: u64, modal: bool,
                                       (index, answer): (u32, u32)) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let (hwnd_dlg, hmq, mut focus) = made;
@@ -2888,13 +2886,13 @@ impl super::Loader {
 
     /// The chain sending dialog `made.0` WM_INITDLG ([`Self::start_dialog`]).
     fn dialog_init_chain(&self, vcpu_id: u32, made: (u32, u32, u32), pfn_dlg_proc: u32,
-                         p_create_params: u32, modal: bool) -> super::pm_hook::CallChain {
+                         p_create_params: u64, modal: bool) -> super::pm_hook::CallChain {
         let (hwnd_dlg, hmq, focus) = made;
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         // A WE program's creation parameters above 4 GB were lowered at
         // its call: its dialog procedure gets them as it gave them
         // (ADR-0188 addendum 2).
-        let raised = self.we_raise(p_create_params);
+        let raised = p_create_params;
         let step = CallStep::send_whole(pfn_dlg_proc, hwnd_dlg, WM_INITDLG, u64::from(focus), raised);
         // A modal dialog's owner is disabled before WM_INITDLG, as Warpine
         // did when it queued it (unverified: the PM Reference describes
@@ -2942,17 +2940,17 @@ impl super::Loader {
     /// Queue a new dialog's first messages: WM_INITDLG (mp1 = `focus`, mp2
     /// = `p_create_params`), WM_PAINT, then the focus notification of the
     /// control given the focus (`EN_SETFOCUS`...) to its owner.
-    pub(super) fn queue_dialog_start(&self, hwnd_dlg: u32, hmq: u32, focus: u32, p_create_params: u32) {
+    pub(super) fn queue_dialog_start(&self, hwnd_dlg: u32, hmq: u32, focus: u32, p_create_params: u64) {
         // A WE program's creation parameters above 4 GB were lowered at
         // its call: its dialog procedure gets them as it gave them
         // (ADR-0188 addendum 2).
-        let raised = self.we_raise(p_create_params);
+        let raised = p_create_params;
         let wide = super::we_exec::is_wide(raised).then_some([u64::from(focus), raised]);
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(mq_arc) = wm.get_mq(hmq) {
             let mut mq = mq_arc.lock_or_recover();
             mq.messages.push_back(OS2Message {
-                hwnd: hwnd_dlg, msg: WM_INITDLG, mp1: focus, mp2: p_create_params, time: 0, x: 0, y: 0, wide,
+                hwnd: hwnd_dlg, msg: WM_INITDLG, mp1: focus, mp2: self.builtin_mparam(p_create_params).unwrap_or(p_create_params as u32), time: 0, x: 0, y: 0, wide,
             });
             mq.cond.notify_one();
         }

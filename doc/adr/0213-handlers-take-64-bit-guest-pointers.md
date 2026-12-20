@@ -497,3 +497,27 @@ PMWIN's handlers read their arguments as a 32-bit caller's stack slots, through 
   - `WinCreateWindow` took a class name in the area for the atom 0 (fixed; the sample now checks the `CREATESTRUCT`'s text its procedure saw);
   - `ext_read_bytes` reserved host memory for a length before checking it (fixed: the range is checked first), which `WinMapWindowPoints`' count reached;
   - `WM_QUERYWINDOWPARAMS`' text is ended by reading up to its NUL page by page, no longer the whole `cchBufferMax`.
+
+## Addendum 2026-12-20: stage 5b, message parameters and structures in messages (round twenty-four)
+
+A program's own window procedure got its message parameters whole already (ADR-0188 addendum 2). Warpine's own handling of a message (a built-in control's, a frame's, `WinDefWindowProc`'s) reads 32-bit parameters: a pointer into the pool's window was lowered for it, and one into the reservation area was refused. Structures in messages with pointers inside them (a container's `CNRINFO`, a record's `pszText`) were lowered member by member, and failed where a member lay in the area.
+
+**Decision.**
+
+- **A message's pointer into the area reaches Warpine's handling whole.** `with_builtin_mparams` gives the handler `NO_MEMORY` as the parameter's 32-bit value and keeps the whole one in a thread-local while the handler runs; the handler asks for it with `we_exec::message_pointer(k, mpk)` and reaches the memory through the `GuestPtr` accessors. A handler that does not ask fails the pointer as no memory. A value past 32 bits that is neither a pointer into the pool's window nor one into the area is refused as before (`PMERR_PARAMETER_OUT_OF_RANGE`). `WinSendMsg`, `WinSendDlgItemMsg`, `WinDispatchMsg`, `WinDefWindowProc`, `WinDefDlgProc` and the built-in classes' window procedure a subclass passes on to (`WrpBuiltinWindowProc`) all go through it; `WinPostMsg` keeps such a pointer whole in the queue.
+- **Converted handlers:** `WM_SETWINDOWPARAMS` / `WM_QUERYWINDOWPARAMS` (the `WNDPARAMS` and its `pszText` each where they are), the list box's item text in and out and its search string, `WM_CALCFRAMERECT`, `WM_FORMATFRAME`, the menu's `MENUITEM`s, item text and rectangle, the entry of the other controls' strings and rectangles read straight from a parameter (MLE, spin button, slider, value set, notebook, container, help instance).
+- **A pointer Warpine keeps is a 32-bit word; one into the area is kept as a stand-in** (`loader/we_alias.rs`, Warpine's own, unverified). The container keeps a record's `pszText`, its title, a sort's `pStorage` as words. `alias_lower` gives such a pointer an address in a range that is no memory in any process (`0xF810_0000` up, 256 addresses each, at most 65536 a process, never forgotten while it runs); `we_raise` gives the program its own address back, and `alias_ptr` resolves the word before Warpine follows it. So `CM_SETCNRINFO`'s title comes back whole from `CM_QUERYCNRINFO`, a comparison or filter gets its `pStorage` whole, and a record's text in the area is drawn and searched.
+- **`WinSetWindowPtr` keeps a pointer into the area whole** beside the window word, which reads its low half (`WinQueryWindowULong`); `WinQueryWindowPtr` gives it back whole unless the word was set since.
+- **A dialog's creation parameters** go to `WM_INITDLG` as the program passed them (`WinDlgBox`, `WinLoadDlg`, `WinCreateDlg`).
+- **`HK_FINDWORD`** gets a text in the area whole (a call step's one argument whole, `CallStep::hook_whole`).
+- **`WinEnumObjectClasses`** is a native call: the chain is written where the buffer is, its pointers the buffer's own addresses.
+
+**Measures.** `REACH_COUNTS`: `Whole` 285 to 296, `Window` 376 to 365 (`WinDlgBox`, `WinLoadDlg`, `WinSetWindowPtr`, `WinEnumObjectClasses`, and the seven calls carrying message parameters, `we_pm.rs`'s `WHOLE_MPARAMS`). `tests/we_area_gaps.txt` holds 2 lines, SOM's (round twenty-six): the 18 PM lines are struck off. The three-place test makes 81 PM calls, 58 succeeding.
+
+**Left open.**
+
+- PMWIN's rows not whole yet, 8: the six taking a `QMSG` (`WinGetMsg`, `WinPeekMsg`, `WinDispatchMsg`, `WinGetDlgMsg`, `WinTranslateAccel`, `WinCallMsgFilter`: the structure itself must lie below 4 GB or in the pool's window; its message parameters are whole), `WinQueryClassInfo`'s `CLASSINFO`, and `WinCreateWindow`'s control data and presentation parameters.
+- Built-in handlers that still read a pointer as a 32-bit address fail one into the area as no memory: the MLE's import and export buffer and its other structures, the notebook's `BOOKTEXT` and page information, the spin button's array of strings, the circular slider's, a button's and a scroll bar's control data, and any structure of the container's that itself lies in the area (its members may).
+- `WinBroadcastMsg` gives a built-in window `NO_MEMORY` for a pointer into the area; the program's own procedures get it whole.
+- A stand-in is a value in `0xF810_0000`..`0xF910_0000`: a program that keeps an integer in that range where Warpine raises pointers (a window word read by `WinQueryWindowPtr`) gets an address back once a stand-in of that value exists (unverified, Warpine's own).
+

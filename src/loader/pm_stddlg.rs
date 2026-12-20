@@ -519,7 +519,7 @@ impl Loader {
                 wm.begin_modal_dialog(hwnd, true);
             }
         }
-        self.queue_dialog_start(hwnd, hmq, focus, pstruct);
+        self.queue_dialog_start(hwnd, hmq, focus, u64::from(pstruct));
         if modeless {
             super::ApiResult::Normal(hwnd)
         } else {

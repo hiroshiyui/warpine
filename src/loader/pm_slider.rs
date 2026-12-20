@@ -551,7 +551,7 @@ impl Loader {
                     return Some(ok(false));
                 }
                 let mut text = if mp2 != 0 {
-                    self.read_guest_string_cp(mp2, self.window_codepage(hwnd))
+                    self.string_cp_at(super::we_exec::message_pointer(2, mp2), self.window_codepage(hwnd))
                 } else {
                     String::new()
                 };

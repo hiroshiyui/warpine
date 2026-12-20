@@ -507,7 +507,7 @@ impl super::Loader {
         let qmsg = vec![m.hwnd, m.msg, m.mp1, m.mp2, m.time, m.x as u32, m.y as u32, 0];
         let steps = procs.into_iter().map(|p| CallStep::Guest {
             proc_addr: p, args: vec![super::constants::MOCK_HAB, 0, MSGF_TRACK], block: qmsg.clone(),
-            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1),
+            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: None,
         }).collect();
         self.shared.window_mgr.lock_or_recover().track_held.insert(vcpu, m.clone());
         let mut chain = CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal });

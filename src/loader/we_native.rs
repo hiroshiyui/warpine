@@ -334,6 +334,10 @@ fn query_mem_state(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
 }
 
 pub(crate) static WE_NATIVE: &[WeNative] = &[
+    // WinEnumObjectClasses(pObjClass, pulSize): the chain written at the
+    // program's width, its pointers the buffer's own addresses (stage 5b).
+    WeNative { module: "PMWP", name: "WinEnumObjectClasses",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.win_enum_object_classes_at(GuestPtr::wide(a[0]), GuestPtr::wide(a[1]))) },
     // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQuerySysInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_info(value(a[0]), value(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },
@@ -850,7 +854,9 @@ mod tests {
             // A native call of another kind says first how it answers.
             // (UCONV's calls answer an `int`, a ULS code, 0 for success.)
             let plain = c.result == WeResult::Plain || (c.result == WeResult::Signed && c.module == "UCONV");
-            assert!(c.refused == WeRefused::Code && plain && c.narrow_values | c.mparams == 0, "{}", n.name);
+            // (A PM call answers FALSE.)
+            let pm = c.refused == WeRefused::PmFailure;
+            assert!((pm || c.refused == WeRefused::Code) && plain && c.narrow_values | c.mparams == 0, "{}", n.name);
             // (`null_only` too: a structure the row left NULL only, which the
             // native entry reads where it is.)
             let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| (c.pointers | c.null_only) >> k & 1 != 0).collect();
@@ -877,6 +883,10 @@ mod tests {
             }
             if NEVER_READ.contains(&n.name) { continue; }
             assert!(!answers.is_empty(), "{}: no pointer was tried", n.name);
+            if pm {
+                assert!(answers.iter().all(|&rc| rc == 0), "{}: a PM call with a pointer that is no memory succeeded", n.name);
+                continue;
+            }
             assert!(answers.iter().all(|&rc| rc != NO_ERROR), "{}: a call with a pointer that is no memory succeeded", n.name);
             if answers.iter().all(|&rc| rc == ERROR_INVALID_PARAMETER) { only_refusals.push(n.name); }
         }

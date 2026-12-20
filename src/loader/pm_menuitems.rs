@@ -33,6 +33,8 @@
 use super::constants::*;
 use super::pm_types::{MenuItem, WindowManager};
 use super::{ApiResult, Loader, MutexExt};
+use super::guest_ptr::GuestPtr;
+use super::we_exec::message_pointer;
 
 /// `MENUITEM` (pack 2): iPosition, afStyle, afAttribute, id, hwndSubMenu,
 /// hItem.
@@ -448,12 +450,12 @@ impl Loader {
                 let n = bytes.len().min(max as usize - 1);
                 let mut out = bytes[..n].to_vec();
                 out.push(0);
-                if self.guest_write_bytes(mp2, &out).is_none() { return Some(ApiResult::Normal(0)); }
+                if self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &out).is_none() { return Some(ApiResult::Normal(0)); }
                 return Some(ApiResult::Normal(n as u32));
             }
             MM_SETITEMTEXT => {
                 if mp2 == 0 { return ok(false); }
-                let text = self.read_guest_string_cp(mp2, cp);
+                let text = self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.menu_list_mut(menu).is_some_and(|l| {
                     let Some(path) = item_path(l, id, true) else { return false };
@@ -490,10 +492,10 @@ impl Loader {
                 for v in [pos as u16, style, attr, item_id] { b.extend_from_slice(&v.to_le_bytes()); }
                 b.extend_from_slice(&sub.to_le_bytes());
                 b.extend_from_slice(&handle.to_le_bytes());
-                self.guest_write_bytes(mp2, &b).is_some()
+                self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &b).is_some()
             }
-            MM_INSERTITEM => return Some(ApiResult::Normal(self.menu_insert_item(menu, mp1, mp2, cp))),
-            MM_SETITEM => self.menu_set_item(menu, deep, mp2),
+            MM_INSERTITEM => return Some(ApiResult::Normal(self.menu_insert_item(menu, message_pointer(1, mp1), message_pointer(2, mp2), cp))),
+            MM_SETITEM => self.menu_set_item(menu, deep, message_pointer(2, mp2)),
             MM_SETITEMHANDLE => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.menu_list_mut(menu).is_some_and(|l| {
@@ -516,7 +518,7 @@ impl Loader {
                 });
                 return Some(ApiResult::Normal(sel.map_or(MIT_NONE as u32, |i| i as u32)));
             }
-            MM_QUERYITEMRECT => return ok(self.menu_item_rect(root, id, root_deep, mp2)),
+            MM_QUERYITEMRECT => return ok(self.menu_item_rect(root, id, root_deep, message_pointer(2, mp2))),
             // The style of the window it is sent to; the default kept by its
             // menu, which may be in any of the menu's pull-downs.
             MM_SETDEFAULTITEMID => {
@@ -561,8 +563,8 @@ impl Loader {
     /// `MM_SETITEM`: the item `MENUITEM` at `pitem` names by its id takes
     /// its style, attributes, handle and submenu (`hwndSubMenu`, its items
     /// copied as in `MM_INSERTITEM`); its position and text stay.
-    fn menu_set_item(&self, menu: u32, deep: bool, pitem: u32) -> bool {
-        let Some(raw) = self.guest_read_bytes(pitem, MENUITEM_SIZE) else { return false };
+    fn menu_set_item(&self, menu: u32, deep: bool, pitem: GuestPtr) -> bool {
+        let Some(raw) = self.read_bytes_at(pitem, MENUITEM_SIZE) else { return false };
         let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
         let long = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap_or([0; 4]));
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
@@ -627,7 +629,7 @@ impl Loader {
     /// (`cascade_offset`); a pop-up menu's items one above the next from
     /// its top. FALSE when there is no such item (or it is in a pop-up
     /// menu's cascade).
-    fn menu_item_rect(&self, menu: u32, id: u16, deep: bool, prect: u32) -> bool {
+    fn menu_item_rect(&self, menu: u32, id: u16, deep: bool, prect: GuestPtr) -> bool {
         let rect = {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.get_window(menu).and_then(|w| {
@@ -678,20 +680,20 @@ impl Loader {
         };
         let Some(r) = rect else { return false };
         let bytes: Vec<u8> = r.iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.guest_write_bytes(prect, &bytes).is_some()
+        self.write_bytes_at(prect, &bytes).is_some()
     }
 
     /// `MM_INSERTITEM`: the item `MENUITEM` at `pitem` describes, with text
     /// `ptext` for an `MIS_TEXT` item, at its `iPosition` (`MIT_END`: last).
     /// Returns its index, or `MIT_ERROR`.
-    fn menu_insert_item(&self, menu: u32, pitem: u32, ptext: u32, cp: u32) -> u32 {
-        let Some(raw) = self.guest_read_bytes(pitem, MENUITEM_SIZE) else { return MIT_ERROR_REPLY };
+    fn menu_insert_item(&self, menu: u32, pitem: GuestPtr, ptext: GuestPtr, cp: u32) -> u32 {
+        let Some(raw) = self.read_bytes_at(pitem, MENUITEM_SIZE) else { return MIT_ERROR_REPLY };
         let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
         let pos = word(0) as i16;
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
         let sub = u32::from_le_bytes(raw[MENUITEM_SUBMENU as usize..MENUITEM_SUBMENU as usize + 4].try_into().unwrap_or([0; 4]));
         let text = if style & MIS_TEXT != 0 || style & (MIS_BITMAP | MIS_SEPARATOR | MIS_OWNERDRAW) == 0 {
-            if ptext == 0 { String::new() } else { self.read_guest_string_cp(ptext, cp) }
+            if ptext.is_null() { String::new() } else { self.string_cp_at(ptext, cp) }
         } else { String::new() };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let children = wm.submenu_items(sub, menu).unwrap_or_default();

@@ -494,8 +494,8 @@ impl super::Loader {
             }),
             MLM_QUERYIMPORTEXPORT => {
                 let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
-                let ok = (mp1 == 0 || self.guest_write::<u32>(mp1, buf).is_some())
-                    && (mp2 == 0 || self.guest_write::<u32>(mp2, size).is_some());
+                let ok = (mp1 == 0 || self.write_at::<u32>(super::we_exec::message_pointer(1, mp1), buf).is_some())
+                    && (mp2 == 0 || self.write_at::<u32>(super::we_exec::message_pointer(2, mp2), size).is_some());
                 (ok && buf != 0) as u32
             }
             MLM_FORMAT => self.with_mle(hwnd, |w| {

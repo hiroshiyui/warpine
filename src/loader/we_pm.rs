@@ -39,6 +39,7 @@ pub(crate) static PM_WHOLE: &[(&str, u16)] = &[
     ("WinDdeRespond", 0b11100),
     ("WinDrawBitmap", 0b1100),
     ("WinDrawBorder", 0b10),
+    ("WinDlgBox", 0b100000),
     ("WinDrawText", 0b1100),
     ("WinEqualRect", 0b110),
     ("WinFillRect", 0b10),
@@ -51,6 +52,7 @@ pub(crate) static PM_WHOLE: &[(&str, u16)] = &[
     ("WinInvalidateRect", 0b10),
     ("WinInvertRect", 0b10),
     ("WinIsRectEmpty", 0b10),
+    ("WinLoadDlg", 0b100000),
     ("WinLoadLibrary", 0b10),
     ("WinLoadMessage", 0b10000),
     ("WinLoadProcedure", 0b100),
@@ -94,6 +96,7 @@ pub(crate) static PM_WHOLE: &[(&str, u16)] = &[
     ("WinSetRect", 0b10),
     ("WinSetRectEmpty", 0b10),
     ("WinSetSysColors", 0b100000),
+    ("WinSetWindowPtr", 0b100),
     ("WinSetWindowText", 0b10),
     ("WinSubtractRect", 0b1110),
     ("WinTrackRect", 0b100),
@@ -102,6 +105,14 @@ pub(crate) static PM_WHOLE: &[(&str, u16)] = &[
     ("WinValidateRect", 0b10),
     ("WinWaitMuxWaitSem", 0b100),
     ("WinWindowFromPoint", 0b10),
+];
+
+/// PMWIN's calls whose message parameters go whole wherever they point
+/// (stage 5b): to the program's own procedures as they are, and to
+/// Warpine's own handling of a message with a pointer into the
+/// reservation area kept for the handler (`we_exec::message_pointer`).
+pub(crate) const WHOLE_MPARAMS: &[&str] = &[
+    "WinBroadcastMsg", "WinDefDlgProc", "WinDefWindowProc", "WinPostMsg", "WinPostQueueMsg", "WinSendDlgItemMsg", "WinSendMsg",
 ];
 
 /// The pointer arguments of `module`'s call `name` that its handler takes

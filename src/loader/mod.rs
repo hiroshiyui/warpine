@@ -103,6 +103,7 @@ mod we_native;
 mod we_args;
 mod we_structs;
 mod we_pm;
+mod we_alias;
 mod we_sub;
 #[cfg(test)]
 mod we_places;
@@ -743,6 +744,9 @@ pub struct SharedState {
     pub we_area_first: AtomicBool,
     /// Its allocator and page states, in offsets from `WE_EXT_BASE`.
     pub ext_mem: Mutex<we_ext::ExtMemory>,
+    /// A WE process's 32-bit stand-ins for pointers into the reservation
+    /// area (`we_alias.rs`); a leaf lock, taken alone.
+    pub we_aliases: Mutex<we_alias::Aliases>,
     /// The reservation area's size, in bytes (whole gigabytes, at most
     /// `WE_EXT_AREA_MAX`): the host's setting, taken when the process's
     /// memory past 4 GB is set up (`enable_we_ext`) and fixed from then.
@@ -967,6 +971,7 @@ impl Loader {
             we_ext: AtomicBool::new(false),
             we_area_first: AtomicBool::new(false),
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
+            we_aliases: Mutex::new(we_alias::Aliases::default()),
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
@@ -1128,6 +1133,7 @@ impl Loader {
             we_ext: AtomicBool::new(false),
             we_area_first: AtomicBool::new(false),
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
+            we_aliases: Mutex::new(we_alias::Aliases::default()),
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
@@ -1748,7 +1754,7 @@ impl Loader {
             LM_INSERTITEM => {
                 // mp1 = MPFROMSHORT(index) — insert position; LIT_END (0xFFFF) = append
                 // mp2 = MPFROMP(pszItem)   — guest pointer to item string
-                let item_text = if mp2 != 0 { self.read_guest_string_cp(mp2, self.window_codepage(hwnd)) } else { String::new() };
+                let item_text = if mp2 != 0 { self.string_cp_at(we_exec::message_pointer(2, mp2), self.window_codepage(hwnd)) } else { String::new() };
                 // LIT_SORTASCENDING / LIT_SORTDESCENDING insert in order.
                 let (index, owner_draw) = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();

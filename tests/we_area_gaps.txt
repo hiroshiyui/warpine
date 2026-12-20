@@ -9,29 +9,3 @@
 # SOM: an object placed in the program's own memory (somRenew).
 c_som_test: ... its class's initializer sees it there: FAIL
 c_som_test: somRenew in OBJ_ANY memory: the object where it was put: FAIL
-
-# Containers: structures and pStorage in messages' parameters.
-we_cnr_test: CM_FILTER with a pStorage above 4 GB: FAIL
-we_cnr_test: CM_QUERYCNRINFO: FAIL
-we_cnr_test: CM_SEARCHSTRING with a SEARCHSTRING: FAIL
-we_cnr_test: CM_SETCNRINFO: FAIL
-we_cnr_test: CM_SORTRECORD with a pStorage above 4 GB: FAIL
-we_cnr_test: CN_BEGINEDIT's CNREDITDATA: FAIL
-we_cnr_test: CN_ENDEDIT's CNREDITDATA: FAIL
-we_cnr_test: WM_DRAWITEM's CNRDRAWITEMINFO: FAIL
-we_cnr_test: the filter got each record and pStorage, whole above 4 GB: FAIL
-
-# Controls and dialogs: message parameters that are pointers (the dialog
-# whose creation parameters are refused never runs, failing the checks
-# made inside it).
-we_pm_controls: BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox: FAIL
-we_pm_controls: LN_SELECT through WM_CONTROL: FAIL
-we_pm_controls: WM_DRAWITEM with an OWNERITEM: FAIL
-we_pm_controls: WM_INITDLG carries WinDlgBox's creation parameters above 4 GB: FAIL
-we_pm_controls: WM_MEASUREITEM for the owner-drawn list box: FAIL
-we_pm_controls: WinSetWindowPtr / WinQueryWindowPtr keep a pointer above 4 GB: FAIL
-we_pm_controls: list box text above 4 GB, in and out: FAIL
-
-# Hooks and Workplace classes.
-we_pm_test: HK_FINDWORD gets the program's text above 4 GB whole: FAIL
-we_pm_test: WinEnumObjectClasses writes a chain of 64-bit OBJCLASS above 4 GB: FAIL

@@ -381,27 +381,27 @@ impl super::Loader {
     /// of `fsStatus` cleared as it is answered, TRUE when none is left.
     /// Control data set is not taken (FALSE). None for any other message.
     /// A WE program's `WNDPARAMS` is read at 64 bits (round thirteen W3),
-    /// its `pszText` lowered: one past 4 GB is not reached yet (FALSE).
+    /// the structure and its `pszText` each where the program has them
+    /// (ADR-0213 stage 5b).
     pub(crate) fn window_params_default(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
         if msg != WM_SETWINDOWPARAMS && msg != WM_QUERYWINDOWPARAMS { return None; }
         if mp1 == 0 { return Some(0); }
         let l = self.wndparams_layout();
-        let Some(status) = self.guest_read::<u32>(mp1) else { return Some(0) };
-        let cch = self.guest_read::<u32>(mp1 + l.cch_text).unwrap_or(0);
+        let params = super::we_exec::message_pointer(1, mp1);
+        let Some(status) = self.u32_at(params, 0) else { return Some(0) };
+        let cch = self.u32_at(params, u64::from(l.cch_text)).unwrap_or(0);
         let psz = if l.wide {
-            let wide = self.guest_read::<u64>(mp1 + l.psz_text).unwrap_or(0);
-            if wide == 0 { 0 } else {
-                let Some(low) = self.we_lower(wide) else { return Some(0) };
-                low
-            }
+            let wide = params.checked_add(u64::from(l.psz_text)).and_then(|at| self.read_at::<u64>(at)).unwrap_or(0);
+            // One below 4 GB or in the pool's window narrow, as before.
+            self.we_lower(wide).map_or(GuestPtr::wide(wide), GuestPtr::narrow)
         } else {
-            self.guest_read::<u32>(mp1 + l.psz_text).unwrap_or(0)
+            GuestPtr::narrow(self.u32_at(params, u64::from(l.psz_text)).unwrap_or(0))
         };
         let cp = self.window_codepage(hwnd);
         if msg == WM_SETWINDOWPARAMS {
             if status & WPM_TEXT == 0 || status & WPM_CTLDATA != 0 { return Some(0); }
             let n = (cch as usize).min(MAX_WINDOW_TEXT_LEN);
-            let Some(bytes) = self.guest_read_bytes(psz, n) else { return Some(0) };
+            let Some(bytes) = self.read_bytes_at(psz, n) else { return Some(0) };
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             self.set_window_text(hwnd, super::codepage::cp_decode(&bytes[..end], cp));
             return Some(1);
@@ -414,7 +414,7 @@ impl super::Loader {
         let mut left = status;
         let mut out_cch = None;
         if status & WPM_CCHTEXT != 0 { out_cch = Some(encoded.len() as u32); left &= !WPM_CCHTEXT; }
-        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(GuestPtr::narrow(psz), cch as usize, &encoded) {
+        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(psz, cch as usize, &encoded) {
             out_cch = Some(n);
             left &= !WPM_TEXT;
         }
@@ -426,9 +426,9 @@ impl super::Loader {
         if status & WPM_CBCTLDATA != 0 { writes.push((l.cb_ctl_data, 0)); }
         left &= !(WPM_CBPRESPARAMS | WPM_CBCTLDATA | WPM_PRESPARAMS | WPM_CTLDATA);
         for (off, v) in writes {
-            if self.guest_write::<u32>(mp1 + off, v).is_none() { return Some(0); }
+            if self.put_u32_at(params, u64::from(off), v).is_none() { return Some(0); }
         }
-        if self.guest_write::<u32>(mp1, left).is_none() { return Some(0); }
+        if self.put_u32_at(params, 0, left).is_none() { return Some(0); }
         Some((left == 0) as u32)
     }
 
@@ -517,21 +517,36 @@ impl super::Loader {
         ApiResult::Normal(if index == QWP_PFNWP {
             if w.pfn_wp == 0 && builtin { self.builtin_window_proc() } else { w.pfn_wp }
         } else {
-            w.window_ulong.get(&index).copied().unwrap_or(0)
+            let low = w.window_ulong.get(&index).copied().unwrap_or(0);
+            // One kept whole, as the program gave it.
+            if let Some(&va) = w.window_ptr.get(&index) && va as u32 == low {
+                super::we_exec::note_pointer_result(GuestPtr::wide(va));
+            }
+            low
         })
     }
 
     /// WinSetWindowPtr(HWND hwnd, LONG index, PVOID p) -> BOOL.
     /// `QWP_PFNWP` replaces the window procedure.
-    pub(super) fn win_set_window_ptr(&self, tid: u32, hwnd: u32, index: i32, p: u32) -> ApiResult {
+    pub(super) fn win_set_window_ptr(&self, tid: u32, hwnd: u32, index: i32, p: GuestPtr) -> ApiResult {
         if !self.pm_check_window_ptr(tid, hwnd, index) { return ApiResult::Normal(0); }
         if index == QWP_PFNWP {
-            return ApiResult::Normal(self.set_window_proc(hwnd, p).is_some() as u32);
+            // A procedure is code below 4 GB.
+            let Some(pfn) = self.low_of(p) else { return self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS) };
+            return ApiResult::Normal(self.set_window_proc(hwnd, pfn).is_some() as u32);
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
-        {
-            w.window_ulong.insert(index, p);
+        match p {
+            GuestPtr::Narrow(a) => {
+                w.window_ulong.insert(index, a);
+                w.window_ptr.remove(&index);
+            }
+            // The word reads its low half (`WinQueryWindowULong`).
+            GuestPtr::Wide(va) => {
+                w.window_ulong.insert(index, va as u32);
+                w.window_ptr.insert(index, va);
+            }
         }
         ApiResult::Normal(1)
     }

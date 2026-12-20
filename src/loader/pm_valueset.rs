@@ -465,7 +465,7 @@ impl Loader {
             VM_SETITEM => {
                 let Some(item) = s.item(at) else { return Some(ok(false)) };
                 let text = if item.kind() == VIA_TEXT && mp2 != 0 {
-                    let mut t = self.read_guest_string_cp(mp2, self.window_codepage(hwnd));
+                    let mut t = self.string_cp_at(super::we_exec::message_pointer(2, mp2), self.window_codepage(hwnd));
                     super::pm_slider::truncate_utf8(&mut t, MAX_ITEM_TEXT);
                     t
                 } else {

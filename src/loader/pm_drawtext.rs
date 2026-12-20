@@ -52,6 +52,8 @@ const ORD_WIN_DRAW_TEXT: u32 = 913;
 const FIND_WORD_BLOCK_BYTES: u32 = 12;
 /// `pszText` among a find-word hook's arguments, as `raised` bits.
 const FIND_WORD_TEXT_ARG: u8 = 1 << 1;
+/// Its index among the arguments.
+const FIND_WORD_TEXT_INDEX: u8 = 1;
 /// Pels between the bottom of the line box and an underline.
 const UNDERLINE_RISE: i32 = 2;
 
@@ -260,10 +262,11 @@ impl super::Loader {
     /// returning TRUE decides; `WinDrawText` is then made again.
     fn find_word_hooks(&self, tid: u32, cp: u32, pch: GuestPtr, cch: i32, ich: usize) -> Option<ApiResult> {
         use super::pm_hook::{CallChain, CallStep, ChainThen, HK_FINDWORD};
-        // A hook's arguments are 32-bit words, raised for a WE hook: a
-        // text no 32-bit address reaches (the reservation area) is drawn
-        // with the default breaks (`tests/we_area_gaps.txt`).
-        let pch = self.low_of(pch)?;
+        // A hook's arguments are 32-bit words, raised for a WE hook; a
+        // text no 32-bit address reaches (the reservation area) goes to it
+        // whole (ADR-0213 stage 5b).
+        let (pch, pch_whole) = self.split_pointer(pch);
+        if pch == 0 && pch_whole == 0 { return None; }
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid)?;
         let procs = self.hooks_to_call(tid, hmq, HK_FINDWORD);
         if procs.is_empty() { return None; }
@@ -278,7 +281,11 @@ impl super::Loader {
         // The text is the program's (a WE program's lowered when above
         // 4 GB): given back raised (code review); the rest are values and
         // Warpine's block.
-        let steps = procs.into_iter().map(|p| CallStep::hook_raised(p, args.clone(), FIND_WORD_TEXT_ARG, true)).collect();
+        let steps = procs.into_iter().map(|p| if pch_whole != 0 {
+            CallStep::hook_whole(p, args.clone(), FIND_WORD_TEXT_INDEX, pch_whole, true)
+        } else {
+            CallStep::hook_raised(p, args.clone(), FIND_WORD_TEXT_ARG, true)
+        }).collect();
         let then = ChainThen::FindWord { ordinal: ORD_WIN_DRAW_TEXT, buf, len: ich as u32 };
         Some(self.start_chain(CallChain::new(tid, steps, true, then)))
     }

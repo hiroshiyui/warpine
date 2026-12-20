@@ -1693,13 +1693,13 @@ impl Loader {
                 let n = text.len().min(max - 1);
                 let mut out = text[..n].to_vec();
                 out.push(0);
-                if self.guest_write_bytes(mp2, &out).is_none() {
+                if self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &out).is_none() {
                     return ApiResult::Normal(0);
                 }
                 ApiResult::Normal(n as u32)
             }
             LM_SETITEMTEXT => {
-                let text = if mp2 != 0 { self.read_guest_string_cp(mp2, cp) } else { String::new() };
+                let text = if mp2 != 0 { self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp) } else { String::new() };
                 let ok = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
@@ -1725,7 +1725,7 @@ impl Loader {
                 ApiResult::Normal(1)
             }
             LM_SEARCHSTRING => {
-                let needle = if mp2 != 0 { self.read_guest_string_cp(mp2, cp) } else { String::new() };
+                let needle = if mp2 != 0 { self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp) } else { String::new() };
                 let flags = mp1 & 0xFFFF;
                 let start = (mp1 >> 16) as u16 as i16;
                 let wm = self.shared.window_mgr.lock_or_recover();
