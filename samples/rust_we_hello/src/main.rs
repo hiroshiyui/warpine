@@ -35,6 +35,36 @@ fn thrice(x: u64) -> u64 { 3 * x }
 /// Function pointers in data: 8-byte fixups.
 static TABLE: [fn(u64) -> u64; 2] = [twice, thrice];
 
+/// A thread whose parameter is a pointer (ADR-0214): the word it names,
+/// doubled in place.
+unsafe extern "C" fn doubler(arg: os2::sys::ULONG_PTR) {
+    let word = arg as *mut u64;
+    // SAFETY: the creator passes a word it owns and waits for the thread.
+    unsafe { word.write_volatile(word.read_volatile() * 2) };
+}
+
+/// A thread given the address of a word in memory asked for with
+/// `OBJ_ANY` (past 4 GB where the host gives such memory): whether it
+/// found 21 there and left 42.
+fn thread_takes_a_pointer() -> bool {
+    use os2::sys;
+    let mut at: sys::PVOID = core::ptr::null_mut();
+    // SAFETY: `at` is a place for the address; the flags ask for a
+    // committed, readable and writable page.
+    if unsafe { sys::DosAllocMem(&mut at, 4096, sys::PAG_COMMIT | sys::PAG_READ | sys::PAG_WRITE | sys::OBJ_ANY) } != 0 {
+        return false;
+    }
+    let word = at.cast::<u64>();
+    // SAFETY: the page is this program's, just allocated.
+    unsafe { word.write_volatile(21) };
+    let ran = os2::thread::create(doubler, word as usize, 65536).and_then(os2::thread::wait).is_ok();
+    // SAFETY: the thread has ended; the page is still allocated.
+    let doubled = unsafe { word.read_volatile() } == 42;
+    // SAFETY: `at` is the address DosAllocMem gave.
+    let _ = unsafe { sys::DosFreeMem(at) };
+    ran && doubled
+}
+
 /// Guest entry point, called by `warpine-os2-rt::_start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn os2_main() -> u32 {
@@ -53,6 +83,7 @@ pub extern "C" fn os2_main() -> u32 {
     check(b"VioSetCurPos / VioGetCurPos", set == 0 && os2::vio::get_cur_pos() == Ok((3, 7)));
     check(b"VioWrtTTY", os2::vio::write_tty(b"VIO from Rust on WE\r\n") == 0);
     check(b"KbdGetStatus", os2::kbd::status().is_ok_and(|i| i.fsMask != 0));
+    check(b"thread::create hands a thread a pointer, whole", thread_takes_a_pointer());
     let _ = os2::file::write_stdout(b"rust_we_hello: done\r\n");
     7
 }

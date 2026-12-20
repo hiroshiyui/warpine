@@ -1405,7 +1405,7 @@ static void show_notes( void )
  * and to Warpine's when the host has none for it (ERROR_NOT_SUPPORTED);
  * WrpShowHostNotification may wait for the host, which the Shell's own
  * thread never does. */
-static void APIENTRY host_notes( ULONG unused )
+static void APIENTRY host_notes( ULONG_PTR unused )
 {
     NOTE   note;
     ULONG  posts;
@@ -1712,7 +1712,7 @@ static int from_a_shell( void )
 
 /* The pipe's thread: one request per connection, handed to the main
  * thread, until a stop request. */
-static VOID APIENTRY serve( ULONG unused )
+static VOID APIENTRY serve( ULONG_PTR unused )
 {
     static unsigned char msg[PIPE_BUFFER];
     REQUEST *r = &pending;

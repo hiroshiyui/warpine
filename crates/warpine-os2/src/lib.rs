@@ -284,11 +284,14 @@ pub mod thread {
 
     /// Create a new thread running `func(param)`.
     ///
+    /// The parameter is pointer-sized (`sys::ULONG_PTR`, ADR-0214): 32
+    /// bits in a 32-bit program, 64 in a WE program, so a pointer to the
+    /// thread's own data fits wherever that memory lies.
     /// `stack_size`: requested stack size in bytes; 0 uses the system default.
     /// Returns `Ok(tid)` or `Err(rc)` on failure.
     pub fn create(
-        func: unsafe extern "C" fn(u32),
-        param: u32,
+        func: unsafe extern "C" fn(sys::ULONG_PTR),
+        param: usize,
         stack_size: u32,
     ) -> Result<u32, u32> {
         let mut tid: sys::ULONG = 0;
@@ -296,7 +299,8 @@ pub mod thread {
             sys::DosCreateThread(
                 &mut tid,
                 Some(func),
-                param,
+                // Lossless: ULONG_PTR is the pointer's width.
+                param as sys::ULONG_PTR,
                 0, // DCWW_WAIT — run immediately
                 stack_size,
             )

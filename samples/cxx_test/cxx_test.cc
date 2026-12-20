@@ -224,7 +224,7 @@ static void throw_exe_error(void)
 }
 
 static volatile int thread_caught;
-static void APIENTRY thread_main(ULONG)
+static void APIENTRY thread_main(ULONG_PTR)
 {
     try {
         throw Error("on thread 2", 2);

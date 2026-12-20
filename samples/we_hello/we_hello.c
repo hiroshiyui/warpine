@@ -96,7 +96,7 @@ static volatile ULONG thread_result, thread_id;
 
 /* A second thread: its parameter doubled, its thread ID from its TIB, 8 KB
    of its stack touched. */
-static void APIENTRY worker(ULONG arg)
+static void APIENTRY worker(ULONG_PTR arg)
 {
     PTIB tib;
     PPIB pib;
@@ -104,6 +104,23 @@ static void APIENTRY worker(ULONG arg)
     for (unsigned i = 0; i < sizeof room; i += 512) room[i] = (char)i;
     if (DosGetInfoBlocks(&tib, &pib) == NO_ERROR) thread_id = tib->tib_ptib2->tib2_ultid;
     thread_result = arg * 2 + (room[sizeof room - 512] == (char)(sizeof room - 512) ? 0 : 1);
+}
+
+/* A thread whose parameter is a pointer (ADR-0214): the word it names,
+   doubled in place. */
+static void APIENTRY pointed(ULONG_PTR arg)
+{
+    volatile ULONG *word = (volatile ULONG *)arg;
+    *word *= 2;
+}
+
+/* A thread given `word`'s address: TRUE when it found 21 there and left 42. */
+static int thread_doubles(ULONG *word)
+{
+    TID tid = 0;
+    *word = 21;
+    return DosCreateThread(&tid, pointed, (ULONG_PTR)word, 0, 65536) == NO_ERROR
+        && DosWaitThread(&tid, DCWW_WAIT) == NO_ERROR && *word == 42;
 }
 
 /* The exit routine: its line, then the next routine (or the end). */
@@ -146,7 +163,7 @@ static int run_child(void)
 /* The server end of "high"'s message pipe: it reads the client's
  * transaction and replies (ADR-0213 stage 2). */
 static HPIPE pipe_server;
-static void APIENTRY pipe_reply(ULONG unused)
+static void APIENTRY pipe_reply(ULONG_PTR unused)
 {
     char ask[16];
     ULONG n = 0;
@@ -158,7 +175,7 @@ static void APIENTRY pipe_reply(ULONG unused)
 /* The server of "high"'s DosCallNPipe: a blocking instance that waits
  * for the call's client, reads its question and answers. */
 static HPIPE call_server;
-static void APIENTRY call_reply(ULONG unused)
+static void APIENTRY call_reply(ULONG_PTR unused)
 {
     char q[16];
     ULONG n = 0;
@@ -231,6 +248,9 @@ static int run_high(void)
     check("DosAllocMem(OBJ_ANY) above 4 GB", rc == NO_ERROR && (ULONG_PTR)high >= 0x100000000UL);
     check("DosAllocMem without OBJ_ANY below 4 GB",
           DosAllocMem(&low, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (ULONG_PTR)low < 0x100000000UL);
+    /* A thread's parameter is pointer-sized (ADR-0214): here one into the
+     * pool's window, below one into the area. */
+    int window_thread = thread_doubles((ULONG *)high);
     char *h = (char *)high;
     memset(h, 'h', 0x10000);
     check("high memory is the program's", h[0] == 'h' && h[0xFFFF] == 'h');
@@ -300,6 +320,8 @@ static int run_high(void)
         return 0;
     }
     check("DosAllocMem(WRP_OBJ_AREA) lies at 512 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x8000000000UL);
+    check("DosCreateThread hands a thread a pointer past 4 GB, whole",
+          window_thread && ext && thread_doubles((ULONG *)ext + 1));
     char *e = (char *)ext;
     if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
     check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');

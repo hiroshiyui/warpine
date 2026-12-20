@@ -2188,7 +2188,7 @@ static int others_running( void )
     return( found );
 }
 
-static VOID APIENTRY quit_when_closed( ULONG arg )
+static VOID APIENTRY quit_when_closed( ULONG_PTR arg )
 {
     ULONG waited;
     (void)arg;

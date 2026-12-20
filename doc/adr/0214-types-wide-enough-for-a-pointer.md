@@ -26,7 +26,7 @@ The user decided both on 2026-12-21, as recommended.
 
 ## Consequences
 
-- A WE program's C sources that declared a thread function with a `ULONG` parameter no longer compile; the parameter is a `ULONG_PTR`. The same holds for Rust (`warpine_os2::thread::create` takes `fn(usize)`).
+- A WE program's C sources that declared a thread function with a `ULONG` parameter no longer compile; the parameter is a `ULONG_PTR`. The same holds for Rust (`warpine_os2::thread::create` takes `fn(sys::ULONG_PTR)` and a `usize`).
 - In a WE program `sizeof(OWNERITEM)` is 52, `sizeof(MENUITEM)` 20, `sizeof(BOOKPAGEINFO)` 108 and `sizeof(DELETENOTIFY)` 20 (2-byte packed, as all of PM's).
 - A handle asked through a message that reaches the control from another thread or through a hook's chain is given back whole only where the chain carries a whole result; where it does not, the low half comes back. The cases are listed in the reference manual's chapter *The WE Platform*.
 - Other integers a program may keep a pointer in were surveyed and left as they are, each for its reason:

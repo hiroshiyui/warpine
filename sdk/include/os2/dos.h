@@ -484,11 +484,13 @@ typedef struct _PIB {
     ULONG pib_ultype;
 } PIB, *PPIB;
 
-typedef void (APIENTRY *PFNTHREAD)(ULONG);
+/* A thread's parameter is pointer-sized (ADR-0214): a ULONG in a 32-bit
+ * program, as OS/2's; 64 bits in a WE program, where a pointer is. */
+typedef void (APIENTRY *PFNTHREAD)(ULONG_PTR);
 typedef void (APIENTRY *PFNEXITLIST)(ULONG);
 
 void   APIENTRY DosExit(ULONG action, ULONG result) __attribute__((__noreturn__));
-APIRET APIENTRY DosCreateThread(PTID ptid, PFNTHREAD pfn, ULONG param, ULONG flag, ULONG cbStack);
+APIRET APIENTRY DosCreateThread(PTID ptid, PFNTHREAD pfn, ULONG_PTR param, ULONG flag, ULONG cbStack);
 APIRET APIENTRY DosKillThread(TID tid);
 APIRET APIENTRY DosWaitThread(PTID ptid, ULONG option);
 APIRET APIENTRY DosSuspendThread(TID tid);

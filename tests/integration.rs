@@ -3631,7 +3631,7 @@ fn test_rust_we_hello() {
     let Some(exe) = build_rust_we_sample("rust_we_hello") else { return };
     let (out, code) = run_sample(&exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(out.matches("ok   ").count(), 7, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 8, "{out}");
     assert!(out.contains("VIO from Rust on WE"), "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");
@@ -3781,7 +3781,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 63, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 64, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.

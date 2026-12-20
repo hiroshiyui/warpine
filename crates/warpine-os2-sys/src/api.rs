@@ -1060,7 +1060,7 @@ pub type PIB = _PIB;
 
 pub type PPIB = *mut _PIB;
 
-pub type PFNTHREAD = Option<unsafe extern "C" fn(ULONG)>;
+pub type PFNTHREAD = Option<unsafe extern "C" fn(ULONG_PTR)>;
 
 pub type PFNEXITLIST = Option<unsafe extern "C" fn(ULONG)>;
 
@@ -1069,7 +1069,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    pub fn DosCreateThread(ptid: PTID, pfn: PFNTHREAD, param: ULONG, flag: ULONG, cbStack: ULONG) -> APIRET;
+    pub fn DosCreateThread(ptid: PTID, pfn: PFNTHREAD, param: ULONG_PTR, flag: ULONG, cbStack: ULONG) -> APIRET;
 }
 
 unsafe extern "C" {

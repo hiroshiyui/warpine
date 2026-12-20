@@ -79,11 +79,15 @@ typedef unsigned long   BOOL32;
 typedef unsigned char   BYTE;
 typedef unsigned short  BOOL16;
 /* Pointer-sized integers (ADR-0109 addendum, after 64-bit Windows' types):
- * 32-bit for LX programs, 64-bit for WE ones. */
+ * 32-bit for LX programs, 64-bit for WE ones. LONG_PTR and ULONG_PTR are
+ * long and unsigned long in both models: in i386 code LONG's and ULONG's
+ * own types, so a declaration that takes a ULONG_PTR where OS/2's takes a
+ * ULONG (PFNTHREAD's parameter, an item's handle) is unchanged for a
+ * 32-bit program (ADR-0214). */
 typedef __INTPTR_TYPE__  INT_PTR,  *PINT_PTR;
 typedef __UINTPTR_TYPE__ UINT_PTR, *PUINT_PTR;
-typedef __INTPTR_TYPE__  LONG_PTR, *PLONG_PTR;
-typedef __UINTPTR_TYPE__ ULONG_PTR, *PULONG_PTR;
+typedef long             LONG_PTR, *PLONG_PTR;
+typedef unsigned long    ULONG_PTR, *PULONG_PTR;
 #if !defined(RC_INVOKED)
 #  ifdef __cplusplus
 static_assert(sizeof(ULONG) == 4 && sizeof(LONG) == 4, "ULONG and LONG are 32-bit");

@@ -170,7 +170,7 @@ static MRESULT EXPENTRY other_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
-static void APIENTRY other_thread(ULONG unused)
+static void APIENTRY other_thread(ULONG_PTR unused)
 {
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);

@@ -774,7 +774,7 @@ static volatile HWND other_view;
 static volatile int  other_done;
 static HEV           other_go;
 
-static void APIENTRY view_on_a_thread( ULONG unused )
+static void APIENTRY view_on_a_thread( ULONG_PTR unused )
 {
     HAB      hab = WinInitialize( 0 );
     HMQ      hmq = WinCreateMsgQueue( hab, 0 );
@@ -1019,7 +1019,7 @@ static void location_checks( void )
 static WPObject *raced[2];
 static char      race_path[CCHMAXPATH];
 
-static void APIENTRY ask_for_file( ULONG i )
+static void APIENTRY ask_for_file( ULONG_PTR i )
 {
     raced[i] = _wpclsQueryObjectFromPath( _WPFileSystem, race_path );
 }
@@ -1048,7 +1048,7 @@ static void same_file_checks( void )
  * the second's wpclsQueryObject returned NULL). */
 static HOBJECT race_handle;
 
-static void APIENTRY ask_for_handle( ULONG i )
+static void APIENTRY ask_for_handle( ULONG_PTR i )
 {
     raced[i] = _wpclsQueryObject( _WPObject, race_handle );
 }
@@ -1151,7 +1151,7 @@ BOOL  wrp_wps_in_trash( WPObject *obj );
 static WPFolder *busy_a, *busy_b;
 static volatile LONG busy_done;
 
-static void APIENTRY busy_thread( ULONG n )
+static void APIENTRY busy_thread( ULONG_PTR n )
 {
     int i;
     for( i = 0; i < 25; i++ ) {
@@ -1194,7 +1194,7 @@ static void threads_checks( void )
 static WPFolder *details_folder[2];
 static volatile LONG details_bad, details_opened;
 
-static void APIENTRY details_opener( ULONG which )
+static void APIENTRY details_opener( ULONG_PTR which )
 {
     int i;
     for( i = 0; i < 10; i++ ) {
@@ -1214,7 +1214,7 @@ static void APIENTRY details_opener( ULONG which )
 }
 
 /* details_opener on a thread of its own, with its own message queue. */
-static void APIENTRY details_on_a_thread( ULONG which )
+static void APIENTRY details_on_a_thread( ULONG_PTR which )
 {
     HAB hab2 = WinInitialize( 0 );
     HMQ hmq2 = WinCreateMsgQueue( hab2, 0 );
@@ -1249,7 +1249,7 @@ static void details_thread_checks( void )
 static WPObject     *held;
 static volatile LONG hold_state;
 
-static void APIENTRY holding_thread( ULONG unused )
+static void APIENTRY holding_thread( ULONG_PTR unused )
 {
     (void)unused;
     _wpLockObject( held );
@@ -1260,7 +1260,7 @@ static void APIENTRY holding_thread( ULONG unused )
 }
 
 /* A lock given back by a thread that holds none (another thread took it). */
-static void APIENTRY unlocking_thread( ULONG obj )
+static void APIENTRY unlocking_thread( ULONG_PTR obj )
 {
     _wpUnlockObject( (WPObject *)obj );
 }
@@ -1366,7 +1366,7 @@ static void free_wait_checks( void )
         TID u;
         while( hold_state != 1 ) DosSleep( 1 );
         _wpLockObject( held );
-        if( DosCreateThread( &u, unlocking_thread, (ULONG)held, 0, 65536 ) == NO_ERROR ) DosWaitThread( &u, DCWW_WAIT );
+        if( DosCreateThread( &u, unlocking_thread, (ULONG_PTR)held, 0, 65536 ) == NO_ERROR ) DosWaitThread( &u, DCWW_WAIT );
         check( "wpFree: a lock given back by another thread leaves the holder's", !_wpFree( held ) );
         hold_state = 2;
         DosWaitThread( &t, DCWW_WAIT );
@@ -3511,7 +3511,7 @@ extern void ( *note_query_hook )( void );
 static HEV          columns_done;
 static volatile int columns_ok, columns_in_time;
 
-static void APIENTRY columns_query( ULONG unused )
+static void APIENTRY columns_query( ULONG_PTR unused )
 {
     PCLASSFIELDINFO head = NULL, f;
     ULONG           size = 0, n, k = 0;
