@@ -205,6 +205,7 @@
     { "WinCreateFrameControls", F(WinCreateFrameControls), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(10, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateMenu", F(WinCreateMenu), 2, 1, B_NONE, R_VOLATILE, { SETUP(S_HWND), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateStdWindow", F(WinCreateStdWindow), 9, 1, B_NONE, R_VOLATILE, { VALUE(0x1), VALUE(0), DATA(4, 0), STRING("PlacesClass", 0), STRING("a window", 0), VALUE(0), VALUE(0), VALUE(0), DATA(4, AF_VOLATILE) }, 1, { { 2, 0, 0, 0x1 } } },
+    /* WinCreateWindow: not made, 13 arguments: we_pm_test makes it with its control data and presentation parameters past 4 GB. */
     /* WinDefDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinDefWindowProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinDispatchMsg: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
@@ -446,7 +447,9 @@
     { "SplEnumQueueProcessor", F(SplEnumQueueProcessor), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "SplEnumPort", F(SplEnumPort), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "SplEnumPrinter", F(SplEnumPrinter), 9, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinFontDlg: not made, a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinDefFontDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinFileDlg: not made, a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinDefFileDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinFreeFileDlgList: not made, its structure is memory Warpine gives, at one place. */
     /* WrpBuiltinWindowProc: not made, its parameters are a message's: we_pm_controls sends them. */
@@ -500,6 +503,7 @@
     { "DrgQueryStrName", F(DrgQueryStrName), 3, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DrgQueryTrueType", F(DrgQueryTrueType), 3, 1, B_NONE, R_SAME, { DATA(36, 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DrgQueryTrueTypeLen", F(DrgQueryTrueTypeLen), 1, 1, B_NONE, R_SAME, { DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DrgSendTransferMsg: not made, its message parameters are a DRAGTRANSFER of Warpine's and flags, values by decision. */
     /* DrgSetDragPointer: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgSetDragImage: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgSetDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */

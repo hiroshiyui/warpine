@@ -601,6 +601,11 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinFreeFileDlgList", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgFreeDragtransfer", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgPostTransferMsg", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
+    // Round twenty-nine: the calls that left `PARTLY`.
+    Hint { name: "DrgSendTransferMsg", skip: Some("its message parameters are a DRAGTRANSFER of Warpine's and flags, values by decision"), ..H },
+    Hint { name: "WinCreateWindow", skip: Some("13 arguments: we_pm_test makes it with its control data and presentation parameters past 4 GB"), ..H },
+    Hint { name: "WinFileDlg", skip: Some("a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinFontDlg", skip: Some("a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB"), ..H },
     Hint { name: "DrgDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgLazyDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgDragFiles", skip: Some("it starts a drag, which waits for the user"), ..H },
