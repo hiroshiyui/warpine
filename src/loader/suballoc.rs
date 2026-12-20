@@ -201,7 +201,7 @@ impl super::Loader {
         let Some(end) = off.checked_add(u64::from(size)) else { return false };
         let mut at = off;
         while at < end {
-            let (run, flags) = self.ext_query_mem(at, u32::try_from(end - at).unwrap_or(u32::MAX));
+            let (run, flags) = self.ext_query_mem_32(at, u32::try_from(end - at).unwrap_or(u32::MAX));
             if flags & PAG_FREE != 0 || run == 0 { return false; }
             at = (at & !u64::from(PAGE_SIZE - 1)) + u64::from(run);
         }

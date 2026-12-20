@@ -34,6 +34,32 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  * calls use. */
 #define WRP_OBJ_AREA    0x40000000
 
+/* The memory calls with 64-bit sizes (WARPINE.48 to 50, ADR-0210 addendum
+ * 2026-12-20; Warpine's own calls): DosAllocMem, DosSetMem and DosQueryMem
+ * take their sizes as ULONGs, so one memory object stays below 4 GB.
+ * These take a size through a pointer to a ULONGLONG, at both widths; the
+ * flags, the results and what each does are those of the call it is named
+ * after, and the block is freed with DosFreeMem.
+ *
+ * WrpAllocMem(ppb, pcb, flag) allocates *pcb bytes and writes the size it
+ * gave, rounded up to whole pages, back to *pcb. A size of 4 GB or more is
+ * given only in a WE program's reservation area (flag with WRP_OBJ_AREA):
+ * anywhere else, and in a 32-bit program, it is ERROR_NOT_ENOUGH_MEMORY, as
+ * is one larger than the area. Such an object is address space: its pages
+ * take memory when committed and first touched, and what can be committed
+ * at once stays bounded by the area's memory (ERROR_NOT_ENOUGH_MEMORY).
+ *
+ * WrpSetMem(pb, pcb, flag) is DosSetMem on *pcb bytes at pb (*pcb is only
+ * read). WrpQueryMem(pb, pcb, pflag) is DosQueryMem: at most *pcb bytes
+ * are looked at, and *pcb gets the size of the run of pages in one state,
+ * whole where DosQueryMem's ULONG would cut a run of 4 GB or more.
+ *
+ * ERROR_INVALID_PARAMETER for a pointer that cannot be read or written, or
+ * a size of 0. */
+APIRET APIENTRY WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag);
+APIRET APIENTRY WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag);
+APIRET APIENTRY WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag);
+
 /* Warpine's program flags (ADR-0184): `lx-link --utf8` writes a resource of
  * type WRP_RT_FLAGS, id 1, holding "WRPF" and a ULONG of these flags, which
  * the loader reads before the program runs. WRP_FLAG_UTF8: the program

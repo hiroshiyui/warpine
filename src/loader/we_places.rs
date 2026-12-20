@@ -232,6 +232,10 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosFreeMem", skip: Some("its pointer is a block's address: it would free the place's own memory"), ..H },
     Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(READ_WRITE))], sizes: &[(0, 4096)], ..H },
     Hint { name: "DosQueryMem", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
+    // The memory calls with 64-bit sizes (ADR-0210 addendum 2026-12-20).
+    Hint { name: "WrpAllocMem", values: &[(2, Lit(COMMITTED))], pokes: &[(1, 0, Lit(4096))], volatile: &[0], ..H },
+    Hint { name: "WrpSetMem", values: &[(2, Lit(READ_WRITE))], sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
+    Hint { name: "WrpQueryMem", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },
     Hint { name: "DosQueryModuleHandle", strings: &[(0, "DOSCALLS")], ..H },
     Hint { name: "DosQueryModuleName", values: &[(0, Setup("HMTE")), (1, Lit(260))], sizes: &[(2, 260)], ..H },
     Hint { name: "DosWaitThread", values: &[(1, Lit(1))], pokes: &[(0, 0, Lit(99))], ..H },

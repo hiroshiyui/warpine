@@ -444,31 +444,35 @@ impl<A: Address> PageMap<A> {
 
     /// `DosSetMem` on `cb` bytes at `addr` with `flag`. None: `addr` is in
     /// no tracked allocation (the caller decides). Err: an OS/2 error.
-    pub fn set(&mut self, addr: A, cb: u32, flag: u32) -> Option<Result<SetOutcome<A>, u32>> {
+    pub fn set(&mut self, addr: A, cb: A, flag: u32) -> Option<Result<SetOutcome<A>, u32>> {
         self.set_spans(addr, cb, flag).map(|r| r.map(SetSpans::into_pages))
     }
 
     /// [`Self::set`], what changed in spans.
-    pub fn set_spans(&mut self, addr: A, cb: u32, flag: u32) -> Option<Result<SetSpans<A>, u32>> {
+    pub fn set_spans(&mut self, addr: A, cb: A, flag: u32) -> Option<Result<SetSpans<A>, u32>> {
         let (base, region) = self.find_mut(addr)?;
         Some(set_pages(base, region, addr, cb, flag))
     }
 
     /// `DosQueryMem` at `addr` for at most `cb` bytes: the bytes from the
     /// page holding `addr` whose pages have the same state, and their
-    /// flags. None: `addr` is in no tracked allocation.
-    pub fn query(&self, addr: A, cb: u32) -> Option<(u32, u32)> {
+    /// flags. None: `addr` is in no tracked allocation. Lengths are at
+    /// the map's width: a run of 4 GB or more is told whole at 64 bits.
+    pub fn query(&self, addr: A, cb: A) -> Option<(A, u32)> {
         let (base, region) = self.find(addr)?;
         let first = index_of(base, addr);
         let state = region.pages.get(first);
-        let limit = cb.div_ceil(PAGE_SIZE).max(1) as usize;
-        let run = (region.pages.run_end(first) - first).min(limit) as u32;
+        let limit = usize::try_from(cb.wide().div_ceil(u64::from(PAGE_SIZE)).max(1)).unwrap_or(usize::MAX);
+        let run = (region.pages.run_end(first) - first).min(limit);
+        // A region's bytes fit its width; the largest whole pages if not.
+        let bytes = (run as u64).checked_mul(u64::from(PAGE_SIZE)).and_then(A::narrow)
+            .unwrap_or(A::from_u32(!(PAGE_SIZE - 1)));
         // An uncommitted page reports the access it was allocated with.
         let mut flags = if committed(state) { state } else { region.default | (state & PAG_GUARD) };
         if first == 0 {
             flags |= PAG_BASE;
         }
-        Some((run * PAGE_SIZE, flags))
+        Some((bytes, flags))
     }
 
     /// A page fault at `addr` (a write when `write`, an instruction fetch
@@ -531,13 +535,13 @@ fn grow_stack<A: Address>(base: A, region: &mut Region, i: usize) -> (FaultKind,
 }
 
 /// `DosSetMem` on the pages of one region (see [`PageMap::set`]).
-fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: u32, flag: u32) -> Result<SetSpans<A>, u32> {
-    if cb == 0 || flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
+fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: A, flag: u32) -> Result<SetSpans<A>, u32> {
+    if cb == A::ZERO || flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
     let first = index_of(base, addr);
-    let last = addr.checked_add(A::from_u32(cb - 1)).map(|end| index_of(base, end));
-    let Some(last) = last.filter(|&l| addr.wide().saturating_add(u64::from(cb)) <= region.end(base) && l < region.pages.len()) else {
+    let last = addr.checked_add(cb - A::from_u32(1)).map(|end| index_of(base, end));
+    let Some(last) = last.filter(|&l| addr.wide().saturating_add(cb.wide()) <= region.end(base) && l < region.pages.len()) else {
         return Err(ERROR_INVALID_ADDRESS);
     };
     let pages = first..last + 1;
@@ -972,11 +976,62 @@ impl super::Loader {
         if cb == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        let tracked = self.shared.vmem.lock_or_recover().query(pb, cb);
-        let (size, flags) = tracked.unwrap_or_else(|| self.query_untracked(pb, cb));
+        let (size, flags) = self.query_mem_low(pb, cb);
         debug!("  -> {size:#x} bytes, flags {flags:#x}");
         if self.guest_write::<u32>(pcb, size).is_none()
             || self.guest_write::<u32>(pflag, flags).is_none() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        NO_ERROR
+    }
+
+    /// The run of pages at `pb` below 4 GB in one state, at most `cb`
+    /// bytes of it, and their flags (`DosQueryMem`'s answer).
+    pub(crate) fn query_mem_low(&self, pb: u32, cb: u32) -> (u32, u32) {
+        let tracked = self.shared.vmem.lock_or_recover().query(pb, cb);
+        tracked.unwrap_or_else(|| self.query_untracked(pb, cb))
+    }
+
+    /// `WrpAllocMem(ppb, pcb, flag)` of a 32-bit program (WARPINE.48,
+    /// ADR-0210 addendum 2026-12-20): `DosAllocMem` of `*pcb` bytes, a
+    /// `ULONGLONG`; the size given, in whole pages, back to `*pcb`. No
+    /// 32-bit program has room for 4 GB: `ERROR_NOT_ENOUGH_MEMORY`.
+    pub fn wrp_alloc_mem(&self, ppb: u32, pcb: u32, flag: u32) -> u32 {
+        let Some(cb) = self.guest_read::<u64>(pcb) else { return ERROR_INVALID_PARAMETER };
+        if !self.guest_output_ok(pcb, 8) { return ERROR_INVALID_PARAMETER; }
+        let Ok(cb) = u32::try_from(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let rc = self.dos_alloc_mem(ppb, cb, flag);
+        if rc == NO_ERROR {
+            // The size given, best effort: its place was writable above.
+            let _ = self.guest_write::<u64>(pcb, u64::from(cb).next_multiple_of(u64::from(PAGE_SIZE)));
+        }
+        rc
+    }
+
+    /// `WrpSetMem(pb, pcb, flag)` of a 32-bit program (WARPINE.49):
+    /// `DosSetMem` on `*pcb` bytes. A size past 4 GB is in no block
+    /// below it: `ERROR_INVALID_ADDRESS`.
+    pub fn wrp_set_mem(&self, pb: u32, pcb: u32, flag: u32) -> u32 {
+        let Some(cb) = self.guest_read::<u64>(pcb) else { return ERROR_INVALID_PARAMETER };
+        self.set_mem_low(pb, cb, flag)
+    }
+
+    /// `DosSetMem` below 4 GB with a 64-bit size.
+    pub(crate) fn set_mem_low(&self, pb: u32, cb: u64, flag: u32) -> u32 {
+        match u32::try_from(cb) {
+            Ok(cb) => self.dos_set_mem(pb, cb, flag),
+            Err(_) => ERROR_INVALID_ADDRESS,
+        }
+    }
+
+    /// `WrpQueryMem(pb, pcb, pflag)` of a 32-bit program (WARPINE.50):
+    /// `DosQueryMem` with its size a `ULONGLONG` at `pcb`.
+    pub fn wrp_query_mem(&self, pb: u32, pcb: u32, pflag: u32) -> u32 {
+        let Some(cb) = self.guest_read::<u64>(pcb).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
+        if !self.guest_output_ok(pcb, 8) || !self.guest_output_ok(pflag, 4) { return ERROR_INVALID_PARAMETER; }
+        // Below 4 GB no run is longer than a ULONG tells.
+        let (size, flags) = self.query_mem_low(pb, u32::try_from(cb).unwrap_or(u32::MAX));
+        if self.guest_write::<u64>(pcb, u64::from(size)).is_none() || self.guest_write::<u32>(pflag, flags).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
@@ -1573,5 +1628,106 @@ mod tests {
         let freed = map.free(base).unwrap();
         assert_eq!(freed, vec![(page, PageAccess::None), (page + 0x1000, PageAccess::None)], "the committed pages go");
         assert!(!map.contains(page));
+    }
+
+    /// WrpAllocMem / WrpSetMem / WrpQueryMem of a 32-bit program
+    /// (ADR-0210 addendum 2026-12-20): the Dos calls with their sizes
+    /// `ULONGLONG`s; nothing of 4 GB or more.
+    #[test]
+    fn the_wide_memory_calls_of_a_32_bit_program() {
+        let l = super::super::Loader::new_mock();
+        l.ensure_process_tables();
+        let (ppb, pcb, pflag) = (0x3000, 0x3008, 0x3010);
+        let rw = PAG_READ | PAG_WRITE;
+        l.guest_write::<u64>(pcb, 0x1801).unwrap();
+        assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw), NO_ERROR);
+        let pb = l.guest_read::<u32>(ppb).unwrap();
+        assert!(pb != 0 && l.guest_read::<u64>(pcb) == Some(0x2000), "the size given, in whole pages");
+        l.guest_write::<u64>(pcb, 0x1000).unwrap();
+        assert_eq!(l.wrp_set_mem(pb, pcb, PAG_COMMIT | PAG_DEFAULT), NO_ERROR);
+        assert_eq!(l.guest_read::<u64>(pcb), Some(0x1000), "only read");
+        l.guest_write::<u64>(pcb, u64::MAX).unwrap();
+        assert_eq!(l.wrp_query_mem(pb, pcb, pflag), NO_ERROR);
+        assert_eq!((l.guest_read::<u64>(pcb), l.guest_read::<u32>(pflag)), (Some(0x1000), Some(PAG_COMMIT | rw | PAG_BASE)));
+        l.guest_write::<u64>(pcb, 0x10000).unwrap();
+        assert_eq!(l.wrp_query_mem(pb + 0x1000, pcb, pflag), NO_ERROR);
+        assert_eq!((l.guest_read::<u64>(pcb), l.guest_read::<u32>(pflag)), (Some(0x1000), Some(rw)), "the reserved page");
+        // 4 GB and more: no room, and no block that long.
+        l.guest_write::<u64>(pcb, 1 << 32).unwrap();
+        assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(l.guest_read::<u64>(pcb), Some(1 << 32), "the size left as it was");
+        assert_eq!(l.wrp_set_mem(pb, pcb, PAG_READ), ERROR_INVALID_ADDRESS);
+        // The area's flag is a WE program's; sizes of 0; places that are no memory.
+        l.guest_write::<u64>(pcb, 0x1000).unwrap();
+        assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw | WRP_OBJ_AREA), ERROR_INVALID_PARAMETER);
+        l.guest_write::<u64>(pcb, 0).unwrap();
+        assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_mem(pb, pcb, PAG_READ), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_query_mem(pb, pcb, pflag), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_alloc_mem(ppb, 0, rw), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_mem(pb, 0, PAG_READ), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_query_mem(pb, 0, pflag), ERROR_INVALID_PARAMETER);
+        l.guest_write::<u64>(pcb, 0x1000).unwrap();
+        assert_eq!(l.wrp_query_mem(pb, pcb, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_free_mem(pb), NO_ERROR);
+    }
+
+    /// Lengths of 4 GB and more on a wide map (ADR-0210 addendum
+    /// 2026-12-20): a block of 12 GB changed and asked about with
+    /// arbitrary 64-bit offsets and lengths. Nothing wraps or panics, a
+    /// change reaching past the block changes nothing, and the runs
+    /// `query` tells always add up to the block.
+    #[test]
+    fn a_wide_map_takes_lengths_of_4_gb_and_more() {
+        const GB: u64 = 1 << 30;
+        const SIZE: u64 = 12 * GB;
+        const BASE: u64 = 0x10_0000_0000;
+        let page = u64::from(PAGE_SIZE);
+        let rw = PAG_READ | PAG_WRITE;
+        let mut map = PageMap::<u64>::default();
+        map.allocate_spans(BASE, SIZE, rw);
+        assert_eq!(map.query(BASE, u64::MAX), Some((SIZE, rw | PAG_BASE)), "one run of 12 GB");
+        assert_eq!(map.query(BASE + 5 * GB + 7, 6 * GB), Some((6 * GB, rw)), "bounded by what was asked");
+        let walk = |map: &PageMap<u64>| {
+            let (mut at, mut committed) = (BASE, 0u64);
+            while at < BASE + SIZE {
+                let (n, flags) = map.query(at, u64::MAX).expect("inside the block");
+                assert!(n >= page && n % page == 0 && at + n <= BASE + SIZE, "a run of whole pages inside the block: {n:#x} at {at:#x}");
+                if flags & PAG_COMMIT != 0 { committed += n / page; }
+                at += n;
+            }
+            assert_eq!(committed as usize, map.committed_total(), "the runs' committed pages are the map's");
+        };
+        // A fixed pseudo-random sequence (xorshift): offsets and lengths
+        // over the whole 64-bit range, most of them near the block.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for round in 0..2000 {
+            let (a, b, c) = (next(), next(), next());
+            let off = if a % 8 == 0 { a } else { a % (SIZE + 2 * GB) };
+            let cb = match b % 8 { 0 => b, 1 => 0, 2 => u64::MAX - (b % page), _ => (b % (9 * GB)) + 1 };
+            let flag = match c % 5 { 0 => PAG_COMMIT | rw, 1 => PAG_DECOMMIT, 2 => PAG_READ, 3 => PAG_COMMIT | PAG_READ | PAG_GUARD, _ => PAG_DEFAULT | PAG_COMMIT };
+            let before = map.committed_total();
+            let addr = BASE.wrapping_add(off);
+            match map.set_spans(addr, cb, flag) {
+                None => assert!(!map.contains(addr), "round {round}: only an address outside the block is nobody's"),
+                Some(Err(_)) => assert_eq!(map.committed_total(), before, "round {round}: a refused change changes nothing"),
+                Some(Ok(out)) => {
+                    assert!(cb != 0 && off.checked_add(cb).is_some_and(|end| end <= SIZE), "round {round}: only a range inside the block");
+                    assert_eq!(before + out.committed_count() - out.decommitted_count(), map.committed_total(), "round {round}");
+                }
+            }
+            if round % 50 == 0 { walk(&map); }
+        }
+        walk(&map);
+        // 5 GB committed in one change, decommitted in another.
+        let mut map = PageMap::<u64>::default();
+        map.allocate_spans(BASE, SIZE, rw);
+        let out = map.set_spans(BASE + GB, 5 * GB, PAG_COMMIT | rw).unwrap().unwrap();
+        assert_eq!((out.committed_count() as u64, map.committed_total() as u64), (5 * GB / page, 5 * GB / page));
+        assert_eq!(map.query(BASE + GB, u64::MAX), Some((5 * GB, PAG_COMMIT | rw)));
+        assert_eq!(map.set_spans(BASE + GB, 5 * GB, PAG_DECOMMIT).unwrap().unwrap().decommitted_count() as u64, 5 * GB / page);
+        assert_eq!(map.set_spans(BASE, SIZE + 1, PAG_COMMIT | rw), Some(Err(ERROR_INVALID_ADDRESS)), "a byte past the block");
+        assert_eq!(map.set_spans(BASE + SIZE - page, u64::MAX, PAG_COMMIT | rw), Some(Err(ERROR_INVALID_ADDRESS)), "a length that wraps");
     }
 }

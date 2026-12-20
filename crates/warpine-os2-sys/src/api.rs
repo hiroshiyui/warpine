@@ -1773,6 +1773,8 @@ pub type PLONGLONG = *mut i64;
 
 pub type ULONGLONG = u64;
 
+pub type PULONGLONG = *mut ULONGLONG;
+
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
 pub struct _FILESTATUS3L {
@@ -10265,6 +10267,18 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WrpQueryUnwindTables(pCode: PVOID, ppBegin: *mut PVOID) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpAllocMem(ppb: PPVOID, pcb: PULONGLONG, flag: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpSetMem(pb: PVOID, pcb: PULONGLONG, flag: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpQueryMem(pb: PVOID, pcb: PULONGLONG, pflag: PULONG) -> APIRET;
 }
 
 unsafe extern "C" {

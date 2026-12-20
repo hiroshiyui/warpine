@@ -549,7 +549,9 @@ mod tests {
         let mut wrong = Vec::new();
         let native = |c: &WeCall| super::super::we_native::find(c.module, c.name).is_some();
         let aliased = |c: &WeCall| super::super::we_exec::aliased(c.module, c.name);
-        for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c) && !aliased(c)) {
+        // The memory calls take every pointer whole (`we_wide_memory_call`).
+        let memory = |c: &WeCall| super::super::we_exec::route(c.ordinal) == super::super::we_exec::Route::Memory;
+        for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c) && !aliased(c) && !memory(c)) {
             let left = LEFT.iter().find(|c| c.0 == row.name).map_or(0, |c| c.1);
             assert_eq!(covered(row) & left, 0, "{}: left and covered", row.name);
             if (covered(row) | left) & row.pointers != row.pointers { wrong.push(format!("(\"{}\", {:#b}),", row.name, row.pointers & !covered(row))); }

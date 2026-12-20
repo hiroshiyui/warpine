@@ -873,6 +873,7 @@ typedef struct _PIPEINFO {
 
 typedef long long LONGLONG, *PLONGLONG;
 typedef unsigned long long ULONGLONG;
+typedef ULONGLONG *PULONGLONG;
 
 typedef struct _FILESTATUS3L {
     FDATE    fdateCreation;

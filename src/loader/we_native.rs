@@ -328,7 +328,7 @@ fn query_mem_state(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
     };
     let Some(cb) = l.read_at::<u32>(pcb).filter(|&cb| cb != 0) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
     if !l.output_ok_at(pcb, 4) || !l.output_ok_at(pstate, 4) { return ApiResult::Normal(ERROR_INVALID_PARAMETER); }
-    let (size, flags) = l.ext_query_mem(off, cb);
+    let (size, flags) = l.ext_query_mem_32(off, cb);
     let done = l.write_at::<u32>(pcb, size).and_then(|()| l.write_at::<u32>(pstate, super::vmem::mem_state(flags)));
     ApiResult::Normal(if done.is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER })
 }
@@ -841,7 +841,7 @@ mod tests {
         // written spans never overlap.
         const SLICE: u64 = 0x1_0000;
         let mut good = 0u64;
-        assert_eq!(l.ext_alloc_mem((NATIVE_ARGS as u64 * SLICE) as u32, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { good = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(NATIVE_ARGS as u64 * SLICE, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { good = v; true }), NO_ERROR);
         // An invalid handle (a pipe's range), level and index; a length
         // inside each slice.
         const VALUE: u64 = 0xFFF0;

@@ -487,6 +487,9 @@
     { "WrpIoSubmit2", F(WrpIoSubmit2), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(32, 0), VALUE(0x1), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpGrantFile", F(WrpGrantFile), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), STRING("C:\\NOBODY.TXT", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPackageGrants", F(WrpQueryPackageGrants), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpAllocMem", F(WrpAllocMem), 3, 1, B_NONE, R_SAME, { DATA(8, AF_VOLATILE), DATA(8, 0), VALUE(0x13) }, 1, { { 1, 0, 0, 0x1000 } } },
+    { "WrpSetMem", F(WrpSetMem), 3, 1, B_NONE, R_SAME, { DATA(4096, 0), DATA(8, 0), VALUE(0x3) }, 1, { { 1, 0, 0, 0x1000 } } },
+    { "WrpQueryMem", F(WrpQueryMem), 3, 1, B_NONE, R_SAME, { DATA(4096, 0), DATA(8, 0), DATA(4, 0) }, 1, { { 1, 0, 0, 0x1000 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

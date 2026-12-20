@@ -4508,7 +4508,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 196;
-const WE_PLACES_PM_CALLS: usize = 226;
+const WE_PLACES_PM_CALLS: usize = 229;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and

@@ -44,7 +44,7 @@ pub const POINTER_OUT_CALLS: &[&str] = &[
     "DosAllocMem", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosSubAllocMem", "DosGetResource",
     "DosAllocThreadLocalMemory", "DosScanEnv", "DosReadQueue", "DosPeekQueue",
     "UniCreateUconvObject", "UniUconvToUcs", "UniUconvFromUcs",
-    "WrpQueryUnwindTables", "WrpQueryRuntimeBlock",
+    "WrpQueryUnwindTables", "WrpQueryRuntimeBlock", "WrpAllocMem",
     // A WE DLL's entry point (ADR-0198).
     "DosQueryProcAddr",
 ];

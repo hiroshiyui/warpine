@@ -202,10 +202,10 @@ fn table_at(chunk: u64) -> u64 {
 }
 
 /// How many pages `cb` bytes at offset `off` span.
-fn pages_spanned(off: u64, cb: u32) -> u32 {
+fn pages_spanned(off: u64, cb: u64) -> u64 {
     if cb == 0 { return 0; }
-    let last = off + u64::from(cb) - 1;
-    (last / PAGE - off / PAGE + 1) as u32
+    let last = off.saturating_add(cb - 1);
+    last / PAGE - off / PAGE + 1
 }
 
 /// Offset `off`'s address in the program's reservation area.
@@ -548,18 +548,27 @@ impl super::Loader {
     /// Its pages get frames when first touched; committed ones are counted
     /// against the frames now, and a reservation costs none (ADR-0210:
     /// more address space than frames).
-    pub(crate) fn ext_alloc_mem(&self, cb: u32, flag: u32, place: impl FnOnce(u64) -> bool) -> u32 {
-        if !Self::alloc_mem_args_valid(cb, flag) { return ERROR_INVALID_PARAMETER; }
+    /// `cb` is 64 bits wide: a block of 4 GB or more is one object
+    /// (`WrpAllocMem`, ADR-0210 addendum 2026-12-20), `DosAllocMem`'s
+    /// `ULONG` its lower range.
+    pub(crate) fn ext_alloc_mem(&self, cb: u64, flag: u32, place: impl FnOnce(u64) -> bool) -> u32 {
+        // The flags' rules are the 32-bit call's, whatever the size.
+        if cb == 0 || !Self::alloc_mem_args_valid(1, flag) { return ERROR_INVALID_PARAMETER; }
         if !self.shared.we_ext.load(Ordering::Acquire) { return ERROR_NOT_ENOUGH_MEMORY; }
-        let size = u64::from(cb).div_ceil(PAGE) * PAGE;
-        let pages = (size / PAGE) as u32;
+        // A size no area holds is no memory, not a wrapped small one.
+        let Some(size) = cb.checked_next_multiple_of(PAGE).filter(|&s| s <= self.shared.ext_area.load(Ordering::Acquire)) else {
+            return ERROR_NOT_ENOUGH_MEMORY;
+        };
+        // Its pages commit against the frames: more than there are
+        // frames is more than `u32` only when it cannot be given.
+        let pages = u32::try_from(size / PAGE).unwrap_or(u32::MAX);
         // The block, its page states and its count in one hold, so a free
         // in between cannot see the one without the others.
         let off = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let commit = if flag & PAG_COMMIT != 0 { pages } else { 0 };
             if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) { return ERROR_NOT_ENOUGH_MEMORY; }
-            let Some(off) = ext.alloc.alloc(u64::from(cb)) else { return ERROR_NOT_ENOUGH_MEMORY };
+            let Some(off) = ext.alloc.alloc(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
             ext.alloc.take_pending();
             ext.committed += commit;
             // No entry to write: a block's pages have no frame until a
@@ -584,10 +593,11 @@ impl super::Loader {
         let (mut frames, committed, size) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
-            let committed = ext.pages.committed_pages(off).unwrap_or(0) as u32;
+            // Committed pages are counted against the frames: within u32.
+            let committed = u32::try_from(ext.pages.committed_pages(off).unwrap_or(0)).unwrap_or(u32::MAX);
             // A second free of the block finds no page states: refused.
             if ext.pages.free_spans(off).is_none() { return ERROR_INVALID_ADDRESS; }
-            let (frames, _) = self.drop_frames(&mut ext, &[(off, (size / PAGE) as usize)]);
+            let (frames, _) = self.drop_frames(&mut ext, &[(off, usize::try_from(size / PAGE).unwrap_or(usize::MAX))]);
             ext.checked("DosFreeMem");
             (frames, committed, size)
         };
@@ -610,12 +620,13 @@ impl super::Loader {
     /// block holds is `ERROR_INVALID_ADDRESS`; a commit past the frames
     /// `ERROR_NOT_ENOUGH_MEMORY`. Committed pages get frames when touched;
     /// decommitted ones lose theirs, given back after the flush.
-    pub(crate) fn ext_set_mem(&self, off: u64, cb: u32, flag: u32) -> u32 {
+    pub(crate) fn ext_set_mem(&self, off: u64, cb: u64, flag: u32) -> u32 {
         let (mut frames, decommitted, lost, downgrade) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             // Committing commits every page of the range, or none of them
             // (`set` refuses a committed one): counted before.
-            let commit = if flag & PAG_COMMIT != 0 { pages_spanned(off, cb) } else { 0 };
+            // More pages than `u32` counts are more than the frames.
+            let commit = if flag & PAG_COMMIT != 0 { u32::try_from(pages_spanned(off, cb)).unwrap_or(u32::MAX) } else { 0 };
             if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) {
                 return if ext.pages.contains(off) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
             }
@@ -645,14 +656,23 @@ impl super::Loader {
 
     /// `DosQueryMem` at offset `off` for at most `cb` bytes: the run's size
     /// and flags; memory no block holds is free, up to `cb` (whole pages)
-    /// or the area's end.
-    pub(crate) fn ext_query_mem(&self, off: u64, cb: u32) -> (u32, u32) {
+    /// or the area's end. Sizes at 64 bits ([`Self::ext_query_mem_32`]
+    /// for `DosQueryMem`'s `ULONG`s).
+    pub(crate) fn ext_query_mem(&self, off: u64, cb: u64) -> (u64, u32) {
         let ext = self.shared.ext_mem.lock_or_recover();
         ext.pages.query(off, cb).unwrap_or_else(|| {
-            let page = off & !u64::from(PAGE_SIZE - 1);
-            let want = u64::from(cb.div_ceil(PAGE_SIZE)) * u64::from(PAGE_SIZE);
-            (want.min(ext.size.saturating_sub(page)).clamp(u64::from(PAGE_SIZE), u64::from(!(PAGE_SIZE - 1))) as u32, PAG_FREE)
+            let page = off & !(PAGE - 1);
+            let want = cb.checked_next_multiple_of(PAGE).unwrap_or(u64::MAX);
+            (want.min(ext.size.saturating_sub(page)).max(PAGE), PAG_FREE)
         })
+    }
+
+    /// `DosQueryMem`'s answer for the area: [`Self::ext_query_mem`] in a
+    /// `ULONG`. `cb` bounds the run, so only a free stretch's size can
+    /// pass 4 GB, told as the largest whole pages a `ULONG` holds.
+    pub(crate) fn ext_query_mem_32(&self, off: u64, cb: u32) -> (u32, u32) {
+        let (size, flags) = self.ext_query_mem(off, u64::from(cb));
+        (u32::try_from(size).unwrap_or(!(PAGE_SIZE - 1)), flags)
     }
 
     /// The bytes of a buffer of `len` at offset `off` within the area;
@@ -815,7 +835,7 @@ mod tests {
     #[test]
     fn the_area_is_as_large_as_the_host_set() {
         const GB: u64 = 1 << 30;
-        let reserve = |l: &crate::loader::Loader, cb: u32| { let mut va = 0; (l.ext_alloc_mem(cb, RW, |v| { va = v; true }), va) };
+        let reserve = |l: &crate::loader::Loader, cb: u32| { let mut va = 0; (l.ext_alloc_mem(u64::from(cb), RW, |v| { va = v; true }), va) };
         let upper = |l: &crate::loader::Loader, k: u64| l.table_entry(WE_EXT_PDPT + 8 * k).unwrap();
         // 2 GB: two directories, offsets below 2 GB.
         let l = we_loader_with_area(2 * GB);
@@ -989,7 +1009,7 @@ mod tests {
         let mut blocks = Vec::new();
         for _ in 0..15 {
             let mut va = 0u64;
-            assert_eq!(l.ext_alloc_mem(BLOCK, RW, |v| { va = v; true }), NO_ERROR);
+            assert_eq!(l.ext_alloc_mem(u64::from(BLOCK), RW, |v| { va = v; true }), NO_ERROR);
             blocks.push(l.ext_offset(va).unwrap());
         }
         assert!(blocks.iter().any(|&b| b > 0x8_0000_0000), "past 32 GB of the area");
@@ -1155,6 +1175,46 @@ mod tests {
     /// a free making every page not present and the block given again
     /// zeroed.
     #[test]
+    fn an_object_of_more_than_4_gb_is_one_block() {
+        const GB: u64 = 1 << 30;
+        let l = we_loader();
+        let mut va = 0u64;
+        // 6 GB reserved: address space, twice the frames, no frame taken.
+        assert_eq!(l.ext_alloc_mem(6 * GB + 1, RW, |v| { va = v; true }), NO_ERROR);
+        let off = l.ext_offset(va).unwrap();
+        assert_eq!(l.ext_query_mem(off, u64::MAX), (6 * GB + PAGE, RW | PAG_BASE), "one run, told whole at 64 bits");
+        assert_eq!(l.ext_query_mem(off, 5 * GB), (5 * GB, RW | PAG_BASE), "at most what was asked about");
+        assert_eq!(l.ext_query_mem_32(off, u32::MAX), (!(PAGE_SIZE - 1), RW | PAG_BASE), "DosQueryMem: bounded by its ULONG");
+        assert_eq!(l.shared.ext_mem.lock_or_recover().frames.in_use(), 0);
+        // A page committed at each end, the last past 4 GB of the block.
+        let last = off + 6 * GB;
+        assert_eq!(l.ext_set_mem(off, PAGE, PAG_COMMIT | RW), NO_ERROR);
+        assert_eq!(l.ext_set_mem(last, PAGE, PAG_COMMIT | RW), NO_ERROR);
+        assert!(write_u32(&l, off, 0x1111).is_some() && write_u32(&l, last + PAGE - 4, 0x2222).is_some());
+        assert_eq!((read_u32(&l, off), read_u32(&l, last + PAGE - 4)), (Some(0x1111), Some(0x2222)));
+        assert!(read_u32(&l, off + 3 * GB).is_none(), "reserved in between");
+        assert_eq!(l.shared.ext_mem.lock_or_recover().frames.in_use(), 2, "two frames for 6 GB");
+        assert_eq!(l.ext_query_mem(off, u64::MAX), (PAGE, PAG_COMMIT | RW | PAG_BASE));
+        assert_eq!(l.ext_query_mem(off + PAGE, u64::MAX), (6 * GB - PAGE, RW), "the reserved run between, past 4 GB");
+        // A change over more than 4 GB at once: committed runs cannot be
+        // committed again, the reserved middle can change its access.
+        assert_eq!(l.ext_set_mem(off, 2 * PAGE, PAG_COMMIT | RW), ERROR_ACCESS_DENIED, "one of the two is committed");
+        assert_eq!(l.ext_set_mem(off + PAGE, 6 * GB - PAGE, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY, "more pages than frames");
+        assert_eq!(l.ext_set_mem(off + PAGE, 5 * GB, PAG_READ), ERROR_ACCESS_DENIED, "5 GB of reserved pages: no access to change");
+        assert_eq!(l.ext_set_mem(off, 6 * GB + 2 * PAGE, PAG_READ), ERROR_INVALID_ADDRESS, "past the block's end");
+        assert_eq!(l.ext_set_mem(off, u64::MAX, PAG_READ), ERROR_INVALID_ADDRESS, "a length that wraps");
+        // Sizes the area cannot hold are no memory, never a wrapped one.
+        for cb in [WE_EXT_AREA_DEFAULT + 1, u64::MAX, u64::MAX - PAGE + 2] {
+            assert_eq!(l.ext_alloc_mem(cb, RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "{cb:#x}");
+        }
+        assert_eq!(l.ext_alloc_mem(5 * GB, PAG_COMMIT | RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "5 GB committed: more than the frames");
+        assert_eq!(l.ext_free_mem(off), NO_ERROR);
+        let ext = l.shared.ext_mem.lock_or_recover();
+        assert_eq!((ext.frames.in_use(), ext.committed), (0, 0), "its frames and its count given back");
+        ext.check_invariants().unwrap();
+    }
+
+    #[test]
     fn memory_past_4_gb_is_allocated_changed_and_freed() {
         let l = we_loader();
         let mut got = 0u64;
@@ -1205,8 +1265,8 @@ mod tests {
         // A place that cannot be written frees the block.
         assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | RW, |_| false), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_alloc_mem(0, PAG_COMMIT | RW, |_| true), ERROR_INVALID_PARAMETER);
-        assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE + PAGE_SIZE, PAG_COMMIT | RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "more than the frames committed");
-        assert_eq!(l.ext_alloc_mem(WE_EXT_SIZE + PAGE_SIZE, RW, |va| { got = va; true }), NO_ERROR, "but reserved");
+        assert_eq!(l.ext_alloc_mem(u64::from(WE_EXT_SIZE + PAGE_SIZE), PAG_COMMIT | RW, |_| true), ERROR_NOT_ENOUGH_MEMORY, "more than the frames committed");
+        assert_eq!(l.ext_alloc_mem(u64::from(WE_EXT_SIZE + PAGE_SIZE), RW, |va| { got = va; true }), NO_ERROR, "but reserved");
         assert_eq!(l.ext_free_mem(l.ext_offset(got).unwrap()), NO_ERROR);
     }
 
@@ -1221,9 +1281,9 @@ mod tests {
         let (hr, hw) = (l.guest_read::<u32>(0x4500).unwrap(), l.guest_read::<u32>(0x4504).unwrap());
         let len = IO_CHUNK + 0x100;
         let mut src = 0u64;
-        assert_eq!(l.ext_alloc_mem(len, PAG_COMMIT | RW, |va| { src = va; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(u64::from(len), PAG_COMMIT | RW, |va| { src = va; true }), NO_ERROR);
         let mut dst = 0u64;
-        assert_eq!(l.ext_alloc_mem(len + 0x1000, PAG_COMMIT | RW, |va| { dst = va; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(u64::from(len + 0x1000), PAG_COMMIT | RW, |va| { dst = va; true }), NO_ERROR);
         let (so, dof) = (l.ext_offset(src).unwrap(), l.ext_offset(dst).unwrap());
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         assert!(l.ext_write_bytes(so, &data).is_some());

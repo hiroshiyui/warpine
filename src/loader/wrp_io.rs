@@ -331,7 +331,7 @@ impl super::Loader {
         let (Some(first), Some(end)) = (self.ext_offset(va), va.checked_add(len as u64).and_then(|e| self.ext_offset(e - 1))) else { return false };
         let mut at = first & !u64::from(PAGE_SIZE - 1);
         while at <= end {
-            let (size, flags) = self.ext_query_mem(at, PAGE_SIZE);
+            let (size, flags) = self.ext_query_mem_32(at, PAGE_SIZE);
             if flags & (PAG_COMMIT | PAG_WRITE) != (PAG_COMMIT | PAG_WRITE) || flags & PAG_GUARD != 0 || size == 0 { return false; }
             at += u64::from(size);
         }
