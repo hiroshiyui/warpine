@@ -21,8 +21,9 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 (LX forma
 9. [Crash Dumps](#crash-dumps)
 10. [API Compatibility Report](#api-compatibility-report)
 11. [Implemented APIs](#implemented-apis)
-12. [OS/2 Error Codes](#os2-error-codes)
-13. [Guest Memory Layout](#guest-memory-layout)
+12. [The WE Platform](#the-we-platform)
+13. [OS/2 Error Codes](#os2-error-codes)
+14. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -1110,19 +1111,7 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) calls the same entry points as a 32-bit program, with System V arguments (RDI, RSI, RDX, RCX, R8, R9, then the stack) and the result in RAX. Only the calls of the generated table `we_calls.rs` are open to it (951, from the SDK headers' prototypes: VIO, KBD and MOU from `os2/sub.h`'s reversed prototypes, the order the subsystems read as Pascal stack slots, ADR-0180 addendum part 17), and TCPIP64's; any other returns `ERROR_INVALID_FUNCTION` (1). Its arguments follow its prototype's types (Warpine's own rules, unverified):
-
-- **Values:** a 32-bit value is read from the register's lower half (`ULONG` stays 32-bit, `os2def.h`).
-- **Pointers** must lie below 4 GB or in the high-memory window (ADR-0187: `DosAllocMem` with `OBJ_ANY` allocates at 4 GB and up, from a 2.75 GB pool of the process's own (ADR-0203 addendum), failing with `ERROR_NOT_ENOUGH_MEMORY` when it is full; with Warpine's own `WRP_OBJ_AREA` (`os2/warpine.h`, ADR-0213 addendum: refused with `OBJ_TILE` and to a 32-bit program, `ERROR_NOT_ENOUGH_MEMORY` where the process has no area) it allocates in a reservation area at 512 GB (64 GB, or the size the host's settings give it, `WARPINE_HIGH_MEMORY_AREA`, 1 to 512 GB), backed by 3 GB of frames past 4 GB of guest-physical memory taken as pages are first touched (a commit past the frames fails with `ERROR_NOT_ENOUGH_MEMORY`), which the calls converted so far reach where it is (ADR-0213, in stages): every call of DOSCALLS, QUECALLS, NLS, MSG and UCONV, TCPIP64's, VIO's, KBD's and MOU's, and PMWIN's for their strings, buffers and records and for the pointers in messages Warpine handles itself (window parameters, a list box's text, frame and menu messages; a container's kept strings); PMGPI's and the other PM modules' pointers go as copies below 4 GB as long as the call reads or writes there, at most 1 MB each, a bitmap's bits where they are (stage 5c); SOM's kernel and the bus calls take a pointer there as a stand-in they follow to the program's own address, so `somRenew` places an object there and an `any`'s value may lie there (stage 5d), and WARPINE's other calls take copies; a structure Warpine converts may lie there itself, and what its pointers name (a `PROGDETAILS`' strings, `PRFPROFILE`'s buffers, `DevOpenDC`'s and `SplQmOpen`'s open data, a `POLYGON`'s points, `HELPINIT`'s strings and help table) is taken there too (stage 6). Five calls take only some pointers there: `WinCreateWindow` (its control data and presentation parameters), `WinFileDlg` and `WinFontDlg` (the strings their structure names), `DrgSendTransferMsg` (its message parameters) and `WinSetFileIcon` (its `ICONINFO` only as NULL, anywhere), as do some controls' structures in messages; such a pointer is refused as one the call cannot take, or its handler fails it as no memory. A pointer that goes as a copy is bounded at 1 MB a call, so `OBJ_ANY` never gives area memory by itself; in the pool's window a pointer there is translated for the call, and what a call writes in a pointer's place comes back as a window address), else the call returns `ERROR_INVALID_PARAMETER` (87) before it runs (a PM call 0 with `PMERR_INVALID_PARAMETERS`; a call whose result is a pointer NULL, TCPIP64's with `SOCEFAULT`). The native calls follow one refusal rule (ADR-0213 addendum 2026-12-19): a pointer that is no memory is failed by the call's handler as one below 4 GB is, after the checks it makes first, so a bad buffer does not hide a bad handle; `DosFreeMem` / `DosSetMem` of an address the program has no memory at answer `ERROR_INVALID_ADDRESS`. A pointer to data laid out alike in both models (bytes, scalars, structures of them) is passed as it is.
-- **Pointers to pointers** the call writes (`DosAllocMem`'s `ppb` …) are 8-byte places: one whose upper half is not 0 is refused, and the value written is widened. Other pointers to pointers, and pointers to structures laid out otherwise (holding pointers, `long` or 64-bit members), take only NULL, but for the structures Warpine converts: `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`, and `DosQueryPathInfo` / `DosQueryFileInfo` at `FIL_QUERYEASFROMLIST`, `DosSetPathInfo` / `DosSetFileInfo` at `FIL_QUERYEASIZE`), `FILELOCKL` (`DosSetFileLocksL`, `DosProtectSetFileLocksL`, `DosCancelLockRequestL`), `PRFPROFILE` (`PrfQueryProfile`, `PrfReset`), `PROGDETAILS` (`WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`; its `Length` narrowed to the 32-bit size it covers), `PROGTITLE` (`PrfQueryProgramTitles`) and arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, at most 1024). Each is passed in its 64-bit layout, as the SDK headers declare it under `__x86_64__`; what the call writes (a count, `oError`, `Actual` / `RetCode`) comes back into it. `samples/we_struct_test`.
-- **PM** (ADR-0188, stage 1): PMWIN and PMGPI calls; a window or dialog procedure (`PFNWP`) is code below 4 GB, called back as a System V function (`hwnd`, `msg`, `mp1`, `mp2` in RDI, RSI, RDX, RCX, the `MRESULT` in RAX); `MPARAM`s and `MRESULT`s are 64-bit: whole between the program and its own window procedures (sent, posted, through the `QMSG` loop and dialogs), a value past 32 bits given to Warpine's own handling (a built-in control, `WinDefWindowProc`) taken as a pointer above 4 GB (one into the pool's window lowered; one into the reservation area whole for the messages whose handling takes it there, no memory for the others, ADR-0213 stage 5b), whole to another thread's window, through `WinBroadcastMsg` (addendum 5) and to another program's window procedures (desktop protocol 30, addendum 10: a 32-bit receiver gets the low halves; a remote send's `MRESULT` past 32 bits comes back whole to a WE sender, its low half to a 32-bit one, protocol 31, addendum 11) (ADR-0188 addendum 2); `QMSG` is the 40-byte 64-bit one, and `CLASSINFO` the 16-byte one (`WinQueryClassInfo` gives the window procedure back whole). `WinQueryWindowPtr` gives back a pointer above 4 GB that `WinSetWindowPtr` kept. Dialogs (`WinDlgBox`, `WinLoadDlg`), menus from the program's resources, controls' notifications (`WM_CONTROL`), owner drawing (`WM_MEASUREITEM`, `WM_DRAWITEM` with its `OWNERITEM`) and timers reach 64-bit procedures as they reach 32-bit ones; `MENUITEM`, `OWNERITEM`, `SWCNTRL` and `FRAMECDATA` are laid out alike. Structures with pointers that messages point to are 32-bit programs' for now (`doc/TODOs.md`).
-- **SOM** (ADR-0189): the kernel's functions and the root classes' methods; every SOM structure (method tables, `ClassData`, `somStaticClassInfo`, `somId`, `Environment`, sequences, `any` …) has words of 8 bytes, each pointer, `long` and `unsigned long` of the SDK's headers, and instance data is 8-aligned. A `long` or pointer result is 64-bit (`somGetMethodIndex`'s -1 is -1). `somApply`, `somDispatch` and `somVaBuf` take the System V `va_list`, which a WE apply stub reads with `va_arg` (`SOM_APPLY_ARG`); `somPrintf`, `somLPrintf` and `TypeCodeNew` are the SDK's guest code (over `somVprintf`, `WrpSomVLPrintf`, `WrpTypeCodeNewV`). TypeCodes give LP64's sizes. `$(OS2_WE_LIBWPS)` and `$(OS2_WE_LIBSOMIR)` are the Workplace Shell and Interface Repository classes as x86-64 code, `$(OS2_WE_WPS_DLL)` and `$(OS2_WE_SOMIR_DLL)` the same as WE DLLs (`WPSCLS.DLL`, `SOMIR.DLL`; ADR-0189 addendum); `SOMLoadModule` loads a WE class DLL and calls its `SOMInitModule` System V. The bus calls' `any` values are laid out at the same width; a `long` value must fit CDR's 32 bits.
-- **Hooks** (round eight W2, round nine W3, ADR-0188 addenda 9 and 12): `WinSetHook` takes a 64-bit procedure for the help, find-word, code-page, destroy-window and message-control hooks, and for the input, message-filter, send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole; `HK_CHECKMSGFILTER`, `HK_MSGINPUT` and the kinds Warpine does not call are refused (`PMERR_INVALID_PARAMETERS`).
-- **Drag transfers and object classes** (round nine W4, ADR-0188 addendum 13): `DrgAllocDragtransfer` makes a WE program's `DRAGTRANSFER`s at their 32-byte layout (`cb` 32; `DrgPostTransferMsg` / `DrgSendTransferMsg` clear `fsReply` at 30, `DrgFreeDragtransfer` takes them back), `WinEnumObjectClasses` writes its chain of 24-byte `OBJCLASS` with the program's own pointers (raised with a buffer above 4 GB), and `DrgDragFiles` reads its tables of 8-byte `PSZ`s, as many as its count. A rendering conversation between a WE and a 32-bit program is not converted yet.
-- **Not open:** callbacks but window procedures and hooks, 32-bit DLLs (`ERROR_BAD_EXE_FORMAT`, 193), SO32DLL / TCP32DLL (TCPIP64 below instead). `VIOMODEINFO` (`VioGetMode` / `VioSetMode`, its `cb` narrowed) and `VIOPHYSBUF` are converted as the structures above are.
-- **The console:** started on a terminal, a WE program opens in a VIO window of its own, as a 32-bit text program does (`WARPINE_HEADLESS`, or a standard output that is no terminal: none), and reaches it through `DosRead` / `DosWrite` on handles 0–2 and the VIO, KBD and MOU calls (`samples/we_vio_test`). Their pointers may lie anywhere in the program's memory: one into the reservation area reaches the subsystem as a copy below 4 GB as long as the call reads or writes there, written back after it (ADR-0213 addendum 2026-12-20).
-- **Exception handlers, threads and exit lists:** see the handlers above; `DosCreateThread` passes its parameter in RDI, `DosExitList` routines get the termination code in RDI.
-- **WE DLLs** (ADR-0198): `lx-link --we --dll` links one (`$(OS2_WE_DLL0)` first, the SDK's start-up as for 32-bit DLLs); a WE program imports from it when linked with it, and loads it with `DosLoadModule` (and `SOMLoadModule`, which then calls its `SOMInitModule` or `<className>NewClass`). It is found, loaded and bound as a 32-bit DLL is (beside the program, `LIBPATH`, a package's DLLs; the DLLs it imports first; 8-byte fixups; exports by name and ordinal through `DosQueryProcAddr`, whose entry point fills an 8-byte place). Its `_DLL_InitTerm` is a System V function: the module handle in RDI, 0 (initialization) or 1 (termination) in RSI, 1 for success in EAX; the program's imported DLLs initialize before its entry point (a failure ends it with `ERROR_INIT_ROUTINE_FAILED`, 295), `DosLoadModule`'s before it returns, and `DosFreeModule` of the last reference calls it with 1 before the module is freed; it is not called at the process's end. A WE process loads no LX DLL, and a 32-bit or 16-bit process no WE DLL: `DosLoadModule` returns `ERROR_BAD_EXE_FORMAT` (193), and `lx-link` refuses to link a module with a DLL of the other width. `WinLoadLibrary` / `WinLoadProcedure` / `WinDeleteLibrary` load, reach and free one as `DosLoadModule` / `DosQueryProcAddr` / `DosFreeModule` do, its routine called alike. A C++ WE DLL linked with `$(OS2_WE_LIBCXX)` registers its unwind tables as a 32-bit one does (`WrpRegisterUnwindTables`, from its runtime's constructor), so exceptions pass between it and the program both ways (`samples/cxx_test`'s `CXXWE.DLL`). From `-g` objects `lx-link` writes its ELF64 debug companion, which `--gdb`'s library list names at its objects' addresses (`samples/we_dll_test`; `gdb_debugs_a_we_dll`).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 998 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1697,6 +1686,145 @@ Counts are taken from the static registry (`api_registry.rs`, 716 entries) and t
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
 ---
+
+## The WE Platform
+
+WE (Warpine Executable) is Warpine's own 64-bit format and platform: the OS/2-style API for x86-64 programs. It is not a 64-bit OS/2, and no OS/2 program is a WE program; it is for new programs built with Warpine's SDKs (ADR-0179, ADR-0180). This chapter is its contract: what a WE program may rely on. Where the rules are Warpine's own choices they are unverified against any other system, there being none (`doc/unverified.md`).
+
+### Building a WE program
+
+- **C and C++:** x86-64 objects from GCC or clang (`-m64 -fno-pic -mcmodel=small`; the SDK's `$(OS2_WE_CFLAGS)`), linked by `lx-link --we` with `$(OS2_WE_CRT0)` and `$(OS2_WE_LIBC)` (`--dll` for a DLL, `--cpu-level 1-4` for the x86-64 psABI level the program needs, which Warpine checks against the CPU at load). `samples/we_hello`.
+- **Rust:** the target `targets/x86_64-warpine-we.json` with the `warpine-os2` crates (`samples/rust_we_hello`).
+- **The format** is LX carried to 64 bits as PE32+ carries PE: the same objects, pages and fixups, with 8-byte fixups and a 64-bit entry point. A 32-bit Warpine or OS/2 system does not load it.
+- **Debugging:** `--gdb` serves a WE program as a 32-bit one, its memory past 4 GB included ([GDB Debugging](#gdb-debugging)).
+
+### The calling convention
+
+A WE program calls the same entry points as a 32-bit program, by the System V AMD64 psABI: arguments in RDI, RSI, RDX, RCX, R8, R9, then on the stack, the result in RAX. The data model is LP64 with the API's own types kept:
+
+| Type | Size | Note |
+|---|---|---|
+| `ULONG`, `LONG`, `APIRET`, `BOOL`, handles (`HWND`, `HFILE`, `HMODULE` …) | 4 bytes | as in a 32-bit program (`os2def.h`; `HVIO`, `HKBD` and `HMOU` 2 bytes); a handle is never a pointer |
+| pointers (`PVOID`, `PSZ`, `PFN` …), `ULONG_PTR` / `LONG_PTR` | 8 bytes | the `_PTR` types are for values that may hold a pointer |
+| `MPARAM`, `MRESULT` | 8 bytes | whole between a program and its own window procedures |
+| `long`, `unsigned long`, `size_t` (C's own) | 8 bytes | SOM's `long` is C's, so 64-bit |
+
+- **Values:** a 32-bit value is read from the register's lower half (`ULONG` stays 32-bit, `os2def.h`).
+- **Results:** an `APIRET`, a handle or an unsigned value comes back zero-extended; a signed `long`, `int` or `short` sign-extended; a data pointer whole.
+- **Structures** are laid out as the SDK's headers declare them under `__x86_64__`: pointers 8 bytes, with the headers' own packing kept (PM's structures packed at 2, as in a 32-bit program), not the psABI's natural alignment. One without pointers, `long` or 64-bit members is laid out as in a 32-bit program and is passed as it is.
+- **VIO, KBD and MOU** are plain System V calls with their arguments in the declared order; there is no Pascal order for a WE program.
+
+### Memory
+
+| Where | Address | Size | Asked for with |
+|---|---|---|---|
+| The program, its stacks and ordinary allocations | below 4 GB | the 32-bit layout ([Guest Memory Layout](#guest-memory-layout)) | the image; `DosAllocMem` |
+| The pool's window | from 4 GB (`0x1_0000_0000`) | 2.75 GB, committed from the process's own pool | `DosAllocMem` with `OBJ_ANY` |
+| The reservation area | from 512 GB (`0x80_0000_0000`) | 64 GB of address space (1 to 512 GB: `WARPINE_HIGH_MEMORY_AREA`, or the settings' `[high-memory] area`) over 3 GB of frames | `DosAllocMem` with `WRP_OBJ_AREA` (`os2/warpine.h`, Warpine's own flag) |
+
+- **`OBJ_ANY` stays in the pool.** When the pool is full it fails with `ERROR_NOT_ENOUGH_MEMORY`; it never gives area memory by itself (ADR-0213, stage 6). The window's tables sit at its top, so a little less than 2.75 GB can be allocated.
+- **A process may have no pool or no area** (the host gives none, or `WARPINE_HIGH_MEMORY=off` or `pool`): without a pool `OBJ_ANY` allocates below 4 GB, as the flag allows. `WARPINE_HIGH_MEMORY=area` is for tests: `OBJ_ANY` memory from the area first. `WRP_OBJ_AREA` is refused with `OBJ_TILE` and to a 32-bit program, and answers `ERROR_NOT_ENOUGH_MEMORY` where the process has no area.
+- **The area's frames are taken as pages are first touched:** reserving and committing cost address space, and a commit past the frames fails with `ERROR_NOT_ENOUGH_MEMORY`.
+- **Page states** (`DosSetMem`, `DosQueryMem`, guard pages, read-only pages, `PAG_EXECUTE`) work alike in all three places. `DosFreeMem` / `DosSetMem` of an address the program has no memory at answer `ERROR_INVALID_ADDRESS`.
+- **An object's size is a `ULONG`:** no single object of 4 GB or more.
+- **Code:** a program's image and every address Warpine calls (procedures, thread functions, handlers) lie below 4 GB. Only code objects and `PAG_EXECUTE` memory may run.
+
+### What a WE program may call
+
+Only the 998 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+
+`DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
+
+| Modules | Calls | How their pointers are taken |
+|---|---|---|
+| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 180 | where they are, at the program's width |
+| TCPIP64 (below; not SO32DLL / TCP32DLL) | its own table | where they are |
+| VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
+| PMWIN | 219 | strings, buffers, records and message parameters where they are |
+| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's bits where they are |
+| SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
+| WARPINE | 42 | the bus calls as SOM's; the others as copies |
+
+### Where a call's memory may lie
+
+A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 422 calls to it). The limits:
+
+- **Five calls take only some of their pointers in the reservation area:** `WinCreateWindow` (its control data and presentation parameters), `WinFileDlg` and `WinFontDlg` (the strings their structure names; the structure itself may lie there), `DrgSendTransferMsg` (its message parameters) and `WinSetFileIcon` (its `ICONINFO` passes only as NULL, anywhere). So do some built-in controls' structures in messages: the MLE's import and export buffer, the notebook's `BOOKTEXT` and page information, the spin button's array.
+- **A pointer that goes as a copy** is bounded at 1 MB a call, for all of a call's copies together (`GpiQueryMetaFileBits` past it is refused).
+- **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused.
+- **These limits are why area memory is asked for** and never given by `OBJ_ANY`.
+
+**Refusals.** A pointer that is no memory is failed by the call's handler as a bad pointer below 4 GB is, after the checks the handler makes first, so a bad buffer does not hide a bad handle. An argument the call cannot take at all (a window or hook procedure's address past 4 GB, a pointer the call takes only below 4 GB or in the window) fails the call before it runs; the upper half of a register that carries a 32-bit value is ignored, never refused:
+
+| The call's result | It answers |
+|---|---|
+| an error code (`APIRET`, `SPLERR`) | `ERROR_INVALID_PARAMETER` (87) |
+| a PM result (`BOOL`, a handle, `GPI_ERROR`) | 0, with `PMERR_INVALID_PARAMETERS` as the thread's PM error |
+| a pointer | NULL |
+| a TCPIP64 result | -1 with `SOCEFAULT` (a pointer result NULL with it) |
+
+A call for whose copies Warpine has no memory answers `ERROR_NOT_ENOUGH_MEMORY` (a PM call 0 with `PMERR_INSUFFICIENT_MEMORY`).
+
+**Pointers the call writes.** A pointer to a pointer the call writes (`DosAllocMem`'s `ppb` …) is an 8-byte place, written whole, whatever it held before; a place the call also reads (UCONV's buffer and count places) is refused when its value is past 32 bits. An address in the pool comes back as its window address.
+
+### Structures laid out otherwise
+
+A structure holding pointers, `long` or 64-bit members has a 64-bit layout of its own. Warpine converts these, at the call boundary or in the call's own handler; the one such structure no call converts is `WinSetFileIcon`'s `ICONINFO`, which passes only as NULL.
+
+Converted: `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`, and `DosQueryPathInfo` / `DosQueryFileInfo` at `FIL_QUERYEASFROMLIST`, `DosSetPathInfo` / `DosSetFileInfo` at `FIL_QUERYEASIZE`), `FILELOCKL` (`DosSetFileLocksL`, `DosProtectSetFileLocksL`, `DosCancelLockRequestL`), `PRFPROFILE` (`PrfQueryProfile`, `PrfReset`), `PROGDETAILS` (`WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`; its `Length` narrowed to the 32-bit size it covers), `PROGTITLE` (`PrfQueryProgramTitles`) and arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, at most 1024). Each is passed in its 64-bit layout, as the SDK headers declare it under `__x86_64__`; what the call writes (a count, `oError`, `Actual` / `RetCode`) comes back into it. `samples/we_struct_test`.
+
+`VIOMODEINFO` (`VioGetMode` / `VioSetMode`, its `cb` narrowed) and `VIOPHYSBUF` are converted too. A converted structure may lie anywhere in the program's memory, and so may what its pointers name: a `PROGDETAILS`' strings and environment, `PRFPROFILE`'s buffers, `DevOpenDC`'s and `SplQmOpen`'s open data, a `POLYGON`'s points, `HELPINIT`'s strings and its help table.
+
+### PM
+
+ADR-0188. PMWIN and PMGPI calls; a window or dialog procedure (`PFNWP`) is code below 4 GB, called back as a System V function (`hwnd`, `msg`, `mp1`, `mp2` in RDI, RSI, RDX, RCX, the `MRESULT` in RAX); `MPARAM`s and `MRESULT`s are 64-bit: whole between the program and its own window procedures (sent, posted, through the `QMSG` loop and dialogs), a value past 32 bits given to Warpine's own handling (a built-in control, `WinDefWindowProc`) taken as a pointer above 4 GB (one into the pool's window lowered; one into the reservation area whole for the messages whose handling takes it there, no memory for the others, ADR-0213 stage 5b), whole to another thread's window, through `WinBroadcastMsg` (addendum 5) and to another program's window procedures (desktop protocol 30, addendum 10: a 32-bit receiver gets the low halves; a remote send's `MRESULT` past 32 bits comes back whole to a WE sender, its low half to a 32-bit one, protocol 31, addendum 11) (ADR-0188 addendum 2); `QMSG` is the 40-byte 64-bit one, and `CLASSINFO` the 16-byte one (`WinQueryClassInfo` gives the window procedure back whole). `WinQueryWindowPtr` gives back a pointer above 4 GB that `WinSetWindowPtr` kept. Dialogs (`WinDlgBox`, `WinLoadDlg`), menus from the program's resources, controls' notifications (`WM_CONTROL`), owner drawing (`WM_MEASUREITEM`, `WM_DRAWITEM` with its `OWNERITEM`) and timers reach 64-bit procedures as they reach 32-bit ones; `MENUITEM`, `OWNERITEM`, `SWCNTRL` and `FRAMECDATA` are laid out alike. A structure with pointers that a message points to reaches a WE procedure at the program's width where Warpine builds it so (*Calls into the program*, below); the others are open work (`doc/TODOs.md`).
+
+A value past 32 bits in a message parameter given to Warpine's own handling (a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to) is taken as a pointer and read where it points, in the reservation area too.
+
+- **Hooks** (round eight W2, round nine W3, ADR-0188 addenda 9 and 12): `WinSetHook` takes a 64-bit procedure for the help, find-word, code-page, destroy-window and message-control hooks, and for the input, message-filter, send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole; `HK_CHECKMSGFILTER`, `HK_MSGINPUT` and the kinds Warpine does not call are refused (`PMERR_INVALID_PARAMETERS`).
+- **Drag transfers and object classes** (round nine W4, ADR-0188 addendum 13): `DrgAllocDragtransfer` makes a WE program's `DRAGTRANSFER`s at their 32-byte layout (`cb` 32; `DrgPostTransferMsg` / `DrgSendTransferMsg` clear `fsReply` at 30, `DrgFreeDragtransfer` takes them back), `WinEnumObjectClasses` writes its chain of 24-byte `OBJCLASS` with the program's own pointers (raised with a buffer above 4 GB), and `DrgDragFiles` reads its tables of 8-byte `PSZ`s, as many as its count. A rendering conversation between a WE and a 32-bit program is not converted yet.
+
+### SOM
+
+ADR-0189. the kernel's functions and the root classes' methods; every SOM structure (method tables, `ClassData`, `somStaticClassInfo`, `somId`, `Environment`, sequences, `any` …) has words of 8 bytes, each pointer, `long` and `unsigned long` of the SDK's headers, and instance data is 8-aligned. A `long` or pointer result is 64-bit (`somGetMethodIndex`'s -1 is -1). `somApply`, `somDispatch` and `somVaBuf` take the System V `va_list`, which a WE apply stub reads with `va_arg` (`SOM_APPLY_ARG`); `somPrintf`, `somLPrintf` and `TypeCodeNew` are the SDK's guest code (over `somVprintf`, `WrpSomVLPrintf`, `WrpTypeCodeNewV`). TypeCodes give LP64's sizes. `$(OS2_WE_LIBWPS)` and `$(OS2_WE_LIBSOMIR)` are the Workplace Shell and Interface Repository classes as x86-64 code, `$(OS2_WE_WPS_DLL)` and `$(OS2_WE_SOMIR_DLL)` the same as WE DLLs (`WPSCLS.DLL`, `SOMIR.DLL`; ADR-0189 addendum); `SOMLoadModule` loads a WE class DLL and calls its `SOMInitModule` System V. The bus calls' `any` values are laid out at the same width; a `long` value must fit CDR's 32 bits.
+
+### Calls into the program
+
+Warpine calls a WE program's code as System V functions, on the program's own thread:
+
+| What | Arguments | Result |
+|---|---|---|
+| A window or dialog procedure (`PFNWP`) | `hwnd`, `msg`, `mp1`, `mp2` in RDI, RSI, RDX, RCX; `MPARAM`s whole | the `MRESULT` in RAX |
+| A hook (the kinds above) | its prototype's; a `QMSG` at its 40-byte layout | RAX |
+| The program's entry point | the module handle in RDI, 0 in RSI, the environment in RDX, the command line in RCX | returning ends the program |
+| A thread's function (`DosCreateThread`) | its parameter in RDI, passed whole (the header's type is `ULONG`) | none |
+| An exit-list routine (`DosExitList`) | the termination code in RDI | none |
+| An exception handler | the report in RDI, the registration record in RSI, the context in RDX, 0 in RCX: the 64-bit records `os2/dos.h` declares (see *WE programs' handlers* under DOSCALLS) | its `XCPT_CONTINUE_*` answer |
+| A DLL's `_DLL_InitTerm` | the module handle in RDI, 0 or 1 in RSI | 1 for success |
+| A SOM method, an apply stub, a class's initializer | SOM's, in 8-byte words | RAX |
+
+Structures a message points to reach a procedure at the program's width: `WM_CREATE`'s `CREATESTRUCT`, window parameters, a `QMSG`, the container's structures, `OWNERITEM`. A C++ exception passes through the calls ADR-0207 lists (window procedures, `WM_CREATE`, sends, `_DLL_InitTerm`, `WM_DESTROY`), as for a 32-bit program. Code Warpine calls must lie below 4 GB.
+
+### WE DLLs
+
+ADR-0198. `lx-link --we --dll` links one (`$(OS2_WE_DLL0)` first, the SDK's start-up as for 32-bit DLLs); a WE program imports from it when linked with it, and loads it with `DosLoadModule` (and `SOMLoadModule`, which then calls its `SOMInitModule` or `<className>NewClass`). It is found, loaded and bound as a 32-bit DLL is (beside the program, `LIBPATH`, a package's DLLs; the DLLs it imports first; 8-byte fixups; exports by name and ordinal through `DosQueryProcAddr`, whose entry point fills an 8-byte place). Its `_DLL_InitTerm` is a System V function: the module handle in RDI, 0 (initialization) or 1 (termination) in RSI, 1 for success in EAX; the program's imported DLLs initialize before its entry point (a failure ends it with `ERROR_INIT_ROUTINE_FAILED`, 295), `DosLoadModule`'s before it returns, and `DosFreeModule` of the last reference calls it with 1 before the module is freed; it is not called at the process's end. A WE process loads no LX DLL, and a 32-bit or 16-bit process no WE DLL: `DosLoadModule` returns `ERROR_BAD_EXE_FORMAT` (193), and `lx-link` refuses to link a module with a DLL of the other width. `WinLoadLibrary` / `WinLoadProcedure` / `WinDeleteLibrary` load, reach and free one as `DosLoadModule` / `DosQueryProcAddr` / `DosFreeModule` do, its routine called alike. A C++ WE DLL linked with `$(OS2_WE_LIBCXX)` registers its unwind tables as a 32-bit one does (`WrpRegisterUnwindTables`, from its runtime's constructor), so exceptions pass between it and the program both ways (`samples/cxx_test`'s `CXXWE.DLL`). From `-g` objects `lx-link` writes its ELF64 debug companion, which `--gdb`'s library list names at its objects' addresses (`samples/we_dll_test`; `gdb_debugs_a_we_dll`).
+
+### The console
+
+Started on a terminal, a WE program opens in a VIO window of its own, as a 32-bit text program does (`WARPINE_HEADLESS`, or a standard output that is no terminal: none), and reaches it through `DosRead` / `DosWrite` on handles 0–2 and the VIO, KBD and MOU calls (`samples/we_vio_test`). Their pointers may lie anywhere in the program's memory: one into the reservation area reaches the subsystem as a copy below 4 GB as long as the call reads or writes there, written back after it (ADR-0213 addendum 2026-12-20).
+
+### What is not there
+
+- **32-bit and 16-bit code in a WE process:** a 32-bit DLL is refused (`ERROR_BAD_EXE_FORMAT`, 193); there are no thunks between the widths.
+- **SO32DLL and TCP32DLL:** their records hold 32-bit pointers. TCPIP64 serves instead (under *Implemented APIs*).
+- **Calls outside the table:** what the SDK's headers do not declare, the three whose handlers work on a 32-bit CPU state (`DosDumpProcess`, `DosFlatToSel`, `DosSelToFlat`), and REXX and multimedia (MDM), which have no WE calls.
+- **Callbacks other than those above**, and the hook kinds Warpine does not call (`HK_LOADER`, `HK_CALLHOOK`, `HK_PLIST_*`, `HK_WINDOWDC` …): refused.
+- **A rendering conversation** (drag and drop) between a WE and a 32-bit program is not converted.
+- **An object of 4 GB or more**, and code above 4 GB.
+- **Area memory without asking:** see *Memory*.
+
+---
+
 
 ## OS/2 Error Codes
 
