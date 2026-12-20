@@ -732,7 +732,8 @@ pub mod pm {
 
         /// Remove item `id`, a submenu of its own destroyed with it
         /// (`MM_DELETEITEM`, searched in submenus too): how many items
-        /// the menu it was in has left.
+        /// this menu itself then has (unchanged when the item was in a
+        /// submenu, or was not found).
         pub fn delete_item(&self, id: u16) -> u32 {
             u32::from(short1_from_mp(send(self.0, sys::MM_DELETEITEM, mp_from_2short(id, 1), core::ptr::null_mut())))
         }
@@ -755,11 +756,6 @@ pub mod pm {
             };
             // SAFETY: plain values.
             unsafe { sys::WinPopupMenu(owner, owner, self.0, x, y, item, flags) != 0 }
-        }
-
-        /// Take the menu off the screen (`MM_ENDMENUMODE`, dismissed).
-        pub fn end(&self) {
-            send(self.0, sys::MM_ENDMENUMODE, mp_from_long(1), core::ptr::null_mut());
         }
     }
 
@@ -1108,6 +1104,17 @@ pub mod pm {
             send(self.0, sys::BKM_SETTABTEXT, mp_from_long(page), mp_from_ptr(text.as_ptr())) as usize != 0
         }
 
+        /// `BKM_QUERYTABTEXT` (its `BOOKTEXT`): page `page`'s tab text, in
+        /// `buf` (as much as fits; empty for no such page).
+        pub fn tab_text<'b>(self, page: u32, buf: &'b mut [u8]) -> &'b [u8] {
+            let bt = sys::BOOKTEXT { pString: buf.as_mut_ptr().cast(), textLen: u32::try_from(buf.len()).unwrap_or(u32::MAX) };
+            // The text and its NUL go into `buf`, at most `textLen` bytes;
+            // a failed query answers `BOOKERR_INVALID_PARAMETERS` (-1).
+            let n = long_from_mp(send(self.0, sys::BKM_QUERYTABTEXT, mp_from_long(page), mp_from_ptr(&bt as *const sys::BOOKTEXT)));
+            if n == u32::MAX { return &[]; }
+            &buf[..(n as usize).min(buf.len())]
+        }
+
         /// `BKM_SETPAGEWINDOWHWND`: the window page `page` shows.
         pub fn set_page_window(self, page: u32, window: sys::HWND) -> bool {
             send(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0
@@ -1207,11 +1214,16 @@ pub mod pm {
             let order = |from: u32| mp_from_2short(from as u16, sys::CMA_ITEMORDER as u16);
             let mut rec = send(self.0, sys::CM_QUERYRECORD, core::ptr::null_mut(), order(sys::CMA_FIRST)) as sys::PRECORDCORE;
             for _ in 0..index {
-                // A failed query answers -1.
-                if rec.is_null() || rec as usize == usize::MAX { break; }
+                if Self::no_record(rec) { break; }
                 rec = send(self.0, sys::CM_QUERYRECORD, rec.cast(), order(sys::CMA_NEXT)) as sys::PRECORDCORE;
             }
-            if rec as usize == usize::MAX { core::ptr::null_mut() } else { rec }
+            if Self::no_record(rec) { core::ptr::null_mut() } else { rec }
+        }
+
+        /// Whether a query's answer names no record: NULL, or the -1 of
+        /// a failed query, which is a 32-bit value at both widths.
+        fn no_record(rec: sys::PRECORDCORE) -> bool {
+            rec.is_null() || rec as usize as u32 == u32::MAX
         }
 
         /// The text of `rec`, a record of this container or NULL, in `buf`.
@@ -1246,7 +1258,7 @@ pub mod pm {
         pub fn selected<'b>(self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
             let rec = send(self.0, sys::CM_QUERYRECORDEMPHASIS, mp_from_long(sys::CMA_FIRST), mp_from_long(sys::CRA_SELECTED))
                 as sys::PRECORDCORE;
-            if rec.is_null() || rec as usize == usize::MAX { return None; }
+            if Self::no_record(rec) { return None; }
             Some(Self::record_text(rec, buf))
         }
 
@@ -1290,10 +1302,21 @@ pub mod pm {
         }
 
         /// `VM_SETITEM`: the text of the item at (`row`, `column`) of a
-        /// `VS_TEXT` value set. `'static`: the control may keep the
-        /// pointer.
+        /// `VS_TEXT` value set. `'static`: the API lets a control keep
+        /// the pointer.
         pub fn set_text(self, row: u16, column: u16, text: &'static CStr) -> bool {
             send(self.0, sys::VM_SETITEM, mp_from_2short(row, column), mp_from_ptr(text.as_ptr())) as usize != 0
+        }
+
+        /// `VM_QUERYITEM` (its `VSTEXT`): the text of the item at (`row`,
+        /// `column`), in `buf` (as much as fits; empty for no such item).
+        pub fn text<'b>(self, row: u16, column: u16, buf: &'b mut [u8]) -> &'b [u8] {
+            let vt = sys::VSTEXT { pszItemText: buf.as_mut_ptr().cast(), ulBufLen: u32::try_from(buf.len()).unwrap_or(u32::MAX) };
+            // The text and its NUL go into `buf`, at most `ulBufLen` bytes;
+            // a failed query answers -1.
+            let n = long_from_mp(send(self.0, sys::VM_QUERYITEM, mp_from_2short(row, column), mp_from_ptr(&vt as *const sys::VSTEXT)));
+            if n == u32::MAX { return &[]; }
+            &buf[..(n as usize).min(buf.len())]
         }
 
         /// `VM_SELECTITEM`: the item at (`row`, `column`) selected.
@@ -1314,6 +1337,11 @@ pub mod pm {
     /// when dropped.
     pub struct Clipboard(sys::HAB);
 
+    /// The shared block of the text this program last put on the
+    /// clipboard ([`Clipboard::set_text`]), 0 for none: freed once the
+    /// clipboard no longer names it.
+    static OWN_TEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
     impl Clipboard {
         /// Open it; `None` when it cannot be opened.
         pub fn open(anchor: &Anchor) -> Option<Clipboard> {
@@ -1321,16 +1349,24 @@ pub mod pm {
             (unsafe { sys::WinOpenClipbrd(anchor.handle()) } != 0).then_some(Clipboard(anchor.handle()))
         }
 
-        /// Empty it (`WinEmptyClipbrd`).
+        /// Empty it (`WinEmptyClipbrd`). The block of a text this
+        /// program put there is freed.
         pub fn clear(&self) -> bool {
             // SAFETY: plain values.
-            unsafe { sys::WinEmptyClipbrd(self.0) != 0 }
+            if unsafe { sys::WinEmptyClipbrd(self.0) } == 0 { return false; }
+            let old = OWN_TEXT.swap(0, core::sync::atomic::Ordering::Relaxed);
+            if old != 0 {
+                // SAFETY: a block `set_text` allocated, which the emptied
+                // clipboard no longer names; nothing else holds it.
+                unsafe { sys::DosFreeMem(old as usize as sys::PVOID) };
+            }
+            true
         }
 
-        /// Put `text` on it as `CF_TEXT`, in place of what it holds: a
-        /// copy with its NUL in giveable shared memory, which the
-        /// clipboard owns from then on. FALSE for a text with a NUL in it
-        /// or without memory.
+        /// Put `text` on it as `CF_TEXT`, in place of everything it
+        /// holds: a copy with its NUL in giveable shared memory, which
+        /// stays until this program empties the clipboard or sets another
+        /// text. FALSE for a text with a NUL in it or without memory.
         pub fn set_text(&self, text: &[u8]) -> bool {
             if text.contains(&0) { return false; }
             let Some(size) = u32::try_from(text.len()).ok().and_then(|n| n.checked_add(1)) else { return false };
@@ -1350,9 +1386,17 @@ pub mod pm {
                 core::ptr::copy_nonoverlapping(text.as_ptr(), block.cast::<u8>(), text.len());
                 block.cast::<u8>().add(text.len()).write(0);
             }
-            self.clear();
-            // SAFETY: plain values; the clipboard takes the memory.
-            if unsafe { sys::WinSetClipbrdData(self.0, addr, sys::CF_TEXT, sys::CFI_POINTER) } != 0 { return true; }
+            // The clipboard must not name the block `clear` frees.
+            if !self.clear() {
+                // SAFETY: the block is still this program's.
+                unsafe { sys::DosFreeMem(block) };
+                return false;
+            }
+            // SAFETY: plain values; the clipboard names the memory.
+            if unsafe { sys::WinSetClipbrdData(self.0, addr, sys::CF_TEXT, sys::CFI_POINTER) } != 0 {
+                OWN_TEXT.store(addr, core::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
             // SAFETY: the block is still this program's.
             unsafe { sys::DosFreeMem(block) };
             false
@@ -1484,20 +1528,26 @@ pub mod pm {
                 for (i, item) in items.iter().enumerate() {
                     // SAFETY: the strings are NUL-terminated.
                     let handle = |s: &CStr| unsafe { sys::DrgAddStrHandle(s.as_ptr().cast()) };
+                    // One reference a field, as `drop` gives one back a
+                    // field: equal texts share a counted handle.
                     let mut di = sys::DRAGITEM {
                         hwndItem: source, ulItemID: item.id, hstrType: handle(item.kind), hstrRMF: handle(item.rmf),
                         hstrContainerName: handle(item.container), hstrSourceName: handle(item.source_name),
                         hstrTargetName: handle(item.target_name), cxOffset: 0, cyOffset: 0, fsControl: 0,
                         fsSupportedOps: item.operations,
                     };
-                    // SAFETY: `di` is a DRAGITEM of the size given; `i` is
-                    // below the count allocated.
-                    if unsafe { sys::DrgSetDragitem(info, &mut di, core::mem::size_of::<sys::DRAGITEM>() as u32, i as u32) } == 0 {
+                    let handles = [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName];
+                    // A string without a handle (too long, or no room), or
+                    // an item not set (SAFETY: `di` is a DRAGITEM of the
+                    // size given; `i` is below the count allocated).
+                    if handles.contains(&0)
+                        || unsafe { sys::DrgSetDragitem(info, &mut di, core::mem::size_of::<sys::DRAGITEM>() as u32, i as u32) } == 0
+                    {
                         // The item's handles are in no DRAGINFO: deleted
                         // here; dropping `made` frees the items before it.
-                        for hstr in [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName] {
-                            // SAFETY: a handle made above.
-                            unsafe { sys::DrgDeleteStrHandle(hstr) };
+                        for hstr in handles {
+                            // SAFETY: a handle made above, or 0.
+                            if hstr != 0 { unsafe { sys::DrgDeleteStrHandle(hstr) }; }
                         }
                         return None;
                     }
@@ -1510,7 +1560,9 @@ pub mod pm {
             ///
             /// # Safety
             /// `mp1` must be the first parameter of such a message, while
-            /// its window procedure handles it.
+            /// its window procedure handles it, and the value must be
+            /// dropped before that procedure returns: later its address
+            /// may name another drag's `DRAGINFO`.
             pub unsafe fn access(mp1: sys::MPARAM) -> Option<Info> {
                 let info = mp1 as sys::PDRAGINFO;
                 // SAFETY: the caller's word: a drag's DRAGINFO.
@@ -1590,12 +1642,25 @@ pub mod pm {
 
         impl Drop for Info {
             fn drop(&mut self) {
-                // SAFETY: the DRAGINFO this value holds: the source's own
-                // with its string handles, or the access a message gave.
-                unsafe {
-                    if self.own { sys::DrgDeleteDraginfoStrHandles(self.info); }
-                    sys::DrgFreeDraginfo(self.info);
+                if self.own {
+                    // One reference back for each field `new` took one
+                    // for (`DrgDeleteDraginfoStrHandles` would give back
+                    // one a distinct handle only).
+                    for i in 0..self.count() {
+                        let item = self.item(i);
+                        if item.is_null() { continue; }
+                        // SAFETY: an item of this DRAGINFO, copied out
+                        // (packed: unaligned).
+                        let di = unsafe { item.read_unaligned() };
+                        for hstr in [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName] {
+                            // SAFETY: plain values.
+                            if hstr != 0 { unsafe { sys::DrgDeleteStrHandle(hstr) }; }
+                        }
+                    }
                 }
+                // SAFETY: the DRAGINFO this value holds: the source's
+                // own, or the access a message gave.
+                unsafe { sys::DrgFreeDraginfo(self.info) };
             }
         }
     }

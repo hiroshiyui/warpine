@@ -1750,7 +1750,7 @@ Only the 998 calls of Warpine's table of WE calls (generated from the SDK header
 A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 422 calls to it). The limits:
 
 - **Every call takes its pointers there** (since round twenty-nine). `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
-- **Some built-in controls' structures in messages** are read below 4 GB or in the window only: the MLE's import and export buffer, the notebook's `BOOKTEXT` and page information, the spin button's array.
+- **Some built-in controls' structures in messages** are read below 4 GB or in the window only: the MLE's import and export buffer, the notebook's page information (`BOOKPAGEINFO`, which is also read at the 32-bit layout: a WE program cannot use `BKM_QUERYPAGEINFO` / `BKM_SETPAGEINFO` yet), the spin button's array.
 - **A pointer that goes as a copy** is bounded at 1 MB a call, for all of a call's copies together (`GpiQueryMetaFileBits` past it is refused).
 - **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused. A stand-in is released when the program frees the object of the area its address lies in (`DosFreeMem`); a word still holding it then names no memory (once the table has been used up and its steps are given out again, it may name other memory of the program's own, as a dangling pointer does).
 - **These limits are why area memory is asked for** and never given by `OBJ_ANY`.

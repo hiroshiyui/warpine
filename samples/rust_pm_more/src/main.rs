@@ -151,6 +151,7 @@ fn menu_checks(frame: sys::HWND) {
            bar.set_item_text(IDM_ADDED, c"~Renamed") && bar.item_text(IDM_ADDED, &mut buf) == b"~Renamed"
            && bar.set_item_text(IDM_OPEN, c"~Open...") && bar.item_text(IDM_OPEN, &mut buf) == b"~Open...");
     report("MM_SETITEMTEXT of an item that is not there fails", !bar.set_item_text(999, c"none"));
+    report("MM_DELETEITEM of an item that is not there: the count unchanged", bar.delete_item(999) == 2);
     report("MM_DELETEITEM: the bar has one item again", bar.delete_item(IDM_ADDED) == 1 && bar.item_count() == 1
            && bar.item_text(IDM_ADDED, &mut buf).is_empty());
 }
@@ -166,6 +167,13 @@ fn accelerator_checks(anchor: &pm::Anchor, frame: sys::HWND) {
     let second = Accelerators::load(anchor, ID_MAIN);
     report("a second table, destroyed (WinDestroyAccelTable); the frame keeps its own",
            second.is_some_and(|t| t.handle() != table.handle() && t.destroy()) && Accelerators::of(anchor, Some(frame)) == Some(table));
+    let queue_table = Accelerators::load(anchor, ID_MAIN);
+    report("the queue's table: none at first, then the one set for it",
+           Accelerators::of(anchor, None).is_none()
+           && queue_table.is_some_and(|t| t.set_for(anchor, None) && Accelerators::of(anchor, None) == Some(t)));
+    report("... destroyed: the queue has none, the frame its own still",
+           queue_table.is_some_and(|t| t.destroy()) && Accelerators::of(anchor, None).is_none()
+           && Accelerators::of(anchor, Some(frame)) == Some(table));
 }
 
 /// A value set, a container's records by index and a notebook's page
@@ -176,7 +184,10 @@ fn control_checks(client: sys::HWND) {
     let set = ValueSet::create(client, sys::VS_TEXT | sys::VS_BORDER | sys::WS_VISIBLE, at(10, 10, 120, 60), ID_VALUESET, 2, 3);
     report("WinCreateWindow (value set of 2 rows by 3 columns, its VSCDATA)", set.is_some() && pm::child(client, ID_VALUESET) == set.map(|s| s.0));
     if let Some(set) = set {
-        report("VM_SETITEM: texts", set.set_text(1, 1, c"a") && set.set_text(2, 3, c"f"));
+        report("VM_SETITEM: texts", set.set_text(1, 1, c"a") && set.set_text(2, 3, c"fig"));
+        report("VM_QUERYITEM: the texts read back, cut to a short buffer",
+               set.text(1, 1, &mut buf) == b"a" && set.text(2, 3, &mut buf) == b"fig" && set.text(2, 3, &mut buf[..3]) == b"fi"
+               && set.text(1, 2, &mut buf).is_empty() && set.text(3, 1, &mut buf).is_empty());
         report("VM_SETITEM past the grid fails", !set.set_text(3, 1, c"x") && !set.set_text(1, 4, c"x"));
         report("VM_SELECTITEM, VM_QUERYSELECTEDITEM", set.select(2, 3) && set.selected() == (2, 3));
         report("VM_SELECTITEM past the grid fails, the selection kept", !set.select(3, 3) && set.selected() == (2, 3));
@@ -203,6 +214,10 @@ fn control_checks(client: sys::HWND) {
     if let Some(book) = book {
         let pages = (book.push_page(), book.push_page());
         if let (Some(first), Some(second)) = pages {
+            report("BKM_SETTABTEXT, BKM_QUERYTABTEXT (its BOOKTEXT), cut to a short buffer",
+                   book.set_tab_text(first, c"First") && book.tab_text(first, &mut buf) == b"First"
+                   && book.tab_text(first, &mut buf[..4]) == b"Fir" && book.tab_text(second, &mut buf).is_empty());
+            report("BKM_QUERYTABTEXT of a page that is not there", book.tab_text(first.wrapping_add(1000), &mut buf).is_empty());
             report("BKM_DELETEPAGE (BKA_SINGLE): one page left, the other on top",
                    book.turn_to(first) && book.remove_page(first) && book.page_count() == 1 && book.top_page() == Some(second));
             report("BKM_DELETEPAGE of a page that is gone fails", !book.remove_page(first));
@@ -226,9 +241,10 @@ fn clipboard_checks(anchor: &pm::Anchor) {
         report("a second text replaces the first", clip.set_text(b"again") && clip.text(&mut buf) == Some(&b"again"[..]));
         report("... cut to a short buffer", clip.text(&mut buf[..3]) == Some(&b"aga"[..]));
     }
-    // Closed when dropped: it opens again, and holds the text still.
+    // Closed when dropped (which no call shows: Warpine's WinOpenClipbrd
+    // never waits): opened again, it holds the text still.
     let again = Clipboard::open(anchor);
-    report("WinCloseClipbrd when dropped: opened again, the text still there",
+    report("opened again, the text still there",
            again.as_ref().is_some_and(|c| c.text(&mut buf) == Some(&b"again"[..])));
     report("the empty text", again.as_ref().is_some_and(|c| c.set_text(b"") && c.text(&mut buf) == Some(&b""[..])));
     if let Some(c) = again { c.clear(); }
@@ -249,6 +265,7 @@ fn help_checks(anchor: &pm::Anchor, frame: sys::HWND) {
         }
         Err(_) => report("WinCreateHelpInstance", false),
     }
+    report("a help instance without a library", Help::create(anchor, c"Rust help", None).is_ok());
 }
 
 /// A DRAGINFO made and read back without a drag.
@@ -268,6 +285,7 @@ fn drag_data_checks(client: sys::HWND) {
     report("DrgVerifyType: a type among several", info.is_kind(1, c"Plain Text") && info.is_kind(1, c"Bitmap") && !info.is_kind(1, c"Icon"));
     report("DrgVerifyRMF", info.renders(1, c"DRM_OS2FILE", c"DRF_BITMAP") && !info.renders(1, c"DRM_OS2FILE", c"DRF_TEXT"));
     report("the operations allowed", info.operations(0) == (sys::DO_COPYABLE | sys::DO_MOVEABLE) as u16 && info.operations(1) == sys::DO_COPYABLE as u16);
+    report("DrgQueryStrName into a short buffer: cut, with room for its NUL", info.name(1, drag::Name::Source, &mut buf[..4]) == b"A.B");
     report("nothing past the last item", info.name(2, drag::Name::Source, &mut buf).is_empty() && info.operations(2) == 0 && !info.is_kind(2, c"Bitmap"));
 }
 
@@ -315,6 +333,8 @@ pub extern "C" fn os2_main() -> u32 {
            OVER.load(Ordering::Relaxed) > 0 && OVER_OK.load(Ordering::Relaxed));
     report("DM_DROP once, the item read again", DROPS.load(Ordering::Relaxed) == 1 && DROP_OK.load(Ordering::Relaxed));
     report("DrgDrag answers the window dropped on", DROPPED_ON_CLIENT.load(Ordering::Relaxed));
+    report("the frame's table destroyed: the frame has none",
+           Accelerators::of(&anchor, Some(frame)).is_some_and(|t| t.destroy()) && Accelerators::of(&anchor, Some(frame)).is_none());
     report("WinDestroyWindow", pm::destroy(frame));
     drop(queue);
     drop(anchor);
