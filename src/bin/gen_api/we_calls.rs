@@ -172,8 +172,12 @@ pub struct WeCallSpec {
     /// Whether its result is an error code (`APIRET`, `SPLERR`).
     pub ret_code: bool,
     /// Bit i: argument i is a string the call only reads (`PCSZ`, `const
-    /// char *`): copied whole, up to its NUL, when it lies past 4 GB
-    /// (ADR-0210 stage 6, the generated buffer marks).
+    /// char *`). This mark and the two after it were the lengths the
+    /// call boundary copied memory past 4 GB by (ADR-0210 stage 6); it
+    /// copies by none of them since ADR-0213 stage 6. They stay as what
+    /// the prototype says of each pointer: the three-place test writes
+    /// its data by them, and the subsystem calls' copies are as long as
+    /// `fixed` says (`we_sub.rs`).
     pub strings: u16,
     /// Buffers and their lengths, told by their names (`pInfoBuf` with
     /// `cbInfoBuf`): the buffer's argument, its length's, and whether the
@@ -181,7 +185,7 @@ pub struct WeCallSpec {
     pub buffers: Vec<(u8, u8, bool)>,
     /// Pointers to data of a size the type gives (`PULONG`, a plain
     /// structure): the argument, the size in bytes, and whether the call
-    /// may write it (ADR-0210 stage 6, the second slice).
+    /// may write it.
     pub fixed: Vec<(u8, u32, bool)>,
 }
 

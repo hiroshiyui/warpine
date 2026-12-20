@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The three-place test's list of calls (ADR-0213 addendum 2026-12-19,
 //! round eighteen): `samples/we_places` makes each call a WE program can
-//! make with its memory anywhere (`we_exec::reach`: `Whole` or `Copied`)
+//! make with its memory anywhere (`we_exec::reach`: `Whole`)
 //! three times, its pointers below 4 GB, in the pool's window and in the
 //! reservation area, and the answers must be the same. This module writes
 //! that sample's table, `samples/we_places/calls.inc`, from `WE_CALLS`'
@@ -774,7 +774,7 @@ mod tests {
         }
         let on_disk = std::fs::read_to_string(path()).unwrap_or_default();
         assert!(on_disk == text, "{CALLS_INC} is stale: WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places");
-        // Every call counted `Whole` or `Copied`, made or left out by name.
+        // Every call counted `Whole`, made or left out by name.
         assert_eq!(made + skipped, listed().count());
         assert_eq!(skipped, HINTS.iter().filter(|h| h.skip.is_some()).count());
     }

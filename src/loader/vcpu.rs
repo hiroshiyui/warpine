@@ -759,12 +759,6 @@ impl super::Loader {
                 }
             }
 
-            // A WE thread's PM calls that have returned: what they wrote
-            // into their copies below 4 GB goes back to the program's
-            // memory past it before it runs again (ADR-0210 stage 6).
-            if super::we_exec::has_kept_copies() && let Ok(regs) = vcpu.get_regs() {
-                self.we_settle_returned(regs.rsp, false);
-            }
             // The allocator's allocations and frees into the page tables
             // (ADR-0114).
             self.sync_allocations();
