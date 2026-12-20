@@ -5,6 +5,7 @@
  * kernel. Each check is written as "som_idl_test: <name>: ok" or
  * "... FAIL", then "som_idl_test: done <passed>/<total>".
  */
+#include <os2.h>
 #include "counter.h"
 #include <stdio.h>
 #include <string.h>
@@ -165,6 +166,36 @@ int main( void )
                && r == 115 );
         check( "an unknown method: FALSE", !_somDispatch( k, (somToken *)&r, noneId, k, ev ) );
         somVaBuf_destroy( vb );
+
+        /* Round twenty-nine: the result's place, the method's data and
+           the arguments in memory anywhere (a WE program's in the
+           reservation area, which has no 32-bit address; ADR-0213). */
+        {
+            char *far = 0;
+            ULONG where = sizeof( void * ) == 8 ? WRP_OBJ_AREA : 0;
+            if( DosAllocMem( (PPVOID)&far, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE | where ) == 0 ) {
+                Counter       *k2 = CounterNew();
+                long          *fr = (long *)( far + 0xFFC );            /* across two pages */
+                somMethodData *fmd = (somMethodData *)( far + 0x100 );
+                va_list       *fargs = (va_list *)( far + 0x200 );
+                somVaBuf       fvb = somVaBuf_create( far + 0x300, 128 );
+                *fr = 0;
+                check( "somDispatch through an apply stub: its result's place anywhere",
+                       _somDispatch( k2, (somToken *)fr, addId, k2, ev, 5L ) && *fr == 105 );
+                somVaBuf_add( fvb, (char *)&k2, tk_pointer );
+                somVaBuf_add( fvb, (char *)&ev, tk_pointer );
+                somVaBuf_add( fvb, (char *)&n, tk_long );
+                somVaBuf_get_valist( fvb, fargs );
+                check( "somApply: its result's place, method data and arguments anywhere",
+                       _somGetMethodData( _Counter, addId, fmd ) && somApply( (SOMObject *)k2, (somToken *)fr, fmd, *fargs )
+                       && *fr == 112 );
+                somVaBuf_destroy( fvb );
+                _somFree( k2 );
+                DosFreeMem( far );
+            } else {
+                check( "DosAllocMem for the dispatch calls' memory", 0 );
+            }
+        }
 
         check( "a short, a float and a double, a double result",
                _somDispatch( m, (somToken *)&dr, mixId, m, ev, sa, fb, dc ) && dr == 3.5 );

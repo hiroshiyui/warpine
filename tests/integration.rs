@@ -5903,8 +5903,8 @@ fn som_in_we_programs_from_gcc_and_clang() {
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 49/49"),
-                                    ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 71/71")] {
+        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 57/57"),
+                                    ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 73/73")] {
             let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).output().expect("run make");
             assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
                     String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -5998,7 +5998,7 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("c_som_test: done 49/49"), "{compiler}:\n{text}");
+        assert!(text.contains("c_som_test: done 57/57"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }
@@ -8622,7 +8622,7 @@ fn som_idl_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("som_idl_test: done 71/71"), "{compiler}:\n{text}");
+        assert!(text.contains("som_idl_test: done 73/73"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // Open Watcom's hello and animals, their sources unchanged, from
         // generated bindings (built when Open Watcom's tree is there).

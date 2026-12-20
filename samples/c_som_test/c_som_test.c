@@ -198,6 +198,16 @@ static void SOMLINK constructInit( SOMClass *parentClass, SOMClass *metaClass )
     constructed.classObject = parentClass;
 }
 
+/* The one method of the class somBuildClass makes from static class
+ * information held anywhere (round twenty-nine). */
+static long SOMLINK weigh( SOMObject *somSelf )
+{
+    (void)somSelf;
+    return( 77 );
+}
+typedef long SOMLINK weigh_proc( SOMObject * );
+struct built_class_data { SOMClass *classObject; somMToken weigh; };
+
 static void kernel_checks( void )
 {
     SOMClass *object = SOMObjectClassData.classObject, *meta = SOMClassClassData.classObject;
@@ -388,6 +398,101 @@ int main( void )
                 somSetOutChar( 0 );
                 check( "somPrintf: a string anywhere", strcmp( printed, "<from afar>" ) == 0 );
                 printed[0] = '\0';
+
+                /* Round twenty-nine: the calls round twenty-six left to
+                 * indirect tests, their memory there too. */
+                {
+                    Environment   *fev = (Environment *)( far + 0x2000 );
+                    void          *value = SOMMalloc( 8 );
+                    somToken      *fret = (somToken *)( far + 0x2FFC );     /* across two pages */
+                    somMethodData *fmd = (somMethodData *)( far + 0x2100 );
+                    va_list       *fargs = (va_list *)( far + 0x2200 );
+                    somVaBuf       fvb = somVaBuf_create( far + 0x2300, 64 );
+                    somId          nameId = somIdFromString( "somGetClassName" );
+                    any           *fp = (any *)( far + 0x2500 );
+                    TypeCode       pt;
+
+                    memset( fev, 0, sizeof( *fev ) );
+                    strcpy( far + 0x2400, "::Far::Failure" );
+                    somSetException( fev, USER_EXCEPTION, far + 0x2400, value );
+                    check( "somSetException: an Environment and a name anywhere",
+                           fev->_major == USER_EXCEPTION && strcmp( somExceptionId( fev ), "::Far::Failure" ) == 0
+                           && somExceptionValue( fev ) == value );
+                    somExceptionFree( fev );
+                    check( "somExceptionFree: cleared there", fev->_major == NO_EXCEPTION );
+
+                    *fret = 0;
+                    check( "somDispatch of a root method: its result's place anywhere",
+                           _somDispatch( big, fret, nameId, big ) && *fret && strcmp( (char *)*fret, "BigFar" ) == 0 );
+                    somVaBuf_add( fvb, (char *)&big, tk_pointer );
+                    somVaBuf_get_valist( fvb, fargs );
+                    *fret = 0;
+                    check( "somApply of one: its method data and arguments there too",
+                           _somGetMethodData( Big, nameId, fmd ) && somApply( big, fret, fmd, *fargs )
+                           && *fret && strcmp( (char *)*fret, "BigFar" ) == 0 );
+                    somVaBuf_destroy( fvb );
+
+                    strcpy( far + 0x2600, "FarPoint" );
+                    strcpy( far + 0x2610, "x" );
+                    strcpy( far + 0x2620, "y" );
+                    pt = TypeCodeNew( tk_struct, far + 0x2600, far + 0x2610, TypeCodeNew( tk_long ),
+                                      far + 0x2620, TypeCodeNew( tk_short ), NULL );
+                    *fp = TypeCode_parameter( pt, fev, 3 );
+                    check( "TypeCodeNew / TypeCode_parameter: names anywhere, an Environment there",
+                           pt && fev->_major == NO_EXCEPTION && TypeCode_param_count( pt, fev ) == 5
+                           && TypeCode_equal( fp->_type, fev, TC_string ) && strcmp( *(string *)fp->_value, "y" ) == 0 );
+                    *fp = TypeCode_parameter( pt, fev, 9 );
+                    check( "TypeCode_parameter: its exception raised in an Environment anywhere",
+                           fev->_major == USER_EXCEPTION && strcmp( somExceptionId( fev ), ex_TypeCode_Bounds ) == 0 );
+                    somExceptionFree( fev );
+                    TypeCode_free( pt, fev );
+                }
+                {
+                    /* A class from static class information held there:
+                     * the structure, its ids and their strings, its
+                     * parents' list, its method table and class data. */
+                    somStaticClassInfo       *sci = (somStaticClassInfo *)( far + 0x3000 );
+                    somStaticMethod_t        *smt = (somStaticMethod_t *)( far + 0x3200 );
+                    struct built_class_data  *cds = (struct built_class_data *)( far + 0x3300 );
+                    char                    **strings = (char **)( far + 0x3400 );
+                    somId                    *ids = (somId *)( far + 0x3440 );
+                    SOMClass                 *Built;
+                    SOMObject                *one_built;
+
+                    strcpy( far + 0x3500, "BuiltFar" );
+                    strcpy( far + 0x3510, "SOMObject" );
+                    strcpy( far + 0x3520, "weigh" );
+                    strings[0] = far + 0x3500;
+                    strings[1] = far + 0x3510;
+                    strings[2] = far + 0x3520;
+                    ids[0] = (somId)&strings[0];
+                    ids[1] = (somId)&strings[1];
+                    ids[2] = (somId)&strings[2];
+                    memset( sci, 0, sizeof( *sci ) );
+                    memset( smt, 0, sizeof( *smt ) );
+                    memset( cds, 0, sizeof( *cds ) );
+                    sci->layoutVersion = 1;
+                    sci->numStaticMethods = 1;
+                    sci->majorVersion = 1;
+                    sci->instanceDataSize = 8;
+                    sci->maxMethods = 1;
+                    sci->numParents = 1;
+                    sci->classId = ids[0];
+                    sci->parents = &ids[1];
+                    sci->cds = cds;
+                    sci->smt = smt;
+                    smt->classData = &cds->weigh;
+                    smt->methodId = &ids[2];
+                    smt->method = (somMethodProc *)weigh;
+                    Built = somBuildClass( -1, sci, 1, 0 );
+                    check( "somBuildClass: its static class information anywhere",
+                           Built != 0 && cds->classObject == Built && cds->weigh != 0
+                           && strcmp( _somGetName( Built ), "BuiltFar" ) == 0 && _somDescendedFrom( Built, object ) );
+                    one_built = Built ? _somNew( Built ) : 0;
+                    check( "... its method resolved by the token written there",
+                           one_built && ( (weigh_proc *)somResolve( one_built, cds->weigh ) )( one_built ) == 77 );
+                    if( one_built ) _somFree( one_built );
+                }
                 DosFreeMem( far );
             } else {
                 check( "DosAllocMem for the SOM calls' memory", 0 );
