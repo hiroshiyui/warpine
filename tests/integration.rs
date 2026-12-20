@@ -61,7 +61,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -4259,6 +4259,65 @@ fn we_programs_pass_whole_mparams_to_each_other() {
         std::fs::write(&script, "20000 quit\n").unwrap();
         let out = run_gui_script_env(exe.to_str().unwrap(), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
         assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 7/7"), "{compiler}:\n{out}");
+    }
+}
+
+/// we_callin_test (round thirty): the calls Warpine makes into a WE program
+/// that no other WE sample checks, each a System V call with its
+/// structures at the program's width: WM_MINMAXFRAME's SWP (from
+/// WinSetWindowPos and WinSetMultWindowPos), a subclassed frame's
+/// WM_QUERYFRAMECTLCOUNT / WM_FORMATFRAME, WM_PRESPARAMCHANGED,
+/// WinSendDlgItemMsg, the help hook, the message-control hook's seven
+/// arguments, a message dispatched by interest, the journal-playback
+/// hook's QMSG, WM_DDE_INITIATE / WM_DDE_INITIATEACK with a DDEINIT at 64
+/// bits (it was the 32-bit one), a notebook's BKN_PAGESELECTED and a user
+/// button's BN_PAINT. GCC and clang.
+#[test]
+fn we_program_is_called_with_its_structures_at_64_bits() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_callin_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_callin_test.exe");
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 22/22"), "{compiler} (exit {code:?}):\n{out}");
+    }
+}
+
+/// dde_width_test (round thirty): WinDdeInitiate from a 32-bit program to a
+/// WE one and the other way. The DDEINIT, whose two pointers make its
+/// layout differ, is written at the sender's width and rewritten at the
+/// receiver's when the message arrives; WinDdeRespond's too.
+#[test]
+fn dde_initiate_between_a_32_bit_program_and_a_we_one() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let build = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+                format!("BUILD={}", build.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/dde_width_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    for (parent, child) in [("dde_width_test.exe", "dde_width_test_we.exe"), ("dde_width_test_we.exe", "dde_width_test.exe")] {
+        // Both on drive C, where the parent finds its child beside itself.
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("warpine/drive_c/DW");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [parent, child] { std::fs::copy(build.path().join(name), dir.join(name)).unwrap(); }
+        let script = home.path().join("session.script");
+        std::fs::write(&script, "20000 quit\n").unwrap();
+        let exe = dir.join(parent);
+        let data_home = home.path().to_str().unwrap();
+        let out = run_gui_script_args(exe.to_str().unwrap(), &[child], &script, true,
+                                      &[("XDG_DATA_HOME", data_home), ("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("dde_width_test: done 4/4"), "{parent} with {child}:\n{out}");
     }
 }
 
