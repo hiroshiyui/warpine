@@ -51,6 +51,7 @@
 //! the part.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::pm_types::WindowManager;
 use super::{control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
             CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
@@ -618,6 +619,25 @@ impl Loader {
             return 0;
         }
         n as u32
+    }
+
+    /// Answer a text query whose structure (`VSTEXT`, `BOOKTEXT`: a
+    /// buffer's pointer, then its length) is message parameter `k`, `low`:
+    /// read at the program's width, a WE program's with an 8-byte pointer
+    /// and its length after it, the structure and its buffer each where
+    /// the program has them. The bytes copied, or the whole length for a
+    /// buffer of no bytes; `None` when the structure cannot be read.
+    pub(super) fn text_query_out(&self, bytes: &[u8], k: usize, low: u32) -> Option<u32> {
+        let at = super::we_exec::message_pointer(k, low);
+        let (buf, len) = if self.is_we() {
+            let wide = self.read_at::<u64>(at)?;
+            let len = self.u32_at(at, TEXT_QUERY_LEN_WE)?;
+            (self.we_lower(wide).map_or(GuestPtr::wide(wide), GuestPtr::narrow), len)
+        } else {
+            (GuestPtr::narrow(self.u32_at(at, 0)?), self.u32_at(at, TEXT_QUERY_LEN)?)
+        };
+        if len == 0 || buf.is_null() { return Some(bytes.len() as u32); }
+        Some(self.write_text_out(buf, len as usize, bytes).unwrap_or(0))
     }
 
     /// Button 1 pressed at `at` (slider coordinates).

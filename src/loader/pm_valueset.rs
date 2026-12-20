@@ -489,10 +489,9 @@ impl Loader {
                 if mp2 == 0 {
                     return Some(ApiResult::Normal(bytes.len() as u32));
                 }
-                let (Some(buf), Some(len)) = (self.guest_read::<u32>(mp2),
-                                              self.guest_read::<u32>(mp2.wrapping_add(VSTEXT_BUF_LEN)))
-                else { return Some(err) };
-                ApiResult::Normal(self.copy_text_out(&bytes, buf, len as usize))
+                // The VSTEXT at the program's width.
+                let Some(n) = self.text_query_out(&bytes, 2, mp2) else { return Some(err) };
+                ApiResult::Normal(n)
             }
             // mp2 = MPFROM2SHORT(attributes, fSet).
             VM_SETITEMATTR => {

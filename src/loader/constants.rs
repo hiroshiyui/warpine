@@ -710,9 +710,12 @@ pub const VSCDATA_ROW_COUNT:    usize = 4;
 pub const VSCDATA_COLUMN_COUNT: usize = 6;
 /// Size of `VSCDATA`.
 pub const VSCDATA_SIZE: usize = 8;
-/// `VSTEXT` (mp2 of `VM_QUERYITEM` for a text item): `pszItemText`, then
-/// `ulBufLen` at this byte offset.
-pub const VSTEXT_BUF_LEN: u32 = 4;
+/// A text query's structure (`VSTEXT`, mp2 of `VM_QUERYITEM` for a text
+/// item; the notebook's `BOOKTEXT`): the buffer's pointer, then its length
+/// at this byte offset in a 32-bit program's, and in a WE program's after
+/// its 8-byte pointer.
+pub const TEXT_QUERY_LEN: u64 = 4;
+pub const TEXT_QUERY_LEN_WE: u64 = 8;
 
 // WC_MLE messages (MLM_*) and MLM_QUERYSEL modes (MLFQS_*, <pmwin.h>)
 pub const MLM_SETSEL:   u32 = 0x01ca;

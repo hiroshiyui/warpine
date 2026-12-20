@@ -170,8 +170,6 @@ const BPI_CBMAJORTAB: u32 = 56;
 const BPI_PSZMAJORTAB: u32 = 60;
 const BPI_CBMINORTAB: u32 = 64;
 const BPI_PSZMINORTAB: u32 = 68;
-/// `BOOKTEXT`: `pString`, `textLen`.
-const BOOKTEXT_LEN: u32 = 4;
 /// `NOTEBOOKBUTTON`: `pszText`, `idButton`, `hImage`, `flStyle`.
 const NOTEBOOK_BUTTON_BYTES: u32 = 16;
 /// At most this many notebook buttons.
@@ -786,9 +784,8 @@ impl Loader {
     fn notebook_text_out(&self, hwnd: u32, text: &str, pbt: u32) -> u32 {
         let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
         if pbt == 0 { return bytes.len() as u32; }
-        let (Some(buf), Some(len)) = (self.guest_read::<u32>(pbt), self.guest_read::<u32>(pbt.wrapping_add(BOOKTEXT_LEN)))
-        else { return BOOKERR_INVALID_PARAMETERS };
-        self.copy_text_out(&bytes, buf, len as usize)
+        // The BOOKTEXT at the program's width.
+        self.text_query_out(&bytes, 2, pbt).unwrap_or(BOOKERR_INVALID_PARAMETERS)
     }
 
     /// A message for notebook `hwnd`; `None` when it is not a notebook.
