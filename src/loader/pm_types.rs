@@ -230,8 +230,9 @@ pub struct OS2Window {
     /// `LM_SETITEMHEIGHT`); 0 = the system font's line height.
     pub item_height: i32,
     /// List box item handles (`LM_SETITEMHANDLE`), parallel to
-    /// `listbox_items` (missing entries are 0).
-    pub item_handles: Vec<u32>,
+    /// `listbox_items` (missing entries are 0): the program's own values,
+    /// a WE program's pointer-sized (ADR-0214).
+    pub item_handles: Vec<u64>,
     /// Entry field text limit in characters (`EM_SETTEXTLIMIT`); 0 = none.
     pub text_limit: usize,
     /// An MLE's changed flag and undo state (`pm_mle.rs`).

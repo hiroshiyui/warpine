@@ -2715,7 +2715,7 @@ fn dispatch_dlg_message(
             // alone (its low half is no address): the handler takes it
             // there, or fails it as no memory (ADR-0213 stage 5b).
             let [w1, w2] = msg.wide.unwrap_or([u64::from(msg.mp1), u64::from(msg.mp2)]);
-            if loader.with_builtin_mparams(w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2)).is_none() {
+            if loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2)).is_none() {
                 loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);
             }
         }
@@ -2910,10 +2910,12 @@ fn continue_owner_draw(
                     _ => mp1,
                 };
                 // A container's OWNERITEM: hItem → the CNRDRAWITEMINFO
-                // after it (block words 12 and 13).
+                // after it, an address below 4 GB (a WE program's hItem
+                // is 8 bytes, its high half already 0; ADR-0214).
+                let item_words = super::pm_owner::owner_item_words(loader.is_we()) as u32;
                 if let OwnerCallKind::ContainerDrawItem { .. } = call.kind
-                    && block_len >= 14 {
-                    loader.write_out::<u32>(block_at.wrapping_add(44), block_at + 48);
+                    && block_len >= item_words + 2 {
+                    loader.write_out::<u32>(block_at.wrapping_add(super::pm_owner::OWNERITEM_HEAD_WORDS as u32 * 4), block_at + item_words * 4);
                 }
                 let made = push_frame(callback_stack, CallbackFrame {
                     call_cfa: 0,
@@ -2970,7 +2972,7 @@ fn continue_call_chain(
                     continue; // destroyed by an earlier call (ADR-0191)
                 }
                 match loader.dispatch_builtin_at_once(hwnd, msg, mp1, mp2) {
-                    ApiResult::Normal(v) => chain.returned(v, false),
+                    ApiResult::Normal(v) => chain.returned_wide(super::we_exec::take_whole_result(v), v, false),
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }
@@ -2980,8 +2982,10 @@ fn continue_call_chain(
                 if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
                     continue;
                 }
-                match loader.with_builtin_mparams(mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b)) {
-                    Some(ApiResult::Normal(v)) => chain.returned(v, false),
+                match loader.with_builtin_message(hwnd, msg, mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b)) {
+                    // A value kept for the program comes back whole
+                    // (ADR-0214).
+                    Some(ApiResult::Normal(v)) => chain.returned_wide(super::we_exec::take_whole_result(v), v, false),
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }

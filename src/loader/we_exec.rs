@@ -110,6 +110,42 @@ pub(crate) fn message_pointer(k: usize, low: u32) -> GuestPtr {
     }
 }
 
+thread_local! {
+    /// The message parameters a built-in handler keeps as values
+    /// (ADR-0214: an item's handle, a page's data), whole, each beside
+    /// the 32 bits the handler was given for it; None for every other.
+    static WHOLE_VALUES: std::cell::Cell<[Option<(u32, u64)>; 2]> = const { std::cell::Cell::new([None; 2]) };
+}
+
+/// Message parameter `k` (1 or 2) of the message a built-in handler is
+/// processing, a value the control keeps for the program and whose 32
+/// bits read `low` (ADR-0214): whole as a WE program gave it, never
+/// lowered or followed; `low` for a 32-bit program.
+pub(crate) fn message_value(k: usize, low: u32) -> u64 {
+    match k.checked_sub(1).and_then(|i| WHOLE_VALUES.with(|c| c.get()).get(i).copied().flatten()) {
+        Some((given, whole)) if given == low => whole,
+        _ => u64::from(low),
+    }
+}
+
+/// The message being handled returns `v`, a value kept for the program
+/// (ADR-0214), whose low half is the handler's result: a WE program gets
+/// all of it where the result goes back whole (the call boundary, a
+/// chain's step).
+pub(crate) fn note_whole_result(v: u64) {
+    if is_wide(v) { WIDE_MPARAMS.with(|c| c.set(WideMparams { result: Some(v), ..c.get() })); }
+}
+
+/// The whole result a handler noted for the result `low` it returned
+/// ([`note_whole_result`]), taken: `low` when it noted none.
+pub(crate) fn take_whole_result(low: u32) -> u64 {
+    WIDE_MPARAMS.with(|c| {
+        let w = c.get();
+        c.set(WideMparams { result: None, ..w });
+        w.result.filter(|&v| v as u32 == low).unwrap_or(u64::from(low))
+    })
+}
+
 /// The PM call being made returns the pointer `p`, one into an argument
 /// it took whole: the call boundary gives a WE program all of it, a
 /// 32-bit program the value returned beside it.
@@ -894,9 +930,49 @@ impl super::Loader {
     /// not take its pointer so fails it as no memory. None, `f` not run,
     /// for a parameter past 32 bits that is neither.
     pub(crate) fn with_builtin_mparams<R>(&self, mp1: u64, mp2: u64, f: impl FnOnce(u32, u32) -> R) -> Option<R> {
+        self.with_builtin_values(mp1, mp2, 0, f)
+    }
+
+    /// [`Self::with_builtin_mparams`] for message `msg` to window `hwnd`:
+    /// a parameter the window keeps as a value for the program
+    /// ([`Self::value_mparams`], ADR-0214) is not lowered, not followed
+    /// and never refused; the handler gets its low half and takes it
+    /// whole with [`message_value`].
+    pub(crate) fn with_builtin_message<R>(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64, f: impl FnOnce(u32, u32) -> R) -> Option<R> {
+        self.with_builtin_values(mp1, mp2, self.value_mparams(hwnd, msg, mp1, mp2), f)
+    }
+
+    /// Which of a message's parameters (bit 0: `mp1`, bit 1: `mp2`) the
+    /// built-in window `hwnd` keeps as a value for the program
+    /// (ADR-0214): a list box item's handle, a menu item's, a notebook
+    /// page's data. 0 when neither is past 32 bits, as every parameter of
+    /// a 32-bit program's, so only a WE program's wide value asks the
+    /// window's class.
+    pub(crate) fn value_mparams(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> u8 {
+        if !is_wide(mp1) && !is_wide(mp2) { return 0; }
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some(class) = wm.get_window(hwnd).map(|w| w.class_name.as_str()) else { return 0 };
+        const MP2: u8 = 0b10;
+        match msg {
+            // A combination box passes the message to its list.
+            LM_SETITEMHANDLE if class == super::pm_controls::CLASS_LISTBOX || class == super::pm_combo::CLASS_COMBOBOX => MP2,
+            _ => 0,
+        }
+    }
+
+    /// [`Self::with_builtin_mparams`], the parameters of `values` (bit 0:
+    /// `mp1`, bit 1: `mp2`) kept as values.
+    fn with_builtin_values<R>(&self, mp1: u64, mp2: u64, values: u8, f: impl FnOnce(u32, u32) -> R) -> Option<R> {
         let mut wide = [0u64; 2];
         let mut low = [0u32; 2];
+        let mut whole = [None; 2];
         for (i, v) in [mp1, mp2].into_iter().enumerate() {
+            if values & (1 << i) != 0 {
+                // The low half; the handler takes the value whole.
+                low[i] = v as u32;
+                whole[i] = Some((low[i], v));
+                continue;
+            }
             low[i] = match self.builtin_mparam(v) {
                 Some(l) => l,
                 None => {
@@ -907,8 +983,10 @@ impl super::Loader {
             };
         }
         let before = WIDE_MESSAGE.with(|c| c.replace(wide));
+        let before_values = WHOLE_VALUES.with(|c| c.replace(whole));
         let r = f(low[0], low[1]);
         WIDE_MESSAGE.with(|c| c.set(before));
+        WHOLE_VALUES.with(|c| c.set(before_values));
         Some(r)
     }
 

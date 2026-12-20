@@ -1216,7 +1216,7 @@ typedef struct _OWNERITEM {
     ULONG fsAttributeOld;
     RECTL rclItem;
     LONG  idItem;
-    ULONG hItem;
+    ULONG_PTR hItem;   /* pointer-sized (ADR-0214): a ULONG in a 32-bit program */
 } OWNERITEM, *POWNERITEM;
 
 typedef struct _USERBUTTON {

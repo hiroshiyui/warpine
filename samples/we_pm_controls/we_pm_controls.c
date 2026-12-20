@@ -36,6 +36,11 @@ static char *high;
 #define HIGH_BUF (high + 1024)
 #define WIDE_VALUE 0x123456789ABCDEF0ULL
 static int sent_wide_ok, high_text_ok;
+/* An item's handle is pointer-sized (ADR-0214): a pointer into the pool's
+ * window, one into the reservation area (where the host gives one) and a
+ * value that is no address, each kept as given. */
+static ULONG_PTR handles[3];
+static int handles_ok, handle_draws, draw_handle_ok;
 static MPARAM posted_mp1, posted_mp2;
 /* ADR-0188 addendum 5: whole MPARAMs to another thread's window and
  * through a broadcast within the program. */
@@ -75,6 +80,17 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
         high_text_ok = SHORT1FROMMR(WinSendDlgItemMsg(hwnd, ID_LIST, LM_QUERYITEMTEXT, MPFROM2SHORT(3, 16), MPFROMP(HIGH_BUF))) == 5
                        && strcmp(HIGH_BUF, "above") == 0;
         WinSendDlgItemMsg(hwnd, ID_LIST, LM_SELECTITEM, MPFROMSHORT(1), MPFROMSHORT(TRUE));
+        handles_ok = 1;
+        for (i = 0; i < 3; i++) {
+            handles_ok = handles_ok
+                && WinSendDlgItemMsg(hwnd, ID_OWNER, LM_SETITEMHANDLE, MPFROMSHORT(i), (MPARAM)handles[i])
+                && (ULONG_PTR)WinSendDlgItemMsg(hwnd, ID_OWNER, LM_QUERYITEMHANDLE, MPFROMSHORT(i), 0) == handles[i];
+        }
+        /* Through WinSendMsg too, and an item never given one has none. */
+        handles_ok = handles_ok
+            && (ULONG_PTR)WinSendMsg(WinWindowFromID(hwnd, ID_OWNER), LM_QUERYITEMHANDLE, MPFROMSHORT(1), 0) == handles[1]
+            && WinSendDlgItemMsg(hwnd, ID_LIST, LM_QUERYITEMHANDLE, MPFROMSHORT(0), 0) == 0;
+        WinInvalidateRect(WinWindowFromID(hwnd, ID_OWNER), NULL, FALSE);
         /* Dismissed once the owner-drawn items have been painted. */
         WinStartTimer(WinQueryAnchorBlock(hwnd), hwnd, TIMER_ID, 300);
         return 0;
@@ -99,6 +115,11 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             drawn++;
             draw_ok += oi->hps != NULLHANDLE && oi->idItem >= 0 && oi->idItem < 3 && n > 0
                        && oi->rclItem.xRight > oi->rclItem.xLeft;
+            /* An item drawn as it is inserted has no handle yet. */
+            if (handles_ok) {
+                handle_draws++;
+                draw_handle_ok += oi->idItem >= 0 && oi->idItem < 3 && oi->hItem == handles[oi->idItem];
+            }
             if (n > 0) GpiCharStringAt(oi->hps, &at, n, text);
             return MRFROMLONG(TRUE);
         }
@@ -213,6 +234,12 @@ int main(void)
     check("DosAllocMem(OBJ_ANY) above 4 GB",
           DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | OBJ_ANY) == 0 && (ULONG_PTR)mem > 0xFFFFFFFFUL);
     high = mem;
+    {
+        PVOID far = 0;
+        handles[0] = (ULONG_PTR)(high + 2048);
+        handles[1] = DosAllocMem(&far, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT | WRP_OBJ_AREA) == 0 ? (ULONG_PTR)far : WIDE_VALUE + 1;
+        handles[2] = WIDE_VALUE;
+    }
     check("WinSetWindowPtr / WinQueryWindowPtr keep a pointer above 4 GB",
           WinSetWindowPtr(client, QWL_USER, high) && WinQueryWindowPtr(client, QWL_USER) == high);
     check("WinSendMsg: MPARAMs and the MRESULT past 32 bits, whole",
@@ -249,6 +276,8 @@ int main(void)
     check("LN_SELECT through WM_CONTROL", select_seen >= 1);
     check("WM_MEASUREITEM for the owner-drawn list box", measured >= 1);
     check("WM_DRAWITEM with an OWNERITEM", drawn >= 1 && draw_ok == drawn);
+    check("LM_SETITEMHANDLE keeps a pointer past 4 GB, LM_QUERYITEMHANDLE gives it whole", handles_ok);
+    check("OWNERITEM.hItem is the item's handle, whole", handle_draws >= 1 && draw_handle_ok == handle_draws);
     check("BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox", dlg_result == DLG_RESULT);
     check("WM_CLOSE ends the loop, WinDestroyWindow", WinDestroyWindow(frame));
     DosFreeMem(mem);

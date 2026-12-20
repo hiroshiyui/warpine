@@ -129,7 +129,7 @@ impl Loader {
             // (LM_INSERTITEM, LM_QUERYITEMCOUNT, ...).
             // A pointer into the reservation area whole, for the handlers
             // that take one where it is (ADR-0213 stage 5b).
-            let Some(r) = self.with_builtin_mparams(mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2)) else {
+            let Some(r) = self.with_builtin_message(to, msg, mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2)) else {
                 tracing::warn!("WinSendMsg: message {msg:#x} to a built-in window with a parameter past 32 bits that is no pointer");
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             };

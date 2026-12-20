@@ -659,7 +659,7 @@ impl Loader {
         if wnd_proc == 0 { return OwnerSetup::Skip; }
         let hps = self.owner_ps(sample);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: DID_SAMPLE, mp2: 0,
-                           block: vec![sample, hps, 0, 0, 0, 0, 0, 0, cx as u32, cy as u32, 0, 0], hps }
+                           block: self.owner_item([sample, hps, 0, 0, 0, 0, 0, 0, cx as u32, cy as u32, 0], 0), hps }
     }
 
     /// Change the choice with `f` and show it; a dialog procedure is told

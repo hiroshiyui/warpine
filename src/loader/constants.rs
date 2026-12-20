@@ -513,10 +513,7 @@ pub const BN_PAINT:     u32 = 3;
 pub const BDS_HILITED:  u32 = 0x0100;
 pub const BDS_DISABLED: u32 = 0x0200;
 pub const BDS_DEFAULT:  u32 = 0x0400;
-/// Size of `OWNERITEM` (hwnd, hps, fsState, fsAttribute, fsStateOld,
-/// fsAttributeOld, rclItem, idItem, hItem) and `USERBUTTON` (hwnd, hps,
-/// fsState, fsStateOld) in bytes.
-pub const OWNERITEM_SIZE:  u32 = 44;
+/// Size of `USERBUTTON` (hwnd, hps, fsState, fsStateOld) in bytes.
 pub const USERBUTTON_SIZE: u32 = 16;
 
 // Combination boxes (WC_COMBOBOX, <pmwin.h>).

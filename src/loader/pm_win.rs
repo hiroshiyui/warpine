@@ -637,7 +637,7 @@ impl super::Loader {
                 if msg == WM_PAINT && self.repaint_control(to) {
                     return ApiResult::Normal(0);
                 }
-                self.with_builtin_mparams(wide1, wide2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2))
+                self.with_builtin_message(to, msg, wide1, wide2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2))
                     .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             919 => {
@@ -657,8 +657,12 @@ impl super::Loader {
                 // (ADR-0213 stage 5b).
                 let builtin = hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.pfn_wp == 0);
                 let (mp1, mp2) = if builtin {
-                    let low = |v: u64| self.builtin_mparam(v).map(u64::from).or_else(|| self.ext_offset(v).map(|_| v));
-                    let (Some(a), Some(b)) = (low(mp1), low(mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
+                    // A value the window keeps for the program stays
+                    // whole too (ADR-0214).
+                    let values = self.value_mparams(hwnd, msg, mp1, mp2);
+                    let low = |i: u8, v: u64| if values & (1 << i) != 0 { Some(v) }
+                        else { self.builtin_mparam(v).map(u64::from).or_else(|| self.ext_offset(v).map(|_| v)) };
+                    let (Some(a), Some(b)) = (low(0, mp1), low(1, mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
                     (a, b)
                 } else { (mp1, mp2) };
                 let wm = self.shared.window_mgr.lock_or_recover();
@@ -1558,7 +1562,7 @@ impl super::Loader {
                 if pfn_wp != 0 {
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
                 }
-                self.with_builtin_mparams(mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2))
+                self.with_builtin_message(child_hwnd, msg, mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2))
                     .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
             }
             850 => {
@@ -2657,7 +2661,9 @@ impl super::Loader {
             // goes whole beside, for the control to read where it is
             // (round thirty-four).
             Some([w1, w2]) => {
-                let far = self.far_mparams(w1, w2);
+                // So does a value the control keeps for the program
+                // (ADR-0214).
+                let far = self.far_mparams(w1, w2) || self.value_mparams(hwnd, msg, w1, w2) != 0;
                 let low = |w: u64, half: u32| self.builtin_mparam(w)
                     .unwrap_or(if self.ext_offset(w).is_some() { super::guest_ptr::NO_MEMORY } else { half });
                 CallStep::send_builtin(hwnd, msg, (w1, w2), (low(w1, mp1), low(w2, mp2)), far)

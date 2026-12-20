@@ -1716,12 +1716,17 @@ impl Loader {
                 let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
                 let Some(i) = item(w) else { return ApiResult::Normal(0) };
                 if msg == LM_QUERYITEMHANDLE {
-                    return ApiResult::Normal(w.item_handles.get(i).copied().unwrap_or(0));
+                    // Whole for a WE program (ADR-0214).
+                    let handle = w.item_handles.get(i).copied().unwrap_or(0);
+                    super::we_exec::note_whole_result(handle);
+                    return ApiResult::Normal(handle as u32);
                 }
                 if w.item_handles.len() < w.listbox_items.len() {
                     w.item_handles.resize(w.listbox_items.len(), 0);
                 }
-                w.item_handles[i] = mp2;
+                // The program's value as given: not a pointer Warpine
+                // follows.
+                w.item_handles[i] = super::we_exec::message_value(2, mp2);
                 ApiResult::Normal(1)
             }
             LM_SEARCHSTRING => {
@@ -3799,6 +3804,40 @@ bbbb");
         assert_eq!(fx.send(list, LM_SETTOPINDEX, 99, 0), 0);
         assert_eq!(fx.send(list, LM_SETITEMHEIGHT, 30, 0), 1);
         assert_eq!(fx.with(list, |w| w.item_height), 30);
+    }
+
+    /// ADR-0214: a WE program's item handle is pointer-sized. A pointer
+    /// into the pool's window, one into the reservation area and a value
+    /// that is no address are each kept as given and come back whole;
+    /// a 32-bit value is as before, and another message's parameter past
+    /// 32 bits that is no pointer is still refused.
+    #[test]
+    fn a_we_programs_item_handle_is_kept_whole() {
+        use crate::loader::we_exec::take_whole_result;
+        let fx = fixture();
+        let l = &fx.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let list = fx.add(CLASS_LISTBOX, ID_LIST, LIST_RECT, "");
+        for i in 0..2u32 {
+            let t = put_str(&fx, 0x0008_0000 + 32 * i, "item");
+            fx.send(list, LM_INSERTITEM, LIT_END & 0xFFFF, t);
+        }
+        let ask = |i: u64| {
+            let low = l.with_builtin_message(list, LM_QUERYITEMHANDLE, i, 0, |a, b| fx.send(list, LM_QUERYITEMHANDLE, a, b)).unwrap();
+            take_whole_result(low)
+        };
+        for (i, handle) in [(0u64, WE_HIGH_BASE + 0x1000), (1, 0x80_0000_1000), (0, 0xFEDC_BA98_7654_3210), (1, 0xCAFE)] {
+            assert_eq!(l.with_builtin_message(list, LM_SETITEMHANDLE, i, handle, |a, b| fx.send(list, LM_SETITEMHANDLE, a, b)), Some(1), "{handle:#x}");
+            assert_eq!(ask(i), handle, "whole, neither lowered nor a stand-in");
+        }
+        assert_eq!(ask(0), 0xFEDC_BA98_7654_3210, "the other item's is its own");
+        assert_eq!(fx.with(list, |w| w.item_handles.clone()), vec![0xFEDC_BA98_7654_3210, 0xCAFE]);
+        // Only the handle is a value: an index past 32 bits is none.
+        assert_eq!(l.with_builtin_message(list, LM_SELECTITEM, 0xFEDC_BA98_7654_3210, 1, |_, _| ()), None);
+        assert_eq!(l.value_mparams(list, LM_SETITEMHANDLE, 0, 0xCAFE), 0, "a 32-bit value asks nothing");
+        // A handler reached outside such a message takes its 32 bits.
+        assert_eq!(crate::loader::we_exec::message_value(2, 0x7654_3210), 0x7654_3210);
     }
 
     #[test]

@@ -165,6 +165,16 @@ pub enum OwnerCallKind {
     ControlPointer { hptr: u32 },
 }
 
+/// The words of an `OWNERITEM` before `hItem`: `hwnd`, `hps`, the four
+/// state words, `rclItem` and `idItem`.
+pub(crate) const OWNERITEM_HEAD_WORDS: usize = 11;
+
+/// The 32-bit words an `OWNERITEM` takes at a program's width: `hItem`
+/// is pointer-sized (ADR-0214), two words in a WE program.
+pub(crate) fn owner_item_words(we: bool) -> usize {
+    OWNERITEM_HEAD_WORDS + if we { 2 } else { 1 }
+}
+
 /// `OWNERITEM.rclItem.yTop`, as a word of an owner call's block.
 const OWNERITEM_XRIGHT: usize = 8;
 const OWNERITEM_YTOP: usize = 9;
@@ -340,6 +350,16 @@ impl Loader {
         }
     }
 
+    /// An `OWNERITEM`'s words at the program's width: `head` (hwnd, hps,
+    /// fsState, fsAttribute, fsStateOld, fsAttributeOld, rclItem, idItem)
+    /// and `hItem`, the item's handle whole for a WE program (ADR-0214).
+    pub(crate) fn owner_item(&self, head: [u32; OWNERITEM_HEAD_WORDS], h_item: u64) -> Vec<u32> {
+        let mut block = head.to_vec();
+        block.push(h_item as u32);
+        if self.is_we() { block.push((h_item >> 32) as u32); }
+        block
+    }
+
     /// How to make owner call `call` (see [`OwnerSetup`]).
     pub(crate) fn owner_call_setup(&self, call: &OwnerCall) -> OwnerSetup {
         match call.kind {
@@ -387,11 +407,11 @@ impl Loader {
                 let (Some((selected, handle)), Some((l, b, r, t))) = (item, self.list_item_rect(call.control, index))
                 else { return OwnerSetup::Skip };
                 let hps = self.owner_ps(call.control);
-                let block = vec![
+                let block = self.owner_item([
                     call.control, hps, selected as u32, 0, 0, 0,
                     l as u32, b as u32, r as u32, t as u32,
-                    index as u32, handle,
-                ];
+                    index as u32,
+                ], handle);
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::NotebookPending { cur, new } => OwnerSetup::Call {
@@ -471,12 +491,13 @@ impl Loader {
                 let attr = self.container_record_attr(rec);
                 let selected = u32::from(attr & super::pm_container::CRA_SELECTED != 0);
                 let hps = self.owner_ps(call.control);
-                // hItem (word 11) is set to the CNRDRAWITEMINFO's address
-                // when the block is on the stack (vcpu.rs).
-                // The CNRDRAWITEMINFO's two pointers (words 12 and 13) at
-                // the program's width; the OWNERITEM before it has none.
-                let block = self.cnr_block(vec![call.control, hps, selected, attr, selected, attr, l as u32, b as u32, r as u32, t as u32,
-                                 part, 0, rec, fi], &[12, 13], false);
+                // hItem is set to the CNRDRAWITEMINFO's address when the
+                // block is on the stack (vcpu.rs).
+                // The CNRDRAWITEMINFO after the OWNERITEM: its two
+                // pointers at the program's width.
+                let mut block = self.owner_item([call.control, hps, selected, attr, selected, attr,
+                                                 l as u32, b as u32, r as u32, t as u32, part], 0);
+                block.extend(self.cnr_block(vec![rec, fi], super::pm_structs::cnr::TWO_POINTERS, false));
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::UserButton => {
@@ -492,7 +513,7 @@ impl Loader {
             OwnerCallKind::SliderPart { part } => {
                 let Some((l, b, r, t)) = self.slider_part_rect(call.control, part) else { return OwnerSetup::Skip };
                 let hps = self.owner_ps(call.control);
-                let block = vec![call.control, hps, 0, 0, 0, 0, l as u32, b as u32, r as u32, t as u32, part, 0];
+                let block = self.owner_item([call.control, hps, 0, 0, 0, 0, l as u32, b as u32, r as u32, t as u32, part], 0);
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::ValueSet { part } => {
@@ -507,8 +528,8 @@ impl Loader {
                 // fsState: the value set's style flags; the old state and
                 // attributes are reserved (the PM Reference).
                 let (id_item, h_item) = part.ids();
-                let block = vec![call.control, hps, style & 0xFFFF, u32::from(attr), 0, 0,
-                                 l as u32, b as u32, r as u32, t as u32, id_item, h_item];
+                let block = self.owner_item([call.control, hps, style & 0xFFFF, u32::from(attr), 0, 0,
+                                             l as u32, b as u32, r as u32, t as u32, id_item], u64::from(h_item));
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::EraseBackground | OwnerCallKind::MeasureMenuItem { .. }
@@ -551,8 +572,9 @@ impl Loader {
             Some(on) => (if on { attr | hl } else { attr & !hl }, if on { attr & !hl } else { attr | hl }),
             None => (attr, attr),
         };
-        let block = vec![menu, hps, now, now, old, old, 0, 0, w as u32, h as u32, id as u32, 0];
         let menu_id = wm.get_window(menu).map_or(0, |m| m.id);
+        drop(wm);
+        let block = self.owner_item([menu, hps, now, now, old, old, 0, 0, w as u32, h as u32, id as u32], 0);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps }
     }
 
@@ -591,7 +613,7 @@ impl Loader {
         let w = super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, face);
         // The default row in the menu's font (round eight P1).
         let h = super::pm_types::pulldown_row_h(face);
-        let block = vec![menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32, 0];
+        let block = self.owner_item([menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32], 0);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_MEASUREITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps: 0 }
     }
 
@@ -846,6 +868,32 @@ mod tests {
 
     fn block_of(s: &OwnerSetup) -> Vec<u32> {
         match s { OwnerSetup::Call { block, .. } => block.clone(), OwnerSetup::Skip => Vec::new() }
+    }
+
+    /// ADR-0214: `OWNERITEM.hItem` is pointer-sized. A WE program's
+    /// structure ends with the handle's two words (52 bytes), a 32-bit
+    /// program's with its one (48).
+    #[test]
+    fn an_owner_item_carries_the_handle_at_the_programs_width() {
+        let fx = fixture();
+        let l = &fx.loader;
+        let head = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        assert_eq!(l.owner_item(head, 0xBEEF), [&head[..], &[0xBEEF]].concat());
+        assert_eq!(owner_item_words(false) * 4, 48);
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(l.owner_item(head, 0x80_1234_5678), [&head[..], &[0x1234_5678, 0x80]].concat());
+        assert_eq!(owner_item_words(true) * 4, 52);
+        // An owner-drawn list's item: the handle the program set, whole.
+        let list = fx.control("WC_LISTBOX", LS_OWNERDRAW, (10, 10, 120, 100), 7);
+        fx.insert(list, "one");
+        assert_eq!(l.with_builtin_message(list, LM_SETITEMHANDLE, 0, 0x80_0000_2000, |a, b| fx.send(list, LM_SETITEMHANDLE, a, b)), Some(1));
+        let sent = fx.run(|s| match s {
+            OwnerSetup::Call { msg: WM_MEASUREITEM, .. } => (24, Vec::new()),
+            s => (1, block_of(s)),
+        });
+        let draw = sent.iter().find(|s| s.1 == WM_DRAWITEM).expect("drawn");
+        assert_eq!(draw.3.len(), 13, "{:?}", draw.3);
+        assert_eq!((draw.3[10], draw.3[11], draw.3[12]), (0, 0x2000, 0x80), "idItem, hItem's halves");
     }
 
     #[test]

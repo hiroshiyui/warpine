@@ -8929,6 +8929,7 @@ pub type SBCDATA = _SBCDATA;
 
 pub type PSBCDATA = *mut _SBCDATA;
 
+#[cfg(target_arch = "x86")]
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _OWNERITEM {
@@ -8940,10 +8941,39 @@ pub struct _OWNERITEM {
     pub fsAttributeOld: ULONG,
     pub rclItem: RECTL,
     pub idItem: LONG,
-    pub hItem: ULONG,
+    pub hItem: ULONG_PTR,
 }
+#[cfg(target_arch = "x86")]
 const _: () = {
     assert!(size_of::<_OWNERITEM>() == 48);
+    assert!(align_of::<_OWNERITEM>() == 2);
+    assert!(offset_of!(_OWNERITEM, hwnd) == 0);
+    assert!(offset_of!(_OWNERITEM, hps) == 4);
+    assert!(offset_of!(_OWNERITEM, fsState) == 8);
+    assert!(offset_of!(_OWNERITEM, fsAttribute) == 12);
+    assert!(offset_of!(_OWNERITEM, fsStateOld) == 16);
+    assert!(offset_of!(_OWNERITEM, fsAttributeOld) == 20);
+    assert!(offset_of!(_OWNERITEM, rclItem) == 24);
+    assert!(offset_of!(_OWNERITEM, idItem) == 40);
+    assert!(offset_of!(_OWNERITEM, hItem) == 44);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _OWNERITEM {
+    pub hwnd: HWND,
+    pub hps: HPS,
+    pub fsState: ULONG,
+    pub fsAttribute: ULONG,
+    pub fsStateOld: ULONG,
+    pub fsAttributeOld: ULONG,
+    pub rclItem: RECTL,
+    pub idItem: LONG,
+    pub hItem: ULONG_PTR,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_OWNERITEM>() == 52);
     assert!(align_of::<_OWNERITEM>() == 2);
     assert!(offset_of!(_OWNERITEM, hwnd) == 0);
     assert!(offset_of!(_OWNERITEM, hps) == 4);
