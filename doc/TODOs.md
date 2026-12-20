@@ -264,10 +264,10 @@ Built: console and PM programs from GCC, clang and Rust, WE DLLs (ADR-0198), SOM
   - [ ] Calls not made with memory in the area by any sample: a drag with its images there; the spooler's queries (their handlers do not touch the buffer); a menu's template, a slider's and a picture button's control data at `WinCreateWindow`.
 - [ ] **Structures**
   - [ ] The structures messages point to that Warpine builds as 32-bit words with pointers in them, past those at the program's width today (`CREATESTRUCT`, window parameters, `QMSG`, the container's and the value set's drag structures, `OWNERITEM`).
-  - [ ] A rendering conversation (drag and drop) between a WE and a 32-bit program: `DRAGTRANSFER` is not converted between the widths.
 - [ ] **Calls into the program**
-  - [ ] Callback types other than window and dialog procedures, hooks, thread functions, exit-list routines, exception handlers, `_DLL_InitTerm` and SOM's: list every place Warpine calls a program (`set_up_guest_call`'s callers), each made for WE or refused by name, with a table test.
-  - [ ] The hook kinds Warpine does not call yet (`HK_LOADER`, `HK_CALLHOOK`, `HK_PLIST_*`, `HK_WINDOWDC` …), refused to WE programs until their arguments are checked at 64 bits.
+  - [ ] The kinds made for WE programs without a sample check of their own (`we_calls_in.rs`'s `Check::Shared`, 14 rows): those that need the pointer's or the keyboard's input (a container's and a value set's drag notifications, `CN_ENTER`, `CN_CONTEXTMENU`, menus' `WM_INITMENU` and owner-drawn items, `WM_QUERYTRACKINFO`, `WM_CONTROLPOINTER`) want a scripted WE sample; `WM_CREATE` for a dialog template's window of the program's class; SOM's replaceable routines (`SOMError`, `SOMLoadModule`) and class-manager overrides.
+  - [ ] An item handle that is a pointer: `LM_SETITEMHANDLE`'s handle, a notebook page's `ulAppPageData` and a menu item's `hItem` are `ULONG`s in the headers, so a WE program keeps an index or a 32-bit token there, not a pointer. Widening them is a change of the headers' types (an ADR first).
+  - [ ] The ten hook kinds Warpine calls for no program (PM's *Hooks* item): when one is built, it is built for both widths (`we_calls_in.rs`'s test fails until then).
 - [ ] **Larger memory**
   - [ ] Regions of 4 GB and more (ADR-0210): an object's size is a `ULONG`; the page-table lookup `process_pte_at`, the allocators and `vmem`'s page states must take `GuestPhys` and 64-bit lengths; frames from regions added as needed. An ADR addendum first.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`), which no public header declares, so neither the SDK nor WE programs have them.

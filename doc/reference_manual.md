@@ -1782,7 +1782,7 @@ ADR-0188. PMWIN and PMGPI calls; a window or dialog procedure (`PFNWP`) is code 
 
 A value past 32 bits in a message parameter given to Warpine's own handling (a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to) is taken as a pointer and read where it points, in the reservation area too.
 
-- **Hooks** (round eight W2, round nine W3, ADR-0188 addenda 9 and 12): `WinSetHook` takes a 64-bit procedure for the help, find-word, code-page, destroy-window and message-control hooks, and for the input, message-filter, send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole; `HK_CHECKMSGFILTER`, `HK_MSGINPUT` and the kinds Warpine does not call are refused (`PMERR_INVALID_PARAMETERS`).
+- **Hooks** (round eight W2, round nine W3, ADR-0188 addenda 9 and 12): `WinSetHook` takes a 64-bit procedure for the help, find-word, code-page, destroy-window and message-control hooks, and for the input, message-filter, send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole. These ten are every kind Warpine calls for any program. The other ten (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`) it calls for none: a 32-bit program's is stored and never called, a WE program's is refused (`PMERR_INVALID_PARAMETERS`, with a line in the log), so that a hook that would stay silent is not taken for one that works.
 - **Drag transfers and object classes** (round nine W4, ADR-0188 addendum 13): `DrgAllocDragtransfer` makes a WE program's `DRAGTRANSFER`s at their 32-byte layout (`cb` 32; `DrgPostTransferMsg` / `DrgSendTransferMsg` clear `fsReply` at 30, `DrgFreeDragtransfer` takes them back), `WinEnumObjectClasses` writes its chain of 24-byte `OBJCLASS` with the program's own pointers (raised with a buffer above 4 GB), and `DrgDragFiles` reads its tables of 8-byte `PSZ`s, as many as its count. A rendering conversation between a WE and a 32-bit program is not converted yet.
 
 ### SOM
@@ -1803,6 +1803,9 @@ Warpine calls a WE program's code as System V functions, on the program's own th
 | An exception handler | the report in RDI, the registration record in RSI, the context in RDX, 0 in RCX: the 64-bit records `os2/dos.h` declares (see *WE programs' handlers* under DOSCALLS) | its `XCPT_CONTINUE_*` answer |
 | A DLL's `_DLL_InitTerm` | the module handle in RDI, 0 or 1 in RSI | 1 for success |
 | A SOM method, an apply stub, a class's initializer | SOM's, in 8-byte words | RAX |
+| A container's sort or filter procedure (`CM_SORTRECORD`, `CM_FILTER`) | the records and `pStorage`, whole | RAX |
+
+A structure a message or hook carries is at the program's layout when it holds a pointer: `CREATESTRUCT`, `WNDPARAMS`, `QMSG`, `SMHSTRUCT`, `DDEINIT` (24 bytes: `WM_DDE_INITIATE` and `WM_DDE_INITIATEACK`, also from a 32-bit program, whose 16-byte one is rewritten when the message arrives), `DRAGTRANSFER`, the container's notification structures. One of 32-bit fields only (`SWP`, `RECTL`, `OWNERITEM`, `USERBUTTON`, `PAGESELECTNOTIFY`, `TRACKINFO`) is the same at both widths. Every kind of call is listed, with the sample check that shows it, in `src/loader/we_calls_in.rs`; `samples/we_callin_test` holds the checks no other sample had.
 
 Structures a message points to reach a procedure at the program's width: `WM_CREATE`'s `CREATESTRUCT`, window parameters, a `QMSG`, the container's structures, `OWNERITEM`. A C++ exception passes through the calls ADR-0207 lists (window procedures, `WM_CREATE`, sends, `_DLL_InitTerm`, `WM_DESTROY`), as for a 32-bit program. Code Warpine calls must lie below 4 GB.
 
@@ -1819,8 +1822,7 @@ Started on a terminal, a WE program opens in a VIO window of its own, as a 32-bi
 - **32-bit and 16-bit code in a WE process:** a 32-bit DLL is refused (`ERROR_BAD_EXE_FORMAT`, 193); there are no thunks between the widths.
 - **SO32DLL and TCP32DLL:** their records hold 32-bit pointers. TCPIP64 serves instead (under *Implemented APIs*).
 - **Calls outside the table:** what the SDK's headers do not declare, the three whose handlers work on a 32-bit CPU state (`DosDumpProcess`, `DosFlatToSel`, `DosSelToFlat`), and REXX and multimedia (MDM), which have no WE calls.
-- **Callbacks other than those above**, and the hook kinds Warpine does not call (`HK_LOADER`, `HK_CALLHOOK`, `HK_PLIST_*`, `HK_WINDOWDC` …): refused.
-- **A rendering conversation** (drag and drop) between a WE and a 32-bit program is not converted.
+- **The ten hook kinds Warpine calls for no program** (under *PM*), and REXX's handlers (REXX has no WE calls): refused. Every other kind of call Warpine makes into a program is made for a WE one (*Calls into the program*).
 - **An object of 4 GB or more**, and code above 4 GB.
 - **Area memory without asking:** see *Memory*.
 
