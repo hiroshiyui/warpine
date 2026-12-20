@@ -1760,6 +1760,35 @@ mod tests {
         }
     }
 
+    /// Round thirty-four: a WE program's page dialog from a template in
+    /// the reservation area is read where it is (it was no page).
+    #[test]
+    fn a_we_programs_page_dialog_template_lies_in_the_area() {
+        use super::super::pm_dialog::tests::ABOUT_DIALOG;
+        use crate::loader::guest_ptr::GuestPtr;
+        let fx = fixture(0);
+        let l = &fx.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        l.write_bytes_at(GuestPtr::wide(far + 0x1000), ABOUT_DIALOG).unwrap();
+        let page = fx.insert(BKA_MAJOR | BKA_AUTOPAGESIZE);
+        // The BOOKPAGEINFO of 104 bytes there too: bLoadDlg 8,
+        // pfnPageDlgProc 20, pdlgtPage 44.
+        let mut b = vec![0u8; 104];
+        b[0..4].copy_from_slice(&104u32.to_le_bytes());
+        b[4..8].copy_from_slice(&BFA_PAGEFROMDLGTEMPLATE.to_le_bytes());
+        b[8..12].copy_from_slice(&1u32.to_le_bytes());
+        b[20..28].copy_from_slice(&0x6000u64.to_le_bytes());
+        b[44..52].copy_from_slice(&(far + 0x1000).to_le_bytes());
+        l.write_bytes_at(GuestPtr::wide(far), &b).unwrap();
+        assert_eq!(l.with_builtin_mparams(u64::from(page), far, |mp1, mp2| fx.send(BKM_SETPAGEINFO, mp1, mp2)), Some(1));
+        let hwnd = fx.send(BKM_QUERYPAGEWINDOWHWND, page, 0);
+        assert_ne!(hwnd, 0, "the page's dialog");
+        assert_eq!(fx.window(hwnd).text, "About PM Menu/Dialog Test");
+    }
+
     #[test]
     fn page_dialogs_load_at_once_or_on_the_first_turn() {
         use super::super::pm_dialog::tests::ABOUT_DIALOG;
