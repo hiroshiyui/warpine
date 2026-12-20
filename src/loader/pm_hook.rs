@@ -351,6 +351,11 @@ pub(crate) enum CallStep {
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
     Builtin { hwnd: u32, msg: u32, mp1: u32, mp2: u32 },
+    /// [`Self::Builtin`] with a WE program's parameters whole, one of them
+    /// a pointer into the reservation area, which no word holds: the
+    /// handling runs under `with_builtin_mparams`, as a send's does, and
+    /// reads the memory where it is (round thirty-four).
+    BuiltinWhole { hwnd: u32, msg: u32, mp1: u64, mp2: u64 },
 }
 
 impl CallStep {
@@ -418,6 +423,15 @@ impl CallStep {
     /// without one gets the low halves (`Self::send`): a caller of the
     /// program's own lowers a pointer for it first (`Loader::builtin_mparam`);
     /// another program's values are no pointers here.
+    /// Message `msg` for built-in window `hwnd` from a WE program's whole
+    /// parameters, each already as Warpine's handling reads it (`low`):
+    /// whole when one is a pointer into the reservation area (`far`),
+    /// else the words.
+    pub fn send_builtin(hwnd: u32, msg: u32, whole: (u64, u64), low: (u32, u32), far: bool) -> Self {
+        if far { CallStep::BuiltinWhole { hwnd, msg, mp1: whole.0, mp2: whole.1 } }
+        else { CallStep::Builtin { hwnd, msg, mp1: low.0, mp2: low.1 } }
+    }
+
     pub fn send_whole(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Self {
         let mut step = Self::send(wnd_proc, hwnd, msg, mp1 as u32, mp2 as u32);
         if let CallStep::Guest { wide, .. } = &mut step

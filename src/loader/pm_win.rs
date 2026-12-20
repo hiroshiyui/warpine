@@ -2652,13 +2652,15 @@ impl super::Loader {
         let pfn = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
         let mut step = match wide {
             Some([w1, w2]) if pfn != 0 => CallStep::send_whole(pfn, hwnd, msg, w1, w2),
-            // A built-in control: a pointer lowered, as WinSendMsg does.
-            // (One into the reservation area has no 32-bit address: a
-            // step's parameters are words, so the control reads no memory.)
+            // A built-in control: a pointer lowered, as WinSendMsg does;
+            // one into the reservation area has no 32-bit address and
+            // goes whole beside, for the control to read where it is
+            // (round thirty-four).
             Some([w1, w2]) => {
+                let far = self.far_mparams(w1, w2);
                 let low = |w: u64, half: u32| self.builtin_mparam(w)
                     .unwrap_or(if self.ext_offset(w).is_some() { super::guest_ptr::NO_MEMORY } else { half });
-                CallStep::send(0, hwnd, msg, low(w1, mp1), low(w2, mp2))
+                CallStep::send_builtin(hwnd, msg, (w1, w2), (low(w1, mp1), low(w2, mp2)), far)
             }
             None => CallStep::send(pfn, hwnd, msg, mp1, mp2),
         };
@@ -2810,8 +2812,11 @@ impl super::Loader {
             return (0, 0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
-        let read = self.guest_read::<u16>(addr)
-            .and_then(|cb| self.guest_read_bytes(addr, (cb as usize).min(MAX_DLG_TEMPLATE)));
+        // Where the program has it: `addr` may stand in for a template in
+        // the reservation area (a notebook page's, round thirty-four).
+        let place = self.alias_ptr(addr);
+        let read = self.read_at::<u16>(place)
+            .and_then(|cb| self.read_bytes_at(place, (cb as usize).min(MAX_DLG_TEMPLATE)));
         let at = read.as_ref().map(|data| (addr, data.len()));
         let template = read.and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage));
         if template.is_none() {
@@ -2857,7 +2862,11 @@ impl super::Loader {
         };
         // A WE program's at 64 bits (round thirteen W3).
         let block = if self.is_we() { c.create.words_we(|v| self.we_raise(v)) } else { c.create.words32().to_vec() };
-        let step = CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block);
+        let mut step = CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, block);
+        // Control data in a template in the reservation area: mp1 whole.
+        if c.create.ctl_data_wide != 0 && let CallStep::Guest { whole, .. } = &mut step {
+            *whole = Some((2, c.create.ctl_data_wide));
+        }
         Some(CallChain::new(tid, vec![step], false, ChainThen::DialogItemCreated {
             hwnd_dlg, hmq, focus, dlg_proc, modal, params, index: index as u32 }).positional())
     }
@@ -3072,13 +3081,21 @@ impl super::Loader {
                 // P1; the hwndInsertBehind is Warpine's choice).
                 if let Some((base, size)) = at && let Some(w) = wm.get_window(ch).filter(|w| w.pfn_wp != 0) {
                     let o = &item.offsets;
-                    let ptr = |off: u16, len: usize| ItemOffsets::inside(off, len, size)
-                        .and_then(|off| base.checked_add(u32::from(off))).unwrap_or(0);
+                    // A template in the reservation area: its parts'
+                    // addresses whole, as no word holds them.
+                    let far = self.alias_address(base);
+                    let ptr = |off: u16, len: usize| if far.is_some() { 0 } else {
+                        ItemOffsets::inside(off, len, size).and_then(|off| base.checked_add(u32::from(off))).unwrap_or(0)
+                    };
+                    let wide = |off: u16, len: usize| far.and_then(|va| va.checked_add(u64::from(ItemOffsets::inside(off, len, size)?)))
+                        .unwrap_or(0);
                     let create = super::pm_structs::CreateStruct {
                         pres_params: ptr(o.pres_params, 4), ctl_data: ptr(o.ctl_data, 2), id: w.id, insert_behind: HWND_TOP,
                         owner: w.owner, cy: w.cy, cx: w.cx, y: w.y, x: w.x, style: w.style, text: ptr(o.text, 1),
                         class: if o.class_is_atom { 0xFFFF_0000 | u32::from(o.class) } else { ptr(o.class, 1) },
-                        parent, ..Default::default()
+                        pres_params_wide: wide(o.pres_params, 4), ctl_data_wide: wide(o.ctl_data, 2), text_wide: wide(o.text, 1),
+                        class_wide: if o.class_is_atom { 0 } else { wide(o.class, 1) },
+                        parent,
                     };
                     let entry = super::pm_types::DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create };
                     wm.dialog_creates.entry(h).or_default().push(entry);

@@ -877,6 +877,15 @@ impl super::Loader {
         u32::try_from(v).ok().or_else(|| self.we_lower(v))
     }
 
+    /// Whether a message's whole parameters hold a pointer into the
+    /// reservation area that [`Self::with_builtin_mparams`] would hand a
+    /// built-in handler (and no value it would refuse): then a step for
+    /// a built-in window carries them whole (round thirty-four).
+    pub(crate) fn far_mparams(&self, mp1: u64, mp2: u64) -> bool {
+        let far = |v: u64| self.builtin_mparam(v).is_none() && self.ext_offset(v).is_some();
+        (far(mp1) || far(mp2)) && [mp1, mp2].iter().all(|&v| self.builtin_mparam(v).is_some() || far(v))
+    }
+
     /// Run Warpine's own handling `f` of a message whose parameters are
     /// `mp1` / `mp2` whole (ADR-0213 stage 5b): each as
     /// [`Self::builtin_mparam`] gives it, or, a pointer into the
@@ -2207,8 +2216,9 @@ mod tests {
         assert_eq!(value(call("WinSetWindowPtr", &[u64::from(list), 0, 0x9000])), 1);
         assert_eq!(value(call("WinQueryWindowPtr", &[u64::from(list), 0])), 0x9000);
         // WinPostMsg to a built-in window keeps such a pointer whole in
-        // the queue; one taken out to be sent by itself is a step of
-        // words, so the control reads no memory, never the low half.
+        // the queue; one taken out to be sent by itself is a step with
+        // the parameters whole, so the control reads the memory where it
+        // is (round thirty-four; it was a step of words, no memory).
         assert_eq!(value(call("WinPostMsg", &[u64::from(list), u64::from(LM_INSERTITEM), u64::from(LIT_END), text])), 1);
         let posted = {
             let wm = l.shared.window_mgr.lock_or_recover();
@@ -2219,7 +2229,7 @@ mod tests {
         };
         assert_eq!(posted.wide, Some([u64::from(LIT_END), text]));
         let ApiResult::CallChain(chain) = l.auto_dispatch(TID, [list, LM_INSERTITEM, posted.mp1, posted.mp2], posted.wide, 0) else { panic!("a chain") };
-        assert_eq!(chain.steps.front(), Some(&crate::loader::pm_hook::CallStep::Builtin { hwnd: list, msg: LM_INSERTITEM, mp1: LIT_END, mp2: NO_MEMORY }));
+        assert_eq!(chain.steps.front(), Some(&crate::loader::pm_hook::CallStep::BuiltinWhole { hwnd: list, msg: LM_INSERTITEM, mp1: u64::from(LIT_END), mp2: text }));
         assert_eq!(value(call("WinPostMsg", &[u64::from(list), u64::from(LM_INSERTITEM), 0, 0x7000_0000_0000])), 0, "no pointer: refused");
         // A kept word for a pointer there: a stand-in that is no memory,
         // resolved to read it, and given back whole.

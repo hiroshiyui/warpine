@@ -184,7 +184,9 @@ impl Loader {
         // include its built-in controls, which a broadcast of the program's
         // own message passes by; Warpine's own, unverified).
         // A pointer into the reservation area has no 32-bit address: a
-        // built-in window reads it as no memory.
+        // built-in window gets it whole beside (`far`), and reads the
+        // memory where it is (round thirty-four).
+        let far = self.far_mparams(mp1, mp2);
         let low = |mp: u64, half: u32| self.builtin_mparam(mp)
             .unwrap_or(if self.ext_offset(mp).is_some() { super::guest_ptr::NO_MEMORY } else { half });
         let (low1, low2) = (low(mp1, mp1_32), low(mp2, mp2_32));
@@ -211,10 +213,13 @@ impl Loader {
         if fl & BMSG_SEND == BMSG_POST {
             let wm = self.shared.window_mgr.lock_or_recover();
             for h in targets {
-                // A built-in window reads 32 bits (a pointer lowered); a
-                // window procedure gets the values whole (OS2Message::wide).
+                // A built-in window reads 32 bits (a pointer lowered, one
+                // into the reservation area whole, as WinPostMsg keeps
+                // it); a window procedure gets the values whole
+                // (OS2Message::wide).
                 let builtin = wm.get_window(h).is_some_and(|w| w.pfn_wp == 0);
-                let (a, b) = if builtin { (u64::from(low1), u64::from(low2)) } else { (mp1, mp2) };
+                let kept = |mp: u64, l: u32| if self.builtin_mparam(mp).is_none() && self.ext_offset(mp).is_some() { mp } else { u64::from(l) };
+                let (a, b) = if builtin { (kept(mp1, low1), kept(mp2, low2)) } else { (mp1, mp2) };
                 if let Some(hmq) = wm.find_hmq_for_hwnd(h) { wm.post_wide_to_queue(hmq, h, msg, a, b); }
             }
             return ApiResult::Normal(1);
@@ -234,7 +239,7 @@ impl Loader {
                 // nine W3).
                 steps.extend(self.send_hook_steps(tid, target, (h, msg), (mp1, mp2), inter_thread));
             }
-            steps.push(if pfn_wp == 0 { CallStep::send(0, h, msg, low1, low2) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
+            steps.push(if pfn_wp == 0 { CallStep::send_builtin(h, msg, (mp1, mp2), (low1, low2), far) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
         }
         if steps.is_empty() {
             return ApiResult::Normal(1);
@@ -491,10 +496,34 @@ mod tests {
         let c = chain(loader.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, 8, BMSG_SEND | BMSG_DESCENDANTS));
         let windows: Vec<u32> = c.steps.iter().map(|s| match s {
             CallStep::Guest { proc_addr, args, .. } => { assert_eq!(*proc_addr, PROC); args[0] }
-            CallStep::Builtin { hwnd, .. } => *hwnd,
+            CallStep::Builtin { hwnd, .. } | CallStep::BuiltinWhole { hwnd, .. } => *hwnd,
         }).collect();
         assert_eq!(windows, vec![frame, client]);
         assert_eq!(c.then, ChainThen::Return(1));
+    }
+
+    /// Round thirty-four: a broadcast with a pointer into the reservation
+    /// area reaches a built-in window whole, sent or posted (it was
+    /// `NO_MEMORY`, with nothing kept beside).
+    #[test]
+    fn a_broadcast_gives_a_built_in_window_an_area_pointer_whole() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let (l, hmq, frame, _) = setup();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let c = chain(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, far, BMSG_SEND));
+        assert!(c.steps.contains(&CallStep::BuiltinWhole { hwnd: frame, msg: WM_USER, mp1: 7, mp2: far }), "{:?}", c.steps);
+        // A pointer of the window stays a word, as before.
+        let window = l.we_raise(0x0200_0000);
+        let c = chain(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER, 7, window, BMSG_SEND));
+        assert!(c.steps.contains(&CallStep::Builtin { hwnd: frame, msg: WM_USER, mp1: 7, mp2: 0x0200_0000 }), "{:?}", c.steps);
+        // Posted: the queue holds the address whole.
+        assert!(matches!(l.win_broadcast_msg(TID, HWND_DESKTOP, WM_USER + 1, far, 3, BMSG_POST), ApiResult::Normal(1)));
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let q = wm.msg_queues.get(&hmq).unwrap().lock_or_recover();
+        assert!(q.messages.iter().any(|m| m.hwnd == frame && m.msg == WM_USER + 1 && m.wide == Some([far, 3])), "{:?}", q.messages);
     }
 
     /// A sent broadcast reaches a frame through the frame control, not its

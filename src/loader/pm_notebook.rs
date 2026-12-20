@@ -959,8 +959,8 @@ impl Loader {
     /// `fl` names; a page dialog (`BFA_PAGEFROMDLGRES` /
     /// `BFA_PAGEFROMDLGTEMPLATE`) is loaded now or kept for the first turn
     /// to the page, as `bLoadDlg` says. The structure is read at the
-    /// program's width, where the program has it; its strings too. (A
-    /// dialog template in the reservation area is not read: no page.)
+    /// program's width, where the program has it; its strings and
+    /// its dialog template too.
     fn notebook_set_page_info(&self, hwnd: u32, id: u32, pbpi: u32) -> bool {
         let at = message_pointer(2, pbpi);
         let rd = |o: u32| self.u32_at(at, self.bpi(o));

@@ -362,9 +362,10 @@ impl super::Loader {
             for off in [l.cch_text, l.cb_pres_params, l.cb_ctl_data] {
                 // An address that overflows is no place (round thirteen's
                 // review).
-                let Some(at) = mp1.checked_add(off) else { continue };
+                // (The structure where the program has it.)
+                let Some(at) = super::we_exec::message_pointer(1, mp1).checked_add(u64::from(off)) else { continue };
                 // best effort: the answer is FALSE whether or not it took.
-                let _ = self.guest_write::<u32>(at, 0);
+                let _ = self.write_at::<u32>(at, 0);
             }
         }
         Some(0)
@@ -742,6 +743,22 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().text = "Title".into();
         loader.guest_write::<u32>(wp, WPM_CCHTEXT).unwrap();
         assert_eq!(loader.window_params_plain_default(frame, WM_QUERYWINDOWPARAMS, wp), Some(1), "a frame's title");
+        // A WE program's WNDPARAMS in the reservation area: the sizes
+        // zeroed where it is, at its width (round thirty-four).
+        {
+            use crate::loader::guest_ptr::GuestPtr;
+            let l = &loader;
+            l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(l.enable_we_pool());
+            let mut far = 0u64;
+            assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+            let lay = l.wndparams_layout();
+            l.write_bytes_at(GuestPtr::wide(far), &[9; 64]).unwrap();
+            assert_eq!(l.with_builtin_mparams(far, 0, |a, _| l.window_params_plain_default(child, WM_QUERYWINDOWPARAMS, a)), Some(Some(0)));
+            for off in [lay.cch_text, lay.cb_pres_params, lay.cb_ctl_data] {
+                assert_eq!(l.u32_at(GuestPtr::wide(far), u64::from(off)), Some(0), "{off}");
+            }
+        }
         assert_eq!(loader.guest_read::<u32>(wp + WNDPARAMS_CCH_TEXT).unwrap(), 5);
     }
 

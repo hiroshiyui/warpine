@@ -2974,6 +2974,17 @@ fn continue_call_chain(
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }
+            // The same with a pointer into the reservation area kept
+            // whole for the handler (round thirty-four).
+            CallStep::BuiltinWhole { hwnd, msg, mp1, mp2 } => {
+                if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
+                    continue;
+                }
+                match loader.with_builtin_mparams(mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b)) {
+                    Some(ApiResult::Normal(v)) => chain.returned(v, false),
+                    other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
+                }
+            }
             CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide, raised, qmsg, whole } => {
                 if window != 0 && !loader.shared.window_mgr.lock_or_recover().is_window(window) {
                     // Destroyed by an earlier call.

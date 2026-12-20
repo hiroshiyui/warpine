@@ -565,7 +565,11 @@ impl Loader {
             SLM_QUERYSCALETEXT => {
                 let Some(text) = s.texts.get(lo as usize) else { return Some(err) };
                 let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
-                ApiResult::Normal(self.copy_text_out(&bytes, mp2, hi as usize))
+                // The buffer where the program has it; the whole length
+                // for none (as `copy_text_out`).
+                let buf = super::we_exec::message_pointer(2, mp2);
+                ApiResult::Normal(if hi == 0 || buf.is_null() { bytes.len() as u32 }
+                                  else { self.write_text_out(buf, hi as usize, &bytes).unwrap_or(0) })
             }
             // mp1 = pixels from home; returns the new detent's id (0: none).
             SLM_ADDDETENT => {
@@ -1269,6 +1273,23 @@ mod tests {
         assert_eq!(f.send(SLM_QUERYSCALETEXT, two_shorts(3, 3), BUF + 0x100), 2, "cut to the buffer");
         assert_eq!(f.loader.guest_read_bytes(BUF + 0x100, 3).unwrap(), b"Mi\0");
         assert_eq!(f.send(SLM_QUERYSCALETEXT, two_shorts(9, 8), BUF), SLDERR_INVALID_PARAMETERS as u32);
+        // Into a WE program's buffer in the reservation area (round
+        // thirty-four), and one that is no memory.
+        {
+            use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+            use crate::loader::guest_ptr::GuestPtr;
+            let l = &f.loader;
+            l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(l.enable_we_pool());
+            let mut far = 0u64;
+            assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+            let ask = |cb: i32, at: u64| l.with_builtin_mparams(u64::from(two_shorts(3, cb)), at, |a, b| f.send(SLM_QUERYSCALETEXT, a, b)).unwrap();
+            l.write_bytes_at(GuestPtr::wide(far), &[0xEE; 8]).unwrap();
+            assert_eq!(ask(3, far), 2, "cut to the buffer");
+            assert_eq!(l.read_bytes_at(GuestPtr::wide(far), 4).unwrap()[2..], [0, 0xEE]);
+            assert_eq!(ask(0, far), 3, "the length to allocate");
+            assert_eq!(ask(8, far + 0x10_0000), 0, "no memory");
+        }
         // Detents.
         let d1 = f.send(SLM_ADDDETENT, 50, 0);
         let d2 = f.send(SLM_ADDDETENT, 90, 0);

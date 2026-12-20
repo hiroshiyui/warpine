@@ -228,9 +228,11 @@ impl Loader {
         true
     }
 
-    /// Write `v` as a SHORT to guest address `addr` (none for 0).
-    fn put_short(&self, addr: u32, v: u16) -> bool {
-        addr == 0 || self.guest_write::<u16>(addr, v).is_some()
+    /// Write `v` as a SHORT where message parameter `k` (`addr` its
+    /// 32-bit value) points, wherever the program has it (none for NULL).
+    fn put_short(&self, k: usize, addr: u32, v: u16) -> bool {
+        let at = super::we_exec::message_pointer(k, addr);
+        at.is_null() || self.write_at::<u16>(at, v).is_some()
     }
 
     /// A message to circular slider `hwnd`; `None` for the default
@@ -249,7 +251,7 @@ impl Loader {
                 self.repaint_control(hwnd);
                 ok(true)
             }
-            CSM_QUERYRANGE => ok(self.put_short(mp1, s.low as u16) && self.put_short(mp2, s.high as u16)),
+            CSM_QUERYRANGE => ok(self.put_short(1, mp1, s.low as u16) && self.put_short(2, mp2, s.high as u16)),
             CSM_SETVALUE => {
                 let v = mp1 as u16 as i16 as i32;
                 if v < s.low as i32 || v > s.high as i32 {
@@ -258,8 +260,8 @@ impl Loader {
                 self.circ_set(hwnd, v, CSN_CHANGED);
                 ok(true)
             }
-            CSM_QUERYVALUE => ok(self.put_short(mp1, s.value as u16)),
-            CSM_QUERYRADIUS => ok(self.put_short(mp1, g.radius as u16)),
+            CSM_QUERYVALUE => ok(self.put_short(1, mp1, s.value as u16)),
+            CSM_QUERYRADIUS => ok(self.put_short(1, mp1, g.radius as u16)),
             CSM_SETINCREMENT => {
                 let (scroll, tick) = (mp1 as u16, mp2 as u16);
                 if scroll == 0 {
@@ -269,14 +271,16 @@ impl Loader {
                 self.repaint_control(hwnd);
                 ok(true)
             }
-            CSM_QUERYINCREMENT => ok(self.put_short(mp1, s.scroll) && self.put_short(mp2, s.tick)),
+            CSM_QUERYINCREMENT => ok(self.put_short(1, mp1, s.scroll) && self.put_short(2, mp2, s.tick)),
             CSM_SETBITMAPDATA => {
-                if mp1 == 0 {
+                // The CSBITMAPDATA where the program has it.
+                let data = super::we_exec::message_pointer(1, mp1);
+                if data.is_null() {
                     return Some(ok(false));
                 }
                 let mut b = [0u32; 4];
                 for (i, slot) in b.iter_mut().enumerate() {
-                    let Some(h) = self.guest_read::<u32>(mp1.wrapping_add((i as u32).wrapping_mul(4))) else { return Some(ok(false)) };
+                    let Some(h) = self.u32_at(data, i as u64 * 4) else { return Some(ok(false)) };
                     *slot = h;
                 }
                 self.update_circ(hwnd, |s| s.bitmaps = b);
@@ -541,6 +545,43 @@ mod tests {
 
     fn state(low: i16, high: i16, value: i16) -> CircState {
         CircState { low, high, value, ..CircState::default() }
+    }
+
+    /// Round thirty-four: the SHORTs a query writes and the CSBITMAPDATA
+    /// are reached in the reservation area too.
+    #[test]
+    fn a_we_programs_shorts_and_bitmap_data_lie_in_the_area() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use crate::loader::guest_ptr::GuestPtr;
+        let l = Loader::new_mock();
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let h = wm.create_window(CLASS_CIRCSLIDER.into(), 0, hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy) = (120, 100 + CONTROL_LINE_H);
+            h
+        };
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let send = |msg: u32, mp1: u64, mp2: u64| l.with_builtin_mparams(mp1, mp2, |a, b| l.circslider_message(h, msg, a, b)).unwrap();
+        let short = |at: u64| u16::from_le_bytes(l.read_bytes_at(GuestPtr::wide(at), 2).unwrap().try_into().unwrap());
+        assert!(matches!(send(CSM_SETRANGE, 10, 90), Some(ApiResult::Normal(1))));
+        assert!(matches!(send(CSM_SETVALUE, 42, 0), Some(ApiResult::Normal(1))));
+        assert!(matches!(send(CSM_QUERYRANGE, far, far + 2), Some(ApiResult::Normal(1))));
+        assert_eq!((short(far), short(far + 2)), (10, 90));
+        assert!(matches!(send(CSM_QUERYVALUE, far + 4, 0), Some(ApiResult::Normal(1))));
+        assert_eq!(short(far + 4), 42);
+        assert!(matches!(send(CSM_QUERYINCREMENT, far + 6, far + 8), Some(ApiResult::Normal(1))));
+        assert_ne!(short(far + 6), 0);
+        l.write_bytes_at(GuestPtr::wide(far + 0x100), &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]).unwrap();
+        assert!(matches!(send(CSM_SETBITMAPDATA, far + 0x100, 0), Some(ApiResult::Normal(1))));
+        assert_eq!(l.circ_info(h).unwrap().3.bitmaps, [1, 2, 3, 4]);
+        // No memory: FALSE, as an address below 4 GB that is none.
+        assert!(matches!(send(CSM_QUERYVALUE, far + 0x10_0000, 0), Some(ApiResult::Normal(0))));
+        assert!(matches!(send(CSM_SETBITMAPDATA, far + 0x10_0000, 0), Some(ApiResult::Normal(0))));
     }
 
     #[test]

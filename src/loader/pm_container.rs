@@ -1610,10 +1610,11 @@ impl Loader {
     /// A pointer the program keeps at `at` (4 bytes, a WE program's 8):
     /// the address Warpine reads (a WE pointer lowered); `None` when it
     /// cannot be read or lowered.
+    /// `at` is a word Warpine keeps: the container's own memory, a
+    /// program's address, or the stand-in of a structure in the
+    /// reservation area, followed where it is (round thirty-four).
     fn read_gptr(&self, at: u32) -> Option<u32> {
-        if !self.is_we() { return self.guest_read::<u32>(at); }
-        let v = self.guest_read::<u64>(at)?;
-        if v == 0 { Some(0) } else { self.alias_lower(v) }
+        self.ptr_word_at(self.alias_ptr(at), 0)
     }
 
     /// Write pointer `v` at `at` of the container's own memory, at the
@@ -1631,7 +1632,10 @@ impl Loader {
     fn read_cnr_words(&self, at: u32, n: usize, ptrs: &[usize]) -> Option<Vec<u32>> {
         if at == 0 { return None; }
         let count = if self.is_we() { n + ptrs.iter().filter(|&&p| p < n).count() } else { n };
-        let raw: Vec<u32> = (0..count as u32).map(|i| self.guest_read::<u32>(at.wrapping_add(i.wrapping_mul(4)))).collect::<Option<_>>()?;
+        // The structure where the program has it: `at` may stand in for
+        // one in the reservation area.
+        let base = self.alias_ptr(at);
+        let raw: Vec<u32> = (0..count as u64).map(|i| self.u32_at(base, i * 4)).collect::<Option<_>>()?;
         if !self.is_we() { return Some(raw); }
         narrow_words(&raw, n, ptrs, |v| self.alias_lower(v))
     }
@@ -1715,7 +1719,7 @@ impl Loader {
                 if !kids { return None; }
                 let open = self.rec_attr(r) & CRA_EXPANDED != 0;
                 let desc = if mini { 0 } else { self.read_gptr(r.wrapping_add(self.rc(RC_PTREEITEMDESC))).unwrap_or(0) };
-                let rd = |o: u32| if desc == 0 { 0 } else { self.guest_read::<u32>(desc.wrapping_add(o)).unwrap_or(0) };
+                let rd = |o: u32| if desc == 0 { 0 } else { self.u32_at(self.alias_ptr(desc), u64::from(o)).unwrap_or(0) };
                 // TREEITEMDESC: hbmExpanded, hbmCollapsed, hptrExpanded, hptrCollapsed.
                 let (bm, ptr) = if open { (rd(0), rd(8)) } else { (rd(4), rd(12)) };
                 let (cbm, cptr) = if open { (info.tree_bitmaps.0, info.tree_icons.0) } else { (info.tree_bitmaps.1, info.tree_icons.1) };
@@ -1891,8 +1895,10 @@ impl Loader {
     /// limit), at the program's width.
     fn read_ptr_array(&self, ptr: u32, n: u32) -> Option<Vec<u32>> {
         if n as usize > MAX_CNR_ITEMS { return None; }
-        let step = self.ptr_bytes();
-        (0..n).map(|i| self.read_gptr(ptr.wrapping_add(i.wrapping_mul(step)))).collect()
+        let step = u64::from(self.ptr_bytes());
+        // The array where the program has it, however long.
+        let base = self.alias_ptr(ptr);
+        (0..u64::from(n)).map(|i| self.ptr_word_at(base, i * step)).collect()
     }
 
     /// Follow `preccNextRecord` / `pNextFieldInfo` (`next` offset) from
@@ -2848,8 +2854,10 @@ impl Loader {
     /// drawn again at once (TODO(unverified): records are not moved; the
     /// Reference names repositioning only by its absence without it).
     fn cnr_set_grid(&self, hwnd: u32, gi: u32, repaint: bool) -> bool {
-        let rd16 = |o: u32| self.guest_read::<i16>(gi.wrapping_add(o)).map(i32::from);
-        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.read_gptr(gi.wrapping_add(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))))
+        // The GRIDINFO and its squares where the program has them.
+        let gi = self.alias_ptr(gi);
+        let rd16 = |o: u32| self.read_at::<u16>(gi.checked_add(u64::from(o))?).map(|v| i32::from(v as i16));
+        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.ptr_word_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))))
         else { return false };
         if pgrid != 0 {
             // One GRIDSQUARE for each square of the grid: their marks.
@@ -2858,9 +2866,10 @@ impl Loader {
             // (code review 2026-12-04: the i32 product overflowed).
             let count = usize::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(0).min(MAX_GRID_SQUARES);
             let mut unavail = HashSet::new();
-            for k in 0..count as u32 {
-                let at = pgrid.wrapping_add(k * GRIDSQUARE_SIZE);
-                let (Some(number), Some(state)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4)))
+            let squares = self.alias_ptr(pgrid);
+            for k in 0..count as u64 {
+                let at = k * u64::from(GRIDSQUARE_SIZE);
+                let (Some(number), Some(state)) = (self.u32_at(squares, at), self.u32_at(squares, at + 4))
                 else { return false };
                 if number == 0 || number as usize > count || ![CMA_AVAIL, CMA_UNAVAIL].contains(&state) { return false; }
                 if state == CMA_UNAVAIL { unavail.insert(number); }
@@ -2886,20 +2895,23 @@ impl Loader {
     fn cnr_query_grid(&self, hwnd: u32, gi: u32) -> bool {
         let Some(g) = self.cnr_grid(hwnd) else { return false };
         let count = u32::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(u32::MAX);
-        let w16 = |o: u32, v: i32| self.guest_write::<i16>(gi.wrapping_add(o), v.clamp(0, i32::from(i16::MAX)) as i16);
+        // The GRIDINFO and its squares where the program has them.
+        let gi = self.alias_ptr(gi);
+        let w16 = |o: u32, v: i32| self.write_at::<u16>(gi.checked_add(u64::from(o))?, v.clamp(0, i32::from(i16::MAX)) as u16);
         if w16(GI_CX, g.square.0).and(w16(GI_CY, g.square.1)).and(w16(GI_ROWS, g.rows)).and(w16(GI_COLS, g.cols))
-            .and(self.guest_write::<u32>(gi.wrapping_add(GI_SQUARES), count)).is_none() {
+            .and(self.put_u32_at(gi, u64::from(GI_SQUARES), count)).is_none() {
             return false;
         }
-        let Some(pgrid) = self.read_gptr(gi.wrapping_add(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
+        let Some(pgrid) = self.ptr_word_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
         if pgrid == 0 { return true; }
+        let squares = self.alias_ptr(pgrid);
         let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
         (1..=(count as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
-            let at = pgrid.wrapping_add((n - 1) * GRIDSQUARE_SIZE);
+            let at = u64::from(n - 1) * u64::from(GRIDSQUARE_SIZE);
             let (l, b, r, t) = grid_square_rect(n, g.square, g.cols, g.height);
             let state = if unavail.contains(&n) { CMA_UNAVAIL } else { CMA_AVAIL };
             [n, state, l as u32, b as u32, r as u32, t as u32].iter().enumerate()
-                .all(|(i, &v)| self.guest_write::<u32>(at.wrapping_add(i as u32 * 4), v).is_some())
+                .all(|(i, &v)| self.put_u32_at(squares, at + i as u64 * 4, v).is_some())
         })
     }
 
@@ -2957,7 +2969,8 @@ impl Loader {
     /// `CMA_ZORDER` searches from the topmost (the last drawn). The
     /// rectangle's x is ignored in the details view. `Some(0)` for none.
     fn cnr_record_from_rect(&self, hwnd: u32, after: u32, pq: u32) -> Option<u32> {
-        let rd = |o: u32| self.guest_read::<u32>(pq.wrapping_add(o)).map(|v| v as i32);
+        let pq = self.alias_ptr(pq);
+        let rd = |o: u32| self.u32_at(pq, u64::from(o)).map(|v| v as i32);
         let (l, b, r, t) = (rd(QRFR_RECT)?, rd(QRFR_RECT + 4)?, rd(QRFR_RECT + 8)?, rd(QRFR_RECT + 12)?);
         let search = rd(QRFR_SEARCH)? as u32;
         let snap = self.snapshot(hwnd)?;
@@ -4496,6 +4509,63 @@ mod tests {
                 _ => None,
             }).collect()
         }
+    }
+
+    /// Round thirty-four: the structures and arrays a message names are
+    /// read where the program has them, in the reservation area too (they
+    /// were read through the stand-in's word: no memory).
+    #[test]
+    fn a_we_programs_container_structures_lie_in_the_area() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let f = fixture(0);
+        let l = &f.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
+        let put32 = |at: u64, v: u32| put(at, &v.to_le_bytes());
+        let put64 = |at: u64, v: u64| put(at, &v.to_le_bytes());
+        let wr64 = |a: u32, v: u64| l.guest_write::<u64>(a, v).unwrap();
+        let rd64 = |a: u32| l.guest_read::<u64>(a).unwrap();
+        let send = |msg: u32, mp1: u64, mp2: u64| l.with_builtin_mparams(mp1, mp2, |a, b| f.send(msg, a, b)).unwrap();
+        let first = f.send(CM_ALLOCRECORD, 8, 3);
+        let second = rd64(first + 16) as u32;
+        let third = rd64(second + 16) as u32;
+        // Texts in the area, named by the records' 8-byte pszText.
+        for (i, (r, t)) in [(first, "alpha"), (second, "beta"), (third, "gamma")].into_iter().enumerate() {
+            let at = far + 0x800 + 0x40 * i as u64;
+            put(at, format!("{t}\0").as_bytes());
+            wr64(r + 56, at);
+        }
+        // The RECORDINSERT (32 bytes) in the area.
+        put32(far, 32);
+        put64(far + 4, u64::from(CMA_END));
+        put64(far + 12, 0);
+        for (o, v) in [(20, 1), (24, CMA_TOP), (28, 3)] { put32(far + o, v); }
+        assert_eq!(send(CM_INSERTRECORD, u64::from(first), far), 3);
+        // The CNRINFO (108 bytes) there: flWindowAttr at 36.
+        put(far + 0x600, &[0; 108]);
+        put32(far + 0x600 + 36, CV_TEXT);
+        assert_eq!(send(CM_SETCNRINFO, far + 0x600, u64::from(CMA_FLWINDOWATTR)), 1);
+        // A SEARCHSTRING and its string there.
+        put(far + 0x700, b"gam\0");
+        put32(far + 0x780, 24);
+        put64(far + 0x784, far + 0x700);
+        for (o, v) in [(12, 1), (16, 0), (20, CV_TEXT)] { put32(far + 0x780 + o, v); }
+        assert_eq!(send(CM_SEARCHSTRING, far + 0x780, u64::from(CMA_FIRST)), third);
+        // An array of record pointers there: one record removed.
+        put64(far + 0x900, u64::from(second));
+        assert_eq!(send(CM_REMOVERECORD, far + 0x900, 1), 2);
+        assert_eq!(f.send(CM_QUERYRECORD, first, (CMA_ITEMORDER << 16) | CMA_NEXT), third);
+        // A QUERYRECFROMRECT there (cb, rect, fsSearch): no record far off.
+        put32(far + 0xA00, 24);
+        for (o, v) in [(4, 5000), (8, 5000), (12, 5010), (16, 5010), (20, CMA_PARTIAL)] { put32(far + 0xA00 + o, v); }
+        assert_eq!(send(CM_QUERYRECORDFROMRECT, u64::from(CMA_FIRST), far + 0xA00), 0);
+        for (o, v) in [(4, 0), (8, 0), (12, 400), (16, 300)] { put32(far + 0xA00 + o, v); }
+        assert_eq!(send(CM_QUERYRECORDFROMRECT, u64::from(CMA_FIRST), far + 0xA00), first);
+        // A structure that is no memory fails as before.
+        assert_eq!(send(CM_SETCNRINFO, far + 0x10_0000, u64::from(CMA_FLWINDOWATTR)), 0);
     }
 
     /// Round seven W3: a WE program's records, field infos and the

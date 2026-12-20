@@ -216,7 +216,17 @@ impl super::Loader {
     /// frame and the desktop's size, and `flags`.
     pub(super) fn frame_query_track_info(&self, frame: u32, flags: u32, pti: u32) -> u32 {
         let Some(track) = self.frame_rectl(frame) else { return 0 };
-        if !self.guest_output_ok(pti, TRACKINFO_SIZE as usize) { return 0; }
+        // A program's TRACKINFO in the reservation area (mp2 of the
+        // message being handled) is written where it is.
+        let far = match super::we_exec::message_pointer(2, pti) {
+            p @ super::guest_ptr::GuestPtr::Wide(_) => Some(p),
+            _ => None,
+        };
+        let writable = match far {
+            Some(p) => self.output_ok_at(p, TRACKINFO_SIZE as usize),
+            None => self.guest_output_ok(pti, TRACKINFO_SIZE as usize),
+        };
+        if !writable { return 0; }
         let border = self.shared.window_mgr.lock_or_recover().get_window(frame)
             .map_or(1, |w| frame_border_width(w.frame_flags).max(1));
         let (dw, dh) = super::constants::desktop_size();
@@ -229,7 +239,11 @@ impl super::Loader {
             boundary: Rectl { left: 0, bottom: 0, right: dw, top: dh },
             min_size: (min, min), max_size: (dw, dh), fs,
         };
-        self.write_out_bytes(pti, &info.to_bytes());
+        match far {
+            // Writable, as checked above.
+            Some(p) => { let _ = self.write_bytes_at(p, &info.to_bytes()); }
+            None => self.write_out_bytes(pti, &info.to_bytes()),
+        }
         1
     }
 
@@ -663,6 +677,20 @@ mod tests {
         // The frame's default answer.
         assert_eq!(l.frame_query_track_info(frame, flags, PTI), 1);
         let info = TrackInfo::parse(&l.guest_read_bytes(PTI, TRACKINFO_SIZE as usize).unwrap()).unwrap();
+        // The same into a WE program's TRACKINFO in the reservation area
+        // (round thirty-four), and FALSE for one that is no memory.
+        {
+            use crate::loader::guest_ptr::GuestPtr;
+            l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(l.enable_we_pool());
+            let mut far = 0u64;
+            assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+            let ask = |at: u64| l.with_builtin_mparams(u64::from(flags), at, |a, b| l.frame_query_track_info(frame, a, b)).unwrap();
+            assert_eq!(ask(far), 1);
+            assert_eq!(TrackInfo::parse(&l.read_bytes_at(GuestPtr::wide(far), TRACKINFO_SIZE as usize).unwrap()).unwrap(), info);
+            assert_eq!(ask(far + 0x10_0000), 0);
+            l.shared.we_program.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         assert_eq!(info.track, Rectl { left: 100, bottom: 200, right: 500, top: 500 });
         assert_eq!(info.min_size, (FRAME_MIN_TRACK_SIZE, FRAME_MIN_TRACK_SIZE));
         assert_eq!(info.fs, flags, "a size keeps no boundary flag of its own");
