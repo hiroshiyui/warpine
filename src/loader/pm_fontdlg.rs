@@ -517,7 +517,7 @@ impl Loader {
             return fail(FNTS_ERR_INVALID_DIALOG);
         };
         let cp = self.thread_codepage(tid);
-        let read = |p: u32| (p != 0).then(|| self.read_guest_string_cp(p, cp));
+        let read = |p: u32| (p != 0).then(|| self.std_string(p, cp));
         let offered = families(fd.fl);
         let points = fd.fx_point_size >> 16;
         let choice = if fd.fl & FNTS_INITFROMFATTRS != 0 {

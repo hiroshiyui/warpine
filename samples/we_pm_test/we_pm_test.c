@@ -102,6 +102,14 @@ static MRESULT EXPENTRY font_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
     return WinDefFontDlgProc(hwnd, msg, mp1, mp2);
 }
 
+/* The dialog's title as its procedure finds it (round twenty-nine). */
+static char far_dlg_title[32];
+static MRESULT EXPENTRY far_file_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_INITDLG) WinQueryWindowText(hwnd, sizeof far_dlg_title, far_dlg_title);
+    return file_proc(hwnd, msg, mp1, mp2);
+}
+
 /* WinFileDlg, WinFontDlg and WinCreateHelpInstance with their 64-bit
  * structures (round six W2). */
 static void structure_checks(HAB hab)
@@ -761,6 +769,38 @@ static void far_string_checks(HAB hab)
         check("... and its icon file's name read there: no such file",
               !WinSetFileIcon(f + 0xE100, ii) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_RESOURCE_NOT_FOUND);
         DosDelete("C:\\WEICON.TMP");
+    }
+    /* ... and the standard dialogs' structures with the strings they
+       name: read there when the dialog opens, the font's family written
+       there when it ends. */
+    {
+        PFILEDLG fd = (PFILEDLG)(f + 0xEFF0);          /* across two pages */
+        PFONTDLG fn = (PFONTDLG)(f + 0x10FF0);
+        HFILE hf = 0;
+        ULONG action = 0;
+        if (DosOpen("C:\\WEFILE.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                    OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR) DosClose(hf);
+        memset(fd, 0, sizeof(*fd));
+        fd->cbSize = sizeof(*fd);
+        fd->fl = FDS_OPEN_DIALOG | FDS_CENTER;
+        strcpy(f + 0x12000, "Pick one past 4 GB");
+        fd->pszTitle = f + 0x12000;
+        fd->pfnDlgProc = far_file_proc;
+        strcpy(fd->szFullFile, "C:\\*");
+        check("WinFileDlg with its FILEDLG and its title past 4 GB",
+              WinFileDlg(HWND_DESKTOP, HWND_DESKTOP, fd) != NULLHANDLE && strcmp(far_dlg_title, "Pick one past 4 GB") == 0
+              && fd->lReturn == DID_OK && strcmp(fd->szFullFile, "C:\\WEFILE.TXT") == 0 && fd->pszTitle == f + 0x12000);
+        memset(fn, 0, sizeof(*fn));
+        fn->cbSize = sizeof(*fn);
+        fn->fl = FNTS_CENTER;
+        memset(f + 0x12FF8, 0, 64);
+        fn->pszFamilyname = f + 0x12FF8;               /* across two pages */
+        fn->usFamilyBufLen = 64;
+        fn->fxPointSize = MAKEFIXED(10, 0);
+        fn->pfnDlgProc = font_proc;
+        check("WinFontDlg with its FONTDLG past 4 GB, the family written there",
+              WinFontDlg(HWND_DESKTOP, HWND_DESKTOP, fn) != NULLHANDLE && fn->lReturn == DID_OK && f[0x12FF8] != 0
+              && strlen(f + 0x12FF8) > 6);
     }
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */

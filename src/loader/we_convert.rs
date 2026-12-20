@@ -214,14 +214,17 @@ pub(super) fn struct_args(module: &str, name: &str) -> &'static [StructArg] {
 impl super::Loader {
     /// A WE program's 64-bit structure `w` at `at` as a 32-bit copy in a
     /// Warpine allocation a standard dialog keeps while it runs (round six
-    /// W2); `None` for one that cannot be read, a pointer above the
-    /// window, or no memory. Freed with [`Self::we_free_copy`]. `at` is
+    /// W2); `None` for one that cannot be read, a pointer that is no
+    /// address of the program's, or no memory. A string or list it names
+    /// in the reservation area is its stand-in in the copy, which the
+    /// dialog follows (`std_string`, round twenty-nine). Freed with
+    /// [`Self::we_free_copy`]. `at` is
     /// the structure's address, or its stand-in for one in the
     /// reservation area (ADR-0213 stage 6), as for the two calls below.
     pub(crate) fn we_narrow_copy(&self, w: WideStruct, at: u32) -> Option<u32> {
         let there = self.alias_ptr(at);
         let read = |_: u32, len: usize| self.read_bytes_at(there, len);
-        let bytes = narrow(&read, &|p| self.we_lower(p), w.layout(), 0, 1)?;
+        let bytes = narrow(&read, &|p| self.alias_lower(p), w.layout(), 0, 1)?;
         let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32)?;
         if self.guest_write_bytes(copy, &bytes).is_none() {
             self.we_free_copy(copy);

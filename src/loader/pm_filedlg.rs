@@ -66,6 +66,7 @@
 //!   read-only check box (`DID_READ_ONLY`).
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_stddlg::*;
 use super::vfs::{DriveManager, FileAttribute};
@@ -485,23 +486,25 @@ impl Loader {
         if papsz == 0 {
             return out;
         }
+        // The list where the program has it (a stand-in for one in the
+        // reservation area), its entries pointers of the program's width.
+        let list = self.alias_ptr(papsz);
         let step = if wide { 8 } else { 4 };
-        for i in 0..max as u32 {
-            let at = papsz.checked_add(step * i);
+        for i in 0..max as u64 {
+            let at = list.checked_add(step * i);
             let entry = if wide {
-                at.and_then(|a| self.guest_read::<u64>(a)).map(|p| if p == 0 { Some(0) } else { self.we_lower(p) })
+                at.and_then(|a| self.read_at::<u64>(a)).map(|p| self.we_lower(p).map_or(GuestPtr::wide(p), GuestPtr::narrow))
             } else {
-                at.and_then(|a| self.guest_read::<u32>(a)).map(Some)
+                at.and_then(|a| self.read_at::<u32>(a)).map(GuestPtr::narrow)
             };
-            let Some(Some(p)) = entry else { break };
-            if p == 0 { break; }
-            out.push(self.read_guest_string_cp(p, cp));
+            let Some(p) = entry.filter(|p| !p.is_null()) else { break };
+            out.push(self.string_cp_at(p, cp));
         }
         out
     }
 
     fn psz_or(&self, psz: u32, cp: u32, default: &str) -> String {
-        if psz == 0 { default.to_string() } else { self.read_guest_string_cp(psz, cp) }
+        if psz == 0 { default.to_string() } else { self.std_string(psz, cp) }
     }
 
     /// WinFileDlg(hwndP, hwndO, pfild): open the dialog. Modal: returns
@@ -561,7 +564,7 @@ impl Loader {
         // without dispatching messages).
         if fd.fl & (FDS_CUSTOM | FDS_MODELESS | FDS_MULTIPLESEL) == 0 && fd.pfn_dlg_proc == 0 {
             let save_as = is_save_as(fd.fl);
-            let mut title = if fd.psz_title != 0 { self.read_guest_string_cp(fd.psz_title, cp) } else { String::new() };
+            let mut title = if fd.psz_title != 0 { self.std_string(fd.psz_title, cp) } else { String::new() };
             title.truncate(title.char_indices().nth(MAX_PORTAL_TITLE).map_or(title.len(), |(i, _)| i));
             let title = super::codepage::cp_encode(&title, cp);
             if let Some(picked) = self.workplace().choose_file_through_shell(&title, &fd.full_file, save_as) {
@@ -585,7 +588,7 @@ impl Loader {
             (dm.current_disk(), dirs, dm.logical_drive_map())
         };
         let drive_dir = |d: u8| drive_dirs.get(d as usize).cloned().unwrap_or_default();
-        let idrive = (fd.psz_idrive != 0).then(|| self.read_guest_string_cp(fd.psz_idrive, cp));
+        let idrive = (fd.psz_idrive != 0).then(|| self.std_string(fd.psz_idrive, cp));
         let start_drive = idrive.as_deref().and_then(drive_letter).filter(|&d| mounted & (1 << d) != 0)
             .unwrap_or(cur_drive);
         let full_file = super::codepage::cp_decode(&fd.full_file, cp);
@@ -611,7 +614,7 @@ impl Loader {
             drives.sort_unstable();
         }
         let mut types = self.read_psz_array(fd.papsz_itype_list, MAX_TYPES, cp, program.is_some());
-        let itype = (fd.psz_itype != 0).then(|| self.read_guest_string_cp(fd.psz_itype, cp));
+        let itype = (fd.psz_itype != 0).then(|| self.std_string(fd.psz_itype, cp));
         if let Some(t) = &itype && !types.contains(t) {
             types.insert(0, t.clone());
         }
@@ -1248,6 +1251,52 @@ mod tests {
         let mut huge = vec![0xDF, 0xFF, 0, 0, 0xFF, 0xFF];
         huge.extend_from_slice(&[0xFD, 0xFF, 0, 0]);
         assert_eq!(type_names(&huge).len(), 1, "a count past the data stops at the data");
+    }
+
+    /// A WE program's FILEDLG and FONTDLG with their strings in the
+    /// reservation area (round twenty-nine): the copy the dialog reads
+    /// holds stand-ins, which its readers follow, a list's entries at the
+    /// program's width; and the family name is written back there.
+    #[test]
+    fn a_we_programs_dialog_strings_are_read_in_the_area() {
+        use crate::loader::we_structs::{WideStruct, FILEDLG, FONTDLG};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
+        put(far + 0x1000, b"Pick a file\0");
+        put(far + 0x1100, b"C source\0");
+        put(far + 0x1200, b"Plain text\0");
+        // The type list: two entries in the area, the pointers 8 bytes.
+        put(far + 0x1FF8, &[(far + 0x1100).to_le_bytes(), (far + 0x1200).to_le_bytes(), [0; 8]].concat());
+        let mut wide = vec![0u8; FILEDLG.size64 as usize];
+        wide[0..4].copy_from_slice(&FILEDLG.size64.to_le_bytes());
+        wide[20..28].copy_from_slice(&(far + 0x1000).to_le_bytes());
+        wide[52..60].copy_from_slice(&(far + 0x1FF8).to_le_bytes());
+        put(far, &wide);
+        let at = l.alias_lower(far).unwrap();
+        let copy = l.we_narrow_copy(WideStruct::FileDlg, at).expect("a copy, its strings in the area");
+        let fd = parse_filedlg(&l.guest_read_bytes(copy, FILEDLG_SIZE).unwrap()).unwrap();
+        assert_eq!(l.std_string(fd.psz_title, 437), "Pick a file");
+        assert_eq!(l.psz_or(fd.psz_ok_button, 437, "OK"), "OK");
+        assert_eq!(l.read_psz_array(fd.papsz_itype_list, MAX_TYPES, 437, true), ["C source", "Plain text"]);
+        l.we_free_copy(copy);
+
+        let mut wide = vec![0u8; FONTDLG.size64 as usize];
+        wide[44..52].copy_from_slice(&(far + 0x2FFA).to_le_bytes());
+        put(far + 0x100, &wide);
+        let at = l.alias_lower(far + 0x100).unwrap();
+        let copy = l.we_narrow_copy(WideStruct::FontDlg, at).expect("a copy");
+        let family = l.guest_read::<u32>(copy + 28).unwrap();
+        assert!(l.std_write_string(family, 32, "IBM Plex Sans", 437));
+        assert_eq!(l.string_at(GuestPtr::wide(far + 0x2FFA)), "IBM Plex Sans", "across two pages");
+        l.we_free_copy(copy);
+        // A pointer that is no address of the program's refuses the copy.
+        wide[44..52].copy_from_slice(&0x7000_0000_0000u64.to_le_bytes());
+        put(far + 0x100, &wide);
+        assert_eq!(l.we_narrow_copy(WideStruct::FontDlg, at), None);
     }
 
     #[test]

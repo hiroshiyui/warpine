@@ -341,10 +341,11 @@ const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowPro
 /// The calls whose handler follows a structure it reads at the program's
 /// width (`WIDE`) through its stand-in, or whose structure is memory
 /// Warpine gave the program, never in the reservation area: taken
-/// wherever it is. The standard dialogs follow theirs too, but not the
-/// strings it names.
+/// wherever it is. The standard dialogs follow theirs too, and the
+/// strings and lists it names (`std_string`, round twenty-nine).
 const WIDE_ANYWHERE: &[(&str, &str)] = &[("HELPMGR", "WinCreateHelpTable"), ("PMDRAG", "DrgFreeDragtransfer"),
-                                         ("PMDRAG", "DrgPostTransferMsg"), ("PMCTLS", "WinFreeFileDlgList")];
+                                         ("PMDRAG", "DrgPostTransferMsg"), ("PMCTLS", "WinFreeFileDlgList"),
+                                         ("PMCTLS", "WinFileDlg"), ("PMCTLS", "WinFontDlg")];
 
 /// The calls taking WE's own 64-bit exception records (`we_xcpt.rs`).
 const EXCEPTION_CALLS: &[&str] = &["DosSetExceptionHandler", "DosUnsetExceptionHandler", "DosRaiseException", "DosUnwindException"];
@@ -437,15 +438,13 @@ pub(crate) enum Reach {
 #[cfg(test)]
 const PARTLY: &[(&str, &str, &str)] = &[
     ("PMWIN", "WinCreateWindow", "pCtlData and pPresParams: as long as the window's class says"),
-    ("PMCTLS", "WinFileDlg", "the strings its FILEDLG names, kept while the dialog runs"),
-    ("PMCTLS", "WinFontDlg", "the strings its FONTDLG names, kept while the dialog runs"),
     ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
 ];
 
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 667), (Reach::Partly, 4)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 669), (Reach::Partly, 2)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.

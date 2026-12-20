@@ -587,6 +587,8 @@ impl Loader {
     /// Encode `text` in codepage `cp` and write it NUL-terminated into the
     /// `cap`-byte guest buffer at `addr`, cut to fit (a DBCS pair is never
     /// split). Returns whether it fitted whole.
+    /// `addr` is a word of the dialog's structure: a WE program's pointer
+    /// into the reservation area is its stand-in there (`we_alias.rs`).
     pub(super) fn std_write_string(&self, addr: u32, cap: usize, text: &str, cp: u32) -> bool {
         if addr == 0 || cap == 0 {
             return false;
@@ -594,7 +596,14 @@ impl Loader {
         let (bytes, whole) = fit_encoded(text, cp, cap);
         let mut out = bytes;
         out.push(0);
-        self.guest_write_bytes(addr, &out).is_some() && whole
+        self.write_bytes_at(self.alias_ptr(addr), &out).is_some() && whole
+    }
+
+    /// The string a standard dialog's structure names with the word
+    /// `psz`, decoded in codepage `cp`: where a WE program has it, for a
+    /// stand-in (ADR-0213 addendum, round twenty-nine).
+    pub(super) fn std_string(&self, psz: u32, cp: u32) -> String {
+        self.string_cp_at(self.alias_ptr(psz), cp)
     }
 }
 
