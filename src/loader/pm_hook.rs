@@ -623,18 +623,6 @@ pub(crate) enum ParamsAsk {
 }
 
 impl ChainThen {
-    /// The scratch block of the memory manager (`alloc_kept`) this chain's
-    /// end frees, for a chain its thread left by ending (round eight R5).
-    /// SOM's blocks are on its own heap, freed with the process.
-    pub(crate) fn scratch_block(&self) -> Option<u32> {
-        match *self {
-            ChainThen::MsgInterest { buf } | ChainThen::Playback { buf, .. } | ChainThen::StdDialog { buf, .. }
-            | ChainThen::FindWord { buf, .. } => Some(buf),
-            ChainThen::LoadLibrary { scratch, .. } | ChainThen::WindowParams { block: scratch, .. } => Some(scratch),
-            _ => None,
-        }.filter(|&b| b != 0)
-    }
-
     /// The window a chain that acts on one acts on when it ends, for the
     /// kinds whose end does nothing else: one that is gone by then is
     /// given nothing to do, the chain ending with 0 (ADR-0191 rule 3,
@@ -1295,19 +1283,6 @@ mod tests {
         assert_eq!(l.finish_chain(&CallChain::new(0, Vec::new(), false, modal)),
                    ChainEnd::ModalLoop { dlg_proc: 1, hwnd_dlg: GONE, hmq: 3, msg: None });
         assert_eq!(ChainThen::Return(7).holding_window(), None);
-    }
-
-    /// Round eight R5: the chains whose end frees a block of the memory
-    /// manager name it, so a thread ending inside one has it freed.
-    #[test]
-    fn chains_with_scratch_blocks_name_them() {
-        assert_eq!(ChainThen::MsgInterest { buf: 0x5000 }.scratch_block(), Some(0x5000));
-        assert_eq!(ChainThen::Playback { ordinal: 1, buf: 0x6000, modal: None }.scratch_block(), Some(0x6000));
-        assert_eq!(ChainThen::StdDialog { hwnd: 1, buf: 0x7000, ret: 0 }.scratch_block(), Some(0x7000));
-        assert_eq!(ChainThen::StdDialog { hwnd: 1, buf: 0, ret: 0 }.scratch_block(), None, "none taken");
-        assert_eq!(ChainThen::LoadLibrary { hmod: 2, scratch: 0x8000 }.scratch_block(), Some(0x8000));
-        assert_eq!(ChainThen::Return(1).scratch_block(), None);
-        assert_eq!(ChainThen::SomReturnScratch { at: 0x9000 }.scratch_block(), None, "SOM's heap, not the manager's");
     }
 
     /// ADR-0191 rule 3 (round three): a chain acting on a window that is

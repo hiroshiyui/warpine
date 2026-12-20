@@ -355,6 +355,24 @@ impl Loader {
         self.destroy_without_calls(chain);
     }
 
+    /// A modal dialog whose loop an exception left (ADR-0207 addendum of
+    /// round thirty-one), or whose thread ended in it: ended as a
+    /// dismissed one (off the screen, the windows it disabled enabled
+    /// again), and destroyed with no procedure called when its call
+    /// destroys it (`WinDlgBox`, a message box, a standard dialog) or it
+    /// was still being made (`created`: no caller has its handle).
+    pub(crate) fn dialog_left(&self, dialog: u32, created: bool) {
+        let start = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.is_window(dialog) { return; }
+            let (_, destroy) = wm.end_modal_dialog(dialog);
+            if !(destroy || created) { return; }
+            wm.begin_destroy(dialog, None, 0)
+        };
+        log::warn!("dialog {dialog:#x}: an exception left its loop or its creation; it goes without more calls");
+        if let DestroyStart::Start(chain) = start { self.destroy_without_calls(chain); }
+    }
+
     /// Remove `chain`'s windows as at its end, calling no procedure and
     /// no hook.
     fn destroy_without_calls(&self, mut chain: Box<DestroyChain>) {

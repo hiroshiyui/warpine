@@ -624,6 +624,18 @@ impl Loader {
         state
     }
 
+    /// Owner call `call` of `chain` was left by an exception (ADR-0207
+    /// addendum of round thirty-one), or its thread ended in it: finished
+    /// as one that could not be made (FALSE, nothing drawn or changed),
+    /// its presentation space `hps` freed; the calls still waiting stay
+    /// for the thread's next chain, and a modal loop the chain was to go
+    /// on with ends.
+    pub(crate) fn owner_call_left(&self, chain: &OwnerChain, call: &OwnerCall, hps: u32) {
+        self.owner_call_finish(call, hps, 0, &[]);
+        self.shared.window_mgr.lock_or_recover().end_owner_chain(chain.hmq);
+        if let OwnerThen::DlgLoop { hwnd_dlg, .. } = chain.then { self.dialog_left(hwnd_dlg, false); }
+    }
+
     /// Owner call `call` returned `result`, with `block` (the structure
     /// passed, as the owner left it); `hps` is freed.
     pub(crate) fn owner_call_finish(&self, call: &OwnerCall, hps: u32, result: u32, block: &[u32]) {

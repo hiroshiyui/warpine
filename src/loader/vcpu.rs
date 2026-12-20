@@ -617,16 +617,10 @@ impl super::Loader {
     fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
         let mut callback_stack: Vec<CallbackFrame> = Vec::new();
         let end = self.vcpu_loop_with(vcpu, vcpu_id, initial_esp, resumed, &mut callback_stack);
-        let left: Vec<u32> = callback_stack.iter().filter_map(|f| match &f.kind {
-            FrameKind::CallChain { chain, .. } => chain.then.scratch_block(),
-            _ => None,
-        }).collect();
-        if !left.is_empty() {
-            self.shared.window_mgr.lock_or_recover().pending_guest_frees.extend(left);
-            self.free_pending_guest_blocks();
-        }
-        // Another program's message it was answering gets its answer, or
-        // the sender would wait for ever (code review 2026-12-17).
+        // What its calls held is let go (a chain's scratch block, a modal
+        // dialog, round thirty-one); another program's message it was
+        // answering gets its answer, or the sender would wait for ever
+        // (code review 2026-12-17).
         for frame in callback_stack.into_iter().rev() { self.let_go(frame); }
         end
     }

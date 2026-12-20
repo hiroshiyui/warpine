@@ -3029,6 +3029,17 @@ impl Loader {
         }
     }
 
+    /// Sort or filter `job` of container `hwnd` was left by an exception
+    /// in its function (or its thread ended): dropped, the records as
+    /// they were.
+    pub(crate) fn container_job_left(&self, hwnd: u32, job: u32) {
+        // best effort: a container that is gone has no job to drop.
+        let _ = self.with_cnr(hwnd, |s, _| {
+            if s.sort.as_ref().is_some_and(|j| j.id == job) { s.sort = None; }
+            if s.filter.as_ref().is_some_and(|f| f.0 == job) { s.filter = None; }
+        });
+    }
+
     /// A comparison of sort `job` returned `result` (a `SHORT`): the chain
     /// asking for the next one, or the end of the sort with its result.
     pub(crate) fn container_sort_step(&self, hwnd: u32, job: u32, ret: u32, keep: bool, result: u32) -> ChainEnd {

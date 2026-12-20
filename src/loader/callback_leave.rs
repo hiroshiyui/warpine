@@ -13,15 +13,18 @@
 //!   and every call Warpine made inside it: their frames are dropped and
 //!   what they hold let go, as if the API had returned.
 //!
-//! Only calls whose API holds nothing that must be finished can be left
-//! ([`leavable`]); any other answers `ERROR_NOT_SUPPORTED`, and the
+//! Every kind of call is decided by [`leave_of`]: left with nothing to
+//! do, left with what its API had begun ended by Warpine ([`Loader::let_go`]:
+//! a modal loop ended and its dialog destroyed, a presentation space
+//! released, a block freed, a thread's note forgotten), or refused with
+//! its reason. A refused call answers `ERROR_NOT_SUPPORTED`, and the
 //! unwinder stops there as it did before (`std::terminate`). WE programs
 //! ask too (round nine follow-ups): their stacks and code lie below 4 GB,
 //! so the CFA, return address and stack pointer are 32-bit values there as
 //! well, zero-extended by their unwinder.
 
 use super::mutex_ext::MutexExt;
-use super::pm_hook::ChainThen;
+use super::pm_hook::{self, ChainThen};
 use super::pm_remote::{AfterSent, SentFinish};
 use crate::desktop::proto::WinReply;
 use super::{CallbackFrame, FrameKind, Loader};
@@ -55,34 +58,107 @@ fn caller_frame(stack: &[CallbackFrame], cfa: u64) -> Option<usize> {
     stack.iter().rposition(|f| !is_handler(&f.kind) && f.call_cfa != 0 && f.call_cfa == cfa)
 }
 
-/// Whether an exception may leave the call of `kind` and its API: one
-/// that only gives a result back, or a message another program sent,
-/// answered as failed while the thread waited for its own messages
-/// (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`: a send of its own it waited in
-/// would be left half made). A module's `_DLL_InitTerm` at its load is
-/// left as an initialization that failed (`DosLoadModule`'s, at both
-/// widths; ADR-0207 addendum 2026-12-18): nothing is freed, so the DLL's
-/// code the unwinder may be running stays. At its free (`DosFreeModule`,
-/// `WinDeleteLibrary`) it is left as a termination that returned: the
-/// module is gone, but its objects stay until the process ends, for the
-/// same reason (second addendum of 2026-12-18). A window's destruction
-/// (a `WM_DESTROY` or a destroy-window hook) is left with its windows
-/// removed and no more calls made (third addendum). Dialogs' loops and
-/// drags have work left that the API must finish; a chain of
-/// SOM's that only gives its result back is left as any other such
-/// chain. A `WM_CREATE` left by an exception never answered TRUE: its
-/// window stays and the call is left with it made (`*phwndClient` set),
-/// as Warpine's reading (code review of round twelve).
-fn leavable(kind: &FrameKind) -> bool {
-    match kind {
-        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } | FrameKind::InitTerm { .. }
-        | FrameKind::InitTermUnload { .. } | FrameKind::DestroyWindows { .. } => true,
-        FrameKind::CallChain { chain, .. } => matches!(chain.then,
-            ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast | ChainThen::ReturnStopped
-            | ChainThen::LoadModule { .. } | ChainThen::FreeModule { .. } | ChainThen::FreeLibrary { .. }
-            | ChainThen::AnswerSent { finish: SentFinish::Reply, after: AfterSent::Rerun(_), .. }),
-        _ => is_handler(kind),
+/// What an exception leaving a call asks of Warpine (ADR-0207 addendum
+/// of round thirty-one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leave {
+    /// The API only gave a result back: nothing is held.
+    Nothing,
+    /// What the call holds is let go and what its API had begun is ended
+    /// ([`Loader::let_go`]).
+    Finish,
+    /// Not left, for this reason: the unwinder stops there.
+    Refused(&'static str),
+}
+
+/// A drag ends with messages to the windows that took part
+/// (`DM_DRAGLEAVE`, `DM_DROPHELP`, `DM_ENDCONVERSATION`), some of them in
+/// other programs that hold its `DRAGINFO`.
+const DRAG: &str = "a drag's end sends messages to the windows that took part: calls that cannot be made while the program unwinds";
+/// The thread waits in `WinSendMsg` or `WinSetWindowPos` for another
+/// program's answer; the message it ran meanwhile was thrown out of.
+const OWN_SEND: &str = "the thread's own call to another program is half made: its answer would arrive for a call that is gone";
+/// The interpreter runs on a host thread of its own and waits for the
+/// handler's answer in the middle of a script.
+const REXX: &str = "the REXX interpreter waits for the handler's answer in the middle of a script";
+/// `WrpStartProcess`' `_DLL_InitTerm`s run before the program's entry.
+const NOT_STARTED: &str = "the program has not started: there is no caller to go on in";
+
+/// What follows a message another program sent, or a `WM_HITTEST`.
+fn leave_of_after(after: &AfterSent) -> Leave {
+    match after {
+        AfterSent::Rerun(_) => Leave::Nothing,
+        AfterSent::ModalLoop { .. } => Leave::Finish,
+        AfterSent::Resume(_) => Leave::Refused(OWN_SEND),
+        AfterSent::Drag => Leave::Refused(DRAG),
     }
+}
+
+/// How a chain is left, by what its end does. Every ending is named: a
+/// new one does not compile until it is decided here and in
+/// [`Loader::chain_left`].
+fn leave_of_chain(then: &ChainThen) -> Leave {
+    match then {
+        // A result given back, a call made again, a panel shown or a key
+        // typed after the answer: nothing was begun.
+        ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
+        | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
+        | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
+        | ChainThen::SomModuleLoaded { .. } | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
+        | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
+        | ChainThen::HelpAfterHooks { .. } => Leave::Nothing,
+        // A block freed, a thread's note forgotten, a job dropped, a
+        // dialog or a tracking ended, a module's load or free finished.
+        ChainThen::MultMinMax | ChainThen::MsgInterest { .. } | ChainThen::FindWord { .. } | ChainThen::Playback { .. }
+        | ChainThen::WindowParams { .. } | ChainThen::DialogStarted { .. } | ChainThen::DialogItemCreated { .. }
+        | ChainThen::ModalLoop { .. } | ChainThen::StdDialog { .. } | ChainThen::ContainerSort { .. }
+        | ChainThen::ContainerFilter { .. } | ChainThen::TrackFilter { .. } | ChainThen::TrackFrameInfo { .. }
+        | ChainThen::LoadModule { .. } | ChainThen::SomFree { .. } | ChainThen::SomConstructed { .. }
+        | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. } | ChainThen::FreeLibrary { .. }
+        | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
+        | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. } => Leave::Finish,
+        // The pointer event that waited for the answer is dropped.
+        ChainThen::HitTest { after, .. } => match leave_of_after(after) { Leave::Nothing => Leave::Finish, other => other },
+        // The sender is answered as failed; a frame it asked to change
+        // state keeps its state.
+        ChainThen::AnswerSent { finish: SentFinish::Reply | SentFinish::MinMax { .. }, after, .. } =>
+            match leave_of_after(after) { Leave::Nothing => Leave::Finish, other => other },
+        ChainThen::AnswerSent { finish: SentFinish::Drag { .. } | SentFinish::HostDrop { .. } | SentFinish::LazyDrag { .. }, .. }
+        | ChainThen::Drag => Leave::Refused(DRAG),
+        ChainThen::Rexx { .. } => Leave::Refused(REXX),
+        ChainThen::StartProcess => Leave::Refused(NOT_STARTED),
+    }
+}
+
+/// How the call of `kind` and its API are left by an exception. Notes on
+/// the kinds decided before round thirty-one:
+///
+/// - A message another program sent is answered as failed (the thread
+///   waited for its own messages in `WinGetMsg`, `WinPeekMsg`,
+///   `WinWaitMsg`, or in a modal loop).
+/// - A module's `_DLL_InitTerm` at its load is left as an initialization
+///   that failed (ADR-0207 addendum 2026-12-18): nothing is freed, so the
+///   DLL's code the unwinder may be running stays. At its free it is left
+///   as a termination that returned: the module is gone, but its objects
+///   stay until the process ends, for the same reason (second addendum).
+/// - A window's destruction is left with its windows removed and no more
+///   calls made (third addendum).
+/// - A `WM_CREATE` left by an exception never answered TRUE: its window
+///   stays and the call is left with it made (`*phwndClient` set), as
+///   Warpine's reading (code review of round twelve).
+pub(crate) fn leave_of(kind: &FrameKind) -> Leave {
+    match kind {
+        FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => Leave::Nothing,
+        FrameKind::InitTerm { .. } | FrameKind::InitTermUnload { .. } | FrameKind::DestroyWindows { .. }
+        | FrameKind::DlgRunLoop { .. } | FrameKind::OwnerDraw { .. }
+        | FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. } => Leave::Finish,
+        FrameKind::CallChain { chain, .. } => leave_of_chain(&chain.then),
+    }
+}
+
+/// Whether an exception may leave the call of `kind` and its API.
+fn leavable(kind: &FrameKind) -> bool {
+    !matches!(leave_of(kind), Leave::Refused(_))
 }
 
 impl Loader {
@@ -124,26 +200,109 @@ impl Loader {
             FrameKind::InitTermUnload { hmod, object_bases } => self.module_free_left(hmod, object_bases),
             // The windows go without more calls into the program.
             FrameKind::DestroyWindows { chain } => self.destroy_left(chain),
-            // The program that sent the message gets no result.
+            // The dialog's procedure, or a window's the loop dispatched to.
+            FrameKind::DlgRunLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
+            FrameKind::OwnerDraw { chain, call, hps, .. } => self.owner_call_left(&chain, &call, hps),
             FrameKind::CallChain { chain, .. } => {
                 // The thread is no longer in its hooks or its send; a WE
                 // call's copies are freed (round nine W3).
                 self.end_chain_state(&chain);
                 self.we_release_kept(&chain.we_kept, false);
-                match chain.then {
-                    ChainThen::LoadModule { hmod, phmod } => self.module_load_left(hmod, phmod),
-                    ChainThen::FreeModule { hmod } | ChainThen::FreeLibrary { hmod } => {
-                        let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
-                        self.module_free_left(hmod, bases);
-                    }
-                    _ => {}
-                }
-                if let ChainThen::AnswerSent { id: Some(id), .. } = chain.then
-                    && let Some(link) = self.shared.desktop_link.get() {
-                    link.answer(id, WinReply::Failed);
-                }
+                self.chain_left(&chain);
             }
-            _ => {}
+            FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => {}
+        }
+    }
+
+    /// What follows a sent message or a `WM_HITTEST` that was left.
+    fn after_left(&self, after: AfterSent) {
+        if let AfterSent::ModalLoop { hwnd_dlg, .. } = after { self.dialog_left(hwnd_dlg, false); }
+    }
+
+    /// What chain `chain` holds, let go, and what its API had begun,
+    /// ended, by what its end would have done ([`leave_of_chain`]). Also a
+    /// refused kind's, for a thread that ended inside it.
+    fn chain_left(&self, chain: &pm_hook::CallChain) {
+        let tid = chain.tid;
+        let free = |block: u32| if block != 0 { self.shared.mem_mgr.lock_or_recover().free(block); };
+        match chain.then {
+            ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
+            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
+            | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
+            | ChainThen::SomModuleLoaded { .. } | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
+            | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
+            | ChainThen::HelpAfterHooks { .. } | ChainThen::Drag | ChainThen::Rexx { .. } | ChainThen::StartProcess => {}
+            // No frame changes its state: the innermost call's list goes.
+            ChainThen::MultMinMax => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if let Some(calls) = wm.mult_minmax.get_mut(&tid) { calls.pop(); }
+                wm.mult_minmax.retain(|_, calls| !calls.is_empty());
+            }
+            // The interest stays as it was.
+            ChainThen::MsgInterest { buf } => {
+                free(buf);
+                self.shared.window_mgr.lock_or_recover().interest_asked.remove(&tid);
+            }
+            ChainThen::FindWord { buf, .. } | ChainThen::WindowParams { block: buf, .. } => free(buf),
+            // The message is not played; the hook may be asked again.
+            ChainThen::Playback { buf, modal, .. } => {
+                free(buf);
+                self.shared.window_mgr.lock_or_recover().playback.playing = None;
+                if let Some([_, hwnd_dlg, _]) = modal { self.dialog_left(hwnd_dlg, false); }
+            }
+            // Its buffer freed and its calls' tags forgotten.
+            ChainThen::StdDialog { hwnd, buf, .. } => self.std_chain_done(hwnd, buf, &[]),
+            // The records keep their order and their filtered marks.
+            ChainThen::ContainerSort { hwnd, job, .. } | ChainThen::ContainerFilter { hwnd, job } => self.container_job_left(hwnd, job),
+            // The caller never got the dialog's handle: it goes.
+            ChainThen::DialogStarted { hwnd_dlg, .. } | ChainThen::DialogItemCreated { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, true),
+            ChainThen::ModalLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
+            // The tracking ends as a thread's that ended: the capture goes
+            // back, the outline off the screen.
+            ChainThen::TrackFilter { .. } | ChainThen::TrackFrameInfo { .. } => {
+                let (track, _held) = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    (wm.tracks.get(&tid).copied(), wm.track_held.remove(&tid))
+                };
+                if let Some(s) = track { self.finish_track(tid, &s); }
+            }
+            ChainThen::LoadModule { hmod, phmod } => self.module_load_left(hmod, phmod),
+            ChainThen::LoadLibrary { hmod, scratch } => {
+                free(scratch);
+                log::warn!("WinLoadLibrary: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
+            }
+            ChainThen::FreeModule { hmod } | ChainThen::FreeLibrary { hmod } => {
+                let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
+                self.module_free_left(hmod, bases);
+            }
+            // The object stays, and may be freed again.
+            ChainThen::SomFree { obj } => { self.shared.som.lock_or_recover().freeing.remove(&obj); }
+            ChainThen::SomWalkDone { ctrl, obj, .. } => {
+                self.som_free_mem(ctrl);
+                self.shared.som.lock_or_recover().freeing.remove(&obj);
+            }
+            // The class is not being built any more: a thread waiting for
+            // it goes on, and finds none.
+            ChainThen::SomConstructed { cds } => {
+                self.shared.som.lock_or_recover().constructing.remove(&cds);
+                self.shared.som_constructed.notify_all();
+            }
+            ChainThen::SomReturnScratch { at } => self.som_release(at),
+            ChainThen::SomClassLoaded { block, .. } | ChainThen::SomIrClassLoaded { block } | ChainThen::SomDllName { block, .. } => {
+                self.som_free_mem(block);
+            }
+            // The source hears that this item and the rest failed.
+            ChainThen::DropFileError { pdinfo, item, .. } => self.fail_drop_items_from(pdinfo, item),
+            // The pointer event that waited for the answer is dropped.
+            ChainThen::HitTest { hwnd, after } => {
+                self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, super::pm_input::HT_DISCARD);
+                self.after_left(after);
+            }
+            // The program that sent the message gets no result.
+            ChainThen::AnswerSent { id, after, .. } => {
+                if let (Some(id), Some(link)) = (id, self.shared.desktop_link.get()) { link.answer(id, WinReply::Failed); }
+                self.after_left(after);
+            }
         }
     }
 
@@ -216,7 +375,172 @@ mod tests {
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1, veto: false, client_out: crate::loader::guest_ptr::GuestPtr::narrow(0) }));
         assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
         assert!(leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination (second addendum)");
-        assert!(!leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }));
+        assert!(leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }), "a dialog's loop (round thirty-one)");
+    }
+
+    fn chain_frame(tid: u32, then: ChainThen) -> CallbackFrame {
+        frame(0x9000, FrameKind::CallChain { chain: Box::new(pm_hook::CallChain::new(tid, Vec::new(), false, then)), stops: false })
+    }
+
+    /// Round thirty-one: the kinds that stay refused, each with its
+    /// reason; every other ending is left (the match in `leave_of_chain`
+    /// names them all, so a new one is decided before it compiles).
+    #[test]
+    fn the_refused_kinds_have_their_reasons() {
+        use crate::loader::pm_minmax::WinRect;
+        let refused = |then: ChainThen| match leave_of(&chain_frame(0, then).kind) { Leave::Refused(why) => Some(why), _ => None };
+        assert_eq!(refused(ChainThen::Drag), Some(DRAG));
+        assert_eq!(refused(ChainThen::Rexx { session: 1 }), Some(REXX));
+        assert_eq!(refused(ChainThen::StartProcess), Some(NOT_STARTED));
+        let sent = |finish, after| ChainThen::AnswerSent { id: Some(1), hwnd: 2, after, finish, calls: 1 };
+        assert_eq!(refused(sent(SentFinish::Reply, AfterSent::Resume(1))), Some(OWN_SEND));
+        assert_eq!(refused(sent(SentFinish::Reply, AfterSent::Drag)), Some(DRAG));
+        assert_eq!(refused(sent(SentFinish::Drag { msg: 1 }, AfterSent::Rerun(1))), Some(DRAG));
+        assert_eq!(refused(sent(SentFinish::HostDrop { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1))), Some(DRAG));
+        assert_eq!(refused(sent(SentFinish::LazyDrag { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1))), Some(DRAG));
+        assert_eq!(refused(ChainThen::HitTest { hwnd: 1, after: AfterSent::Resume(1) }), Some(OWN_SEND));
+        // Left now: a sent message in a modal loop, a state change asked
+        // by another program, and the kinds with work after the call.
+        let modal = AfterSent::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 };
+        let target = WinRect { x: 0, y: 0, cx: 1, cy: 1 };
+        for then in [sent(SentFinish::Reply, modal), sent(SentFinish::MinMax { op: 1, target }, AfterSent::Rerun(1)),
+                     ChainThen::HitTest { hwnd: 1, after: modal }, ChainThen::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3, pqmsg: 0 },
+                     ChainThen::MsgInterest { buf: 0 }, ChainThen::FindWord { ordinal: 1, buf: 0, len: 0 },
+                     ChainThen::ContainerSort { hwnd: 1, job: 1, ret: 1, keep: false }, ChainThen::SomConstructed { cds: 1 },
+                     ChainThen::TrackFilter { ordinal: 1 }, ChainThen::MultMinMax] {
+            assert_eq!(leave_of(&chain_frame(0, then).kind), Leave::Finish, "{then:?}");
+        }
+        assert_eq!(leave_of(&chain_frame(0, ChainThen::SendAgain).kind), Leave::Nothing);
+        assert_eq!(leave_of(&FrameKind::PmCallback), Leave::Nothing);
+        // A call inside a refused one is not left either.
+        let l = Loader::new_mock();
+        let mut stack = vec![chain_frame(0, ChainThen::Drag), frame(0x7000, FrameKind::PmCallback)];
+        let cfa = stack[0].call_cfa as u32;
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa }), ERROR_NOT_SUPPORTED);
+        assert_eq!(stack.len(), 2, "nothing dropped");
+    }
+
+    /// A modal dialog with its owner's frame, as `WinDlgBox` runs it.
+    fn modal_dialog(l: &Loader, destroy: bool) -> (u32, u32) {
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let hmq = wm.create_mq(850);
+        wm.tid_to_hmq.insert(0, hmq);
+        wm.register_class("App".into(), 0x1234, 0);
+        let owner = wm.create_window("App".into(), super::super::constants::HWND_DESKTOP, hmq);
+        let dlg = wm.create_window("App".into(), super::super::constants::HWND_DESKTOP, hmq);
+        wm.get_window_mut(dlg).unwrap().owner = owner;
+        wm.begin_modal_dialog(dlg, destroy);
+        (owner, dlg)
+    }
+
+    fn disabled(l: &Loader, hwnd: u32) -> bool {
+        l.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.style & super::super::constants::WS_DISABLED != 0)
+    }
+
+    /// Round thirty-one: an exception out of a dialog procedure, caught
+    /// around `WinDlgBox`, ends the loop: the owner takes input again and
+    /// the dialog is gone, no procedure called; `WinProcessDlg`'s dialog
+    /// stays, dismissed.
+    #[test]
+    fn leaving_a_dialogs_loop_ends_it() {
+        let l = Loader::new_mock();
+        let (owner, dlg) = modal_dialog(&l, true);
+        assert!(disabled(&l, owner));
+        let mut stack = vec![frame(0x9000, FrameKind::DlgRunLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq: 1 })];
+        let cfa = stack[0].call_cfa as u32;
+        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa }), NO_ERROR);
+        assert!(!disabled(&l, owner), "the owner is enabled again");
+        assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg), "WinDlgBox's dialog is destroyed");
+        assert!(l.shared.window_mgr.lock_or_recover().destroying.is_empty());
+
+        let l = Loader::new_mock();
+        let (owner, dlg) = modal_dialog(&l, false);
+        // The message-filter hooks of its loop were running.
+        l.let_go(chain_frame(0, ChainThen::ModalLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq: 1, pqmsg: 0 }));
+        assert!(!disabled(&l, owner));
+        assert!(l.shared.window_mgr.lock_or_recover().is_window(dlg), "WinProcessDlg's dialog stays");
+
+        // One still being made (WM_INITDLG threw): no caller has its handle.
+        let l = Loader::new_mock();
+        let (owner, dlg) = modal_dialog(&l, false);
+        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, focus: 0, dlg_proc: 0x1234, modal: true, owner }));
+        assert!(!disabled(&l, owner));
+        assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg));
+    }
+
+    /// Round thirty-one: an owner call left by an exception frees its
+    /// presentation space, ends the thread's owner chain (the next one
+    /// can start), and ends the modal loop it was to go on with.
+    #[test]
+    fn leaving_an_owner_call_releases_what_it_held() {
+        use crate::loader::pm_owner::{OwnerCall, OwnerCallKind, OwnerChain, OwnerThen};
+        let l = Loader::new_mock();
+        let (owner, dlg) = modal_dialog(&l, true);
+        let hmq = l.shared.window_mgr.lock_or_recover().thread_queue(0).unwrap();
+        let hps = l.owner_ps(owner);
+        assert!(l.shared.window_mgr.lock_or_recover().owner_drawing.insert(hmq));
+        let kind = FrameKind::OwnerDraw {
+            chain: Box::new(OwnerChain { hmq, then: OwnerThen::DlgLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq } }),
+            call: OwnerCall { control: owner, kind: OwnerCallKind::UserButton }, hps, block_at: 0, block_len: 0,
+        };
+        assert_eq!(leave_of(&kind), Leave::Finish);
+        l.let_go(frame(0x9000, kind));
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert!(!wm.ps_map.contains_key(&hps), "its presentation space is freed");
+        assert!(wm.owner_drawing.is_empty(), "the thread's chain has ended");
+        assert!(!wm.is_window(dlg), "and the dialog whose loop it ran in");
+    }
+
+    /// Round thirty-one: a chain with work after its calls, left, frees
+    /// its block and forgets what its start noted for the thread.
+    #[test]
+    fn leaving_a_chain_lets_go_what_it_holds() {
+        use crate::loader::pm_interest::InterestTarget;
+        const TID: u32 = 3;
+        let l = Loader::new_mock();
+        let block = || l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        let held = |b: u32| l.shared.mem_mgr.lock_or_recover().block_size(b).is_some();
+
+        let buf = block();
+        l.shared.window_mgr.lock_or_recover().interest_asked.insert(TID, (InterestTarget::Window(1), 1, 1));
+        l.let_go(chain_frame(TID, ChainThen::MsgInterest { buf }));
+        assert!(!held(buf) && l.shared.window_mgr.lock_or_recover().interest_asked.is_empty(), "the interest is not changed");
+
+        for then in [|buf| ChainThen::FindWord { ordinal: 1, buf, len: 4 },
+                     |buf| ChainThen::WindowParams { block: buf, ask: pm_hook::ParamsAsk::Set },
+                     |buf| ChainThen::Playback { ordinal: 1, buf, modal: None },
+                     |buf| ChainThen::StdDialog { hwnd: 1, buf, ret: 0 },
+                     |buf| ChainThen::LoadLibrary { hmod: 1, scratch: buf }] {
+            let buf = block();
+            l.let_go(chain_frame(TID, then(buf)));
+            assert!(!held(buf), "{:?}", then(buf));
+        }
+
+        l.shared.window_mgr.lock_or_recover().mult_minmax.insert(TID, vec![Vec::new(), Vec::new()]);
+        l.let_go(chain_frame(TID, ChainThen::MultMinMax));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().mult_minmax.get(&TID).map(Vec::len), Some(1), "the innermost call's list only");
+        l.let_go(chain_frame(TID, ChainThen::MultMinMax));
+        assert!(l.shared.window_mgr.lock_or_recover().mult_minmax.is_empty());
+
+        // A class's build that was left: a thread waiting for it goes on.
+        l.shared.som.lock_or_recover().constructing.insert(0x5000, TID);
+        l.shared.som.lock_or_recover().freeing.insert(0x6000);
+        l.let_go(chain_frame(TID, ChainThen::SomConstructed { cds: 0x5000 }));
+        l.let_go(chain_frame(TID, ChainThen::SomFree { obj: 0x6000 }));
+        let som = l.shared.som.lock_or_recover();
+        assert!(som.constructing.is_empty() && som.freeing.is_empty());
+    }
+
+    /// Round thirty-one: a `WM_HITTEST` left by an exception drops the
+    /// pointer event that waited for its answer, so the input behind it
+    /// is read.
+    #[test]
+    fn leaving_a_hit_test_drops_its_event() {
+        use crate::loader::pm_input::HitAsk;
+        let l = Loader::new_mock();
+        l.shared.window_mgr.lock_or_recover().hit_ask = Some(HitAsk { hmq: 1, hwnd: 0x77, mp1: 0 });
+        l.let_go(chain_frame(0, ChainThen::HitTest { hwnd: 0x77, after: AfterSent::Rerun(1) }));
+        assert!(l.shared.window_mgr.lock_or_recover().hit_ask.is_none());
     }
 
     /// ADR-0207's third addendum of 2026-12-18: an exception leaving a
