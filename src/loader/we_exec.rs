@@ -6,8 +6,8 @@
 //
 // This is the call boundary: each call of `WE_CALLS` takes its one route
 // (`route`) to its handler, its pointers at the program's width wherever
-// its memory lies (`reach`: values, whole, or one of the few rows of
-// `PARTLY`; ADR-0213), its result back in RAX (`we_return`). Beside it:
+// its memory lies (`reach`: values or whole; `PARTLY` holds no row since
+// round twenty-nine; ADR-0213), its result back in RAX (`we_return`). Beside it:
 // a thread's set-up, its 64-bit TIB and PIB and its exception frames are
 // `we_thread.rs`; the structures laid out otherwise at 64 bits
 // (`STRUCT_CALLS`) and their copies `we_convert.rs`, over the layouts of
@@ -338,6 +338,15 @@ pub(crate) fn pointer_mask(module: &str, name: &str) -> u8 {
 const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc"),
                                                  ("PMCTLS", "WinDefFileDlgProc"), ("PMCTLS", "WinDefFontDlgProc")];
 
+/// The calls whose message parameters are, by the API's rule, no pointers
+/// into memory of the program's own choosing (decided in round
+/// twenty-nine): `DrgSendTransferMsg`'s are a `DRAGTRANSFER`, which only
+/// `DrgAllocDragtransfer` makes and Warpine places below 4 GB, and the
+/// operation's flags. They stay values of 32 bits (`narrow_values_fit`);
+/// one past them fails as the handler fails a `DRAGTRANSFER` it did not
+/// make.
+const VALUE_MPARAM_CALLS: &[(&str, &str)] = &[("PMDRAG", "DrgSendTransferMsg")];
+
 /// The calls whose handler follows a structure it reads at the program's
 /// width (`WIDE`) through its stand-in, or whose structure is memory
 /// Warpine gave the program, never in the reservation area: taken
@@ -433,17 +442,15 @@ pub(crate) enum Reach {
 }
 
 /// The calls that do not take every pointer wherever it is, with what is
-/// left of each (ADR-0213 stage 6): a row that joins them lost memory it
-/// took, or is a new call to convert.
+/// left of each (ADR-0213 stage 6): none since round twenty-nine. A row
+/// that joins them lost memory it took, or is a new call to convert.
 #[cfg(test)]
-const PARTLY: &[(&str, &str, &str)] = &[
-    ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
-];
+const PARTLY: &[(&str, &str, &str)] = &[];
 
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 670), (Reach::Partly, 1)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 671)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -471,7 +478,8 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // PMWIN's message parameters go whole wherever they point (`we_pm.rs`).
     // So does the built-in classes' procedure (`LOWERED_MPARAM_CALLS`).
     let mparams = if (row.module == "PMWIN" && super::we_pm::WHOLE_MPARAMS.contains(&row.name))
-        || LOWERED_MPARAM_CALLS.contains(&(row.module, row.name)) { 0 } else { row.mparams };
+        || LOWERED_MPARAM_CALLS.contains(&(row.module, row.name))
+        || VALUE_MPARAM_CALLS.contains(&(row.module, row.name)) { 0 } else { row.mparams };
     // A pointer that passes only as NULL (a structure laid out otherwise
     // that no table converts) is refused wherever it points.
     // (Code review: such a row was counted whole.)
@@ -1593,6 +1601,23 @@ mod tests {
         let mut named: Vec<(&str, &str)> = PARTLY.iter().map(|c| (c.0, c.1)).collect();
         named.sort_by_key(|c| WE_CALLS.iter().position(|r| (r.module, r.name) == *c));
         assert_eq!(partly, named, "the calls that take only some pointers anywhere, each with its reason");
+    }
+
+    /// The calls whose message parameters are values by decision
+    /// (`VALUE_MPARAM_CALLS`) have no pointer besides, and hold a value
+    /// past 32 bits off as any narrow value.
+    #[test]
+    fn value_message_parameters_are_held_to_32_bits() {
+        for &(module, name) in VALUE_MPARAM_CALLS {
+            let row = WE_CALLS.iter().find(|c| (c.module, c.name) == (module, name)).expect("a row");
+            assert!(row.mparams != 0 && row.pointers | row.null_only | row.pointer_outs == 0, "{name}");
+            assert_eq!(reach(row), Reach::Whole);
+            let mut registers = [0u64; REGISTER_ARGS];
+            let k = row.mparams.trailing_zeros() as usize;
+            registers[k] = 0x80_0000_1000;
+            assert_eq!(narrow_values_fit(usize::from(row.args), row.narrow_values | row.mparams, registers, |_| None),
+                       Err(ArgError::PointerAbove4Gb(k)));
+        }
     }
 
     /// Round twenty (ADR-0213 stage 3b): every call of DOSCALLS, QUECALLS,
