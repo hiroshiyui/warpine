@@ -11,6 +11,13 @@
 //! (`Loader::alias_ptr`) and reaches the memory through the `GuestPtr`
 //! accessors, which bound it as any other access to the area. Unverified,
 //! Warpine's own design.
+//!
+//! An alias lives as long as the memory it names: when the program frees
+//! an object of the area (`DosFreeMem`), the aliases of every address in
+//! it are released (`Aliases::release`, ADR-0213 addendum, round
+//! twenty-nine), and a word still holding one names no memory, as a
+//! pointer into freed memory does. Their steps are given out again only
+//! once the table has no step left that was never used.
 
 use std::collections::HashMap;
 
@@ -29,14 +36,19 @@ pub(crate) const ALIAS_MAX: usize = 0x1_0000;
 const ALIAS_END: u32 = ALIAS_BASE + ALIAS_STEP * ALIAS_MAX as u32;
 const _: () = assert!(ALIAS_BASE > NO_MEMORY && ALIAS_END <= 0xFFFF_0000);
 
-/// A process's aliases: each address once, never forgotten while the
-/// process runs (a word holding one may be read back at any time).
+/// A process's aliases: each address once, kept until the memory it
+/// names is freed (a word holding one may be read back at any time
+/// before).
 #[derive(Default)]
 pub struct Aliases {
     /// An address's alias, and how many steps of the table it has: one,
     /// or a run for a longer object ([`Aliases::spanning`]).
     by_address: HashMap<u64, (u32, usize)>,
-    addresses: Vec<u64>,
+    /// Each step's address; None for one released.
+    addresses: Vec<Option<u64>>,
+    /// How many steps are released, and that none lies below this one.
+    released: usize,
+    lowest_released: usize,
     /// The table filled, and that was logged, once.
     full_logged: bool,
 }
@@ -60,28 +72,73 @@ impl Aliases {
         }
     }
 
-    /// `steps` new entries for `va` and the addresses after it.
+    /// `steps` entries for `va` and the addresses after it: steps never
+    /// used while there are enough, then released ones (a stale word
+    /// names no memory for as long as the table allows).
     fn run(&mut self, va: u64, steps: usize) -> Option<u32> {
-        let end = va.checked_add(steps as u64 * u64::from(ALIAS_STEP));
-        if end.is_none() || self.addresses.len() + steps > ALIAS_MAX {
+        va.checked_add(steps as u64 * u64::from(ALIAS_STEP))?;
+        let first = if self.addresses.len() + steps <= ALIAS_MAX {
+            self.addresses.resize(self.addresses.len() + steps, None);
+            self.addresses.len() - steps
+        } else if let Some(first) = self.released_run(steps) {
+            self.released -= steps;
+            if first == self.lowest_released { self.lowest_released += steps; }
+            first
+        } else {
             if !self.full_logged {
                 self.full_logged = true;
                 tracing::warn!("the stand-ins for pointers into the reservation area are used up ({ALIAS_MAX}): further ones are refused");
             }
             return None;
+        };
+        for (i, slot) in self.addresses[first..first + steps].iter_mut().enumerate() {
+            *slot = Some(va + i as u64 * u64::from(ALIAS_STEP));
         }
-        let alias = ALIAS_BASE + ALIAS_STEP * self.addresses.len() as u32;
-        self.addresses.extend((0..steps as u64).map(|i| va + i * u64::from(ALIAS_STEP)));
+        let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
         self.by_address.insert(va, (alias, steps));
         Some(alias)
     }
 
+    /// The first of `steps` released steps in a row, if there are such.
+    fn released_run(&self, steps: usize) -> Option<usize> {
+        if self.released < steps { return None; }
+        let mut run = 0;
+        for (i, slot) in self.addresses.iter().enumerate().skip(self.lowest_released) {
+            run = if slot.is_none() { run + 1 } else { 0 };
+            if run == steps { return Some(i + 1 - steps); }
+        }
+        None
+    }
+
+    /// The memory from `start` to `end` is freed: the aliases of the
+    /// addresses in it are released, their steps free for others. A run
+    /// that began before `start` keeps its steps (its object is not the
+    /// one freed).
+    pub(crate) fn release(&mut self, start: u64, end: u64) {
+        if self.addresses.len() == self.released { return; }
+        let freed = |va: &u64| (start..end).contains(va);
+        // Runs that began outside keep every step, also one past `start`.
+        let mut kept = vec![false; self.addresses.len()];
+        for (_, &(alias, steps)) in self.by_address.iter().filter(|(va, _)| !freed(va)) {
+            let first = ((alias - ALIAS_BASE) / ALIAS_STEP) as usize;
+            kept[first..first + steps].fill(true);
+        }
+        self.by_address.retain(|va, _| !freed(va));
+        for (i, (slot, kept)) in self.addresses.iter_mut().zip(kept).enumerate() {
+            if !kept && slot.as_ref().is_some_and(freed) {
+                *slot = None;
+                self.lowest_released = if self.released == 0 { i } else { self.lowest_released.min(i) };
+                self.released += 1;
+            }
+        }
+    }
+
     /// The address `word` stands for: an alias's, or one up to
-    /// [`ALIAS_STEP`] bytes into it.
+    /// [`ALIAS_STEP`] bytes into it; None for one released.
     fn resolve(&self, word: u32) -> Option<u64> {
         if !(ALIAS_BASE..ALIAS_END).contains(&word) { return None; }
         let off = word - ALIAS_BASE;
-        let va = *self.addresses.get((off / ALIAS_STEP) as usize)?;
+        let va = (*self.addresses.get((off / ALIAS_STEP) as usize)?)?;
         va.checked_add(u64::from(off % ALIAS_STEP))
     }
 }
@@ -161,6 +218,7 @@ mod tests {
         assert_eq!(a.of(0x90_0000_0000), None);
         assert_eq!(a.of(0x80_0000_0000), Some(ALIAS_BASE), "one already made is still given");
         assert_eq!(a.resolve(ALIAS_END - ALIAS_STEP), Some(0x80_0000_0000 + ALIAS_MAX as u64 - 1));
+        assert_eq!(a.released_run(1), None);
         assert_eq!(a.resolve(ALIAS_END), None);
     }
 
@@ -176,6 +234,7 @@ mod tests {
         let long = a.spanning(va, 3 * ALIAS_STEP + 1).unwrap();
         assert_ne!(long, short);
         assert_eq!(a.addresses.len(), 2 + 4, "four steps for three and a byte");
+        assert_eq!(a.released, 0);
         assert_eq!(a.resolve(long + 3 * ALIAS_STEP), Some(va + 3 * u64::from(ALIAS_STEP)));
         assert_eq!(a.resolve(long + 0x2FF), Some(va + 0x2FF));
         assert_eq!(a.of(va), Some(long), "the address's alias from then on");
@@ -183,5 +242,77 @@ mod tests {
         assert_eq!(a.spanning(va, 2 * ALIAS_STEP), Some(long), "long enough already");
         assert_eq!(a.spanning(va, ALIAS_STEP * ALIAS_MAX as u32), None, "no room for such a run");
         assert_eq!(a.of(va), Some(long));
+    }
+
+    /// Freed memory's aliases are released: they resolve to nothing, the
+    /// address gets a new one, and a full table is filled again from the
+    /// released steps (ADR-0213 addendum, round twenty-nine).
+    #[test]
+    fn freed_memorys_aliases_are_released_and_their_steps_reused() {
+        let mut a = Aliases::default();
+        let (block, other) = (0x80_0000_0000u64, 0x90_0000_0000u64);
+        let half = ALIAS_MAX as u64 / 2;
+        for i in 0..half { assert!(a.of(block + i * 8).is_some()); }
+        for i in 0..half { assert!(a.of(other + i * 8).is_some()); }
+        assert_eq!(a.of(0xA0_0000_0000), None, "full");
+        let stale = a.of(block + 16).unwrap();
+        a.release(block, block + 0x10_0000);
+        assert_eq!(a.released, half as usize);
+        assert_eq!(a.resolve(stale), None, "a word still holding one names no memory");
+        let others = a.of(other).unwrap();
+        assert_eq!(a.resolve(others), Some(other), "the other object's stay");
+        // The table fills again, from the released steps, runs too.
+        let long = a.spanning(0xA0_0000_0000, 3 * ALIAS_STEP).unwrap();
+        assert_eq!(long, ALIAS_BASE, "the first three released steps");
+        assert_eq!(a.resolve(long + 2 * ALIAS_STEP + 1), Some(0xA0_0000_0000 + 2 * u64::from(ALIAS_STEP) + 1));
+        for i in 3..half { assert!(a.of(block + i * 8).is_some(), "{i}"); }
+        assert_eq!((a.released, a.of(0xB0_0000_0000)), (0, None), "full again");
+        // Several times over: nothing is lost.
+        for _ in 0..3 {
+            a.release(other, other + 0x10_0000);
+            assert_eq!(a.released, half as usize);
+            for i in 0..half { assert!(a.of(other + i * 8).is_some()); }
+        }
+    }
+
+    /// `DosFreeMem` of an object in the area releases its stand-ins: a
+    /// kept word names no memory then, and the other object's stay.
+    #[test]
+    fn freeing_area_memory_releases_its_stand_ins() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let (mut one, mut two) = (0u64, 0u64);
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { one = v; true }), NO_ERROR);
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { two = v; true }), NO_ERROR);
+        let (first, last) = (l.alias_lower(one).unwrap(), l.alias_lower(one + 0x1FF0).unwrap());
+        let long = l.alias_span(first, 0x400);
+        let others = l.alias_lower(two + 8).unwrap();
+        assert_eq!((l.alias_address(first), l.alias_address(long + 0x300)), (Some(one), Some(one + 0x300)));
+        assert_eq!(l.ext_free_mem(l.ext_offset(one).unwrap()), NO_ERROR);
+        assert_eq!((l.alias_address(first), l.alias_address(last), l.alias_address(long)), (None, None, None));
+        assert_eq!(l.alias_ptr(first), GuestPtr::narrow(first), "no memory: nothing below 4 GB is there");
+        assert_eq!(l.alias_address(others), Some(two + 8));
+        assert_eq!(l.shared.we_aliases.lock_or_recover().released, 1 + 1 + 4);
+    }
+
+    /// A run for an object that began before the freed memory keeps its
+    /// steps; an address's earlier, shorter alias goes with its memory.
+    #[test]
+    fn a_release_takes_whole_runs_only() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_0F00u64;
+        let short = a.of(va + 0x200).unwrap();
+        let long = a.spanning(va, 4 * ALIAS_STEP).unwrap();
+        let relong = a.spanning(va + 0x200, 2 * ALIAS_STEP).unwrap();
+        a.release(va + 0x100, va + 0x1000);
+        assert_eq!(a.resolve(long + 3 * ALIAS_STEP), Some(va + 0x300), "begun before: whole");
+        assert_eq!((a.resolve(short), a.resolve(relong)), (None, None));
+        assert_eq!(a.released, 3);
+        a.release(0, u64::MAX);
+        assert_eq!(a.released, a.addresses.len());
+        assert!(a.by_address.is_empty());
+        a.release(0, u64::MAX);
     }
 }

@@ -581,7 +581,7 @@ impl super::Loader {
     /// memory first, `release_frames`), and only then the block free for
     /// another allocation and its pages counted off.
     pub(crate) fn ext_free_mem(&self, off: u64) -> u32 {
-        let (mut frames, committed) = {
+        let (mut frames, committed, size) = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let Some(size) = ext.alloc.block_size(off) else { return ERROR_INVALID_ADDRESS };
             let committed = ext.pages.committed_pages(off).unwrap_or(0) as u32;
@@ -589,11 +589,14 @@ impl super::Loader {
             if ext.pages.free_spans(off).is_none() { return ERROR_INVALID_ADDRESS; }
             let (frames, _) = self.drop_frames(&mut ext, &[(off, (size / PAGE) as usize)]);
             ext.checked("DosFreeMem");
-            (frames, committed)
+            (frames, committed, size)
         };
         // Flushed whether or not a translation went: the pages go.
         self.flush_tlbs();
         self.release_frames(&mut frames);
+        // The stand-ins of its addresses go with it (`we_alias.rs`),
+        // before another allocation may take the block.
+        self.shared.we_aliases.lock_or_recover().release(area(off), area(off).saturating_add(size));
         let mut ext = self.shared.ext_mem.lock_or_recover();
         ext.frames.free.extend(frames);
         ext.committed -= committed;
