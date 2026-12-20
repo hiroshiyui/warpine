@@ -29,30 +29,89 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ### Working today
 
-| | |
-|---|---|
-| ![PM Menu Key Test: View's pull-down and Zoom's cascade open, menus and frame casting soft shadows](doc/screenshots/pm_menukey.png) | ![A message box asking "Save the changes?" with Yes, No and Cancel over its disabled owner](doc/screenshots/pm_msgbox.png) |
-| **Menus from the keyboard,** with a cascade and an owner-drawn item; soft shadows under windows and menus (ADR-0195). | **Message boxes** (`WinMessageBox`, `WinMessageBox2`) with KDE's Breeze icons (ADR-0147). |
-| ![Built-in controls after typing into an entry field and a multi-line field](doc/screenshots/pm_controls_typing.png) | ![Two circular sliders, Volume at 45 and Heading at 180](doc/screenshots/pm_circslider.png) |
-| **Built-in controls and typing:** entry field, MLE, list box, buttons, scroll bar. | **Circular sliders** (`WC_CIRCULARSLIDER`) turned by keys, buttons and the mouse. |
-| ![A container's tree view with tree lines beside its icon view arranged on a grid](doc/screenshots/pm_cnrgrid.png) | ![Lines of text in IBM Plex Sans, Mono and Serif, and in Japanese, Chinese and Korean](doc/screenshots/pm_font_test.png) |
-| **Containers:** tree view with tree lines, icon view on a grid. | **Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages. |
-| ![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp) | ![The built-in CMD.EXE in a frame on the PM desktop: ver, mkdir, echo into a file, dir and type](doc/screenshots/cmd_window.png) |
-| **Workplace Shell drag and drop** (animated) between folder views. | **Text-mode programs in a PM window:** the built-in `CMD.EXE` on drive C:. |
-| ![Animation: a frame resized by dragging its corner, the sizing pointer showing](doc/screenshots/pm_resize.webp) | ![The help viewer with its Services, Options and Help menu bar, showing the Objects panel, its "See also" links underlined and the first one selected, a search field below](doc/screenshots/pm_helpview.png) |
-| **Resizing a frame** (animated), the program repainting as it goes. | **The help viewer:** INF / HLP panels with their styles, following links; its menu bar's Search, Previous, Contents and Index (round nine P8). |
-| ![The Text Editor showing the Universal Declaration of Human Rights, with its toolbar](doc/screenshots/textedit.png) | ![A help panel, "A fitted picture.", with a red, green and blue bitmap fitted to the window, under the help window's menu bar](doc/screenshots/pm_helpart.png) |
-| **Text Editor** (`apps/textedit`, ADR-0148), Warpine's own. | **Pictures in help:** `:artwork.` bitmaps, fitted or inline. |
-| ![The Buttons dialog drawn at a display scale of 2](doc/screenshots/hidpi_buttons.png) | ![CMD.EXE in its window at a display scale of 1.5](doc/screenshots/hidpi_cmd.png) |
-| **HiDPI at 2×** (ADR-0159): programs work in pels, windows are drawn in display pixels. | **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono. |
-| ![System Setup's Keyboard page: the layout GR in an entry field with a Save button, picked from the selected Germany row, above a two-column list of the layouts Warpine has (Layout: US, UK166, GR, FR189 …; Country or region: United States, United Kingdom, Germany, France …), in a notebook with Drives, Country, Colours, Screen, Packages and Keyboard tabs and arrows to the Pointer tab](doc/screenshots/system_setup.png) | ![A folder's tree view beside its Settings notebook turned to the tree view's View page: line display and icon size choices, and a font entry](doc/screenshots/wps_tree_view_page.png) |
-| **System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions, the keyboard layout, the pointer's buttons and double-click time. | **Workplace Shell folder settings:** the tree view's View page, lines, icon size and font, "Page 2 of 3" (round eight S3, S4). |
-| ![A notification from a package on Warpine's desktop, "choose one", with Open it and Later buttons](doc/screenshots/wps_notification_actions.png) | ![A folder's Settings notebook turned to its Menu page: the menu bar as all folders, displayed or not, and a choice for all folders](doc/screenshots/wps_folder_menu_page.png) |
-| **Notifications with actions** (ADR-0171 addendum): without a host notification server, the Shell's window shows a `NotifyEx` call's actions as buttons. | **A folder's Menu page** (round eight S9): its menu bar as all folders, shown or hidden, and the setting for all folders. |
-| ![Two frames of pm_background_test: on the left a dark navy background, its labels in white and one navy label of the program's own outlined in white; on the right a black and white checkerboard behind every control, the labels outlined, the entry field holding a checkerboard of its own and the list box plain white](doc/screenshots/pm_background.png) | ![The Workplace Shell's Color Palette over the desktop's default forest wallpaper: 24 named swatches, each with "Aa" and its contrast with white or black text, Sky blue selected with a black focus ring; below it a program's window coloured sky blue by a drop, its labels dark blue and black](doc/screenshots/wps_color_palette.png) |
-| **Control backgrounds** (ADR-0208): a colour or a picture behind every built-in control, inherited; labels held to WCAG 2.2's contrast, outlined where no colour reads. | **The Color Palette:** drop a colour on any program's window, or choose it by keyboard; every swatch named, with its contrast. |
-| ![Animation: the Wallpaper Palette's twelve pictures over the desktop's forest; the campfire picture dragged onto a program's dark navy window, which then shows it behind its controls, its labels outlined](doc/screenshots/wps_wallpaper_drop.webp) | |
-| **The Wallpaper Palette** (animated): a picture dropped on another program's window, filling it; the choice is kept for the program. | |
+![PM Menu Key Test: View's pull-down and Zoom's cascade open, menus and frame casting soft shadows](doc/screenshots/pm_menukey.png)
+
+**Menus from the keyboard,** with a cascade and an owner-drawn item; soft shadows under windows and menus (ADR-0195).
+
+![A message box asking "Save the changes?" with Yes, No and Cancel over its disabled owner](doc/screenshots/pm_msgbox.png)
+
+**Message boxes** (`WinMessageBox`, `WinMessageBox2`) with KDE's Breeze icons (ADR-0147).
+
+![Built-in controls after typing into an entry field and a multi-line field](doc/screenshots/pm_controls_typing.png)
+
+**Built-in controls and typing:** entry field, MLE, list box, buttons, scroll bar.
+
+![Two circular sliders, Volume at 45 and Heading at 180](doc/screenshots/pm_circslider.png)
+
+**Circular sliders** (`WC_CIRCULARSLIDER`) turned by keys, buttons and the mouse.
+
+![A container's tree view with tree lines beside its icon view arranged on a grid](doc/screenshots/pm_cnrgrid.png)
+
+**Containers:** tree view with tree lines, icon view on a grid.
+
+![Lines of text in IBM Plex Sans, Mono and Serif, and in Japanese, Chinese and Korean](doc/screenshots/pm_font_test.png)
+
+**Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages.
+
+![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp)
+
+**Workplace Shell drag and drop** (animated) between folder views.
+
+![The built-in CMD.EXE in a frame on the PM desktop: ver, mkdir, echo into a file, dir and type](doc/screenshots/cmd_window.png)
+
+**Text-mode programs in a PM window:** the built-in `CMD.EXE` on drive C:.
+
+![Animation: a frame resized by dragging its corner, the sizing pointer showing](doc/screenshots/pm_resize.webp)
+
+**Resizing a frame** (animated), the program repainting as it goes.
+
+![The help viewer with its Services, Options and Help menu bar, showing the Objects panel, its "See also" links underlined and the first one selected, a search field below](doc/screenshots/pm_helpview.png)
+
+**The help viewer:** INF / HLP panels with their styles, following links; its menu bar's Search, Previous, Contents and Index (round nine P8).
+
+![The Text Editor showing the Universal Declaration of Human Rights, with its toolbar](doc/screenshots/textedit.png)
+
+**Text Editor** (`apps/textedit`, ADR-0148), Warpine's own.
+
+![A help panel, "A fitted picture.", with a red, green and blue bitmap fitted to the window, under the help window's menu bar](doc/screenshots/pm_helpart.png)
+
+**Pictures in help:** `:artwork.` bitmaps, fitted or inline.
+
+![The Buttons dialog drawn at a display scale of 2](doc/screenshots/hidpi_buttons.png)
+
+**HiDPI at 2×** (ADR-0159): programs work in pels, windows are drawn in display pixels.
+
+![CMD.EXE in its window at a display scale of 1.5](doc/screenshots/hidpi_cmd.png)
+
+**HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono.
+
+![System Setup's Keyboard page: the layout GR in an entry field with a Save button, picked from the selected Germany row, above a two-column list of the layouts Warpine has (Layout: US, UK166, GR, FR189 …; Country or region: United States, United Kingdom, Germany, France …), in a notebook with Drives, Country, Colours, Screen, Packages and Keyboard tabs and arrows to the Pointer tab](doc/screenshots/system_setup.png)
+
+**System Setup** (`apps/config`, ADR-0204): drives, country and code page, colours saved between sessions, packages' permissions, the keyboard layout, the pointer's buttons and double-click time.
+
+![A folder's tree view beside its Settings notebook turned to the tree view's View page: line display and icon size choices, and a font entry](doc/screenshots/wps_tree_view_page.png)
+
+**Workplace Shell folder settings:** the tree view's View page, lines, icon size and font, "Page 2 of 3" (round eight S3, S4).
+
+![A notification from a package on Warpine's desktop, "choose one", with Open it and Later buttons](doc/screenshots/wps_notification_actions.png)
+
+**Notifications with actions** (ADR-0171 addendum): without a host notification server, the Shell's window shows a `NotifyEx` call's actions as buttons.
+
+![A folder's Settings notebook turned to its Menu page: the menu bar as all folders, displayed or not, and a choice for all folders](doc/screenshots/wps_folder_menu_page.png)
+
+**A folder's Menu page** (round eight S9): its menu bar as all folders, shown or hidden, and the setting for all folders.
+
+![Two frames of pm_background_test: on the left a dark navy background, its labels in white and one navy label of the program's own outlined in white; on the right a black and white checkerboard behind every control, the labels outlined, the entry field holding a checkerboard of its own and the list box plain white](doc/screenshots/pm_background.png)
+
+**Control backgrounds** (ADR-0208): a colour or a picture behind every built-in control, inherited; labels held to WCAG 2.2's contrast, outlined where no colour reads.
+
+![The Workplace Shell's Color Palette over the desktop's default forest wallpaper: 24 named swatches, each with "Aa" and its contrast with white or black text, Sky blue selected with a black focus ring; below it a program's window coloured sky blue by a drop, its labels dark blue and black](doc/screenshots/wps_color_palette.png)
+
+**The Color Palette:** drop a colour on any program's window, or choose it by keyboard; every swatch named, with its contrast.
+
+![Animation: the Wallpaper Palette's twelve pictures over the desktop's forest; the campfire picture dragged onto a program's dark navy window, which then shows it behind its controls, its labels outlined](doc/screenshots/wps_wallpaper_drop.webp)
+
+**The Wallpaper Palette** (animated): a picture dropped on another program's window, filling it; the choice is kept for the program.
 
 ### Work in progress
 
