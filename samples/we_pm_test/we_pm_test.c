@@ -543,6 +543,128 @@ static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
+/* The structures three built-in controls take in messages, at this
+ * program's width (round thirty-four): each with all its memory in the
+ * 0x1000 bytes at `m`, which the caller has below 4 GB or in the
+ * reservation area. */
+
+/* A notebook page's BOOKPAGEINFO (104 bytes here, its pointers 8): set,
+ * then asked back into buffers the structure names. */
+static int notebook_ok(char *m)
+{
+    HWND book = WinCreateWindow(HWND_DESKTOP, WC_NOTEBOOK, "", 0, 0, 0, 300, 200, NULLHANDLE, HWND_TOP, 41, NULL, NULL);
+    ULONG page = LONGFROMMR(WinSendMsg(book, BKM_INSERTPAGE, 0, MPFROM2SHORT(BKA_MAJOR | BKA_STATUSTEXTON, BKA_LAST)));
+    PBOOKPAGEINFO info = (PBOOKPAGEINFO)m;
+    char *status = m + 0x200, *tab = m + 0x240, *out_status = m + 0x300, *out_tab = m + 0x340;
+    int ok;
+
+    strcpy(status, "Status here");
+    strcpy(tab, "A tab");
+    memset(info, 0, sizeof *info);
+    info->cb = sizeof *info;
+    info->fl = BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT;
+    info->ulPageData = 0xDA7A;
+    info->pszStatusLine = status;
+    info->pszMajorTab = tab;
+    ok = book != NULLHANDLE && page != 0 && sizeof *info == 104
+         && LONGFROMMR(WinSendMsg(book, BKM_SETPAGEINFO, MPFROMLONG(page), MPFROMP(info)));
+    memset(info, 0, sizeof *info);
+    memset(out_status, 0x7E, 16);
+    info->cb = sizeof *info;
+    info->fl = BFA_PAGEDATA | BFA_STATUSLINE | BFA_MAJORTABTEXT;
+    info->cbStatusLine = 7;
+    info->pszStatusLine = out_status;
+    info->cbMajorTab = 32;
+    info->pszMajorTab = out_tab;
+    ok = ok && LONGFROMMR(WinSendMsg(book, BKM_QUERYPAGEINFO, MPFROMLONG(page), MPFROMP(info)))
+         && info->ulPageData == 0xDA7A && strcmp(out_status, "Status") == 0 && out_status[7] == 0x7E
+         && strcmp(out_tab, "A tab") == 0 && info->pszStatusLine == out_status;
+    /* The tab's text by its own message, from the same place. */
+    strcpy(tab, "Second");
+    ok = ok && LONGFROMMR(WinSendMsg(book, BKM_SETTABTEXT, MPFROMLONG(page), MPFROMP(tab)));
+    {
+        PBOOKTEXT bt = (PBOOKTEXT)(m + 0x400);
+        bt->pString = out_tab;
+        bt->textLen = 32;
+        ok = ok && LONGFROMMR(WinSendMsg(book, BKM_QUERYTABTEXT, MPFROMLONG(page), MPFROMP(bt))) == 6
+             && strcmp(out_tab, "Second") == 0;
+    }
+    WinDestroyWindow(book);
+    return ok;
+}
+
+/* A spin button's array: pointers of 8 bytes. */
+static int spin_ok(char *m)
+{
+    HWND spin = WinCreateWindow(HWND_DESKTOP, WC_SPINBUTTON, "", SPBS_MASTER | SPBS_READONLY, 0, 0, 100, 24,
+                                NULLHANDLE, HWND_TOP, 42, NULL, NULL);
+    PSZ *array = (PSZ *)m;
+    char *out = m + 0x300;
+    int ok;
+
+    strcpy(m + 0x100, "Mon");
+    strcpy(m + 0x110, "Tue");
+    strcpy(m + 0x120, "Wed");
+    array[0] = m + 0x100; array[1] = m + 0x110; array[2] = m + 0x120;
+    ok = spin != NULLHANDLE && LONGFROMMR(WinSendMsg(spin, SPBM_SETARRAY, MPFROMP(array), MPFROMLONG(3)))
+         && LONGFROMMR(WinSendMsg(spin, SPBM_SETCURRENTVALUE, MPFROMLONG(2), 0));
+    out[0] = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(spin, SPBM_QUERYVALUE, MPFROMP(out), MPFROM2SHORT(16, SPBQ_DONOTUPDATE)))
+         && strcmp(out, "Wed") == 0;
+    WinDestroyWindow(spin);
+    return ok;
+}
+
+/* An MLE's transfer buffer, the IPT and count of an import and an
+ * export, and MLM_SEARCH's structure with its two strings. */
+static int mle_ok(char *m)
+{
+    HWND mle = WinCreateWindow(HWND_DESKTOP, WC_MLE, "", 0, 0, 0, 300, 100, NULLHANDLE, HWND_TOP, 43, NULL, NULL);
+    char *buf = m + 0x100, *text = m + 0x400;
+    IPT *ipt = (IPT *)(m + 0x200);
+    ULONG *count = (ULONG *)(m + 0x210), *size = (ULONG *)(m + 0x220);
+    PVOID *where = (PVOID *)(m + 0x228);
+    MLE_SEARCHDATA *find = (MLE_SEARCHDATA *)(m + 0x240);
+    int ok;
+
+    ok = mle != NULLHANDLE && LONGFROMMR(WinSendMsg(mle, MLM_SETIMPORTEXPORT, MPFROMP(buf), MPFROMLONG(64)));
+    *where = NULL; *size = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(mle, MLM_QUERYIMPORTEXPORT, MPFROMP(where), MPFROMP(size)))
+         && *where == (PVOID)buf && *size == 64;
+    memcpy(buf, "a cat, a Cat", 12);
+    *ipt = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(mle, MLM_IMPORT, MPFROMP(ipt), MPFROMLONG(12))) == 12 && *ipt == 12;
+    memset(buf, 0x7E, 16);
+    *ipt = 2; *count = 3;
+    ok = ok && LONGFROMMR(WinSendMsg(mle, MLM_EXPORT, MPFROMP(ipt), MPFROMP(count))) == 3
+         && memcmp(buf, "cat\x7E", 4) == 0 && *ipt == 5 && *count == 0;
+    strcpy(m + 0x300, "cat");
+    strcpy(m + 0x310, "dog");
+    memset(find, 0, sizeof *find);
+    find->cb = sizeof *find;
+    find->pchFind = m + 0x300;
+    find->pchReplace = m + 0x310;
+    find->cchFind = -1;
+    find->cchReplace = -1;
+    find->iptStart = 3;
+    find->iptStop = -1;
+    ok = ok && LONGFROMMR(WinSendMsg(mle, MLM_SEARCH, MPFROMLONG(0), MPFROMP(find))) && find->iptStart == 9 && find->cchFound == 3;
+    find->iptStart = 0;
+    ok = ok && LONGFROMMR(WinSendMsg(mle, MLM_SEARCH, MPFROMLONG(MLFSEARCH_CHANGEALL), MPFROMP(find)))
+         && WinQueryWindowText(mle, 64, text) == 12 && strcmp(text, "a dog, a dog") == 0;
+    WinDestroyWindow(mle);
+    return ok;
+}
+
+static char low_block[0x1000];
+
+static void control_structure_checks(void)
+{
+    check("a notebook page's BOOKPAGEINFO at this program's width, set and asked back", notebook_ok(low_block));
+    check("a spin button's array of 8-byte pointers", spin_ok(low_block));
+    check("an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA", mle_ok(low_block));
+}
+
 static void far_string_checks(HAB hab)
 {
     PVOID far = 0, bare = 0, low_bare = 0;
@@ -852,6 +974,10 @@ static void far_string_checks(HAB hab)
               WinFontDlg(HWND_DESKTOP, HWND_DESKTOP, fn) != NULLHANDLE && fn->lReturn == DID_OK && f[0x12FF8] != 0
               && strlen(f + 0x12FF8) > 6);
     }
+    /* The controls' structures of round thirty-four, all of each in the area. */
+    check("a notebook page's BOOKPAGEINFO and its strings past 4 GB", notebook_ok(f + 0x20000));
+    check("a spin button's array and its strings past 4 GB", spin_ok(f + 0x21000));
+    check("an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB", mle_ok(f + 0x22000));
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */
     low_bare = 0;
@@ -921,6 +1047,7 @@ int main(void)
     transfer_checks(hab);
     refused_checks(hab);
     params_checks(hab);
+    control_structure_checks();
     far_string_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);

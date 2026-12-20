@@ -401,7 +401,9 @@ impl Loader {
             // The field shows the value it stands for (or the last valid one).
             self.spin_show_current(hwnd);
         }
-        if storage != 0 {
+        // Where the program has its storage (round thirty-four).
+        let storage = super::we_exec::message_pointer(1, storage);
+        if !storage.is_null() {
             let (cur, text) = {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let cur = wm.spin_state(hwnd).map_or(0, |s| s.current);
@@ -409,12 +411,12 @@ impl Loader {
             };
             // An answer the storage cannot take is FALSE (ADR-0193 rule 6).
             let written = if size == 0 {
-                self.guest_write::<i32>(storage, cur)
+                self.write_at::<i32>(storage, cur)
             } else {
                 let mut bytes = super::codepage::cp_encode(&text, self.window_codepage(hwnd));
                 bytes.truncate(size - 1);
                 bytes.push(0);
-                self.guest_write_bytes(storage, &bytes)
+                self.write_bytes_at(storage, &bytes)
             };
             if written.is_none() { return false; }
         }
@@ -806,6 +808,12 @@ mod tests {
             assert_eq!(fx.text(spin), "Wed", "{arr:#x}: the third 8-byte pointer");
             fx.send(spin, SPBM_SPINDOWN, 1, 0);
             assert_eq!(fx.text(spin), "Tue");
+            // The value's text and its index, asked into the same place.
+            let out = strs + 0x80;
+            assert_eq!(l.with_builtin_mparams(out, 16 | (SPBQ_DONOTUPDATE << 16) as u64, |mp1, mp2| fx.send(spin, SPBM_QUERYVALUE, mp1, mp2)), Some(1));
+            assert_eq!(l.read_bytes_at(GuestPtr::wide(out), 4).unwrap(), b"Tue\0");
+            assert_eq!(l.with_builtin_mparams(out, (SPBQ_DONOTUPDATE << 16) as u64, |mp1, mp2| fx.send(spin, SPBM_QUERYVALUE, mp1, mp2)), Some(1));
+            assert_eq!(l.read_bytes_at(GuestPtr::wide(out), 4).unwrap(), 1i32.to_le_bytes());
             // Back at the first item for the next place.
             fx.send(spin, SPBM_SPINDOWN, 1, 0);
         }

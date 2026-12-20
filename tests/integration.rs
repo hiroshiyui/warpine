@@ -4221,7 +4221,7 @@ fn we_pm_program_from_gcc_and_clang() {
         // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
         let done = if out.contains("skipped: no memory past 4 GB") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-            "we_pm_test: done 51/51"
+            "we_pm_test: done 54/54"
         } else {
             for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
                          "WinCreateStdWindow with them there",
@@ -4234,6 +4234,9 @@ fn we_pm_program_from_gcc_and_clang() {
                          "PrfQueryProfileString with its names, default and buffer past 4 GB",
                          "DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
                          "WinPeekMsg with its QMSG past 4 GB, its message parameters whole",
+                         "a notebook page's BOOKPAGEINFO and its strings past 4 GB",
+                         "a spin button's array and its strings past 4 GB",
+                         "an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB",
                          "WinQueryClassInfo with its CLASSINFO past 4 GB",
                          "WinDispatchMsg with its QMSG past 4 GB, its message parameters whole",
                          "DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
@@ -4253,7 +4256,7 @@ fn we_pm_program_from_gcc_and_clang() {
                          "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 84/84"
+            "we_pm_test: done 90/90"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
