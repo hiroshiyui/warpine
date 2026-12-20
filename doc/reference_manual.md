@@ -1708,7 +1708,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 | Type | Size | Note |
 |---|---|---|
 | `ULONG`, `LONG`, `APIRET`, `BOOL`, handles (`HWND`, `HFILE`, `HMODULE` …) | 4 bytes | as in a 32-bit program (`os2def.h`; `HVIO`, `HKBD` and `HMOU` 2 bytes); a handle is never a pointer |
-| pointers (`PVOID`, `PSZ`, `PFN` …), `ULONG_PTR` / `LONG_PTR` | 8 bytes | the `_PTR` types are for values that may hold a pointer |
+| pointers (`PVOID`, `PSZ`, `PFN` …), `ULONG_PTR` / `LONG_PTR` | 8 bytes | the `_PTR` types are for values that may hold a pointer; in a 32-bit program they are `ULONG`'s and `LONG`'s own types (`unsigned long`, `long`; ADR-0214) |
 | `MPARAM`, `MRESULT` | 8 bytes | whole between a program and its own window procedures |
 | `long`, `unsigned long`, `size_t` (C's own) | 8 bytes | SOM's `long` is C's, so 64-bit |
 
@@ -1753,7 +1753,7 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 A pointer may name memory in any of the three places, and the call answers the same (the three-place test, `samples/we_places`, holds 425 calls to it). The limits:
 
 - **Every call takes its pointers there** (since round twenty-nine). `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
-- **A built-in control's structures in messages** are read where the program has them, at its width (since round thirty-four): a notebook's `BOOKPAGEINFO` (104 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does. A message parameter that is a value by the API (an item handle, a page's data word) is 32 bits wide: a pointer there does not come back whole.
+- **A built-in control's structures in messages** are read where the program has them, at its width (since round thirty-four): a notebook's `BOOKPAGEINFO` (108 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does. A message parameter that is a value by the API (an item handle, a page's data word) is 32 bits wide: a pointer there does not come back whole.
 - **A pointer that goes as a copy** is bounded at 1 MB a call, for all of a call's copies together (`GpiQueryMetaFileBits` past it is refused).
 - **Pointers Warpine keeps** from the area (a container record's strings, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 a process; past them a further one is refused. A stand-in is released when the program frees the object of the area its address lies in (`DosFreeMem`); a word still holding it then names no memory (once the table has been used up and its steps are given out again, it may name other memory of the program's own, as a dangling pointer does).
 - **These limits are why area memory is asked for** and never given by `OBJ_ANY`.
@@ -1785,6 +1785,21 @@ ADR-0188. PMWIN and PMGPI calls; a window or dialog procedure (`PFNWP`) is code 
 
 A value past 32 bits in a message parameter given to Warpine's own handling (a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to) is taken as a pointer and read where it points, in the reservation area too.
 
+**Values a control keeps for the program** (ADR-0214, Warpine's own) are pointer-sized, and are values Warpine never follows: a pointer anywhere in the program's memory, or any 64 bits that are no address, is kept as given and comes back whole.
+
+| The value | Set by | Given back by |
+|---|---|---|
+| a list box item's handle | `LM_SETITEMHANDLE` | `LM_QUERYITEMHANDLE`; `WM_DRAWITEM`'s `OWNERITEM.hItem` |
+| a menu item's handle | `MM_SETITEMHANDLE`; `MENUITEM.hItem` of `MM_INSERTITEM` and `MM_SETITEM` | `MM_QUERYITEM`'s `MENUITEM.hItem`; an owner-drawn item's `OWNERITEM.hItem` |
+| a notebook page's data | `BKM_SETPAGEDATA`; `BOOKPAGEINFO.ulPageData` of `BKM_SETPAGEINFO` | `BKM_QUERYPAGEDATA`; `BKM_QUERYPAGEINFO`; `BKN_PAGEDELETED`'s `DELETENOTIFY.ulAppPageData` |
+
+These members are `ULONG_PTR`s, so in a WE program the structures are `OWNERITEM` 52 bytes, `MENUITEM` 20, `BOOKPAGEINFO` 108 and `DELETENOTIFY` 20 (2-byte packed, as all of PM's); in a 32-bit program they are the Toolkit's. Two limits:
+
+- `WinBroadcastMsg` does not carry such a value whole: a broadcast gives a built-in window a pointer lowered, or a value's low half.
+- `BKM_QUERYPAGEDATA` answers `BOOKERR_INVALID_PARAMETERS` (-1 as a `LONG`, `0xFFFFFFFF`) for no such page, which a page's data of that value cannot be told from, as in OS/2.
+
+Other integers a program might keep a pointer in stay 32 bits (`DRAGITEM.ulItemID`, `REQUESTDATA.ulData`, `SEMRECORD.ulUser`, `FILEDLG.ulUser`, `FONTDLG.ulUser`, `WrpNotify`'s `ulUser`): a WE program keeps an index or a token there (ADR-0214 gives each one's reason).
+
 - **Hooks** (round eight W2, round nine W3, ADR-0188 addenda 9 and 12): `WinSetHook` takes a 64-bit procedure for the help, find-word, code-page, destroy-window and message-control hooks, and for the input, message-filter, send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole. These ten are every kind Warpine calls for any program. The other ten (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`) it calls for none: a 32-bit program's is stored and never called, a WE program's is refused (`PMERR_INVALID_PARAMETERS`, with a line in the log), so that a hook that would stay silent is not taken for one that works.
 - **Drag transfers and object classes** (round nine W4, ADR-0188 addendum 13): `DrgAllocDragtransfer` makes a WE program's `DRAGTRANSFER`s at their 32-byte layout (`cb` 32; `DrgPostTransferMsg` / `DrgSendTransferMsg` clear `fsReply` at 30, `DrgFreeDragtransfer` takes them back), `WinEnumObjectClasses` writes its chain of 24-byte `OBJCLASS` with the program's own pointers (raised with a buffer above 4 GB), and `DrgDragFiles` reads its tables of 8-byte `PSZ`s, as many as its count. A rendering conversation between a WE and a 32-bit program is not converted yet.
 
@@ -1801,7 +1816,7 @@ Warpine calls a WE program's code as System V functions, on the program's own th
 | A window or dialog procedure (`PFNWP`) | `hwnd`, `msg`, `mp1`, `mp2` in RDI, RSI, RDX, RCX; `MPARAM`s whole | the `MRESULT` in RAX |
 | A hook (the kinds above) | its prototype's; a `QMSG` at its 40-byte layout | RAX |
 | The program's entry point | the module handle in RDI, 0 in RSI, the environment in RDX, the command line in RCX | returning ends the program |
-| A thread's function (`DosCreateThread`) | its parameter in RDI, passed whole (the header's type is `ULONG`) | none |
+| A thread's function (`DosCreateThread`) | its parameter in RDI, passed whole: `PFNTHREAD` takes a `ULONG_PTR` (ADR-0214), so a pointer wherever its memory lies | none |
 | An exit-list routine (`DosExitList`) | the termination code in RDI | none |
 | An exception handler | the report in RDI, the registration record in RSI, the context in RDX, 0 in RCX: the 64-bit records `os2/dos.h` declares (see *WE programs' handlers* under DOSCALLS) | its `XCPT_CONTINUE_*` answer |
 | A DLL's `_DLL_InitTerm` | the module handle in RDI, 0 or 1 in RSI | 1 for success |

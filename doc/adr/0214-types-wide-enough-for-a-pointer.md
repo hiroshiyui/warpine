@@ -28,7 +28,7 @@ The user decided both on 2026-12-21, as recommended.
 
 - A WE program's C sources that declared a thread function with a `ULONG` parameter no longer compile; the parameter is a `ULONG_PTR`. The same holds for Rust (`warpine_os2::thread::create` takes `fn(sys::ULONG_PTR)` and a `usize`).
 - In a WE program `sizeof(OWNERITEM)` is 52, `sizeof(MENUITEM)` 20, `sizeof(BOOKPAGEINFO)` 108 and `sizeof(DELETENOTIFY)` 20 (2-byte packed, as all of PM's).
-- A handle asked through a message that reaches the control from another thread or through a hook's chain is given back whole only where the chain carries a whole result; where it does not, the low half comes back. The cases are listed in the reference manual's chapter *The WE Platform*.
+- A handle set or asked by `WinBroadcastMsg` goes as any broadcast value does, not whole (the reference manual's chapter *The WE Platform*).
 - Other integers a program may keep a pointer in were surveyed and left as they are, each for its reason:
   - `DRAGITEM.ulItemID` and `REQUESTDATA.ulData` lie in memory or records that programs of both widths share, so their layout cannot differ by width;
   - `FILEDLG.ulUser` and `FONTDLG.ulUser` pass through a converted copy (`we_structs.rs`); widening them is possible and is listed in `doc/TODOs.md`;
@@ -40,3 +40,14 @@ The user decided both on 2026-12-21, as recommended.
 ## Unverified
 
 All of this is Warpine's own: no public source describes a 64-bit form of these types. The 32-bit forms are the Toolkit's. Listed in `doc/unverified.md`.
+
+## As built (round thirty-five, 2026-12-21)
+
+- **The call boundary** (`we_exec.rs`): `with_builtin_message` runs a built-in window's handling of a message. When a parameter is past 32 bits it asks `value_mparams` whether the window's class keeps that parameter as a value (`LM_SETITEMHANDLE` for a list or combination box, `MM_SETITEMHANDLE` for a menu, `BKM_SETPAGEDATA` for a notebook); if so the handler gets the low half and takes the whole with `message_value`. A 32-bit program's parameters never ask.
+- **Results:** a handler that returns such a value notes it (`note_whole_result`); the call boundary (`WinSendMsg`, `WinSendDlgItemMsg`) and a chain's step for a built-in window (`take_whole_result`) hand it back whole. `WinPostMsg` and an auto-dispatched message (`SMI_AUTODISPATCH`) carry the value whole to the window; a send from another thread to a built-in window is handled on the sender's thread, as any send to one.
+- **Structures:** `owner_item` builds every `OWNERITEM` at the program's width; `MENUITEM` is read and written at `menuitem_size`; `BOOKPAGEINFO`'s `ulPageData` is one of its pointer-sized words; `DELETENOTIFY` has the data's two words in a WE program.
+- **Also changed:** an owner-drawn menu item's `OWNERITEM.hItem` is now the item's handle (it was 0), at both widths.
+- **Left open:**
+  - `WinBroadcastMsg` narrows a value as before (a broadcast of a set-handle message is no use);
+  - `FILEDLG.ulUser`, `FONTDLG.ulUser` and `WrpNotify`'s `ulUser` (`doc/TODOs.md`);
+  - an owner-drawn menu item's `OWNERITEM` in a WE program is checked by a unit test only: the sample that draws one needs scripted input (round thirty-seven).
