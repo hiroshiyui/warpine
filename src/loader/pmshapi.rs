@@ -39,11 +39,12 @@ const FIRST_POINTER: u32 = 12;
 
 /// How a program list query lays its structures out: at a 32-bit
 /// program's width, or a WE one's, whose pointers are 8 bytes wide and
-/// raised (`we_raise`) to the program's own addresses (round nine
-/// follow-ups).
+/// the program's own addresses: one below 4 GB raised (`we_raise`), one
+/// in a buffer in the reservation area as it is (round nine follow-ups,
+/// ADR-0213 stage 6).
 struct ListLayout<'a> {
     we: bool,
-    raise: &'a dyn Fn(u32) -> u64,
+    raise: &'a dyn Fn(u64) -> u64,
 }
 
 impl ListLayout<'_> {
@@ -54,23 +55,23 @@ impl ListLayout<'_> {
         (if self.we { FIRST_POINTER + (off - FIRST_POINTER) * 2 } else { off }) as usize
     }
     /// Write the pointer to guest address `addr` at `out[at..]`.
-    fn put_pointer(&self, out: &mut [u8], at: usize, addr: u32) {
+    fn put_pointer(&self, out: &mut [u8], at: usize, addr: u64) {
         if self.we {
             out[at..at + 8].copy_from_slice(&(self.raise)(addr).to_le_bytes());
         } else {
-            out[at..at + 4].copy_from_slice(&addr.to_le_bytes());
+            out[at..at + 4].copy_from_slice(&(addr as u32).to_le_bytes());
         }
     }
 }
 
 /// A program object's `PROGDETAILS` at `base` with its strings after it.
-fn definition_image(lay: &ListLayout, base: u32, progc: u32, strings: [&[u8]; 4]) -> Vec<u8> {
+fn definition_image(lay: &ListLayout, base: u64, progc: u32, strings: [&[u8]; 4]) -> Vec<u8> {
     let fixed = lay.details_size();
     let mut out = vec![0u8; fixed as usize];
     out[0..4].copy_from_slice(&fixed.to_le_bytes());
     out[PD_PROGC as usize..PD_PROGC as usize + 4].copy_from_slice(&progc.to_le_bytes());
     for (field, text) in [PD_TITLE, PD_EXECUTABLE, PD_PARAMETERS, PD_STARTUP_DIR].into_iter().zip(strings) {
-        let at = base.wrapping_add(out.len() as u32);
+        let at = base.wrapping_add(out.len() as u64);
         lay.put_pointer(&mut out, lay.pointer_at(field), at);
         out.extend_from_slice(text);
         out.push(0);
@@ -80,14 +81,14 @@ fn definition_image(lay: &ListLayout, base: u32, progc: u32, strings: [&[u8]; 4]
 
 /// A `PROGTITLE` per program (handle, `progc`, title) at `base`, their
 /// titles after them.
-fn titles_image(lay: &ListLayout, base: u32, programs: &[(u32, u32, &[u8])]) -> Vec<u8> {
+fn titles_image(lay: &ListLayout, base: u64, programs: &[(u32, u32, &[u8])]) -> Vec<u8> {
     let one = lay.title_size() as usize;
     let mut out = vec![0u8; programs.len() * one];
     for (i, (h, progc, title)) in programs.iter().enumerate() {
         let at = i * one;
         out[at..at + 4].copy_from_slice(&h.to_le_bytes());
         out[at + 4..at + 8].copy_from_slice(&progc.to_le_bytes());
-        let text = base.wrapping_add(out.len() as u32);
+        let text = base.wrapping_add(out.len() as u64);
         lay.put_pointer(&mut out, at + FIRST_POINTER as usize, text);
         out.extend_from_slice(title);
         out.push(0);
@@ -487,13 +488,16 @@ impl super::Loader {
     /// follow `PrfQueryProfileData`'s: no buffer or no room asked gives the
     /// size needed; a buffer too small writes nothing, 0 with
     /// `PMERR_BUFFER_TOO_SMALL`). A WE program's buffer is its own,
-    /// lowered (`WIDE` rows in `we_exec.rs`), written at its width (round
-    /// nine follow-ups).
-    fn program_list_out(&self, p: u32, cb: u32, image: impl FnOnce(u32) -> Vec<u8>, size: usize) -> PrfResult<u32> {
+    /// wherever it has it (`we_sized::REGISTRY_WHOLE`), written at its
+    /// width (round nine follow-ups).
+    fn program_list_out(&self, p: super::guest_ptr::GuestPtr, cb: u32, image: impl FnOnce(u64) -> Vec<u8>, size: usize) -> PrfResult<u32> {
         let size32 = u32::try_from(size).map_err(|_| PMERR_INVALID_PARM)?;
-        if p == 0 || cb == 0 { return Ok(size32); }
+        if p.is_null() || cb == 0 { return Ok(size32); }
         if cb < size32 { return Err(PMERR_BUFFER_TOO_SMALL); }
-        self.prf_put(p, &image(p))?;
+        // The image's pointers name the program's buffer.
+        let base = match p { super::guest_ptr::GuestPtr::Narrow(low) => u64::from(low), super::guest_ptr::GuestPtr::Wide(va) => va };
+        let bytes = image(base);
+        if !bytes.is_empty() { self.write_bytes_at(p, &bytes).ok_or(PMERR_INVALID_PARM)?; }
         Ok(size32)
     }
 
@@ -502,12 +506,12 @@ impl super::Loader {
     /// fixed part, the program type, then the title, executable,
     /// parameters and start-up directory as strings after it (no icon or
     /// environment, an initial `SWP` of zeros, `fbVisible` `SHE_VISIBLE`).
-    pub fn prf_query_definition(&self, tid: u32, hini: u32, hprog: u32, p: u32, cb: u32) -> u32 {
+    pub(crate) fn prf_query_definition(&self, tid: u32, hini: u32, hprog: u32, p: super::guest_ptr::GuestPtr, cb: u32) -> u32 {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let f = self.workplace().program_fields(hprog).ok_or(PMERR_INVALID_PROGRAM_HANDLE)?;
             let strings: [&[u8]; 4] = [&f.title, &f.exe, &f.params, &f.dir];
-            let raise = |a: u32| self.we_raise(a);
+            let raise = |a: u64| u32::try_from(a).map_or(a, |low| self.we_raise(low));
             let lay = ListLayout { we: self.is_we(), raise: &raise };
             let size = lay.details_size() as usize + strings.iter().map(|t| t.len() + 1).sum::<usize>();
             self.program_list_out(p, cb, |base| definition_image(&lay, base, Self::progc_of(&f), strings), size)
@@ -522,7 +526,7 @@ impl super::Loader {
     /// package's process, its own program objects on the desktop for
     /// `SGH_ROOT`, from the Shell, and none for another group
     /// (TODO(unverified): ADR-0170 addendum 2026-12-18).
-    pub fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: u32, cb: u32, p_count: u32) -> u32 {
+    pub(crate) fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: super::guest_ptr::GuestPtr, cb: u32, p_count: u32) -> u32 {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let wp = self.workplace();
@@ -538,7 +542,7 @@ impl super::Loader {
                     wp.programs_in(folder)
                 }
             };
-            let raise = |a: u32| self.we_raise(a);
+            let raise = |a: u64| u32::try_from(a).map_or(a, |low| self.we_raise(low));
             let lay = ListLayout { we: self.is_we(), raise: &raise };
             let fixed = programs.len() * lay.title_size() as usize;
             let size = fixed + programs.iter().map(|(_, f)| f.title.len() + 1).sum::<usize>();
@@ -1066,13 +1070,13 @@ mod tests {
     #[test]
     fn the_program_list_queries_fail_cleanly() {
         let l = Loader::new_mock();
-        assert_eq!(l.prf_query_definition(TID, HINI_USERPROFILE, 0x0002_7777, 0, 0), 0);
+        assert_eq!(l.prf_query_definition(TID, HINI_USERPROFILE, 0x0002_7777, crate::loader::guest_ptr::GuestPtr::narrow(0), 0), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_PROGRAM_HANDLE);
-        assert_eq!(l.prf_query_definition(TID, HINI_SYSTEMPROFILE, 0x0002_7777, 0, 0), 0);
+        assert_eq!(l.prf_query_definition(TID, HINI_SYSTEMPROFILE, 0x0002_7777, crate::loader::guest_ptr::GuestPtr::narrow(0), 0), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_INI_FILE_HANDLE);
-        assert_eq!(l.prf_query_program_titles(TID, HINI_SYSTEMPROFILE, SGH_ROOT, 0, 0, 0), 0);
+        assert_eq!(l.prf_query_program_titles(TID, HINI_SYSTEMPROFILE, SGH_ROOT, crate::loader::guest_ptr::GuestPtr::narrow(0), 0, 0), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_INI_FILE_HANDLE);
-        assert_eq!(l.prf_query_program_titles(TID, HINI_USERPROFILE, 0x0003_7777, 0, 0, 0), 0, "a group with no programs");
+        assert_eq!(l.prf_query_program_titles(TID, HINI_USERPROFILE, 0x0003_7777, crate::loader::guest_ptr::GuestPtr::narrow(0), 0, 0), 0, "a group with no programs");
     }
 
     fn last_error(l: &Loader) -> u32 {
@@ -1373,10 +1377,16 @@ mod tests {
     #[test]
     fn program_list_images_are_at_the_programs_width() {
         use super::{definition_image, titles_image, ListLayout, PD_STARTUP_DIR, PD_TITLE, PROGDETAILS_SIZE, PROGTITLE_SIZE};
-        let none = |a: u32| u64::from(a);
-        let high = |a: u32| 0x1_0000_0000 + u64::from(a);
+        let none = |a: u64| a;
+        let high = |a: u64| 0x1_0000_0000 + a;
         let (narrow, wide) = (ListLayout { we: false, raise: &none }, ListLayout { we: true, raise: &high });
         let strings: [&[u8]; 4] = [b"T", b"C:\\X.EXE", b"", b"C:\\"];
+        // A buffer in the reservation area: its pointers name it there.
+        let far = 0x80_0000_2000u64;
+        let own = |a: u64| if a < 1 << 32 { 0x1_0000_0000 + a } else { a };
+        let f = definition_image(&ListLayout { we: true, raise: &own }, far, 3, strings);
+        let first = u64::from_le_bytes(f[super::FIRST_POINTER as usize..super::FIRST_POINTER as usize + 8].try_into().unwrap());
+        assert_eq!(first, far + u64::from(super::PROGDETAILS_SIZE_WE), "the title, after the structure");
         let n = definition_image(&narrow, 0x1000, 3, strings);
         assert_eq!(&n[0..4], &PROGDETAILS_SIZE.to_le_bytes());
         let at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());

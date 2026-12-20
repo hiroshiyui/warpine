@@ -47,6 +47,10 @@ pub(crate) enum Extent {
     /// `DRAGINFO`, a drag's string handle's place): a pointer there is no
     /// memory for the handler.
     Warpines,
+    /// Memory the handler neither reads nor writes (a reserved pointer;
+    /// the buffer of a query that has nothing to give): it gets none. An
+    /// entry changes with the handler that starts to use it.
+    Unused,
 }
 
 /// A pointer argument, how long its memory is and whether the call
@@ -60,7 +64,7 @@ pub(crate) struct Sized {
 
 const fn r(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: false } }
 const fn w(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: true } }
-use Extent::{Bytes, Count, CountAt, CountMax, Own, Str, Strz, UCount, Warpines, With};
+use Extent::{Bytes, Count, CountAt, CountMax, Own, Str, Strz, UCount, Unused, Warpines, With};
 
 const POINTL: u32 = 8;
 const RECTL: u32 = 16;
@@ -287,10 +291,11 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiLoadPublicFonts", &[r(1, Str)]),
     ("PMGPI", "GpiUnloadPublicFonts", &[r(1, Str)]),
     ("PMGPI", "GpiQueryTextAlignment", &[w(1, Bytes(LONG)), w(2, Bytes(LONG))]),
-    // Their strings; the open data and the driver data are left
-    // (`LEFT`).
+    // Their strings; the open data is a converted structure
+    // (`we_exec.rs`'s `POINTEES`).
     ("PMGPI", "DevOpenDC", &[r(2, Str)]),
-    ("PMGPI", "DevPostDeviceModes", &[r(2, Str), r(3, Str), r(4, Str)]),
+    // No driver has job properties: its data is never touched.
+    ("PMGPI", "DevPostDeviceModes", &[w(1, Unused), r(2, Str), r(3, Str), r(4, Str)]),
 
     // ── PMSHAPI ─────────────────────────────────────────────────────────
     ("PMSHAPI", "PrfQueryProfileSize", &[r(1, Strz), r(2, Strz), w(3, Bytes(LONG))]),
@@ -315,11 +320,31 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMSHAPI", "WinQueryTaskSizePos", &[w(2, Bytes(SWP))]),
     // ── PMSPL ───────────────────────────────────────────────────────────
     ("PMSPL", "SplQmOpen", &[r(0, Str)]),
+    // The spooler's queries (`pmspl.rs`): there is no queue, device,
+    // driver or port, so a computer's name is looked at for being one
+    // (its first byte), the counts are written as none, and the buffer
+    // and the name asked for are never touched. A handler that writes
+    // records one day writes pointers into its own buffer: they would
+    // have to name the program's, not a copy.
+    ("PMSPL", "SplQueryDevice", &[r(0, Bytes(1)), r(1, Unused), w(3, Unused), w(5, Bytes(LONG))]),
+    ("PMSPL", "SplQueryQueue", &[r(0, Bytes(1)), r(1, Unused), w(3, Unused), w(5, Bytes(LONG))]),
+    ("PMSPL", "SplEnumDevice", ENUM),
+    ("PMSPL", "SplEnumQueue", ENUM),
+    ("PMSPL", "SplEnumDriver", ENUM),
+    ("PMSPL", "SplEnumQueueProcessor", ENUM),
+    ("PMSPL", "SplEnumPort", ENUM),
+    // (pszComputerName, uLevel, flType, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved)
+    ("PMSPL", "SplEnumPrinter", &[r(0, Bytes(1)), w(3, Unused), w(5, Bytes(LONG)), w(6, Bytes(LONG)), w(7, Bytes(LONG)), r(8, Unused)]),
     ("PMSPL", "SplQmStartDoc", &[r(1, Str)]),
     ("PMSPL", "SplQmWrite", &[r(2, Count { arg: 1, unit: 1 })]),
     // ── PMDRAG ──────────────────────────────────────────────────────────
     // A DRAGINFO is shared memory Warpine gave (DrgAllocDraginfo), never
     // in the area, and a DRAGITEM is told by its address in one.
+    // A drag's images are read as it starts, before the program runs.
+    // (hwndSource, pdinfo, pdimg, cdimg, vkTerminate, pRsvd)
+    ("PMDRAG", "DrgDrag", &[r(1, Warpines), r(2, UCount { arg: 3, unit: DRAGIMAGE }), r(5, Unused)]),
+    // (hwndSource, pdinfo, pdimg, cdimg, pRsvd)
+    ("PMDRAG", "DrgLazyDrag", &[r(1, Warpines), r(2, UCount { arg: 3, unit: DRAGIMAGE }), r(4, Unused)]),
     ("PMDRAG", "DrgAccessDraginfo", &[r(0, Warpines)]),
     ("PMDRAG", "DrgAddStrHandle", &[r(0, Str)]),
     ("PMDRAG", "DrgDeleteDraginfoStrHandles", &[r(0, Warpines)]),
@@ -365,6 +390,11 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // its handler fails one without its NUL (`guest_cstr`). The bus calls take their
     // pointers as stand-ins instead (`we_exec::aliased`).
     ("WARPINE", "WrpQueryRuntimeBlock", &[w(0, Bytes(PLACE))]),
+    // Unwind tables and code are a module's, which Warpine loaded: an
+    // address in the reservation area is in no module.
+    ("WARPINE", "WrpRegisterUnwindTables", &[r(0, Warpines)]),
+    ("WARPINE", "WrpDeregisterUnwindTables", &[r(0, Warpines)]),
+    ("WARPINE", "WrpQueryUnwindTables", &[r(0, Warpines), w(1, Bytes(PLACE))]),
     ("WARPINE", "WrpLoadIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadPackageIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadModuleIcon", &[r(0, Str)]),
@@ -384,6 +414,26 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpIoSubmit2", &[r(1, UCount { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
     ("WARPINE", "WrpIoWait", &[w(1, UCount { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
 ];
+
+/// A spooler enumeration's pointers:
+/// (pszComputerName, uLevel, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved).
+const ENUM: &[Sized] = &[r(0, Bytes(1)), w(2, Unused), w(4, Bytes(LONG)), w(5, Bytes(LONG)), w(6, Bytes(LONG)), r(7, Unused)];
+
+/// The registry's calls whose handlers take a pointer where it is
+/// (`we_exec::pointer`), as `WHOLE`'s: a place written after the call
+/// returned (the unwinder's, by the run loop), a buffer written with
+/// pointers into itself (the program list's queries).
+pub(crate) const REGISTRY_WHOLE: &[(&str, &str, u16)] = &[
+    ("WARPINE", "WrpQueryCallbackCaller", 0b110),
+    ("PMSHAPI", "PrfQueryDefinition", 0b100),
+    ("PMSHAPI", "PrfQueryProgramTitles", 0b100),
+];
+
+/// The pointers of `module`'s registry call `name` its handler takes
+/// where they are.
+pub(crate) fn registry_whole(module: &str, name: &str) -> u16 {
+    REGISTRY_WHOLE.iter().find(|c| c.0 == module && c.1 == name).map_or(0, |c| c.2)
+}
 
 /// PMGPI's pointers its handlers take where they are, as PMWIN's of
 /// `we_pm.rs`'s `PM_WHOLE` (`we_exec::pointer`): a bitmap's bits, which
@@ -405,7 +455,7 @@ pub(crate) fn sized(module: &str, name: &str) -> &'static [Sized] {
 /// this table: copied by their lengths, or taken whole.
 pub(crate) fn covered(call: &WeCall) -> u16 {
     let copied = sized(call.module, call.name).iter().fold(0u16, |m, s| m | (1 << s.arg));
-    let whole = if call.module == "PMGPI" { WHOLE.iter().find(|c| c.0 == call.name).map_or(0, |c| c.1) } else { 0 };
+    let whole = if call.module == "PMGPI" { WHOLE.iter().find(|c| c.0 == call.name).map_or(0, |c| c.1) } else { registry_whole(call.module, call.name) };
     copied | whole
 }
 
@@ -424,7 +474,7 @@ impl super::Loader {
             CountAt { arg: k, unit } => self.read_at::<u32>(GuestPtr::wide(arg(k)?))?.checked_mul(unit)?,
             Own { min, max } => self.read_at::<u32>(GuestPtr::wide(arg(s.arg)?))?.clamp(min, max),
             With(f) => f(self, raw)?,
-            Warpines => return None,
+            Warpines | Unused => return None,
         };
         Some(Span::Bytes { len, written: s.written })
     }
@@ -455,31 +505,7 @@ mod tests {
 
     /// The pointers of these modules' calls no length is written for
     /// yet, with why (ADR-0213 stage 5c's addendum).
-    pub(crate) const LEFT: &[(&str, u16)] = &[
-        // The driver's data: as long as the driver says.
-        ("DevPostDeviceModes", 0b00010),
-        // The spooler's records hold pointers into their own buffer: a
-        // copy's would name the copy.
-        ("SplQueryDevice", 0b101011),
-        ("SplEnumDevice", 0b11110101),
-        ("SplQueryQueue", 0b101011),
-        ("SplEnumQueue", 0b11110101),
-        ("SplEnumDriver", 0b11110101),
-        ("SplEnumQueueProcessor", 0b11110101),
-        ("SplEnumPort", 0b11110101),
-        ("SplEnumPrinter", 0b111101001),
-        // A drag runs the program while it lasts: its images would have
-        // to be kept through it.
-        ("DrgDrag", 0b100110),
-        ("DrgLazyDrag", 0b10110),
-        // Unwind tables are kept by their address and read when an
-        // exception passes: a stand-in or a copy would not be them.
-        ("WrpRegisterUnwindTables", 0b1),
-        ("WrpDeregisterUnwindTables", 0b1),
-        ("WrpQueryUnwindTables", 0b11),
-        // Written when the callback's frames are walked, after the call.
-        ("WrpQueryCallbackCaller", 0b110),
-    ];
+    pub(crate) const LEFT: &[(&str, u16)] = &[];
 
     /// Every entry names a row, once, its arguments pointers of that
     /// row, each once; and every pointer of a covered module's row has a
@@ -506,6 +532,14 @@ mod tests {
                 }
             }
         }
+        for (module, name, mask) in REGISTRY_WHOLE {
+            let row = WE_CALLS.iter().find(|c| c.module == *module && c.name == *name).unwrap_or_else(|| panic!("{name} is no row"));
+            // A structure the handler reads at the program's width is a
+            // NULL-only pointer of the generated row.
+            assert!(mask & !(row.pointers | row.null_only) == 0 && *mask != 0, "{name}");
+            assert!(MODULES.contains(module) && sized(module, name).iter().all(|s| mask & (1 << s.arg) == 0), "{name}: copied and whole");
+            assert!((0..16).filter(|k| mask & (1 << k) != 0).all(|k| k < super::super::we_args::REGISTER_ARGS), "{name}: a register's argument");
+        }
         for (name, mask) in WHOLE {
             let row = WE_CALLS.iter().find(|c| c.module == "PMGPI" && c.name == *name).unwrap_or_else(|| panic!("{name} is no row"));
             assert!(mask & !row.pointers == 0, "{name}");
@@ -517,7 +551,7 @@ mod tests {
         for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c) && !aliased(c)) {
             let left = LEFT.iter().find(|c| c.0 == row.name).map_or(0, |c| c.1);
             assert_eq!(covered(row) & left, 0, "{}: left and covered", row.name);
-            if covered(row) | left != row.pointers { wrong.push(format!("(\"{}\", {:#b}),", row.name, row.pointers & !covered(row))); }
+            if (covered(row) | left) & row.pointers != row.pointers { wrong.push(format!("(\"{}\", {:#b}),", row.name, row.pointers & !covered(row))); }
         }
         assert!(wrong.is_empty(), "pointers neither sized nor left:\n{}", wrong.join("\n"));
     }

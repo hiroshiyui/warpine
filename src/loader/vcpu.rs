@@ -3165,7 +3165,7 @@ mod we_frame_tests {
             set_up_callback(&mut vcpu, &l, &mut regs, &mut stack, 0x0003_0000, 0x0001_2340, &[1u32, 2, 3, 4]);
             let cfa = regs.rsp + if we { 8 } else { 4 };
             assert_eq!(stack[0].call_cfa, cfa, "we {we}");
-            let q = |cfa: u64| CallbackQuery::Caller { cfa: cfa as u32, peip: 0x5000, pesp: 0x5004 };
+            let q = |cfa: u64| CallbackQuery::Caller { cfa: cfa as u32, peip: crate::loader::guest_ptr::GuestPtr::narrow(0x5000), pesp: crate::loader::guest_ptr::GuestPtr::narrow(0x5004) };
             assert_eq!(l.callback_query(&mut stack, q(cfa)), NO_ERROR);
             assert_eq!(l.guest_read::<u32>(0x5000), Some(0x0001_0000));
             assert_eq!(l.callback_query(&mut stack, q(cfa - 4)), ERROR_INVALID_PARAMETER, "only that CFA");

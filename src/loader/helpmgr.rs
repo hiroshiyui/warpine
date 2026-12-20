@@ -787,12 +787,15 @@ impl super::Loader {
                     // A WE program's entries are 12 bytes, narrowed (round six W2).
                     let wide = self.is_we();
                     let size = if wide { help_table::HELP_ENTRY_BYTES_64 } else { help_table::HELP_ENTRY_BYTES };
+                    // Where the program has it: a table in the reservation
+                    // area is kept as its stand-in (ADR-0213 stage 6).
+                    let base = self.alias_ptr(at);
                     for n in 0..help_table::MAX_HELP_ENTRIES as u32 {
-                        let Some(raw) = n.checked_mul(size as u32).and_then(|o| at.checked_add(o))
-                            .and_then(|p| self.guest_read_buffer(p, size)) else { break };
+                        let Some(raw) = n.checked_mul(size as u32).and_then(|o| base.checked_add(u64::from(o)))
+                            .and_then(|p| self.read_bytes_at(p, size)) else { break };
                         let e = if wide {
                             let Ok(e64) = <[u8; help_table::HELP_ENTRY_BYTES_64]>::try_from(raw.as_slice()) else { break };
-                            match help_table::narrow_entry64(&e64, super::we_exec::resource_mark, |p| self.we_lower(p)) { Some(e) => e.to_vec(), None => break }
+                            match help_table::narrow_entry64(&e64, super::we_exec::resource_mark, |p| self.alias_lower(p)) { Some(e) => e.to_vec(), None => break }
                         } else {
                             raw
                         };
@@ -813,11 +816,11 @@ impl super::Loader {
             Some(id) => self.help_resource(hmod, help_table::RT_HELPSUBTABLE, id, help_table::MAX_SUBTABLE_BYTES),
             None if item.subtable == 0 => None,
             None => {
-                let at = item.subtable;
-                let word = |o: usize| at.checked_add(o as u32).and_then(|p| self.guest_read::<u16>(p));
+                let at = self.alias_ptr(item.subtable);
+                let word = |o: usize| at.checked_add(o as u64).and_then(|p| self.read_at::<u16>(p));
                 word(0).and_then(|size| {
                     let len = help_table::subtable_len(size, &word);
-                    self.guest_read_buffer(at, len)
+                    self.read_bytes_at(at, len)
                 })
             }
         };
@@ -1476,6 +1479,46 @@ mod tests {
     /// entry (by its window id) in a table in memory or as resources,
     /// the subtable item's panel, HM_HELPSUBITEM_NOT_FOUND then the
     /// extended help, HM_EXT_HELP_UNDEFINED, HM_ERROR without tables.
+    /// ADR-0213 stage 6: a WE program's help table in the reservation
+    /// area is kept as its stand-in and read where the program has it,
+    /// its 12-byte entries and the subtable its 8-byte pointer names.
+    #[test]
+    fn a_help_table_past_4_gb_is_read_where_it_is() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let help = instance_with(&l, b"WPHELP.HLP");
+        let frame = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window("F".into(), HWND_DESKTOP, 0);
+            wm.get_window_mut(frame).unwrap().id = 7;
+            frame
+        };
+        assert_eq!(l.win_associate_help_instance(TID, help, frame), 1);
+        // (idAppWindow, phstHelpSubTable, idExtPanel), then the end; the
+        // subtable across two pages.
+        let sub = at + 0xFFC;
+        let mut table = Vec::new();
+        table.extend(7u16.to_le_bytes());
+        table.extend(sub.to_le_bytes());
+        table.extend(110u16.to_le_bytes());
+        table.extend([0u8; 12]);
+        l.write_bytes_at(GuestPtr::wide(at), &table).expect("the area");
+        let words: Vec<u8> = [3u16, 10, 100, 99, 11, 120, 99, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+        l.write_bytes_at(GuestPtr::wide(sub), &words).expect("the area");
+        let stand_in = l.alias_lower(at).expect("a stand-in");
+        assert_eq!(l.win_create_help_table(TID, help, stand_in), 1);
+        let items = l.help_items(help);
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].0.window, items[0].0.extended), (7, 110));
+        assert_eq!(l.alias_address(items[0].0.subtable), Some(sub), "the subtable's pointer, as a stand-in");
+        assert_eq!(l.help_subtable(&items[0].0, 0), Ok(vec![(10, 100), (11, 120)]));
+        assert!(matches!(l.help_request(TID, frame, -1, 7, 10), ApiResult::Normal(0)), "field 10: panel 100");
+    }
+
     #[test]
     fn help_requests_follow_the_help_tables() {
         use super::super::pm_hook::CallStep;

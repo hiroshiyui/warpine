@@ -575,6 +575,45 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpBusReplyError", values: &[(0, Setup("HBUS"))], strings: &[(2, "org.warpine.Error"), (3, "text")], ..H },
     Hint { name: "WrpBusFreeAny", sizes: &[(0, 16)], ..H },
     Hint { name: "WrpBusQueryCallerAccess", values: &[(0, Setup("HBUS"))], strings: &[(2, "C:\\NOBODY.TXT")], sizes: &[(3, 4)], ..H },
+    // Round twenty-seven (ADR-0213 stage 6): the calls with structures
+    // laid out otherwise in a WE program, and the last ones sized.
+    Hint { name: "WinGetMsg", skip: Some("it waits for a message"), ..H },
+    Hint { name: "WinGetDlgMsg", skip: Some("it waits for a message"), ..H },
+    Hint { name: "WinPeekMsg", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinDispatchMsg", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinQueryClassInfo", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinTranslateAccel", skip: Some("its QMSG is converted as WinPeekMsg's, which we_pm_test makes past 4 GB"), ..H },
+    Hint { name: "WinCallMsgFilter", skip: Some("its QMSG is converted as WinDispatchMsg's, which we_pm_test makes past 4 GB"), ..H },
+    Hint { name: "DevOpenDC", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "GpiPolygons", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "PrfQueryProfile", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "SplQmOpen", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "WinCreateHelpInstance", skip: Some("its structure is laid out by the program: we_pm_test makes it past 4 GB"), ..H },
+    Hint { name: "PrfReset", skip: Some("it changes the session's profiles; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area)"), ..H },
+    Hint { name: "PrfAddProgram", skip: Some("it changes the program list; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area)"), ..H },
+    Hint { name: "PrfChangeProgram", skip: Some("it changes the program list; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area)"), ..H },
+    Hint { name: "WinStartApp", skip: Some("it starts a program"), ..H },
+    Hint { name: "PrfQueryDefinition", skip: Some("its buffer holds its own addresses, which differ by place"), ..H },
+    Hint { name: "PrfQueryProgramTitles", skip: Some("its buffer holds its own addresses, which differ by place"), ..H },
+    Hint { name: "WinCreateHelpTable", skip: Some("it needs a help instance; a unit test reads a table past 4 GB (a_help_table_past_4_gb_is_read_where_it_is)"), ..H },
+    Hint { name: "WinDefFontDlgProc", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinDefFileDlgProc", skip: Some("its message parameters are pointers only by the message: we_pm_controls holds them"), ..H },
+    Hint { name: "WinFreeFileDlgList", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
+    Hint { name: "DrgFreeDragtransfer", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
+    Hint { name: "DrgPostTransferMsg", skip: Some("its structure is memory Warpine gives, at one place"), ..H },
+    Hint { name: "DrgDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
+    Hint { name: "DrgLazyDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
+    Hint { name: "DrgDragFiles", skip: Some("it starts a drag, which waits for the user"), ..H },
+    Hint { name: "DevPostDeviceModes", sizes: &[(1, 8)], ..H },
+    Hint { name: "SplEnumDevice", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
+    Hint { name: "SplEnumQueue", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
+    Hint { name: "SplEnumDriver", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
+    Hint { name: "SplEnumQueueProcessor", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
+    Hint { name: "SplEnumPort", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
+    Hint { name: "SplEnumPrinter", values: &[(4, Lit(16))], sizes: &[(3, 16), (8, 8)], ..H },
+    Hint { name: "WrpRegisterUnwindTables", sizes: &[(0, 8)], ..H },
+    Hint { name: "WrpDeregisterUnwindTables", sizes: &[(0, 8)], ..H },
+    Hint { name: "WrpQueryUnwindTables", sizes: &[(0, 8)], ..H },
 ];
 
 /// The modules whose calls the sample makes without a PM desktop.
@@ -591,7 +630,7 @@ fn listed() -> impl Iterator<Item = &'static WeCall> {
     // (SOMError). Their one mechanism (a stand-in for a pointer into the
     // area, `we_alias.rs`) is tested by the SOM samples, run with their
     // memory from the area first (`we_samples_with_memory_from_the_area_first`).
-    WE_CALLS.iter().filter(|c| matches!(reach(c), Reach::Whole | Reach::Copied) && c.module != "SOM")
+    WE_CALLS.iter().filter(|c| reach(c) == Reach::Whole && c.module != "SOM")
 }
 
 fn hint(name: &str) -> Hint {
@@ -701,13 +740,19 @@ fn render() -> Result<(String, usize, usize), String> {
          \x20  Each call a WE program can make with its memory anywhere, as\n\
          \x20  we_places.c makes it at three places. */\n");
     let (mut made, mut skipped) = (0, 0);
+    // Every call that cannot be written, not the first alone.
+    let mut wrong = Vec::new();
     for c in listed() {
         let h = hint(c.name);
         match h.skip {
             Some(why) => { skipped += 1; writeln!(out, "    /* {}: not made, {why}. */", c.name).expect("a string"); }
-            None => { made += 1; out += &entry(c, &h).map_err(|e| format!("{}: {e}", c.name))?; }
+            None => match entry(c, &h) {
+                Ok(text) => { made += 1; out += &text; }
+                Err(e) => wrong.push(format!("{}.{}: {e}", c.module, c.name)),
+            },
         }
     }
+    if !wrong.is_empty() { return Err(wrong.join("\n")); }
     Ok((out, made, skipped))
 }
 

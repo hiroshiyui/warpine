@@ -480,7 +480,7 @@ impl Loader {
         if !(self.is_we() && pfntd != 0) { return self.win_font_dlg_at(tid, hwnd_p, hwnd_o, pfntd, None); }
         // A WE program's FONTDLG (round six W2), as WinFileDlg's FILEDLG.
         use super::we_exec::WideStruct;
-        if !self.guest_output_ok(pfntd, WideStruct::FontDlg.size64() as usize) {
+        if !self.output_ok_at(self.alias_ptr(pfntd), WideStruct::FontDlg.size64() as usize) {
             return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         let Some(copy) = self.we_narrow_copy(WideStruct::FontDlg, pfntd) else {

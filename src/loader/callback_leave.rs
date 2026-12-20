@@ -31,7 +31,8 @@ use crate::loader::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NO_
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallbackQuery {
     /// `WrpQueryCallbackCaller(cfa, peip, pesp)`.
-    Caller { cfa: u32, peip: u32, pesp: u32 },
+    /// The places are written where the program has them.
+    Caller { cfa: u32, peip: super::guest_ptr::GuestPtr, pesp: super::guest_ptr::GuestPtr },
     /// `WrpLeaveCallback(cfa)`.
     Leave { cfa: u32 },
 }
@@ -98,7 +99,10 @@ impl Loader {
                 let (Ok(eip), Ok(esp)) = (u32::try_from(frame.saved_rip), u32::try_from(frame.saved_rsp)) else {
                     return ERROR_NOT_SUPPORTED;
                 };
-                if self.guest_write::<u32>(peip, eip).is_none() || self.guest_write::<u32>(pesp, esp).is_none() {
+                if !self.output_ok_at(peip, 4) || !self.output_ok_at(pesp, 4) {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                if self.write_at::<u32>(peip, eip).is_none() || self.write_at::<u32>(pesp, esp).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
                 NO_ERROR
@@ -252,7 +256,7 @@ mod tests {
         l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut stack = vec![CallbackFrame { saved_rip: 0x0001_2345, saved_rsp: 0x9008, call_cfa: 0x8F00, kind: FrameKind::PmCallback }];
         const OUT: u32 = 0x3000;
-        let q = CallbackQuery::Caller { cfa: 0x8F00, peip: OUT, pesp: OUT + 4 };
+        let q = CallbackQuery::Caller { cfa: 0x8F00, peip: crate::loader::guest_ptr::GuestPtr::narrow(OUT), pesp: crate::loader::guest_ptr::GuestPtr::narrow(OUT + 4) };
         assert_eq!(l.callback_query(&mut stack, q), NO_ERROR);
         assert_eq!((l.guest_read::<u32>(OUT), l.guest_read::<u32>(OUT + 4)), (Some(0x0001_2345), Some(0x9008)));
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F00 }), NO_ERROR);

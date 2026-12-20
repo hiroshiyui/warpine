@@ -32,7 +32,7 @@ pub use super::we_args::{ArgError, REGISTER_ARGS, we_args};
 pub(crate) use super::we_args::{is_canonical, lower_address, resource_mark};
 use super::we_args::{narrow_values_fit, registry_args, som_special_args, MAX_ARGS};
 pub(crate) use super::we_structs::{Layout, WideStruct};
-use super::we_structs::{narrow, widen_back, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, POLYGON, PRFPROFILE,
+use super::we_structs::{narrow, widen_back, Member, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, POLYGON, PRFPROFILE,
                         PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
 
 /// What a WE program's exception is to Warpine (`Loader::we_fault_kind`).
@@ -134,8 +134,8 @@ pub(crate) fn user_segments(template: &super::vm_backend::GuestSegment) -> (supe
 #[derive(Debug, Clone)]
 pub(crate) struct WeKept {
     layout: &'static Layout,
-    /// The program's structure (lowered) and the copy.
-    at: u32,
+    /// The program's structure, where it has it, and the copy.
+    at: GuestPtr,
     copy: u32,
     /// How many structures.
     n: u32,
@@ -147,6 +147,10 @@ pub(crate) struct WeKept {
     /// since (an accelerator's translation) keeps its own parameters
     /// (round nine W3 review).
     whole_msg: u32,
+    /// The copy of what a structure's pointer names past 4 GB
+    /// (`POINTEES`), no structure's: where the program has it and how
+    /// many bytes go back there, for memory the call writes.
+    pointee: Option<(u64, u32)>,
 }
 
 /// The whole message parameters of `kept`'s `QMSG` copy at `copy`, if
@@ -165,9 +169,14 @@ pub(crate) fn set_kept_qmsg_whole(kept: &mut [WeKept], copy: u32, whole: [u64; 2
 
 impl PartialEq for WeKept {
     fn eq(&self, o: &Self) -> bool {
-        std::ptr::eq(self.layout, o.layout) && (self.at, self.copy, self.n, self.back, self.whole, self.whole_msg) == (o.at, o.copy, o.n, o.back, o.whole, o.whole_msg)
+        std::ptr::eq(self.layout, o.layout) && (self.at, self.copy, self.n, self.back, self.whole, self.whole_msg, self.pointee) == (o.at, o.copy, o.n, o.back, o.whole, o.whole_msg, o.pointee)
     }
 }
+
+/// A call's registers with its converted structures in the reservation
+/// area replaced, and those arguments with their addresses there
+/// (`we_struct_places`).
+type StructPlaces = ([u64; REGISTER_ARGS], Vec<(usize, u64)>);
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -234,6 +243,63 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
 ];
+
+/// What a converted structure's pointer names, for one in the reservation
+/// area: its handler reads a 32-bit copy of the structure, so the memory
+/// goes to it as a copy below 4 GB as long as this says (ADR-0213 stage
+/// 6), as a call's own pointers do (`we_sized.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pointee {
+    /// A string the call reads, to its NUL.
+    Text,
+    /// Strings one after another to an empty one (an environment).
+    TextList,
+    /// As many bytes as the structure's `ULONG` at `count_at64`, for a
+    /// call that fills the structure (`back`); a string for one that
+    /// only reads it (`PRFPROFILE`'s names).
+    Buffer { count_at64: u32 },
+    /// `unit` bytes for each of the structure's `ULONG` at `count_at64`,
+    /// read (`POLYGON`'s points).
+    Counted { count_at64: u32, unit: u32 },
+    /// A `DEVOPENSTRUC`'s field: a string, but the third, the driver's
+    /// data, as long as its own first `LONG` says.
+    OpenData,
+    /// Memory the handler keeps by its address and reads later (a help
+    /// table): a stand-in (`we_alias.rs`), which the handler follows.
+    Kept,
+}
+
+/// The index of `pdriv` among a `DEVOPENSTRUC`'s fields.
+const DEVOPENSTRUC_PDRIV: u32 = 2;
+/// The longest driver data taken from the reservation area.
+const DRIVDATA_MAX: u32 = 0x1_0000;
+/// A `POINTL`.
+const POINTL_BYTES: u32 = 8;
+
+/// Each converted structure's pointers (`Member::Pointer`, by `at64`)
+/// with what they name. One not here is taken below 4 GB or in the
+/// window only (`reach` counts its call so).
+static POINTEES: &[(&Layout, u32, Pointee)] = &[
+    (&PROGDETAILS, 12, Pointee::Text), (&PROGDETAILS, 20, Pointee::Text), (&PROGDETAILS, 28, Pointee::Text),
+    (&PROGDETAILS, 36, Pointee::Text), (&PROGDETAILS, 44, Pointee::Text), (&PROGDETAILS, 52, Pointee::TextList),
+    (&PRFPROFILE, 4, Pointee::Buffer { count_at64: 0 }), (&PRFPROFILE, 16, Pointee::Buffer { count_at64: 12 }),
+    (&PSZ_LIST, 0, Pointee::Text),
+    (&PSZ_ITEM, 0, Pointee::OpenData),
+    (&POLYGON, 4, Pointee::Counted { count_at64: 0, unit: POINTL_BYTES }),
+    // The tutorial's name, the help table (`helpmgr.rs` reads it when
+    // help is asked for, at the program's width), the window's title
+    // and the libraries.
+    (&HELPINIT, 8, Pointee::Text), (&HELPINIT, 16, Pointee::Kept), (&HELPINIT, 40, Pointee::Text), (&HELPINIT, 52, Pointee::Text),
+];
+
+/// Whether every pointer a structure of `layout` holds may name memory
+/// anywhere.
+fn pointees_whole(layout: &Layout) -> bool {
+    layout.members.iter().all(|m| match *m {
+        Member::Pointer { at64, .. } | Member::PointerOrResource { at64, .. } => POINTEES.iter().any(|p| std::ptr::eq(p.0, layout) && p.1 == at64),
+        _ => true,
+    })
+}
 
 /// The whole message parameters of the WE PM call this thread is making
 /// (ADR-0188 addendum 2). The PM handlers read their arguments as a
@@ -627,7 +693,16 @@ pub(crate) fn pointer_mask(module: &str, name: &str) -> u8 {
 /// handling lowers them (`Loader::builtin_mparam`), not refused past 32
 /// bits: the built-in classes' window procedure, which a WE subclass
 /// passes its messages on to (round thirteen's review).
-const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc")];
+const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc"),
+                                                 ("PMCTLS", "WinDefFileDlgProc"), ("PMCTLS", "WinDefFontDlgProc")];
+
+/// The calls whose handler follows a structure it reads at the program's
+/// width (`WIDE`) through its stand-in, or whose structure is memory
+/// Warpine gave the program, never in the reservation area: taken
+/// wherever it is. The standard dialogs follow theirs too, but not the
+/// strings it names.
+const WIDE_ANYWHERE: &[(&str, &str)] = &[("HELPMGR", "WinCreateHelpTable"), ("PMDRAG", "DrgFreeDragtransfer"),
+                                         ("PMDRAG", "DrgPostTransferMsg"), ("PMCTLS", "WinFreeFileDlgList")];
 
 /// The calls taking WE's own 64-bit exception records (`we_xcpt.rs`).
 const EXCEPTION_CALLS: &[&str] = &["DosSetExceptionHandler", "DosUnsetExceptionHandler", "DosRaiseException", "DosUnwindException"];
@@ -709,22 +784,29 @@ pub(crate) enum Reach {
     /// the call passes them on whole: what Warpine's own handling of a
     /// message does with a pointer is the message's handler's.
     Whole,
-    /// Every pointer, through copies below 4 GB of the lengths its row's
-    /// marks give.
-    Copied,
-    /// Some pointers through copies; the others are refused there.
+    /// Some of its pointers only, each row named with its reason in
+    /// `PARTLY`: the others are taken below 4 GB or in the window.
     Partly,
-    /// None: a pointer there is refused.
-    Window,
 }
 
-/// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
-/// it): the measure ADR-0213's stages bring down.
+/// The calls that do not take every pointer wherever it is, with what is
+/// left of each (ADR-0213 stage 6): a row that joins them lost memory it
+/// took, or is a new call to convert.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 626), (Reach::Copied, 1), (Reach::Partly, 7), (Reach::Window, 37)];
+const PARTLY: &[(&str, &str, &str)] = &[
+    ("PMWIN", "WinCreateWindow", "pCtlData and pPresParams: as long as the window's class says"),
+    ("PMCTLS", "WinFileDlg", "the strings its FILEDLG names, kept while the dialog runs"),
+    ("PMCTLS", "WinFontDlg", "the strings its FONTDLG names, kept while the dialog runs"),
+    ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
+];
 
-/// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
-/// marks as [`super::Loader::we_bounce_in`] uses them.
+/// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
+/// it): the measure ADR-0213's stages brought down.
+#[cfg(test)]
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 667), (Reach::Partly, 4)];
+
+/// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
+/// tables that say which of its pointers are taken where they are.
 pub(crate) fn reach(row: &WeCall) -> Reach {
     let route = route(row.ordinal);
     // A PMWIN call's pointers its handler takes whole (`we_pm.rs`).
@@ -733,29 +815,34 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // A SOM or bus call's, as stand-ins its handler follows (`aliased`).
     let aliased = if route == Route::Registry && aliased(row.module, row.name) { row.pointers } else { 0 };
     let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 } | super::we_sized::covered(row) | aliased;
-    // PMGPI's strings the boundary's kept copies would still take
-    // (`we_bounce_in`): none since `we_sized.rs` sizes them.
-    let copied = if route == Route::Pm && row.module == "PMGPI" { row.strings } else { 0 };
-    // A pointer's place (`pointer_outs`) is raised after the call, not copied.
-    let copied = copied & row.pointers & !row.pointer_outs;
-    // A converted structure (`STRUCT_CALLS`) is lowered, never copied: its
-    // call does not take every pointer there, whatever its marks say.
-    let structs = !struct_args(row.module, row.name).is_empty();
+    // A converted structure (`STRUCT_CALLS`) is read and written back
+    // where it is (`we_struct_places`); so is what its pointers name
+    // where `POINTEES` says how long it is. One its handler reads at the
+    // program's width (`WIDE`) is taken where `WIDE_ANYWHERE` or
+    // `we_sized::REGISTRY_WHOLE` says so.
+    let anywhere = |s: &&StructArg| if std::ptr::eq(s.layout, &WIDE) {
+        WIDE_ANYWHERE.contains(&(row.module, row.name)) || whole & (1 << s.arg) != 0
+    } else {
+        pointees_whole(s.layout)
+    };
+    let all = struct_args(row.module, row.name);
+    let structs = all.iter().fold(0u16, |m, s| m | (1 << s.arg));
+    let struct_whole = all.iter().filter(anywhere).fold(0u16, |m, s| m | (1 << s.arg));
     // PMWIN's message parameters go whole wherever they point (`we_pm.rs`).
     // So does the built-in classes' procedure (`LOWERED_MPARAM_CALLS`).
     let mparams = if (row.module == "PMWIN" && super::we_pm::WHOLE_MPARAMS.contains(&row.name))
         || LOWERED_MPARAM_CALLS.contains(&(row.module, row.name)) { 0 } else { row.mparams };
+    // A pointer that passes only as NULL (a structure laid out otherwise
+    // that no table converts) is refused wherever it points.
+    let needed = row.pointers | (row.null_only & structs);
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
     // The exception calls' registration records are on the thread's
     // stack, by the API's rule and below 4 GB; a report is read where the
     // program has it (`we_xcpt.rs`).
     // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
-    // A PMWIN call whose every pointer its handler takes whole.
     else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem)
-        || (row.pointers | row.mparams != 0 && whole == row.pointers && mparams == 0 && row.null_only == 0 && !structs) { Reach::Whole }
-    else if row.pointers != 0 && copied | whole == row.pointers && mparams == 0 && !structs { Reach::Copied }
-    else if copied | whole != 0 { Reach::Partly }
-    else { Reach::Window }
+        || (needed & !(whole | struct_whole) == 0 && mparams == 0) { Reach::Whole }
+    else { Reach::Partly }
 }
 
 /// What the run loop does after a WE call.
@@ -870,7 +957,7 @@ impl super::Loader {
                     debug!("[VCPU {vcpu_id}] WE {}({:?})", call.name, &args[..usize::from(call.args).min(MAX_ARGS)]);
                     let mut dispatch = |a: [u32; MAX_ARGS]| ApiResult::Normal(self.we_subsystem_call(vcpu_id, module, relative, a));
                     if structs.is_empty() { dispatch(args) } else {
-                        self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
+                        self.we_struct_call(&mut dispatch, structs, args, &[]).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
                     }
                 }
                 Err(e) => {
@@ -1026,6 +1113,15 @@ impl super::Loader {
         }
         let structs = struct_args(module, call.name);
         let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+        // A QMSG given to WinDispatchMsg or WinCallMsgFilter, where the
+        // program has it.
+        let given = |k: usize| if k < REGISTER_ARGS { Some(registers[k]) } else { stack(k - REGISTER_ARGS) };
+        let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG)).and_then(|s| given(s.arg)).filter(|&p| p != 0)
+            .and_then(|p| if self.ext_offset(p).is_some() { Some(GuestPtr::wide(p)) } else { self.we_lower(p).map(GuestPtr::narrow) });
+        let (registers, far) = self.we_struct_places(structs, registers, stack);
+        let below = stack;
+        let no_memory = u64::from(super::guest_ptr::NO_MEMORY);
+        let stack: StackArgs = &|i| if far.iter().any(|f| f.0 == i + REGISTER_ARGS) { Some(no_memory) } else { below(i) };
         // PMWIN's pointers its handlers take whole (`we_pm.rs`, ADR-0213
         // stage 5a): no copy, no lowering here, no refusal; so a
         // bitmap's bits (`we_sized::WHOLE`). The kept copies (ADR-0210
@@ -1072,17 +1168,15 @@ impl super::Loader {
                         wide.set |= 1 << k;
                     }
                 }
-                let qmsg_at = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG))
-                    .and_then(|s| whole(s.arg)).filter(|&p| p != 0).and_then(|p| self.we_lower(p));
                 // WinCallMsgFilter's too, which its filters get
                 // whole (round nine W3).
                 if matches!(call.name, "WinDispatchMsg" | "WinCallMsgFilter") && let Some(at) = qmsg_at {
-                    let mp = |off: u32| self.guest_read::<u64>(at + QMSG_MP1_64 + off).unwrap_or(0);
+                    let mp = |off: u32| at.checked_add(u64::from(QMSG_MP1_64 + off)).and_then(|p| self.read_at::<u64>(p)).unwrap_or(0);
                     wide.qmsg = Some([mp(0), mp(8)]);
                 }
                 WIDE_MPARAMS.with(|c| c.set(wide));
                 let result = if structs.is_empty() { dispatch(args) } else {
-                    self.we_struct_call(&mut dispatch, structs, args).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
+                    self.we_struct_call(&mut dispatch, structs, args, &far).unwrap_or_else(|why| self.we_refused(vcpu_id, call.refused, call.result, why))
                 };
                 // A QMSG written with whole message parameters (a
                 // message the program posted itself past 32 bits)
@@ -1799,10 +1893,25 @@ impl super::Loader {
             if k < REGISTER_ARGS { registers[k] = u64::from(self.som_lower(registers[k])); }
         }
         let argc = usize::from(call.args);
+        // The pointers this call's handler takes where they are
+        // (`we_sized::REGISTRY_WHOLE`, `pointer`).
+        let mut wide = WideMparams::default();
+        let whole = super::we_sized::registry_whole(entry.module, entry.name);
+        for k in (0..REGISTER_ARGS).filter(|k| whole & (1 << k) != 0) {
+            if self.ext_offset(registers[k]).is_some() {
+                wide.args[k] = registers[k];
+                wide.ptrs |= 1 << k;
+                registers[k] = u64::from(super::guest_ptr::NO_MEMORY);
+            }
+        }
         // Structures converted (`STRUCT_CALLS`): pointers checked
         // whole, no longer NULL only.
         let structs = struct_args(entry.module, entry.name);
         let struct_mask = structs.iter().fold(0u16, |m, s| m | (1 << s.arg));
+        let (registers, far) = self.we_struct_places(structs, registers, stack);
+        let below = stack;
+        let no_memory = u64::from(super::guest_ptr::NO_MEMORY);
+        let stack: StackArgs = &|i| if far.iter().any(|f| f.0 == i + REGISTER_ARGS) { Some(no_memory) } else { below(i) };
         // A registry call takes no MPARAM whole (DrgSendTransferMsg):
         // it must fit in 32 bits.
         // No registry call takes memory past 4 GB through the
@@ -1827,18 +1936,23 @@ impl super::Loader {
                     return self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments);
                 };
                 for (place, value) in writes { self.write_out::<u64>(place, value); }
+                let before_whole = WIDE_MPARAMS.with(|c| c.replace(wide));
                 let result = if structs.is_empty() {
                     let before = WIDE_MESSAGE.with(|c| c.replace(wide_message));
                     let r = (entry.handler)(self, vcpu, vcpu_id, registry_args(args));
                     WIDE_MESSAGE.with(|c| c.set(before));
                     r
                 } else {
-                    match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args) {
+                    match self.we_struct_call(&mut |a| (entry.handler)(self, vcpu, vcpu_id, registry_args(a)), structs, args, &far) {
                         Ok(r) => r,
                         // Nothing was called: no place to raise.
-                        Err(why) => return self.we_refused(vcpu_id, call.refused, call.result, why),
+                        Err(why) => {
+                            WIDE_MPARAMS.with(|c| c.set(before_whole));
+                            return self.we_refused(vcpu_id, call.refused, call.result, why);
+                        }
                     }
                 };
+                WIDE_MPARAMS.with(|c| c.set(before_whole));
                 // What the call wrote in a pointer's place: an
                 // address in the pool is the window's (ADR-0187).
                 for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
@@ -1860,10 +1974,13 @@ impl super::Loader {
     /// A WE program's 64-bit structure `w` at `at` as a 32-bit copy in a
     /// Warpine allocation a standard dialog keeps while it runs (round six
     /// W2); `None` for one that cannot be read, a pointer above the
-    /// window, or no memory. Freed with [`Self::we_free_copy`].
+    /// window, or no memory. Freed with [`Self::we_free_copy`]. `at` is
+    /// the structure's address, or its stand-in for one in the
+    /// reservation area (ADR-0213 stage 6), as for the two calls below.
     pub(crate) fn we_narrow_copy(&self, w: WideStruct, at: u32) -> Option<u32> {
-        let read = |a: u32, len: usize| self.guest_read_bytes(a, len);
-        let bytes = narrow(&read, &|p| self.we_lower(p), w.layout(), at, 1)?;
+        let there = self.alias_ptr(at);
+        let read = |_: u32, len: usize| self.read_bytes_at(there, len);
+        let bytes = narrow(&read, &|p| self.we_lower(p), w.layout(), 0, 1)?;
         let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32)?;
         if self.guest_write_bytes(copy, &bytes).is_none() {
             self.we_free_copy(copy);
@@ -1878,16 +1995,18 @@ impl super::Loader {
     /// dialog itself, `we_write_file_list`).
     pub(crate) fn we_widen_from(&self, w: WideStruct, at: u32, copy: u32) {
         let l = w.layout();
+        let there = self.alias_ptr(at);
         let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, l.size32 as usize),
-                                                self.guest_read_bytes(at, l.size64 as usize)) else { return };
+                                                self.read_bytes_at(there, l.size64 as usize)) else { return };
         widen_back(l, &mut wide, &narrow32);
-        self.write_out_bytes(at, &wide);
+        if self.write_bytes_at(there, &wide).is_none() { debug!("  a dialog's structure is no longer writable: not given back"); }
     }
 
     /// A file dialog's list of chosen files `list` (8-byte pointers) as a
     /// 64-bit `FILEDLG`'s `papszFQFilename` at `at`, zero-extended.
     pub(crate) fn we_write_file_list(&self, at: u32, list: u32) {
-        self.write_out::<u64>(at.wrapping_add(FILEDLG_FQ_FILENAME_64), u64::from(list));
+        let place = self.alias_ptr(at).checked_add(u64::from(FILEDLG_FQ_FILENAME_64));
+        if place.and_then(|p| self.write_at::<u64>(p, u64::from(list))).is_none() { debug!("  a FILEDLG is no longer writable: its list not given"); }
     }
 
     /// Free a copy [`Self::we_narrow_copy`] made.
@@ -1900,17 +2019,21 @@ impl super::Loader {
     /// handler reads, and what the call wrote copied back, the copies
     /// freed after the call (these calls end at once: no callback).
     fn we_struct_call(&self, call: &mut dyn FnMut([u32; MAX_ARGS]) -> ApiResult,
-                      structs: &[StructArg], mut args: [u32; MAX_ARGS]) -> Result<ApiResult, Refusal> {
-        let read = |at: u32, len: usize| self.guest_read_bytes(at, len);
+                      structs: &[StructArg], mut args: [u32; MAX_ARGS], far: &[(usize, u64)]) -> Result<ApiResult, Refusal> {
         let mut copies: Vec<WeKept> = Vec::new();
+        // The bytes copied for the structures' pointers so far.
+        let mut taken = 0u32;
         let free = |copies: &[WeKept]| {
             let mut mm = self.shared.mem_mgr.lock_or_recover();
             for k in copies { mm.free_block(k.copy); }
         };
         for s in structs {
-            let at = args[s.arg];
             // Read by the handler at its 64-bit layout (`WIDE`).
-            if at == 0 || std::ptr::eq(s.layout, &WIDE) { continue; }
+            if args[s.arg] == 0 || std::ptr::eq(s.layout, &WIDE) { continue; }
+            // Where the program has it: below 4 GB, or in the reservation
+            // area (`far`, `we_struct_places`); read once, whole.
+            let at = far.iter().find(|f| f.0 == s.arg).map_or(GuestPtr::narrow(args[s.arg]), |f| GuestPtr::wide(f.1));
+            let read = |_: u32, len: usize| self.read_bytes_at(at, len);
             if s.levels.is_some_and(|(l, levels)| !levels.contains(&args[l])) { continue; }
             let n = s.count.map_or(1, |c| args[c]);
             // An open data's count is a LONG of at most DEVOPENSTRUC's
@@ -1935,7 +2058,12 @@ impl super::Loader {
                 MAX_STRUCTS
             };
             if n > max { free(&copies); return Err(Refusal::Arguments); }
-            let Some(bytes) = narrow(&read, &|p| self.we_lower(p), s.layout, at, n) else {
+            let placed = match self.we_struct_pointees(s, at, n, &mut copies, &mut taken) {
+                Ok(placed) => placed,
+                Err(why) => { free(&copies); return Err(why); }
+            };
+            let lower = |p: u64| placed.iter().find(|c| c.0 == p).map(|c| c.1).or_else(|| self.we_lower(p));
+            let Some(bytes) = narrow(&read, &lower, s.layout, 0, n) else {
                 free(&copies);
                 return Err(Refusal::Arguments);
             };
@@ -1943,7 +2071,7 @@ impl super::Loader {
                 free(&copies);
                 return Err(Refusal::NoMemory);
             };
-            copies.push(WeKept { layout: s.layout, at, copy, n, back: s.back, whole: None, whole_msg: 0 });
+            copies.push(WeKept { layout: s.layout, at, copy, n, back: s.back, whole: None, whole_msg: 0, pointee: None });
             if self.guest_write_bytes(copy, &bytes).is_none() {
                 free(&copies);
                 return Err(Refusal::Arguments);
@@ -1968,23 +2096,108 @@ impl super::Loader {
         Ok(result)
     }
 
+    /// A call's converted structures (`STRUCT_CALLS`) that lie in the
+    /// reservation area: each such argument with its address, and the
+    /// registers with [`super::guest_ptr::NO_MEMORY`] in its place,
+    /// which the lowering lets through (the caller does so for the
+    /// arguments past the registers). `we_struct_call` reads the
+    /// structure where it is and `we_release_kept` writes it back there;
+    /// its handler sees a copy at the 32-bit layout, as of any converted
+    /// structure (ADR-0213 stage 6). A structure read at its 64-bit
+    /// layout (`WIDE`) becomes its stand-in, and its handler follows it.
+    fn we_struct_places(&self, structs: &[StructArg], mut registers: [u64; REGISTER_ARGS], stack: StackArgs) -> StructPlaces {
+        let mut far = Vec::new();
+        for s in structs {
+            let value = if s.arg < REGISTER_ARGS { Some(registers[s.arg]) } else { stack(s.arg - REGISTER_ARGS) };
+            let Some(va) = value.filter(|&v| self.ext_offset(v).is_some()) else { continue };
+            // Read by its handler at the program's width: a stand-in,
+            // which a handler that takes one there follows (the standard
+            // dialogs, a help table); for any other it is no memory, as
+            // it is none of Warpine's (a `DRAGTRANSFER`, a file list).
+            if std::ptr::eq(s.layout, &WIDE) {
+                if s.arg < REGISTER_ARGS && let Some(alias) = self.alias_lower(va) { registers[s.arg] = u64::from(alias); }
+                continue;
+            }
+            if s.arg < REGISTER_ARGS { registers[s.arg] = u64::from(super::guest_ptr::NO_MEMORY); }
+            far.push((s.arg, va));
+        }
+        (registers, far)
+    }
+
+    /// What the pointers of `n` structures `s` at `at` name in the
+    /// reservation area (`POINTEES`), copied below 4 GB for the call:
+    /// each such pointer with its copy's address, the copies added to
+    /// `copies` to be released with the structures' (what the call wrote
+    /// going back first). A pointer whose memory cannot be read, or has
+    /// no length, is [`super::guest_ptr::NO_MEMORY`] for the handler, as
+    /// one below 4 GB that is no memory; more than
+    /// [`super::guest_ptr::THROUGH_LOW_MAX`] bytes in all refuses the call.
+    fn we_struct_pointees(&self, s: &StructArg, base: GuestPtr, n: u32, copies: &mut Vec<WeKept>, taken: &mut u32) -> Result<Vec<(u64, u32)>, Refusal> {
+        use super::guest_ptr::{NO_MEMORY, THROUGH_LOW_MAX};
+        let mut placed: Vec<(u64, u32)> = Vec::new();
+        for i in 0..n {
+            let Some(one) = u64::from(i).checked_mul(u64::from(s.layout.size64)).and_then(|off| base.checked_add(off)) else { break };
+            for &(_, at64, kind) in POINTEES.iter().filter(|p| std::ptr::eq(p.0, s.layout)) {
+                let field = |off: u32| one.checked_add(u64::from(off));
+                let Some(p) = field(at64).and_then(|f| self.read_at::<u64>(f)) else { continue };
+                if self.ext_offset(p).is_none() || placed.iter().any(|c| c.0 == p) { continue; }
+                let there = GuestPtr::wide(p);
+                let count = |off: u32| field(off).and_then(|f| self.read_at::<u32>(f));
+                let string = || self.whole_string_len(there);
+                let (len, written) = match kind {
+                    Pointee::Kept => {
+                        placed.push((p, self.alias_lower(p).unwrap_or(NO_MEMORY)));
+                        continue;
+                    }
+                    Pointee::Text => (string(), false),
+                    Pointee::TextList => (self.we_read_strings(p, false).and_then(|b| u32::try_from(b.len()).ok()), false),
+                    Pointee::Buffer { count_at64 } if s.back => (count(count_at64), true),
+                    Pointee::Buffer { .. } => (string(), false),
+                    Pointee::Counted { count_at64, unit } => (count(count_at64).and_then(|c| c.checked_mul(unit)), false),
+                    Pointee::OpenData if i == DEVOPENSTRUC_PDRIV => (self.read_at::<u32>(there).map(|cb| cb.clamp(4, DRIVDATA_MAX)), false),
+                    Pointee::OpenData => (string(), false),
+                };
+                let bytes = len.filter(|&l| l > 0).and_then(|l| self.read_bytes_at(there, l as usize).map(|b| (l, b)));
+                let Some((len, bytes)) = bytes else {
+                    placed.push((p, NO_MEMORY));
+                    continue;
+                };
+                *taken = taken.checked_add(len).filter(|&t| t <= THROUGH_LOW_MAX).ok_or(Refusal::Arguments)?;
+                let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(len).ok_or(Refusal::NoMemory)?;
+                copies.push(WeKept { layout: &WIDE, at: GuestPtr::narrow(0), copy, n: 0, back: false, whole: None, whole_msg: 0, pointee: written.then_some((p, len)) });
+                if self.guest_write_bytes(copy, &bytes).is_none() { return Err(Refusal::NoMemory); }
+                placed.push((p, copy));
+            }
+        }
+        Ok(placed)
+    }
+
     /// The 32-bit copies of a WE call's structures are done with: widened
     /// back into the program's (those it gets back, when `widen`), then
     /// freed. A `QMSG` the handler wrote with whole message parameters gets
     /// them, unless its low halves changed since (an accelerator's
     /// translation, a hook's change).
     pub(crate) fn we_release_kept(&self, kept: &[WeKept], widen: bool) {
+        // What the call wrote through a structure's pointer goes back
+        // where the program has it.
+        for (k, (va, len)) in kept.iter().filter(|_| widen).filter_map(|k| Some((k, k.pointee?))) {
+            let back = self.guest_read_bytes(k.copy, len as usize).and_then(|b| self.write_bytes_at(GuestPtr::wide(va), &b));
+            if back.is_none() { debug!("  a structure's buffer at {va:#x} is no longer writable: not given back"); }
+        }
         for k in kept.iter().filter(|k| widen && k.back) {
+            let at = k.at;
             let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(k.copy, (k.layout.size32 * k.n) as usize),
-                                                    self.guest_read_bytes(k.at, (k.layout.size64 * k.n) as usize)) else { continue };
+                                                    self.read_bytes_at(at, (k.layout.size64 * k.n) as usize)) else { continue };
             widen_back(k.layout, &mut wide, &narrow32);
-            self.write_out_bytes(k.at, &wide);
+            if self.write_bytes_at(at, &wide).is_none() { debug!("  a converted structure is no longer writable: not given back"); }
             if let Some([mp1, mp2]) = k.whole {
                 let low = |off: u32| self.guest_read::<u32>(k.copy + off).unwrap_or(0);
                 if [low(super::pm_hook::QMSG_MSG), low(super::pm_hook::QMSG_MP1), low(super::pm_hook::QMSG_MP2)]
                     == [k.whole_msg, mp1 as u32, mp2 as u32] {
-                    self.write_out::<u64>(k.at + QMSG_MP1_64, mp1);
-                    self.write_out::<u64>(k.at + QMSG_MP1_64 + 8, mp2);
+                    let whole = [mp1.to_le_bytes(), mp2.to_le_bytes()].concat();
+                    if at.checked_add(u64::from(QMSG_MP1_64)).and_then(|p| self.write_bytes_at(p, &whole)).is_none() {
+                        debug!("  a QMSG is no longer writable: its parameters not given back whole");
+                    }
                 }
             }
         }
@@ -2118,7 +2331,7 @@ mod tests {
             for (i, w) in [9u32, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0].into_iter().enumerate() {
                 l.guest_write::<u32>(copy + 4 * i as u32, w).unwrap();
             }
-            vec![super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole, whole_msg: 0x1001 }]
+            vec![super::WeKept { layout: &super::QMSG, at: GuestPtr::narrow(prog), copy, n: 1, back: true, whole, pointee: None, whole_msg: 0x1001 }]
         };
         let mut kept = copy_of(None);
         let copy = kept[0].copy;
@@ -2287,6 +2500,10 @@ mod tests {
         for c in WE_CALLS { *counts.entry(reach(c)).or_insert(0usize) += 1; }
         let counts: Vec<(Reach, usize)> = counts.into_iter().collect();
         assert_eq!(counts, REACH_COUNTS, "update REACH_COUNTS and ADR-0213's table");
+        let partly: Vec<(&str, &str)> = WE_CALLS.iter().filter(|c| reach(c) == Reach::Partly).map(|c| (c.module, c.name)).collect();
+        let mut named: Vec<(&str, &str)> = PARTLY.iter().map(|c| (c.0, c.1)).collect();
+        named.sort_by_key(|c| WE_CALLS.iter().position(|r| (r.module, r.name) == *c));
+        assert_eq!(partly, named, "the calls that take only some pointers anywhere, each with its reason");
     }
 
     /// Round twenty (ADR-0213 stage 3b): every call of DOSCALLS, QUECALLS,
@@ -2299,15 +2516,209 @@ mod tests {
         }
     }
 
-    /// Round twenty-six (ADR-0213 stage 5d): every SOM call and every bus
-    /// call takes its pointers as stand-ins, and WARPINE's others but the
-    /// four whose pointers are kept or written after the call.
+    /// A converted structure in the reservation area reaches its call as
+    /// a stand-in, read and written back where the program has it; one
+    /// below 4 GB is left as it is.
+    #[test]
+    fn a_converted_structure_may_lie_in_the_area() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let structs = struct_args("PMWIN", "WinPeekMsg");
+        let k = structs.iter().find(|s| std::ptr::eq(s.layout, &QMSG)).expect("its QMSG").arg;
+        let far = at + 0xFF0;
+        let mut registers = [0u64; REGISTER_ARGS];
+        registers[k] = far;
+        let (placed, places) = l.we_struct_places(structs, registers, &|_| None);
+        assert_eq!((placed[k], &places[..]), (u64::from(crate::loader::guest_ptr::NO_MEMORY), &[(k, far)][..]));
+        registers[k] = 0x3000;
+        let (placed, none) = l.we_struct_places(structs, registers, &|_| None);
+        assert_eq!((placed[k], none.len()), (0x3000, 0), "below 4 GB: as it is");
+        // The call's structure: read there at 64 bits, the handler's
+        // copy at 32, what it wrote given back there.
+        let mut wide = Vec::new();
+        for word in [0x0000_0222_0000_0111u64, 0x9_0000_0003, 0x9_0000_0004, 0x555, 0x0000_0007_0000_0006] { wide.extend(word.to_le_bytes()); }
+        wide.truncate(QMSG.size64 as usize);
+        l.write_bytes_at(GuestPtr::wide(far), &wide).expect("the area");
+        let mut args = [0u32; MAX_ARGS];
+        args[k] = crate::loader::guest_ptr::NO_MEMORY;
+        let mut seen = 0;
+        let result = l.we_struct_call(&mut |a| {
+            seen = l.guest_read::<u32>(a[k] + super::super::pm_hook::QMSG_MSG).expect("the copy");
+            l.guest_write::<u32>(a[k] + super::super::pm_hook::QMSG_MSG, 0x777).expect("the copy");
+            ApiResult::Normal(1)
+        }, structs, args, &places);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+        assert_eq!(seen, 0x222, "the message, narrowed from the area");
+        assert_eq!(l.read_at::<u32>(GuestPtr::wide(far + 4)), Some(0x777), "and written back there");
+    }
+
+    /// What a converted structure's pointers name in the reservation
+    /// area goes to the handler as copies below 4 GB, as long as
+    /// `POINTEES` says; what a call writes there goes back; memory that
+    /// cannot be read is none for the handler.
+    #[test]
+    fn a_structures_pointers_may_name_memory_in_the_area() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use crate::loader::guest_ptr::NO_MEMORY;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x3000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let put = |off: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at + off), bytes).expect("the area");
+        let u32_at = |p: u32| l.guest_read::<u32>(p).expect("a copy");
+        let text_at = |p: u32| l.guest_read_bytes(p, 8).expect("a copy");
+
+        // PrfQueryProfile's PRFPROFILE: two buffers as long as their
+        // counts, written and given back.
+        let (user, sys) = (at + 0x1000, at + 0x1FFC);
+        let mut profile = Vec::new();
+        profile.extend(16u32.to_le_bytes());
+        profile.extend(user.to_le_bytes());
+        profile.extend(8u32.to_le_bytes());
+        profile.extend(sys.to_le_bytes());
+        put(0, &profile);
+        let structs = struct_args("PMSHAPI", "PrfQueryProfile");
+        let mut args = [0u32; MAX_ARGS];
+        args[1] = NO_MEMORY;
+        let far = [(1usize, at)];
+        let result = l.we_struct_call(&mut |a| {
+            let (cch, psz, cch2, psz2) = (u32_at(a[1]), u32_at(a[1] + 4), u32_at(a[1] + 8), u32_at(a[1] + 12));
+            assert_eq!((cch, cch2), (16, 8));
+            assert!(psz != NO_MEMORY && psz2 != NO_MEMORY && psz != psz2);
+            l.guest_write_bytes(psz, b"USER.INI\0").expect("the copy");
+            l.guest_write_bytes(psz2, b"SYS.INI\0").expect("the copy");
+            ApiResult::Normal(1)
+        }, structs, args, &far);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(user), 9).as_deref(), Some(&b"USER.INI\0"[..]));
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(sys), 8).as_deref(), Some(&b"SYS.INI\0"[..]), "across two pages");
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(at + 4)), Some(user), "the pointers are the program's still");
+
+        // PrfReset reads the same structure's names as strings.
+        put(0x1000, b"A.INI\0");
+        put(0x1FFC, b"B.INI\0");
+        let result = l.we_struct_call(&mut |a| {
+            assert_eq!(&text_at(u32_at(a[1] + 4))[..6], b"A.INI\0");
+            assert_eq!(&text_at(u32_at(a[1] + 12))[..6], b"B.INI\0");
+            l.guest_write_bytes(u32_at(a[1] + 4), b"x").expect("the copy");
+            ApiResult::Normal(1)
+        }, struct_args("PMSHAPI", "PrfReset"), args, &far);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+        assert_eq!(l.read_bytes_at(GuestPtr::wide(user), 1).as_deref(), Some(&b"A"[..]), "only read: nothing goes back");
+
+        // GpiPolygons: each POLYGON's points by its count; a count whose
+        // points are no memory is none for the handler.
+        let points = at + 0x2000;
+        let mut polygons = Vec::new();
+        for (n, p) in [(2u32, points), (0x4_0000u32, points + 16)] {
+            polygons.extend(n.to_le_bytes());
+            polygons.extend(p.to_le_bytes());
+        }
+        put(0x100, &polygons);
+        put(0x2000, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
+        let mut args = [0u32; MAX_ARGS];
+        (args[1], args[2]) = (2, NO_MEMORY);
+        let result = l.we_struct_call(&mut |a| {
+            assert_eq!(u32_at(a[2]), 2);
+            assert_eq!(l.guest_read_bytes(u32_at(a[2] + 4), 16).expect("the points")[8], 3);
+            assert_eq!(u32_at(a[2] + 12), NO_MEMORY, "more points than there is memory");
+            ApiResult::Normal(1)
+        }, struct_args("PMGPI", "GpiPolygons"), args, &[(2, at + 0x100)]);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+
+        // DevOpenDC's open data: strings, but the driver's data by its
+        // own length.
+        let mut open = Vec::new();
+        for p in [at + 0x2100, 0, at + 0x2200] { open.extend(u64::to_le_bytes(p)); }
+        put(0x200, &open);
+        put(0x2100, b"LPT1\0");
+        put(0x2200, &[12, 0, 0, 0, 7, 0, 0, 0, 9, 9, 9, 9]);
+        let mut args = [0u32; MAX_ARGS];
+        (args[3], args[4]) = (3, NO_MEMORY);
+        let mut made = Vec::new();
+        let result = l.we_struct_call(&mut |a| {
+            made.extend([a[4], u32_at(a[4]), u32_at(a[4] + 8)]);
+            assert_eq!(&text_at(u32_at(a[4]))[..5], b"LPT1\0");
+            assert_eq!(u32_at(a[4] + 4), 0);
+            assert_eq!(l.guest_read_bytes(u32_at(a[4] + 8), 12).expect("the driver's data")[8], 9);
+            ApiResult::Normal(1)
+        }, struct_args("PMGPI", "DevOpenDC"), args, &[(4, at + 0x200)]);
+        assert!(matches!(result, Ok(ApiResult::Normal(1))));
+        let mm = l.shared.mem_mgr.lock_or_recover();
+        assert!(made.len() == 3 && made.iter().all(|&copy| mm.block_size(copy).is_none()), "every copy is freed");
+    }
+
+    /// ADR-0213 stage 6: a registry call's pointer its handler takes
+    /// where it is reaches it whole (`REGISTRY_WHOLE`: the unwinder's
+    /// places, the program list's buffer), and a structure a handler
+    /// reads at the program's width reaches it as a stand-in.
+    #[test]
+    fn registry_handlers_take_pointers_in_the_area() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use crate::loader::vm_backend::mock::MockVcpu;
+        use crate::loader::callback_leave::CallbackQuery;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let mut vcpu = MockVcpu::new();
+        let find = |module: &str, name: &str| {
+            let call = WE_CALLS.iter().find(|c| c.module == module && c.name == name).expect("a row");
+            let (entry, _) = we_call(call.ordinal).expect("a registry call");
+            (entry, call)
+        };
+        // WrpQueryCallbackCaller(cfa, peip, pesp): the places whole in
+        // the query the run loop answers.
+        let (entry, call) = find("WARPINE", "WrpQueryCallbackCaller");
+        let r = l.we_registry_from(&mut vcpu, 0, entry, call, [0x8F00, at + 0xFFE, 0x9000, 0, 0, 0], &|_| None);
+        let ApiResult::CallbackFrames(CallbackQuery::Caller { cfa, peip, pesp }) = r else { panic!("the query") };
+        assert_eq!((cfa, peip, pesp), (0x8F00, GuestPtr::wide(at + 0xFFE), GuestPtr::narrow(0x9000)));
+        assert_eq!(WIDE_MPARAMS.with(|c| c.get()).ptrs, 0, "nothing is left for the next call");
+
+        // PrfQueryDefinition(hini, hprog, pDetails, cb): no such program,
+        // the handler's own answer with its buffer there.
+        let (entry, call) = find("PMSHAPI", "PrfQueryDefinition");
+        let hini = u64::from(crate::loader::constants::HINI_USERPROFILE);
+        assert!(matches!(l.we_registry_from(&mut vcpu, 0, entry, call, [hini, 0x0002_7777, at, 64, 0, 0], &|_| None), ApiResult::Normal(0)));
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, crate::loader::constants::PMERR_INVALID_PROGRAM_HANDLE);
+
+        // WinFreeFileDlgList(papsz): a list is memory Warpine gave; one in
+        // the area is none of them, by the handler's own answer.
+        let (entry, call) = find("PMCTLS", "WinFreeFileDlgList");
+        assert!(matches!(l.we_registry_from(&mut vcpu, 0, entry, call, [at, 0, 0, 0, 0, 0], &|_| None), ApiResult::Normal(0)));
+        // A structure the handler reads at the program's width is its
+        // stand-in for the handler.
+        let (registers, far) = l.we_struct_places(struct_args("PMCTLS", "WinFileDlg"), [1, 1, at + 8, 0, 0, 0], &|_| None);
+        assert!(far.is_empty());
+        assert_eq!(l.alias_address(registers[2] as u32), Some(at + 8));
+        // ... which the dialogs' helpers follow: a FILEDLG there is
+        // narrowed for the dialog and widened back.
+        use crate::loader::we_structs::FILEDLG;
+        let mut dlg = vec![0u8; FILEDLG.size64 as usize];
+        dlg[..4].copy_from_slice(&FILEDLG.size64.to_le_bytes());
+        l.write_bytes_at(GuestPtr::wide(at + 8), &dlg).expect("the area");
+        let copy = l.we_narrow_copy(WideStruct::FileDlg, registers[2] as u32).expect("a copy");
+        l.guest_write::<u32>(copy + 12, 0x1234).expect("the copy");
+        l.we_widen_from(WideStruct::FileDlg, registers[2] as u32, copy);
+        l.we_write_file_list(registers[2] as u32, 0x5000);
+        l.we_free_copy(copy);
+        assert_eq!(l.read_at::<u32>(GuestPtr::wide(at + 8 + 12)), Some(0x1234), "lReturn, written back there");
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(at + 8 + u64::from(FILEDLG_FQ_FILENAME_64))), Some(0x5000));
+    }
+
+    /// Rounds twenty-six and twenty-seven (ADR-0213 stages 5d and 6):
+    /// every SOM call and every bus call takes its pointers as stand-ins,
+    /// and WARPINE's others through copies or where they are.
     #[test]
     fn som_and_warpine_calls_take_memory_anywhere() {
-        const LEFT: &[&str] = &["WrpRegisterUnwindTables", "WrpDeregisterUnwindTables", "WrpQueryUnwindTables", "WrpQueryCallbackCaller"];
         for c in WE_CALLS.iter().filter(|c| matches!(c.module, "SOM" | "WARPINE")) {
-            let whole = matches!(reach(c), Reach::Values | Reach::Whole);
-            assert_eq!(whole, !LEFT.contains(&c.name), "{}.{}: {:?}", c.module, c.name, reach(c));
+            assert!(matches!(reach(c), Reach::Values | Reach::Whole), "{}.{}: {:?}", c.module, c.name, reach(c));
             if aliased(c.module, c.name) { assert_eq!(c.pointer_outs | c.null_only | c.mparams, 0, "{}: a stand-in in a place", c.name); }
         }
     }
@@ -2354,7 +2765,7 @@ mod tests {
         let prog = 0x5000u32;
         let copy = l.shared.mem_mgr.lock_or_recover().alloc_kept(32).unwrap();
         l.guest_write::<u32>(copy + 4, 0x1001).unwrap();
-        let kept = super::WeKept { layout: &super::QMSG, at: prog, copy, n: 1, back: true, whole: None, whole_msg: 0 };
+        let kept = super::WeKept { layout: &super::QMSG, at: GuestPtr::narrow(prog), copy, n: 1, back: true, pointee: None, whole: None, whole_msg: 0 };
         // A class manager's lookup goes on with a second chain.
         l.som_init();
         let mgr = l.shared.som.lock_or_recover().mgr;

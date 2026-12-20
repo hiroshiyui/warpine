@@ -4209,13 +4209,22 @@ fn we_pm_program_from_gcc_and_clang() {
                          "GpiQueryTextBox with its string and its points past 4 GB",
                          "PrfQueryProfileString with its names, default and buffer past 4 GB",
                          "DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
+                         "WinPeekMsg with its QMSG past 4 GB, its message parameters whole",
+                         "WinQueryClassInfo with its CLASSINFO past 4 GB",
+                         "WinDispatchMsg with its QMSG past 4 GB, its message parameters whole",
+                         "DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
+                         "SplQmOpen with them there: no queue",
+                         "... and the PDF printer's queue opens, named there",
+                         "PrfQueryProfile with its PRFPROFILE and its buffers past 4 GB",
+                         "GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
+                         "WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
                          "... its client's handle written past 4 GB after WM_CREATE ran",
                          "... and the record its procedure asked for from inside the call",
                          "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
                          "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 68/68"
+            "we_pm_test: done 77/77"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
@@ -4388,7 +4397,7 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 124)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 140)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -4410,7 +4419,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 196;
-const WE_PLACES_PM_CALLS: usize = 213;
+const WE_PLACES_PM_CALLS: usize = 226;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and

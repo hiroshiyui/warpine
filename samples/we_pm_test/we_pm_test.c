@@ -480,6 +480,7 @@ static char *far_atom_name;
 static ATOM far_atom;
 static PRECTL far_inner_rect;
 static BOOL far_inner_ok;
+static int far_dispatched;
 /* The text of window 77, which its procedure keeps: a window of the
  * program's class keeps none of its own (ADR-0209), given at its
  * creation in the CREATESTRUCT (round thirteen W3). */
@@ -517,6 +518,7 @@ static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             return (MRESULT)TRUE;
         }
     }
+    if (msg == WM_USER + 28 && mp1 == (MPARAM)0x123456789AUL && mp2 == (MPARAM)3) far_dispatched++;
     if (msg == WM_CREATE && far_atom_name) {
         far_atom = WinAddAtom(WinQuerySystemAtomTable(), far_atom_name);
         /* A record written past 4 GB by a call made inside another. */
@@ -635,6 +637,107 @@ static void far_string_checks(HAB hab)
         check("DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
               hstr != NULLHANDLE && DrgQueryStrName(hstr, 32, f + 0x7FF8) == 13 && strcmp(f + 0x7FF8, "a drag string") == 0);
         DrgDeleteStrHandle(hstr);
+    }
+    /* Round twenty-seven (ADR-0213 stage 6): a structure laid out
+       otherwise in a WE program (a QMSG, a CLASSINFO) may itself lie in
+       the area: it is read there and written back there. */
+    {
+        PQMSG q = (PQMSG)(f + 0x8FF0);         /* across two pages */
+        PCLASSINFO ci = (PCLASSINFO)(f + 0xA000);
+        HWND target = WinCreateWindow(HWND_DESKTOP, f, "", 0, 0, 0, 1, 1, HWND_DESKTOP, HWND_TOP, 79, NULL, NULL);
+        MPARAM big = (MPARAM)0x123456789AUL;
+        memset(q, 0x55, sizeof(*q));
+        check("WinPeekMsg with its QMSG past 4 GB, its message parameters whole",
+              target != NULLHANDLE && WinPostMsg(target, WM_USER + 27, big, (MPARAM)2)
+              && WinPeekMsg(hab, q, target, WM_USER + 27, WM_USER + 27, PM_REMOVE)
+              && q->hwnd == target && q->msg == WM_USER + 27 && q->mp1 == big && q->mp2 == (MPARAM)2);
+        memset(ci, 0, sizeof(*ci));
+        check("WinQueryClassInfo with its CLASSINFO past 4 GB",
+              WinQueryClassInfo(hab, f, ci) && ci->pfnWindowProc == far_proc);
+        /* WinDispatchMsg reads its QMSG there, the parameters whole. */
+        memset(q, 0, sizeof(*q));
+        q->hwnd = target;
+        q->msg = WM_USER + 28;
+        q->mp1 = big;
+        q->mp2 = (MPARAM)3;
+        far_dispatched = 0;
+        WinDispatchMsg(hab, q);
+        check("WinDispatchMsg with its QMSG past 4 GB, its message parameters whole", far_dispatched == 1);
+        WinDestroyWindow(target);
+    }
+    /* ... and what such a structure's pointers name may lie there too
+       (copies as long as the call reads or writes, we_exec.rs). */
+    {
+        PDEVOPENSTRUC dop = (PDEVOPENSTRUC)(f + 0xB000);
+        PPRFPROFILE prf = (PPRFPROFILE)(f + 0xB100);
+        PPOLYGON poly = (PPOLYGON)(f + 0xB200);
+        PPOINTL pts = (PPOINTL)(f + 0xBFF4);   /* across two pages */
+        PHELPINIT hi = (PHELPINIT)(f + 0xB300);
+        SIZEL sizl = { 0, 0 };
+        BITMAPINFOHEADER2 bmi;
+        POINTL at = { 4, 4 };
+        HDC hdc, mem;
+        HPS hps;
+        HBITMAP hbm;
+        HWND help;
+
+        memset(dop, 0, sizeof(*dop));
+        strcpy(f + 0xC000, "LPT9Q");
+        strcpy(f + 0xC100, "PDF");
+        dop->pszLogAddress = f + 0xC000;
+        dop->pszDriverName = f + 0xC100;
+        check("DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
+              DevOpenDC(hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)dop, NULLHANDLE) == DEV_ERROR
+              && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
+        check("SplQmOpen with them there: no queue",
+              SplQmOpen("*", 2, (PQMOPENDATA)dop) == NULLHANDLE
+              && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
+        dop->pszLogAddress = f + 0xC100;
+        hdc = DevOpenDC(hab, OD_QUEUED, "*", 2, (PDEVOPENDATA)dop, NULLHANDLE);
+        check("... and the PDF printer's queue opens, named there", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
+
+        memset(prf, 0, sizeof(*prf));
+        prf->cchUserName = 64;
+        prf->pszUserName = f + 0xCFE0;           /* across two pages */
+        prf->cchSysName = 64;
+        prf->pszSysName = f + 0xD100;
+        memset(f + 0xCFE0, 0x55, 64);
+        memset(f + 0xD100, 0x55, 64);
+        check("PrfQueryProfile with its PRFPROFILE and its buffers past 4 GB",
+              PrfQueryProfile(hab, prf) && prf->cchUserName == 64
+              && strstr(f + 0xCFE0, ".INI") != NULL && strstr(f + 0xD100, ".INI") != NULL
+              && prf->pszUserName == f + 0xCFE0);
+
+        mem = DevOpenDC(hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE);
+        hps = GpiCreatePS(hab, mem, &sizl, PU_PELS | GPIT_MICRO | GPIA_ASSOC);
+        memset(&bmi, 0, sizeof bmi);
+        bmi.cbFix = sizeof bmi;
+        bmi.cx = 20; bmi.cy = 20; bmi.cPlanes = 1; bmi.cBitCount = 24;
+        hbm = GpiCreateBitmap(hps, &bmi, 0, NULL, NULL);
+        GpiSetBitmap(hps, hbm);
+        pts[0].x = 2; pts[0].y = 2; pts[1].x = 17; pts[1].y = 2; pts[2].x = 2; pts[2].y = 17;
+        GpiMove(hps, &pts[0]);
+        poly->ulPoints = 2;
+        poly->aPointl = &pts[1];
+        GpiSetColor(hps, CLR_RED);
+        check("GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
+              GpiPolygons(hps, 1, poly, POLYGON_BOUNDARY, 0) == GPI_OK && GpiQueryPel(hps, &at) == CLR_RED);
+        GpiSetBitmap(hps, NULLHANDLE);
+        GpiDeleteBitmap(hbm);
+        GpiDestroyPS(hps);
+        DevCloseDC(mem);
+
+        memset(hi, 0, sizeof(*hi));
+        hi->cb = sizeof(*hi);
+        strcpy(f + 0xD200, "WE help from the area");
+        strcpy(f + 0xD300, "WEHELP.HLP");
+        hi->pszHelpWindowTitle = f + 0xD200;
+        hi->pszHelpLibraryName = f + 0xD300;
+        hi->ulReturnCode = 77;
+        help = WinCreateHelpInstance(hab, hi);
+        check("WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
+              help != NULLHANDLE && hi->ulReturnCode == 0 && hi->pszHelpWindowTitle == f + 0xD200);
+        if (help) WinDestroyHelpInstance(help);
     }
     /* No memory there: the handler's own answer, as for an address below
        4 GB that is none (it was refused at the call's boundary). */

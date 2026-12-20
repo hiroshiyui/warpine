@@ -514,7 +514,7 @@ impl Loader {
         // 32-bit copy kept while it runs, widened back at each commit; one
         // it did not keep (an error) is widened back and freed at once.
         use super::we_exec::WideStruct;
-        if !self.guest_output_ok(pfild, WideStruct::FileDlg.size64() as usize) {
+        if !self.output_ok_at(self.alias_ptr(pfild), WideStruct::FileDlg.size64() as usize) {
             return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         let Some(copy) = self.we_narrow_copy(WideStruct::FileDlg, pfild) else {

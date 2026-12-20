@@ -200,17 +200,24 @@
     /* WinBroadcastMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinPostQueueMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinSendDlgItemMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinTranslateAccel: not made, its QMSG is converted as WinPeekMsg's, which we_pm_test makes past 4 GB. */
+    /* WinCallMsgFilter: not made, its QMSG is converted as WinDispatchMsg's, which we_pm_test makes past 4 GB. */
     { "WinCreateFrameControls", F(WinCreateFrameControls), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(10, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateMenu", F(WinCreateMenu), 2, 1, B_NONE, R_VOLATILE, { SETUP(S_HWND), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinCreateStdWindow", F(WinCreateStdWindow), 9, 1, B_NONE, R_VOLATILE, { VALUE(0x1), VALUE(0), DATA(4, 0), STRING("PlacesClass", 0), STRING("a window", 0), VALUE(0), VALUE(0), VALUE(0), DATA(4, AF_VOLATILE) }, 1, { { 2, 0, 0, 0x1 } } },
     /* WinDefDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinDefWindowProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinDispatchMsg: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     { "WinDrawText", F(WinDrawText), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), VALUE(0x3), STRING("abc", 0), DATA(16, 0), VALUE(0), VALUE(0), VALUE(0) }, 2, { { 3, 8, 0, 0x64 }, { 3, 12, 0, 0x14 } } },
+    /* WinGetDlgMsg: not made, it waits for a message. */
+    /* WinGetMsg: not made, it waits for a message. */
     { "WinMultWindowFromIDs", F(WinMultWindowFromIDs), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(4, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinPeekMsg: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinPostMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinSendMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinDlgBox: not made, it waits for the user. */
     /* WinLoadDlg: not made, it needs a dialog template of the program's. */
+    /* WinQueryClassInfo: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     { "WinRegisterClass", F(WinRegisterClass), 5, 1, B_NONE, R_SAME, { SETUP(S_HAB), STRING("Places%c", AF_PER_PLACE), SETUP(S_PROC), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetPresParam", F(WinSetPresParam), 4, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x1), VALUE(0x4), DATA(4, 0) }, 1, { { 3, 0, 0, 0xFF0000 } } },
     { "WinQueryPresParam", F(WinQueryPresParam), 7, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x1), VALUE(0), DATA(4, 0), VALUE(0x4), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
@@ -314,6 +321,8 @@
     { "GpiDrawBits", F(GpiDrawBits), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(256, 0), DATA(64, 0), VALUE(0x3), DATA(24, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* DevEscape: not made, no device to escape to. */
     { "DevQueryCaps", F(DevQueryCaps), 4, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DevPostDeviceModes", F(DevPostDeviceModes), 6, 1, B_NONE, R_SAME, { VALUE(0), DATA(8, 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DevOpenDC: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     { "GpiPartialArc", F(GpiPartialArc), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), VALUE(0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiQueryCharExtra", F(GpiQueryCharExtra), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiQueryCharBreakExtra", F(GpiQueryCharBreakExtra), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -322,6 +331,7 @@
     /* GpiLoadPublicFonts: not made, it changes the fonts. */
     /* GpiUnloadPublicFonts: not made, it changes the fonts. */
     { "GpiQueryTextAlignment", F(GpiQueryTextAlignment), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* GpiPolygons: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     { "KbdSetCustXt", F(_os2p_KbdSetCustXt), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdGetCp", F(_os2p_KbdGetCp), 3, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdCharIn", F(_os2p_KbdCharIn), 3, 0, B_NONE, R_SAME, { VALUE(0), VALUE(0x1), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -403,11 +413,18 @@
     { "MouSetThreshold", F(_os2p_MouSetThreshold), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "PrfQueryProfileSize", F(PrfQueryProfileSize), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     /* PrfOpenProfile: not made, it opens a profile file. */
+    /* PrfQueryProfile: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
+    /* PrfReset: not made, it changes the session's profiles; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area). */
+    /* PrfAddProgram: not made, it changes the program list; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area). */
+    /* PrfChangeProgram: not made, it changes the program list; its structure is laid out by the program: a unit test makes it past 4 GB (a_structures_pointers_may_name_memory_in_the_area). */
+    /* PrfQueryDefinition: not made, its buffer holds its own addresses, which differ by place. */
+    /* PrfQueryProgramTitles: not made, its buffer holds its own addresses, which differ by place. */
     { "PrfQueryProfileInt", F(PrfQueryProfileInt), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "PrfQueryProfileString", F(PrfQueryProfileString), 6, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
     /* PrfWriteProfileString: not made, it writes the user profile. */
     { "PrfQueryProfileData", F(PrfQueryProfileData), 5, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), DATA(64, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     /* PrfWriteProfileData: not made, it writes the user profile. */
+    /* WinStartApp: not made, it starts a program. */
     /* WinAddSwitchEntry: not made, it adds a Window List entry. */
     /* WinCreateSwitchEntry: not made, it adds a Window List entry. */
     { "WinQuerySessionTitle", F(WinQuerySessionTitle), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
@@ -416,9 +433,26 @@
     { "WinQuerySwitchList", F(WinQuerySwitchList), 3, 1, B_NONE, R_VOLATILE, { SETUP(S_HAB), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryTaskSizePos", F(WinQueryTaskSizePos), 3, 1, B_NONE, R_SAME, { SETUP(S_HAB), VALUE(0), DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryTaskTitle", F(WinQueryTaskTitle), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinCreateHelpInstance: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
+    /* WinCreateHelpTable: not made, it needs a help instance; a unit test reads a table past 4 GB (a_help_table_past_4_gb_is_read_where_it_is). */
+    /* SplQmOpen: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     /* SplQmStartDoc: not made, no spooler handle. */
     /* SplQmWrite: not made, no spooler handle. */
+    { "SplQueryDevice", F(SplQueryDevice), 6, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0), DATA(256, 0), VALUE(256), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumDevice", F(SplEnumDevice), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplQueryQueue", F(SplQueryQueue), 6, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0), DATA(256, 0), VALUE(256), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumQueue", F(SplEnumQueue), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumDriver", F(SplEnumDriver), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumQueueProcessor", F(SplEnumQueueProcessor), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumPort", F(SplEnumPort), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumPrinter", F(SplEnumPrinter), 9, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), VALUE(0), DATA(16, 0), VALUE(0x10), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* WinDefFontDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinDefFileDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    /* WinFreeFileDlgList: not made, its structure is memory Warpine gives, at one place. */
     /* WrpBuiltinWindowProc: not made, its parameters are a message's: we_pm_controls sends them. */
+    { "WrpRegisterUnwindTables", F(WrpRegisterUnwindTables), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpDeregisterUnwindTables", F(WrpDeregisterUnwindTables), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryUnwindTables", F(WrpQueryUnwindTables), 2, 1, B_NONE, R_SAME, { DATA(8, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryRuntimeBlock", F(WrpQueryRuntimeBlock), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpLoadIcon", F(WrpLoadIcon), 2, 1, B_NONE, R_VOLATILE, { STRING("folder", 0), VALUE(0x20) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPackageInfo", F(WrpQueryPackageInfo), 2, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(1381, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -446,13 +480,17 @@
     { "WrpQueryPipeClient", F(WrpQueryPipeClient), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpLoadModuleIcon", F(WrpLoadModuleIcon), 2, 1, B_NONE, R_SAME, { STRING("NOBODY", 0), VALUE(0x1) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusEmitTo", F(WrpBusEmitTo), 6, 1, B_NONE, R_SAME, { SETUP(S_HBUS), STRING("org.warpine.Nobody", 0), STRING("/org/warpine/Places", 0), STRING("org.warpine.Places", 0), STRING("Changed", 0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryCallbackCaller", F(WrpQueryCallbackCaller), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpIoSubmit2", F(WrpIoSubmit2), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(32, 0), VALUE(0x1), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpGrantFile", F(WrpGrantFile), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), STRING("C:\\NOBODY.TXT", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPackageGrants", F(WrpQueryPackageGrants), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgDrag: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgFreeDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
+    /* DrgFreeDragtransfer: not made, its structure is memory Warpine gives, at one place. */
+    /* DrgPostTransferMsg: not made, its structure is memory Warpine gives, at one place. */
     /* DrgPushDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgQueryDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgQueryDragitemCount: not made, a DRAGINFO is memory Warpine gives, at one place. */
@@ -470,7 +508,9 @@
     { "DrgVerifyTrueType", F(DrgVerifyTrueType), 2, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DrgVerifyType", F(DrgVerifyType), 2, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DrgVerifyTypeSet", F(DrgVerifyTypeSet), 4, 1, B_NONE, R_SAME, { DATA(36, 0), STRING("NOSUCH.TMP", 0), VALUE(0x10), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DrgDragFiles: not made, it starts a drag, which waits for the user. */
     /* DrgAcceptDroppedFiles: not made, it changes the window. */
+    /* DrgLazyDrag: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgLazyDrop: not made, no lazy drag is on. */
     /* DrgQueryDraginfoPtr: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgQueryDraginfoPtrFromDragitem: not made, a DRAGINFO is memory Warpine gives, at one place. */
