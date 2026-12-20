@@ -601,6 +601,21 @@ fn we_pm(ordinal: u32) -> Option<(&'static str, u32, &'static WeCall)> {
 /// handling lowers them (`Loader::builtin_mparam`), not refused past 32
 /// bits: the built-in classes' window procedure, which a WE subclass
 /// passes its messages on to (round thirteen's review).
+/// Whether `module`'s call `name` has a handler that follows a stand-in
+/// (`we_alias.rs`) for a pointer into the reservation area: the boundary
+/// lowers such a pointer to one, and every access of the handler to
+/// memory a program may have named resolves it (SOM's `som_at`, the bus
+/// calls' `bus_at`, whose `any` values point on into the program's
+/// memory; ADR-0213 stage 5d).
+pub(crate) fn aliased(module: &str, name: &str) -> bool {
+    module == "SOM" || (module == "WARPINE" && name.starts_with("WrpBus"))
+}
+
+/// Calls whose result is an integer by its type and a pointer by its
+/// use: raised as a pointer's is. `somvalistGetTarget` gives a va_list's
+/// first argument, the object of a method call, as an `unsigned long`.
+const RAISED_RESULTS: &[(&str, &str)] = &[("SOM", "somvalistGetTarget")];
+
 const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowProc")];
 
 /// The calls taking WE's own 64-bit exception records (`we_xcpt.rs`).
@@ -695,7 +710,7 @@ pub(crate) enum Reach {
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages bring down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 452), (Reach::Copied, 1), (Reach::Partly, 7), (Reach::Window, 211)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 626), (Reach::Copied, 1), (Reach::Partly, 7), (Reach::Window, 37)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and its
 /// marks as [`super::Loader::we_bounce_in`] uses them.
@@ -704,7 +719,9 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // A PMWIN call's pointers its handler takes whole (`we_pm.rs`).
     // A PM call's pointers copied by their lengths or taken whole
     // (`we_sized.rs`).
-    let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 } | super::we_sized::covered(row);
+    // A SOM call's, as stand-ins the kernel follows (`ALIASED_MODULES`).
+    let aliased = if route == Route::Registry && aliased(row.module, row.name) { row.pointers } else { 0 };
+    let whole = if route == Route::Pm { super::we_pm::whole(row.module, row.name) } else { 0 } | super::we_sized::covered(row) | aliased;
     // PMGPI's strings the boundary's kept copies would still take
     // (`we_bounce_in`): none since `we_sized.rs` sizes them.
     let copied = if route == Route::Pm && row.module == "PMGPI" { row.strings } else { 0 };
@@ -714,7 +731,9 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // call does not take every pointer there, whatever its marks say.
     let structs = !struct_args(row.module, row.name).is_empty();
     // PMWIN's message parameters go whole wherever they point (`we_pm.rs`).
-    let mparams = if row.module == "PMWIN" && super::we_pm::WHOLE_MPARAMS.contains(&row.name) { 0 } else { row.mparams };
+    // So does the built-in classes' procedure (`LOWERED_MPARAM_CALLS`).
+    let mparams = if (row.module == "PMWIN" && super::we_pm::WHOLE_MPARAMS.contains(&row.name))
+        || LOWERED_MPARAM_CALLS.contains(&(row.module, row.name)) { 0 } else { row.mparams };
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
     // The exception calls' registration records are on the thread's
     // stack, by the API's rule and below 4 GB; a report is read where the
@@ -1598,7 +1617,7 @@ impl super::Loader {
         let pm_call = we_pm(ordinal).filter(|_| route == Route::Pm);
         // How the result reaches RAX (a pointer raised, a long
         // sign-extended), as the call's row says.
-        let result_kind = we_call(ordinal).map(|(_, c)| c.result)
+        let result_kind = we_call(ordinal).map(|(e, c)| if RAISED_RESULTS.contains(&(e.module, e.name)) { WeResult::Pointer } else { c.result })
             .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
             .unwrap_or(WeResult::Plain);
         let som_special = api_registry::find(ordinal).filter(|_| route == Route::SomSpecial).map(|e| e.name);
@@ -1607,7 +1626,7 @@ impl super::Loader {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| self.we_stack_arg(regs.rsp, i);
                 let entry = api_registry::find(ordinal).expect("a SOM call");
-                match som_special_args(som_special.expect("a SOM call"), registers, stack, &|v| self.we_lower(v)) {
+                match som_special_args(som_special.expect("a SOM call"), registers, stack, &|v| self.alias_lower(v)) {
                     Some(args) => (entry.handler)(self, vcpu, vcpu_id, registry_args(args)),
                     None => {
                         warn!("[VCPU {vcpu_id}] WE {}: an argument that cannot be passed", entry.name);
@@ -1776,7 +1795,11 @@ impl super::Loader {
         // boundary's copies any more (ADR-0213 stage 3b: DOSCALLS'
         // calls are native entries); a pointer is in the window
         // or below it.
-        let lower = |v: u64| self.we_lower(v);
+        // A SOM call's pointer into the reservation area is its stand-in,
+        // which the kernel follows where the program has it (`som_at`,
+        // ADR-0213 stage 5d).
+        let aliased = aliased(entry.module, entry.name);
+        let lower = |v: u64| if aliased { self.alias_lower(v) } else { self.we_lower(v) };
         let args = lowered
             .and_then(|()| narrow_values_fit(argc, call.narrow_values | call.mparams, registers, stack))
             .and_then(|()| we_args(argc, call.pointers | struct_mask, call.null_only & !struct_mask, registers, stack, &lower));
@@ -2259,6 +2282,19 @@ mod tests {
     fn the_base_modules_calls_take_memory_anywhere() {
         for c in WE_CALLS.iter().filter(|c| matches!(c.module, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "UCONV")) {
             assert!(matches!(reach(c), Reach::Values | Reach::Whole), "{}.{}: {:?}", c.module, c.name, reach(c));
+        }
+    }
+
+    /// Round twenty-six (ADR-0213 stage 5d): every SOM call and every bus
+    /// call takes its pointers as stand-ins, and WARPINE's others but the
+    /// four whose pointers are kept or written after the call.
+    #[test]
+    fn som_and_warpine_calls_take_memory_anywhere() {
+        const LEFT: &[&str] = &["WrpRegisterUnwindTables", "WrpDeregisterUnwindTables", "WrpQueryUnwindTables", "WrpQueryCallbackCaller"];
+        for c in WE_CALLS.iter().filter(|c| matches!(c.module, "SOM" | "WARPINE")) {
+            let whole = matches!(reach(c), Reach::Values | Reach::Whole);
+            assert_eq!(whole, !LEFT.contains(&c.name), "{}.{}: {:?}", c.module, c.name, reach(c));
+            if aliased(c.module, c.name) { assert_eq!(c.pointer_outs | c.null_only | c.mparams, 0, "{}: a stand-in in a place", c.name); }
         }
     }
 

@@ -33,7 +33,9 @@ const _: () = assert!(ALIAS_BASE > NO_MEMORY && ALIAS_END <= 0xFFFF_0000);
 /// process runs (a word holding one may be read back at any time).
 #[derive(Default)]
 pub struct Aliases {
-    by_address: HashMap<u64, u32>,
+    /// An address's alias, and how many steps of the table it has: one,
+    /// or a run for a longer object ([`Aliases::spanning`]).
+    by_address: HashMap<u64, (u32, usize)>,
     addresses: Vec<u64>,
     /// The table filled, and that was logged, once.
     full_logged: bool,
@@ -42,8 +44,26 @@ pub struct Aliases {
 impl Aliases {
     /// The alias of `va`, made at its first use; None once the table is full.
     fn of(&mut self, va: u64) -> Option<u32> {
-        if let Some(&a) = self.by_address.get(&va) { return Some(a); }
-        if self.addresses.len() >= ALIAS_MAX {
+        if let Some(&(a, _)) = self.by_address.get(&va) { return Some(a); }
+        self.run(va, 1)
+    }
+
+    /// An alias of `va` that stands for `len` bytes there: a run of the
+    /// table's steps, so that an address counted from the alias is counted
+    /// in the object. The address's alias from then on; an earlier, shorter
+    /// one still resolves.
+    fn spanning(&mut self, va: u64, len: u32) -> Option<u32> {
+        let steps = len.div_ceil(ALIAS_STEP).max(1) as usize;
+        match self.by_address.get(&va) {
+            Some(&(a, has)) if has >= steps => Some(a),
+            _ => self.run(va, steps),
+        }
+    }
+
+    /// `steps` new entries for `va` and the addresses after it.
+    fn run(&mut self, va: u64, steps: usize) -> Option<u32> {
+        let end = va.checked_add(steps as u64 * u64::from(ALIAS_STEP));
+        if end.is_none() || self.addresses.len() + steps > ALIAS_MAX {
             if !self.full_logged {
                 self.full_logged = true;
                 tracing::warn!("the stand-ins for pointers into the reservation area are used up ({ALIAS_MAX}): further ones are refused");
@@ -51,8 +71,8 @@ impl Aliases {
             return None;
         }
         let alias = ALIAS_BASE + ALIAS_STEP * self.addresses.len() as u32;
-        self.addresses.push(va);
-        self.by_address.insert(va, alias);
+        self.addresses.extend((0..steps as u64).map(|i| va + i * u64::from(ALIAS_STEP)));
+        self.by_address.insert(va, (alias, steps));
         Some(alias)
     }
 
@@ -74,6 +94,21 @@ impl super::Loader {
         if let Some(low) = self.we_lower(va) { return Some(low); }
         self.ext_offset(va)?;
         self.shared.we_aliases.lock_or_recover().of(va)
+    }
+
+    /// `word` as a stand-in for all `len` bytes of the object it names:
+    /// for an alias of an object longer than [`ALIAS_STEP`], one that
+    /// stands for a run of that length; `word` itself for any other, and
+    /// when the table has no room (the object's first bytes are reached).
+    pub(crate) fn alias_span(&self, word: u32, len: u32) -> u32 {
+        if len <= ALIAS_STEP || !(ALIAS_BASE..ALIAS_END).contains(&word) { return word; }
+        let mut aliases = self.shared.we_aliases.lock_or_recover();
+        // Its own start only: a word into another alias's bytes names a part.
+        if !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return word; }
+        match aliases.resolve(word) {
+            Some(va) => aliases.spanning(va, len).unwrap_or(word),
+            None => word,
+        }
     }
 
     /// The address a kept word stands for, if it is an alias.
@@ -127,5 +162,26 @@ mod tests {
         assert_eq!(a.of(0x80_0000_0000), Some(ALIAS_BASE), "one already made is still given");
         assert_eq!(a.resolve(ALIAS_END - ALIAS_STEP), Some(0x80_0000_0000 + ALIAS_MAX as u64 - 1));
         assert_eq!(a.resolve(ALIAS_END), None);
+    }
+
+    /// A long object's alias is a run of steps: an address counted from
+    /// it is counted in the object, and it is the address's alias from
+    /// then on.
+    #[test]
+    fn a_long_object_gets_a_run() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_2000u64;
+        let short = a.of(va).unwrap();
+        let _other = a.of(0x90_0000_0000).unwrap();
+        let long = a.spanning(va, 3 * ALIAS_STEP + 1).unwrap();
+        assert_ne!(long, short);
+        assert_eq!(a.addresses.len(), 2 + 4, "four steps for three and a byte");
+        assert_eq!(a.resolve(long + 3 * ALIAS_STEP), Some(va + 3 * u64::from(ALIAS_STEP)));
+        assert_eq!(a.resolve(long + 0x2FF), Some(va + 0x2FF));
+        assert_eq!(a.of(va), Some(long), "the address's alias from then on");
+        assert_eq!(a.resolve(short + 4), Some(va + 4), "the earlier one still resolves");
+        assert_eq!(a.spanning(va, 2 * ALIAS_STEP), Some(long), "long enough already");
+        assert_eq!(a.spanning(va, ALIAS_STEP * ALIAS_MAX as u32), None, "no room for such a run");
+        assert_eq!(a.of(va), Some(long));
     }
 }

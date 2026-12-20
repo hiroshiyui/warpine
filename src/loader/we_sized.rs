@@ -79,6 +79,15 @@ const STRZ_MAX: u32 = 0x1_0000;
 const FONTMETRICS: u32 = 228;
 /// `TXTBOX_COUNT` points.
 const TEXT_BOX: u32 = 5 * POINTL;
+/// A pointer's place in a WE program.
+const PLACE: u32 = 8;
+const WRPPACKAGEINFO: u32 = 1381;
+const WRPIOREQ: u32 = 24;
+const WRPIOREQ2: u32 = 32;
+const WRPIOCOMPLETION: u32 = 12;
+/// The longest list of strings a call takes (a notification's actions:
+/// four pairs of at most 64 bytes).
+const STRING_LIST_MAX: u32 = 1024;
 const SWP: u32 = 36;
 /// `SWCNTRL`: seven words, the title's 64 bytes, the program type.
 const SWCNTRL: u32 = 96;
@@ -143,10 +152,23 @@ fn escape_out(l: &super::Loader, a: &[u64]) -> Option<u32> {
 
 /// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
 /// fillet two points.
+/// A list of strings ended by an empty one, at argument `K`: to its
+/// last NUL, when it ends within [`STRING_LIST_MAX`] bytes.
+fn string_list<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    let start = *a.get(K)?;
+    let mut len = 0u32;
+    while len < STRING_LIST_MAX {
+        let one = l.whole_string_len(GuestPtr::wide(start.checked_add(u64::from(len))?))?;
+        len = len.checked_add(one)?;
+        if one == 1 { return Some(len); }
+    }
+    None
+}
+
 fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
 
 /// The modules whose calls the table sizes.
-const MODULES: &[&str] = &["PMGPI", "PMSHAPI", "PMSPL", "PMDRAG", "PMWP"];
+const MODULES: &[&str] = &["PMGPI", "PMSHAPI", "PMSPL", "PMDRAG", "PMWP", "WARPINE"];
 
 /// The calls' pointers: (module, call, its pointers).
 static SIZED: &[(&str, &str, &[Sized])] = &[
@@ -337,6 +359,27 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMWP", "WinQueryObject", &[r(0, Str)]),
     ("PMWP", "WinQueryObjectPath", &[w(1, Count { arg: 2, unit: 1 })]),
     ("PMWP", "WinCreateObject", &[r(0, Str), r(1, Str), r(2, Str), r(3, Str)]),
+    // WARPINE's own calls (round twenty-six); the bus calls take their
+    // pointers as stand-ins instead (`we_exec::aliased`).
+    ("WARPINE", "WrpQueryRuntimeBlock", &[w(0, Bytes(PLACE))]),
+    ("WARPINE", "WrpLoadIcon", &[r(0, Str)]),
+    ("WARPINE", "WrpLoadPackageIcon", &[r(0, Str)]),
+    ("WARPINE", "WrpLoadModuleIcon", &[r(0, Str)]),
+    ("WARPINE", "WrpQueryPackageInfo", &[r(0, Str), w(1, Bytes(WRPPACKAGEINFO))]),
+    ("WARPINE", "WrpQueryPackageSigner", &[r(0, Str), w(1, Count { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpQueryPackageGrants", &[r(0, Str), w(1, Count { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
+    ("WARPINE", "WrpShowHostNotification", &[r(0, Str), r(1, Str)]),
+    ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Str), r(1, Str)]),
+    ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Str), r(1, Str), r(3, With(string_list::<3>))]),
+    ("WARPINE", "WrpWpsReserveHandle", &[r(0, Str), w(1, Bytes(LONG))]),
+    ("WARPINE", "WrpQueryPipeClient", &[w(1, Count { arg: 2, unit: 1 })]),
+    // The requests are read at the call; a request's own buffer is an
+    // address in it, which the workers reach where it is.
+    ("WARPINE", "WrpIoOpenQueue", &[w(0, Bytes(LONG))]),
+    ("WARPINE", "WrpIoSubmit", &[r(1, Count { arg: 2, unit: WRPIOREQ }), w(3, Bytes(LONG))]),
+    ("WARPINE", "WrpIoSubmit2", &[r(1, Count { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
+    ("WARPINE", "WrpIoWait", &[w(1, Count { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
 ];
 
 /// PMGPI's pointers its handlers take where they are, as PMWIN's of
@@ -384,7 +427,7 @@ impl super::Loader {
 
     /// The length with its NUL of the string at `p`, when it ends within
     /// [`STRZ_MAX`] bytes of readable memory.
-    fn whole_string_len(&self, p: GuestPtr) -> Option<u32> {
+    pub(crate) fn whole_string_len(&self, p: GuestPtr) -> Option<u32> {
         const PAGE: u64 = 4096;
         let GuestPtr::Wide(start) = p else { return None };
         let mut at = start;
@@ -425,6 +468,13 @@ mod tests {
         // to be kept through it.
         ("DrgDrag", 0b100110),
         ("DrgLazyDrag", 0b10110),
+        // Unwind tables are kept by their address and read when an
+        // exception passes: a stand-in or a copy would not be them.
+        ("WrpRegisterUnwindTables", 0b1),
+        ("WrpDeregisterUnwindTables", 0b1),
+        ("WrpQueryUnwindTables", 0b11),
+        // Written when the callback's frames are walked, after the call.
+        ("WrpQueryCallbackCaller", 0b110),
     ];
 
     /// Every entry names a row, once, its arguments pointers of that
@@ -437,6 +487,7 @@ mod tests {
             let row = WE_CALLS.iter().find(|c| c.module == *module && c.name == *name).unwrap_or_else(|| panic!("{name} is no row"));
             assert!(MODULES.contains(module), "{name}: {module} is not looked up");
             assert!(super::super::we_native::find(module, name).is_none(), "{name}: a native call takes its pointers itself");
+            assert!(!super::super::we_exec::aliased(module, name), "{name}: its pointers are stand-ins");
             let mut seen = 0u16;
             for s in *all {
                 assert!(s.arg < usize::from(row.args), "{name}: argument {}", s.arg);
@@ -458,7 +509,8 @@ mod tests {
         }
         let mut wrong = Vec::new();
         let native = |c: &WeCall| super::super::we_native::find(c.module, c.name).is_some();
-        for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c)) {
+        let aliased = |c: &WeCall| super::super::we_exec::aliased(c.module, c.name);
+        for row in WE_CALLS.iter().filter(|c| MODULES.contains(&c.module) && !native(c) && !aliased(c)) {
             let left = LEFT.iter().find(|c| c.0 == row.name).map_or(0, |c| c.1);
             assert_eq!(covered(row) & left, 0, "{}: left and covered", row.name);
             if covered(row) | left != row.pointers { wrong.push(format!("(\"{}\", {:#b}),", row.name, row.pointers & !covered(row))); }

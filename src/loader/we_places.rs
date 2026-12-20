@@ -538,6 +538,43 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinQueryObject", skip: Some("it asks the Workplace Shell"), ..H },
     Hint { name: "WinQueryObjectPath", skip: Some("it asks the Workplace Shell"), ..H },
     Hint { name: "WinCreateObject", skip: Some("it makes a Workplace object"), ..H },
+    // WARPINE's own calls (round twenty-six).
+    Hint { name: "WrpBuiltinWindowProc", skip: Some("its parameters are a message's: we_pm_controls sends them"), ..H },
+    Hint { name: "WrpQueryRuntimeBlock", sizes: &[(0, 8)], ..H },
+    Hint { name: "WrpLoadIcon", strings: &[(0, "folder")], values: &[(1, Lit(32))], result: Res::Volatile, ..H },
+    Hint { name: "WrpLoadPackageIcon", strings: &[(0, "org.warpine.nobody")], values: &[(1, Lit(32))], ..H },
+    Hint { name: "WrpLoadModuleIcon", strings: &[(0, "NOBODY")], values: &[(1, Lit(1))], ..H },
+    Hint { name: "WrpQueryPackageInfo", strings: &[(0, "org.warpine.nobody")], ..H },
+    Hint { name: "WrpQueryPackageSigner", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpQueryPackageGrants", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpGrantFile", strings: &[(0, "org.warpine.nobody"), (1, "C:\\NOBODY.TXT")], ..H },
+    // No summary: refused before anything is shown.
+    Hint { name: "WrpShowHostNotification", strings: &[(0, ""), (1, "body")], ..H },
+    Hint { name: "WrpShowHostNotificationIcon", strings: &[(0, ""), (1, "body")], ..H },
+    Hint { name: "WrpShowHostNotificationEx", strings: &[(0, ""), (1, "body"), (3, "")], ..H },
+    Hint { name: "WrpWpsReserveHandle", strings: &[(0, "WPObject")], sizes: &[(1, 4)], volatile: &[1], ..H },
+    Hint { name: "WrpQueryPipeClient", values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpIoOpenQueue", values: &[(1, Lit(4))], sizes: &[(0, 4)], volatile: &[0], ..H },
+    Hint { name: "WrpIoSubmit", values: &[(2, Lit(1))], sizes: &[(1, 24), (3, 4)], ..H },
+    Hint { name: "WrpIoSubmit2", values: &[(2, Lit(1))], sizes: &[(1, 32), (3, 4)], ..H },
+    Hint { name: "WrpIoWait", values: &[(2, Lit(1))], sizes: &[(1, 12), (3, 4)], ..H },
+    // The bus calls, on the link the set-up opened.
+    Hint { name: "WrpBusOpen", sizes: &[(0, 4)], ..H },
+    Hint { name: "WrpBusRequestName", values: &[(0, Setup("HBUS"))], strings: &[(1, "org.warpine.Places%c")], ..H },
+    Hint { name: "WrpBusReleaseName", values: &[(0, Setup("HBUS"))], strings: &[(1, "org.warpine.Nobody")], ..H },
+    Hint { name: "WrpBusSubscribe", values: &[(0, Setup("HBUS"))], strings: &[(1, ""), (2, "org.warpine.Places"), (3, "Changed")], ..H },
+    Hint { name: "WrpBusUnsubscribe", values: &[(0, Setup("HBUS"))], strings: &[(1, ""), (2, "org.warpine.Places"), (3, "Changed")], ..H },
+    Hint { name: "WrpBusCall", skip: Some("a call to a name nobody owns waits for its provider; bus_test makes calls"), ..H },
+    // An any of no type: read where it is, then refused.
+    Hint { name: "WrpBusEmit", values: &[(0, Setup("HBUS"))], strings: &[(1, "/org/warpine/Places"), (2, "org.warpine.Places"), (3, "Changed")],
+           sizes: &[(4, 16)], ..H },
+    Hint { name: "WrpBusEmitTo", values: &[(0, Setup("HBUS"))],
+           strings: &[(1, "org.warpine.Nobody"), (2, "/org/warpine/Places"), (3, "org.warpine.Places"), (4, "Changed")], sizes: &[(5, 16)], ..H },
+    Hint { name: "WrpBusReceive", values: &[(0, Setup("HBUS")), (3, Lit(1))], sizes: &[(1, 1288), (2, 16)], ..H },
+    Hint { name: "WrpBusReply", values: &[(0, Setup("HBUS"))], sizes: &[(2, 16)], ..H },
+    Hint { name: "WrpBusReplyError", values: &[(0, Setup("HBUS"))], strings: &[(2, "org.warpine.Error"), (3, "text")], ..H },
+    Hint { name: "WrpBusFreeAny", sizes: &[(0, 16)], ..H },
+    Hint { name: "WrpBusQueryCallerAccess", values: &[(0, Setup("HBUS"))], strings: &[(2, "C:\\NOBODY.TXT")], sizes: &[(3, 4)], ..H },
 ];
 
 /// The modules whose calls the sample makes without a PM desktop.
@@ -549,7 +586,12 @@ const SUBSYSTEM_MODULES: &[&str] = &["VIOCALLS", "KBDCALLS", "MOUCALLS"];
 /// The rows the sample makes: every one whose call takes its memory
 /// anywhere.
 fn listed() -> impl Iterator<Item = &'static WeCall> {
-    WE_CALLS.iter().filter(|c| matches!(reach(c), Reach::Whole | Reach::Copied))
+    // SOM's calls are not made one by one: most act on the runtime's
+    // classes and objects, and an argument that is none ends the program
+    // (SOMError). Their one mechanism (a stand-in for a pointer into the
+    // area, `we_alias.rs`) is tested by the SOM samples, run with their
+    // memory from the area first (`we_samples_with_memory_from_the_area_first`).
+    WE_CALLS.iter().filter(|c| matches!(reach(c), Reach::Whole | Reach::Copied) && c.module != "SOM")
 }
 
 fn hint(name: &str) -> Hint {

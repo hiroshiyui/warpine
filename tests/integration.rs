@@ -4410,7 +4410,7 @@ fn we_calls_answer_alike_at_three_places() {
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 196;
-const WE_PLACES_PM_CALLS: usize = 184;
+const WE_PLACES_PM_CALLS: usize = 213;
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
 /// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and
@@ -5889,7 +5889,7 @@ fn som_in_we_programs_from_gcc_and_clang() {
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 41/41"),
+        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 47/47"),
                                     ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 71/71")] {
             let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).output().expect("run make");
             assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
@@ -5984,7 +5984,7 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("c_som_test: done 41/41"), "{compiler}:\n{text}");
+        assert!(text.contains("c_som_test: done 47/47"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

@@ -68,7 +68,7 @@ typedef struct {
 
 /* What the set-up made. */
 enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE, S_QUEUE,
-       S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_COUNT };
+       S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_HBUS, S_COUNT };
 /* What is done before each of a call's three turns. */
 enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT };
 /* How the result is compared: the same value, not at all, or as a
@@ -211,6 +211,11 @@ static int set_up_pm(void)
     setup[S_HPS] = WinGetPS(client);
     setup[S_ATOMS] = WinQuerySystemAtomTable();
     setup[S_PROC] = (ULONG_PTR)places_proc;
+    {
+        HBUS hbus = 0;
+        if (WrpBusOpen(&hbus) != NO_ERROR) return 0;
+        setup[S_HBUS] = hbus;
+    }
     return 1;
 }
 

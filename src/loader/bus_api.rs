@@ -39,6 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::som_dispatch::tk;
 use super::som_typecode::{TcParam, TypeCodeRec};
 use super::{MutexExt, ApiResult};
@@ -177,10 +178,16 @@ impl super::Loader {
     /// codepage; `Some("")` for NULL when `optional`.
     fn bus_text(&self, p: u32, optional: bool) -> Result<String, u32> {
         if p == 0 { return if optional { Ok(String::new()) } else { Err(ERROR_INVALID_PARAMETER) }; }
-        let raw = self.guest_cstr(p, proto::MAX_NAME + 1).ok_or(ERROR_INVALID_PARAMETER)?;
+        let raw = self.cstr_at(self.bus_at(p), proto::MAX_NAME + 1).ok_or(ERROR_INVALID_PARAMETER)?;
         if raw.len() > proto::MAX_NAME { return Err(ERROR_INVALID_PARAMETER); }
         Ok(super::codepage::cp_decode(&raw, self.process_codepage()))
     }
+
+    /// Where a bus call's pointer `p` is in the program's memory: a WE
+    /// program's into the reservation area reaches these handlers as its
+    /// stand-in (`we_alias.rs`, ADR-0213 stage 5d), no memory to
+    /// `guest_read` and `guest_write`.
+    fn bus_at(&self, p: u32) -> GuestPtr { self.alias_ptr(p) }
 
     fn bus_stop(&self) -> bool { self.interrupted() || self.shutting_down() }
 
@@ -188,11 +195,12 @@ impl super::Loader {
     /// the session's bus (starting the broker if none runs) and give its
     /// handle; the same handle when it is open already.
     pub(crate) fn wrp_bus_open(&self, phbus: u32) -> u32 {
-        if phbus == 0 || !self.guest_output_ok(phbus, 4) { return ERROR_INVALID_PARAMETER; }
+        if phbus == 0 || !self.output_ok_at(self.bus_at(phbus), 4) { return ERROR_INVALID_PARAMETER; }
         let rc = self.open_bus_link();
         if rc == NO_ERROR {
             self.bus_notify();
-            self.write_out::<u32>(phbus, WRPBUS_HANDLE);
+            // Checked writable above.
+            if self.write_at::<u32>(self.bus_at(phbus), WRPBUS_HANDLE).is_none() { return ERROR_INVALID_PARAMETER; }
         }
         rc
     }
@@ -336,7 +344,7 @@ impl super::Loader {
             type_of(&som.typecodes.recs, tc, 0).ok_or(ERROR_INVALID_PARAMETER)?
         };
         let mut w = CdrWriter::default();
-        if t != Type::Void { self.bus_put(&t, value, &mut w, 0, &mut steps_budget())?; }
+        if t != Type::Void { self.bus_put(&t, self.bus_at(value), &mut w, 0, &mut steps_budget())?; }
         let mut signature = Vec::new();
         types::encode_type(&t, &mut signature);
         let args = Args { signature, body: w.bytes };
@@ -348,54 +356,55 @@ impl super::Loader {
     /// `steps` values (as the broker's check, `types::MAX_CHECK_STEPS`):
     /// values that take no bytes (`seq<seq<struct{}>>`) cannot keep the
     /// thread walking for billions of steps.
-    fn bus_put(&self, t: &Type, at: u32, w: &mut CdrWriter, level: u32, steps: &mut usize) -> Result<(), u32> {
+    fn bus_put(&self, t: &Type, at: GuestPtr, w: &mut CdrWriter, level: u32, steps: &mut usize) -> Result<(), u32> {
         if level > types::MAX_DEPTH || w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
         *steps = steps.checked_sub(1).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let bad = ERROR_INVALID_PARAMETER;
         let ww = self.som_w();
         match t {
             Type::Void => {}
-            Type::Boolean => w.u8(u8::from(self.guest_read::<u8>(at).ok_or(bad)? != 0)),
-            Type::Char | Type::Octet => w.u8(self.guest_read::<u8>(at).ok_or(bad)?),
-            Type::Short | Type::UShort => w.u16(self.guest_read::<u16>(at).ok_or(bad)?),
-            Type::Float => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            Type::Boolean => w.u8(u8::from(self.read_at::<u8>(at).ok_or(bad)? != 0)),
+            Type::Char | Type::Octet => w.u8(self.read_at::<u8>(at).ok_or(bad)?),
+            Type::Short | Type::UShort => w.u16(self.read_at::<u16>(at).ok_or(bad)?),
+            Type::Float => w.u32(self.read_at::<u32>(at).ok_or(bad)?),
             // A WE program's long is 64 bits: CDR's is 32, so the value
             // must fit (ADR-0189).
             Type::Long if ww == super::som::SOM_WORD_64 => {
-                let v = self.guest_read::<u64>(at).ok_or(bad)? as i64;
+                let v = self.read_at::<u64>(at).ok_or(bad)? as i64;
                 w.u32(i32::try_from(v).map_err(|_| bad)? as u32);
             }
             Type::ULong if ww == super::som::SOM_WORD_64 => {
-                w.u32(u32::try_from(self.guest_read::<u64>(at).ok_or(bad)?).map_err(|_| bad)?);
+                w.u32(u32::try_from(self.read_at::<u64>(at).ok_or(bad)?).map_err(|_| bad)?);
             }
-            Type::Long | Type::ULong => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            Type::Long | Type::ULong => w.u32(self.read_at::<u32>(at).ok_or(bad)?),
             // SOM's C mapping numbers an enum's values from 1 (somidl's
             // bindings), CDR from 0.
             Type::Enum(_, members) => {
-                let v = self.guest_read::<u32>(at).ok_or(bad)?;
+                let v = self.read_at::<u32>(at).ok_or(bad)?;
                 if v == 0 || v as usize > members.len() { return Err(bad); }
                 w.u32(v - 1);
             }
             Type::Double => {
-                let lo = self.guest_read::<u32>(at).ok_or(bad)?;
-                let hi = self.guest_read::<u32>(at.wrapping_add(4)).ok_or(bad)?;
+                let lo = self.read_at::<u32>(at).ok_or(bad)?;
+                let hi = self.u32_at(at, 4).ok_or(bad)?;
                 w.u64(u64::from(lo) | u64::from(hi) << 32);
             }
             Type::String(bound) => {
-                let p = self.som_word(at).ok_or(bad)?;
-                let raw = self.guest_cstr(p, types::MAX_BODY).ok_or(bad)?;
+                let p = self.som_word_in(at).ok_or(bad)?;
+                let raw = self.cstr_at(self.bus_at(p), types::MAX_BODY).ok_or(bad)?;
                 let text = super::codepage::cp_decode(&raw, self.process_codepage());
                 if *bound != 0 && text.len() > *bound as usize { return Err(bad); }
                 w.string(text.as_bytes());
             }
             Type::Sequence(e, bound) => {
-                let len = self.som_word_at(at, 1).ok_or(bad)?;
-                let buffer = self.som_word_at(at, 2).ok_or(bad)?;
+                let word = |i: u32| self.som_word_in(at.checked_add(u64::from(i * ww))?);
+                let len = word(1).ok_or(bad)?;
+                let buffer = self.bus_at(word(2).ok_or(bad)?);
                 if (*bound != 0 && len > *bound) || len as usize > types::MAX_BODY { return Err(bad); }
                 let (size, _) = c_layout(e, ww);
                 w.u32(len);
                 for i in 0..len {
-                    self.bus_put(e, buffer.wrapping_add(i.wrapping_mul(size)), w, level + 1, steps)?;
+                    self.bus_put(e, buffer.checked_add(u64::from(i) * u64::from(size)).ok_or(bad)?, w, level + 1, steps)?;
                     if w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
                 }
             }
@@ -404,7 +413,7 @@ impl super::Loader {
                 for (_, m) in members {
                     let (s, a) = c_layout(m, ww);
                     off = off.div_ceil(a) * a;
-                    self.bus_put(m, at.wrapping_add(off), w, level + 1, steps)?;
+                    self.bus_put(m, at.checked_add(u64::from(off)).ok_or(bad)?, w, level + 1, steps)?;
                     off += s;
                 }
             }
@@ -442,7 +451,7 @@ impl super::Loader {
     /// Decode `args` into the `any` at `p`: a new TypeCode and a value in
     /// `SOMMalloc` blocks (freed with `WrpBusFreeAny`).
     fn bus_decode_any(&self, args: &Args, p: u32) -> Result<(), u32> {
-        if !self.guest_output_ok(p, 2 * self.som_w() as usize) { return Err(ERROR_INVALID_PARAMETER); }
+        if !self.output_ok_at(self.bus_at(p), 2 * self.som_w() as usize) { return Err(ERROR_INVALID_PARAMETER); }
         let t = types::decode_type(&args.signature).ok_or(ERROR_INVALID_PARAMETER)?;
         let tc = self.bus_typecode(&t).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let value = if t == Type::Void { 0 } else {
@@ -588,10 +597,10 @@ impl super::Loader {
             (Ok(d), Ok(p), Ok(i), Ok(m)) => (d, p, i, m),
             (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return e,
         };
-        if p_result != 0 && !self.guest_output_ok(p_result, 8) { return ERROR_INVALID_PARAMETER; }
+        if p_result != 0 && !self.output_ok_at(self.bus_at(p_result), 8) { return ERROR_INVALID_PARAMETER; }
         // The error name's buffer too, before the call is sent (ADR-0193
         // rule 6).
-        if p_error != 0 && cb_error > 0 && !self.guest_output_ok(p_error, cb_error as usize) { return ERROR_INVALID_PARAMETER; }
+        if p_error != 0 && cb_error > 0 && !self.output_ok_at(self.bus_at(p_error), cb_error as usize) { return ERROR_INVALID_PARAMETER; }
         let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
         let wait = if timeout == 0 { DEFAULT_CALL_TIMEOUT } else { Duration::from_millis(u64::from(timeout)).min(MAX_CALL_TIMEOUT) };
         let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
@@ -624,7 +633,8 @@ impl super::Loader {
                     let mut name = super::codepage::cp_encode(&d.error, self.process_codepage());
                     name.truncate(cb_error as usize - 1);
                     name.push(0);
-                    self.write_out_bytes(p_error, &name);
+                    // Checked writable before the call was sent.
+                    if self.write_bytes_at(self.bus_at(p_error), &name).is_none() { log::debug!("[bus] the error name's buffer is no longer writable"); }
                 }
                 ERROR_GEN_FAILURE
             }
@@ -675,7 +685,8 @@ impl super::Loader {
     /// `*pMsg`, its arguments in `*pArgs` (NULL: dropped).
     pub(crate) fn wrp_bus_receive(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
-        if p_msg == 0 || !self.guest_output_ok(p_msg, WRPBUSMSG_SIZE as usize) || (p_args != 0 && !self.guest_output_ok(p_args, 2 * self.som_w() as usize)) {
+        if p_msg == 0 || !self.output_ok_at(self.bus_at(p_msg), WRPBUSMSG_SIZE as usize)
+            || (p_args != 0 && !self.output_ok_at(self.bus_at(p_args), 2 * self.som_w() as usize)) {
             return ERROR_INVALID_PARAMETER;
         }
         let wait = if timeout == INDEFINITE { Duration::MAX } else { Duration::from_millis(u64::from(timeout)) };
@@ -691,7 +702,7 @@ impl super::Loader {
             field.resize(WRPBUS_NAME_SIZE as usize, 0);
             msg.extend(field);
         }
-        if self.guest_write_bytes(p_msg, &msg).is_none() { return ERROR_INVALID_PARAMETER; }
+        if self.write_bytes_at(self.bus_at(p_msg), &msg).is_none() { return ERROR_INVALID_PARAMETER; }
         if p_args != 0 && let Err(e) = self.bus_decode_any(&d.args, p_args) { return e; }
         NO_ERROR
     }
@@ -711,7 +722,7 @@ impl super::Loader {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
         let name = match self.bus_text(name, false) { Ok(n) if proto::valid_interface(&n) => n, Ok(_) => return ERROR_INVALID_PARAMETER, Err(e) => return e };
         let text = if text == 0 { String::new() } else {
-            match self.guest_cstr(text, proto::MAX_ERROR_TEXT) {
+            match self.cstr_at(self.bus_at(text), proto::MAX_ERROR_TEXT) {
                 Some(t) => super::codepage::cp_decode(&t, self.process_codepage()),
                 None => return ERROR_INVALID_PARAMETER,
             }
@@ -737,7 +748,7 @@ impl super::Loader {
     pub(crate) fn wrp_bus_query_caller_access(&self, hbus: u32, call: u32, path: u32, p_access: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
         if p_access == 0 { return ERROR_INVALID_PARAMETER; }
-        let Some(raw) = self.guest_cstr(path, proto::MAX_GRANT_PATH) else { return ERROR_INVALID_PARAMETER };
+        let Some(raw) = self.cstr_at(self.bus_at(path), proto::MAX_GRANT_PATH) else { return ERROR_INVALID_PARAMETER };
         let path = super::codepage::cp_decode(&raw, self.process_codepage());
         let (package, grants) = match link.query_caller(call).map_err(|o| *o) {
             Ok(c) => c,
@@ -750,7 +761,7 @@ impl super::Loader {
             super::vfs_package::package_access(&resolve, &package, &grants.read, &grants.write, &path)
         };
         log::debug!("[bus] call {call}'s caller {package:?} may {access:#x} {path}");
-        if self.guest_write::<u32>(p_access, access).is_none() { return ERROR_INVALID_PARAMETER; }
+        if self.write_at::<u32>(self.bus_at(p_access), access).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -907,5 +918,51 @@ mod tests {
         assert_eq!(l.wrp_bus_close(2), ERROR_INVALID_HANDLE);
         assert_eq!(l.wrp_bus_open(0), ERROR_INVALID_PARAMETER);
         assert_eq!(c_layout(&Type::Struct("S".into(), vec![("c".into(), Type::Char), ("d".into(), Type::Double)]), 4), (12, 4));
+    }
+
+    /// ADR-0213 stage 5d: a WE program's `any`, its value, its string
+    /// and its sequence's elements in the reservation area encode as the
+    /// same value does below 4 GB, and a result is written there.
+    #[test]
+    fn a_value_in_the_area_crosses_as_one_below_4_gb() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let t = Type::Struct("Point".into(), vec![("x".into(), Type::Long), ("name".into(), Type::String(0)),
+                                                  ("tags".into(), Type::Sequence(Box::new(Type::Short), 0))]);
+        let tc = l.bus_typecode(&t).expect("a TypeCode");
+        // The value at `base`: x = -7, name = "origin", 300 tags, the
+        // last far past a stand-in's step.
+        const TAGS: u64 = 300;
+        let put = |base: u64| {
+            let w = |off: u64, v: u64| l.write_at::<u64>(GuestPtr::wide(base + off), v).expect("memory");
+            let (value, name, tags, any) = (base, base + 0x100, base + 0x1000, base + 0x200);
+            w(0, -7i64 as u64);
+            l.write_bytes_at(GuestPtr::wide(name), b"origin\0").unwrap();
+            w(8, name);
+            w(16, TAGS);
+            w(24, TAGS);
+            w(32, tags);
+            for i in 0..TAGS { l.write_at::<u16>(GuestPtr::wide(tags + 2 * i), i as u16).unwrap(); }
+            w(0x200, u64::from(tc));
+            w(0x208, value);
+            any
+        };
+        let low = l.bus_encode_any(u32::try_from(put(0x0030_0000)).unwrap()).expect("below 4 GB");
+        let area = l.bus_encode_any(l.alias_lower(put(far)).expect("a stand-in")).expect("in the area");
+        assert_eq!((&area.signature, &area.body), (&low.signature, &low.body));
+        assert_eq!(area.body[area.body.len() - 2..], 299u16.to_le_bytes());
+        // A result's any written in the area: its TypeCode and value.
+        let out = far + 0x3000;
+        l.bus_decode_any(&area, l.alias_lower(out).unwrap()).expect("decoded");
+        let value = l.read_at::<u64>(GuestPtr::wide(out + 8)).unwrap();
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(value)), Some(-7i64 as u64), "the value, in the kernel's heap");
+        assert_eq!(l.wrp_bus_free_any(l.alias_lower(out).unwrap()), NO_ERROR);
+        assert_eq!(l.read_at::<u64>(GuestPtr::wide(out + 8)), Some(0));
+        // No memory there: refused, as an address that is none below 4 GB.
+        assert_eq!(l.bus_encode_any(l.alias_lower(far + 0x10_0000).unwrap()), Err(ERROR_INVALID_PARAMETER));
     }
 }

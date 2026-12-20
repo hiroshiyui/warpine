@@ -305,6 +305,82 @@ int main( void )
                 check( "DosAllocMem( OBJ_ANY )", 0 );
             }
         }
+        /* Round twenty-six (ADR-0213 stage 5d): a SOM call's memory where
+         * the program has it. In a WE program the block is in the
+         * reservation area (WRP_OBJ_AREA), which has no 32-bit address;
+         * in a 32-bit one it is any memory, and the answers are the same. */
+        {
+            char *far = 0;
+            ULONG where = sizeof( void * ) == 8 ? WRP_OBJ_AREA : 0;
+            if( DosAllocMem( (PPVOID)&far, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | where ) == 0 ) {
+                SOMClass        **parents = (SOMClass **)( far + 0x100 );
+                char             *name = far + 0x200, *sub = far + 0x280;
+                SOMObject        *big = (SOMObject *)( far + 0x1000 ), *low, *made, *deep;
+                SOMClass         *Big = _somNew( SOMClassClassData.classObject );
+                SOMClass         *Deep = _somNew( SOMClassClassData.classObject );
+                SOMClassSequence  seq;
+                somId             id;
+                char             *at_far, *at_low;
+
+                /* Its name and its parents read from there. */
+                strcpy( name, "BigFar" );
+                strcpy( sub, "DeepFar" );
+                parents[0] = Base;
+                seq._maximum = seq._length = 1;
+                seq._buffer = parents;
+                _somInitMIClass( Big, 0, name, seq, 1024, 8, 0, 1, 0 );
+                _somClassReady( Big );
+                parents[0] = Big;
+                _somInitMIClass( Deep, 0, sub, seq, 512, 8, 0, 1, 0 );
+                _somClassReady( Deep );
+                check( "a class named and derived from memory anywhere",
+                       strcmp( _somGetName( Big ), "BigFar" ) == 0 && _somDescendedFrom( Deep, Base )
+                       && _somGetInstanceSize( Deep ) >= 1536 );
+
+                /* An object longer than a page's part, placed there. */
+                trail[0] = '\0';
+                seen_self = 0;
+                made = _somRenew( Big, big );
+                check( "somRenew: a long object where it was put, initialized there",
+                       made == big && seen_self == big && strcmp( trail, "B" ) == 0 && somIsObj( big )
+                       && _somGetClass( big ) == Big && _somIsA( big, Base ) );
+                low = _somNew( Deep );
+                deep = _somRenew( Deep, far + 0x4000 );
+                at_far = (char *)somDataResolve( deep, _somGetInstanceToken( Deep ) );
+                at_low = (char *)somDataResolve( low, _somGetInstanceToken( Deep ) );
+                check( "somDataResolve: the same place in an object anywhere",
+                       deep == (SOMObject *)( far + 0x4000 ) && at_low - (char *)low >= 1024
+                       && at_far - (char *)deep == at_low - (char *)low );
+                at_far[0] = 'x';
+                at_far[511] = 'y';
+                check( "somRenewNoInitNoZero: the object's bytes left as they are",
+                       _somRenewNoInitNoZero( Deep, deep ) == deep && at_far[0] == 'x' && at_far[511] == 'y'
+                       && _somGetClass( deep ) == Deep );
+                _somFree( low );
+
+                /* A string there as an id. */
+                strcpy( far + 0x300, "somInit" );
+                id = somIdFromString( far + 0x300 );
+                check( "somIdFromString: a string anywhere",
+                       id != 0 && strcmp( somStringFromId( id ), "somInit" ) == 0 && _somGetMethodIndex( Base, id ) >= 0 );
+
+                /* A somVaBuf whose header and arguments are there. */
+                {
+                    long     *n = (long *)( far + 0x400 );
+                    va_list  *args = (va_list *)( far + 0x500 );
+                    somVaBuf  vb = somVaBuf_create( far + 0x600, 64 );
+                    *n = 0x12345678;
+                    check( "somVaBuf: its header, an argument and the va_list anywhere",
+                           vb == (somVaBuf)( far + 0x600 ) && somVaBuf_add( vb, (char *)&big, tk_pointer ) == 1
+                           && somVaBuf_add( vb, (char *)n, tk_long ) == 1
+                           && ( somVaBuf_get_valist( vb, args ), somvalistGetTarget( *args ) == (unsigned long)big ) );
+                    somVaBuf_destroy( vb );
+                }
+                DosFreeMem( far );
+            } else {
+                check( "DosAllocMem for the SOM calls' memory", 0 );
+            }
+        }
         check( "somGetInitFunction", strcmp( _somGetInitFunction( SOMClassMgrObject ), "SOMInitModule" ) == 0 );
         check( "somMainProgram", SOM_MainProgram() == SOMClassMgrObject );
         SOM_Test( total > 0 );

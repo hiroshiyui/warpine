@@ -34,6 +34,7 @@
 //!   (ADR-0126 addendum).
 
 use super::constants::{MAGIC_API_BASE, SOM_BASE, SOM_ORDINALS};
+use super::guest_ptr::GuestPtr;
 use super::pm_hook::{CallChain, CallStep, ChainThen};
 use super::som::thunk;
 use super::{ApiResult, Loader, MutexExt};
@@ -150,8 +151,10 @@ pub struct SysVArgs<'a> {
     l: &'a Loader,
     gp: u32,
     fp: u32,
-    overflow: u32,
-    save: u32,
+    /// The arguments past the registers, and the registers' save area,
+    /// where the program has them (ADR-0213 stage 5d).
+    overflow: GuestPtr,
+    save: GuestPtr,
 }
 
 impl<'a> SysVArgs<'a> {
@@ -159,44 +162,59 @@ impl<'a> SysVArgs<'a> {
     /// outside the program's memory.
     pub fn new(l: &'a Loader, ap: u32) -> Option<Self> {
         if ap == 0 { return None; }
-        let gp = l.guest_read::<u32>(ap)?;
-        let fp = l.guest_read::<u32>(ap.checked_add(4)?)?;
-        let overflow = l.we_lower(l.guest_read::<u64>(ap.checked_add(8)?)?)?;
-        let save = l.we_lower(l.guest_read::<u64>(ap.checked_add(16)?)?)?;
-        Some(SysVArgs { l, gp, fp, overflow, save })
+        let ap = l.som_at(ap);
+        let gp = l.u32_at(ap, 0)?;
+        let fp = l.u32_at(ap, 4)?;
+        // Each where the program's memory is, or NULL (no save area).
+        let place = |off: u64| {
+            let p = GuestPtr::wide(l.read_at::<u64>(ap.checked_add(off)?)?);
+            (p.is_null() || l.low_of(p).is_some() || l.ext_of(p).is_some()).then_some(p)
+        };
+        Some(SysVArgs { l, gp, fp, overflow: place(8)?, save: place(16)? })
     }
 
     /// Where the next integer or pointer argument lies.
-    pub fn gp_place(&self) -> u32 {
-        if self.gp < VA_GP_END && self.save != 0 { self.save.wrapping_add(self.gp) } else { self.overflow }
+    pub(crate) fn gp_place(&self) -> Option<GuestPtr> {
+        if self.gp < VA_GP_END && !self.save.is_null() { self.save.checked_add(u64::from(self.gp)) } else { Some(self.overflow) }
+    }
+
+    /// The overflow area's next slot.
+    fn next_overflow(&mut self) -> Option<GuestPtr> {
+        let at = self.overflow;
+        self.overflow = at.checked_add(8)?;
+        Some(at)
     }
 
     /// The next integer or pointer argument (0 when it cannot be read).
     pub fn next_gp(&mut self) -> u64 {
-        let at = self.gp_place();
-        if self.gp < VA_GP_END && self.save != 0 { self.gp += 8 } else { self.overflow = self.overflow.wrapping_add(8) }
-        self.l.guest_read::<u64>(at).unwrap_or(0)
+        let at = if self.gp < VA_GP_END && !self.save.is_null() {
+            let at = self.save.checked_add(u64::from(self.gp));
+            self.gp += 8;
+            at
+        } else {
+            self.next_overflow()
+        };
+        at.and_then(|at| self.l.read_at::<u64>(at)).unwrap_or(0)
     }
 
     /// The next argument as a guest address or 32-bit value: a pointer in
-    /// the high window lowered, else its low half.
+    /// the high window lowered, one into the reservation area its
+    /// stand-in, else its low half.
     pub fn next_word(&mut self) -> u32 {
         let v = self.next_gp();
-        u32::try_from(v).ok().or_else(|| self.l.we_lower(v)).unwrap_or(v as u32)
+        self.l.som_lower(v)
     }
 
     /// The next `double`.
     pub fn next_fp(&mut self) -> f64 {
-        let at = if self.fp < VA_FP_END && self.save != 0 {
-            let at = self.save.wrapping_add(self.fp);
+        let at = if self.fp < VA_FP_END && !self.save.is_null() {
+            let at = self.save.checked_add(u64::from(self.fp));
             self.fp += 16;
             at
         } else {
-            let at = self.overflow;
-            self.overflow = self.overflow.wrapping_add(8);
-            at
+            self.next_overflow()
         };
-        f64::from_bits(self.l.guest_read::<u64>(at).unwrap_or(0))
+        f64::from_bits(at.and_then(|at| self.l.read_at::<u64>(at)).unwrap_or(0))
     }
 }
 
@@ -382,7 +400,7 @@ impl Loader {
         let record = VaBufRecord { capacity: VA_FIRST_CAPACITY, header: vb, owned: owned != 0 };
         self.shared.som.lock_or_recover().va_buffers.insert(buf, record);
         for (i, w) in [VA_BUF_MAGIC, buf, VA_FIRST_CAPACITY, 0, owned].into_iter().enumerate() {
-            if vb.checked_add(4 * i as u32).and_then(|at| self.guest_write::<u32>(at, w)).is_none() {
+            if self.som_off(vb, 4 * i as u32).and_then(|at| self.write_at::<u32>(at, w)).is_none() {
                 self.shared.som.lock_or_recover().va_buffers.remove(&buf);
                 self.som_release(buf);
                 if owned != 0 { self.som_release(vb); }
@@ -399,7 +417,7 @@ impl Loader {
     /// appended past the buffer; code review 2026-12-08: a set "owned" word
     /// freed the program's own memory); the buffer must be this header's.
     fn som_va_buf(&self, vb: u32) -> Option<[u32; 4]> {
-        let w = |i: u32| self.guest_read::<u32>(vb.checked_add(4 * i)?);
+        let w = |i: u32| self.read_at::<u32>(self.som_off(vb, 4 * i)?);
         if vb == 0 || w(0)? != VA_BUF_MAGIC { return None; }
         let (buf, used) = (w(1)?, w(3)?);
         let record = *self.shared.som.lock_or_recover().va_buffers.get(&buf)?;
@@ -419,16 +437,17 @@ impl Loader {
         let Some([mut buf, mut cap, used, owned]) = self.som_va_buf(vb) else { return 0 };
         // The record's four words are written back: checked first (ADR-0193
         // rule 6), so a buffer is not grown and lost.
-        if !self.guest_output_ok(vb.wrapping_add(4), 16) { return 0; }
+        if !self.som_off(vb, 4).is_some_and(|p| self.output_ok_at(p, 16)) { return 0; }
         let we = self.is_we();
-        let bytes = match kind {
-            tk::DOUBLE => self.guest_read_buffer(arg, 8),
+        let len = match kind {
+            tk::DOUBLE => 8,
             // LP64: a long and a pointer 8 bytes (ADR-0189).
-            tk::LONG | tk::ULONG | tk::STRING | tk::POINTER | tk::TYPECODE if we => self.guest_read_buffer(arg, 8),
-            tk::SHORT | tk::USHORT => self.guest_read_buffer(arg, 2),
-            tk::CHAR | tk::BOOLEAN | tk::OCTET => self.guest_read_buffer(arg, 1),
-            _ => self.guest_read_buffer(arg, 4),
+            tk::LONG | tk::ULONG | tk::STRING | tk::POINTER | tk::TYPECODE if we => 8,
+            tk::SHORT | tk::USHORT => 2,
+            tk::CHAR | tk::BOOLEAN | tk::OCTET => 1,
+            _ => 4,
         };
+        let bytes = self.read_bytes_at(self.som_at(arg), len);
         let Some(bytes) = bytes else { return 0 };
         let mut raw = [0u8; 8];
         raw[..bytes.len()].copy_from_slice(&bytes);
@@ -451,7 +470,10 @@ impl Loader {
         }
         if self.guest_write_bytes(buf.wrapping_add(used), &value).is_none() { return 0; }
         for (i, w) in [buf, cap, need, owned].into_iter().enumerate() {
-            self.write_out::<u32>(vb.wrapping_add(4).wrapping_add((i as u32).wrapping_mul(4)), w);
+            // Checked writable above; a page taken meanwhile loses a word.
+            if self.som_off(vb, 4 + 4 * i as u32).and_then(|at| self.write_at::<u32>(at, w)).is_none() {
+                log::debug!("  somVaBuf_add: the somVaBuf is no longer writable");
+            }
         }
         1
     }
@@ -469,7 +491,7 @@ impl Loader {
             rec.extend(VA_FP_END.to_le_bytes());
             rec.extend(self.we_raise(buf).to_le_bytes());
             rec.extend(0u64.to_le_bytes());
-            if self.guest_write_bytes(ap, &rec).is_none() { log::debug!("  somVaBuf_get_valist: va_list not writable"); }
+            if self.write_bytes_at(self.som_at(ap), &rec).is_none() { log::debug!("  somVaBuf_get_valist: va_list not writable"); }
         } else if self.guest_write::<u32>(ap, buf).is_none() {
             log::debug!("  somVaBuf_get_valist: va_list not writable");
         }
@@ -482,8 +504,8 @@ impl Loader {
         let Some([buf, _, _, owned]) = self.som_va_buf(vb) else { return 0 };
         self.shared.som.lock_or_recover().va_buffers.remove(&buf);
         self.som_release(buf);
-        // Its buffer is gone: write_out logs a record that cannot say so.
-        self.write_out::<u32>(vb, 0);
+        // Its buffer is gone; a record that cannot say so is the program's.
+        if self.write_at::<u32>(self.som_at(vb), 0).is_none() { log::debug!("  somVaBuf_destroy: the somVaBuf is not writable"); }
         if owned != 0 { self.som_release(vb); }
         0
     }
@@ -494,11 +516,14 @@ impl Loader {
         let Some(args) = self.som_va_args(ap, None) else { return 0 };
         // A WE program's: the first integer argument's slot, 8 bytes.
         if self.is_we() {
-            let Some(at) = SysVArgs::new(self, args).map(|va| va.gp_place()) else { return 0 };
+            let Some(at) = SysVArgs::new(self, args).and_then(|va| va.gp_place()) else { return 0 };
             return match set {
-                // somvalistSetTarget returns nothing: write_out logs a failure.
-                Some(v) => { self.write_out::<u64>(at, self.we_raise(v)); 0 }
-                None => self.guest_read::<u64>(at).map_or(0, |v| u32::try_from(v).ok().or_else(|| self.we_lower(v)).unwrap_or(v as u32)),
+                // somvalistSetTarget returns nothing.
+                Some(v) => {
+                    if self.write_at::<u64>(at, self.we_raise(v)).is_none() { log::debug!("  somvalistSetTarget: the va_list's slot is not writable"); }
+                    0
+                }
+                None => self.read_at::<u64>(at).map_or(0, |v| self.som_lower(v)),
             };
         }
         match set {
@@ -531,9 +556,9 @@ mod tests {
         l.guest_write::<u64>(overflow, u64::MAX).unwrap();
         l.guest_write::<u64>(overflow + 8, 0.5f64.to_bits()).unwrap();
         let mut va = SysVArgs::new(&l, ap).expect("a va_list");
-        assert_eq!(va.gp_place(), save + 40);
+        assert_eq!(va.gp_place(), Some(GuestPtr::wide(u64::from(save + 40))));
         assert_eq!((va.next_gp(), va.next_fp()), (0x1234, 2.5));
-        assert_eq!(va.gp_place(), overflow, "the registers spent");
+        assert_eq!(va.gp_place(), Some(GuestPtr::wide(u64::from(overflow))), "the registers spent");
         assert_eq!((va.next_word(), va.next_fp()), (u32::MAX, 0.5), "-1's low half, then a double");
         assert_eq!(l.guest_read::<u32>(ap), Some(40), "the program's va_list unchanged");
         // printf's arguments through it: a long is 64 bits.

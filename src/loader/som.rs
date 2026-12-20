@@ -76,6 +76,7 @@ const CONSTRUCT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 use super::constants::{MAGIC_API_BASE, SOM_BASE, STDOUT_HANDLE};
 use super::pm_hook::{CallChain, CallStep, ChainThen};
+use super::guest_ptr::GuestPtr;
 use super::{ApiResult, Loader, MutexExt};
 
 // SOM.DLL's ordinals 1–47 are IBM's SOM 1.0 exports as osFree lists them:
@@ -1190,27 +1191,58 @@ impl Loader {
     /// word past 32 bits is a pointer into the high-memory window, lowered
     /// to the pool's address (ADR-0187), or else a sign-extended integer,
     /// whose low half is kept.
+    /// One into the reservation area becomes its stand-in (`we_alias.rs`,
+    /// ADR-0213 stage 5d), as the call boundary makes of an argument.
     pub(super) fn som_word(&self, at: u32) -> Option<u32> {
-        if !self.is_we() { return self.guest_read::<u32>(at); }
-        let v = self.guest_read::<u64>(at)?;
-        Some(u32::try_from(v).ok().or_else(|| self.we_lower(v)).unwrap_or(v as u32))
+        self.som_word_in(self.som_at(at))
+    }
+
+    /// [`Self::som_word`] where the program has it.
+    pub(super) fn som_word_in(&self, p: GuestPtr) -> Option<u32> {
+        if !self.is_we() { return self.read_at::<u32>(p); }
+        Some(self.som_lower(self.read_at::<u64>(p)?))
+    }
+
+    /// A WE program's 8-byte word as the kernel keeps it: 32 bits as they
+    /// are, a pointer into the window lowered, one into the reservation
+    /// area its stand-in, any other (a sign-extended integer) its low half.
+    pub(super) fn som_lower(&self, v: u64) -> u32 {
+        u32::try_from(v).ok().or_else(|| self.alias_lower(v)).unwrap_or(v as u32)
+    }
+
+    /// Where the kernel's address `at` is in the program's memory: the
+    /// program's own address for a stand-in, `at` itself for any other.
+    /// Every access to memory a program may have named goes through it;
+    /// a stand-in is no memory to `guest_read` and `guest_write`.
+    pub(super) fn som_at(&self, at: u32) -> GuestPtr {
+        self.alias_ptr(at)
+    }
+
+    /// `off` bytes past `at`, counted at the program's address: a stand-in
+    /// stands for a few bytes only (`we_alias::ALIAS_STEP`).
+    pub(super) fn som_off(&self, at: u32, off: u32) -> Option<GuestPtr> {
+        self.som_at(at).checked_add(u64::from(off))
     }
 
     /// Write SOM word `v` at `at`: in a WE program 8 bytes, a pool address
-    /// raised to the window's.
+    /// raised to the window's, a stand-in to the address it stands for.
     pub(super) fn set_som_word(&self, at: u32, v: u32) -> Option<()> {
-        if !self.is_we() { return self.guest_write::<u32>(at, v); }
-        self.guest_write::<u64>(at, self.we_raise(v))
+        self.set_som_word_in(self.som_at(at), v)
+    }
+
+    fn set_som_word_in(&self, p: GuestPtr, v: u32) -> Option<()> {
+        if !self.is_we() { return self.write_at::<u32>(p, v); }
+        self.write_at::<u64>(p, self.we_raise(v))
     }
 
     /// Word `i` of the structure at `base`.
     pub(super) fn som_word_at(&self, base: u32, i: u32) -> Option<u32> {
-        self.som_word(base.checked_add(i.checked_mul(self.som_w())?)?)
+        self.som_word_in(self.som_off(base, i.checked_mul(self.som_w())?)?)
     }
 
     /// Set word `i` of the structure at `base`.
     pub(super) fn set_som_word_at(&self, base: u32, i: u32, v: u32) -> Option<()> {
-        self.set_som_word(base.checked_add(i.checked_mul(self.som_w())?)?, v)
+        self.set_som_word_in(self.som_off(base, i.checked_mul(self.som_w())?)?, v)
     }
 
     /// `SOMMalloc`: a zeroed block from the runtime's heap.
@@ -1274,6 +1306,8 @@ impl Loader {
     /// copies or prints.
     pub(super) fn som_bytes(&self, ptr: u32, max: usize) -> Option<Vec<u8>> {
         if ptr == 0 { return None; }
+        // In the reservation area, where nothing of Warpine's is.
+        if let p @ GuestPtr::Wide(_) = self.som_at(ptr) { return self.cstr_at(p, max); }
         let mut out = Vec::new();
         for i in 0..=max as u32 {
             let at = ptr.checked_add(i)?;
@@ -1565,10 +1599,11 @@ impl Loader {
         };
         let w = self.som_w();
         let Some(len) = size.checked_sub(w).filter(|&n| n > 0 && n <= MAX_INSTANCE_DATA + w) else { return };
-        if let Some(bytes) = self.guest_read_bytes(from.wrapping_add(w), len as usize) {
-            // A live instance; the copy returns nothing, so write_out logs
-            // a page taken from it meanwhile.
-            self.write_out_bytes(to.wrapping_add(w), &bytes);
+        let (Some(from), Some(to)) = (self.som_off(from, w), self.som_off(to, w)) else { return };
+        if let Some(bytes) = self.read_bytes_at(from, len as usize)
+            && self.write_bytes_at(to, &bytes).is_none() {
+            // A live instance, and the copy returns nothing.
+            log::debug!("  somDefaultCopyInit: a page was taken from the instance meanwhile");
         }
     }
 
@@ -1836,7 +1871,10 @@ impl Loader {
             (c.instance_size, c.mtab)
         };
         if obj == 0 { return None; }
-        if zero { self.guest_write_bytes(obj, &vec![0u8; size as usize])?; }
+        // An object in the reservation area: a stand-in for all of it, so
+        // that an address in it (a data token's) is counted in it.
+        let obj = self.alias_span(obj, size);
+        if zero { self.write_bytes_at(self.som_at(obj), &vec![0u8; size as usize])?; }
         self.set_som_word(obj, mtab)?;
         self.shared.som.lock_or_recover().instances.insert(obj);
         Some(obj)
@@ -5199,5 +5237,52 @@ mod tests {
         assert_eq!(read(last), both, "the class's own data last");
         let mgr = root(&l, SOM_CLASS_MGR_OBJECT);
         assert_eq!(ok(call(&l, 3409, &[mgr, a])), 0);
+    }
+
+    /// ADR-0213 stage 5d: a WE program's pointer into the reservation
+    /// area reaches the kernel as a stand-in, which every access follows
+    /// to the program's own address; a word read there that points into
+    /// the area becomes one, and is written back as the address.
+    #[test]
+    fn the_kernel_follows_a_stand_in_into_the_area() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        let wide = |off: u64| GuestPtr::wide(va + off);
+        let at = l.alias_lower(va).expect("a stand-in");
+        assert!(l.guest_read::<u32>(at).is_none(), "a stand-in is no memory");
+        // A string, and words: 8 bytes each, far past the stand-in's step.
+        l.write_bytes_at(wide(0x10), b"FarName\0").unwrap();
+        assert_eq!(l.som_name(at + 0x10).as_deref(), Some("FarName"));
+        l.write_at::<u64>(wide(8 * 100), 0x1234).unwrap();
+        assert_eq!(l.som_word_at(at, 100), Some(0x1234));
+        l.set_som_word_at(at, 101, 0x5678).unwrap();
+        assert_eq!(l.read_at::<u64>(wide(8 * 101)), Some(0x5678));
+        // A pointer into the area: the address in memory, its stand-in in
+        // the kernel, the same one each time.
+        l.write_at::<u64>(wide(0), va + 0x2000).unwrap();
+        let other = l.som_word(at).expect("readable");
+        assert_eq!(l.alias_address(other), Some(va + 0x2000));
+        assert_eq!(l.som_word(at), Some(other));
+        l.set_som_word_at(at, 1, other).unwrap();
+        assert_eq!(l.read_at::<u64>(wide(8)), Some(va + 0x2000));
+        // An object longer than a stand-in's step, placed in the area:
+        // an address counted from it is counted in the object.
+        let (som_class, som_object) = (root(&l, SOM_CLASS_CLASS_DATA), root(&l, SOM_OBJECT_CLASS_DATA));
+        ok(call(&l, SOM_ENVIRONMENT_NEW, &[]));
+        let big = new_class(&l, som_class, "FarBig", &[som_object], 1024, &[]);
+        l.write_bytes_at(wide(0x1000), &[0xEE; 0x500]).unwrap();
+        let place = l.alias_lower(va + 0x1000).unwrap();
+        let obj = ok(call(&l, 3329, &[big, place]));
+        assert_eq!(l.alias_address(obj), Some(va + 0x1000), "where it was put");
+        assert_eq!(l.alias_lower(va + 0x1000), Some(obj), "its stand-in from then on");
+        assert_eq!(l.alias_address(obj + 0x300), Some(va + 0x1300));
+        assert_eq!(l.read_bytes_at(wide(0x1008), 1024), Some(vec![0u8; 1024]), "zeroed");
+        assert_ne!(l.read_at::<u64>(wide(0x1000)), Some(0), "its method table");
+        assert_eq!(ok(call(&l, SOM_IS_OBJ, &[obj])), 1);
+        assert_eq!(l.som_class_of(obj), Some(big));
     }
 }

@@ -6,6 +6,3 @@
 # memory in the area (ADR-0213's stages 3 to 5); a new line is a
 # regression unless it is a new check of a call that never did.
 
-# SOM: an object placed in the program's own memory (somRenew).
-c_som_test: ... its class's initializer sees it there: FAIL
-c_som_test: somRenew in OBJ_ANY memory: the object where it was put: FAIL

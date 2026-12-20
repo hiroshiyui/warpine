@@ -545,3 +545,27 @@ PMGPI's 106 calls with pointers took them below 4 GB or in the pool's window (it
 - A copy is at most 1 MB: `GpiQueryMetaFileBits` / `GpiSetMetaFileBits` past it are refused.
 - The lengths are Warpine's reading of each call (unverified where the PM reference gives no length, as a `MATRIXLF` array's count of elements); a handler that read past its length would read the copy's page, not the program's memory.
 
+
+## Addendum 2026-12-20: stage 5d, SOM and WARPINE (round twenty-six)
+
+SOM's 143 calls with pointers and WARPINE's 35 took a WE program's memory below 4 GB or in the pool's window only: `somRenew` placed no object in the reservation area (the two checks left in `tests/we_area_gaps.txt`), and a bus call's `any` could not lie there.
+
+**Decision.**
+
+- **SOM's kernel follows stand-ins** (`we_alias.rs`, stage 5b's table). The kernel keeps every address as a 32-bit word: its classes, instances, tokens and ids are keyed by them, and most are its own heap's. Widening them all to 64 bits would change the whole kernel for the one case of the program's own memory in the area. So the call boundary lowers a SOM call's pointer into the area to its stand-in (`we_exec::aliased`, `alias_lower`), and every access of the kernel to memory a program may have named goes through `Loader::som_at`, which gives the program's own address for a stand-in: `som_word` / `set_som_word` and their indexed forms, the strings (`som_bytes`), an instance's copy, `somRenew`, a `somVaBuf`'s header and arguments, and a System V `va_list`, whose overflow and save areas are kept as `GuestPtr`s. A word read from the program's memory that points into the area becomes a stand-in (`som_lower`); written back, or given to the program as a result or as an argument of a call into it, it is the address again (`we_raise`, which resolves stand-ins since stage 5b). A stand-in is no memory to `guest_read` and `guest_write`: an access that does not follow it fails as one to no memory, never reads another's.
+- **A stand-in stands for 256 bytes; a longer object gets a run** (`Aliases::spanning`, `Loader::alias_span`). `somRenew` knows its object's length (the class's instance size) and takes a run of the table's steps for it, which is the address's stand-in from then on: an address the kernel counts from the object (a data token's, `somDataResolve`) is counted in it. Offsets the kernel itself adds to a program's pointer are added at the program's address (`som_off`), not to the word.
+- **The bus calls follow stand-ins too** (`bus_api.rs`'s `bus_at`): an `any` points on to its value, a value to its strings and its sequences' buffers, so no copy of a known length holds one. `bus_put` walks the value with `GuestPtr`s; a result's value is in the kernel's heap, below 4 GB, as before.
+- **WARPINE's other calls go through copies by their lengths** (`we_sized.rs`, as stage 5c's): strings, a `WRPPACKAGEINFO`, buffers by their length argument, a notification's list of actions, the asynchronous requests' and completions' arrays (a request's own buffer is an address in it, which the workers reach where it is, as before).
+- **`somvalistGetTarget`'s result is raised as a pointer** (`RAISED_RESULTS`): an `unsigned long` by its type, a method call's object by its use. A window address came back lowered before.
+- **`WrpBuiltinWindowProc` counts as whole**: its message parameters reach the built-in handlers where they point since stage 5b.
+
+**Measures.** `REACH_COUNTS`: `Whole` 452 to 626, `Window` 211 to 37 (33 PM calls, WARPINE's 4). `tests/we_area_gaps.txt` holds no line: every WE sample passes with its `OBJ_ANY` memory from the area first. The three-place test makes 213 PM calls (184), WARPINE's 29 among them; SOM's are not made one by one (most act on the runtime's classes and objects, and an argument that is none ends the program): `c_som_test` makes them with memory anywhere at both widths (47 checks, 41 before), and the SOM samples run with their memory from the area first.
+
+**Left open.**
+
+- WARPINE's 4: `WrpRegisterUnwindTables` / `WrpDeregisterUnwindTables` / `WrpQueryUnwindTables` (tables kept by their address and read when an exception passes; a program's unwind tables are in its image, below 4 GB) and `WrpQueryCallbackCaller` (its places are written after the call, when the callback's frames are walked).
+- The 33 PM calls of stage 5c's and 5b's lists.
+- A SOM call into the program whose arguments are not marked as raised gets a pointer into the area as its stand-in's value only if such a call exists: the kernel's own calls (initializers, `somDefaultInit`'s control block, method procedures of `somApply` through its stubs) raise what they pass, and a root method's thunk takes a stand-in back as it is. No sample found one; none was sought beyond them.
+- An address counted in a 32-bit word past a stand-in's bytes names the next stand-in's memory (the program's own, never Warpine's): `somRenew`'s run prevents it for an object; a buffer the kernel indexes is indexed at the program's address. A program that adds to a pointer SOM gave it works on the real address.
+- The table is never emptied (65536 steps a process): a program that places more than about 16 MB of long objects in the area, or names more than 65536 distinct addresses there to SOM and to containers together, has further ones refused (logged once).
+- A value below 4 GB in the stand-ins' range (`0xF810_0000`..`0xF910_0000`) read as a SOM word is taken for a stand-in once one of that value exists (stage 5b's note).
