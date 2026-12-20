@@ -685,3 +685,24 @@ Left as it is:
 `WrpAllocMem`, `WrpSetMem` and `WrpQueryMem` (ADR-0210's addendum of this date) are new rows of `WE_CALLS`, taken whole on the Memory route.
 
 **Measures.** `REACH_COUNTS`: `Values` 327, `Whole` 674 (671). The three-place test makes 425 calls (422).
+
+## Addendum 2026-12-20: structures in messages, where the program has them (round thirty-four)
+
+Stage 5b gave a built-in handler a message's pointer whole (`with_builtin_mparams`, `message_pointer`), and a handler that did not take it failed the pointer as no memory. A survey of every built-in handler found 30 places that still did, and two structures read at the 32-bit layout.
+
+**Read at the program's width now.** A notebook's `BOOKPAGEINFO` (76 bytes in a 32-bit program, 104 in a WE program: pointer words 5, 8, 9, 11, 15, 17 and 18) and its `NOTEBOOKBUTTON`s; a spin button's array (pointers of 8 bytes); the MLE's `MLE_SEARCHDATA` and the transfer buffer's address, which `MLM_QUERYIMPORTEXPORT` gives back whole. `GuestPtr`'s `ptr_word_at` reads a pointer member as the word Warpine keeps: the address below 4 GB, or a stand-in.
+
+**Followed to the reservation area now.** The container's structures and arrays (its helpers `read_gptr`, `read_cnr_words` and `read_ptr_array` resolve a stand-in before they read), `GRIDINFO` and its squares, a record's `TREEITEMDESC`; the circular slider's SHORTs and `CSBITMAPDATA`; `SLM_QUERYSCALETEXT`'s and `SPBM_QUERYVALUE`'s buffers; `WinDefWindowProc`'s `WM_QUERYWINDOWPARAMS` and `WM_QUERYTRACKINFO`; a notebook page's dialog template, whose items of the program's classes get their `CREATESTRUCT` pointers whole.
+
+**Steps for built-in windows.** A call step for a built-in window carried two 32-bit words, so a sent broadcast and a posted message Warpine dispatches itself gave an area pointer as no memory. `CallStep::BuiltinWhole` carries the parameters whole and runs the handling under `with_builtin_mparams`, as `WinSendMsg` does; it is made only when a parameter is such a pointer (`far_mparams`), so every other step is as before. A posted broadcast keeps the pointer whole in the queue, as `WinPostMsg` does.
+
+**Found already right.** Control data at `WinCreateWindow` (every class reads it through a `GuestPtr`), and the structures Warpine builds for a program's procedure (`CREATESTRUCT`, `WNDPARAMS`, `QMSG`, `DDEINIT`, the container's and the value set's notification and drag structures): each is a row of `we_calls_in.rs` at the program's width.
+
+**Left open.**
+- A message parameter that is a value by the API (`LM_SETITEMHANDLE`'s handle, `BKM_SETPAGEDATA`'s word, a `MENUITEM`'s `hItem`) stays 32 bits: round thirty-five's decision.
+- Messages with pointers that are not implemented (`HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`) take their width when they are built.
+- A drag's `DRAGINFO` and DDE's blocks are memory of the session's arena, below 4 GB by construction: not converted, as nothing can place them elsewhere.
+
+**Tests.** Unit tests place each structure below 4 GB and in the area (`pm_notebook`, `pm_mle`, `pm_spin`, `pm_container`, `pm_circslider`, `pm_slider`, `pm_track`, `pm_window`, `pm_message`). `samples/we_pm_test` (94 checks) and `we_cnr_test` (27) make the messages with all their memory in the area; `rust_pm_more` sets and asks a `BOOKPAGEINFO` at both widths. The dialog template in the area and the default `WM_QUERYTRACKINFO` have unit tests only.
+
+**Measures.** `REACH_COUNTS` is unchanged (messages are not calls): `Values` 327, `Whole` 674.
