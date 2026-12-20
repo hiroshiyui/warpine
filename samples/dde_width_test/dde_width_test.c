@@ -132,7 +132,12 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         WinPostMsg(hwnd, WM_QUIT, 0, 0);
         return 0;
     case WM_TIMER:
-        if (!is_child) {
+        /* The child ends by itself if the parent never tells it to. */
+        if (is_child) {
+            if (++polls > 2 * MAX_POLLS) WinPostMsg(hwnd, WM_QUIT, 0, 0);
+            return 0;
+        }
+        {
             if (++polls > MAX_POLLS && stage == 0) {
                 check("the child came up", 0);
                 WinPostMsg(hwnd, WM_QUIT, 0, 0);
@@ -186,6 +191,7 @@ int main(void)
     if (is_child) {
         sh->child_client = (ULONG)client;
         sh->ready = 1;
+        WinStartTimer(hab, client, ID_POLL, POLL_MS);
     } else {
         check(sizeof(PVOID) == 8 ? "this program's DDEINIT is 24 bytes" : "this program's DDEINIT is 16 bytes",
               sizeof(DDEINIT) == (sizeof(PVOID) == 8 ? 24 : 16));

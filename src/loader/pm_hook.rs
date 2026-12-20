@@ -63,7 +63,8 @@
 //!   (`pm_drawtext.rs`). The pages: the PM Reference's hook pages (round
 //!   eight P2, `doc/sources.md`).
 //!
-//! Other hook types are accepted and kept, but Warpine never calls them:
+//! Other hook types are accepted and kept for a 32-bit program, and
+//! refused to a WE program (`we_hook_kind`), but Warpine never calls them:
 //! `HK_LOADER`'s `LHK_*` contexts have no public values, and
 //! `HK_REGISTERUSERMSG`'s arguments are not clear from its page.
 //!
@@ -1093,7 +1094,11 @@ impl Loader {
         // is stored and never called, which the log says to a WE
         // program's developer in place of a hook that stays silent.
         if self.is_we() && !we_hook_kind(kind) {
-            tracing::warn!("WinSetHook: hook kind {kind} is refused to a WE program: Warpine calls it for no program");
+            // Once a process: a program may ask again and again.
+            static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("WinSetHook: hook kind {kind} is refused to a WE program: Warpine calls it for no program");
+            }
             return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         {

@@ -87,6 +87,10 @@ pub const DDEINIT_WE_SIZE: usize = 24;
 /// the wider layout's, so a receiver of the other width rewrites it in
 /// place ([`super::Loader::ddeinit_for_receiver`]).
 pub const DDEINIT_ROOM: usize = DDEINIT_WE_SIZE;
+/// Where a 32-bit `DDEINIT`'s `pszAppName`, `pszTopic` and
+/// `offConvContext` lie, and a WE program's.
+const DDEINIT_FIELDS: [usize; 3] = [4, 8, 12];
+const DDEINIT_WE_FIELDS: [usize; 3] = [4, 12, 20];
 
 /// A `DDEINIT` itself, in [`DDEINIT_ROOM`] bytes: at a WE program's
 /// layout for `we`, else the 32-bit one (round thirty: a WE program was
@@ -94,15 +98,19 @@ pub const DDEINIT_ROOM: usize = DDEINIT_WE_SIZE;
 /// application's).
 pub fn ddeinit_header(we: bool, app: u32, topic: u32, ctx_off: u32) -> [u8; DDEINIT_ROOM] {
     let mut out = [0u8; DDEINIT_ROOM];
+    let mut put = |at: usize, bytes: &[u8]| out[at..at + bytes.len()].copy_from_slice(bytes);
     if we {
-        out[0..4].copy_from_slice(&(DDEINIT_WE_SIZE as u32).to_le_bytes());
-        out[4..12].copy_from_slice(&u64::from(app).to_le_bytes());
-        out[12..20].copy_from_slice(&u64::from(topic).to_le_bytes());
-        out[20..24].copy_from_slice(&ctx_off.to_le_bytes());
+        let [a, t, c] = DDEINIT_WE_FIELDS;
+        put(0, &(DDEINIT_WE_SIZE as u32).to_le_bytes());
+        put(a, &u64::from(app).to_le_bytes());
+        put(t, &u64::from(topic).to_le_bytes());
+        put(c, &ctx_off.to_le_bytes());
     } else {
-        for (i, v) in [DDEINIT_SIZE as u32, app, topic, ctx_off].into_iter().enumerate() {
-            out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
-        }
+        let [a, t, c] = DDEINIT_FIELDS;
+        put(0, &(DDEINIT_SIZE as u32).to_le_bytes());
+        put(a, &app.to_le_bytes());
+        put(t, &topic.to_le_bytes());
+        put(c, &ctx_off.to_le_bytes());
     }
     out
 }
@@ -113,21 +121,31 @@ pub fn ddeinit_fields(b: &[u8; DDEINIT_ROOM]) -> Option<(bool, u32, u32, u32)> {
     let u32_at = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let u64_at = |at: usize| u64::from(u32_at(at)) | u64::from(u32_at(at + 4)) << 32;
     match u32_at(0) as usize {
-        DDEINIT_SIZE => Some((false, u32_at(4), u32_at(8), u32_at(12))),
-        DDEINIT_WE_SIZE => Some((true, u32::try_from(u64_at(4)).ok()?, u32::try_from(u64_at(12)).ok()?, u32_at(20))),
+        DDEINIT_SIZE => {
+            let [a, t, c] = DDEINIT_FIELDS;
+            Some((false, u32_at(a), u32_at(t), u32_at(c)))
+        }
+        DDEINIT_WE_SIZE => {
+            let [a, t, c] = DDEINIT_WE_FIELDS;
+            Some((true, u32::try_from(u64_at(a)).ok()?, u32::try_from(u64_at(t)).ok()?, u32_at(c)))
+        }
         _ => None,
     }
 }
 
 /// The bytes of a `DDEINIT` placed at guest address `at` for a program
 /// of the width `we` says: the structure, the conversation context (if
-/// any), then the two names.
-pub fn ddeinit_bytes(at: u32, app: &[u8], topic: &[u8], context: Option<&[u8; CONVCONTEXT_SIZE]>, we: bool) -> Vec<u8> {
-    let ctx_off = if context.is_some() { DDEINIT_ROOM } else { 0 };
-    let app_off = DDEINIT_ROOM + if context.is_some() { CONVCONTEXT_SIZE } else { 0 };
+/// any), then the two names. With `given` (one for another program,
+/// which may be of the other width) the structure has [`DDEINIT_ROOM`];
+/// a program's own follows its layout exactly, a 32-bit one's as it
+/// always did (code review: the room moved its context and names too).
+pub fn ddeinit_bytes(at: u32, app: &[u8], topic: &[u8], context: Option<&[u8; CONVCONTEXT_SIZE]>, we: bool, given: bool) -> Vec<u8> {
+    let room = if given || we { DDEINIT_ROOM } else { DDEINIT_SIZE };
+    let ctx_off = if context.is_some() { room } else { 0 };
+    let app_off = room + if context.is_some() { CONVCONTEXT_SIZE } else { 0 };
     let topic_off = app_off + app.len() + 1;
     let mut out = Vec::with_capacity(topic_off + topic.len() + 1);
-    out.extend_from_slice(&ddeinit_header(we, at + app_off as u32, at + topic_off as u32, ctx_off as u32));
+    out.extend_from_slice(&ddeinit_header(we, at + app_off as u32, at + topic_off as u32, ctx_off as u32)[..room]);
     if let Some(c) = context {
         out.extend_from_slice(c);
     }
@@ -183,8 +201,8 @@ impl super::Loader {
         // At this program's width: the receiver rewrites one of the
         // other width when the message reaches it (`ddeinit_for_receiver`).
         let we = self.is_we();
-        let size = ddeinit_bytes(0, app, topic, context, we).len() as u32;
-        self.give_shared_block(size, |at| ddeinit_bytes(at, app, topic, context, we), pid)
+        let size = ddeinit_bytes(0, app, topic, context, we, true).len() as u32;
+        self.give_shared_block(size, |at| ddeinit_bytes(at, app, topic, context, we, true), pid)
     }
 
     /// mp2 of a `WM_DDE_INITIATE` / `WM_DDE_INITIATEACK` another program
@@ -265,9 +283,9 @@ impl super::Loader {
         -> Result<u32, u32>
     {
         let we = self.is_we();
-        let size = ddeinit_bytes(0, app, topic, context, we).len() as u32;
+        let size = ddeinit_bytes(0, app, topic, context, we, false).len() as u32;
         let at = self.shared.mem_mgr.lock_or_recover().alloc(size).ok_or(PMERR_HEAP_OUT_OF_MEMORY)?;
-        if self.guest_write_bytes(at, &ddeinit_bytes(at, app, topic, context, we)).is_none() {
+        if self.guest_write_bytes(at, &ddeinit_bytes(at, app, topic, context, we, false)).is_none() {
             self.shared.mem_mgr.lock_or_recover().free(at);
             return Err(PMERR_HEAP_OUT_OF_MEMORY);
         }
@@ -485,17 +503,22 @@ mod tests {
 
     #[test]
     fn ddeinit_layout() {
-        let b = ddeinit_bytes(0x1000, b"App", b"Topic", None, false);
+        let b = ddeinit_bytes(0x1000, b"App", b"Topic", None, false, false);
         assert_eq!(u32_at(&b, 0), DDEINIT_SIZE as u32);
-        assert_eq!(u32_at(&b, 4), 0x1000 + DDEINIT_ROOM as u32);
-        assert_eq!(u32_at(&b, 8), 0x1000 + DDEINIT_ROOM as u32 + 4);
+        assert_eq!(u32_at(&b, 4), 0x1000 + DDEINIT_SIZE as u32);
+        assert_eq!(u32_at(&b, 8), 0x1000 + DDEINIT_SIZE as u32 + 4);
         assert_eq!(u32_at(&b, 12), 0);
-        assert_eq!(&b[DDEINIT_ROOM..], b"App\0Topic\0");
+        assert_eq!(&b[DDEINIT_SIZE..], b"App\0Topic\0");
         let ctx = [7u8; CONVCONTEXT_SIZE];
-        let b = ddeinit_bytes(0x1000, b"", b"T", Some(&ctx), false);
-        assert_eq!(u32_at(&b, 12), DDEINIT_ROOM as u32);
+        let b = ddeinit_bytes(0x1000, b"", b"T", Some(&ctx), false, false);
+        assert_eq!(u32_at(&b, 12), DDEINIT_SIZE as u32);
+        assert_eq!(&b[DDEINIT_SIZE..DDEINIT_SIZE + CONVCONTEXT_SIZE], &ctx);
+        assert_eq!(u32_at(&b, 4), 0x1000 + (DDEINIT_SIZE + CONVCONTEXT_SIZE) as u32);
+        assert_eq!(&b[DDEINIT_SIZE + CONVCONTEXT_SIZE..], b"\0T\0");
+        // One given to another program has the wider layout's room.
+        let b = ddeinit_bytes(0x1000, b"", b"T", Some(&ctx), false, true);
+        assert_eq!((u32_at(&b, 0), u32_at(&b, 12)), (DDEINIT_SIZE as u32, DDEINIT_ROOM as u32));
         assert_eq!(&b[DDEINIT_ROOM..DDEINIT_ROOM + CONVCONTEXT_SIZE], &ctx);
-        assert_eq!(u32_at(&b, 4), 0x1000 + (DDEINIT_ROOM + CONVCONTEXT_SIZE) as u32);
         assert_eq!(&b[DDEINIT_ROOM + CONVCONTEXT_SIZE..], b"\0T\0");
     }
 
@@ -505,7 +528,7 @@ mod tests {
     #[test]
     fn a_we_programs_ddeinit_is_at_its_layout() {
         let ctx = [7u8; CONVCONTEXT_SIZE];
-        let b = ddeinit_bytes(0x1000, b"App", b"T", Some(&ctx), true);
+        let b = ddeinit_bytes(0x1000, b"App", b"T", Some(&ctx), true, false);
         let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
         assert_eq!(u32_at(&b, 0), DDEINIT_WE_SIZE as u32);
         assert_eq!(u64_at(4), 0x1000 + (DDEINIT_ROOM + CONVCONTEXT_SIZE) as u64);
@@ -542,7 +565,7 @@ mod tests {
         assert_eq!(&args[..3], &[client, WM_DDE_INITIATE, client]);
         let init = args[3];
         let b = l.guest_read_bytes(init, 64).unwrap();
-        assert_eq!(u32_at(&b, 12), DDEINIT_ROOM as u32);
+        assert_eq!(u32_at(&b, 12), DDEINIT_SIZE as u32);
         assert_eq!(l.read_guest_string(u32_at(&b, 4)), "Srv");
         assert_eq!(l.read_guest_string(u32_at(&b, 8)), "Sys");
         // Giveable shared memory: DosFreeMem frees it.

@@ -896,7 +896,7 @@ mod tests {
         let ppb = DYNAMIC_ALLOC_BASE;
         assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
         let at = l.guest_read::<u32>(ppb).unwrap();
-        l.guest_write_bytes(at, &ddeinit_bytes(at, b"Srv", b"Sys", None, true)).unwrap();
+        l.guest_write_bytes(at, &ddeinit_bytes(at, b"Srv", b"Sys", None, true, true)).unwrap();
         // Not marked: a forged message's block stays as it is.
         l.ddeinit_for_receiver(WM_DDE_INITIATE, at.into());
         assert_eq!(l.guest_read::<u32>(at), Some(DDEINIT_WE_SIZE as u32));

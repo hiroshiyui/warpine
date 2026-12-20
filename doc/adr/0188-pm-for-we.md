@@ -229,20 +229,32 @@ Tests: `pm_structs.rs`'s `a_we_program_s_createstruct_and_wndparams_are_laid_out
 
 The plan's review said that which callbacks a WE program gets was known only kind by kind, where each was built. Round thirty listed them all.
 
-- **The list** is `loader/we_calls_in.rs` (built for the tests only): 79 kinds, each with the module that makes it, what the program is given, and what it is for a WE program.
-  - *Made* (65): 51 with the check of a WE sample, 14 shown by another row's (the same frame with values only, or a structure of 32-bit fields alike at both widths; each says which).
+- **The list** is `loader/we_calls_in.rs` (built for the tests only): 86 kinds, each with the module that makes it, what the program is given, and what it is for a WE program.
+  - *Made* (72): 53 with the check of a WE sample, 19 shown by another row's (the same frame with values only, or a structure of 32-bit fields alike at both widths; each says which).
   - *Refused* (10): the hook kinds below.
   - *Not reached* (4): the 32-bit exception dispatch and `_DLL_InitTerm` frame (a WE program has `we_xcpt.rs` and a chain of System V calls), 16-bit entries, REXX's handlers (REXX has no WE calls).
 - **Its tests hold it to the code.** Every hook kind `WinSetHook` knows, every `OwnerCallKind` and every `ApiResult` that enters the program has its row, by matches without a wildcard; every module that builds a `CallStep` is named by a row; each row's code and each check's text exist; the counts are pinned. A new kind fails until it is decided.
-- **One defect found: `DDEINIT`.** `WM_DDE_INITIATE` and `WM_DDE_INITIATEACK` carried the 32-bit structure to every program. A WE program's holds two 8-byte pointers (24 bytes, packed to 2). It is written at the program's layout; one given to another program is written at the sender's, with the wider layout's room, and rewritten in place at the receiver's when the message arrives, told by its `cb`. Only a block the arena marks as a given `DDEINIT` and the receiver holds is rewritten.
-- **The refused hook kinds have one reason.** The ten kinds refused to WE programs (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`) are exactly those Warpine calls for no program. None was built for WE alone: a hook is built for both widths or neither, and building them is PM work (`doc/TODOs.md`, *Hooks*), three of them without a public description of their arguments. The refusal stays, and is logged: a 32-bit program's such hook is stored and silent, which a new platform need not copy. A test fails when a module comes to name one of them.
+- **One defect found: `DDEINIT`.** `WM_DDE_INITIATE` and `WM_DDE_INITIATEACK` carried the 32-bit structure to every program. A WE program's holds two 8-byte pointers (24 bytes, packed to 2). It is written at the program's layout; one given to another program is written at the sender's, with the wider layout's room (a program's own, sent within the process, follows its layout exactly), and rewritten in place at the receiver's when the message arrives, told by its `cb`. Only a block the arena marks as a given `DDEINIT` and the receiver holds is rewritten.
+- **The refused hook kinds have one reason.** The ten kinds refused to WE programs (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`) are exactly those Warpine calls for no program. None was built for WE alone: a hook is built for both widths or neither, and building them is PM work (`doc/TODOs.md`, *Hooks*), two of them (`HK_LOADER`, `HK_REGISTERUSERMSG`) without a public description of their arguments. The refusal stays, and is logged: a 32-bit program's such hook is stored and silent, which a new platform need not copy. A test fails when a module comes to name one of them.
 
 **Left open:**
-- The 14 kinds without a check of their own. Most need the pointer's or the keyboard's input (drag notifications, `CN_ENTER`, menus, `WM_QUERYTRACKINFO`), which wants a scripted WE sample.
+- The 19 kinds without a check of their own. Most need the pointer's or the keyboard's input (drag notifications, `CN_ENTER`, menus, `WM_QUERYTRACKINFO`), which wants a scripted WE sample.
 - Item handles that are `ULONG`s in the headers (`LM_SETITEMHANDLE`, a notebook page's data, a menu item's `hItem`): a WE program cannot keep a pointer there. A header-type decision, not a framing one.
 - A container's notification with a record in `mp2` passes the record's 32-bit address: right as long as records are memory `CM_ALLOCRECORD` gives, below 4 GB.
 
 **Warpine's choices (unverified):** converting a `DDEINIT` at the receiver, by its `cb`; refusing, not storing, a WE program's hook of a kind never called.
 
 Tests: `we_calls_in.rs`'s six; `pm_dde.rs`'s `a_we_programs_ddeinit_is_at_its_layout`; `shared_arena.rs`'s `a_given_ddeinit_of_the_other_width_is_rewritten_for_the_receiver`; `we_program_is_called_with_its_structures_at_64_bits` (`we_callin_test`, 23 checks, GCC and clang); `dde_initiate_between_a_32_bit_program_and_a_we_one` (`dde_width_test`, both ways).
+
+### What the review of round thirty found
+
+No defect of memory safety or isolation: the rewrite of a given `DDEINIT` touches 24 bytes at the start of a block only Warpine can mark, which the receiver holds. Fixed in the review's commit:
+
+- **The list's tests had less teeth than said.** The test of the modules that build a call step read each file up to its first `#[cfg(test)]`, which in six of them is an early test-only item: it saw none of their steps. It reads up to the first module of tests, and asserts that it sees the modules known to build steps. The test of the refused hook kinds skipped `pm_hook.rs`, where most hooks are asked for; it reads that module's calls too.
+- **Three rows cited a check that did not show their kind** (a drag's messages, SOM's initializers, a signal's handler); each names one that does. A drag's messages are shown by `pm_xdrag_test`'s WE build.
+- **SOM's one row for "the rest" hid kinds with different reasons.** It is five rows, each with its own; the tracking loop's filter and another program's `WM_HITTEST` have rows too (86 in all).
+- **A 32-bit program's own `DDEINIT` had moved its names.** Only one given to another program has the wider layout's room.
+- `dde_width_test`'s child ends by itself if its parent never tells it to; the refusal's log line is written once a process.
+
+Left as it is: a `STYLECHANGE` (the font dialog's) is not declared by the SDK's headers, so a program has no type to read it with, at either width.
 

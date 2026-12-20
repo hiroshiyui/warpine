@@ -75,7 +75,6 @@ const fn refused_hook(name: &'static str) -> CallIn {
 }
 
 /// The sample check that shows the refusals.
-#[cfg(test)]
 const REFUSED_CHECK: (&str, &str) = (CALLIN, "the ten hook kinds Warpine calls for no program are refused by name");
 
 /// Why `WinSetHook` refuses a WE program the kinds Warpine calls for no
@@ -117,7 +116,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("exception handler at an unwind", ("we_xcpt.rs", "fn we_unwind_exception"), "as a handler, EH_UNWINDING set",
          XCPT, "DosUnwindException unwinds the inner handler"),
     made("exception handler for a signal", ("signals.rs", "SignalAction::We"), "as a handler, XCPT_SIGNAL",
-         XCPT, "DosSendSignalException to itself"),
+         XCPT, "a signal reaches the handler"),
     CallIn { name: "32-bit exception dispatch and unwind", made_in: ("seh.rs", "fn chain_dispatch"),
              given: "four pointers to 32-bit records, a 32-bit frame",
              we: We::NotReached("a WE program's handlers are called by we_xcpt.rs; we_return ends a process that would get this") },
@@ -157,7 +156,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("standard dialog's procedure", ("pm_stddlg.rs", "fn std_dialog_start"), "WM_INITDLG with the program's own FILEDLG or FONTDLG",
          PM, "WinFileDlg with a 64-bit FILEDLG"),
     shared("standard dialog's FDM_ and FNTM_ messages", ("pm_stddlg.rs", "CallStep::send"),
-           "strings and a STYLECHANGE in Warpine's memory below 4 GB", SAME_LAYOUT),
+           "strings and a block of 32-bit fields in Warpine's memory below 4 GB",
+           "the addresses are below 4 GB and the block holds no pointer; the custom procedures of we_pm_test pass them on"),
     made("WM_SETWINDOWPARAMS and WM_QUERYWINDOWPARAMS", ("pm_window.rs", "fn ask_params_through_proc"),
          "mp1 a 64-bit WNDPARAMS in Warpine's memory", PM, "WinSetWindowText sends a 64-bit WNDPARAMS, refused by the procedure"),
     made("WM_CALCFRAMERECT to a subclassed frame", ("pm_frame.rs", "self.mparam_of(prcl)"), "mp1 the program's own RECTL, whole",
@@ -165,6 +165,9 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("WM_PRESPARAMCHANGED", ("pm_presparam.rs", "WM_PRESPARAMCHANGED, id, 0"), "the parameter's id",
          CALLIN, "WinSetPresParam tells the window: WM_PRESPARAMCHANGED with the parameter's id"),
     shared("WM_QUERYTRACKINFO", ("pm_track.rs", "WM_QUERYTRACKINFO"), "mp2 a TRACKINFO in Warpine's memory", SAME_LAYOUT),
+    shared("the tracking loop's message filter", ("pm_track.rs", "HK_MSGFILTER"), "hab, a 64-bit QMSG, MSGF_TRACK",
+           "the step HK_MSGFILTER's row checks, its QMSG copied by the same code (a unit test of pm_track.rs holds the MPARAMs whole)"),
+    shared("WM_HITTEST from another program", ("pm_remote.rs", "fn hit_test_chain"), "values", VALUES),
     shared("WM_SETFOCUS and a format rectangle's WM_CONTROL", ("pm_controls.rs", "CallStep::send"), "values", VALUES),
     shared("a dialog's WM_MATCHMNEMONIC, BM_CLICK and BM_SETCHECK to the program's controls", ("pm_dialog.rs", "CallStep::send"),
            "values", VALUES),
@@ -176,7 +179,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "... WM_DDE_INITIATE with a 64-bit DDEINIT: both names and the conversation context"),
     made("drag messages to the target", ("pm_drag.rs", "fn drag_step"),
          "mp1 a DRAGINFO in the session's arena (16- and 32-bit fields); a DRAGTRANSFER converted for its receiver",
-         PM, "DrgAllocDragtransfer makes 64-bit DRAGTRANSFERs"),
+         "pm_xdrag_test/pm_xdrag_test.c", "the other program got DM_DRAGOVER"),
 
     // ── PM: procedures that are no window procedures ──
     made("container's sort procedure", ("pm_container.rs", "fn sort_chain"), "two records, pStorage whole", CNR, "CM_SORTRECORD"),
@@ -253,15 +256,28 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
 
     // ── SOM: the kernel calls a class's code (8-byte words, ADR-0189) ──
     made("SOM initializers, somInit and somUninit", ("som.rs", "fn som_root_walk"), "the object whole, a control block of Warpine's",
+         "c_som_test/c_som_test.c", "... its class's initializer sees it there"),
+    made("somDispatch and somApply of a root method", ("som_dispatch.rs", "fn som_apply_chain"),
+         "the method's arguments as 8-byte words, its pointers whole",
          "c_som_test/c_som_test.c", "somDispatch of a root method: its result's place anywhere"),
+    made("a class's construction", ("som.rs", "fn som_construct_class"), "the parent class and the metaclass, whole",
+         "c_som_test/c_som_test.c", "somConstructClass: the init routine with the parent class and the metaclass"),
     made("somDispatch and somApply through an apply stub", ("som_dispatch.rs", "RAISED_APPLY_STUB"),
          "the result's place, the method's data and a System V va_list, each whole",
          "som_idl_test/main.c", "somApply: its result's place, method data and arguments anywhere"),
     made("a class library's SOMInitModule", ("som.rs", "fn som_module_steps"), "the versions and the class's name",
          DLL, "its SOMInitModule got the version and the class name"),
-    shared("the replaceable routines and the class manager's methods a program overrides", ("som.rs", "fn som_raise"),
-           "values and the program's own strings, raised by each call's mask",
-           "CallStep::hook_raised with a mask, as the rows above; no WE sample replaces SOMError, SOMLoadModule or the class manager"),
+    shared("SOM's output routine, a replaced SOMError and somDumpSelfInt", ("som.rs", "fn som_raise"),
+           "a character; an error's code, file name and line; an object and a level",
+           "values, and the program's own pointers raised by each call's mask; no WE sample replaces them"),
+    shared("replaced memory routines and a class's init-function name", ("som.rs", "fn som_text_steps"),
+           "a size or a block; the result a pointer",
+           "the result comes back whole through ChainThen::ReturnLast, as a SOM method's does; no WE sample replaces them"),
+    shared("a replaced SOMLoadModule and SOMDeleteModule, and the class manager's methods a program overrides",
+           ("som.rs", "fn som_module_steps"), "class and file names, versions, a module handle",
+           "the program's own strings raised by each call's mask, as SOMInitModule's; no WE sample overrides them"),
+    shared("the Interface Repository's classes", ("som.rs", "lookup_modifier"), "the repository, an environment, an id and a modifier, whole",
+           "guest classes built by somidl, called as any SOM method; som_ir_test's WE build runs them"),
 ];
 
 /// The row of hook kind `kind` (`pm_hook`'s constants).
@@ -345,6 +361,21 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// A source file's code before its first module of tests (a
+    /// `#[cfg(test)]` on a single item earlier is code's).
+    fn before_tests(text: &str) -> &str {
+        let mut from = 0;
+        while let Some(at) = text[from..].find("#[cfg(test)]\n") {
+            let at = from + at;
+            let next = text[at + "#[cfg(test)]\n".len()..].trim_start();
+            if next.starts_with("mod ") || next.starts_with("pub(super) mod ") || next.starts_with("pub(crate) mod ") {
+                return &text[..at];
+            }
+            from = at + 1;
+        }
+        text
+    }
+
     fn source(file: &str) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader").join(file);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -401,13 +432,19 @@ mod tests {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let Some(file) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".rs")) else { continue };
-            if matches!(file, "pm_hook.rs" | "we_calls_in.rs") { continue; }
+            if file == "we_calls_in.rs" { continue; }
             let text = std::fs::read_to_string(&path).unwrap();
             // A whole name: HK_MSGINPUT, not HK_MSGINTEREST's start.
-            let names = |name: &str| text.match_indices(name).any(|(at, _)| {
+            let names = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| {
                 !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             });
-            used.extend(refused.iter().filter(|n| names(n)).map(|n| format!("{file}: {n}")));
+            // The hooks' own module names every kind; there a refused one
+            // may not be asked for (code review: the module that calls
+            // most hooks was skipped).
+            let read: String = if file == "pm_hook.rs" {
+                before_tests(&text).lines().filter(|l| l.contains("hooks_to_call(") || l.contains(".procs(")).collect::<Vec<_>>().join("\n")
+            } else { text };
+            used.extend(refused.iter().filter(|n| names(&read, n)).map(|n| format!("{file}: {n}")));
         }
         assert!(used.is_empty(), "hook kinds refused to WE programs as never called, yet named by a module: {used:?}");
     }
@@ -454,20 +491,29 @@ mod tests {
                                     "CallStep::hook_qmsg(", "CallStep::hook_raised(", "CallStep::hook_whole(",
                                     "CallStep::hook_with_block(", "CallStep::Guest {"];
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader");
-        let mut missing = Vec::new();
+        let (mut missing, mut seen) = (Vec::new(), 0);
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let Some(file) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".rs")) else { continue };
             // The steps' own module, and this one.
             if matches!(file, "pm_hook.rs" | "we_calls_in.rs") { continue; }
             let text = std::fs::read_to_string(&path).unwrap();
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
-            if BUILDERS.iter().any(|b| code.contains(b)) && !CALLS_IN.iter().any(|r| r.made_in.0 == file) {
-                missing.push(file.to_string());
+            let code = before_tests(&text);
+            if BUILDERS.iter().any(|b| code.contains(b)) {
+                seen += 1;
+                if !CALLS_IN.iter().any(|r| r.made_in.0 == file) { missing.push(file.to_string()); }
             }
         }
         missing.sort();
         assert!(missing.is_empty(), "modules that build a call step and have no row in CALLS_IN: {missing:?}");
+        // The cut reads the code: the modules known to build steps are seen
+        // (code review: cutting at the first test-only item saw none in
+        // six of them).
+        assert!(seen >= 20, "{seen} modules seen building a call step");
+        for file in ["vcpu.rs", "we_exec.rs", "pm_frame.rs", "pm_presparam.rs", "pm_controls.rs"] {
+            let text = source(file);
+            assert!(BUILDERS.iter().any(|b| before_tests(&text).contains(b)), "{file}: its call steps are not seen");
+        }
     }
 
     /// How the kinds stand, pinned: a kind made without a check of its
@@ -475,8 +521,8 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 51);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 14);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 53);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 19);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 10);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 4);
     }
