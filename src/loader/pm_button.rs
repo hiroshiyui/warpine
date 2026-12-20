@@ -13,6 +13,7 @@
 //! on a radio button it checks and clears it on one it unchecks.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::pm_types::WindowManager;
 use super::{control_label, ApiResult, Loader, MutexExt, Painter,
             CONTROL_EMPHASIS_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
@@ -263,12 +264,12 @@ impl WindowManager {
 impl Loader {
     /// `WinCreateWindow`'s control data `pctl` for a picture push button:
     /// its `BTNCDATA` read and its picture kept ([`WindowManager::build_picture_button`]).
-    pub(super) fn init_picture_button(&self, hwnd: u32, pctl: u32) {
-        if pctl == 0 { return; }
+    pub(super) fn init_picture_button(&self, hwnd: u32, pctl: GuestPtr) {
+        if pctl.is_null() { return; }
         let wanted = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
             .is_some_and(|w| w.class_name == "WC_BUTTON" && picture_kind(w.style).is_some());
         if !wanted { return; }
-        let ctl = self.guest_read_bytes(pctl, BTNCDATA_SIZE as usize).unwrap_or_default();
+        let ctl = self.read_bytes_at(pctl, BTNCDATA_SIZE as usize).unwrap_or_default();
         self.shared.window_mgr.lock_or_recover().build_picture_button(hwnd, &ctl);
     }
 

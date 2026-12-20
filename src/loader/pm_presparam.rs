@@ -545,11 +545,11 @@ impl Loader {
     /// Give `hwnd` the attributes of the `PRESPARAMS` block at guest `addr`
     /// (0 = none), as `WinCreateWindow` does with `pPresParams`. No
     /// `WM_PRESPARAMCHANGED` is sent for them.
-    pub(super) fn apply_guest_presparams(&self, hwnd: u32, addr: u32) {
-        if addr == 0 { return; }
-        let Some(cb) = self.guest_read::<u32>(addr) else { return };
+    pub(super) fn apply_guest_presparams(&self, hwnd: u32, addr: GuestPtr) {
+        if addr.is_null() { return; }
+        let Some(cb) = self.read_at::<u32>(addr) else { return };
         let len = (cb as usize).saturating_add(ULONG_LEN).min(MAX_PRESPARAMS_BLOCK);
-        let Some(block) = self.guest_read_bytes(addr, len) else { return };
+        let Some(block) = self.read_bytes_at(addr, len) else { return };
         self.apply_presparams(hwnd, &parse_presparams(&block));
     }
 
@@ -911,9 +911,9 @@ mod tests {
         let (loader, _hmq, _dlg, ctl, _) = setup();
         let b = block(&[(PP_FONTNAMESIZE, b"12.Times New Roman\0")]);
         loader.guest_write_bytes(0x4000, &b).unwrap();
-        loader.apply_guest_presparams(ctl, 0x4000);
+        loader.apply_guest_presparams(ctl, GuestPtr::narrow(0x4000));
         let f = loader.shared.window_mgr.lock_or_recover().pres_font(ctl).unwrap();
         assert_eq!((f.family, f.px), (FontFamily::Serif, 20));
-        loader.apply_guest_presparams(ctl, 0); // none: nothing happens
+        loader.apply_guest_presparams(ctl, GuestPtr::narrow(0)); // none: nothing happens
     }
 }

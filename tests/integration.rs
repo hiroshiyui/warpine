@@ -4219,6 +4219,8 @@ fn we_pm_program_from_gcc_and_clang() {
                          "GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
                          "WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
                          "WinSetFileIcon with its ICONINFO past 4 GB", "... and its icon file's name read there: no such file",
+                         "WinCreateWindow with its control data and presentation parameters past 4 GB, whole in WM_CREATE",
+                         "... the presentation parameters read there", "... and a scroll bar's SBCDATA and colour read there",
                          "WinFileDlg with its FILEDLG and its title past 4 GB",
                          "WinFontDlg with its FONTDLG past 4 GB, the family written there",
                          "... its client's handle written past 4 GB after WM_CREATE ran",
@@ -4227,7 +4229,7 @@ fn we_pm_program_from_gcc_and_clang() {
                          "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
                 assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_pm_test: done 81/81"
+            "we_pm_test: done 84/84"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");

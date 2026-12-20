@@ -46,6 +46,9 @@ pub struct CreateStruct {
     /// stage 5a): given back as they are; 0: `text` / `class`.
     pub text_wide: u64,
     pub class_wide: u64,
+    /// `pPresParams` and `pCtlData` likewise (round twenty-nine).
+    pub pres_params_wide: u64,
+    pub ctl_data_wide: u64,
 }
 
 /// `sizeof(CREATESTRUCT)` in a 32-bit program: 13 words.
@@ -55,6 +58,8 @@ pub const CREATESTRUCT_SIZE: usize = 13 * 4;
 /// handles, as `ULONG`s, stay 4).
 pub const CREATESTRUCT_PTRS: &[usize] = &[0, 1, 10, 11];
 /// The words of `pszText` and `pszClass` among them.
+const CREATESTRUCT_PRES_PARAMS: usize = 0;
+const CREATESTRUCT_CTL_DATA: usize = 1;
 const CREATESTRUCT_TEXT: usize = 10;
 const CREATESTRUCT_CLASS: usize = 11;
 /// `sizeof(CREATESTRUCT)` in a WE program (`<os2/pm.h>` packed at 2, round
@@ -75,7 +80,8 @@ impl CreateStruct {
         let mut words = widen_words(&self.words32(), CREATESTRUCT_PTRS, raise);
         // A pointer's two words lie past one more word for each pointer
         // before it.
-        for (field, whole) in [(CREATESTRUCT_TEXT, self.text_wide), (CREATESTRUCT_CLASS, self.class_wide)] {
+        for (field, whole) in [(CREATESTRUCT_PRES_PARAMS, self.pres_params_wide), (CREATESTRUCT_CTL_DATA, self.ctl_data_wide),
+                               (CREATESTRUCT_TEXT, self.text_wide), (CREATESTRUCT_CLASS, self.class_wide)] {
             if whole == 0 { continue; }
             let at = field + CREATESTRUCT_PTRS.iter().filter(|&&p| p < field).count();
             words[at] = whole as u32;
@@ -497,6 +503,10 @@ mod tests {
         // A string where no 32-bit address reaches (ADR-0213 stage 5a) is
         // given back whole, the others as before.
         let wide = CreateStruct { text_wide: 0x80_0000_1000, class_wide: 0x80_0000_2000, ..cs }.words_we(|v| u64::from(v) + 0x1_0000_0000);
+        // The presentation parameters and the control data likewise
+        // (round twenty-nine): the first two pointers.
+        let far = CreateStruct { pres_params_wide: 0x80_0000_3000, ctl_data_wide: 0x80_0000_4004, ..cs }.words_we(u64::from);
+        assert_eq!(far[..4], [0x3000, 0x80, 0x4004, 0x80]);
         let wide64 = |off: usize| u64::from(wide[off / 4]) | (u64::from(wide[off / 4 + 1]) << 32);
         assert_eq!((wide64(48), wide64(56)), (0x80_0000_1000, 0x80_0000_2000));
         assert_eq!((wide64(8), wide[64 / 4]), (0x1_0000_5000, 9));

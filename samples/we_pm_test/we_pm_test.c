@@ -501,12 +501,20 @@ static MRESULT EXPENTRY pass_on(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 }
 
 static char far_text[32];
+/* Window 80's control data and presentation parameters, as its WM_CREATE
+ * has them (round twenty-nine). */
+static PVOID far_create_mp1, far_create_ctl, far_create_pres;
 
 static MRESULT EXPENTRY far_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
     PWNDPARAMS wp = (PWNDPARAMS)PVOIDFROMMP(mp1);
     if (msg == WM_CREATE) {
         PCREATESTRUCT cs = (PCREATESTRUCT)PVOIDFROMMP(mp2);
+        if (cs && cs->id == 80) {
+            far_create_mp1 = PVOIDFROMMP(mp1);
+            far_create_ctl = cs->pCtlData;
+            far_create_pres = cs->pPresParams;
+        }
         if (cs && cs->id == 77 && cs->pszText) {
             strncpy(far_text, cs->pszText, sizeof(far_text) - 1);
         }
@@ -769,6 +777,44 @@ static void far_string_checks(HAB hab)
         check("... and its icon file's name read there: no such file",
               !WinSetFileIcon(f + 0xE100, ii) && ERRORIDERROR(WinGetLastError(hab)) == PMERR_RESOURCE_NOT_FOUND);
         DosDelete("C:\\WEICON.TMP");
+    }
+    /* ... and WinCreateWindow's control data and presentation
+       parameters: a program's class gets its own pointers back whole in
+       WM_CREATE, a built-in class reads them where they are. */
+    {
+        /* A PRESPARAMS block: its length, then one parameter's id,
+           length and value. */
+        ULONG *pp = (ULONG *)(f + 0x13FF4);            /* across two pages */
+        PSBCDATA sb = (PSBCDATA)(f + 0x14FFA);
+        ULONG *data = (ULONG *)(f + 0x15000);
+        RGB2 red = { 0, 0, 255, 0 }, got = { 0, 0, 0, 0 };
+        HWND own, bar;
+        pp[0] = sizeof(ULONG) * 2 + sizeof(RGB2);
+        pp[1] = PP_FOREGROUNDCOLOR;
+        pp[2] = sizeof(RGB2);
+        memcpy(&pp[3], &red, sizeof red);
+        data[0] = 8;
+        data[1] = 0xC0FFEE;
+        own = WinCreateWindow(HWND_DESKTOP, f, "", 0, 0, 0, 1, 1, HWND_DESKTOP, HWND_TOP, 80, data, pp);
+        check("WinCreateWindow with its control data and presentation parameters past 4 GB, whole in WM_CREATE",
+              own != NULLHANDLE && far_create_mp1 == (PVOID)data && far_create_ctl == (PVOID)data
+              && far_create_pres == (PVOID)pp);
+        check("... the presentation parameters read there",
+              WinQueryPresParam(own, PP_FOREGROUNDCOLOR, 0, NULL, sizeof got, &got, 0) == sizeof got
+              && memcmp(&got, &red, sizeof red) == 0);
+        memset(sb, 0, sizeof(*sb));
+        sb->cb = sizeof(*sb);
+        sb->posFirst = 0;
+        sb->posLast = 100;
+        sb->posThumb = 42;
+        bar = WinCreateWindow(HWND_DESKTOP, WC_SCROLLBAR, "", SBS_HORZ, 0, 0, 100, 16, HWND_DESKTOP, HWND_TOP, 81, sb, pp);
+        memset(&got, 0, sizeof got);
+        check("... and a scroll bar's SBCDATA and colour read there",
+              bar != NULLHANDLE && SHORT1FROMMR(WinSendMsg(bar, SBM_QUERYPOS, 0, 0)) == 42
+              && WinQueryPresParam(bar, PP_FOREGROUNDCOLOR, 0, NULL, sizeof got, &got, 0) == sizeof got
+              && memcmp(&got, &red, sizeof red) == 0);
+        if (own) WinDestroyWindow(own);
+        if (bar) WinDestroyWindow(bar);
     }
     /* ... and the standard dialogs' structures with the strings they
        name: read there when the dialog opens, the font's family written

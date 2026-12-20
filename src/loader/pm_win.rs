@@ -1850,8 +1850,13 @@ impl super::Loader {
                 // shows it yet.
                 let insert_behind   = read_stack(40);
                 let id              = read_stack(44);
-                let p_ctl_data      = read_stack(48);
-                let p_pres_params   = read_stack(52);
+                // The control data and the presentation parameters where
+                // the program has them (round twenty-nine): a built-in
+                // class reads them there, a program's class gets them
+                // back whole in WM_CREATE.
+                let (ctl_ptr, pres_ptr) = (ptr(11), ptr(12));
+                let (p_ctl_data, ctl_data_wide) = self.split_pointer(ctl_ptr);
+                let (p_pres_params, pres_params_wide) = self.split_pointer(pres_ptr);
                 // check only: the window is made in steps that send
                 // messages, each looking its parent and owner up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, false)
@@ -1881,7 +1886,7 @@ impl super::Loader {
                 // menu template, NULL an empty menu (PM Reference,
                 // WinCreateWindow's remarks).
                 let (class_name, menu_items) = if class_name == "WC_MENU" {
-                    ("#Menu".to_string(), Some(self.read_menu_template(p_ctl_data)))
+                    ("#Menu".to_string(), Some(self.read_menu_template_at(ctl_ptr)))
                 } else {
                     (class_name, None)
                 };
@@ -1909,16 +1914,16 @@ impl super::Loader {
                 };
                 // Presentation parameters, before the window first paints;
                 // then the user's kept choices for it (ADR-0208).
-                self.apply_guest_presparams(hwnd, p_pres_params);
+                self.apply_guest_presparams(hwnd, pres_ptr);
                 self.apply_user_presparams_on_create(hwnd);
                 if class_name == "WC_SCROLLBAR" {
-                    self.scrollbar_init(hwnd, p_ctl_data);
+                    self.scrollbar_init(hwnd, ctl_ptr);
                 }
                 // A slider's scales (SLDCDATA), a value set's rows and
                 // columns (VSCDATA), a notebook's (empty) pages.
-                self.init_slider_or_valueset(hwnd, p_ctl_data);
+                self.init_slider_or_valueset(hwnd, ctl_ptr);
                 // A picture push button's BTNCDATA.hImage.
-                self.init_picture_button(hwnd, p_ctl_data);
+                self.init_picture_button(hwnd, ctl_ptr);
                 self.shared.window_mgr.lock_or_recover().build_notebook(hwnd);
                 self.shared.window_mgr.lock_or_recover().build_container(hwnd);
                 // The parts of a combination box / spin button.
@@ -1943,7 +1948,7 @@ impl super::Loader {
                     let create = super::pm_structs::CreateStruct {
                         pres_params: p_pres_params, ctl_data: p_ctl_data, id, insert_behind, owner: hwnd_owner,
                         cy, cx, y, x, style: fl_style, text: psz_name, class: psz_class, parent: hwnd_parent,
-                        text_wide, class_wide,
+                        text_wide, class_wide, pres_params_wide, ctl_data_wide,
                     };
                     return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true,
                                                          create, client_out: GuestPtr::narrow(0) };
@@ -3073,7 +3078,7 @@ impl super::Loader {
                         pres_params: ptr(o.pres_params, 4), ctl_data: ptr(o.ctl_data, 2), id: w.id, insert_behind: HWND_TOP,
                         owner: w.owner, cy: w.cy, cx: w.cx, y: w.y, x: w.x, style: w.style, text: ptr(o.text, 1),
                         class: if o.class_is_atom { 0xFFFF_0000 | u32::from(o.class) } else { ptr(o.class, 1) },
-                        parent, text_wide: 0, class_wide: 0,
+                        parent, ..Default::default()
                     };
                     let entry = super::pm_types::DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create };
                     wm.dialog_creates.entry(h).or_default().push(entry);

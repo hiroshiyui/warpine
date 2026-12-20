@@ -32,6 +32,7 @@
 //! between them, in which the slider sits in proportion to its position.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_TEXT_COLOR};
 
 pub(super) const CLASS_SCROLLBAR: &str = "WC_SCROLLBAR";
@@ -283,12 +284,12 @@ impl Loader {
 
     /// Initial range, position and thumb size of a scroll bar created with
     /// `SBCDATA` control data at `pctl` (`cb` bytes long).
-    pub(super) fn scrollbar_init(&self, hwnd: u32, pctl: u32) {
-        if pctl == 0 {
+    pub(super) fn scrollbar_init(&self, hwnd: u32, pctl: GuestPtr) {
+        if pctl.is_null() {
             return;
         }
-        let read = |off: u32| self.guest_read::<u16>(pctl.wrapping_add(off)).map(|v| v as i16);
-        let Some(cb) = self.guest_read::<u16>(pctl) else { return };
+        let read = |off: u32| pctl.checked_add(u64::from(off)).and_then(|p| self.read_at::<u16>(p)).map(|v| v as i16);
+        let Some(cb) = self.read_at::<u16>(pctl) else { return };
         let (Some(first), Some(last), Some(pos)) =
             (read(SBCDATA_POS_FIRST), read(SBCDATA_POS_LAST), read(SBCDATA_POS_THUMB)) else { return };
         let size = if cb as u32 >= SBCDATA_SIZE {

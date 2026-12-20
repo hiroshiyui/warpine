@@ -14,8 +14,7 @@
 //!
 //! A pointer not in a call's mask is one the handler does not take that
 //! way yet: a message parameter, a structure laid out otherwise at 64
-//! bits (`STRUCT_CALLS`), or a pointer the program gets back in a message
-//! (`WinCreateWindow`'s control data). Those stay with their own paths.
+//! bits (`STRUCT_CALLS`). Those stay with their own paths.
 
 /// Each converted PMWIN call with its pointer arguments taken whole
 /// (bit i: argument i).
@@ -33,7 +32,7 @@ pub(crate) static PM_WHOLE: &[(&str, u16)] = &[
     ("WinCreateMenu", 0b10),
     ("WinCreatePointerIndirect", 0b10),
     ("WinCreateStdWindow", 0b100011100),
-    ("WinCreateWindow", 0b110),
+    ("WinCreateWindow", 0b1_1000_0000_0110),
     ("WinDdeInitiate", 0b1110),
     ("WinDdePostMsg", 0b1000),
     ("WinDdeRespond", 0b11100),

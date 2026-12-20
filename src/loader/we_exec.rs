@@ -437,14 +437,13 @@ pub(crate) enum Reach {
 /// took, or is a new call to convert.
 #[cfg(test)]
 const PARTLY: &[(&str, &str, &str)] = &[
-    ("PMWIN", "WinCreateWindow", "pCtlData and pPresParams: as long as the window's class says"),
     ("PMDRAG", "DrgSendTransferMsg", "its message parameters are values of 32 bits: a DRAGTRANSFER is Warpine's memory"),
 ];
 
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 669), (Reach::Partly, 2)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 670), (Reach::Partly, 1)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.

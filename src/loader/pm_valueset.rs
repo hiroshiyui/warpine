@@ -57,6 +57,7 @@
 //! edges, the cursor drawn only while the value set has the focus.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::pm_types::{default_color, WindowManager};
 use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR, CONTROL_LINE_H, CONTROL_TEXT_COLOR};
 use crate::gui::font;
@@ -378,17 +379,17 @@ impl Loader {
     /// `WinCreateWindow` made `hwnd`: a slider or value set reads its
     /// control data (`SLDCDATA` / `VSCDATA`) at guest address `pctl`, as
     /// many bytes as its `cbSize` gives (at most `MAX_DLG_CTL_DATA`).
-    pub(super) fn init_slider_or_valueset(&self, hwnd: u32, pctl: u32) {
+    pub(super) fn init_slider_or_valueset(&self, hwnd: u32, pctl: GuestPtr) {
         let is_ours = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
             .is_some_and(|w| w.class_name == CLASS_VALUESET || w.class_name == super::pm_slider::CLASS_SLIDER);
         if !is_ours {
             return;
         }
-        let ctl = if pctl == 0 {
+        let ctl = if pctl.is_null() {
             Vec::new()
         } else {
-            let cb = self.guest_read::<u32>(pctl).unwrap_or(0) as usize;
-            self.guest_read_bytes(pctl, cb.min(super::pm_dialog::MAX_DLG_CTL_DATA)).unwrap_or_default()
+            let cb = self.read_at::<u32>(pctl).unwrap_or(0) as usize;
+            self.read_bytes_at(pctl, cb.min(super::pm_dialog::MAX_DLG_CTL_DATA)).unwrap_or_default()
         };
         self.shared.window_mgr.lock_or_recover().build_slider_or_valueset(hwnd, &ctl);
     }
@@ -1378,7 +1379,7 @@ mod tests {
             wm.create_window(CLASS_VALUESET.into(), f.client, f.hmq)
         };
         f.loader.guest_write_bytes(BUF, &vscdata(3, 7)).unwrap();
-        f.loader.init_slider_or_valueset(vs2, BUF);
+        f.loader.init_slider_or_valueset(vs2, GuestPtr::narrow(BUF));
         let wm = f.loader.shared.window_mgr.lock_or_recover();
         let s = wm.get_window(vs2).unwrap().valueset.as_ref().unwrap();
         assert_eq!((s.rows, s.cols, s.items.len()), (3, 7, 21));

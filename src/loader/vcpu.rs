@@ -1806,7 +1806,13 @@ impl super::Loader {
                                 // stack, above the callback's frame (round
                                 // twelve P1); a WE program's at 64 bits, its
                                 // pointers its own addresses (round thirteen W3).
-                                let mp1 = if self.is_we() { self.we_raise(ctl_data) } else { u64::from(ctl_data) };
+                                let mp1 = if create.ctl_data_wide != 0 {
+                                    create.ctl_data_wide
+                                } else if self.is_we() {
+                                    self.we_raise(ctl_data)
+                                } else {
+                                    u64::from(ctl_data)
+                                };
                                 let words = if self.is_we() { create.words_we(|v| self.we_raise(v)) } else { create.words32().to_vec() };
                                 // A stack past 4 GB, which Warpine's calls
                                 // into a program never use: no structure.
