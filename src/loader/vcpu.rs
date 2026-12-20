@@ -898,7 +898,7 @@ impl super::Loader {
                         let fault = frame.map(|f| self.we_fault_kind(&*vcpu, f));
                         // A stale TLB entry, memory allocated just now:
                         // settled, and the program goes on.
-                        if let Some(frame) = frame && fault == Some(super::we_exec::WeFault::Settled)
+                        if let Some(frame) = frame && fault == Some(super::we_thread::WeFault::Settled)
                             && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
@@ -910,11 +910,11 @@ impl super::Loader {
                         }
                         // A guard page nobody took (the stack growing, its
                         // guard moved down): on where it faulted.
-                        if let Some(frame) = frame && matches!(fault, Some(super::we_exec::WeFault::Guard { .. }))
+                        if let Some(frame) = frame && matches!(fault, Some(super::we_thread::WeFault::Guard { .. }))
                             && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
-                        let context = frame.map(super::we_exec::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
+                        let context = frame.map(super::we_thread::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
                             description: "a WE program's exception whose frame cannot be read".into(),
                         });
                         let report = self.collect_crash_report(&*vcpu, vcpu_id, context);
@@ -2949,7 +2949,7 @@ impl super::Loader {
         let w64: [u32; QMSG64_WORDS] = std::array::from_fn(|i| self.guest_read::<u32>(at64.wrapping_add(4 * i as u32)).unwrap_or(0));
         for (i, w) in qmsg_words_32(w64).iter().enumerate() { self.write_out::<u32>(at32.wrapping_add(4 * i as u32), *w); }
         let whole = |lo: usize| u64::from(w64[lo]) | u64::from(w64[lo + 1]) << 32;
-        super::we_exec::set_kept_qmsg_whole(&mut chain.we_kept, at32, [whole(2), whole(4)], w64[1]);
+        super::we_convert::set_kept_qmsg_whole(&mut chain.we_kept, at32, [whole(2), whole(4)], w64[1]);
         if let Some((at, w)) = chain.qmsg_whole.as_mut() && *at == at32 { *w = [whole(2), whole(4)]; }
     }
 }
@@ -3018,7 +3018,7 @@ fn continue_call_chain(
                     let own = chain.qmsg_whole
                         .filter(|&(at, _)| at == at32 || (in_block && at == super::pm_hook::QMSG_WHOLE_IN_BLOCK))
                         .map(|(_, w)| w);
-                    let w64 = qmsg_words_64(w32, super::we_exec::kept_qmsg_whole(&chain.we_kept, at32).or(own));
+                    let w64 = qmsg_words_64(w32, super::we_convert::kept_qmsg_whole(&chain.we_kept, at32).or(own));
                     for (i, w) in w64.iter().enumerate() { loader.write_out::<u32>(block_at.wrapping_add(4 * i as u32), *w); }
                     if at32 != block_at { chain.qmsg_back = Some((block_at, at32)); }
                     args[q] = block_at;

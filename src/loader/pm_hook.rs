@@ -697,8 +697,8 @@ pub(crate) struct CallChain {
     pub skips_recorded: bool,
     /// A WE call's 32-bit copies of its structures, which the chain's calls
     /// and its end read: widened back and freed when it ends (round nine
-    /// W3, `we_exec::we_struct_call`).
-    pub we_kept: Vec<super::we_exec::WeKept>,
+    /// W3, `we_convert.rs`'s `we_struct_call`).
+    pub we_kept: Vec<super::we_convert::WeKept>,
     /// The call being made got a 64-bit `QMSG` at `.0` for the 32-bit one
     /// at `.1`, narrowed back when it returns (a step's `qmsg`).
     pub qmsg_back: Option<(u32, u32)>,

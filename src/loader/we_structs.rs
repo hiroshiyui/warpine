@@ -6,7 +6,7 @@
 //! bytes the handlers read (`narrow`), each pointer as the caller's `lower`
 //! gives it or the whole refused, and what the call wrote goes back over
 //! the program's bytes (`widen_back`), its pointers left alone. Which call
-//! converts which argument is `we_exec.rs`'s `STRUCT_CALLS`.
+//! converts which argument is `we_convert.rs`'s `STRUCT_CALLS`.
 
 use super::we_args::resource_mark;
 

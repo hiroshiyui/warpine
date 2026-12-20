@@ -1090,15 +1090,15 @@ const WE_CALLS_PATH: &str = "src/loader/we_calls.rs";
 /// The source of `src/loader/we_calls.rs`: every call the SDK headers
 /// declare that a WE program may make (`we_calls::classify`), with its
 /// module from os2api.def, sorted by flat ordinal.
-/// `we_exec.rs`, whose `STRUCT_CALLS` and `TABLE_CALLS` convert the
-/// structures and tables WE programs lay out otherwise.
-const WE_EXEC_PATH: &str = "src/loader/we_exec.rs";
+/// `we_convert.rs` and `we_exec.rs`, whose `STRUCT_CALLS` and `TABLE_CALLS`
+/// convert the structures and tables WE programs lay out otherwise.
+const WE_CONVERSION_PATHS: [&str; 2] = ["src/loader/we_convert.rs", "src/loader/we_exec.rs"];
 
 /// How each of a module's WE calls passes memory, for ADR-0203's stage 3
 /// (addendum 2026-12-18): a call taking only values needs nothing for
 /// memory past 4 GB; one taking pointers to buffers or to data laid out
 /// alike reads and writes through them, so its handler takes `GuestPhys`;
-/// one whose structures `we_exec.rs` converts needs its conversion at 64
+/// one whose structures `we_convert.rs` converts needs its conversion at 64
 /// bits too; one whose data is laid out otherwise is NULL only today.
 /// Read from the generated `we_calls.rs` rows and the conversion tables'
 /// `("MODULE", "Name"` / `module: "MODULE", name: "Name"` entries.
@@ -1411,14 +1411,14 @@ fn main() {
         }
 
         // What ADR-0203's stage 3 asks of each module (addendum
-        // 2026-12-18): read from the generated table and we_exec.rs's
-        // conversions.
+        // 2026-12-18): read from the generated table and the conversions
+        // of we_convert.rs and we_exec.rs.
         "we-calls-report" => {
             let read = |path: &str| fs::read_to_string(path).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {path}: {e}");
                 process::exit(1);
             });
-            print!("{}", we_calls_report(&read(WE_CALLS_PATH), &read(WE_EXEC_PATH)));
+            print!("{}", we_calls_report(&read(WE_CALLS_PATH), &WE_CONVERSION_PATHS.map(read).concat()));
         }
 
         // The Rust guest crates' bindings (ADR-0015 addendum 2026-12-11):
@@ -1470,7 +1470,7 @@ mod tests {
     use super::*;
 
     /// The report sorts each row by what it passes: values only, plain
-    /// pointers, a conversion of `we_exec.rs`'s (a structure's tuple or a
+    /// pointers, a conversion (`we_convert.rs`: a structure's tuple; `we_exec.rs`: a
     /// table's row), or data laid out otherwise, NULL only; per module and
     /// in all.
     #[test]
@@ -1487,7 +1487,7 @@ mod tests {
         assert!(report.contains("| MSG | 1 | 0 | 0 | 1 | 0 |"), "{report}");
         assert!(report.contains("| **All** | 5 | 1 | 1 | 2 | 1 |"), "{report}");
         // The real tables: every call counted, some in each kind.
-        let real = we_calls_report(&fs::read_to_string(WE_CALLS_PATH).unwrap(), &fs::read_to_string(WE_EXEC_PATH).unwrap());
+        let real = we_calls_report(&fs::read_to_string(WE_CALLS_PATH).unwrap(), &WE_CONVERSION_PATHS.map(|p| fs::read_to_string(p).unwrap()).concat());
         let all = real.lines().last().unwrap();
         let counts: Vec<usize> = all.split('|').skip(2).filter_map(|c| c.trim().parse().ok()).collect();
         assert_eq!(counts.len(), 5, "{all}");

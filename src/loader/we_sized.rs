@@ -292,7 +292,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiUnloadPublicFonts", &[r(1, Str)]),
     ("PMGPI", "GpiQueryTextAlignment", &[w(1, Bytes(LONG)), w(2, Bytes(LONG))]),
     // Their strings; the open data is a converted structure
-    // (`we_exec.rs`'s `POINTEES`).
+    // (`we_convert.rs`'s `POINTEES`).
     ("PMGPI", "DevOpenDC", &[r(2, Str)]),
     // No driver has job properties: its data is never touched.
     ("PMGPI", "DevPostDeviceModes", &[w(1, Unused), r(2, Str), r(3, Str), r(4, Str)]),

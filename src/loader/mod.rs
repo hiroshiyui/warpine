@@ -99,6 +99,8 @@ mod pm_track;
 mod vcpu;
 /// WE programs in long mode (ADR-0180).
 mod we_exec;
+mod we_thread;
+mod we_convert;
 mod we_native;
 mod we_args;
 mod we_structs;
