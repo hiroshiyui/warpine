@@ -400,6 +400,14 @@ pub(crate) struct CallbackFrame {
     pub kind: FrameKind,
 }
 
+#[cfg(test)]
+impl CallbackFrame {
+    /// A frame of `kind` for a test, its call not set up.
+    pub(crate) fn for_test(kind: FrameKind) -> Self {
+        CallbackFrame { saved_rip: 0, saved_rsp: 0, call_cfa: 0, kind }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum ApiResult {
     Normal(u32),

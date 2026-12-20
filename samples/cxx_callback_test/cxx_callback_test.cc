@@ -21,6 +21,8 @@
 #include <os2.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <exception>
 
 static int passed, total;
 
@@ -42,7 +44,8 @@ static const ULONG UM_NESTED = WM_USER + 2;  // sends UM_THROW, catches it, retu
 static const ULONG UM_PLAIN = WM_USER + 3;   // returns 7
 static const ULONG ID_BUTTON = 7;
 static bool throw_destroy, throw_paint, throw_init;
-static int paints, dlg_destroys;
+static int paints, dlg_destroys, plains;
+static HWND made_dlg;
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
@@ -59,6 +62,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         }
         return MRFROMLONG(0);
     case UM_PLAIN:
+        plains++;
         return MRFROMLONG(7);
     case WM_CONTROL:
         // A user button asks its owner to paint it.
@@ -124,6 +128,7 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
     switch (msg) {
     case WM_INITDLG:
+        made_dlg = hwnd;
         if (throw_init) {
             Guard g;
             throw Thrown{13};
@@ -198,7 +203,8 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
         caught = t.code;
     }
     throw_init = false;
-    check("thrown in WM_INITDLG, caught around WinLoadDlg", caught == 13 && dlg_destroys == 0);
+    check("thrown in WM_INITDLG, caught around WinLoadDlg", caught == 13);
+    check("-> the dialog gone without WM_DESTROY", made_dlg != NULLHANDLE && !WinIsWindow(hab, made_dlg) && dlg_destroys == 0);
     dlg = make_dialog(frame);
     check("-> the next dialog is made", dlg != NULLHANDLE && WinDestroyWindow(dlg));
 
@@ -212,7 +218,8 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
         caught = t.code;
     }
     check("thrown in WinDlgBox's loop, caught around it", caught == 19);
-    check("-> the owner enabled, the dialog gone without WM_DESTROY", WinIsWindowEnabled(frame) && dlg_destroys == 0);
+    check("-> the owner enabled, the dialog gone without WM_DESTROY",
+          WinIsWindowEnabled(frame) && made_dlg != NULLHANDLE && !WinIsWindow(hab, made_dlg) && dlg_destroys == 0);
 
     // The message-control hook: the interest is not changed.
     caught = 0;
@@ -229,6 +236,7 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
 
     // The send hook: the send is not made; the next one is, with its hooks.
     caught = 0;
+    plains = 0;
     WinSetHook(hab, hmq, HK_SENDMSG, as_pfn(send_hook), NULLHANDLE);
     try {
         WinSendMsg(client, UM_PLAIN, 0, 0);
@@ -243,6 +251,7 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
     }
     WinReleaseHook(hab, hmq, HK_SENDMSG, as_pfn(send_hook), NULLHANDLE);
     check("thrown in a send hook, caught around WinSendMsg, twice", caught == 14 && again == 14);
+    check("-> the sends not made", plains == 0);
     check("-> a send without the hook returns its result", LONGFROMMR(WinSendMsg(client, UM_PLAIN, 0, 0)) == 7);
 
     // The input hook: the message it saw is dropped; the next is read.
@@ -301,6 +310,14 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
 // A hook as WinSetHook takes it (through a function type any converts to).
 static PFN hook_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(filter_hook)); }
 
+// std::terminate's handler: says so on the output the tests read.
+static void ended()
+{
+    std::printf("cxx_callback_test: std::terminate\n");
+    std::fflush(stdout);
+    std::abort();
+}
+
 int main(int argc, char **argv)
 {
     bool refused = argc > 1 && std::strcmp(argv[1], "refused") == 0;
@@ -315,6 +332,7 @@ int main(int argc, char **argv)
     WinSetWindowPos(frame, HWND_TOP, 0, 0, 600, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE);
 
     if (refused) {
+        std::set_terminate(ended);
         // A drag over the program's own window: the session's script
         // moves the pointer, and the client is sent DM_DRAGOVER.
         DRAGITEM di;

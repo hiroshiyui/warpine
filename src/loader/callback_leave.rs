@@ -255,7 +255,16 @@ impl Loader {
             // The records keep their order and their filtered marks.
             ChainThen::ContainerSort { hwnd, job, .. } | ChainThen::ContainerFilter { hwnd, job } => self.container_job_left(hwnd, job),
             // The caller never got the dialog's handle: it goes.
-            ChainThen::DialogStarted { hwnd_dlg, .. } | ChainThen::DialogItemCreated { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, true),
+            ChainThen::DialogStarted { hwnd_dlg, owner, .. } => {
+                self.dialog_left(hwnd_dlg, true);
+                // A dialog its own WM_INITDLG destroyed before the throw
+                // left the owner it disabled so: enabled again, as at the
+                // chain's end (code review of round thirty-one).
+                if owner != 0 && let Some(f) = self.shared.window_mgr.lock_or_recover().get_window_mut(owner) {
+                    f.style &= !crate::loader::constants::WS_DISABLED;
+                }
+            }
+            ChainThen::DialogItemCreated { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, true),
             ChainThen::ModalLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
             // The tracking ends as a thread's that ended: the capture goes
             // back, the outline off the screen.
@@ -466,6 +475,15 @@ mod tests {
         l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, focus: 0, dlg_proc: 0x1234, modal: true, owner }));
         assert!(!disabled(&l, owner));
         assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg));
+
+        // One its WM_INITDLG destroyed before it threw: the owner it had
+        // disabled is enabled all the same (code review).
+        let l = Loader::new_mock();
+        let (owner, dlg) = modal_dialog(&l, true);
+        l.shared.window_mgr.lock_or_recover().destroy_window(dlg);
+        assert!(disabled(&l, owner), "the destruction alone does not enable it");
+        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, focus: 0, dlg_proc: 0x1234, modal: true, owner }));
+        assert!(!disabled(&l, owner));
     }
 
     /// Round thirty-one: an owner call left by an exception frees its

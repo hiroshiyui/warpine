@@ -5153,17 +5153,20 @@ fn cxx_exceptions_leave_calls_into_the_program() {
             let (out, code) = run_sample(exe.to_str().unwrap(), 30);
             let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
             assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 38/38"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: done 40/40"), "{cxx} {name}:\n{out}");
             assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
             // The refused kind: the pointer moves over the window (PM's
             // (0, 0) to (600, 400), the screen's bottom left) while it drags.
             let script = dir.path().join("drag.script");
-            std::fs::write(&script, "1500 move 100 700\n1700 move 120 690\n1900 move 140 680\n2100 move 160 670\n8000 quit\n").unwrap();
+            // The moves go on for a while: a slow start still gets some.
+            let moves: String = (0..40).map(|i| format!("{} move {} {}\n", 1000 + 200 * i, 100 + 5 * (i % 8), 700 - 5 * (i % 8))).collect();
+            std::fs::write(&script, format!("{moves}12000 quit\n")).unwrap();
             let out = run_gui_script_args(exe.to_str().unwrap(), &["refused"], &script, true, &[]);
             assert!(out.contains("cxx_callback_test: throwing from DM_DRAGOVER"), "{cxx} {name}:\n{out}");
+            assert!(out.contains("cxx_callback_test: std::terminate"), "{cxx} {name}: its terminate handler ran\n{out}");
             // Not caught around DrgDrag, which never returns either
-            // (each would print a FAIL line): std::terminate ended it.
+            // (each would print a FAIL line).
             assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
         }
     }

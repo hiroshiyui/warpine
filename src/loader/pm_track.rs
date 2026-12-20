@@ -545,7 +545,7 @@ impl super::Loader {
     /// Forget thread `vcpu`'s tracking: the capture goes back and a PS
     /// Warpine made is freed (also when the thread ends while tracking).
     pub(crate) fn finish_track(&self, vcpu: u32, s: &TrackSession) {
-        let restore = {
+        let (restore, ask_block) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             // The table's own flag, not the copy's: the window and its PS
             // may have gone meanwhile (ADR-0191 addendum: the PS was freed
@@ -559,9 +559,11 @@ impl super::Loader {
             }
             // A frame's TRACKINFO block not read yet (the thread ended
             // while the frame was asked).
-            if let Some(t) = removed && t.ask_block != 0 { self.shared.mem_mgr.lock_or_recover().free(t.ask_block); }
-            wm.capture_hwnd == s.capture
+            (wm.capture_hwnd == s.capture, removed.map_or(0, |t| t.ask_block))
         };
+        // Freed after the window manager's lock (the locks' order: code
+        // review of round thirty-one).
+        if ask_block != 0 { self.shared.mem_mgr.lock_or_recover().free(ask_block); }
         if restore {
             let back = if self.shared.window_mgr.lock_or_recover().is_window(s.prev_capture) { s.prev_capture } else { 0 };
             self.set_track_capture(back);
@@ -887,6 +889,32 @@ mod tests {
         let wm = l.shared.window_mgr.lock_or_recover();
         let hmq = wm.tid_to_hmq[&0];
         assert!(wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter().any(|m| m.msg == WM_QUIT));
+    }
+
+    /// Round thirty-one (ADR-0207 addendum): a tracking whose filter or
+    /// frame threw ends: the thread's session and the message it held are
+    /// forgotten, the frame's `TRACKINFO` block freed.
+    #[test]
+    fn a_tracking_left_by_an_exception_ends() {
+        use crate::loader::pm_hook::{CallChain, ChainThen};
+        let (l, hwnd) = setup(TF_MOVE, &[]);
+        let block = l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        let s = TrackSession {
+            hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
+            hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: 0,
+            end_on: 0, resuming: false, frame: hwnd, ask_block: block, answered: None,
+        };
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.tracks.insert(0, s);
+            wm.track_held.insert(0, OS2Message { hwnd, msg: 1, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
+        }
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::TrackFrameInfo { ordinal: 1 }));
+        l.let_go(crate::loader::CallbackFrame::for_test(crate::loader::FrameKind::CallChain { chain, stops: false }));
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert!(wm.tracks.is_empty() && wm.track_held.is_empty());
+        drop(wm);
+        assert!(l.shared.mem_mgr.lock_or_recover().block_size(block).is_none(), "its block is freed");
     }
 
     /// A second tracking on the thread fails while one runs; a call made
