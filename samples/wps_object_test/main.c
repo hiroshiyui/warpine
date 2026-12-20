@@ -1848,7 +1848,7 @@ static void drag_checks( void )
     }
     memset( &it, 0, sizeof( it ) );
     it.hwndItem = cnra;
-    check( "wpFormatDragItem: a file", _wpFormatDragItem( file, &it ) && it.ulItemID == (ULONG)file
+    check( "wpFormatDragItem: a file", _wpFormatDragItem( file, &it ) && it.ulItemID == (ULONG)(ULONG_PTR)file
            && ( it.fsSupportedOps & ( DO_MOVEABLE | DO_COPYABLE ) ) == ( DO_MOVEABLE | DO_COPYABLE ) );
     DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
     check( "... as an object and as a file", DrgVerifyRMF( DrgQueryDragitemPtr( pdi, 0 ), "DRM_OBJECT", "DRF_OBJECT" )
@@ -1870,12 +1870,12 @@ static void drag_checks( void )
     check( "wpDragOver: from another program, the file taken by its path",
            SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_DROP );
     pdi->hwndSource = cnra;
-    check( "wpDrop: moved into the folder", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+    check( "wpDrop: moved into the folder", (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE
            && exists( "WPSDRAG\\B\\drag.txt" ) && !exists( "WPSDRAG\\A\\drag.txt" ) && _wpQueryFolder( file ) == b );
     pdi->usOperation = DO_COPY;
-    check( "wpDrop: copied back", (LONG)_wpDrop( (WPObject *)a, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+    check( "wpDrop: copied back", (LONG)LONGFROMMR( _wpDrop( (WPObject *)a, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE
            && exists( "WPSDRAG\\A\\drag.txt" ) && exists( "WPSDRAG\\B\\drag.txt" ) );
-    check( "wpDrop: an object onto itself", (LONG)_wpDrop( file, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR );
+    check( "wpDrop: an object onto itself", (LONG)LONGFROMMR( _wpDrop( file, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ERROR );
     DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
 
@@ -1923,7 +1923,7 @@ static void drag_checks( void )
         DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
         pdi->usOperation = DO_COPY;
         check( "a file dropped from another program: copied into the folder",
-               (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+               (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE
                && exists( "WPSDRAG\\B\\three.txt" ) && exists( "WPSDRAG\\three.txt" ) );
         DrgDeleteDraginfoStrHandles( pdi );
         DrgFreeDraginfo( pdi );
@@ -1945,12 +1945,12 @@ static void drag_checks( void )
             WinSendMsg( cnrb, CM_SETRECORDEMPHASIS, MPFROMP( r2 ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
             sel = wrp_wps_view_draginfo( cnrb, r2 );
             check( "a drag of a selected record: the selection", sel && DrgQueryDragitemCount( sel ) == 2
-                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)*(WPObject **)( r1 + 1 )
-                   && DrgQueryDragitemPtr( sel, 1 )->ulItemID == (ULONG)*(WPObject **)( r2 + 1 ) );
+                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r1 + 1 )
+                   && DrgQueryDragitemPtr( sel, 1 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r2 + 1 ) );
             if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
             sel = wrp_wps_view_draginfo( cnrb, r3 );
             check( "... of another record: that one", sel && DrgQueryDragitemCount( sel ) == 1
-                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)*(WPObject **)( r3 + 1 ) );
+                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r3 + 1 ) );
             if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
         } else {
             check( "drag: three records in B's view", FALSE );
@@ -2262,7 +2262,7 @@ static void view_checks( void )
     check( "wpSetTitle: the open view's title follows", strcmp( text, "Fruit - Text" ) == 0 );
     _wpSetTitle( note, "Groceries" );
     check( "USAGE_OPENVIEW: the record in use",
-           (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == (LONG)rec );
+           PVOIDFROMMR( WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) ) == (PVOID)rec );
     again = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
     check( "wpViewObject again: switched to the open view", again == frame && note_views_opened == 1 );
     check( "wpSwitchTo: a view that is not open", !_wpSwitchTo( note, OPEN_SETTINGS ) );
@@ -2273,7 +2273,7 @@ static void view_checks( void )
     check( "wpClose: every view closed", _wpClose( note ) && note_views_closed == 2
            && !WinIsWindow( hab, frame ) && !WinIsWindow( hab, again ) && !_wpFindUseItem( note, USAGE_OPENVIEW, NULL ) );
     check( "the last view gone: the record no longer in use",
-           (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == 0 );
+           PVOIDFROMMR( WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) ) == NULL );
     check( "wpDeleteFromObjUseList", _wpDeleteFromObjUseList( note, &in_cnr.u )
            && !_wpDeleteFromObjUseList( note, &in_cnr.u ) );
 
@@ -2284,7 +2284,7 @@ static void view_checks( void )
         char  text[40];
         Note *scratch;
         POINTL at = { 10, 10 };
-#define HAS( m, id ) ( (BOOL)WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, FALSE ), 0 ) )
+#define HAS( m, id ) ( (BOOL)LONGFROMMR( WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, FALSE ), 0 ) ) )
         menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
         check( "wpDisplayMenu: Open, Copy, Move, Create shadow and Delete, no Close without a view",
                menu && HAS( menu, WPMENUID_OPEN ) && HAS( menu, WPMENUID_COPY ) && HAS( menu, WPMENUID_MOVE )
@@ -2296,7 +2296,7 @@ static void view_checks( void )
         text[0] = '\0';
         WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( NOTE_HIGH, sizeof( text ) ), MPFROMP( text ) );
         check( "wpInsertPopupMenuItems: the resource's submenu carried as a cascade",
-               HAS( menu, NOTE_VOICE ) && (BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( NOTE_HIGH, TRUE ), 0 )
+               HAS( menu, NOTE_VOICE ) && (BOOL)LONGFROMMR( WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( NOTE_HIGH, TRUE ), 0 ) )
                && !HAS( menu, NOTE_HIGH ) && strcmp( text, "~High" ) == 0
                && ( SHORT1FROMMR( WinSendMsg( menu, MM_QUERYITEMATTR, MPFROM2SHORT( NOTE_HIGH, TRUE ), MPFROMSHORT( MIA_CHECKED ) ) )
                     & MIA_CHECKED ) );
@@ -2305,8 +2305,8 @@ static void view_checks( void )
             check( "wpDisplayMenu: Help, a conditional cascade of Help index and General help, its default",
                    WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( WPMENUID_HELP, FALSE ), MPFROMP( &mi ) )
                    && ( mi.afStyle & MIS_SUBMENU ) && mi.hwndSubMenu
-                   && (BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPINDEX, TRUE ), 0 )
-                   && (ULONG)WinSendMsg( mi.hwndSubMenu, MM_QUERYDEFAULTITEMID, 0, 0 ) == WPMENUID_EXTENDEDHELP );
+                   && (BOOL)LONGFROMMR( WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPINDEX, TRUE ), 0 ) )
+                   && (ULONG)LONGFROMMR( WinSendMsg( mi.hwndSubMenu, MM_QUERYDEFAULTITEMID, 0, 0 ) ) == WPMENUID_EXTENDEDHELP );
         }
         check( "wpDisplayMenu: Settings after Open, then Help",
                HAS( menu, WPMENUID_PROPERTIES ) && HAS( menu, WPMENUID_HELP )
@@ -2351,7 +2351,6 @@ static void view_checks( void )
         CNRINFO         ci;
         WPObject       *aobj = NULL;
         NOTIFYRECORDENTER ne;
-        int             n = 0;
         DosCreateDir( "WPSVIEW", NULL );
         DosCreateDir( "WPSVIEW\\Sub", NULL );
         DosCreateDir( "WPSVIEW\\Sub\\Deep", NULL );
@@ -2434,7 +2433,8 @@ static void view_checks( void )
         /* Enter on the subfolder's record opens it. */
         for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
              rec && !_somIsA( (WPObject *)OBJECT_FROM_PREC( rec ), _WPFolder );
-             rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) n++;
+             rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) )
+            ;
         ne.hwndCnr = cnr;
         ne.fKey = TRUE;
         ne.pRecord = (PRECORDCORE)rec;
@@ -2450,7 +2450,7 @@ static void view_checks( void )
             PMINIRECORDCORE r;
             CNRINFO         info;
             int             sel = 0, recs = 0;
-#define HAS_IN( m, id ) ( (BOOL)WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, TRUE ), 0 ) )
+#define HAS_IN( m, id ) ( (BOOL)LONGFROMMR( WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, TRUE ), 0 ) ) )
             m = _wpDisplayMenu( dir, NULLHANDLE, NULLHANDLE, NULL, MENU_OPENVIEWPOPUP | MENU_NODISPLAY, 0 );
             check( "MENU_OPENVIEWPOPUP: the views, Refresh, Arrange, Sort, Select all, Close",
                    m && HAS_IN( m, WPMENUID_DETAILS ) && HAS_IN( m, WPMENUID_REFRESH ) && HAS_IN( m, WPMENUID_ARRANGE )
@@ -2799,20 +2799,20 @@ static void help_checks( void )
     hi.pszHelpLibraryName = (PSZ)"NONE.HLP WPHELP.HLP";
     help = WinCreateHelpInstance( hab, &hi );
     check( "HM_DISPLAY_HELP: by number, from the second library",
-           help && (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 110 ), MPFROMSHORT( HM_RESOURCEID ) ) == 0
+           help && (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 110 ), MPFROMSHORT( HM_RESOURCEID ) ) ) == 0
            && find_top( hab, "Data files" ) );
     check( "HM_DISPLAY_HELP: by name",
-           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMP( "WPFolder" ), MPFROMSHORT( HM_PANELNAME ) ) == 0
+           (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMP( "WPFolder" ), MPFROMSHORT( HM_PANELNAME ) ) ) == 0
            && find_top( hab, "Folders" ) );
     check( "HM_DISPLAY_HELP: HMERR_PANEL_NOT_FOUND",
-           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 999 ), MPFROMSHORT( HM_RESOURCEID ) ) == HMERR_PANEL_NOT_FOUND );
+           (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 999 ), MPFROMSHORT( HM_RESOURCEID ) ) ) == HMERR_PANEL_NOT_FOUND );
     check( "HM_DISMISS_WINDOW: the help window hidden",
            WinSendMsg( help, HM_DISMISS_WINDOW, 0, 0 ) == 0 && !find_top( hab, "Folders" ) );
     WinDestroyHelpInstance( help );
     hi.pszHelpLibraryName = (PSZ)"NONE.HLP";
     help = WinCreateHelpInstance( hab, &hi );
     check( "HM_DISPLAY_HELP: HMERR_OPEN_LIB_FILE",
-           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 100 ), MPFROMSHORT( HM_RESOURCEID ) ) == HMERR_OPEN_LIB_FILE );
+           (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 100 ), MPFROMSHORT( HM_RESOURCEID ) ) ) == HMERR_OPEN_LIB_FILE );
     WinDestroyHelpInstance( help );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
@@ -2835,8 +2835,8 @@ static HWND notebook_of( HWND frame )
 
 static ULONG page_at( HWND nb, ULONG n )
 {
-    ULONG id = (ULONG)WinSendMsg( nb, BKM_QUERYPAGEID, 0, MPFROM2SHORT( BKA_FIRST, 0 ) );
-    while( n-- && id ) id = (ULONG)WinSendMsg( nb, BKM_QUERYPAGEID, MPFROMLONG( id ), MPFROM2SHORT( BKA_NEXT, 0 ) );
+    ULONG id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEID, 0, MPFROM2SHORT( BKA_FIRST, 0 ) ) );
+    while( n-- && id ) id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEID, MPFROMLONG( id ), MPFROM2SHORT( BKA_NEXT, 0 ) ) );
     return( id );
 }
 
@@ -2853,17 +2853,17 @@ static BOOL tab_is( HWND nb, ULONG n, const char *text )
 
 static HWND page_window( HWND nb, ULONG n )
 {
-    return( (HWND)WinSendMsg( nb, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( page_at( nb, n ) ), 0 ) );
+    return( (HWND)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( page_at( nb, n ) ), 0 ) ) );
 }
 
 static ULONG pages( HWND nb )
 {
-    return( (ULONG)WinSendMsg( nb, BKM_QUERYPAGECOUNT, 0, 0 ) );
+    return( (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGECOUNT, 0, 0 ) ) );
 }
 
 static BOOL checked( HWND page, ULONG id )
 {
-    return( (BOOL)WinSendDlgItemMsg( page, id, BM_QUERYCHECK, 0, 0 ) );
+    return( (BOOL)LONGFROMMR( WinSendDlgItemMsg( page, id, BM_QUERYCHECK, 0, 0 ) ) );
 }
 
 /* A notebook button clicked (its command goes to the top page). */
@@ -2927,8 +2927,8 @@ static void window_page_checks( HAB hab )
     if( !frame ) { _wpFree( card ); return; }
     minmax = WinWindowFromID( frame, FID_MINMAX );
     check( "Settings view: a hide button (HIDEBUTTON=YES)",
-           minmax && (BOOL)WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_HIDE, FALSE ), 0 )
-           && !(BOOL)WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_MINIMIZE, FALSE ), 0 ) );
+           minmax && (BOOL)LONGFROMMR( WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_HIDE, FALSE ), 0 ) )
+           && !(BOOL)LONGFROMMR( WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_MINIMIZE, FALSE ), 0 ) ) );
     nb = notebook_of( frame );
     check( "Settings view: a tabbed notebook, Window above General",
            nb && ( WinQueryWindowULong( nb, QWL_STYLE ) & BKS_TABBEDDIALOG ) && pages( nb ) == 2
@@ -3021,7 +3021,7 @@ static void own_page_checks( HAB hab )
     {
         HWND menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
         check( "OBJSTYLE_NOSETTINGS: no Settings item, no view",
-               menu && !(BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_PROPERTIES, FALSE ), 0 )
+               menu && !(BOOL)LONGFROMMR( WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_PROPERTIES, FALSE ), 0 ) )
                && _wpOpen( note, NULLHANDLE, OPEN_SETTINGS, 0 ) == NULLHANDLE );
         if( menu ) WinDestroyWindow( menu );
     }
@@ -3344,12 +3344,12 @@ static void sort_page_checks( HAB hab )
            && tab_is( nb, 5, "Background" ) && tab_is( nb, 6, "Menu" ) && tab_is( nb, 7, "File" ) && tab_is( nb, 10, "Window" )
            && tab_is( nb, 11, "General" ) );
     page = nb ? page_window( nb, 4 ) : NULLHANDLE;
-    n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
+    n = page ? (int)(LONG)LONGFROMMR( WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) ) : 0;
     item[0] = '\0';
     if( page ) WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( item ) ), MPFROMP( item ) );
     check( "Sort page: the sortable fields, Title first, Title chosen",
            n >= 4 && strcmp( item, "Title" ) == 0
-           && (LONG)WinSendDlgItemMsg( page, 400, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) == 0
+           && (LONG)LONGFROMMR( WinSendDlgItemMsg( page, 400, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) ) == 0
            && !checked( page, 401 ) );
     for( i = 0; i < n; i++ ) {
         WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( item ) ), MPFROMP( item ) );
@@ -3371,8 +3371,8 @@ static void sort_page_checks( HAB hab )
     /* Round nine S5: the class it sorts by, and the view a choice sorts. */
     {
         char cls[40] = "";
-        LONG classes = page ? (LONG)WinSendDlgItemMsg( page, 402, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
-        LONG sel = page ? (LONG)WinSendDlgItemMsg( page, 402, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) : -1;
+        LONG classes = page ? (LONG)LONGFROMMR( WinSendDlgItemMsg( page, 402, LM_QUERYITEMCOUNT, 0, 0 ) ) : 0;
+        LONG sel = page ? (LONG)LONGFROMMR( WinSendDlgItemMsg( page, 402, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) ) : -1;
         if( page && sel >= 0 ) WinSendDlgItemMsg( page, 402, LM_QUERYITEMTEXT, MPFROM2SHORT( sel, sizeof( cls ) ), MPFROMP( cls ) );
         check( "Sort page: the sort classes, WPFileSystem chosen, both views chosen",
                classes >= 3 && strcmp( cls, "WPFileSystem" ) == 0 && checked( page, 405 ) && !checked( page, 403 ) );
@@ -3386,7 +3386,7 @@ static void sort_page_checks( HAB hab )
                i < classes && _wpQueryFldrSortClass( dir ) == (M_WPObject *)_WPDataFile );
         /* The details view alone by size: the icon view keeps its title. */
         if( page ) { WinSendDlgItemMsg( page, 404, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
-        n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
+        n = page ? (int)(LONG)LONGFROMMR( WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) ) : 0;
         for( i = 0; i < n; i++ ) {
             WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( item ) ), MPFROMP( item ) );
             if( strcmp( item, "Size" ) == 0 ) break;
@@ -4181,20 +4181,20 @@ static void foreign_drag_checks( HAB hab )
     pdi->hwndSource = NULLHANDLE;
     pdi->usOperation = DO_MOVE;
     check( "from another process: not moved", SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_NODROPOP
-                                              && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR
+                                              && (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ERROR
                                               && _wpQueryFolder( prog ) == a );
     pdi->usOperation = DO_COPY;
     check( "... copied, by its handle", SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_DROP
-                                        && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+                                        && (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE
                                         && content_titled( b, "Far program" ) && _wpQueryFolder( prog ) == a );
     pdi->usOperation = DO_LINK;
-    check( "... shadowed", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+    check( "... shadowed", (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE );
     {
         /* The Trash Bin takes no other process's object either. */
         WPObject *bin = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
         pdi->usOperation = DO_MOVE;
         check( "... nor put in the Trash Bin", bin && SHORT1FROMMR( _wpDragOver( bin, NULLHANDLE, pdi ) ) == DOR_NODROP
-                                              && (LONG)_wpDrop( bin, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR
+                                              && (LONG)LONGFROMMR( _wpDrop( bin, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ERROR
                                               && _wpQueryFolder( prog ) == a );
     }
     /* From this process (a window of its own): moved, as before. */
@@ -4202,7 +4202,7 @@ static void foreign_drag_checks( HAB hab )
     pdi->hwndSource = view;
     pdi->usOperation = DO_MOVE;
     check( "from this process: moved", view && SHORT1FROMMR( _wpDragOver( (WPObject *)b, NULLHANDLE, pdi ) ) == DOR_DROP
-                                       && (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+                                       && (LONG)LONGFROMMR( _wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE
                                        && _wpQueryFolder( prog ) == b );
     DrgDeleteDraginfoStrHandles( pdi );
     /* A handle that names nothing. */
@@ -4608,9 +4608,9 @@ static void menu_bar_checks( HAB hab )
     text[0] = '\0';
     if( bar ) WinSendMsg( bar, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x4F00 + MENU_SELECTEDPULLDOWN, sizeof( text ) ), MPFROMP( text ) );
     check( "the view's menu bar: Folder, Edit, View, Selected and Help",
-           bar && (LONG)WinSendMsg( bar, MM_QUERYITEMCOUNT, 0, 0 ) == 5 && strcmp( text, "~Selected" ) == 0 );
+           bar && (LONG)LONGFROMMR( WinSendMsg( bar, MM_QUERYITEMCOUNT, 0, 0 ) ) == 5 && strcmp( text, "~Selected" ) == 0 );
     menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_VIEWPULLDOWN | MENU_NODISPLAY, 0 );
-    check( "wpDisplayMenu: the View pull-down", menu && (LONG)WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) == 6
+    check( "wpDisplayMenu: the View pull-down", menu && (LONG)LONGFROMMR( WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) ) == 6
            && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_DETAILS, FALSE ), 0 ) );
     if( menu ) WinDestroyWindow( menu );
     /* Round five: Arrange's choices, the Help pull-down's four items, the
@@ -4623,7 +4623,7 @@ static void menu_bar_checks( HAB hab )
     if( menu ) WinDestroyWindow( menu );
     menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_HELPPULLDOWN | MENU_NODISPLAY, 0 );
     check( "the Help pull-down: index, general, using and keys help",
-           menu && (LONG)WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) == 4
+           menu && (LONG)LONGFROMMR( WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) ) == 4
            && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPKEYS, FALSE ), 0 ) );
     if( menu ) WinDestroyWindow( menu );
     menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_SELECTEDPULLDOWN | MENU_NODISPLAY, 0 );
@@ -4765,7 +4765,7 @@ static void file_page_checks( HAB hab )
         HWND list = page ? WinWindowFromID( page, 526 ) : NULLHANDLE;
         if( list ) WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 1, sizeof( item ) ), MPFROMP( item ) );
         check( "File page 3: the history's entries, read only",
-               list && (LONG)WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) == 2 && !strcmp( item, "Harry  Changed  2/11/88" ) );
+               list && (LONG)LONGFROMMR( WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) ) == 2 && !strcmp( item, "Harry  Changed  2/11/88" ) );
         /* Round nine S5: Add dates a new entry and appends it to the
          * .HISTORY list, the Guide's two entries kept. */
         if( page ) { WinSetDlgItemText( page, 527, "Sally Printed" ); command( hab, page, 528 ); }
@@ -4782,7 +4782,7 @@ static void file_page_checks( HAB hab )
             if( v && cb >= 6 ) memcpy( &count, v + 4, 2 );
             check( "File page 3: Add appends a dated .HISTORY entry, the others kept",
                    v && count == 3 && cb > sizeof( file_history ) && !memcmp( v + 6, file_history + 6, sizeof( file_history ) - 6 )
-                   && (LONG)WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) == 3 && !strcmp( item, want ) );
+                   && (LONG)LONGFROMMR( WinSendMsg( list, LM_QUERYITEMCOUNT, 0, 0 ) ) == 3 && !strcmp( item, want ) );
             if( v ) SOMFree( v );
         }
     }
@@ -5016,7 +5016,7 @@ static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set )
     mr = _wpDragOver( prog, NULLHANDLE, pdi );
     check( "wpDragOver: a program object takes a file", SHORT1FROMMR( mr ) == DOR_DROP );
     check( "wpDrop: the program started with the file's name",
-           (LONG)_wpDrop( prog, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+           (LONG)LONGFROMMR( _wpDrop( prog, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE );
     wait_for_runs( hab, prog );
     check( "... which it wrote into (the quoted name in place of %*)", file_size( "DROP ME.TXT" ) == 7 );
     make_file( "DROP ME.TXT", "x" );
@@ -5024,7 +5024,7 @@ static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set )
     check( "wpDragOver: a shadow asks its program object",
            sh && SHORT1FROMMR( _wpDragOver( sh, NULLHANDLE, pdi ) ) == DOR_DROP );
     check( "wpDrop: dropped on the shadow, the program started",
-           sh && (LONG)_wpDrop( sh, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+           sh && (LONG)LONGFROMMR( _wpDrop( sh, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ITEMCOMPLETE );
     wait_for_runs( hab, prog );
     check( "... and wrote into the file", file_size( "DROP ME.TXT" ) == 7 );
     if( sh ) _wpDelete( sh, 0 );
@@ -5070,9 +5070,9 @@ static void open_with_association( HAB hab, WPObject *prog )
         check( "wpModifyPopupMenu: Open as after Open, its program by title",
                menu && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_OPENAS
                && strcmp( title, "Runner" ) == 0
-               && !(BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS_FIRST + 1, TRUE ), 0 ) );
+               && !(BOOL)LONGFROMMR( WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS_FIRST + 1, TRUE ), 0 ) ) );
         check( "... no Open as for a file no program claims",
-               none && !(BOOL)WinSendMsg( none, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS, FALSE ), 0 ) );
+               none && !(BOOL)LONGFROMMR( WinSendMsg( none, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS, FALSE ), 0 ) ) );
         if( menu ) WinDestroyWindow( menu );
         if( none ) WinDestroyWindow( none );
         make_file( "ASSOC.ASC", "x" );

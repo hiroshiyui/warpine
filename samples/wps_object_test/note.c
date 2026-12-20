@@ -75,12 +75,13 @@ SOM_Scope BOOL SOMLINK note_wpRestoreState( Note *somSelf, ULONG ulReserved )
     return( TRUE );
 }
 
-/* Note's own view (OPEN_NOTE): a frame whose client keeps the object;
+/* Note's own view (OPEN_NOTE): a frame whose client keeps the object
+ * (its window pointer);
  * closing it takes the view off the in-use list. */
 static MRESULT EXPENTRY note_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_CLOSE ) {
-        Note    *note = (Note *)WinQueryWindowULong( hwnd, 0 );
+        Note    *note = (Note *)WinQueryWindowPtr( hwnd, 0 );
         HWND     frame = WinQueryWindow( hwnd, QW_PARENT );
         PUSEITEM u = NULL;
         while( ( u = _wpFindUseItem( note, USAGE_OPENVIEW, u ) ) != NULL ) {
@@ -104,10 +105,11 @@ SOM_Scope HWND SOMLINK note_wpOpen( Note *somSelf, HWND hwndCnr, ULONG ulView, U
     PUSEITEM  u;
     PVIEWITEM v;
     if( ulView != OPEN_NOTE ) return( Note_parent_WPObject_wpOpen( somSelf, hwndCnr, ulView, param ) );
-    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), "NoteView", note_view_proc, 0, sizeof( ULONG ) );
+    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), "NoteView", note_view_proc, 0, sizeof( PVOID ) );
     frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &fl, "NoteView", "", 0, NULLHANDLE, 0, &client );
     if( !frame ) return( NULLHANDLE );
-    WinSetWindowULong( client, 0, (ULONG)somSelf );
+    /* A pointer, kept whole in a WE build too. */
+    WinSetWindowPtr( client, 0, somSelf );
     u = (PUSEITEM)_wpAllocMem( somSelf, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
     if( !u ) { WinDestroyWindow( frame ); return( NULLHANDLE ); }
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
